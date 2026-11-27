@@ -4,15 +4,13 @@
 //! Refer-a-Friend state, with the lines a difficulty change prints.
 
 use benilla_protocol::messages::{DifficultySet, GroupDifficulties};
-use benilla_ui::script::{DifficultyState, ReferAFriendState, UiScript};
 use bevy::prelude::*;
 
 use super::{GroupState, GROUPTYPE_RAID};
-use crate::net::{ObjectStore, SelfPlayer};
-use crate::ui_action::{FillArg, PlayerActions, Spells, UiError};
+use crate::ui_action::{FillArg, Spells, UiError};
 
 /// `SPELL_EFFECT_SUMMON_RAF_FRIEND`, the `Effect[0]` that makes a spell `[0xbe7d88]` (`0x5420bf`).
-const SPELL_EFFECT_SUMMON_RAF_FRIEND: u32 = 152;
+pub(super) const SPELL_EFFECT_SUMMON_RAF_FRIEND: u32 = 152;
 
 /// The player's own difficulties `[0xbd0898]`/`[0xbd089c]`, 0-based.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -127,9 +125,6 @@ impl GroupState {
         lfg_restricted: bool,
     ) {
         self.lfg_restricted = lfg_restricted;
-        if lfg_restricted {
-            self.lfg_signals = self.lfg_signals.wrapping_add(1);
-        }
         if let Some(d) = difficulties {
             self.difficulties = d;
         }
@@ -218,78 +213,6 @@ fn dungeon_changed_line(current: u32) -> UiError {
             current + 1
         ))],
     )
-}
-
-/// What [`feed_menu_gates`] last pushed.
-#[derive(Default)]
-pub(super) struct FedGates {
-    lfg_signals: u32,
-}
-
-/// The menu gates' inputs, released before the signals call into Lua.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct GateInputs<'w, 's> {
-    group: Res<'w, GroupState>,
-    spells: Option<Res<'w, Spells>>,
-    actions: Res<'w, PlayerActions>,
-    self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    fed: Local<'s, crate::ui_script::VmMemo<FedGates>>,
-}
-
-/// Push the difficulties, the LFG bit and the Refer-a-Friend state, and fire one
-/// `PARTY_LFG_RESTRICTED` per list that set the bit, with the `World` lent and no borrow held.
-pub(super) fn feed_menu_gates(
-    world: &mut World,
-    inputs: &mut bevy::ecs::system::SystemState<GateInputs>,
-) {
-    let Some(mut script) = world
-        .get_non_send_resource::<UiScript>()
-        .map(UiScript::share)
-    else {
-        return;
-    };
-    let signals = {
-        let GateInputs {
-            group,
-            spells,
-            actions,
-            self_q,
-            mut fed,
-        } = inputs.get_mut(world);
-        let (fed, vm_reset) = fed.get_reset(&script);
-        script.set_difficulty(DifficultyState {
-            dungeon: group.current_dungeon_difficulty(),
-            player_dungeon: group.player_difficulty.dungeon,
-            raid: group.current_raid_difficulty(),
-            player_raid: group.player_difficulty.raid,
-        });
-        script.set_lfg_restricted(group.lfg_restricted);
-        script.set_refer_a_friend(ReferAFriendState {
-            grantable_levels: self_q
-                .iter()
-                .next()
-                .map_or(0, |s| s.0.player_raf_grantable_level()),
-            summon_spell: spells
-                .as_deref()
-                .and_then(|s| {
-                    s.learned_with_effect(&actions.spells, SPELL_EFFECT_SUMMON_RAF_FRIEND)
-                })
-                .unwrap_or(0),
-        });
-        if vm_reset {
-            fed.lfg_signals = group.lfg_signals;
-        }
-        let owed = group.lfg_signals.wrapping_sub(fed.lfg_signals);
-        fed.lfg_signals = group.lfg_signals;
-        owed
-    };
-    if signals != 0 {
-        crate::ui_script::safe_world::lend_to(world, &mut script, |s| {
-            for _ in 0..signals {
-                s.fire_event("PARTY_LFG_RESTRICTED", vec![]);
-            }
-        });
-    }
 }
 
 /// Publish the current map's difficulty index to the spell variants.
@@ -436,16 +359,5 @@ mod tests {
             g.difficulties.raid, 0,
             "a dynamic map does not take the group value"
         );
-    }
-
-    /// Every restricted list signals, since the bit was cleared just before.
-    #[test]
-    fn each_restricted_list_signals_once() {
-        let mut g = GroupState::default();
-        g.apply_list_tail(None, true);
-        g.apply_list_tail(None, true);
-        g.apply_list_tail(None, false);
-        assert_eq!(g.lfg_signals, 2);
-        assert!(!g.lfg_restricted);
     }
 }

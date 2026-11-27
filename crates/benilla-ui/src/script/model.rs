@@ -310,20 +310,18 @@ pub(crate) struct Model {
     /// The channel pane's state where no lent game state holds it (a VM outside the app, the
     /// addon harness); the app's game state holds it otherwise.
     pub(crate) unlent_channel_pane: super::channel_pane::ChannelPane,
-    /// The party or raid roster the app pushes; the default is not in a group.
-    pub(crate) party: party::PartyState,
-    /// The instance difficulties the app pushes, `GetDungeonDifficulty`'s and `GetRaidDifficulty`'s.
-    pub(crate) difficulty: unit_menu::DifficultyState,
-    /// The group list's LFG-restricted bit `[0xbd19a8]`, `HasLFGRestrictions`.
-    pub(crate) lfg_restricted: bool,
-    /// What `CanGrantLevel` and `CanSummonFriend` read beside the unit: the app's push.
-    pub(crate) refer_a_friend: unit_menu::ReferAFriendState,
-    /// Party and loot-method calls (`AcceptGroup`, `InviteUnit`, `SetLootMethod`, …) queued.
-    pub(crate) party_requests: Vec<party::PartyRequest>,
+    /// A fixture's party or raid roster, read where no view is lent ([`Self::party`]).
+    pub(crate) fixture_party: party::PartyState,
+    /// A fixture's instance difficulties, read where no view is lent ([`Self::difficulty`]).
+    pub(crate) fixture_difficulty: unit_menu::DifficultyState,
+    /// A fixture's LFG-restricted bit, read where no view is lent ([`Self::lfg_restricted`]).
+    pub(crate) fixture_lfg_restricted: bool,
+    /// A fixture's Refer-a-Friend state, read where no view is lent ([`Self::refer_a_friend`]).
+    pub(crate) fixture_refer_a_friend: unit_menu::ReferAFriendState,
     /// The ready-check deadline and the unanswered flags the timeout tick reads.
     pub(crate) ready_check: party::ReadyCheckState,
-    /// Saved raid lockouts from `SMSG_RAID_INSTANCE_INFO`, which outlive any roster change.
-    pub(crate) saved_instances: Vec<party::SavedInstanceInfo>,
+    /// A fixture's saved lockouts, read where no view is lent ([`Self::saved_instances`]).
+    pub(crate) fixture_saved_instances: Vec<party::SavedInstanceInfo>,
     /// `SetRaidRosterSelection`'s raid row index, client-side only.
     pub(crate) raid_selection: i64,
     /// `GetTime()`'s session seconds, which only the host moves ([`super::UiScript::tick`],
@@ -1150,6 +1148,52 @@ impl Model {
         let index = usize::try_from(self.quest_log_selection.checked_sub(1)?).ok()?;
         quest_log::quest_detail(self.quest_log.get(index)?)
     }
+
+    /// The party slots, leader, loot and raid roster at the call (`0x52bd10`, `0x573690`); with no view lent, a fixture's.
+    pub(crate) fn party(&self) -> std::borrow::Cow<'_, party::PartyState> {
+        match super::read_live(|l| l.party()).flatten() {
+            Some(live) => std::borrow::Cow::Owned(live),
+            None => std::borrow::Cow::Borrowed(&self.fixture_party),
+        }
+    }
+
+    /// The current and the player's difficulties at the call (`0x5138d0`, `0x513900`); with no view lent, a fixture's.
+    pub(crate) fn difficulty(&self) -> unit_menu::DifficultyState {
+        super::read_live(|l| l.difficulty())
+            .flatten()
+            .unwrap_or(self.fixture_difficulty)
+    }
+
+    /// The list's LFG-restricted bit `[0xbd19a8]` at the call; with no view lent, a fixture's.
+    pub(crate) fn lfg_restricted(&self) -> bool {
+        super::read_live(|l| l.lfg_restricted())
+            .flatten()
+            .unwrap_or(self.fixture_lfg_restricted)
+    }
+
+    /// The Refer-a-Friend state at the call (the summon spell `[0xbe7d88]`, the grantable levels); with no view lent, a fixture's.
+    pub(crate) fn refer_a_friend(&self) -> unit_menu::ReferAFriendState {
+        super::read_live(|l| l.refer_a_friend())
+            .flatten()
+            .unwrap_or(self.fixture_refer_a_friend)
+    }
+
+    /// The saved lockouts at the call (count `[0xbcf014]`, `0x4ff2c0`); with no view lent, a fixture's.
+    pub(crate) fn saved_instances(
+        &self,
+        lua: &mlua::Lua,
+    ) -> std::borrow::Cow<'_, [party::SavedInstanceInfo]> {
+        // The difficulty row's string through `GetText` (`0x4ff2c0`).
+        let text = |token: &str| {
+            super::get_text::get_text(lua, token, -1, 0)
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default()
+        };
+        match super::read_live(|l| l.saved_instances(&text)).flatten() {
+            Some(live) => std::borrow::Cow::Owned(live),
+            None => std::borrow::Cow::Borrowed(&self.fixture_saved_instances),
+        }
+    }
 }
 
 impl Model {
@@ -1392,23 +1436,25 @@ impl Model {
                 .and_then(|u| u.name.as_deref())
         };
         let roster = || {
-            self.party
+            let party = self.party();
+            party
                 .raid
                 .iter()
                 .find(|m| m.guid == guid)
-                .map(|m| m.name.as_str())
+                .map(|m| m.name.clone())
                 .or_else(|| {
-                    let m = self.party.members.iter().find(|m| m.guid == guid)?;
-                    Some(m.name.as_str())
+                    let m = party.members.iter().find(|m| m.guid == guid)?;
+                    Some(m.name.clone())
                 })
                 .filter(|n| !n.is_empty())
         };
-        let name = if ours && !self.player_record.name.is_empty() {
-            self.player_record.name.as_str()
+        let name: std::borrow::Cow<'_, str> = if ours && !self.player_record.name.is_empty() {
+            self.player_record.name.as_str().into()
         } else {
-            snapshot()
-                .or_else(|| record.map(|r| r.name.as_str()).filter(|n| !n.is_empty()))
-                .or_else(roster)?
+            match snapshot().or_else(|| record.map(|r| r.name.as_str()).filter(|n| !n.is_empty())) {
+                Some(name) => name.into(),
+                None => roster()?.into(),
+            }
         };
         let realm = record
             .filter(|_| with_realm)
@@ -1523,13 +1569,12 @@ impl Model {
             input: Default::default(),
             drop_item_on_unit: Vec::new(),
             unlent_channel_pane: Default::default(),
-            party: party::PartyState::default(),
-            difficulty: Default::default(),
-            lfg_restricted: false,
-            refer_a_friend: Default::default(),
-            party_requests: Vec::new(),
+            fixture_party: party::PartyState::default(),
+            fixture_difficulty: Default::default(),
+            fixture_lfg_restricted: false,
+            fixture_refer_a_friend: Default::default(),
             ready_check: party::ReadyCheckState::default(),
-            saved_instances: Vec::new(),
+            fixture_saved_instances: Vec::new(),
             raid_selection: 0,
             now: 0.0,
             clock_wall: Cell::new(Instant::now()),

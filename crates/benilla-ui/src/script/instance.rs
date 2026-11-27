@@ -353,19 +353,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if difficulty > max {
                     return Ok(());
                 }
-                let mut model = crate::script::model_mut_of(lua);
-                let party = &model.party;
+                let model = crate::script::model_mut_of(lua);
+                let party = &model.party();
                 let grouped = !party.members.is_empty() || !party.raid.is_empty();
                 if grouped && party.leader_guid != party.own_guid {
                     drop(model);
                     crate::script::ui_errors::show_now(lua, "ERR_NOT_LEADER");
                     return Ok(());
                 }
-                model.party_requests.push(if raid {
-                    super::PartyRequest::SetRaidDifficulty(difficulty)
-                } else {
-                    super::PartyRequest::SetDungeonDifficulty(difficulty)
-                });
+                drop(model);
+                super::calls::make(
+                    lua,
+                    super::ScriptCall::Party(if raid {
+                        super::PartyRequest::SetRaidDifficulty(difficulty)
+                    } else {
+                        super::PartyRequest::SetDungeonDifficulty(difficulty)
+                    }),
+                );
                 Ok(())
             })?,
         )?;

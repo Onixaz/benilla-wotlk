@@ -553,6 +553,44 @@ pub trait LiveState {
         None
     }
 
+    /// The party slots, leader, loot and raid roster at the call (`0x52bd10`, `0x573690`); `None` with no group state to read.
+    fn party(&self) -> Option<super::PartyState> {
+        None
+    }
+
+    /// The current and the player's instance difficulties at the call (`0x5138d0`, `0x513900`).
+    fn difficulty(&self) -> Option<super::DifficultyState> {
+        None
+    }
+
+    /// The group list's LFG-restricted bit `[0xbd19a8]` at the call.
+    fn lfg_restricted(&self) -> Option<bool> {
+        None
+    }
+
+    /// What `CanGrantLevel` and `CanSummonFriend` read at the call: the grantable levels and the summon spell `[0xbe7d88]`.
+    fn refer_a_friend(&self) -> Option<super::ReferAFriendState> {
+        None
+    }
+
+    /// The saved lockouts at the call, with the `Map.dbc` and `MapDifficulty.dbc` reads `GetSavedInstanceInfo` makes resolved (`0x4ff2c0`).
+    fn saved_instances(
+        &self,
+        _text: &dyn Fn(&str) -> String,
+    ) -> Option<Vec<super::SavedInstanceInfo>> {
+        None
+    }
+
+    /// A unit's party or raid record status byte (`+0x08`), which the death verbs read for a unit no object holds (`0x513c30`); `None` for no record.
+    fn group_record_status(&self, _guid: u64) -> Option<u16> {
+        None
+    }
+
+    /// The raid-target board (`0xbeb528`, read by `0x5728c0`): each icon's marked guid, star to skull.
+    fn raid_targets(&self) -> Option<[u64; 8]> {
+        None
+    }
+
     /// An open-stable aura is on us (`0x5a19c0`).
     fn open_stable_aura(&self) -> bool {
         false

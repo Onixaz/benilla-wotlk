@@ -34,26 +34,21 @@ pub struct ReferAFriendState {
     pub summon_spell: u32,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl super::UiScript {
-    /// Push the instance difficulties.
+    /// A fixture's instance difficulties, read where no view is lent.
     pub fn set_difficulty(&mut self, state: DifficultyState) {
-        if self.model_ref().difficulty != state {
-            self.model_mut().difficulty = state;
-        }
+        self.model_mut().fixture_difficulty = state;
     }
 
-    /// Push the group list's LFG-restricted bit.
+    /// A fixture's LFG-restricted bit, read where no view is lent.
     pub fn set_lfg_restricted(&mut self, restricted: bool) {
-        if self.model_ref().lfg_restricted != restricted {
-            self.model_mut().lfg_restricted = restricted;
-        }
+        self.model_mut().fixture_lfg_restricted = restricted;
     }
 
-    /// Push the player's Refer-a-Friend state.
+    /// A fixture's Refer-a-Friend state, read where no view is lent.
     pub fn set_refer_a_friend(&mut self, state: ReferAFriendState) {
-        if self.model_ref().refer_a_friend != state {
-            self.model_mut().refer_a_friend = state;
-        }
+        self.model_mut().fixture_refer_a_friend = state;
     }
 }
 
@@ -77,7 +72,7 @@ pub(crate) fn is_raf_player(model: &Model, unit: Option<&UnitState>) -> bool {
 
 /// The party or raid membership test: a party slot or a raid row holds the guid.
 pub(super) fn in_my_group(model: &Model, guid: u64) -> bool {
-    model.tokens().in_party(guid) || model.party.raid.iter().any(|m| m.guid == guid)
+    model.tokens().in_party(guid) || model.party().raid.iter().any(|m| m.guid == guid)
 }
 
 /// `MAINTANK` or `MAINASSIST`, case-insensitively, to its assignment bit; a non-string raises
@@ -100,15 +95,15 @@ fn assignment_flag(
 
 /// A group member's assignment bits: their raid row's, else their party slot's.
 fn assignments_of(model: &Model, guid: u64) -> u8 {
-    if let Some(m) = model.party.raid.iter().find(|m| m.guid == guid) {
+    if let Some(m) = model.party().raid.iter().find(|m| m.guid == guid) {
         return m.assignments;
     }
     model
-        .party
+        .party()
         .members
         .iter()
         .position(|m| m.guid == guid)
-        .map_or(0, |i| model.party.member_assignments[i.min(3)])
+        .map_or(0, |i| model.party().member_assignments[i.min(3)])
 }
 
 fn flag_value(b: bool) -> Value {
@@ -144,14 +139,10 @@ pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 
     }
     // A held player reads their level; an unheld member the group's record (`0x6d7630`).
     if !unit.is_some_and(|u| u.has_object) {
-        let online = model
-            .party
-            .raid
-            .iter()
-            .find(|m| m.guid == guid)
-            .map(|m| m.online);
+        let party = model.party();
+        let online = party.raid.iter().find(|m| m.guid == guid).map(|m| m.online);
         let online = online.or_else(|| {
-            let member = model.party.members.iter().find(|m| m.guid == guid);
+            let member = party.members.iter().find(|m| m.guid == guid);
             member.map(|m| m.online)
         });
         match online {
@@ -163,7 +154,7 @@ pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 
     if unit.is_some_and(|u| u.level > 60) {
         return 10;
     }
-    if spell_cooling(model, model.refer_a_friend.summon_spell, now) {
+    if spell_cooling(model, model.refer_a_friend().summon_spell, now) {
         11
     } else {
         0
@@ -199,7 +190,7 @@ pub(super) fn grant_level_refusal(model: &Model, token: &str) -> u8 {
     if !unit.can_assist {
         return 6;
     }
-    if model.refer_a_friend.grantable_levels == 0 {
+    if model.refer_a_friend().grantable_levels == 0 {
         3
     } else {
         0
@@ -230,7 +221,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetDungeonDifficulty",
         lua.create_function(|lua, ()| {
-            let d = model_of(lua).difficulty;
+            let d = model_of(lua).difficulty();
             Ok((d.dungeon + 1, d.player_dungeon + 1))
         })?,
     )?;
@@ -238,7 +229,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRaidDifficulty",
         lua.create_function(|lua, ()| {
-            let d = model_of(lua).difficulty;
+            let d = model_of(lua).difficulty();
             Ok((d.raid + 1, d.player_raid + 1))
         })?,
     )?;
@@ -250,7 +241,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // HasLFGRestrictions() (`0x52c350`): the group list's LFG-restricted bit, a boolean.
     g.set(
         "HasLFGRestrictions",
-        lua.create_function(|lua, ()| Ok(model_of(lua).lfg_restricted))?,
+        lua.create_function(|lua, ()| Ok(model_of(lua).lfg_restricted()))?,
     )?;
     // GetPVPDesired() (`0x51bca0`): the player's PvP-desired flag, 1 or 0.
     g.set(
@@ -308,14 +299,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let held = assignments_of(&model, guid) & flag != 0;
                 return Ok(MultiValue::from_vec(vec![flag_value(held)]));
             }
-            let rows: Vec<Value> = if model.party.raid.is_empty() {
+            let rows: Vec<Value> = if model.party().raid.is_empty() {
                 (0..4)
-                    .filter(|&i| model.party.member_assignments[i] & flag != 0)
+                    .filter(|&i| model.party().member_assignments[i] & flag != 0)
                     .map(|i| Value::Integer(i as i64 + 1))
                     .collect()
             } else {
                 model
-                    .party
+                    .party()
                     .raid
                     .iter()
                     .enumerate()
@@ -338,14 +329,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             binding,
             lua.create_function(move |lua, (assignment, member): (Value, Value)| {
                 let model = crate::script::model_mut_of(lua);
-                if model.party.members.is_empty() && model.party.raid.is_empty() {
+                if model.party().members.is_empty() && model.party().raid.is_empty() {
                     drop(model);
                     crate::script::ui_errors::show_now(lua, "ERR_NOT_IN_GROUP");
                     return Ok(());
                 }
-                let own = model.party.own_guid;
-                let leads = own != 0 && model.party.leader_guid == own;
-                let officer = model.party.raid.iter().any(|m| m.guid == own && m.rank > 0);
+                let own = model.party().own_guid;
+                let leads = own != 0 && model.party().leader_guid == own;
+                let officer = model
+                    .party()
+                    .raid
+                    .iter()
+                    .any(|m| m.guid == own && m.rank > 0);
                 if !leads && !officer {
                     drop(model);
                     crate::script::ui_errors::show_now(lua, "ERR_NOT_LEADER");
@@ -359,7 +354,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 let flag = assignment_flag(lua, assignment, usage, "Invalid Party assignment")?;
                 let named = optional_string(lua, &member);
-                let mut model = crate::script::model_mut_of(lua);
+                let model = crate::script::model_mut_of(lua);
                 let guid = match named {
                     Some(name) => {
                         match guid_of(&model, &name).filter(|&g| in_my_group(&model, g)) {
@@ -380,13 +375,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     None => 0,
                 };
                 let assignment = u8::from(flag == super::party::ASSIGNMENT_MAIN_ASSIST);
-                model
-                    .party_requests
-                    .push(super::party::PartyRequest::PartyAssignment {
+                drop(model);
+                super::calls::make(
+                    lua,
+                    super::ScriptCall::Party(super::party::PartyRequest::PartyAssignment {
                         assignment,
                         set,
                         guid,
-                    });
+                    }),
+                );
                 Ok(())
             })?,
         )?;
@@ -476,7 +473,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = model_of(lua);
             let officer = guid_of(&model, &unit).is_some_and(|guid| {
                 model
-                    .party
+                    .party()
                     .raid
                     .iter()
                     .any(|m| m.guid == guid && m.rank > 0)

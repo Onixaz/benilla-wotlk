@@ -193,6 +193,8 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) dressup: crate::ui_dressup::DressUpLive<'w>,
     /// The channel records, the zone mask and the zone's channel catalog.
     chat_channels: Option<crate::ui_chat::ChannelLive<'w>>,
+    /// The group state the party and raid verbs read (`0x52bd10`, `0x573690`).
+    party: crate::ui_party::live::PartyLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -1039,6 +1041,37 @@ impl LiveState for LiveView<'_, '_> {
             .units
             .at(self.selection.as_deref().and_then(|s| s.guid));
         Some(crate::ui_unit::tokens::follow(&units, guid, hops))
+    }
+
+    fn party(&self) -> Option<benilla_ui::script::PartyState> {
+        Some(self.party.party())
+    }
+
+    fn difficulty(&self) -> Option<benilla_ui::script::DifficultyState> {
+        Some(self.party.difficulty())
+    }
+
+    fn lfg_restricted(&self) -> Option<bool> {
+        Some(self.party.lfg_restricted())
+    }
+
+    fn refer_a_friend(&self) -> Option<benilla_ui::script::ReferAFriendState> {
+        Some(self.party.refer_a_friend())
+    }
+
+    fn saved_instances(
+        &self,
+        text: &dyn Fn(&str) -> String,
+    ) -> Option<Vec<benilla_ui::script::SavedInstanceInfo>> {
+        Some(self.party.saved_instances(text))
+    }
+
+    fn group_record_status(&self, guid: u64) -> Option<u16> {
+        self.party.record_status(guid)
+    }
+
+    fn raid_targets(&self) -> Option<[u64; 8]> {
+        Some(self.party.raid_targets())
     }
 
     fn unit_tables(&self) -> Option<benilla_ui::script::UnitGuids> {

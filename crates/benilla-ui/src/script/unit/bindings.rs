@@ -202,7 +202,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .as_ref()
                 .and_then(|t| model.unit(t))
                 .map_or(0, |u| u.guid);
-            Ok(flag(by_flag || guid == model.party.leader_guid))
+            Ok(flag(by_flag || guid == model.party().leader_guid))
         })?,
     )?;
 
@@ -603,15 +603,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 let in_group = |guid: u64| {
                     guid != 0
                         && if raid {
-                            model.party.raid.iter().any(|m| m.guid == guid)
+                            model.party().raid.iter().any(|m| m.guid == guid)
                         } else {
-                            guid == me || model.party.members.iter().any(|m| m.guid == guid)
+                            guid == me || model.party().members.iter().any(|m| m.guid == guid)
                         }
                 };
                 let grouped = if raid {
-                    !model.party.raid.is_empty()
+                    !model.party().raid.is_empty()
                 } else {
-                    !model.party.members.is_empty()
+                    !model.party().members.is_empty()
                 };
                 let hit = grouped && (in_group(u.guid) || in_group(u.owner));
                 Ok(flag(hit))
@@ -634,7 +634,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .filter(|u| u.exists && u.guid != 0)
                 .is_some_and(|u| {
                     model
-                        .party
+                        .party()
                         .raid
                         .iter()
                         .any(|m| m.guid != 0 && m.guid == u.guid)
@@ -659,7 +659,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .as_ref()
                 .and_then(|t| model.unit(t))
                 .filter(|u| u.exists && u.guid != 0)
-                .and_then(|u| model.party.raid.iter().position(|m| m.guid == u.guid));
+                .and_then(|u| model.party().raid.iter().position(|m| m.guid == u.guid));
             Ok(row.map_or(Value::Nil, |i| Value::Number(i as f64)))
         })?,
     )?;
@@ -677,7 +677,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(u) = model.unit(&t) else {
                 return Ok(Value::Nil);
             };
-            let grouped = !model.party.members.is_empty();
+            let grouped = !model.party().members.is_empty();
             if !u.exists || !grouped {
                 return Ok(Value::Nil);
             }
@@ -695,7 +695,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 || (u.guid != 0
                     && (model.unit("player").is_some_and(|p| p.guid == u.guid)
                         || model
-                            .party
+                            .party()
                             .members
                             .iter()
                             .any(|m| m.guid != 0 && m.guid == u.guid)));
@@ -752,7 +752,24 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 token,
                 "Usage: GetRaidTargetIndex(unit)",
             )?);
-            let idx = with_unit(lua, &token, 0u8, |u| u.raid_target)?;
+            // The token's guid against the board at the call (`0x572ab0` -> `0x5728c0`): the walk has no zero guard, so a token naming nobody matches the first unset icon, as in 12340.
+            let board = crate::script::read_live(|l| l.raid_targets()).flatten();
+            let idx = match board {
+                Some(board) => {
+                    let guid = {
+                        let model = lua
+                            .app_data_ref::<crate::script::ModelCell>()
+                            .expect("model app_data");
+                        model.token_guid(token.as_deref().unwrap_or_default())
+                    };
+                    let guid = guid.unwrap_or(0);
+                    board
+                        .iter()
+                        .position(|&m| m == guid)
+                        .map_or(0, |i| i as u8 + 1)
+                }
+                None => with_unit(lua, &token, 0u8, |u| u.raid_target)?,
+            };
             Ok(if idx > 0 {
                 Value::Integer(i64::from(idx))
             } else {
@@ -862,12 +879,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(u) = model.unit(&token).filter(|u| u.exists && u.has_object) else {
                 return Ok(Value::Nil);
             };
-            let me = model.party.own_guid;
+            let me = model.party().own_guid;
             let ours = |guid: u64| {
                 guid != 0
                     && (guid == me
-                        || model.party.members.iter().any(|m| m.guid == guid)
-                        || model.party.raid.iter().any(|m| m.guid == guid))
+                        || model.party().members.iter().any(|m| m.guid == guid)
+                        || model.party().raid.iter().any(|m| m.guid == guid))
             };
             Ok(flag(
                 (ours(u.guid) || ours(u.owner)) && u.dynamic_flags & 0x20 != 0,
@@ -1637,14 +1654,21 @@ fn unit_reads_dead(lua: &Lua, token: &str, ask: DeathAsk) -> bool {
             DeathAsk::DeadOrGhost => health == 0 || ghost || looks_dead(),
         };
     }
-    // No held object: the record's flags, which the snapshot carries for a member out of view.
-    let lent = live.is_some();
-    model.unit(token).is_some_and(|u| {
-        (!lent || !u.has_object)
-            && match ask {
-                DeathAsk::Dead => u.dead,
-                DeathAsk::Ghost => u.ghost,
-                DeathAsk::DeadOrGhost => u.dead || u.ghost,
-            }
+    // No held object: the group record's flags at the call (`0x513c30`), dead `& 4`, ghost `& 8`.
+    let mask = match ask {
+        DeathAsk::Dead => 0x4,
+        DeathAsk::Ghost => 0x8,
+        DeathAsk::DeadOrGhost => 0xc,
+    };
+    if live.is_some() {
+        return guid
+            .and_then(|g| crate::script::read_live(|l| l.group_record_status(g)).flatten())
+            .is_some_and(|status| status & mask != 0);
+    }
+    // With no view lent, a fixture's snapshot.
+    model.unit(token).is_some_and(|u| match ask {
+        DeathAsk::Dead => u.dead,
+        DeathAsk::Ghost => u.ghost,
+        DeathAsk::DeadOrGhost => u.dead || u.ghost,
     })
 }

@@ -2,17 +2,13 @@
 //! into the VM, fire the party events on their edges, and turn the Lua [`PartyRequest`] intents
 //! into `CMSG_*` sends. The state and its lines live in the parent module.
 
-use crate::ui_chat::ChatSink as _;
 use benilla_protocol::messages::{
     member_status, GroupLootInfo, GroupMemberEntry, PartyMemberStatsInfo, GROUP_MEMBER_ASSISTANT,
     GROUP_MEMBER_MAIN_ASSIST, GROUP_MEMBER_MAIN_TANK,
 };
 #[cfg(test)]
 use benilla_ui::script::UiScript;
-use benilla_ui::script::{
-    PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo, ScriptValue,
-    UnitState,
-};
+use benilla_ui::script::{PartyRequest, RaidMemberInfo, ScriptValue, UnitState};
 use bevy::prelude::*;
 
 use crate::creature_type::CreatureTypeSources;
@@ -24,83 +20,30 @@ use crate::target::Selection;
 use crate::ui_script::gate;
 
 use super::pets::{self, Roster};
-use super::{GroupState, ReadyCheckWire};
+use super::GroupState;
 
 // ─── The VM feed and drain ───────────────────────────────────────────────────────────────────────
 
-/// What the feed last pushed: the values its event edges fire on.
+/// What the feed last pushed: the unit tokens' snapshots and edges.
 #[derive(Default)]
 pub(super) struct FedParty {
-    /// The group lists the feed has answered with `PARTY_MEMBERS_CHANGED`.
-    lists_applied: u32,
-    leader: u64,
-    loot: Option<GroupLootInfo>,
-    invite: Option<String>,
     units: [Option<UnitState>; 4],
     /// Each party slot's (member guid, object streamed) pair, the `PARTY_MEMBER_ENABLE`/`DISABLE`
     /// edge; with the guid in it a new occupant is a roster edge, not an activation.
     presence: [(u64, bool); 4],
-    pushed_party: Option<PartyState>,
     /// The gate's counters: the name cache's landed generation (other feeds' per-frame resolves
-    /// defeat its `is_changed`) and the area under us (our raid row's zone).
+    /// defeat its `is_changed`) and the area under us.
     names_generation: gate::Watch,
     area: gate::Watch,
     raid_units: Vec<Option<UnitState>>,
     /// `partypet1..4` and `raidpet1..40`, with the `UNIT_PET` edges (see [`pets`]).
     pets: pets::FedPets,
-    /// The group lists' `RAID_ROSTER_UPDATE`s the feed has answered.
-    roster_updates: u32,
-    /// The raid roster's identity (guid, rank, subgroup, online): the edge that stands in for the
-    /// `RAID_ROSTER_UPDATE` sites no list carries.
-    raid_key: Vec<(u64, u32, u32, bool)>,
-    saved: Vec<SavedInstanceInfo>,
-    saved_answers: u32,
-    /// How far into [`GroupState::ready_checks`] the engine has been fed.
-    ready_checks_fed: usize,
-    /// A started check's initiator whose name the `READY_CHECK` fire waits on (`0x574d00`).
-    initiator_unnamed: Option<u64>,
-}
-
-/// What [`feed_marks`] last answered: the board and its packet count.
-#[derive(Default)]
-pub(super) struct FedMarks {
-    raid_targets: [u64; 8],
-    raid_target_updates: u32,
 }
 
 pub(crate) const PARTY_TOKENS: [&str; 4] = ["party1", "party2", "party3", "party4"];
 
 /// `partypet1..partypet4`, the pet of each [`PARTY_TOKENS`] slot.
 pub(crate) const PARTY_PET_TOKENS: [&str; 4] = ["partypet1", "partypet2", "partypet3", "partypet4"];
-
-/// A new list or a new answer: `RaidFrame.lua:43-52` decides the Raid Info button on the second
-/// `UPDATE_INSTANCE_INFO`, which an unchanging empty list reaches only through the answer count.
-fn saved_instances_moved(saved: &[SavedInstanceInfo], answers: u32, fed: &FedParty) -> bool {
-    saved != fed.saved || answers != fed.saved_answers
-}
-
-/// The `PARTY_MEMBERS_CHANGED`s the lists applied since the feed's last look owe: one each, as the
-/// reference signals once per packet. A fresh VM saw none of them, so it gets one catch-up for a
-/// group whose list landed before it, never the history; a count that ran backwards is a new
-/// session's, all of whose lists are new.
-fn members_changed_owed(applied: u32, seen: u32, fresh_vm: bool) -> u32 {
-    match (fresh_vm, applied.checked_sub(seen)) {
-        (true, _) => u32::from(applied != 0),
-        (false, Some(owed)) => owed,
-        (false, None) => applied,
-    }
-}
-
-/// The `RAID_ROSTER_UPDATE`s the lists applied since the feed's last look owe: one each, as the
-/// reference signals once per list. A fresh VM is owed none, since the roster edge gives the raid
-/// it finds its one catch-up; a count that ran backwards is a new session's, all of whose lists are
-/// new.
-fn roster_updates_owed(applied: u32, seen: u32, fresh_vm: bool) -> u32 {
-    if fresh_vm {
-        return 0;
-    }
-    applied.checked_sub(seen).unwrap_or(applied)
-}
 
 /// The `raid1..raid40` unit tokens, one per `MAX_RAID_MEMBERS` (40, `RaidFrame.lua:2`).
 #[rustfmt::skip]
@@ -151,9 +94,8 @@ pub(super) fn feed_party(
     // would cross the world-API wall (`tests/world_api_wall.rs`).
     here: benilla_world::world_point::WorldPoint,
     // The selection colour's reputation leg and arena test, beside the map tables.
-    (map_catalog, difficulties, reputations, arena): (
+    (map_catalog, reputations, arena): (
         Option<Res<benilla_assets::MapCatalogRes>>,
-        Option<Res<crate::ui_transfer::MapDifficulties>>,
         Option<Res<crate::net::Reputations>>,
         crate::ui_arena::ArenaInstance,
     ),
@@ -261,111 +203,6 @@ pub(super) fn feed_party(
                 .is_some_and(|s| s.has_status(member_status::PVP)),
         ),
     };
-
-    // Leader and master looter as party indices, 0 for us. They cover our own subgroup's slots
-    // only, so a raid leader elsewhere reads 0 here; `GetRaidRosterInfo` carries every subgroup.
-    let members: Vec<PartyMemberInfo> = slots
-        .iter()
-        .map(|m| PartyMemberInfo {
-            name: m.name.clone(),
-            guid: m.guid,
-            online: m.status & member_status::ONLINE != 0,
-        })
-        .collect();
-    let leader_index = if Some(group.leader) == self_guid {
-        0
-    } else {
-        slots
-            .iter()
-            .position(|m| m.guid == group.leader)
-            .map_or(0, |i| i as u32 + 1)
-    };
-    let (loot_method, master_looter, loot_threshold) = match &group.loot {
-        Some(loot) => {
-            let method = match loot.method {
-                0 => "freeforall",
-                1 => "roundrobin",
-                2 => "master",
-                4 => "needbeforegreed",
-                _ => "group",
-            };
-            // `GetLootMethod`'s second return: 0 when the looter is us, else the looter's party
-            // slot + 1 over the four slots only (even in a raid), else nil. A master looter in
-            // another raid subgroup reads nil, never 0, which would light the crown on our portrait
-            // (`PlayerFrame.lua:48`).
-            let master = (loot.method == 2 && loot.master != 0)
-                .then(|| {
-                    if Some(loot.master) == self_guid {
-                        Some(0)
-                    } else {
-                        slots
-                            .iter()
-                            .position(|m| m.guid == loot.master)
-                            .map(|i| i as u32 + 1)
-                    }
-                })
-                .flatten();
-            (method.to_string(), master, u32::from(loot.threshold))
-        }
-        None => ("group".to_string(), None, 0),
-    };
-    // The raid roster, the one list `GetNumRaidMembers`, `GetRaidRosterInfo` and `UnitInRaid` read.
-    let me = self_pair.map(|(_, g, store)| RaidSelf {
-        guid: g.0,
-        flags: group.own_flags,
-        level: store.0.unit_level().unwrap_or(0),
-        area: here.area(),
-        dead: store.0.unit_is_dead(),
-        class: store.0.unit_class(),
-    });
-    let zone_name = |area: u32| {
-        let areas = areas.as_ref()?;
-        // A member's wire zone is already a zone; our own area is the finest leaf, so walk it up.
-        // `top_zone` leaves a zone as it is, so one resolver serves both.
-        areas
-            .0
-            .name(areas.0.top_zone(area).unwrap_or(area))
-            .map(str::to_string)
-    };
-    // A member whose object we hold answers its level and death off the object (`0x573690`).
-    let held = |guid: u64| {
-        look.store(guid)
-            .map(|s| (s.0.unit_level().unwrap_or(0), s.0.unit_is_dead()))
-    };
-    let raid = raid_roster(&group, me.as_ref(), &names, &zone_name, &held);
-    // The `RAID_ROSTER_UPDATE` key, taken before the roster moves into the snapshot.
-    let raid_key: Vec<(u64, u32, u32, bool)> = raid
-        .iter()
-        .map(|r| (r.guid, r.rank, r.subgroup, r.online))
-        .collect();
-
-    let fresh = PartyState {
-        members,
-        leader_index,
-        // `UnitIsPartyLeader` compares a resolved token's guid with it, which an index cannot do
-        // for an unstreamed member; zero when ungrouped (see `PartyState::leader_guid`).
-        leader_guid: group.leader,
-        own_guid: self_guid.unwrap_or(0),
-        raid,
-        loot_method,
-        master_looter,
-        loot_threshold,
-        real_party_members: group.real_party_members,
-        real_raid_members: group.real_raid_members,
-        real_leader_guid: group.real_leader,
-        // The loot master under master loot (method 2), which `GetRaidRosterInfo`'s isML compares.
-        loot_master_guid: group.loot.filter(|l| l.method == 2).map_or(0, |l| l.master),
-        member_assignments: std::array::from_fn(|i| {
-            slots.get(i).map_or(0, |m| member_assignments(m.flags))
-        }),
-    };
-    if fed.pushed_party.as_ref() != Some(&fresh) {
-        gate.audit("feed_party", "the roster snapshot");
-        // Each write after a raise lands once that raise's listeners have run.
-        let party = fresh.clone();
-        script.after_raises(move |s| s.set_party(party));
-        fed.pushed_party = Some(fresh);
-    }
 
     for (i, token) in PARTY_TOKENS.iter().enumerate() {
         let member = slots.get(i);
@@ -517,217 +354,10 @@ pub(super) fn feed_party(
             now,
         );
     }
-
-    // ── PARTY_MEMBERS_CHANGED ───────────────────────────────────────────────
-    //
-    // Signalled after every `SMSG_GROUP_LIST`'s member loop, whatever the list changed: a status,
-    // the flags, the leader or nothing at all, and an empty list reaches it too. Each list in this
-    // drain fires its own, after the snapshots above.
-    let owed = members_changed_owed(group.lists_applied, fed.lists_applied, vm_reset);
-    fed.lists_applied = group.lists_applied;
-    if owed != 0 {
-        gate.audit("feed_party", "a group list");
-    }
-    for _ in 0..owed {
-        script.fire_event("PARTY_MEMBERS_CHANGED", vec![]);
-    }
-    if group.leader != fed.leader {
-        gate.audit("feed_party", "the leader edge");
-        script.fire_event("PARTY_LEADER_CHANGED", vec![]);
-        fed.leader = group.leader;
-    }
-    if group.loot != fed.loot {
-        gate.audit("feed_party", "the loot-method edge");
-        script.fire_event("PARTY_LOOT_METHOD_CHANGED", vec![]);
-        fed.loot = group.loot;
-    }
-    // ── RAID_ROSTER_UPDATE ──────────────────────────────────────────────────
-    //
-    // The reference signals it from four places, and `GroupState` counts the two that a list
-    // drives; each list in this drain fires its own. A raid list's roster rebuild signals with no
-    // member name pending, whatever the list changed (nothing gates the signal on a difference),
-    // and a list that is not a raid signals for the roster it drops. The other two have no list
-    // behind them: the last pending name's answer and world entry filling in our own row. The
-    // roster's identity (members, order, rank, subgroup, online) stands in for them when no list
-    // signalled: it moves as our own row arrives, and a list held back by a pending name fires on
-    // it when it moves. Level and health are not in it, which `RaidGroupFrame_OnEvent` re-reads on
-    // `UNIT_LEVEL` and `UNIT_HEALTH`.
-    let owed = roster_updates_owed(group.roster_updates, fed.roster_updates, vm_reset);
-    fed.roster_updates = group.roster_updates;
-    let roster_moved = raid_key != fed.raid_key;
-    fed.raid_key = raid_key;
-    if owed != 0 {
-        gate.audit("feed_party", "a raid roster list");
-        for _ in 0..owed {
-            script.fire_event("RAID_ROSTER_UPDATE", vec![]);
-        }
-    } else if roster_moved {
-        gate.audit("feed_party", "the raid-roster edge");
-        script.fire_event("RAID_ROSTER_UPDATE", vec![]);
-    }
-
-    // ── READY_CHECK ─────────────────────────────────────────────────────────
-    //
-    // The packets replay into the engine after the roster push, in arrival order. A VM reset
-    // skips what came before it, which would pop a check that has ended. The started check's
-    // event waits for the initiator's name, as the reference's name-cache callback does.
-    if vm_reset || fed.ready_checks_fed > group.ready_checks.len() {
-        fed.ready_checks_fed = group.ready_checks.len();
-        fed.initiator_unnamed = None;
-    }
-    for &wire in &group.ready_checks[fed.ready_checks_fed..] {
-        gate.audit("feed_party", "a ready-check packet");
-        // Each with the `World` lent: a confirm's `READY_CHECK_CONFIRM` names the tokens naming
-        // the member at its packet (`0x60bb70`).
-        match wire {
-            ReadyCheckWire::Started { initiator } => {
-                script.lent(move |s| s.ready_check_armed(initiator));
-                fed.initiator_unnamed = Some(initiator);
-            }
-            ReadyCheckWire::Confirm { guid, ready } => {
-                script.lent(move |s| s.ready_check_confirmed(guid, ready));
-            }
-            ReadyCheckWire::Finished => script.lent(|s| s.ready_check_finished()),
-        }
-    }
-    fed.ready_checks_fed = group.ready_checks.len();
-    if let Some(guid) = fed.initiator_unnamed {
-        if let Some(name) = names.player(guid) {
-            fed.initiator_unnamed = None;
-            let name = name.unwrap_or("").to_string();
-            script.lent(move |s| s.ready_check_initiated(&name));
-        }
-    }
-
-    // ── UPDATE_INSTANCE_INFO ────────────────────────────────────────────────
-    //
-    // The lockout list with the `Map.dbc` and `MapDifficulty.dbc` reads `GetSavedInstanceInfo`
-    // makes (`0x4ff2c0`) resolved; a map with no row answers the binding's miss tuple.
-    let saved: Vec<SavedInstanceInfo> = group
-        .saved_instances
-        .iter()
-        .map(|e| {
-            let maps = map_catalog.as_ref().map(|c| &c.0);
-            let row = difficulties.as_ref().and_then(|d| {
-                benilla_formats::find_map_difficulty(&d.0, e.map as i32, e.difficulty as i32)
-            });
-            // The map's player cap (`0x634ab0`): the difficulty row's count, else the map's.
-            let max_players = row
-                .map(|r| r.max_players)
-                .filter(|&n| n > 0)
-                .map_or_else(|| maps.map_or(0, |m| m.max_players(e.map)), |n| n as u32);
-            SavedInstanceInfo {
-                map: e.map,
-                name: maps.and_then(|m| m.name(e.map)).map(str::to_string),
-                instance: e.instance,
-                reset: e.reset,
-                difficulty: e.difficulty,
-                locked: e.locked,
-                extended: e.extended,
-                is_raid: maps.and_then(|m| m.instance_type(e.map)) == Some(2),
-                max_players,
-                difficulty_name: row
-                    .map(|r| script.engine_text(&r.difficulty_string))
-                    .unwrap_or_default(),
-            }
-        })
-        .collect();
-    // The event follows the answer, as the reference signals once per packet. A fresh VM is
-    // re-seeded in silence, since no packet arrived; the pane's `RequestRaidInfo` on show
-    // (`RaidFrame.xml:350`) fetches the real list.
-    if saved_instances_moved(&saved, group.saved_instances_answers, fed) {
-        gate.audit("feed_party", "the saved-instance edge");
-        fed.saved = saved.clone();
-        fed.saved_answers = group.saved_instances_answers;
-        script.after_raises(move |s| s.set_saved_instances(saved));
-        if !vm_reset {
-            script.fire_event("UPDATE_INSTANCE_INFO", vec![]);
-        }
-    }
-
-    if group.pending_invite != fed.invite {
-        gate.audit("feed_party", "the invite edge");
-        match &group.pending_invite {
-            Some(inviter) => script.fire_event(
-                "PARTY_INVITE_REQUEST",
-                vec![ScriptValue::Str(inviter.clone())],
-            ),
-            // Also fires on accept and decline: hiding a hidden popup is a no-op, and the accepted
-            // guard stops a second decline.
-            None => script.fire_event("PARTY_INVITE_CANCEL", vec![]),
-        }
-        fed.invite = group.pending_invite.clone();
-    }
-}
-
-/// `RAID_TARGET_UPDATE` and the mark notices. The event fires once per packet, whatever it changed
-/// (`0x57449b`), with no argument; the board edge stands in for the clears no packet carries and
-/// gives a fresh VM its catch-up. It runs after the unit snapshots, whose marks
-/// `GetRaidTargetIndex` reads on the event (`TargetFrame.lua:99`), as the reference reads the board
-/// live. Then each notice is a `CHAT_MSG_TARGETICONS` line (`0x50b0f0`): `TARGET_ICON_SET` over the
-/// setter's name twice, the icon's number and the target's name, `UNKNOWNOBJECT` while it
-/// resolves.
-pub(super) fn feed_marks(
-    mut script: crate::ui_script::InTurn,
-    group: Res<GroupState>,
-    mut notices: ResMut<super::GroupNotices>,
-    mut fed: Local<crate::ui_script::VmMemo<FedMarks>>,
-) {
-    let Some(mut script) = script.turn() else {
-        notices.target_icons.clear();
-        return;
-    };
-    let (fed, vm_reset) = fed.get_reset(&script);
-    if group.is_changed() || vm_reset {
-        // The count follows the roster's rule.
-        let owed =
-            roster_updates_owed(group.raid_target_updates, fed.raid_target_updates, vm_reset);
-        fed.raid_target_updates = group.raid_target_updates;
-        let board_moved = group.raid_targets != fed.raid_targets;
-        fed.raid_targets = group.raid_targets;
-        let fires = if owed != 0 {
-            owed
-        } else {
-            u32::from(board_moved)
-        };
-        for _ in 0..fires {
-            script.fire_event("RAID_TARGET_UPDATE", vec![]);
-        }
-    }
-    if notices.target_icons.is_empty() {
-        return;
-    }
-    let pending = std::mem::take(&mut notices.target_icons);
-    let get = |script: &crate::ui_script::VmTurn, key: &str| {
-        let text = script.lua().globals().get::<String>(key).ok();
-        text.filter(|t| !t.is_empty())
-    };
-    let Some(template) = get(&script, "TARGET_ICON_SET") else {
-        return;
-    };
-    for notice in pending {
-        let target = notice
-            .target
-            .or_else(|| get(&script, "UNKNOWNOBJECT"))
-            .unwrap_or_default();
-        let text = benilla_ui::strings::fill(
-            &template,
-            &[
-                benilla_ui::strings::Arg::S(&notice.setter),
-                benilla_ui::strings::Arg::S(&notice.setter),
-                benilla_ui::strings::Arg::D(i64::from(notice.icon) + 1),
-                benilla_ui::strings::Arg::S(&target),
-            ],
-        );
-        script.push_event(crate::ui_chat::ChatEvent::text_only(
-            crate::ui_chat::ChatEventKind::TargetIcons,
-            text,
-        ));
-    }
 }
 
 /// Our own raid row, which `GroupState` lacks: `SMSG_GROUP_LIST` never lists the recipient.
-pub(super) struct RaidSelf {
+pub(crate) struct RaidSelf {
     pub(super) guid: u64,
     /// Our subgroup bits and assistant flag, `SMSG_GROUP_LIST`'s second byte.
     pub(super) flags: u8,
@@ -826,7 +456,7 @@ fn raid_guid_for_name(
 /// `GetRaidRosterInfo`'s array in [`raid_row_guids`]' order: empty outside a raid, so
 /// `GetNumRaidMembers()` answers 0 in a party. The reference's array holds the local player and the
 /// wire's list does not, so our row comes from [`RaidSelf`].
-fn raid_roster(
+pub(super) fn raid_roster(
     group: &GroupState,
     me: Option<&RaidSelf>,
     names: &NameCache,
@@ -923,7 +553,7 @@ fn raid_roster(
 
 /// The folded member flags' main tank and main assist marks as the roster's assignment bits
 /// (the raid member's assignment bits: main tank 0x2, main assist 0x4).
-fn member_assignments(flags: u8) -> u8 {
+pub(super) fn member_assignments(flags: u8) -> u8 {
     let mut bits = 0;
     if flags & GROUP_MEMBER_MAIN_TANK != 0 {
         bits |= 0x2;
@@ -1082,29 +712,21 @@ pub(crate) struct PartyDrain<'w, 's> {
     self_q: Query<'w, 's, &'static Guid, With<SelfPlayer>>,
     commands: Res<'w, NetCommands>,
     tutorials: Option<MessageWriter<'w, crate::tutorial::TutorialEvent>>,
-    /// Its refusals and lines, shown at the display (`0x5216f0`) once the drain's sends are made.
-    ui_errors: crate::ui_action::signals::QueuedSignals<'w>,
+    /// Its refusals and lines, shown at the display (`0x5216f0`) as the call's step returns.
+    ui_errors: ResMut<'w, crate::ui_script::live::UiEvents>,
     raid_map: super::net::CurrentRaidMap<'w>,
+    signals: Option<NonSendMut<'w, crate::ui_script::live::UniqueSignals>>,
 }
 
-/// Drain the Lua party intents into sends, through the command queue, since the lent view reads the group.
-pub(crate) fn drain_party(mut script: crate::ui_script::InTurn, mut deferred: Commands) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let requests = script.take_party_requests();
-    if requests.is_empty() {
-        return;
+/// One party verb's request inside its call, with the lent `World`: its send, its store and its
+/// lines (`0x51ab20`, `0x51a6e0`, `0x51a7a0`, `0x573e10`, `0x52cf00`, `0x526050`, `0x50dc10`).
+pub(crate) fn run_request(world: &mut World, request: PartyRequest) {
+    if let Err(e) = world.run_system_cached_with(apply_party_request, request) {
+        error!("ui_party: a party request did not run: {e}");
     }
-    deferred.queue(move |world: &mut World| {
-        let mut state = bevy::ecs::system::SystemState::<PartyDrain>::new(world);
-        apply_party_requests(state.get_mut(world), requests);
-        state.apply(world);
-        crate::ui_script::live::fire_handler_events(world);
-    });
 }
 
-fn apply_party_requests(p: PartyDrain, requests: Vec<PartyRequest>) {
+fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
     use crate::ui_action::signals::SignalSink;
     let PartyDrain {
         mut group,
@@ -1115,13 +737,24 @@ fn apply_party_requests(p: PartyDrain, requests: Vec<PartyRequest>) {
         mut tutorials,
         mut ui_errors,
         raid_map,
+        mut signals,
     } = p;
     let self_guid = self_q.iter().next().map(|g| g.0);
     let self_name = self_guid.and_then(|g| names.peek(g)).map(str::to_string);
-    for req in requests {
+    #[allow(clippy::never_loop)] // one request; `continue` is its early return
+    for req in [req] {
         // In the sandbox the server holds no group, so the group-changing intents apply to the
         // mirror as its echo would. Invites and accept/decline stay real: a real group ends it.
-        if group.test && test_apply_local(&mut group, &req, self_guid, selection.guid) {
+        if group.test
+            && test_apply_local(
+                &mut group,
+                &mut ui_errors,
+                &mut signals,
+                &req,
+                self_guid,
+                selection.guid,
+            )
+        {
             continue;
         }
         match req {
@@ -1329,6 +962,12 @@ fn apply_party_requests(p: PartyDrain, requests: Vec<PartyRequest>) {
                     extend,
                 });
             }
+            // `0x50dc10`'s store, ahead of its line and its send.
+            PartyRequest::MarkSavedInstance { index, extend } => {
+                if let Some(row) = group.saved_instances.get_mut(index) {
+                    row.extended = extend;
+                }
+            }
             PartyRequest::ReadyCheckStart => {
                 let _ = commands.0.send(ClientCommand::ReadyCheckStart);
             }
@@ -1378,12 +1017,22 @@ fn apply_party_requests(p: PartyDrain, requests: Vec<PartyRequest>) {
 /// server's echo would. False for the intents that stay real (invites, accept and decline).
 fn test_apply_local(
     group: &mut GroupState,
+    ui: &mut crate::ui_script::live::UiEvents,
+    signals: &mut Option<NonSendMut<crate::ui_script::live::UniqueSignals>>,
     req: &PartyRequest,
     self_guid: Option<u64>,
     target_guid: Option<u64>,
 ) -> bool {
     let was_raid = group.group_type == GROUPTYPE_RAID;
     let handled = apply_test_intent(group, req, self_guid, target_guid);
+    match req {
+        PartyRequest::ReadyCheckStart => {
+            let initiator = self_guid.unwrap_or(0);
+            ui.write(move |s| s.ready_check_armed(initiator));
+        }
+        PartyRequest::RequestRaidInfo => ui.fire("UPDATE_INSTANCE_INFO", Vec::new()),
+        _ => {}
+    }
     // The server answers each of these with a fresh `SMSG_GROUP_LIST`, which the reference signals
     // `PARTY_MEMBERS_CHANGED` for whether or not it changed anything. A raid's list also signals
     // `RAID_ROSTER_UPDATE`, and the one that ends a raid for the roster it drops.
@@ -1399,9 +1048,11 @@ fn test_apply_local(
             | PartyRequest::SwapSubgroup { .. }
             | PartyRequest::AssistantLeader { .. }
     ) {
-        group.count_list();
+        if let Some(signals) = signals.as_mut() {
+            signals.unique_signal("PARTY_MEMBERS_CHANGED");
+        }
         if was_raid || group.group_type == GROUPTYPE_RAID {
-            group.count_roster_update();
+            ui.fire("RAID_ROSTER_UPDATE", Vec::new());
         }
     }
     handled
@@ -1535,20 +1186,10 @@ fn apply_test_intent(
             }
             true
         }
-        PartyRequest::ReadyCheckStart => {
-            // The server's echo to the whole group, us included, naming us as the initiator.
-            group.apply_ready_check(ReadyCheckWire::Started {
-                initiator: self_guid.unwrap_or(0),
-            });
-            true
-        }
-        PartyRequest::RequestRaidInfo => {
-            // Answered at once with the seeded list, as the server answers a second ask; the
-            // re-apply counts the answer that fires `UPDATE_INSTANCE_INFO`.
-            let held = std::mem::take(&mut group.saved_instances);
-            group.apply_raid_instance_info(held);
-            true
-        }
+        // The server's echo to the whole group, us included, naming us as the initiator.
+        PartyRequest::ReadyCheckStart => true,
+        // Answered at once with the seeded list, as the server answers a second ask.
+        PartyRequest::RequestRaidInfo => true,
         _ => false,
     }
 }
@@ -1814,53 +1455,9 @@ pub(crate) fn synthetic_raid(
 }
 
 #[cfg(test)]
-mod roster_update_tests;
-
-#[cfg(test)]
 mod tests {
     use super::super::pets::tests::{app, app_with, flag, frame, member, party, stream, ME};
     use super::*;
-
-    /// `MSG_RAID_READY_CHECK_CONFIRM`'s `READY_CHECK_CONFIRM` names each token naming the member
-    /// at the packet's step, read through the `World` it lends (`0x60bb70`), with no unit fixture.
-    #[test]
-    fn a_ready_check_confirm_names_the_members_token_off_the_world() {
-        let mut app = app();
-        app.init_resource::<crate::ui_script::live::UiEvents>()
-            .add_systems(
-                Update,
-                crate::ui_script::live::fire_handler_events.after(feed_party),
-            );
-        super::super::pets::tests::party(&mut app, 2, true);
-        // The feed's first run is the VM's reset, which skips what came before it.
-        frame(&mut app);
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .run(
-                r#"READY = {}
-                   local f = CreateFrame("Frame")
-                   f:RegisterEvent("READY_CHECK_CONFIRM")
-                   f:SetScript("OnEvent", function(_, _, unit, ready)
-                       table.insert(READY, unit .. ":" .. tostring(ready))
-                   end)"#,
-            )
-            .unwrap();
-        {
-            let mut group = app.world_mut().resource_mut::<GroupState>();
-            group.apply_ready_check(ReadyCheckWire::Started { initiator: ME });
-            group.apply_ready_check(ReadyCheckWire::Confirm {
-                guid: member(2),
-                ready: true,
-            });
-        }
-        frame(&mut app);
-        let seen: Vec<String> = app
-            .world()
-            .non_send_resource::<UiScript>()
-            .eval("return READY")
-            .unwrap();
-        assert_eq!(seen, ["party2:true"]);
-    }
 
     /// A member or pet selected by guid alone snapshots as `"target"` off the records: the member
     /// as `partyN`'s unstreamed leg, the pet off its owner's pet block; a stranger has none.
@@ -2353,56 +1950,6 @@ mod tests {
         assert_eq!(changed(&mut solo), 0, "no list, no event");
     }
 
-    #[test]
-    fn the_lists_owed_are_the_count_since_the_last_look() {
-        assert_eq!(members_changed_owed(3, 3, false), 0, "nothing landed");
-        assert_eq!(members_changed_owed(5, 3, false), 2, "one apiece");
-        assert_eq!(
-            members_changed_owed(2, 4, false),
-            2,
-            "the session ended and began again"
-        );
-        assert_eq!(members_changed_owed(0, 4, false), 0);
-        assert_eq!(
-            members_changed_owed(7, 0, true),
-            1,
-            "a fresh VM: the group, once"
-        );
-        assert_eq!(members_changed_owed(0, 0, true), 0);
-    }
-
-    /// The sandbox stands in for the server, whose echo of each group intent is a list.
-    #[test]
-    fn the_sandbox_answers_a_group_intent_with_a_party_members_changed() {
-        let mut app = app();
-        watch_members_changed(&mut app);
-        synthetic_roster(&mut app.world_mut().resource_mut::<GroupState>(), None);
-        assert_eq!(changed(&mut app), 1);
-
-        let (me, mob) = (Some(ME), None);
-        let intents = [
-            PartyRequest::UninviteUnit {
-                unit: "party2".into(),
-                reason: String::new(),
-            },
-            PartyRequest::PromoteToLeader("party1".into()),
-            PartyRequest::LootThreshold(4),
-            PartyRequest::Leave,
-        ];
-        for req in intents {
-            let mut group = app.world_mut().resource_mut::<GroupState>();
-            assert!(test_apply_local(&mut group, &req, me, mob));
-            assert_eq!(changed(&mut app), 1, "{req:?}");
-        }
-        let mut group = app.world_mut().resource_mut::<GroupState>();
-        let mark = PartyRequest::SetRaidTarget {
-            unit: "player".into(),
-            index: 1,
-        };
-        assert!(test_apply_local(&mut group, &mark, me, mob));
-        assert_eq!(changed(&mut app), 0, "a mark is no list");
-    }
-
     /// The stock party frame, loaded whole off the player's own chain: a member out of view logs
     /// off, and the server sends the list again with their status alone moved. The stock frame
     /// repaints on the event that list signals: `UnitFrameManaBar_Update` greys the bar for a
@@ -2448,108 +1995,6 @@ mod tests {
         );
         let errors = app.world().non_send_resource::<UiScript>().errors();
         assert!(errors.is_empty(), "script errors: {errors:?}");
-    }
-
-    #[test]
-    fn a_second_empty_answer_is_still_a_saved_instance_edge() {
-        let mut fed = FedParty::default();
-        assert!(
-            saved_instances_moved(&[], 1, &fed),
-            "the first answer moves it"
-        );
-        fed.saved_answers = 1;
-        assert!(
-            !saved_instances_moved(&[], 1, &fed),
-            "and nothing has happened since"
-        );
-        assert!(
-            saved_instances_moved(&[], 2, &fed),
-            "the SECOND empty answer is an edge too — the button is decided on it, and a diff \
-             over the list alone can never reach it"
-        );
-        let one = [SavedInstanceInfo {
-            name: Some("Molten Core".into()),
-            instance: 1234,
-            reset: 86_400,
-            ..Default::default()
-        }];
-        assert!(saved_instances_moved(&one, 1, &fed));
-    }
-
-    #[test]
-    fn partytest_sandbox_applies_menu_intents_locally() {
-        let mut group = GroupState::default();
-        synthetic_roster(&mut group, None);
-        assert!(group.test, "the synthetic roster arms the sandbox");
-        let (me, mob) = (Some(0x5E1Fu64), Some(0xB0B0u64));
-
-        // Skull on the target, then Cross: one mark per unit.
-        let mark = |i| PartyRequest::SetRaidTarget {
-            unit: "target".into(),
-            index: i,
-        };
-        assert!(test_apply_local(&mut group, &mark(8), me, mob));
-        assert_eq!(group.raid_target_index(0xB0B0), 8);
-        test_apply_local(&mut group, &mark(7), me, mob);
-        assert_eq!(group.raid_target_index(0xB0B0), 7, "the old icon clears");
-        assert_eq!(group.raid_targets[7], 0);
-        test_apply_local(&mut group, &mark(0), me, mob);
-        assert_eq!(group.raid_target_index(0xB0B0), 0, "NONE clears");
-
-        // Promote party1 (Alice), kick party2 (Bob), retune the loot.
-        test_apply_local(
-            &mut group,
-            &PartyRequest::PromoteToLeader("party1".into()),
-            me,
-            None,
-        );
-        assert_eq!(group.leader, 0xF001);
-        test_apply_local(
-            &mut group,
-            &PartyRequest::UninviteUnit {
-                unit: "party2".into(),
-                reason: String::new(),
-            },
-            me,
-            None,
-        );
-        assert!(!group.members.iter().any(|m| m.guid == 0xF002));
-        assert!(!group.stats.contains_key(&0xF002));
-        test_apply_local(
-            &mut group,
-            &PartyRequest::LootMethod {
-                method: "needbeforegreed".into(),
-                master_name: None,
-                threshold: None,
-            },
-            me,
-            None,
-        );
-        test_apply_local(&mut group, &PartyRequest::LootThreshold(4), me, None);
-        assert_eq!(
-            group.loot,
-            Some(GroupLootInfo {
-                method: 4,
-                master: 0,
-                threshold: 4
-            })
-        );
-
-        // Invites stay real; Leave disbands the sandbox; a real list turns the flag off.
-        assert!(!test_apply_local(
-            &mut group,
-            &PartyRequest::InviteUnit {
-                name: "Zed".into(),
-                flags: 0,
-            },
-            me,
-            None
-        ));
-        test_apply_local(&mut group, &PartyRequest::Leave, me, None);
-        assert!(!group.in_group && !group.test);
-        synthetic_roster(&mut group, None);
-        group.apply_list(0, 0, vec![], 0x123, None, None);
-        assert!(!group.test, "the real wire always wins");
     }
 
     #[test]
@@ -2694,193 +2139,5 @@ mod tests {
         group.group_type = 0;
         assert!(raid_row_guids(&group, me).is_empty());
         assert_eq!(raid_guid_at(&group, me, 1), None);
-    }
-
-    #[test]
-    fn the_sandbox_moves_and_swaps_subgroups_locally() {
-        let mut group = GroupState::default();
-        let me = Some(0x5E1Fu64);
-        let mut names = NameCache::default();
-        names.insert_player(0x5E1F, "Kel".into(), None);
-        synthetic_raid(&mut group, &mut names, me);
-        assert!(group.test, "the synthetic raid arms the sandbox");
-        assert_eq!(group.group_type, GROUPTYPE_RAID);
-
-        // Row 2 is the first wire member, and `synthetic_raid` gives it the assistant bit.
-        assert_eq!(test_subgroup_of(&group, me, 2), Some(0));
-        assert!(group.members[0].flags & GROUP_MEMBER_ASSISTANT != 0);
-
-        // Move it to subgroup 8 in Lua, 7 on the wire.
-        assert!(test_apply_local(
-            &mut group,
-            &PartyRequest::SetSubgroup { index: 2, group: 8 },
-            me,
-            None
-        ));
-        assert_eq!(test_subgroup_of(&group, me, 2), Some(7));
-        assert!(
-            group.members[0].flags & GROUP_MEMBER_ASSISTANT != 0,
-            "the assistant bit rides the same byte and must survive the move"
-        );
-
-        // Swap it with row 1, us, whose subgroup lives in `own_flags`.
-        let mine = test_subgroup_of(&group, me, 1).unwrap();
-        assert!(test_apply_local(
-            &mut group,
-            &PartyRequest::SwapSubgroup { index: 1, other: 2 },
-            me,
-            None
-        ));
-        assert_eq!(test_subgroup_of(&group, me, 1), Some(7));
-        assert_eq!(test_subgroup_of(&group, me, 2), Some(mine));
-
-        assert!(test_apply_local(
-            &mut group,
-            &PartyRequest::SetSubgroup { index: 2, group: 9 },
-            me,
-            None
-        ));
-        assert_eq!(
-            test_subgroup_of(&group, me, 2),
-            Some(mine),
-            "9 is not a subgroup"
-        );
-
-        // Echoed to the whole group, our ready check names us as its initiator.
-        assert!(test_apply_local(
-            &mut group,
-            &PartyRequest::ReadyCheckStart,
-            me,
-            None
-        ));
-        assert_eq!(
-            group.ready_checks.last(),
-            Some(&ReadyCheckWire::Started { initiator: 0x5E1F })
-        );
-    }
-
-    /// The sends of the 12340 party verbs (`0x51a6e0`, `0x51a7a0`, `0x573e10`), own name refused.
-    #[test]
-    fn the_party_verbs_send_what_12340_sends() {
-        let mut app = App::new();
-        app.init_resource::<GroupState>()
-            .init_resource::<NameCache>()
-            .init_resource::<Selection>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
-            .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        app.insert_resource(NetCommands(tx));
-        app.world_mut().spawn((Guid(ME), SelfPlayer));
-        app.world_mut()
-            .resource_mut::<NameCache>()
-            .insert_player(ME, "Me".into(), None);
-        let list = ["Alice", "Bob"]
-            .iter()
-            .enumerate()
-            .map(|(i, name)| GroupMemberEntry {
-                name: (*name).into(),
-                guid: member(i as u64 + 1),
-                status: member_status::ONLINE,
-                flags: 0,
-                roles: 0,
-            })
-            .collect();
-        app.world_mut()
-            .resource_mut::<GroupState>()
-            .apply_list(0, 0, list, ME, None, Some(ME));
-        let script = UiScript::new().unwrap();
-        script
-            .run(
-                r#"ERR_INVITE_SELF = "self" Lines = {}
-                   local f = CreateFrame("Frame")
-                   f:RegisterEvent("UI_ERROR_MESSAGE")
-                   f:SetScript("OnEvent", function(_, _, text) Lines[#Lines + 1] = text end)"#,
-            )
-            .unwrap();
-        app.insert_non_send_resource(script);
-        app.add_systems(Update, drain_party);
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .run(
-                "InviteUnit('me') InviteUnit('Carol', 1) UninviteUnit('bob', 'afk') \
-                 UninviteUnit('party1') PromoteToLeader('Bob') PromoteToLeader('Nobody')",
-            )
-            .unwrap();
-        app.update();
-        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
-        assert_eq!(
-            sent,
-            vec![
-                format!(
-                    "{:?}",
-                    ClientCommand::GroupInvite {
-                        name: "Carol".into(),
-                        flags: 2
-                    }
-                ),
-                format!(
-                    "{:?}",
-                    ClientCommand::GroupUninviteGuid {
-                        guid: member(2),
-                        reason: "afk".into()
-                    }
-                ),
-                format!(
-                    "{:?}",
-                    ClientCommand::GroupUninviteGuid {
-                        guid: member(1),
-                        reason: String::new()
-                    }
-                ),
-                format!("{:?}", ClientCommand::GroupSetLeader { guid: member(2) }),
-            ]
-        );
-        let shown = app
-            .world()
-            .non_send_resource::<UiScript>()
-            .eval::<String>("return table.concat(Lines, '|')")
-            .unwrap();
-        assert_eq!(
-            shown, "self",
-            "our own name is refused before the send, shown at the drain (`0x5216f0`)"
-        );
-    }
-
-    /// `0x50b0f0`: the notice fills `TARGET_ICON_SET` with the setter twice, the icon's number and
-    /// the target, `UNKNOWNOBJECT` while the name resolves.
-    #[test]
-    fn a_mark_notice_is_a_target_icons_line() {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut world = World::new();
-        let script = UiScript::new().unwrap();
-        script
-            .run(r#"TARGET_ICON_SET = "[%s|%s] %d on %s" UNKNOWNOBJECT = "Unknown""#)
-            .unwrap();
-        world.insert_non_send_resource(script);
-        world.init_resource::<crate::ui_script::live::UiEvents>();
-        let notice = |icon, target: Option<&str>| super::super::TargetIconNotice {
-            setter: "Aldwyn".into(),
-            icon,
-            target: target.map(str::to_string),
-        };
-        world.insert_resource(super::super::GroupNotices {
-            target_icons: vec![notice(7, Some("Brisca")), notice(0, None)],
-        });
-        world.init_resource::<GroupState>();
-        world.run_system_once(feed_marks).unwrap();
-        assert_eq!(
-            world
-                .resource::<crate::ui_script::live::UiEvents>()
-                .chat_texts(),
-            [
-                "[Aldwyn|Aldwyn] 8 on Brisca",
-                "[Aldwyn|Aldwyn] 1 on Unknown"
-            ]
-        );
-        assert!(world
-            .resource::<super::super::GroupNotices>()
-            .target_icons
-            .is_empty());
     }
 }

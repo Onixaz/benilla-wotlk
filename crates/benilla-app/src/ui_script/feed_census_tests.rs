@@ -34,8 +34,6 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_movie::feed_movie",
     "benilla_app::ui_net::feed_net_stats",
     "benilla_app::ui_notices::feed_notices",
-    "benilla_app::ui_party::difficulty::feed_menu_gates",
-    "benilla_app::ui_party::feed::feed_marks",
     "benilla_app::ui_party::feed::feed_party",
     // The `"pet"` token's per-field fan-out, the units' (#1289).
     "benilla_app::ui_pet::unit::feed_pet_unit",

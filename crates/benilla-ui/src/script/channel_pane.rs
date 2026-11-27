@@ -243,8 +243,8 @@ struct Group {
 
 fn group(model: &Model) -> Group {
     // The party's first member (`0xbd1948`) and the raid count (`0xbeb608`).
-    let party = model.party.members.first().is_some_and(|m| m.guid != 0);
-    let raid = !model.party.raid.is_empty();
+    let party = model.party().members.first().is_some_and(|m| m.guid != 0);
+    let raid = !model.party().raid.is_empty();
     if raid
         && model
             .instance_type
@@ -274,8 +274,8 @@ fn rebuild(model: &Model, pane: &mut ChannelPane, slots: &[Option<ChannelSlotInf
 /// The list's entries alone, which read no unit.
 fn rebuild_list(model: &Model, pane: &mut ChannelPane, slots: &[Option<ChannelSlotInfo>]) {
     let g = group(model);
-    let party_count = model.party.members.len() as u32 + 1;
-    let raid_count = model.party.raid.len() as u32;
+    let party_count = model.party().members.len() as u32 + 1;
+    let raid_count = model.party().raid.len() as u32;
     let collapsed = pane.collapsed;
     let mut entries = vec![Entry {
         count: u32::from(g.party) + u32::from(g.raid) + u32::from(g.battleground),
@@ -380,10 +380,10 @@ fn build_party(model: &Model, pane: &mut ChannelPane) -> u32 {
         return 0;
     }
     pane.roster.clear();
-    if !model.party.members.first().is_some_and(|m| m.guid != 0) {
+    if !model.party().members.first().is_some_and(|m| m.guid != 0) {
         return 0;
     }
-    let leader = model.party.leader_guid;
+    let leader = model.party().leader_guid;
     let flags = |guid: u64| if guid == leader { 0x15 } else { 0x14 };
     let mut roster = vec![Member {
         guid: own,
@@ -391,7 +391,7 @@ fn build_party(model: &Model, pane: &mut ChannelPane) -> u32 {
     }];
     roster.extend(
         model
-            .party
+            .party()
             .members
             .iter()
             .filter(|m| m.guid != 0)
@@ -416,12 +416,12 @@ fn build_raid(model: &Model, pane: &mut ChannelPane) -> u32 {
         return 0;
     }
     pane.roster.clear();
-    if model.party.raid.is_empty() {
+    if model.party().raid.is_empty() {
         return 0;
     }
     let mut own_flags = None;
     let mut roster: Vec<Member> = model
-        .party
+        .party()
         .raid
         .iter()
         .map(|m| {
