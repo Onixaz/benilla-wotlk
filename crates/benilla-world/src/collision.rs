@@ -491,6 +491,9 @@ pub fn refit_changed_collider_aabbs<F: bevy::ecs::query::QueryFilter + 'static>(
             moved.push((*key, obvhs::aabb::Aabb::from(enlarged.get())));
         }
     }
+    if moved.is_empty() {
+        return;
+    }
     for tree_type in ColliderTreeType::ALL {
         let tree = trees.tree_for_type_mut(tree_type);
         tree.bvh.init_primitives_to_nodes_if_uninit();

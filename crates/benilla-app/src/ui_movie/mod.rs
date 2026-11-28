@@ -117,17 +117,19 @@ fn feed_movie(world: &mut World) {
     else {
         return;
     };
-    let in_world = world
-        .query_filtered::<(), With<SelfPlayer>>()
-        .iter(world)
-        .next()
-        .is_some();
-    let owed = {
+    let owed = if world.resource::<MoviePlaying>().owed {
+        let in_world = world
+            .query_filtered::<(), With<SelfPlayer>>()
+            .iter(world)
+            .next()
+            .is_some();
         let mut playing = world.resource_mut::<MoviePlaying>();
         (playing.owed && in_world).then(|| {
             playing.owed = false;
             playing.movie.clone()
         })
+    } else {
+        None
     };
     if let Some(Some((name, volume))) = owed {
         crate::ui_script::safe_world::lend_to(world, &mut script, |s| {

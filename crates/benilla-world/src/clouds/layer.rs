@@ -181,13 +181,16 @@ pub(super) fn apply_cloud_visibility(
     mut dome: Query<&mut Visibility, With<CloudDome>>,
 ) {
     if let Ok(mut vis) = dome.single_mut() {
-        *vis =
+        let want =
             if debug.lighting.disable_sky_dome || skybox.replaces_celestial() || underwater.0.any()
             {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
             };
+        if *vis != want {
+            *vis = want;
+        }
     }
 }
 
@@ -211,10 +214,14 @@ pub(super) fn follow_cloud_dome(
         Projection::Perspective(p) => p.far,
         _ => 3000.0,
     };
-    tf.translation = cam_gt.translation();
-    tf.rotation = Quat::IDENTITY;
-    tf.scale = Vec3::splat(far * 0.87);
-    *gt = GlobalTransform::from(*tf);
+    let eye = cam_gt.translation();
+    let scale = Vec3::splat(far * 0.87);
+    if tf.translation != eye || tf.rotation != Quat::IDENTITY || tf.scale != scale {
+        tf.translation = eye;
+        tf.rotation = Quat::IDENTITY;
+        tf.scale = scale;
+        *gt = GlobalTransform::from(*tf);
+    }
 }
 
 #[cfg(test)]

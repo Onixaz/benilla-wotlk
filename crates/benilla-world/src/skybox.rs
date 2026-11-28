@@ -841,8 +841,12 @@ fn follow_camera(
     let Some(cam_gt) = cam.iter().next() else {
         return;
     };
+    let eye = cam_gt.translation();
     for (mut tf, mut gt) in &mut parts {
-        tf.translation = cam_gt.translation();
+        if tf.translation == eye && tf.rotation == Quat::IDENTITY && tf.scale == Vec3::ONE {
+            continue;
+        }
+        tf.translation = eye;
         tf.rotation = Quat::IDENTITY;
         tf.scale = Vec3::ONE;
         // Propagation already ran this frame: the direct global write is what renders.
