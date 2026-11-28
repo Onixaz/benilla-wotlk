@@ -120,8 +120,9 @@ pub struct PartyState {
     /// The real group's leader, which `IsRealPartyLeader` and `IsRealRaidLeader` compare with the
     /// player (`0x52cd30`, `0x573ab0`); 0 before any group.
     pub real_leader_guid: u64,
-    /// The master looter's guid, 0 unless the method is master loot: `GetRaidRosterInfo`'s eleventh
-    /// return.
+    /// The stored master looter's guid (`[0xbd1970]`), whatever the method: `GetLootMethod` reads
+    /// it ungated (`0x52cde0`), `GetRaidRosterInfo`'s eleventh return under master loot alone
+    /// (`0x573929`).
     pub loot_master_guid: u64,
     /// The party slots' assignment bits, as [`RaidMemberInfo::assignments`].
     pub member_assignments: [u8; 4],
@@ -206,16 +207,17 @@ impl super::UiScript {
         self.model_mut().fixture_party = state;
     }
 
-    /// The roster update's ready-check leg (`0x574880`), run after a group list's writes with the
-    /// party slots it lost and whether its leader is the one it found: no raid roster, no party
-    /// slot 1 or another leader ends the check, preempted, whatever it held (`0x574889`-`0x5748be`,
+    /// The roster update's ready-check leg (`0x574880`), run by the raid rebuild (`0x57568f`) with
+    /// the rows it removed and the old roster's leader, and by the group list (`0x6d920f`) with the
+    /// party slots it lost and the old party leader: no raid roster, no party slot 1 or a leader
+    /// other than `old_leader` ends the check, preempted, whatever it held (`0x574889`-`0x5748be`,
     /// so a party's list always ends it, as in 12340); in a raid, an officer's running check that
     /// lost members closes once nobody online is pending (`0x5748da`-`0x57492d`).
-    pub fn ready_check_roster_update(&mut self, removed: u32, leader_kept: bool) {
+    pub fn ready_check_roster_update(&mut self, removed: u32, old_leader: u64) {
         let lua = &self.lua().clone();
         let party = self.model_ref().party().into_owned();
         let slot_one = party.members.first().is_some_and(|m| m.guid != 0);
-        if party.raid.is_empty() || !slot_one || !leader_kept {
+        if party.raid.is_empty() || !slot_one || party.leader_guid != old_leader {
             {
                 let mut model = self.model_mut();
                 model.ready_check.deadline = None;
@@ -433,11 +435,8 @@ impl super::UiScript {
 /// both compare the cached leader guid with the player's own and read no raid flag, so
 /// `IsRaidLeader()` is true for a party leader.
 fn leads_the_group(model: &Model) -> bool {
-    // Stand-in for that compare: `leader_index` is `0` when we lead but also when ungrouped, where
-    // the reference's zero leader guid matches nobody, hence the empty-roster guard. In a raid both
-    // cover only our subgroup: a leader elsewhere also reads `0`, and a leader alone in theirs has
-    // no `members`, so there it can differ from the guid compare.
-    !model.party().members.is_empty() && model.party().leader_index == 0
+    // The nonzero leader guid against ours (`0x52ccd4`, `0x573a68`), whatever subgroup it is in.
+    leads(&model.party())
 }
 
 /// `GetRaidRosterInfo`'s fourteen values for one row, or the miss tuple for `None`: out of range,
@@ -566,7 +565,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .and_then(|i| party.raid.get(i))
                     .filter(|m| !m.name.is_empty())
                     .cloned();
-                (row, party.loot_master_guid)
+                // The master looter only under master loot (`0x573929`).
+                let master = if party.loot_method == "master" {
+                    party.loot_master_guid
+                } else {
+                    0
+                };
+                (row, master)
             };
             raid_roster_info(lua, row, loot_master)
         })?,
@@ -1427,6 +1432,7 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         let mut party = two_member_party();
         party.leader_index = 0; // the player leads
+        party.leader_guid = party.own_guid;
         s.set_party(party);
         assert_eq!(s.eval::<i64>("return IsPartyLeader()").unwrap(), 1);
     }
@@ -1637,6 +1643,7 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         let mut party = two_member_party();
         party.leader_index = 0; // we lead a party, with no raid roster
+        party.leader_guid = party.own_guid;
         s.set_party(party);
         assert!(
             s.eval::<i64>("return GetNumRaidMembers()").unwrap() == 0,
@@ -2106,11 +2113,18 @@ mod tests {
             .unwrap());
         assert_eq!(
             s.take_party_requests(),
-            vec![PartyRequest::SavedInstanceExtend {
-                map: 533,
-                difficulty: 1,
-                extend: true
-            }]
+            vec![
+                // The flag's write to the lockout, then the send (`0x50dc10`).
+                PartyRequest::MarkSavedInstance {
+                    index: 0,
+                    extend: true
+                },
+                PartyRequest::SavedInstanceExtend {
+                    map: 533,
+                    difficulty: 1,
+                    extend: true
+                }
+            ]
         );
         let err = s
             .run("SetSavedInstanceExtend(1, 1)")
@@ -2131,6 +2145,8 @@ mod tests {
         state.raid[1].roles = 0x2 | 0x8;
         state.raid[2].assignments = super::ASSIGNMENT_MAIN_ASSIST;
         state.loot_master_guid = state.raid[2].guid;
+        // The eleventh return reads the looter under master loot alone (`0x573929`).
+        state.loot_method = "master".into();
         s.set_party(state);
         assert_eq!(s.arity("GetRaidRosterInfo(2)").unwrap(), 14);
         assert!(s
@@ -2450,6 +2466,8 @@ mod tests {
         added(&mut s, |s| s.ready_check_armed(0x5E1F));
         party.leader_guid = 0xA11CE;
         s.set_party(party);
+        // The list's party leg with the leader it found before (`0x6d920f`).
+        s.ready_check_roster_update(0, 0x5E1F);
         assert_eq!(log(&s), ["READY_CHECK_FINISHED,true,nil"]);
         assert_eq!(status(&s, "party1"), None);
     }

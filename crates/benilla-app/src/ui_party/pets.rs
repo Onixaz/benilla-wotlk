@@ -45,14 +45,6 @@ impl std::ops::Deref for Names<'_> {
     }
 }
 
-impl Names<'_> {
-    /// A player's name, `None` while asked of the server.
-    pub(super) fn player(&self, guid: u64) -> Option<Option<&str>> {
-        self.cache
-            .answer(crate::names::NameKey::Player(guid), guid, &self.commands)
-    }
-}
-
 /// What the pets' snapshots read: the object manager, the name cache and the creature-type
 /// resolver's sources.
 pub(super) struct Lookup<'a, 'w, 's, 'q> {
@@ -329,8 +321,22 @@ pub(in crate::ui_party) mod tests {
             )
             .unwrap();
         app.insert_non_send_resource(script);
-        app.add_systems(Update, super::super::feed::feed_party);
+        app.add_systems(Update, party_units);
         app
+    }
+
+    type PartyUnitsState<'w, 's> = (
+        crate::ui_script::InTurn<'w>,
+        super::super::feed::PartyUnits<'w, 's>,
+    );
+
+    /// The group's tokens alone, as `ui_unit::feed_units` runs them.
+    fn party_units(world: &mut World, state: &mut bevy::ecs::system::SystemState<PartyUnitsState>) {
+        let (mut script, mut units) = state.get_mut(world);
+        if let Some(mut script) = script.turn() {
+            super::super::feed::feed_party_units(&mut script, &mut units);
+        }
+        state.apply(world);
     }
 
     pub(in crate::ui_party) fn app() -> App {
@@ -431,28 +437,27 @@ pub(in crate::ui_party) mod tests {
             .collect()
     }
 
+    /// What the VM answers at a call, with the `World` lent as a verb reads it.
+    fn eval<T: mlua::FromLua>(app: &mut App, code: &str) -> T {
+        crate::ui_script::safe_world::lend(app.world_mut(), |s| {
+            s.eval(&format!("return {code}")).unwrap()
+        })
+        .expect("a VM")
+    }
+
     /// A number the VM answers, for the getters.
     fn num(app: &mut App, code: &str) -> f64 {
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .eval(&format!("return {code}"))
-            .unwrap()
+        eval(app, code)
     }
 
     /// A string or nil the VM answers.
     fn text(app: &mut App, code: &str) -> Option<String> {
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .eval(&format!("return {code}"))
-            .unwrap()
+        eval(app, code)
     }
 
     /// A predicate answers the number 1 or nil, never a boolean.
     pub(in crate::ui_party) fn flag(app: &mut App, code: &str) -> Option<f64> {
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .eval(&format!("return {code}"))
-            .unwrap()
+        eval(app, code)
     }
 
     /// A pet the object manager holds is a live unit: `UnitExists` and `UnitIsVisible` answer 1,

@@ -8,7 +8,7 @@ use benilla_protocol::messages::{
 };
 #[cfg(test)]
 use benilla_ui::script::UiScript;
-use benilla_ui::script::{PartyRequest, RaidMemberInfo, ScriptValue, UnitState};
+use benilla_ui::script::{PartyRequest, RaidMemberInfo, UnitState};
 use bevy::prelude::*;
 
 use crate::creature_type::CreatureTypeSources;
@@ -28,9 +28,6 @@ use super::GroupState;
 #[derive(Default)]
 pub(super) struct FedParty {
     units: [Option<UnitState>; 4],
-    /// Each party slot's (member guid, object streamed) pair, the `PARTY_MEMBER_ENABLE`/`DISABLE`
-    /// edge; with the guid in it a new occupant is a roster edge, not an activation.
-    presence: [(u64, bool); 4],
     /// The gate's counters: the name cache's landed generation (other feeds' per-frame resolves
     /// defeat its `is_changed`) and the area under us.
     names_generation: gate::Watch,
@@ -72,53 +69,66 @@ pub(crate) const GROUPTYPE_RAID: u8 = 1;
 /// The subgroup bits (0-2) of a member's flags byte; `0x80` is the assistant bit.
 pub(crate) const GROUP_MEMBER_SUBGROUP: u8 = 0x07;
 
-/// Push the roster and the party unit snapshots into the VM and fire the party events on their
-/// edges. A member's unit state is their live descriptor when streamed, else their roster record.
-#[allow(clippy::type_complexity)] // a Bevy system's full input set
-pub(super) fn feed_party(
+/// What the party and raid unit tokens read: the group, the members' and their pets' objects, and
+/// the selection colour's inputs.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct PartyUnits<'w, 's> {
     // `ChrClasses.dbc` field 16, `UnitHasRelicSlot`'s input, and the form table the creature type
     // reads.
-    tables: crate::ui_unit::SnapshotTables,
-    mut script: crate::ui_script::InTurn,
-    group: Res<GroupState>,
-    index: Res<GuidIndex>,
-    stores: Query<&ObjectStore>,
-    changed_stores: Query<(), Changed<ObjectStore>>,
-    mut removed_stores: RemovedComponents<ObjectStore>,
-    mut edges: MessageReader<FieldChanged>,
-    self_q: Query<(Entity, &Guid, &ObjectStore), With<SelfPlayer>>,
-    factions: Option<Res<crate::target::Factions>>,
-    names: pets::Names,
-    areas: Option<Res<crate::area::AreaTableRes>>,
+    tables: crate::ui_unit::SnapshotTables<'w>,
+    group: Res<'w, GroupState>,
+    index: Res<'w, GuidIndex>,
+    stores: Query<'w, 's, &'static ObjectStore>,
+    changed_stores: Query<'w, 's, (), Changed<ObjectStore>>,
+    removed_stores: RemovedComponents<'w, 's, ObjectStore>,
+    edges: MessageReader<'w, 's, FieldChanged>,
+    self_q: Query<'w, 's, (Entity, &'static Guid, &'static ObjectStore), With<SelfPlayer>>,
+    factions: Option<Res<'w, crate::target::Factions>>,
+    names: pets::Names<'w>,
+    areas: Option<Res<'w, crate::area::AreaTableRes>>,
     // The area under us, through the accessor `crate::area` uses: `terrain_stream::CurrentArea`
     // would cross the world-API wall (`tests/world_api_wall.rs`).
-    here: benilla_world::world_point::WorldPoint,
+    here: benilla_world::world_point::WorldPoint<'w, 's>,
     // The selection colour's reputation leg and arena test, beside the map tables.
-    (map_catalog, reputations, arena): (
-        Option<Res<benilla_assets::MapCatalogRes>>,
-        Option<Res<crate::net::Reputations>>,
-        crate::ui_arena::ArenaInstance,
-    ),
-    mut fed: Local<crate::ui_script::VmMemo<FedParty>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let (fed, vm_reset) = fed.get_reset(&script);
-    let edges = FieldEdges::collect(&mut edges);
-    // The initiator's 30 s timer ahead of the gate: it runs on the frame clock, which the gate
-    // does not watch, and its close adds its line through the chat add (`0x5735bc`, `0x573602`).
-    if script.ready_check_due() {
-        script.lent(|s| s.ready_check_tick());
-    }
+    map_catalog: Option<Res<'w, benilla_assets::MapCatalogRes>>,
+    reputations: Option<Res<'w, crate::net::Reputations>>,
+    arena: crate::ui_arena::ArenaInstance<'w>,
+    fed: Local<'s, crate::ui_script::VmMemo<FedParty>>,
+}
+
+/// The `party1..4`, `partypet1..4`, `raid1..40` and `raidpet1..40` unit tokens, the units' fan-out
+/// (#1289) run inside `ui_unit::feed_units`: a member's unit state is their live descriptor when
+/// streamed, else their roster record.
+pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut PartyUnits) {
+    let PartyUnits {
+        tables,
+        group,
+        index,
+        stores,
+        changed_stores,
+        removed_stores,
+        edges,
+        self_q,
+        factions,
+        names,
+        areas,
+        here,
+        map_catalog,
+        reputations,
+        arena,
+        fed,
+    } = p;
+    let group_changed = group.is_changed();
+    let index_changed = index.is_changed();
+    let (group, index) = (&**group, &**index);
+    let (fed, vm_reset) = fed.get_reset(script);
+    let edges = FieldEdges::collect(edges);
     let chr = tables.classes();
-    let types = tables.types(&names);
+    let types = tables.types(names);
     // The gate also opens on a despawn, which `Changed` misses. Solo, it almost always stays shut.
     let names_moved = fed.names_generation.moved(names.generation());
     let area_moved = fed.area.moved(here.area().map_or(u64::MAX, u64::from));
-    let group_changed = group.is_changed();
-    let index_changed = index.is_changed();
-    let look = pets::Lookup::new(&index, &stores, &names, types);
+    let look = pets::Lookup::new(index, stores, names, types);
     // Only the stores the merged view reads: a crowd's other stores change every frame. The
     // members' pets are the group's too, `partypetN` and `raidpetN` reading their descriptors.
     let stores_changed = self_q
@@ -133,9 +143,9 @@ pub(super) fn feed_party(
         })
         || pets::store_changed(
             &look,
-            &group,
+            group,
             self_q.iter().next().map(|(_, g, store)| (g.0, store)),
-            &changed_stores,
+            changed_stores,
         );
     let stores_removed = !removed_stores.is_empty();
     let factions_changed = factions.as_ref().is_some_and(|r| r.is_changed());
@@ -211,7 +221,7 @@ pub(super) fn feed_party(
                 m,
                 group.stats.get(&m.guid),
                 index.0.get(&m.guid).and_then(|e| stores.get(*e).ok()),
-                &group,
+                group,
                 own_group.clone(),
                 chr,
                 types,
@@ -224,34 +234,9 @@ pub(super) fn feed_party(
             let unit = snap.clone();
             script.after_raises(move |s| s.set_unit(token, unit));
             if let Some(cur) = &snap {
-                crate::ui_unit::fire_transitions(
-                    &mut script,
-                    token,
-                    fed.units[i].as_ref(),
-                    cur,
-                    &edges,
-                );
+                crate::ui_unit::fire_transitions(script, token, fed.units[i].as_ref(), cur, &edges);
             }
             fed.units[i] = snap;
-        }
-        // ── PARTY_MEMBER_ENABLE / PARTY_MEMBER_DISABLE ──────────────────────
-        //
-        // Fired as a slot's object enters or leaves the object manager, with the 1-based slot as a
-        // string. Stock FrameXML ignores them (`PartyMemberFrame.lua:145` is commented out).
-        let presence = member.map_or((0, false), |m| (m.guid, index.0.contains_key(&m.guid)));
-        if fed.presence[i] != presence {
-            gate.audit("feed_party", "a party-slot presence edge");
-            // Only the same member's object crossing is an activation, and not on the first look
-            // after a VM reset, which would announce an arrival that never happened.
-            if !vm_reset && presence.0 != 0 && fed.presence[i].0 == presence.0 {
-                let event = if presence.1 {
-                    "PARTY_MEMBER_ENABLE"
-                } else {
-                    "PARTY_MEMBER_DISABLE"
-                };
-                script.fire_event(event, vec![ScriptValue::Str((i + 1).to_string())]);
-            }
-            fed.presence[i] = presence;
         }
     }
 
@@ -261,10 +246,10 @@ pub(super) fn feed_party(
     // the roster event whose handler asks `UnitExists("partypetN")` (`PartyMemberFrame.lua:73`).
     for (i, token) in PARTY_PET_TOKENS.iter().enumerate() {
         let owner = slots.get(i).map_or(0, |m| m.guid);
-        let mut now = pets::member_pet(&look, &group, owner, look.store(owner), Roster::Party);
+        let mut now = pets::member_pet(&look, group, owner, look.store(owner), Roster::Party);
         now.paint(&selection_color);
         pets::feed_token(
-            &mut script,
+            script,
             &gate,
             &edges,
             &mut fed.pets.party[i],
@@ -279,7 +264,7 @@ pub(super) fn feed_party(
     //
     // Token N is `GetRaidRosterInfo` row N, both in `raid_row_guids`' order. Our own row comes off
     // our descriptor: the wire list never contains us.
-    let raid_guids = raid_row_guids(&group, self_guid);
+    let raid_guids = raid_row_guids(group, self_guid);
     fed.raid_units.resize(RAID_TOKENS.len(), None);
     for (i, token) in RAID_TOKENS.iter().enumerate() {
         let snap = raid_guids.get(i).and_then(|guid| {
@@ -301,7 +286,7 @@ pub(super) fn feed_party(
                     m,
                     group.stats.get(guid),
                     index.0.get(guid).and_then(|e| stores.get(*e).ok()),
-                    &group,
+                    group,
                     own_group.clone(),
                     chr,
                     types,
@@ -316,7 +301,7 @@ pub(super) fn feed_party(
             script.after_raises(move |s| s.set_unit(token, unit));
             if let Some(cur) = &snap {
                 crate::ui_unit::fire_transitions(
-                    &mut script,
+                    script,
                     token,
                     fed.raid_units[i].as_ref(),
                     cur,
@@ -341,10 +326,10 @@ pub(super) fn feed_party(
         } else {
             look.store(owner)
         };
-        let mut now = pets::member_pet(&look, &group, owner, held, Roster::Raid);
+        let mut now = pets::member_pet(&look, group, owner, held, Roster::Raid);
         now.paint(&selection_color);
         pets::feed_token(
-            &mut script,
+            script,
             &gate,
             &edges,
             &mut fed.pets.raid[i],
@@ -716,6 +701,30 @@ pub(crate) struct PartyDrain<'w, 's> {
     ui_errors: ResMut<'w, crate::ui_script::live::UiEvents>,
     raid_map: super::net::CurrentRaidMap<'w>,
     signals: Option<NonSendMut<'w, crate::ui_script::live::UniqueSignals>>,
+    /// What `SetRaidTarget`'s refusals read off the marked unit (`0x574c0d`, `0x574c5b`).
+    marked: MarkedUnit<'w, 's>,
+}
+
+/// The objects and faction table `SetRaidTarget` reads.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct MarkedUnit<'w, 's> {
+    index: Option<Res<'w, GuidIndex>>,
+    stores: Query<'w, 's, &'static ObjectStore>,
+    me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    factions: Option<Res<'w, crate::target::Factions>>,
+}
+
+impl MarkedUnit<'_, '_> {
+    fn store(&self, guid: u64) -> Option<&ObjectStore> {
+        let &e = self.index.as_deref()?.0.get(&guid)?;
+        self.stores.get(e).ok()
+    }
+}
+
+/// The board walk (`0x5728c0`): the first icon holding `guid`, 8 for none; no zero guard, so 0
+/// matches the first unset icon.
+fn board_index(board: &[u64; 8], guid: u64) -> usize {
+    board.iter().position(|&g| g == guid).unwrap_or(8)
 }
 
 /// One party verb's request inside its call, with the lent `World`: its send, its store and its
@@ -738,6 +747,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
         mut ui_errors,
         raid_map,
         mut signals,
+        marked,
     } = p;
     let self_guid = self_q.iter().next().map(|g| g.0);
     let self_name = self_guid.and_then(|g| names.peek(g)).map(str::to_string);
@@ -860,31 +870,65 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                     threshold,
                 });
             }
+            // `SetRaidTarget` (`0x574a90`): icon `index` on the token's unit, 0 or past 8 clears
+            // the unit's own icon.
             PartyRequest::SetRaidTarget { unit, index } => {
-                // Us, the selection or a roster slot; an unresolvable token is a no-op.
-                let guid = match unit.as_str() {
-                    "player" => self_q.iter().next().map(|g| g.0),
-                    "target" => selection.guid,
-                    t => member_for_token(&group, t).map(|m| m.guid),
-                };
-                let Some(guid) = guid else { continue };
-                // Lua marks 1..8 are wire icons 0..7. Setting sends (mark - 1, guid) and the
-                // server clears the unit's old icon (`Group::SetTargetIcon`); clearing re-sends
-                // the unit's current icon with guid 0, since the wire has no clear by unit.
-                if index >= 1 {
-                    let _ = commands.0.send(ClientCommand::SetRaidTarget {
-                        icon: index - 1,
-                        guid,
-                    });
+                let target = selection.guid;
+                let mut guid =
+                    unit_guid(&group, self_guid, target, self_name.as_deref(), &unit).unwrap_or(0);
+                let mut icon = usize::from(index).wrapping_sub(1) & 0xff;
+                if icon < 8 {
+                    // A unit outside the group must be held and, a player, one we cooperate with
+                    // (`0x574bc9`-`0x574c6d`).
+                    let member =
+                        group.in_party_or_raid(self_guid, guid) || group.is_member_or_pet(guid);
+                    if guid != 0 && !member {
+                        let Some(store) = marked.store(guid) else {
+                            ui_errors.line(crate::ui_action::UiError::key("ERR_GENERIC_NO_TARGET"));
+                            continue;
+                        };
+                        let own = marked.me.iter().next();
+                        let player = store.0.object_type()
+                            == Some(benilla_protocol::messages::ObjectType::Player);
+                        if own.is_some()
+                            && Some(guid) != self_guid
+                            && player
+                            && !crate::target::ring::can_cooperate_with_player(
+                                marked.factions.as_deref(),
+                                Some(store),
+                                own,
+                            )
+                        {
+                            ui_errors
+                                .line(crate::ui_action::UiError::key("ERR_INVALID_RAID_TARGET"));
+                            continue;
+                        }
+                    }
                 } else {
-                    let current = group.raid_target_index(guid);
-                    if current >= 1 {
-                        let _ = commands.0.send(ClientCommand::SetRaidTarget {
-                            icon: current - 1,
-                            guid: 0,
-                        });
+                    // The clear: the unit's own icon, with no unit (`0x574b41`-`0x574b54`).
+                    icon = board_index(&group.raid_targets, guid);
+                    guid = 0;
+                    if icon >= 8 {
+                        continue;
                     }
                 }
+                // Grouped, the request alone (`0x574b5a`, `0x574c7e`).
+                if group.in_raid() || group.in_party() {
+                    let _ = commands.0.send(ClientCommand::SetRaidTarget {
+                        icon: icon as u8,
+                        guid,
+                    });
+                    continue;
+                }
+                // Solo, the board in place, then `RAID_TARGET_UPDATE` (`0x574b7b`-`0x574bb8`).
+                let old = board_index(&group.raid_targets, guid);
+                if old == icon || old < 8 {
+                    group.apply_raid_target(old as u8, 0);
+                }
+                if old != icon {
+                    group.apply_raid_target(icon as u8, guid);
+                }
+                ui_errors.fire("RAID_TARGET_UPDATE", Vec::new());
             }
             PartyRequest::LootThreshold(threshold) => {
                 let (method, master) = group
@@ -1786,30 +1830,6 @@ mod tests {
         );
     }
 
-    /// A frame that counts the `PARTY_MEMBERS_CHANGED`s the VM is told of; [`changed`] takes them.
-    fn watch_members_changed(app: &mut App) {
-        let script = app.world_mut().non_send_resource_mut::<UiScript>();
-        script
-            .run(
-                r#"
-                CHANGED = 0
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("PARTY_MEMBERS_CHANGED")
-                f:SetScript("OnEvent", function() CHANGED = CHANGED + 1 end)
-                "#,
-            )
-            .unwrap();
-    }
-
-    /// Run a frame and count the `PARTY_MEMBERS_CHANGED`s it fired.
-    fn changed(app: &mut App) -> u32 {
-        frame(app);
-        let script = app.world_mut().non_send_resource_mut::<UiScript>();
-        let fired: f64 = script.eval("return CHANGED").unwrap();
-        script.run("CHANGED = 0").unwrap();
-        fired as u32
-    }
-
     /// `SMSG_GROUP_LIST` as the server re-sends it: party members `1..` with their status byte,
     /// under `leader` and `loot`, and nothing else told to the client.
     fn resend(app: &mut App, statuses: &[u8], leader: u64, loot: Option<GroupLootInfo>) {
@@ -1831,124 +1851,6 @@ mod tests {
 
     const ON: u8 = member_status::ONLINE;
     const OFF: u8 = member_status::OFFLINE;
-
-    /// The reported shape: a member out of view logs off, and the server sends the list again with
-    /// their status alone moved. The reference signals after every list, so the party frame rereads
-    /// them.
-    #[test]
-    fn a_list_that_moves_only_a_members_status_fires_party_members_changed() {
-        let mut app = app();
-        watch_members_changed(&mut app);
-        party(&mut app, 2, true);
-        assert_eq!(changed(&mut app), 1, "the first look answers the list");
-        assert_eq!(changed(&mut app), 0, "a steady frame is silent");
-
-        resend(&mut app, &[OFF, ON], ME, None);
-        assert_eq!(changed(&mut app), 1, "member 1 went offline");
-        resend(&mut app, &[OFF, ON | member_status::AFK], ME, None);
-        assert_eq!(changed(&mut app), 1, "member 2 went away");
-        assert_eq!(changed(&mut app), 0);
-    }
-
-    /// The leader and the loot method ride the same list, and neither moves a guid.
-    #[test]
-    fn a_list_that_moves_only_the_leader_or_the_loot_method_fires_party_members_changed() {
-        let mut app = app();
-        watch_members_changed(&mut app);
-        party(&mut app, 2, true);
-        changed(&mut app);
-
-        resend(&mut app, &[ON, ON], member(1), None);
-        assert_eq!(changed(&mut app), 1, "a new leader");
-        let master = GroupLootInfo {
-            method: 2,
-            master: member(1),
-            threshold: 3,
-        };
-        resend(&mut app, &[ON, ON], member(1), Some(master));
-        assert_eq!(changed(&mut app), 1, "a new loot method");
-        let raised = GroupLootInfo {
-            threshold: 4,
-            ..master
-        };
-        resend(&mut app, &[ON, ON], member(1), Some(raised));
-        assert_eq!(changed(&mut app), 1, "a new threshold");
-    }
-
-    /// The handler has no compare against the roster it holds: a list that says what the last one
-    /// said is signalled all the same.
-    #[test]
-    fn an_identical_list_fires_party_members_changed_again() {
-        let mut app = app();
-        watch_members_changed(&mut app);
-        party(&mut app, 2, true);
-        changed(&mut app);
-
-        resend(&mut app, &[ON, ON], ME, None);
-        assert_eq!(changed(&mut app), 1);
-        resend(&mut app, &[ON, ON], ME, None);
-        assert_eq!(changed(&mut app), 1);
-    }
-
-    /// Each packet signals, so the lists one drain applies fire once apiece, after the snapshots
-    /// the last of them left.
-    #[test]
-    fn each_list_of_one_drain_fires_its_own_party_members_changed() {
-        let mut app = app();
-        watch_members_changed(&mut app);
-        party(&mut app, 2, true);
-        changed(&mut app);
-
-        resend(&mut app, &[OFF, ON], ME, None);
-        resend(&mut app, &[OFF, OFF], ME, None);
-        resend(&mut app, &[ON, ON], ME, None);
-        assert_eq!(changed(&mut app), 3);
-        assert_eq!(flag(&mut app, "UnitIsConnected('party1')"), Some(1.0));
-    }
-
-    /// An empty list jumps straight to the signal, the all-zero "you left" list and a solo leader's
-    /// alike, and a second one to a group already empty is not skipped.
-    #[test]
-    fn an_empty_list_fires_party_members_changed() {
-        let mut app = app();
-        watch_members_changed(&mut app);
-        party(&mut app, 1, true);
-        changed(&mut app);
-
-        app.world_mut()
-            .resource_mut::<GroupState>()
-            .apply_list(0, 0, vec![], 0, None, Some(ME));
-        assert_eq!(changed(&mut app), 1, "the leave list");
-        app.world_mut()
-            .resource_mut::<GroupState>()
-            .apply_list(0, 0, vec![], 0, None, Some(ME));
-        assert_eq!(
-            changed(&mut app),
-            1,
-            "and again, with nobody left to change"
-        );
-        app.world_mut()
-            .resource_mut::<GroupState>()
-            .apply_list(0, 0, vec![], ME, None, Some(ME));
-        assert_eq!(changed(&mut app), 1, "a leader with no one yet");
-    }
-
-    /// A VM minted after the lists landed was told of none of them: one catch-up for a group, not
-    /// the history, and silence for a player who never had one.
-    #[test]
-    fn a_fresh_vm_answers_the_lists_that_landed_before_it_once() {
-        let mut app = app();
-        watch_members_changed(&mut app);
-        party(&mut app, 2, true);
-        resend(&mut app, &[OFF, ON], ME, None);
-        resend(&mut app, &[OFF, OFF], ME, None);
-        assert_eq!(changed(&mut app), 1);
-        assert_eq!(changed(&mut app), 0);
-
-        let mut solo = self::app();
-        watch_members_changed(&mut solo);
-        assert_eq!(changed(&mut solo), 0, "no list, no event");
-    }
 
     /// The stock party frame, loaded whole off the player's own chain: a member out of view logs
     /// off, and the server sends the list again with their status alone moved. The stock frame

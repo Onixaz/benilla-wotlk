@@ -323,7 +323,11 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         if let Some(m) = mover.filter(|_| unit && sc.self_guid.0 != Some(guid)) {
             seed_unit_word(e, m, &mut sc.commands);
         }
-        // Another player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`).
+        // Another player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`), then, a party
+        // slot's, its enable (`0x6e82f0`).
+        if kind == EntityKind::Player && crate::ui_party::net::member_enabled(&sc.group, guid) {
+            sc.signals.unique_signal("PARTY_MEMBER_ENABLE");
+        }
         if kind == EntityKind::Player && sc.self_guid.0 != Some(guid) {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
             // Then the guild-recruitment cascade, whoever the player is (`0x6e82c5`).
@@ -357,6 +361,12 @@ fn revive(
     pose: Option<Transform>,
 ) -> Option<Entity> {
     let parked = sc.parked.take(guid)?;
+    // A party slot's player re-enabled (`0x6e1d81`).
+    if benilla_protocol::guid::is_player(guid)
+        && crate::ui_party::net::member_enabled(&sc.group, guid)
+    {
+        sc.signals.unique_signal("PARTY_MEMBER_ENABLE");
+    }
     let mut store = parked.store().clone();
     let e = parked::respawn(guid, parked, pose, &mut sc.commands, &mut sc.index);
     if let Some(delta) = delta {
@@ -876,7 +886,9 @@ fn on_object_destroyed(In(ev): In<SessionEvent>, mut sc: Scene) {
         });
         crate::death::net::forget_corpse(guid, &mut sc.death_net);
         let held = crate::ui_party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
-        crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net);
+        if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
+            sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
+        }
         object_destroyed(guid, &mut sc.commands, &mut sc.index);
     }
 }
@@ -894,7 +906,9 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             sc.ui
                 .world(move |world| crate::ui_item_text::item_disabled(world, guid));
             let held = crate::ui_party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
-            crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net);
+            if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
+                sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
+            }
         }
         objects_removed(guids, &mut sc.commands, &mut sc.index);
     }

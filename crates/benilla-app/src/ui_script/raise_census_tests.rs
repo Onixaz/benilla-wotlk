@@ -75,7 +75,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_models/mod.rs", "sync_tiles"),
     ("ui_notices.rs", "drain_level_grant"),
     ("ui_notices.rs", "feed_notices"),
-    ("ui_party/feed.rs", "feed_party"),
     ("ui_pet/menu.rs", "drain_pet_menu"),
     ("ui_pet/unit.rs", "feed_pet_unit"),
     ("ui_pet/unit.rs", "push_pet_token_system"),

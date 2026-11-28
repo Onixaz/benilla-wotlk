@@ -29,8 +29,6 @@ pub(crate) struct PartyLive<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
     difficulties: Option<Res<'w, crate::ui_transfer::MapDifficulties>>,
-    spells: Option<Res<'w, crate::ui_action::Spells>>,
-    actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
 }
 
 impl PartyLive<'_, '_> {
@@ -82,9 +80,9 @@ impl PartyLive<'_, '_> {
                     4 => "needbeforegreed",
                     _ => "group",
                 };
-                // `GetLootMethod`'s second return (`0x52cd90`): 0 for us, else the looter's party
-                // slot + 1, else nil.
-                let master = (loot.method == 2 && loot.master != 0)
+                // `GetLootMethod`'s second return off the stored looter, whatever the method
+                // (`0x52cde0`): 0 for us, else the looter's party slot + 1, else nil.
+                let master = (loot.master != 0)
                     .then(|| {
                         if Some(loot.master) == self_guid {
                             Some(0)
@@ -132,7 +130,7 @@ impl PartyLive<'_, '_> {
             real_party_members: group.real_party_members,
             real_raid_members: group.real_raid_members,
             real_leader_guid: group.real_leader,
-            loot_master_guid: group.loot.filter(|l| l.method == 2).map_or(0, |l| l.master),
+            loot_master_guid: group.loot.map_or(0, |l| l.master),
             member_assignments: std::array::from_fn(|i| {
                 slots.get(i).map_or(0, |m| member_assignments(m.flags))
             }),
@@ -155,7 +153,13 @@ impl PartyLive<'_, '_> {
         self.group.as_deref().is_some_and(|g| g.lfg_restricted)
     }
 
-    pub(crate) fn refer_a_friend(&self) -> ReferAFriendState {
+    /// The Refer-a-Friend state over the spell book the live view holds (its action list is the
+    /// view's own write access, so it is lent in, not fetched twice).
+    pub(crate) fn refer_a_friend(
+        &self,
+        spells: Option<&crate::ui_action::Spells>,
+        actions: Option<&crate::ui_action::PlayerActions>,
+    ) -> ReferAFriendState {
         ReferAFriendState {
             // `PLAYER_FIELD_BYTES` byte 1 (`0x6deb08`).
             grantable_levels: self
@@ -164,10 +168,8 @@ impl PartyLive<'_, '_> {
                 .next()
                 .map_or(0, |(_, s)| s.0.player_raf_grantable_level()),
             // The summon spell the book update keeps (`0x5420bf`).
-            summon_spell: self
-                .spells
-                .as_deref()
-                .zip(self.actions.as_deref())
+            summon_spell: spells
+                .zip(actions)
                 .and_then(|(s, a)| s.learned_with_effect(&a.spells, SPELL_EFFECT_SUMMON_RAF_FRIEND))
                 .unwrap_or(0),
         }

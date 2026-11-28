@@ -1428,6 +1428,7 @@ impl Model {
             guid,
             ours,
             with_realm,
+            live,
         } = ask;
         let record = self.name_records.get(&guid);
         let snapshot = || {
@@ -1436,7 +1437,11 @@ impl Model {
                 .and_then(|u| u.name.as_deref())
         };
         let roster = || {
-            let party = self.party();
+            let party = if live {
+                self.party()
+            } else {
+                std::borrow::Cow::Borrowed(&self.fixture_party)
+            };
             party
                 .raid
                 .iter()

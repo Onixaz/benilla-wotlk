@@ -1056,7 +1056,10 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn refer_a_friend(&self) -> Option<benilla_ui::script::ReferAFriendState> {
-        Some(self.party.refer_a_friend())
+        Some(
+            self.party
+                .refer_a_friend(self.spells.as_deref(), self.actions.as_deref()),
+        )
     }
 
     fn saved_instances(

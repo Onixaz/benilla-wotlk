@@ -1498,13 +1498,15 @@ pub(crate) fn feed_units_in(schedule: &mut Schedule, set: impl bevy::ecs::schedu
     schedule.add_systems(feed_units.in_set(set));
 }
 
-/// The world entry's inputs and the new target's cast re-read, one parameter under Bevy's 16.
+/// The world entry's inputs, the new target's cast re-read and the group's tokens, one parameter
+/// under Bevy's 16.
 type EntryAndTarget<'w, 's> = (
     Option<MessageReader<'w, 's, crate::net::EnteredWorldMessage>>,
     Commands<'w, 's>,
     Option<ResMut<'w, crate::net::EntryHold>>,
     Option<crate::ui_cast::TargetReread<'w, 's>>,
     Option<crate::ui_action::usable_cache::UsableRun<'w, 's>>,
+    Option<crate::ui_party::PartyUnits<'w, 's>>,
 );
 
 fn feed_units(
@@ -1531,11 +1533,15 @@ fn feed_units(
     // Rested billing minutes, sent only in `SMSG_AUTH_RESPONSE`; the reference keeps a global.
     // The commands carry the world-enter cascade's death part. The new target's cast re-read rides
     // `PLAYER_TARGET_CHANGED`.
-    (entered_world, mut deferred, mut hold, mut target_cast, mut usable): EntryAndTarget,
+    (entered_world, mut deferred, mut hold, mut target_cast, mut usable, party_units): EntryAndTarget,
 ) {
     let Some(mut script) = script.turn() else {
         return;
     };
+    // The group's tokens, with their own gate.
+    if let Some(mut party_units) = party_units {
+        crate::ui_party::feed_party_units(&mut script, &mut party_units);
+    }
     // Ahead of the gate: a login edge, with no snapshot to diff.
     if let Some(entered) =
         entered_world.and_then(|mut r| r.read().last().map(|m| m.billing_time_rested))

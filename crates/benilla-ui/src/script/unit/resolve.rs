@@ -328,6 +328,9 @@ pub(crate) struct NameAsk<'t> {
     /// Whether the unit is us, whose name the local name buffer holds.
     pub(crate) ours: bool,
     pub(crate) with_realm: bool,
+    /// Whether the tables are the lent view's: a host's own (a step that holds the `World`) reads
+    /// no view, so its roster names are not looked up through one.
+    pub(crate) live: bool,
 }
 
 /// A numbered base's 0-based row from an index.
@@ -400,6 +403,7 @@ impl<'a> Tables<'a> {
                     guid,
                     ours: guid == player,
                     with_realm,
+                    live: self.live,
                 })
                 .is_some_and(|n| same_name(buffer, &n))
         };
