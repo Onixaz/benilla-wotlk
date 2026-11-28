@@ -105,6 +105,10 @@ pub struct GroupState {
     /// The party leader (`[0xbd1968]`), set by the list's leader setter (`0x52bc80`) and zeroed by
     /// the clear-all (`0x52d834`).
     pub leader: u64,
+    /// `GetPartyLeaderIndex`'s answer, the stored index plus one (`[0xacc6c4]`, `0x52c274`): game
+    /// init's -1 reads 0 (`0x52d13e`), the clear-all's 0 reads 1 (`0x52d840`), and the leader
+    /// setter writes -1 or the leader's slot only when the leader moves (`0x52bca9`, `0x52bcf3`).
+    pub leader_index: u32,
     /// The raid roster's rank-2 row, written by the rebuild off the party leader (`0x574f10`).
     pub raid_leader: u64,
     /// The opt-out flag (`[0xbd19a0]`), set by `SetOptOutOfLoot` and the loot reset (`0x52cb40`).
@@ -369,11 +373,14 @@ impl GroupState {
     }
 
     /// The party clear-all's writes (`0x52d6e0`): the slots emptied, the leader zeroed
-    /// (`0x52d834`), our role byte (`0x52d852`) and the LFG bit (`0x52d85e`) cleared; the raid
-    /// roster is kept. Returns the slots it emptied, in slot order.
+    /// (`0x52d834`) and its stored index set to slot 0 (`0x52d840`), our role byte (`0x52d852`)
+    /// and the LFG bit (`0x52d85e`) cleared; the raid roster is kept. Returns the slots it
+    /// emptied, in slot order.
     #[must_use]
     pub(super) fn clear_all(&mut self) -> Vec<u64> {
         self.leader = 0;
+        // The stored index's 0, read as 1 (`0x52d840`).
+        self.leader_index = 1;
         self.own_roles = 0;
         self.lfg_restricted = false;
         std::mem::take(&mut self.party)
@@ -395,9 +402,20 @@ impl GroupState {
     }
 
     /// The leader setter (`0x52bc80`): true when the leader moved, which signals.
-    pub(super) fn set_party_leader(&mut self, leader: u64) -> bool {
+    pub(crate) fn set_party_leader(&mut self, leader: u64) -> bool {
         let moved = self.leader != leader;
         self.leader = leader;
+        if moved {
+            // -1, then the slot holding a nonzero leader (`0x52bca9`, `0x52bcc0`-`0x52bcf3`).
+            self.leader_index = match leader {
+                0 => 0,
+                _ => self
+                    .party
+                    .iter()
+                    .position(|m| m.guid == leader)
+                    .map_or(0, |i| i as u32 + 1),
+            };
+        }
         moved
     }
 
@@ -456,6 +474,10 @@ impl GroupState {
             .cloned()
             .collect();
         self.raid_leader = if self.in_raid() { self.leader } else { 0 };
+        // The list's clear-all then its leader setter (`0x52d840`, `0x52bc80`).
+        let leader = std::mem::take(&mut self.leader);
+        self.leader_index = 1;
+        let _ = self.set_party_leader(leader);
     }
 
     /// A list outside a battleground sets the real counts (`0x6d8d42`-`0x6d8d84`): the raid's
@@ -733,6 +755,8 @@ impl GroupState {
             loot,
             stats,
             test,
+            // Written only by the clear-all and the leader setter, which the list runs at its steps.
+            leader_index: _,
             // Cleared with the group. The reference's side is untraced; vmangos tells an invitee
             // nothing on a disband (`Group::RemoveAllInvites`).
             pending_invite,
@@ -1618,6 +1642,29 @@ mod tests {
             g.apply_leader_changed("Alice", None),
             vec![UiError::s("ERR_NEW_GUIDE_S", "Alice")]
         );
+    }
+
+    /// `0x52c274`, `0x52d13e`, `0x52d840`, `0x52bca9`/`0x52bcf3`: `GetPartyLeaderIndex` reads the
+    /// stored index plus one: 0 at game init, the leader's slot + 1 or 0 for us once the leader
+    /// moves, and 1 after any clear-all, which an all-zero list's unmoved setter keeps.
+    #[test]
+    fn the_leader_index_is_stored_by_the_clear_all_and_a_moving_setter() {
+        let mut g = GroupState::default();
+        assert_eq!(g.leader_index, 0);
+        let rows = || vec![member("Alice", 1), member("Bob", 2)];
+        let _ = g.apply_list(0, 0, rows(), 2, None, Some(9));
+        assert_eq!(g.leader_index, 2);
+        let _ = g.apply_list(0, 0, rows(), 9, None, Some(9));
+        assert_eq!(g.leader_index, 0, "we lead");
+        let _ = g.clear_all();
+        assert_eq!(g.leader_index, 1);
+        let _ = g.apply_list(0, 0, Vec::new(), 0, None, Some(9));
+        assert_eq!(
+            g.leader_index, 1,
+            "the all-zero list's setter does not move"
+        );
+        g.clear_session();
+        assert_eq!(g.leader_index, 0);
     }
 
     /// `0x6cbe40`: the disband line needs a held party slot, which a raid whose subgroup holds

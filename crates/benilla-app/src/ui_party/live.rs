@@ -74,16 +74,9 @@ impl PartyLive<'_, '_> {
                 online: m.status & member_status::ONLINE != 0,
             })
             .collect();
-        // The leader index (`[0xacc6c4]`, `0x52bc80`): 0 for us, else the slot + 1.
+        // The stored leader index plus one (`[0xacc6c4]`, `0x52c274`).
+        let leader_index = group.leader_index;
         let leader = group.party_leader();
-        let leader_index = if leader != 0 && Some(leader) == self_guid {
-            0
-        } else {
-            slots
-                .iter()
-                .position(|m| m.guid == leader)
-                .map_or(0, |i| i as u32 + 1)
-        };
         let (loot_method, master_looter, loot_threshold) = match &group.loot {
             Some(loot) => {
                 let method = match loot.method {

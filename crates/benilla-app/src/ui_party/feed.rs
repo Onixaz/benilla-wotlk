@@ -1142,7 +1142,7 @@ fn apply_test_intent(
         }
         PartyRequest::PromoteToLeader(unit) => {
             if let Some(guid) = unit_guid(group, self_guid, target_guid, None, unit) {
-                group.leader = guid;
+                let _ = group.set_party_leader(guid);
             }
             true
         }
