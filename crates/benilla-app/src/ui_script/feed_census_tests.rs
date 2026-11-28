@@ -52,6 +52,7 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_unit::feed_name_records",
     "benilla_app::ui_unit::feed_option_state",
     "benilla_app::ui_unit::feed_unit_reach",
+    // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot (#1289).
     "benilla_app::ui_unit::feed_units",
     "benilla_app::ui_unit::fire_combat_text",
     "benilla_app::ui_unit::fire_leaving_world_on_worldport",

@@ -241,12 +241,12 @@ pub(super) fn feed_token(
     let moved = owner != 0 && fed.owner == owner && fed.edge != edge;
     let changed = fed.state != state;
     if changed {
-        gate.audit("feed_party", "a group pet-token snapshot");
+        gate.audit("feed_party_units", "a group pet-token snapshot");
         let (unit, at) = (state.clone(), token.to_string());
         crate::ui_script::raises::after_raises(script, move |s| s.set_unit(&at, unit));
     }
     if let Some(owner_token) = owner_token.filter(|_| moved) {
-        gate.audit("feed_party", "a group pet edge");
+        gate.audit("feed_party_units", "a group pet edge");
         script.fire_event("UNIT_PET", vec![ScriptValue::Str(owner_token.to_string())]);
     }
     if let Some(cur) = state.as_ref().filter(|_| changed) {

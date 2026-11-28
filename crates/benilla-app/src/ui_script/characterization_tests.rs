@@ -14665,8 +14665,10 @@ fn a_party_list_signals_from_its_handler_with_the_roster_read_live() {
     let mate = 0x50;
     let join = rig.packets(vec![group_list(0, &[("Mate", mate)], ME, 2)], 3);
     // `IsRaidLeader` is the party leader test (`0x573a68`); `GetLootMethod` has no master looter
-    // to index (`0x52cdf7`). The `party1` token is the units' fan-out (#1289), pushed after the
-    // handler's raises, so the handler's own event reads it unset.
+    // to index (`0x52cdf7`). The `party1` token is the units' snapshot (`feed_party_units`, #1289),
+    // pushed after the handler's raises, so the handler's own event reads it unset: in 12340 the
+    // slot is seated (`0x6d8cc9`) before the ready-check leg (`0x6d920f`) and `UnitName` resolves
+    // it at the call (`0x60c1c0`), so `party1=Mate` there once #1289 reads the tokens live.
     assert_eq!(
         pin(&join, GROUP_EVENTS, GROUP_VERBS),
         vec![

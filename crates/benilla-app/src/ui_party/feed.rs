@@ -98,9 +98,11 @@ pub(crate) struct PartyUnits<'w, 's> {
     fed: Local<'s, crate::ui_script::VmMemo<FedParty>>,
 }
 
-/// The `party1..4`, `partypet1..4`, `raid1..40` and `raidpet1..40` unit tokens, the units' fan-out
-/// (#1289) run inside `ui_unit::feed_units`: a member's unit state is their live descriptor when
-/// streamed, else their roster record.
+/// The `party1..4`, `partypet1..4`, `raid1..40` and `raidpet1..40` unit tokens, the units' per-frame
+/// snapshot and `UNIT_*` fan-out (#1289), run inside `ui_unit::feed_units` and named on its census
+/// row: a member's unit state is their live descriptor when streamed, else their roster record.
+/// 12340's unit verbs resolve the token at the call (`0x60c1c0`), so a member seated by the list
+/// (`0x6d8cc9`) answers at the list's own events; this snapshot lands after them.
 pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut PartyUnits) {
     let PartyUnits {
         tables,
@@ -157,7 +159,7 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
         || reputations.as_ref().is_some_and(|r| r.is_changed())
         || arena.is_changed();
     gate::trace(
-        "feed_party",
+        "feed_party_units",
         &[
             ("vm_reset", vm_reset),
             ("names", names_moved),
@@ -232,7 +234,7 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
             s
         });
         if fed.units[i] != snap {
-            gate.audit("feed_party", "a party-token snapshot");
+            gate.audit("feed_party_units", "a party-token snapshot");
             let unit = snap.clone();
             script.after_raises(move |s| s.set_unit(token, unit));
             if let Some(cur) = &snap {
@@ -298,7 +300,7 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
             }
         });
         if fed.raid_units[i] != snap {
-            gate.audit("feed_party", "a raid-token snapshot");
+            gate.audit("feed_party_units", "a raid-token snapshot");
             let unit = snap.clone();
             script.after_raises(move |s| s.set_unit(token, unit));
             if let Some(cur) = &snap {
