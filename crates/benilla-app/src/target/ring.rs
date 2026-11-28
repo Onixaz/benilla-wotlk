@@ -607,7 +607,7 @@ impl GroupMembers for GroupState {
     }
 
     fn is_party_slot(&self, guid: u64) -> bool {
-        !self.slots_emptied && self.party_slots().any(|m| m.guid == guid)
+        self.party_slots().any(|m| m.guid == guid)
     }
 }
 

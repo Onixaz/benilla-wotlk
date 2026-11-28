@@ -126,6 +126,9 @@ pub struct PartyState {
     pub loot_master_guid: u64,
     /// The party slots' assignment bits, as [`RaidMemberInfo::assignments`].
     pub member_assignments: [u8; 4],
+    /// The loot opt-out flag (`[0xbd19a0]`), which `SetOptOutOfLoot` and the loot reset write
+    /// (`0x52cb40`).
+    pub opt_out_of_loot: bool,
 }
 
 /// Outbound party and raid intents, drained by the app ([`UiScript::take_party_requests`]) into
@@ -709,7 +712,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(super::binding_abi::flag(model.opt_out_of_loot))
+            Ok(super::binding_abi::flag(model.party().opt_out_of_loot))
         })?,
     )?;
 
@@ -726,7 +729,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let line = lua.globals().get::<String>(key).unwrap_or_default();
             {
                 let mut model = crate::script::model_mut_of(lua);
-                model.opt_out_of_loot = on;
+                // The flag's write is the request's, at the call (`0x52cb40`); a fixture keeps it.
+                model.fixture_party.opt_out_of_loot = on;
                 model
                     .script_calls
                     .push(super::ScriptCall::Party(PartyRequest::OptOutOfLoot(on)));
@@ -1403,6 +1407,7 @@ mod tests {
             real_leader_guid: 0,
             loot_master_guid: 0,
             member_assignments: [0; 4],
+            opt_out_of_loot: false,
         }
     }
 
@@ -2261,6 +2266,7 @@ mod tests {
             real_leader_guid: 0,
             loot_master_guid: 0,
             member_assignments: [0; 4],
+            opt_out_of_loot: false,
         }
     }
 

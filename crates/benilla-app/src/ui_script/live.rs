@@ -3213,6 +3213,33 @@ impl UiEvents {
         self.0.iter().map(name_of).collect()
     }
 
+    /// [`Self::walk_for_test`] up to the first `event`: every step ahead of it runs, and it and the
+    /// rest stay queued, so a test reads the state its listener would. False when none comes.
+    #[cfg(test)]
+    pub(crate) fn walk_to_for_test(world: &mut World, event: &str) -> bool {
+        let mut events = std::collections::VecDeque::from(std::mem::take(
+            &mut world.resource_mut::<UiEvents>().0,
+        ));
+        while let Some(e) = events.pop_front() {
+            match e {
+                UiEvent::Fire(name, _) if name == event => {
+                    events.push_front(e);
+                    world.resource_mut::<UiEvents>().0 = events.into();
+                    return true;
+                }
+                UiEvent::World(step) => {
+                    step(world);
+                    let queued = std::mem::take(&mut world.resource_mut::<UiEvents>().0);
+                    for e in queued.into_iter().rev() {
+                        events.push_front(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Take the queue's names in order, each step over the `World` run where it stands and what it
     /// queued named after it, nothing fired: a handler's tail seen without a VM.
     #[cfg(test)]

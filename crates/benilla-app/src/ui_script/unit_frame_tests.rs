@@ -390,6 +390,7 @@ fn left_clicking_the_player_frame_targets_self() {
         real_leader_guid: 0,
         loot_master_guid: 0,
         member_assignments: [0; 4],
+        opt_out_of_loot: false,
     });
     s.mouse_button(cx as f32, cy as f32, "RightButton", true);
     s.mouse_button(cx as f32, cy as f32, "RightButton", false);
@@ -481,6 +482,7 @@ fn raid_mark_clicks_through_the_nested_level() {
         real_leader_guid: 0,
         loot_master_guid: 0,
         member_assignments: [0; 4],
+        opt_out_of_loot: false,
     });
     s.resolve();
 
@@ -1202,6 +1204,7 @@ fn the_party_art_paints_over_the_bars() {
         real_leader_guid: 0,
         loot_master_guid: 0,
         member_assignments: [0; 4],
+        opt_out_of_loot: false,
     });
     s.fire_event("PARTY_MEMBERS_CHANGED", vec![]);
     s.resolve();
@@ -1813,6 +1816,7 @@ fn the_player_frame_wears_the_leader_and_master_looter_icons() {
         real_leader_guid: 0,
         loot_master_guid: 0,
         member_assignments: [0; 4],
+        opt_out_of_loot: false,
     };
 
     s.set_party(party(0, None, "group"));

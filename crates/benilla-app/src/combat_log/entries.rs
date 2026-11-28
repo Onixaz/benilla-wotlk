@@ -470,7 +470,8 @@ mod tests {
             group_type: 1,
             own_flags: GROUP_MEMBER_MAIN_TANK,
             ..GroupState::default()
-        };
+        }
+        .reseated();
         let reputations = Reputations::default();
         let inputs = FlagInputs {
             me: Some(0x3ee),

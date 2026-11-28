@@ -48,11 +48,7 @@ impl PartyLive<'_, '_> {
         };
         let me = self.me.iter().next();
         let self_guid = me.map(|(g, _)| g.0);
-        let slots: Vec<_> = if group.slots_emptied {
-            Vec::new()
-        } else {
-            group.party_slots().collect()
-        };
+        let slots: Vec<_> = group.party_slots().collect();
         let members = slots
             .iter()
             .map(|m| PartyMemberInfo {
@@ -134,6 +130,7 @@ impl PartyLive<'_, '_> {
             member_assignments: std::array::from_fn(|i| {
                 slots.get(i).map_or(0, |m| member_assignments(m.flags))
             }),
+            opt_out_of_loot: group.opt_out_of_loot,
         }
     }
 

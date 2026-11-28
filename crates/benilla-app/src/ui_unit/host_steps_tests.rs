@@ -59,6 +59,7 @@ fn client() -> Client {
             flags: 0,
             roles: 0,
         });
+    world.resource_mut::<GroupState>().reseat_party();
     *world.resource_mut::<Selection>() = Selection {
         target: Some(foe),
         guid: Some(FOE),

@@ -454,7 +454,7 @@ pub(super) fn raid_roster(
     // Rank 2 leader, 1 assistant, 0 member, as the reference's roster rebuild writes it and the
     // binding returns it unchanged.
     let rank_of = |guid: u64, flags: u8| {
-        if guid == group.leader {
+        if guid == group.raid_leader {
             2
         } else if flags & GROUP_MEMBER_ASSISTANT != 0 {
             1
@@ -773,6 +773,8 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                 group.pending_invite = None;
             }
             PartyRequest::OptOutOfLoot(on) => {
+                // The flag, then its send (`0x52cb40`).
+                group.opt_out_of_loot = on;
                 let _ = commands.0.send(ClientCommand::OptOutOfLoot { on });
             }
             PartyRequest::Decline => {
@@ -870,7 +872,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                     threshold,
                 });
             }
-            // `SetRaidTarget` (`0x574a90`): icon `index` on the token's unit, 0 or past 8 clears
+            // `SetRaidTarget` (`0x574ab0`): icon `index` on the token's unit, 0 or past 8 clears
             // the unit's own icon.
             PartyRequest::SetRaidTarget { unit, index } => {
                 let target = selection.guid;
@@ -1069,6 +1071,9 @@ fn test_apply_local(
 ) -> bool {
     let was_raid = group.group_type == GROUPTYPE_RAID;
     let handled = apply_test_intent(group, req, self_guid, target_guid);
+    if handled {
+        group.reseat_party();
+    }
     match req {
         PartyRequest::ReadyCheckStart => {
             let initiator = self_guid.unwrap_or(0);
@@ -1930,7 +1935,8 @@ mod tests {
                 member(0xB0B, "Bob", member_status::DEAD, 0),
             ],
             ..Default::default()
-        };
+        }
+        .reseated();
         group.stats.insert(
             0xA11CE,
             PartyMemberStatsInfo {
@@ -2005,6 +2011,7 @@ mod tests {
             roles: 0,
         };
         group.members = vec![wire("Alice", 0xA11CE), wire("Bob", 0xB0B)];
+        group.reseat_party();
         let me = Some(0x5E1Fu64);
 
         assert_eq!(raid_row_guids(&group, me), vec![0x5E1F, 0xA11CE, 0xB0B]);

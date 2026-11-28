@@ -2418,6 +2418,7 @@ mod tests {
             member(0xC, "Vol", 2),
             member(0xD, "Sylvanas", 2),
         ];
+        raid.reseat_party();
 
         let mut loot = LootState::default();
         // The wire order interleaves the subgroups; placement ignores it.

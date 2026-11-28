@@ -477,6 +477,9 @@ mod tests {
                         flags: 0,
                         roles: 0,
                     });
+                world
+                    .resource_mut::<crate::ui_party::GroupState>()
+                    .reseat_party();
             }
             let script = UiScript::new().expect("a VM");
             script.register_cvars([("threatWarning", "2")]);

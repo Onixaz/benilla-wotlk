@@ -814,8 +814,6 @@ pub(crate) struct Model {
     pub(crate) name_records: std::collections::HashMap<u64, super::name_records::NameRecord>,
     /// Guids `GetPlayerInfoByGUID` asked the name cache for.
     pub(crate) name_asks: Vec<u64>,
-    /// The loot opt-out flag `[0xbd19a0]`, kept for the process.
-    pub(crate) opt_out_of_loot: bool,
     /// The server's UI clock less the local clock, seconds; 0 until it is read.
     pub(crate) ui_time_offset: i32,
     /// The message of the day, `KBSystem_GetMOTD`.
@@ -1815,7 +1813,6 @@ impl Model {
             unit_requests: Vec::new(),
             name_records: Default::default(),
             name_asks: Vec::new(),
-            opt_out_of_loot: false,
             ui_time_offset: 0,
             kb_motd: String::new(),
             #[cfg(any(test, feature = "fixtures"))]

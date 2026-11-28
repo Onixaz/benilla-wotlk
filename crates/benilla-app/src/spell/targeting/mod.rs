@@ -1467,6 +1467,7 @@ mod tests {
                             group.members = vec![member(1)];
                         }
                     }
+                    group.reseat_party();
                 }
                 world
                     .run_system_once(publish_group_roster)

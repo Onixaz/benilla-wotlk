@@ -51,6 +51,7 @@ fn raid() -> App {
     let mut group = world.resource_mut::<GroupState>();
     group.in_group = true;
     group.group_type = GROUPTYPE_RAID;
+    group.reseat_party();
     let first = world.resource::<GuidIndex>().0[&member(1)];
     *world.resource_mut::<Selection>() = Selection {
         target: Some(first),

@@ -34,11 +34,7 @@ impl GroupRoster {
     /// The two tables off the group: the party slots `partyN` reads, none after a leave or a kick,
     /// and the raid rows `raidN` reads.
     pub(crate) fn of(group: &GroupState, self_guid: Option<u64>) -> Self {
-        let party = if group.slots_emptied {
-            Vec::new()
-        } else {
-            group.party_slots().map(|m| m.guid).collect()
-        };
+        let party = group.party_slots().map(|m| m.guid).collect();
         Self {
             party,
             raid: raid_row_guids(group, self_guid),
@@ -58,7 +54,7 @@ impl GroupRoster {
 
 /// Publish [`GroupRoster`] before the input pass, beside the pick's other published inputs. The
 /// party slots are the ones `partyN` reads (`GroupState::party_slots`), none after a leave or a
-/// kick (`slots_emptied`); the raid roster is the rows `raidN` reads ([`raid_row_guids`]).
+/// kick (the party clear-all); the raid roster is the rows `raidN` reads ([`raid_row_guids`]).
 pub(crate) fn publish_group_roster(
     group: Option<Res<GroupState>>,
     self_guid: Res<SelfGuid>,
@@ -732,6 +728,7 @@ mod tests {
         // A party: everyone in our subgroup, and no raid roster.
         world.resource_mut::<GroupState>().members =
             vec![entry(MEMBER, 0), entry(RAIDER, 0), entry(STRANGER, 0)];
+        world.resource_mut::<GroupState>().reseat_party();
         assert_eq!(
             publish(&mut world),
             GroupRoster {
@@ -745,6 +742,7 @@ mod tests {
             let mut group = world.resource_mut::<GroupState>();
             group.group_type = crate::ui_party::GROUPTYPE_RAID;
             group.members = vec![entry(MEMBER, 0), entry(RAIDER, 1), entry(STRANGER, 0)];
+            group.reseat_party();
         }
         assert_eq!(
             publish(&mut world),
@@ -755,7 +753,7 @@ mod tests {
         );
 
         // A kick empties the slots and keeps the roster.
-        world.resource_mut::<GroupState>().slots_emptied = true;
+        let _ = world.resource_mut::<GroupState>().clear_all();
         assert_eq!(
             publish(&mut world),
             GroupRoster {

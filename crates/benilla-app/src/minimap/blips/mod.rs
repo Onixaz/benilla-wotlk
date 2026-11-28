@@ -717,7 +717,8 @@ mod tests {
             own_flags: 0x81, // subgroup 1, assistant
             members: vec![row(2, 0x01), row(3, 0x00), row(4, 0x82), row(5, 0x81)],
             ..Default::default()
-        };
+        }
+        .reseated();
         let raid: Vec<u64> = raid_rows(&group).map(|m| m.guid).collect();
         assert_eq!(
             raid,
@@ -981,7 +982,8 @@ mod tests {
                 .into_iter()
                 .collect(),
             ..Default::default()
-        };
+        }
+        .reseated();
         let mut arrows = RimArrowArt::default();
         arrows.set(RimArrow::Group, Some(Handle::default()));
         let rim = 100.0 - BLIP_BASIS_PX * 0.5 * BLIP_EDGE_RATIO;
@@ -1079,7 +1081,8 @@ mod tests {
                 .into_iter()
                 .collect(),
             ..Default::default()
-        };
+        }
+        .reseated();
         let mut world = World::new();
         let hits = world
             .run_system_once(move |unit_pos: Query<&GlobalTransform, With<NetEntity>>| {

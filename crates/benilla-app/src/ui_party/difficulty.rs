@@ -3,7 +3,7 @@
 //! current one, `0x5138d0`/`0x513900`), the list's LFG-restricted bit, and the player's
 //! Refer-a-Friend state, with the lines a difficulty change prints.
 
-use benilla_protocol::messages::{DifficultySet, GroupDifficulties};
+use benilla_protocol::messages::DifficultySet;
 use bevy::prelude::*;
 
 use super::{GroupState, GROUPTYPE_RAID};
@@ -49,7 +49,7 @@ impl RaidMap {
 impl GroupState {
     /// The party test (`0x4fb0b0`): party slot 1 holds a member.
     pub(crate) fn in_party(&self) -> bool {
-        !self.slots_emptied && self.party_slots().next().is_some()
+        self.party_slots().next().is_some()
     }
 
     /// The raid roster is up, `[0xbeb608]`.
@@ -59,17 +59,13 @@ impl GroupState {
 
     /// The party leader (`[0xbd1968]`), zeroed with the slots by the clear-all (`0x52d834`).
     pub(crate) fn party_leader(&self) -> u64 {
-        if self.slots_emptied {
-            0
-        } else {
-            self.leader
-        }
+        self.leader
     }
 
     /// The raid officer test on us (`0x572740`): our raid row (`0x572763`) ranks above 0
     /// (`0x57278c`), leader or assistant, or we lead the party (`0x572792`); no row is no officer.
     pub(crate) fn is_raid_officer(&self, me: u64) -> bool {
-        let rank = me == self.leader
+        let rank = me == self.raid_leader
             || self.own_flags & benilla_protocol::messages::GROUP_MEMBER_ASSISTANT != 0;
         self.in_raid() && me != 0 && (rank || me == self.party_leader())
     }
@@ -116,20 +112,6 @@ impl GroupState {
         }
     }
 
-    /// The list's tail: the party clear-all clears the LFG bit silently (`0x52d85e`), then the
-    /// LFG-restricted setter signals `PARTY_LFG_RESTRICTED` when it sets it again (`0x52c0f8`); a
-    /// list with members writes the group's difficulties (`0x6d8fc3`), without a line.
-    pub(crate) fn apply_list_tail(
-        &mut self,
-        difficulties: Option<GroupDifficulties>,
-        lfg_restricted: bool,
-    ) {
-        self.lfg_restricted = lfg_restricted;
-        if let Some(d) = difficulties {
-            self.difficulties = d;
-        }
-    }
-
     /// `MSG_SET_DUNGEON_DIFFICULTY` (`0x525530`): the line when the current difficulty moved.
     pub(crate) fn apply_dungeon_difficulty(&mut self, set: DifficultySet) -> Vec<UiError> {
         let before = self.current_dungeon_difficulty();
@@ -168,6 +150,17 @@ impl GroupState {
 
     /// The instance-difficulty check (`0x5248e0`): the lines for whichever current difficulty moved
     /// from `dungeon`/`raid`, raid first.
+    /// The lines the party clear-all's tail shows (`0x52d87b`), read before it: an emptied party
+    /// hands the dungeon difficulty back to the player's, and the raid's is the roster's, kept.
+    pub(crate) fn emptied_party_lines(&self) -> Vec<UiError> {
+        let now = self.player_difficulty.dungeon;
+        if now == self.current_dungeon_difficulty() {
+            Vec::new()
+        } else {
+            vec![dungeon_changed_line(now)]
+        }
+    }
+
     pub(crate) fn difficulty_lines(&self, dungeon: u32, raid: u32, map: RaidMap) -> Vec<UiError> {
         let mut lines = Vec::new();
         if self.current_raid_difficulty() != raid {
@@ -257,6 +250,7 @@ mod tests {
     }
 
     use super::*;
+    use benilla_protocol::messages::GroupDifficulties;
     use benilla_protocol::messages::GroupMemberEntry;
 
     fn set(difficulty: u32, set_player: bool, set_group: bool) -> DifficultySet {
@@ -279,6 +273,7 @@ mod tests {
             flags: 0,
             roles: 0,
         });
+        g.reseat_party();
         g
     }
 
@@ -307,19 +302,16 @@ mod tests {
     #[test]
     fn in_a_party_the_groups_dungeon_difficulty_rules() {
         let mut g = in_party();
-        g.apply_list_tail(
-            Some(GroupDifficulties {
-                dungeon: 1,
-                raid: 0,
-                dynamic: 0,
-            }),
-            false,
-        );
+        g.difficulties = GroupDifficulties {
+            dungeon: 1,
+            raid: 0,
+            dynamic: 0,
+        };
         assert_eq!(g.current_dungeon_difficulty(), 1);
         assert!(g.apply_dungeon_difficulty(set(0, true, false)).is_empty());
         assert_eq!(g.player_difficulty.dungeon, 0);
         // Leaving the party hands the current difficulty back to the player's.
-        g.slots_emptied = true;
+        let _ = g.clear_all();
         let lines = g.difficulty_lines(1, 0, RaidMap::Other);
         assert_eq!(keys(&lines), ["ERR_DUNGEON_DIFFICULTY_CHANGED_S"]);
     }
