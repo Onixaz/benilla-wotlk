@@ -1522,6 +1522,123 @@ mod tests {
         assert_eq!(world.resource::<GroupState>().pending_invite, None);
     }
 
+    /// `0x5743b0`: every packet moves the board, an icon past 7 skipped (`0x574479`), then raises
+    /// `RAID_TARGET_UPDATE` (`0x57449b`); the line follows it only for a one-mark update with a
+    /// nonzero setter and a nonzero last target (`0x5744a8`-`0x5744c4`), a held one with the
+    /// setter's name cached (`0x50b0f0`).
+    #[test]
+    fn a_one_mark_update_owes_the_line_only_for_a_named_setter_and_a_held_target() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = handler_world();
+        let (setter, target, stranger, away) = (
+            player_guid(1),
+            player_guid(2),
+            player_guid(3),
+            player_guid(4),
+        );
+        {
+            let mut names = world.resource_mut::<NameCache>();
+            names.insert_player(setter, "Aldwyn".into(), None);
+            names.insert_player(target, "Brisca".into(), None);
+        }
+        let held = world.spawn(ObjectStore::default()).id();
+        world.resource_mut::<GuidIndex>().0.insert(target, held);
+        let mark = |setter, marks: Vec<(u8, u64)>| SessionEvent::RaidTargetSet { setter, marks };
+        let mut seen = Vec::new();
+        for ev in [
+            mark(setter, vec![(7, target)]),
+            mark(stranger, vec![(6, target)]),
+            mark(setter, vec![(5, away)]),
+            mark(setter, vec![(4, 0)]),
+            mark(0, vec![(3, target)]),
+            mark(setter, vec![(8, away)]),
+            mark(setter, vec![]),
+            SessionEvent::RaidTargetList {
+                entries: vec![(1, target), (9, away)],
+            },
+        ] {
+            world.run_system_once_with(on_raid_target, ev).unwrap();
+            seen.push(world.resource_mut::<UiEvents>().set_aside().names());
+        }
+        let only = vec!["RAID_TARGET_UPDATE"];
+        assert_eq!(
+            seen,
+            [
+                vec!["RAID_TARGET_UPDATE", "<world>"],
+                only.clone(),
+                only.clone(),
+                only.clone(),
+                only.clone(),
+                only.clone(),
+                only.clone(),
+                only,
+            ],
+            "every packet signals; the line only for the cached setter's mark on a held unit"
+        );
+        let g = world.resource::<GroupState>();
+        let mut board = [0; 8];
+        board[1] = target;
+        assert_eq!(
+            g.raid_targets, board,
+            "the list replaces the board, icon 9 skipped"
+        );
+    }
+
+    /// `0x50b0f0`: the line fills `TARGET_ICON_SET` with the setter twice, the icon's number and
+    /// the target, `UNKNOWNOBJECT` while the name resolves, as a `CHAT_MSG_TARGETICONS` line at
+    /// its step after `RAID_TARGET_UPDATE`.
+    #[test]
+    fn a_mark_line_is_a_target_icons_line_after_the_update() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = handler_world();
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script
+            .run(r#"TARGET_ICON_SET = "[%s|%s] %d on %s" UNKNOWNOBJECT = "Unknown""#)
+            .unwrap();
+        world.insert_non_send_resource(script);
+        let (setter, named, unnamed) = (player_guid(1), player_guid(2), player_guid(3));
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(setter, "Aldwyn".into(), None);
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(named, "Brisca".into(), None);
+        for guid in [named, unnamed] {
+            let held = world.spawn(ObjectStore::default()).id();
+            world.resource_mut::<GuidIndex>().0.insert(guid, held);
+        }
+        for (shown, marks) in [vec![(7, named)], vec![(0, unnamed)]]
+            .into_iter()
+            .enumerate()
+        {
+            let ev = SessionEvent::RaidTargetSet { setter, marks };
+            world.run_system_once_with(on_raid_target, ev).unwrap();
+            assert!(UiEvents::walk_to_for_test(&mut world, "RAID_TARGET_UPDATE"));
+            let log = world.resource::<crate::ui_chat::ChatLog>();
+            assert_eq!(
+                log.pending_lines().len(),
+                shown,
+                "no line ahead of its update"
+            );
+            UiEvents::run_steps(&mut world);
+            let _ = world.resource_mut::<UiEvents>().set_aside();
+        }
+        assert_eq!(
+            world.resource::<crate::ui_chat::ChatLog>().pending_events(),
+            [
+                (
+                    Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                    "[Aldwyn|Aldwyn] 8 on Brisca".to_string()
+                ),
+                (
+                    Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                    "[Aldwyn|Aldwyn] 1 on Unknown".to_string()
+                ),
+            ]
+        );
+    }
+
     /// `0x6cbe80`, `0x5725a0`, `0x5725c0`: one line each; `0x57264c`: the echo names a cached
     /// member and shows nothing for an uncached one.
     #[test]
