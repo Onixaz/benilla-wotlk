@@ -1,12 +1,13 @@
 //! ADT terrain tile loader: the decoded MCNK chunks with a [`ChunkShading`] each, the tile's three
-//! `texture_2d_array`s (ground layers, per-chunk alpha, per-chunk MCSH shadow) and the raw doodad
-//! and WMO placements. It builds no meshes: a tile's chunk meshes built here would all land in one
-//! frame, so the app builds them a few per frame. Every vertex carries its chunk's array indices,
-//! `COLOR` the 4 layers and `UV1` the alpha (`.x`) and shadow (`.y`, `-1` none), so a whole tile
-//! shares one material.
+//! `texture_2d_array`s (ground layers, per-chunk alpha, per-chunk MCSH shadow), the raw doodad and
+//! WMO placements, and the 4×4 pre-built cell meshes + AABBs. Building the CPU meshes here keeps
+//! vertex packing and AABB computation off the main thread while letting the app pace `meshes.add`
+//! GPU uploads a few cells per frame. Every vertex carries its chunk's array indices, `COLOR` the 4
+//! layers and `UV1` the alpha (`.x`) and shadow (`.y`, `-1` none), so a whole tile shares one
+//! material.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use benilla_formats::{
     adt_to_tile_mesh, blp_bytes_to_mip_chain, blp_bytes_to_native_chain, ChunkMesh, Doodad,
@@ -14,6 +15,7 @@ use benilla_formats::{
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext, RenderAssetUsages};
+use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
@@ -24,7 +26,19 @@ use crate::terrain::{
     split_cube_strip, EnvCube, RawLayer, LAYER_TEX_SIZE,
 };
 
-/// A loaded ADT tile; the app builds its meshes with [`chunk_to_mesh`].
+/// A tile's 16×16 chunks furnish as 4×4 cells of 4×4 chunks, one mesh and one draw each.
+pub const ADT_CELL_SPAN: usize = 4;
+/// Number of terrain cells per ADT tile (`16`).
+pub const ADT_CELLS_PER_TILE: usize = (16 / ADT_CELL_SPAN) * (16 / ADT_CELL_SPAN);
+
+/// One pre-built terrain cell mesh and its AABB, computed off-thread in [`AdtLoader`] and moved
+/// into `Assets<Mesh>` on the main thread under the furnisher's per-frame upload budget.
+pub struct PrebuiltCell {
+    pub mesh: Mesh,
+    pub aabb: Option<Aabb>,
+}
+
+/// A loaded ADT tile; its 16 cell meshes are pre-built off-thread ([`Self::take_prebuilt_cell`]).
 #[derive(Asset, TypePath)]
 pub struct AdtTile {
     /// The array indices of each entry of `chunks`; a hole-emptied chunk carries the default.
@@ -46,6 +60,19 @@ pub struct AdtTile {
     pub chunks: Vec<ChunkMesh>,
     /// The map's WDT big-alpha bit: the layers blend as a weighted sum, not one over another.
     pub big_alpha: bool,
+    /// Pre-built 4×4 cell meshes (`ADT_CELLS_PER_TILE` slots), taken once as the furnisher paces
+    /// GPU uploads on the main thread.
+    prebuilt_cells: Mutex<Vec<Option<PrebuiltCell>>>,
+}
+
+impl AdtTile {
+    /// Takes the off-thread pre-built mesh and AABB for cell `cell` (`0..ADT_CELLS_PER_TILE`).
+    pub fn take_prebuilt_cell(&self, cell: usize) -> Option<PrebuiltCell> {
+        self.prebuilt_cells
+            .lock()
+            .ok()
+            .and_then(|mut cells| cells.get_mut(cell).and_then(Option::take))
+    }
 }
 
 /// A terrain vertex's MCCV colour, normalized, on a vertex-colour map alone (`0x7bfcb2` picks the
@@ -335,6 +362,25 @@ impl AssetLoader for AdtLoader {
         let shadow_array = shadow_array_image(SHADOW_MAP_SIZE, shadow_count, shadow_buf);
         let env_cubes = env_cube_array_image(&cubes);
 
+        // Pre-build the 4×4 terrain cell meshes and AABBs off-thread; the main thread only paces
+        // `meshes.add` GPU uploads and entity spawns.
+        let mut prebuilt_cells = Vec::with_capacity(ADT_CELLS_PER_TILE);
+        for cell in 0..ADT_CELLS_PER_TILE {
+            let (cy, cx) = (cell / (16 / ADT_CELL_SPAN), cell % (16 / ADT_CELL_SPAN));
+            let parts: Vec<_> = (0..ADT_CELL_SPAN)
+                .flat_map(|dy| {
+                    (0..ADT_CELL_SPAN)
+                        .map(move |dx| (cy * ADT_CELL_SPAN + dy) * 16 + cx * ADT_CELL_SPAN + dx)
+                })
+                .filter_map(|i| Some((tile.chunks.get(i)?, shading.get(i)?)))
+                .collect();
+            let built = chunks_to_mesh(&parts).map(|mesh| {
+                let aabb = mesh.compute_aabb();
+                PrebuiltCell { mesh, aabb }
+            });
+            prebuilt_cells.push(built);
+        }
+
         Ok(AdtTile {
             shading,
             layer_array: ctx.add_labeled_asset("layer_array".to_string(), layer_array),
@@ -345,6 +391,7 @@ impl AssetLoader for AdtLoader {
             wmos: tile.wmos,
             chunks: tile.chunks,
             big_alpha,
+            prebuilt_cells: Mutex::new(prebuilt_cells),
         })
     }
 

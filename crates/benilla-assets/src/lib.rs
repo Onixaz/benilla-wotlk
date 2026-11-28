@@ -39,7 +39,8 @@ mod adt;
 mod terrain;
 mod wdt;
 pub use adt::{
-    chunk_to_mesh, chunks_to_mesh, AdtLoader, AdtTile, ChunkShading, ATTRIBUTE_TERRAIN_MCCV,
+    chunk_to_mesh, chunks_to_mesh, AdtLoader, AdtTile, ChunkShading, PrebuiltCell,
+    ADT_CELLS_PER_TILE, ADT_CELL_SPAN, ATTRIBUTE_TERRAIN_MCCV,
 };
 pub use wdt::{WdtIndex, WdtIndexLoader};
 mod blp;
@@ -207,6 +208,7 @@ fn strip_sampler_marker(path: &str) -> Option<String> {
 /// `AssetPlugin` builds (before `DefaultPlugins`), which reads the sources.
 pub fn register_mpq_source(app: &mut App, data_dir: &Path) -> Result<()> {
     let reader = MpqAssetReader::open(data_dir)?;
+    app.insert_resource(SharedChain(reader.chain.clone()));
     match benilla_formats::TerrainLiquid::load(&reader.chain) {
         Ok(liquid) => {
             app.insert_resource(LiquidTables(Arc::new(liquid)));
@@ -219,6 +221,11 @@ pub fn register_mpq_source(app: &mut App, data_dir: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+/// The opened MPQ patch chain shared between `mpq://` async loaders and [`WorldAssets`], so
+/// startup parses the archives' hash and block tables once.
+#[derive(Resource, Clone)]
+pub struct SharedChain(pub Arc<benilla_formats::Chain>);
 
 /// The install's `LiquidType`, `LiquidMaterial` and map ids, read with the `mpq://` source: ADT
 /// liquid is meshed with them, and the liquid loops key their sounds off the same rows.

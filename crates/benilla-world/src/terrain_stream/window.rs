@@ -18,8 +18,9 @@ const CHUNKS_PER_TILE: i32 = 16;
 const CHUNK_MAX: i32 = 64 * CHUNKS_PER_TILE - 1;
 /// The outer window's floor in chunks: `max(r + 2, 8)`.
 const OUTER_FLOOR_CHUNKS: i32 = 8;
-/// Chunks the outer window grows by for the release test only.
-pub const KEEP_BAND_CHUNKS: i32 = 1;
+/// Chunks the outer window grows by for the release test only (one 4×4 terrain cell of hysteresis,
+/// 133⅓ yd, so pacing across a tile border never drops and rebuilds an ADT tile).
+pub const KEEP_BAND_CHUNKS: i32 = 4;
 
 /// The two nested windows around one focus chunk, in chunk units on the tile-grid axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,17 +156,19 @@ mod tests {
     }
 
     #[test]
-    fn the_keep_band_is_one_chunk_of_hysteresis() {
+    fn the_keep_band_is_four_chunks_of_hysteresis() {
         // From chunk 11 the outer window (26) reaches forward to chunk 37 = tile +2, chunk 5.
         let w = at_chunk(777.0, (32, 44), (11, 11));
         assert!(w.wanted_tiles().contains(&(34, 46)));
         // From chunk 5 it reaches chunk 31 = tile +1's last chunk: tile +2 is not wanted…
         let w = at_chunk(777.0, (32, 44), (5, 5));
         assert!(!w.wanted_tiles().contains(&(34, 46)));
-        // …but the band (chunk 32 = tile +2, chunk 0) still keeps it.
+        // …but the 4-chunk band (chunk 35 = tile +2, chunk 3) still keeps it, down to chunk 2.
         assert!(w.keeps((34, 46)));
-        // From chunk 4 even the band falls short: the tile releases.
-        let w = at_chunk(777.0, (32, 44), (4, 4));
+        let w = at_chunk(777.0, (32, 44), (2, 2));
+        assert!(w.keeps((34, 46)));
+        // From chunk 1 even the band falls short (1 + 26 + 4 = 31): the tile releases.
+        let w = at_chunk(777.0, (32, 44), (1, 1));
         assert!(!w.keeps((34, 46)));
         // What is wanted is always kept.
         for t in w.wanted_tiles() {
@@ -199,8 +202,8 @@ mod tests {
     #[test]
     fn the_resident_reach_bounds_the_block() {
         let reach = max_resident_reach_yd(777.0);
-        // (26 + 1 + 16) chunks = 43 × 33⅓ = 1433 yd per axis; the corner is √2 of that, plus a tile.
-        assert!((reach - (43.0 * CHUNK_SIZE * std::f32::consts::SQRT_2 + TILE_SIZE)).abs() < 0.01);
+        // (26 + 4 + 16) chunks = 46 × 33⅓ = 1533⅓ yd per axis; the corner is √2 of that, plus a tile.
+        assert!((reach - (46.0 * CHUNK_SIZE * std::f32::consts::SQRT_2 + TILE_SIZE)).abs() < 0.01);
         assert!(max_resident_reach_yd(350.0) < reach);
         // A wanted tile's far corner lies inside the reach.
         let w = at_chunk(777.0, (32, 44), (9, 9));
