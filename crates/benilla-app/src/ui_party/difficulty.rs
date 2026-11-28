@@ -148,8 +148,6 @@ impl GroupState {
         self.difficulty_lines(dungeon, raid, map)
     }
 
-    /// The instance-difficulty check (`0x5248e0`): the lines for whichever current difficulty moved
-    /// from `dungeon`/`raid`, raid first.
     /// The lines the party clear-all's tail shows (`0x52d87b`), read before it: an emptied party
     /// hands the dungeon difficulty back to the player's, and the raid's is the roster's, kept.
     pub(crate) fn emptied_party_lines(&self) -> Vec<UiError> {
@@ -161,6 +159,8 @@ impl GroupState {
         }
     }
 
+    /// The instance-difficulty check (`0x5248e0`): the lines for whichever current difficulty moved
+    /// from `dungeon`/`raid`, raid first.
     pub(crate) fn difficulty_lines(&self, dungeon: u32, raid: u32, map: RaidMap) -> Vec<UiError> {
         let mut lines = Vec::new();
         if self.current_raid_difficulty() != raid {
