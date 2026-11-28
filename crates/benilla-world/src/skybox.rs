@@ -207,6 +207,11 @@ struct SkyboxPart {
     mats: [Option<SkyboxBatch>; SKY_RUNGS],
     /// Whether any vertex rides a bone that moves.
     skinned: bool,
+    /// Last uploaded animated attributes, so static plateaus skip `Assets<Mesh>::get_mut` and
+    /// avoid redundant GPU mesh re-uploads.
+    last_uv0: Option<([f32; 2], [f32; 4], [f32; 2])>,
+    last_uv1: Option<([f32; 2], [f32; 4], [f32; 2])>,
+    last_rgb: Option<[f32; 3]>,
 }
 
 /// [`CameraSkybox`] is settled after this set; the dome's gate runs after it, so the two backdrops
@@ -405,6 +410,9 @@ fn build_skyboxes(
                         combiner,
                         mats: Default::default(),
                         skinned,
+                        last_uv0: None,
+                        last_uv1: None,
+                        last_rgb: None,
                     },
                 ))
                 .id();
@@ -697,7 +705,7 @@ fn animate_skyboxes(
             tag.0 = bits;
         }
         vis.set_if_neq(Visibility::Visible);
-        write_animated_attributes(&mut meshes, &part, &sample, pose);
+        write_animated_attributes(&mut meshes, &mut part, &sample, pose);
     }
 }
 
@@ -779,15 +787,19 @@ impl SkySample {
 }
 
 /// Write what moves this frame into the part's mesh: skinned positions, both stages' transformed
-/// coordinates and the animated tint. A part with none of them is left untouched, never re-uploaded.
+/// coordinates and the animated tint. Unchanged attributes are skipped so `Assets<Mesh>::get_mut`
+/// does not trigger a GPU re-upload, and changed attributes update existing vertex buffers in place.
 fn write_animated_attributes(
     meshes: &mut Assets<Mesh>,
-    part: &SkyboxPart,
+    part: &mut SkyboxPart,
     sample: &SkySample,
     pose: &[benilla_formats::BoneMatrix],
 ) {
     let skin = part.skinned && !pose.is_empty();
-    if !skin && sample.uv0.is_none() && sample.uv1.is_none() && sample.rgb.is_none() {
+    let uv0_dirty = sample.uv0.is_some() && sample.uv0 != part.last_uv0;
+    let uv1_dirty = sample.uv1.is_some() && sample.uv1 != part.last_uv1;
+    let rgb_dirty = sample.rgb.is_some() && sample.rgb != part.last_rgb;
+    if !skin && !uv0_dirty && !uv1_dirty && !rgb_dirty {
         return;
     }
     let Some(mesh) = meshes.get_mut(&part.mesh) else {
@@ -795,36 +807,81 @@ fn write_animated_attributes(
     };
     let sub = &part.sub;
     if skin {
-        let positions: Vec<[f32; 3]> = sub
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let (j, w) = (
-                    sub.joints.get(i).copied().unwrap_or([0; 4]),
-                    sub.weights.get(i).copied().unwrap_or([0.0; 4]),
-                );
-                wow_to_bevy(benilla_formats::skin_point(pose, j, w, *p)).to_array()
-            })
-            .collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        match mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x3(dst))
+                if dst.len() == sub.positions.len() =>
+            {
+                for (i, (out, p)) in dst.iter_mut().zip(sub.positions.iter()).enumerate() {
+                    let (j, w) = (
+                        sub.joints.get(i).copied().unwrap_or([0; 4]),
+                        sub.weights.get(i).copied().unwrap_or([0.0; 4]),
+                    );
+                    *out = wow_to_bevy(benilla_formats::skin_point(pose, j, w, *p)).to_array();
+                }
+            }
+            _ => {
+                let positions: Vec<[f32; 3]> = sub
+                    .positions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let (j, w) = (
+                            sub.joints.get(i).copied().unwrap_or([0; 4]),
+                            sub.weights.get(i).copied().unwrap_or([0.0; 4]),
+                        );
+                        wow_to_bevy(benilla_formats::skin_point(pose, j, w, *p)).to_array()
+                    })
+                    .collect();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+            }
+        }
     }
-    let transform = |uvs: &[[f32; 2]], (t, q, s): ([f32; 2], [f32; 4], [f32; 2])| {
-        uvs.iter()
-            .map(|uv| benilla_formats::uv_transform(*uv, t, q, s))
-            .collect::<Vec<_>>()
+    let write_uvs = |mesh: &mut Mesh,
+                     attr: bevy::mesh::MeshVertexAttribute,
+                     src: &[[f32; 2]],
+                     (t, q, s): ([f32; 2], [f32; 4], [f32; 2])| {
+        match mesh.attribute_mut(attr) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x2(dst)) if dst.len() == src.len() => {
+                for (out, uv) in dst.iter_mut().zip(src.iter()) {
+                    *out = benilla_formats::uv_transform(*uv, t, q, s);
+                }
+            }
+            _ => {
+                let uvs: Vec<[f32; 2]> = src
+                    .iter()
+                    .map(|uv| benilla_formats::uv_transform(*uv, t, q, s))
+                    .collect();
+                mesh.insert_attribute(attr, uvs);
+            }
+        }
     };
-    if let Some(st) = sample.uv0 {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, transform(&sub.uvs, st));
+    if uv0_dirty {
+        if let Some(st) = sample.uv0 {
+            write_uvs(mesh, Mesh::ATTRIBUTE_UV_0, &sub.uvs, st);
+            part.last_uv0 = Some(st);
+        }
     }
-    if let Some(st) = sample.uv1 {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, transform(&second_uvs(sub), st));
+    if uv1_dirty {
+        if let Some(st) = sample.uv1 {
+            write_uvs(mesh, Mesh::ATTRIBUTE_UV_1, &second_uvs(sub), st);
+            part.last_uv1 = Some(st);
+        }
     }
-    if let Some(rgb) = sample.rgb {
-        mesh.insert_attribute(
-            Mesh::ATTRIBUTE_COLOR,
-            vec![[rgb[0], rgb[1], rgb[2], 1.0]; sub.positions.len()],
-        );
+    if rgb_dirty {
+        if let Some(rgb) = sample.rgb {
+            let c = [rgb[0], rgb[1], rgb[2], 1.0];
+            match mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
+                Some(bevy::mesh::VertexAttributeValues::Float32x4(dst))
+                    if dst.len() == sub.positions.len() =>
+                {
+                    dst.fill(c);
+                }
+                _ => {
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![c; sub.positions.len()]);
+                }
+            }
+            part.last_rgb = Some(rgb);
+        }
     }
 }
 

@@ -390,35 +390,63 @@ pub(crate) fn add_moved_position_sync(
     );
 }
 
-/// avian's `update_child_collider_position`, writing only a moved pose: avian's rewrites every
-/// body-attached collider each step, which marks it moved and has the next step refit its AABB
-/// (~500 hulls in Dalaran, every tick).
+/// avian's `update_child_collider_position`, visiting only child colliders whose parent body moved
+/// or whose own attachment/local transform changed: avian's rewrites every body-attached collider
+/// each step (~500 static hulls in Dalaran, every tick).
 #[allow(clippy::type_complexity)]
 fn sync_child_collider_poses(
-    mut colliders: bevy::ecs::system::Query<
-        (
-            &ColliderTransform,
-            &mut Position,
-            &mut Rotation,
-            &ColliderOf,
-        ),
-        bevy::ecs::query::Without<RigidBody>,
-    >,
-    bodies: bevy::ecs::system::Query<
-        (&Position, &Rotation),
+    mut colliders: bevy::ecs::system::ParamSet<(
+        bevy::ecs::system::Query<
+            (
+                &ColliderTransform,
+                &mut Position,
+                &mut Rotation,
+                &ColliderOf,
+            ),
+            (
+                bevy::ecs::query::Without<RigidBody>,
+                bevy::ecs::query::Or<(
+                    bevy::ecs::query::Added<ColliderOf>,
+                    bevy::ecs::query::Changed<ColliderTransform>,
+                )>,
+            ),
+        >,
+        bevy::ecs::system::Query<
+            (&ColliderTransform, &mut Position, &mut Rotation),
+            bevy::ecs::query::Without<RigidBody>,
+        >,
+    )>,
+    all_bodies: bevy::ecs::system::Query<(&Position, &Rotation), bevy::ecs::query::With<RigidBody>>,
+    moved_bodies: bevy::ecs::system::Query<
+        (&Position, &Rotation, &avian3d::prelude::RigidBodyColliders),
         (
             bevy::ecs::query::With<RigidBody>,
-            bevy::ecs::query::With<bevy::prelude::Children>,
+            bevy::ecs::query::Or<(
+                bevy::ecs::query::Changed<Position>,
+                bevy::ecs::query::Changed<Rotation>,
+            )>,
         ),
     >,
 ) {
     use bevy::ecs::change_detection::DetectChangesMut;
-    for (local, mut position, mut rotation, of) in &mut colliders {
-        let Ok((body_pos, body_rot)) = bodies.get(of.body) else {
+    for (local, mut position, mut rotation, of) in &mut colliders.p0() {
+        let Ok((body_pos, body_rot)) = all_bodies.get(of.body) else {
             continue;
         };
         position.set_if_neq(Position(body_pos.0 + body_rot * local.translation));
         rotation.set_if_neq((body_rot.0 * local.rotation.0).normalize().into());
+    }
+    if moved_bodies.is_empty() {
+        return;
+    }
+    let mut child_query = colliders.p1();
+    for (body_pos, body_rot, attached) in &moved_bodies {
+        for &child in attached.iter() {
+            if let Ok((local, mut position, mut rotation)) = child_query.get_mut(child) {
+                position.set_if_neq(Position(body_pos.0 + body_rot * local.translation));
+                rotation.set_if_neq((body_rot.0 * local.rotation.0).normalize().into());
+            }
+        }
     }
 }
 
