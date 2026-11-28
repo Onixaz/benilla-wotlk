@@ -42,7 +42,8 @@ use super::collider::{
 use super::merge::{MergeSite, StaticMerge};
 use super::weld::{hull_weld_disabled, HullWelds};
 use super::{
-    doodad_ground_shade, ModelHandle, Placements, ShadeResolve, TerrainStreamer, SPAWN_BUDGET,
+    doodad_ground_shade, ModelHandle, Placements, ShadeResolve, TerrainStreamer,
+    COVER_SPAWN_BUDGET, SPAWN_BUDGET,
 };
 use prop_light::{fold_interior_probe, PropLight, PropLobeLight, WmoDoodadInst};
 
@@ -175,9 +176,16 @@ pub(super) fn spawn_loaded_placements(
         sleeper_epoch,
     } = placements;
 
-    // At most `SPAWN_BUDGET` per frame, resumed next frame through the `spawned` flags; the check
-    // follows the work, so every frame spawns at least one.
-    let deadline = Instant::now() + SPAWN_BUDGET;
+    // At most `SPAWN_BUDGET` per frame while live (`COVER_SPAWN_BUDGET` behind the loading cover
+    // so entry and teleports aren't throttled to 4 ms slices per VSync interval), resumed next
+    // frame through the `spawned` flags; the check follows the work, so every frame spawns at
+    // least one.
+    let budget = if focus.paced {
+        SPAWN_BUDGET
+    } else {
+        COVER_SPAWN_BUDGET
+    };
+    let deadline = Instant::now() + budget;
     // 0. Wake the dormant placements the eye nears and put to sleep those it left, on the same
     //    budget as the spawns below.
     if let (true, Some(eye)) = (tend, eye) {

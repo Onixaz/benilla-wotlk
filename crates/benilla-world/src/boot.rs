@@ -90,7 +90,8 @@ struct PoolSplit {
     compute: usize,
 }
 
-/// IO gets half of `cores`, clamped to 2..=8, and async compute half, clamped to 1..=4. Compute
+/// IO gets half of `cores`, clamped to 2..=8, and async compute half, clamped to 1..=8 (so
+/// shader-pipeline compilation and off-thread collider builds scale across desktop cores). Compute
 /// gets what Bevy's quarter split for the two (2..=8 and 1..=4) leaves, at least 1, unless
 /// `compute_override` names it.
 fn pool_split(cores: usize, compute_override: Option<usize>) -> PoolSplit {
@@ -101,7 +102,7 @@ fn pool_split(cores: usize, compute_override: Option<usize>) -> PoolSplit {
         .clamp(1, 4);
     PoolSplit {
         io: share(0.5).min(cores).clamp(2, 8),
-        async_compute: share(0.5).min(cores).clamp(1, 4),
+        async_compute: share(0.5).min(cores).clamp(1, 8),
         compute: compute_override
             .unwrap_or_else(|| cores.saturating_sub(quarter_io + async_compute).max(1)),
     }
@@ -127,8 +128,8 @@ mod tests {
     #[test]
     fn io_and_async_widen_while_compute_keeps_the_quarter_split_remainder() {
         assert_eq!(split(8, None), (4, 4, 4));
-        assert_eq!(split(12, None), (6, 4, 6));
-        assert_eq!(split(32, None), (8, 4, 20));
+        assert_eq!(split(12, None), (6, 6, 6));
+        assert_eq!(split(32, None), (8, 8, 20));
     }
 
     #[test]

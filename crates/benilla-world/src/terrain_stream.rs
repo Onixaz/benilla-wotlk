@@ -60,6 +60,11 @@ pub use queries::{
 /// uncapped, a cold start spawns the whole ring at once and blocks the main thread for seconds.
 const SPAWN_BUDGET: Duration = Duration::from_millis(4);
 
+/// Wall-clock per frame behind the loading cover (`!ViewFocus::paced`) for spawning tiles,
+/// placements, and attaching finished colliders. Large enough to saturate CPU instead of idling
+/// between 60 Hz VSync intervals while keeping the loading screen responsive (~20 Hz).
+const COVER_SPAWN_BUDGET: Duration = Duration::from_millis(50);
+
 /// The streamer's residency state: the loaded tiles and the entity each spawned as.
 /// The Effects page's two terrain switches, read by the shared light blob's row 19 every frame, so
 /// a write shows on the next frame where the reference applies them at the next map load.
@@ -731,9 +736,14 @@ fn stream_terrain(
         }
     }
 
-    // Spawn loaded tiles within the frame's budget. The material binds the shared light buffer,
-    // so a new tile is lit and fogged on its first frame.
-    let tile_deadline = Instant::now() + SPAWN_BUDGET;
+    // Spawn loaded tiles within the frame's budget (widened behind the loading cover). The
+    // material binds the shared light buffer, so a new tile is lit and fogged on its first frame.
+    let tile_budget = if focus.paced {
+        SPAWN_BUDGET
+    } else {
+        COVER_SPAWN_BUDGET
+    };
+    let tile_deadline = Instant::now() + tile_budget;
     for (&(tx, ty), tile) in state.tiles.iter_mut() {
         if tile.entity.is_some() {
             continue;
