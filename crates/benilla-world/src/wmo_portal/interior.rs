@@ -366,14 +366,12 @@ fn room_cast(
         let local_from_world =
             footprint.map_or_else(|| inst.world_from_local.inverse(), |f| f.local_from_world);
         let probe_local = bevy_to_wow(local_from_world.transform_point3(probe_world));
-        if !column_in_collision_bounds(model.collision_bounds, probe_local, false) {
-            continue; // no face of this building can own the probe column
+        if !column_in_collision_bounds(model.link_faces.bounds, probe_local, false) {
+            continue; // no link face of this building can own the probe column
         }
         let terrain_local = terrain.map(|z| terrain_z_local(&local_from_world, probe_world, z));
         if let Some(gi) = link_down_ray(
-            &model.group_collision_tris,
-            &model.group_collision_bounds,
-            &model.group_collision_grids,
+            &model.link_faces,
             &model.group_nav,
             probe_local,
             bevy_to_wow(local_from_world.transform_point3(mid_world)),
@@ -464,9 +462,9 @@ pub fn indoor_verdict_at<'a, K: Copy>(
     indoor_verdict_among(&buildings, streamer, adt_tiles, anchor_world, attach)
 }
 
-/// A placed building's cached inverse and the world XZ box (Bevy x, z) of its collision bounds,
-/// stamped once its model loads. A down-ray outside the box can hit none of its faces, the same
-/// rejection the local-space bounds test makes, without the transform.
+/// A placed building's cached inverse and the world XZ box (Bevy x, z) of its walking and link
+/// faces' bounds together, stamped once its model loads. A down-ray outside the box can hit none of
+/// either set's faces, the same rejection each local-space bounds test makes, without the transform.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct WmoFootprint {
     pub local_from_world: bevy::math::Affine3A,
@@ -478,7 +476,8 @@ impl WmoFootprint {
     fn of(inst: &WmoPortalInstance, model: &WmoModel) -> Self {
         // Padded past float noise in the corner transforms; a model without bounds holds nothing.
         const PAD: f32 = 0.05;
-        let (lo, hi) = model.collision_bounds.map_or(
+        let bounds = benilla_assets::union_bounds(model.collision_bounds, model.link_faces.bounds);
+        let (lo, hi) = bounds.map_or(
             (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
             |(min, max)| {
                 let mut lo = Vec2::splat(f32::INFINITY);
@@ -846,6 +845,7 @@ mod tests {
             collision_bounds: None,
             collision: None,
             collision_camera: None,
+            link_faces: Default::default(),
             collision_pick: None,
             collision_decal_blended: None,
             doodads: Vec::new(),
