@@ -38,12 +38,6 @@ impl Plugin for UiPartyPlugin {
             .init_resource::<crate::sound::MessageSounds>()
             // The leave paths owe `CANCEL_SUMMON`, which the summon feed fires.
             .init_resource::<crate::ui_summon::SummonState>()
-            // The game init, at each world entry from the character screen (`0x4db8f5` ->
-            // `0x405540` -> `0x52b550`); a logout keeps the group readable until then.
-            .add_systems(
-                OnEnter(crate::char_select::ClientState::InWorld),
-                initialize_game,
-            )
             .add_systems(
                 Update,
                 (
@@ -55,15 +49,6 @@ impl Plugin for UiPartyPlugin {
                 ),
             );
     }
-}
-
-/// The party and raid inits of the game init (`0x52b7d8` -> `0x52d0e0`, `0x52b83c` -> `0x5756c0`):
-/// the slots, the leader index -1 (`0x52d13e`), group loot at 2 (`0x52d178`, `0x52d18e`), the
-/// raid count 0 (`0x57573f`) and the roster's battleground bit 0xff (`0x57575d`). Neither the
-/// leave-world (`0x528c30`) nor the shutdown (`0x52bc10`, `0x574310`) clears them, so the group
-/// stands through `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT`.
-pub(super) fn initialize_game(mut group: ResMut<GroupState>) {
-    group.initialize_game();
 }
 
 /// The party's leave-world in the sweep (`0x528d32` -> `0x52d1e0`): with our object held, a
@@ -103,7 +88,8 @@ pub enum NameWait {
     Line(&'static str),
 }
 
-/// The group session mirror: `SMSG_GROUP_LIST` as sent plus its side state, reset on disconnect.
+/// The group session mirror: `SMSG_GROUP_LIST` as sent plus its side state, kept through logout
+/// and reset at the next world entry's game init (`0x52d0e0`, `0x5756c0`).
 #[derive(Resource, Default)]
 pub struct GroupState {
     /// True from any `SMSG_GROUP_LIST` naming a leader until the all-zero "you left" list.

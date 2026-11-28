@@ -2563,11 +2563,19 @@ mod tests {
                 "PLAYER_LOGOUT:1,2,Me,group,0"
             ]
         );
-        // The next world entry, this character or another, runs the game init.
-        use bevy::ecs::system::RunSystemOnce;
-        world
-            .run_system_once(super::super::initialize_game)
-            .unwrap();
+        // The next world entry, this character or another, runs the game init on `Connected`
+        // ahead of any login-burst packet.
+        crate::net::handlers::dispatch(
+            world,
+            vec![benilla_protocol::SessionEvent::Connected {
+                self_guid: ME,
+                name: "Me".into(),
+                billing_time_rested: 0,
+                expansion: 2,
+                tutorial_flags: None,
+                addon_info: None,
+            }],
+        );
         let group = world.resource::<GroupState>();
         assert!(!group.in_group && group.members.is_empty() && group.party.is_empty());
         assert_eq!(
@@ -2578,6 +2586,48 @@ mod tests {
             group.loot, None,
             "group loot at 2, the init's cells (`0x52d178`)"
         );
+
+        // Logging in grouped: `Connected` and `SMSG_GROUP_LIST` in the same frame keep the group
+        // across the `OnEnter(InWorld)` transition on the next frame.
+        crate::net::handlers::dispatch(
+            world,
+            vec![
+                benilla_protocol::SessionEvent::Connected {
+                    self_guid: ME,
+                    name: "Me".into(),
+                    billing_time_rested: 0,
+                    expansion: 2,
+                    tutorial_flags: None,
+                    addon_info: None,
+                },
+                benilla_protocol::SessionEvent::GroupList {
+                    group_type: 0,
+                    own_flags: 0,
+                    own_roles: 0,
+                    members: vec![GroupMemberEntry {
+                        name: "Alice".into(),
+                        guid: member(1),
+                        status: member_status::ONLINE,
+                        flags: 0,
+                        roles: 0,
+                    }],
+                    leader: ME,
+                    loot: None,
+                    difficulties: None,
+                    lfg_restricted: false,
+                    lfg_status: 0,
+                    lfg_slot: 0,
+                    battleground: false,
+                    group_guid: 0,
+                    counter: 1,
+                },
+            ],
+        );
+        crate::ui_script::live::UiEvents::run_steps(world);
+        world.run_schedule(OnEnter(crate::char_select::ClientState::InWorld));
+        let group = world.resource::<GroupState>();
+        assert!(group.in_group, "login-burst group list survives entry");
+        assert_eq!(group.party.len(), 1);
     }
 
     /// The sweep's party leg (`0x52d1e0` -> `0x6d44d0`): `CMSG_GROUP_DECLINE` with our object

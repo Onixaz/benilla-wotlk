@@ -55,9 +55,22 @@ pub(crate) fn register(app: &mut App) {
         .net_handler(K::ReadyCheckStarted, on_ready_check)
         .net_handler(K::ReadyCheckConfirm, on_ready_check)
         .net_handler(K::ReadyCheckFinished, on_ready_check)
+        .net_handler(K::Connected, on_connected)
         .net_handler(K::RaidInstanceInfo, on_raid_instance_info)
         .net_handler(K::DungeonDifficulty, on_difficulty)
         .net_handler(K::RaidDifficulty, on_difficulty);
+}
+
+/// The party and raid inits of the game init (`0x52b7d8` -> `0x52d0e0`, `0x52b83c` -> `0x5756c0`),
+/// run on `Connected` ahead of the login burst so an `SMSG_GROUP_LIST` in the same frame is kept:
+/// the slots, the leader index -1 (`0x52d13e`), group loot at 2 (`0x52d178`, `0x52d18e`), the
+/// raid count 0 (`0x57573f`) and the roster's battleground bit 0xff (`0x57575d`). Neither the
+/// leave-world (`0x528c30`) nor the shutdown (`0x52bc10`, `0x574310`) clears them, so the group
+/// stands through `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT`.
+fn on_connected(In(ev): In<SessionEvent>, mut group: ResMut<GroupState>) {
+    if matches!(ev, SessionEvent::Connected { .. }) {
+        group.initialize_game();
+    }
 }
 
 /// The current map's raid wording, off `Map.dbc`.
