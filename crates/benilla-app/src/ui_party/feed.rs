@@ -493,8 +493,9 @@ pub(super) fn raid_roster(
     if let Some(me) = me {
         roster.push(row(
             me.guid,
-            // An unresolved name gets the binding's miss tuple, not a half-filled row.
-            names.peek(me.guid).unwrap_or_default().to_string(),
+            // The row's name off the cache, never asked (`0x573722`), as `name-realm`
+            // (`0x57373f`); a miss is the binding's miss tuple (`0x57372b`).
+            names.peek_full_name(me.guid).unwrap_or_default(),
             me.flags,
             me.level,
             me.area.and_then(zone_name),
@@ -523,7 +524,8 @@ pub(super) fn raid_roster(
         };
         roster.push(row(
             m.guid,
-            m.name.clone(),
+            // Off the name cache like ours, never the list's name (`0x573722`-`0x57373f`).
+            names.peek_full_name(m.guid).unwrap_or_default(),
             m.flags,
             level,
             zone,
@@ -878,13 +880,17 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                 let target = selection.guid;
                 let mut guid =
                     unit_guid(&group, self_guid, target, self_name.as_deref(), &unit).unwrap_or(0);
+                // A token naming no unit returns before anything else (`0x574afe`).
+                if guid == 0 {
+                    continue;
+                }
                 let mut icon = usize::from(index).wrapping_sub(1) & 0xff;
                 if icon < 8 {
                     // A unit outside the group must be held and, a player, one we cooperate with
                     // (`0x574bc9`-`0x574c6d`).
                     let member =
                         group.in_party_or_raid(self_guid, guid) || group.is_member_or_pet(guid);
-                    if guid != 0 && !member {
+                    if !member {
                         let Some(store) = marked.store(guid) else {
                             ui_errors.line(crate::ui_action::UiError::key("ERR_GENERIC_NO_TARGET"));
                             continue;
@@ -1991,6 +1997,17 @@ mod tests {
         assert_eq!(roster[2].level, 71);
         assert_eq!(roster[2].zone.as_deref(), Some("Ironforge"), "our own area");
 
+        // Each row's name is the cache's, with its realm (`0x57373f`), never the list's; an
+        // uncached member's row is empty for the binding's miss arm (`0x57372b`).
+        names.set_player_realm(0xB0B, "Lordaeron".into());
+        group
+            .members
+            .push(member(0xC1A, "Cyra", member_status::ONLINE, 0));
+        group.members[0].name = "Stale".into();
+        let roster = raid_roster(&group, Some(&me), &names, &zone, &|_| None);
+        let shown: Vec<&str> = roster.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(shown, ["Me", "Alice", "Bob-Lordaeron", ""]);
+
         // A party is not a raid: the list is empty, so `GetNumRaidMembers()` answers 0, while
         // `IsRaidLeader()` still answers 1.
         group.group_type = 0;
@@ -2048,5 +2065,46 @@ mod tests {
         group.group_type = 0;
         assert!(raid_row_guids(&group, me).is_empty());
         assert_eq!(raid_guid_at(&group, me, 1), None);
+    }
+
+    /// `0x574afe`: a token naming no unit returns before the clear, the send and the event, so
+    /// `SetRaidTarget("target", 1)` with nothing targeted does nothing, grouped or solo.
+    #[test]
+    fn a_mark_on_a_token_naming_no_unit_does_nothing() {
+        let mut world = World::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.init_resource::<GroupState>();
+        world.init_resource::<crate::target::Selection>();
+        world.init_resource::<NameCache>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        let marked = 0x1234;
+        let board = |grouped: bool| {
+            let mut state = GroupState::default();
+            if grouped {
+                let seat = GroupMemberEntry {
+                    name: "Brisca".into(),
+                    guid: marked,
+                    status: member_status::ONLINE,
+                    flags: 0,
+                    roles: 0,
+                };
+                state.apply_list(0, 0, vec![seat], marked, None, None);
+                state.reseat_party();
+                assert!(state.in_party());
+            }
+            state.raid_targets[0] = marked;
+            state
+        };
+        for (grouped, index) in [(false, 1), (true, 1), (false, 0), (true, 0)] {
+            world.insert_resource(board(grouped));
+            let unit = "target".to_string();
+            run_request(&mut world, PartyRequest::SetRaidTarget { unit, index });
+            assert!(rx.try_iter().next().is_none(), "nothing sent");
+            assert_eq!(world.resource::<GroupState>().raid_targets[0], marked);
+            assert!(world
+                .resource::<crate::ui_script::live::UiEvents>()
+                .is_empty());
+        }
     }
 }
