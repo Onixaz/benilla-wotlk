@@ -1182,11 +1182,12 @@ pub(crate) fn name_landed(world: &mut World, guid: u64, named: bool) {
     if waits.is_empty() {
         return;
     }
-    let name = world
+    // The record the callbacks look up again: a denial leaves none (`0x67a322`).
+    let record = world
         .get_resource::<NameCache>()
         .and_then(|n| n.peek(guid))
-        .unwrap_or_default()
-        .to_string();
+        .filter(|n| named && !n.is_empty())
+        .map(str::to_string);
     for wait in waits {
         match wait {
             NameWait::Party => {
@@ -1210,16 +1211,22 @@ pub(crate) fn name_landed(world: &mut World, guid: u64, named: bool) {
                     crate::ui_script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
                 }
             }
-            // The master looter's line (`0x52bbf7`).
-            NameWait::Master => line_now(world, UiError::s("ERR_NEW_LOOT_MASTER_S", &name)),
-            // `READY_CHECK` (`0x574d37`).
+            // The master looter's line, only with a record (`0x52bbf2`-`0x52bbf7`).
+            NameWait::Master => {
+                if let Some(name) = &record {
+                    line_now(world, UiError::s("ERR_NEW_LOOT_MASTER_S", name));
+                }
+            }
+            // `READY_CHECK`, only with a record (`0x574d32`-`0x574d37`).
             NameWait::ReadyCheck => {
-                crate::ui_script::safe_world::lend(world, |s| s.ready_check_initiated(&name));
+                if let Some(name) = record.clone() {
+                    crate::ui_script::safe_world::lend(world, |s| s.ready_check_initiated(&name));
+                }
             }
             // The roster line whose name missed, shown only on success (`0x572d99`, `0x572496`).
             NameWait::Line(key) => {
-                if named {
-                    line_now(world, UiError::s(key, &name));
+                if let Some(name) = &record {
+                    line_now(world, UiError::s(key, name));
                 }
             }
         }
@@ -2641,6 +2648,62 @@ mod tests {
         assert_eq!(removed(&h), 0, "{:?}", h.lines);
         let h = send_rows(&mut world, 1, vec![member(b, "Bryn")], b);
         assert_eq!(removed(&h), 1, "{:?}", h.lines);
+    }
+
+    /// `0x52bbf2`, `0x574d32`: the master-looter and ready-check callbacks act only on a record,
+    /// which a denial leaves none of (`0x67a322`): no `ERR_NEW_LOOT_MASTER_S` and no
+    /// `READY_CHECK`; the same callbacks on a landed name show the line and fire the event.
+    #[test]
+    fn a_denied_name_shows_no_master_line_and_starts_no_ready_check() {
+        let (mut world, _rx) = list_world();
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script
+            .run(
+                r#"ERR_NEW_LOOT_MASTER_S = "%s is now the loot master." Checks = {}
+                local f = CreateFrame("Frame") f:RegisterEvent("READY_CHECK")
+                f:SetScript("OnEvent", function(_, _, who) Checks[#Checks + 1] = who end)"#,
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        let checks = |world: &World| -> Vec<String> {
+            let lua = world
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .lua()
+                .clone();
+            let t: mlua::Table = lua.globals().get("Checks").unwrap();
+            t.sequence_values::<String>().map(Result::unwrap).collect()
+        };
+        let (denied, named) = (player_guid(7), player_guid(8));
+        for (guid, name, ok) in [(denied, "", false), (named, "Aldwyn", true)] {
+            let mut group = world.resource_mut::<GroupState>();
+            group.name_waits.push((guid, NameWait::Master));
+            group.name_waits.push((guid, NameWait::ReadyCheck));
+            world
+                .resource_mut::<NameCache>()
+                .insert_player(guid, name.into(), None);
+            name_landed(&mut world, guid, ok);
+            if !ok {
+                assert!(
+                    world
+                        .resource::<crate::ui_chat::ChatLog>()
+                        .pending_lines()
+                        .is_empty(),
+                    "{:?}",
+                    world.resource::<crate::ui_chat::ChatLog>().pending_lines()
+                );
+                assert!(checks(&world).is_empty(), "{:?}", checks(&world));
+            }
+        }
+        assert_eq!(
+            world
+                .resource::<crate::ui_chat::ChatLog>()
+                .pending_lines()
+                .len(),
+            1
+        );
+        assert_eq!(checks(&world), vec!["Aldwyn".to_string()]);
+        assert!(world.resource::<GroupState>().name_waits.is_empty());
     }
 
     /// `0x575062` -> `0x572d90`, `0x6d8e7b`: a roster arrival whose name is not cached shows no
