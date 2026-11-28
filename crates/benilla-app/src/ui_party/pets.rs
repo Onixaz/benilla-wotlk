@@ -1067,5 +1067,17 @@ pub(in crate::ui_party) mod tests {
             Some("Humanoid"),
             "out of form: our race's type"
         );
+        // A worldport: our object goes, the active guid stays, so row 2 stays the member
+        // (`0x6d9002`) and row 1 reads no unit.
+        app.world_mut()
+            .insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.world_mut().despawn(me);
+        frame(&mut app);
+        assert_eq!(
+            creature_type(&mut app, "raid2").as_deref(),
+            Some("Beast"),
+            "the member keeps row 2"
+        );
+        assert_eq!(creature_type(&mut app, "raid1"), None, "our row, unheld");
     }
 }

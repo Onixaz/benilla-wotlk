@@ -14,7 +14,7 @@ use super::difficulty::SPELL_EFFECT_SUMMON_RAF_FRIEND;
 use super::feed::{member_assignments, raid_roster, RaidSelf};
 use super::GroupState;
 use crate::names::NameCache;
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfPlayer};
+use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 
 /// The group state and what its rows resolve against.
 #[derive(SystemParam)]
@@ -24,6 +24,9 @@ pub(crate) struct PartyLive<'w, 's> {
     areas: Option<Res<'w, crate::area::AreaTableRes>>,
     /// Our zone (`0xbd080c`), the zone our raid row and a held member's read (`0x57387f`).
     zone: Option<Res<'w, crate::area::ZoneIds>>,
+    /// The active player's guid, set at login and kept through a worldport, so our raid row
+    /// stands while our object is gone (`0x6d9002`).
+    self_guid: Option<Res<'w, SelfGuid>>,
     me: Query<'w, 's, (&'static Guid, &'static ObjectStore), With<SelfPlayer>>,
     index: Option<Res<'w, GuidIndex>>,
     stores: Query<'w, 's, &'static ObjectStore>,
@@ -41,13 +44,27 @@ impl PartyLive<'_, '_> {
         self.areas.as_ref()?.0.name(zone).map(str::to_string)
     }
 
+    /// The active player's guid (`0x6d9002`), else our object's where no login set it.
+    fn active_guid(&self) -> Option<u64> {
+        self.self_guid
+            .as_deref()
+            .and_then(|s| s.0)
+            .or_else(|| self.me.iter().next().map(|(g, _)| g.0))
+    }
+
     /// The roster at the call; ungrouped without the group state.
     pub(crate) fn party(&self) -> PartyState {
         let Some(group) = self.group.as_deref() else {
             return PartyState::default();
         };
-        let me = self.me.iter().next();
-        let self_guid = me.map(|(g, _)| g.0);
+        let self_guid = self.active_guid();
+        // Our object, while the object manager holds it (`0x573690`'s unit read).
+        let me = self
+            .me
+            .iter()
+            .next()
+            .filter(|(g, _)| Some(g.0) == self_guid)
+            .map(|(_, store)| store);
         let slots: Vec<_> = group.party_slots().collect();
         let members = slots
             .iter()
@@ -96,15 +113,20 @@ impl PartyLive<'_, '_> {
             None => ("group".to_string(), None, 2),
         };
         let zone = self.zone.as_deref().map(|z| z.zone).filter(|&z| z != 0);
-        let raid = match (self.names.as_deref(), me) {
-            (Some(names), me) => {
-                let me = me.map(|(g, store)| RaidSelf {
-                    guid: g.0,
+        let raid = match self.names.as_deref() {
+            Some(names) => {
+                // Our row is stored by guid at list time (`0x6d9002`), so it stands with or
+                // without our object; only its unit reads need the object (`0x573690`).
+                let me = self_guid.map(|guid| RaidSelf {
+                    guid,
                     flags: group.own_flags,
-                    level: store.0.unit_level().unwrap_or(0),
+                    held: me.is_some(),
+                    level: me.map_or(0, |s| s.0.unit_level().unwrap_or(0)),
                     area: zone,
-                    dead: store.0.unit_is_dead(),
-                    class: store.0.unit_class(),
+                    dead: me.is_some_and(|s| s.0.unit_is_dead()),
+                    class: me
+                        .and_then(|s| s.0.unit_class())
+                        .or_else(|| names.player_traits(guid).map(|(_, class, _)| class)),
                 });
                 let held = |guid: u64| {
                     self.store(guid)
@@ -112,7 +134,7 @@ impl PartyLive<'_, '_> {
                 };
                 raid_roster(group, me.as_ref(), names, &|z| self.zone_name(z), &held)
             }
-            (None, _) => Vec::new(),
+            None => Vec::new(),
         };
         PartyState {
             members,

@@ -83,6 +83,8 @@ pub(crate) struct PartyUnits<'w, 's> {
     removed_stores: RemovedComponents<'w, 's, ObjectStore>,
     edges: MessageReader<'w, 's, FieldChanged>,
     self_q: Query<'w, 's, (Entity, &'static Guid, &'static ObjectStore), With<SelfPlayer>>,
+    /// The active player's guid, our raid row's with or without our object (`0x6d9002`).
+    active: Option<Res<'w, crate::net::SelfGuid>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     names: pets::Names<'w>,
     areas: Option<Res<'w, crate::area::AreaTableRes>>,
@@ -109,6 +111,7 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
         removed_stores,
         edges,
         self_q,
+        active,
         factions,
         names,
         areas,
@@ -261,13 +264,15 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
 
     // ── raid1..raid40 ──────────────────────────────────────────────────────
     //
-    // Token N is `GetRaidRosterInfo` row N, both in `raid_row_guids`' order. Our own row comes off
-    // our descriptor: the wire list never contains us.
-    let raid_guids = raid_row_guids(group, self_guid);
+    // Token N is `GetRaidRosterInfo` row N, both in `raid_row_guids`' order, our row the active
+    // player's (`0x6d9002`) so no token shifts while our object is gone. Its unit comes off our
+    // descriptor: the wire list never contains us.
+    let active = active.as_deref().and_then(|a| a.0).or(self_guid);
+    let raid_guids = raid_row_guids(group, active);
     fed.raid_units.resize(RAID_TOKENS.len(), None);
     for (i, token) in RAID_TOKENS.iter().enumerate() {
         let snap = raid_guids.get(i).and_then(|guid| {
-            if Some(*guid) == self_guid {
+            if Some(*guid) == active {
                 let (_, _, store) = self_pair?;
                 let name = names.peek(*guid).map(str::to_string);
                 let mut s = crate::ui_unit::snapshot(store, *guid, name, 0, chr, types);
@@ -317,7 +322,7 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
         .resize_with(RAID_PET_TOKENS.len(), Default::default);
     for (i, token) in RAID_PET_TOKENS.iter().enumerate() {
         let owner = raid_guids.get(i).copied().unwrap_or(0);
-        let ours = Some(owner) == self_guid;
+        let ours = Some(owner) == active;
         let held = if ours {
             self_pair.map(|(_, _, store)| store)
         } else {
@@ -343,8 +348,11 @@ pub(crate) struct RaidSelf {
     pub(super) guid: u64,
     /// Our subgroup bits and assistant flag, `SMSG_GROUP_LIST`'s second byte.
     pub(super) flags: u8,
+    /// Our object is held. Without it our row reads no unit and its record arm is unset: level
+    /// 0, `PLAYER_OFFLINE`, not dead (`0x573690`).
+    pub(super) held: bool,
     pub(super) level: u32,
-    /// The area under us, walked to a zone by the caller.
+    /// Our zone (`[0xbd080c]`), walked to a name by the caller; a held member's zone too.
     pub(super) area: Option<u32>,
     /// Return 9's live-object arm, health 0 or below: `unit_is_dead`, not `unit_reads_dead`, so
     /// a feigning hunter does not read dead.
@@ -494,10 +502,10 @@ pub(super) fn raid_roster(
             // (`0x57373f`); a miss is the binding's miss tuple (`0x57372b`).
             names.peek_full_name(me.guid).unwrap_or_default(),
             me.flags,
-            me.level,
-            me.area.and_then(zone_name),
-            true,
-            me.dead,
+            if me.held { me.level } else { 0 },
+            me.area.filter(|_| me.held).and_then(zone_name),
+            me.held,
+            me.held && me.dead,
             me.class,
             group.own_roles,
         ));
@@ -689,6 +697,8 @@ pub(crate) struct PartyDrain<'w, 's> {
     group: ResMut<'w, GroupState>,
     selection: Res<'w, Selection>,
     names: Res<'w, NameCache>,
+    /// The active player's guid, kept through a worldport (`0x6d9002`).
+    active: Option<Res<'w, crate::net::SelfGuid>>,
     self_q: Query<'w, 's, &'static Guid, With<SelfPlayer>>,
     commands: Res<'w, NetCommands>,
     tutorials: Option<MessageWriter<'w, crate::tutorial::TutorialEvent>>,
@@ -736,6 +746,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
         mut group,
         selection,
         names,
+        active,
         self_q,
         commands,
         mut tutorials,
@@ -744,7 +755,11 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
         mut signals,
         marked,
     } = p;
-    let self_guid = self_q.iter().next().map(|g| g.0);
+    // Our raid row is the active player's guid, our object or not (`0x6d9002`).
+    let self_guid = active
+        .as_deref()
+        .and_then(|s| s.0)
+        .or_else(|| self_q.iter().next().map(|g| g.0));
     let self_name = self_guid.and_then(|g| names.peek(g)).map(str::to_string);
     #[allow(clippy::never_loop)] // one request; `continue` is its early return
     for req in [req] {
@@ -1904,6 +1919,7 @@ mod tests {
         let me = RaidSelf {
             guid: 0x5E1F,
             flags: 0,
+            held: true,
             level: 60,
             area: Some(1537),
             dead: false,
@@ -2163,5 +2179,67 @@ mod tests {
             }
         );
         assert_eq!(sent, [want], "the focus is marked by its guid");
+    }
+
+    /// Our raid row is stored by guid at list time (`0x6d9002`) and the count moves only at a
+    /// rebuild or a clear, so through a worldport, our object gone, `GetNumRaidMembers` still
+    /// counts us, row 1 is still ours with no unit read (level 0, offline: `0x573690`), and an
+    /// index verb still names the row after ours.
+    #[test]
+    fn our_raid_row_stands_while_our_object_is_gone() {
+        let mut world = World::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.init_resource::<GroupState>();
+        world.init_resource::<Selection>();
+        world.init_resource::<NameCache>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        world.init_resource::<crate::sound::MessageSounds>();
+        // Logged in, but no player entity: the loading screen after `SMSG_NEW_WORLD`.
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(ME, "Me".into(), None);
+        let list = ["Alice", "Bob"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| GroupMemberEntry {
+                name: (*name).into(),
+                guid: member(i as u64 + 1),
+                status: member_status::ONLINE,
+                flags: 0,
+                roles: 0,
+            })
+            .collect();
+        world
+            .resource_mut::<GroupState>()
+            .apply_list(GROUPTYPE_RAID, 0, list, ME, None, Some(ME));
+        world.insert_non_send_resource(UiScript::new().unwrap());
+        let read = crate::ui_script::safe_world::lend(&mut world, |s| {
+            s.eval::<String>(
+                r#"PLAYER_OFFLINE = "Offline"
+                   local name, rank, sub, level, _, _, zone, online = GetRaidRosterInfo(1)
+                   SetRaidSubgroup(2, 3)
+                   return table.concat({GetNumRaidMembers(), name, rank, sub, level,
+                       tostring(zone), tostring(online)}, "|")"#,
+            )
+            .unwrap()
+        })
+        .unwrap();
+        assert_eq!(read, "3|Me|2|1|0|Offline|nil", "us, the leader, unheld");
+        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        let want = format!(
+            "{:?}",
+            ClientCommand::GroupChangeSubGroup {
+                name: "Alice".into(),
+                group: 2
+            }
+        );
+        assert_eq!(
+            sent,
+            [want],
+            "row 2 is the first listed member, not the second"
+        );
     }
 }
