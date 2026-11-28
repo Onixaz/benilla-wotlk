@@ -129,7 +129,7 @@ impl GroupState {
     }
 
     /// `MSG_SET_RAID_DIFFICULTY` (`0x5255a0`). On a dynamic map the group's value is not written:
-    /// the reference asks to change the player difficulty instead (`0x52d8d0`), which is not built.
+    /// the reference asks to change the player difficulty instead (`0x52d8d0`), not built yet (#1543).
     pub(crate) fn apply_raid_difficulty(
         &mut self,
         set: DifficultySet,
@@ -174,7 +174,8 @@ impl GroupState {
     }
 
     /// The raid-difficulty line (`0x524780`). Not built: in a raid map the line names the
-    /// `MapDifficulty.dbc` row of the map's own difficulty, neither of which is held; nothing prints.
+    /// `MapDifficulty.dbc` row of the map's own difficulty, neither of which is held; nothing prints
+    /// (#1543).
     fn raid_changed_lines(&self, map: RaidMap) -> Vec<UiError> {
         let raid = format!("RAID_DIFFICULTY{}", self.current_raid_difficulty() + 1);
         match map {
