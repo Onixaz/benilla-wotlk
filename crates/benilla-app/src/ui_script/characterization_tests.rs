@@ -113,6 +113,14 @@ local VERBS = {
     { "petbar", function() return PetHasActionBar() end },
     { "petbook", function() return (HasPetSpells()) end },
     { "possname", function() return (select(2, GetPossessInfo(1))) end },
+    { "npm", function() return GetNumPartyMembers() end },
+    { "nrm", function() return GetNumRaidMembers() end },
+    { "plead", function() return IsPartyLeader() end },
+    { "rlead", function() return IsRaidLeader() end },
+    { "loot", function() local m, p = GetLootMethod() return m .. ":" .. tostring(p) end },
+    { "party1", function() return (UnitName("party1")) end },
+    { "mark", function() return GetRaidTargetIndex("player") end },
+    { "saved", function() return GetNumSavedInstances() end },
     { "popup", popup },
     { "button2", button2 },
     { "soulstone", function() return HasSoulstone() end },
@@ -14583,5 +14591,272 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
             "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?",
             "PLAYER_CONTROL_GAINED",
         ]
+    );
+}
+
+// ── The party and the raid (#1284) ────────────────────────────────────────────────────────────
+
+/// The group events these pins watch.
+const GROUP_EVENTS: &[&str] = &[
+    "PARTY_MEMBERS_CHANGED",
+    "PARTY_LEADER_CHANGED",
+    "PARTY_LOOT_METHOD_CHANGED",
+    "PARTY_CONVERTED_TO_RAID",
+    "PARTY_MEMBER_ENABLE",
+    "PARTY_MEMBER_DISABLE",
+    "RAID_ROSTER_UPDATE",
+    "PLAYER_ROLES_ASSIGNED",
+    "READY_CHECK_FINISHED",
+    "RAID_TARGET_UPDATE",
+];
+
+/// The roster verbs each group event is pinned with.
+const GROUP_VERBS: &[&str] = &["npm", "nrm", "plead", "rlead", "loot", "party1"];
+
+/// A group list of `members` (name, guid, subgroup) under `leader`, `group_type` 1 a raid.
+fn group_list(group_type: u8, members: &[(&str, u64)], leader: u64, threshold: u8) -> SessionEvent {
+    SessionEvent::GroupList {
+        group_type,
+        own_flags: 0,
+        own_roles: 0,
+        members: members
+            .iter()
+            .map(
+                |&(name, guid)| benilla_protocol::messages::GroupMemberEntry {
+                    name: name.into(),
+                    guid,
+                    status: 1,
+                    flags: 0,
+                    roles: 0,
+                },
+            )
+            .collect(),
+        leader,
+        loot: (!members.is_empty()).then_some(benilla_protocol::messages::GroupLootInfo {
+            method: 3,
+            master: 0,
+            threshold,
+        }),
+        difficulties: None,
+        lfg_restricted: false,
+        lfg_status: 0,
+        lfg_slot: 0,
+        battleground: false,
+        group_guid: 0,
+        counter: 0,
+    }
+}
+
+/// The all-zero list of a leave.
+fn leave_list() -> SessionEvent {
+    group_list(0, &[], 0, 0)
+}
+
+/// `SMSG_GROUP_LIST` (`0x6d8870`): the ready check's party leg ends a party's check from the
+/// handler (`0x6d920f` -> `0x5749bf`), then the frame's unique signals fire (`0x614760`): the
+/// leader on every list naming one (`0x52bce4`), the members on every list (`0x6d8dbc`), the loot
+/// method only from the setter (`0x52be73`); each with the roster read at the call. The name's
+/// answer runs the slot's callback (`0x52c3c0`).
+#[test]
+fn a_party_list_signals_from_its_handler_with_the_roster_read_live() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let mate = 0x50;
+    let join = rig.packets(vec![group_list(0, &[("Mate", mate)], ME, 2)], 3);
+    // `IsRaidLeader` is the party leader test (`0x573a68`); `GetLootMethod` has no master looter
+    // to index (`0x52cdf7`). The `party1` token is the units' fan-out (#1289), pushed after the
+    // handler's raises, so the handler's own event reads it unset.
+    assert_eq!(
+        pin(&join, GROUP_EVENTS, GROUP_VERBS),
+        vec![
+            "READY_CHECK_FINISHED true | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=nil",
+            "PARTY_LEADER_CHANGED | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=Mate",
+            "PARTY_MEMBERS_CHANGED | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=Mate",
+            "PARTY_LOOT_METHOD_CHANGED | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=Mate",
+        ]
+    );
+    let named = rig.packets(vec![name_answer(mate, "Mate")], 2);
+    assert_eq!(
+        pin(&named, GROUP_EVENTS, &["npm"]),
+        vec!["PARTY_MEMBERS_CHANGED | npm=1"]
+    );
+    // The same list again: the leader and the members signal, the loot does not.
+    let again = rig.packets(vec![group_list(0, &[("Mate", mate)], ME, 2)], 2);
+    assert_eq!(
+        pin(&again, GROUP_EVENTS, &[]),
+        vec![
+            "READY_CHECK_FINISHED true",
+            "PARTY_LEADER_CHANGED",
+            "PARTY_MEMBERS_CHANGED"
+        ]
+    );
+    // The threshold alone moves the loot.
+    let threshold = rig.packets(vec![group_list(0, &[("Mate", mate)], ME, 3)], 2);
+    assert!(pin(&threshold, GROUP_EVENTS, &[]).contains(&"PARTY_LOOT_METHOD_CHANGED".to_string()));
+    // The leave list: the roster clear's board signal and roles (`0x572f90`), the party leg, and
+    // the members alone among the unique signals.
+    let left = rig.packets(vec![leave_list()], 2);
+    assert_eq!(
+        pin(&left, GROUP_EVENTS, &["npm", "party1"]),
+        vec![
+            "RAID_TARGET_UPDATE | npm=0 party1=nil",
+            "PLAYER_ROLES_ASSIGNED | npm=0 party1=nil",
+            "READY_CHECK_FINISHED true | npm=0 party1=nil",
+            "PARTY_MEMBERS_CHANGED | npm=0 party1=nil",
+        ]
+    );
+}
+
+/// A party list becoming a raid: the rebuild's `RAID_ROSTER_UPDATE` and `PLAYER_ROLES_ASSIGNED`
+/// (`0x575608`, `0x575616`), its own ready-check leg ending the check for a roster that had no
+/// leader (`0x57568f`), and `PARTY_CONVERTED_TO_RAID` among the unique signals (`0x6d8d5c`).
+#[test]
+fn a_party_becoming_a_raid_signals_the_roster_from_the_rebuild() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let mate = 0x50;
+    rig.packets(
+        vec![
+            name_answer(mate, "Mate"),
+            group_list(0, &[("Mate", mate)], ME, 2),
+        ],
+        2,
+    );
+    let raid = rig.packets(vec![group_list(1, &[("Mate", mate)], ME, 2)], 2);
+    assert_eq!(
+        pin(&raid, GROUP_EVENTS, &["nrm", "rlead", "npm"]),
+        vec![
+            "RAID_ROSTER_UPDATE | nrm=2 rlead=1 npm=1",
+            "PLAYER_ROLES_ASSIGNED | nrm=2 rlead=1 npm=1",
+            "READY_CHECK_FINISHED true | nrm=2 rlead=1 npm=1",
+            "PARTY_CONVERTED_TO_RAID | nrm=2 rlead=1 npm=1",
+            "PARTY_LEADER_CHANGED | nrm=2 rlead=1 npm=1",
+            "PARTY_MEMBERS_CHANGED | nrm=2 rlead=1 npm=1",
+        ]
+    );
+    // Back to a party: the clear's roster signal, then the board's and the roles' (`0x572f90`).
+    let party = rig.packets(vec![group_list(0, &[("Mate", mate)], ME, 2)], 2);
+    assert_eq!(
+        pin(&party, GROUP_EVENTS, &["nrm"]),
+        vec![
+            "RAID_ROSTER_UPDATE | nrm=0",
+            "RAID_TARGET_UPDATE | nrm=0",
+            "PLAYER_ROLES_ASSIGNED | nrm=0",
+            "READY_CHECK_FINISHED true | nrm=0",
+            "PARTY_LEADER_CHANGED | nrm=0",
+            "PARTY_MEMBERS_CHANGED | nrm=0",
+        ]
+    );
+}
+
+/// `MSG_RAID_TARGET_UPDATE` (`0x5743b0`) fires `RAID_TARGET_UPDATE` from its handler with the board
+/// written (`0x57449b`), and the leave list's roster clear empties it at its step (`0x573007`): in
+/// either packet order, each event reads the board its own step left.
+#[test]
+fn a_mark_and_a_leave_in_one_frame_read_the_board_in_wire_order() {
+    for mark_first in [true, false] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        rig.packets(vec![group_list(0, &[("Mate", 0x50)], ME, 2)], 2);
+        let mark = SessionEvent::RaidTargetSet {
+            setter: 0,
+            marks: vec![(7, ME)],
+        };
+        let frame = if mark_first {
+            vec![mark, leave_list()]
+        } else {
+            vec![leave_list(), mark]
+        };
+        let seen = rig.packets(frame, 2);
+        let want = if mark_first {
+            [
+                "RAID_TARGET_UPDATE | mark=8",
+                "RAID_TARGET_UPDATE | mark=nil",
+            ]
+        } else {
+            [
+                "RAID_TARGET_UPDATE | mark=nil",
+                "RAID_TARGET_UPDATE | mark=8",
+            ]
+        };
+        assert_eq!(
+            pin(&seen, &["RAID_TARGET_UPDATE"], &["mark"]),
+            want,
+            "mark first: {mark_first}"
+        );
+    }
+}
+
+/// `SMSG_GROUP_INVITE` (`0x6df267` -> `0x512540`) and `SMSG_GROUP_CANCEL` (`0x6cbd24` ->
+/// `0x512560`) fire from their handlers; `SMSG_RAID_INSTANCE_INFO` fires `UPDATE_INSTANCE_INFO` with
+/// the lockouts written (`0x501122`).
+#[test]
+fn the_invite_the_cancel_and_the_lockouts_fire_from_their_handlers() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let invite = SessionEvent::GroupInvite {
+        can_accept: true,
+        inviter: "Charzlead".into(),
+    };
+    let cancel = SessionEvent::GroupCancel {
+        inviter: "Charzlead".into(),
+    };
+    let lockouts = SessionEvent::RaidInstanceInfo {
+        entries: vec![benilla_protocol::messages::RaidInstanceEntry {
+            map: 533,
+            difficulty: 0,
+            instance: 7,
+            locked: true,
+            extended: false,
+            reset: 3600,
+        }],
+    };
+    let seen = rig.packets(vec![invite, cancel, lockouts], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "PARTY_INVITE_REQUEST",
+                "PARTY_INVITE_CANCEL",
+                "UPDATE_INSTANCE_INFO"
+            ],
+            &["saved"]
+        ),
+        vec![
+            "PARTY_INVITE_REQUEST Charzlead | saved=0",
+            "PARTY_INVITE_CANCEL | saved=0",
+            "UPDATE_INSTANCE_INFO | saved=1",
+        ]
+    );
+}
+
+/// A party slot's player object, created and destroyed, queues the argument-less unique signals
+/// (`0x6e82f0` -> `0x52c845`, `0x52c82c`).
+#[test]
+fn a_party_members_object_enables_and_disables_its_slot() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let mate = 0x50;
+    rig.packets(
+        vec![
+            name_answer(mate, "Mate"),
+            group_list(0, &[("Mate", mate)], ME, 2),
+        ],
+        2,
+    );
+    let seen = rig.packets(vec![player_create(mate)], 2);
+    assert_eq!(
+        pin(&seen, &["PARTY_MEMBER_ENABLE", "PARTY_MEMBER_DISABLE"], &[]),
+        vec!["PARTY_MEMBER_ENABLE"]
+    );
+    let seen = rig.packets(vec![SessionEvent::ObjectDestroyed(mate)], 2);
+    assert_eq!(
+        pin(&seen, &["PARTY_MEMBER_ENABLE", "PARTY_MEMBER_DISABLE"], &[]),
+        vec!["PARTY_MEMBER_DISABLE"]
     );
 }
