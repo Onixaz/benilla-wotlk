@@ -753,22 +753,18 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 "Usage: GetRaidTargetIndex(unit)",
             )?);
             // The token's guid against the board at the call (`0x572ab0` -> `0x5728c0`): the walk has no zero guard, so a token naming nobody matches the first unset icon, as in 12340.
-            let board = crate::script::read_live(|l| l.raid_targets()).flatten();
-            let idx = match board {
-                Some(board) => {
-                    let guid = {
-                        let model = lua
-                            .app_data_ref::<crate::script::ModelCell>()
-                            .expect("model app_data");
-                        model.token_guid(token.as_deref().unwrap_or_default())
-                    };
-                    let guid = guid.unwrap_or(0);
-                    board
-                        .iter()
-                        .position(|&m| m == guid)
-                        .map_or(0, |i| i as u8 + 1)
-                }
-                None => with_unit(lua, &token, 0u8, |u| u.raid_target)?,
+            let idx = {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                let guid = model
+                    .token_guid(token.as_deref().unwrap_or_default())
+                    .unwrap_or(0);
+                model
+                    .raid_targets()
+                    .iter()
+                    .position(|&m| m == guid)
+                    .map_or(0, |i| i as u8 + 1)
             };
             Ok(if idx > 0 {
                 Value::Integer(i64::from(idx))

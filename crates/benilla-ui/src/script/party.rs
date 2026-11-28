@@ -210,6 +210,13 @@ impl super::UiScript {
         self.model_mut().fixture_party = state;
     }
 
+    /// A fixture's raid-target board, star to skull, read where no view is lent
+    /// ([`Model::raid_targets`]).
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn set_raid_targets(&mut self, board: [u64; 8]) {
+        self.model_mut().fixture_raid_targets = board;
+    }
+
     /// The roster update's ready-check leg (`0x574880`), run by the raid rebuild (`0x57568f`) with
     /// the rows it removed and the old roster's leader, and by the group list (`0x6d920f`) with the
     /// party slots it lost and the old party leader: no raid roster, no party slot 1 or a leader
@@ -2192,21 +2199,40 @@ mod tests {
         );
     }
 
+    /// `0x572ab0` -> `0x5728c0`: the token's guid against the board at the call, here a
+    /// fixture's; with no zero guard a token naming nobody matches the first unset icon.
     #[test]
-    fn get_raid_target_index_reads_the_fed_mark() {
+    fn get_raid_target_index_reads_the_board_at_the_call() {
         let mut s = UiScript::new().unwrap();
-        let mut marked = unit(true, 0x40);
-        marked.raid_target = 8;
-        s.set_unit("target", Some(marked));
+        s.set_unit_guids(&crate::script::UnitGuids {
+            target: 0x40,
+            ..Default::default()
+        });
+        let mut board = [0x99; 8];
+        board[7] = 0x40;
+        s.set_raid_targets(board);
         assert_eq!(
             s.eval::<i64>(r#"return GetRaidTargetIndex("target")"#)
                 .unwrap(),
             8
         );
-        s.set_unit("target", Some(unit(true, 0x40)));
         assert!(s
-            .eval::<bool>(r#"return GetRaidTargetIndex("target") == nil"#)
+            .eval::<bool>(r#"return GetRaidTargetIndex("focus") == nil"#)
             .unwrap());
+        board[2] = 0;
+        s.set_raid_targets(board);
+        assert_eq!(
+            s.eval::<i64>(r#"return GetRaidTargetIndex("focus")"#)
+                .unwrap(),
+            3
+        );
+        board[7] = 0x99;
+        s.set_raid_targets(board);
+        assert!(
+            s.eval::<bool>(r#"return GetRaidTargetIndex("target") == nil"#)
+                .unwrap(),
+            "the mark moved off the target reads nothing"
+        );
     }
 
     // ── The ready check ─────────────────────────────────────────────────────

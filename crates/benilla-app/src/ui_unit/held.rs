@@ -101,7 +101,6 @@ impl HeldUnits<'_> {
             self.self_store,
             self.arena,
         );
-        s.raid_target = self.group.raid_target_index(guid);
         s.faction_group = faction_group(store, self.factions);
         s.faction_group_localized = faction_group_localized(store, self.factions);
         // The attack check; `UnitCanAttack` gates the target frame's level colour.

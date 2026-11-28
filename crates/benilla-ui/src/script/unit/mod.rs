@@ -235,8 +235,6 @@ pub struct UnitState {
     /// A creature or vehicle whose template has type flag `0x4000`: `UnitGUID` (`0x60e630`)
     /// shows its guid with the spawn counter, the low 24 bits, zeroed.
     pub counter_hidden: bool,
-    /// `GetRaidTargetIndex`: 0 none, else the mark 1..=8, from the group's raid-target board.
-    pub raid_target: u8,
     /// Whether the player can attack the unit, `UnitCanAttack("player", unit)`, which the binding
     /// (delegating to the attack check) answers for both argument orders. Fed for `target`,
     /// `targettarget`, `npc` and the units a chain ends on; other tokens read false.

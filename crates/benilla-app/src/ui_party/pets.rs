@@ -28,9 +28,8 @@ pub(super) enum Roster {
     Raid,
 }
 
-/// The name cache with the handle that asks it, one parameter of [`super::feed::feed_party`],
-/// which sits at Bevy's 16-parameter limit: a held pet's name is asked of the server once, as any
-/// held unit's is. It derefs to the cache.
+/// The name cache with the handle that asks it, one field of [`super::feed::PartyUnits`]: a held
+/// pet's name is asked of the server once, as any held unit's is. It derefs to the cache.
 #[derive(SystemParam)]
 pub(super) struct Names<'w> {
     cache: Res<'w, NameCache>,
@@ -148,7 +147,7 @@ pub(super) fn member_pet(
     let Some(guid) = pet_guid(group, owner, held, roster) else {
         return PetNow { edge, token: None };
     };
-    let mut state = match look.store(guid) {
+    let state = match look.store(guid) {
         // A held pet is a live unit like any: every getter reads its descriptor, and
         // `UnitIsConnected` answers 1 for any object, as `snapshot` does. No reaction: the pet
         // frame reads none, as the `"pet"` token's.
@@ -166,8 +165,6 @@ pub(super) fn member_pet(
             group.roster_names_pet(owner, held.is_some()),
         ),
     };
-    // Judged by guid alone, with no object needed.
-    state.raid_target = group.raid_target_index(guid);
     PetNow {
         edge,
         token: Some((guid, state)),
@@ -291,8 +288,8 @@ pub(in crate::ui_party) mod tests {
         [(SUMMON, guid as u32), (SUMMON + 1, (guid >> 32) as u32)]
     }
 
-    /// The frames of a group feed running [`super::super::feed::feed_party`] on a VM whose one
-    /// spy frame logs the unit events pets raise, as `"EVENT:token"`.
+    /// The frames of a group feed running [`super::super::feed::feed_party_units`] on a VM whose
+    /// one spy frame logs the unit events pets raise, as `"EVENT:token"`.
     pub(in crate::ui_party) fn app_with(script: UiScript) -> App {
         let mut app = App::new();
         app.add_message::<FieldChanged>()

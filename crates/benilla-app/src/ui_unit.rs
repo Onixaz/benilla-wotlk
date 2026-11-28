@@ -1631,7 +1631,6 @@ fn feed_units(
             Some(store),
             interact.instance.active(),
         );
-        s.raid_target = group.raid_target_index(guid.0);
         s.group_roles = group.own_roles;
         // `UnitFactionGroup("player")` (`0x60d0f4`) reads the character's race, not the live
         // template, so GM mode's template 35 keeps the side.

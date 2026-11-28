@@ -47,8 +47,8 @@ fn row(
     }
 }
 
-/// Pushes a roster, its `raidN` snapshots and its event, as `ui_party`'s `feed_party` does. Row 1
-/// is us: the player snapshot takes its guid, so `raid1` and `"player"` are one unit.
+/// Pushes a roster, its `raidN` snapshots and its event, as the group list and the units feed do.
+/// Row 1 is us: the player snapshot takes its guid, so `raid1` and `"player"` are one unit.
 fn push_raid(s: &mut UiScript, raid: Vec<RaidMemberInfo>) {
     if let Some(me) = raid.first() {
         s.set_unit(

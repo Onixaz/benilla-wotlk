@@ -999,7 +999,7 @@ pub(crate) mod schedule_tests {
     ///   `finish_colliders`, as the other such drains pair.
     /// - The relation colours (#83) add 14: the nameplate, ring, flash, cursor and last-enemy
     ///   readers, and the systems sharing the relation param, read `GroupState` and `SocialState`
-    ///   for the party rung and the friend colour, against their writers `drain_party`,
+    ///   for the party rung and the friend colour, against their writers the group handlers,
     ///   `drain_social` and `drain_chat_input`. They only read membership, so a frame on either
     ///   side of a roster change gives the same colour a frame late, and nothing else they touch is
     ///   written by those drains.

@@ -2267,6 +2267,56 @@ mod tests {
         assert!(world.resource::<GroupState>().name_waits.is_empty());
     }
 
+    /// `0x5744f0`: the confirm's `READY_CHECK_CONFIRM` names each token naming the member, read
+    /// off the lent `World` at the packet's step (`0x60bb70`), with no unit fixture.
+    #[test]
+    fn a_ready_check_confirm_names_the_members_token_off_the_world() {
+        let (mut world, _rx) = list_world();
+        fn run(In(ev): In<SessionEvent>, world: &mut World) {
+            use bevy::ecs::system::RunSystemOnce;
+            world.run_system_once_with(on_ready_check, ev).unwrap();
+            crate::ui_script::live::fire_handler_events(world);
+        }
+        let (a, b) = (player_guid(1), player_guid(2));
+        for (guid, name) in [(ME, "Me"), (a, "Aldwyn"), (b, "Brisca")] {
+            world
+                .resource_mut::<NameCache>()
+                .insert_player(guid, name.into(), None);
+        }
+        send_rows(
+            &mut world,
+            0,
+            vec![member(a, "Aldwyn"), member(b, "Brisca")],
+            ME,
+        );
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script
+            .run(
+                r#"READY = {}
+                   local f = CreateFrame("Frame")
+                   f:RegisterEvent("READY_CHECK_CONFIRM")
+                   f:SetScript("OnEvent", function(_, _, unit, ready)
+                       table.insert(READY, unit .. ":" .. tostring(ready))
+                   end)"#,
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        run(
+            In(SessionEvent::ReadyCheckStarted { initiator: ME }),
+            &mut world,
+        );
+        let confirm = SessionEvent::ReadyCheckConfirm {
+            guid: b,
+            ready: true,
+        };
+        run(In(confirm), &mut world);
+        let seen: Vec<String> = world
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .eval("return READY")
+            .unwrap();
+        assert_eq!(seen, ["party2:true"]);
+    }
+
     /// `0x52c780`-`0x52c7a1`: only a party slot's object enables and disables its member.
     #[test]
     fn only_a_party_slot_enables_its_member() {

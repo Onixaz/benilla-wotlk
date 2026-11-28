@@ -1,6 +1,6 @@
-//! The party feed and drain: push the roster and the `party1..4` and `raid1..40` unit snapshots
-//! into the VM, fire the party events on their edges, and turn the Lua [`PartyRequest`] intents
-//! into `CMSG_*` sends. The state and its lines live in the parent module.
+//! The party and raid unit tokens' snapshots, the units' fan-out (#1289), and the Lua
+//! [`PartyRequest`] intents applied inside their calls as `CMSG_*` sends. The state, its handlers
+//! and their lines live in the parent module.
 
 use benilla_protocol::messages::{
     member_status, GroupLootInfo, GroupMemberEntry, PartyMemberStatsInfo, GROUP_MEMBER_ASSISTANT,
@@ -22,7 +22,7 @@ use crate::ui_script::gate;
 use super::pets::{self, Roster};
 use super::GroupState;
 
-// ─── The VM feed and drain ───────────────────────────────────────────────────────────────────────
+// ─── The unit tokens and the verbs ───────────────────────────────────────────────────────────────
 
 /// What the feed last pushed: the unit tokens' snapshots and edges.
 #[derive(Default)]
@@ -221,7 +221,6 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
                 m,
                 group.stats.get(&m.guid),
                 index.0.get(&m.guid).and_then(|e| stores.get(*e).ok()),
-                group,
                 own_group.clone(),
                 chr,
                 types,
@@ -273,7 +272,6 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
                 let name = names.peek(*guid).map(str::to_string);
                 let mut s = crate::ui_unit::snapshot(store, *guid, name, 0, chr, types);
                 s.is_player = true;
-                s.raid_target = group.raid_target_index(*guid);
                 s.group_roles = group.own_roles;
                 s.faction_group = own_group.clone();
                 // A same-faction friendly player, as in `member_unit_state`.
@@ -286,7 +284,6 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
                     m,
                     group.stats.get(guid),
                     index.0.get(guid).and_then(|e| stores.get(*e).ok()),
-                    group,
                     own_group.clone(),
                     chr,
                     types,
@@ -551,13 +548,12 @@ pub(super) fn member_assignments(flags: u8) -> u8 {
     bits
 }
 
-/// One member's merged-view unit snapshot (see [`feed_party`]).
+/// One member's merged-view unit snapshot (see [`feed_party_units`]).
 fn member_unit_state(
     m: &GroupMemberEntry,
     stats: Option<&PartyMemberStatsInfo>,
     // Their live descriptor while the object manager holds them.
     store: Option<&ObjectStore>,
-    group: &GroupState,
     own_group: Option<String>,
     // `ChrClasses.dbc`, for the relic slot alone: only the live leg has a class byte to key it
     // by, so an unstreamed paladin reads no relic slot.
@@ -603,7 +599,6 @@ fn member_unit_state(
     s.is_player = true;
     // A party member is always a same-faction friendly player: the popup's `UnitCanCooperate`
     // gate reads the reaction, which neither leg resolves for a party token.
-    s.raid_target = group.raid_target_index(m.guid);
     s.group_roles = m.roles;
     s.reaction = 5;
     s.faction_group = own_group;
@@ -627,7 +622,7 @@ pub(crate) fn unheld_group_state(
 ) -> Option<UnitState> {
     if let Some(m) = group.members.iter().find(|m| m.guid == guid) {
         let stats = group.stats.get(&guid);
-        let mut s = member_unit_state(m, stats, None, group, own_group, classes, types);
+        let mut s = member_unit_state(m, stats, None, own_group, classes, types);
         // No object: the record's PvP bit (`0x521fda`).
         s.selection_color = crate::target::selection_color_unheld(
             stats.is_some_and(|r| r.has_status(member_status::PVP)),
@@ -639,9 +634,7 @@ pub(crate) fn unheld_group_state(
         .iter()
         .find(|(_, r)| r.pet_guid == Some(guid))
         .map(|(&owner, _)| owner)?;
-    let mut s = pets::record_state(group, guid, owner, true);
-    s.raid_target = group.raid_target_index(guid);
-    Some(s)
+    Some(pets::record_state(group, guid, owner, true))
 }
 
 /// `"party1".."party4"` → the roster entry it names.
@@ -1065,8 +1058,8 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
     }
 }
 
-/// The sandbox half of [`drain_party`]: apply one group-changing intent to the mirror as the
-/// server's echo would. False for the intents that stay real (invites, accept and decline).
+/// The sandbox half of [`apply_party_request`]: apply one group-changing intent to the mirror as
+/// the server's echo would. False for the intents that stay real (invites, accept and decline).
 fn test_apply_local(
     group: &mut GroupState,
     ui: &mut crate::ui_script::live::UiEvents,
@@ -1589,15 +1582,7 @@ mod tests {
             max_power: Some(1000),
             ..PartyMemberStatsInfo::default()
         };
-        let s = member_unit_state(
-            &m,
-            Some(&record),
-            None,
-            &GroupState::default(),
-            None,
-            None,
-            Default::default(),
-        );
+        let s = member_unit_state(&m, Some(&record), None, None, None, Default::default());
         assert_eq!(
             (s.health, s.max_health),
             (2400, 3000),
@@ -1612,15 +1597,7 @@ mod tests {
         assert!(s.exists && s.is_player && s.is_connected);
 
         // No record at all (a real roster always seats one): an existing player with empty bars.
-        let bare = member_unit_state(
-            &m,
-            None,
-            None,
-            &GroupState::default(),
-            None,
-            None,
-            Default::default(),
-        );
+        let bare = member_unit_state(&m, None, None, None, None, Default::default());
         assert_eq!((bare.health, bare.max_health, bare.power), (0, 0, 0));
         assert!(bare.exists);
     }
@@ -1641,15 +1618,7 @@ mod tests {
             status: Some((member_status::ONLINE | member_status::DEAD).into()),
             ..PartyMemberStatsInfo::default()
         };
-        let s = member_unit_state(
-            &m,
-            Some(&dead),
-            None,
-            &GroupState::default(),
-            None,
-            None,
-            Default::default(),
-        );
+        let s = member_unit_state(&m, Some(&dead), None, None, None, Default::default());
         assert!(
             s.dead,
             "the record says dead even though the roster echo does not"
@@ -1660,15 +1629,7 @@ mod tests {
             status: Some((member_status::ONLINE | member_status::GHOST).into()),
             ..PartyMemberStatsInfo::default()
         };
-        let s = member_unit_state(
-            &m,
-            Some(&ghost),
-            None,
-            &GroupState::default(),
-            None,
-            None,
-            Default::default(),
-        );
+        let s = member_unit_state(&m, Some(&ghost), None, None, None, Default::default());
         assert!(s.ghost);
         assert!(!s.dead, "a released ghost is not `dead` — only a ghost");
 
@@ -1681,7 +1642,6 @@ mod tests {
             &stale,
             Some(&PartyMemberStatsInfo::placeholder(true)),
             None,
-            &GroupState::default(),
             None,
             None,
             Default::default(),
@@ -2065,6 +2025,87 @@ mod tests {
         group.group_type = 0;
         assert!(raid_row_guids(&group, me).is_empty());
         assert_eq!(raid_guid_at(&group, me, 1), None);
+    }
+
+    /// The 12340 party verbs' sends inside their calls, with the `World` lent: `InviteUnit` of our
+    /// own name shows `ERR_INVITE_SELF` before the call returns and sends nothing (`0x6d4300`),
+    /// `UninviteUnit` sends `CMSG_GROUP_UNINVITE_GUID` with the reason by name or token
+    /// (`0x51a7a0`), and `PromoteToLeader` of a name naming nobody sends nothing (`0x573e10`).
+    #[test]
+    fn the_party_verbs_send_what_12340_sends_inside_their_calls() {
+        let mut world = World::new();
+        world.init_resource::<GroupState>();
+        world.init_resource::<NameCache>();
+        world.init_resource::<Selection>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        world.init_resource::<crate::sound::MessageSounds>();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.spawn((Guid(ME), SelfPlayer));
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(ME, "Me".into(), None);
+        let list = ["Alice", "Bob"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| GroupMemberEntry {
+                name: (*name).into(),
+                guid: member(i as u64 + 1),
+                status: member_status::ONLINE,
+                flags: 0,
+                roles: 0,
+            })
+            .collect();
+        {
+            let mut group = world.resource_mut::<GroupState>();
+            group.apply_list(0, 0, list, ME, None, Some(ME));
+            group.reseat_party();
+        }
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"ERR_INVITE_SELF = "self" Lines = {}
+                   local f = CreateFrame("Frame")
+                   f:RegisterEvent("UI_ERROR_MESSAGE")
+                   f:SetScript("OnEvent", function(_, _, text) Lines[#Lines + 1] = text end)"#,
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        let shown_in_call = crate::ui_script::safe_world::lend(&mut world, |s| {
+            s.eval::<i64>(
+                "InviteUnit('me') local n = #Lines InviteUnit('Carol', 1)                  UninviteUnit('bob', 'afk') UninviteUnit('party1') PromoteToLeader('Bob')                  PromoteToLeader('Nobody') return n",
+            )
+            .unwrap()
+        })
+        .unwrap();
+        assert_eq!(
+            shown_in_call, 1,
+            "our own name is refused inside the call (`0x5216f0`)"
+        );
+        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        let want = [
+            ClientCommand::GroupInvite {
+                name: "Carol".into(),
+                flags: 2,
+            },
+            ClientCommand::GroupUninviteGuid {
+                guid: member(2),
+                reason: "afk".into(),
+            },
+            ClientCommand::GroupUninviteGuid {
+                guid: member(1),
+                reason: String::new(),
+            },
+            ClientCommand::GroupSetLeader { guid: member(2) },
+        ]
+        .map(|c| format!("{c:?}"));
+        assert_eq!(sent, want);
+        let shown = world
+            .non_send_resource::<UiScript>()
+            .eval::<String>("return table.concat(Lines, '|')")
+            .unwrap();
+        assert_eq!(shown, "self");
     }
 
     /// `0x574afe`: a token naming no unit returns before the clear, the send and the event, so

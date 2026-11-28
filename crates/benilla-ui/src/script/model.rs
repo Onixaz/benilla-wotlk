@@ -322,6 +322,8 @@ pub(crate) struct Model {
     pub(crate) ready_check: party::ReadyCheckState,
     /// A fixture's saved lockouts, read where no view is lent ([`Self::saved_instances`]).
     pub(crate) fixture_saved_instances: Vec<party::SavedInstanceInfo>,
+    /// A fixture's raid-target board, read where no view is lent ([`Self::raid_targets`]).
+    pub(crate) fixture_raid_targets: [u64; 8],
     /// `SetRaidRosterSelection`'s raid row index, client-side only.
     pub(crate) raid_selection: i64,
     /// `GetTime()`'s session seconds, which only the host moves ([`super::UiScript::tick`],
@@ -1155,6 +1157,13 @@ impl Model {
         }
     }
 
+    /// The raid-target board at the call (`0x5728c0`); with no view lent, a fixture's.
+    pub(crate) fn raid_targets(&self) -> [u64; 8] {
+        super::read_live(|l| l.raid_targets())
+            .flatten()
+            .unwrap_or(self.fixture_raid_targets)
+    }
+
     /// The current and the player's difficulties at the call (`0x5138d0`, `0x513900`); with no view lent, a fixture's.
     pub(crate) fn difficulty(&self) -> unit_menu::DifficultyState {
         super::read_live(|l| l.difficulty())
@@ -1578,6 +1587,7 @@ impl Model {
             fixture_refer_a_friend: Default::default(),
             ready_check: party::ReadyCheckState::default(),
             fixture_saved_instances: Vec::new(),
+            fixture_raid_targets: [0; 8],
             raid_selection: 0,
             now: 0.0,
             clock_wall: Cell::new(Instant::now()),
