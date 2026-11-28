@@ -710,6 +710,8 @@ pub(crate) struct PartyDrain<'w, 's> {
     signals: Option<NonSendMut<'w, crate::ui_script::live::UniqueSignals>>,
     /// What `SetRaidTarget`'s refusals read off the marked unit (`0x574c0d`, `0x574c5b`).
     marked: MarkedUnit<'w, 's>,
+    /// The held players `SetLootMethod`'s looter scan walks (`0x520190`).
+    players: crate::target::PlayerLookup<'w, 's>,
 }
 
 /// The objects and faction table `SetRaidTarget` reads.
@@ -734,6 +736,75 @@ fn board_index(board: &[u64; 8], guid: u64) -> usize {
     board.iter().position(|&g| g == guid).unwrap_or(8)
 }
 
+/// The stored loot cells (`[0xacc6c8]`, `[0xbd1970]`, `[0xacc6cc]`), the reset's group loot at
+/// threshold 2 (`0x52d8a0`) before any list.
+fn stored_loot(group: &GroupState) -> GroupLootInfo {
+    group.loot.unwrap_or(GroupLootInfo {
+        method: 3,
+        master: 0,
+        threshold: 2,
+    })
+}
+
+/// `SetLootMethod`'s looter (`0x52dda2` -> `0x520190`, typemask `0x10`, filter mode 5 in a
+/// party, 6 in a raid), then the binding's own member test (`0x52ddb8`, `0x52ddc8`); 0 on a miss.
+fn loot_master(
+    group: &GroupState,
+    self_guid: Option<u64>,
+    names: &NameCache,
+    players: &crate::target::PlayerLookup,
+    marked: &MarkedUnit,
+    master: &benilla_ui::script::LootMaster,
+) -> u64 {
+    // The resolver needs our object (`0x5201b9`).
+    let (Some(me), false) = (self_guid, marked.me.is_empty()) else {
+        return 0;
+    };
+    let member = |g: u64| group.in_party_or_raid(Some(me), g);
+    let guid = match master.token {
+        // A token's guid (`0x5201f5`): 0 is a miss (`0x520209`); a held object must be a player
+        // and pass the filter (`0x52022d`, `0x520245`), an unheld one the filter past ourselves
+        // (`0x52025d`), each keeping ourselves and the group alone (`0x518e40`, `0x5130d0`).
+        Some(g) => match marked.store(g) {
+            Some(store) => {
+                let player =
+                    store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player);
+                if player && member(g) {
+                    g
+                } else {
+                    0
+                }
+            }
+            None if g != me && member(g) => g,
+            None => 0,
+        },
+        // The name scan (`0x52027e`), the exact flag its compare length (`0x520293`).
+        None => {
+            let roster = crate::spell::group_relation::GroupRoster::of(group, Some(me));
+            let mode = if master.exact {
+                crate::target::NameMatch::ExactOnly
+            } else {
+                crate::target::NameMatch::PrefixOk
+            };
+            players
+                .find_group_member(
+                    names,
+                    &roster,
+                    me,
+                    |g| marked.store(g).is_some(),
+                    &master.name,
+                    mode,
+                )
+                .unwrap_or(0)
+        }
+    };
+    if member(guid) {
+        guid
+    } else {
+        0
+    }
+}
+
 /// One party verb's request inside its call, with the lent `World`: its send, its store and its
 /// lines (`0x51ab20`, `0x51a6e0`, `0x51a7a0`, `0x573e10`, `0x52cf00`, `0x526050`, `0x50dc10`).
 pub(crate) fn run_request(world: &mut World, request: PartyRequest) {
@@ -756,6 +827,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
         raid_map,
         mut signals,
         marked,
+        players,
     } = p;
     // Our raid row is the active player's guid, our object or not (`0x6d9002`).
     let self_guid = active
@@ -846,42 +918,30 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                     let _ = commands.0.send(ClientCommand::GroupSetLeader { guid });
                 }
             }
-            PartyRequest::LootMethod {
-                method,
-                master_name,
-                threshold: asked,
-            } => {
-                let Some(method_id) = loot_method_id(&method) else {
+            PartyRequest::LootMethod { method, master } => {
+                // Master loot names its looter, refused with 0x51 on a miss (`0x52ddd5`).
+                let looter = match &master {
+                    Some(m) => {
+                        let guid = loot_master(&group, self_guid, &names, &players, &marked, m);
+                        if guid == 0 {
+                            ui_errors.line(crate::ui_action::UiError::s(
+                                "ERR_TARGET_NOT_IN_GROUP_S",
+                                m.name.clone(),
+                            ));
+                            continue;
+                        }
+                        guid
+                    }
+                    None => 0,
+                };
+                // Only with our object (`0x52de19`), sending the stored threshold (`0x52de1d`).
+                if marked.me.is_empty() {
                     continue;
-                };
-                let master = if method_id == 2 {
-                    master_name
-                        .as_deref()
-                        .and_then(|n| {
-                            group
-                                .members
-                                .iter()
-                                .find(|m| m.name.eq_ignore_ascii_case(n))
-                                .map(|m| m.guid)
-                        })
-                        .or(self_guid)
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                // An absent threshold keeps the group's current one (at least 2), where the
-                // reference's binding defaults it to 2, so a method change resets it.
-                let threshold = asked.unwrap_or_else(|| {
-                    group
-                        .loot
-                        .map(|l| u32::from(l.threshold))
-                        .filter(|t| *t >= 2)
-                        .unwrap_or(2)
-                });
+                }
                 let _ = commands.0.send(ClientCommand::LootMethod {
-                    method: method_id,
-                    master,
-                    threshold,
+                    method,
+                    master: looter,
+                    threshold: stored_loot(&group).threshold.into(),
                 });
             }
             // `SetRaidTarget` (`0x574ab0`): icon `index` on the token's unit, 0 or past 8 clears
@@ -944,12 +1004,15 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                 ui_errors.fire("RAID_TARGET_UPDATE", Vec::new());
             }
             PartyRequest::LootThreshold(threshold) => {
-                let (method, master) = group
-                    .loot
-                    .map_or((3, 0), |l| (u32::from(l.method), l.master));
+                // Only with our object (`0x52def1`), sending the stored method and looter
+                // (`0x52defa`-`0x52df08`).
+                if marked.me.is_empty() {
+                    continue;
+                }
+                let stored = stored_loot(&group);
                 let _ = commands.0.send(ClientCommand::LootMethod {
-                    method,
-                    master,
+                    method: stored.method.into(),
+                    master: stored.master,
                     threshold,
                 });
             }
@@ -1146,44 +1209,33 @@ fn apply_test_intent(
             }
             true
         }
-        PartyRequest::LootMethod {
-            method,
-            master_name,
-            threshold,
-        } => {
-            if let Some(method_id) = loot_method_id(method) {
-                let master = if method_id == 2 {
-                    master_name
-                        .as_deref()
-                        .and_then(|n| {
-                            group
-                                .members
-                                .iter()
-                                .find(|m| m.name.eq_ignore_ascii_case(n))
-                                .map(|m| m.guid)
-                        })
-                        .or(self_guid)
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                // The live drain's rule: an absent threshold keeps the current one.
-                let threshold = threshold
-                    .map_or_else(|| group.loot.map_or(2, |l| l.threshold.max(2)), |t| t as u8);
-                group.loot = Some(GroupLootInfo {
-                    method: method_id as u8,
-                    master,
-                    threshold,
-                });
-            }
+        PartyRequest::LootMethod { method, master } => {
+            // The looter by name among the mirror's members, else ourselves.
+            let looter = master.as_ref().map_or(0, |m| {
+                m.token
+                    .or_else(|| {
+                        group
+                            .members
+                            .iter()
+                            .find(|g| g.name.eq_ignore_ascii_case(&m.name))
+                            .map(|g| g.guid)
+                    })
+                    .or(self_guid)
+                    .unwrap_or(0)
+            });
+            let stored = stored_loot(group);
+            group.loot = Some(GroupLootInfo {
+                method: *method as u8,
+                master: looter,
+                threshold: stored.threshold,
+            });
             true
         }
         PartyRequest::LootThreshold(threshold) => {
-            let (method, master) = group.loot.map_or((3, 0), |l| (l.method, l.master));
+            let stored = stored_loot(group);
             group.loot = Some(GroupLootInfo {
-                method,
-                master,
                 threshold: *threshold as u8,
+                ..stored
             });
             true
         }
@@ -1274,18 +1326,6 @@ fn set_test_subgroup(group: &mut GroupState, self_guid: Option<u64>, index: u32,
     } else if let Some(m) = group.members.iter_mut().find(|m| m.guid == guid) {
         put(&mut m.flags);
     }
-}
-
-/// `SetLootMethod`'s string → the wire's `LootMethod` id.
-fn loot_method_id(method: &str) -> Option<u32> {
-    Some(match method {
-        "freeforall" => 0,
-        "roundrobin" => 1,
-        "master" => 2,
-        "group" => 3,
-        "needbeforegreed" => 4,
-        _ => return None,
-    })
 }
 
 /// The `/partytest` roster: four unstreamed synthetic members with mixed statuses and records,
@@ -2113,6 +2153,182 @@ mod tests {
             .eval::<String>("return table.concat(Lines, '|')")
             .unwrap();
         assert_eq!(shown, "self");
+    }
+
+    /// A player's object, as the object manager holds it.
+    fn player_object() -> ObjectStore {
+        ObjectStore(
+            benilla_protocol::messages::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_OBJECT_TYPE,
+                0x19,
+            )])
+            .into_created(benilla_protocol::messages::ObjectType::Player),
+        )
+    }
+
+    /// `0x52dc20` and `0x52de60` inside their calls, leading a party: master loot resolves its
+    /// looter through the group-only resolver (`0x520190`, filter mode 5) and refuses a miss with
+    /// 0x51 and the name (`0x52ddd5`); every send carries the stored threshold (`0x52de1d`) or the
+    /// stored method and looter (`0x52defa`); without our object nothing goes out (`0x52de19`,
+    /// `0x52def1`) and no looter resolves (`0x5201b9`).
+    #[test]
+    fn the_loot_setters_resolve_the_looter_in_the_group_and_send_the_stored_cells() {
+        let mut world = World::new();
+        world.init_resource::<GroupState>();
+        world.init_resource::<NameCache>();
+        world.init_resource::<Selection>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        world.init_resource::<crate::sound::MessageSounds>();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        let me = world
+            .spawn((
+                Guid(ME),
+                SelfPlayer,
+                GlobalTransform::default(),
+                player_object(),
+            ))
+            .id();
+        // Alice is held 10 yd off; Bob is out of view; Carol is held and outside the group.
+        let alice = world
+            .spawn((
+                Guid(member(1)),
+                GlobalTransform::from_xyz(10.0, 0.0, 0.0),
+                player_object(),
+            ))
+            .id();
+        let carol = world
+            .spawn((
+                Guid(0xCA401),
+                GlobalTransform::from_xyz(5.0, 0.0, 0.0),
+                player_object(),
+            ))
+            .id();
+        let mut index = GuidIndex::default();
+        index.0.insert(ME, me);
+        index.0.insert(member(1), alice);
+        index.0.insert(0xCA401, carol);
+        world.insert_resource(index);
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        {
+            let mut names = world.resource_mut::<NameCache>();
+            names.insert_player(ME, "Me".into(), None);
+            names.insert_player(member(1), "Alice".into(), None);
+            names.insert_player(member(2), "Bob".into(), None);
+            names.insert_player(0xCA401, "Carol".into(), None);
+        }
+        let list = ["Alice", "Bob"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| GroupMemberEntry {
+                name: (*name).into(),
+                guid: member(i as u64 + 1),
+                status: member_status::ONLINE,
+                flags: 0,
+                roles: 0,
+            })
+            .collect();
+        {
+            let mut group = world.resource_mut::<GroupState>();
+            group.apply_list(0, 0, list, ME, None, Some(ME));
+            group.reseat_party();
+        }
+        let mut script = UiScript::new().unwrap();
+        script
+            .run(r#"ERR_TARGET_NOT_IN_GROUP_S = "%s is not in your party.""#)
+            .unwrap();
+        script.set_unit_guids(&benilla_ui::script::UnitGuids {
+            player: ME,
+            party: [member(1), member(2), 0, 0],
+            ..Default::default()
+        });
+        world.insert_non_send_resource(script);
+        let run = |world: &mut World, code: &str| {
+            crate::ui_script::safe_world::lend(world, |s| s.run(code).unwrap()).unwrap();
+        };
+        run(
+            &mut world,
+            "SetLootMethod('master', 'party2') SetLootMethod('master', 'al') \
+             SetLootMethod('master', 'Me') SetLootMethod('master', 'Bo', 1) \
+             SetLootMethod('master', 'Carol') SetLootMethod('group') SetLootThreshold(4)",
+        );
+        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        let loot = |method, master| ClientCommand::LootMethod {
+            method,
+            master,
+            threshold: 2,
+        };
+        let want = [
+            // A token's unheld member (`0x52025d`), a held member by prefix, ourselves.
+            loot(2, member(2)),
+            loot(2, member(1)),
+            loot(2, ME),
+            loot(3, 0),
+            // No list stored the loot yet: the reset's cells (`0x52d8a0`).
+            ClientCommand::LootMethod {
+                method: 3,
+                master: 0,
+                threshold: 4,
+            },
+        ]
+        .map(|c| format!("{c:?}"));
+        assert_eq!(sent, want);
+        assert_eq!(
+            world.resource::<crate::ui_chat::ChatLog>().pending_lines(),
+            ["Bo is not in your party.", "Carol is not in your party."],
+            "the exact flag refuses a prefix, an outsider is no member"
+        );
+        // Our object gone: nothing sent, and the looter resolves to no one.
+        world.entity_mut(me).remove::<ObjectStore>();
+        run(
+            &mut world,
+            "SetLootMethod('group') SetLootThreshold(3) SetLootMethod('master', 'Alice')",
+        );
+        assert_eq!(rx.try_iter().count(), 0);
+        assert_eq!(
+            world.resource::<crate::ui_chat::ChatLog>().pending_lines()[2..],
+            ["Alice is not in your party."]
+        );
+        // In a raid, filter mode 6 also keeps the raid rows (`0x52dd94`, `0x52035d`): DBM's
+        // `"raid"..index` token and an unheld row's name both name that row.
+        world.entity_mut(me).insert(player_object());
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(member(3), "Dave".into(), None);
+        let raid_list = [("Alice", 0), ("Bob", 0), ("Dave", 1)]
+            .iter()
+            .enumerate()
+            .map(|(i, (name, flags))| GroupMemberEntry {
+                name: (*name).into(),
+                guid: member(i as u64 + 1),
+                status: member_status::ONLINE,
+                flags: *flags,
+                roles: 0,
+            })
+            .collect();
+        {
+            let mut group = world.resource_mut::<GroupState>();
+            group.apply_list(1, 0, raid_list, ME, None, Some(ME));
+            group.reseat_party();
+        }
+        world
+            .non_send_resource_mut::<UiScript>()
+            .set_unit_guids(&benilla_ui::script::UnitGuids {
+                player: ME,
+                party: [member(1), member(2), 0, 0],
+                raid: vec![ME, member(1), member(2), member(3)],
+                ..Default::default()
+            });
+        run(
+            &mut world,
+            "SetLootMethod('master', 'raid4') SetLootMethod('master', 'Dav')",
+        );
+        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        assert_eq!(
+            sent,
+            [loot(2, member(3)), loot(2, member(3))].map(|c| format!("{c:?}"))
+        );
     }
 
     /// `0x574aee` -> `0x60c1c0` -> `0x574afe`: the mark resolves its token with the general

@@ -131,6 +131,19 @@ pub struct PartyState {
     pub opt_out_of_loot: bool,
 }
 
+/// `SetLootMethod`'s master looter argument (`0x52dd41`-`0x52dda2`), for the resolver's group-only
+/// walk (`0x520190`, typemask `0x10`, filter mode 5 in a party, 6 in a raid).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LootMaster {
+    /// Argument 2, never empty, which the miss line names (`0x52ddd5`).
+    pub name: String,
+    /// Argument 3, the resolver's exact-only flag (`0x815500`, default 0: `0x52dd87`, `0x52dd94`).
+    pub exact: bool,
+    /// The token half's guid (`0x60abf0`), `None` when the name goes to the scan: a token that
+    /// fails or names nobody.
+    pub token: Option<u64>,
+}
+
 /// Outbound party and raid intents, drained by the app ([`UiScript::take_party_requests`]) into
 /// the matching send.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,15 +162,15 @@ pub enum PartyRequest {
     UninviteUnit { unit: String, reason: String },
     /// `PromoteToLeader(unit [, exact])` (`0x573e10`): a token or a member's name.
     PromoteToLeader(String),
-    /// `SetLootMethod(method[, masterName][, threshold])`; the app resolves the master looter's
-    /// name to a roster member.
+    /// `SetLootMethod(method [, master [, exact]])` (`0x52dc20`) past its gates: the wire method
+    /// id, and for master loot the looter the app resolves and refuses (`0x52dda2`-`0x52ddd5`).
+    /// The send carries the stored threshold (`0x52de1d`).
     LootMethod {
-        method: String,
-        master_name: Option<String>,
-        /// The reference reads it for every method, the master looter's name only for `"master"`.
-        threshold: Option<u32>,
+        method: u32,
+        master: Option<LootMaster>,
     },
-    /// `SetLootThreshold(n)`.
+    /// `SetLootThreshold(n)` (`0x52de60`) past its gates, `n` in 2..=6; the send carries the
+    /// stored method and looter (`0x52defa`-`0x52df08`).
     LootThreshold(u32),
     /// `SetRaidTarget(unit, index)`: icon 1 to 8, or 0 to clear, on the guid the token named at
     /// the call (`0x574aee` -> `0x60c1c0`), never 0.
@@ -511,6 +524,29 @@ fn party_request(lua: &Lua, request: PartyRequest) {
 pub(crate) const ASSIGNMENT_MAIN_TANK: u8 = 0x2;
 pub(crate) const ASSIGNMENT_MAIN_ASSIST: u8 = 0x4;
 
+/// The loot setters' gates (`0x52dc23`-`0x52dc68`, `0x52de63`-`0x52dea3`): message 0x50 with no
+/// first party slot and no raid row, then 0x54 unless the leader is the active player; false
+/// when one refused, before any argument is read.
+fn loot_gate(lua: &Lua) -> bool {
+    let refusal = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let party = model.party();
+        if party.members.is_empty() && party.raid.is_empty() {
+            Some("ERR_NOT_IN_GROUP")
+        } else if party.leader_guid != party.own_guid {
+            Some("ERR_NOT_LEADER")
+        } else {
+            None
+        }
+    };
+    if let Some(key) = refusal {
+        super::ui_errors::show_now(lua, key);
+    }
+    refusal.is_none()
+}
+
 /// Register the party and raid globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -863,34 +899,70 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // SetLootMethod("method" [,master] [,threshold]), the reference's usage string.
+    // SetLootMethod("method" [, master [, exact]]) (`0x52dc20`).
     g.set(
         "SetLootMethod",
-        lua.create_function(
-            |lua, (method, master_name, threshold): (String, Option<String>, Option<u32>)| {
-                let mut model = crate::script::model_mut_of(lua);
-                model
-                    .script_calls
-                    .push(super::ScriptCall::Party(PartyRequest::LootMethod {
-                        method,
-                        master_name,
-                        threshold,
-                    }));
-                drop(model);
-                super::calls::apply_queued(lua);
-                Ok(())
-            },
-        )?,
+        lua.create_function(|lua, args: MultiValue| {
+            if !loot_gate(lua) {
+                return Ok(());
+            }
+            let mut args = args.into_iter();
+            let method = args.next().unwrap_or(Value::Nil);
+            let Some(method) = optional_string(lua, &method) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: SetLootMethod(\"method\" [,master])",
+                ));
+            };
+            // The five names without case (`0x52dcbb`-`0x52dd1e`), anything else an error (`0x52de43`).
+            let method = [
+                "freeforall",
+                "roundrobin",
+                "master",
+                "group",
+                "needbeforegreed",
+            ]
+            .iter()
+            .position(|m| m.eq_ignore_ascii_case(&method))
+            .ok_or_else(|| mlua::Error::runtime("Invalid loot method"))?
+                as u32;
+            let mut master = None;
+            if method == 2 {
+                // An absent or empty name refuses with 0xfc (`0x52dde8`).
+                let name = args.next().unwrap_or(Value::Nil);
+                let Some(name) = optional_string(lua, &name).filter(|n| !n.is_empty()) else {
+                    super::ui_errors::show_now(lua, "ERR_SPECIFY_MASTER_LOOTER");
+                    return Ok(());
+                };
+                let exact = bool_or_default(args.next().as_ref(), false);
+                // The resolver's token half (`0x520190` -> `0x60abf0`); nobody falls to the scan.
+                let token = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data")
+                    .resolve_token(&name)
+                    .ok()
+                    .flatten()
+                    .filter(|&g| g != super::focus::NOBODY);
+                master = Some(LootMaster { name, exact, token });
+            }
+            party_request(lua, PartyRequest::LootMethod { method, master });
+            Ok(())
+        })?,
     )?;
+    // SetLootThreshold(threshold) (`0x52de60`).
     g.set(
         "SetLootThreshold",
-        lua.create_function(|lua, n: u32| {
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::LootThreshold(n)));
-            drop(model);
-            super::calls::apply_queued(lua);
+        lua.create_function(|lua, n: Value| {
+            if !loot_gate(lua) {
+                return Ok(());
+            }
+            let n = number_arg(lua, n, "Usage: SetLooThreshold(threshold)")? as u32;
+            // 2..=6, an unsigned compare past 2 (`0x52deec`), else an error (`0x52df27`).
+            if n.wrapping_sub(2) > 4 {
+                return Err(mlua::Error::runtime(
+                    "SetLootThreshold(): threshold must be between 2 and 6",
+                ));
+            }
+            party_request(lua, PartyRequest::LootThreshold(n));
             Ok(())
         })?,
     )?;
@@ -1392,7 +1464,9 @@ fn ready_check_force_close(lua: &Lua, model: &mut Model) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::script::{PartyMemberInfo, PartyRequest, PartyState, UiScript};
+    use crate::script::{
+        LootMaster, PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, UiScript,
+    };
 
     fn two_member_party() -> PartyState {
         PartyState {
@@ -1695,6 +1769,7 @@ mod tests {
     #[test]
     fn intent_natives_queue_the_exact_request_sequence() {
         let mut s = UiScript::new().unwrap();
+        s.set_party(leading_party());
         assert!(s.take_party_requests().is_empty());
 
         s.run("AcceptGroup()").unwrap();
@@ -1706,7 +1781,7 @@ mod tests {
         s.run(r#"UninviteUnit("party2")"#).unwrap();
         s.run(r#"UninviteUnit("Bob", "afk")"#).unwrap();
         s.run(r#"PromoteToLeader("party2", 1)"#).unwrap();
-        s.run(r#"SetLootMethod("master", "Bob")"#).unwrap();
+        s.run(r#"SetLootMethod("group")"#).unwrap();
         s.run(r#"SetLootThreshold(3)"#).unwrap();
 
         assert_eq!(
@@ -1734,9 +1809,8 @@ mod tests {
                 },
                 PartyRequest::PromoteToLeader("party2".into()),
                 PartyRequest::LootMethod {
-                    method: "master".into(),
-                    master_name: Some("Bob".into()),
-                    threshold: None,
+                    method: 3,
+                    master: None,
                 },
                 PartyRequest::LootThreshold(3),
             ]
@@ -1744,28 +1818,142 @@ mod tests {
         assert!(s.take_party_requests().is_empty());
     }
 
-    #[test]
-    fn set_loot_method_without_a_master_name_queues_none() {
-        let mut s = UiScript::new().unwrap();
-        s.run(r#"SetLootMethod("freeforall")"#).unwrap();
-        assert_eq!(
-            s.take_party_requests(),
-            vec![PartyRequest::LootMethod {
-                method: "freeforall".into(),
-                master_name: None,
-                threshold: None,
-            }]
-        );
+    /// [`two_member_party`] with us leading.
+    fn leading_party() -> PartyState {
+        PartyState {
+            leader_index: 0,
+            leader_guid: 0x5E1F,
+            ..two_member_party()
+        }
+    }
 
-        // The third argument is read for every method.
-        s.run(r#"SetLootMethod("group", nil, 4)"#).unwrap();
+    /// The Lua error a call raised, as text.
+    fn lua_error(s: &mut UiScript, code: &str) -> String {
+        s.run(code).expect_err(code).to_string()
+    }
+
+    #[test]
+    fn the_loot_setters_refuse_ungrouped_then_not_leading_before_reading_an_argument() {
+        // `0x52dc23`-`0x52dc68` and `0x52de63`-`0x52dea3`: a line, no error, nothing sent.
+        let mut s = UiScript::new().unwrap();
+        s.run("SetLootMethod()").unwrap();
+        s.run(r#"SetLootThreshold("x")"#).unwrap();
+        assert_eq!(s.take_shown(), vec!["ERR_NOT_IN_GROUP", "ERR_NOT_IN_GROUP"]);
+        // A raid row alone holds the gate open, as `[0xbeb608]` does.
+        s.set_party(PartyState {
+            members: Vec::new(),
+            raid: vec![RaidMemberInfo {
+                guid: 0x5E1F,
+                ..Default::default()
+            }],
+            ..two_member_party()
+        });
+        s.run("SetLootMethod()").unwrap();
+        assert_eq!(s.take_shown(), vec!["ERR_NOT_LEADER"]);
+        s.set_party(two_member_party());
+        s.run("SetLootMethod(nil)").unwrap();
+        s.run("SetLootThreshold(nil)").unwrap();
+        assert_eq!(s.take_shown(), vec!["ERR_NOT_LEADER", "ERR_NOT_LEADER"]);
+        assert!(s.take_party_requests().is_empty());
+    }
+
+    #[test]
+    fn set_loot_method_reads_its_method_without_case_and_raises_on_any_other() {
+        let mut s = UiScript::new().unwrap();
+        s.set_party(leading_party());
+        assert!(lua_error(&mut s, "SetLootMethod()")
+            .contains("Usage: SetLootMethod(\"method\" [,master])"));
+        assert!(lua_error(&mut s, r#"SetLootMethod("bogus")"#).contains("Invalid loot method"));
+        s.run(r#"SetLootMethod("FreeForAll")"#).unwrap();
+        s.run(r#"SetLootMethod("roundrobin", "Bob", 4)"#).unwrap();
+        s.run(r#"SetLootMethod("NEEDBEFOREGREED")"#).unwrap();
+        // The threshold is no argument: the send carries the stored one (`0x52de1d`).
         assert_eq!(
             s.take_party_requests(),
-            vec![PartyRequest::LootMethod {
-                method: "group".into(),
-                master_name: None,
-                threshold: Some(4),
-            }]
+            vec![
+                PartyRequest::LootMethod {
+                    method: 0,
+                    master: None
+                },
+                PartyRequest::LootMethod {
+                    method: 1,
+                    master: None
+                },
+                PartyRequest::LootMethod {
+                    method: 4,
+                    master: None
+                },
+            ]
+        );
+        assert!(s.take_shown().is_empty());
+    }
+
+    #[test]
+    fn set_loot_method_master_needs_a_name_and_takes_a_token_and_the_exact_flag() {
+        let mut s = UiScript::new().unwrap();
+        s.set_party(leading_party());
+        s.set_unit_guids(&crate::script::UnitGuids {
+            party: [0, 0x41, 0, 0],
+            ..Default::default()
+        });
+        // An absent or empty name: 0xfc, nothing sent (`0x52dde8`).
+        s.run(r#"SetLootMethod("master")"#).unwrap();
+        s.run(r#"SetLootMethod("master", "")"#).unwrap();
+        assert_eq!(
+            s.take_shown(),
+            vec!["ERR_SPECIFY_MASTER_LOOTER", "ERR_SPECIFY_MASTER_LOOTER"]
+        );
+        assert!(s.take_party_requests().is_empty());
+        // A token goes as its guid (`0x5201e5`); argument 3 is the exact flag (`0x52dd87`).
+        s.run(r#"SetLootMethod("master", "party2", 1)"#).unwrap();
+        s.run(r#"SetLootMethod("master", "Zed")"#).unwrap();
+        assert_eq!(
+            s.take_party_requests(),
+            vec![
+                PartyRequest::LootMethod {
+                    method: 2,
+                    master: Some(LootMaster {
+                        name: "party2".into(),
+                        exact: true,
+                        token: Some(0x41),
+                    }),
+                },
+                PartyRequest::LootMethod {
+                    method: 2,
+                    master: Some(LootMaster {
+                        name: "Zed".into(),
+                        exact: false,
+                        token: None,
+                    }),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn set_loot_threshold_takes_two_to_six_and_raises_outside() {
+        let mut s = UiScript::new().unwrap();
+        s.set_party(leading_party());
+        assert!(
+            lua_error(&mut s, "SetLootThreshold()").contains("Usage: SetLooThreshold(threshold)")
+        );
+        for bad in ["1", "7", "-1"] {
+            let e = lua_error(&mut s, &format!("SetLootThreshold({bad})"));
+            assert!(
+                e.contains("SetLootThreshold(): threshold must be between 2 and 6"),
+                "{bad}: {e}"
+            );
+        }
+        s.run("SetLootThreshold(6)").unwrap();
+        s.run(r#"SetLootThreshold("4")"#).unwrap();
+        s.run("SetLootThreshold(2.9)").unwrap();
+        assert_eq!(
+            s.take_party_requests(),
+            vec![
+                PartyRequest::LootThreshold(6),
+                PartyRequest::LootThreshold(4),
+                PartyRequest::LootThreshold(2),
+            ]
         );
     }
 

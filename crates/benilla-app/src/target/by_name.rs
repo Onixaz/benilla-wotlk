@@ -476,6 +476,44 @@ impl PlayerLookup<'_, '_> {
     }
 }
 
+impl PlayerLookup<'_, '_> {
+    /// The resolver's name scan with typemask `0x10` and filter mode 5 or 6, which keep only
+    /// ourselves and the group (`0x518e40`): the party slots, then the raid rows, held by no
+    /// object and named in the cache, at the group's distance (`0x5202e1`, `0x52035d`); then the
+    /// held players, ourselves at that same distance (`0x51ffe0`), so another held member outbids
+    /// the unheld ones and ourselves loses to them. Nothing without our object (`0x5201b9`).
+    pub(crate) fn find_group_member(
+        &self,
+        names: &NameCache,
+        roster: &crate::spell::group_relation::GroupRoster,
+        me: u64,
+        held: impl Fn(u64) -> bool,
+        query: &str,
+        mode: Match,
+    ) -> Option<u64> {
+        let origin = self.self_q.single().ok().map(|tf| tf.translation())?;
+        let unheld = unheld_group_match(names, roster, held, query, mode);
+        let visible = scan_units(
+            self.units
+                .iter()
+                .filter(|(_, g, _, _)| roster.in_group(Some(me), g.0))
+                .map(|(e, g, tf, store)| (e, g.0, tf.translation(), store)),
+            Some(origin),
+            Some(me),
+            names,
+            query,
+            NameSearch::PlayerOnly,
+            mode,
+            |_| true,
+        )
+        .map(|(_, g, _)| g);
+        match visible {
+            Some(g) if g != me => Some(g),
+            _ => unheld.or(visible),
+        }
+    }
+}
+
 /// `DoEmote`'s name search past the token words, which needs only a guid. The token resolver's name
 /// half (`0x60a630`) takes the active player, then the raid or else the party, by the whole name;
 /// the scan (`0x52027e`) walks the party slots, then the raid, each member with no object and a

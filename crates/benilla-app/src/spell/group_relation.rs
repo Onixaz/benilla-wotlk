@@ -47,7 +47,7 @@ impl GroupRoster {
     }
 
     /// [`Self::in_party`], or a nonzero guid in the raid roster.
-    fn in_group(&self, me: Option<u64>, guid: u64) -> bool {
+    pub(crate) fn in_group(&self, me: Option<u64>, guid: u64) -> bool {
         self.in_party(me, guid) || guid != 0 && self.raid.contains(&guid)
     }
 }
