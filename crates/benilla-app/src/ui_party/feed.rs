@@ -869,14 +869,9 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
             }
             // `SetRaidTarget` (`0x574ab0`): icon `index` on the token's unit, 0 or past 8 clears
             // the unit's own icon.
-            PartyRequest::SetRaidTarget { unit, index } => {
-                let target = selection.guid;
-                let mut guid =
-                    unit_guid(&group, self_guid, target, self_name.as_deref(), &unit).unwrap_or(0);
-                // A token naming no unit returns before anything else (`0x574afe`).
-                if guid == 0 {
-                    continue;
-                }
+            // The binding resolved the token at the call (`0x574aee`) and returned on none
+            // (`0x574afe`).
+            PartyRequest::SetRaidTarget { mut guid, index } => {
                 let mut icon = usize::from(index).wrapping_sub(1) & 0xff;
                 if icon < 8 {
                     // A unit outside the group must be held and, a player, one we cooperate with
@@ -1175,14 +1170,8 @@ fn apply_test_intent(
             });
             true
         }
-        PartyRequest::SetRaidTarget { unit, index } => {
-            let guid = match unit.as_str() {
-                "player" => self_guid,
-                "target" => target_guid,
-                t => member_for_token(group, t).map(|m| m.guid),
-            };
-            let Some(guid) = guid else { return true };
-            if *index >= 1 {
+        &PartyRequest::SetRaidTarget { guid, index } => {
+            if index >= 1 {
                 // The server clears the unit's old icon first (`SetTargetIcon`): one mark per unit.
                 for slot in group.raid_targets.iter_mut() {
                     if *slot == guid {
@@ -2108,10 +2097,12 @@ mod tests {
         assert_eq!(shown, "self");
     }
 
-    /// `0x574afe`: a token naming no unit returns before the clear, the send and the event, so
-    /// `SetRaidTarget("target", 1)` with nothing targeted does nothing, grouped or solo.
+    /// `0x574aee` -> `0x60c1c0` -> `0x574afe`: the mark resolves its token with the general
+    /// resolver at the call, so a token naming no unit (`"target"` with nothing targeted, `""`)
+    /// returns before the clear, the send and the event, grouped or solo, and `"focus"` on a held
+    /// member marks it: grouped, the request alone (`0x574c7e`).
     #[test]
-    fn a_mark_on_a_token_naming_no_unit_does_nothing() {
+    fn a_mark_resolves_its_token_at_the_call_and_a_token_naming_no_unit_does_nothing() {
         let mut world = World::new();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
@@ -2119,7 +2110,10 @@ mod tests {
         world.init_resource::<crate::target::Selection>();
         world.init_resource::<NameCache>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
-        let marked = 0x1234;
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        world.init_resource::<crate::sound::MessageSounds>();
+        world.spawn((Guid(ME), SelfPlayer));
+        let marked = member(1);
         let board = |grouped: bool| {
             let mut state = GroupState::default();
             if grouped {
@@ -2130,22 +2124,44 @@ mod tests {
                     flags: 0,
                     roles: 0,
                 };
-                state.apply_list(0, 0, vec![seat], marked, None, None);
+                state.apply_list(0, 0, vec![seat], ME, None, Some(ME));
                 state.reseat_party();
                 assert!(state.in_party());
             }
             state.raid_targets[0] = marked;
             state
         };
+        world.insert_non_send_resource(UiScript::new().unwrap());
         for (grouped, index) in [(false, 1), (true, 1), (false, 0), (true, 0)] {
             world.insert_resource(board(grouped));
-            let unit = "target".to_string();
-            run_request(&mut world, PartyRequest::SetRaidTarget { unit, index });
+            crate::ui_script::safe_world::lend(&mut world, |s| {
+                s.run(&format!(
+                    r#"SetRaidTarget("target", {index}) SetRaidTarget("", {index})"#
+                ))
+                .unwrap()
+            })
+            .unwrap();
             assert!(rx.try_iter().next().is_none(), "nothing sent");
             assert_eq!(world.resource::<GroupState>().raid_targets[0], marked);
             assert!(world
                 .resource::<crate::ui_script::live::UiEvents>()
                 .is_empty());
         }
+        world
+            .non_send_resource_mut::<UiScript>()
+            .set_focus_guid(marked);
+        crate::ui_script::safe_world::lend(&mut world, |s| {
+            s.run(r#"SetRaidTarget("focus", 8)"#).unwrap()
+        })
+        .unwrap();
+        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        let want = format!(
+            "{:?}",
+            ClientCommand::SetRaidTarget {
+                icon: 7,
+                guid: marked
+            }
+        );
+        assert_eq!(sent, [want], "the focus is marked by its guid");
     }
 }

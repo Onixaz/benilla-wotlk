@@ -159,9 +159,9 @@ pub enum PartyRequest {
     },
     /// `SetLootThreshold(n)`.
     LootThreshold(u32),
-    /// `SetRaidTarget(unit, index)`: icon 1 to 8, or 0 to clear; the app resolves the token to a
-    /// guid for `MSG_RAID_TARGET_UPDATE`.
-    SetRaidTarget { unit: String, index: u8 },
+    /// `SetRaidTarget(unit, index)`: icon 1 to 8, or 0 to clear, on the guid the token named at
+    /// the call (`0x574aee` -> `0x60c1c0`), never 0.
+    SetRaidTarget { guid: u64, index: u8 },
     // ── The raid-management verbs ───────────────────────────────────────────────────────────
     /// `ConvertToRaid()`, leader only (`CMSG_GROUP_RAID_CONVERT`).
     ConvertToRaid,
@@ -901,10 +901,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetRaidTarget",
         lua.create_function(|lua, (unit, index): (String, u8)| {
             let mut model = crate::script::model_mut_of(lua);
+            // The general token resolve with no target default (`0x574aee` -> `0x60c1c0`).
+            let guid = model.token_guid(&unit).unwrap_or(0);
+            // A token naming no unit returns before anything else (`0x574afe`).
+            if guid == 0 {
+                return Ok(());
+            }
             model
                 .script_calls
                 .push(super::ScriptCall::Party(PartyRequest::SetRaidTarget {
-                    unit,
+                    guid,
                     index,
                 }));
             drop(model);
@@ -1766,20 +1772,61 @@ mod tests {
     #[test]
     fn set_raid_target_icon_queues_the_token_and_index() {
         let mut s = UiScript::new().unwrap();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            target: 0x40,
+            party: [0, 0x41, 0, 0],
+            ..Default::default()
+        });
         s.run(r#"SetRaidTarget("target", 8)"#).unwrap();
         s.run(r#"SetRaidTarget("party2", 0)"#).unwrap();
         assert_eq!(
             s.take_party_requests(),
             vec![
                 PartyRequest::SetRaidTarget {
-                    unit: "target".into(),
+                    guid: 0x40,
                     index: 8,
                 },
                 PartyRequest::SetRaidTarget {
-                    unit: "party2".into(),
+                    guid: 0x41,
                     index: 0,
                 },
             ]
+        );
+    }
+
+    /// `0x574aee` -> `0x60c1c0`: every unit token resolves, focus, mouseover, pet and a target
+    /// chain among them; "" and a token naming nobody return at `0x574afe` with nothing asked.
+    #[test]
+    fn set_raid_target_resolves_every_unit_token() {
+        let mut s = UiScript::new().unwrap();
+        s.set_focus_guid(0x50);
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 0x10,
+            pet: 0x11,
+            target: 0x40,
+            mouseover: 0x60,
+            party_pets: [0x71, 0, 0, 0],
+            held: [(0x40, 0x42), (0x60, 0), (0x11, 0), (0x71, 0), (0x50, 0)].into(),
+            ..Default::default()
+        });
+        let tokens = [
+            "focus",
+            "mouseover",
+            "pet",
+            "targettarget",
+            "partypet1",
+            "",
+            "party3",
+            "Nobody",
+        ];
+        for token in tokens {
+            s.run(&format!(r#"SetRaidTarget("{token}", 8)"#)).unwrap();
+        }
+        assert_eq!(
+            s.take_party_requests(),
+            [0x50, 0x60, 0x11, 0x42, 0x71]
+                .map(|guid| PartyRequest::SetRaidTarget { guid, index: 8 })
+                .to_vec()
         );
     }
 
