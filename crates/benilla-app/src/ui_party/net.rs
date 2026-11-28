@@ -1162,7 +1162,7 @@ pub(crate) fn held_member<'a>(
 
 /// A player name landed: the callbacks the group registered on it run (`0x52c3c0`, `0x572d60`,
 /// `0x52bbc0`, `0x574d00`), each in the answer's turn.
-pub(crate) fn name_landed(world: &mut World, guid: u64) {
+pub(crate) fn name_landed(world: &mut World, guid: u64, named: bool) {
     let Some(mut group) = world.get_resource_mut::<GroupState>() else {
         return;
     };
@@ -1211,8 +1211,12 @@ pub(crate) fn name_landed(world: &mut World, guid: u64) {
             NameWait::ReadyCheck => {
                 crate::ui_script::safe_world::lend(world, |s| s.ready_check_initiated(&name));
             }
-            // The roster line whose name missed (`0x572ddd`, `0x572490`).
-            NameWait::Line(key) => line_now(world, UiError::s(key, &name)),
+            // The roster line whose name missed, shown only on success (`0x572d99`, `0x572496`).
+            NameWait::Line(key) => {
+                if named {
+                    line_now(world, UiError::s(key, &name));
+                }
+            }
         }
     }
 }
@@ -1788,7 +1792,7 @@ mod tests {
             .resource_mut::<NameCache>()
             .insert_player(x, "Xan".into(), None);
         crate::ui_action::take_lines_in_turn();
-        name_landed(&mut world, x);
+        name_landed(&mut world, x, true);
         let group = world.resource::<GroupState>();
         assert_eq!(group.raid_names_pending, 0);
         assert!(group.name_waits.is_empty());
@@ -2091,7 +2095,7 @@ mod tests {
             .resource_mut::<NameCache>()
             .insert_player(master, "Brisca".into(), None);
         crate::ui_action::take_lines_in_turn();
-        name_landed(&mut world, master);
+        name_landed(&mut world, master, true);
         assert!(world.resource::<GroupState>().name_waits.is_empty());
     }
 
@@ -2263,7 +2267,7 @@ mod tests {
         world
             .resource_mut::<NameCache>()
             .insert_player(initiator, "Aldwyn".into(), None);
-        name_landed(&mut world, initiator);
+        name_landed(&mut world, initiator, true);
         assert!(world.resource::<GroupState>().name_waits.is_empty());
     }
 
@@ -2517,6 +2521,66 @@ mod tests {
         assert_eq!(departed_target(&world, kept_owner), None);
     }
 
+    /// `0x67a322`: a denied name query tells its callbacks failure, and the two roster-line
+    /// callbacks return on it (`0x572d99`, `0x572496`): no arrival or departure line, while the
+    /// row's count-down still signals (`0x572d79`).
+    #[test]
+    fn a_denied_name_shows_no_roster_line() {
+        let (mut world, _rx) = list_world();
+        let (a, x) = (player_guid(7), player_guid(8));
+        for (guid, name) in [(a, "Aldwyn"), (ME, "Me")] {
+            world
+                .resource_mut::<NameCache>()
+                .insert_player(guid, name.into(), None);
+        }
+        send_rows(&mut world, 1, vec![member(a, "Aldwyn")], a);
+        send_rows(
+            &mut world,
+            1,
+            vec![member(a, "Aldwyn"), member(x, "Xan")],
+            a,
+        );
+        let gone = player_guid(9);
+        world
+            .resource_mut::<GroupState>()
+            .name_waits
+            .push((gone, NameWait::Line("ERR_RAID_MEMBER_REMOVED_S")));
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script
+            .run(
+                r#"ERR_RAID_MEMBER_ADDED_S = "%s has joined the raid group."
+                ERR_RAID_MEMBER_REMOVED_S = "%s has left the raid group." Rosters = 0
+                local f = CreateFrame("Frame") f:RegisterEvent("RAID_ROSTER_UPDATE")
+                f:SetScript("OnEvent", function() Rosters = Rosters + 1 end)"#,
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        // The deny path caches an empty name, then tells the callbacks.
+        for guid in [x, gone] {
+            world
+                .resource_mut::<NameCache>()
+                .insert_player(guid, String::new(), None);
+            name_landed(&mut world, guid, false);
+        }
+        assert!(
+            world
+                .resource::<crate::ui_chat::ChatLog>()
+                .pending_lines()
+                .is_empty(),
+            "{:?}",
+            world.resource::<crate::ui_chat::ChatLog>().pending_lines()
+        );
+        let rosters: i64 = world
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .lua()
+            .globals()
+            .get("Rosters")
+            .unwrap();
+        assert_eq!(rosters, 1, "the row's callback ignores the flag");
+        assert!(world.resource::<GroupState>().name_waits.is_empty());
+    }
+
     /// `0x575062` -> `0x572d90`, `0x6d8e7b`: a roster arrival whose name is not cached shows no
     /// line at the rebuild and its line when the name lands; a party leave needs a cached name.
     #[test]
@@ -2576,7 +2640,7 @@ mod tests {
         world
             .resource_mut::<NameCache>()
             .insert_player(x, "Xan".into(), None);
-        name_landed(&mut world, x);
+        name_landed(&mut world, x, true);
         let seen: Option<i64> = world
             .non_send_resource::<benilla_ui::script::UiScript>()
             .lua()

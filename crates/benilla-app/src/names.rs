@@ -545,7 +545,7 @@ pub(crate) mod net {
             ui.world(move |world| crate::ui_item_text::name_landed(world, guid));
             ui.world(move |world| crate::ui_achievement::name_landed(world, guid, true));
             // The group's callbacks on the record (`0x52c3c0`, `0x572d60`, `0x5747d0`).
-            ui.world(move |world| crate::ui_party::net::name_landed(world, guid));
+            ui.world(move |world| crate::ui_party::net::name_landed(world, guid, true));
             // The chat module's callbacks on the record (`0x503c80`, `0x503fb0`, `0x6cb990`, `0x4ffe30`).
             ui.world(move |world| crate::ui_chat::name_landed(world, super::NameKey::Player(guid)));
             // The combat log's callbacks on the record (`0x74fe90`), last by module, not in the record's registration order (#1487).
@@ -568,11 +568,13 @@ pub(crate) mod net {
             names.player_name_miss(guid, miss, &commands);
             // A placeholder or a denial ends the ask, its callbacks told (`0x635849`, `0x63583f`); a retry asks again.
             if miss != benilla_protocol::messages::NameQueryMiss::Retry {
+                // A placeholder is added as a record, its callbacks told success (`0x680d21`); a denial tells them failure (`0x67a322`).
+                let named = miss == benilla_protocol::messages::NameQueryMiss::Placeholder;
                 // By module, not in the record's one registration-order list (`0x67a2d0`, #1487).
                 ui.world(move |world| crate::ui_guild_bank::name_landed(world, guid));
                 ui.world(move |world| crate::ui_item_text::name_landed(world, guid));
-                ui.world(move |world| crate::ui_achievement::name_landed(world, guid, false));
-                ui.world(move |world| crate::ui_party::net::name_landed(world, guid));
+                ui.world(move |world| crate::ui_achievement::name_landed(world, guid, named));
+                ui.world(move |world| crate::ui_party::net::name_landed(world, guid, named));
                 ui.world(move |world| {
                     crate::ui_chat::name_landed(world, super::NameKey::Player(guid));
                 });
