@@ -5,21 +5,21 @@
 
 use std::time::Instant;
 
-use benilla_assets::{chunks_to_mesh, AdtTile};
+use benilla_assets::{chunks_to_mesh, AdtTile, ADT_CELLS_PER_TILE, ADT_CELL_SPAN};
 use bevy::camera::primitives::MeshAabb;
 use bevy::prelude::*;
 
 use super::TerrainStreamer;
 
-/// Chunks furnished per frame while live (four cells): a chunk's mesh costs ~70 µs from asset add
-/// to upload, so ~4.5 ms a frame.
+/// Chunks furnished per frame while live (four cells): paced so GPU mesh uploads spread across
+/// frames even though the CPU cell meshes are pre-built off-thread in `AdtLoader`.
 const CELL_SPAWN_CAP: usize = 64;
 
 /// A tile's 16×16 chunks furnish as 4×4 cells of 4×4 chunks, one mesh and one draw each: every
 /// per-chunk fact is baked per vertex and the material is the tile's. The 133⅓-yd cell matches
 /// `static_gx` and the merge lanes.
-const CELL_SPAN: usize = 4;
-const CELLS_PER_TILE: usize = (16 / CELL_SPAN) * (16 / CELL_SPAN);
+const CELL_SPAN: usize = ADT_CELL_SPAN;
+const CELLS_PER_TILE: usize = ADT_CELLS_PER_TILE;
 const CHUNKS_PER_CELL: usize = CELL_SPAN * CELL_SPAN;
 
 /// Spawns the cell entities of unfurnished tiles, nearest the focus first, paced while live.
@@ -77,21 +77,29 @@ pub(super) fn furnish_tile_cells(
             if ablated {
                 continue;
             }
-            // The cell's chunks: MCIN order is row-major, index = row·16 + column.
-            let (cy, cx) = (cell / (16 / CELL_SPAN), cell % (16 / CELL_SPAN));
-            let parts: Vec<_> = (0..CELL_SPAN)
-                .flat_map(|dy| {
-                    (0..CELL_SPAN).map(move |dx| (cy * CELL_SPAN + dy) * 16 + cx * CELL_SPAN + dx)
-                })
-                .filter_map(|i| Some((adt.chunks.get(i)?, adt.shading.get(i)?)))
-                .collect();
-            // A hole-emptied cell yields no mesh and does not count.
-            let Some(mesh) = chunks_to_mesh(&parts) else {
-                continue;
+            // Take the mesh and AABB pre-built off-thread in `AdtLoader`; fall back to building
+            // inline only if the cell was already consumed (e.g. a reused tile asset handle).
+            let (mesh, aabb) = if let Some(prebuilt) = adt.take_prebuilt_cell(cell) {
+                (prebuilt.mesh, prebuilt.aabb)
+            } else {
+                // The cell's chunks: MCIN order is row-major, index = row·16 + column.
+                let (cy, cx) = (cell / (16 / CELL_SPAN), cell % (16 / CELL_SPAN));
+                let parts: Vec<_> = (0..CELL_SPAN)
+                    .flat_map(|dy| {
+                        (0..CELL_SPAN)
+                            .map(move |dx| (cy * CELL_SPAN + dy) * 16 + cx * CELL_SPAN + dx)
+                    })
+                    .filter_map(|i| Some((adt.chunks.get(i)?, adt.shading.get(i)?)))
+                    .collect();
+                // A hole-emptied cell yields no mesh and does not count.
+                let Some(mesh) = chunks_to_mesh(&parts) else {
+                    continue;
+                };
+                // The Aabb is computed here: the mesh is `RENDER_WORLD`-only, so `calculate_bounds`
+                // may find it already extracted, and the exterior cull fails open on a missing Aabb.
+                let aabb = mesh.compute_aabb();
+                (mesh, aabb)
             };
-            // The Aabb is computed here: the mesh is `RENDER_WORLD`-only, so `calculate_bounds`
-            // may find it already extracted, and the exterior cull fails open on a missing Aabb.
-            let aabb = mesh.compute_aabb();
             let handle = meshes.add(mesh);
             commands.entity(root).with_children(|cells| {
                 let mut cell = cells.spawn((

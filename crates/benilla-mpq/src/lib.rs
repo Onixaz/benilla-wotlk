@@ -7,7 +7,8 @@
 //! refuses it with [`Error::NotFound`], so a chain walker asks [`Archive::is_delete_marker`] and
 //! stops there.
 //!
-//! [`Archive`] is a cheap `Arc` handle; each read opens its own file handle, so reads need no lock.
+//! [`Archive`] is a cheap `Arc` handle holding one open OS file handle; reads use positional I/O
+//! (`read_at` / `seek_read`) with no per-read `open`/`stat`/`close` and no lock.
 //! [`Archive::open_file`] reads one file in place, a sector at a time, for a stream.
 //! Every allocation sized from a header count or a sector length is capped by the file's size, so
 //! a lying header fails with [`Error::Corrupt`].
@@ -60,12 +61,49 @@ struct BlockEntry {
 /// An archive's index, parsed once and immutable, shared behind an `Arc`.
 struct Index {
     path: PathBuf,
+    /// Shared read-only OS handle for lock-free positional reads.
+    file: File,
+    /// Archive byte length cached at open time.
+    file_len: u64,
     /// Byte offset of the MPQ header in the file: 0 in 1.12 data, but found, not assumed.
     archive_offset: u64,
     /// The uncompressed sector size, `512 << block_size`.
     sector_size: usize,
     hash_table: Vec<HashEntry>,
     block_table: Vec<BlockEntry>,
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.read_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_read(buf, offset)
+}
+
+/// Positional `read_exact` over a shared read-only `File` handle.
+fn read_exact_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        match read_at(file, offset, buf) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "failed to fill whole buffer",
+                ));
+            }
+            Ok(n) => {
+                offset += n as u64;
+                buf = &mut buf[n..];
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// An open MPQ archive, a cheap `Clone + Send + Sync` handle.
@@ -169,6 +207,8 @@ impl Archive {
         Ok(Archive {
             index: Arc::new(Index {
                 path,
+                file,
+                file_len,
                 archive_offset,
                 sector_size,
                 hash_table,
@@ -224,17 +264,15 @@ impl Archive {
             return Err(Error::Unsupported(format!("encrypted file {name}")));
         }
 
-        let file = File::open(&idx.path)?;
         let file_pos = idx.archive_offset + block.file_pos as u64;
         let file_size = block.file_size as usize;
         let compressed = block.flags & (FLAG_COMPRESS | FLAG_IMPLODE) != 0;
         let implode_only = block.flags & FLAG_IMPLODE != 0 && block.flags & FLAG_COMPRESS == 0;
 
-        let file_len = file.metadata()?.len();
-        let avail = avail_from(file_len, file_pos);
+        let avail = avail_from(idx.file_len, file_pos);
 
         let mut open = ArchiveFile {
-            file,
+            index: Arc::clone(idx),
             name: name.to_owned(),
             base: file_pos,
             size: file_size,
@@ -273,9 +311,8 @@ impl Archive {
                 "{name}: sector offset table ({otab_len} entries) larger than the archive"
             )));
         }
-        open.file.seek(SeekFrom::Start(file_pos))?;
         let mut otab = vec![0u8; otab_cap * 4]; // == otab_len * 4, proven <= avail above
-        open.file.read_exact(&mut otab)?;
+        read_exact_at(&open.index.file, file_pos, &mut otab)?;
         let offsets = otab
             .as_chunks::<4>()
             .0
@@ -293,7 +330,7 @@ impl Archive {
 /// A file opened in an archive ([`Archive::open_file`]): `Read + Seek` over its uncompressed
 /// bytes, holding the one decompressed sector under the read position.
 pub struct ArchiveFile {
-    file: File,
+    index: Arc<Index>,
     name: String,
     /// The file's first byte in the archive file.
     base: u64,
@@ -319,18 +356,16 @@ impl ArchiveFile {
 
     /// The whole file from its start: a sectored file's compressed run is read in one call and
     /// each sector inflated straight into its share of the output.
-    fn read_all(mut self) -> Result<Vec<u8>> {
+    fn read_all(self) -> Result<Vec<u8>> {
         if self.offsets.is_none() {
-            self.file.seek(SeekFrom::Start(self.base))?;
             let mut out = vec![0u8; self.size]; // proven <= avail by `open_file`
-            self.file.read_exact(&mut out)?;
+            read_exact_at(&self.index.file, self.base, &mut out)?;
             return Ok(out);
         }
         let sector_count = self.size.div_ceil(self.sector_size);
         let (first, last) = self.compressed_range(0, sector_count)?;
-        self.file.seek(SeekFrom::Start(self.base + first))?;
         let mut run = vec![0u8; (last - first) as usize]; // proven <= avail by `compressed_range`
-        self.file.read_exact(&mut run)?;
+        read_exact_at(&self.index.file, self.base + first, &mut run)?;
 
         let mut out = Vec::with_capacity(capped(self.size, 1, self.avail));
         for i in 0..sector_count {
@@ -379,9 +414,8 @@ impl ArchiveFile {
     /// Sector `i` of a sectored file, read and decompressed to exactly its share of the file.
     fn decode_sector(&mut self, i: usize) -> Result<Vec<u8>> {
         let (start, end) = self.compressed_range(i, i + 1)?;
-        self.file.seek(SeekFrom::Start(self.base + start))?;
         let mut raw = vec![0u8; (end - start) as usize]; // proven <= avail above
-        self.file.read_exact(&mut raw)?;
+        read_exact_at(&self.index.file, self.base + start, &mut raw)?;
         let mut out = vec![0u8; self.sector_want(i)];
         inflate_sector(&raw, &mut out, self.implode_only, i, &self.name)?;
         Ok(out)
@@ -390,8 +424,7 @@ impl ArchiveFile {
     /// Stored bytes at `pos` into `buf`, straight from the archive file.
     fn read_stored(&mut self, buf: &mut [u8]) -> Result<usize> {
         let n = buf.len().min(self.size - self.pos as usize);
-        self.file.seek(SeekFrom::Start(self.base + self.pos))?;
-        self.file.read_exact(&mut buf[..n])?;
+        read_exact_at(&self.index.file, self.base + self.pos, &mut buf[..n])?;
         Ok(n)
     }
 

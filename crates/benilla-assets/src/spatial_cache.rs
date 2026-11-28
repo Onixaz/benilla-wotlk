@@ -5,9 +5,8 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 /// The dwell floor: nothing is dropped within this many wall seconds of its last use, however far
-/// away. A free-fly camera at 500 yd/s crosses the radius in seconds, and distance alone would
-/// drop art it rebuilds on the way back; at gameplay speed the floor never binds.
-const MIN_DWELL_SECS: f32 = 30.0;
+/// away. Sized for 64-bit residency so fast flight or short zone detours never thrash art.
+const MIN_DWELL_SECS: f32 = 120.0;
 
 /// Horizontal distance between two WoW-space points; height is ignored, as the streamer's window
 /// is a tile square.
