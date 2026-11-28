@@ -13,7 +13,6 @@ const RAISES_BEFORE_A_WRITE: &[(&str, &str, u16)] = &[
     ("spell/net.rs", "on_spell_removed", 1414),
     ("spell/net.rs", "on_spell_superceded", 1414),
     ("ui_loot/net.rs", "on_error", 1280),
-    ("ui_loot/net.rs", "on_release_response", 1280),
     ("ui_loot/net.rs", "on_response", 1280),
     ("ui_trade/net.rs", "on_trade_status_extended", 1280),
     ("ui_transfer.rs", "on_transfer_pending", 1286),
