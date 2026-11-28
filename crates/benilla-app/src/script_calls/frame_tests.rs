@@ -333,6 +333,9 @@ impl Rig {
                 flags: 0,
                 roles: 0,
             });
+        world
+            .resource_mut::<crate::ui_party::GroupState>()
+            .reseat_party();
         *world.resource_mut::<Selection>() = Selection {
             target: Some(old),
             guid: Some(OLD),

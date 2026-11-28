@@ -162,6 +162,7 @@ mod tests {
                 .collect(),
             ..GroupState::default()
         }
+        .reseated()
     }
 
     fn seen(guid: u64, level: u32) -> StoneTarget {

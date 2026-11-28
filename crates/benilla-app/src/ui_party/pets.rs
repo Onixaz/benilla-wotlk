@@ -28,9 +28,8 @@ pub(super) enum Roster {
     Raid,
 }
 
-/// The name cache with the handle that asks it, one parameter of [`super::feed::feed_party`],
-/// which sits at Bevy's 16-parameter limit: a held pet's name is asked of the server once, as any
-/// held unit's is. It derefs to the cache.
+/// The name cache with the handle that asks it, one field of [`super::feed::PartyUnits`]: a held
+/// pet's name is asked of the server once, as any held unit's is. It derefs to the cache.
 #[derive(SystemParam)]
 pub(super) struct Names<'w> {
     cache: Res<'w, NameCache>,
@@ -42,14 +41,6 @@ impl std::ops::Deref for Names<'_> {
 
     fn deref(&self) -> &NameCache {
         &self.cache
-    }
-}
-
-impl Names<'_> {
-    /// A player's name, `None` while asked of the server.
-    pub(super) fn player(&self, guid: u64) -> Option<Option<&str>> {
-        self.cache
-            .answer(crate::names::NameKey::Player(guid), guid, &self.commands)
     }
 }
 
@@ -156,7 +147,7 @@ pub(super) fn member_pet(
     let Some(guid) = pet_guid(group, owner, held, roster) else {
         return PetNow { edge, token: None };
     };
-    let mut state = match look.store(guid) {
+    let state = match look.store(guid) {
         // A held pet is a live unit like any: every getter reads its descriptor, and
         // `UnitIsConnected` answers 1 for any object, as `snapshot` does. No reaction: the pet
         // frame reads none, as the `"pet"` token's.
@@ -174,8 +165,6 @@ pub(super) fn member_pet(
             group.roster_names_pet(owner, held.is_some()),
         ),
     };
-    // Judged by guid alone, with no object needed.
-    state.raid_target = group.raid_target_index(guid);
     PetNow {
         edge,
         token: Some((guid, state)),
@@ -252,12 +241,12 @@ pub(super) fn feed_token(
     let moved = owner != 0 && fed.owner == owner && fed.edge != edge;
     let changed = fed.state != state;
     if changed {
-        gate.audit("feed_party", "a group pet-token snapshot");
+        gate.audit("feed_party_units", "a group pet-token snapshot");
         let (unit, at) = (state.clone(), token.to_string());
         crate::ui_script::raises::after_raises(script, move |s| s.set_unit(&at, unit));
     }
     if let Some(owner_token) = owner_token.filter(|_| moved) {
-        gate.audit("feed_party", "a group pet edge");
+        gate.audit("feed_party_units", "a group pet edge");
         script.fire_event("UNIT_PET", vec![ScriptValue::Str(owner_token.to_string())]);
     }
     if let Some(cur) = state.as_ref().filter(|_| changed) {
@@ -299,8 +288,8 @@ pub(in crate::ui_party) mod tests {
         [(SUMMON, guid as u32), (SUMMON + 1, (guid >> 32) as u32)]
     }
 
-    /// The frames of a group feed running [`super::super::feed::feed_party`] on a VM whose one
-    /// spy frame logs the unit events pets raise, as `"EVENT:token"`.
+    /// The frames of a group feed running [`super::super::feed::feed_party_units`] on a VM whose
+    /// one spy frame logs the unit events pets raise, as `"EVENT:token"`.
     pub(in crate::ui_party) fn app_with(script: UiScript) -> App {
         let mut app = App::new();
         app.add_message::<FieldChanged>()
@@ -329,8 +318,22 @@ pub(in crate::ui_party) mod tests {
             )
             .unwrap();
         app.insert_non_send_resource(script);
-        app.add_systems(Update, super::super::feed::feed_party);
+        app.add_systems(Update, party_units);
         app
+    }
+
+    type PartyUnitsState<'w, 's> = (
+        crate::ui_script::InTurn<'w>,
+        super::super::feed::PartyUnits<'w, 's>,
+    );
+
+    /// The group's tokens alone, as `ui_unit::feed_units` runs them.
+    fn party_units(world: &mut World, state: &mut bevy::ecs::system::SystemState<PartyUnitsState>) {
+        let (mut script, mut units) = state.get_mut(world);
+        if let Some(mut script) = script.turn() {
+            super::super::feed::feed_party_units(&mut script, &mut units);
+        }
+        state.apply(world);
     }
 
     pub(in crate::ui_party) fn app() -> App {
@@ -431,28 +434,27 @@ pub(in crate::ui_party) mod tests {
             .collect()
     }
 
+    /// What the VM answers at a call, with the `World` lent as a verb reads it.
+    fn eval<T: mlua::FromLua>(app: &mut App, code: &str) -> T {
+        crate::ui_script::safe_world::lend(app.world_mut(), |s| {
+            s.eval(&format!("return {code}")).unwrap()
+        })
+        .expect("a VM")
+    }
+
     /// A number the VM answers, for the getters.
     fn num(app: &mut App, code: &str) -> f64 {
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .eval(&format!("return {code}"))
-            .unwrap()
+        eval(app, code)
     }
 
     /// A string or nil the VM answers.
     fn text(app: &mut App, code: &str) -> Option<String> {
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .eval(&format!("return {code}"))
-            .unwrap()
+        eval(app, code)
     }
 
     /// A predicate answers the number 1 or nil, never a boolean.
     pub(in crate::ui_party) fn flag(app: &mut App, code: &str) -> Option<f64> {
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .eval(&format!("return {code}"))
-            .unwrap()
+        eval(app, code)
     }
 
     /// A pet the object manager holds is a live unit: `UnitExists` and `UnitIsVisible` answer 1,
@@ -1049,21 +1051,33 @@ pub(in crate::ui_party) mod tests {
         let creature_type =
             |app: &mut App, token: &str| text(app, &format!("UnitCreatureType('{token}')"));
         assert_eq!(
-            creature_type(&mut app, "raid1").as_deref(),
+            creature_type(&mut app, "raid2").as_deref(),
             Some("Beast"),
             "our own row"
         );
         assert_eq!(
-            creature_type(&mut app, "raid2").as_deref(),
+            creature_type(&mut app, "raid1").as_deref(),
             Some("Beast"),
             "a held member's row"
         );
         set_fields(&mut app, me, &[(BYTES_2, 0)]);
         frame(&mut app);
         assert_eq!(
-            creature_type(&mut app, "raid1").as_deref(),
+            creature_type(&mut app, "raid2").as_deref(),
             Some("Humanoid"),
             "out of form: our race's type"
         );
+        // A worldport: our object goes, the active guid stays, so row 1 stays the member
+        // (`0x6d9002`) and row 2, ours, reads no unit.
+        app.world_mut()
+            .insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.world_mut().despawn(me);
+        frame(&mut app);
+        assert_eq!(
+            creature_type(&mut app, "raid1").as_deref(),
+            Some("Beast"),
+            "the member keeps row 1"
+        );
+        assert_eq!(creature_type(&mut app, "raid2"), None, "our row, unheld");
     }
 }

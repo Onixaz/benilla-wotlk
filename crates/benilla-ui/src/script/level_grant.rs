@@ -78,7 +78,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let guid = super::unit_menu::guid_of(&model, &unit).unwrap_or(0);
             let code = super::unit_menu::summon_friend_refusal(&model, &unit, now);
             let target = model.target_guid();
-            let spell = model.refer_a_friend.summon_spell;
+            let spell = model.refer_a_friend().summon_spell;
             model.unit_requests.push(match code {
                 0 => UnitRequest::SummonFriend {
                     guid,

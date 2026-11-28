@@ -3444,6 +3444,7 @@ fn lead_a_raid_rows(g: &mut crate::ui_party::GroupState, leader: u64) {
         flags: 0,
         roles: 0,
     }];
+    g.reseat_party();
 }
 
 /// `SendChatMessage`'s refusals ahead of the AFK clear (`0x50d417`), each in its call with no packet

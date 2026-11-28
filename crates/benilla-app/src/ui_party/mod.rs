@@ -12,24 +12,21 @@ use benilla_protocol::messages::{
 };
 use bevy::prelude::*;
 
-use crate::ui_script::{UiDrain, UiFeed};
+use crate::ui_script::UiFeed;
 
 pub(crate) mod difficulty;
 mod feed;
-pub(crate) use feed::unheld_group_state;
+pub(crate) mod live;
+pub(crate) use feed::{feed_party_units, run_request, unheld_group_state, PartyUnits};
 pub(crate) mod net;
 mod pets;
 mod records;
-#[cfg(test)]
-pub(crate) use feed::PARTY_PET_TOKENS;
 pub(crate) use feed::{
     raid_row_guid, raid_row_guids, synthetic_raid, synthetic_roster, GROUPTYPE_RAID,
     GROUP_MEMBER_SUBGROUP,
 };
-
-/// The group drain and the step that fires what it raised.
-#[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct PartyDrain;
+#[cfg(test)]
+pub(crate) use feed::{PARTY_PET_TOKENS, RAID_ROW_BUILDS};
 
 pub(crate) struct UiPartyPlugin;
 
@@ -38,31 +35,61 @@ impl Plugin for UiPartyPlugin {
         net::register(app);
         // A UI-only harness has no sound stack; the list handler queues the join chime.
         app.init_resource::<GroupState>()
-            .init_resource::<GroupNotices>()
             .init_resource::<crate::sound::MessageSounds>()
             // The leave paths owe `CANCEL_SUMMON`, which the summon feed fires.
             .init_resource::<crate::ui_summon::SummonState>()
             .add_systems(
                 Update,
                 (
-                    feed::feed_party.in_set(UiFeed),
-                    // Gated: a notice drained into the boot VM would be lost.
-                    feed::feed_marks
-                        .in_set(UiFeed)
-                        .after(feed::feed_party)
-                        .after(crate::ui_unit::UnitFeed)
-                        .run_if(crate::ui_script::ingame_ui_up),
-                    difficulty::feed_menu_gates.in_set(UiFeed),
                     difficulty::feed_instance_difficulty.in_set(UiFeed),
-                    crate::ui_script::raises::then_fire(feed::drain_party)
-                        .in_set(UiDrain)
-                        .in_set(PartyDrain),
+                    // A client timer, ahead of the UI phases (`0x403370`).
+                    ready_check_timer
+                        .after(benilla_world::schedule::WorldStage::Net)
+                        .before(crate::ui_script::UiPress),
                 ),
             );
     }
 }
 
-/// The group session mirror: `SMSG_GROUP_LIST` as sent plus its side state, reset on disconnect.
+/// The party's leave-world in the sweep (`0x528d32` -> `0x52d1e0`): with our object held, a
+/// decline goes out (`0x6d44d0`), whether or not an invite is pending; the group stays.
+pub(crate) fn decline_at_leave_world(held: bool, net: Option<&crate::net::NetCommands>) {
+    if let Some(net) = net.filter(|_| held) {
+        let _ = net.0.send(crate::net::ClientCommand::GroupDecline);
+    }
+}
+
+/// The ready check's 30 s client timer, armed for the initiator as `READY_CHECK` fires
+/// (`0x57486b`), whose callback (`0x573670`) runs the time check (`0x573390`): past the deadline
+/// the check closes with its line and its finish send.
+fn ready_check_timer(world: &mut World) {
+    let due = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .is_some_and(|s| s.ready_check_due());
+    if due {
+        crate::ui_script::safe_world::lend(world, |s| s.ready_check_tick());
+    }
+}
+
+/// One name callback a missed lookup registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameWait {
+    /// A party slot's (`0x52c3c0`), never cancelled (`0x52d667`): queues `PARTY_MEMBERS_CHANGED`.
+    Party,
+    /// A raid row's (`0x572d60`): counts the rebuild's pending names down; only the next rebuild
+    /// cancels it (`0x574f7a`), and only while a count is pending.
+    Raid,
+    /// The master looter's (`0x52bbc0`, registered at `0x52be2f`): shows `ERR_NEW_LOOT_MASTER_S`.
+    Master,
+    /// A ready check initiator's (`0x574d00`), one per start: raises `READY_CHECK` through
+    /// `0x5747d0`, unguarded.
+    ReadyCheck,
+    /// A roster arrival's or departure's line (`0x572d90`, `0x572490`), with its key.
+    Line(&'static str),
+}
+
+/// The group session mirror: `SMSG_GROUP_LIST` as sent plus its side state, kept through logout
+/// and reset at the next world entry's game init (`0x52d0e0`, `0x5756c0`).
 #[derive(Resource, Default)]
 pub struct GroupState {
     /// True from any `SMSG_GROUP_LIST` naming a leader until the all-zero "you left" list.
@@ -75,20 +102,34 @@ pub struct GroupState {
     pub own_roles: u8,
     /// The other members in wire order; the list never contains the recipient.
     pub members: Vec<GroupMemberEntry>,
-    /// How many `SMSG_GROUP_LIST`s landed, the all-zero and an unchanged one included. The
-    /// reference signals `PARTY_MEMBERS_CHANGED` after each, with no compare against the roster it
-    /// holds, and an empty list reaches it too.
-    pub lists_applied: u32,
-    /// How many `RAID_ROSTER_UPDATE`s the lists signalled, which the feed answers one for one. A
-    /// raid list signals after its roster rebuild once no member name is pending, with no compare
-    /// against the roster it replaces; a list that is not a raid signals once for the roster it
-    /// drops. A raid list with a name pending signals nothing then, and the name answer signals
-    /// later.
-    pub roster_updates: u32,
-    /// The leave ack, `SMSG_GROUP_UNINVITE` and `SMSG_GROUP_DESTROYED` empty the reference's party
-    /// slots and leader and keep its raid roster; the next list then finds no slot held.
-    pub slots_emptied: bool,
+    /// The name callbacks registered on a missed lookup, in registration order: each is linked at
+    /// its name's tail (`0x67d7df` -> `0x66ccb0`), so an answer runs them in this order.
+    pub name_waits: Vec<(u64, NameWait)>,
+    /// The rebuild's pending name count (`[0xbeb618]`): each raid answer counts it down and the one
+    /// that finds it zero or empties it signals (`0x572d60`); the roster clear leaves it.
+    pub raid_names_pending: u32,
+    /// The battleground bit of the list the roster was last rebuilt from (`[0xace788]`), `None`
+    /// for game init's 0xff (`0x57575d`); the rebuild walks the old rows for departures only when
+    /// it matches the list's (`0x575113`-`0x57511e`), then stores the list's (`0x5751df`).
+    pub roster_battleground: Option<bool>,
+    /// The four party slots (`0x52d410` seats them in list order): our own subgroup's members.
+    /// The party clear-all empties them and keeps the raid roster (`0x52d6e0`).
+    pub party: Vec<GroupMemberEntry>,
+    /// The party leader (`[0xbd1968]`), set by the list's leader setter (`0x52bc80`) and zeroed by
+    /// the clear-all (`0x52d834`).
     pub leader: u64,
+    /// `GetPartyLeaderIndex`'s answer, the stored index plus one (`[0xacc6c4]`, `0x52c274`): game
+    /// init's -1 reads 0 (`0x52d13e`), the clear-all's 0 reads 1 (`0x52d840`), and the leader
+    /// setter writes -1 or the leader's slot only when the leader moves (`0x52bca9`, `0x52bcf3`).
+    pub leader_index: u32,
+    /// The raid roster's rank-2 row, written by the rebuild off the party leader (`0x574f10`).
+    pub raid_leader: u64,
+    /// Our raid row's guid, the rebuild's last row, stored off the active player at list time
+    /// (`0x6d9002`, `0x6d900a`): it stands until the roster clear or the next game init, so a
+    /// logout's `PLAYER_LEAVING_WORLD` still reads it after the active player is gone.
+    pub raid_self: Option<u64>,
+    /// The opt-out flag (`[0xbd19a0]`), set by `SetOptOutOfLoot` and the loot reset (`0x52cb40`).
+    pub opt_out_of_loot: bool,
     /// The loot tail, present whenever the list has members.
     pub loot: Option<GroupLootInfo>,
     /// The inviter's name while the invite popup is up.
@@ -102,21 +143,12 @@ pub struct GroupState {
     pub test: bool,
     /// Our raid lockouts, the character's rather than the group's: leaving the group keeps them.
     pub saved_instances: Vec<benilla_protocol::messages::RaidInstanceEntry>,
-    /// How many `SMSG_RAID_INSTANCE_INFO` answers arrived, empty ones included. The reference fires
-    /// `UPDATE_INSTANCE_INFO` once per packet and `RaidFrame.lua:43` ignores the first, so the Raid
-    /// Info button is decided on the second.
-    pub saved_instances_answers: u32,
-    /// The ready-check packets in arrival order, append-only for the session; the feed replays
-    /// them into the engine from its own cursor.
-    pub ready_checks: Vec<ReadyCheckWire>,
     /// The player's own instance difficulties: the character's, kept across groups.
     pub player_difficulty: difficulty::PlayerDifficulty,
     /// The group's difficulties from its last list with members.
     pub difficulties: benilla_protocol::messages::GroupDifficulties,
     /// The list's LFG-restricted bit `[0xbd19a8]`, `HasLFGRestrictions`.
     pub lfg_restricted: bool,
-    /// Each list that set the LFG bit, one `PARTY_LFG_RESTRICTED` apiece.
-    pub lfg_signals: u32,
     /// The party's and the raid's real member counts: the group outside a battleground
     /// (`0x52bd60`, `0x572530`), kept across groups like the difficulties.
     pub real_party_members: u32,
@@ -127,8 +159,6 @@ pub struct GroupState {
     /// The last list taken per group kind, the real group's and the battleground's
     /// (`0x6d8991`, `0x6d891e`): its group, counter and arrival, which a stale list repeats.
     pub list_stamps: [Option<ListStamp>; 2],
-    /// Each `MSG_RAID_TARGET_UPDATE`, one `RAID_TARGET_UPDATE` apiece (`0x57449b`).
-    pub raid_target_updates: u32,
 }
 
 /// One list's identity and arrival, in [`Time<Real>`] seconds.
@@ -139,27 +169,31 @@ pub struct ListStamp {
     pub at: f64,
 }
 
-/// The mark notices the raid-target handler composes, which [`feed::feed_marks`] prints after the
-/// board's `RAID_TARGET_UPDATE`.
-#[derive(Resource, Default)]
-pub(crate) struct GroupNotices {
-    pub(crate) target_icons: Vec<TargetIconNotice>,
-}
-
-/// One mark notice's fills (`0x50b0f0`): the setter's cached name, the wire icon, and the target's
-/// name, `None` while it resolves.
-pub(crate) struct TargetIconNotice {
-    pub(crate) setter: String,
-    pub(crate) icon: u8,
-    pub(crate) target: Option<String>,
-}
-
-/// What one `SMSG_GROUP_LIST` shows: its lines, and whether it plays `igPlayerInviteAccept`, the
-/// join's only sound, since `ERR_JOINED_GROUP_S`'s row has none.
+/// What one `SMSG_GROUP_LIST` shows: the member loop's joins, the party lines after the signals, the
+/// raid roster's, whether it plays
+/// `igPlayerInviteAccept` (the join's only sound, since `ERR_JOINED_GROUP_S`'s row has none) and
+/// which roster step ran.
 #[derive(Debug, Default, PartialEq)]
 pub struct ListOutcome {
+    /// The member loop's lines for a slot new to a party we held (`0x6d8c64`).
+    pub joined: Vec<UiError>,
+    /// The new-group line and the leaves, after the list's signals (`0x6d8e08`, `0x6d8e87`).
     pub lines: Vec<UiError>,
+    pub raid_lines: Vec<UiError>,
     pub invite_accept: bool,
+    pub roster: RosterStep,
+}
+
+/// The raid roster's step in a list (`0x6d9072`, `0x6d908c`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum RosterStep {
+    /// A party list that seats slots onto no roster: neither ran.
+    #[default]
+    None,
+    /// The rebuild (`0x574f10`), which signals `RAID_ROSTER_UPDATE` when no name is pending.
+    Rebuilt { signals: bool },
+    /// The clear (`0x572f90`), which signals `RAID_ROSTER_UPDATE` for a roster it dropped.
+    Cleared { dropped: bool },
 }
 
 impl GroupState {
@@ -190,9 +224,10 @@ impl GroupState {
         false
     }
 
-    /// Apply one `SMSG_GROUP_LIST` and return what it shows, in the reference's order: the party
-    /// slots' joins, the new-group line, the party slots' leaves, then the raid roster's lines.
-    /// Kick, leave and disband lines come from their opcodes. Every name is taken as held:
+    /// Apply one `SMSG_GROUP_LIST` whole and return what it shows, in the reference's order: the
+    /// party slots' joins, the new-group line, the party slots' leaves, then the raid roster's
+    /// lines. The handler runs the same writes at their steps between its raises; this composes
+    /// them for a caller that raises nothing. Every name is taken as held:
     /// [`Self::apply_list_awaiting`] is the one that says otherwise.
     pub fn apply_list(
         &mut self,
@@ -211,6 +246,7 @@ impl GroupState {
     /// [`Self::apply_list`] told what the name cache holds: `names_pending` when a row of a raid
     /// list has no cached name yet, the reference's pending count (raised for each row whose name
     /// lookup misses), which holds `RAID_ROSTER_UPDATE` back.
+    #[allow(clippy::too_many_arguments)] // the list's fields
     pub fn apply_list_awaiting(
         &mut self,
         group_type: u8,
@@ -221,41 +257,98 @@ impl GroupState {
         self_guid: Option<u64>,
         names_pending: bool,
     ) -> ListOutcome {
-        // Every path of the handler reaches the event, the leave list and a party's list alike.
-        self.count_list();
+        let (out, seats, _) = self.plan_list(
+            group_type,
+            own_flags,
+            &members,
+            leader,
+            self_guid,
+            names_pending,
+            false,
+            None,
+        );
+        let _ = self.clear_all();
+        for (m, _) in seats {
+            self.seat(&m);
+        }
+        let _ = self.set_party_leader(leader);
+        if !members.is_empty() {
+            self.own_flags = own_flags;
+        }
+        self.loot = loot.filter(|_| !members.is_empty());
+        if group_type == GROUPTYPE_RAID {
+            // The rebuild stores the list's battleground bit (`0x5751df`).
+            self.roster_battleground = Some(false);
+        }
+        self.write_roster(group_type, members);
+        if group_type == GROUPTYPE_RAID {
+            self.raid_self = self_guid.or(self.raid_self);
+        }
+        out
+    }
+
+    /// What one list shows, read off the state it finds before any write: the member loop's seats
+    /// (our subgroup, at most four) with whether each is a join line (`0x6d8c64`), the new-group
+    /// and leave lines, the raid roster's lines and which roster step runs (`0x6d9072`,
+    /// `0x6d908c`). With `names`, a leave line needs the leaver's cached name (`0x6d8e7b`), and a
+    /// roster arrival or departure line too, whose miss is returned as a name registration that
+    /// shows the line when the name lands (`0x575062` -> `0x572d90`, `0x575169` -> `0x572490`);
+    /// without, the rows' own names stand in.
+    #[allow(clippy::too_many_arguments)] // the list's fields
+    #[allow(clippy::type_complexity)] // the plan's three parts
+    pub(super) fn plan_list(
+        &self,
+        group_type: u8,
+        own_flags: u8,
+        members: &[GroupMemberEntry],
+        leader: u64,
+        self_guid: Option<u64>,
+        names_pending: bool,
+        battleground: bool,
+        names: Option<&crate::names::NameCache>,
+    ) -> (
+        ListOutcome,
+        Vec<(GroupMemberEntry, bool)>,
+        Vec<(u64, &'static str)>,
+    ) {
         let mut out = ListOutcome::default();
-        let raid = group_type == GROUPTYPE_RAID;
-        // The two stores as this list finds them: the party slots unless an opcode emptied them,
-        // and the raid roster, which only a list that is not a raid drops.
-        let held_slots: Vec<(u64, String)> = if self.slots_emptied {
-            Vec::new()
-        } else {
-            self.party_slots()
-                .map(|m| (m.guid, m.name.clone()))
-                .collect()
+        let mut waits = Vec::new();
+        let cached = |guid: u64, own: &str| match names {
+            Some(names) => names.peek(guid).map(str::to_string),
+            None => Some(own.to_string()),
         };
-        let raid_held = self.group_type == GROUPTYPE_RAID;
+        let raid = group_type == GROUPTYPE_RAID;
+        // The two stores as this list finds them: the party slots and the raid roster.
+        let held_slots: Vec<(u64, String)> = self
+            .party
+            .iter()
+            .map(|m| (m.guid, m.name.clone()))
+            .collect();
+        let raid_held = self.in_raid();
         // "Held a group": an occupied slot or a raid roster.
         let held = !held_slots.is_empty() || raid_held;
 
-        let own = own_flags & 0x7f;
-        let seated: Vec<&GroupMemberEntry> = members
+        let own = own_flags & GROUP_MEMBER_SUBGROUP;
+        let seats: Vec<(GroupMemberEntry, bool)> = members
             .iter()
-            .filter(|m| m.flags & 0x7f == own)
+            .filter(|m| m.flags & GROUP_MEMBER_SUBGROUP == own)
             .take(4)
+            .map(|m| {
+                let joined = held && !raid && !held_slots.iter().any(|(g, _)| *g == m.guid);
+                (m.clone(), joined)
+            })
             .collect();
-        for m in &seated {
+        for (m, joined) in &seats {
             if !held {
                 // Seated into no group: no line, but the chime.
                 out.invite_accept = true;
-            } else if !raid && !held_slots.iter().any(|(guid, _)| *guid == m.guid) {
-                // New to a party we held.
-                out.lines.push(UiError::s("ERR_JOINED_GROUP_S", &m.name));
+            } else if *joined {
+                out.joined.push(UiError::s("ERR_JOINED_GROUP_S", &m.name));
                 out.invite_accept = true;
             }
         }
-        // A new group we lead: one line, for the last member listed.
-        if !held && self_guid.is_some_and(|me| me == leader) {
+        // A new group we lead: one line after the chime, for the last member listed (`0x6d8e08`).
+        if !held && out.invite_accept && self_guid.is_some_and(|me| me == leader) {
             if let Some(last) = members.last().filter(|m| !m.name.is_empty()) {
                 out.lines.push(UiError::s("ERR_JOINED_GROUP_S", &last.name));
             }
@@ -263,79 +356,166 @@ impl GroupState {
         // A party list's leaves: the held slots it no longer seats.
         if !raid {
             for (guid, name) in &held_slots {
-                if !seated.iter().any(|m| m.guid == *guid) {
-                    out.lines.push(UiError::s("ERR_LEFT_GROUP_S", name));
+                if !seats.iter().any(|(m, _)| m.guid == *guid) {
+                    if let Some(name) = cached(*guid, name) {
+                        out.lines.push(UiError::s("ERR_LEFT_GROUP_S", &name));
+                    }
                 }
             }
         }
         if raid {
             // Arrivals only onto a held roster, departures, and the joined line when none was held.
             if raid_held {
-                for m in &members {
-                    if !self.members.iter().any(|old| old.guid == m.guid) {
-                        out.lines
-                            .push(UiError::s("ERR_RAID_MEMBER_ADDED_S", &m.name));
+                // Departures only from a roster rebuilt off a list of the same battleground bit
+                // (`0x575113`-`0x57511e`).
+                let departures = self.roster_battleground == Some(battleground);
+                for (rows, other, key) in [
+                    (members, &self.members[..], "ERR_RAID_MEMBER_ADDED_S"),
+                    (&self.members[..], members, "ERR_RAID_MEMBER_REMOVED_S"),
+                ] {
+                    if key == "ERR_RAID_MEMBER_REMOVED_S" && !departures {
+                        continue;
                     }
-                }
-                for old in &self.members {
-                    if !members.iter().any(|m| m.guid == old.guid) {
-                        out.lines
-                            .push(UiError::s("ERR_RAID_MEMBER_REMOVED_S", &old.name));
+                    for m in rows {
+                        if other.iter().any(|o| o.guid == m.guid) {
+                            continue;
+                        }
+                        match cached(m.guid, &m.name) {
+                            Some(name) => out.raid_lines.push(UiError::s(key, &name)),
+                            None => waits.push((m.guid, key)),
+                        }
                     }
                 }
             } else {
-                out.lines.push(UiError::key("ERR_RAID_YOU_JOINED"));
+                out.raid_lines.push(UiError::key("ERR_RAID_YOU_JOINED"));
             }
             // The rebuild ends in the signal unless a name is pending.
-            if !names_pending {
-                self.count_roster_update();
+            out.roster = RosterStep::Rebuilt {
+                signals: !names_pending,
+            };
+        } else if raid_held || seats.is_empty() {
+            // A list that is not a raid clears a held roster, or runs the clear with no party slot
+            // seated (`0x6d907f`-`0x6d908c`); only a dropped roster says so and signals.
+            if raid_held {
+                out.raid_lines.push(UiError::key("ERR_RAID_YOU_LEFT"));
             }
-        } else if raid_held {
-            // A list that is not a raid drops the held roster, and says so. With no roster held it
-            // signals no `RAID_ROSTER_UPDATE`.
-            out.lines.push(UiError::key("ERR_RAID_YOU_LEFT"));
-            self.count_roster_update();
+            out.roster = RosterStep::Cleared { dropped: raid_held };
         }
+        (out, seats, waits)
+    }
 
-        // The all-zero list means "not in a group" (vmangos `Server/Packets/Group.h:257`); only
-        // `leader == 0` tells it apart, since a solo leader's list is empty but names a leader.
-        if leader == 0 {
+    /// The party clear-all's writes (`0x52d6e0`): the slots emptied, the leader zeroed
+    /// (`0x52d834`) and its stored index set to slot 0 (`0x52d840`), our role byte (`0x52d852`)
+    /// and the LFG bit (`0x52d85e`) cleared; the raid roster is kept. Returns the slots it
+    /// emptied, in slot order.
+    #[must_use]
+    pub(super) fn clear_all(&mut self) -> Vec<u64> {
+        self.leader = 0;
+        // The stored index's 0, read as 1 (`0x52d840`).
+        self.leader_index = 1;
+        self.own_roles = 0;
+        self.lfg_restricted = false;
+        std::mem::take(&mut self.party)
+            .into_iter()
+            .map(|m| m.guid)
+            .collect()
+    }
+
+    /// Seat one member in the next free slot (`0x52d410`): a known member's record keeps all but
+    /// its online bit; a new one gets none here, `net::seat_new_records` places it.
+    pub(super) fn seat(&mut self, m: &GroupMemberEntry) {
+        if m.guid == 0 || self.party.len() >= 4 {
+            return;
+        }
+        self.party.push(m.clone());
+        if let Some(record) = self.stats.get_mut(&m.guid) {
+            record.set_online(m.listed_online());
+        }
+    }
+
+    /// The leader setter (`0x52bc80`): true when the leader moved, which signals.
+    pub(crate) fn set_party_leader(&mut self, leader: u64) -> bool {
+        let moved = self.leader != leader;
+        self.leader = leader;
+        if moved {
+            // -1, then the slot holding a nonzero leader (`0x52bca9`, `0x52bcc0`-`0x52bcf3`).
+            self.leader_index = match leader {
+                0 => 0,
+                _ => self
+                    .party
+                    .iter()
+                    .position(|m| m.guid == leader)
+                    .map_or(0, |i| i as u32 + 1),
+            };
+        }
+        moved
+    }
+
+    /// The LFG-restricted setter (`0x52c0d0`): true when the bit flipped, which signals.
+    pub(super) fn set_lfg_restricted(&mut self, on: bool) -> bool {
+        let flipped = self.lfg_restricted != on;
+        self.lfg_restricted = on;
+        flipped
+    }
+
+    /// The raid roster's write, the rebuild's (`0x574f10`) for a raid and the clear's (`0x572f90`)
+    /// otherwise, with the wire list beside it; a list that named no leader leaves the group.
+    pub(super) fn write_roster(&mut self, group_type: u8, members: Vec<GroupMemberEntry>) {
+        if self.leader == 0 {
             self.leave_group();
-            return out;
+            return;
         }
-        // Raid to party clears the raid-target board, as the reference's does on the
-        // raid-flag-clear leg; a disband clears it in `leave_group`.
-        if group_type != 1 && self.group_type == 1 {
-            self.raid_targets = [0; 8];
-        }
-
         self.stats
             .retain(|guid, _| members.iter().any(|m| m.guid == *guid));
         // Each listed member's record takes its online bit from the row's status byte and keeps the
-        // rest: a known member's record is passed back, which writes the bit last, and the raid
-        // roster's twin does the same to its row's record. A member new to the roster has no record
-        // yet; `net::list` seats its placeholder.
+        // rest; a member new to the roster has no record yet, and `net::seat_new_records` seats it.
         for m in &members {
             if let Some(record) = self.stats.get_mut(&m.guid) {
                 record.set_online(m.listed_online());
             }
         }
-
         self.in_group = true;
         self.group_type = group_type;
-        self.own_flags = own_flags;
+        // Rank 2 is the row holding the party leader as the rebuild runs (`0x574f10`).
+        self.raid_leader = if group_type == GROUPTYPE_RAID {
+            self.leader
+        } else {
+            0
+        };
+        // The roster clear drops our row with the rest (`0x572fb0`).
+        if group_type != GROUPTYPE_RAID {
+            self.raid_self = None;
+        }
         self.members = members;
-        self.slots_emptied = false;
-        self.leader = leader;
-        self.loot = loot;
         // A real list ends the sandbox; `synthetic_roster` re-raises the flag after its own call.
         self.test = false;
-        out
     }
 
-    /// Count one `SMSG_GROUP_LIST`, which the feed answers with one `PARTY_MEMBERS_CHANGED`. The
-    /// `/partytest` sandbox calls it for each group intent whose echo the server would send as a
-    /// list.
+    /// [`Self::reseat_party`] on a fixture built field by field.
+    #[cfg(test)]
+    pub(crate) fn reseated(mut self) -> Self {
+        self.reseat_party();
+        self
+    }
+
+    /// The sandbox's seating: the slots and the roster's leader rederived from the mirror it edits,
+    /// as the list it stands in for would seat them.
+    pub(crate) fn reseat_party(&mut self) {
+        let own = self.own_flags & GROUP_MEMBER_SUBGROUP;
+        self.party = self
+            .members
+            .iter()
+            .filter(|m| m.flags & GROUP_MEMBER_SUBGROUP == own)
+            .take(4)
+            .cloned()
+            .collect();
+        self.raid_leader = if self.in_raid() { self.leader } else { 0 };
+        // The list's clear-all then its leader setter (`0x52d840`, `0x52bc80`).
+        let leader = std::mem::take(&mut self.leader);
+        self.leader_index = 1;
+        let _ = self.set_party_leader(leader);
+    }
+
     /// A list outside a battleground sets the real counts (`0x6d8d42`-`0x6d8d84`): the raid's
     /// rows and the player, or none, and the party slots seated.
     pub(super) fn set_real_counts(&mut self, raid: bool, rows: usize, leader: u64) {
@@ -363,39 +543,24 @@ impl GroupState {
                 self.real_party_members = count;
             }
         }
-        self.count_list();
     }
 
-    pub(super) fn count_list(&mut self) {
-        self.lists_applied = self.lists_applied.wrapping_add(1);
-    }
-
-    /// Count one `RAID_ROSTER_UPDATE` a list signals, which the feed answers with one.
-    pub(super) fn count_roster_update(&mut self) {
-        self.roster_updates = self.roster_updates.wrapping_add(1);
-    }
-
-    /// The `party1..party4` slots: our own subgroup in packet order, at most four (the reference
-    /// compares the flags under `0x7f`). A slot's member can change on any resync.
+    /// The `party1..party4` slots, as the list's member loop seated them (`0x52d410`). A slot's
+    /// member can change on any resync.
     pub fn party_slots(&self) -> impl Iterator<Item = &GroupMemberEntry> {
-        // The subgroup bits alone: the folded assistant and assignment bits are no group.
-        let own = self.own_flags & GROUP_MEMBER_SUBGROUP;
-        self.members
-            .iter()
-            .filter(move |m| m.flags & GROUP_MEMBER_SUBGROUP == own)
-            .take(4)
+        self.party.iter()
     }
 
     /// Whether `guid` is listed in the group, party or raid.
     pub(crate) fn is_member(&self, guid: u64) -> bool {
-        self.members.iter().any(|m| m.guid == guid)
+        self.party.iter().any(|m| m.guid == guid) || self.members.iter().any(|m| m.guid == guid)
     }
 
     /// A nonzero `guid` that is ours, in a party slot (`0x52c680`) or in the raid (`0x5726f0`).
     pub(crate) fn in_party_or_raid(&self, me: Option<u64>, guid: u64) -> bool {
         guid != 0
             && (me == Some(guid)
-                || !self.slots_emptied && self.party_slots().any(|m| m.guid == guid)
+                || self.party_slots().any(|m| m.guid == guid)
                 || self.in_raid_roster(me, guid))
     }
 
@@ -424,22 +589,16 @@ impl GroupState {
         vec![UiError::s("ERR_DECLINE_GROUP_S", name)]
     }
 
-    /// `SMSG_GROUP_UNINVITE`: we were kicked; empties the slots and prints unconditionally.
-    pub fn apply_uninvited(&mut self) -> Vec<UiError> {
-        self.slots_emptied = true;
+    /// `SMSG_GROUP_UNINVITE`: we were kicked; its line prints unconditionally after the handler's
+    /// clear-all.
+    pub fn apply_uninvited(&self) -> Vec<UiError> {
         vec![UiError::key("ERR_UNINVITE_YOU")]
     }
 
-    /// `SMSG_GROUP_DESTROYED`: prints only while a party slot is held (`0x6cbe40`), so not in a
-    /// raid whose subgroup holds nobody else, then empties the slots.
-    pub fn apply_destroyed(&mut self) -> Vec<UiError> {
-        let lines = if self.in_party() {
-            vec![UiError::key("ERR_GROUP_DISBANDED")]
-        } else {
-            Vec::new()
-        };
-        self.slots_emptied = true;
-        lines
+    /// `SMSG_GROUP_DESTROYED`'s line, shown only while a party slot is held (`0x6cbe40`), so not in
+    /// a raid whose subgroup holds nobody else; its clear-all empties the slots after it.
+    pub fn destroyed_line(&self) -> Option<UiError> {
+        self.in_party().then(|| UiError::key("ERR_GROUP_DISBANDED"))
     }
 
     /// `SMSG_GROUP_SET_LEADER` (`0x6cbd70`): our own name, compared without case (`0x6cbd93`),
@@ -460,7 +619,7 @@ impl GroupState {
     /// other than invite or leave, and an invite ack with no name. The leave ack also empties the
     /// slots, and a failed swap signals `RAID_ROSTER_UPDATE` after its line (`0x6cc255`).
     pub fn apply_command_result(
-        &mut self,
+        &self,
         operation: u32,
         member: &str,
         result: u32,
@@ -478,10 +637,7 @@ impl GroupState {
             party_result::OK => match operation {
                 // The reference's guard: an invite ack with no name prints nothing.
                 party_operation::INVITE if !member.is_empty() => Some(named("ERR_INVITE_PLAYER_S")),
-                party_operation::LEAVE => {
-                    self.slots_emptied = true;
-                    Some(UiError::key("ERR_LEFT_GROUP_YOU"))
-                }
+                party_operation::LEAVE => Some(UiError::key("ERR_LEFT_GROUP_YOU")),
                 _ => None,
             },
             party_result::BAD_PLAYER_NAME => Some(named("ERR_BAD_PLAYER_NAME_S")),
@@ -496,7 +652,6 @@ impl GroupState {
             party_result::LFG_PENDING => Some(UiError::key("ERR_LFG_PENDING")),
             party_result::INVITE_RESTRICTED => Some(UiError::key("ERR_INVITE_RESTRICTED")),
             party_result::IN_COMBAT_OR_SWAP_FAILED if operation == party_operation::SWAP => {
-                self.count_roster_update();
                 Some(UiError::key("ERR_GROUP_SWAP_FAILED"))
             }
             party_result::IN_COMBAT_OR_SWAP_FAILED => Some(UiError::key("ERR_INVITE_IN_COMBAT")),
@@ -585,7 +740,6 @@ impl GroupState {
         for (icon, guid) in marks {
             self.apply_raid_target(*icon, *guid);
         }
-        self.raid_target_updates = self.raid_target_updates.wrapping_add(1);
     }
 
     /// One icon of a mark, cleared by guid 0; an icon past 7 is ignored.
@@ -631,77 +785,65 @@ impl GroupState {
             own_flags,
             own_roles,
             members,
-            slots_emptied,
+            party,
             leader,
+            raid_leader,
+            raid_self,
             loot,
             stats,
-            raid_targets,
             test,
+            // Written only by the clear-all and the leader setter, which the list runs at its steps.
+            leader_index: _,
             // Cleared with the group. The reference's side is untraced; vmangos tells an invitee
             // nothing on a disband (`Group::RemoveAllInvites`).
             pending_invite,
-            // Session state the feed fires edges on: kept until `clear_session`.
-            lists_applied: _,
-            roster_updates: _,
+            // Session state: kept until the next game init (`initialize_game`).
+            name_waits: _,
+            raid_names_pending: _,
+            roster_battleground: _,
+            // The loot reset's (`0x52d8a0`), which the list runs at its own step.
+            opt_out_of_loot: _,
             saved_instances: _,
-            saved_instances_answers: _,
-            ready_checks: _,
             // The character's own pair, and the list tail's: only a list with members writes the
             // group's difficulties (`0x6d8fc3`), and every list sets the LFG bit itself.
             player_difficulty: _,
             difficulties: _,
             lfg_restricted: _,
-            lfg_signals: _,
             real_party_members: _,
             real_raid_members: _,
             real_leader: _,
             // The client's statics, which outlive a group (`[0xc9eae4]`..`[0xc9eb00]`).
             list_stamps: _,
-            raid_target_updates: _,
+            // The board is the roster clear's (`0x572f90`), which the list runs at its step.
+            raid_targets: _,
         } = self;
         *in_group = false;
         *group_type = 0;
         *own_flags = 0;
         *own_roles = 0;
         members.clear();
-        *slots_emptied = false;
+        party.clear();
         *leader = 0;
+        *raid_leader = 0;
+        *raid_self = None;
         *loot = None;
         stats.clear();
-        *raid_targets = [0; 8];
         *test = false;
         *pending_invite = None;
     }
 
-    /// Session teardown: everything resets with the socket.
-    pub fn clear_session(&mut self) {
+    /// The game init's reset (`0x52d0e0`, `0x5756c0`): the default is its cells.
+    pub fn initialize_game(&mut self) {
         *self = GroupState::default();
     }
 
-    /// `SMSG_RAID_INSTANCE_INFO`: replaces the lockouts and counts the answer, even an empty one.
+    /// `SMSG_RAID_INSTANCE_INFO` (`0x501030`): replaces the lockouts, an empty answer included.
     pub fn apply_raid_instance_info(
         &mut self,
         entries: Vec<benilla_protocol::messages::RaidInstanceEntry>,
     ) {
         self.saved_instances = entries;
-        self.saved_instances_answers = self.saved_instances_answers.wrapping_add(1);
     }
-
-    /// One ready-check packet, queued for the engine.
-    pub fn apply_ready_check(&mut self, wire: ReadyCheckWire) {
-        self.ready_checks.push(wire);
-    }
-}
-
-/// A ready-check packet as the engine takes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadyCheckWire {
-    /// `MSG_RAID_READY_CHECK`, the initiator's guid.
-    Started { initiator: u64 },
-    /// `MSG_RAID_READY_CHECK_CONFIRM`.
-    Confirm { guid: u64, ready: bool },
-    /// `MSG_RAID_READY_CHECK_FINISHED`.
-    Finished,
 }
 
 #[cfg(test)]
@@ -718,244 +860,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_unchanged_lockout_list_still_counts_as_an_answer() {
-        let mut g = GroupState::default();
-        assert_eq!(g.saved_instances_answers, 0, "nobody has asked yet");
-
-        g.apply_raid_instance_info(Vec::new());
-        assert_eq!(g.saved_instances_answers, 1);
-        g.apply_raid_instance_info(Vec::new());
-        assert_eq!(
-            g.saved_instances_answers, 2,
-            "the second empty answer is the one the button is decided on"
-        );
-
-        g.apply_raid_instance_info(vec![benilla_protocol::messages::RaidInstanceEntry {
-            map: 409,
-            difficulty: 0,
-            instance: 7,
-            locked: true,
-            extended: false,
-            reset: 86_400,
-        }]);
-        assert_eq!(g.saved_instances_answers, 3);
-        assert_eq!(g.saved_instances.len(), 1, "and the list is the new one");
-
-        g.clear_session();
-        assert_eq!(g.saved_instances_answers, 0);
-        assert!(g.saved_instances.is_empty());
-    }
-
-    #[test]
-    fn every_list_counts_whatever_it_changes() {
-        let mut g = GroupState::default();
-        let list = |g: &mut GroupState, members: Vec<GroupMemberEntry>, leader| {
-            g.apply_list(0, 0, members, leader, None, Some(ME));
-            g.lists_applied
-        };
-        assert_eq!(g.lists_applied, 0, "no list yet");
-
-        let alice = member("Alice", 0xA11CE);
-        assert_eq!(list(&mut g, vec![alice.clone()], 0xA11CE), 1);
-        assert_eq!(
-            list(&mut g, vec![alice.clone()], 0xA11CE),
-            2,
-            "the same list again"
-        );
-        let away = GroupMemberEntry {
-            status: 0,
-            ..alice.clone()
-        };
-        assert_eq!(list(&mut g, vec![away], 0xA11CE), 3, "a status alone");
-        assert_eq!(list(&mut g, vec![alice], ME), 4, "a leader alone");
-        assert_eq!(list(&mut g, vec![], ME), 5, "a leader with no members");
-        assert_eq!(list(&mut g, vec![], 0), 6, "the all-zero list");
-        assert_eq!(list(&mut g, vec![], 0), 7, "and another, with nobody held");
-
-        g.leave_group();
-        assert_eq!(g.lists_applied, 7, "leaving is not a list");
-        g.clear_session();
-        assert_eq!(g.lists_applied, 0);
-    }
-
-    /// The raid roster writer signals after each rebuild, and nothing gates the signal on a
-    /// difference from the roster it replaces, so a list that moves a member's status alone, or
-    /// nothing, counts.
-    #[test]
-    fn every_raid_list_counts_a_roster_update_whatever_it_changes() {
-        use benilla_protocol::messages::member_status;
-        let mut g = GroupState::default();
-        let raid = |g: &mut GroupState, members: Vec<GroupMemberEntry>| {
-            g.apply_list(1, 0, members, 1, None, Some(ME));
-            g.roster_updates
-        };
-        assert_eq!(g.roster_updates, 0, "no list yet");
-
-        let (alice, bob) = (sub("Alice", 1, 0), sub("Bob", 2, 1));
-        assert_eq!(
-            raid(&mut g, vec![alice.clone(), bob.clone()]),
-            1,
-            "seats the raid"
-        );
-        assert_eq!(
-            raid(&mut g, vec![alice.clone(), bob.clone()]),
-            2,
-            "the same list again"
-        );
-        let dead = GroupMemberEntry {
-            status: member_status::ONLINE | member_status::DEAD,
-            ..bob
-        };
-        assert_eq!(raid(&mut g, vec![alice.clone(), dead]), 3, "a status alone");
-        assert_eq!(raid(&mut g, vec![alice]), 4, "a member gone");
-        assert_eq!(
-            raid(&mut g, vec![]),
-            5,
-            "a raid list naming nobody still rebuilds"
-        );
-
-        g.leave_group();
-        assert_eq!(g.roster_updates, 5, "leaving is not a list");
-        g.clear_session();
-        assert_eq!(g.roster_updates, 0);
-    }
-
-    /// A list that is not a raid runs no roster writer, so a party's list signals nothing; one that
-    /// finds a raid held drops it and signals once, the all-zero list among them, and with none
-    /// held there is nothing to say.
-    #[test]
-    fn a_list_that_is_not_a_raid_counts_a_roster_update_only_for_the_raid_it_drops() {
-        let mut g = GroupState::default();
-        let list = |g: &mut GroupState, group_type: u8, members: Vec<GroupMemberEntry>, leader| {
-            g.apply_list(group_type, 0, members, leader, None, Some(ME));
-            g.roster_updates
-        };
-        let party = vec![sub("Alice", 1, 0)];
-
-        assert_eq!(list(&mut g, 0, party.clone(), 1), 0, "a party's list");
-        assert_eq!(list(&mut g, 0, party.clone(), 1), 0, "and again");
-        assert_eq!(
-            list(&mut g, 0, vec![], 0),
-            0,
-            "the all-zero list with no raid held"
-        );
-
-        assert_eq!(
-            list(&mut g, 1, party.clone(), 1),
-            1,
-            "the party becomes a raid"
-        );
-        assert_eq!(
-            list(&mut g, 0, party.clone(), 1),
-            2,
-            "the raid becomes a party"
-        );
-        assert_eq!(list(&mut g, 0, party.clone(), 1), 2, "nothing held to drop");
-
-        assert_eq!(list(&mut g, 1, party, 1), 3);
-        assert_eq!(
-            list(&mut g, 0, vec![], 0),
-            4,
-            "the all-zero list ends the raid"
-        );
-        assert_eq!(
-            list(&mut g, 0, vec![], 0),
-            4,
-            "and a second has none to end"
-        );
-    }
-
-    /// The rebuild counts the rows whose name is still to come and signals only with none; the list
-    /// lands all the same, and a list that drops a raid asks no name.
-    #[test]
-    fn a_raid_list_with_a_name_pending_counts_no_roster_update() {
-        let mut g = GroupState::default();
-        let raid = vec![sub("Alice", 1, 0), sub("Bob", 2, 1)];
-        let awaiting = |g: &mut GroupState, group_type: u8, pending: bool| {
-            g.apply_list_awaiting(group_type, 0, raid.clone(), 1, None, Some(ME), pending);
-            g.roster_updates
-        };
-
-        assert_eq!(awaiting(&mut g, 1, true), 0, "a name pending");
-        assert_eq!(
-            g.group_type, GROUPTYPE_RAID,
-            "the roster is rebuilt regardless"
-        );
-        assert_eq!(g.members.len(), 2);
-        assert_eq!(awaiting(&mut g, 1, false), 1, "every name held");
-        assert_eq!(awaiting(&mut g, 1, true), 1, "pending again");
-        assert_eq!(
-            awaiting(&mut g, 0, true),
-            2,
-            "the drop does not wait on a name"
-        );
-    }
-
-    #[test]
-    fn leaving_the_group_keeps_the_session_tickets() {
-        let lockout = benilla_protocol::messages::RaidInstanceEntry {
-            map: 409,
-            difficulty: 0,
-            instance: 7,
-            locked: true,
-            extended: false,
-            reset: 86_400,
-        };
-        let mut g = GroupState {
-            in_group: true,
-            leader: 0xA11CE,
-            members: vec![member("Alice", 0xA11CE)],
-            ..Default::default()
-        };
-        g.raid_targets[0] = 0xA11CE;
-        g.apply_ready_check(ReadyCheckWire::Started { initiator: 0xA11CE });
-        g.apply_raid_instance_info(Vec::new());
-        g.apply_raid_instance_info(vec![lockout]);
-        assert_eq!(g.ready_checks.len(), 1);
-        assert_eq!(g.saved_instances_answers, 2);
-
-        g.apply_list(0, 0, vec![], 0, None, None);
-
-        assert!(!g.in_group);
-        assert!(g.members.is_empty());
-        assert_eq!(g.leader, 0);
-        assert_eq!(g.raid_targets, [0; 8]);
-        assert_eq!(g.ready_checks.len(), 1, "no ready-check packet");
-        assert_eq!(g.saved_instances_answers, 2, "no UPDATE_INSTANCE_INFO edge");
-        assert_eq!(
-            g.saved_instances,
-            vec![lockout],
-            "the lockouts are the character's"
-        );
-
-        g.clear_session();
-        assert_eq!((g.ready_checks.len(), g.saved_instances_answers), (0, 0));
-        assert!(g.saved_instances.is_empty());
-    }
-
-    #[test]
-    fn the_ready_check_packets_queue_in_arrival_order() {
-        let mut g = GroupState::default();
-        g.apply_ready_check(ReadyCheckWire::Started { initiator: 0xA11CE });
-        g.apply_ready_check(ReadyCheckWire::Confirm {
-            guid: 0xB0B,
-            ready: false,
-        });
-        g.apply_ready_check(ReadyCheckWire::Finished);
-        assert_eq!(
-            g.ready_checks,
-            [
-                ReadyCheckWire::Started { initiator: 0xA11CE },
-                ReadyCheckWire::Confirm {
-                    guid: 0xB0B,
-                    ready: false
-                },
-                ReadyCheckWire::Finished,
-            ]
-        );
-    }
-
     /// Our own guid, for the lists that ask whether we lead.
     const ME: u64 = 0x5E1F;
 
@@ -966,12 +870,36 @@ mod tests {
         }
     }
 
+    /// A list's outcome with its party lines; the raid lines and the roster step are its tests' own.
     fn lines(lines: Vec<UiError>, invite_accept: bool) -> ListOutcome {
         ListOutcome {
             lines,
             invite_accept,
+            ..Default::default()
         }
     }
+
+    /// `SMSG_GROUP_DESTROYED`'s line, then its clear-all (`0x6cbe4b`, `0x6cbe55`).
+    fn destroyed(g: &mut GroupState) -> Vec<UiError> {
+        let line = g.destroyed_line().into_iter().collect();
+        let _ = g.clear_all();
+        line
+    }
+
+    /// A list's raid lines and the roster step it ran.
+    fn raid(raid_lines: Vec<UiError>, invite_accept: bool, roster: RosterStep) -> ListOutcome {
+        ListOutcome {
+            raid_lines,
+            invite_accept,
+            roster,
+            ..Default::default()
+        }
+    }
+
+    /// The roster clear a party list runs with no slot seated, or over a roster it drops.
+    const CLEARED: RosterStep = RosterStep::Cleared { dropped: false };
+    const DROPPED: RosterStep = RosterStep::Cleared { dropped: true };
+    const REBUILT: RosterStep = RosterStep::Rebuilt { signals: true };
 
     #[test]
     fn joining_a_party_names_nobody_already_in_it() {
@@ -987,8 +915,12 @@ mod tests {
         let grown = [party.clone(), vec![member("Carol", 3)]].concat();
         assert_eq!(
             g.apply_list(0, 0, grown.clone(), 1, None, Some(ME)),
-            lines(vec![UiError::s("ERR_JOINED_GROUP_S", "Carol")], true),
-            "a member new to a party we held"
+            ListOutcome {
+                joined: vec![UiError::s("ERR_JOINED_GROUP_S", "Carol")],
+                invite_accept: true,
+                ..Default::default()
+            },
+            "a member new to a party we held, in the member loop (`0x6d8c64`)"
         );
         assert_eq!(
             g.apply_list(0, 0, party.clone(), 1, None, Some(ME)),
@@ -1004,10 +936,14 @@ mod tests {
     #[test]
     fn a_group_we_form_names_the_member_the_list_names_last() {
         let mut g = GroupState::default();
-        // A solo leader's list names nobody, and holds no group.
+        // A solo leader's list names nobody, and holds no group: no slot seated runs the roster
+        // clear (`0x6d9083`).
         assert_eq!(
             g.apply_list(0, 0, vec![], ME, None, Some(ME)),
-            ListOutcome::default()
+            ListOutcome {
+                roster: CLEARED,
+                ..Default::default()
+            }
         );
         assert_eq!(
             g.apply_list(0, 0, vec![member("Alice", 1)], ME, None, Some(ME)),
@@ -1041,14 +977,22 @@ mod tests {
         let endings: [(Ending, &str); 3] = [
             (
                 |g| {
+                    let _ = g.clear_all();
                     g.apply_command_result(party_operation::LEAVE, "Us", party_result::OK, 0)
                         .into_iter()
                         .collect()
                 },
                 "ERR_LEFT_GROUP_YOU",
             ),
-            (|g| g.apply_uninvited(), "ERR_UNINVITE_YOU"),
-            (|g| g.apply_destroyed(), "ERR_GROUP_DISBANDED"),
+            (
+                |g| {
+                    let _ = g.clear_all();
+                    g.apply_uninvited()
+                },
+                "ERR_UNINVITE_YOU",
+            ),
+            // The disband's clear-all, after its line (`0x6cbe55`).
+            (destroyed, "ERR_GROUP_DISBANDED"),
         ];
         for (end, key) in endings {
             let mut g = GroupState::default();
@@ -1063,21 +1007,25 @@ mod tests {
             assert_eq!(end(&mut g), vec![UiError::key(key)]);
             assert_eq!(
                 g.apply_list(0, 0, Vec::new(), 0, None, None),
-                ListOutcome::default(),
+                ListOutcome {
+                    roster: CLEARED,
+                    ..Default::default()
+                },
                 "{key} emptied the slots"
             );
             assert!(!g.in_group);
         }
-
-        // Ungrouped, the disband is silent.
-        assert!(GroupState::default().apply_destroyed().is_empty());
 
         // vmangos's two-member collapse sends nothing first: the survivor sees the leaver go.
         let mut g = GroupState::default();
         g.apply_list(0, 0, vec![member("Alice", 1)], 1, None, None);
         assert_eq!(
             g.apply_list(0, 0, Vec::new(), 0, None, None),
-            lines(vec![UiError::s("ERR_LEFT_GROUP_S", "Alice")], false)
+            ListOutcome {
+                lines: vec![UiError::s("ERR_LEFT_GROUP_S", "Alice")],
+                roster: CLEARED,
+                ..Default::default()
+            }
         );
     }
 
@@ -1087,13 +1035,13 @@ mod tests {
         let mut g = GroupState::default();
         assert_eq!(
             g.apply_list(1, 0, raid.clone(), 1, None, Some(ME)),
-            lines(vec![UiError::key("ERR_RAID_YOU_JOINED")], true),
+            self::raid(vec![UiError::key("ERR_RAID_YOU_JOINED")], true, REBUILT),
             "Alice shares our subgroup, so the chime plays"
         );
         let mut g = GroupState::default();
         assert_eq!(
             g.apply_list(1, 2, raid, 1, None, Some(ME)),
-            lines(vec![UiError::key("ERR_RAID_YOU_JOINED")], false),
+            self::raid(vec![UiError::key("ERR_RAID_YOU_JOINED")], false, REBUILT),
             "nobody in our subgroup, no chime"
         );
     }
@@ -1119,7 +1067,11 @@ mod tests {
                 None,
                 None
             ),
-            lines(vec![UiError::s("ERR_RAID_MEMBER_ADDED_S", "Dave")], false)
+            raid(
+                vec![UiError::s("ERR_RAID_MEMBER_ADDED_S", "Dave")],
+                false,
+                REBUILT
+            )
         );
         assert_eq!(
             g.apply_list(
@@ -1130,7 +1082,11 @@ mod tests {
                 None,
                 None
             ),
-            lines(vec![UiError::s("ERR_RAID_MEMBER_REMOVED_S", "Bob")], false)
+            raid(
+                vec![UiError::s("ERR_RAID_MEMBER_REMOVED_S", "Bob")],
+                false,
+                REBUILT
+            )
         );
     }
 
@@ -1139,25 +1095,30 @@ mod tests {
         let raid = vec![sub("Alice", 1, 0), sub("Bob", 2, 1), sub("Carol", 3, 0)];
         let mut g = GroupState::default();
         g.apply_list(1, 0, raid.clone(), 1, None, None);
+        let _ = g.clear_all();
         assert_eq!(
             g.apply_command_result(party_operation::LEAVE, "Us", party_result::OK, 0),
             Some(UiError::key("ERR_LEFT_GROUP_YOU"))
         );
         assert_eq!(
-            g.apply_list(0, 0, Vec::new(), 0, None, None).lines,
-            vec![UiError::key("ERR_RAID_YOU_LEFT")]
+            g.apply_list(0, 0, Vec::new(), 0, None, None),
+            self::raid(vec![UiError::key("ERR_RAID_YOU_LEFT")], false, DROPPED)
         );
 
         // Removed with no opcode first: our subgroup's slots go in party words, then the raid.
         let mut g = GroupState::default();
         g.apply_list(1, 0, raid, 1, None, None);
         assert_eq!(
-            g.apply_list(0, 0, Vec::new(), 0, None, None).lines,
-            vec![
-                UiError::s("ERR_LEFT_GROUP_S", "Alice"),
-                UiError::s("ERR_LEFT_GROUP_S", "Carol"),
-                UiError::key("ERR_RAID_YOU_LEFT"),
-            ]
+            g.apply_list(0, 0, Vec::new(), 0, None, None),
+            ListOutcome {
+                lines: vec![
+                    UiError::s("ERR_LEFT_GROUP_S", "Alice"),
+                    UiError::s("ERR_LEFT_GROUP_S", "Carol"),
+                ],
+                raid_lines: vec![UiError::key("ERR_RAID_YOU_LEFT")],
+                roster: DROPPED,
+                ..Default::default()
+            }
         );
     }
 
@@ -1167,11 +1128,11 @@ mod tests {
         g.apply_list(0, 0, vec![member("Alice", 1)], 1, None, None);
         assert_eq!(
             g.apply_list(1, 0, vec![member("Alice", 1)], 1, None, None),
-            lines(vec![UiError::key("ERR_RAID_YOU_JOINED")], false)
+            raid(vec![UiError::key("ERR_RAID_YOU_JOINED")], false, REBUILT)
         );
         assert_eq!(
             g.apply_list(0, 0, vec![member("Alice", 1)], 1, None, None),
-            lines(vec![UiError::key("ERR_RAID_YOU_LEFT")], false)
+            raid(vec![UiError::key("ERR_RAID_YOU_LEFT")], false, DROPPED)
         );
     }
 
@@ -1307,8 +1268,10 @@ mod tests {
         assert_eq!(g.raid_targets[3], 0, "the list form resets absent icons");
     }
 
+    /// The board is the roster clear's (`0x573007`), which the handler runs at its step: the list's
+    /// writes keep it and name the clear.
     #[test]
-    fn a_raid_to_party_conversion_clears_the_raid_target_board() {
+    fn a_raid_to_party_conversion_runs_the_roster_clear_that_empties_the_board() {
         let mut g = GroupState::default();
         g.apply_list(1, 0, vec![member("Ally", 0x22)], 0x22, None, None);
         g.apply_raid_target(7, 0x22);
@@ -1327,10 +1290,14 @@ mod tests {
             "a roster change inside a raid keeps the marks"
         );
 
-        g.apply_list(0, 0, vec![member("Ally", 0x22)], 0x22, None, None);
+        let out = g.apply_list(0, 0, vec![member("Ally", 0x22)], 0x22, None, None);
         assert_eq!(
-            g.raid_targets, [0; 8],
-            "the raid flag clearing empties the board"
+            out.roster, DROPPED,
+            "the raid flag clearing drops the roster"
+        );
+        assert_eq!(
+            g.raid_targets[7], 0x22,
+            "the board waits for the clear's step"
         );
     }
 
@@ -1441,7 +1408,7 @@ mod tests {
                 false,
             ),
         ];
-        let mut g = GroupState::default();
+        let g = GroupState::default();
         for &(result, id, takes_name) in TABLE {
             let msg = g
                 .apply_command_result(party_operation::INVITE, "Zed", result, 0)
@@ -1468,7 +1435,7 @@ mod tests {
         );
 
         // The two `OK` arms, where the operation decides.
-        let mut ok = |op| g.apply_command_result(op, "Zed", party_result::OK, 0);
+        let ok = |op| g.apply_command_result(op, "Zed", party_result::OK, 0);
         assert_eq!(
             benilla_ui::messages::by_key(ok(party_operation::INVITE).unwrap().key)
                 .unwrap()
@@ -1486,8 +1453,8 @@ mod tests {
     #[test]
     fn the_wrong_faction_refusal_is_the_red_line_and_the_rest_are_chat() {
         use benilla_ui::messages::MsgKind;
-        let mut g = GroupState::default();
-        let mut kind = |r| {
+        let g = GroupState::default();
+        let kind = |r| {
             benilla_ui::messages::kind_of(
                 g.apply_command_result(party_operation::INVITE, "Zed", r, 0)
                     .unwrap()
@@ -1511,7 +1478,7 @@ mod tests {
     /// Three inputs show nothing: the switch's default returns with no call (`0x6cbec0`).
     #[test]
     fn the_silent_inputs_show_nothing() {
-        let mut g = GroupState::default();
+        let g = GroupState::default();
         // 1: the gaps and every result past the switch.
         for r in [10u32, 11, 27, 31, 42, u32::MAX] {
             assert!(
@@ -1546,7 +1513,7 @@ mod tests {
         let s = benilla_ui::script::UiScript::new().expect("VM");
         s.run(&String::from_utf8_lossy(&src)).expect("runs clean");
 
-        let mut g = GroupState::default();
+        let g = GroupState::default();
         for r in [
             party_result::BAD_PLAYER_NAME,
             party_result::TARGET_NOT_IN_GROUP,
@@ -1587,9 +1554,12 @@ mod tests {
         let mut list =
             |g: &mut GroupState, group_type: u8, members: &[(&str, u64)], leader: u64| {
                 let members = members.iter().map(|(n, guid)| member(n, *guid)).collect();
+                let out = g.apply_list(group_type, 0, members, leader, None, None);
                 lines.extend(
-                    g.apply_list(group_type, 0, members, leader, None, None)
-                        .lines,
+                    out.joined
+                        .into_iter()
+                        .chain(out.lines)
+                        .chain(out.raid_lines),
                 );
             };
         list(&mut g, 0, &[("Alice", 1)], 1);
@@ -1598,6 +1568,7 @@ mod tests {
         list(&mut g, 1, &[("Alice", 1)], 1);
         list(&mut g, 1, &[("Alice", 1), ("Dave", 4)], 1);
         list(&mut g, 1, &[("Alice", 1)], 1);
+        list(&mut g, 0, &[("Alice", 1)], 1);
         lines.extend(g.apply_invited(true, "Bob"));
         lines.extend(g.apply_declined("Carol"));
         lines.extend(g.apply_leader_changed("Alice", Some("Us")));
@@ -1605,7 +1576,7 @@ mod tests {
         g.lfg_restricted = true;
         lines.extend(g.apply_leader_changed("Alice", Some("Us")));
         lines.extend(g.apply_leader_changed("Us", Some("Us")));
-        lines.extend(g.apply_destroyed());
+        lines.extend(destroyed(&mut g));
         lines.extend(g.apply_uninvited());
         g.leader = 1;
         lines.extend(g.apply_list(0, 0, Vec::new(), 0, None, None).lines);
@@ -1712,6 +1683,29 @@ mod tests {
         );
     }
 
+    /// `0x52c274`, `0x52d13e`, `0x52d840`, `0x52bca9`/`0x52bcf3`: `GetPartyLeaderIndex` reads the
+    /// stored index plus one: 0 at game init, the leader's slot + 1 or 0 for us once the leader
+    /// moves, and 1 after any clear-all, which an all-zero list's unmoved setter keeps.
+    #[test]
+    fn the_leader_index_is_stored_by_the_clear_all_and_a_moving_setter() {
+        let mut g = GroupState::default();
+        assert_eq!(g.leader_index, 0);
+        let rows = || vec![member("Alice", 1), member("Bob", 2)];
+        let _ = g.apply_list(0, 0, rows(), 2, None, Some(9));
+        assert_eq!(g.leader_index, 2);
+        let _ = g.apply_list(0, 0, rows(), 9, None, Some(9));
+        assert_eq!(g.leader_index, 0, "we lead");
+        let _ = g.clear_all();
+        assert_eq!(g.leader_index, 1);
+        let _ = g.apply_list(0, 0, Vec::new(), 0, None, Some(9));
+        assert_eq!(
+            g.leader_index, 1,
+            "the all-zero list's setter does not move"
+        );
+        g.initialize_game();
+        assert_eq!(g.leader_index, 0);
+    }
+
     /// `0x6cbe40`: the disband line needs a held party slot, which a raid whose subgroup holds
     /// nobody else lacks.
     #[test]
@@ -1725,14 +1719,11 @@ mod tests {
             None,
             None,
         );
-        assert!(g.apply_destroyed().is_empty(), "alone in our subgroup");
+        assert!(destroyed(&mut g).is_empty(), "alone in our subgroup");
 
         let mut g = GroupState::default();
         g.apply_list(1, 0, vec![sub("Alice", 1, 0)], 1, None, None);
-        assert_eq!(
-            g.apply_destroyed(),
-            vec![UiError::key("ERR_GROUP_DISBANDED")]
-        );
+        assert_eq!(destroyed(&mut g), vec![UiError::key("ERR_GROUP_DISBANDED")]);
     }
 
     /// Results 21 and 24 (`0x6cc131`, `0x6cc182`): the value's seconds as the rounded-up duration,
@@ -1750,8 +1741,8 @@ mod tests {
             };
             Some(text.to_string())
         };
-        let mut g = GroupState::default();
-        let mut text = |result, value| {
+        let g = GroupState::default();
+        let text = |result, value| {
             let line = g
                 .apply_command_result(party_operation::INVITE, "Zed", result, value)
                 .expect("a line");
@@ -1766,31 +1757,5 @@ mod tests {
         );
         assert_eq!(text(cooldown, 0), Some("wait 0 sec".into()));
         assert_eq!(text(cooldown, -7), Some("wait 1 sec".into()));
-    }
-
-    /// `0x6cc244`, `0x6cc255`: a refused swap's line, then `RAID_ROSTER_UPDATE`; the invite arm of
-    /// the same result signals nothing.
-    #[test]
-    fn a_failed_swap_signals_the_raid_roster() {
-        let mut g = GroupState::default();
-        let failed = party_result::IN_COMBAT_OR_SWAP_FAILED;
-        g.apply_command_result(party_operation::SWAP, "Zed", failed, 0);
-        assert_eq!(g.roster_updates, 1);
-        g.apply_command_result(party_operation::INVITE, "Zed", failed, 0);
-        assert_eq!(g.roster_updates, 1);
-    }
-
-    /// `0x574485`, `0x57449b`: every packet counts once, an unchanged board too, and an icon past 7
-    /// is ignored.
-    #[test]
-    fn each_raid_target_packet_counts_and_skips_icons_past_seven() {
-        let mut g = GroupState::default();
-        g.apply_raid_targets(&[(2, 0x11), (8, 0x22)]);
-        assert_eq!(g.raid_targets[2], 0x11);
-        assert!(!g.raid_targets.contains(&0x22));
-        g.apply_raid_targets(&[(2, 0x11)]);
-        assert_eq!(g.raid_target_updates, 2, "an unchanged board still counts");
-        g.apply_raid_target_list(&[]);
-        assert_eq!(g.raid_target_updates, 3);
     }
 }

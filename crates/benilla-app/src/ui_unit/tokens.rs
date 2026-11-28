@@ -8,7 +8,7 @@ use benilla_ui::script::{
     PET_OF_ANYONE,
 };
 
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfPlayer};
+use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 use crate::target::{Hovered, HoveredObject, Selection};
 use crate::ui_arena::ArenaOpponents;
 use crate::ui_instance::EncounterUnits;
@@ -19,6 +19,10 @@ use crate::vehicle::Passenger;
 pub(crate) trait UnitWorld {
     /// Our entity and guid, while our object is held.
     fn me(&self) -> Option<(Entity, u64)>;
+    /// The active player's guid (`0x6d9002`), our raid row's with or without our object.
+    fn active(&self) -> Option<u64> {
+        self.me().map(|(_, g)| g)
+    }
     /// Our seat while we ride.
     fn seat(&self) -> Option<Passenger>;
     /// The object manager's entity for `guid`.
@@ -59,7 +63,7 @@ fn party_member(w: &impl UnitWorld, row: u32) -> Option<u64> {
 /// The guid on 0-based raid row `row`, the one `raidN` and `GetRaidRosterInfo` share.
 fn raid_member(w: &impl UnitWorld, row: u32) -> Option<u64> {
     let index = usize::try_from(row).ok()?.checked_add(1)?;
-    crate::ui_party::raid_row_guid(w.group()?, w.me().map(|(_, g)| g), index)
+    crate::ui_party::raid_row_guid(w.group()?, w.active(), index)
 }
 
 /// The guid a token's base names before any hop, held or not; `None` for nobody, and for the
@@ -141,7 +145,7 @@ pub(crate) fn in_group(w: &impl UnitWorld, guid: u64) -> bool {
     };
     guid != 0
         && (group.party_slots().any(|m| m.guid == guid)
-            || crate::ui_party::raid_row_guids(group, w.me().map(|(_, g)| g)).contains(&guid))
+            || crate::ui_party::raid_row_guids(group, w.active()).contains(&guid))
 }
 
 /// `0x512a30`: us or our pet, a party or raid member, or a member's pet.
@@ -153,7 +157,7 @@ fn is_raid_member_or_pet(w: &impl UnitWorld, guid: u64) -> bool {
 
 /// The leading rows each numbered base reads, for the name lookup and the unit-event fan-out.
 pub(crate) fn counts(w: &impl UnitWorld) -> UnitCounts {
-    let me = w.me().map(|(_, g)| g);
+    let me = w.active();
     let (party, raid) = w.group().map_or((0, 0), |g| {
         (
             g.party_slots().take(4).count(),
@@ -172,7 +176,7 @@ pub(crate) fn counts(w: &impl UnitWorld) -> UnitCounts {
 /// Every base's guid and each numbered base's rows, read once for the VM's walks (`0x60abf0`).
 pub(crate) fn tables(w: &impl UnitWorld) -> UnitGuids {
     let c = counts(w);
-    let me = w.me().map(|(_, g)| g);
+    let me = w.active();
     let at = |b: UnitBase| base(w, b).unwrap_or(0);
     let raid = w
         .group()
@@ -300,6 +304,7 @@ pub(crate) struct TokenView<'w, 's> {
     group: Option<Res<'w, GroupState>>,
     stores: Query<'w, 's, &'static ObjectStore>,
     me: Query<'w, 's, (Entity, &'static Guid, Option<&'static Passenger>), With<SelfPlayer>>,
+    active: Option<Res<'w, SelfGuid>>,
 }
 
 impl<'w, 's> TokenView<'w, 's> {
@@ -324,6 +329,11 @@ pub(crate) struct LiveUnits<'a, 'w, 's> {
 impl UnitWorld for LiveUnits<'_, '_, '_> {
     fn me(&self) -> Option<(Entity, u64)> {
         self.view.me.iter().next().map(|(e, g, _)| (e, g.0))
+    }
+
+    fn active(&self) -> Option<u64> {
+        let login = self.view.active.as_deref().and_then(|a| a.0);
+        login.or_else(|| self.me().map(|(_, g)| g))
     }
 
     fn seat(&self) -> Option<Passenger> {
@@ -408,6 +418,7 @@ pub(crate) struct UnitTokens<'w, 's> {
     giver: Option<NonSend<'w, crate::ui_quest::QuestGiver>>,
     pub(crate) stores: Query<'w, 's, &'static ObjectStore>,
     me: Query<'w, 's, (Entity, &'static Guid, Option<&'static Passenger>), With<SelfPlayer>>,
+    active: Option<Res<'w, SelfGuid>>,
 }
 
 /// [`UnitTokens`] with the selection it is asked against.
@@ -419,6 +430,11 @@ struct WithSelection<'a, 'w, 's> {
 impl UnitWorld for WithSelection<'_, '_, '_> {
     fn me(&self) -> Option<(Entity, u64)> {
         self.tokens.me()
+    }
+
+    fn active(&self) -> Option<u64> {
+        let login = self.tokens.active.as_deref().and_then(|a| a.0);
+        login.or_else(|| self.me().map(|(_, g)| g))
     }
 
     fn seat(&self) -> Option<Passenger> {

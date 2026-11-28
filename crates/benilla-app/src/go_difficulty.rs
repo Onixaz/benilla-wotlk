@@ -154,12 +154,7 @@ pub(crate) fn tag(entity: &mut EntityCommands, kind: EntityKind, type_id: i32, d
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_systems(
-        Update,
-        step_difficulty_objects
-            .after(crate::ui_party::PartyDrain)
-            .in_set(WorldStage::Present),
-    );
+    app.add_systems(Update, step_difficulty_objects.in_set(WorldStage::Present));
 }
 
 #[cfg(test)]

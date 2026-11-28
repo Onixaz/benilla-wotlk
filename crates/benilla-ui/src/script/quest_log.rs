@@ -1315,7 +1315,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .expect("model app_data");
                 // The verb checks the group and the sharable bit itself, as a macro can call it
                 // solo; a party member or a raid passes. The id is resolved now.
-                if model.party.members.is_empty() && model.party.raid.is_empty() {
+                let cells = model.group_cells();
+                if cells.party_count == 0 && cells.raid_count == 0 {
                     return Ok(());
                 }
                 share_row(lua, &model, index)

@@ -436,11 +436,10 @@ pub(crate) fn highlight_variant(
     // our own subgroup; none once a leave or a kick emptied them.
     let guid = store.0.object_guid();
     let owner = store.0.unit_owner(OwnerFallback::CreatedBy);
-    let grouped = !party.slots_emptied
-        && [guid, owner]
-            .into_iter()
-            .flatten()
-            .any(|g| party.party_slots().any(|m| m.guid == g));
+    let grouped = [guid, owner]
+        .into_iter()
+        .flatten()
+        .any(|g| party.party_slots().any(|m| m.guid == g));
     if grouped {
         return if pvp { V::PartyPvp } else { V::Party };
     }
@@ -545,6 +544,7 @@ mod tests {
                 members: vec![member(MEMBER, 0), member(RAIDER, 1)],
                 ..GroupState::default()
             }
+            .reseated()
         }
 
         /// Both reactions, both attack-check directions and the ring and name colour of `them`.

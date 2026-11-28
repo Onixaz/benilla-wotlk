@@ -481,6 +481,9 @@ mod tests {
                 flags: 0,
                 roles: 0,
             });
+        world
+            .resource_mut::<crate::ui_party::GroupState>()
+            .reseat_party();
     }
 
     /// The pick under `word` and the roster as it stands, published as a frame does.
@@ -551,6 +554,9 @@ mod tests {
             .resource_mut::<crate::ui_party::GroupState>()
             .members
             .clear();
+        world
+            .resource_mut::<crate::ui_party::GroupState>()
+            .reseat_party();
         assert!(!asked(&mut world, PARTY_WORD, stranger));
         assert!(
             asked(&mut world, PARTY_WORD, me),

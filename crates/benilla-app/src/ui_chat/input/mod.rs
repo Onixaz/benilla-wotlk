@@ -523,7 +523,7 @@ fn chat_arm(
             "off" => chat_out.console.queue(|world: &mut World| {
                 world
                     .resource_mut::<crate::ui_party::GroupState>()
-                    .clear_session();
+                    .initialize_game();
             }),
             // 25 synthetic raid rows, us leading.
             "raid" => {
@@ -580,7 +580,7 @@ fn chat_arm(
                     let lines = crate::ui_party::synthetic_roster(&mut group, player_xy);
                     if lead {
                         // An unmatched leader guid reads as `leader_index` 0, which shows the leader-only rows.
-                        group.leader = 0xF000;
+                        let _ = group.set_party_leader(0xF000);
                     }
                     for line in lines {
                         crate::ui_action::show_line_in_world(world, "partytest", line);

@@ -3,16 +3,14 @@
 //! current one, `0x5138d0`/`0x513900`), the list's LFG-restricted bit, and the player's
 //! Refer-a-Friend state, with the lines a difficulty change prints.
 
-use benilla_protocol::messages::{DifficultySet, GroupDifficulties};
-use benilla_ui::script::{DifficultyState, ReferAFriendState, UiScript};
+use benilla_protocol::messages::DifficultySet;
 use bevy::prelude::*;
 
 use super::{GroupState, GROUPTYPE_RAID};
-use crate::net::{ObjectStore, SelfPlayer};
-use crate::ui_action::{FillArg, PlayerActions, Spells, UiError};
+use crate::ui_action::{FillArg, Spells, UiError};
 
 /// `SPELL_EFFECT_SUMMON_RAF_FRIEND`, the `Effect[0]` that makes a spell `[0xbe7d88]` (`0x5420bf`).
-const SPELL_EFFECT_SUMMON_RAF_FRIEND: u32 = 152;
+pub(super) const SPELL_EFFECT_SUMMON_RAF_FRIEND: u32 = 152;
 
 /// The player's own difficulties `[0xbd0898]`/`[0xbd089c]`, 0-based.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -51,7 +49,7 @@ impl RaidMap {
 impl GroupState {
     /// The party test (`0x4fb0b0`): party slot 1 holds a member.
     pub(crate) fn in_party(&self) -> bool {
-        !self.slots_emptied && self.party_slots().next().is_some()
+        self.party_slots().next().is_some()
     }
 
     /// The raid roster is up, `[0xbeb608]`.
@@ -61,17 +59,13 @@ impl GroupState {
 
     /// The party leader (`[0xbd1968]`), zeroed with the slots by the clear-all (`0x52d834`).
     pub(crate) fn party_leader(&self) -> u64 {
-        if self.slots_emptied {
-            0
-        } else {
-            self.leader
-        }
+        self.leader
     }
 
     /// The raid officer test on us (`0x572740`): our raid row (`0x572763`) ranks above 0
     /// (`0x57278c`), leader or assistant, or we lead the party (`0x572792`); no row is no officer.
     pub(crate) fn is_raid_officer(&self, me: u64) -> bool {
-        let rank = me == self.leader
+        let rank = me == self.raid_leader
             || self.own_flags & benilla_protocol::messages::GROUP_MEMBER_ASSISTANT != 0;
         self.in_raid() && me != 0 && (rank || me == self.party_leader())
     }
@@ -118,23 +112,6 @@ impl GroupState {
         }
     }
 
-    /// The list's tail: the party clear-all clears the LFG bit silently (`0x52d85e`), then the
-    /// LFG-restricted setter signals `PARTY_LFG_RESTRICTED` when it sets it again (`0x52c0f8`); a
-    /// list with members writes the group's difficulties (`0x6d8fc3`), without a line.
-    pub(crate) fn apply_list_tail(
-        &mut self,
-        difficulties: Option<GroupDifficulties>,
-        lfg_restricted: bool,
-    ) {
-        self.lfg_restricted = lfg_restricted;
-        if lfg_restricted {
-            self.lfg_signals = self.lfg_signals.wrapping_add(1);
-        }
-        if let Some(d) = difficulties {
-            self.difficulties = d;
-        }
-    }
-
     /// `MSG_SET_DUNGEON_DIFFICULTY` (`0x525530`): the line when the current difficulty moved.
     pub(crate) fn apply_dungeon_difficulty(&mut self, set: DifficultySet) -> Vec<UiError> {
         let before = self.current_dungeon_difficulty();
@@ -152,7 +129,7 @@ impl GroupState {
     }
 
     /// `MSG_SET_RAID_DIFFICULTY` (`0x5255a0`). On a dynamic map the group's value is not written:
-    /// the reference asks to change the player difficulty instead (`0x52d8d0`), which is not built.
+    /// the reference asks to change the player difficulty instead (`0x52d8d0`), not built yet (#1543).
     pub(crate) fn apply_raid_difficulty(
         &mut self,
         set: DifficultySet,
@@ -171,6 +148,17 @@ impl GroupState {
         self.difficulty_lines(dungeon, raid, map)
     }
 
+    /// The lines the party clear-all's tail shows (`0x52d87b`), read before it: an emptied party
+    /// hands the dungeon difficulty back to the player's, and the raid's is the roster's, kept.
+    pub(crate) fn emptied_party_lines(&self) -> Vec<UiError> {
+        let now = self.player_difficulty.dungeon;
+        if now == self.current_dungeon_difficulty() {
+            Vec::new()
+        } else {
+            vec![dungeon_changed_line(now)]
+        }
+    }
+
     /// The instance-difficulty check (`0x5248e0`): the lines for whichever current difficulty moved
     /// from `dungeon`/`raid`, raid first.
     pub(crate) fn difficulty_lines(&self, dungeon: u32, raid: u32, map: RaidMap) -> Vec<UiError> {
@@ -186,7 +174,8 @@ impl GroupState {
     }
 
     /// The raid-difficulty line (`0x524780`). Not built: in a raid map the line names the
-    /// `MapDifficulty.dbc` row of the map's own difficulty, neither of which is held; nothing prints.
+    /// `MapDifficulty.dbc` row of the map's own difficulty, neither of which is held; nothing prints
+    /// (#1543).
     fn raid_changed_lines(&self, map: RaidMap) -> Vec<UiError> {
         let raid = format!("RAID_DIFFICULTY{}", self.current_raid_difficulty() + 1);
         match map {
@@ -218,78 +207,6 @@ fn dungeon_changed_line(current: u32) -> UiError {
             current + 1
         ))],
     )
-}
-
-/// What [`feed_menu_gates`] last pushed.
-#[derive(Default)]
-pub(super) struct FedGates {
-    lfg_signals: u32,
-}
-
-/// The menu gates' inputs, released before the signals call into Lua.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct GateInputs<'w, 's> {
-    group: Res<'w, GroupState>,
-    spells: Option<Res<'w, Spells>>,
-    actions: Res<'w, PlayerActions>,
-    self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    fed: Local<'s, crate::ui_script::VmMemo<FedGates>>,
-}
-
-/// Push the difficulties, the LFG bit and the Refer-a-Friend state, and fire one
-/// `PARTY_LFG_RESTRICTED` per list that set the bit, with the `World` lent and no borrow held.
-pub(super) fn feed_menu_gates(
-    world: &mut World,
-    inputs: &mut bevy::ecs::system::SystemState<GateInputs>,
-) {
-    let Some(mut script) = world
-        .get_non_send_resource::<UiScript>()
-        .map(UiScript::share)
-    else {
-        return;
-    };
-    let signals = {
-        let GateInputs {
-            group,
-            spells,
-            actions,
-            self_q,
-            mut fed,
-        } = inputs.get_mut(world);
-        let (fed, vm_reset) = fed.get_reset(&script);
-        script.set_difficulty(DifficultyState {
-            dungeon: group.current_dungeon_difficulty(),
-            player_dungeon: group.player_difficulty.dungeon,
-            raid: group.current_raid_difficulty(),
-            player_raid: group.player_difficulty.raid,
-        });
-        script.set_lfg_restricted(group.lfg_restricted);
-        script.set_refer_a_friend(ReferAFriendState {
-            grantable_levels: self_q
-                .iter()
-                .next()
-                .map_or(0, |s| s.0.player_raf_grantable_level()),
-            summon_spell: spells
-                .as_deref()
-                .and_then(|s| {
-                    s.learned_with_effect(&actions.spells, SPELL_EFFECT_SUMMON_RAF_FRIEND)
-                })
-                .unwrap_or(0),
-        });
-        if vm_reset {
-            fed.lfg_signals = group.lfg_signals;
-        }
-        let owed = group.lfg_signals.wrapping_sub(fed.lfg_signals);
-        fed.lfg_signals = group.lfg_signals;
-        owed
-    };
-    if signals != 0 {
-        crate::ui_script::safe_world::lend_to(world, &mut script, |s| {
-            for _ in 0..signals {
-                s.fire_event("PARTY_LFG_RESTRICTED", vec![]);
-            }
-        });
-    }
 }
 
 /// Publish the current map's difficulty index to the spell variants.
@@ -334,6 +251,7 @@ mod tests {
     }
 
     use super::*;
+    use benilla_protocol::messages::GroupDifficulties;
     use benilla_protocol::messages::GroupMemberEntry;
 
     fn set(difficulty: u32, set_player: bool, set_group: bool) -> DifficultySet {
@@ -356,6 +274,7 @@ mod tests {
             flags: 0,
             roles: 0,
         });
+        g.reseat_party();
         g
     }
 
@@ -384,19 +303,16 @@ mod tests {
     #[test]
     fn in_a_party_the_groups_dungeon_difficulty_rules() {
         let mut g = in_party();
-        g.apply_list_tail(
-            Some(GroupDifficulties {
-                dungeon: 1,
-                raid: 0,
-                dynamic: 0,
-            }),
-            false,
-        );
+        g.difficulties = GroupDifficulties {
+            dungeon: 1,
+            raid: 0,
+            dynamic: 0,
+        };
         assert_eq!(g.current_dungeon_difficulty(), 1);
         assert!(g.apply_dungeon_difficulty(set(0, true, false)).is_empty());
         assert_eq!(g.player_difficulty.dungeon, 0);
         // Leaving the party hands the current difficulty back to the player's.
-        g.slots_emptied = true;
+        let _ = g.clear_all();
         let lines = g.difficulty_lines(1, 0, RaidMap::Other);
         assert_eq!(keys(&lines), ["ERR_DUNGEON_DIFFICULTY_CHANGED_S"]);
     }
@@ -436,16 +352,5 @@ mod tests {
             g.difficulties.raid, 0,
             "a dynamic map does not take the group value"
         );
-    }
-
-    /// Every restricted list signals, since the bit was cleared just before.
-    #[test]
-    fn each_restricted_list_signals_once() {
-        let mut g = GroupState::default();
-        g.apply_list_tail(None, true);
-        g.apply_list_tail(None, true);
-        g.apply_list_tail(None, false);
-        assert_eq!(g.lfg_signals, 2);
-        assert!(!g.lfg_restricted);
     }
 }

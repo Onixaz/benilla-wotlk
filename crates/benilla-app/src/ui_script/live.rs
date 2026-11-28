@@ -193,6 +193,8 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) dressup: crate::ui_dressup::DressUpLive<'w>,
     /// The channel records, the zone mask and the zone's channel catalog.
     chat_channels: Option<crate::ui_chat::ChannelLive<'w>>,
+    /// The group state the party and raid verbs read (`0x52bd10`, `0x573690`).
+    party: crate::ui_party::live::PartyLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -1039,6 +1041,56 @@ impl LiveState for LiveView<'_, '_> {
             .units
             .at(self.selection.as_deref().and_then(|s| s.guid));
         Some(crate::ui_unit::tokens::follow(&units, guid, hops))
+    }
+
+    fn group_cells(&self) -> Option<benilla_ui::script::GroupCells> {
+        self.party.cells()
+    }
+
+    fn party_loot(&self) -> Option<benilla_ui::script::PartyLoot> {
+        self.party.loot()
+    }
+
+    fn party_slot(&self, index: usize) -> Option<Option<benilla_ui::script::PartyMemberInfo>> {
+        self.party.slot(index)
+    }
+
+    fn group_membership(&self, guid: u64) -> Option<benilla_ui::script::GroupMembership> {
+        self.party.membership(guid)
+    }
+
+    fn raid_row(&self, index: usize) -> Option<Option<benilla_ui::script::RaidMemberInfo>> {
+        self.party.raid_row(index)
+    }
+
+    fn difficulty(&self) -> Option<benilla_ui::script::DifficultyState> {
+        Some(self.party.difficulty())
+    }
+
+    fn lfg_restricted(&self) -> Option<bool> {
+        Some(self.party.lfg_restricted())
+    }
+
+    fn refer_a_friend(&self) -> Option<benilla_ui::script::ReferAFriendState> {
+        Some(
+            self.party
+                .refer_a_friend(self.spells.as_deref(), self.actions.as_deref()),
+        )
+    }
+
+    fn saved_instances(
+        &self,
+        text: &dyn Fn(&str) -> String,
+    ) -> Option<Vec<benilla_ui::script::SavedInstanceInfo>> {
+        Some(self.party.saved_instances(text))
+    }
+
+    fn group_record_status(&self, guid: u64) -> Option<u16> {
+        self.party.record_status(guid)
+    }
+
+    fn raid_targets(&self) -> Option<[u64; 8]> {
+        Some(self.party.raid_targets())
     }
 
     fn unit_tables(&self) -> Option<benilla_ui::script::UnitGuids> {
@@ -3175,6 +3227,59 @@ impl UiEvents {
     #[cfg(test)]
     pub(crate) fn names(&self) -> Vec<&'static str> {
         self.0.iter().map(name_of).collect()
+    }
+
+    /// [`Self::walk_for_test`] up to the first `event`: every step ahead of it runs, and it and the
+    /// rest stay queued, so a test reads the state its listener would. False when none comes.
+    #[cfg(test)]
+    pub(crate) fn walk_to_for_test(world: &mut World, event: &str) -> bool {
+        let mut events = std::collections::VecDeque::from(std::mem::take(
+            &mut world.resource_mut::<UiEvents>().0,
+        ));
+        while let Some(e) = events.pop_front() {
+            match e {
+                UiEvent::Fire(name, _) if name == event => {
+                    events.push_front(e);
+                    world.resource_mut::<UiEvents>().0 = events.into();
+                    return true;
+                }
+                UiEvent::World(step) => {
+                    step(world);
+                    let queued = std::mem::take(&mut world.resource_mut::<UiEvents>().0);
+                    for e in queued.into_iter().rev() {
+                        events.push_front(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Run the queued `World` steps in order, each one's queue put where it stood, until `stop`
+    /// holds after a step; the rest stays queued. False when the queue empties first.
+    #[cfg(test)]
+    pub(crate) fn walk_until_for_test(
+        world: &mut World,
+        mut stop: impl FnMut(&mut World) -> bool,
+    ) -> bool {
+        let mut events = std::collections::VecDeque::from(std::mem::take(
+            &mut world.resource_mut::<UiEvents>().0,
+        ));
+        while let Some(e) = events.pop_front() {
+            if let UiEvent::World(step) = e {
+                step(world);
+                let queued = std::mem::take(&mut world.resource_mut::<UiEvents>().0);
+                for e in queued.into_iter().rev() {
+                    events.push_front(e);
+                }
+                if stop(world) {
+                    world.resource_mut::<UiEvents>().0 = events.into();
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Take the queue's names in order, each step over the `World` run where it stands and what it

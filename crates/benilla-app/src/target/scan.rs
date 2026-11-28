@@ -1499,12 +1499,15 @@ mod tests {
             roles: 0,
         };
         // A raid: our subgroup 0 holds PARTY and PARTY_DEAD; RAID is in subgroup 1.
-        world.insert_resource(crate::ui_party::GroupState {
-            in_group: true,
-            group_type: 1,
-            members: vec![member(PARTY, 0), member(PARTY_DEAD, 0), member(RAID, 1)],
-            ..Default::default()
-        });
+        world.insert_resource(
+            crate::ui_party::GroupState {
+                in_group: true,
+                group_type: 1,
+                members: vec![member(PARTY, 0), member(PARTY_DEAD, 0), member(RAID, 1)],
+                ..Default::default()
+            }
+            .reseated(),
+        );
         let pool = |world: &mut World, side: ScanSide| {
             world
                 .run_system_once(move |scan: TargetScan| {

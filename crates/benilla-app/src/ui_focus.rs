@@ -50,10 +50,8 @@ impl GroupGate<'_, '_> {
     fn member_or_pet(&self, guid: u64) -> bool {
         let group = &*self.group;
         let live = |m: u64| self.store(m).map(|s| &s.0);
-        let party = (!group.slots_emptied)
-            .then(|| group.party_slots())
-            .into_iter()
-            .flatten()
+        let party = group
+            .party_slots()
             .map(|m| m.guid)
             .any(|m| m == guid || group.party_pet_guid(m, live(m)) == Some(guid));
         party

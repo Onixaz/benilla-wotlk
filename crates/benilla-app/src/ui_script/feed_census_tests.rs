@@ -34,9 +34,6 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_movie::feed_movie",
     "benilla_app::ui_net::feed_net_stats",
     "benilla_app::ui_notices::feed_notices",
-    "benilla_app::ui_party::difficulty::feed_menu_gates",
-    "benilla_app::ui_party::feed::feed_marks",
-    "benilla_app::ui_party::feed::feed_party",
     // The `"pet"` token's per-field fan-out, the units' (#1289).
     "benilla_app::ui_pet::unit::feed_pet_unit",
     // The pet page's stat fan-out under `"pet"`, the units' (#1289).
@@ -55,6 +52,7 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_unit::feed_name_records",
     "benilla_app::ui_unit::feed_option_state",
     "benilla_app::ui_unit::feed_unit_reach",
+    // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot (#1289).
     "benilla_app::ui_unit::feed_units",
     "benilla_app::ui_unit::fire_combat_text",
     "benilla_app::ui_unit::fire_leaving_world_on_worldport",

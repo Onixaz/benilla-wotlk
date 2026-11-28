@@ -216,6 +216,8 @@ pub enum ScriptCall {
     /// `UseAction(slot [, unit [, button]])` (`0x5ac000` → `0x5abbc0`); a macro slot runs its
     /// lines inside it.
     UseAction(ActionUse),
+    /// A party or raid verb's request (`AcceptGroup`, `InviteUnit`, `SetLootMethod`, ...), sent inside its call.
+    Party(super::PartyRequest),
     /// `DestroyTotem(slot)` behind a queued call, the 0-based slot (`0x5197d0`).
     DestroyTotem(u8),
     /// `UseContainerItem(bag, slot)` outside repair mode.

@@ -479,8 +479,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .as_ref()
                     .is_some_and(|r| r.instance_type == INSTANCE_TYPE_ARENA);
                 if let Some(r) = row.as_ref().filter(|_| as_group) {
-                    let party = model.party.members.len() as i32;
-                    let raid = model.party.raid.len() as i32;
+                    let cells = model.group_cells();
+                    let party = cells.party_count as i32;
+                    let raid = cells.raid_count as i32;
                     if r.max_group_size < party || r.max_group_size < raid {
                         drop(model);
                         crate::script::ui_errors::show_now(

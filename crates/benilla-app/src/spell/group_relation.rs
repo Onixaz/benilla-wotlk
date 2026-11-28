@@ -34,11 +34,7 @@ impl GroupRoster {
     /// The two tables off the group: the party slots `partyN` reads, none after a leave or a kick,
     /// and the raid rows `raidN` reads.
     pub(crate) fn of(group: &GroupState, self_guid: Option<u64>) -> Self {
-        let party = if group.slots_emptied {
-            Vec::new()
-        } else {
-            group.party_slots().map(|m| m.guid).collect()
-        };
+        let party = group.party_slots().map(|m| m.guid).collect();
         Self {
             party,
             raid: raid_row_guids(group, self_guid),
@@ -51,14 +47,14 @@ impl GroupRoster {
     }
 
     /// [`Self::in_party`], or a nonzero guid in the raid roster.
-    fn in_group(&self, me: Option<u64>, guid: u64) -> bool {
+    pub(crate) fn in_group(&self, me: Option<u64>, guid: u64) -> bool {
         self.in_party(me, guid) || guid != 0 && self.raid.contains(&guid)
     }
 }
 
 /// Publish [`GroupRoster`] before the input pass, beside the pick's other published inputs. The
 /// party slots are the ones `partyN` reads (`GroupState::party_slots`), none after a leave or a
-/// kick (`slots_emptied`); the raid roster is the rows `raidN` reads ([`raid_row_guids`]).
+/// kick (the party clear-all); the raid roster is the rows `raidN` reads ([`raid_row_guids`]).
 pub(crate) fn publish_group_roster(
     group: Option<Res<GroupState>>,
     self_guid: Res<SelfGuid>,
@@ -732,6 +728,7 @@ mod tests {
         // A party: everyone in our subgroup, and no raid roster.
         world.resource_mut::<GroupState>().members =
             vec![entry(MEMBER, 0), entry(RAIDER, 0), entry(STRANGER, 0)];
+        world.resource_mut::<GroupState>().reseat_party();
         assert_eq!(
             publish(&mut world),
             GroupRoster {
@@ -740,27 +737,29 @@ mod tests {
             }
         );
 
-        // A raid: the party slots are our subgroup's, the roster all rows with us first.
+        // A raid: the party slots are our subgroup's, the roster all rows with us last
+        // (`0x6d900a`).
         {
             let mut group = world.resource_mut::<GroupState>();
             group.group_type = crate::ui_party::GROUPTYPE_RAID;
             group.members = vec![entry(MEMBER, 0), entry(RAIDER, 1), entry(STRANGER, 0)];
+            group.reseat_party();
         }
         assert_eq!(
             publish(&mut world),
             GroupRoster {
                 party: vec![MEMBER, STRANGER],
-                raid: vec![ME, MEMBER, RAIDER, STRANGER],
+                raid: vec![MEMBER, RAIDER, STRANGER, ME],
             }
         );
 
         // A kick empties the slots and keeps the roster.
-        world.resource_mut::<GroupState>().slots_emptied = true;
+        let _ = world.resource_mut::<GroupState>().clear_all();
         assert_eq!(
             publish(&mut world),
             GroupRoster {
                 party: Vec::new(),
-                raid: vec![ME, MEMBER, RAIDER, STRANGER],
+                raid: vec![MEMBER, RAIDER, STRANGER, ME],
             }
         );
     }

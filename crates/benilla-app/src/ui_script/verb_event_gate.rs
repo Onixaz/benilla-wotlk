@@ -79,8 +79,8 @@ const ELSEWHERE: &[(&str, &str, &str)] = &[
         "UPDATE_CHAT_COLOR_NAME_BY_CLASS",
         "benilla-ui/src/script/chat_types.rs",
     ),
-    // Fired when the server's raid-target update lands, a round trip after the reference, which
-    // fires locally from the verb.
+    // Solo, the app's request fires it inside the call (`0x574bb8`); grouped, the server's update
+    // does (`0x57449b`).
     (
         "SetRaidTarget",
         "RAID_TARGET_UPDATE",
