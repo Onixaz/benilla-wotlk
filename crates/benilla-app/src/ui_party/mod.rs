@@ -91,6 +91,9 @@ pub struct GroupState {
     /// The master looters whose name lookup missed (`0x52be2f`): each answer shows
     /// `ERR_NEW_LOOT_MASTER_S` (`0x52bbc0`).
     pub loot_master_name_waits: Vec<u64>,
+    /// The roster arrivals and departures whose name lookup missed, with their line's key: each
+    /// answer shows it (`0x572d90`, `0x572490`).
+    pub raid_line_waits: Vec<(u64, &'static str)>,
     /// The four party slots (`0x52d410` seats them in list order): our own subgroup's members.
     /// The party clear-all empties them and keeps the raid roster (`0x52d6e0`).
     pub party: Vec<GroupMemberEntry>,
@@ -228,13 +231,14 @@ impl GroupState {
         self_guid: Option<u64>,
         names_pending: bool,
     ) -> ListOutcome {
-        let (out, seats) = self.plan_list(
+        let (out, seats, _) = self.plan_list(
             group_type,
             own_flags,
             &members,
             leader,
             self_guid,
             names_pending,
+            None,
         );
         let _ = self.clear_all();
         for (m, _) in seats {
@@ -252,7 +256,12 @@ impl GroupState {
     /// What one list shows, read off the state it finds before any write: the member loop's seats
     /// (our subgroup, at most four) with whether each is a join line (`0x6d8c64`), the new-group
     /// and leave lines, the raid roster's lines and which roster step runs (`0x6d9072`,
-    /// `0x6d908c`).
+    /// `0x6d908c`). With `names`, a leave line needs the leaver's cached name (`0x6d8e7b`), and a
+    /// roster arrival or departure line too, whose miss is returned as a name registration that
+    /// shows the line when the name lands (`0x575062` -> `0x572d90`, `0x575169` -> `0x572490`);
+    /// without, the rows' own names stand in.
+    #[allow(clippy::too_many_arguments)] // the list's fields
+    #[allow(clippy::type_complexity)] // the plan's three parts
     pub(super) fn plan_list(
         &self,
         group_type: u8,
@@ -261,8 +270,18 @@ impl GroupState {
         leader: u64,
         self_guid: Option<u64>,
         names_pending: bool,
-    ) -> (ListOutcome, Vec<(GroupMemberEntry, bool)>) {
+        names: Option<&crate::names::NameCache>,
+    ) -> (
+        ListOutcome,
+        Vec<(GroupMemberEntry, bool)>,
+        Vec<(u64, &'static str)>,
+    ) {
         let mut out = ListOutcome::default();
+        let mut waits = Vec::new();
+        let cached = |guid: u64, own: &str| match names {
+            Some(names) => names.peek(guid).map(str::to_string),
+            None => Some(own.to_string()),
+        };
         let raid = group_type == GROUPTYPE_RAID;
         // The two stores as this list finds them: the party slots and the raid roster.
         let held_slots: Vec<(u64, String)> = self
@@ -303,23 +322,27 @@ impl GroupState {
         if !raid {
             for (guid, name) in &held_slots {
                 if !seats.iter().any(|(m, _)| m.guid == *guid) {
-                    out.lines.push(UiError::s("ERR_LEFT_GROUP_S", name));
+                    if let Some(name) = cached(*guid, name) {
+                        out.lines.push(UiError::s("ERR_LEFT_GROUP_S", &name));
+                    }
                 }
             }
         }
         if raid {
             // Arrivals only onto a held roster, departures, and the joined line when none was held.
             if raid_held {
-                for m in members {
-                    if !self.members.iter().any(|old| old.guid == m.guid) {
-                        out.raid_lines
-                            .push(UiError::s("ERR_RAID_MEMBER_ADDED_S", &m.name));
-                    }
-                }
-                for old in &self.members {
-                    if !members.iter().any(|m| m.guid == old.guid) {
-                        out.raid_lines
-                            .push(UiError::s("ERR_RAID_MEMBER_REMOVED_S", &old.name));
+                for (rows, other, key) in [
+                    (members, &self.members[..], "ERR_RAID_MEMBER_ADDED_S"),
+                    (&self.members[..], members, "ERR_RAID_MEMBER_REMOVED_S"),
+                ] {
+                    for m in rows {
+                        if other.iter().any(|o| o.guid == m.guid) {
+                            continue;
+                        }
+                        match cached(m.guid, &m.name) {
+                            Some(name) => out.raid_lines.push(UiError::s(key, &name)),
+                            None => waits.push((m.guid, key)),
+                        }
                     }
                 }
             } else {
@@ -337,7 +360,7 @@ impl GroupState {
             }
             out.roster = RosterStep::Cleared { dropped: raid_held };
         }
-        (out, seats)
+        (out, seats, waits)
     }
 
     /// The party clear-all's writes (`0x52d6e0`): the slots emptied, the leader zeroed
@@ -716,6 +739,7 @@ impl GroupState {
             opt_out_of_loot: _,
             ready_check_name_waits: _,
             loot_master_name_waits: _,
+            raid_line_waits: _,
             saved_instances: _,
             // The character's own pair, and the list tail's: only a list with members writes the
             // group's difficulties (`0x6d8fc3`), and every list sets the LFG bit itself.

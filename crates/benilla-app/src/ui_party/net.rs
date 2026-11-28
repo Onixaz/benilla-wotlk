@@ -287,10 +287,13 @@ struct ListTail {
     before: ListBefore,
     /// The old roster's rows (ours among them), empty with no roster held.
     old_roster: Vec<u64>,
-    /// The new-group and leave lines, and the held slots each leave names.
+    /// The new-group line, and each held slot that leaves with its line when its name is cached
+    /// (`0x6d8e7b`).
     lines: Vec<UiError>,
-    departed: Vec<u64>,
+    departed: Vec<(u64, Option<UiError>)>,
     raid_lines: Vec<UiError>,
+    /// The roster lines whose name is still to come, registered at the rebuild's line step.
+    line_waits: Vec<(u64, &'static str)>,
     roster: RosterStep,
     invite_accept: bool,
     /// Whether the loot setter moved a field so far.
@@ -311,6 +314,7 @@ fn on_list(
     mut group: ResMut<GroupState>,
     mut ui: ResMut<UiEvents>,
     self_guid: Res<SelfGuid>,
+    names: Res<NameCache>,
     // Real: the stale window is wall-clock seconds (`0x6d8945`).
     clock: Res<Time<Real>>,
 ) {
@@ -357,8 +361,15 @@ fn on_list(
     } else {
         Vec::new()
     };
-    let (shown, seats) =
-        group.plan_list(group_type, own_flags, &members, leader, self_guid.0, false);
+    let (shown, seats, line_waits) = group.plan_list(
+        group_type,
+        own_flags,
+        &members,
+        leader,
+        self_guid.0,
+        false,
+        Some(&names),
+    );
     // A party list's leaves, the held slots it no longer seats, as the plan names them.
     let departed = if group_type == GROUPTYPE_RAID {
         Vec::new()
@@ -367,6 +378,7 @@ fn on_list(
             .iter()
             .copied()
             .filter(|g| !seats.iter().any(|(m, _)| m.guid == *g))
+            .map(|g| (g, names.peek(g).map(|n| UiError::s("ERR_LEFT_GROUP_S", n))))
             .collect()
     };
     // The clear-all with 0 (`0x6d8b43`): no targeted clear and no tail.
@@ -393,9 +405,11 @@ fn on_list(
         battleground,
         before,
         old_roster,
-        lines: shown.lines,
+        // Held, the plan's lines are the leaves, which `departed` carries with their clears.
+        lines: if before.held { Vec::new() } else { shown.lines },
         departed,
         raid_lines: shown.raid_lines,
+        line_waits,
         roster: shown.roster,
         invite_accept: shown.invite_accept,
         loot_changed: false,
@@ -479,14 +493,12 @@ fn list_after_loop(world: &mut World, tail: ListTail) {
         ui.fire("PARTY_LFG_RESTRICTED", Vec::new());
     }
     let mut tail = tail;
-    let lines = std::mem::take(&mut tail.lines);
-    if tail.before.held && lines.len() == tail.departed.len() {
-        for (line, guid) in lines.into_iter().zip(std::mem::take(&mut tail.departed)) {
+    push_group_lines(&mut *ui, std::mem::take(&mut tail.lines));
+    for (guid, line) in std::mem::take(&mut tail.departed) {
+        if let Some(line) = line {
             ui.line(line);
-            ui.world(move |world| clear_departed_target(world, guid));
         }
-    } else {
-        push_group_lines(&mut *ui, lines);
+        ui.world(move |world| clear_departed_target(world, guid));
     }
     ui.world(move |world| list_loot(world, tail));
 }
@@ -632,6 +644,14 @@ fn loot_threshold_step(world: &mut World, mut tail: ListTail, new: GroupLootInfo
 fn list_roster(world: &mut World, mut tail: ListTail) {
     match tail.roster {
         RosterStep::Rebuilt { .. } | RosterStep::Cleared { .. } => {
+            // A line whose name missed registers its callback at its step (`0x575062`, `0x575169`).
+            for (guid, key) in std::mem::take(&mut tail.line_waits) {
+                let _ = world.run_system_cached_with(resolve_name, guid);
+                world
+                    .resource_mut::<GroupState>()
+                    .raid_line_waits
+                    .push((guid, key));
+            }
             let lines = std::mem::take(&mut tail.raid_lines);
             let mut ui = world.resource_mut::<UiEvents>();
             push_group_lines(&mut *ui, lines);
@@ -1172,6 +1192,14 @@ pub(crate) fn name_landed(world: &mut World, guid: u64) {
         .filter(|&&g| g == guid)
         .count();
     group.ready_check_name_waits.retain(|&g| g != guid);
+    // Each roster line whose name missed shows now (`0x572d90`, `0x572490`).
+    let raid_lines: Vec<&'static str> = group
+        .raid_line_waits
+        .iter()
+        .filter(|(g, _)| *g == guid)
+        .map(|(_, key)| *key)
+        .collect();
+    group.raid_line_waits.retain(|(g, _)| *g != guid);
     if party {
         crate::ui_script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
     }
@@ -1179,7 +1207,7 @@ pub(crate) fn name_landed(world: &mut World, guid: u64) {
         crate::ui_script::safe_world::raise(world, "RAID_ROSTER_UPDATE", Vec::new());
         crate::ui_script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
     }
-    if masters + initiators == 0 {
+    if masters + initiators + raid_lines.len() == 0 {
         return;
     }
     let name = world
@@ -1196,6 +1224,9 @@ pub(crate) fn name_landed(world: &mut World, guid: u64) {
     }
     for _ in 0..initiators {
         crate::ui_script::safe_world::lend(world, |s| s.ready_check_initiated(&name));
+    }
+    for key in raid_lines {
+        crate::ui_action::show_line_in_world(world, "ui_party", UiError::s(key, &name));
     }
 }
 
@@ -1886,6 +1917,10 @@ mod tests {
     #[test]
     fn only_the_loot_setter_signals_the_loot_method() {
         let (mut world, _rx) = list_world();
+        // The leave line reads the cached name (`0x6d8e7b`).
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(0x22, "Aldwyn".into(), None);
         let party = |l| group_list(0, vec![member(0x22, "Aldwyn")], 0x22, l);
         let plmc = |world: &mut World, ev| {
             let h = handle(world, run_list, ev);
@@ -1956,6 +1991,9 @@ mod tests {
     #[test]
     fn a_join_line_shows_before_the_restricted_signal_and_a_leave_line_after() {
         let (mut world, _rx) = list_world();
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(0x23, "Brisca".into(), None);
         let lfg = |members, restricted| {
             let mut ev = group_list(0, members, 0x22, loot(3, 0, 2));
             if let SessionEvent::GroupList { lfg_restricted, .. } = &mut ev {
@@ -2292,5 +2330,58 @@ mod tests {
         assert_eq!(departed_target(&world, bare), None);
         assert_eq!(departed_target(&world, owner), Some(out_pet));
         assert_eq!(departed_target(&world, kept_owner), None);
+    }
+
+    /// `0x575062` -> `0x572d90`, `0x6d8e7b`: a roster arrival whose name is not cached shows no
+    /// line at the rebuild and its line when the name lands; a party leave needs a cached name.
+    #[test]
+    fn a_roster_line_waits_for_its_name_and_a_leave_needs_one() {
+        let (mut world, _rx) = list_world();
+        let (a, x) = (player_guid(7), player_guid(8));
+        for (guid, name) in [(a, "Aldwyn"), (ME, "Me")] {
+            world
+                .resource_mut::<NameCache>()
+                .insert_player(guid, name.into(), None);
+        }
+        send_rows(&mut world, 1, vec![member(a, "Aldwyn")], a);
+        let h = send_rows(
+            &mut world,
+            1,
+            vec![member(a, "Aldwyn"), member(x, "Xan")],
+            a,
+        );
+        assert!(
+            !h.lines.iter().any(|l| l.key == "ERR_RAID_MEMBER_ADDED_S"),
+            "{:?}",
+            h.lines
+        );
+        assert_eq!(
+            world.resource::<GroupState>().raid_line_waits,
+            [(x, "ERR_RAID_MEMBER_ADDED_S")]
+        );
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(x, "Xan".into(), None);
+        name_landed(&mut world, x);
+        assert!(world.resource::<GroupState>().raid_line_waits.is_empty());
+
+        // A party whose departed slot's name is not cached shows no leave line.
+        let (mut world, _rx) = list_world();
+        let y = player_guid(9);
+        send_rows(
+            &mut world,
+            0,
+            vec![member(a, "Aldwyn"), member(y, "Yra")],
+            a,
+        );
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(a, "Aldwyn".into(), None);
+        let h = send_rows(&mut world, 0, vec![member(a, "Aldwyn")], a);
+        assert!(
+            !h.lines.iter().any(|l| l.key == "ERR_LEFT_GROUP_S"),
+            "{:?}",
+            h.lines
+        );
     }
 }
