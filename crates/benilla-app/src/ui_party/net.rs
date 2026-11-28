@@ -368,6 +368,7 @@ fn on_list(
         leader,
         self_guid.0,
         false,
+        battleground,
         Some(&names),
     );
     // A party list's leaves, the held slots it no longer seats, as the plan names them.
@@ -688,14 +689,18 @@ fn roster_rebuild(world: &mut World, mut tail: ListTail) {
         .iter()
         .map(|m| (m.guid, m.listed_online()))
         .collect();
+    // The old rows are walked for departures only when the roster was last rebuilt off a list of
+    // this one's battleground bit (`0x575113`-`0x57511e`); the bit is then stored (`0x5751df`).
+    let departures = world.resource::<GroupState>().roster_battleground == Some(tail.battleground);
     let removed: Vec<u64> = tail
         .old_roster
         .iter()
         .copied()
-        .filter(|g| Some(*g) != me && !rows.iter().any(|(r, _)| r == g))
+        .filter(|g| departures && Some(*g) != me && !rows.iter().any(|(r, _)| r == g))
         .collect();
     {
         let mut group = world.resource_mut::<GroupState>();
+        group.roster_battleground = Some(tail.battleground);
         if group.raid_names_pending != 0 {
             let old = &tail.old_roster;
             group
@@ -2579,6 +2584,63 @@ mod tests {
             .unwrap();
         assert_eq!(rosters, 1, "the row's callback ignores the flag");
         assert!(world.resource::<GroupState>().name_waits.is_empty());
+    }
+
+    /// `0x575113`-`0x57511e`, `0x5751df`: the rebuild walks the old rows for departures only when
+    /// the roster was last rebuilt off a list of the same battleground bit, which game init sets to
+    /// none (`0x57575d`): a battleground's raid list onto a real raid shows no departure line, nor
+    /// does the real list after it; a second real list does.
+    #[test]
+    fn departures_show_only_off_a_roster_of_the_same_battleground_bit() {
+        let (mut world, _rx) = list_world();
+        let (a, b, c) = (player_guid(7), player_guid(8), player_guid(9));
+        for (guid, name) in [(a, "Aldwyn"), (b, "Bryn"), (c, "Cael"), (ME, "Me")] {
+            world
+                .resource_mut::<NameCache>()
+                .insert_player(guid, name.into(), None);
+        }
+        assert_eq!(world.resource::<GroupState>().roster_battleground, None);
+        send_rows(
+            &mut world,
+            1,
+            vec![member(a, "Aldwyn"), member(b, "Bryn")],
+            a,
+        );
+        assert_eq!(
+            world.resource::<GroupState>().roster_battleground,
+            Some(false)
+        );
+        let removed = |h: &Handled| {
+            h.lines
+                .iter()
+                .filter(|l| l.key == "ERR_RAID_MEMBER_REMOVED_S")
+                .count()
+        };
+        let mut bg = group_list(1, vec![member(c, "Cael")], c, loot(3, 0, 2));
+        if let SessionEvent::GroupList {
+            battleground,
+            group_guid,
+            ..
+        } = &mut bg
+        {
+            *battleground = true;
+            *group_guid = 0x1F5;
+        }
+        let h = handle(&mut world, run_list, bg);
+        assert_eq!(removed(&h), 0, "{:?}", h.lines);
+        assert!(
+            h.lines.iter().any(|l| l.key == "ERR_RAID_MEMBER_ADDED_S"),
+            "arrivals are not gated: {:?}",
+            h.lines
+        );
+        assert_eq!(
+            world.resource::<GroupState>().roster_battleground,
+            Some(true)
+        );
+        let h = send_rows(&mut world, 1, vec![member(a, "Aldwyn")], a);
+        assert_eq!(removed(&h), 0, "{:?}", h.lines);
+        let h = send_rows(&mut world, 1, vec![member(b, "Bryn")], b);
+        assert_eq!(removed(&h), 1, "{:?}", h.lines);
     }
 
     /// `0x575062` -> `0x572d90`, `0x6d8e7b`: a roster arrival whose name is not cached shows no

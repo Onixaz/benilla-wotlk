@@ -99,6 +99,10 @@ pub struct GroupState {
     /// The rebuild's pending name count (`[0xbeb618]`): each raid answer counts it down and the one
     /// that finds it zero or empties it signals (`0x572d60`); the roster clear leaves it.
     pub raid_names_pending: u32,
+    /// The battleground bit of the list the roster was last rebuilt from (`[0xace788]`), `None`
+    /// for game init's 0xff (`0x57575d`); the rebuild walks the old rows for departures only when
+    /// it matches the list's (`0x575113`-`0x57511e`), then stores the list's (`0x5751df`).
+    pub roster_battleground: Option<bool>,
     /// The four party slots (`0x52d410` seats them in list order): our own subgroup's members.
     /// The party clear-all empties them and keeps the raid roster (`0x52d6e0`).
     pub party: Vec<GroupMemberEntry>,
@@ -247,6 +251,7 @@ impl GroupState {
             leader,
             self_guid,
             names_pending,
+            false,
             None,
         );
         let _ = self.clear_all();
@@ -258,6 +263,10 @@ impl GroupState {
             self.own_flags = own_flags;
         }
         self.loot = loot.filter(|_| !members.is_empty());
+        if group_type == GROUPTYPE_RAID {
+            // The rebuild stores the list's battleground bit (`0x5751df`).
+            self.roster_battleground = Some(false);
+        }
         self.write_roster(group_type, members);
         out
     }
@@ -279,6 +288,7 @@ impl GroupState {
         leader: u64,
         self_guid: Option<u64>,
         names_pending: bool,
+        battleground: bool,
         names: Option<&crate::names::NameCache>,
     ) -> (
         ListOutcome,
@@ -340,10 +350,16 @@ impl GroupState {
         if raid {
             // Arrivals only onto a held roster, departures, and the joined line when none was held.
             if raid_held {
+                // Departures only from a roster rebuilt off a list of the same battleground bit
+                // (`0x575113`-`0x57511e`).
+                let departures = self.roster_battleground == Some(battleground);
                 for (rows, other, key) in [
                     (members, &self.members[..], "ERR_RAID_MEMBER_ADDED_S"),
                     (&self.members[..], members, "ERR_RAID_MEMBER_REMOVED_S"),
                 ] {
+                    if key == "ERR_RAID_MEMBER_REMOVED_S" && !departures {
+                        continue;
+                    }
                     for m in rows {
                         if other.iter().any(|o| o.guid == m.guid) {
                             continue;
@@ -763,6 +779,7 @@ impl GroupState {
             // Session state: kept until `clear_session`.
             name_waits: _,
             raid_names_pending: _,
+            roster_battleground: _,
             // The loot reset's (`0x52d8a0`), which the list runs at its own step.
             opt_out_of_loot: _,
             saved_instances: _,
