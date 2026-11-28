@@ -7,8 +7,9 @@
 //! refuses it with [`Error::NotFound`], so a chain walker asks [`Archive::is_delete_marker`] and
 //! stops there.
 //!
-//! [`Archive`] is a cheap `Arc` handle holding one open OS file handle; reads use positional I/O
-//! (`read_at` / `seek_read`) with no per-read `open`/`stat`/`close` and no lock.
+//! [`Archive`] is a cheap `Arc` handle; reads use positional I/O (`read_at` on Unix; a pool of
+//! pre-opened `File` handles with `seek_read` on Windows, avoiding both per-read `open`/`stat`/
+//! `close` syscalls and Windows's synchronous file-object serialization).
 //! [`Archive::open_file`] reads one file in place, a sector at a time, for a stream.
 //! Every allocation sized from a header count or a sector length is capped by the file's size, so
 //! a lying header fails with [`Error::Corrupt`].
@@ -61,8 +62,8 @@ struct BlockEntry {
 /// An archive's index, parsed once and immutable, shared behind an `Arc`.
 struct Index {
     path: PathBuf,
-    /// Shared read-only OS handle for lock-free positional reads.
-    file: File,
+    /// Platform-tuned positional reader (single `File` on Unix; pooled handles on Windows).
+    readers: ReaderPool,
     /// Archive byte length cached at open time.
     file_len: u64,
     /// Byte offset of the MPQ header in the file: 0 in 1.12 data, but found, not assumed.
@@ -74,36 +75,108 @@ struct Index {
 }
 
 #[cfg(unix)]
-fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-    use std::os::unix::fs::FileExt;
-    file.read_at(buf, offset)
+struct ReaderPool {
+    file: File,
+}
+
+#[cfg(unix)]
+impl ReaderPool {
+    fn new(_path: PathBuf, file: File) -> Self {
+        Self { file }
+    }
+
+    fn read_exact_at(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        while !buf.is_empty() {
+            match self.file.read_at(buf, offset) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "failed to fill whole buffer",
+                    ));
+                }
+                Ok(n) => {
+                    offset += n as u64;
+                    buf = &mut buf[n..];
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// On Windows, a synchronous `File` handle serializes concurrent `seek_read` calls on the kernel
+/// file object (`FO_SYNCHRONOUS_IO`). Pooling pre-opened handles avoids both per-read
+/// `CreateFileW`/`CloseHandle` syscalls and cross-thread kernel serialization.
+#[cfg(windows)]
+struct ReaderPool {
+    path: PathBuf,
+    pool: std::sync::Mutex<Vec<File>>,
 }
 
 #[cfg(windows)]
-fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-    use std::os::windows::fs::FileExt;
-    file.seek_read(buf, offset)
-}
+impl ReaderPool {
+    const MAX_POOLED: usize = 32;
 
-/// Positional `read_exact` over a shared read-only `File` handle.
-fn read_exact_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
-    while !buf.is_empty() {
-        match read_at(file, offset, buf) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "failed to fill whole buffer",
-                ));
-            }
-            Ok(n) => {
-                offset += n as u64;
-                buf = &mut buf[n..];
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+    fn new(path: PathBuf, file: File) -> Self {
+        Self {
+            path,
+            pool: std::sync::Mutex::new(vec![file]),
         }
     }
-    Ok(())
+
+    fn checkout(&self) -> io::Result<File> {
+        if let Some(f) = self.pool.lock().unwrap_or_else(|p| p.into_inner()).pop() {
+            return Ok(f);
+        }
+        File::open(&self.path)
+    }
+
+    fn checkin(&self, file: File) {
+        let mut guard = self.pool.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() < Self::MAX_POOLED {
+            guard.push(file);
+        }
+    }
+
+    fn read_exact_at(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+        use std::os::windows::fs::FileExt;
+        struct Guard<'a> {
+            pool: &'a ReaderPool,
+            file: Option<File>,
+        }
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                if let Some(f) = self.file.take() {
+                    self.pool.checkin(f);
+                }
+            }
+        }
+        let guard = Guard {
+            pool: self,
+            file: Some(self.checkout()?),
+        };
+        let file = guard.file.as_ref().expect("checked out");
+        while !buf.is_empty() {
+            match file.seek_read(buf, offset) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "failed to fill whole buffer",
+                    ));
+                }
+                Ok(n) => {
+                    offset += n as u64;
+                    buf = &mut buf[n..];
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// An open MPQ archive, a cheap `Clone + Send + Sync` handle.
@@ -206,8 +279,8 @@ impl Archive {
 
         Ok(Archive {
             index: Arc::new(Index {
+                readers: ReaderPool::new(path.clone(), file),
                 path,
-                file,
                 file_len,
                 archive_offset,
                 sector_size,
@@ -312,7 +385,7 @@ impl Archive {
             )));
         }
         let mut otab = vec![0u8; otab_cap * 4]; // == otab_len * 4, proven <= avail above
-        read_exact_at(&open.index.file, file_pos, &mut otab)?;
+        open.index.readers.read_exact_at(file_pos, &mut otab)?;
         let offsets = otab
             .as_chunks::<4>()
             .0
@@ -359,13 +432,15 @@ impl ArchiveFile {
     fn read_all(self) -> Result<Vec<u8>> {
         if self.offsets.is_none() {
             let mut out = vec![0u8; self.size]; // proven <= avail by `open_file`
-            read_exact_at(&self.index.file, self.base, &mut out)?;
+            self.index.readers.read_exact_at(self.base, &mut out)?;
             return Ok(out);
         }
         let sector_count = self.size.div_ceil(self.sector_size);
         let (first, last) = self.compressed_range(0, sector_count)?;
         let mut run = vec![0u8; (last - first) as usize]; // proven <= avail by `compressed_range`
-        read_exact_at(&self.index.file, self.base + first, &mut run)?;
+        self.index
+            .readers
+            .read_exact_at(self.base + first, &mut run)?;
 
         let mut out = Vec::with_capacity(capped(self.size, 1, self.avail));
         for i in 0..sector_count {
@@ -415,7 +490,9 @@ impl ArchiveFile {
     fn decode_sector(&mut self, i: usize) -> Result<Vec<u8>> {
         let (start, end) = self.compressed_range(i, i + 1)?;
         let mut raw = vec![0u8; (end - start) as usize]; // proven <= avail above
-        read_exact_at(&self.index.file, self.base + start, &mut raw)?;
+        self.index
+            .readers
+            .read_exact_at(self.base + start, &mut raw)?;
         let mut out = vec![0u8; self.sector_want(i)];
         inflate_sector(&raw, &mut out, self.implode_only, i, &self.name)?;
         Ok(out)
@@ -424,7 +501,9 @@ impl ArchiveFile {
     /// Stored bytes at `pos` into `buf`, straight from the archive file.
     fn read_stored(&mut self, buf: &mut [u8]) -> Result<usize> {
         let n = buf.len().min(self.size - self.pos as usize);
-        read_exact_at(&self.index.file, self.base + self.pos, &mut buf[..n])?;
+        self.index
+            .readers
+            .read_exact_at(self.base + self.pos, &mut buf[..n])?;
         Ok(n)
     }
 
