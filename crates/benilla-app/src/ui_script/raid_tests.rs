@@ -221,7 +221,7 @@ fn convert_to_raid_is_live_only_for_a_party_leader() {
         "and no raid verbs"
     );
 
-    // A party we lead: `leader_index == 0` with members.
+    // A party we lead: the leader guid against ours (`0x52ccd4`).
     s.set_party(PartyState {
         members: vec![PartyMemberInfo {
             name: "Alice".into(),
@@ -229,6 +229,8 @@ fn convert_to_raid_is_live_only_for_a_party_leader() {
             online: true,
         }],
         leader_index: 0,
+        leader_guid: 0x5E1F,
+        own_guid: 0x5E1F,
         ..Default::default()
     });
     s.fire_event("PARTY_MEMBERS_CHANGED", Vec::new());
@@ -252,6 +254,8 @@ fn convert_to_raid_is_live_only_for_a_party_leader() {
             online: true,
         }],
         leader_index: 1,
+        leader_guid: 0xA,
+        own_guid: 0x5E1F,
         ..Default::default()
     });
     s.fire_event("PARTY_LEADER_CHANGED", Vec::new());

@@ -1491,9 +1491,12 @@ mod tests {
         let mut list =
             |g: &mut GroupState, group_type: u8, members: &[(&str, u64)], leader: u64| {
                 let members = members.iter().map(|(n, guid)| member(n, *guid)).collect();
+                let out = g.apply_list(group_type, 0, members, leader, None, None);
                 lines.extend(
-                    g.apply_list(group_type, 0, members, leader, None, None)
-                        .lines,
+                    out.joined
+                        .into_iter()
+                        .chain(out.lines)
+                        .chain(out.raid_lines),
                 );
             };
         list(&mut g, 0, &[("Alice", 1)], 1);
@@ -1502,6 +1505,7 @@ mod tests {
         list(&mut g, 1, &[("Alice", 1)], 1);
         list(&mut g, 1, &[("Alice", 1), ("Dave", 4)], 1);
         list(&mut g, 1, &[("Alice", 1)], 1);
+        list(&mut g, 0, &[("Alice", 1)], 1);
         lines.extend(g.apply_invited(true, "Bob"));
         lines.extend(g.apply_declined("Carol"));
         lines.extend(g.apply_leader_changed("Alice", Some("Us")));
