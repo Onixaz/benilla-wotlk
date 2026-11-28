@@ -343,16 +343,14 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
             s.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
         });
     }
-    // PostUpdate too: 208 systems paid about 10 µs each of multi-threaded dispatch, and
-    // single-threaded measured faster parked and in motion. `WOW_MT_POSTUPDATE=1` restores it; the
-    // log line names the config a run measured.
-    if std::env::var_os("WOW_MT_POSTUPDATE").is_none() {
+    // PostUpdate stays multi-threaded by default: in dense cities (e.g. Dalaran, ~13k entities)
+    // parallel transform/visibility/rig propagation cuts PostUpdate from ~2.75 ms to ~2.25 ms.
+    // `WOW_ST_POSTUPDATE=1` forces single-threaded PostUpdate for diagnostics.
+    if std::env::var_os("WOW_ST_POSTUPDATE").is_some() {
         app.edit_schedule(PostUpdate, |s| {
             s.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
         });
-        println!(
-            "executor: PostUpdate -> single-threaded (the default; WOW_MT_POSTUPDATE=1 for MT)"
-        );
+        println!("executor: PostUpdate -> single-threaded (WOW_ST_POSTUPDATE=1)");
     }
     // PreUpdate as well: its systems sum to ~0.01 ms a frame at Northshire Abbey, under ~0.2 ms of
     // multi-threaded dispatch; single-threaded measured 0.22 -> 0.13 ms, and the frame 6.8 -> 6.3 ms

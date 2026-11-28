@@ -1117,11 +1117,14 @@ fn drive_loading_screen(
 
     // --- Visibility: under blackout only the root's black shows. ---
     if let Ok(mut vis) = covers.0.single_mut() {
-        *vis = if screen.active {
+        let want = if screen.active {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
+        if *vis != want {
+            *vis = want;
+        }
     }
     let content_vis = if screen.blackout {
         Visibility::Hidden

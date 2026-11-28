@@ -68,6 +68,9 @@ struct ShadowKey {
     alpha: f32,
     surfaces: usize,
     shown: bool,
+    /// True once a projection ran for these exact inputs (whether ground was hit or not), so a
+    /// stationary unit on a non-receiving surface does not re-project every frame.
+    settled: bool,
 }
 
 /// The cached world-space triangles; empty when hidden.
@@ -217,18 +220,23 @@ fn update_shadows(
             n_undrawn += 1;
             continue;
         }
-        // Settled: a shown shadow of an unmounted owner whose transform and model stand still, at
-        // the same alpha over the same surfaces, would rebuild to the same record (most units in a
-        // city stand). A rider reads its mount's model and scale, so it always rebuilds.
+        // Settled: a projected shadow (hit or no-ground miss) of an unmounted owner whose
+        // transform and model stand still, at the same alpha over the same surfaces, would rebuild
+        // to the same record (most units in a city stand). A rider reads its mount's model and
+        // scale, so it still checks `key_changed` below.
         let alpha = unit_alpha.get(shadow.owner);
-        if key.shown
+        if key.settled
             && mount_child.is_none()
             && !unit.is_changed()
             && !anims.is_changed()
             && (key.alpha - alpha).abs() <= 1.0 / 255.0
             && key.surfaces == surface_count
         {
-            n_shown += 1;
+            if key.shown {
+                n_shown += 1;
+            } else {
+                n_no_ground += 1;
+            }
             continue;
         }
         // Until the mount's model lands, the rider's own box stands in.
@@ -275,9 +283,14 @@ fn update_shadows(
             alpha,
             surfaces: surface_count,
             shown: true,
+            settled: true,
         };
-        if key.shown && !key_changed(&key, &next) {
-            n_shown += 1;
+        if key.settled && !key_changed(&key, &next) {
+            if key.shown {
+                n_shown += 1;
+            } else {
+                n_no_ground += 1;
+            }
             continue;
         }
         // The four horizontal corners through the rotation with the vertical term zeroed, as
@@ -339,6 +352,7 @@ fn update_shadows(
             );
         *job.key = job.next;
         job.key.shown = projected;
+        job.key.settled = true;
         if !projected {
             job.verts.0.clear();
         }
@@ -507,9 +521,10 @@ struct ShadowJob<'a> {
 
 /// Clear the record so the next eligible frame rebuilds.
 fn hide(key: &mut Mut<ShadowKey>, verts: &mut Mut<ShadowVerts>) {
-    // An already hidden record is left unmarked.
-    if key.shown || !verts.0.is_empty() {
+    // An already hidden, unsettled record is left unmarked.
+    if key.shown || key.settled || !verts.0.is_empty() {
         key.shown = false;
+        key.settled = false;
         verts.0.clear();
     }
 }

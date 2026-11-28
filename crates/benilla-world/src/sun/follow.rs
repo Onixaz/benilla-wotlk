@@ -509,11 +509,15 @@ pub(super) fn follow_stars(
     } else {
         byte / 255.0
     };
+    let eye = cam_gt.translation();
+    let scale = Vec3::splat(far * 0.88);
     for (mut tf, mut gt, mat, dome) in &mut stars {
-        tf.translation = cam_gt.translation();
-        tf.scale = Vec3::splat(far * 0.88);
-        // Propagation already ran, so the direct global write is what renders.
-        *gt = GlobalTransform::from(*tf);
+        if tf.translation != eye || tf.scale != scale {
+            tf.translation = eye;
+            tf.scale = scale;
+            // Propagation already ran, so the direct global write is what renders.
+            *gt = GlobalTransform::from(*tf);
+        }
         // The fade × the patch weight, in 1/255 steps, as the reference's vertex alpha is a byte.
         let color = Color::srgba(
             1.0,
