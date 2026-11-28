@@ -202,7 +202,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .as_ref()
                 .and_then(|t| model.unit(t))
                 .map_or(0, |u| u.guid);
-            Ok(flag(by_flag || guid == model.party().leader_guid))
+            Ok(flag(by_flag || guid == model.group_cells().leader_guid))
         })?,
     )?;
 
@@ -601,17 +601,20 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 let me = model.unit("player").map(|p| p.guid).unwrap_or(0);
                 let in_group = |guid: u64| {
-                    guid != 0
-                        && if raid {
-                            model.party().raid.iter().any(|m| m.guid == guid)
+                    guid != 0 && {
+                        let at = model.group_membership(guid);
+                        if raid {
+                            at.raid_row.is_some()
                         } else {
-                            guid == me || model.party().members.iter().any(|m| m.guid == guid)
+                            guid == me || at.party_slot.is_some()
                         }
+                    }
                 };
+                let cells = model.group_cells();
                 let grouped = if raid {
-                    !model.party().raid.is_empty()
+                    cells.raid_count != 0
                 } else {
-                    !model.party().members.is_empty()
+                    cells.party_count != 0
                 };
                 let hit = grouped && (in_group(u.guid) || in_group(u.owner));
                 Ok(flag(hit))
@@ -632,13 +635,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .as_ref()
                 .and_then(|t| model.unit(t))
                 .filter(|u| u.exists && u.guid != 0)
-                .is_some_and(|u| {
-                    model
-                        .party()
-                        .raid
-                        .iter()
-                        .any(|m| m.guid != 0 && m.guid == u.guid)
-                });
+                .is_some_and(|u| model.group_membership(u.guid).raid_row.is_some());
             Ok(flag(hit))
         })?,
     )?;
@@ -659,7 +656,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .as_ref()
                 .and_then(|t| model.unit(t))
                 .filter(|u| u.exists && u.guid != 0)
-                .and_then(|u| model.party().raid.iter().position(|m| m.guid == u.guid));
+                .and_then(|u| model.group_membership(u.guid).raid_row);
             Ok(row.map_or(Value::Nil, |i| Value::Number(i as f64)))
         })?,
     )?;
@@ -677,7 +674,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(u) = model.unit(&t) else {
                 return Ok(Value::Nil);
             };
-            let grouped = !model.party().members.is_empty();
+            let grouped = model.group_cells().party_count != 0;
             if !u.exists || !grouped {
                 return Ok(Value::Nil);
             }
@@ -694,11 +691,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 || t.eq_ignore_ascii_case("player")
                 || (u.guid != 0
                     && (model.unit("player").is_some_and(|p| p.guid == u.guid)
-                        || model
-                            .party()
-                            .members
-                            .iter()
-                            .any(|m| m.guid != 0 && m.guid == u.guid)));
+                        || model.group_membership(u.guid).party_slot.is_some()));
             Ok(flag(hit))
         })?,
     )?;
@@ -875,12 +868,13 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(u) = model.unit(&token).filter(|u| u.exists && u.has_object) else {
                 return Ok(Value::Nil);
             };
-            let me = model.party().own_guid;
+            let me = model.group_cells().own_guid;
             let ours = |guid: u64| {
                 guid != 0
-                    && (guid == me
-                        || model.party().members.iter().any(|m| m.guid == guid)
-                        || model.party().raid.iter().any(|m| m.guid == guid))
+                    && (guid == me || {
+                        let at = model.group_membership(guid);
+                        at.party_slot.is_some() || at.raid_row.is_some()
+                    })
             };
             Ok(flag(
                 (ours(u.guid) || ours(u.owner)) && u.dynamic_flags & 0x20 != 0,

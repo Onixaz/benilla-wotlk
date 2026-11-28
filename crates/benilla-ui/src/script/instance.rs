@@ -354,8 +354,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(());
                 }
                 let model = crate::script::model_mut_of(lua);
-                let party = &model.party();
-                let grouped = !party.members.is_empty() || !party.raid.is_empty();
+                let party = model.group_cells();
+                let grouped = party.party_count != 0 || party.raid_count != 0;
                 if grouped && party.leader_guid != party.own_guid {
                     drop(model);
                     crate::script::ui_errors::show_now(lua, "ERR_NOT_LEADER");

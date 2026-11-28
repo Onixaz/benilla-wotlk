@@ -260,7 +260,7 @@ mod tests {
     use benilla_protocol::ObjectFields;
 
     const ME: u64 = 0x10;
-    /// party1 and raid2, party2 and raid3, party3 and raid4.
+    /// party1 and raid1, party2 and raid2, party3 and raid3.
     const A: u64 = 0x1001;
     const B: u64 = 0x1002;
     const C: u64 = 0x1003;
@@ -268,7 +268,7 @@ mod tests {
     const MOB: u64 = 0xF130_0000_4500_0001;
     /// What party1 targets.
     const BOSS: u64 = 0xF130_0000_4600_0001;
-    /// What raid3 targets, and a unit that targets nobody.
+    /// What raid2 targets, and a unit that targets nobody.
     const ADD: u64 = 0xF130_0000_4700_0001;
     const MY_PET: u64 = 0xF140_0000_0000_0010;
     /// What our pet targets.
@@ -326,7 +326,7 @@ mod tests {
     }
 
     /// The world: we target `MOB`, which targets party1 (`A`), who targets `BOSS`, which targets
-    /// `GONE`; raid3 (`B`) targets `ADD`, our pet `FOE`, and `C` nobody. `LONER` is held and
+    /// `GONE`; raid2 (`B`) targets `ADD`, our pet `FOE`, and `C` nobody. `LONER` is held and
     /// targets `EXTRA`. The group is a raid of us, `A`, `B` and `C`, all in our subgroup, so the
     /// three are also party slots 1 to 3. The aura feed and the chain feed run.
     fn app() -> App {
@@ -443,7 +443,7 @@ mod tests {
 
     /// The getters answer for a chain through the feeds that run in the client: the token resolves
     /// to a guid at the call, and this feed's snapshot of it answers, so `party1target`,
-    /// `raid3target` and `pettarget` read the unit at the end of the chain and any break in the
+    /// `raid2target` and `pettarget` read the unit at the end of the chain and any break in the
     /// chain reads nobody. No token names `ADD` or `FOE` but a chain.
     #[test]
     fn the_getters_answer_for_the_unit_a_chain_ends_on() {
@@ -451,9 +451,9 @@ mod tests {
         app.update();
         for (token, want, hp) in [
             ("party1target", "Boss", 4000),
-            ("raid2target", "Boss", 4000),
+            ("raid1target", "Boss", 4000),
             ("PARTY1TARGET", "Boss", 4000),
-            ("raid3target", "Add", 250),
+            ("raid2target", "Add", 250),
             ("pettarget", "Foe", 120),
             ("playertarget", "Mob", 5000),
             ("targettarget", "Alia", 800),
@@ -474,11 +474,11 @@ mod tests {
         }
         assert!(holds(
             &mut app,
-            r#"UnitIsUnit("raid2target", "party1target") == 1"#
+            r#"UnitIsUnit("raid1target", "party1target") == 1"#
         ));
         assert!(holds(
             &mut app,
-            r#"UnitIsUnit("raid2target", "raid3target") == nil"#
+            r#"UnitIsUnit("raid1target", "raid2target") == nil"#
         ));
         // `BOSS` targets `GONE`, which nobody holds: 0 and nil, and a name the unbuilt name-cache
         // leg would give, so it is not asserted.
@@ -488,7 +488,7 @@ mod tests {
             r#"UnitExists("party1targettarget") == nil"#
         ));
         // `C` targets nobody; party4 is nobody.
-        for token in ["raid4target", "party4target", "raid9target"] {
+        for token in ["raid3target", "party4target", "raid9target"] {
             assert_eq!(name(&mut app, token), None, "UnitName({token})");
             assert_eq!(health(&mut app, token), 0, "UnitHealth({token})");
             assert!(
@@ -497,9 +497,9 @@ mod tests {
             );
         }
         // A plain token reads the unit its guid names at the call, as 12340's getters look the
-        // resolved guid's object up (`0x60c1f0`): `raid2` and `target` answer through the
+        // resolved guid's object up (`0x60c1f0`): `raid1` and `target` answer through the
         // snapshot of that guid, and a push under the token that names another unit does not.
-        assert_eq!(name(&mut app, "raid2").as_deref(), Some("Alia"));
+        assert_eq!(name(&mut app, "raid1").as_deref(), Some("Alia"));
         assert_eq!(name(&mut app, "target").as_deref(), Some("Mob"));
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
@@ -559,13 +559,13 @@ mod tests {
         assert_eq!(name(&mut app, "targettarget").as_deref(), Some("Extra"));
         assert_eq!(health(&mut app, "targettarget"), 45);
 
-        // `ADD` leaves the object manager, and `raid3target` with it. The chain is still
-        // `raid3`'s target, so the resolver's guid holds; the snapshot is what goes.
-        assert_eq!(name(&mut app, "raid3target").as_deref(), Some("Add"));
+        // `ADD` leaves the object manager, and `raid2target` with it. The chain is still
+        // `raid2`'s target, so the resolver's guid holds; the snapshot is what goes.
+        assert_eq!(name(&mut app, "raid2target").as_deref(), Some("Add"));
         let add = app.world_mut().resource_mut::<GuidIndex>().0.remove(&ADD);
         app.world_mut().despawn(add.unwrap());
         app.update();
         // The name would be the name cache's, which a chain's end does not read yet.
-        assert_eq!(health(&mut app, "raid3target"), 0);
+        assert_eq!(health(&mut app, "raid2target"), 0);
     }
 }

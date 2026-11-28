@@ -365,8 +365,8 @@ pub(crate) struct RaidSelf {
 }
 
 /// The raid rows as guids, in the order [`raid_roster`] builds them, which the RaidFrame's drag,
-/// kick and menu verbs address by index: the two must agree. Us first, then the wire's members; the
-/// reference appends the local player after them. Empty outside a raid.
+/// kick and menu verbs address by index: the two must agree. The wire's members in list order, then
+/// us, appended at the list's count (`0x6d8be5`, `0x6d900a`). Empty outside a raid.
 pub(crate) fn raid_row_guids(group: &GroupState, self_guid: Option<u64>) -> Vec<u64> {
     raid_rows(group, self_guid).collect()
 }
@@ -377,13 +377,17 @@ pub(super) fn raid_rows(
     self_guid: Option<u64>,
 ) -> impl Iterator<Item = u64> + '_ {
     let in_raid = group.group_type == GROUPTYPE_RAID;
-    self_guid.filter(|_| in_raid).into_iter().chain(
-        group
-            .members
-            .iter()
-            .filter(move |_| in_raid)
-            .map(|m| m.guid),
-    )
+    group
+        .members
+        .iter()
+        .filter(move |_| in_raid)
+        .map(|m| m.guid)
+        .chain(own_row(group, self_guid).filter(|_| in_raid))
+}
+
+/// Our raid row's guid: the one the rebuild stored (`0x6d9002`), else the active player's.
+pub(super) fn own_row(group: &GroupState, self_guid: Option<u64>) -> Option<u64> {
+    group.raid_self.or(self_guid)
 }
 
 /// The guid at a 1-based raid row, [`raid_row_guids`]`[index - 1]` by index, with no walk.
@@ -396,10 +400,11 @@ pub(crate) fn raid_row_guid(
         return None;
     }
     let row = index.checked_sub(1)?;
-    match self_guid {
-        Some(me) if row == 0 => Some(me),
-        Some(_) => group.members.get(row - 1).map(|m| m.guid),
-        None => group.members.get(row).map(|m| m.guid),
+    match group.members.get(row) {
+        Some(m) => Some(m.guid),
+        // Our row follows the wire's (`0x6d900a`).
+        None if row == group.members.len() => own_row(group, self_guid),
+        None => None,
     }
 }
 
@@ -445,9 +450,9 @@ fn raid_guid_for_name(
         .map(|m| m.guid)
 }
 
-/// `GetRaidRosterInfo`'s array in [`raid_row_guids`]' order: empty outside a raid, so
-/// `GetNumRaidMembers()` answers 0 in a party. The reference's array holds the local player and the
-/// wire's list does not, so our row comes from [`RaidSelf`].
+/// `GetRaidRosterInfo`'s array in [`raid_row_guids`]' order, each row built by
+/// [`raid_roster_row`]: empty outside a raid, so `GetNumRaidMembers()` answers 0 in a party.
+#[cfg(test)]
 pub(super) fn raid_roster(
     group: &GroupState,
     me: Option<&RaidSelf>,
@@ -455,9 +460,34 @@ pub(super) fn raid_roster(
     zone_name: &dyn Fn(u32) -> Option<String>,
     held: &dyn Fn(u64) -> Option<(u32, bool)>,
 ) -> Vec<RaidMemberInfo> {
+    (0..=group.members.len())
+        .map_while(|i| raid_roster_row(group, me, names, zone_name, held, i))
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many raid rows [`raid_roster_row`] built on this thread, for the cost tests.
+    pub(crate) static RAID_ROW_BUILDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One 0-based row of `GetRaidRosterInfo`'s array (`0x573690`), built alone: the wire's members
+/// in list order, then ours, appended at the list's count (`0x6d8be5`, `0x6d900a`). The wire's
+/// list never holds us, so our row comes from [`RaidSelf`]. `None` past the count or outside a
+/// raid.
+pub(super) fn raid_roster_row(
+    group: &GroupState,
+    me: Option<&RaidSelf>,
+    names: &NameCache,
+    zone_name: &dyn Fn(u32) -> Option<String>,
+    held: &dyn Fn(u64) -> Option<(u32, bool)>,
+    index: usize,
+) -> Option<RaidMemberInfo> {
     if group.group_type != GROUPTYPE_RAID {
-        return Vec::new();
+        return None;
     }
+    #[cfg(test)]
+    RAID_ROW_BUILDS.with(|n| n.set(n.get() + 1));
     // Rank 2 leader, 1 assistant, 0 member, as the reference's roster rebuild writes it and the
     // binding returns it unchanged.
     let rank_of = |guid: u64, flags: u8| {
@@ -496,9 +526,10 @@ pub(super) fn raid_roster(
             roles,
         }
     };
-    let mut roster = Vec::with_capacity(group.members.len() + 1);
-    if let Some(me) = me {
-        roster.push(row(
+    let Some(m) = group.members.get(index) else {
+        // Our row, past the wire's (`0x6d900a`).
+        let me = me.filter(|_| index == group.members.len())?;
+        return Some(row(
             me.guid,
             // The row's name off the cache, never asked (`0x573722`), as `name-realm`
             // (`0x57373f`); a miss is the binding's miss tuple (`0x57372b`).
@@ -511,38 +542,35 @@ pub(super) fn raid_roster(
             me.class,
             group.own_roles,
         ));
-    }
-    for m in &group.members {
-        let stats = group.stats.get(&m.guid);
-        let held = held(m.guid);
-        let online = held.is_some() || m.status & member_status::ONLINE != 0;
-        // Held, the level and death are the object's and the zone is our own area; else the
-        // record's (`0x573690`).
-        let (level, zone, dead) = match held {
-            Some((level, dead)) => (level, me.and_then(|me| me.area).and_then(zone_name), dead),
-            None => (
-                stats.and_then(|s| s.level).map_or(0, u32::from),
-                stats
-                    .and_then(|s| s.zone)
-                    .and_then(|z| zone_name(u32::from(z))),
-                // The record arm needs both `DEAD` and `ONLINE`: an offline dead member is nil.
-                online && m.status & member_status::DEAD != 0,
-            ),
-        };
-        roster.push(row(
-            m.guid,
-            // Off the name cache like ours, never the list's name (`0x573722`-`0x57373f`).
-            names.peek_full_name(m.guid).unwrap_or_default(),
-            m.flags,
-            level,
-            zone,
-            online,
-            dead,
-            names.player_traits(m.guid).map(|(_, class, _)| class),
-            m.roles,
-        ));
-    }
-    roster
+    };
+    let stats = group.stats.get(&m.guid);
+    let held = held(m.guid);
+    let online = held.is_some() || m.status & member_status::ONLINE != 0;
+    // Held, the level and death are the object's and the zone is our own area; else the
+    // record's (`0x573690`).
+    let (level, zone, dead) = match held {
+        Some((level, dead)) => (level, me.and_then(|me| me.area).and_then(zone_name), dead),
+        None => (
+            stats.and_then(|s| s.level).map_or(0, u32::from),
+            stats
+                .and_then(|s| s.zone)
+                .and_then(|z| zone_name(u32::from(z))),
+            // The record arm needs both `DEAD` and `ONLINE`: an offline dead member is nil.
+            online && m.status & member_status::DEAD != 0,
+        ),
+    };
+    Some(row(
+        m.guid,
+        // Off the name cache like ours, never the list's name (`0x573722`-`0x57373f`).
+        names.peek_full_name(m.guid).unwrap_or_default(),
+        m.flags,
+        level,
+        zone,
+        online,
+        dead,
+        names.player_traits(m.guid).map(|(_, class, _)| class),
+        m.roles,
+    ))
 }
 
 /// The folded member flags' main tank and main assist marks as the roster's assignment bits
@@ -1972,37 +2000,38 @@ mod tests {
         let roster = raid_roster(&group, Some(&me), &names, &zone, &|_| None);
         assert_eq!(roster.len(), 3, "the player is spliced back in");
 
-        // Row 1, us: leader (rank 2), subgroup stored 0, class off the descriptor.
-        assert_eq!(roster[0].name, "Me");
-        assert_eq!(roster[0].rank, 2);
+        // Rows 1 and 2 are the wire's in list order; row 3, us, is appended after them
+        // (`0x6d8be5`, `0x6d900a`): leader (rank 2), subgroup stored 0, class off the descriptor.
+        assert_eq!(roster[2].name, "Me");
+        assert_eq!(roster[2].rank, 2);
         assert_eq!(
-            roster[0].subgroup, 0,
+            roster[2].subgroup, 0,
             "stored 0-based; the BINDING adds one"
         );
-        assert_eq!(roster[0].level, 60);
-        assert_eq!(roster[0].class_file.as_deref(), Some("DRUID"));
-        assert_eq!(roster[0].zone.as_deref(), Some("Ironforge"));
-        assert!(roster[0].online && !roster[0].ninth);
+        assert_eq!(roster[2].level, 60);
+        assert_eq!(roster[2].class_file.as_deref(), Some("DRUID"));
+        assert_eq!(roster[2].zone.as_deref(), Some("Ironforge"));
+        assert!(roster[2].online && !roster[2].ninth);
 
-        // Row 2: an assistant, online and dead, the pair the reference's cached arm tests.
-        assert_eq!((roster[1].rank, roster[1].subgroup), (1, 2));
-        assert_eq!(roster[1].level, 58);
-        assert_eq!(roster[1].class_file.as_deref(), Some("WARRIOR"));
-        assert!(roster[1].online && roster[1].ninth, "online AND dead");
+        // Row 1: an assistant, online and dead, the pair the reference's cached arm tests.
+        assert_eq!((roster[0].rank, roster[0].subgroup), (1, 2));
+        assert_eq!(roster[0].level, 58);
+        assert_eq!(roster[0].class_file.as_deref(), Some("WARRIOR"));
+        assert!(roster[0].online && roster[0].ninth, "online AND dead");
 
-        // Row 3: offline, so return 9 is nil though dead, and an unresolved class is nil.
-        assert!(!roster[2].online, "offline");
-        assert!(!roster[2].ninth, "0x4 without 0x1 is not the arm");
-        assert_eq!(roster[2].class, None);
-        assert_eq!(roster[2].zone, None, "no stats packet, no zone");
+        // Row 2: offline, so return 9 is nil though dead, and an unresolved class is nil.
+        assert!(!roster[1].online, "offline");
+        assert!(!roster[1].ninth, "0x4 without 0x1 is not the arm");
+        assert_eq!(roster[1].class, None);
+        assert_eq!(roster[1].zone, None, "no stats packet, no zone");
 
         // Held, the same member answers off the object: online, its level and death, our area.
-        let offline = roster[2].guid;
+        let offline = roster[1].guid;
         let held = move |guid: u64| (guid == offline).then_some((71, false));
         let roster = raid_roster(&group, Some(&me), &names, &zone, &held);
-        assert!(roster[2].online && !roster[2].ninth);
-        assert_eq!(roster[2].level, 71);
-        assert_eq!(roster[2].zone.as_deref(), Some("Ironforge"), "our own area");
+        assert!(roster[1].online && !roster[1].ninth);
+        assert_eq!(roster[1].level, 71);
+        assert_eq!(roster[1].zone.as_deref(), Some("Ironforge"), "our own area");
 
         // Each row's name is the cache's, with its realm (`0x57373f`), never the list's; an
         // uncached member's row is empty for the binding's miss arm (`0x57372b`).
@@ -2013,7 +2042,7 @@ mod tests {
         group.members[0].name = "Stale".into();
         let roster = raid_roster(&group, Some(&me), &names, &zone, &|_| None);
         let shown: Vec<&str> = roster.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(shown, ["Me", "Alice", "Bob-Lordaeron", ""]);
+        assert_eq!(shown, ["Alice", "Bob-Lordaeron", "", "Me"]);
 
         // A party is not a raid: the list is empty, so `GetNumRaidMembers()` answers 0, while
         // `IsRaidLeader()` still answers 1.
@@ -2038,9 +2067,15 @@ mod tests {
         group.reseat_party();
         let me = Some(0x5E1Fu64);
 
-        assert_eq!(raid_row_guids(&group, me), vec![0x5E1F, 0xA11CE, 0xB0B]);
-        assert_eq!(raid_guid_at(&group, me, 1), Some(0x5E1F), "row 1 is us");
-        assert_eq!(raid_guid_at(&group, me, 3), Some(0xB0B));
+        // The wire's rows in list order, then ours at the count (`0x6d8be5`, `0x6d900a`).
+        assert_eq!(raid_row_guids(&group, me), vec![0xA11CE, 0xB0B, 0x5E1F]);
+        assert_eq!(raid_guid_at(&group, me, 1), Some(0xA11CE));
+        assert_eq!(raid_guid_at(&group, me, 3), Some(0x5E1F), "row 3 is us");
+        assert_eq!(
+            raid_guid_at(&group, None, 3),
+            None,
+            "no active player, no row of ours"
+        );
         for miss in [0, 4, 500] {
             assert_eq!(
                 raid_guid_at(&group, me, miss),
@@ -2437,7 +2472,7 @@ mod tests {
         let read = crate::ui_script::safe_world::lend(&mut world, |s| {
             s.eval::<String>(
                 r#"PLAYER_OFFLINE = "Offline"
-                   local name, rank, sub, level, _, _, zone, online = GetRaidRosterInfo(1)
+                   local name, rank, sub, level, _, _, zone, online = GetRaidRosterInfo(3)
                    SetRaidSubgroup(2, 3)
                    return table.concat({GetNumRaidMembers(), name, rank, sub, level,
                        tostring(zone), tostring(online)}, "|")"#,
@@ -2445,19 +2480,130 @@ mod tests {
             .unwrap()
         })
         .unwrap();
-        assert_eq!(read, "3|Me|2|1|0|Offline|nil", "us, the leader, unheld");
+        assert_eq!(
+            read, "3|Me|2|1|0|Offline|nil",
+            "us, the leader, unheld, the last row"
+        );
         let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
         let want = format!(
             "{:?}",
             ClientCommand::GroupChangeSubGroup {
-                name: "Alice".into(),
+                name: "Bob".into(),
                 group: 2
             }
         );
         assert_eq!(
             sent,
             [want],
-            "row 2 is the first listed member, not the second"
+            "row 2 is the second listed member, ours the last"
         );
+    }
+
+    /// 12340's leave-world (`0x528c30`) clears no group cell: the party's (`0x528d32` ->
+    /// `0x52d1e0`) only declines, so a grouped logout reads the group at `PLAYER_LEAVING_WORLD`
+    /// and `PLAYER_LOGOUT`, our raid row on the guid the rebuild stored (`0x6d9002`); the cells
+    /// reset at the next world entry's game init (`0x52d0e0`, `[0xacc6c4]` -1 at `0x52d13e`;
+    /// `0x5756c0`, `[0xbeb608]` at `0x57573f`), so another character logs in solo.
+    #[test]
+    fn a_grouped_logout_reads_the_group_until_the_next_game_init() {
+        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        let world = app.world_mut();
+        world.resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
+        {
+            let mut names = world.resource_mut::<NameCache>();
+            names.insert_player(ME, "Me".into(), None);
+            names.insert_player(member(1), "Alice".into(), None);
+        }
+        let list = vec![GroupMemberEntry {
+            name: "Alice".into(),
+            guid: member(1),
+            status: member_status::ONLINE,
+            flags: 0,
+            roles: 0,
+        }];
+        world
+            .resource_mut::<GroupState>()
+            .apply_list(GROUPTYPE_RAID, 0, list, ME, None, Some(ME));
+        world.insert_non_send_resource(UiScript::new().unwrap());
+        world
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"SEEN = {}
+                   local f = CreateFrame("Frame")
+                   f:RegisterEvent("PLAYER_LEAVING_WORLD")
+                   f:RegisterEvent("PLAYER_LOGOUT")
+                   f:SetScript("OnEvent", function(_, e)
+                       SEEN[#SEEN + 1] = e .. ":" .. GetNumPartyMembers() .. ","
+                           .. GetNumRaidMembers() .. "," .. tostring((GetRaidRosterInfo(2)))
+                           .. "," .. GetLootMethod() .. "," .. GetPartyLeaderIndex()
+                   end)"#,
+            )
+            .unwrap();
+        // The logout's teardown handlers, the active player's guid among what they clear.
+        crate::net::handlers::dispatch(
+            world,
+            vec![benilla_protocol::SessionEvent::Disconnected {
+                reason: "logged out".into(),
+                end: benilla_protocol::SessionEnd::LoggedOut,
+            }],
+        );
+        assert_eq!(world.resource::<crate::net::SelfGuid>().0, None);
+        crate::ui_script::live::with_live_world(world, |s| {
+            s.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
+            s.fire_event("PLAYER_LOGOUT", Vec::new());
+        });
+        let seen: Vec<String> = world
+            .non_send_resource::<UiScript>()
+            .eval("return SEEN")
+            .unwrap();
+        assert_eq!(
+            seen,
+            [
+                "PLAYER_LEAVING_WORLD:1,2,Me,group,0",
+                "PLAYER_LOGOUT:1,2,Me,group,0"
+            ]
+        );
+        // The next world entry, this character or another, runs the game init.
+        use bevy::ecs::system::RunSystemOnce;
+        world
+            .run_system_once(super::super::initialize_game)
+            .unwrap();
+        let group = world.resource::<GroupState>();
+        assert!(!group.in_group && group.members.is_empty() && group.party.is_empty());
+        assert_eq!(
+            (group.raid_self, group.leader, group.leader_index),
+            (None, 0, 0)
+        );
+        assert_eq!(
+            group.loot, None,
+            "group loot at 2, the init's cells (`0x52d178`)"
+        );
+    }
+
+    /// The sweep's party leg (`0x52d1e0` -> `0x6d44d0`): `CMSG_GROUP_DECLINE` with our object
+    /// held, pending invite or not; none without it; the group stays.
+    #[test]
+    fn the_leave_world_sweep_declines_with_our_object_held() {
+        for held in [true, false] {
+            let mut world = World::new();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            world.insert_resource(NetCommands(tx));
+            world.init_resource::<crate::ui_script::LeavingWorldArmed>();
+            world.init_resource::<Messages<crate::ui_script::WorldLeaveSweepMessage>>();
+            world
+                .resource_mut::<crate::ui_script::LeavingWorldArmed>()
+                .arm();
+            if held {
+                world.spawn((SelfPlayer, Guid(ME)));
+            }
+            assert!(crate::ui_script::run_leave_world_sweep(&mut world));
+            let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+            let want = if held {
+                vec![format!("{:?}", ClientCommand::GroupDecline)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(sent, want, "held: {held}");
+        }
     }
 }

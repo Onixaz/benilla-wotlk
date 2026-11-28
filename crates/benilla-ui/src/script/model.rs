@@ -1149,11 +1149,40 @@ impl Model {
         quest_log::quest_detail(self.quest_log.get(index)?)
     }
 
-    /// The party slots, leader, loot and raid roster at the call (`0x52bd10`, `0x573690`); with no view lent, a fixture's.
-    pub(crate) fn party(&self) -> std::borrow::Cow<'_, party::PartyState> {
-        match super::read_live(|l| l.party()).flatten() {
-            Some(live) => std::borrow::Cow::Owned(live),
-            None => std::borrow::Cow::Borrowed(&self.fixture_party),
+    /// The group's scalar cells at the call (`0x52bd10`, `[0xbeb608]`); with no view lent, a fixture's.
+    pub(crate) fn group_cells(&self) -> party::GroupCells {
+        super::read_live(|l| l.group_cells())
+            .flatten()
+            .unwrap_or_else(|| self.fixture_party.cells())
+    }
+
+    /// The stored loot cells at the call (`0x52cd90`); with no view lent, a fixture's.
+    pub(crate) fn party_loot(&self) -> party::PartyLoot {
+        super::read_live(|l| l.party_loot())
+            .flatten()
+            .unwrap_or_else(|| self.fixture_party.loot())
+    }
+
+    /// The 0-based party slot at the call (`0x52bc50`); with no view lent, a fixture's.
+    pub(crate) fn party_slot(&self, index: usize) -> Option<party::PartyMemberInfo> {
+        match super::read_live(|l| l.party_slot(index)) {
+            Some(Some(live)) => live,
+            _ => self.fixture_party.members.get(index).cloned(),
+        }
+    }
+
+    /// The guid's party slot and raid row at the call; with no view lent, a fixture's.
+    pub(crate) fn group_membership(&self, guid: u64) -> party::GroupMembership {
+        super::read_live(|l| l.group_membership(guid))
+            .flatten()
+            .unwrap_or_else(|| self.fixture_party.membership(guid))
+    }
+
+    /// The 0-based raid row, built alone at the call (`0x573690`); with no view lent, a fixture's.
+    pub(crate) fn raid_row(&self, index: usize) -> Option<party::RaidMemberInfo> {
+        match super::read_live(|l| l.raid_row(index)) {
+            Some(Some(live)) => live,
+            _ => self.fixture_party.raid.get(index).cloned(),
         }
     }
 
@@ -1444,21 +1473,25 @@ impl Model {
                 .and_then(|u| u.name.as_deref())
         };
         let roster = || {
-            let party = if live {
-                self.party()
+            let name = if live {
+                let at = self.group_membership(guid);
+                at.raid_row
+                    .and_then(|i| self.raid_row(i))
+                    .map(|m| m.name)
+                    .or_else(|| Some(self.party_slot(at.party_slot?)?.name))
             } else {
-                std::borrow::Cow::Borrowed(&self.fixture_party)
+                let party = &self.fixture_party;
+                party
+                    .raid
+                    .iter()
+                    .find(|m| m.guid == guid)
+                    .map(|m| m.name.clone())
+                    .or_else(|| {
+                        let m = party.members.iter().find(|m| m.guid == guid)?;
+                        Some(m.name.clone())
+                    })
             };
-            party
-                .raid
-                .iter()
-                .find(|m| m.guid == guid)
-                .map(|m| m.name.clone())
-                .or_else(|| {
-                    let m = party.members.iter().find(|m| m.guid == guid)?;
-                    Some(m.name.clone())
-                })
-                .filter(|n| !n.is_empty())
+            name.filter(|n| !n.is_empty())
         };
         let name: std::borrow::Cow<'_, str> = if ours && !self.player_record.name.is_empty() {
             self.player_record.name.as_str().into()

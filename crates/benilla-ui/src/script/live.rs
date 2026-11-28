@@ -553,8 +553,28 @@ pub trait LiveState {
         None
     }
 
-    /// The party slots, leader, loot and raid roster at the call (`0x52bd10`, `0x573690`); `None` with no group state to read.
-    fn party(&self) -> Option<super::PartyState> {
+    /// The group's scalar cells at the call (`0x52bd10`, `[0xbd1968]`, `[0xacc6c4]`, `[0xbeb608]`); `None` with no group state to read.
+    fn group_cells(&self) -> Option<super::GroupCells> {
+        None
+    }
+
+    /// The stored loot cells at the call (`0x52cd90`).
+    fn party_loot(&self) -> Option<super::PartyLoot> {
+        None
+    }
+
+    /// The 0-based party slot `index` at the call (`0x52bc50`), `Some(None)` past the seated slots.
+    fn party_slot(&self, _index: usize) -> Option<Option<super::PartyMemberInfo>> {
+        None
+    }
+
+    /// The guid's party slot and raid row at the call, a membership test with no row built.
+    fn group_membership(&self, _guid: u64) -> Option<super::GroupMembership> {
+        None
+    }
+
+    /// The 0-based raid row `index`, built alone at the call (`0x573690`), `Some(None)` past the count.
+    fn raid_row(&self, _index: usize) -> Option<Option<super::RaidMemberInfo>> {
         None
     }
 

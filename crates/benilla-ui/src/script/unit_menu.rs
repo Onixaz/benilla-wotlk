@@ -72,7 +72,7 @@ pub(crate) fn is_raf_player(model: &Model, unit: Option<&UnitState>) -> bool {
 
 /// The party or raid membership test: a party slot or a raid row holds the guid.
 pub(super) fn in_my_group(model: &Model, guid: u64) -> bool {
-    model.tokens().in_party(guid) || model.party().raid.iter().any(|m| m.guid == guid)
+    model.tokens().in_party(guid) || model.group_membership(guid).raid_row.is_some()
 }
 
 /// `MAINTANK` or `MAINASSIST`, case-insensitively, to its assignment bit; a non-string raises
@@ -95,15 +95,12 @@ fn assignment_flag(
 
 /// A group member's assignment bits: their raid row's, else their party slot's.
 fn assignments_of(model: &Model, guid: u64) -> u8 {
-    if let Some(m) = model.party().raid.iter().find(|m| m.guid == guid) {
+    let at = model.group_membership(guid);
+    if let Some(m) = at.raid_row.and_then(|i| model.raid_row(i)) {
         return m.assignments;
     }
-    model
-        .party()
-        .members
-        .iter()
-        .position(|m| m.guid == guid)
-        .map_or(0, |i| model.party().member_assignments[i.min(3)])
+    at.party_slot
+        .map_or(0, |i| model.group_cells().member_assignments[i.min(3)])
 }
 
 fn flag_value(b: bool) -> Value {
@@ -139,12 +136,12 @@ pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 
     }
     // A held player reads their level; an unheld member the group's record (`0x6d7630`).
     if !unit.is_some_and(|u| u.has_object) {
-        let party = model.party();
-        let online = party.raid.iter().find(|m| m.guid == guid).map(|m| m.online);
-        let online = online.or_else(|| {
-            let member = party.members.iter().find(|m| m.guid == guid);
-            member.map(|m| m.online)
-        });
+        let at = model.group_membership(guid);
+        let online = at
+            .raid_row
+            .and_then(|i| model.raid_row(i))
+            .map(|m| m.online);
+        let online = online.or_else(|| Some(model.party_slot(at.party_slot?)?.online));
         match online {
             None => return 9,
             Some(false) => return 13,
@@ -299,19 +296,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let held = assignments_of(&model, guid) & flag != 0;
                 return Ok(MultiValue::from_vec(vec![flag_value(held)]));
             }
-            let rows: Vec<Value> = if model.party().raid.is_empty() {
+            let cells = model.group_cells();
+            let rows: Vec<Value> = if cells.raid_count == 0 {
                 (0..4)
-                    .filter(|&i| model.party().member_assignments[i] & flag != 0)
+                    .filter(|&i| cells.member_assignments[i] & flag != 0)
                     .map(|i| Value::Integer(i as i64 + 1))
                     .collect()
             } else {
-                model
-                    .party()
-                    .raid
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| m.assignments & flag != 0)
-                    .map(|(i, _)| Value::Integer(i as i64 + 1))
+                (0..cells.raid_count)
+                    .filter(|&i| model.raid_row(i).is_some_and(|m| m.assignments & flag != 0))
+                    .map(|i| Value::Integer(i as i64 + 1))
                     .collect()
             };
             Ok(MultiValue::from_vec(rows))
@@ -329,18 +323,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             binding,
             lua.create_function(move |lua, (assignment, member): (Value, Value)| {
                 let model = crate::script::model_mut_of(lua);
-                if model.party().members.is_empty() && model.party().raid.is_empty() {
+                let cells = model.group_cells();
+                if cells.party_count == 0 && cells.raid_count == 0 {
                     drop(model);
                     crate::script::ui_errors::show_now(lua, "ERR_NOT_IN_GROUP");
                     return Ok(());
                 }
-                let own = model.party().own_guid;
-                let leads = own != 0 && model.party().leader_guid == own;
-                let officer = model
-                    .party()
-                    .raid
-                    .iter()
-                    .any(|m| m.guid == own && m.rank > 0);
+                let own = cells.own_guid;
+                let leads = own != 0 && cells.leader_guid == own;
+                let officer = super::party::officer(&model, own);
                 if !leads && !officer {
                     drop(model);
                     crate::script::ui_errors::show_now(lua, "ERR_NOT_LEADER");
@@ -471,13 +462,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, unit: Value| {
             let unit = optional_string(lua, &unit).unwrap_or_default();
             let model = model_of(lua);
-            let officer = guid_of(&model, &unit).is_some_and(|guid| {
-                model
-                    .party()
-                    .raid
-                    .iter()
-                    .any(|m| m.guid == guid && m.rank > 0)
-            });
+            let officer =
+                guid_of(&model, &unit).is_some_and(|guid| super::party::officer(&model, guid));
             Ok(flag(officer))
         })?,
     )?;

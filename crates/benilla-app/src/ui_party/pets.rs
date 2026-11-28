@@ -1051,33 +1051,33 @@ pub(in crate::ui_party) mod tests {
         let creature_type =
             |app: &mut App, token: &str| text(app, &format!("UnitCreatureType('{token}')"));
         assert_eq!(
-            creature_type(&mut app, "raid1").as_deref(),
+            creature_type(&mut app, "raid2").as_deref(),
             Some("Beast"),
             "our own row"
         );
         assert_eq!(
-            creature_type(&mut app, "raid2").as_deref(),
+            creature_type(&mut app, "raid1").as_deref(),
             Some("Beast"),
             "a held member's row"
         );
         set_fields(&mut app, me, &[(BYTES_2, 0)]);
         frame(&mut app);
         assert_eq!(
-            creature_type(&mut app, "raid1").as_deref(),
+            creature_type(&mut app, "raid2").as_deref(),
             Some("Humanoid"),
             "out of form: our race's type"
         );
-        // A worldport: our object goes, the active guid stays, so row 2 stays the member
-        // (`0x6d9002`) and row 1 reads no unit.
+        // A worldport: our object goes, the active guid stays, so row 1 stays the member
+        // (`0x6d9002`) and row 2, ours, reads no unit.
         app.world_mut()
             .insert_resource(crate::net::SelfGuid(Some(ME)));
         app.world_mut().despawn(me);
         frame(&mut app);
         assert_eq!(
-            creature_type(&mut app, "raid2").as_deref(),
+            creature_type(&mut app, "raid1").as_deref(),
             Some("Beast"),
-            "the member keeps row 2"
+            "the member keeps row 1"
         );
-        assert_eq!(creature_type(&mut app, "raid1"), None, "our row, unheld");
+        assert_eq!(creature_type(&mut app, "raid2"), None, "our row, unheld");
     }
 }

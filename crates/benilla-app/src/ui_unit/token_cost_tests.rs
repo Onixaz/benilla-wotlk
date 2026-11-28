@@ -13,7 +13,7 @@ use crate::ui_script::live::{with_live_world, VIEW_BUILDS};
 
 const ME: u64 = 0x10;
 
-/// The 39 members after us on the roster, `raid2` to `raid40`.
+/// The 39 members before us on the roster, `raid1` to `raid39`; we are `raid40` (`0x6d900a`).
 fn member(i: u64) -> u64 {
     0x1000 + i
 }
@@ -29,7 +29,7 @@ fn player(target: u64) -> ObjectStore {
     ]))
 }
 
-/// A 40-man raid, every member held: we select `raid2`, who targets `raid3`.
+/// A 40-man raid, every member held: we select `raid1`, who targets `raid2`.
 fn raid() -> App {
     let mut app = crate::game_plugins::schedule_tests::headless_client();
     let world = app.world_mut();
@@ -87,11 +87,56 @@ fn a_token_read_in_a_full_raid_builds_a_few_views() {
     let (guid, builds) = cost(&mut app, "return UnitGUID('targettarget')");
     assert_eq!(guid, Some(format!("0x{:016X}", member(2))));
     assert_eq!(builds, 1, "UnitGUID('targettarget') built {builds}");
-    let (guid, builds) = cost(&mut app, "return UnitGUID('raid40')");
+    let (guid, builds) = cost(&mut app, "return UnitGUID('raid39')");
     assert_eq!(
         guid,
         Some(format!("0x{:016X}", member(39))),
-        "the last row, by index"
+        "the last wire row, by index"
     );
-    assert_eq!(builds, 1, "UnitGUID('raid40') built {builds}");
+    assert_eq!(builds, 1, "UnitGUID('raid39') built {builds}");
+    let (guid, _) = cost(&mut app, "return UnitGUID('raid40')");
+    assert_eq!(guid, Some(format!("0x{ME:016X}")), "our row is the last");
+}
+
+/// A `GetRaidRosterInfo(1..40)` walk builds each row once at its own call (`0x573690`), never the
+/// whole roster per call, and the group tests build no row.
+#[test]
+fn a_roster_walk_builds_one_row_per_call() {
+    use crate::ui_party::RAID_ROW_BUILDS;
+    let mut app = raid();
+    {
+        let world = app.world_mut();
+        let mut names = world.resource_mut::<crate::names::NameCache>();
+        names.insert_player(ME, "Me".into(), None);
+        for i in 1..40 {
+            names.insert_player(member(i), format!("M{i}"), None);
+        }
+    }
+    RAID_ROW_BUILDS.with(|n| n.set(0));
+    let (rows, _) = cost(
+        &mut app,
+        "local t = {} for i = 1, GetNumRaidMembers() do t[#t + 1] = (GetRaidRosterInfo(i)) end \
+         return table.concat(t, ',')",
+    );
+    let rows = rows.expect("the walk answers");
+    let names: Vec<&str> = rows.split(',').collect();
+    assert_eq!(names.len(), 40);
+    assert_eq!((names[0], names[38], names[39]), ("M1", "M39", "Me"));
+    assert_eq!(
+        RAID_ROW_BUILDS.with(std::cell::Cell::get),
+        40,
+        "one row per call"
+    );
+    RAID_ROW_BUILDS.with(|n| n.set(0));
+    let (hit, _) = cost(
+        &mut app,
+        "return table.concat({GetNumPartyMembers(), tostring(IsRaidLeader()), \
+         GetNumRaidMembers(), GetLootMethod()}, ',')",
+    );
+    assert_eq!(hit.as_deref(), Some("4,nil,40,group"));
+    assert_eq!(
+        RAID_ROW_BUILDS.with(std::cell::Cell::get),
+        0,
+        "the tests build no row"
+    );
 }

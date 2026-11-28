@@ -775,13 +775,15 @@ pub(crate) struct WorldLeaveSweepMessage;
 
 /// The latch and the sweep it gates, for a system: spending one writes the other.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct LeaveWorldSweep<'w> {
+pub(crate) struct LeaveWorldSweep<'w, 's> {
     armed: ResMut<'w, LeavingWorldArmed>,
     sweeps: MessageWriter<'w, WorldLeaveSweepMessage>,
     chat: Option<ResMut<'w, crate::ui_chat::ChatLog>>,
+    net: Option<Res<'w, crate::net::NetCommands>>,
+    me: Query<'w, 's, (), With<crate::net::SelfPlayer>>,
 }
 
-impl LeaveWorldSweep<'_> {
+impl LeaveWorldSweep<'_, '_> {
     /// Run the sweep: `true`, and [`WorldLeaveSweepMessage`] written, at most once per world.
     pub(crate) fn run(&mut self) -> bool {
         let swept = self.armed.spend();
@@ -790,6 +792,7 @@ impl LeaveWorldSweep<'_> {
             if let Some(chat) = self.chat.as_mut() {
                 chat.leave_world();
             }
+            crate::ui_party::decline_at_leave_world(!self.me.is_empty(), self.net.as_deref());
             self.sweeps.write(WorldLeaveSweepMessage);
         }
         swept
@@ -806,6 +809,15 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
         if let Some(mut chat) = world.get_resource_mut::<crate::ui_chat::ChatLog>() {
             chat.leave_world();
         }
+        let held = world
+            .query_filtered::<(), With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .next()
+            .is_some();
+        crate::ui_party::decline_at_leave_world(
+            held,
+            world.get_resource::<crate::net::NetCommands>(),
+        );
         if let Some(mut sweeps) = world.get_resource_mut::<Messages<WorldLeaveSweepMessage>>() {
             sweeps.write(WorldLeaveSweepMessage);
         }

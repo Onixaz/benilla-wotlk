@@ -1043,8 +1043,24 @@ impl LiveState for LiveView<'_, '_> {
         Some(crate::ui_unit::tokens::follow(&units, guid, hops))
     }
 
-    fn party(&self) -> Option<benilla_ui::script::PartyState> {
-        Some(self.party.party())
+    fn group_cells(&self) -> Option<benilla_ui::script::GroupCells> {
+        self.party.cells()
+    }
+
+    fn party_loot(&self) -> Option<benilla_ui::script::PartyLoot> {
+        self.party.loot()
+    }
+
+    fn party_slot(&self, index: usize) -> Option<Option<benilla_ui::script::PartyMemberInfo>> {
+        self.party.slot(index)
+    }
+
+    fn group_membership(&self, guid: u64) -> Option<benilla_ui::script::GroupMembership> {
+        self.party.membership(guid)
+    }
+
+    fn raid_row(&self, index: usize) -> Option<Option<benilla_ui::script::RaidMemberInfo>> {
+        self.party.raid_row(index)
     }
 
     fn difficulty(&self) -> Option<benilla_ui::script::DifficultyState> {

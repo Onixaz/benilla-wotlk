@@ -2707,7 +2707,8 @@ mod tests {
             assert_eq!(resolve(&mut app, "partypet1"), None, "an offline record");
         }
 
-        /// A raid of five: us (row 1), then the wire's members, the last in another subgroup.
+        /// A raid of five: the wire's members, the last in another subgroup, then us (row 5,
+        /// `0x6d900a`).
         fn raid() -> App {
             let (mut app, _) = app();
             let list = vec![
@@ -2731,7 +2732,7 @@ mod tests {
         #[test]
         fn raidpet_names_the_pet_of_the_row_raid_names() {
             let mut app = raid();
-            // Row 3 is `member(2)`, held with a pet; row 1 is us.
+            // Row 2 is `member(2)`, held with a pet; row 5 is us.
             let held_pet = stream(&mut app, pet(2), &[]);
             stream(&mut app, member(2), &guid_field(SUMMON, pet(2)));
             let mine = stream(&mut app, MY_PET, &[]);
@@ -2740,23 +2741,23 @@ mod tests {
                 .entity_mut(me)
                 .insert(store(&guid_field(SUMMON, MY_PET)));
 
-            assert_eq!(resolve(&mut app, "raidpet3"), Some((held_pet, pet(2))));
+            assert_eq!(resolve(&mut app, "raidpet2"), Some((held_pet, pet(2))));
             assert_eq!(
-                resolve(&mut app, "raidpet1"),
+                resolve(&mut app, "raidpet5"),
                 Some((mine, MY_PET)),
                 "our own row"
             );
             assert_eq!(
-                guid_of(&mut app, "raid3"),
+                guid_of(&mut app, "raid2"),
                 Some(member(2)),
                 "raidN is unchanged"
             );
-            assert_eq!(guid_of(&mut app, "raid1"), Some(ME));
-            assert_eq!(resolve(&mut app, "raidpet2"), None, "row 2 has no pet");
+            assert_eq!(guid_of(&mut app, "raid5"), Some(ME));
+            assert_eq!(resolve(&mut app, "raidpet1"), None, "row 1 has no pet");
             for token in ["raidpet0", "raidpet6", "raidpet", "raidpetX", "raidpet+3"] {
                 assert_eq!(resolve(&mut app, token), None, "{token}");
             }
-            assert_eq!(guid_of(&mut app, "RaidPet3"), Some(pet(2)), "case folds");
+            assert_eq!(guid_of(&mut app, "RaidPet2"), Some(pet(2)), "case folds");
         }
 
         /// `raidpetN`'s record leg has no online test, where `partypetN`'s has one.
@@ -2772,8 +2773,8 @@ mod tests {
                 .resource_mut::<GroupState>()
                 .apply_stats(member(1), true, record);
             let held = stream(&mut app, pet(1), &[]);
-            // Row 2 and party slot 1 are the same member.
-            assert_eq!(resolve(&mut app, "raidpet2"), Some((held, pet(1))));
+            // Row 1 and party slot 1 are the same member.
+            assert_eq!(resolve(&mut app, "raidpet1"), Some((held, pet(1))));
             assert_eq!(resolve(&mut app, "partypet1"), None);
         }
 
@@ -2969,12 +2970,12 @@ mod tests {
                 ("target", MOB),
                 ("targettarget", B),
                 ("targettargettarget", A),
+                ("raid4target", MOB),
                 ("raid1target", MOB),
-                ("raid2target", MOB),
-                ("raid3target", A),
-                ("raid2targettarget", B),
-                ("raidpet1target", MOB),
-                ("raidpet2target", B),
+                ("raid2target", A),
+                ("raid1targettarget", B),
+                ("raidpet4target", MOB),
+                ("raidpet1target", B),
                 ("mouseover", LONELY),
             ] {
                 assert_eq!(guid_of(&mut app, token), Some(want), "{token}");
@@ -2999,7 +3000,7 @@ mod tests {
                 "mouseovertargettarget",
                 // `C` targets a guid nobody holds.
                 "party3target",
-                "raid4target",
+                "raid3target",
                 // Nor does a further hop go past the break.
                 "party3targettarget",
                 // A base no one holds: party4 is nobody, raid5 is past the roster, a missing or
@@ -3009,7 +3010,7 @@ mod tests {
                 "raid0target",
                 "partytarget",
                 "partypet2target",
-                "raidpet3target",
+                "raidpet2target",
             ] {
                 assert_eq!(resolve(&mut app, token), None, "{token}");
             }
@@ -3048,7 +3049,7 @@ mod tests {
                 "pettarge",
                 "targetfoo",
                 "mouseoverx",
-                "raid3targettargetfoo",
+                "raid2targettargetfoo",
                 "npctarget",
                 "bogus",
                 "",
@@ -3075,7 +3076,7 @@ mod tests {
             }
             assert_eq!(guid_of(&mut app, "PlayerTarget"), Some(MOB));
             assert_eq!(guid_of(&mut app, "TargetTargetTarget"), Some(A));
-            assert_eq!(guid_of(&mut app, "RaidPet1Target"), Some(MOB));
+            assert_eq!(guid_of(&mut app, "RaidPet4Target"), Some(MOB));
             for hops in [3, 30, 3000] {
                 let token = format!("party1{}", "target".repeat(hops));
                 assert_eq!(guid_of(&mut app, &token), Some(A), "{hops} hops round A");
@@ -3104,11 +3105,11 @@ mod tests {
             let mut vm = UiScript::new().expect("a VM");
             vm.set_unit_guids(&benilla_ui::script::UnitGuids {
                 player: ME,
-                raid: vec![ME, A, B, C],
+                raid: vec![A, B, C, ME],
                 ..Default::default()
             });
             vm.set_unit(
-                "raid2",
+                "raid1",
                 Some(UnitState {
                     exists: true,
                     guid: A,
@@ -3140,7 +3141,7 @@ mod tests {
                 ("playerpet", Some(MY_PET)),
                 ("party1pet", Some(A_PET)),
                 ("party1-pet-target", Some(B)),
-                ("raid2pettarget", Some(B)),
+                ("raid1pettarget", Some(B)),
                 ("targetpet", None),
                 ("alys", Some(A)),
                 ("Alys-target", Some(MOB)),

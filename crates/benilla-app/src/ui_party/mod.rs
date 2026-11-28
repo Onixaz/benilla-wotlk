@@ -21,12 +21,12 @@ pub(crate) use feed::{feed_party_units, run_request, unheld_group_state, PartyUn
 pub(crate) mod net;
 mod pets;
 mod records;
-#[cfg(test)]
-pub(crate) use feed::PARTY_PET_TOKENS;
 pub(crate) use feed::{
     raid_row_guid, raid_row_guids, synthetic_raid, synthetic_roster, GROUPTYPE_RAID,
     GROUP_MEMBER_SUBGROUP,
 };
+#[cfg(test)]
+pub(crate) use feed::{PARTY_PET_TOKENS, RAID_ROW_BUILDS};
 
 pub(crate) struct UiPartyPlugin;
 
@@ -38,6 +38,12 @@ impl Plugin for UiPartyPlugin {
             .init_resource::<crate::sound::MessageSounds>()
             // The leave paths owe `CANCEL_SUMMON`, which the summon feed fires.
             .init_resource::<crate::ui_summon::SummonState>()
+            // The game init, at each world entry from the character screen (`0x4db8f5` ->
+            // `0x405540` -> `0x52b550`); a logout keeps the group readable until then.
+            .add_systems(
+                OnEnter(crate::char_select::ClientState::InWorld),
+                initialize_game,
+            )
             .add_systems(
                 Update,
                 (
@@ -48,6 +54,23 @@ impl Plugin for UiPartyPlugin {
                         .before(crate::ui_script::UiPress),
                 ),
             );
+    }
+}
+
+/// The party and raid inits of the game init (`0x52b7d8` -> `0x52d0e0`, `0x52b83c` -> `0x5756c0`):
+/// the slots, the leader index -1 (`0x52d13e`), group loot at 2 (`0x52d178`, `0x52d18e`), the
+/// raid count 0 (`0x57573f`) and the roster's battleground bit 0xff (`0x57575d`). Neither the
+/// leave-world (`0x528c30`) nor the shutdown (`0x52bc10`, `0x574310`) clears them, so the group
+/// stands through `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT`.
+pub(super) fn initialize_game(mut group: ResMut<GroupState>) {
+    group.initialize_game();
+}
+
+/// The party's leave-world in the sweep (`0x528d32` -> `0x52d1e0`): with our object held, a
+/// decline goes out (`0x6d44d0`), whether or not an invite is pending; the group stays.
+pub(crate) fn decline_at_leave_world(held: bool, net: Option<&crate::net::NetCommands>) {
+    if let Some(net) = net.filter(|_| held) {
+        let _ = net.0.send(crate::net::ClientCommand::GroupDecline);
     }
 }
 
@@ -115,6 +138,10 @@ pub struct GroupState {
     pub leader_index: u32,
     /// The raid roster's rank-2 row, written by the rebuild off the party leader (`0x574f10`).
     pub raid_leader: u64,
+    /// Our raid row's guid, the rebuild's last row, stored off the active player at list time
+    /// (`0x6d9002`, `0x6d900a`): it stands until the roster clear or the next game init, so a
+    /// logout's `PLAYER_LEAVING_WORLD` still reads it after the active player is gone.
+    pub raid_self: Option<u64>,
     /// The opt-out flag (`[0xbd19a0]`), set by `SetOptOutOfLoot` and the loot reset (`0x52cb40`).
     pub opt_out_of_loot: bool,
     /// The loot tail, present whenever the list has members.
@@ -268,6 +295,9 @@ impl GroupState {
             self.roster_battleground = Some(false);
         }
         self.write_roster(group_type, members);
+        if group_type == GROUPTYPE_RAID {
+            self.raid_self = self_guid.or(self.raid_self);
+        }
         out
     }
 
@@ -466,6 +496,10 @@ impl GroupState {
         } else {
             0
         };
+        // The roster clear drops our row with the rest (`0x572fb0`).
+        if group_type != GROUPTYPE_RAID {
+            self.raid_self = None;
+        }
         self.members = members;
         // A real list ends the sandbox; `synthetic_roster` re-raises the flag after its own call.
         self.test = false;
@@ -768,6 +802,7 @@ impl GroupState {
             party,
             leader,
             raid_leader,
+            raid_self,
             loot,
             stats,
             test,
@@ -776,7 +811,7 @@ impl GroupState {
             // Cleared with the group. The reference's side is untraced; vmangos tells an invitee
             // nothing on a disband (`Group::RemoveAllInvites`).
             pending_invite,
-            // Session state: kept until `clear_session`.
+            // Session state: kept until the next game init (`initialize_game`).
             name_waits: _,
             raid_names_pending: _,
             roster_battleground: _,
@@ -804,14 +839,15 @@ impl GroupState {
         party.clear();
         *leader = 0;
         *raid_leader = 0;
+        *raid_self = None;
         *loot = None;
         stats.clear();
         *test = false;
         *pending_invite = None;
     }
 
-    /// Session teardown: everything resets with the socket.
-    pub fn clear_session(&mut self) {
+    /// The game init's reset (`0x52d0e0`, `0x5756c0`): the default is its cells.
+    pub fn initialize_game(&mut self) {
         *self = GroupState::default();
     }
 
@@ -1680,7 +1716,7 @@ mod tests {
             g.leader_index, 1,
             "the all-zero list's setter does not move"
         );
-        g.clear_session();
+        g.initialize_game();
         assert_eq!(g.leader_index, 0);
     }
 

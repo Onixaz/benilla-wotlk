@@ -737,7 +737,8 @@ mod tests {
             }
         );
 
-        // A raid: the party slots are our subgroup's, the roster all rows with us first.
+        // A raid: the party slots are our subgroup's, the roster all rows with us last
+        // (`0x6d900a`).
         {
             let mut group = world.resource_mut::<GroupState>();
             group.group_type = crate::ui_party::GROUPTYPE_RAID;
@@ -748,7 +749,7 @@ mod tests {
             publish(&mut world),
             GroupRoster {
                 party: vec![MEMBER, STRANGER],
-                raid: vec![ME, MEMBER, RAIDER, STRANGER],
+                raid: vec![MEMBER, RAIDER, STRANGER, ME],
             }
         );
 
@@ -758,7 +759,7 @@ mod tests {
             publish(&mut world),
             GroupRoster {
                 party: Vec::new(),
-                raid: vec![ME, MEMBER, RAIDER, STRANGER],
+                raid: vec![MEMBER, RAIDER, STRANGER, ME],
             }
         );
     }

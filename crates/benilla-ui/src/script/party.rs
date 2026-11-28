@@ -1,11 +1,12 @@
-//! The party and raid bindings. The app pushes a roster snapshot ([`UiScript::set_party`]) that
-//! the getters read; the verbs queue a [`PartyRequest`] the app drains
-//! ([`UiScript::take_party_requests`]) into the send. Per-member game state is the unit snapshot
-//! under `party1`..`party4` ([`super::unit::UnitState`]).
+//! The party and raid bindings. Each getter reads the group at the call through the lent view, one
+//! narrow read as 12340's verbs read their cells: the scalar cells ([`GroupCells`]), the loot cells
+//! ([`PartyLoot`]), a membership test ([`GroupMembership`]), one party slot or one raid row by
+//! index; with no view lent, a fixture's [`PartyState`] ([`UiScript::set_party`]). The verbs send
+//! inside their calls through a [`PartyRequest`]. Per-member game state is the unit snapshot under
+//! `party1`..`party4` ([`super::unit::UnitState`]).
 //!
-//! The raid roster ([`PartyState::raid`]) is one list, the player included, because the reference's
-//! count bounds the very array `GetRaidRosterInfo` indexes. The saved-instance list
-//! ([`SavedInstanceInfo`]) is a separate push, as a roster push replaces [`PartyState`] whole.
+//! The raid roster is one array, the player included, because the reference's count bounds the
+//! very array `GetRaidRosterInfo` indexes: the wire's members, then ours (`0x6d900a`).
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -84,8 +85,8 @@ pub struct RaidMemberInfo {
     pub roles: u8,
 }
 
-/// The party and raid roster snapshot the app pushes whole when it changes
-/// ([`UiScript::set_party`]); the default is ungrouped.
+/// A fixture's party and raid roster ([`UiScript::set_party`]), read where no view is lent; the
+/// default is ungrouped.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartyState {
     /// The other party members in `party1`..`party4` order, empty when ungrouped. The player is
@@ -129,6 +130,117 @@ pub struct PartyState {
     /// The loot opt-out flag (`[0xbd19a0]`), which `SetOptOutOfLoot` and the loot reset write
     /// (`0x52cb40`).
     pub opt_out_of_loot: bool,
+}
+
+/// The group's scalar cells at the call: the slot and row counts, the leaders and our own guid,
+/// the real group's counts, the slots' assignment bits and the opt-out flag. No row is built.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupCells {
+    /// `GetNumPartyMembers`' seated slots (`0x52bd10`).
+    pub party_count: usize,
+    /// Party slot 1's guid, 0 when unseated: the ready-check leg's gate (`0x574889`).
+    pub first_slot: u64,
+    /// The raid roster's count (`[0xbeb608]`), our row included; 0 outside a raid.
+    pub raid_count: usize,
+    pub leader_index: u32,
+    pub leader_guid: u64,
+    pub own_guid: u64,
+    pub real_party_members: u32,
+    pub real_raid_members: u32,
+    pub real_leader_guid: u64,
+    pub member_assignments: [u8; 4],
+    pub opt_out_of_loot: bool,
+}
+
+/// The stored loot cells (`[0xacc6c8]` method, `[0xbd1970]` looter, `[0xacc6cc]` threshold), as
+/// `GetLootMethod` and `GetLootThreshold` read them (`0x52cd90`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartyLoot {
+    /// The wire method id; party init writes 3, group loot (`0x52d178`).
+    pub method: u32,
+    /// The looter's party index, 0 for us, 1..=4 a slot, `None` for neither (`0x52cde0`).
+    pub master_slot: Option<u32>,
+    /// The looter's guid, whatever the method.
+    pub master_guid: u64,
+    /// Party init writes 2 (`0x52d18e`).
+    pub threshold: u32,
+}
+
+impl Default for PartyLoot {
+    fn default() -> Self {
+        Self {
+            method: 3,
+            master_slot: None,
+            master_guid: 0,
+            threshold: 2,
+        }
+    }
+}
+
+/// `GetLootMethod`'s first return (`0x52cda1`): the five names by id, any other id `"ERROR!"`
+/// (`0x52cdcb`).
+pub(crate) fn loot_method_name(method: u32) -> &'static str {
+    match method {
+        0 => "freeforall",
+        1 => "roundrobin",
+        2 => "master",
+        3 => "group",
+        4 => "needbeforegreed",
+        _ => "ERROR!",
+    }
+}
+
+/// A guid's place in the group at the call: its party slot (0-based) and its raid row (0-based).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupMembership {
+    pub party_slot: Option<usize>,
+    pub raid_row: Option<usize>,
+}
+
+impl PartyState {
+    /// The fixture's cells, as a lent view answers [`GroupCells`].
+    pub(crate) fn cells(&self) -> GroupCells {
+        GroupCells {
+            party_count: self.members.len(),
+            first_slot: self.members.first().map_or(0, |m| m.guid),
+            raid_count: self.raid.len(),
+            leader_index: self.leader_index,
+            leader_guid: self.leader_guid,
+            own_guid: self.own_guid,
+            real_party_members: self.real_party_members,
+            real_raid_members: self.real_raid_members,
+            real_leader_guid: self.real_leader_guid,
+            member_assignments: self.member_assignments,
+            opt_out_of_loot: self.opt_out_of_loot,
+        }
+    }
+
+    /// The fixture's loot cells: its method by name, an empty one the init's group loot.
+    pub(crate) fn loot(&self) -> PartyLoot {
+        let method = match self.loot_method.as_str() {
+            "" => 3,
+            name => (0..5)
+                .find(|&m| loot_method_name(m) == name)
+                .unwrap_or(u32::MAX),
+        };
+        PartyLoot {
+            method,
+            master_slot: self.master_looter,
+            master_guid: self.loot_master_guid,
+            threshold: self.loot_threshold,
+        }
+    }
+
+    /// The fixture's membership test.
+    pub(crate) fn membership(&self, guid: u64) -> GroupMembership {
+        if guid == 0 {
+            return GroupMembership::default();
+        }
+        GroupMembership {
+            party_slot: self.members.iter().position(|m| m.guid == guid),
+            raid_row: self.raid.iter().position(|m| m.guid == guid),
+        }
+    }
 }
 
 /// `SetLootMethod`'s master looter argument (`0x52dd41`-`0x52dda2`), for the resolver's group-only
@@ -238,9 +350,8 @@ impl super::UiScript {
     /// lost members closes once nobody online is pending (`0x5748da`-`0x57492d`).
     pub fn ready_check_roster_update(&mut self, removed: u32, old_leader: u64) {
         let lua = &self.lua().clone();
-        let party = self.model_ref().party().into_owned();
-        let slot_one = party.members.first().is_some_and(|m| m.guid != 0);
-        if party.raid.is_empty() || !slot_one || party.leader_guid != old_leader {
+        let cells = self.model_ref().group_cells();
+        if cells.raid_count == 0 || cells.first_slot == 0 || cells.leader_guid != old_leader {
             {
                 let mut model = self.model_mut();
                 model.ready_check.deadline = None;
@@ -255,7 +366,7 @@ impl super::UiScript {
             let model: &mut Model = &mut model;
             if model.ready_check.deadline.is_some()
                 && removed != 0
-                && officer(&party)
+                && officer(model, cells.own_guid)
                 && !ready_check_pending_online(model)
             {
                 ready_check_force_close(lua, model)
@@ -280,7 +391,7 @@ impl super::UiScript {
         let now = clock(lua);
         let start = {
             let mut model = self.model_mut();
-            let own = model.party().own_guid;
+            let own = model.group_cells().own_guid;
             let check = &mut model.ready_check;
             check.deadline = Some(now + READY_CHECK_SECONDS);
             check.initiator = initiator;
@@ -291,12 +402,13 @@ impl super::UiScript {
         }
         let mut model = self.model_mut();
         let model: &mut Model = &mut model;
-        let flags = if model.party().raid.is_empty() {
-            leads(&model.party())
+        let cells = model.group_cells();
+        let flags = if cells.raid_count == 0 {
+            leads(&cells)
         } else {
-            officer(&model.party())
+            officer(model, cells.own_guid)
         };
-        let members: Vec<u64> = roster(&model.party()).iter().map(|m| m.0).collect();
+        let members: Vec<u64> = roster(model).iter().map(|m| m.0).collect();
         let check = &mut model.ready_check;
         if flags {
             for guid in members.into_iter().filter(|&g| g != 0) {
@@ -320,7 +432,7 @@ impl super::UiScript {
         let now = clock(lua);
         let shown = {
             let mut model = self.model_mut();
-            let own = model.party().own_guid;
+            let own = model.group_cells().own_guid;
             let check = &mut model.ready_check;
             let left = check.deadline.map_or(0, |d| (d - now).max(0.0) as i64);
             check.events.push((
@@ -347,10 +459,10 @@ impl super::UiScript {
         let not_ready = {
             let mut model = self.model_mut();
             let model: &mut Model = &mut model;
-            let raid = !model.party().raid.is_empty();
-            let own = model.party().own_guid;
-            let Some((_, name, _)) = roster(&model.party()).into_iter().find(|m| m.0 == guid)
-            else {
+            let cells = model.group_cells();
+            let raid = cells.raid_count != 0;
+            let own = cells.own_guid;
+            let Some((_, name, _)) = roster(model).into_iter().find(|m| m.0 == guid) else {
                 return; // an unmatched guid writes nothing and fires nothing
             };
             let check = &mut model.ready_check;
@@ -459,7 +571,7 @@ impl super::UiScript {
 /// `IsRaidLeader()` is true for a party leader.
 fn leads_the_group(model: &Model) -> bool {
     // The nonzero leader guid against ours (`0x52ccd4`, `0x573a68`), whatever subgroup it is in.
-    leads(&model.party())
+    leads(&model.group_cells())
 }
 
 /// `GetRaidRosterInfo`'s fourteen values for one row, or the miss tuple for `None`: out of range,
@@ -515,6 +627,17 @@ fn raid_roster_info(
     ]))
 }
 
+/// `SetRaidTarget`'s index: a chopped `fistp` to a dword and its low byte (`0x574b21`-`0x574b24`),
+/// so 264 is 8; past the dword the integer-indefinite pattern's low byte, 0.
+fn raid_target_byte(n: f64) -> u8 {
+    let t = n.trunc();
+    if (-2_147_483_648.0..2_147_483_648.0).contains(&t) {
+        t as i32 as u8
+    } else {
+        0
+    }
+}
+
 /// A party verb's request, applied inside its call with the lent `World` (`0x51ab20`, `0x51a6e0`, `0x573e10`), or left waiting with none lent.
 fn party_request(lua: &Lua, request: PartyRequest) {
     super::calls::make(lua, super::ScriptCall::Party(request));
@@ -532,10 +655,10 @@ fn loot_gate(lua: &Lua) -> bool {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
             .expect("model app_data");
-        let party = model.party();
-        if party.members.is_empty() && party.raid.is_empty() {
+        let cells = model.group_cells();
+        if cells.party_count == 0 && cells.raid_count == 0 {
             Some("ERR_NOT_IN_GROUP")
-        } else if party.leader_guid != party.own_guid {
+        } else if cells.leader_guid != cells.own_guid {
             Some("ERR_NOT_LEADER")
         } else {
             None
@@ -558,7 +681,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(model.party().members.len() as i64)
+            Ok(model.group_cells().party_count as i64)
         })?,
     )?;
 
@@ -569,7 +692,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(model.party().raid.len() as i64)
+            Ok(model.group_cells().raid_count as i64)
         })?,
     )?;
 
@@ -580,7 +703,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(f64::from(model.party().real_party_members))
+            Ok(f64::from(model.group_cells().real_party_members))
         })?,
     )?;
     g.set(
@@ -589,7 +712,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(f64::from(model.party().real_raid_members))
+            Ok(f64::from(model.group_cells().real_raid_members))
         })?,
     )?;
 
@@ -605,15 +728,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .expect("model app_data");
                 // One unsigned compare after the decrement catches 0 and below and one past the
                 // count; a name-cache miss shares the miss arm.
-                let party = model.party();
                 let row = usize::try_from(index.wrapping_sub(1))
                     .ok()
-                    .and_then(|i| party.raid.get(i))
-                    .filter(|m| !m.name.is_empty())
-                    .cloned();
+                    .and_then(|i| model.raid_row(i))
+                    .filter(|m| !m.name.is_empty());
                 // The master looter only under master loot (`0x573929`).
-                let master = if party.loot_method == "master" {
-                    party.loot_master_guid
+                let loot = model.party_loot();
+                let master = if loot.method == 2 {
+                    loot.master_guid
                 } else {
                     0
                 };
@@ -645,7 +767,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let n = model.party().members.len() as i64;
+            let n = model.group_cells().party_count as i64;
             Ok(if id >= 1 && id <= n {
                 Value::Integer(1)
             } else {
@@ -661,7 +783,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(i64::from(model.party().leader_index))
+            Ok(i64::from(model.group_cells().leader_index))
         })?,
     )?;
 
@@ -691,7 +813,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
-                let p = &model.party();
+                let p = model.group_cells();
                 Ok(crate::script::binding_abi::flag(
                     p.real_leader_guid != 0 && p.real_leader_guid == p.own_guid,
                 ))
@@ -707,25 +829,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            // Never grouped, the reference reads zero-filled cells past `.data`'s end, and method
-            // 0 is `freeforall`.
-            let party = model.party();
-            let method = if party.loot_method.is_empty() {
-                "freeforall"
-            } else {
-                party.loot_method.as_str()
-            };
-            let master = match party.master_looter {
+            // Never grouped, the cells read as party init wrote them: group loot (`0x52d178`).
+            let loot = model.party_loot();
+            let method = loot_method_name(loot.method);
+            let master = match loot.master_slot {
                 Some(idx) => Value::Integer(i64::from(idx)),
                 None => Value::Nil,
             };
-            let raid_index = (party.loot_master_guid != 0)
-                .then(|| {
-                    party
-                        .raid
-                        .iter()
-                        .position(|r| r.guid == party.loot_master_guid)
-                })
+            // The looter's raid row, a membership test (`0x52cde0`).
+            let raid_index = (loot.master_guid != 0)
+                .then(|| model.group_membership(loot.master_guid).raid_row)
                 .flatten()
                 .map_or(Value::Nil, |i| Value::Integer(i as i64 + 1));
             Ok((
@@ -743,7 +856,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(i64::from(model.party().loot_threshold))
+            Ok(i64::from(model.party_loot().threshold))
         })?,
     )?;
 
@@ -755,7 +868,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(super::binding_abi::flag(model.party().opt_out_of_loot))
+            Ok(super::binding_abi::flag(
+                model.group_cells().opt_out_of_loot,
+            ))
         })?,
     )?;
 
@@ -772,8 +887,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let line = lua.globals().get::<String>(key).unwrap_or_default();
             {
                 let mut model = crate::script::model_mut_of(lua);
-                // The flag's write is the request's, at the call (`0x52cb40`); a fixture keeps it.
-                model.fixture_party.opt_out_of_loot = on;
+                // The flag's write is the request's, at the call (`0x52cb40`); with no view lent, a
+                // fixture keeps it.
+                if super::read_live(|l| l.group_cells()).flatten().is_none() {
+                    model.fixture_party.opt_out_of_loot = on;
+                }
                 model
                     .script_calls
                     .push(super::ScriptCall::Party(PartyRequest::OptOutOfLoot(on)));
@@ -971,7 +1089,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // call it bare.
     g.set(
         "SetRaidTarget",
-        lua.create_function(|lua, (unit, index): (String, u8)| {
+        lua.create_function(|lua, (unit, index): (Value, Value)| {
+            const USAGE: &str = "Usage: SetRaidTarget(unit, index)";
+            // A string, then a number, else the usage error (`0x574abd`, `0x574ad0`, `0x574cde`).
+            let Some(unit) = optional_string(lua, &unit) else {
+                return Err(mlua::Error::runtime(USAGE));
+            };
+            let Some(index) = lua.coerce_number(index)? else {
+                return Err(mlua::Error::runtime(USAGE));
+            };
+            let index = raid_target_byte(index);
             let mut model = crate::script::model_mut_of(lua);
             // The general token resolve with no target default (`0x574aee` -> `0x60c1c0`).
             let guid = model.token_guid(&unit).unwrap_or(0);
@@ -998,13 +1125,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let own = model.party().own_guid;
-            let officer = own != 0
-                && model
-                    .party()
-                    .raid
-                    .iter()
-                    .any(|m| m.guid == own && m.rank > 0);
+            let own = model.group_cells().own_guid;
+            let officer = own != 0 && officer(&model, own);
             Ok(if officer {
                 Value::Integer(1)
             } else {
@@ -1088,11 +1210,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let now = clock(lua);
             let mut model = crate::script::model_mut_of(lua);
-            let party = &model.party();
-            let may = if party.raid.is_empty() {
-                !party.members.is_empty() && leads(party)
+            let cells = model.group_cells();
+            let may = if cells.raid_count == 0 {
+                cells.party_count != 0 && leads(&cells)
             } else {
-                officer(party) || leads(party)
+                officer(&model, cells.own_guid) || leads(&cells)
             };
             if !may {
                 return Ok(());
@@ -1123,19 +1245,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .as_deref()
                 .and_then(|t| model.unit(t))
                 .map_or(0, |u| u.guid);
-            let party = &model.party();
+            let cells = model.group_cells();
+            let at = model.group_membership(guid);
             let check = &model.ready_check;
             let armed = check.deadline.is_some_and(|d| now < d);
-            let status = if party.raid.is_empty() {
-                let member = party.members.iter().any(|m| m.guid != 0 && m.guid == guid);
-                match (!party.members.is_empty() && leads(party) && armed, member) {
+            let status = if cells.raid_count == 0 {
+                let member = at.party_slot.is_some();
+                match (cells.party_count != 0 && leads(&cells) && armed, member) {
                     (false, _) => None,
                     (true, false) => (guid != 0 && guid == check.initiator).then_some("ready"),
                     (true, true) => Some(ready_check_answer(check, guid)),
                 }
             } else {
-                let member = party.raid.iter().any(|m| m.guid != 0 && m.guid == guid);
-                (officer(party) && armed && member).then(|| ready_check_answer(check, guid))
+                let member = at.raid_row.is_some();
+                (officer(&model, cells.own_guid) && armed && member)
+                    .then(|| ready_check_answer(check, guid))
             };
             Ok(status)
         })?,
@@ -1146,7 +1270,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let now = clock(lua);
             let model = crate::script::model_mut_of(lua);
-            if roster(&model.party()).is_empty() {
+            if roster(&model).is_empty() {
                 return Ok(0);
             }
             Ok(model
@@ -1163,7 +1287,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let now = clock(lua);
             let ready = bool_or_default(Some(&ready), false);
             let mut model = crate::script::model_mut_of(lua);
-            let grouped = !roster(&model.party()).is_empty();
+            let grouped = !roster(&model).is_empty();
             if grouped && model.ready_check.deadline.is_some_and(|d| now < d) {
                 model
                     .script_calls
@@ -1268,16 +1392,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let Some(row) = model.saved_instances(lua).get(slot).cloned() else {
+            let saved = model.saved_instances(lua);
+            let fixture = matches!(saved, std::borrow::Cow::Borrowed(_));
+            let Some(row) = saved.get(slot).cloned() else {
                 return Ok(());
             };
+            drop(saved);
             drop(model);
-            // The row's flag first (`0x50dc10`), in the client's list inside the call, and a fixture's.
-            if let Some(r) = crate::script::model_mut_of(lua)
-                .fixture_saved_instances
-                .get_mut(slot)
-            {
-                r.extended = extend;
+            // The row's flag first (`0x50dc10`), in the client's list inside the call; with no
+            // view lent, a fixture's.
+            if fixture {
+                if let Some(r) = crate::script::model_mut_of(lua)
+                    .fixture_saved_instances
+                    .get_mut(slot)
+                {
+                    r.extended = extend;
+                }
             }
             party_request(
                 lua,
@@ -1379,33 +1509,33 @@ fn global_text(lua: &Lua, key: &str) -> String {
 
 /// The group the check walks: the raid roster in a raid, else the party slots, as
 /// `(guid, name, online)`.
-fn roster(party: &PartyState) -> Vec<(u64, String, bool)> {
-    if party.raid.is_empty() {
-        party
-            .members
-            .iter()
-            .map(|m| (m.guid, m.name.clone(), m.online))
+fn roster(model: &Model) -> Vec<(u64, String, bool)> {
+    let cells = model.group_cells();
+    if cells.raid_count == 0 {
+        (0..cells.party_count)
+            .filter_map(|i| model.party_slot(i))
+            .map(|m| (m.guid, m.name, m.online))
             .collect()
     } else {
-        party
-            .raid
-            .iter()
-            .map(|m| (m.guid, m.name.clone(), m.online))
+        (0..cells.raid_count)
+            .filter_map(|i| model.raid_row(i))
+            .map(|m| (m.guid, m.name, m.online))
             .collect()
     }
 }
 
 /// The player leads the group, a bare guid compare.
-fn leads(party: &PartyState) -> bool {
-    party.own_guid != 0 && party.own_guid == party.leader_guid
+fn leads(cells: &GroupCells) -> bool {
+    cells.own_guid != 0 && cells.own_guid == cells.leader_guid
 }
 
-/// The player's raid row has rank, assistant or leader (`0x574df4`).
-fn officer(party: &PartyState) -> bool {
-    party
-        .raid
-        .iter()
-        .any(|m| m.guid == party.own_guid && m.rank > 0)
+/// The player's raid row has rank, assistant or leader (`0x574df4`): our row alone is built.
+pub(crate) fn officer(model: &Model, own: u64) -> bool {
+    model
+        .group_membership(own)
+        .raid_row
+        .and_then(|i| model.raid_row(i))
+        .is_some_and(|m| m.rank > 0)
 }
 
 /// The close (`0x573390`): only on the initiator's client, once the deadline passed,
@@ -1416,11 +1546,11 @@ fn officer(party: &PartyState) -> bool {
 #[must_use]
 fn ready_check_time(lua: &Lua, model: &mut Model, now: f64) -> Option<String> {
     let check = &model.ready_check;
-    let own = model.party().own_guid;
+    let own = model.group_cells().own_guid;
     if !check.deadline.is_some_and(|d| now >= d) || check.initiator == 0 || own != check.initiator {
         return None;
     }
-    let members = roster(&model.party());
+    let members = roster(model);
     let check = &mut model.ready_check;
     check.deadline = None;
     // A pending member whose name is not cached is skipped.
@@ -1447,7 +1577,7 @@ fn ready_check_time(lua: &Lua, model: &mut Model, now: f64) -> Option<String> {
 /// The close test (`0x57463e`, `0x574761`): a member holds the check open only while pending
 /// and online.
 fn ready_check_pending_online(model: &Model) -> bool {
-    roster(&model.party())
+    roster(model)
         .iter()
         .any(|m| m.2 && model.ready_check.pending.contains(&m.0))
 }
@@ -1550,8 +1680,8 @@ mod tests {
         let (method, master) = s
             .eval::<(String, Option<i64>)>("return GetLootMethod()")
             .unwrap();
-        // Never grouped reads method 0, `freeforall`; the `group` above is a real party's.
-        assert_eq!(method, "freeforall");
+        // Never grouped reads party init's cells, group loot (`0x52d178`).
+        assert_eq!(method, "group");
         assert_eq!(master, None);
     }
 
@@ -1980,6 +2110,57 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// `0x574abd`/`0x574ad0`: a string, then a number, else `Usage: SetRaidTarget(unit, index)`
+    /// (`0x574cde`); the index is a chopped `fistp` to a dword and its low byte (`0x574b21`-
+    /// `0x574b24`): 264 is 8, 8.9 is 8, a numeric string passes, a number names the token "5",
+    /// and past the dword the integer-indefinite pattern's low byte is 0.
+    #[test]
+    fn set_raid_target_keeps_the_low_byte_and_raises_on_a_non_number() {
+        let mut s = UiScript::new().unwrap();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            target: 0x40,
+            ..Default::default()
+        });
+        for (call, index) in [
+            (r#"SetRaidTarget("target", 264)"#, 8),
+            (r#"SetRaidTarget("target", 8.9)"#, 8),
+            (r#"SetRaidTarget("target", "3")"#, 3),
+            (r#"SetRaidTarget("target", -255)"#, 1),
+            (r#"SetRaidTarget("target", 2^40)"#, 0),
+        ] {
+            s.run(call).unwrap();
+            assert_eq!(
+                s.take_party_requests(),
+                vec![PartyRequest::SetRaidTarget { guid: 0x40, index }],
+                "{call}"
+            );
+        }
+        for call in [
+            r#"SetRaidTarget("target")"#,
+            r#"SetRaidTarget("target", "skull")"#,
+            r#"SetRaidTarget(nil, 8)"#,
+            r#"SetRaidTarget({}, 8)"#,
+        ] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(
+                err.contains("Usage: SetRaidTarget(unit, index)"),
+                "{call}: {err}"
+            );
+        }
+        assert!(s.take_party_requests().is_empty());
+    }
+
+    /// `0x52cda1`-`0x52cdcb`: a stored method past the five names reads `"ERROR!"`.
+    #[test]
+    fn get_loot_method_reads_error_past_the_five_methods() {
+        let mut s = UiScript::new().unwrap();
+        let mut party = two_member_party();
+        party.loot_method = "bogus".into();
+        s.set_party(party);
+        let method = s.eval::<String>("return (GetLootMethod())").unwrap();
+        assert_eq!(method, "ERROR!");
     }
 
     /// `0x574aee` -> `0x60c1c0`: every unit token resolves, focus, mouseover, pet and a target

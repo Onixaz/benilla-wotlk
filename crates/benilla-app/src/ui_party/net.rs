@@ -33,7 +33,7 @@ use benilla_protocol::messages::{party_operation, party_result};
 /// The join chime, played by name.
 const INVITE_ACCEPT_SOUND: &str = "igPlayerInviteAccept";
 
-/// One handler per group kind, plus the session-end listener.
+/// One handler per group kind.
 pub(crate) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.net_handler(K::GroupInvite, on_invite)
@@ -57,8 +57,7 @@ pub(crate) fn register(app: &mut App) {
         .net_handler(K::ReadyCheckFinished, on_ready_check)
         .net_handler(K::RaidInstanceInfo, on_raid_instance_info)
         .net_handler(K::DungeonDifficulty, on_difficulty)
-        .net_handler(K::RaidDifficulty, on_difficulty)
-        .net_handler(K::Disconnected, on_session_end);
+        .net_handler(K::RaidDifficulty, on_difficulty);
 }
 
 /// The current map's raid wording, off `Map.dbc`.
@@ -709,6 +708,8 @@ fn roster_rebuild(world: &mut World, mut tail: ListTail) {
         }
         group.raid_names_pending = 0;
         group.write_roster(tail.group_type, members);
+        // Our row off the active player at list time (`0x6d9002`); without one the stored row stands.
+        group.raid_self = me.or(group.raid_self);
     }
     let guids: Vec<u64> = rows.iter().map(|(g, _)| *g).chain(me).collect();
     for guid in guids {
@@ -1023,11 +1024,6 @@ fn on_raid_instance_info(
         group.apply_raid_instance_info(entries);
         ui.fire("UPDATE_INSTANCE_INFO", Vec::new());
     }
-}
-
-/// The group state dies with the socket, after the bridge's own teardown.
-fn on_session_end(In(_): In<SessionEvent>, mut group: ResMut<GroupState>) {
-    group.clear_session();
 }
 
 /// Show the messages an `apply_*` named, each at the display (`0x5216f0`) in the handler's turn.

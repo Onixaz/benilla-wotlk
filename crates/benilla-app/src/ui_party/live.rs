@@ -5,13 +5,14 @@
 
 use benilla_protocol::messages::member_status;
 use benilla_ui::script::{
-    DifficultyState, PartyMemberInfo, PartyState, ReferAFriendState, SavedInstanceInfo,
+    DifficultyState, GroupCells, GroupMembership, PartyLoot, PartyMemberInfo, RaidMemberInfo,
+    ReferAFriendState, SavedInstanceInfo,
 };
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::difficulty::SPELL_EFFECT_SUMMON_RAF_FRIEND;
-use super::feed::{member_assignments, raid_roster, RaidSelf};
+use super::feed::{raid_roster_row, raid_rows, RaidSelf};
 use super::GroupState;
 use crate::names::NameCache;
 use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
@@ -52,101 +53,132 @@ impl PartyLive<'_, '_> {
             .or_else(|| self.me.iter().next().map(|(g, _)| g.0))
     }
 
-    /// The roster at the call; ungrouped without the group state.
-    pub(crate) fn party(&self) -> PartyState {
-        let Some(group) = self.group.as_deref() else {
-            return PartyState::default();
-        };
-        let self_guid = self.active_guid();
-        // Our object, while the object manager holds it (`0x573690`'s unit read).
-        let me = self
-            .me
+    /// Our object, while the object manager holds it as the active player (`0x573690`'s unit read).
+    fn own_store(&self, self_guid: Option<u64>) -> Option<&ObjectStore> {
+        self.me
             .iter()
             .next()
             .filter(|(g, _)| Some(g.0) == self_guid)
-            .map(|(_, store)| store);
-        let slots: Vec<_> = group.party_slots().collect();
-        let members = slots
-            .iter()
-            .map(|m| PartyMemberInfo {
-                name: m.name.clone(),
-                guid: m.guid,
-                online: m.status & member_status::ONLINE != 0,
-            })
-            .collect();
-        // The stored leader index plus one (`[0xacc6c4]`, `0x52c274`).
-        let leader_index = group.leader_index;
-        let leader = group.party_leader();
-        let (loot_method, master_looter, loot_threshold) = match &group.loot {
-            Some(loot) => {
-                let method = match loot.method {
-                    0 => "freeforall",
-                    1 => "roundrobin",
-                    2 => "master",
-                    4 => "needbeforegreed",
-                    _ => "group",
-                };
-                // `GetLootMethod`'s second return off the stored looter, whatever the method
-                // (`0x52cde0`): 0 for us, else the looter's party slot + 1, else nil.
-                let master = (loot.master != 0)
-                    .then(|| {
-                        if Some(loot.master) == self_guid {
-                            Some(0)
-                        } else {
-                            slots
-                                .iter()
-                                .position(|m| m.guid == loot.master)
-                                .map(|i| i as u32 + 1)
-                        }
-                    })
-                    .flatten();
-                (method.to_string(), master, u32::from(loot.threshold))
+            .map(|(_, store)| store)
+    }
+
+    /// The group's scalar cells at the call; no row is built.
+    pub(crate) fn cells(&self) -> Option<GroupCells> {
+        let group = self.group.as_deref()?;
+        let self_guid = self.active_guid();
+        let mut party_count = 0;
+        let mut first_slot = 0;
+        let mut member_assignments = [0; 4];
+        for (i, m) in group.party_slots().enumerate() {
+            if i == 0 {
+                first_slot = m.guid;
             }
-            // The reset (`0x52d8a0`): group loot at threshold 2.
-            None => ("group".to_string(), None, 2),
-        };
-        let zone = self.zone.as_deref().map(|z| z.zone).filter(|&z| z != 0);
-        let raid = match self.names.as_deref() {
-            Some(names) => {
-                // Our row is stored by guid at list time (`0x6d9002`), so it stands with or
-                // without our object; only its unit reads need the object (`0x573690`).
-                let me = self_guid.map(|guid| RaidSelf {
-                    guid,
-                    flags: group.own_flags,
-                    held: me.is_some(),
-                    level: me.map_or(0, |s| s.0.unit_level().unwrap_or(0)),
-                    area: zone,
-                    dead: me.is_some_and(|s| s.0.unit_is_dead()),
-                    class: me
-                        .and_then(|s| s.0.unit_class())
-                        .or_else(|| names.player_traits(guid).map(|(_, class, _)| class)),
-                });
-                let held = |guid: u64| {
-                    self.store(guid)
-                        .map(|s| (s.0.unit_level().unwrap_or(0), s.0.unit_is_dead()))
-                };
-                raid_roster(group, me.as_ref(), names, &|z| self.zone_name(z), &held)
+            if let Some(bits) = member_assignments.get_mut(i) {
+                *bits = super::feed::member_assignments(m.flags);
             }
-            None => Vec::new(),
-        };
-        PartyState {
-            members,
-            leader_index,
-            leader_guid: leader,
+            party_count += 1;
+        }
+        Some(GroupCells {
+            party_count,
+            first_slot,
+            raid_count: raid_rows(group, self_guid).count(),
+            // The stored leader index plus one (`[0xacc6c4]`, `0x52c274`).
+            leader_index: group.leader_index,
+            leader_guid: group.party_leader(),
             own_guid: self_guid.unwrap_or(0),
-            raid,
-            loot_method,
-            master_looter,
-            loot_threshold,
             real_party_members: group.real_party_members,
             real_raid_members: group.real_raid_members,
             real_leader_guid: group.real_leader,
-            loot_master_guid: group.loot.map_or(0, |l| l.master),
-            member_assignments: std::array::from_fn(|i| {
-                slots.get(i).map_or(0, |m| member_assignments(m.flags))
-            }),
+            member_assignments,
             opt_out_of_loot: group.opt_out_of_loot,
+        })
+    }
+
+    /// The stored loot cells; before any list, party init's (`0x52d178`, `0x52d18e`).
+    pub(crate) fn loot(&self) -> Option<PartyLoot> {
+        let group = self.group.as_deref()?;
+        let Some(loot) = group.loot else {
+            return Some(PartyLoot::default());
+        };
+        let self_guid = self.active_guid();
+        // `GetLootMethod`'s second return off the stored looter, whatever the method
+        // (`0x52cde0`): 0 for us, else the looter's party slot + 1, else nil.
+        let master_slot = (loot.master != 0)
+            .then(|| {
+                if Some(loot.master) == self_guid {
+                    Some(0)
+                } else {
+                    group
+                        .party_slots()
+                        .position(|m| m.guid == loot.master)
+                        .map(|i| i as u32 + 1)
+                }
+            })
+            .flatten();
+        Some(PartyLoot {
+            method: u32::from(loot.method),
+            master_slot,
+            master_guid: loot.master,
+            threshold: u32::from(loot.threshold),
+        })
+    }
+
+    /// The 0-based party slot (`0x52bc50`).
+    pub(crate) fn slot(&self, index: usize) -> Option<Option<PartyMemberInfo>> {
+        let group = self.group.as_deref()?;
+        Some(group.party_slots().nth(index).map(|m| PartyMemberInfo {
+            name: m.name.clone(),
+            guid: m.guid,
+            online: m.status & member_status::ONLINE != 0,
+        }))
+    }
+
+    /// The guid's party slot and raid row; guid 0 is in neither (`0x60ca20`).
+    pub(crate) fn membership(&self, guid: u64) -> Option<GroupMembership> {
+        let group = self.group.as_deref()?;
+        if guid == 0 {
+            return Some(GroupMembership::default());
         }
+        Some(GroupMembership {
+            party_slot: group.party_slots().position(|m| m.guid == guid),
+            raid_row: raid_rows(group, self.active_guid()).position(|g| g == guid),
+        })
+    }
+
+    /// The 0-based raid row, built alone (`0x573690`); outside a raid or past the count, none.
+    pub(crate) fn raid_row(&self, index: usize) -> Option<Option<RaidMemberInfo>> {
+        let group = self.group.as_deref()?;
+        let Some(names) = self.names.as_deref() else {
+            return Some(None);
+        };
+        let self_guid = self.active_guid();
+        let me = self.own_store(super::feed::own_row(group, self_guid));
+        let zone = self.zone.as_deref().map(|z| z.zone).filter(|&z| z != 0);
+        // Our row is stored by guid at list time (`0x6d9002`), so it stands with or without our
+        // object; only its unit reads need the object (`0x573690`).
+        let own = super::feed::own_row(group, self_guid).map(|guid| RaidSelf {
+            guid,
+            flags: group.own_flags,
+            held: me.is_some(),
+            level: me.map_or(0, |s| s.0.unit_level().unwrap_or(0)),
+            area: zone,
+            dead: me.is_some_and(|s| s.0.unit_is_dead()),
+            class: me
+                .and_then(|s| s.0.unit_class())
+                .or_else(|| names.player_traits(guid).map(|(_, class, _)| class)),
+        });
+        let held = |guid: u64| {
+            self.store(guid)
+                .map(|s| (s.0.unit_level().unwrap_or(0), s.0.unit_is_dead()))
+        };
+        Some(raid_roster_row(
+            group,
+            own.as_ref(),
+            names,
+            &|z| self.zone_name(z),
+            &held,
+            index,
+        ))
     }
 
     pub(crate) fn difficulty(&self) -> DifficultyState {

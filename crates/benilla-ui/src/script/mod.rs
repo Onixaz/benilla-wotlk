@@ -467,7 +467,8 @@ pub(crate) use minimap::apply_model_attrs as apply_minimap_model_attrs;
 pub use model::{FontProbe, MacroIconSource, TextureProbe, TextureSizeProbe};
 pub(crate) use model::{Model, ModelCell};
 pub use party::{
-    LootMaster, PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo,
+    GroupCells, GroupMembership, LootMaster, PartyLoot, PartyMemberInfo, PartyRequest, PartyState,
+    RaidMemberInfo, SavedInstanceInfo,
 };
 pub use pet::{
     PetActionView, PetBarLive, PetLatch, PetMenuOutcome, PetMenuVerb, PetStats, PossessView,

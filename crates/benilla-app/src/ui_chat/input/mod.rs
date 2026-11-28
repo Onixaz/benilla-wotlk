@@ -523,7 +523,7 @@ fn chat_arm(
             "off" => chat_out.console.queue(|world: &mut World| {
                 world
                     .resource_mut::<crate::ui_party::GroupState>()
-                    .clear_session();
+                    .initialize_game();
             }),
             // 25 synthetic raid rows, us leading.
             "raid" => {
