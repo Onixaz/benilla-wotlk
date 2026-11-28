@@ -3240,6 +3240,32 @@ impl UiEvents {
         false
     }
 
+    /// Run the queued `World` steps in order, each one's queue put where it stood, until `stop`
+    /// holds after a step; the rest stays queued. False when the queue empties first.
+    #[cfg(test)]
+    pub(crate) fn walk_until_for_test(
+        world: &mut World,
+        mut stop: impl FnMut(&mut World) -> bool,
+    ) -> bool {
+        let mut events = std::collections::VecDeque::from(std::mem::take(
+            &mut world.resource_mut::<UiEvents>().0,
+        ));
+        while let Some(e) = events.pop_front() {
+            if let UiEvent::World(step) = e {
+                step(world);
+                let queued = std::mem::take(&mut world.resource_mut::<UiEvents>().0);
+                for e in queued.into_iter().rev() {
+                    events.push_front(e);
+                }
+                if stop(world) {
+                    world.resource_mut::<UiEvents>().0 = events.into();
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Take the queue's names in order, each step over the `World` run where it stands and what it
     /// queued named after it, nothing fired: a handler's tail seen without a VM.
     #[cfg(test)]

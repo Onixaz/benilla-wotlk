@@ -63,6 +63,23 @@ fn ready_check_timer(world: &mut World) {
     }
 }
 
+/// One name callback a missed lookup registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameWait {
+    /// A party slot's (`0x52c3c0`), never cancelled (`0x52d667`): queues `PARTY_MEMBERS_CHANGED`.
+    Party,
+    /// A raid row's (`0x572d60`): counts the rebuild's pending names down; only the next rebuild
+    /// cancels it (`0x574f7a`), and only while a count is pending.
+    Raid,
+    /// The master looter's (`0x52bbc0`, registered at `0x52be2f`): shows `ERR_NEW_LOOT_MASTER_S`.
+    Master,
+    /// A ready check initiator's (`0x574d00`), one per start: raises `READY_CHECK` through
+    /// `0x5747d0`, unguarded.
+    ReadyCheck,
+    /// A roster arrival's or departure's line (`0x572d90`, `0x572490`), with its key.
+    Line(&'static str),
+}
+
 /// The group session mirror: `SMSG_GROUP_LIST` as sent plus its side state, reset on disconnect.
 #[derive(Resource, Default)]
 pub struct GroupState {
@@ -76,24 +93,12 @@ pub struct GroupState {
     pub own_roles: u8,
     /// The other members in wire order; the list never contains the recipient.
     pub members: Vec<GroupMemberEntry>,
-    /// The raid rows' name registrations (`0x572d60`), one per lookup that missed: only the next
-    /// rebuild cancels them (`0x574f7a`), and only while a count is pending.
-    pub raid_name_waits: Vec<u64>,
+    /// The name callbacks registered on a missed lookup, in registration order: each is linked at
+    /// its name's tail (`0x67d7df` -> `0x66ccb0`), so an answer runs them in this order.
+    pub name_waits: Vec<(u64, NameWait)>,
     /// The rebuild's pending name count (`[0xbeb618]`): each raid answer counts it down and the one
     /// that finds it zero or empties it signals (`0x572d60`); the roster clear leaves it.
     pub raid_names_pending: u32,
-    /// The party slots' name registrations (`0x52c3c0`), never cancelled (`0x52d667`): each answer
-    /// queues `PARTY_MEMBERS_CHANGED`.
-    pub party_name_waits: Vec<u64>,
-    /// Each ready check's initiator whose name lookup missed, one per start: the answer's callback
-    /// (`0x574d00`) raises `READY_CHECK` through `0x5747d0` for every registration, unguarded.
-    pub ready_check_name_waits: Vec<u64>,
-    /// The master looters whose name lookup missed (`0x52be2f`): each answer shows
-    /// `ERR_NEW_LOOT_MASTER_S` (`0x52bbc0`).
-    pub loot_master_name_waits: Vec<u64>,
-    /// The roster arrivals and departures whose name lookup missed, with their line's key: each
-    /// answer shows it (`0x572d90`, `0x572490`).
-    pub raid_line_waits: Vec<(u64, &'static str)>,
     /// The four party slots (`0x52d410` seats them in list order): our own subgroup's members.
     /// The party clear-all empties them and keeps the raid roster (`0x52d6e0`).
     pub party: Vec<GroupMemberEntry>,
@@ -732,14 +737,10 @@ impl GroupState {
             // nothing on a disband (`Group::RemoveAllInvites`).
             pending_invite,
             // Session state: kept until `clear_session`.
-            raid_name_waits: _,
+            name_waits: _,
             raid_names_pending: _,
-            party_name_waits: _,
             // The loot reset's (`0x52d8a0`), which the list runs at its own step.
             opt_out_of_loot: _,
-            ready_check_name_waits: _,
-            loot_master_name_waits: _,
-            raid_line_waits: _,
             saved_instances: _,
             // The character's own pair, and the list tail's: only a list with members writes the
             // group's difficulties (`0x6d8fc3`), and every list sets the LFG bit itself.
