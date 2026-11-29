@@ -230,14 +230,13 @@ fn same_name(a: &str, b: &str) -> bool {
     super::who_sort::cmp_utf8i(a, b) == std::cmp::Ordering::Equal
 }
 
-/// The friend in slot `slot` (`0x6b4130`); an empty slot is none.
+/// The friend in slot `slot` (`0x6b4130`), including an empty slot whose guid is 0.
 fn friend_slot(lua: &Lua, slot: u32) -> Option<FriendInfo> {
     read(
         lua,
         |l| l.friend_slot(slot as usize),
         |s| s.friends.get(slot as usize).cloned(),
     )
-    .filter(|f| f.guid != 0)
 }
 
 /// The first friend whose stored name matches `name` without case (`0x6b3570`).
@@ -580,6 +579,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if let Some(f) = (slot < MAX_FRIENDS)
                     .then(|| friend_slot(lua, slot))
                     .flatten()
+                    .filter(|f| f.guid != 0)
                 {
                     request(lua, SocialRequest::DelFriend(f.guid));
                 }
@@ -611,6 +611,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 (slot < MAX_FRIENDS)
                     .then(|| friend_slot(lua, slot))
                     .flatten()
+                    .filter(|f| f.guid != 0)
                     .map(|f| f.guid)
             } else if let Value::String(name) = &who {
                 let Some(f) = friend_named(lua, &name.to_string_lossy()) else {

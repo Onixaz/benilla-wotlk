@@ -399,3 +399,23 @@ fn a_shorter_answer_leaves_the_older_rows_past_its_count() {
     assert_eq!(s.who_count, 1);
     assert_eq!(s.who[1].name, "Bb");
 }
+
+/// Guid 0 is an empty slot, never a player (`0x6b3510`): lookups and mutations for 0 must not
+/// match or touch empty slots.
+#[test]
+fn guid_zero_never_matches_or_mutates_empty_slots() {
+    let mut s = SocialState::default();
+    assert!(s.friend(0).is_none());
+    assert!(s.friend_mut(0).is_none());
+    assert!(s.seat_friend(0).is_none());
+    assert!(!s.store_note(0, "should not stick"));
+    s.mark_friend_deleted(0);
+    assert!(!s.friends[0].deleted);
+    assert!(s.friends[0].note.is_empty());
+
+    assert!(!s.seat_listed(ListKind::Ignore, 0));
+    assert!(!s.unseat_listed(ListKind::Ignore, 0));
+    s.mark_listed_deleted(ListKind::Ignore, 0);
+    assert!(!s.listed_deleted(ListKind::Ignore, 0));
+    assert!(!s.ignores[0].deleted);
+}

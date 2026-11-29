@@ -228,19 +228,26 @@ impl SocialState {
         guid != 0 && self.friend(guid).is_some()
     }
 
-    /// The slot holding `guid` (`0x6b3510`).
+    /// The slot holding `guid` (`0x6b3510`); guid 0 is nobody.
     pub(crate) fn friend(&self, guid: u64) -> Option<&Friend> {
-        self.friends.iter().find(|f| f.guid == guid)
+        (guid != 0)
+            .then(|| self.friends.iter().find(|f| f.guid == guid))
+            .flatten()
     }
 
     fn friend_mut(&mut self, guid: u64) -> Option<&mut Friend> {
-        self.friends.iter_mut().find(|f| f.guid == guid)
+        (guid != 0)
+            .then(|| self.friends.iter_mut().find(|f| f.guid == guid))
+            .flatten()
     }
 
     /// The slot index lookup that seats (`0x6b3c10`): the guid's slot up to the first empty one,
     /// else that empty slot, its guid set and its connected bit and mark cleared. A full list has
     /// no empty slot, where the reference writes before the array; here nothing is seated.
     fn seat_friend(&mut self, guid: u64) -> Option<&mut Friend> {
+        if guid == 0 {
+            return None;
+        }
         let mut at = None;
         for (i, f) in self.friends.iter().enumerate() {
             if f.guid == guid {
@@ -312,14 +319,19 @@ impl SocialState {
 
     /// An ignore or mute slot's deleted mark (`0x6b3e50`, `0x6b3ef0`).
     fn listed_deleted(&self, kind: ListKind, guid: u64) -> bool {
-        self.list(kind)
-            .iter()
-            .find(|l| l.guid == guid)
-            .is_some_and(|l| l.deleted)
+        guid != 0
+            && self
+                .list(kind)
+                .iter()
+                .find(|l| l.guid == guid)
+                .is_some_and(|l| l.deleted)
     }
 
     /// Its write (`0x6b3ea0`, `0x6b3f40`).
     fn mark_listed_deleted(&mut self, kind: ListKind, guid: u64) {
+        if guid == 0 {
+            return;
+        }
         if let Some(l) = self.list_mut(kind).iter_mut().find(|l| l.guid == guid) {
             l.deleted = true;
         }
@@ -327,6 +339,9 @@ impl SocialState {
 
     /// The first empty slot takes `guid` (`0x6b7200`, `0x6b72e0`); `false` with the list full.
     fn seat_listed(&mut self, kind: ListKind, guid: u64) -> bool {
+        if guid == 0 {
+            return false;
+        }
         match self.list_mut(kind).iter_mut().find(|l| l.guid == 0) {
             Some(slot) => {
                 *slot = Listed {
@@ -341,6 +356,9 @@ impl SocialState {
 
     /// The guid's slot emptied (`0x6b6490`, `0x6b6540`); `false` when it is not listed.
     fn unseat_listed(&mut self, kind: ListKind, guid: u64) -> bool {
+        if guid == 0 {
+            return false;
+        }
         match self.list_mut(kind).iter_mut().find(|l| l.guid == guid) {
             Some(slot) => {
                 *slot = Listed::default();
