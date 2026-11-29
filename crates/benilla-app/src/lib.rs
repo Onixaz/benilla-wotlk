@@ -527,22 +527,26 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
             .edit_schedule(Last, single);
     }
 
-    // `ExtractSchedule` runs single-threaded too: bevy_render leaves it multi-threaded, with no
-    // non-Send member, and single-threaded measured faster. `WOW_MT_EXTRACT=1` restores it.
+    // `ExtractSchedule` runs single-threaded on non-Windows where single-threaded measured faster
+    // (`WOW_MT_EXTRACT=1` restores MT). On Windows, multi-threaded `ExtractSchedule` measured
+    // ~0.25 ms/f faster in crowded Dalaran (`WOW_ST_EXTRACT=1` forces ST).
     //
     // `Render` stays multi-threaded: under pipelined rendering that executor is also bevy's route
     // for non-Send systems to the main thread, and `create_surfaces` needs it because macOS makes a
     // Metal layer only on the UI thread (the single-threaded executor panics at startup).
     //
     // Set here because the render sub-app exists only once the plugin chain has built.
-    if std::env::var_os("WOW_MT_EXTRACT").is_none() {
+    let single_extract = if cfg!(target_os = "windows") {
+        std::env::var_os("WOW_ST_EXTRACT").is_some()
+    } else {
+        std::env::var_os("WOW_MT_EXTRACT").is_none()
+    };
+    if single_extract {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app.edit_schedule(bevy::render::ExtractSchedule, |s| {
                 s.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
             });
-            println!(
-                "executor: ExtractSchedule -> single-threaded (the default; WOW_MT_EXTRACT=1 for MT)"
-            );
+            println!("executor: ExtractSchedule -> single-threaded (WOW_MT_EXTRACT=1 for MT)");
         } else {
             // A missing sub-app would silently flip nothing.
             eprintln!("executor: no render app — ExtractSchedule flip NOT applied");

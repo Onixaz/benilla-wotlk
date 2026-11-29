@@ -457,17 +457,28 @@ pub(super) fn spawn_menagerie(
         }
     }
 
-    // The skybox rows: `skybox::sky_mesh` inserts POSITION + NORMAL + UV_0 + UV_1 + COLOR for every
-    // sky batch, on the world camera only.
+    // The skybox rows: `skybox::sky_mesh` inserts POSITION + NORMAL + UV_0 + UV_1 + COLOR for
+    // static sky batches, plus `ATTRIBUTE_WOW_JOINT_INDEX` / `ATTRIBUTE_WOW_JOINT_WEIGHT`
+    // (`WOW_RIG_SKIN`) for bone-animated skies, on the world camera only.
     {
         let sky_mesh = meshes.add(benilla_world::skybox::warm_mesh());
+        let sky_skinned_mesh = meshes.add(benilla_world::skybox::warm_skinned_mesh());
         let sky_aabb = Some(bevy::camera::primitives::Aabb::from_min_max(
             Vec3::ZERO,
             Vec3::new(1.0, 1.0, 0.0),
         ));
         for mat in &sky_mats {
             spawn_model_rig(commands, cam, None, &sky_mesh, &sky_aabb, false, mat);
-            count += 1;
+            spawn_model_rig(
+                commands,
+                cam,
+                None,
+                &sky_skinned_mesh,
+                &sky_aabb,
+                false,
+                mat,
+            );
+            count += 2;
         }
     }
 

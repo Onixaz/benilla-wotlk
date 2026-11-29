@@ -544,13 +544,13 @@ fn gate_doodad_anim(
                 )
             })
         } else {
-            // Meshed: the fade and cull authorities' `Hidden` carries their verdicts, and the
-            // frustum term is the one Bevy's culling (`ViewVisibility`) never writes here; the
-            // reference animates only the worklist, which passes the 6-plane test.
-            host.meshes
-                .iter()
-                .any(|&e| vis.get(e).is_ok_and(|v| *v != Visibility::Hidden))
-                && world_cam.is_none_or(|(_, frustum, _)| in_frustum(frustum, fade))
+            // Meshed: check the 6-plane frustum first (pure math on the fade sphere) so out-of-view
+            // doodads skip per-mesh ECS `Visibility` lookups.
+            world_cam.is_none_or(|(_, frustum, _)| in_frustum(frustum, fade))
+                && host
+                    .meshes
+                    .iter()
+                    .any(|&e| vis.get(e).is_ok_and(|v| *v != Visibility::Hidden))
         };
         // The lazy-rig promote, retried every frame the host stays drawn so a full table is only
         // a delay. It needs a second drawn frame (`host.active`): on its first, a spawned part's
