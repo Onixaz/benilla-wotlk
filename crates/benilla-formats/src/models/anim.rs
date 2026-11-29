@@ -236,6 +236,9 @@ pub struct ModelAnimation {
     /// into the play window; a looping sequence ignores it.
     pub min_replay: u32,
     pub max_replay: u32,
+    /// The sequence's ground-tilt mode, its flags `& 0xE` (`M2Sequence+0x0c`): the model transform
+    /// blends the full ground basis in for 2, out for 4, fully for 8 (`0x82dd80`).
+    pub ground_tilt: u8,
     pub bones: Vec<BoneKeys>,
     /// Event keys in this sequence's band, seconds from its start.
     pub events: Vec<AnimEvent>,
@@ -413,6 +416,7 @@ pub fn parse_m2_animations(model: &M2Model) -> Vec<ModelAnimation> {
             frequency: s.frequency,
             min_replay: s.min_replay,
             max_replay: s.max_replay,
+            ground_tilt: (s.flags & 0xe) as u8,
             bones,
             events,
         });
@@ -890,6 +894,22 @@ mod tests {
                 .is_empty(),
             "nor ribbons"
         );
+    }
+
+    /// A vrykul body tilts onto the slope as it dies: Death's sequence flags ease the ground basis
+    /// in (mode 2), and no Dead sequence is authored, so a corpse holds Death and keeps the tilt;
+    /// Stand does not tilt.
+    #[test]
+    fn a_vrykul_death_eases_the_ground_tilt_in() {
+        let data = crate::wow_data_or_skip!();
+        let chain = crate::open_chain(&data).expect("open chain");
+        let model = crate::read_m2(&chain, "Creature\\IronVrykulMale\\IronVrykulMale.M2")
+            .expect("read the iron vrykul");
+        let anims = parse_m2_animations(&model);
+        let tilt = |id: u16| anims.iter().find(|a| a.anim_id == id).map(|a| a.ground_tilt);
+        assert_eq!(tilt(1), Some(2), "Death eases the tilt in");
+        assert_eq!(tilt(0), Some(0), "Stand stays upright");
+        assert_eq!(tilt(6), None, "no Dead sequence: Dead falls back to Death");
     }
 }
 

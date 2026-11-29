@@ -95,6 +95,8 @@ pub struct M2SequenceInfo {
     pub start_ms: u32,
     /// Loops (flag bit 0 clear); a clamped sequence holds its last frame.
     pub looping: bool,
+    /// The ground-tilt mode, flags `& 0xE`: 2 blends the ground basis in, 4 out, 8 holds it.
+    pub ground_tilt: u8,
 }
 
 /// An authored camera in Bevy space, at model scale 1 as the reference bakes portraits.
@@ -428,6 +430,7 @@ impl AssetLoader for M2ModelLoader {
                 duration_ms: a.end_ms.saturating_sub(a.start_ms),
                 start_ms: a.start_ms,
                 looping: a.looping,
+                ground_tilt: a.ground_tilt,
             })
             .collect();
         let animations = {

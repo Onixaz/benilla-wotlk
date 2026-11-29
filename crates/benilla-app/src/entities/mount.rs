@@ -228,7 +228,7 @@ pub(super) fn seat_or_spawn_mount(
 }
 
 /// The rider's ground frame: its own entity, or a fresh conform node under it for a model the
-/// reference tilts to the terrain (`GlobalModelFlags & 3` of 1 or 3). Mounted, the composite
+/// reference can tilt to the terrain (its header or a sequence's flags). Mounted, the composite
 /// tilts through the mount's node instead.
 pub(crate) fn ground_frame(
     commands: &mut Commands,
@@ -236,22 +236,23 @@ pub(crate) fn ground_frame(
     net: &NetEntity,
     creatures: Option<&super::Creatures>,
 ) -> Entity {
-    let tilt = net
+    let Some(spec) = net
         .display_id
         .and_then(|d| creatures?.models.get(&d))
-        .map_or(0, |dm| dm.terrain_tilt);
-    if tilt == 0 {
+        .and_then(|dm| dm.conform_spec())
+    else {
         return unit;
-    }
-    let node = commands
-        .spawn((
-            super::conform::ConformNode { unit, mode: tilt },
-            Transform::default(),
-            Visibility::default(),
-        ))
-        .id();
-    commands.entity(unit).add_child(node);
-    node
+    };
+    super::conform::spawn_node(
+        commands,
+        unit,
+        super::conform::ConformNode {
+            unit,
+            model: unit,
+            spec,
+            corpse: false,
+        },
+    )
 }
 
 /// Move a rig's consumer anchors onto `frame` and make it the model frame, as the reference's model

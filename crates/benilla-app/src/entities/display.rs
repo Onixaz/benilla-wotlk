@@ -178,6 +178,9 @@ pub(crate) struct DisplayModel {
     /// MD20 `GlobalModelFlags & 3`: `1` pitches to the slope, `3` pitches and rolls, anything else
     /// stays level.
     pub(super) terrain_tilt: u8,
+    /// The sequences whose flags blend the ground basis over the `terrain_tilt` result, as
+    /// `(file slot, mode)` with mode 2, 4 or 8 (`0x82dd80`): Death on nearly every body.
+    pub(super) sequence_tilt: std::sync::Arc<[(usize, u8)]>,
     /// A `Character\` model, the gate for the customization pipeline. It follows the display, not
     /// the entity kind (a druid in bear form wears a creature model), as the reference's race and
     /// gender getters read the display's row.
@@ -185,6 +188,17 @@ pub(crate) struct DisplayModel {
 }
 
 impl DisplayModel {
+    /// The ground tilt this model's transform can take, `None` when neither its header flags nor
+    /// any sequence's flags ever tilt it, so it needs no conform node.
+    pub(super) fn conform_spec(&self) -> Option<super::conform::ConformSpec> {
+        (self.terrain_tilt != 0 || !self.sequence_tilt.is_empty()).then(|| {
+            super::conform::ConformSpec {
+                mode: self.terrain_tilt,
+                sequences: self.sequence_tilt.clone(),
+            }
+        })
+    }
+
     /// Whether a built part is welded to a billboard bone: it has no rigid placement (the reference
     /// blends it per vertex), so even the item lane must rig for it (seven shoulder models).
     pub(super) fn welds_billboard(&self) -> bool {
@@ -276,6 +290,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         stand_box_z_local: 0.0,
         bake_center_local: Vec3::ZERO,
         terrain_tilt: 0,
+        sequence_tilt: std::sync::Arc::from([]),
         is_character_body: false,
     }
 }
@@ -311,6 +326,7 @@ pub(super) fn build_parts(
     let mut lights = Vec::new();
     let mut collider = None;
     let mut terrain_tilt = 0u8;
+    let mut sequence_tilt: std::sync::Arc<[(usize, u8)]> = std::sync::Arc::from([]);
     let mut skeleton = ModelSkeleton::default();
     let mut attachments = Vec::new();
     let mut markers = Vec::new();
@@ -351,6 +367,12 @@ pub(super) fn build_parts(
             ribbons = model.ribbons.clone();
             lights = model.lights.clone();
             terrain_tilt = (model.global_flags & 3) as u8;
+            sequence_tilt = model
+                .sequences
+                .iter()
+                .filter(|s| matches!(s.ground_tilt, 2 | 4 | 8))
+                .map(|s| (s.seq_index, s.ground_tilt))
+                .collect();
             // Not the render sphere (`0xCC`), which sizes the corpse decal.
             ground_radius_local = model.bounds.map_or(0.0, |b| b.ring_footprint);
             // Attachment 17's Z + 0.0972, about neck height on every character model, else 0.9 ×
@@ -515,6 +537,7 @@ pub(super) fn build_parts(
     dm.stand_box_z_local = stand_box_z_local;
     dm.bake_center_local = bake_center_local;
     dm.terrain_tilt = terrain_tilt;
+    dm.sequence_tilt = sequence_tilt;
 }
 
 /// A model-local trimesh collider from the raw collision hull, through `wow_to_bevy` like the
