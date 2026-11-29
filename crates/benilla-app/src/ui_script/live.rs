@@ -454,6 +454,10 @@ impl LiveState for LiveView<'_, '_> {
         self.minimap.game_time()
     }
 
+    fn game_clock(&self) -> Option<benilla_ui::script::WowTime> {
+        self.minimap.game_clock()
+    }
+
     fn camera_target_facing(&self) -> Option<f32> {
         self.minimap.camera_target_facing()
     }

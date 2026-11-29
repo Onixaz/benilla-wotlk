@@ -1056,8 +1056,16 @@ pub(crate) struct MinimapLive<'w> {
 }
 
 impl MinimapLive<'_> {
-    /// The game clock's hour and minute (`0x608230`), `None` before the first time set.
+    /// The game clock's hour and minute (`0x608230` reads `0xd37f9c`, `0xd37f98`), `None` before
+    /// the first time set.
     pub(crate) fn game_time(&self) -> Option<(u32, u32)> {
+        let t = self.game_clock()?;
+        Some((t.hour.max(0) as u32, t.minute.max(0) as u32))
+    }
+
+    /// The whole game clock, its date with it (`0x5b8160` reads `0xd37fa0`, `0xd37fa8`,
+    /// `0xd37fa4`), `None` before the first time set.
+    pub(crate) fn game_clock(&self) -> Option<benilla_ui::script::WowTime> {
         self.clock.as_ref()?.0
     }
 
@@ -1176,10 +1184,10 @@ fn on_clock_set(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
     }
 }
 
-/// The client game clock's hour and minute (`0xd37f9c`, `0xd37f98`), which only its minute tick
-/// writes (`0x76d740`); `None` before the first time set.
+/// The client game clock (`0xd37f98`: minute, hour, weekday, day, month, year), which only its
+/// minute tick writes (`0x76d740`); `None` before the first time set.
 #[derive(Resource, Default)]
-pub(crate) struct ClientGameTime(Option<(u32, u32)>);
+pub(crate) struct ClientGameTime(Option<benilla_ui::script::WowTime>);
 
 /// The game clock's frame tick (`0x7e27f0` -> `0x76d900`): a minute it runs on is written, then the
 /// minute's callbacks run (`0x76d740`), the calendar's event alarms among them (`0x5b7910`), with
@@ -1191,15 +1199,15 @@ fn tick_game_clock(world: &mut World) {
     else {
         return;
     };
-    let minute = gt.minute_of_day();
-    let now = Some((minute / 60, minute % 60));
-    if let Some(mut clock) = world.get_resource_mut::<ClientGameTime>() {
-        if clock.0 != now {
-            clock.0 = now;
-        }
+    let now = gt.calendar_now();
+    let Some(mut clock) = world.get_resource_mut::<ClientGameTime>() else {
+        return;
+    };
+    if clock.0 == Some(now) {
+        return;
     }
-    let date = gt.calendar_now();
-    crate::ui_script::safe_world::lend(world, |s| s.set_calendar_clock(date));
+    clock.0 = Some(now);
+    crate::ui_script::safe_world::lend(world, |s| s.calendar_minute_tick(now));
 }
 
 /// The app half of the `<Minimap>` widget. The zone label feed is `crate::area`'s: the stock label

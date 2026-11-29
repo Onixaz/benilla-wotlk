@@ -591,9 +591,10 @@ impl super::UiScript {
         }
     }
 
-    /// Push the game clock; each new minute may fire an event's alarm.
-    pub fn set_calendar_clock(&mut self, now: WowTime) {
-        if self.model_ref().calendar.now == now {
+    /// The game clock's minute tick (`0x76d740`): the event alarms' check for the new minute
+    /// (`0x5b7910`); the date verbs read the clock itself at the call.
+    pub fn calendar_minute_tick(&mut self, now: WowTime) {
+        if self.model_ref().calendar.ticked == now {
             return;
         }
         self.calendar_run(|c, _| c.tick_clock(now));

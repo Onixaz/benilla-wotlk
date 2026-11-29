@@ -313,6 +313,7 @@ local VERBS = {
     { "clnum", function() return CombatLogGetNumEntries(1) end },
     { "clpass", function() return CombatLogGetNumEntries() end },
     { "gametime", function() return string.format("%d:%02d", GetGameTime()) end },
+    { "caldate", function() return string.format("%d/%d/%d/%d", CalendarGetDate()) end },
     { "pingpos", function() return string.format("%.3f,%.3f", Minimap:GetPingPosition()) end },
     { "mmzoom", function() return Minimap:GetZoom() end },
     { "mmzoomin", function() return MinimapZoomIn:IsEnabled() end },
@@ -14877,12 +14878,29 @@ fn a_party_members_object_enables_and_disables_its_slot() {
 
 /// A time packet in our clock's words.
 fn clock_at(hours: u8, minutes: u8) -> SessionEvent {
+    clock_on(28, hours, minutes)
+}
+
+/// `SMSG_LOGIN_SETTIMESPEED` at `hours:minutes` on the 0-based `day` of December 2026, a Tuesday
+/// the 1st, its packed word carrying the same clock as the wire's.
+fn clock_on(day: u8, hours: u8, minutes: u8) -> SessionEvent {
+    let packed = benilla_ui::script::WowTime {
+        minute: i32::from(minutes),
+        hour: i32::from(hours),
+        weekday: (2 + i32::from(day)) % 7,
+        month_day: i32::from(day),
+        month: 11,
+        year: 26,
+        flags: 0,
+        tz_hours: 0,
+    }
+    .encode();
     SessionEvent::TimeSpeed {
         hours,
         minutes,
-        day_serial: 0,
+        day_serial: 26 * 372 + 11 * 31 + u32::from(day),
         timescale: 1.0 / 60.0,
-        packed: 0,
+        packed,
         zone: 0,
     }
 }
@@ -14965,6 +14983,44 @@ fn the_game_time_reads_the_clock_set_by_the_packet_before() {
             "clock first: {clock_first}"
         );
         assert_eq!(rig.live_now().line(&["gametime"]), "NOW | gametime=10:30");
+    }
+}
+
+/// `CalendarGetDate` reads the game clock at the call (`0x5b8160` reads `0xd37fa0`, `0xd37fa8`,
+/// `0xd37fa4`), the object `GetGameTime` reads: a listener of a ping behind a time set on the next
+/// day in the same frame reads the new date, one ahead of it the old.
+#[test]
+fn the_calendar_date_reads_the_clock_set_by_the_packet_before() {
+    for clock_first in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        rig.packets(vec![clock_on(4, 23, 50)], 2);
+        rig.take();
+        let ping = ping_near_us(&rig, ME);
+        let order = if clock_first {
+            vec![clock_on(5, 0, 10), ping]
+        } else {
+            vec![ping, clock_on(5, 0, 10)]
+        };
+        let seen = rig.packets(order, 2);
+        let at = if clock_first {
+            "1/12/6/2026"
+        } else {
+            "7/12/5/2026"
+        };
+        assert_eq!(
+            pings(&seen, &["caldate", "gametime"]),
+            vec![format!(
+                "MINIMAP_PING player | caldate={at} gametime={}",
+                if clock_first { "0:10" } else { "23:50" }
+            )],
+            "clock first: {clock_first}"
+        );
+        assert_eq!(
+            rig.live_now().line(&["caldate"]),
+            "NOW | caldate=1/12/6/2026"
+        );
     }
 }
 

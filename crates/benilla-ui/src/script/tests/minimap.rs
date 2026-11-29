@@ -784,3 +784,36 @@ fn the_player_texture_size_rides_extraction_scaled_like_the_rect() {
         "{err}"
     );
 }
+
+/// The calendar's date verbs read the game clock at the call (`0x5b8160` reads `0xd37fa0`,
+/// `0xd37fa8`, `0xd37fa4`), the object `GetGameTime` reads, not the minute the last tick ran on.
+#[test]
+fn the_calendar_date_verbs_read_the_game_clock_at_the_call() {
+    let mut s = script();
+    // The last minute tick ran on the 3rd of March 2026, a Tuesday.
+    s.calendar_minute_tick(WowTime {
+        weekday: 2,
+        ..WowTime::date(2, 2, 26)
+    });
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        test_view(|v| {
+            v.minimap.game_clock = Some(WowTime {
+                hour: 0,
+                minute: 5,
+                weekday: 3,
+                ..WowTime::date(2, 3, 26)
+            });
+        });
+        let date: String = s.eval("return strjoin('/', CalendarGetDate())").unwrap();
+        assert_eq!(
+            date, "4/3/4/2026",
+            "weekday, month, day, year of the clock now"
+        );
+        let month: String = s.eval("return strjoin('/', CalendarGetMonth())").unwrap();
+        assert!(month.starts_with("3/2026/31/"), "{month}");
+    });
+    // With no view lent, the last tick's.
+    let date: String = s.eval("return strjoin('/', CalendarGetDate())").unwrap();
+    assert_eq!(date, "3/3/3/2026");
+}

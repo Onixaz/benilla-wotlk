@@ -48,6 +48,12 @@ pub trait LiveState {
         None
     }
 
+    /// The whole game clock at the call, its date with it, which the calendar's date verbs read
+    /// (`0x5b8160` reads `0xd37fa0`, `0xd37fa8`, `0xd37fa4`); `None` before the first time set.
+    fn game_clock(&self) -> Option<super::WowTime> {
+        None
+    }
+
     /// The facing of the object the active camera follows, else the camera's yaw (`0x60a490`,
     /// `0x57c6a0`); `None` with no camera.
     fn camera_target_facing(&self) -> Option<f32> {
@@ -2393,6 +2399,7 @@ impl TestView {
 #[derive(Default)]
 pub(crate) struct MinimapTestView {
     pub game_time: Option<(u32, u32)>,
+    pub game_clock: Option<super::WowTime>,
     pub camera_facing: Option<f32>,
     pub inside: bool,
     pub player_xy: Option<(f32, f32)>,
@@ -2410,6 +2417,10 @@ pub(crate) struct MinimapTestView {
 impl LiveState for TestView {
     fn game_time(&self) -> Option<(u32, u32)> {
         self.minimap.game_time
+    }
+
+    fn game_clock(&self) -> Option<super::WowTime> {
+        self.minimap.game_clock
     }
 
     fn camera_target_facing(&self) -> Option<f32> {
