@@ -223,7 +223,6 @@ pub(crate) struct MinimapSlot {
 #[derive(Resource)]
 struct MinimapAssets {
     translate: MinimapTranslate,
-    mask: Option<Handle<Image>>,
     arrow: Option<Handle<Image>>,
     /// The POI atlas (`Interface\Minimap\POIIcons`): the landmark icons and the corpse skull.
     poi: Option<blips::PoiAtlas>,
@@ -240,6 +239,33 @@ struct MinimapAssets {
     /// `SpellShapeshiftForm.dbc`, the tracking dots' creature-type override (a cat-form druid is a
     /// Beast).
     forms: Option<HashMap<u32, benilla_formats::ShapeshiftForm>>,
+}
+
+/// The disc's mask (`0xbeba30`), which the game init creates, `SetMaskTexture` replaces and the
+/// game shutdown closes.
+#[derive(Resource)]
+struct MinimapMask {
+    /// The mask the draw clips to; `None` draws no map (`0x581e89`).
+    current: Option<Handle<Image>>,
+    /// The solid texture a failed load creates instead (`0x4b98de`), opaque green (`0xac3354`), so
+    /// it masks nothing.
+    solid: Handle<Image>,
+}
+
+impl MinimapMask {
+    /// The mask's texture create (`0x4b9760`), `load` reading the art: an empty name creates
+    /// nothing and reports nothing; a name that does not load gives the solid texture and reports
+    /// the failure (`0x4b98d2`). The result is stored whatever it is; false when the load failed.
+    fn create(&mut self, path: &str, load: impl FnOnce(&str) -> Option<Handle<Image>>) -> bool {
+        if path.is_empty() {
+            self.current = None;
+            return true;
+        }
+        let loaded = load(path);
+        let ok = loaded.is_some();
+        self.current = Some(loaded.unwrap_or_else(|| self.solid.clone()));
+        ok
+    }
 }
 
 /// Tile handles by ADT index for one [`CurrentMap`], `None` for a tile with no art (open ocean);
@@ -268,7 +294,11 @@ fn setup_minimap(
     match translate {
         Ok(translate) => {
             info!("minimap: md5translate.trs — {} tiles", translate.len());
-            let mask = assets.mask_texture("Textures\\MinimapMask", &mut images);
+            let mut mask = MinimapMask {
+                current: None,
+                solid: images.add(benilla_assets::mask_image(1, 1, SOLID_MASK_RGBA.to_vec())),
+            };
+            let loaded = mask.create(DEFAULT_MASK, |p| assets.mask_texture(p, &mut images));
             let arrow = assets.sprite_texture(blips::PLAYER_ARROW_TEXTURE, &mut images);
             // `0x5832f0` cuts the cells from the texture's own width, 256 when it cannot say.
             let poi = assets
@@ -286,7 +316,7 @@ fn setup_minimap(
             let party_blips =
                 assets.sprite_texture("Interface\\Minimap\\PartyRaidBlips", &mut images);
             let vehicle_icons = blips::VEHICLE_ICONS.map(|p| assets.sprite_texture(p, &mut images));
-            if mask.is_none() {
+            if !loaded {
                 warn!("minimap: MinimapMask.blp missing — the map will draw square");
             }
             let forms = {
@@ -301,7 +331,6 @@ fn setup_minimap(
             };
             commands.insert_resource(MinimapAssets {
                 translate,
-                mask,
                 arrow,
                 poi,
                 rim_arrows,
@@ -310,6 +339,7 @@ fn setup_minimap(
                 vehicle_icons,
                 forms,
             });
+            commands.insert_resource(mask);
         }
         Err(e) => error!("minimap: md5translate.trs failed, minimap disabled: {e:#}"),
     }
@@ -402,7 +432,7 @@ fn minimap_interior<'a>(
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn emit_minimap(
     widget: Res<MinimapWidget>,
-    assets: Option<Res<MinimapAssets>>,
+    (assets, disc_mask): (Option<Res<MinimapAssets>>, Option<Res<MinimapMask>>),
     mut cache: ResMut<MinimapTileCache>,
     map: Option<Res<CurrentMap>>,
     catalog: Option<Res<MapCatalogRes>>,
@@ -476,6 +506,8 @@ fn emit_minimap(
     }
     // The composite is off unless the interior branch below turns it on this frame.
     composite.active = false;
+    // No mask, no map, the indoor update included (`0x581e89`).
+    let disc_mask = disc_mask.as_ref().and_then(|m| m.current.clone())?;
     let Some(rt_image) = rig.map(|r| r.image.clone()) else {
         return None; // the composite rig's Startup system has not run yet
     };
@@ -496,8 +528,8 @@ fn emit_minimap(
     // The drawn family's world-to-px scale, for the point blips drawn after the tiles.
     let mut blip_px_per_yd = 0.0_f32;
 
-    let mask = assets.mask.as_ref().map(|m| UiQuadMask {
-        texture: m.clone(),
+    let mask = Some(UiQuadMask {
+        texture: disc_mask,
         rect: slot.rect,
     });
     let interior = minimap_interior(&player, &instances, &wmos, &world, &asset_server);
@@ -1028,7 +1060,7 @@ pub(crate) struct MinimapLive<'w> {
     inside: Option<Res<'w, MinimapInside>>,
     clock: Option<Res<'w, ClientGameTime>>,
     ping: Option<ResMut<'w, MinimapPing>>,
-    assets: Option<ResMut<'w, MinimapAssets>>,
+    mask: Option<ResMut<'w, MinimapMask>>,
     world_assets: Option<ResMut<'w, WorldAssets>>,
     images: Option<ResMut<'w, Assets<Image>>>,
 }
@@ -1080,24 +1112,57 @@ impl MinimapLive<'_> {
         }
     }
 
-    /// Load `path` as the disc's mask (`0x583860`); false, keeping the current mask, when it does
-    /// not load or the art is not open.
+    /// Load `path` as the disc's mask (`0x583860`): the old one is closed (`0x5838f3`) and the
+    /// create's result stored whatever it is (`0x58393a`); false when the load failed, the solid
+    /// fallback then masking nothing, or when the art is not open.
     pub(crate) fn set_mask(&mut self, path: &str) -> bool {
-        let (Some(assets), Some(world_assets), Some(images)) = (
-            self.assets.as_mut(),
+        let (Some(mask), Some(world_assets), Some(images)) = (
+            self.mask.as_mut(),
             self.world_assets.as_mut(),
             self.images.as_mut(),
         ) else {
             return false;
         };
-        match world_assets.mask_texture(path, images) {
-            Some(handle) => {
-                assets.mask = Some(handle);
-                true
-            }
-            None => false,
-        }
+        mask.create(path, |p| world_assets.mask_texture(p, images))
     }
+}
+
+/// The stock disc mask the game init creates (`0x583340`).
+const DEFAULT_MASK: &str = "Textures\\MinimapMask";
+
+/// The failed create's solid colour (`0xac3354`, ARGB ff00ff00), as RGBA bytes.
+const SOLID_MASK_RGBA: [u8; 4] = [0x00, 0xff, 0x00, 0xff];
+
+/// The minimap's game init (`0x52b7ce` -> `0x5832f0`): the stock mask is created afresh
+/// (`0x583364`), whatever an addon set in the last session.
+fn init_game_mask(
+    mask: Option<ResMut<MinimapMask>>,
+    world_assets: Option<ResMut<WorldAssets>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let (Some(mut mask), Some(mut world_assets)) = (mask, world_assets) else {
+        return;
+    };
+    mask.create(DEFAULT_MASK, |p| world_assets.mask_texture(p, &mut images));
+}
+
+/// The minimap's game shutdown (`0x52916d` -> `0x57bd90`): the mask is closed and cleared.
+fn shutdown_game_mask(mask: Option<ResMut<MinimapMask>>) {
+    if let Some(mut mask) = mask {
+        mask.current = None;
+    }
+}
+
+/// The minimap's world entry after `PLAYER_ENTERING_WORLD` (`0x5281ae` -> `0x5831d5` ->
+/// `0x7f6730`): both zoom indices reload from `minimapZoom` and `minimapInsideZoom`, then
+/// `MINIMAP_UPDATE_ZOOM` fires (`0x7f6974`) with the `World` lent.
+pub(crate) fn enter_world(world: &mut World) {
+    let Some(zoom) = world.get_resource::<MinimapZoom>() else {
+        return;
+    };
+    let (outdoor, inside) = (zoom.outdoor, zoom.inside);
+    crate::ui_script::safe_world::lend(world, |s| s.set_minimap_zoom(outdoor, inside));
+    crate::ui_script::safe_world::raise(world, "MINIMAP_UPDATE_ZOOM", Vec::new());
 }
 
 /// A time set's minute tick in its handler, after the clock's own handler wrote it: the login set
@@ -1157,6 +1222,15 @@ impl Plugin for MinimapPlugin {
                 .net_handler(K::GameTimeSync, on_clock_set);
         }
         app.add_observer(on_cvar);
+        app.add_systems(
+            OnEnter(crate::char_select::ClientState::InWorld),
+            init_game_mask,
+        )
+        // After the UI shutdown, as `0x52916d` follows `0x529163`.
+        .add_systems(
+            OnExit(crate::char_select::ClientState::InWorld),
+            shutdown_game_mask.after(crate::ui_script::end_ui_session),
+        );
         app.init_resource::<MinimapWidget>()
             .init_resource::<MinimapZoom>()
             .init_resource::<MinimapRotate>()
@@ -1302,5 +1376,98 @@ mod indoor_memo_tests {
         memo.begin(); // a frame the object is not a blip in
         frame(&mut memo, here + Vec3::X, (2, 1));
         assert_eq!(rays.get(), 4, "a frame away forgets it");
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::{MinimapMask, DEFAULT_MASK};
+    use bevy::prelude::*;
+
+    fn mask(world: &mut World) -> MinimapMask {
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let current = Some(images.add(Image::default()));
+        let solid = images.add(Image::default());
+        MinimapMask { current, solid }
+    }
+
+    /// `SetMaskTexture` closes the old mask before the create and stores whatever it gives
+    /// (`0x5838f3`, `0x58393a`): a file that does not load leaves the solid texture, not the old
+    /// mask; an empty name creates nothing (`0x4b9760`), so no map draws (`0x581e89`).
+    #[test]
+    fn a_failed_load_replaces_the_mask_with_the_solid_texture() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        let mut m = mask(&mut world);
+        let addon = world.resource_mut::<Assets<Image>>().add(Image::default());
+        assert!(m.create(r"Interface\Square", |_| Some(addon.clone())));
+        assert_eq!(m.current.as_ref(), Some(&addon));
+        assert!(!m.create(r"Interface\NoSuchMask", |_| None));
+        assert_eq!(m.current.as_ref(), Some(&m.solid), "the old mask is gone");
+        let mut asked = false;
+        assert!(m.create("", |_| {
+            asked = true;
+            None
+        }));
+        assert!(!asked, "an empty name loads nothing");
+        assert_eq!(m.current, None);
+    }
+
+    /// The game shutdown closes the mask (`0x52916d` -> `0x57bd90`) and the next game init creates
+    /// the stock one (`0x52b7ce` -> `0x5832f0`, `0x583364`): an addon's mask does not outlive its
+    /// session.
+    #[test]
+    fn the_game_edges_drop_an_addon_mask_for_the_stock_one() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        let mut m = mask(&mut world);
+        let addon = world.resource_mut::<Assets<Image>>().add(Image::default());
+        m.create(r"Interface\Square", |_| Some(addon.clone()));
+        world.insert_resource(m);
+        world.run_system_cached(super::shutdown_game_mask).unwrap();
+        assert_eq!(world.resource::<MinimapMask>().current, None);
+        let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
+        let mut asked = None;
+        world
+            .resource_mut::<MinimapMask>()
+            .create(DEFAULT_MASK, |p| {
+                asked = Some(p.to_string());
+                Some(stock.clone())
+            });
+        assert_eq!(asked.as_deref(), Some(r"Textures\MinimapMask"));
+        assert_eq!(world.resource::<MinimapMask>().current, Some(stock));
+    }
+
+    /// The world entry (`0x7f6730`) copies both zoom CVars into the live indices, then fires
+    /// `MINIMAP_UPDATE_ZOOM` (`0x7f6974`), whose listener's `GetZoom` reads the copied index.
+    #[test]
+    fn the_world_entry_reloads_the_zoom_then_fires_its_event() {
+        use benilla_ui::script::UiScript;
+        let mut world = World::new();
+        world.insert_resource(super::MinimapZoom {
+            outdoor: 5,
+            inside: 1,
+        });
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"
+                Minimap = CreateFrame("Minimap", "Minimap")
+                Seen = {}
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("MINIMAP_UPDATE_ZOOM")
+                f:SetScript("OnEvent", function() Seen[#Seen + 1] = Minimap:GetZoom() end)
+            "#,
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        super::enter_world(&mut world);
+        assert_eq!(
+            world
+                .non_send_resource::<UiScript>()
+                .eval::<String>("return table.concat(Seen, ',')")
+                .unwrap(),
+            "5"
+        );
     }
 }

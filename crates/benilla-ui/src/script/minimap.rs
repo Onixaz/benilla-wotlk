@@ -276,8 +276,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     m.set(
-        // The disc's mask art, loaded in the call (`0x583860`): a non-string is the usage error,
-        // and a file that does not load raises, the current mask staying.
+        // The disc's mask art, loaded in the call (`0x583860`): a non-string is the usage error;
+        // the old mask is closed first, so a file that does not load raises over the solid stand-in.
         "SetMaskTexture",
         lua.create_function(|lua, (this, path): (Table, mlua::Value)| {
             with_minimap(lua, &this, |_| ())?;

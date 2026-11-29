@@ -308,6 +308,7 @@ local VERBS = {
     { "gametime", function() return string.format("%d:%02d", GetGameTime()) end },
     { "pingpos", function() return string.format("%.3f,%.3f", Minimap:GetPingPosition()) end },
     { "mmzoom", function() return Minimap:GetZoom() end },
+    { "mmzoomin", function() return MinimapZoomIn:IsEnabled() end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
             if TaxiNodeName(i) == "Sentinel Hill, Westfall" then return TaxiNodeCost(i) end
@@ -14957,4 +14958,44 @@ fn the_game_time_reads_the_clock_set_by_the_packet_before() {
         );
         assert_eq!(rig.live_now().line(&["gametime"]), "NOW | gametime=10:30");
     }
+}
+
+/// The minimap's world entry after `PLAYER_ENTERING_WORLD` (`0x5281ae` -> `0x5831d5` ->
+/// `0x7f6730`) reloads both zoom indices from their CVars and fires `MINIMAP_UPDATE_ZOOM`
+/// (`0x7f6974`), at login and at a reload's entry alike: `GetZoom` reads the CVar's index at it,
+/// and the stock `Minimap_OnEvent` disables the zoom-in button at the last level.
+#[test]
+fn the_world_entry_reloads_the_zoom_and_fires_its_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let entry = |seen: &[Seen]| {
+        pin(
+            seen,
+            &["PLAYER_ENTERING_WORLD", "MINIMAP_UPDATE_ZOOM"],
+            &["mmzoom"],
+        )
+    };
+    assert_eq!(
+        entry(&rig.take()),
+        vec![
+            "PLAYER_ENTERING_WORLD | mmzoom=3",
+            "MINIMAP_UPDATE_ZOOM | mmzoom=3",
+        ]
+    );
+    assert_eq!(rig.live_now().line(&["mmzoomin"]), "NOW | mmzoomin=1");
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run(r#"SetCVar("minimapZoom", "5") ReloadUI()"#)
+        .unwrap();
+    rig.run(4);
+    assert_eq!(
+        entry(&rig.take()),
+        vec![
+            "PLAYER_ENTERING_WORLD | mmzoom=5",
+            "MINIMAP_UPDATE_ZOOM | mmzoom=5",
+        ]
+    );
+    assert_eq!(rig.live_now().line(&["mmzoomin"]), "NOW | mmzoomin=0");
 }

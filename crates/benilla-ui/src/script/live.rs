@@ -76,7 +76,7 @@ pub trait LiveState {
     fn minimap_ping_send(&mut self, _x: f32, _y: f32) {}
 
     /// Load `path` as the minimap's mask, closing the old one (`0x583860`); false when it does not
-    /// load, which keeps the current mask.
+    /// load, the solid stand-in then masking nothing.
     fn set_minimap_mask(&mut self, _path: &str) -> bool {
         true
     }
