@@ -37,7 +37,7 @@ mod net;
 
 #[cfg(test)]
 pub(crate) use drain::drain_bind_confirm_answers;
-pub(crate) use drain::{auto_equip_gate, send_auto_equip, swap_gate};
+pub(crate) use drain::{auto_equip_gate, auto_equip_item, swap_gate};
 use drain::{
     drain_bag_autostores, drain_container_autoequips, drain_container_destroys,
     drain_container_moves, drain_container_repairs,
@@ -115,6 +115,28 @@ pub(crate) fn wire_pos(bag: i64, slot1: u32) -> Option<(u8, u8)> {
         }
         _ => None,
     }
+}
+
+/// [`wire_pos`] back for the carried positions an auto-equip takes from: the backpack, the keyring
+/// and the four equipped bags; `None` elsewhere.
+pub(crate) fn carried_lua_pos(bag_index: u8, slot: u8) -> Option<(i64, u32)> {
+    let lua = match (bag_index, slot) {
+        (BAG_PLAYER_INVENTORY, s)
+            if (SLOT_PACK_FIRST..SLOT_PACK_FIRST + PACK_SLOTS).contains(&s) =>
+        {
+            (0, s - SLOT_PACK_FIRST)
+        }
+        (BAG_PLAYER_INVENTORY, s)
+            if (KEYRING_SLOT_FIRST..KEYRING_SLOT_FIRST + KEYRING_SLOTS).contains(&s) =>
+        {
+            (KEYRING_CONTAINER, s - KEYRING_SLOT_FIRST)
+        }
+        (b, s) if (SLOT_BAG_FIRST..SLOT_BAG_FIRST + 4).contains(&b) && s < 36 => {
+            (i64::from(b - SLOT_BAG_FIRST) + 1, s)
+        }
+        _ => return None,
+    };
+    Some((lua.0, u32::from(lua.1) + 1))
 }
 
 /// One inventory refusal off the wire, with the fills of the only two reasons that format one.
@@ -1417,6 +1439,27 @@ mod tests {
     }
 
     /// The keyring's 32 slots are player slots 86-117; 81-85 are buyback.
+    #[test]
+    fn carried_lua_pos_inverts_wire_pos_for_carried_slots() {
+        for (bag, slots) in [
+            (0, 1..=16),
+            (1, 1..=36),
+            (4, 1..=36),
+            (KEYRING_CONTAINER, 1..=32),
+        ] {
+            for slot in slots {
+                let (b, s) = wire_pos(bag, slot).unwrap();
+                assert_eq!(
+                    super::carried_lua_pos(b, s),
+                    Some((bag, slot)),
+                    "lua {bag}/{slot}"
+                );
+            }
+        }
+        assert_eq!(super::carried_lua_pos(255, 15), None, "a worn slot");
+        assert_eq!(super::carried_lua_pos(255, 39), None, "a bank slot");
+    }
+
     #[test]
     fn wire_pos_maps_the_keyring_onto_the_player_grid() {
         assert_eq!(wire_pos(KEYRING_CONTAINER, 1), Some((255, 86)));
