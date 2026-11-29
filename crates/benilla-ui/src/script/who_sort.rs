@@ -250,7 +250,7 @@ fn sort_chars_match(
 
 /// The UTF-8 sort compare (`0x76ec80`), the guild, class, race and zone arms: by base letter, and
 /// two strings equal so far by the first differing raw code point.
-pub(crate) fn sort_utf8i(a: &str, b: &str) -> Ordering {
+pub fn sort_utf8i(a: &str, b: &str) -> Ordering {
     let (mut s1, mut s2) = (a.chars().peekable(), b.chars().peekable());
     let mut tie = Ordering::Equal;
     loop {

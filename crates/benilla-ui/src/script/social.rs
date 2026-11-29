@@ -1,8 +1,9 @@
 //! The social API: friends, ignores, voice mutes and `/who` (the friend list's script table,
-//! registrar `0xad93d8`). The app pushes a display-ready [`SocialState`] (the reference resolves
-//! names, class and zone engine-side too) and drains the queued [`SocialRequest`]s. Selection is
-//! engine state in the reference (a guid per list, read back through `0x6b35e0`), so a set changes
-//! the snapshot at once and queues the change for the app.
+//! registrar `0xad93d8`). 12340's friend list is engine state the verbs read at the call: the
+//! friend array of 100 slots, the ignore and mute arrays of 50, each list's selection as a guid,
+//! and the `/who` answer's 50 rows. Here the app keeps them and the verbs read them through the
+//! lent view ([`super::LiveState`]); a verb that sends or acts on the app's side does it inside its
+//! call ([`super::ScriptCall::Social`]). Where no view is lent, a test's fixture answers.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -10,27 +11,31 @@ use super::binding_abi::{bool_or_default, number_arg, optional_string, string_ar
 use super::get_text::global_text;
 use super::who_sort::WhoSortChain;
 
-/// One friend row as `GetFriendInfo` (`0x6b4130`) answers it.
+/// One friend slot as `GetFriendInfo` (`0x6b4130`) reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FriendInfo {
-    /// Not a Lua return: the Recruit-a-Friend check's friend leg finds the friend by guid
-    /// (`0x6b3510`).
+    /// Not a Lua return: the slot's guid, which the removes and the note write send.
     pub guid: u64,
-    /// From the name cache; `None` while the name query is in flight, which answers nil.
+    /// The slot's stored name (`0x6b3c90`), `None` while its name query is out, which answers nil.
     pub name: Option<String>,
     pub level: u32,
-    /// The class name in the friend's gender; `None` with no `ChrClasses` row, which answers
-    /// `UNKNOWN`.
+    /// The class name off the friend's name record in its gender, else the `ChrClasses` row's;
+    /// `None` with no row, which answers `UNKNOWN`.
     pub class: Option<String>,
     /// The zone's name, its parent zone's for a subzone; `None` with no row answers `UNKNOWN`.
     pub area: Option<String>,
     pub connected: bool,
-    /// The away tag: `""`, `CHAT_FLAG_AFK` or `CHAT_FLAG_DND`'s text, DND first.
-    pub status: String,
-    /// The note; `None` for an empty one, which answers nil.
-    pub note: Option<String>,
-    /// Recruit-A-Friend (presence bit 0x8), the eighth return.
-    pub raf: bool,
+    /// The presence flags last sent ([`friend_flag`]).
+    pub flags: u8,
+    /// The note; empty answers nil.
+    pub note: String,
+}
+
+/// The presence flags `GetFriendInfo` reads (`0x6b4130`).
+pub mod friend_flag {
+    pub const AFK: u8 = 0x2;
+    pub const DND: u8 = 0x4;
+    pub const RECRUIT_A_FRIEND: u8 = 0x8;
 }
 
 /// One `/who` row in `GetWhoInfo`'s order (`0x6b4a80`), names resolved; race comes before class,
@@ -61,196 +66,393 @@ pub struct WhoRecords {
     pub zone: Option<String>,
 }
 
-/// The social snapshot the app pushes whole; the default is a fresh login's.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SocialState {
-    /// In display order: online first, then by name (`0x6b3960`).
-    pub friends: Vec<FriendInfo>,
-    /// The selected friend, 1-based, 0 for none (`GetSelectedFriend` `0x6b44b0`).
-    pub selected_friend: u32,
-    /// The ignored players' names, sorted (`0x6b3a60`); empty while a name query is out, which
-    /// `GetIgnoreName` answers as `UNKNOWN`.
-    pub ignores: Vec<String>,
-    /// The selected ignore, on the same scale.
-    pub selected_ignore: u32,
-    /// The voice-muted players' names, as [`Self::ignores`].
-    pub mutes: Vec<String>,
-    pub selected_mute: u32,
-    /// The last `/who` answer's rows, at most 50.
-    pub who: Vec<WhoInfo>,
-    /// The total match count, `GetNumWhoResults`'s second return; it can exceed `who.len()`.
-    pub who_total: u32,
-    /// The `/who` sort chain, pushed so `SortWho` can re-sort before its synchronous redraw.
-    pub who_sort: WhoSortChain,
+/// The ignore list (`+0xd490`) or the voice mute list (`+0xd7c0`), 50 guid slots each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocialList {
+    Ignore,
+    Mute,
 }
 
-/// Outbound social intents, drained by the app. A row is 1-based in the order last pushed; the
-/// app turns it into the guid the wire takes.
+/// A test's social state, read where no view is lent; slots in stored order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SocialState {
+    pub friends: Vec<FriendInfo>,
+    /// The selected friend's guid (`+0xd488`), 0 for none.
+    pub selected_friend: u64,
+    /// Each ignored player's guid and full name.
+    pub ignores: Vec<(u64, String)>,
+    pub selected_ignore: u64,
+    pub mutes: Vec<(u64, String)>,
+    pub selected_mute: u64,
+    /// The complaint system's status (`[0xbceffc]`) and the players complained about.
+    pub complaint_status: u8,
+    pub complained: Vec<u64>,
+    /// The last `/who` answer's rows and the server's full match count.
+    pub who: Vec<WhoInfo>,
+    pub who_total: u32,
+    pub who_sort: WhoSortChain,
+    /// `SetWhoToUI`'s flag (`0xc7bfec`).
+    pub who_to_ui: bool,
+}
+
+impl SocialState {
+    fn list(&self, list: SocialList) -> &[(u64, String)] {
+        match list {
+            SocialList::Ignore => &self.ignores,
+            SocialList::Mute => &self.mutes,
+        }
+    }
+
+    fn selected(&self, list: SocialList) -> u64 {
+        match list {
+            SocialList::Ignore => self.selected_ignore,
+            SocialList::Mute => self.selected_mute,
+        }
+    }
+
+    fn complained_listed(&self, guid: u64) -> bool {
+        self.complaint_status == 2 && self.complained.contains(&guid)
+    }
+}
+
+/// What a social verb does on the app's side inside its call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SocialRequest {
-    /// `ShowFriends()`: `CMSG_CONTACT_LIST` for the friend list.
+    /// `ShowFriends()` (`0x6b44f0`): `CMSG_CONTACT_LIST` for the friend list.
     RefreshFriends,
-    /// `AddFriend(name[, note])`, or `AddOrRemoveFriend` for someone not listed.
+    /// `AddFriend` (`0x6b5400`): the Friends tutorial flagged, then `CMSG_ADD_FRIEND` with the name
+    /// (304 bytes) and the note (511).
     AddFriend { name: String, note: String },
-    /// `RemoveFriend` by row or by name, or `AddOrRemoveFriend` for someone listed.
-    RemoveFriend(u32),
-    /// `SetFriendNotes`: the note, already stored and announced in the VM.
-    SetFriendNotes { row: u32, note: String },
-    /// `AddIgnore(name)`, or `AddOrDelIgnore` for someone not listed.
+    /// `CMSG_DEL_FRIEND` for the slot's guid (`0x6b54c0`).
+    DelFriend(u64),
+    /// The note write's send (`0x6b5540`), after its store and its `FRIENDLIST_UPDATE`.
+    SendNotes { guid: u64, note: String },
+    /// `CMSG_ADD_IGNORE` with the name.
     AddIgnore(String),
-    /// `DelIgnore(name)`, or `AddOrDelIgnore` for someone listed.
-    DelIgnore(u32),
-    /// `AddMute(name)`, or `AddOrDelMute` for someone not listed.
+    /// `CMSG_DEL_IGNORE` for the slot's guid (`0x6b60b0`).
+    DelIgnore(u64),
+    /// `CMSG_VOICE_ADD_IGNORE` with the name.
     AddMute(String),
-    /// `DelMute(name)`, or `AddOrDelMute` for someone listed.
-    DelMute(u32),
-    /// `SetSelectedFriend(index)`, mirrored so the next push agrees.
-    SelectFriend(u32),
-    /// `SetSelectedIgnore(index)`.
-    SelectIgnore(u32),
-    /// `SetSelectedMute(index)`.
-    SelectMute(u32),
-    /// `SendWho(filter)`, the raw filter; parsing it needs the DBCs, so the app does it.
-    Who(String),
-    /// `SortWho(sortType)`, the raw argument; the binding has already sorted the snapshot.
-    SortWho(String),
-    /// `SetWhoToUI(flag)`: the next `/who` answer goes to the Who frame (true) or chat (false).
-    SetWhoToUi(bool),
+    /// `CMSG_VOICE_DEL_IGNORE` for the slot's guid (`0x6b6410`).
+    DelMute(u64),
+    /// `SendWho(filter)` (`0x6b5630`): the raw filter and the five `WHO_TAG_*` texts it parses
+    /// against, name, guild, zone, race, class; the parse needs the DBCs, so the app does it.
+    Who { filter: String, tags: [String; 5] },
+    /// `ComplainChat`'s tail (`0x50dfd0`): a sender complained about already prints
+    /// `COMPLAINT_ADDED`, anyone else joins the list and is reported.
+    ComplainChat(super::ChatComplaint),
 }
 
 impl super::UiScript {
-    /// Replace the social snapshot; firing `FRIENDLIST_UPDATE` and kin is the app's job.
+    /// A test's social state, read where no view is lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_social(&mut self, state: SocialState) {
-        set_field!(self, social, state);
+        self.model_mut().fixture_social = state;
     }
 
-    /// Drain the social intents queued since the last call.
+    /// A test's social state as the verbs left it.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn social_fixture(&self) -> SocialState {
+        self.model_ref().fixture_social.clone()
+    }
+
+    /// The social requests queued with no view lent to apply them.
     pub fn take_social_requests(&mut self) -> Vec<SocialRequest> {
-        drain_field!(self, social_requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Social(request) => Some(request.clone()),
+            _ => None,
+        })
     }
 }
 
-/// The friend array's slots (the friend list's `+0x0`, 100 entries).
-const MAX_FRIENDS: usize = 100;
-/// The ignore and mute arrays' slots (`+0xd490`, `+0xd7c0`, 50 each).
-const MAX_IGNORES: usize = 50;
+/// The friend array's slots (the friend list's `+0x0`).
+const MAX_FRIENDS: u32 = 100;
+/// The ignore and mute arrays' slots (`+0xd490`, `+0xd7c0`).
+const MAX_IGNORES: u32 = 50;
 
-/// `(uint32)lua_tonumber(L, 1) - 1`: the 0-based slot of a 1-based Lua index; 0, a negative and a
-/// fraction below 1 wrap past every list.
-fn slot(n: f64) -> Option<usize> {
-    let n = n.trunc();
-    (n >= 1.0 && n <= u32::MAX as f64).then(|| n as usize - 1)
-}
-
-/// A name match as the reference makes it: a case-insensitive UTF-8 compare over the whole name.
-fn same_name(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+/// `(uint32)lua_tonumber(L, 1) - 1`: the 0-based slot of a 1-based Lua index; 0 and a negative
+/// wrap past every list.
+fn slot(n: i32) -> u32 {
+    (n as u32).wrapping_sub(1)
 }
 
 /// The first argument as `lua_isnumber` reads it, a numeric string included.
-fn number_of(lua: &Lua, v: &Value) -> Option<f64> {
-    lua.coerce_number(v.clone()).ok().flatten()
+fn number_of(lua: &Lua, v: &Value) -> Option<i32> {
+    lua.coerce_number(v.clone())
+        .ok()
+        .flatten()
+        .map(|n| n as i64 as i32)
 }
 
-/// A list row's name as the `Get*Name` pair answers it (`0x6b4620`, `0x6b4760`): the cached name,
-/// else `UNKNOWN`, for a slot past the list too.
-fn listed_name(
+/// Read through the lent view, else the fixture.
+fn read<R>(
     lua: &Lua,
-    names: &[String],
-    index: Value,
-    usage: &'static str,
-) -> mlua::Result<String> {
-    let index = number_arg(lua, index, usage)?;
-    let name = slot(f64::from(index))
-        .filter(|&i| i <= MAX_IGNORES)
-        .and_then(|i| names.get(i))
-        .filter(|n| !n.is_empty());
-    Ok(match name {
-        Some(name) => name.clone(),
-        None => global_text(lua, "UNKNOWN"),
-    })
-}
-
-/// The 1-based row of the player named `name` in an ignore or mute list.
-fn row_named(names: &[String], name: &str) -> Option<u32> {
-    names
-        .iter()
-        .position(|n| !n.is_empty() && same_name(n, name))
-        .map(|i| i as u32 + 1)
-}
-
-/// The 1-based row of the friend named `name` (`0x6b3570`).
-fn friend_named(friends: &[FriendInfo], name: &str) -> Option<u32> {
-    friends
-        .iter()
-        .position(|f| f.name.as_deref().is_some_and(|n| same_name(n, name)))
-        .map(|i| i as u32 + 1)
-}
-
-/// Is the player a name or unit token names on `names`? The reference's token-to-guid lookup tries
-/// the argument as a cached name, then as a unit token.
-fn token_listed(model: &crate::script::Model, names: &[String], token: &str) -> bool {
-    let listed = |name: &str| row_named(names, name).is_some();
-    listed(token)
-        || model
-            .unit(token)
-            .and_then(|u| u.name.as_deref())
-            .is_some_and(listed)
-}
-
-/// The `Is*` trio's shape (`0x6b6c60`, `0x6b6cf0`, `0x6b6d80`): 1 when listed, else nil, always
-/// one value.
-fn token_verb(
-    lua: &Lua,
-    token: Value,
-    lists: fn(&SocialState) -> [&[String]; 2],
-) -> mlua::Result<Value> {
-    let Some(token) = optional_string(lua, &token) else {
-        return Ok(Value::Nil);
-    };
+    live: impl FnOnce(&dyn super::LiveState) -> Option<R>,
+    fixture: impl FnOnce(&SocialState) -> R,
+) -> R {
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
-    let listed = lists(&model.social)
-        .iter()
-        .any(|names| token_listed(&model, names, &token));
-    Ok(super::binding_abi::flag(listed))
+    read_in(&model, live, fixture)
 }
 
-/// Register the social globals against the snapshot store.
+/// [`read`] for a caller holding the model.
+fn read_in<R>(
+    model: &super::model::Model,
+    live: impl FnOnce(&dyn super::LiveState) -> Option<R>,
+    fixture: impl FnOnce(&SocialState) -> R,
+) -> R {
+    match super::read_live(live) {
+        Some(Some(r)) => r,
+        _ => fixture(&model.fixture_social),
+    }
+}
+
+/// Write through the lent view, else the fixture.
+fn write(
+    lua: &Lua,
+    live: impl FnOnce(&mut dyn super::LiveState) -> bool,
+    fixture: impl FnOnce(&mut SocialState),
+) {
+    if super::write_live(live) == Some(true) {
+        return;
+    }
+    fixture(&mut crate::script::model_mut_of(lua).fixture_social);
+}
+
+/// A social verb's app-side step, inside the call.
+fn request(lua: &Lua, request: SocialRequest) {
+    super::calls::make(lua, super::ScriptCall::Social(request));
+}
+
+/// A name compare as the reference makes it: a case-insensitive UTF-8 compare over the whole name.
+fn same_name(a: &str, b: &str) -> bool {
+    super::who_sort::cmp_utf8i(a, b) == std::cmp::Ordering::Equal
+}
+
+/// The friend in slot `slot` (`0x6b4130`); an empty slot is none.
+fn friend_slot(lua: &Lua, slot: u32) -> Option<FriendInfo> {
+    read(
+        lua,
+        |l| l.friend_slot(slot as usize),
+        |s| s.friends.get(slot as usize).cloned(),
+    )
+    .filter(|f| f.guid != 0)
+}
+
+/// The first friend whose stored name matches `name` without case (`0x6b3570`).
+fn friend_named(lua: &Lua, name: &str) -> Option<FriendInfo> {
+    read(
+        lua,
+        |l| l.friend_named(name),
+        |s| {
+            s.friends
+                .iter()
+                .find(|f| f.name.as_deref().is_some_and(|n| same_name(n, name)))
+                .cloned()
+        },
+    )
+}
+
+/// The first friend whose name record's full name matches `name` (`0x6b6e10`'s walk).
+fn friend_record_named(lua: &Lua, name: &str) -> Option<u64> {
+    read(
+        lua,
+        |l| l.friend_record_named(name),
+        |s| {
+            s.friends
+                .iter()
+                .find(|f| f.guid != 0 && f.name.as_deref().is_some_and(|n| same_name(n, name)))
+                .map(|f| f.guid)
+        },
+    )
+}
+
+/// The first `list` slot whose name record's full name matches `name`: its guid and the record's
+/// bare name (`0x6b5f70`, `0x6b7040`).
+fn listed_record_named(lua: &Lua, list: SocialList, name: &str) -> Option<(u64, String)> {
+    read(
+        lua,
+        |l| l.listed_record_named(list, name),
+        |s| {
+            s.list(list)
+                .iter()
+                .find(|(_, n)| same_name(n, name))
+                .cloned()
+        },
+    )
+}
+
+/// The guid a name or unit token names (`0x4fb580`): a name record by that name, else the token.
+fn token_guid(lua: &Lua, token: &str) -> u64 {
+    let by_name = read(
+        lua,
+        |l| l.name_record_guid(token),
+        |s| {
+            s.friends
+                .iter()
+                .filter_map(|f| Some((f.guid, f.name.as_deref()?)))
+                .chain(s.ignores.iter().map(|(g, n)| (*g, n.as_str())))
+                .chain(s.mutes.iter().map(|(g, n)| (*g, n.as_str())))
+                .find(|(_, n)| same_name(n, token))
+                .map(|(g, _)| g)
+        },
+    );
+    by_name.unwrap_or_else(|| {
+        lua.app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data")
+            .token_guid(token)
+            .unwrap_or(0)
+    })
+}
+
+/// `IsIgnored` (`0x6b52e0`, complained-about players counting at status 2) or `IsMuted`
+/// (`0x6b5350`, the same complaint leg).
+fn listed(lua: &Lua, list: SocialList, guid: u64) -> bool {
+    guid != 0
+        && read(
+            lua,
+            |l| l.listed_guid(list, guid),
+            |s| s.list(list).iter().any(|(g, _)| *g == guid) || s.complained_listed(guid),
+        )
+}
+
+impl super::model::Model {
+    /// The friend slot holding `guid` (`0x6b3510`); guid 0 is nobody.
+    pub(crate) fn friend_of(&self, guid: u64) -> Option<FriendInfo> {
+        if guid == 0 {
+            return None;
+        }
+        read_in(
+            self,
+            |l| l.friend_of(guid),
+            |s| s.friends.iter().find(|f| f.guid == guid).cloned(),
+        )
+    }
+
+    /// Whether an ignore slot's name record matches `name`.
+    pub(crate) fn ignore_named(&self, name: &str) -> bool {
+        read_in(
+            self,
+            |l| l.listed_record_named(SocialList::Ignore, name),
+            |s| s.ignores.iter().find(|(_, n)| same_name(n, name)).cloned(),
+        )
+        .is_some()
+    }
+
+    /// The complaint system's status (`[0xbceffc]`), 0 off.
+    pub(crate) fn complaint_status(&self) -> u8 {
+        read_in(self, |l| l.complaint_status(), |s| s.complaint_status)
+    }
+}
+
+/// The `Is*` trio's shape (`0x6b6c60`, `0x6b6cf0`, `0x6b6d80`): 1 when listed, else nil, always
+/// one value. Its argument is read with `lua_tolstring`, so a number is its string.
+fn token_verb(lua: &Lua, token: Value, lists: &[SocialList]) -> mlua::Result<Value> {
+    let Some(token) = optional_string(lua, &token) else {
+        return Ok(Value::Nil);
+    };
+    let guid = token_guid(lua, &token);
+    Ok(super::binding_abi::flag(
+        lists.iter().any(|&list| listed(lua, list, guid)),
+    ))
+}
+
+/// `GetIgnoreName`/`GetMuteName` (`0x6b4620`, `0x6b4760`): the slot's name record as `Name-Realm`,
+/// else `UNKNOWN`, for a slot past the list too.
+fn listed_name(
+    lua: &Lua,
+    list: SocialList,
+    index: Value,
+    usage: &'static str,
+) -> mlua::Result<String> {
+    let slot = slot(number_arg(lua, index, usage)?);
+    let name = (slot < MAX_IGNORES)
+        .then(|| {
+            read(
+                lua,
+                |l| l.listed_name(list, slot as usize),
+                |s| s.list(list).get(slot as usize).map(|(_, n)| n.clone()),
+            )
+        })
+        .flatten();
+    Ok(name.unwrap_or_else(|| global_text(lua, "UNKNOWN")))
+}
+
+/// `SetSelectedIgnore`/`SetSelectedMute` (`0x6b48a0`, `0x6b4950`): the slot's guid, or none past
+/// the list.
+fn select_listed(
+    lua: &Lua,
+    list: SocialList,
+    index: Value,
+    usage: &'static str,
+) -> mlua::Result<()> {
+    let slot = slot(number_arg(lua, index, usage)?);
+    write(
+        lua,
+        |l| l.select_slot(Some(list), slot),
+        |s| {
+            let guid = s.list(list).get(slot as usize).map_or(0, |(g, _)| *g);
+            match list {
+                SocialList::Ignore => s.selected_ignore = guid,
+                SocialList::Mute => s.selected_mute = guid,
+            }
+        },
+    );
+    Ok(())
+}
+
+/// `GetSelectedIgnore`/`GetSelectedMute` (`0x6b4a00`, `0x6b4a40`): the selected guid's 1-based
+/// slot (`0x6b3800`, `0x6b3840`), 0 with none.
+fn selected_listed(lua: &Lua, list: SocialList) -> i64 {
+    i64::from(read(
+        lua,
+        |l| l.selected_slot(Some(list)),
+        |s| {
+            let guid = s.selected(list);
+            (guid != 0)
+                .then(|| s.list(list).iter().position(|(g, _)| *g == guid))
+                .flatten()
+                .map_or(-1, |i| i as i32)
+        },
+    )) + 1
+}
+
+/// Register the social globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
     // ── The friend list ──
-    // GetNumFriends() (`0x6b4060`): the friend count, then how many are online.
+    // GetNumFriends() (`0x6b4060`): the slots up to the first empty one (`0x6b34a0`), then how
+    // many of those are online.
     g.set(
         "GetNumFriends",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let friends = &model.social.friends;
-            let online = friends.iter().filter(|f| f.connected).count();
-            Ok((friends.len() as i64, online as i64))
+            let (count, online) = read(
+                lua,
+                |l| l.friend_counts(),
+                |s| {
+                    let listed = s.friends.iter().take_while(|f| f.guid != 0);
+                    let count = listed.clone().count() as u32;
+                    (count, listed.filter(|f| f.connected).count() as u32)
+                },
+            );
+            Ok((i64::from(count), i64::from(online)))
         })?,
     )?;
 
-    // GetFriendInfo(index or name) (`0x6b4130`): eight values; an index (a numeric string too)
-    // past the list or an unlisted name answers nil, 0, UNKNOWN, UNKNOWN, nil, "", nil, nil.
+    // GetFriendInfo(index or name) (`0x6b4130`): eight values; an empty slot, a slot past the list
+    // or an unlisted name answers nil, 0, UNKNOWN, UNKNOWN, nil, "", nil, nil.
     g.set(
         "GetFriendInfo",
         lua.create_function(|lua, who: Value| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let friends = &model.social.friends;
             let friend = if let Some(n) = number_of(lua, &who) {
-                slot(n)
-                    .filter(|&i| i <= MAX_FRIENDS)
-                    .and_then(|i| friends.get(i))
+                let slot = slot(n);
+                (slot <= MAX_FRIENDS)
+                    .then(|| friend_slot(lua, slot))
+                    .flatten()
             } else if let Value::String(name) = &who {
-                friend_named(friends, &name.to_string_lossy())
-                    .and_then(|row| friends.get(row as usize - 1))
+                friend_named(lua, &name.to_string_lossy())
             } else {
                 return Err(mlua::Error::RuntimeError(
                     "Usage: GetFriendInfo(index or name)".into(),
@@ -270,45 +472,62 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Nil,
                 ]));
             };
-            let optional = |s: &Option<String>| match s {
-                Some(s) => text(s),
-                None => Ok(Value::Nil),
+            // DND outranks AFK, and an offline friend has neither.
+            let away = if friend.connected && friend.flags & friend_flag::DND != 0 {
+                global_text(lua, "CHAT_FLAG_DND")
+            } else if friend.connected && friend.flags & friend_flag::AFK != 0 {
+                global_text(lua, "CHAT_FLAG_AFK")
+            } else {
+                String::new()
             };
             Ok(MultiValue::from_vec(vec![
-                optional(&friend.name)?,
+                match &friend.name {
+                    Some(name) => text(name)?,
+                    None => Value::Nil,
+                },
                 Value::Integer(i64::from(friend.level)),
                 text(friend.class.as_deref().unwrap_or(&unknown))?,
                 text(friend.area.as_deref().unwrap_or(&unknown))?,
                 super::binding_abi::flag(friend.connected),
-                text(&friend.status)?,
-                optional(&friend.note)?,
-                super::binding_abi::flag(friend.raf),
+                text(&away)?,
+                if friend.note.is_empty() {
+                    Value::Nil
+                } else {
+                    text(&friend.note)?
+                },
+                super::binding_abi::flag(friend.flags & friend_flag::RECRUIT_A_FRIEND != 0),
             ]))
         })?,
     )?;
 
+    // GetSelectedFriend() (`0x6b44b0`): the selected guid's 1-based slot (`0x6b35e0`), 0 with none.
     g.set(
         "GetSelectedFriend",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(i64::from(model.social.selected_friend))
+            let slot = read(
+                lua,
+                |l| l.selected_slot(None),
+                |s| {
+                    (s.selected_friend != 0)
+                        .then(|| s.friends.iter().position(|f| f.guid == s.selected_friend))
+                        .flatten()
+                        .map_or(-1, |i| i as i32)
+                },
+            );
+            Ok(i64::from(slot) + 1)
         })?,
     )?;
 
-    // SetSelectedFriend(index) (`0x6b4400`): set now, since `FriendsList_Update` reads it back in
-    // the same call, and queue it for the app; an empty slot selects nobody.
+    // SetSelectedFriend(index) (`0x6b4400`): the slot's guid, or none past the list.
     g.set(
         "SetSelectedFriend",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: SetSelectedFriend(index)")?;
-            let mut model = crate::script::model_mut_of(lua);
-            let index = clamp_index(index, model.social.friends.len());
-            model.social.selected_friend = index;
-            model
-                .social_requests
-                .push(SocialRequest::SelectFriend(index));
+            let slot = slot(number_arg(lua, index, "Usage: SetSelectedFriend(index)")?);
+            write(
+                lua,
+                |l| l.select_slot(None, slot),
+                |s| s.selected_friend = s.friends.get(slot as usize).map_or(0, |f| f.guid),
+            );
             Ok(())
         })?,
     )?;
@@ -316,8 +535,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ShowFriends",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model.social_requests.push(SocialRequest::RefreshFriends);
+            request(lua, SocialRequest::RefreshFriends);
             Ok(())
         })?,
     )?;
@@ -329,15 +547,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (name, note): (Value, Value)| {
             if let Some(name) = optional_string(lua, &name) {
                 let note = optional_string(lua, &note).unwrap_or_default();
-                crate::script::model_mut_of(lua)
-                    .social_requests
-                    .push(SocialRequest::AddFriend { name, note });
+                request(lua, SocialRequest::AddFriend { name, note });
             }
             Ok(())
         })?,
     )?;
 
-    // AddOrRemoveFriend(name[, note]) (`0x6b6e10`): removes a listed friend, else adds them.
+    // AddOrRemoveFriend(name[, note]) (`0x6b7b70` -> `0x6b6e10`): a friend whose name record
+    // matches is removed, else the name is added.
     g.set(
         "AddOrRemoveFriend",
         lua.create_function(|lua, (name, note): (Value, Value)| {
@@ -345,28 +562,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             };
             let note = optional_string(lua, &note).unwrap_or_default();
-            let mut model = crate::script::model_mut_of(lua);
-            let request = match friend_named(&model.social.friends, &name) {
-                Some(row) => SocialRequest::RemoveFriend(row),
-                None => SocialRequest::AddFriend { name, note },
-            };
-            model.social_requests.push(request);
+            match friend_record_named(lua, &name) {
+                Some(guid) => request(lua, SocialRequest::DelFriend(guid)),
+                None => request(lua, SocialRequest::AddFriend { name, note }),
+            }
             Ok(())
         })?,
     )?;
 
-    // RemoveFriend(index or name) (`0x6b7bd0`): a row in the list, else nothing; an unlisted name
-    // prints `ERR_FRIEND_NOT_FOUND` locally (`0x6b6f00`).
+    // RemoveFriend(index or name) (`0x6b7bd0`): a listed slot below 100 sends its guid; a name
+    // matches the stored names, else `ERR_FRIEND_NOT_FOUND` (`0x6b6f00`).
     g.set(
         "RemoveFriend",
         lua.create_function(|lua, who: Value| {
-            let mut model = crate::script::model_mut_of(lua);
             if let Some(n) = number_of(lua, &who) {
-                let row = slot(n).filter(|&i| i < model.social.friends.len());
-                if let Some(i) = row {
-                    model
-                        .social_requests
-                        .push(SocialRequest::RemoveFriend(i as u32 + 1));
+                let slot = slot(n);
+                if let Some(f) = (slot < MAX_FRIENDS)
+                    .then(|| friend_slot(lua, slot))
+                    .flatten()
+                {
+                    request(lua, SocialRequest::DelFriend(f.guid));
                 }
                 return Ok(());
             }
@@ -375,87 +590,80 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: RemoveFriend([\"name\"] or [index])".into(),
                 ));
             };
-            match friend_named(&model.social.friends, &name.to_string_lossy()) {
-                Some(row) => model.social_requests.push(SocialRequest::RemoveFriend(row)),
-                None => {
-                    drop(model);
-                    crate::script::ui_errors::show_now(lua, "ERR_FRIEND_NOT_FOUND");
-                }
+            match friend_named(lua, &name.to_string_lossy()) {
+                Some(f) => request(lua, SocialRequest::DelFriend(f.guid)),
+                None => crate::script::ui_errors::show_now(lua, "ERR_FRIEND_NOT_FOUND"),
             }
             Ok(())
         })?,
     )?;
 
-    // SetFriendNotes(index or name, notes) (`0x6b7c90`): the note write (`0x6b5540`) stores the
-    // note (511 bytes), fires `FRIENDLIST_UPDATE` at once, then sends it; an unlisted name prints
-    // `ERR_FRIEND_NOT_FOUND`.
+    // SetFriendNotes(index or name, notes) (`0x6b7c90`): a listed slot below 100, or the friend a
+    // stored name matches (`0x6b6f70`, else `ERR_FRIEND_NOT_FOUND`), takes the note write
+    // (`0x6b5540`): the note stored (511 bytes), `FRIENDLIST_UPDATE`, then the send.
     g.set(
         "SetFriendNotes",
         lua.create_function(|lua, (who, notes): (Value, Value)| {
             const USAGE: &str = "Usage: SetFriendNotes([\"name\"] or [index], [\"notes\"])";
             let notes = string_arg(lua, notes, USAGE)?;
-            {
-                let mut model = crate::script::model_mut_of(lua);
-                let row = if let Some(n) = number_of(lua, &who) {
-                    slot(n)
-                        .filter(|&i| i < model.social.friends.len())
-                        .map(|i| i as u32 + 1)
-                } else if let Value::String(name) = &who {
-                    let row = friend_named(&model.social.friends, &name.to_string_lossy());
-                    if row.is_none() {
-                        drop(model);
-                        crate::script::ui_errors::show_now(lua, "ERR_FRIEND_NOT_FOUND");
-                        return Ok(());
-                    }
-                    row
-                } else {
-                    return Err(mlua::Error::RuntimeError(USAGE.into()));
-                };
-                let Some(row) = row else {
+            let guid = if let Some(n) = number_of(lua, &who) {
+                let slot = slot(n);
+                (slot < MAX_FRIENDS)
+                    .then(|| friend_slot(lua, slot))
+                    .flatten()
+                    .map(|f| f.guid)
+            } else if let Value::String(name) = &who {
+                let Some(f) = friend_named(lua, &name.to_string_lossy()) else {
+                    crate::script::ui_errors::show_now(lua, "ERR_FRIEND_NOT_FOUND");
                     return Ok(());
                 };
-                let note = truncate_bytes(&notes, 511).to_string();
-                model.social.friends[row as usize - 1].note =
-                    (!note.is_empty()).then(|| note.clone());
-                model
-                    .social_requests
-                    .push(SocialRequest::SetFriendNotes { row, note });
-            }
+                Some(f.guid)
+            } else {
+                return Err(mlua::Error::RuntimeError(USAGE.into()));
+            };
+            let Some(guid) = guid else {
+                return Ok(());
+            };
+            let note = truncate_bytes(&notes, 511).to_string();
+            write(
+                lua,
+                |l| l.store_friend_note(guid, &note),
+                |s| {
+                    if let Some(f) = s.friends.iter_mut().find(|f| f.guid == guid) {
+                        f.note = note.clone();
+                    }
+                },
+            );
             super::tick::fire_event_into(lua, "FRIENDLIST_UPDATE", Vec::new());
+            request(lua, SocialRequest::SendNotes { guid, note });
             Ok(())
         })?,
     )?;
 
     // ── The ignore and mute lists ──
-    // GetNumIgnores() / GetNumMutes() (`0x6b4560`, `0x6b45c0`).
-    g.set(
-        "GetNumIgnores",
-        lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(model.social.ignores.len() as i64)
-        })?,
-    )?;
-    g.set(
-        "GetNumMutes",
-        lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(model.social.mutes.len() as i64)
-        })?,
-    )?;
+    // GetNumIgnores() / GetNumMutes() (`0x6b4560`, `0x6b45c0`): the slots up to the first empty one.
+    for (verb, list) in [
+        ("GetNumIgnores", SocialList::Ignore),
+        ("GetNumMutes", SocialList::Mute),
+    ] {
+        g.set(
+            verb,
+            lua.create_function(move |lua, ()| {
+                Ok(i64::from(read(
+                    lua,
+                    |l| l.listed_count(list),
+                    |s| s.list(list).iter().take_while(|(g, _)| *g != 0).count() as u32,
+                )))
+            })?,
+        )?;
+    }
 
     g.set(
         "GetIgnoreName",
         lua.create_function(|lua, index: Value| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
             listed_name(
                 lua,
-                &model.social.ignores,
+                SocialList::Ignore,
                 index,
                 "Usage: GetIgnoreName(index)",
             )
@@ -464,17 +672,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMuteName",
         lua.create_function(|lua, index: Value| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            listed_name(lua, &model.social.mutes, index, "Usage: GetMuteName(index)")
+            listed_name(lua, SocialList::Mute, index, "Usage: GetMuteName(index)")
         })?,
     )?;
 
-    // GetMuteStatus(nameOrUnit[, channel]) (`0x4fcdf0`): 1 for a player on the ignore or mute list
-    // (`0x4fce5b`), the argument read as a cached name, else a unit token; no value, not an error,
-    // without a string (`0x4fce0d`). A voice-channel squelch also answers 1, and benilla joins no
-    // voice channel.
+    // GetMuteStatus(nameOrUnit[, channel]) (`0x4fcdf0`): 1 for a player ignored or muted
+    // (`0x6b53b0`), the argument a name record's name, else a unit token (`0x4fb580`); no value,
+    // not an error, without a string (`0x4fce0d`). A voice-channel squelch also answers 1, and
+    // benilla joins no voice channel.
     g.set(
         "GetMuteStatus",
         lua.create_function(|lua, args: MultiValue| {
@@ -482,7 +687,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some(v @ (Value::String(_) | Value::Integer(_) | Value::Number(_))) => v,
                 _ => return Ok(MultiValue::new()),
             };
-            let listed = token_verb(lua, arg, |s| [&s.ignores, &s.mutes])?;
+            let listed = token_verb(lua, arg, &[SocialList::Ignore, SocialList::Mute])?;
             Ok(MultiValue::from_vec(vec![listed]))
         })?,
     )?;
@@ -490,16 +695,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // IsIgnored / IsMuted / IsIgnoredOrMuted(token) (`0x6b6c60`, `0x6b6cf0`, `0x6b6d80`).
     g.set(
         "IsIgnored",
-        lua.create_function(|lua, token: Value| token_verb(lua, token, |s| [&s.ignores, &[]]))?,
+        lua.create_function(|lua, token: Value| token_verb(lua, token, &[SocialList::Ignore]))?,
     )?;
     g.set(
         "IsMuted",
-        lua.create_function(|lua, token: Value| token_verb(lua, token, |s| [&s.mutes, &[]]))?,
+        lua.create_function(|lua, token: Value| token_verb(lua, token, &[SocialList::Mute]))?,
     )?;
     g.set(
         "IsIgnoredOrMuted",
         lua.create_function(|lua, token: Value| {
-            token_verb(lua, token, |s| [&s.ignores, &s.mutes])
+            token_verb(lua, token, &[SocialList::Ignore, SocialList::Mute])
         })?,
     )?;
 
@@ -517,157 +722,97 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // The selection pairs (`0x6b4a00`/`0x6b48a0`, `0x6b4a40`/`0x6b4950`), as the friend pair.
     g.set(
         "GetSelectedIgnore",
-        lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(i64::from(model.social.selected_ignore))
-        })?,
+        lua.create_function(|lua, ()| Ok(selected_listed(lua, SocialList::Ignore)))?,
     )?;
     g.set(
         "SetSelectedIgnore",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: SetSelectedIgnore(index)")?;
-            let mut model = crate::script::model_mut_of(lua);
-            let index = clamp_index(index, model.social.ignores.len());
-            model.social.selected_ignore = index;
-            model
-                .social_requests
-                .push(SocialRequest::SelectIgnore(index));
-            Ok(())
+            select_listed(
+                lua,
+                SocialList::Ignore,
+                index,
+                "Usage: SetSelectedIgnore(index)",
+            )
         })?,
     )?;
     g.set(
         "GetSelectedMute",
-        lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(i64::from(model.social.selected_mute))
-        })?,
+        lua.create_function(|lua, ()| Ok(selected_listed(lua, SocialList::Mute)))?,
     )?;
     g.set(
         "SetSelectedMute",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: SetSelectedMute(index)")?;
-            let mut model = crate::script::model_mut_of(lua);
-            let index = clamp_index(index, model.social.mutes.len());
-            model.social.selected_mute = index;
-            model.social_requests.push(SocialRequest::SelectMute(index));
-            Ok(())
+            select_listed(
+                lua,
+                SocialList::Mute,
+                index,
+                "Usage: SetSelectedMute(index)",
+            )
         })?,
     )?;
 
-    // AddIgnore(name) (`0x6b5f70`): someone listed prints `ERR_IGNORE_ALREADY_S` locally, anyone
-    // else is sent. AddMute (`0x6b62c0`) is its voice twin.
+    // AddIgnore(name) (`0x6b6c00` -> `0x6b5f70`): a slot whose name record matches prints
+    // `ERR_IGNORE_ALREADY_S` with the record's bare name, anyone else is sent (255 bytes).
+    // AddMute (`0x6b62c0`, 304 bytes) is its voice twin.
     g.set(
         "AddIgnore",
-        lua.create_function(|lua, name: Value| {
-            add_listed(
-                lua,
-                name,
-                |s| &s.ignores,
-                "ERR_IGNORE_ALREADY_S",
-                SocialRequest::AddIgnore,
-            )
-        })?,
+        lua.create_function(|lua, name: Value| add_listed(lua, name, SocialList::Ignore))?,
     )?;
     g.set(
         "AddMute",
-        lua.create_function(|lua, name: Value| {
-            add_listed(
-                lua,
-                name,
-                |s| &s.mutes,
-                "ERR_VOICE_IGNORE_ALREADY_S",
-                SocialRequest::AddMute,
-            )
-        })?,
+        lua.create_function(|lua, name: Value| add_listed(lua, name, SocialList::Mute))?,
     )?;
 
-    // AddOrDelIgnore(name) (`0x6b5de0`): removes someone listed, else sends the add.
-    // AddOrDelMute (`0x6b6130`) is its voice twin.
+    // AddOrDelIgnore(name) (`0x6b5de0`): removes a slot whose name record matches, else sends the
+    // name as given. AddOrDelMute (`0x6b6130`) is its voice twin.
     g.set(
         "AddOrDelIgnore",
-        lua.create_function(|lua, name: Value| {
-            toggle_listed(
-                lua,
-                name,
-                |s| &s.ignores,
-                SocialRequest::DelIgnore,
-                SocialRequest::AddIgnore,
-            )
-        })?,
+        lua.create_function(|lua, name: Value| toggle_listed(lua, name, SocialList::Ignore))?,
     )?;
     g.set(
         "AddOrDelMute",
-        lua.create_function(|lua, name: Value| {
-            toggle_listed(
-                lua,
-                name,
-                |s| &s.mutes,
-                SocialRequest::DelMute,
-                SocialRequest::AddMute,
-            )
-        })?,
+        lua.create_function(|lua, name: Value| toggle_listed(lua, name, SocialList::Mute))?,
     )?;
 
-    // DelIgnore(name) (`0x6b7040`): someone unlisted prints `ERR_IGNORE_NOT_FOUND`. DelMute
-    // (`0x6b7120`) is its voice twin.
+    // DelIgnore(name) (`0x6b7040`): a slot whose name record matches is removed, else
+    // `ERR_IGNORE_NOT_FOUND`. DelMute (`0x6b7120`) is its voice twin.
     g.set(
         "DelIgnore",
-        lua.create_function(|lua, name: Value| {
-            del_listed(
-                lua,
-                name,
-                |s| &s.ignores,
-                "ERR_IGNORE_NOT_FOUND",
-                SocialRequest::DelIgnore,
-            )
-        })?,
+        lua.create_function(|lua, name: Value| del_listed(lua, name, SocialList::Ignore))?,
     )?;
     g.set(
         "DelMute",
-        lua.create_function(|lua, name: Value| {
-            del_listed(
-                lua,
-                name,
-                |s| &s.mutes,
-                "ERR_VOICE_IGNORE_NOT_FOUND",
-                SocialRequest::DelMute,
-            )
-        })?,
+        lua.create_function(|lua, name: Value| del_listed(lua, name, SocialList::Mute))?,
     )?;
 
     // ── /who ──
-    // GetNumWhoResults() (`0x6b33d0`) → the kept rows, then the server's full match count.
+    // GetNumWhoResults() (`0x6b33d0`): the kept rows, then the server's full match count.
     g.set(
         "GetNumWhoResults",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok((
-                model.social.who.len() as i64,
-                i64::from(model.social.who_total),
-            ))
+            let (shown, total) = read(
+                lua,
+                |l| l.who_counts(),
+                |s| (s.who.len() as u32, s.who_total),
+            );
+            Ok((i64::from(shown), i64::from(total)))
         })?,
     )?;
 
+    // GetWhoInfo(index) (`0x6b4a80`): seven values, the names resolved at the call.
     g.set(
         "GetWhoInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetWhoInfo(index)")?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let row = usize::try_from(i64::from(index) - 1)
-                .ok()
-                .and_then(|i| model.social.who.get(i));
-            // Past the list, seven values with a level of 0 (`0x6b4c40`).
+            let slot = slot(number_arg(lua, index, "Usage: GetWhoInfo(index)")?) as usize;
+            let unknown = global_text(lua, "UNKNOWN");
+            let row = read(
+                lua,
+                |l| l.who_row(slot, &unknown),
+                |s| s.who.get(slot).cloned(),
+            );
+            // Past the rows, seven values with a level of 0 (`0x6b4c40`).
             let Some(row) = row else {
                 let mut values = vec![Value::Nil; 7];
                 values[2] = Value::Integer(0);
@@ -689,34 +834,40 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // SendWho(filter) (`0x6b6b50`): `lua_isstring` or the usage error, then the parse and send.
     g.set(
         "SendWho",
         lua.create_function(|lua, filter: Value| {
-            // `lua_isstring` or the usage error (`0x6b6b5a`).
             let filter = string_arg(lua, filter, "Usage: SendWho(\"filter\")")?;
-            let mut model = crate::script::model_mut_of(lua);
-            model.social_requests.push(SocialRequest::Who(filter));
+            let tags = [
+                "WHO_TAG_NAME",
+                "WHO_TAG_GUILD",
+                "WHO_TAG_ZONE",
+                "WHO_TAG_RACE",
+                "WHO_TAG_CLASS",
+            ]
+            .map(|key| global_text(lua, key));
+            request(lua, SocialRequest::Who { filter, tags });
             Ok(())
         })?,
     )?;
 
-    // SortWho(sortType) (`0x6b4eb0`): promotes the key in the seven-slot chain, reversing it if
-    // it is already in front, sorts the list, and fires `WHO_LIST_UPDATE` synchronously
-    // (`0x6b5017`), so the list redraws before the click's sound. The app gets the same click for
-    // its own chain. Returns nothing; an argument neither string nor number raises (`0x6b4eba`).
+    // SortWho(sortType) (`0x6b4eb0`): promotes the key in the seven-slot chain, reversing it if it
+    // is already in front, sorts the rows, and fires `WHO_LIST_UPDATE` (`0x6b5017`), so the list
+    // redraws before the click's sound. Returns nothing; an argument neither string nor number
+    // raises (`0x6b4eba`).
     g.set(
         "SortWho",
         lua.create_function(|lua, sort_type: Value| {
             let sort_type = string_arg(lua, sort_type, "Usage: SortWho(\"type\")")?;
-            {
-                let mut model = crate::script::model_mut_of(lua);
-                let model: &mut crate::script::Model = &mut model;
-                model.social.who_sort.promote(&sort_type);
-                model.social.who_sort.sort(&mut model.social.who);
-                model
-                    .social_requests
-                    .push(SocialRequest::SortWho(sort_type));
-            }
+            write(
+                lua,
+                |l| l.sort_who(&sort_type),
+                |s| {
+                    s.who_sort.promote(&sort_type);
+                    s.who_sort.sort(&mut s.who);
+                },
+            );
             super::tick::fire_event_into(lua, "WHO_LIST_UPDATE", Vec::new());
             Ok(())
         })?,
@@ -728,8 +879,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetWhoToUI",
         lua.create_function(|lua, flag: Value| {
             let on = bool_or_default(Some(&flag), false);
-            let mut model = crate::script::model_mut_of(lua);
-            model.social_requests.push(SocialRequest::SetWhoToUi(on));
+            write(lua, |l| l.set_who_to_ui(on), |s| s.who_to_ui = on);
             Ok(())
         })?,
     )?;
@@ -737,85 +887,68 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `AddIgnore`/`AddMute`: a listed name prints `already` with the listed spelling, else the add
-/// queues; a non-string sends nothing.
-fn add_listed(
-    lua: &Lua,
-    name: Value,
-    list: fn(&SocialState) -> &Vec<String>,
-    already: &'static str,
-    add: fn(String) -> SocialRequest,
-) -> mlua::Result<()> {
+/// `AddIgnore`/`AddMute`: a listed name prints its `already` line with the record's bare name,
+/// else the add goes out; a non-string sends nothing.
+fn add_listed(lua: &Lua, name: Value, list: SocialList) -> mlua::Result<()> {
     let Some(name) = optional_string(lua, &name) else {
         return Ok(());
     };
-    let mut model = crate::script::model_mut_of(lua);
-    match row_named(list(&model.social), &name) {
-        Some(row) => {
-            let listed = list(&model.social)[row as usize - 1].clone();
-            {
-                drop(model);
-                crate::script::ui_errors::show_now_s(lua, already, listed);
-            }
-        }
-        None => model.social_requests.push(add(name)),
+    match listed_record_named(lua, list, &name) {
+        Some((_, bare)) => crate::script::ui_errors::show_now_s(
+            lua,
+            match list {
+                SocialList::Ignore => "ERR_IGNORE_ALREADY_S",
+                SocialList::Mute => "ERR_VOICE_IGNORE_ALREADY_S",
+            },
+            bare,
+        ),
+        // The copies into 256 and 305 bytes before the send (`0x6b5f70`, `0x6b62c0`).
+        None => request(
+            lua,
+            match list {
+                SocialList::Ignore => SocialRequest::AddIgnore(truncate_bytes(&name, 255).into()),
+                SocialList::Mute => SocialRequest::AddMute(truncate_bytes(&name, 304).into()),
+            },
+        ),
     }
     Ok(())
 }
 
-/// `AddOrDelIgnore`/`AddOrDelMute`: the remove for a listed name, else the add.
-fn toggle_listed(
-    lua: &Lua,
-    name: Value,
-    list: fn(&SocialState) -> &Vec<String>,
-    del: fn(u32) -> SocialRequest,
-    add: fn(String) -> SocialRequest,
-) -> mlua::Result<()> {
+/// `AddOrDelIgnore`/`AddOrDelMute`: the remove for a listed name, else the add, uncut.
+fn toggle_listed(lua: &Lua, name: Value, list: SocialList) -> mlua::Result<()> {
     let Some(name) = optional_string(lua, &name) else {
         return Ok(());
     };
-    let mut model = crate::script::model_mut_of(lua);
-    let request = match row_named(list(&model.social), &name) {
-        Some(row) => del(row),
-        None => add(name),
+    let call = match (listed_record_named(lua, list, &name), list) {
+        (Some((guid, _)), SocialList::Ignore) => SocialRequest::DelIgnore(guid),
+        (Some((guid, _)), SocialList::Mute) => SocialRequest::DelMute(guid),
+        (None, SocialList::Ignore) => SocialRequest::AddIgnore(name),
+        (None, SocialList::Mute) => SocialRequest::AddMute(name),
     };
-    model.social_requests.push(request);
+    request(lua, call);
     Ok(())
 }
 
-/// `DelIgnore`/`DelMute`: the remove for a listed name, else `missing` prints.
-fn del_listed(
-    lua: &Lua,
-    name: Value,
-    list: fn(&SocialState) -> &Vec<String>,
-    missing: &'static str,
-    del: fn(u32) -> SocialRequest,
-) -> mlua::Result<()> {
+/// `DelIgnore`/`DelMute`: the remove for a listed name, else the not-found line.
+fn del_listed(lua: &Lua, name: Value, list: SocialList) -> mlua::Result<()> {
     let Some(name) = optional_string(lua, &name) else {
         return Ok(());
     };
-    let mut model = crate::script::model_mut_of(lua);
-    match row_named(list(&model.social), &name) {
-        Some(row) => model.social_requests.push(del(row)),
-        None => {
-            drop(model);
-            crate::script::ui_errors::show_now(lua, missing);
+    match (listed_record_named(lua, list, &name), list) {
+        (Some((guid, _)), SocialList::Ignore) => request(lua, SocialRequest::DelIgnore(guid)),
+        (Some((guid, _)), SocialList::Mute) => request(lua, SocialRequest::DelMute(guid)),
+        (None, SocialList::Ignore) => {
+            crate::script::ui_errors::show_now(lua, "ERR_IGNORE_NOT_FOUND")
+        }
+        (None, SocialList::Mute) => {
+            crate::script::ui_errors::show_now(lua, "ERR_VOICE_IGNORE_NOT_FOUND")
         }
     }
     Ok(())
-}
-
-/// A selection index in `1..=len`, else 0, nothing selected.
-fn clamp_index(index: i32, len: usize) -> u32 {
-    if index >= 1 && index as usize <= len {
-        index as u32
-    } else {
-        0
-    }
 }
 
 /// A string copy into a buffer of `max + 1`: at most `max` bytes, cut on a character boundary.
-fn truncate_bytes(s: &str, max: usize) -> &str {
+pub fn truncate_bytes(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
     }
@@ -827,510 +960,4 @@ fn truncate_bytes(s: &str, max: usize) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{FriendInfo, SocialRequest, SocialState, WhoInfo};
-    use crate::script::UiScript;
-
-    fn who(name: &str, level: u32, zone: &str) -> WhoInfo {
-        WhoInfo {
-            name: name.to_string(),
-            level,
-            race: "Human".to_string(),
-            class: "Warrior".to_string(),
-            zone: zone.to_string(),
-            class_file: Some("WARRIOR".to_string()),
-            ..Default::default()
-        }
-    }
-
-    /// Two `/who` hits and a `WHO_LIST_UPDATE` handler that records the order it sees.
-    fn seated() -> UiScript {
-        let mut s = UiScript::new().unwrap();
-        s.run(
-            r#"
-            fired = 0
-            order = ""
-            local f = CreateFrame("Frame", "WhoWatcher")
-            f:RegisterEvent("WHO_LIST_UPDATE")
-            f:SetScript("OnEvent", function()
-                fired = fired + 1
-                order = ""
-                for i = 1, GetNumWhoResults() do
-                    order = order .. GetWhoInfo(i) .. ","
-                end
-            end)
-            "#,
-        )
-        .unwrap();
-        s.set_social(SocialState {
-            who: vec![
-                who("Galas", 60, "Elwynn Forest"),
-                who("Erdrin", 12, "Elwynn Forest"),
-            ],
-            who_total: 2,
-            ..Default::default()
-        });
-        s
-    }
-
-    fn friend(name: &str, level: u32, connected: bool) -> FriendInfo {
-        FriendInfo {
-            name: Some(name.to_string()),
-            level,
-            class: Some("Priest".to_string()),
-            area: Some("Dalaran".to_string()),
-            connected,
-            ..Default::default()
-        }
-    }
-
-    /// Two friends, one ignore and one mute, with `UNKNOWN` resolvable as the shipped string.
-    fn contacts() -> UiScript {
-        let mut s = UiScript::new().unwrap();
-        s.run(r#"UNKNOWN = "Unknown""#).unwrap();
-        s.set_social(SocialState {
-            friends: vec![
-                FriendInfo {
-                    status: "<AFK>".into(),
-                    note: Some("healer".into()),
-                    raf: true,
-                    ..friend("Galas", 80, true)
-                },
-                FriendInfo {
-                    class: None,
-                    area: None,
-                    ..friend("Erdrin", 0, false)
-                },
-            ],
-            ignores: vec!["Spammer".into()],
-            mutes: vec!["Loud".into()],
-            ..Default::default()
-        });
-        s
-    }
-
-    /// Eight values (`0x6b4130`); class and zone with no row read `UNKNOWN`, an empty note nil.
-    #[test]
-    fn get_friend_info_answers_eight_values_by_index_or_name() {
-        let s = contacts();
-        assert_eq!(s.arity("GetFriendInfo(1)").unwrap(), 8);
-        assert_eq!(
-            s.eval::<(String, i64, String, String, i64, String, String, i64)>(
-                "return GetFriendInfo(1)"
-            )
-            .unwrap(),
-            (
-                "Galas".into(),
-                80,
-                "Priest".into(),
-                "Dalaran".into(),
-                1,
-                "<AFK>".into(),
-                "healer".into(),
-                1
-            )
-        );
-        assert!(s
-            .eval::<bool>(
-                "local n, l, c, a, on, st, note, raf = GetFriendInfo('erdrin') \
-                 return n == 'Erdrin' and l == 0 and c == 'Unknown' and a == 'Unknown' \
-                 and on == nil and st == '' and note == nil and raf == nil"
-            )
-            .unwrap());
-        assert_eq!(
-            s.eval::<String>("return (GetFriendInfo('2'))").unwrap(),
-            "Erdrin",
-            "a numeric string is an index"
-        );
-        for miss in ["0", "3", "-1", "'Nobody'"] {
-            assert!(
-                s.eval::<bool>(&format!(
-                    "local n, l, c, a, on, st, note, raf = GetFriendInfo({miss}) \
-                     return select('#', GetFriendInfo({miss})) == 8 and n == nil and l == 0 \
-                     and c == 'Unknown' and a == 'Unknown' and on == nil and st == '' \
-                     and note == nil and raf == nil"
-                ))
-                .unwrap(),
-                "{miss}"
-            );
-        }
-        let err = s.run("GetFriendInfo()").unwrap_err().to_string();
-        assert!(err.contains("Usage: GetFriendInfo(index or name)"), "{err}");
-    }
-
-    #[test]
-    fn get_num_friends_counts_the_online_ones_too() {
-        let s = contacts();
-        assert_eq!(
-            s.eval::<(i64, i64)>("return GetNumFriends()").unwrap(),
-            (2, 1)
-        );
-    }
-
-    /// `RemoveFriend` (`0x6b7bd0`): a row or a listed name queues the row; an unlisted name prints
-    /// `ERR_FRIEND_NOT_FOUND`; a row past the list does nothing.
-    #[test]
-    fn remove_friend_takes_a_row_or_a_name() {
-        let mut s = contacts();
-        s.run("RemoveFriend(2) RemoveFriend('GALAS') RemoveFriend(3) RemoveFriend('Nobody')")
-            .unwrap();
-        assert_eq!(
-            s.take_social_requests(),
-            vec![
-                SocialRequest::RemoveFriend(2),
-                SocialRequest::RemoveFriend(1)
-            ]
-        );
-        assert_eq!(s.take_shown(), vec!["ERR_FRIEND_NOT_FOUND"]);
-        let err = s.run("RemoveFriend()").unwrap_err().to_string();
-        assert!(
-            err.contains(r#"Usage: RemoveFriend(["name"] or [index])"#),
-            "{err}"
-        );
-    }
-
-    /// `AddFriend` sends even a blank name with its note; `AddOrRemoveFriend` removes a listed one.
-    #[test]
-    fn add_friend_carries_the_note_and_add_or_remove_toggles() {
-        let mut s = contacts();
-        s.run("AddFriend('Bruk', 'tank') AddFriend('') AddFriend(nil) AddOrRemoveFriend('galas') AddOrRemoveFriend('Bruk', 'dps')")
-            .unwrap();
-        assert_eq!(
-            s.take_social_requests(),
-            vec![
-                SocialRequest::AddFriend {
-                    name: "Bruk".into(),
-                    note: "tank".into()
-                },
-                SocialRequest::AddFriend {
-                    name: String::new(),
-                    note: String::new()
-                },
-                SocialRequest::RemoveFriend(1),
-                SocialRequest::AddFriend {
-                    name: "Bruk".into(),
-                    note: "dps".into()
-                },
-            ]
-        );
-    }
-
-    /// The note write (`0x6b5540`) stores the note and fires `FRIENDLIST_UPDATE` before it returns.
-    #[test]
-    fn set_friend_notes_stores_announces_and_queues() {
-        let mut s = contacts();
-        s.run(
-            r#"
-            seen = nil
-            local f = CreateFrame("Frame")
-            f:RegisterEvent("FRIENDLIST_UPDATE")
-            f:SetScript("OnEvent", function() seen = select(7, GetFriendInfo(2)) end)
-            SetFriendNotes(2, "met in Dalaran")
-            "#,
-        )
-        .unwrap();
-        assert_eq!(s.eval::<String>("return seen").unwrap(), "met in Dalaran");
-        assert_eq!(
-            s.take_social_requests(),
-            vec![SocialRequest::SetFriendNotes {
-                row: 2,
-                note: "met in Dalaran".into()
-            }]
-        );
-        // An empty note reads nil; an unlisted name prints the not-found line.
-        s.run("SetFriendNotes('Galas', '') SetFriendNotes('Nobody', 'x')")
-            .unwrap();
-        assert!(s
-            .eval::<bool>("return select(7, GetFriendInfo(1)) == nil")
-            .unwrap());
-        assert_eq!(s.take_shown(), vec!["ERR_FRIEND_NOT_FOUND"]);
-        let err = s.run("SetFriendNotes(1)").unwrap_err().to_string();
-        assert!(err.contains("Usage: SetFriendNotes"), "{err}");
-    }
-
-    /// `GetIgnoreName` answers `UNKNOWN` past the list (`0x6b4620`); `AddIgnore` of someone listed
-    /// prints `ERR_IGNORE_ALREADY_S` (`0x6b5f70`); `DelIgnore` of someone unlisted prints
-    /// `ERR_IGNORE_NOT_FOUND`; the mute verbs mirror them.
-    #[test]
-    fn the_ignore_and_mute_verbs_check_the_list_first() {
-        let mut s = contacts();
-        assert_eq!(
-            s.eval::<(String, String)>("return GetIgnoreName(1), GetIgnoreName(2)")
-                .unwrap(),
-            ("Spammer".into(), "Unknown".into())
-        );
-        assert_eq!(s.eval::<String>("return GetMuteName(1)").unwrap(), "Loud");
-        assert_eq!(
-            s.eval::<(i64, i64)>("return GetNumIgnores(), GetNumMutes()")
-                .unwrap(),
-            (1, 1)
-        );
-
-        s.run(
-            "AddIgnore('spammer') AddIgnore('Bruk') DelIgnore('Bruk') DelIgnore('Spammer') \
-             AddOrDelIgnore('SPAMMER') AddOrDelIgnore('Bruk') AddMute('Loud') DelMute('Bruk') \
-             AddOrDelMute('loud')",
-        )
-        .unwrap();
-        assert_eq!(
-            s.take_social_requests(),
-            vec![
-                SocialRequest::AddIgnore("Bruk".into()),
-                SocialRequest::DelIgnore(1),
-                SocialRequest::DelIgnore(1),
-                SocialRequest::AddIgnore("Bruk".into()),
-                SocialRequest::DelMute(1),
-            ]
-        );
-        assert_eq!(
-            s.take_shown(),
-            vec!["ERR_IGNORE_NOT_FOUND", "ERR_VOICE_IGNORE_NOT_FOUND"]
-        );
-        assert_eq!(
-            s.take_shown_s(),
-            vec![
-                ("ERR_IGNORE_ALREADY_S", "Spammer".to_string()),
-                ("ERR_VOICE_IGNORE_ALREADY_S", "Loud".to_string())
-            ]
-        );
-        let err = s.run("GetIgnoreName()").unwrap_err().to_string();
-        assert!(err.contains("Usage: GetIgnoreName(index)"), "{err}");
-    }
-
-    /// The `Is*` trio reads a name or a unit token and always answers one value.
-    #[test]
-    fn is_ignored_and_is_muted_read_a_name_or_a_token() {
-        let mut s = contacts();
-        s.set_unit(
-            "party1",
-            Some(crate::script::UnitState {
-                exists: true,
-                name: Some("Loud".into()),
-                ..Default::default()
-            }),
-        );
-        let ask =
-            |s: &UiScript, call: &str| s.eval::<Option<i64>>(&format!("return {call}")).unwrap();
-        assert_eq!(ask(&s, "IsIgnored('spammer')"), Some(1));
-        assert_eq!(ask(&s, "IsIgnored('party1')"), None);
-        assert_eq!(ask(&s, "IsMuted('party1')"), Some(1));
-        assert_eq!(ask(&s, "IsIgnoredOrMuted('party1')"), Some(1));
-        assert_eq!(ask(&s, "IsIgnoredOrMuted('Spammer')"), Some(1));
-        assert_eq!(ask(&s, "IsIgnoredOrMuted('Galas')"), None);
-        assert_eq!(s.arity("IsIgnored()").unwrap(), 1);
-    }
-
-    #[test]
-    fn the_selection_setters_raise_without_a_number_and_clamp() {
-        let mut s = contacts();
-        s.run("SetSelectedFriend(2) SetSelectedIgnore(5) SetSelectedMute('1')")
-            .unwrap();
-        assert_eq!(
-            s.eval::<(i64, i64, i64)>(
-                "return GetSelectedFriend(), GetSelectedIgnore(), GetSelectedMute()"
-            )
-            .unwrap(),
-            (2, 0, 1)
-        );
-        assert_eq!(
-            s.take_social_requests(),
-            vec![
-                SocialRequest::SelectFriend(2),
-                SocialRequest::SelectIgnore(0),
-                SocialRequest::SelectMute(1)
-            ]
-        );
-        for verb in ["SetSelectedFriend", "SetSelectedIgnore", "SetSelectedMute"] {
-            let err = s.run(&format!("{verb}()")).unwrap_err().to_string();
-            assert!(err.contains(&format!("Usage: {verb}(index)")), "{err}");
-        }
-    }
-
-    /// `GetMuteStatus` (`0x4fcdf0`): 1 for an ignored player named directly or through a unit
-    /// token, nil for anyone else, and no value at all without a string.
-    #[test]
-    fn get_mute_status_answers_the_ignore_list_by_name_or_token() {
-        let mut s = UiScript::new().unwrap();
-        s.set_social(SocialState {
-            ignores: vec!["Galas".to_string()],
-            ..Default::default()
-        });
-        s.set_unit(
-            "party1",
-            Some(crate::script::UnitState {
-                exists: true,
-                name: Some("Galas".into()),
-                ..Default::default()
-            }),
-        );
-        let muted = |s: &mut UiScript, arg: &str| {
-            s.eval::<Option<i64>>(&format!("return GetMuteStatus({arg}, 'raid')"))
-                .unwrap()
-        };
-        assert_eq!(muted(&mut s, "'galas'"), Some(1), "a name, any case");
-        assert_eq!(muted(&mut s, "'party1'"), Some(1), "a token's name");
-        assert_eq!(muted(&mut s, "'Erdrin'"), None);
-        assert_eq!(
-            s.eval::<i64>("return select('#', GetMuteStatus())")
-                .unwrap(),
-            0
-        );
-        // `UnitIsTalking` (`0x7df0b0`): nobody speaks with no voice channel joined.
-        assert_eq!(
-            s.eval::<(i64, i64)>(
-                "return select('#', UnitIsTalking('Galas')), select('#', UnitIsTalking())"
-            )
-            .unwrap(),
-            (1, 0)
-        );
-        assert!(s
-            .eval::<bool>("return UnitIsTalking('party1') == nil")
-            .unwrap());
-    }
-
-    /// A queued event would leave `order` one click stale.
-    #[test]
-    fn sort_who_sorts_in_place_and_fires_the_event_synchronously() {
-        let mut s = seated();
-        assert_eq!(s.eval::<i64>("return fired").unwrap(), 0);
-
-        s.run(r#"SortWho("name")"#).unwrap();
-        assert_eq!(s.eval::<i64>("return fired").unwrap(), 1);
-        assert_eq!(
-            s.eval::<String>("return order").unwrap(),
-            "Erdrin,Galas,",
-            "the handler must already see the sorted list"
-        );
-        assert_eq!(
-            s.take_social_requests(),
-            vec![SocialRequest::SortWho("name".into())],
-            "and the app hears the same click, so its copy of the chain follows"
-        );
-        // Returns nothing (`0x6b5020`, `xor eax,eax`).
-        assert_eq!(s.arity(r#"SortWho("name")"#).unwrap(), 0);
-        assert!(s.errors().is_empty(), "{:?}", s.errors());
-    }
-
-    #[test]
-    fn a_repeated_header_click_reverses_and_the_direction_is_remembered() {
-        let s = seated();
-        s.run(r#"SortWho("name")"#).unwrap();
-        assert_eq!(s.eval::<String>("return order").unwrap(), "Erdrin,Galas,");
-
-        s.run(r#"SortWho("name")"#).unwrap();
-        assert_eq!(
-            s.eval::<String>("return order").unwrap(),
-            "Galas,Erdrin,",
-            "the second click on the same key reverses it"
-        );
-
-        // Level ascending puts Erdrin (12) first; name is still descending behind it.
-        s.run(r#"SortWho("level")"#).unwrap();
-        assert_eq!(s.eval::<String>("return order").unwrap(), "Erdrin,Galas,");
-
-        // Back to name, promoted from slot 1: it keeps its descending direction.
-        s.run(r#"SortWho("name")"#).unwrap();
-        assert_eq!(
-            s.eval::<String>("return order").unwrap(),
-            "Galas,Erdrin,",
-            "a key promoted from behind keeps the direction it was left in"
-        );
-        assert_eq!(
-            s.eval::<i64>("return fired").unwrap(),
-            4,
-            "one fire per click"
-        );
-    }
-
-    /// A number is stringified and falls to the name key; anything else raises with the usage
-    /// string (`0xa31114`), which 12340 spells right.
-    #[test]
-    fn sort_who_takes_the_reference_argument_abi() {
-        let mut s = seated();
-        s.run("SortWho(5)").unwrap();
-        assert_eq!(
-            s.eval::<String>("return order").unwrap(),
-            "Erdrin,Galas,",
-            "an unrecognised key is the name key"
-        );
-        let _ = s.take_social_requests();
-
-        let err = s.run("SortWho({})").unwrap_err().to_string();
-        assert!(err.contains(r#"Usage: SortWho("type")"#), "{err}");
-        assert_eq!(
-            s.eval::<i64>("return fired").unwrap(),
-            1,
-            "a raised call sorts nothing and fires nothing"
-        );
-    }
-
-    /// Seven values a row, the class file name last; past the list, nil but a level of 0.
-    #[test]
-    fn get_who_info_answers_seven_values() {
-        let s = seated();
-        assert_eq!(s.arity("GetWhoInfo(1)").unwrap(), 7);
-        assert_eq!(
-            s.eval::<(String, String, i64, String, String, String, String)>("return GetWhoInfo(1)")
-                .unwrap(),
-            (
-                "Galas".into(),
-                String::new(),
-                60,
-                "Human".into(),
-                "Warrior".into(),
-                "Elwynn Forest".into(),
-                "WARRIOR".into()
-            )
-        );
-        for index in ["0", "3", "-1"] {
-            assert!(
-                s.eval::<bool>(&format!(
-                    "local n, g, l, r, c, z, f = GetWhoInfo({index}) \
-                     return select('#', GetWhoInfo({index})) == 7 and n == nil and g == nil \
-                     and l == 0 and r == nil and c == nil and z == nil and f == nil"
-                ))
-                .unwrap(),
-                "{index}"
-            );
-        }
-        assert_eq!(
-            s.eval::<String>("return (GetWhoInfo('2.5'))").unwrap(),
-            "Erdrin",
-            "a numeric string truncates"
-        );
-        let err = s.run("GetWhoInfo({})").unwrap_err().to_string();
-        assert!(err.contains("Usage: GetWhoInfo(index)"), "{err}");
-    }
-
-    #[test]
-    fn send_who_takes_a_string_or_number_and_raises_on_anything_else() {
-        let mut s = UiScript::new().unwrap();
-        s.run("SendWho('n-Galas') SendWho(80)").unwrap();
-        assert_eq!(
-            s.take_social_requests(),
-            vec![
-                SocialRequest::Who("n-Galas".into()),
-                SocialRequest::Who("80".into())
-            ]
-        );
-        let err = s.run("SendWho()").unwrap_err().to_string();
-        assert!(err.contains(r#"Usage: SendWho("filter")"#), "{err}");
-        assert!(s.take_social_requests().is_empty());
-    }
-
-    #[test]
-    fn set_who_to_ui_reads_its_flag_as_get_bool_or_default() {
-        let mut s = UiScript::new().unwrap();
-        s.run(
-            "SetWhoToUI(1) SetWhoToUI(0) SetWhoToUI(0.5) SetWhoToUI('0') SetWhoToUI(true) \
-             SetWhoToUI()",
-        )
-        .unwrap();
-        assert_eq!(
-            s.take_social_requests(),
-            [true, false, false, false, true, false]
-                .map(SocialRequest::SetWhoToUi)
-                .to_vec()
-        );
-    }
-}
+mod tests;

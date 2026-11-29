@@ -453,7 +453,6 @@ pub(crate) struct MailLookups<'w, 's> {
     names: Res<'w, NameCache>,
     go_templates: Res<'w, crate::go_templates::GameObjectTemplates>,
     houses: Option<Res<'w, crate::ui_auction::AuctionHouses>>,
-    social: ResMut<'w, crate::ui_social::SocialState>,
     props: Option<Res<'w, crate::items::RandomProperties>>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
     states: Res<'w, crate::world_state::WorldStates>,
@@ -555,6 +554,7 @@ impl MailLookups<'_, '_> {
         macros: &crate::npc_text::MacroContext,
         get_text: &dyn Fn(&str) -> Option<String>,
         military: bool,
+        social: Option<&crate::ui_social::SocialState>,
     ) -> MailInboxRow {
         let e = &row.entry;
         let sender_guid = row.sender_guid();
@@ -711,7 +711,7 @@ impl MailLookups<'_, '_> {
             && e.flags & mail_flags::RETURNED == 0
             && !is_gm
             && Some(e.sender_guid) != me
-            && !self.social.is_friend(e.sender_guid);
+            && !social.is_some_and(|s| s.is_friend(e.sender_guid));
 
         MailInboxRow {
             message_id: e.message_id,
@@ -937,6 +937,7 @@ impl MailLive<'_, '_> {
         get_text: &dyn Fn(&str) -> Option<String>,
         military: bool,
         waits: Option<&mut RecordWaits>,
+        social: Option<&crate::ui_social::SocialState>,
     ) -> Option<MailInboxRow> {
         let (resolved, misses) = {
             let row = self.mail.rows.get(index)?;
@@ -951,7 +952,9 @@ impl MailLive<'_, '_> {
                 states: &self.look.states,
                 achievement: None,
             };
-            let resolved = self.look.resolve_row(row, &macros, get_text, military);
+            let resolved = self
+                .look
+                .resolve_row(row, &macros, get_text, military, social);
             let misses = self.look.read_misses(row, read, &resolved, get_text);
             (resolved, misses)
         };
@@ -1132,18 +1135,25 @@ impl MailLive<'_, '_> {
     /// The complaint about the sender of `message_id` (`0x56faf0`): nothing with the complaint
     /// system off; a sender already complained about is told back for its line (`0x56fb60`);
     /// else they join the list (`0x56fbb4`) and the report goes out (`0x56fc0f`).
-    pub(crate) fn complain(&mut self, message_id: u32) -> MailComplaint {
-        if self.look.social.complaint_status() == 0 {
+    pub(crate) fn complain(
+        &mut self,
+        message_id: u32,
+        social: Option<&mut crate::ui_social::SocialState>,
+    ) -> MailComplaint {
+        let Some(social) = social else {
+            return MailComplaint::Refused;
+        };
+        if social.complaint_status() == 0 {
             return MailComplaint::Refused;
         }
         let Some(index) = self.mail.index_of(message_id) else {
             return MailComplaint::Refused;
         };
         let sender = self.mail.rows[index].entry.sender_guid;
-        if self.look.social.is_complained(sender) {
+        if social.is_complained(sender) {
             return MailComplaint::Again;
         }
-        self.look.social.add_complained(sender);
+        social.add_complained(sender);
         let _ = self.look.commands.0.send(ClientCommand::ComplainMail {
             sender,
             mail_id: message_id,

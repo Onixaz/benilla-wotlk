@@ -270,8 +270,12 @@ fn on_notice(In(ev): In<SessionEvent>, world: &mut World) {
         crate::ui_script::live::with_live_world(world, |s| s.fire_event(event, args));
     };
     match notice {
-        // `0x526642`: no refer-a-friend link is kept to clear, so only the event remains.
-        WorldNotice::ReferAFriendExpired { .. } => {
+        // `SMSG_REFER_A_FRIEND_EXPIRED`: the friend slot's link cleared (`0x526636` -> `0x6b3f90`), then the event
+        // (`0x526642`). The party and raid records' links (`0x52660f`, `0x52661c`) are not kept.
+        WorldNotice::ReferAFriendExpired { friend } => {
+            if let Some(mut social) = world.get_resource_mut::<crate::ui_social::SocialState>() {
+                social.clear_recruit_a_friend(friend);
+            }
             return fire(world, "FRIENDLIST_UPDATE", Vec::new());
         }
         // `0x526eca`: the byte as `%b`.

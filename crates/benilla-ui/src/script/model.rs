@@ -351,10 +351,8 @@ pub(crate) struct Model {
     pub(crate) instance_lock_responses: Vec<bool>,
     /// The `Map.dbc` ids whose `Flags` hold `0x100`, the dynamic-difficulty maps.
     pub(crate) dynamic_difficulty_maps: Vec<i32>,
-    /// Friends, ignores and the last `/who`, display-resolved as the reference resolves them.
-    pub(crate) social: social::SocialState,
-    /// Social calls (`AddFriend`, `RemoveFriend`, `SendWho`, …) queued.
-    pub(crate) social_requests: Vec<social::SocialRequest>,
+    /// A test's friends, ignores and last `/who`, read where no view is lent.
+    pub(crate) fixture_social: social::SocialState,
     /// Guild roster, ranks, MOTD and info, sorted and filtered by the app, which holds the toggles.
     pub(crate) guild: guild::GuildState,
     /// The rank editor's unsaved edits, apart from `guild` so a push cannot discard them.
@@ -1634,8 +1632,7 @@ impl Model {
             instance_lock: Default::default(),
             instance_lock_responses: Vec::new(),
             dynamic_difficulty_maps: Vec::new(),
-            social: social::SocialState::default(),
-            social_requests: Vec::new(),
+            fixture_social: social::SocialState::default(),
             guild: guild::GuildState::default(),
             guild_control: guild::GuildRankEdit::default(),
             guild_requests: Vec::new(),

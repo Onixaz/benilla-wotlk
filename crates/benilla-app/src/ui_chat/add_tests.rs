@@ -900,8 +900,15 @@ fn a_composed_channel_line_is_recorded_under_its_line_id() {
                 ..Default::default()
             }),
         );
-        s.set_complaint_status(1);
+        s.set_social(benilla_ui::script::SocialState {
+            complaint_status: 1,
+            ..Default::default()
+        });
     }
+    // The complaint system on, where the gate reads it with the `World` lent.
+    let mut social = crate::ui_social::SocialState::default();
+    social.set_complaint_status_for_test(1);
+    world.insert_resource(social);
     enter_world(&mut world);
     add(
         &mut world,

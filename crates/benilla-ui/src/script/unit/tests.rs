@@ -2758,7 +2758,11 @@ fn is_refer_a_friend_linked_reads_a_held_player_s_dynamic_flag() {
     let friend = |raf| crate::script::SocialState {
         friends: vec![crate::script::FriendInfo {
             guid: 2,
-            raf,
+            flags: if raf {
+                crate::script::friend_flag::RECRUIT_A_FRIEND
+            } else {
+                0
+            },
             ..Default::default()
         }],
         ..Default::default()
