@@ -87,6 +87,7 @@ fn open(state: AuctionState) -> UiScript {
         race: Some(("Dwarf".into(), "Dwarf".into())),
         class: Some(("Warrior".into(), "WARRIOR".into())),
         sex: 2,
+        faction_group: Some(("Alliance".into(), "Alliance".into())),
     });
     s.set_auction_item_classes(tree());
     s.set_money(500_000);
