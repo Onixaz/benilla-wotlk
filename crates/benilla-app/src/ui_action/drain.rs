@@ -405,8 +405,8 @@ pub(crate) fn use_action(
                 // No quest guard: the bar tests only `InventoryType`, unlike the bag click
                 // (which starts the quest), so a quest-starter equips.
                 debug!("ui_action: item action {action} auto-equip (wire {bag_index}/{slot0})");
-                // The shared auto-equip sender, so a BoE asks before binding, as from a bag.
-                crate::ui_items::send_auto_equip(
+                // The bag's auto-equip (`0x6dfee0`), so a BoE asks before binding, as from a bag.
+                crate::ui_items::auto_equip_item(
                     script,
                     gate,
                     &ladder.objects,

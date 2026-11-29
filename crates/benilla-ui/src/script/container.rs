@@ -353,6 +353,35 @@ impl super::UiScript {
         drain_field!(self, container_destroys)
     }
 
+    /// The item setter a bag item's auto-equip runs first (`0x6dfee0` -> `0x520770`): what was held
+    /// clears with its item unlocked, then the slot's item is held, unlocked, with no sound. An
+    /// empty slot only clears. Run with the item store lent: the clear unlocks through it.
+    pub fn hold_bag_item(&mut self, bag: i64, slot: u32) {
+        let mut model = self.model_mut();
+        let Some(s) = index_slot(&model, bag, slot).filter(|s| s.item_id != 0) else {
+            cursor::clear_cursor(&mut model);
+            return;
+        };
+        let item = CursorItem {
+            bag,
+            slot,
+            item_id: s.item_id,
+            texture: s.texture.clone(),
+            link: s.link.clone(),
+            quality: s.quality,
+            count: None,
+            bar_placeable: s.bar_placeable,
+            equip_slots: s.equip_slots.clone(),
+        };
+        cursor::set_cursor(&mut model, CursorPayload::Item(item));
+    }
+
+    /// The auto-equip's clear once its send is out (`0x6dfebd`): the cursor empties and its item
+    /// stays locked until the answer.
+    pub fn clear_cursor_after_equip(&mut self) {
+        cursor::clear_cursor_with(&mut self.model_mut(), false, true);
+    }
+
     /// Arm a gift wrap with the paper at `(bag, slot)`, as the reference does: the paper locks, the
     /// cursor takes mode 2 (the cast art), and nothing is sent. The next left-click on a container
     /// slot completes it.
