@@ -448,8 +448,6 @@ impl LiveState for LiveView<'_, '_> {
         self.control.as_ref().is_none_or(|c| c.0)
     }
 
-    /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and
-    /// no immediate clear ending it (`0x6e2b00`).
     fn game_time(&self) -> Option<(u32, u32)> {
         self.minimap.game_time()
     }
@@ -460,6 +458,10 @@ impl LiveState for LiveView<'_, '_> {
 
     fn minimap_inside(&self) -> bool {
         self.minimap.inside()
+    }
+
+    fn minimap_has_mask(&self) -> bool {
+        self.minimap.has_mask()
     }
 
     fn player_world_xy(&self) -> Option<(f32, f32)> {
@@ -484,6 +486,8 @@ impl LiveState for LiveView<'_, '_> {
         self.minimap.set_mask(path)
     }
 
+    /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and
+    /// no immediate clear ending it (`0x6e2b00`).
     fn far_sight(&self) -> bool {
         let Some(index) = self.index.as_ref() else {
             return false;
