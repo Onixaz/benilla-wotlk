@@ -737,6 +737,12 @@ pub(super) fn drive_blip_tooltip(
             })
         }
     };
+    // `WOW_MM_BLIP_PROBE`: each show and hide the track update makes, timestamped by the log.
+    static TRACK_PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACK_PROBE.get_or_init(|| std::env::var_os("WOW_MM_BLIP_PROBE").is_some()) && show != *last
+    {
+        info!("minimap track update: {show:?} (cursor {cursor:?})");
+    }
     match (&show, &*last) {
         // Same blips: the cursor mode's layer update keeps the plate on the pointer.
         (Some(t), Some(lt)) if t == lt => {}
