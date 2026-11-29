@@ -2221,6 +2221,7 @@ fn the_player_record_outlives_every_snapshot() {
         race: Some(("Night Elf".into(), "NightElf".into())),
         class: Some(("Priest".into(), "PRIEST".into())),
         sex: 2,
+        faction_group: Some(("Alliance".into(), "Allianz".into())),
     });
     assert_eq!(
         s.eval::<String>(r#"return UnitName("player")"#).unwrap(),
@@ -2228,8 +2229,15 @@ fn the_player_record_outlives_every_snapshot() {
         "the buffer answers with no player snapshot at all — the reference runs addon OnUpdate \
          for many frames with no local player object and this verb still answers"
     );
+    assert_eq!(
+        s.eval::<(String, String)>(r#"return UnitFactionGroup("player")"#)
+            .unwrap(),
+        ("Alliance".into(), "Allianz".into()),
+        "UnitFactionGroup(\"player\") (0x60d0a0) reads the record's race before any object exists"
+    );
 
-    // The descriptor has landed, but the name cache missed our own guid.
+    // The descriptor has landed, but the name cache missed our own guid and GM template 35 has
+    // no faction group.
     let nameless = UnitState {
         exists: true,
         has_object: true,
@@ -2246,7 +2254,13 @@ fn the_player_record_outlives_every_snapshot() {
     assert_eq!(
         s.eval::<String>(r#"return UnitRace("player")"#).unwrap(),
         "Night Elf",
-        "the same holds for the other three fields of the record"
+        "the same holds for the other fields of the record"
+    );
+    assert_eq!(
+        s.eval::<(String, String)>(r#"return UnitFactionGroup("player")"#)
+            .unwrap(),
+        ("Alliance".into(), "Allianz".into()),
+        "a snapshot without a faction group (e.g. GM template 35) must not blank the record"
     );
     assert_eq!(
         s.eval::<String>(r#"local _, t = UnitClass("player"); return t"#)
@@ -2263,6 +2277,11 @@ fn the_player_record_outlives_every_snapshot() {
     assert_eq!(
         s.eval::<String>(r#"return UnitName("player")"#).unwrap(),
         "Nelprifour"
+    );
+    assert_eq!(
+        s.eval::<(String, String)>(r#"return UnitFactionGroup("player")"#)
+            .unwrap(),
+        ("Alliance".into(), "Allianz".into()),
     );
     assert!(
         s.eval::<bool>(r#"return UnitExists("player") == nil"#)

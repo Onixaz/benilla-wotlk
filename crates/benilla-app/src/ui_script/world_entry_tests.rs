@@ -1823,7 +1823,15 @@ fn the_entry_load_seeds_a_record_the_feed_cannot_take_away() {
             .unwrap()
             .as_deref(),
         Some("WARRIOR"),
-        "…and the same for the other three fields the reference reads off that record"
+        "…and the same for the other fields the reference reads off that record"
+    );
+    assert_eq!(
+        script
+            .eval::<Option<String>>(r#"return (UnitFactionGroup("player"))"#)
+            .unwrap()
+            .as_deref(),
+        Some("Alliance"),
+        "UnitFactionGroup(\"player\") (0x60d0a0) reads the record too"
     );
 
     // A logout despawn removes the token altogether.
@@ -1834,6 +1842,13 @@ fn the_entry_load_seeds_a_record_the_feed_cannot_take_away() {
             .unwrap()
             .as_deref(),
         Some("Nelprifour")
+    );
+    assert_eq!(
+        script
+            .eval::<Option<String>>(r#"return (UnitFactionGroup("player"))"#)
+            .unwrap()
+            .as_deref(),
+        Some("Alliance")
     );
 
     let _ = std::fs::remove_dir_all(&tmp);

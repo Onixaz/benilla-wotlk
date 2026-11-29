@@ -472,6 +472,91 @@ fn the_roster_seat_names_the_character_the_addons_will_meet() {
     );
 }
 
+/// A lent view whose `"player"` token resolves to `player_guid`: `Some(7)` while our create
+/// precedes the addon walk (#1444), and `None` once the UI loads before `CMSG_PLAYER_LOGIN` as in
+/// 12340.
+struct LiveView {
+    player_guid: Option<u64>,
+}
+
+impl benilla_ui::script::LiveState for LiveView {
+    fn unit_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+
+    fn unit_health(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+
+    fn active_player(&self) -> Option<u64> {
+        self.player_guid
+    }
+
+    fn has_control(&self) -> bool {
+        self.player_guid.is_some()
+    }
+
+    fn far_sight(&self) -> bool {
+        false
+    }
+
+    fn unit_token(
+        &self,
+        base: benilla_ui::script::UnitBase,
+        hops: benilla_ui::script::Hops<'_>,
+        _focus: u64,
+    ) -> Option<Option<u64>> {
+        Some(
+            if base == benilla_ui::script::UnitBase::Player && hops.is_empty() {
+                self.player_guid
+            } else {
+                None
+            },
+        )
+    }
+
+    fn unit_tables(&self) -> Option<benilla_ui::script::UnitGuids> {
+        Some(Default::default())
+    }
+}
+
+/// `UnitFactionGroup("player")` (`0x60d0a0` → `0x6b1070`) reads the character-select record's race
+/// byte directly, never the unit resolver: it answers at addon load both when our object already
+/// exists (#1444) and when no object exists yet (12340's order), while `UnitExists("player")` and
+/// `UnitIsPlayer("player")` stay nil until the descriptor snapshot lands (#1402).
+#[test]
+fn the_player_record_answers_faction_group_without_resolving_a_unit() {
+    let mut s = UiScript::new().expect("VM");
+    let roster = roster();
+    let record =
+        super::lifecycle::record_from_roster(&roster, None).expect("a pending pick seeds a record");
+    let seat = super::seat_from_roster(&roster).expect("a pending pick seats a player");
+    s.set_player_record(record);
+    s.set_unit("player", Some(seat));
+
+    for player_guid in [Some(7), None] {
+        let mut live = LiveView { player_guid };
+        let (english, localized, race, exists, is_player) = s.with_live(&mut live, |s| {
+            s.eval::<(Option<String>, Option<String>, Option<String>, bool, bool)>(
+                r#"local e, l = UnitFactionGroup("player")
+                   return e, l, (UnitRace("player")), UnitExists("player") ~= nil, UnitIsPlayer("player") ~= nil"#,
+            )
+            .expect("the getters run")
+        });
+        assert_eq!(english.as_deref(), Some("Alliance"));
+        assert_eq!(localized.as_deref(), Some("Alliance"));
+        assert_eq!(race.as_deref(), Some("Human"));
+        assert!(
+            !exists,
+            "UnitExists(\"player\") stays nil before the descriptor"
+        );
+        assert!(
+            !is_player,
+            "UnitIsPlayer(\"player\") stays nil before the descriptor"
+        );
+    }
+}
+
 // ── Interaction: hover, click and drag through the engine's mouse path ──
 
 /// `Bagnon_Core/core/Item.lua:136` ends a hover in stock `ContainerFrameItemButton_OnEnter`.

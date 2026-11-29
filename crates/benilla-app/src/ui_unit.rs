@@ -664,6 +664,27 @@ pub(crate) fn race_faction_group(race: u8) -> Option<&'static str> {
     }
 }
 
+/// `UnitFactionGroup("player")`'s `(InternalName, Name0)` pair for `race` (`0x60d0a0`): reads
+/// `ChrRaces.dbc` → `FactionTemplate.dbc` → `FactionGroup.dbc` when the catalog is loaded, so
+/// non-English locales get their localized `Name0`, and falls back to [`race_faction_group`] in a
+/// bare test world with no DBC.
+pub(crate) fn race_faction_group_pair(
+    race: u8,
+    factions: Option<&Factions>,
+) -> Option<(String, String)> {
+    if let Some(catalog) = factions.map(Factions::catalog) {
+        let template = catalog.race_template(race)?;
+        let mask = template.group_mask & 6;
+        let english = catalog.faction_group_internal_name(mask)?.to_string();
+        let localized = catalog
+            .faction_group_name(mask)
+            .filter(|n| !n.is_empty())
+            .map_or_else(|| english.clone(), str::to_string);
+        return Some((english, localized));
+    }
+    race_faction_group(race).map(|s| (s.to_string(), s.to_string()))
+}
+
 /// A unit's PvP team digit, the reference's `0` Horde, `1` Alliance, `-1` no side, from the race
 /// and never the live template: `ChrRaces.dbc` field 2 to `FactionTemplate.dbc` field 3's group
 /// mask, `& 4` Horde, else `& 2` Alliance, so a template-35 GM keeps his rank title. Read by

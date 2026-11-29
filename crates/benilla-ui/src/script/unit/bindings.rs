@@ -75,9 +75,9 @@ fn unit_power(
     Ok(i64::from(shown))
 }
 
-/// The `"player"` fast path of `UnitName`, `UnitRace`, `UnitClass` and `UnitSex`, never
-/// `UnitLevel`: the record's answer when the token equals `"player"` whole and case-insensitively;
-/// any other token, `"playerfoo"` included, goes to the resolver.
+/// The `"player"` fast path of `UnitName`, `UnitRace`, `UnitClass`, `UnitClassBase`, `UnitSex` and
+/// `UnitFactionGroup` (`0x60d0a0`): the record's answer when the token equals `"player"` whole and
+/// case-insensitively; any other token, `"playerfoo"` included, goes to the resolver.
 fn player_record_arm<T>(
     lua: &Lua,
     token: &Option<String>,
@@ -881,9 +881,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             ))
         })?,
     )?;
-    // UnitFactionGroup(unit) → FactionGroup.dbc's `InternalName` (field 2), which stock FrameXML
-    // builds texture paths from (`PlayerFrame.lua:68`), and its localized `Name0` (field 3); nil,
-    // nil for a unit with no side or no snapshot.
+    // UnitFactionGroup(unit) (`0x60d0a0`) → FactionGroup.dbc's `InternalName` (field 2), which
+    // stock FrameXML builds texture paths from (`PlayerFrame.lua:68`), and its localized `Name0`
+    // (field 3); nil, nil for a unit with no side or no snapshot. The `"player"` arm reads the
+    // character-select record's race byte (`0x6b1070`), never the unit resolver or live template.
     g.set(
         "UnitFactionGroup",
         lua.create_function(|lua, token: Value| {
@@ -892,6 +893,20 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 token,
                 r#"Usage: UnitFactionGroup("unit")"#,
             )?);
+            if let Some(pair) = player_record_arm(lua, &token, |r| r.faction_group.clone()) {
+                return match pair {
+                    Some((english, localized)) => {
+                        let a = Value::String(lua.create_string(&english)?);
+                        let b = if localized.is_empty() {
+                            a.clone()
+                        } else {
+                            Value::String(lua.create_string(&localized)?)
+                        };
+                        Ok((a, b))
+                    }
+                    None => Ok((Value::Nil, Value::Nil)),
+                };
+            }
             let pair = with_unit(lua, &token, (None, None), |u| {
                 (u.faction_group.clone(), u.faction_group_localized.clone())
             })?;
