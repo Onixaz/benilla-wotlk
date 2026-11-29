@@ -543,6 +543,66 @@ fn ping_location_divides_y_by_the_width_and_x_by_the_height() {
     });
 }
 
+/// `PingLocation` reads the size slots (`0x57ee5f`, `0x57ee71`), not the laid-out span: a 100 by
+/// 100 minimap stretched to 300 wide by its anchors still pings a y of 20 as a fifth of the view
+/// diameter, as `GetWidth` answers 100 there.
+#[test]
+fn ping_location_reads_the_set_size_past_a_stretch() {
+    let mut s = script();
+    s.run(
+        r#"
+        m = CreateFrame("Minimap", "Minimap")
+        m:SetWidth(100); m:SetHeight(100)
+        m:SetPoint("LEFT", UIParent, "CENTER", -150, 0)
+        m:SetPoint("RIGHT", UIParent, "CENTER", 150, 0)
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert_eq!(s.eval::<f32>("return m:GetWidth()").unwrap(), 100.0);
+    assert_eq!(
+        s.eval::<f32>("return m:GetRight() - m:GetLeft()").unwrap(),
+        300.0
+    );
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        test_view(|v| {
+            v.player = Some(7);
+            v.minimap.player_xy = Some((100.0, 50.0));
+        });
+        s.run("m:PingLocation(0, 20)").unwrap();
+        let (x, y): (f32, f32) = s.eval("return m:GetPingPosition()").unwrap();
+        assert!(x.abs() < 1e-4 && (y - 0.2).abs() < 1e-4, "{x} {y}");
+    });
+}
+
+/// A minimap sized by its anchors alone has zero slots, where 12340 divides by zero; benilla takes
+/// the laid-out span instead (DEVIATIONS.md), so the ping stays finite.
+#[test]
+fn ping_location_on_an_anchor_sized_minimap_takes_the_laid_out_span() {
+    let mut s = script();
+    s.run(
+        r#"
+        m = CreateFrame("Minimap", "Minimap")
+        m:SetPoint("TOPLEFT", UIParent, "CENTER", -100, 50)
+        m:SetPoint("BOTTOMRIGHT", UIParent, "CENTER", 100, -50)
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert_eq!(s.eval::<f32>("return m:GetWidth(true)").unwrap(), 0.0);
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        test_view(|v| {
+            v.player = Some(7);
+            v.minimap.player_xy = Some((100.0, 50.0));
+        });
+        s.run("m:PingLocation(20, 20)").unwrap();
+        let (x, y): (f32, f32) = s.eval("return m:GetPingPosition()").unwrap();
+        assert!((x - 0.2).abs() < 1e-4 && (y - 0.1).abs() < 1e-4, "{x} {y}");
+    });
+}
+
 /// The host-side alpha read for a frame the app draws itself, such as the stock `MiniMapPing`.
 #[test]
 fn frame_effective_alpha_reads_the_shown_frames_alpha() {

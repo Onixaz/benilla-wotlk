@@ -373,3 +373,12 @@ means and records the difference here.
   despawned pet's, is enough. Addons work around it by clearing the log.
 - **benilla:** when the recycle moves the cursor onto an entry that has its names, sends from it at
   once and walks on to the next waiting entry, as the send loop does (`0x74fa09`–`0x74fa25`).
+
+### `Minimap:PingLocation` on a minimap with no set size
+
+- **12340:** `PingLocation` divides the Lua y by the frame's width slot and the Lua x by its height
+  slot (`0x57ee5f`, `0x57ee71`) with no test. A minimap sized only by its anchors keeps 0 there, so
+  the offsets are infinite or not a number, and that point is seated and sent in
+  `MSG_MINIMAP_PING` (`0x57ef25`).
+- **benilla:** divides by the frame's resolved span where the slot is 0, as `GetWidth` and
+  `GetHeight` answer it (`0x49d436`), and pings the player's own point when that is 0 too.

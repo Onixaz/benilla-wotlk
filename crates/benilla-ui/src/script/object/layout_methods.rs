@@ -417,6 +417,18 @@ pub(crate) fn eff_scale(model: &Model, h: FrameHandle) -> f32 {
 /// resolves and answers from the rect.
 fn size_get(lua: &Lua, this: &Table, ignore_rect: &Value, width: bool) -> mlua::Result<f32> {
     let h = frame_handle_of(lua, this)?;
+    let ignore = !matches!(ignore_rect, Value::Nil | Value::Boolean(false));
+    Ok(frame_size(lua, h, width, ignore))
+}
+
+/// The frame's size slot (read at `0x49d3e2`/`0x49d582`) in its own units, else, unless
+/// `ignore_rect`, its resolved span.
+pub(in crate::script) fn frame_size(
+    lua: &Lua,
+    h: FrameHandle,
+    width: bool,
+    ignore_rect: bool,
+) -> f32 {
     let set = {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
@@ -426,15 +438,14 @@ fn size_get(lua: &Lua, this: &Table, ignore_rect: &Value, width: bool) -> mlua::
             .get(&h)
             .map_or(0.0, |i| if width { i.width } else { i.height })
     };
-    let ignore = !matches!(ignore_rect, Value::Nil | Value::Boolean(false));
-    if set != 0.0 || ignore {
-        return Ok(set);
+    if set != 0.0 || ignore_rect {
+        return set;
     }
     settle(lua);
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model");
-    Ok(size_read(&model, h, width))
+    size_read(&model, h, width)
 }
 
 fn size_read(model: &Model, h: FrameHandle, width: bool) -> f32 {

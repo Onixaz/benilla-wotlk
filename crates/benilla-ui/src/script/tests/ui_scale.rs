@@ -317,8 +317,9 @@ fn a_scaled_world_tooltip_stays_on_the_cursor() {
     assert_eq!(got, (1000.0, 400.0));
 }
 
-/// `0x57ed70` reads the offsets as a fraction of the widget's size, so a scaled minimap pings the
-/// same world point for the same fraction of itself.
+/// `0x57ed70` takes the Lua offsets and the size slots in the frame's own units: the one NDC/DDC
+/// factor (`0x57ee20`, undone by `GetWidth` at `0x49d45d`) and no effective scale, so a minimap at
+/// scale 0.5 pings the same world point for the same fraction of itself.
 #[test]
 fn a_ping_is_the_same_fraction_of_a_scaled_minimap() {
     let mut s = root();

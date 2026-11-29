@@ -5,7 +5,7 @@
 
 use mlua::{Lua, Table};
 
-use super::object::frame_handle_of;
+use super::object::{frame_handle_of, layout_methods};
 use crate::widget::{KindState, MinimapState, MINIMAP_ZOOM_LEVELS};
 
 /// Registry key of the Minimap method table.
@@ -334,17 +334,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let h = frame_handle_of(lua, &this)?;
             let (mut dx, mut dy) = (0.0_f32, 0.0_f32);
             if let (Some(x), Some(y)) = (x, y) {
+                // The size slots, in the same own units as the Lua offsets: no effective scale
+                // enters (`0x57ee20` and `0x49d45d` are the one NDC/DDC factor, both ways).
+                let width = layout_methods::frame_size(lua, h, true, false);
+                let height = layout_methods::frame_size(lua, h, false, false);
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
-                let scale = crate::script::object::layout_methods::eff_scale(&model, h);
-                let rect = model.resolved.get(&h).copied();
                 let diameter = 2.0 * view_radius(&state);
-                if let Some(rect) = rect.filter(|r| r.width() > 0.0 && r.height() > 0.0) {
+                // A zero slot divides by zero in 12340; the resolved span stands in (DEVIATIONS.md).
+                if width > 0.0 && height > 0.0 {
                     // Screen right is world -y, screen up world +x; y over the width (`0x57ee5f`),
                     // x over the height (`0x57ee71`), as 12340 pairs them.
-                    let east = x * scale / rect.height() * diameter;
-                    let north = y * scale / rect.width() * diameter;
+                    let east = x / height * diameter;
+                    let north = y / width * diameter;
                     (dx, dy) = (north, -east);
                 }
                 if rotates(&model) {
