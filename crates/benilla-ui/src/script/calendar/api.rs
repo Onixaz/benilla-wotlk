@@ -1498,7 +1498,8 @@ fn install_editor(lua: &Lua) -> mlua::Result<()> {
                 .get(usize::from(m.account_expansion))
                 .copied()
                 .unwrap_or(80.0);
-            Ok((n(cap), n(cap), n(m.guild.ranks.len() as u32)))
+            // The roster's rank count (`[0xc22ab8]`).
+            Ok((n(cap), n(cap), n(super::super::guild::rank_count_in(&m))))
         })?,
     )?;
     // CalendarEventInvite(name) (`0x5bcf00`), RemoveInvite(index) (`0x5bb0c0`).

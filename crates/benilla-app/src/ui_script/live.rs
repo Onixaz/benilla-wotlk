@@ -197,6 +197,8 @@ pub(crate) struct LiveView<'w, 's> {
     party: crate::ui_party::live::PartyLive<'w, 's>,
     /// The friend list, the `/who` answer and the name records their verbs read (`0x6b4130`).
     social: crate::ui_social::live::SocialLive<'w>,
+    /// The guild state, our guild's record and the event log (`0x5ca380`'s table).
+    guild: crate::ui_guild::live::GuildLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -1093,6 +1095,70 @@ impl LiveState for LiveView<'_, '_> {
 
     fn raid_targets(&self) -> Option<[u64; 8]> {
         Some(self.party.raid_targets())
+    }
+
+    fn guild_player(&self) -> Option<Option<benilla_ui::script::GuildPlayer>> {
+        Some(self.guild.player())
+    }
+
+    fn guild_rank_count(&self) -> Option<u32> {
+        self.guild.rank_count()
+    }
+
+    fn guild_rank(&self, rank: u32) -> Option<benilla_ui::script::GuildRank> {
+        self.guild.rank(rank)
+    }
+
+    fn set_guild_rank(&mut self, rank: u32, record: benilla_ui::script::GuildRank) -> bool {
+        self.guild.set_rank(rank, record)
+    }
+
+    fn guild_counts(&self) -> Option<benilla_ui::script::GuildCounts> {
+        self.guild.counts()
+    }
+
+    fn guild_member(&self, index: u32) -> Option<Option<benilla_ui::script::GuildMember>> {
+        self.guild.member(index)
+    }
+
+    fn guild_motd(&self) -> Option<String> {
+        self.guild.motd()
+    }
+
+    fn guild_info_text(&self) -> Option<String> {
+        self.guild.info_text()
+    }
+
+    fn guild_selection(&self) -> Option<u32> {
+        self.guild.selection()
+    }
+
+    fn select_guild_member(&mut self, index: u32) -> bool {
+        self.guild.select(index)
+    }
+
+    fn sort_guild_roster(&mut self, column: u8) -> bool {
+        self.guild.sort(column)
+    }
+
+    fn set_guild_show_offline(&mut self, on: bool) -> Option<bool> {
+        self.guild.set_show_offline(on)
+    }
+
+    fn guild_record_wait(&mut self) -> Option<bool> {
+        self.guild.record_wait()
+    }
+
+    fn guild_rank_name(&self, rank: u32) -> Option<String> {
+        self.guild.rank_name(rank)
+    }
+
+    fn guild_event_count(&self) -> Option<u32> {
+        self.guild.event_count()
+    }
+
+    fn guild_event(&self, index: u32) -> Option<Option<benilla_ui::script::GuildEventRow>> {
+        self.guild.event(index)
     }
 
     fn friend_counts(&self) -> Option<(u32, u32)> {

@@ -16,7 +16,7 @@ mod tests;
 
 pub(super) use api::install;
 pub use engine::CalendarModel;
-pub(super) use event::scrub;
+pub use event::scrub;
 pub use time::WowTime;
 
 use std::collections::{HashMap, HashSet};
@@ -441,17 +441,14 @@ pub(crate) fn with_calendar<R>(
     f: impl FnOnce(&mut CalendarModel, &Ctx) -> R,
 ) -> R {
     let filters = filters(model);
+    let can_edit_guild_event = super::guild::has_right_in(model, RIGHT_EDIT_GUILD_EVENT);
     let Model {
-        calendar,
-        lfg,
-        guild,
-        now,
-        ..
+        calendar, lfg, now, ..
     } = model;
     let ctx = Ctx {
         lfg: &lfg.catalog,
         filters,
-        can_edit_guild_event: guild.in_guild && guild.rights & RIGHT_EDIT_GUILD_EVENT != 0,
+        can_edit_guild_event,
         now_secs: *now,
     };
     f(calendar, &ctx)

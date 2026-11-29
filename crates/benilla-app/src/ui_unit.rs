@@ -1938,6 +1938,8 @@ fn feed_units(
             });
             // The battlefield entry (`0x528230`), ahead of the corpse reset (`0x528362`) and our create's refresh (`0x6e818b`).
             crate::ui_battlefield::queue_enter_world(&mut deferred);
+            // The guild step (`0x528280` -> `0x5cb900`): the texts cleared and the rights asked.
+            deferred.queue(crate::ui_guild::enter_world);
             // The rune table's reset (`0x528294`), ahead of the corpse step.
             deferred.queue(crate::ui_rune::enter_world);
             crate::death::queue_enter_world(&mut deferred);

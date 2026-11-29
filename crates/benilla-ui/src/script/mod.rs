@@ -330,6 +330,7 @@ pub use battlefield_score::{
     BattlefieldScoreRow, BattlefieldScores, BattlefieldStatColumn, BattlefieldTeamView, ScoreName,
 };
 pub use bind_confirm::PendingEquipAnswer;
+pub use calendar::scrub as scrub_text;
 pub use calls::{
     apply_queued, set_answer, set_apply, AnswerHost, ApplyCall, CastAt, GuildBankVerdict,
     HostAnswer, HostAsk, LootVerb, NearestMode, ScriptCall, VerbPress,
@@ -378,11 +379,12 @@ pub use duel::DuelRequest;
 pub use follow::FollowRequest;
 pub use gm_ticket::{GmTicketIntent, SurveySubmission, SurveyTables};
 pub use gossip::{GossipOptionView, GossipQuestRow, GossipRead};
-pub use guild::{new_line_cut, truncate_new_lines};
 pub use guild::{
-    GuildEventView, GuildMemberInfo, GuildRankEdit, GuildRankInfo, GuildRequest, GuildState,
-    LastOnline, UnitGuild, MAX_RANKS, MIN_RANKS, RANK_RIGHT_BITS,
+    last_online, GuildCounts, GuildEventRow, GuildMember, GuildPlayer, GuildRank, GuildRankEdit,
+    GuildRequest, GuildState, LastOnline, UnitGuild, BANK_TABS as GUILD_RANK_BANK_TABS, MAX_RANKS,
+    MIN_RANKS, RANK_RIGHT_BITS, RANK_SLOTS as GUILD_RANK_SLOTS,
 };
+pub use guild::{new_line_cut, truncate_new_lines};
 pub use guild_bank::{
     GuildBankLogView, GuildBankRequest, GuildBankSlotView, GuildBankTabView, GuildBankView,
     GUILD_BANK_MONEY_LOG, GUILD_BANK_TABS, GUILD_BANK_TAB_SLOTS,

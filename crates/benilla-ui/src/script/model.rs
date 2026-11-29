@@ -353,14 +353,10 @@ pub(crate) struct Model {
     pub(crate) dynamic_difficulty_maps: Vec<i32>,
     /// A test's friends, ignores and last `/who`, read where no view is lent.
     pub(crate) fixture_social: social::SocialState,
-    /// Guild roster, ranks, MOTD and info, sorted and filtered by the app, which holds the toggles.
-    pub(crate) guild: guild::GuildState,
-    /// The rank editor's unsaved edits, apart from `guild` so a push cannot discard them.
+    /// A test's guild, read where no view is lent.
+    pub(crate) fixture_guild: guild::GuildState,
+    /// The rank editor's control rank and staged flags (`0xad07a8`, `0xad07b8`).
     pub(crate) guild_control: guild::GuildRankEdit,
-    /// Guild calls (`GuildInvite`, `GuildSetMOTD`, `GuildControlSaveRank`, …) queued.
-    pub(crate) guild_requests: Vec<guild::GuildRequest>,
-    /// The guild event log as the app pushes it, oldest first.
-    pub(crate) guild_event_log: Vec<guild::GuildEventView>,
     /// Guild bank sends, queued for the app.
     pub(crate) guild_bank_requests: Vec<super::guild_bank::GuildBankRequest>,
     /// A test's charter window, read where the lent view does not answer it.
@@ -1633,10 +1629,8 @@ impl Model {
             instance_lock_responses: Vec::new(),
             dynamic_difficulty_maps: Vec::new(),
             fixture_social: social::SocialState::default(),
-            guild: guild::GuildState::default(),
+            fixture_guild: guild::GuildState::default(),
             guild_control: guild::GuildRankEdit::default(),
-            guild_requests: Vec::new(),
-            guild_event_log: Vec::new(),
             guild_bank_requests: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             petition: petition::PetitionState::default(),
