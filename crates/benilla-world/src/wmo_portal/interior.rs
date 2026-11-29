@@ -56,6 +56,9 @@ pub struct UnitWmoRoom {
     /// Where the claim was last sampled, and the WMO-residency generation then: the re-test gate.
     at: Vec3,
     generation: u32,
+    /// The link anchor the claim was cast from: a GameObject's arrives with its model, after its
+    /// first claim, and must re-cast it.
+    anchor: Option<Vec3>,
 }
 
 impl UnitWmoRoom {
@@ -71,6 +74,7 @@ impl UnitWmoRoom {
             room: Some(room),
             at: Vec3::ZERO,
             generation: 0,
+            anchor: None,
         }
     }
 }
@@ -272,6 +276,7 @@ pub(super) fn track_unit_interiors(
         // under, or it would read the lake overhead forever.
         if let Some(claim) = claim.as_ref() {
             if claim.generation == generation
+                && claim.anchor == body.link_anchor
                 && pos.distance_squared(claim.at) < UNIT_ROOM_RESAMPLE_DIST_SQ
             {
                 continue;
@@ -315,6 +320,7 @@ pub(super) fn track_unit_interiors(
             room,
             at: pos,
             generation,
+            anchor: body.link_anchor,
         };
         match claim {
             Some(mut claim) => {
@@ -1286,5 +1292,36 @@ mod tests {
             (probe.y - (feet.y + 3.56 * 0.98 + 4.0)).abs() < 1e-4,
             "{probe}"
         );
+    }
+
+    /// A GameObject is claimed on its first frame, before its model resolves; the anchor that
+    /// arrives with the model re-casts the claim, though the body has not moved.
+    #[test]
+    fn a_late_link_anchor_recasts_the_claim() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        world.init_resource::<Assets<AdtTile>>();
+        world.init_resource::<TerrainStreamer>();
+        world.init_resource::<crate::interior::WmoResidency>();
+        let unit = |link_anchor| crate::world_unit::WorldUnit {
+            wades: false,
+            character_light: false,
+            scale: 1.0,
+            height: 1.0,
+            bound: None,
+            link_anchor,
+        };
+        let body = world
+            .spawn((GlobalTransform::from_xyz(1.0, 2.0, 3.0), unit(None)))
+            .id();
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(world.get::<UnitWmoRoom>(body).unwrap().anchor, None);
+
+        let anchor = Some(Vec3::new(0.0, 3.5, 0.0));
+        world.entity_mut(body).insert(unit(anchor));
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(world.get::<UnitWmoRoom>(body).unwrap().anchor, anchor);
     }
 }
