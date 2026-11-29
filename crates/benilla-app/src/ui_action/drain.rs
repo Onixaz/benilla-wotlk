@@ -282,7 +282,7 @@ pub(crate) struct ActionPress<'w, 's> {
     actions: Option<Res<'w, ActionSlots>>,
     targeting: cast_target::CastTargeting<'w, 's>,
     ladder: CastLadder<'w, 's>,
-    gate: crate::ui_bind_confirm::BindGate<'w>,
+    gate: crate::ui_bind_confirm::BindGate<'w, 's>,
     /// Resolves the press's unit token where it takes effect.
     tokens: crate::ui_unit::UnitTokens<'w, 's>,
 }

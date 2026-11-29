@@ -94,22 +94,31 @@ pub(crate) type PendingUse = crate::ui_items::ItemUse;
 /// The deferral's resources in one system parameter. [`Items`] is not in it: every caller already
 /// holds it, and a second `ResMut<Items>` in one system conflicts.
 #[derive(SystemParam)]
-pub(crate) struct BindGate<'w> {
+pub(crate) struct BindGate<'w, 's> {
     pub(crate) equips: ResMut<'w, PendingEquips>,
     pub(crate) on_use: ResMut<'w, PendingBindOnUse>,
     /// An enchant can soulbind its item, and the reference walks all seven enchant slots; without
     /// client data only the instance flag counts.
     pub(crate) enchants: Option<Res<'w, Enchants>>,
+    /// The can-use test's reads (`0x6dc3f0`), off the `World` the caller holds: the gate runs inside
+    /// a verb's applier, where the lent `World` is already borrowed and the VM's view cannot read it.
+    reqs: crate::ui_items::feed::UseReqs<'w, 's>,
 }
 
-impl BindGate<'_> {
+impl BindGate<'_, '_> {
+    /// The client's item-usable predicate (`0x6dc3f0`) on item `entry`: an item the player cannot
+    /// use is never asked about. A record not yet cached and an unpushed player read usable.
+    pub(crate) fn usable(&self, entry: u32) -> bool {
+        use crate::ui_items::UseRefusal;
+        self.reqs.refusal(entry).is_none()
+    }
+
     /// Whether this equip must ask first: not already bound, `bonding == 2` and equippable.
     /// `item_guid` is the item that would bind (a swap's non-equip side, an auto-equip's clicked
     /// slot); an unknown item or uncached template fails open, as the reference's cache-hit
     /// conjunct does.
     pub(crate) fn equip_binds(
         &self,
-        script: &UiScript,
         objects: &Objects,
         items: &Items,
         commands: &crate::net::NetCommands,
@@ -127,7 +136,7 @@ impl BindGate<'_> {
         let Some(t) = items.template(entry, item_guid, commands) else {
             return false;
         };
-        t.bonding == BIND_WHEN_EQUIPPED && script.item_usable(entry)
+        t.bonding == BIND_WHEN_EQUIPPED && self.usable(entry)
     }
 
     /// The use arm's predicate: the reference's item use holds exactly three branches to the cast,
