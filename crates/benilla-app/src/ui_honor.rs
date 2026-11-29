@@ -21,7 +21,6 @@ use bevy::prelude::*;
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::{HonorState, ScriptValue, UiScript};
 
-use crate::net::{ClientCommand, NetCommands};
 use crate::ui_script::live::UiEvents;
 
 /// The inspect-honor reply's handler; the honor award, `SMSG_PVP_CREDIT`, is the chat family's.
@@ -37,10 +36,11 @@ mod net {
         app.net_handler(SessionEventKind::InspectHonorStats, on_inspect_stats);
     }
 
-    /// `MSG_INSPECT_HONOR_STATS` (`0x5e7a50`): the target's reply alone (`0x5e7a68`), held, then `INSPECT_HONOR_UPDATE` (`0x5e7aee`).
+    /// `MSG_INSPECT_HONOR_STATS` (`0x5e7a50`): the target's reply alone (`0x5e7a68`), its cells, the latch set and the ask done (`0x5e7ada`, `0x5e7ae4`), then `INSPECT_HONOR_UPDATE` (`0x5e7aee`).
     pub(super) fn on_inspect_stats(
         In(ev): In<SessionEvent>,
         target: Res<crate::ui_inspect::InspectGuid>,
+        mut honor: ResMut<crate::ui_inspect::InspectHonor>,
         mut ui: ResMut<UiEvents>,
     ) {
         let SessionEvent::InspectHonorStats(r) = ev else {
@@ -58,7 +58,7 @@ mod net {
             lifetime_hk: r.lifetime_hk,
             highest_rank: r.highest_rank,
         };
-        ui.write(move |s| s.set_inspect_honor(Some(data)));
+        honor.reply(data);
         ui.fire("INSPECT_HONOR_UPDATE", Vec::new());
     }
 }
@@ -70,12 +70,8 @@ impl Plugin for UiHonorPlugin {
         net::register(app);
         app.init_resource::<PvpCooldown>()
             .init_resource::<crate::ui_inspect::InspectGuid>()
+            .init_resource::<crate::ui_inspect::InspectHonor>()
             .init_resource::<crate::nameplates::PvpNameStrings>()
-            .add_systems(
-                Update,
-                crate::ui_script::raises::then_fire(drain_inspect_honor_requests)
-                    .in_set(crate::ui_script::UiDrain),
-            )
             // A VM holder, so after the tick; before the driver, so a new VM's strings reach the
             // lines the frame it arrives.
             .add_systems(
@@ -84,25 +80,6 @@ impl Plugin for UiHonorPlugin {
                     .in_set(crate::ui_script::UiDrain)
                     .before(crate::nameplates::drive_nameplates),
             );
-    }
-}
-
-/// `RequestInspectHonorData()` (`0x5e9140`): a send for the inspect target (`0x5e91a1`), none without one (`0x5e916c`).
-fn drain_inspect_honor_requests(
-    mut script: crate::ui_script::InTurn,
-    target: Res<crate::ui_inspect::InspectGuid>,
-    commands: Res<NetCommands>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for _ in 0..script.take_inspect_honor_requests() {
-        let target = target.get();
-        if target == 0 {
-            debug!("honor: inspect-honor request with no inspect target — not sent");
-            continue;
-        }
-        let _ = commands.0.send(ClientCommand::InspectHonorStats { target });
     }
 }
 
