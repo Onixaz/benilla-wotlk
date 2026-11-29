@@ -553,7 +553,8 @@ pub(super) fn emit_group_arrows(
 /// the hovered blips' names, a unit's read through the name cache now, rebuild `GameTooltip` when
 /// the hovered set moves, and hover loss hides it at once (`0x57d15e`); the plate follows the cursor
 /// by itself. Exclusive, so the tooltip's handlers run in the call with the `World` lent. Runs
-/// after `UnitFeed`, so a same-frame move from a world hover to a blip ends on the blip's tooltip.
+/// after `UnitFeed` and fires what its holders queued before it lends, so a same-frame move from a
+/// world hover to a blip fades the world plate first and ends on the blip's tooltip (`0x57d181`).
 pub(super) fn drive_blip_tooltip(
     world: &mut World,
     mut last: Local<crate::ui_script::VmMemo<Option<String>>>,
@@ -587,12 +588,15 @@ pub(super) fn drive_blip_tooltip(
         (Some(t), Some(lt)) if t == lt => {}
         (Some(t), _) => {
             *last = Some(t.clone());
+            // A queued hover-loss fade lands ahead of the show, never on the plate it builds.
+            crate::ui_script::raises::fire_raises(world);
             crate::ui_script::safe_world::lend(world, |s| {
                 s.minimap_tooltip(t);
             });
         }
         (None, Some(_)) => {
             *last = None;
+            crate::ui_script::raises::fire_raises(world);
             crate::ui_script::safe_world::lend(world, |s| {
                 s.minimap_tooltip_hide();
             });
@@ -695,6 +699,56 @@ mod tests {
         *w.resource_mut::<MinimapBlipHover>() = MinimapBlipHover::default();
         w.run_system(drive).unwrap();
         assert_eq!(seen(&w), "show,hide");
+    }
+
+    /// A world-hover loss queued in `UnitFeed` and a blip hover read in the same frame: the queued
+    /// fade fires before the track update's show, so the frame ends on the blip's tooltip (`0x57d181`).
+    #[test]
+    fn a_same_frame_world_hover_loss_ends_on_the_blip_tooltip() {
+        use benilla_ui::script::UiScript;
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut w = World::new();
+        w.init_resource::<NameCache>();
+        w.init_resource::<crate::ui_script::live::UiEvents>();
+        w.insert_resource(NetCommands(tx));
+        w.init_resource::<MinimapBlipHover>();
+        let mut script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"
+                UIParent = CreateFrame("Frame", "UIParent"); UIParent:SetAllPoints()
+                CreateFrame("Frame", "Minimap", UIParent)
+                local tt = CreateFrame("GameTooltip", "GameTooltip", UIParent); tt:Hide()
+            "#,
+            )
+            .unwrap();
+        // Frame N-1: the world plate is up under the cursor.
+        assert!(script.world_tooltip_gameobject("Mailbox", &[], true));
+        w.insert_non_send_resource(script);
+        let drive = w.register_system(drive_blip_tooltip);
+        w.run_system(drive).unwrap();
+        // Frame N, `UnitFeed`: the world hover is lost and its fade queues in turn.
+        let lose = w.register_system(|mut vm: crate::ui_script::InTurn| {
+            let mut t = vm.turn().expect("a VM");
+            benilla_ui::script::world_loan::in_turn_or_now(&mut t, |s| s.world_tooltip_fade());
+        });
+        w.run_system(lose).unwrap();
+        assert!(
+            !w.resource::<crate::ui_script::live::UiEvents>().is_empty(),
+            "the fade waits on the raise queue"
+        );
+        // Frame N, `UiFeed`: the cursor is on a blip.
+        w.resource_mut::<MinimapBlipHover>().landmarks = vec!["Stormwind".into()];
+        w.run_system(drive).unwrap();
+        crate::ui_script::raises::fire_raises(&mut w);
+        let read = w
+            .non_send_resource::<UiScript>()
+            .eval::<String>("return (GameTooltip:IsShown() and 'shown' or 'hidden') .. ':' .. (GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText() or '')")
+            .unwrap();
+        assert_eq!(
+            read, "shown:Stormwind",
+            "the blip's tooltip survives the frame"
+        );
     }
 
     /// The raid list is the roster outside our own subgroup; the party slots carry the rest.

@@ -1265,8 +1265,8 @@ impl Plugin for MinimapPlugin {
                         .before(crate::ui_script::UiPress)
                         .before(crate::ui_party::ready_check_timer)
                         .before(crate::ui_unit::EnterWorldFeed),
-                    // After the world-mouseover drive (UnitFeed): a same-frame world-hover→blip
-                    // transition must end with the blip tooltip shown, not the fade.
+                    // After the world-mouseover drive (UnitFeed), whose queued fade it fires before
+                    // its show: a same-frame world-hover→blip move ends on the blip tooltip.
                     blips::drive_blip_tooltip
                         .after(crate::ui_unit::UnitFeed)
                         .in_set(crate::ui_script::UiFeed),
