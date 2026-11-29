@@ -1195,17 +1195,15 @@ pub(crate) fn enter_world(world: &mut World) {
 }
 
 /// A time set's minute tick in its handler, after the clock's own handler wrote it: the login set
-/// (`0x7e28e0`) and `SMSG_GAMETIME_SET` (`0x7e2b40`) tick the set minute (`0x76d810` ->
-/// `0x76d740`), `SMSG_GAMETIME_UPDATE` the minutes it skips (`0x7e29c0` -> `0x76d9a0`).
+/// (`0x7e28e0`) and `SMSG_GAMETIME_SET` (`0x7e2b40`) set the clock and tick the set minute
+/// (`0x76d810` -> `0x76d740`); `SMSG_GAMETIME_UPDATE` (`0x7e29c0` -> `0x76d9a0`) ticks each minute
+/// it skips, or re-ticks the minutes a clock ahead leads by.
 fn on_clock_set(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
     use benilla_protocol::SessionEvent;
-    if matches!(
-        ev,
-        SessionEvent::TimeSpeed { .. }
-            | SessionEvent::GameTimeSet(_)
-            | SessionEvent::GameTimeSync(_)
-    ) {
-        tick_game_clock(world);
+    match ev {
+        SessionEvent::TimeSpeed { .. } | SessionEvent::GameTimeSet(_) => set_game_clock(world),
+        SessionEvent::GameTimeSync(_) => sync_game_clock(world),
+        _ => {}
     }
 }
 
@@ -1214,25 +1212,79 @@ fn on_clock_set(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
 #[derive(Resource, Default)]
 pub(crate) struct ClientGameTime(Option<benilla_ui::script::WowTime>);
 
-/// The game clock's frame tick (`0x7e27f0` -> `0x76d900`): a minute it runs on is written, then the
-/// minute's callbacks run (`0x76d740`), the calendar's event alarms among them (`0x5b7910`), with
-/// the `World` lent; `GetGameTime` reads the written minute at the call.
-fn tick_game_clock(world: &mut World) {
-    let Some(gt) = world
+/// The packet clock's time now, the one the client clock runs to.
+fn server_now(world: &World) -> Option<benilla_ui::script::WowTime> {
+    world
         .get_resource::<crate::net::ServerTime>()
         .and_then(|t| t.0)
-    else {
-        return;
-    };
-    let now = gt.calendar_now();
-    let Some(mut clock) = world.get_resource_mut::<ClientGameTime>() else {
-        return;
-    };
-    if clock.0 == Some(now) {
+        .map(|gt| gt.calendar_now())
+}
+
+/// One minute tick (`0x76d740`): the clock is written, then that minute's callbacks run, the
+/// calendar's event alarms among them (`0x5b7910`), with the `World` lent.
+fn tick_minute(world: &mut World, at: benilla_ui::script::WowTime) {
+    if let Some(mut clock) = world.get_resource_mut::<ClientGameTime>() {
+        clock.0 = Some(at);
+    }
+    crate::ui_script::safe_world::lend(world, |s| s.calendar_minute_tick(at));
+}
+
+/// The time set (`0x76d810`): the clock takes the packet's time and its minute is ticked.
+fn set_game_clock(world: &mut World) {
+    if let Some(now) = server_now(world) {
+        tick_minute(world, now);
+    }
+}
+
+/// The sync (`0x76d9a0`): a clock ahead is set back by its lead and ticked forward through it
+/// (`0x76dae7`-`0x76dafa`); one behind runs to the packet's time a minute at a time.
+fn sync_game_clock(world: &mut World) {
+    let lead = world
+        .get_resource::<crate::net::ServerTime>()
+        .and_then(|t| t.0)
+        .map_or(0, |gt| gt.lead_minutes());
+    if lead > 0 {
+        let Some(mut at) = server_now(world) else {
+            return;
+        };
+        at.add_minutes(-lead);
+        for _ in 0..lead {
+            at.add_minutes(1);
+            tick_minute(world, at);
+        }
         return;
     }
-    clock.0 = Some(now);
-    crate::ui_script::safe_world::lend(world, |s| s.calendar_minute_tick(now));
+    tick_game_clock(world);
+}
+
+/// The game clock's frame tick (`0x7e27f0` -> `0x76d900`), and a sync's forward run: each minute
+/// the clock runs on to the packet clock's time is ticked on its own (`0x76d974`-`0x76d98b`,
+/// `0x76dac0`-`0x76daca`), the minutes counted within a day (`0x76da48`-`0x76da61`), then the
+/// packet's time is copied over the clock (`0x76dad9`). The first minute is a set's.
+fn tick_game_clock(world: &mut World) {
+    let Some(now) = server_now(world) else {
+        return;
+    };
+    let Some(current) = world.get_resource::<ClientGameTime>().map(|c| c.0) else {
+        return;
+    };
+    let Some(mut at) = current else {
+        tick_minute(world, now);
+        return;
+    };
+    if at == now {
+        return;
+    }
+    if now.gt(&at) {
+        let minutes = (now.hour_and_minutes() - at.hour_and_minutes()).rem_euclid(1440);
+        for _ in 0..minutes {
+            at.add_minutes(1);
+            tick_minute(world, at);
+        }
+    }
+    if let Some(mut clock) = world.get_resource_mut::<ClientGameTime>() {
+        clock.0 = Some(now);
+    }
 }
 
 /// The app half of the `<Minimap>` widget. The zone label feed is `crate::area`'s: the stock label
@@ -1383,6 +1435,94 @@ mod indoor_memo_tests {
         super::note_indoor_flag(&mut world, true);
         super::note_indoor_flag(&mut world, false);
         assert_eq!(seen(&world), "4,1");
+    }
+
+    /// A sync that skips minutes ticks each one (`0x76dac0`-`0x76daca` -> `0x76d740`), so an event
+    /// alarm on a skipped minute fires (`0x5b7910`); a frame with no new minute ticks nothing.
+    #[test]
+    fn a_forward_sync_ticks_each_minute_it_skips() {
+        use benilla_ui::script::{
+            CalendarEventRowView, CalendarInviteRefView, CalendarPlayerView, CalendarSnapshotView,
+            CalendarWire, UiScript, WowTime,
+        };
+        use bevy::prelude::World;
+        let at = |hour: i32, minute: i32| WowTime {
+            minute,
+            hour,
+            weekday: 0,
+            month_day: 24,
+            month: 9,
+            year: 26,
+            flags: 0,
+            tz_hours: 0,
+        };
+        let mut script = UiScript::new().unwrap();
+        script.set_calendar_player(Some(CalendarPlayerView {
+            guid: 0x10,
+            level: 80,
+            guild_id: 0,
+            arena_teams: [0; 3],
+            pvp_faction: 1,
+            faction_group: 1,
+        }));
+        script.calendar_minute_tick(at(14, 40));
+        // An accepted invite to 15:00, whose alarm is 14:45.
+        script.calendar_packet(CalendarWire::SendCalendar(Box::new(CalendarSnapshotView {
+            invites: vec![CalendarInviteRefView {
+                event_id: 7,
+                invite_id: 70,
+                status: 1,
+                rank: 0,
+                invite_type: 0,
+                inviter: 0x20,
+            }],
+            events: vec![CalendarEventRowView {
+                event_id: 7,
+                title: "Naxx".into(),
+                event_type: 0,
+                start: at(15, 0).encode(),
+                flags: 0x1,
+                texture: -1,
+                creator: 0x20,
+            }],
+            server_now: 1_000_000,
+            server_date: at(14, 40).encode(),
+            ..Default::default()
+        })));
+        script
+            .run(
+                r#"
+                Alarms = {}
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("CALENDAR_EVENT_ALARM")
+                f:SetScript("OnEvent", function(_, _, title, h, m)
+                    Alarms[#Alarms + 1] = title .. "@" .. h .. ":" .. m
+                end)
+            "#,
+            )
+            .unwrap();
+        let mut world = World::new();
+        world.insert_non_send_resource(script);
+        world.insert_resource(super::ClientGameTime(Some(at(14, 40))));
+        let clock = crate::net::GameTime::new(14, 50, 0, crate::net::GameTime::MIN_SPEED)
+            .dated(at(14, 50).encode(), 0);
+        world.insert_resource(crate::net::ServerTime(Some(clock), clock.timescale()));
+        super::sync_game_clock(&mut world);
+        assert_eq!(
+            world
+                .resource::<super::ClientGameTime>()
+                .0
+                .map(|t| (t.hour, t.minute)),
+            Some((14, 50))
+        );
+        let alarms = |w: &World| {
+            w.non_send_resource::<UiScript>()
+                .eval::<String>("return table.concat(Alarms, ',')")
+                .unwrap()
+        };
+        assert_eq!(alarms(&world), "Naxx@15:0", "the skipped 14:45 rang");
+        super::tick_game_clock(&mut world);
+        assert_eq!(alarms(&world), "Naxx@15:0", "no new minute, no tick");
     }
 
     /// A still object rays once; a move, a world stamp change, or dropping out of a frame rays again.
