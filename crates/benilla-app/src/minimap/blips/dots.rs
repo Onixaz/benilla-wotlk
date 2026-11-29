@@ -350,7 +350,8 @@ fn tracked_creature(
 }
 
 /// Draw every object blip by blip in order, the same floor first, then the other floor grey
-/// (`0xffb0b0b0`); our own pet's blank cell is not drawn but still names itself on hover.
+/// (`0xffb0b0b0`); our own pet's blank cell is not drawn but still names itself on hover. The hover
+/// lists the blips by type with both floors mixed.
 ///
 /// The reference's same-WMO test is read as indoor containment: indoors, only indoor objects
 /// draw; outdoors, an indoor object draws grey. Returns the count per atlas cell.
@@ -369,7 +370,7 @@ pub(in crate::minimap) fn emit_object_blips(
     hover: &mut Vec<ObjectHover>,
 ) -> [u16; 16] {
     let cull = ctx.radius_yd * super::BLIP_EDGE_RATIO;
-    let mut blips: Vec<(bool, Classified, u64, Vec2, Option<String>)> = Vec::new();
+    let mut blips: Vec<(bool, Classified, u64, Vec2, Option<String>, usize)> = Vec::new();
     for (guid, net, tf, store, fm) in candidates.iter() {
         let w = bevy_to_wow(tf.translation());
         if (w[0] - ctx.wx).powi(2) + (w[1] - ctx.wy).powi(2) > cull * cull {
@@ -398,12 +399,16 @@ pub(in crate::minimap) fn emit_object_blips(
             .flatten()
             .and_then(|e| world.names.creature_subname(e))
             .map(str::to_string);
-        blips.push((grey, c, guid.0, ctx.center + ctx.offset(w), title));
+        let order = blips.len();
+        blips.push((grey, c, guid.0, ctx.center + ctx.offset(w), title, order));
     }
     blips.sort_by_key(|&(grey, c, ..)| (grey, c.blip));
+    // The hover walks the lists by type, each in enumeration order with both floors mixed
+    // (`0x57c720`), while the draw keeps the other floor in its own pass.
+    let mut hovered: Vec<(Blip, usize, ObjectHover)> = Vec::new();
     let size = Vec2::splat(ctx.side * (BLIP_PX / BLIP_BASIS_PX));
     let mut counts = [0u16; 16];
-    for (grey, c, guid, at, title) in blips {
+    for (grey, c, guid, at, title, order) in blips {
         counts[c.blip as usize] += 1;
         let rect = Rect::from_center_size(at, size);
         if c.blip != Blip::OwnMinion {
@@ -422,15 +427,27 @@ pub(in crate::minimap) fn emit_object_blips(
                 Some(t) => HoverName::Known(t.name.clone()),
                 None => HoverName::Guid(guid),
             };
-            hover.push(ObjectHover {
-                name,
-                grey,
-                flight_master: c.blip == Blip::Interact,
-                title,
-            });
+            hovered.push((
+                c.blip,
+                order,
+                ObjectHover {
+                    name,
+                    grey,
+                    flight_master: c.blip == Blip::Interact,
+                    title,
+                },
+            ));
         }
     }
+    hover.extend(hover_order(hovered));
     counts
+}
+
+/// The hovered object blips in the hover's order (`0x57c720`): by type, each type in enumeration
+/// order, whatever floor each is on.
+fn hover_order(mut hovered: Vec<(Blip, usize, ObjectHover)>) -> impl Iterator<Item = ObjectHover> {
+    hovered.sort_by_key(|&(blip, order, _)| (blip, order));
+    hovered.into_iter().map(|(.., h)| h)
 }
 
 /// `PartyRaidBlips.blp`'s 8×4 cell for a class (`0x57ff70`): `class − 1` on the party's list,
@@ -509,6 +526,47 @@ pub(in crate::minimap) fn emit_group_dots(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hover_order_tests {
+    use super::super::{HoverName, ObjectHover};
+    use super::{hover_order, Blip};
+
+    fn h(name: &str, grey: bool) -> ObjectHover {
+        ObjectHover {
+            name: HoverName::Known(name.into()),
+            grey,
+            flight_master: false,
+            title: None,
+        }
+    }
+
+    /// An other-floor blip of a lower type lists before a same-floor one of a higher type, and
+    /// within a type the enumeration order stands across floors (`0x57c720`).
+    #[test]
+    fn the_hover_lists_by_type_with_both_floors_mixed() {
+        let names: Vec<String> = hover_order(vec![
+            (Blip::FriendlyNpc, 0, h("same floor npc", false)),
+            (Blip::Tracked, 1, h("same floor mailbox", false)),
+            (Blip::HostileNpc, 2, h("other floor boar", true)),
+            (Blip::FriendlyNpc, 3, h("other floor guard", true)),
+        ])
+        .map(|o| match o.name {
+            HoverName::Known(n) => n,
+            HoverName::Guid(_) => String::new(),
+        })
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "other floor boar",
+                "same floor npc",
+                "other floor guard",
+                "same floor mailbox"
+            ]
+        );
+    }
+}
 
 #[cfg(test)]
 mod class_memo_tests {
