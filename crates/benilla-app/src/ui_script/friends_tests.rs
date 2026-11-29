@@ -577,7 +577,7 @@ fn the_who_buttons_need_a_selected_row() {
 #[test]
 fn showing_the_who_frame_claims_the_next_answer() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let (_lock, mut s) = who_setup();
+    let (_lock, s) = who_setup();
     s.run("ShowWhoPanel()").unwrap();
     assert!(
         s.social_fixture().who_to_ui,
