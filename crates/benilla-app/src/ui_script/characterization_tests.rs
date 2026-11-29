@@ -15115,9 +15115,10 @@ fn spawn_building_under_us(rig: &mut Rig) -> Entity {
 }
 
 /// The minimap draw's indoor edge (`0x5821c5` -> `0x7f5ba0`) writes the flag, then fires
-/// `MINIMAP_UPDATE_ZOOM` inside the draw (`0x7f5d53`): in the frame the player first stands
-/// inside, with `GetZoom` reading the indoor index at it (`0x7f3b40`), and again in the frame the
-/// building is gone, with the outdoor index. The draw fires nothing while the flag holds.
+/// `MINIMAP_UPDATE_ZOOM` inside the draw (`0x7f5d53`), with `GetZoom` reading the new index at it
+/// (`0x7f3b40`). The verdict is re-taken only when x, y or the map moved since the last draw
+/// (`0x7f5c0f`-`0x7f5c39`): a building that loads or unloads under a still player fires nothing
+/// until the frame the player moves.
 #[test]
 fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -15130,23 +15131,38 @@ fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
     rig.run(2);
     rig.take();
     let zoom = |seen: &[Seen]| pin(seen, &["MINIMAP_UPDATE_ZOOM"], &["mmzoom"]);
+    let step = |rig: &mut Rig, dx: f32| {
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::player::Player>()
+            .pos
+            .x += dx;
+    };
     let building = spawn_building_under_us(&mut rig);
-    let seen = rig.packets(Vec::new(), 1);
+    assert!(
+        zoom(&rig.packets(Vec::new(), 2)).is_empty(),
+        "a building under a still player: the verdict holds"
+    );
+    step(&mut rig, 1.0);
     assert_eq!(
-        zoom(&seen),
+        zoom(&rig.packets(Vec::new(), 1)),
         vec!["MINIMAP_UPDATE_ZOOM | mmzoom=3"],
-        "the frame we stand inside"
+        "the frame we move inside"
     );
     assert!(
         zoom(&rig.packets(Vec::new(), 2)).is_empty(),
         "the flag holds"
     );
     rig.app.world_mut().despawn(building);
-    let seen = rig.packets(Vec::new(), 1);
+    assert!(
+        zoom(&rig.packets(Vec::new(), 2)).is_empty(),
+        "the building gone under a still player: the verdict holds"
+    );
+    step(&mut rig, -1.0);
     assert_eq!(
-        zoom(&seen),
+        zoom(&rig.packets(Vec::new(), 1)),
         vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
-        "the frame we stand outside"
+        "the frame we move outside"
     );
 }
 

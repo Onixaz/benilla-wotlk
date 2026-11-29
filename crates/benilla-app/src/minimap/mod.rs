@@ -138,6 +138,11 @@ fn probe_minimap_widget(mut widget: ResMut<MinimapWidget>, windows: Query<&Windo
 #[derive(Resource, Default)]
 pub(crate) struct MinimapWidget(pub(crate) Option<MinimapSlot>);
 
+/// The point and map the minimap draw last took its indoor verdict at, and that verdict
+/// (`0xd39454`, `0xd39458`, `0xaf4e48`); the world leave clears it (`0x57fbd9` -> `0x7f4e50`).
+#[derive(Resource, Default)]
+pub(crate) struct MinimapIndoorAt(Option<((f32, f32, u32), bool)>);
+
 /// The minimap's indoor flag, which its draw writes ([`draw_minimap`], `0x7f5ba0`) and the zoom
 /// verbs and the draw's radius read (`0x7f3b40`, `0x7f3b90`): one flag for both.
 #[derive(Resource, Default, PartialEq)]
@@ -452,6 +457,7 @@ fn emit_minimap(
         stirred_me,
         rotate,
         release_poi,
+        mut indoor_at,
     ): (
         Res<crate::death::CorpsePoi>,
         Local<IndoorMemo>,
@@ -469,6 +475,7 @@ fn emit_minimap(
         >,
         Res<MinimapRotate>,
         Res<crate::death::ReleasePoi>,
+        ResMut<MinimapIndoorAt>,
     ),
     blip_inputs: blips::BlipInputs,
     mut composite: ResMut<composite::MinimapComposite>,
@@ -532,9 +539,18 @@ fn emit_minimap(
         rect: slot.rect,
     });
     let interior = minimap_interior(&player, &instances, &wmos, &world, &asset_server);
-
-    // For the dots' indoor test; the branch below consumes `interior`.
-    let player_indoors = interior.is_some();
+    // The indoor verdict is re-taken only when x, y or the map moved since the last draw
+    // (`0x7f5c0f`-`0x7f5c39`); otherwise the last one holds (`0x7f5c41`, `0x7f5c56`). A held
+    // indoor verdict over a building since unloaded draws the terrain.
+    let at = (wx, wy, map.0);
+    let player_indoors = match indoor_at.0 {
+        Some((last, inside)) if last == at => inside,
+        _ => {
+            indoor_at.0 = Some((at, interior.is_some()));
+            interior.is_some()
+        }
+    };
+    let interior = interior.filter(|_| player_indoors);
     let view_radius = view_radius_yd(zoom, inside_zoom, player_indoors);
     if let Some((world_from_local, model, stem, tiles)) = interior {
         // Interior: the WMO's own per-group tiles, drawn white. They are baked in the model frame
@@ -1151,10 +1167,18 @@ fn init_game_mask(
     mask.create(DEFAULT_MASK, |p| world_assets.mask_texture(p, &mut images));
 }
 
-/// The minimap's game shutdown (`0x52916d` -> `0x57bd90`): the mask is closed and cleared.
-fn shutdown_game_mask(mask: Option<ResMut<MinimapMask>>) {
+/// The minimap's game shutdown (`0x52916d` -> `0x57bd90`): the mask is closed and cleared. The
+/// world leave before it (`0x57fbd0` -> `0x7f4e50`) forgets the draw's last point, so the next
+/// draw takes its indoor verdict afresh.
+fn shutdown_game_mask(
+    mask: Option<ResMut<MinimapMask>>,
+    indoor_at: Option<ResMut<MinimapIndoorAt>>,
+) {
     if let Some(mut mask) = mask {
         mask.current = None;
+    }
+    if let Some(mut at) = indoor_at {
+        at.0 = None;
     }
 }
 
@@ -1242,6 +1266,7 @@ impl Plugin for MinimapPlugin {
             .init_resource::<MinimapTileCache>()
             .init_resource::<blips::MinimapBlipLists>()
             .init_resource::<MinimapInside>()
+            .init_resource::<MinimapIndoorAt>()
             .init_resource::<MinimapPing>()
             .init_resource::<ClientGameTime>()
             .init_resource::<composite::MinimapComposite>()
