@@ -185,7 +185,28 @@ fn minimap_zoom_api_and_extract() {
         MINIMAP_ZOOM_LEVELS - 1,
         "SetZoom clamps at levels-1 like the client's"
     );
-    s.run("m:SetZoom(-2)").unwrap();
+    // The level is truncated to an int64's low dword and compared unsigned (`0x57c003`,
+    // `0x7f3afb`): a negative one clamps to 5, a fraction truncates toward zero.
+    s.run("m:SetZoom(0) m:SetZoom(-2)").unwrap();
+    assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 5);
+    s.run("m:SetZoom(2.9)").unwrap();
+    assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 2);
+    s.run("m:SetZoom('-0.5')").unwrap();
+    assert_eq!(
+        s.eval::<u8>("return m:GetZoom()").unwrap(),
+        0,
+        "a numeric string is a number"
+    );
+    // Only a changed index sets the CVar (`0x7f3b07`-`0x7f3b0b`).
+    s.register_cvars([("minimapZoom", "4"), ("minimapInsideZoom", "3")]);
+    s.run("m:SetZoom(0)").unwrap();
+    assert_eq!(
+        s.eval::<String>("return GetCVar('minimapZoom')").unwrap(),
+        "4",
+        "an unchanged index leaves the CVar"
+    );
+    let err = s.run("m:SetZoom('x')").unwrap_err().to_string();
+    assert!(err.contains("Usage: SetZoom(level)"), "{err}");
     assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 0);
 
     s.resolve();

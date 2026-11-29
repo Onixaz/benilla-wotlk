@@ -237,6 +237,31 @@ pub(super) fn paint(lua: &Lua) {
     }
 }
 
+/// `lua_isnumber` then `lua_tonumber`: a number, or a string Lua reads as one.
+fn lua_number(lua: &Lua, v: &mlua::Value) -> mlua::Result<Option<f64>> {
+    Ok(match v {
+        mlua::Value::Integer(i) => Some(*i as f64),
+        mlua::Value::Number(n) => Some(*n),
+        mlua::Value::String(_) => lua.coerce_number(v.clone())?,
+        _ => None,
+    })
+}
+
+/// `SetZoom`'s index: truncated to an int64 whose low dword is passed (`0x57c003`), then compared
+/// unsigned against 5 (`0x7f3afb`-`0x7f3b02`), so a negative level clamps to 5. An out-of-range
+/// or NaN level is the x87 integer indefinite, whose low dword is 0.
+fn zoom_index(level: f64) -> u8 {
+    // 2^63: `fistp` stores a truncated value in `[-2^63, 2^63)`; NaN fails both tests.
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    let t = level.trunc();
+    let low = if (-TWO_63..TWO_63).contains(&t) {
+        t as i64 as u32
+    } else {
+        0
+    };
+    low.min(u32::from(MINIMAP_ZOOM_LEVELS - 1)) as u8
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetPlayerFacing (`0x60a490`): the facing of the object the active camera follows, else the
     // camera's yaw, 0 with no camera; read at the call.
@@ -260,22 +285,31 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     m.set(
         "SetZoom",
-        lua.create_function(|lua, (this, zoom): (Table, f64)| {
-            // Truncated and clamped to 0..=5, into the current mode's index (`0x7f3ae0`).
-            let clamped = (zoom.max(0.0) as u8).min(MINIMAP_ZOOM_LEVELS - 1);
+        lua.create_function(|lua, (this, zoom): (Table, mlua::Value)| {
+            // A non-number is the usage error (`0x57bfdd`, `0x57c01c`).
+            let Some(zoom) = lua_number(lua, &zoom)? else {
+                return Err(mlua::Error::runtime("Usage: SetZoom(level)"));
+            };
+            let index = zoom_index(zoom);
             let inside = inside();
-            with_minimap(lua, &this, |m| m.set_active_zoom(inside, clamped))?;
-            // The reference also sets the mode's CVar, which is what survives a restart. The borrow
-            // above is released first: both reach the same `Model`.
-            super::cvars::set_from_engine(
-                &mut crate::script::model_mut_of(lua),
-                if inside {
-                    "minimapInsideZoom"
-                } else {
-                    "minimapZoom"
-                },
-                clamped.to_string(),
-            );
+            let changed = with_minimap(lua, &this, |m| {
+                let changed = m.active_zoom(inside) != index;
+                m.set_active_zoom(inside, index);
+                changed
+            })?;
+            // Only a changed index sets the mode's CVar, which is what survives a restart
+            // (`0x7f3b07`-`0x7f3b2d`). The borrow above is released first: both reach the `Model`.
+            if changed {
+                super::cvars::set_from_engine(
+                    &mut crate::script::model_mut_of(lua),
+                    if inside {
+                        "minimapInsideZoom"
+                    } else {
+                        "minimapZoom"
+                    },
+                    index.to_string(),
+                );
+            }
             Ok(())
         })?,
     )?;
