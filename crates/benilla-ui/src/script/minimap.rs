@@ -322,8 +322,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "PingLocation",
         // `PingLocation(x, y)` (`0x57ed70`): nothing without the player object; the offsets, in the
-        // frame's own units from its centre (x right, y up), are fractions of its width and height
-        // of the view diameter, turned by the minimap's facing while it rotates, and added to the
+        // frame's own units from its centre (x right, y up), are fractions of the view diameter (y of
+        // the frame's width, x of its height), turned by the minimap's facing while it rotates, and added to the
         // player's point. In a party or raid `MSG_MINIMAP_PING` goes out (`0x57ef25`), then the
         // seat stores it and fires `MINIMAP_PING`, all inside the call.
         lua.create_function(|lua, (this, x, y): (Table, Option<f32>, Option<f32>)| {
@@ -341,9 +341,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let rect = model.resolved.get(&h).copied();
                 let diameter = 2.0 * view_radius(&state);
                 if let Some(rect) = rect.filter(|r| r.width() > 0.0 && r.height() > 0.0) {
-                    // Screen right is world -y, screen up world +x.
-                    let east = x * scale / rect.width() * diameter;
-                    let north = y * scale / rect.height() * diameter;
+                    // Screen right is world -y, screen up world +x; y over the width (`0x57ee5f`),
+                    // x over the height (`0x57ee71`), as 12340 pairs them.
+                    let east = x * scale / rect.height() * diameter;
+                    let north = y * scale / rect.width() * diameter;
                     (dx, dy) = (north, -east);
                 }
                 if rotates(&model) {

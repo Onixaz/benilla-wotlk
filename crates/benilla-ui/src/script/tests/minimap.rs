@@ -504,6 +504,45 @@ fn ping_location_seats_and_fires_inside_the_call() {
     });
 }
 
+/// `PingLocation` (`0x57ed70`) divides the frame's y by its width (`0x57ee5f`) and its x by its
+/// height (`0x57ee71`), so on a 200 by 100 minimap a y of 20 is a tenth of the view diameter north
+/// and an x of 20 a fifth east, read back by `GetPingPosition` and carried by `MINIMAP_PING`.
+#[test]
+fn ping_location_divides_y_by_the_width_and_x_by_the_height() {
+    let mut s = script();
+    s.run(
+        r#"
+        m = CreateFrame("Minimap", "Minimap")
+        m:SetWidth(200); m:SetHeight(100); m:SetPoint("CENTER")
+        Seen = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("MINIMAP_PING")
+        f:SetScript("OnEvent", function(_, e, unit, x, y)
+            Seen[#Seen + 1] = string.format("%s %.3f %.3f", unit, x, y)
+        end)
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        test_view(|v| {
+            v.player = Some(7);
+            v.minimap.player_xy = Some((100.0, 50.0));
+        });
+        s.run("m:PingLocation(0, 20)").unwrap();
+        let (x, y): (f32, f32) = s.eval("return m:GetPingPosition()").unwrap();
+        assert!(x.abs() < 1e-4 && (y - 0.1).abs() < 1e-4, "north: {x} {y}");
+        s.run("m:PingLocation(20, 0)").unwrap();
+        let (x, y): (f32, f32) = s.eval("return m:GetPingPosition()").unwrap();
+        assert!((x - 0.2).abs() < 1e-4 && y.abs() < 1e-4, "east: {x} {y}");
+        assert_eq!(
+            s.eval::<String>("return table.concat(Seen, '|')").unwrap(),
+            "player 0.000 0.100|player 0.200 0.000"
+        );
+    });
+}
+
 /// The host-side alpha read for a frame the app draws itself, such as the stock `MiniMapPing`.
 #[test]
 fn frame_effective_alpha_reads_the_shown_frames_alpha() {
