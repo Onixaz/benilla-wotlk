@@ -349,7 +349,7 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     (
         "minimap/mod.rs",
         "emit_minimap",
-        "takes the ping click and reads the town filter off the model",
+        "reads the town filter off the model",
     ),
     (
         "ui_dressup.rs",
@@ -692,8 +692,9 @@ fn every_scheduled_holder_in_turn_has_its_raise_step() {
             );
         });
     }
+    // A sanity floor on the walk, not a ceiling: the holders fall as each #1245 part converts its own.
     assert!(
-        holders > 100,
+        holders > 90,
         "the census found only {holders} holders in turn"
     );
     assert!(
