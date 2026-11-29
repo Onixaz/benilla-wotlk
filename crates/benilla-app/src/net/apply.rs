@@ -48,13 +48,23 @@ pub(crate) fn tag_self_player(
 /// `SMSG_NEW_WORLD` purge the streamed world (`session::worldport`), so a login, a reconnect and
 /// every cross-map worldport create us afresh and tag us again; a same-map teleport creates
 /// nothing. The server has seated the player by then, so nothing sent here is dropped.
+///
+/// The cascade runs here only with the in-game UI up. In 12340 the UI init always comes first;
+/// benilla loads it after the login burst, so at a fresh login the UI init's own tail runs the
+/// cascade with the player seated (`0x52a980` ends by calling the world entry `0x528010` when there
+/// is an active player), from the deferred entry load (`ui_script::lifecycle`). Running it here
+/// would fire its replies' events (`UPDATE_PENDING_MAIL`, the calendar's and the dungeon finder's)
+/// into no UI.
 pub(crate) fn enter_world_on_self_create(
     created: Query<&Guid, Added<SelfPlayer>>,
     net: Res<NetCommands>,
     mut cascades: MessageWriter<WorldEnterCascadeMessage>,
     reload: Option<ResMut<crate::ui_script::ReloadEntry>>,
     mut clock: ResMut<super::PlayedClock>,
+    entry_load: Option<Res<crate::ui_script::PendingEntryUiLoad>>,
+    state: Option<Res<State<crate::char_select::ClientState>>>,
 ) {
+    let ui_up = crate::ui_script::ingame_ui_up(entry_load, state);
     // A create's world entry runs outside any UI reload (`0xbd0790` clear).
     if !created.is_empty() {
         if let Some(mut reload) = reload {
@@ -74,6 +84,8 @@ pub(crate) fn enter_world_on_self_create(
         clock.0 = None;
         let _ = net.0.send(ClientCommand::PlayedTime { show: false });
         let _ = net.0.send(ClientCommand::SetActiveMover { guid: guid.0 });
-        cascades.write(WorldEnterCascadeMessage);
+        if ui_up {
+            cascades.write(WorldEnterCascadeMessage);
+        }
     }
 }

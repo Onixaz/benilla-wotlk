@@ -2788,9 +2788,10 @@ pub(crate) struct EnteredWorldMessage {
     pub(crate) tutorial_flags: Option<Vec<u8>>,
 }
 
-/// The reference's world-enter cascade ran: our own player's create, at login and every cross-map
-/// worldport ([`enter_world_on_self_create`]), or a `/reload`. Its sends wait for this, not
-/// [`EnteredWorldMessage`], which fires before the server has seated the player.
+/// The reference's world-enter cascade ran: our own player's create with the in-game UI up, at
+/// every cross-map worldport ([`enter_world_on_self_create`]); the UI load's tail with the player
+/// seated, at a login or a `/reload`. Its sends wait for this, not [`EnteredWorldMessage`], which
+/// fires before the server has seated the player.
 #[derive(Message)]
 pub(crate) struct WorldEnterCascadeMessage;
 
