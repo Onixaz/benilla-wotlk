@@ -630,12 +630,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut out = Vec::with_capacity(34);
                 match hit {
                     Some((p, name)) => {
-                        let friend = m.social.friends.iter().any(|f| f.guid == p.guid);
-                        let ignored = m
-                            .social
-                            .ignores
-                            .iter()
-                            .any(|i| i.eq_ignore_ascii_case(&name.name));
+                        let friend = m.friend_of(p.guid).is_some();
+                        let ignored = m.ignore_named(&name.name);
                         out.push(text(lua, &name.name)?);
                         out.push(num(p.stats.level));
                         out.push(if ignored {

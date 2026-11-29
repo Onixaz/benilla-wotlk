@@ -924,18 +924,8 @@ mod tests {
     #[test]
     fn the_signon_condition_is_all_four_conjuncts() {
         let mut social = SocialState::default();
-        let contact = |guid, flags| benilla_protocol::messages::ContactEntry {
-            guid,
-            flags,
-            ..Default::default()
-        };
-        crate::ui_social::net::contact_list(
-            &mut social,
-            benilla_protocol::messages::ContactList {
-                mask: 7,
-                contacts: vec![contact(7, 1), contact(9, 2)],
-            },
-        );
+        social.set_friends_for_test(&[7]);
+        social.set_ignores_for_test(vec![9]);
         let on = GuildMemberNotify(true);
         let off = GuildMemberNotify(false);
         let me = Some(1);

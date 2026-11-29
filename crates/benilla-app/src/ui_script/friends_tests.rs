@@ -40,8 +40,14 @@ fn who_name(s: &UiScript, row: u32) -> String {
         .unwrap()
 }
 
+/// A stable guid per name, so a fixture's selection and removes can name the slot.
+fn guid_of(name: &str) -> u64 {
+    name.bytes().fold(0xF000u64, |g, b| g * 31 + u64::from(b))
+}
+
 fn friend(name: &str, level: u32, class: &str, area: &str, connected: bool) -> FriendInfo {
     FriendInfo {
+        guid: guid_of(name),
         name: Some(name.to_string()),
         level,
         class: (!class.is_empty()).then(|| class.to_string()),
@@ -151,13 +157,12 @@ fn friend_rows_render_the_online_and_offline_templates() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
-    let afk = s.eval::<String>("return CHAT_FLAG_AFK").unwrap();
     push(
         &mut s,
         SocialState {
             friends: vec![
                 FriendInfo {
-                    status: afk,
+                    flags: benilla_ui::script::friend_flag::AFK,
                     ..friend("Onerogue", 60, "Rogue", "Elwynn Forest", true)
                 },
                 friend("Twomage", 0, "", "", false),
@@ -237,7 +242,7 @@ fn the_friend_buttons_follow_the_selection() {
         &mut s,
         SocialState {
             friends: vec![friend("Onerogue", 60, "Rogue", "Elwynn Forest", true)],
-            selected_friend: 1,
+            selected_friend: guid_of("Onerogue"),
             ..Default::default()
         },
         "FRIENDLIST_UPDATE",
@@ -262,7 +267,7 @@ fn the_friend_buttons_queue_their_verbs() {
                 friend("Onerogue", 60, "Rogue", "Elwynn Forest", true),
                 friend("Twomage", 40, "Mage", "Westfall", true),
             ],
-            selected_friend: 2,
+            selected_friend: guid_of("Twomage"),
             ..Default::default()
         },
         "FRIENDLIST_UPDATE",
@@ -274,7 +279,7 @@ fn the_friend_buttons_queue_their_verbs() {
     s.run("FriendsFrame_RemoveFriend()").unwrap();
     assert_eq!(
         s.take_social_requests(),
-        vec![SocialRequest::RemoveFriend(2)]
+        vec![SocialRequest::DelFriend(guid_of("Twomage"))]
     );
 
     s.run("FriendsFrame_GroupInvite()").unwrap();
@@ -306,7 +311,10 @@ fn the_ignore_list_is_the_other_half_of_tab_one() {
     push(
         &mut s,
         SocialState {
-            ignores: vec!["Ninja".to_string(), "Spammer".to_string()],
+            ignores: vec![
+                (guid_of("Ninja"), "Ninja".to_string()),
+                (guid_of("Spammer"), "Spammer".to_string()),
+            ],
             ..Default::default()
         },
         "IGNORELIST_UPDATE",
@@ -344,7 +352,10 @@ fn the_ignore_list_is_the_other_half_of_tab_one() {
 
     let _ = s.take_social_requests();
     s.run("FriendsFrameUnsquelchButton:Click()").unwrap();
-    assert_eq!(s.take_social_requests(), vec![SocialRequest::DelIgnore(1)]);
+    assert_eq!(
+        s.take_social_requests(),
+        vec![SocialRequest::DelIgnore(guid_of("Ninja"))]
+    );
 
     s.run("FriendsTabHeaderTab1:Click()").unwrap();
     assert!(s
@@ -455,10 +466,7 @@ fn the_who_dropdown_switches_the_variable_column() {
     );
 
     s.run("WhoFrameColumnHeader3:Click()").unwrap();
-    assert_eq!(
-        s.take_social_requests(),
-        vec![SocialRequest::SortWho("level".to_string())]
-    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
 /// The reference's seven-slot sort chain (`SortWho`, `0x6b4eb0`): a repeated header reverses and
@@ -486,11 +494,6 @@ fn the_who_headers_sort_and_a_repeated_click_reverses() {
     // Header 1 is Name (`FriendsFrame.xml:1313`).
     s.run("WhoFrameColumnHeader1:Click()").unwrap();
     assert_eq!(who_name(&s, 1), "Erdrin", "Name, ascending");
-    assert_eq!(
-        s.take_social_requests(),
-        vec![SocialRequest::SortWho("name".to_string())],
-        "and the app hears the click too"
-    );
 
     s.run("WhoFrameColumnHeader1:Click()").unwrap();
     assert_eq!(who_name(&s, 1), "Galas", "the same header again reverses");
@@ -574,17 +577,15 @@ fn the_who_buttons_need_a_selected_row() {
 #[test]
 fn showing_the_who_frame_claims_the_next_answer() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let (_lock, mut s) = who_setup();
+    let (_lock, s) = who_setup();
     s.run("ShowWhoPanel()").unwrap();
     assert!(
-        s.take_social_requests()
-            .contains(&SocialRequest::SetWhoToUi(true)),
+        s.social_fixture().who_to_ui,
         "showing the frame routes results to it"
     );
     s.run("HideUIPanel(FriendsFrame)").unwrap();
     assert!(
-        s.take_social_requests()
-            .contains(&SocialRequest::SetWhoToUi(false)),
+        !s.social_fixture().who_to_ui,
         "hiding it routes them back to chat"
     );
 }
@@ -601,7 +602,17 @@ fn the_who_edit_box_sends_its_filter() {
         .unwrap();
     assert_eq!(
         s.take_social_requests(),
-        vec![SocialRequest::Who("z-\"Elwynn Forest\" 1-10".to_string())]
+        vec![SocialRequest::Who {
+            filter: "z-\"Elwynn Forest\" 1-10".to_string(),
+            tags: [
+                "WHO_TAG_NAME",
+                "WHO_TAG_GUILD",
+                "WHO_TAG_ZONE",
+                "WHO_TAG_RACE",
+                "WHO_TAG_CLASS",
+            ]
+            .map(|key| s.engine_text(key)),
+        }]
     );
 }
 
@@ -773,7 +784,7 @@ fn selecting_a_row_reads_back_in_the_same_tick() {
                 friend("Onerogue", 60, "Rogue", "Elwynn Forest", true),
                 friend("Twomage", 40, "Mage", "Westfall", true),
             ],
-            selected_friend: 1,
+            selected_friend: guid_of("Onerogue"),
             ..Default::default()
         },
         "FRIENDLIST_UPDATE",
@@ -787,9 +798,6 @@ fn selecting_a_row_reads_back_in_the_same_tick() {
         2,
         "the getter answers this tick, not after the app's next push"
     );
-    assert!(s
-        .take_social_requests()
-        .contains(&SocialRequest::SelectFriend(2)));
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 

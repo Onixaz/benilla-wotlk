@@ -611,6 +611,108 @@ pub trait LiveState {
         None
     }
 
+    /// The friend slots up to the first empty one (`0x6b34a0`) and how many of those are online
+    /// (`0x6b4060`); `None` with no friend list to read.
+    fn friend_counts(&self) -> Option<(u32, u32)> {
+        None
+    }
+
+    /// The friend in 0-based slot `slot` as `GetFriendInfo` reads it (`0x6b4130`), `Some(None)`
+    /// past the array; an empty slot carries guid 0.
+    fn friend_slot(&self, _slot: usize) -> Option<Option<super::FriendInfo>> {
+        None
+    }
+
+    /// The first friend whose stored name matches `name` without case (`0x6b3570`).
+    fn friend_named(&self, _name: &str) -> Option<Option<super::FriendInfo>> {
+        None
+    }
+
+    /// The first friend whose name record's full name matches `name` (`0x6b6e10`'s walk).
+    fn friend_record_named(&self, _name: &str) -> Option<Option<u64>> {
+        None
+    }
+
+    /// The friend slot holding `guid` (`0x6b3510`).
+    fn friend_of(&self, _guid: u64) -> Option<Option<super::FriendInfo>> {
+        None
+    }
+
+    /// The selected guid's 0-based slot in the friend list (`None`) or `list` (`0x6b35e0`,
+    /// `0x6b3800`, `0x6b3840`), -1 with none.
+    fn selected_slot(&self, _list: Option<super::SocialList>) -> Option<i32> {
+        None
+    }
+
+    /// Select the guid in 0-based `slot` of the friend list (`None`) or `list`, none past it
+    /// (`0x6b4400`, `0x6b48a0`, `0x6b4950`); `false` with no friend list to write.
+    fn select_slot(&mut self, _list: Option<super::SocialList>, _slot: u32) -> bool {
+        false
+    }
+
+    /// The note write's store (`0x6b5540`): the note on `guid`'s slot; `false` with no friend
+    /// list to write.
+    fn store_friend_note(&mut self, _guid: u64, _note: &str) -> bool {
+        false
+    }
+
+    /// `list`'s slots up to the first empty one (`0x6b3630`, `0x6b3680`).
+    fn listed_count(&self, _list: super::SocialList) -> Option<u32> {
+        None
+    }
+
+    /// The name record of `list`'s 0-based slot as `Name-Realm`, `Some(None)` for an empty slot or
+    /// one with no record (`0x6b4620`, `0x6b4760`).
+    fn listed_name(&self, _list: super::SocialList, _slot: usize) -> Option<Option<String>> {
+        None
+    }
+
+    /// The first `list` slot whose name record's full name matches `name`: its guid and the
+    /// record's bare name (`0x6b5f70`, `0x6b7040`).
+    fn listed_record_named(
+        &self,
+        _list: super::SocialList,
+        _name: &str,
+    ) -> Option<Option<(u64, String)>> {
+        None
+    }
+
+    /// `IsIgnored` with the complaint leg (`0x6b52e0`) or `IsMuted` (`0x6b5350`) for `guid`.
+    fn listed_guid(&self, _list: super::SocialList, _guid: u64) -> Option<bool> {
+        None
+    }
+
+    /// The guid of the player name record by `name`, without case (`0x4fb580`'s first leg).
+    fn name_record_guid(&self, _name: &str) -> Option<Option<u64>> {
+        None
+    }
+
+    /// The complaint system's status (`[0xbceffc]`), 0 off.
+    fn complaint_status(&self) -> Option<u8> {
+        None
+    }
+
+    /// The `/who` rows kept and the server's total (`0x6b33d0`).
+    fn who_counts(&self) -> Option<(u32, u32)> {
+        None
+    }
+
+    /// The `/who` row in 0-based `slot`, names resolved with `unknown` for an id with no row
+    /// (`0x6b4a80`); `Some(None)` past the rows.
+    fn who_row(&self, _slot: usize, _unknown: &str) -> Option<Option<super::WhoInfo>> {
+        None
+    }
+
+    /// `SortWho`'s promote and sort (`0x6b4f9b`, `0x6b500b`); `false` with no answer to sort.
+    fn sort_who(&mut self, _sort_type: &str) -> bool {
+        false
+    }
+
+    /// `SetWhoToUI`'s flag (`0x6b3430`).
+    fn set_who_to_ui(&mut self, _on: bool) -> bool {
+        false
+    }
+
     /// An open-stable aura is on us (`0x5a19c0`).
     fn open_stable_aura(&self) -> bool {
         false
