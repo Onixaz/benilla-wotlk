@@ -173,7 +173,8 @@ pub(crate) struct ObjectBlipHit {
     pub(super) title_entry: Option<u32>,
 }
 
-/// The blip lists the last draw built (pushed at `0x582199`), which the track update tests the
+/// The blip lists the last draw built (`0x581e80` empties them at `0x5824a4`, `0x582a15`,
+/// `0x582a21` and adds at `0x582859`, `0x58289f`, `0x582961`), which the track update tests the
 /// current cursor against (`0x57c720`); each list in its draw order.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
 pub(crate) struct MinimapBlipLists {
@@ -965,7 +966,7 @@ mod tests {
     }
 
     /// The track update tests the walk's cursor (`0x57c720`, the event's point at `0x57c825`)
-    /// against the lists the last draw built (`0x582199`), at the Minimap's rect at the call
+    /// against the lists the last draw built (filled in `0x581e80`), at the Minimap's rect at the call
     /// (`0x57c7e9`): a pointer that reaches the blip in the frame after the draw shows it in that
     /// frame's track update, and a Minimap moved under a still pointer is tested where it is now.
     #[test]

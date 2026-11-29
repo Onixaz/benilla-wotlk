@@ -808,7 +808,8 @@ fn emit_minimap(
         }
         None => blips::VehicleSelection::default(),
     };
-    // The lists the track update walks, built as each layer draws (`0x582199`).
+    // The lists the track update walks, built as each layer draws (adds at `0x582859`, `0x58289f`,
+    // `0x582961`).
     let lists = &mut *blip_lists;
     // The guard-directions marker rides this pass as a landmark, as the reference appends its
     // static blip slot after the DBC scan, so it draws even without `AreaPOI.dbc`. The icons need
