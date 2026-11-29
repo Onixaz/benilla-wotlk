@@ -4291,21 +4291,6 @@ fn own_auras(all: bool, slots: &[(u8, u32)]) -> SessionEvent {
     })
 }
 
-/// A Human who knows Language: Common (spell 668, skill line 98 at 300), so a line naming no
-/// language speaks Common and passes the skill test (`0x50d25e`, `0x50d2b0`): the fields to add
-/// to our create and the book to put ahead of it.
-pub(super) fn common_speaker() -> ([(u16, u32); 3], SessionEvent) {
-    use benilla_protocol::field::{FIELD_PLAYER_SKILL_INFO_1_1, FIELD_UNIT_BYTES_0};
-    (
-        [
-            (FIELD_UNIT_BYTES_0, 1),
-            (FIELD_PLAYER_SKILL_INFO_1_1, 98),
-            (FIELD_PLAYER_SKILL_INFO_1_1 + 1, 300 | 300 << 16),
-        ],
-        book(&[668]),
-    )
-}
-
 /// `SMSG_INITIAL_SPELLS` with `spell_ids`.
 fn book(spell_ids: &[u32]) -> SessionEvent {
     SessionEvent::SpellBook {
@@ -13820,8 +13805,7 @@ fn a_join_verb_and_the_walks_rename_claim_records_with_no_relist() {
 /// `LeaveChannelByName` sends nothing (`0x5095b8`); the confirm makes each read it.
 #[test]
 fn a_join_awaiting_its_confirm_reads_as_joined_by_nothing() {
-    let (fields, book) = common_speaker();
-    let Some(mut rig) = Rig::login_after(vec![book], &fields) else {
+    let Some(mut rig) = Rig::login(&[]) else {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();

@@ -2714,30 +2714,16 @@ fn send_world(
         crate::net::SelfPlayer,
         crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::default()),
     ));
-    // A Human who speaks Common: a line naming no language speaks it and passes the skill test
-    // (`0x50d25e`, `0x50d2b0`).
-    comprehend(&mut world, 7);
-    speak_as_race(&mut world, 1, (7, "Common"));
     (world, rx)
 }
 
-/// Replace the active player's descriptor that [`send_world`] spawned, keeping its Human race and
-/// comprehend bit unless `fields` names them, so a line naming no language still speaks Common.
+/// Replace the active player's descriptor that [`send_world`] spawned.
 fn set_self_store(world: &mut bevy::prelude::World, fields: benilla_protocol::ObjectFields) {
-    use benilla_protocol::field::{FIELD_UNIT_BYTES_0, FIELD_UNIT_FLAGS_2};
-    let mut pairs: Vec<(u16, u32)> = fields.raw_fields().collect();
-    for (field, value) in [(FIELD_UNIT_FLAGS_2, 0x8), (FIELD_UNIT_BYTES_0, 1)] {
-        if !pairs.iter().any(|&(f, _)| f == field) {
-            pairs.push((field, value));
-        }
-    }
     let me = world
         .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
         .single(world)
         .unwrap();
-    world.entity_mut(me).insert(crate::net::ObjectStore(
-        benilla_protocol::ObjectFields::from_pairs(&pairs),
-    ));
+    world.entity_mut(me).insert(crate::net::ObjectStore(fields));
 }
 
 /// Run `lua` with the `World` lent, as every call into Lua runs.
@@ -3001,24 +2987,34 @@ fn comprehend(world: &mut bevy::prelude::World, language: i32) {
         .insert(crate::unit_auras::UnitAuras::of(0, &[(0, TONGUE, 1)]));
 }
 
-/// Our race in `UNIT_FIELD_BYTES_0` byte 0 beside the comprehend bit, and `ChrRaces`' base
-/// language for it, which `0x6d5e70` reads.
+/// Our race in `UNIT_FIELD_BYTES_0` byte 0 and `ChrRaces`' base language for it, which `0x6d5e70`
+/// reads, preserving any existing descriptor fields.
 fn speak_as_race(world: &mut bevy::prelude::World, race: u32, base: (u32, &str)) {
+    use benilla_protocol::field::FIELD_UNIT_BYTES_0;
     world.insert_resource(crate::ui_unit::DefaultLanguagesRes(
         benilla_formats::DefaultLanguages::from_rows(&[(race, base.0, base.1)]),
     ));
-    set_self_store(
-        world,
-        benilla_protocol::ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_FLAGS_2, 0x8),
-            (benilla_protocol::field::FIELD_UNIT_BYTES_0, race),
-        ]),
-    );
+    let me = world
+        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .single(world)
+        .unwrap();
+    let mut pairs: Vec<(u16, u32)> = world
+        .get::<crate::net::ObjectStore>(me)
+        .map(|s| {
+            s.0.raw_fields()
+                .filter(|&(f, _)| f != FIELD_UNIT_BYTES_0)
+                .collect()
+        })
+        .unwrap_or_default();
+    pairs.push((FIELD_UNIT_BYTES_0, race));
+    world.entity_mut(me).insert(crate::net::ObjectStore(
+        benilla_protocol::ObjectFields::from_pairs(&pairs),
+    ));
 }
 
 /// `SendChatMessage`'s language inside the call: the id the binding resolved rides every type's
 /// packet but AFK's, whose AFK mark never reads it and writes 0 (`0x6dc724`); a line naming none
-/// speaks our race's base language (`0x50d25e` -> `0x6d5e70`).
+/// speaks our race's base language (`0x50d25e` -> `0x6d5e70`) with no skill check (`0x50d282`).
 #[test]
 fn a_named_language_rides_the_chat_command() {
     use crate::net::{ChatKind, ClientCommand};
@@ -3027,8 +3023,8 @@ fn a_named_language_rides_the_chat_command() {
     script.set_language_table(vec![(2, "Darnassian".into()), (7, "Common".into())]);
     let (mut world, rx) = send_world(script);
     comprehend(&mut world, 2);
-    // A Night Elf, whose base language is Darnassian.
-    speak_as_race(&mut world, 4, (2, "Darnassian"));
+    // A Night Elf, whose `ChrRaces` base language is Common (7), while comprehending Darnassian.
+    speak_as_race(&mut world, 4, (7, "Common"));
     run_lent(
         &mut world,
         r#"
@@ -3051,15 +3047,15 @@ fn a_named_language_rides_the_chat_command() {
         vec![
             (ChatKind::Say, Some(2)),
             (ChatKind::Whisper, Some(2)),
-            (ChatKind::Say, Some(2)),
+            (ChatKind::Say, Some(7)),
             (ChatKind::Afk, Some(0)),
         ]
     );
 }
 
-/// A line naming no language speaks the race's base language, never a faction tongue guessed
-/// from the race: a Blood Elf's is Orcish, so an addon's `SendChatMessage(msg, "SAY")` is not
-/// sent in Common, which the server refuses with "you do not know that language".
+/// A line naming no language speaks the race's base language with no skill check (`0x50d25e` ->
+/// `0x6d5e70`, `0x50d282`), never a faction tongue guessed from the race: a Blood Elf's is Orcish,
+/// so an addon's `SendChatMessage(msg, "SAY")` is not sent in Common.
 #[test]
 fn a_blood_elf_speaks_orcish_when_no_language_is_named() {
     use crate::net::{ChatKind, ClientCommand};
@@ -3067,7 +3063,6 @@ fn a_blood_elf_speaks_orcish_when_no_language_is_named() {
     let mut script = benilla_ui::script::UiScript::new().expect("VM");
     script.set_language_table(vec![(1, "Orcish".into()), (7, "Common".into())]);
     let (mut world, rx) = send_world(script);
-    comprehend(&mut world, 1);
     speak_as_race(&mut world, 10, (1, "Orcish"));
     run_lent(&mut world, r#"SendChatMessage("hi", "SAY")"#).expect("lua");
     let sent: Vec<(ChatKind, Option<u32>)> = rx
@@ -3392,7 +3387,6 @@ fn no_active_player_returns_first_and_the_line_walks_as_utf8() {
         crate::net::SelfPlayer,
         crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::default()),
     ));
-    comprehend(&mut world, 7);
     for chunk in [
         r#"SendChatMessage("a\255b")"#,
         r#"SendChatMessage("\195x")"#,
@@ -3534,10 +3528,8 @@ fn the_group_and_language_refusals_return_before_the_afk_clear() {
     world.init_resource::<bevy::prelude::Messages<crate::tutorial::TutorialEvent>>();
     world.insert_resource(crate::net::SelfGuid(Some(0x7)));
     world.insert_resource(super::away::AfkMirror(2));
-    // A Night Elf who comprehends Darnassian alone, so Orcish is refused and a line naming no
-    // language speaks Darnassian.
+    // We comprehend Darnassian alone, so Orcish is refused.
     comprehend(&mut world, 2);
-    speak_as_race(&mut world, 4, (2, "Darnassian"));
     let sent = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<(ChatKind, String)> {
         rx.try_iter()
             .map(|c| match c {
