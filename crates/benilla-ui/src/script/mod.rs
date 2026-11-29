@@ -289,7 +289,7 @@ mod update_walk;
 mod vehicle;
 pub use tooltip_unit::{skill_rung, skill_rung_suffix, TooltipTint};
 pub use tracking::{TownKind, TownType, TrackingSpell, TOWN_TYPES};
-pub use who_sort::{cmp_utf8i, contains_utf8i, starts_with_utf8i};
+pub use who_sort::{cmp_utf8i, contains_utf8i, sort_utf8i, starts_with_utf8i};
 mod trade;
 mod tradeskill;
 mod trainer;
@@ -500,7 +500,10 @@ pub(crate) use simplehtml::{
     element_of_xml_tag as simplehtml_element_of_xml_tag,
 };
 pub use skills::{SkillEntry, SkillList, SkillLive, SkillRequest, SkillsState};
-pub use social::{FriendInfo, SocialRequest, SocialState, WhoInfo, WhoRecords};
+pub use social::{
+    friend_flag, truncate_bytes, FriendInfo, SocialList, SocialRequest, SocialState, WhoInfo,
+    WhoRecords,
+};
 pub use sound::{MusicRequest, SoundRequest};
 pub use spell_info::{SpellInfo, SpellInfoSource, SpellStatEffect, SpellStatEffects};
 pub use spellbook::{

@@ -197,6 +197,8 @@ pub(crate) struct LiveView<'w, 's> {
     chat_channels: Option<crate::ui_chat::ChannelLive<'w>>,
     /// The group state the party and raid verbs read (`0x52bd10`, `0x573690`).
     party: crate::ui_party::live::PartyLive<'w, 's>,
+    /// The friend list, the `/who` answer and the name records their verbs read (`0x6b4130`).
+    social: crate::ui_social::live::SocialLive<'w>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -1131,6 +1133,86 @@ impl LiveState for LiveView<'_, '_> {
 
     fn raid_targets(&self) -> Option<[u64; 8]> {
         Some(self.party.raid_targets())
+    }
+
+    fn friend_counts(&self) -> Option<(u32, u32)> {
+        self.social.friend_counts()
+    }
+
+    fn friend_slot(&self, slot: usize) -> Option<Option<benilla_ui::script::FriendInfo>> {
+        self.social.friend_slot(slot)
+    }
+
+    fn friend_named(&self, name: &str) -> Option<Option<benilla_ui::script::FriendInfo>> {
+        self.social.friend_named(name)
+    }
+
+    fn friend_record_named(&self, name: &str) -> Option<Option<u64>> {
+        self.social.friend_record_named(name)
+    }
+
+    fn friend_of(&self, guid: u64) -> Option<Option<benilla_ui::script::FriendInfo>> {
+        self.social.friend_of(guid)
+    }
+
+    fn selected_slot(&self, list: Option<benilla_ui::script::SocialList>) -> Option<i32> {
+        self.social.selected_slot(list)
+    }
+
+    fn select_slot(&mut self, list: Option<benilla_ui::script::SocialList>, slot: u32) -> bool {
+        self.social.select_slot(list, slot)
+    }
+
+    fn store_friend_note(&mut self, guid: u64, note: &str) -> bool {
+        self.social.store_friend_note(guid, note)
+    }
+
+    fn listed_count(&self, list: benilla_ui::script::SocialList) -> Option<u32> {
+        self.social.listed_count(list)
+    }
+
+    fn listed_name(
+        &self,
+        list: benilla_ui::script::SocialList,
+        slot: usize,
+    ) -> Option<Option<String>> {
+        self.social.listed_name(list, slot)
+    }
+
+    fn listed_record_named(
+        &self,
+        list: benilla_ui::script::SocialList,
+        name: &str,
+    ) -> Option<Option<(u64, String)>> {
+        self.social.listed_record_named(list, name)
+    }
+
+    fn listed_guid(&self, list: benilla_ui::script::SocialList, guid: u64) -> Option<bool> {
+        self.social.listed_guid(list, guid)
+    }
+
+    fn name_record_guid(&self, name: &str) -> Option<Option<u64>> {
+        self.social.name_record_guid(name)
+    }
+
+    fn complaint_status(&self) -> Option<u8> {
+        self.social.complaint_status()
+    }
+
+    fn who_counts(&self) -> Option<(u32, u32)> {
+        self.social.who_counts()
+    }
+
+    fn who_row(&self, slot: usize, unknown: &str) -> Option<Option<benilla_ui::script::WhoInfo>> {
+        self.social.who_row(slot, unknown)
+    }
+
+    fn sort_who(&mut self, sort_type: &str) -> bool {
+        self.social.sort_who(sort_type)
+    }
+
+    fn set_who_to_ui(&mut self, on: bool) -> bool {
+        self.social.set_who_to_ui(on)
     }
 
     fn unit_tables(&self) -> Option<benilla_ui::script::UnitGuids> {
@@ -2471,7 +2553,12 @@ impl LiveState for LiveView<'_, '_> {
         military: bool,
     ) -> Option<Option<benilla_ui::script::MailInboxRow>> {
         let waits = self.record_waits.as_deref_mut();
-        Some(self.mail.as_mut()?.row(index, read, text, military, waits))
+        let social = self.social.state();
+        Some(
+            self.mail
+                .as_mut()?
+                .row(index, read, text, military, waits, social),
+        )
     }
 
     fn mail_mark_read(&mut self, index: usize) -> Option<Vec<&'static str>> {
@@ -2489,7 +2576,8 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn mail_complain(&mut self, message_id: u32) -> Option<benilla_ui::script::MailComplaint> {
-        Some(self.mail.as_mut()?.complain(message_id))
+        let social = self.social.state_mut();
+        Some(self.mail.as_mut()?.complain(message_id, social))
     }
 
     fn mail_close(&mut self) -> Option<Option<bool>> {

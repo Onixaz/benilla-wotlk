@@ -476,6 +476,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     )));
                 }
                 with_minimap(lua, &this, |_| ())?;
+                // The player setter's loader takes an empty name as a clear: it frees the texture
+                // and answers success (`0x485a21` to `0x485ac0`, `1` at `0x485ae2`), so no arrow
+                // draws and nothing raises. Carbonite hides the stock arrow this way.
+                if name == "SetPlayerTexture" && file.is_empty() {
+                    return with_minimap(lua, &this, |m| m.player_texture = Some(file));
+                }
                 let loads = {
                     let model = lua
                         .app_data_ref::<crate::script::ModelCell>()

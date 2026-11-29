@@ -724,7 +724,8 @@ pub struct MinimapState {
     /// The player texture's `[width, height]` in frame units (`0x57e280`/`0x57e1c0`), unsized
     /// from the ctor (`0x57dca0`).
     pub player_texture_size: [f32; 2],
-    /// `SetPlayerTexture`'s file for the player arrow (`0x57e100`); `None` keeps the stock arrow.
+    /// `SetPlayerTexture`'s file for the player arrow (`0x57e100`); `None` keeps the stock arrow,
+    /// and `Some("")` is the cleared texture, which draws no arrow (`0x485ac0`).
     pub player_texture: Option<String>,
 }
 

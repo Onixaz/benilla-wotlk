@@ -42,6 +42,13 @@ local function button2()
 end
 local VERBS = {
     { "taxi", function() return UnitOnTaxi("player") end },
+    { "friends", function() return table.concat({ GetNumFriends() }, ",") end },
+    { "friend1", function() local n, _, _, _, on = GetFriendInfo(1) return tostring(n) .. "/" .. tostring(on) end },
+    { "friend2", function() local n, _, _, _, on = GetFriendInfo(2) return tostring(n) .. "/" .. tostring(on) end },
+    { "ignores", function() return GetNumIgnores() end },
+    { "ignore1", function() return GetIgnoreName(1) end },
+    { "who", function() return table.concat({ GetNumWhoResults() }, ",") end },
+    { "who1", function() return (GetWhoInfo(1)) end },
     { "chan1", function() return (select(2, GetChannelName(1))) end },
     { "chann", function() return select("#", GetChannelList()) end },
     { "chanl", function() return table.concat({ GetChannelList() }, ",") end },

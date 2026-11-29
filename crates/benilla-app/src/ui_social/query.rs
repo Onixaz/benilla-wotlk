@@ -36,19 +36,6 @@ pub(crate) struct WhoTags {
     pub(crate) class: String,
 }
 
-impl WhoTags {
-    /// The tags through a `GetText` lookup.
-    pub(crate) fn from_text(text: impl Fn(&str) -> String) -> Self {
-        Self {
-            name: text("WHO_TAG_NAME"),
-            guild: text("WHO_TAG_GUILD"),
-            zone: text("WHO_TAG_ZONE"),
-            race: text("WHO_TAG_RACE"),
-            class: text("WHO_TAG_CLASS"),
-        }
-    }
-}
-
 /// The tables a `z-`, `r-` or `c-` word searches, in record order.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WhoTables<'a> {

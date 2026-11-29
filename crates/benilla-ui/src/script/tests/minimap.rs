@@ -703,6 +703,56 @@ fn frame_effective_alpha_reads_the_shown_frames_alpha() {
     );
 }
 
+/// An empty name clears the player texture and answers success (`0x485a21` to `0x485ac0`), so the
+/// arrow draws at no size; naming a file again brings it back. Carbonite clears it with `""`.
+#[test]
+fn an_empty_player_texture_clears_the_arrow_without_raising() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    // Only the stock arrow resolves, so the empty name cannot pass as a loaded file.
+    s.set_texture_size_probe(Box::new(|p| {
+        (p == "Interface\\Minimap\\MinimapArrow").then_some((32, 32))
+    }));
+    s.run(
+        r#"
+        m = CreateFrame("Minimap", "TestMinimap")
+        m:SetWidth(140); m:SetHeight(140); m:SetPoint("TOPRIGHT", 0, 0)
+        m:SetPlayerTextureHeight(40); m:SetPlayerTextureWidth(40)
+    "#,
+    )
+    .unwrap();
+    let arrow = |s: &mut crate::script::UiScript| {
+        s.resolve();
+        let mm = s
+            .extract()
+            .into_iter()
+            .find(|q| matches!(&q.content, QuadContent::Minimap { .. }))
+            .expect("the Minimap content quad");
+        let QuadContent::Minimap { player_texture, .. } = mm.content else {
+            unreachable!()
+        };
+        player_texture
+    };
+    s.run(r#"m:SetPlayerTexture("")"#)
+        .expect("an empty name is a clear, not a load failure");
+    assert_eq!(
+        arrow(&mut s),
+        [0.0, 0.0],
+        "a cleared texture draws no arrow"
+    );
+    s.run(r#"m:SetPlayerTexture("Interface\\Minimap\\MinimapArrow")"#)
+        .unwrap();
+    assert_eq!(arrow(&mut s), [40.0, 40.0], "a named file draws again");
+    let err = s
+        .run(r#"m:SetPlayerTexture("Interface\\NoSuchArrow")"#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("TestMinimap:SetPlayerTexture(): Couldn't load the file"),
+        "a file that does not load still raises (`0x57e1b1`): {err}"
+    );
+}
+
 /// `MinimapPing_OnLoad` sizes the player texture 40 by 40 (`Minimap.lua:11-12`); it rides the
 /// content quad scaled like the rect, and a non-number raises the named Usage.
 #[test]

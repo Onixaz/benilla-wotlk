@@ -215,11 +215,6 @@ pub(crate) struct Shown {
 }
 
 impl Shown {
-    #[cfg(test)]
-    pub(crate) fn text(&self) -> &str {
-        &self.text
-    }
-
     /// A catalog message by GlobalStrings key, the reference's error display by id: its record
     /// gives the surface and the sound. A key with no row cannot occur in the reference, where a
     /// message is an index, so it warns and falls back to a silent [`MsgKind::Error`]; the warning

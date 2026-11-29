@@ -611,6 +611,14 @@ impl super::UiScript {
         }
     }
 
+    /// The friend list's call into the calendar when an ignore is seated or removed (`0x6b724b`,
+    /// `0x6b64dc`, `0x6b80b4`): the lists stored, the day lists rebuilt and
+    /// `CALENDAR_UPDATE_PENDING_INVITES` raised, whether or not the set moved.
+    pub fn calendar_ignore_moved(&mut self, ignored: HashSet<u64>, friends: HashSet<u64>) {
+        self.model_mut().calendar.set_social(ignored, friends);
+        self.calendar_run(|c, ctx| c.ignores_changed(ctx));
+    }
+
     /// Push the complaint system's state: on or off, and the players already complained about.
     pub fn set_calendar_complaints(&mut self, enabled: bool, complained: HashSet<u64>) {
         {

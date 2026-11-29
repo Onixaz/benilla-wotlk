@@ -218,6 +218,8 @@ pub enum ScriptCall {
     UseAction(ActionUse),
     /// A party or raid verb's request (`AcceptGroup`, `InviteUnit`, `SetLootMethod`, ...), sent inside its call.
     Party(super::PartyRequest),
+    /// A social verb's send or app-side step (`AddFriend`, `SendWho`, `ComplainChat`, ...), inside its call.
+    Social(super::SocialRequest),
     /// `DestroyTotem(slot)` behind a queued call, the 0-based slot (`0x5197d0`).
     DestroyTotem(u8),
     /// `UseContainerItem(bag, slot)` outside repair mode.
