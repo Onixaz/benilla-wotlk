@@ -104,10 +104,21 @@ pub(super) fn finish_colliders(
     }
 
     // Pass 2: attach. The deadline is checked after each attach, so an oversized one still lands.
+    // Behind the loading cover (`!focus.paced`) widen the budget so entry and teleports drain
+    // finished colliders in large batches rather than 2 ms slices per VSync; an explicit
+    // `AttachBudget` test override still wins.
     let mut attached = 0u32;
+    let paced = world
+        .get_resource::<super::ViewFocus>()
+        .is_none_or(|f| f.paced);
+    let default_budget = if paced {
+        ATTACH_BUDGET
+    } else {
+        super::COVER_SPAWN_BUDGET
+    };
     let budget = world
         .get_resource::<AttachBudget>()
-        .map_or(ATTACH_BUDGET, |b| b.0);
+        .map_or(default_budget, |b| b.0);
     let deadline = Instant::now() + budget;
     for entity in ready {
         // The entity may have streamed out while its collider was building.

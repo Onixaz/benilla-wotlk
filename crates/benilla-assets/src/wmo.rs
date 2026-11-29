@@ -11,14 +11,15 @@ use benilla_formats::{
     accumulate_wmo_group_collision, accumulate_wmo_group_link_faces,
     accumulate_wmo_group_pick_collision, parse_wmo_lights, parse_wmo_root, wmo_group_doodad_refs,
     wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header, wmo_group_light_refs,
-    wmo_group_liquid_mesh, wmo_group_submeshes, CollisionMesh, FootprintTris, LiquidMesh,
-    WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLight, WmoLiquidRule, WmoPortalInfo,
-    WmoPortalRef,
+    wmo_group_liquid_mesh, wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh,
+    RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLight, WmoLiquidRule,
+    WmoPortalInfo, WmoPortalRef, WmoRoot,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
+use bevy::tasks::AsyncComputeTaskPool;
 
 use crate::model::ModelSubmesh;
 
@@ -438,7 +439,124 @@ fn resolve_doodad_bases(
 
 /// Loads a WMO root and its group files into a [`WmoModel`].
 #[derive(Default, TypePath)]
-pub struct WmoModelLoader;
+pub struct WmoModelLoader {
+    /// Shared MPQ chain for parallel multi-group reads across [`AsyncComputeTaskPool`]; `None`
+    /// falls back to sequential [`LoadContext::read_asset_bytes`].
+    chain: Option<Arc<Chain>>,
+}
+
+impl WmoModelLoader {
+    /// Loader backed by `chain` so multi-group WMOs read and parse their groups in parallel.
+    pub fn with_chain(chain: Option<Arc<Chain>>) -> Self {
+        Self { chain }
+    }
+}
+
+/// One WMO group's parsed geometry, collision, portal-nav, and metadata, built independently per
+/// group so multi-group WMOs can fan out across [`AsyncComputeTaskPool`] and merge in group order.
+struct ParsedWmoGroup {
+    nav: Option<(u32, u16, u16, u32, [u8; 4], u32)>,
+    gpos: Vec<[f32; 3]>,
+    gidx: Vec<u32>,
+    collision_tris: Vec<[[f32; 3]; 3]>,
+    cam_pos: Vec<[f32; 3]>,
+    cam_idx: Vec<u32>,
+    pick_pos: Vec<[f32; 3]>,
+    pick_idx: Vec<u32>,
+    blend_pos: Vec<[f32; 3]>,
+    blend_idx: Vec<u32>,
+    link_interior: Vec<[[f32; 3]; 3]>,
+    link_ground: Vec<[[f32; 3]; 3]>,
+    camera_only_tris: Vec<[[f32; 3]; 3]>,
+    subs: Vec<RenderSubmesh>,
+    doodad_refs: Vec<u16>,
+    light_refs: Vec<u16>,
+    footprints: Option<FootprintTris>,
+    liquid: Option<LiquidMesh>,
+}
+
+fn parse_wmo_group(
+    gbytes: &[u8],
+    root: &WmoRoot,
+    material_blended: &[bool],
+    liquid_rule: WmoLiquidRule,
+) -> Result<ParsedWmoGroup, std::io::Error> {
+    let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
+    let nav = wmo_group_header(gbytes).map(|h| {
+        (
+            h.flags,
+            h.portal_ref_start,
+            h.portal_ref_count,
+            h.area_table_id,
+            h.fog_indices,
+            liquid_rule.flood(h.group_liquid, h.flags, wmo_group_has_liquid_grid(gbytes)),
+        )
+    });
+    let mut gpos: Vec<[f32; 3]> = Vec::new();
+    let mut gidx: Vec<u32> = Vec::new();
+    accumulate_wmo_group_collision(gbytes, &mut gpos, &mut gidx);
+    let mut collision_tris = Vec::with_capacity(gidx.len() / 3);
+    for t in gidx.as_chunks::<3>().0 {
+        if let (Some(&a), Some(&b), Some(&c)) = (
+            gpos.get(t[0] as usize),
+            gpos.get(t[1] as usize),
+            gpos.get(t[2] as usize),
+        ) {
+            collision_tris.push([a, b, c]);
+        }
+    }
+    let mut cam_pos = Vec::new();
+    let mut cam_idx = Vec::new();
+    accumulate_wmo_group_camera_collision(gbytes, &mut cam_pos, &mut cam_idx);
+    let mut pick_pos = Vec::new();
+    let mut pick_idx = Vec::new();
+    let mut blend_pos = Vec::new();
+    let mut blend_idx = Vec::new();
+    accumulate_wmo_group_pick_collision(
+        gbytes,
+        material_blended,
+        (&mut pick_pos, &mut pick_idx),
+        (&mut blend_pos, &mut blend_idx),
+    );
+    let (link_interior, link_ground) = WmoLinkFaces::group_faces(gbytes);
+    let (mut dpos, mut didx): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
+    accumulate_wmo_group_camera_only_collision(gbytes, &mut dpos, &mut didx);
+    let mut camera_only_tris = Vec::with_capacity(didx.len() / 3);
+    for t in didx.as_chunks::<3>().0 {
+        if let (Some(&a), Some(&b), Some(&c)) = (
+            dpos.get(t[0] as usize),
+            dpos.get(t[1] as usize),
+            dpos.get(t[2] as usize),
+        ) {
+            camera_only_tris.push([a, b, c]);
+        }
+    }
+    let subs = wmo_group_submeshes(gbytes, root).map_err(to_io)?;
+    let doodad_refs = wmo_group_doodad_refs(gbytes);
+    let light_refs = wmo_group_light_refs(gbytes);
+    let footprints = wmo_group_footprint_tris(gbytes, root);
+    let liquid = wmo_group_liquid_mesh(gbytes, liquid_rule);
+    Ok(ParsedWmoGroup {
+        nav,
+        gpos,
+        gidx,
+        collision_tris,
+        cam_pos,
+        cam_idx,
+        pick_pos,
+        pick_idx,
+        blend_pos,
+        blend_idx,
+        link_interior,
+        link_ground,
+        camera_only_tris,
+        subs,
+        doodad_refs,
+        light_refs,
+        footprints,
+        liquid,
+    })
+}
 
 impl AssetLoader for WmoModelLoader {
     type Asset = WmoModel;
@@ -464,11 +582,50 @@ impl AssetLoader for WmoModelLoader {
             .unwrap_or(&root_path)
             .to_string();
 
+        let group_count = root.group_count() as usize;
+        let material_blended = root.material_blended();
+
+        // Multi-group WMOs (cities, dungeons) fan out group reads + parses across the async
+        // compute pool (leaving `ComputeTaskPool` free for main-thread ECS schedules) when the
+        // shared MPQ chain is wired, then merge in strict `0..group_count` order below.
+        let parsed_groups: Vec<Result<Option<ParsedWmoGroup>, std::io::Error>> =
+            match (self.chain.as_ref(), AsyncComputeTaskPool::try_get()) {
+                (Some(chain), Some(pool)) if group_count >= 4 => pool.scope(|s| {
+                    for gi in 0..group_count {
+                        let root = &root;
+                        let material_blended = &material_blended;
+                        let stem = &stem;
+                        s.spawn(async move {
+                            let internal = format!("{stem}_{gi:03}.wmo");
+                            let Ok(gbytes) = chain.read(&internal) else {
+                                return Ok(None); // a missing or unreadable group is skipped
+                            };
+                            parse_wmo_group(&gbytes, root, material_blended, liquid_rule).map(Some)
+                        });
+                    }
+                }),
+                _ => {
+                    let mut out = Vec::with_capacity(group_count);
+                    for gi in 0..group_count {
+                        let group_url = format!("mpq://{stem}_{gi:03}.wmo");
+                        let Ok(gbytes) = ctx.read_asset_bytes(group_url).await else {
+                            out.push(Ok(None));
+                            continue;
+                        };
+                        out.push(
+                            parse_wmo_group(&gbytes, &root, &material_blended, liquid_rule)
+                                .map(Some),
+                        );
+                    }
+                    out
+                }
+            };
+
         let mut submeshes = Vec::new();
         let mut submesh_group: Vec<u16> = Vec::new();
         // Pre-sized to the group count so MOPR group indices line up when a group file is skipped;
         // boxes from the root MOGI, the rest from each MOGP header.
-        let mut group_nav: Vec<WmoGroupNav> = (0..root.group_count() as usize)
+        let mut group_nav: Vec<WmoGroupNav> = (0..group_count)
             .map(|gi| {
                 let (bbox_min, bbox_max) = root
                     .group_infos()
@@ -488,14 +645,10 @@ impl AssetLoader for WmoModelLoader {
                 }
             })
             .collect();
-        let mut group_collision_tris: Vec<Vec<[[f32; 3]; 3]>> =
-            vec![Vec::new(); root.group_count() as usize];
-        let mut group_camera_only_tris: Vec<Vec<[[f32; 3]; 3]>> =
-            vec![Vec::new(); root.group_count() as usize];
-        let mut link_interior: Vec<Vec<[[f32; 3]; 3]>> =
-            vec![Vec::new(); root.group_count() as usize];
-        let mut link_ground: Vec<Vec<[[f32; 3]; 3]>> =
-            vec![Vec::new(); root.group_count() as usize];
+        let mut group_collision_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
+        let mut group_camera_only_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
+        let mut link_interior: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
+        let mut link_ground: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
         let mut col_pos: Vec<[f32; 3]> = Vec::new();
         let mut col_idx: Vec<u32> = Vec::new();
         let mut cam_pos: Vec<[f32; 3]> = Vec::new();
@@ -504,88 +657,49 @@ impl AssetLoader for WmoModelLoader {
         let mut pick_idx: Vec<u32> = Vec::new();
         let mut blend_pos: Vec<[f32; 3]> = Vec::new();
         let mut blend_idx: Vec<u32> = Vec::new();
-        let material_blended = root.material_blended();
-        let mut group_doodad_refs: Vec<Vec<u16>> = vec![Vec::new(); root.group_count() as usize];
-        let mut group_light_refs: Vec<Vec<u16>> = vec![Vec::new(); root.group_count() as usize];
-        let mut group_liquids: Vec<Option<LiquidMesh>> =
-            (0..root.group_count()).map(|_| None).collect();
+        let mut group_doodad_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
+        let mut group_light_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
+        let mut group_liquids: Vec<Option<LiquidMesh>> = (0..group_count).map(|_| None).collect();
         let mut group_footprints: Vec<Option<FootprintTris>> =
-            (0..root.group_count()).map(|_| None).collect();
-        for gi in 0..root.group_count() {
-            let group_url = format!("mpq://{stem}_{gi:03}.wmo");
-            let Ok(gbytes) = ctx.read_asset_bytes(group_url).await else {
-                continue; // a missing or unreadable group is skipped
+            (0..group_count).map(|_| None).collect();
+
+        for (gi, parsed) in parsed_groups.into_iter().enumerate() {
+            let Some(g) = parsed? else {
+                continue;
             };
-            if let (Some(h), Some(nav)) =
-                (wmo_group_header(&gbytes), group_nav.get_mut(gi as usize))
+            if let (
+                Some((flags, ref_start, ref_count, area_table_id, fog_indices, liq)),
+                Some(nav),
+            ) = (g.nav, group_nav.get_mut(gi))
             {
-                nav.flags = h.flags;
-                nav.ref_start = h.portal_ref_start;
-                nav.ref_count = h.portal_ref_count;
-                nav.area_table_id = h.area_table_id;
-                nav.fog_indices = h.fog_indices;
-                nav.group_liquid =
-                    liquid_rule.flood(h.group_liquid, h.flags, wmo_group_has_liquid_grid(&gbytes));
+                nav.flags = flags;
+                nav.ref_start = ref_start;
+                nav.ref_count = ref_count;
+                nav.area_table_id = area_table_id;
+                nav.fog_indices = fog_indices;
+                nav.group_liquid = liq;
             }
-            // One walking gather feeds both the per-group faces and the flat collider.
-            let mut gpos: Vec<[f32; 3]> = Vec::new();
-            let mut gidx: Vec<u32> = Vec::new();
-            accumulate_wmo_group_collision(&gbytes, &mut gpos, &mut gidx);
-            if let Some(tris) = group_collision_tris.get_mut(gi as usize) {
-                for t in gidx.as_chunks::<3>().0 {
-                    if let (Some(&a), Some(&b), Some(&c)) = (
-                        gpos.get(t[0] as usize),
-                        gpos.get(t[1] as usize),
-                        gpos.get(t[2] as usize),
-                    ) {
-                        tris.push([a, b, c]);
-                    }
-                }
-            }
+            group_collision_tris[gi] = g.collision_tris;
             let base = col_pos.len() as u32;
-            col_pos.extend_from_slice(&gpos);
-            col_idx.extend(gidx.iter().map(|i| i + base));
-            accumulate_wmo_group_camera_collision(&gbytes, &mut cam_pos, &mut cam_idx);
-            accumulate_wmo_group_pick_collision(
-                &gbytes,
-                &material_blended,
-                (&mut pick_pos, &mut pick_idx),
-                (&mut blend_pos, &mut blend_idx),
-            );
-            if let (Some(i), Some(g)) = (
-                link_interior.get_mut(gi as usize),
-                link_ground.get_mut(gi as usize),
-            ) {
-                (*i, *g) = WmoLinkFaces::group_faces(&gbytes);
-            }
-            let (mut dpos, mut didx): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
-            accumulate_wmo_group_camera_only_collision(&gbytes, &mut dpos, &mut didx);
-            if let Some(tris) = group_camera_only_tris.get_mut(gi as usize) {
-                for t in didx.as_chunks::<3>().0 {
-                    if let (Some(&a), Some(&b), Some(&c)) = (
-                        dpos.get(t[0] as usize),
-                        dpos.get(t[1] as usize),
-                        dpos.get(t[2] as usize),
-                    ) {
-                        tris.push([a, b, c]);
-                    }
-                }
-            }
-            let subs = wmo_group_submeshes(&gbytes, &root).map_err(to_io)?;
-            // The reference walks MODR and MOLR.
-            if let Some(slot) = group_doodad_refs.get_mut(gi as usize) {
-                *slot = wmo_group_doodad_refs(&gbytes);
-            }
-            if let Some(slot) = group_light_refs.get_mut(gi as usize) {
-                *slot = wmo_group_light_refs(&gbytes);
-            }
-            if let Some(slot) = group_footprints.get_mut(gi as usize) {
-                *slot = wmo_group_footprint_tris(&gbytes, &root);
-            }
-            if let Some(slot) = group_liquids.get_mut(gi as usize) {
-                *slot = wmo_group_liquid_mesh(&gbytes, liquid_rule);
-            }
-            for sub in subs {
+            col_pos.extend_from_slice(&g.gpos);
+            col_idx.extend(g.gidx.iter().map(|i| i + base));
+            let cbase = cam_pos.len() as u32;
+            cam_pos.extend_from_slice(&g.cam_pos);
+            cam_idx.extend(g.cam_idx.iter().map(|i| i + cbase));
+            let pbase = pick_pos.len() as u32;
+            pick_pos.extend_from_slice(&g.pick_pos);
+            pick_idx.extend(g.pick_idx.iter().map(|i| i + pbase));
+            let bbase = blend_pos.len() as u32;
+            blend_pos.extend_from_slice(&g.blend_pos);
+            blend_idx.extend(g.blend_idx.iter().map(|i| i + bbase));
+            link_interior[gi] = g.link_interior;
+            link_ground[gi] = g.link_ground;
+            group_camera_only_tris[gi] = g.camera_only_tris;
+            group_doodad_refs[gi] = g.doodad_refs;
+            group_light_refs[gi] = g.light_refs;
+            group_footprints[gi] = g.footprints;
+            group_liquids[gi] = g.liquid;
+            for sub in g.subs {
                 // Lowercased: Bevy's loader lookup is case-sensitive, and an uppercase `.BLP` falls
                 // to type-based resolution, ambiguous with Bevy's own image loader.
                 let texture = sub.texture.as_deref().map(|t| {

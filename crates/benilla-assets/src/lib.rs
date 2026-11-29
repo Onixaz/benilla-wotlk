@@ -240,6 +240,10 @@ pub fn register_asset_loaders(app: &mut App) {
         .get_resource_or_init::<LiquidTables>()
         .0
         .clone();
+    let chain = app
+        .world()
+        .get_resource::<SharedChain>()
+        .map(|c| c.0.clone());
     app.init_asset::<M2Model>();
     app.init_asset::<WmoModel>();
     app.init_asset::<AdtTile>();
@@ -248,8 +252,8 @@ pub fn register_asset_loaders(app: &mut App) {
     app.add_plugins(BlpGpuSupportPlugin);
     app.register_asset_loader(BlpImageLoader);
     app.register_asset_loader(M2ModelLoader);
-    app.register_asset_loader(WmoModelLoader);
-    app.register_asset_loader(AdtLoader::new(liquid));
+    app.register_asset_loader(WmoModelLoader::with_chain(chain.clone()));
+    app.register_asset_loader(AdtLoader::with_chain(liquid, chain));
     app.register_asset_loader(WdtIndexLoader);
     // The materials' WGSL, compiled in; it too needs `AssetPlugin` first.
     materials::register_shaders(app);

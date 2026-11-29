@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use benilla_formats::{
-    adt_to_tile_mesh, blp_bytes_to_mip_chain, blp_bytes_to_native_chain, ChunkMesh, Doodad,
+    adt_to_tile_mesh, blp_bytes_to_mip_chain, blp_bytes_to_native_chain, Chain, ChunkMesh, Doodad,
     TerrainLiquid, WdtReader, WmoInstance, WowVersion, ALPHA_MAP_SIZE, SHADOW_MAP_SIZE,
 };
 use bevy::asset::io::Reader;
@@ -19,6 +19,7 @@ use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
+use bevy::tasks::AsyncComputeTaskPool;
 
 use crate::coords::wow_to_bevy;
 use crate::terrain::{
@@ -191,14 +192,22 @@ pub fn chunks_to_mesh(parts: &[(&ChunkMesh, &ChunkShading)]) -> Option<Mesh> {
 #[derive(Default, TypePath)]
 pub struct AdtLoader {
     liquid: Arc<TerrainLiquid>,
+    /// Shared MPQ chain for parallel layer BLP reads across [`AsyncComputeTaskPool`]; `None` falls
+    /// back to sequential [`LoadContext::read_asset_bytes`].
+    chain: Option<Arc<Chain>>,
     /// Each map's WDT big-alpha and vertex-colour bits, read once per map.
     wdt_flags: std::sync::Mutex<HashMap<String, (bool, bool)>>,
 }
 
 impl AdtLoader {
     pub fn new(liquid: Arc<TerrainLiquid>) -> Self {
+        Self::with_chain(liquid, None)
+    }
+
+    pub fn with_chain(liquid: Arc<TerrainLiquid>, chain: Option<Arc<Chain>>) -> Self {
         AdtLoader {
             liquid,
+            chain,
             wdt_flags: Default::default(),
         }
     }
@@ -254,6 +263,43 @@ impl AssetLoader for AdtLoader {
         )
         .map_err(to_io)?;
 
+        // Prefetch unique layer BLPs in parallel across the async compute pool (leaving
+        // `ComputeTaskPool` free for main-thread ECS schedules) when the shared MPQ chain is
+        // wired; insertion into `layers` still follows exact first-seen chunk/slot order below.
+        let mut prefetched_layers: HashMap<String, Option<RawLayer>> =
+            match (self.chain.as_ref(), AsyncComputeTaskPool::try_get()) {
+                (Some(chain), Some(pool)) => {
+                    let mut unique: Vec<String> = Vec::new();
+                    let mut seen: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    for chunk in tile.chunks.iter() {
+                        if chunk.indices.len() < 3 {
+                            continue;
+                        }
+                        for name in chunk.layer_textures.iter().take(4) {
+                            let key = normalize_path(name);
+                            if seen.insert(key.clone()) {
+                                unique.push(key);
+                            }
+                        }
+                    }
+                    if unique.len() >= 2 {
+                        let decoded: Vec<(String, Option<RawLayer>)> = pool.scope(|s| {
+                            for key in unique {
+                                s.spawn(async move {
+                                    let layer = read_layer_from_chain(chain, &key);
+                                    (key, layer)
+                                });
+                            }
+                        });
+                        decoded.into_iter().collect()
+                    } else {
+                        HashMap::new()
+                    }
+                }
+                _ => HashMap::new(),
+            };
+
         // Layer array: a solid-green fallback at index 0, then each unique layer texture, packed
         // once the whole tile is read.
         let mut layers: Vec<RawLayer> = Vec::new();
@@ -282,14 +328,20 @@ impl AssetLoader for AdtLoader {
                 let key = normalize_path(name);
                 li[slot] = if let Some(&i) = layer_index.get(&key) {
                     i
-                } else if let Some(layer) = read_layer(ctx, &key).await {
-                    // +1: index 0 is the fallback layer, which is not in `layers`.
-                    let index = layers.len() as u32 + 1;
-                    layers.push(layer);
-                    layer_index.insert(key, index);
-                    index
                 } else {
-                    0
+                    let loaded = match prefetched_layers.remove(&key) {
+                        Some(opt) => opt,
+                        None => read_layer(ctx, &key).await,
+                    };
+                    if let Some(layer) = loaded {
+                        // +1: index 0 is the fallback layer, which is not in `layers`.
+                        let index = layers.len() as u32 + 1;
+                        layers.push(layer);
+                        layer_index.insert(key, index);
+                        index
+                    } else {
+                        0
+                    }
                 };
             }
             for slot in chunk.layer_textures.len().min(4)..4 {
@@ -398,6 +450,24 @@ impl AssetLoader for AdtLoader {
     fn extensions(&self) -> &[&str] {
         &["adt"]
     }
+}
+
+/// Read a layer texture with its blocks intact directly from the shared MPQ chain, preferring the
+/// `_s` specular variant (sheen mask in alpha); the base BLP alone is flagged `matte`.
+fn read_layer_from_chain(chain: &Chain, key: &str) -> Option<RawLayer> {
+    if let Some(spec) = key.strip_suffix(".blp").map(|stem| format!("{stem}_s.blp")) {
+        if let Ok(bytes) = chain.read(&spec) {
+            if let Ok(chain) = blp_bytes_to_native_chain(&bytes) {
+                return Some(RawLayer {
+                    chain,
+                    matte: false,
+                });
+            }
+        }
+    }
+    let bytes = chain.read(key).ok()?;
+    let chain = blp_bytes_to_native_chain(&bytes).ok()?;
+    Some(RawLayer { chain, matte: true })
 }
 
 /// Read a layer texture with its blocks intact, preferring the `_s` specular variant (sheen mask in
