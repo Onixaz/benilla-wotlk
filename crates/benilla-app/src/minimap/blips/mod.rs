@@ -141,9 +141,123 @@ const POI_ICON_PX: f32 = 16.0;
 /// units at the frame's scale (`0x57c720`), 6.4 px on the 140.8-px basis.
 const ARROW_HOVER_PX: f32 = 6.4;
 
-/// Every blip under the cursor this frame, for [`drive_blip_tooltip`], in each list's draw order;
-/// the tooltip lists them all (`0x57c720`).
+/// One hit box on a list the last draw built, as an offset from the frame's centre: the track
+/// update adds the frame's rect at the call (`0x57c7e9`) and tests the event's cursor against it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum BlipHit {
+    /// A quad's box, edges included.
+    Quad(Rect),
+    /// A rim arrow's centre, hovered strictly inside `reach` on each axis.
+    Arrow { at: Vec2, reach: f32 },
+}
+
+impl BlipHit {
+    fn contains(self, c: Vec2) -> bool {
+        match self {
+            Self::Quad(r) => r.contains(c),
+            Self::Arrow { at, reach } => (c.x - at.x).abs() < reach && (c.y - at.y).abs() < reach,
+        }
+    }
+}
+
+/// One object blip on the last draw's object lists: its box, type and enumeration order, and
+/// what its hover entry reads at the call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ObjectBlipHit {
+    pub(super) hit: BlipHit,
+    pub(super) blip: dots::Blip,
+    pub(super) order: usize,
+    pub(super) guid: u64,
+    pub(super) grey: bool,
+    /// The creature entry whose subname a tracked trainer's title line reads.
+    pub(super) title_entry: Option<u32>,
+}
+
+/// The blip lists the last draw built (pushed at `0x582199`), which the track update tests the
+/// current cursor against (`0x57c720`); each list in its draw order.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
+pub(crate) struct MinimapBlipLists {
+    pub(super) directions: Vec<(BlipHit, String)>,
+    pub(super) party: Vec<(BlipHit, String)>,
+    pub(super) raid: Vec<(BlipHit, String)>,
+    pub(super) landmarks: Vec<(BlipHit, String)>,
+    /// The group dots, which head the object half of the hover (`0x57c720`).
+    pub(super) group_dots: Vec<(BlipHit, HoverName)>,
+    pub(super) objects: Vec<ObjectBlipHit>,
+}
+
+impl MinimapBlipLists {
+    /// Empty every list, keeping the allocations for the next draw.
+    pub(super) fn clear(&mut self) {
+        self.directions.clear();
+        self.party.clear();
+        self.raid.clear();
+        self.landmarks.clear();
+        self.group_dots.clear();
+        self.objects.clear();
+    }
+
+    /// The track update's walk (`0x57c720`): every entry under `cursor`, an offset from the
+    /// frame's centre. An object names itself by its template when it has one, and a tracked
+    /// trainer reads its title, both at the call.
+    pub(super) fn hovered(
+        &self,
+        cursor: Vec2,
+        template_name: impl Fn(u64) -> Option<String>,
+        subname: impl Fn(u32) -> Option<String>,
+    ) -> MinimapBlipHover {
+        let names = |list: &[(BlipHit, String)]| -> Vec<String> {
+            list.iter()
+                .filter(|(h, _)| h.contains(cursor))
+                .map(|(_, n)| n.clone())
+                .collect()
+        };
+        let mut objects: Vec<ObjectHover> = self
+            .group_dots
+            .iter()
+            .filter(|(h, _)| h.contains(cursor))
+            .map(|(_, name)| ObjectHover {
+                name: name.clone(),
+                grey: false,
+                flight_master: false,
+                title: None,
+            })
+            .collect();
+        let hovered = self
+            .objects
+            .iter()
+            .filter(|o| o.hit.contains(cursor))
+            .map(|o| {
+                let name = match template_name(o.guid) {
+                    Some(n) => HoverName::Known(n),
+                    None => HoverName::Guid(o.guid),
+                };
+                (
+                    o.blip,
+                    o.order,
+                    ObjectHover {
+                        name,
+                        grey: o.grey,
+                        flight_master: o.blip == dots::Blip::Interact,
+                        title: o.title_entry.and_then(&subname),
+                    },
+                )
+            })
+            .collect();
+        objects.extend(dots::hover_order(hovered));
+        MinimapBlipHover {
+            directions: names(&self.directions),
+            party: names(&self.party),
+            raid: names(&self.raid),
+            landmarks: names(&self.landmarks),
+            objects,
+        }
+    }
+}
+
+/// Every blip under the cursor at the track update, in each list's draw order; the tooltip lists
+/// them all (`0x57c720`).
+#[derive(Default, Clone, Debug, PartialEq)]
 pub(crate) struct MinimapBlipHover {
     /// The landmark rim arrows' names.
     pub(crate) directions: Vec<String>,
@@ -179,8 +293,7 @@ pub(super) type BlipInputs<'w, 's> = (
     Res<'w, crate::ui_quest::QuestStatuses>,
     Res<'w, GuidIndex>,
     Query<'w, 's, &'static GlobalTransform, With<NetEntity>>,
-    Query<'w, 's, &'static Window, With<PrimaryWindow>>,
-    ResMut<'w, MinimapBlipHover>,
+    ResMut<'w, MinimapBlipLists>,
     Res<'w, crate::ui_party::GroupState>,
     TrackedCandidates<'w, 's>,
     Query<'w, 's, (&'static ObjectStore, &'static Guid), With<SelfPlayer>>,
@@ -192,12 +305,10 @@ pub(super) type BlipInputs<'w, 's> = (
         Res<'w, crate::net::Reputations>,
     ),
     Res<'w, crate::poi_marker::PoiMarker>,
-    // The landmark rows and the world states that gate them, and the frame the hover walk
-    // landed on.
+    // The landmark rows and the world states that gate them.
     (
         Option<Res<'w, crate::area_poi::AreaPoiRes>>,
         Option<Res<'w, crate::world_state::WorldStates>>,
-        Res<'w, crate::ui_script::PlayerUiHover>,
     ),
     Option<NonSend<'w, UiScript>>,
     VehicleInputs<'w, 's>,
@@ -246,13 +357,27 @@ pub(super) struct BlipCtx {
     pub(super) alpha: f32,
     pub(super) wx: f32,
     pub(super) wy: f32,
-    /// The cursor in the quads' y-down logical px.
-    pub(super) cursor: Option<Vec2>,
     /// The map's clockwise turn, the facing under `rotateMinimap` and 0 north up.
     pub(super) turn: f32,
 }
 
 impl BlipCtx {
+    /// A drawn quad's box as the lists keep it, an offset from the frame's centre.
+    pub(super) fn hit(&self, rect: Rect) -> BlipHit {
+        BlipHit::Quad(Rect::from_center_size(
+            rect.center() - self.center,
+            rect.size(),
+        ))
+    }
+
+    /// A rim arrow's hover box about its centre (`0x57c720`), a box much smaller than its art.
+    fn arrow_hit(&self, at: Vec2) -> BlipHit {
+        BlipHit::Arrow {
+            at: at - self.center,
+            reach: self.side * (ARROW_HOVER_PX / BLIP_BASIS_PX),
+        }
+    }
+
     /// A WoW world point's screen offset from the widget centre: north up (+X up, +Y left), then
     /// turned with the map (`point *= rotation`, `0x5803de`).
     pub(super) fn offset(&self, w: [f32; 3]) -> Vec2 {
@@ -386,7 +511,7 @@ pub(super) fn emit_landmark_icons(
     sel: &LandmarkSelection,
     poi_icons: Option<&PoiAtlas>,
     quads: &mut UiQuads,
-    hover: &mut MinimapBlipHover,
+    lists: &mut MinimapBlipLists,
 ) {
     let Some(atlas) = poi_icons else {
         return;
@@ -407,9 +532,7 @@ pub(super) fn emit_landmark_icons(
             color: [1.0, 1.0, 1.0, ctx.alpha],
             ..default()
         });
-        if ctx.cursor.is_some_and(|c| rect.contains(c)) {
-            hover.landmarks.push(poi.name.clone());
-        }
+        lists.landmarks.push((ctx.hit(rect), poi.name.clone()));
     }
 }
 
@@ -422,7 +545,7 @@ pub(super) fn emit_landmark_arrows(
     arrows: &RimArrowArt,
     indoors: bool,
     quads: &mut UiQuads,
-    hover: &mut MinimapBlipHover,
+    lists: &mut MinimapBlipLists,
 ) {
     for &(_d, poi, art, always_shown) in &sel.arrows {
         if indoors && !always_shown {
@@ -432,18 +555,8 @@ pub(super) fn emit_landmark_arrows(
             continue;
         };
         let at = push_rim_arrow(ctx, poi.pos, tex, RIM_ARROW_PX, quads);
-        if arrow_hovered(ctx, at) {
-            hover.directions.push(poi.name.clone());
-        }
+        lists.directions.push((ctx.arrow_hit(at), poi.name.clone()));
     }
-}
-
-/// Whether the cursor is within [`ARROW_HOVER_PX`] of a rim arrow's centre on both axes
-/// (`0x57c720`), a box much smaller than the arrow's art.
-fn arrow_hovered(ctx: &BlipCtx, at: Vec2) -> bool {
-    let reach = ctx.side * (ARROW_HOVER_PX / BLIP_BASIS_PX);
-    ctx.cursor
-        .is_some_and(|c| (c.x - at.x).abs() < reach && (c.y - at.y).abs() < reach)
 }
 
 /// One rim arrow of `px` on the 0.8 rim, pointing at its target, drawn in one pass as only one of
@@ -518,7 +631,7 @@ pub(super) fn emit_group_arrows(
     unit_pos: &Query<&GlobalTransform, With<NetEntity>>,
     arrows: &RimArrowArt,
     quads: &mut UiQuads,
-    hover: &mut MinimapBlipHover,
+    lists: &mut MinimapBlipLists,
 ) {
     let member = |raid: bool| {
         move |m: &benilla_protocol::messages::GroupMemberEntry| {
@@ -540,35 +653,73 @@ pub(super) fn emit_group_arrows(
             continue;
         };
         let at = push_rim_arrow(ctx, [x, y, 0.0], tex, RIM_ARROW_PX, quads);
-        if arrow_hovered(ctx, at) {
-            let names = if raid {
-                &mut hover.raid
-            } else {
-                &mut hover.party
-            };
-            names.push(name);
-        }
+        let list = if raid {
+            &mut lists.raid
+        } else {
+            &mut lists.party
+        };
+        list.push((ctx.arrow_hit(at), name));
     }
 }
 
-/// The minimap's track update (`0x57c720`), each frame after the draw that laid the blips out:
-/// the hovered blips' names, a unit's read through the name cache now, rebuild `GameTooltip` when
-/// the hovered set moves (`0x57d181`), keep it while the set holds, and hide it at once on hover
-/// loss (`0x57d15e`); the plate follows the cursor by itself. Exclusive, so the tooltip's handlers
-/// run in the call with the `World` lent. In the press pass, ahead of the feed phase's world-hover
-/// fade, as 12340's mouse move runs the new focus's track update (`0x4946d5`) before the world
-/// frame's cursor exit fades the tooltip (`0x494704` -> `0x4f5c10`).
+/// The cursor the track update tests, as an offset from the Minimap's centre: the pointer this
+/// frame's hover walk read (the OS pointer, else `WOW_HOVER_PROBE`'s aim), only while that walk
+/// landed on a Minimap (`0x4946d5`), and the frame's rect at the call (`0x57c7e9`).
+fn track_cursor(world: &mut World, script: &UiScript) -> Option<Vec2> {
+    let over_minimap = world
+        .get_resource::<crate::ui_script::PlayerUiHover>()
+        .and_then(|h| h.0)
+        .is_some_and(|id| script.is_minimap_frame(id));
+    if !over_minimap {
+        return None;
+    }
+    let center = world
+        .get_resource::<super::MinimapWidget>()
+        .and_then(|w| w.0.as_ref())
+        .map(|slot| slot.rect.center())?;
+    let mut windows = world.query_filtered::<&Window, With<PrimaryWindow>>();
+    let pointer = windows
+        .iter(world)
+        .next()
+        .and_then(Window::cursor_position)
+        .or_else(crate::target::hover_probe_point)?;
+    Some(pointer - center)
+}
+
+/// The minimap's track update (`0x57c720`): this frame's cursor against the lists the last draw
+/// built (`0x582199`), the hovered blips' names, a unit's read through the name cache now,
+/// rebuild `GameTooltip` when the hovered set moves (`0x57d181`), keep it while the set holds, and
+/// hide it at once on hover loss (`0x57d15e`); the plate follows the cursor by itself. Exclusive,
+/// so the tooltip's handlers run in the call with the `World` lent. In the press pass after the
+/// hover walk and ahead of the feed phase's world-hover fade, as 12340's mouse move runs the new
+/// focus's track update (`0x4946d5`) before the world frame's cursor exit fades the tooltip
+/// (`0x494704` -> `0x4f5c10`).
 pub(super) fn drive_blip_tooltip(
     world: &mut World,
     mut last: Local<crate::ui_script::VmMemo<Option<String>>>,
 ) {
-    let Some(script) = world.get_non_send_resource::<UiScript>() else {
+    let Some(script) = world
+        .get_non_send_resource::<UiScript>()
+        .map(UiScript::share)
+    else {
         return;
     };
-    let last = last.get(script);
+    let last = last.get(&script);
+    let cursor = track_cursor(world, &script);
     let show = {
-        let hover = world.resource::<MinimapBlipHover>();
-        if *hover == MinimapBlipHover::default() {
+        let hover = match cursor {
+            Some(c) => {
+                let templates = world.resource::<GameObjectTemplates>();
+                let names = world.resource::<NameCache>();
+                world.resource::<MinimapBlipLists>().hovered(
+                    c,
+                    |g| templates.get(g).map(|t| t.name.clone()),
+                    |e| names.creature_subname(e).map(str::to_string),
+                )
+            }
+            None => MinimapBlipHover::default(),
+        };
+        if hover == MinimapBlipHover::default() {
             None
         } else {
             // `colorblindMode` names an unknown flight master in words (`0x57c720`).
@@ -576,12 +727,12 @@ pub(super) fn drive_blip_tooltip(
                 .cvar("colorblindMode")
                 .is_some_and(|v| v.trim().parse::<i64>().unwrap_or(0) != 0)
                 .then(|| {
-                    crate::ui_chat::combat::global_string(script, "MINIMAP_TRACKING_FLIGHTMASTER")
+                    crate::ui_chat::combat::global_string(&script, "MINIMAP_TRACKING_FLIGHTMASTER")
                 })
                 .flatten();
             let names = world.resource::<NameCache>();
             let commands = world.resource::<NetCommands>();
-            hover_tooltip_text(hover, flight_master.as_deref(), |g| {
+            hover_tooltip_text(&hover, flight_master.as_deref(), |g| {
                 names.resolve(g, commands).map(str::to_string)
             })
         }
@@ -656,109 +807,274 @@ fn hover_tooltip_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::SystemId;
+
+    /// A track-update rig: a 140-unit Minimap at the root's bottom-left, `GameTooltip`, the OS
+    /// pointer and the frame the hover walk landed on, all set per frame by the test.
+    struct TrackRig {
+        w: World,
+        minimap: u32,
+        drive: SystemId,
+    }
+
+    impl TrackRig {
+        fn new(extra: &str) -> Self {
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let mut w = World::new();
+            w.init_resource::<NameCache>();
+            w.init_resource::<GameObjectTemplates>();
+            w.init_resource::<crate::ui_script::live::UiEvents>();
+            w.init_resource::<crate::ui_script::PlayerUiHover>();
+            w.init_resource::<MinimapBlipLists>();
+            w.insert_resource(NetCommands(tx));
+            // The Minimap's slot as the paint laid it out: centre (100, 100) on the window.
+            w.insert_resource(super::super::MinimapWidget(Some(
+                super::super::MinimapSlot {
+                    rect: Rect::from_center_size(Vec2::splat(100.0), Vec2::splat(BLIP_BASIS_PX)),
+                    z: 0,
+                    zoom: 0,
+                    inside_zoom: 0,
+                    alpha: 1.0,
+                    player_texture: Vec2::ZERO,
+                },
+            )));
+            w.spawn((Window::default(), PrimaryWindow));
+            let mut script = UiScript::new().unwrap();
+            script
+                .run(&format!(
+                    r#"
+                    UIParent = CreateFrame("Frame", "UIParent"); UIParent:SetAllPoints()
+                    local m = CreateFrame("Minimap", "Minimap", UIParent)
+                    m:SetWidth(140); m:SetHeight(140); m:SetPoint("BOTTOMLEFT", 0, 0)
+                    local tt = CreateFrame("GameTooltip", "GameTooltip", UIParent); tt:Hide()
+                    {extra}
+                "#
+                ))
+                .unwrap();
+            script.resolve();
+            let minimap = script
+                .mouse_move(70.0, 70.0)
+                .expect("the minimap takes the mouse");
+            assert!(script.is_minimap_frame(minimap));
+            w.insert_non_send_resource(script);
+            let drive = w.register_system(drive_blip_tooltip);
+            Self { w, minimap, drive }
+        }
+
+        /// This frame's pointer and where the hover walk landed: on the Minimap or elsewhere.
+        fn point(&mut self, at: Vec2, over_minimap: bool) {
+            let mut windows = self.w.query::<&mut Window>();
+            windows
+                .single_mut(&mut self.w)
+                .unwrap()
+                .set_cursor_position(Some(at));
+            self.w.resource_mut::<crate::ui_script::PlayerUiHover>().0 =
+                over_minimap.then_some(self.minimap);
+        }
+
+        /// The track update's step.
+        fn track(&mut self) {
+            self.w.run_system(self.drive).unwrap();
+        }
+
+        fn eval(&self, lua: &str) -> String {
+            self.w
+                .non_send_resource::<UiScript>()
+                .eval::<String>(lua)
+                .unwrap()
+        }
+
+        /// `IsShown:IsVisible:line 1` of `GameTooltip`.
+        fn plate(&self) -> String {
+            self.eval(
+                "return tostring(GameTooltip:IsShown()) .. ':' .. tostring(GameTooltip:IsVisible()) \
+                 .. ':' .. tostring(GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText())",
+            )
+        }
+    }
+
+    /// The last draw's lists with one in-range landmark icon, "Stormwind", 20 px north of the
+    /// centre; the draw takes no cursor.
+    fn stormwind_lists() -> (MinimapBlipLists, Vec2) {
+        let stormwind = poi(0, 0x3, 40.0, "Stormwind");
+        let atlas = PoiAtlas {
+            tex: Handle::default(),
+            width: 256,
+        };
+        let ctx = hover_ctx();
+        let sel = select_landmarks(
+            std::iter::once(&stormwind),
+            StaticPois::default(),
+            0,
+            ctx.wx,
+            ctx.wy,
+            ctx.radius_yd,
+            |_| 0,
+        );
+        let mut lists = MinimapBlipLists::default();
+        emit_landmark_icons(
+            &ctx,
+            &sel,
+            Some(&atlas),
+            &mut UiQuads::default(),
+            &mut lists,
+        );
+        assert_eq!(lists.landmarks.len(), 1);
+        (lists, Vec2::new(100.0, 80.0))
+    }
 
     /// The track update shows the tooltip and hides it on hover loss inside its own step
     /// (`0x57c720`), its handlers running before it returns, with nothing left on a raise queue.
     #[test]
     fn the_blip_tooltip_runs_its_handlers_inside_the_track_update() {
-        use benilla_ui::script::UiScript;
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        let mut w = World::new();
-        w.init_resource::<NameCache>();
-        w.init_resource::<crate::ui_script::live::UiEvents>();
-        w.insert_resource(NetCommands(tx));
-        w.insert_resource(MinimapBlipHover {
-            landmarks: vec!["Stormwind".into()],
-            ..Default::default()
-        });
-        let script = UiScript::new().unwrap();
-        script
-            .run(
-                r#"
-                Seen = {}
-                UIParent = CreateFrame("Frame", "UIParent"); UIParent:SetAllPoints()
-                CreateFrame("Frame", "Minimap", UIParent)
-                local tt = CreateFrame("GameTooltip", "GameTooltip", UIParent); tt:Hide()
-                tt:SetScript("OnShow", function() Seen[#Seen + 1] = "show" end)
-                tt:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" end)
-            "#,
-            )
-            .unwrap();
-        w.insert_non_send_resource(script);
-        let seen = |w: &World| {
-            w.non_send_resource::<UiScript>()
-                .eval::<String>("return table.concat(Seen, ',')")
-                .unwrap()
-        };
-        // One system across both runs: its memory of the last blip arms the hide.
-        let drive = w.register_system(drive_blip_tooltip);
-        w.run_system(drive).unwrap();
-        assert_eq!(seen(&w), "show", "the show runs inside the step");
-        w.run_system(drive).unwrap();
-        assert_eq!(seen(&w), "show", "the same blips rebuild nothing");
-        *w.resource_mut::<MinimapBlipHover>() = MinimapBlipHover::default();
-        w.run_system(drive).unwrap();
-        assert_eq!(seen(&w), "show,hide");
+        let mut rig = TrackRig::new(
+            r#"
+            Seen = {}
+            GameTooltip:SetScript("OnShow", function() Seen[#Seen + 1] = "show" end)
+            GameTooltip:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" end)
+        "#,
+        );
+        let (lists, on) = stormwind_lists();
+        *rig.w.resource_mut::<MinimapBlipLists>() = lists;
+        let seen = |rig: &TrackRig| rig.eval("return table.concat(Seen, ',')");
+        rig.point(on, true);
+        rig.track();
+        assert_eq!(seen(&rig), "show", "the show runs inside the step");
+        assert!(rig
+            .w
+            .resource::<crate::ui_script::live::UiEvents>()
+            .is_empty());
+        rig.track();
+        assert_eq!(seen(&rig), "show", "the same blips rebuild nothing");
+        rig.point(on + Vec2::new(0.0, 30.0), true);
+        rig.track();
+        assert_eq!(seen(&rig), "show,hide");
+    }
+
+    /// The track update tests this frame's cursor (`0x57c720`, the event's point at `0x57c825`)
+    /// against the lists the last draw built (`0x582199`): a pointer that reaches the blip in
+    /// the frame after the draw shows it in that frame's track update, and a walk that landed on
+    /// another frame (`0x4946d5`) shows nothing over the same point.
+    #[test]
+    fn the_track_update_reads_the_cursor_at_the_call() {
+        let mut rig = TrackRig::new("");
+        // Frame N-1: the draw built its lists while the pointer was off the Minimap.
+        let (lists, on) = stormwind_lists();
+        *rig.w.resource_mut::<MinimapBlipLists>() = lists;
+        rig.point(Vec2::new(600.0, 400.0), false);
+        rig.track();
+        assert_eq!(rig.plate(), "nil:nil:nil");
+        // Frame N: the pointer lands on the blip, and the walk on the Minimap; no draw between.
+        rig.point(on, false);
+        rig.track();
+        assert_eq!(
+            rig.plate(),
+            "nil:nil:nil",
+            "only over a walk that landed on the Minimap"
+        );
+        rig.point(on, true);
+        rig.track();
+        assert_eq!(
+            rig.plate(),
+            "1:1:Stormwind",
+            "the plate goes up in the frame it is reached"
+        );
     }
 
     /// 12340's mouse move runs the new focus's track update first (`0x4946d5`): the blip's plate
     /// goes up on the cursor (`0x57d181`). The world frame's cursor exit follows (`0x494704` ->
     /// `0x4f5c10`) and fades the tooltip (`0x51f807`), which on a cursor anchor is a hide that keeps
     /// `IsShown` (`0x61b2c3`). The hovered set holds, so the next track update shows nothing again.
+    /// The move is one frame: the draw before it saw the pointer on the world.
     #[test]
     fn a_world_hover_lost_onto_a_blip_fades_the_blips_plate() {
-        use benilla_ui::script::UiScript;
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        let mut w = World::new();
-        w.init_resource::<NameCache>();
-        w.init_resource::<crate::ui_script::live::UiEvents>();
-        w.insert_resource(NetCommands(tx));
-        w.init_resource::<MinimapBlipHover>();
-        let mut script = UiScript::new().unwrap();
-        script
-            .run(
-                r#"
-                UIParent = CreateFrame("Frame", "UIParent"); UIParent:SetAllPoints()
-                CreateFrame("Frame", "Minimap", UIParent)
-                local tt = CreateFrame("GameTooltip", "GameTooltip", UIParent); tt:Hide()
-            "#,
-            )
-            .unwrap();
-        // Frame N-1: the world plate is up under the cursor.
-        assert!(script.world_tooltip_gameobject("Mailbox", &[], true));
-        w.insert_non_send_resource(script);
-        let drive = w.register_system(drive_blip_tooltip);
-        w.run_system(drive).unwrap();
-        let read = |w: &World| {
-            w.non_send_resource::<UiScript>()
-                .eval::<String>(
-                    "return tostring(GameTooltip:IsShown()) .. ':' .. tostring(GameTooltip:IsVisible())                      .. ':' .. tostring(GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText())",
-                )
-                .unwrap()
-        };
-        // Frame N, the press pass: the track update finds the blip and shows its plate in the call.
-        w.resource_mut::<MinimapBlipHover>().landmarks = vec!["Stormwind".into()];
-        w.run_system(drive).unwrap();
+        let mut rig = TrackRig::new("");
+        // Frame N-1: the world plate is up under the pointer, off the Minimap, and the draw
+        // built its lists.
+        assert!(rig
+            .w
+            .non_send_resource_mut::<UiScript>()
+            .world_tooltip_gameobject("Mailbox", &[], true));
+        let (lists, on) = stormwind_lists();
+        *rig.w.resource_mut::<MinimapBlipLists>() = lists;
+        rig.point(Vec2::new(600.0, 400.0), false);
+        rig.track();
+        assert_eq!(rig.plate(), "1:1:Mailbox");
+        // Frame N, the press pass: the pointer is on the blip; the track update shows its plate.
+        rig.point(on, true);
+        rig.track();
         assert!(
-            w.resource::<crate::ui_script::live::UiEvents>().is_empty(),
+            rig.w
+                .resource::<crate::ui_script::live::UiEvents>()
+                .is_empty(),
             "the track update queues nothing"
         );
-        assert_eq!(read(&w), "1:1:Stormwind");
+        assert_eq!(rig.plate(), "1:1:Stormwind");
         // Frame N, `UnitFeed` and its raise step: the world hover's loss fades the tooltip.
-        let lose = w.register_system(|mut vm: crate::ui_script::InTurn| {
+        let lose = rig.w.register_system(|mut vm: crate::ui_script::InTurn| {
             let mut t = vm.turn().expect("a VM");
             benilla_ui::script::world_loan::in_turn_or_now(&mut t, |s| s.world_tooltip_fade());
         });
-        w.run_system(lose).unwrap();
-        crate::ui_script::raises::fire_raises(&mut w);
+        rig.w.run_system(lose).unwrap();
+        crate::ui_script::raises::fire_raises(&mut rig.w);
         assert_eq!(
-            read(&w),
+            rig.plate(),
             "1:nil:nil",
             "a cursor plate's fade hides it at once"
         );
         // Frame N+1: the same blips, so nothing shows again.
-        w.run_system(drive).unwrap();
-        assert_eq!(read(&w), "1:nil:nil");
+        rig.track();
+        assert_eq!(rig.plate(), "1:nil:nil");
+    }
+
+    /// The object half of the walk (`0x57c720`): the group dots first, then the object blips by
+    /// type in enumeration order; an object names itself by its template, else by guid, and a
+    /// tracked trainer reads its title, all at the call.
+    #[test]
+    fn the_object_walk_names_each_blip_at_the_call() {
+        let quad = BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(16.0)));
+        let blip =
+            |guid: u64, blip: dots::Blip, order: usize, title_entry: Option<u32>| ObjectBlipHit {
+                hit: quad,
+                blip,
+                order,
+                guid,
+                grey: false,
+                title_entry,
+            };
+        let lists = MinimapBlipLists {
+            group_dots: vec![(quad, HoverName::Known("Anna".into()))],
+            objects: vec![
+                blip(9, dots::Blip::Tracked, 0, None),
+                blip(7, dots::Blip::FriendlyNpc, 1, Some(42)),
+                blip(8, dots::Blip::Interact, 2, None),
+            ],
+            ..Default::default()
+        };
+        let hover = lists.hovered(
+            Vec2::new(3.0, -3.0),
+            |g| (g == 9).then(|| "Mailbox".to_string()),
+            |e| (e == 42).then(|| "Weapon Master".to_string()),
+        );
+        let got: Vec<(HoverName, Option<String>, bool)> = hover
+            .objects
+            .into_iter()
+            .map(|o| (o.name, o.title, o.flight_master))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (HoverName::Known("Anna".into()), None, false),
+                (HoverName::Guid(7), Some("Weapon Master".into()), false),
+                (HoverName::Known("Mailbox".into()), None, false),
+                (HoverName::Guid(8), None, true),
+            ]
+        );
+        assert_eq!(
+            lists.hovered(Vec2::new(9.0, 0.0), |_| None, |_| None),
+            MinimapBlipHover::default(),
+            "off the 16-px box nothing is hovered"
+        );
     }
 
     /// The raid list is the roster outside our own subgroup; the party slots carry the rest.
@@ -855,7 +1171,7 @@ mod tests {
         assert_eq!(sel.arrows[0].2, RimArrow::Corpse);
     }
 
-    fn hover_ctx(cursor: Vec2) -> BlipCtx {
+    fn hover_ctx() -> BlipCtx {
         BlipCtx {
             center: Vec2::new(100.0, 100.0),
             side: BLIP_BASIS_PX,
@@ -865,7 +1181,6 @@ mod tests {
             alpha: 1.0,
             wx: 0.0,
             wy: 0.0,
-            cursor: Some(cursor),
             turn: 0.0,
         }
     }
@@ -878,8 +1193,8 @@ mod tests {
         let mut arrows = RimArrowArt::default();
         arrows.set(RimArrow::Corpse, Some(Handle::default()));
         let mut quads = UiQuads::default();
-        let mut hover = MinimapBlipHover::default();
-        let ctx = hover_ctx(cursor);
+        let mut lists = MinimapBlipLists::default();
+        let ctx = hover_ctx();
         let sel = select_landmarks(
             std::iter::empty(),
             statics,
@@ -889,9 +1204,9 @@ mod tests {
             ctx.radius_yd,
             |_| 0,
         );
-        emit_landmark_icons(&ctx, &sel, Some(&atlas), &mut quads, &mut hover);
-        emit_landmark_arrows(&ctx, &sel, &arrows, false, &mut quads, &mut hover);
-        hover
+        emit_landmark_icons(&ctx, &sel, Some(&atlas), &mut quads, &mut lists);
+        emit_landmark_arrows(&ctx, &sel, &arrows, false, &mut quads, &mut lists);
+        lists.hovered(cursor - ctx.center, |_| None, |_| None)
     }
 
     /// The release graveyard's arrow is the guide arrow: only dynamic slot 2, the corpse's,
@@ -1049,18 +1364,19 @@ mod tests {
         let hover = world
             .run_system_once(move |unit_pos: Query<&GlobalTransform, With<NetEntity>>| {
                 let mut quads = UiQuads::default();
-                let mut hover = MinimapBlipHover::default();
+                let mut lists = MinimapBlipLists::default();
+                let ctx = hover_ctx();
                 emit_group_arrows(
-                    &hover_ctx(Vec2::new(100.0, rim)),
+                    &ctx,
                     &group,
                     &[],
                     &GuidIndex::default(),
                     &unit_pos,
                     &arrows,
                     &mut quads,
-                    &mut hover,
+                    &mut lists,
                 );
-                hover
+                lists.hovered(Vec2::new(100.0, rim) - ctx.center, |_| None, |_| None)
             })
             .unwrap();
         assert_eq!(hover.party, ["Anna"]);
@@ -1085,15 +1401,8 @@ mod tests {
         }
         let drawn = |indoors: bool| {
             let mut quads = UiQuads::default();
-            let mut hover = MinimapBlipHover::default();
-            emit_landmark_arrows(
-                &hover_ctx(Vec2::ZERO),
-                &sel,
-                &arrows,
-                indoors,
-                &mut quads,
-                &mut hover,
-            );
+            let mut lists = MinimapBlipLists::default();
+            emit_landmark_arrows(&hover_ctx(), &sel, &arrows, indoors, &mut quads, &mut lists);
             quads.overlays.len()
         };
         assert_eq!(sel.arrows.len(), 3);
@@ -1145,9 +1454,9 @@ mod tests {
         let hits = world
             .run_system_once(move |unit_pos: Query<&GlobalTransform, With<NetEntity>>| {
                 let mut quads = UiQuads::default();
-                let mut hits = Vec::new();
+                let mut lists = MinimapBlipLists::default();
                 dots::emit_group_dots(
-                    &hover_ctx(Vec2::new(100.0, 100.0)),
+                    &hover_ctx(),
                     &group,
                     &[],
                     &GuidIndex::default(),
@@ -1156,9 +1465,9 @@ mod tests {
                     &NameCache::default(),
                     None,
                     &mut quads,
-                    &mut hits,
+                    &mut lists.group_dots,
                 );
-                hits
+                lists.hovered(Vec2::ZERO, |_| None, |_| None).objects
             })
             .unwrap();
         let names: Vec<_> = hits.iter().map(|h| h.name.clone()).collect();

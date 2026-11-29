@@ -20,7 +20,10 @@ use crate::net::{GuidIndex, NetEntity, ObjectStore, Reputations};
 use crate::target::Factions;
 use crate::ui_pass::{UiQuad, UiQuads, UvRect};
 
-use super::{party_member_pos, BlipCtx, HoverName, ObjectHover, TrackedCandidates, BLIP_BASIS_PX};
+use super::{
+    party_member_pos, BlipCtx, BlipHit, HoverName, ObjectBlipHit, ObjectHover, TrackedCandidates,
+    BLIP_BASIS_PX,
+};
 
 /// Every object and party blip's quad, `0.0125` of the screen height × 1.6667 (`0x57dd16`): 16 px
 /// on the 140.8-px basis, and the hover box too (`0x57c720`).
@@ -367,10 +370,10 @@ pub(in crate::minimap) fn emit_object_blips(
     memo: &mut ClassMemo,
     world_stamp: u64,
     quads: &mut UiQuads,
-    hover: &mut Vec<ObjectHover>,
+    lists: &mut Vec<ObjectBlipHit>,
 ) -> [u16; 16] {
     let cull = ctx.radius_yd * super::BLIP_EDGE_RATIO;
-    let mut blips: Vec<(bool, Classified, u64, Vec2, Option<String>, usize)> = Vec::new();
+    let mut blips: Vec<(bool, Classified, u64, Vec2, Option<u32>, usize)> = Vec::new();
     for (guid, net, tf, store, fm) in candidates.iter() {
         let w = bevy_to_wow(tf.translation());
         if (w[0] - ctx.wx).powi(2) + (w[1] - ctx.wy).powi(2) > cull * cull {
@@ -393,22 +396,26 @@ pub(in crate::minimap) fn emit_object_blips(
             continue;
         }
         let grey = !player_indoors && inside;
-        let title = c
+        let title_entry = c
             .titled
             .then(|| store.as_ref().and_then(|s| s.0.object_entry()))
-            .flatten()
-            .and_then(|e| world.names.creature_subname(e))
-            .map(str::to_string);
+            .flatten();
         let order = blips.len();
-        blips.push((grey, c, guid.0, ctx.center + ctx.offset(w), title, order));
+        blips.push((
+            grey,
+            c,
+            guid.0,
+            ctx.center + ctx.offset(w),
+            title_entry,
+            order,
+        ));
     }
     blips.sort_by_key(|&(grey, c, ..)| (grey, c.blip));
     // The hover walks the lists by type, each in enumeration order with both floors mixed
     // (`0x57c720`), while the draw keeps the other floor in its own pass.
-    let mut hovered: Vec<(Blip, usize, ObjectHover)> = Vec::new();
     let size = Vec2::splat(ctx.side * (BLIP_PX / BLIP_BASIS_PX));
     let mut counts = [0u16; 16];
-    for (grey, c, guid, at, title, order) in blips {
+    for (grey, c, guid, at, title_entry, order) in blips {
         counts[c.blip as usize] += 1;
         let rect = Rect::from_center_size(at, size);
         if c.blip != Blip::OwnMinion {
@@ -422,30 +429,23 @@ pub(in crate::minimap) fn emit_object_blips(
                 ..default()
             });
         }
-        if ctx.cursor.is_some_and(|p| rect.contains(p)) {
-            let name = match world.templates.get(guid) {
-                Some(t) => HoverName::Known(t.name.clone()),
-                None => HoverName::Guid(guid),
-            };
-            hovered.push((
-                c.blip,
-                order,
-                ObjectHover {
-                    name,
-                    grey,
-                    flight_master: c.blip == Blip::Interact,
-                    title,
-                },
-            ));
-        }
+        lists.push(ObjectBlipHit {
+            hit: ctx.hit(rect),
+            blip: c.blip,
+            order,
+            guid,
+            grey,
+            title_entry,
+        });
     }
-    hover.extend(hover_order(hovered));
     counts
 }
 
 /// The hovered object blips in the hover's order (`0x57c720`): by type, each type in enumeration
 /// order, whatever floor each is on.
-fn hover_order(mut hovered: Vec<(Blip, usize, ObjectHover)>) -> impl Iterator<Item = ObjectHover> {
+pub(super) fn hover_order(
+    mut hovered: Vec<(Blip, usize, ObjectHover)>,
+) -> impl Iterator<Item = ObjectHover> {
     hovered.sort_by_key(|&(blip, order, _)| (blip, order));
     hovered.into_iter().map(|(.., h)| h)
 }
@@ -476,7 +476,7 @@ pub(in crate::minimap) fn emit_group_dots(
     names: &NameCache,
     blips: Option<&Handle<Image>>,
     quads: &mut UiQuads,
-    hover: &mut Vec<ObjectHover>,
+    lists: &mut Vec<(BlipHit, HoverName)>,
 ) {
     let rows = super::raid_rows(group)
         .map(|m| (m, true))
@@ -496,19 +496,12 @@ pub(in crate::minimap) fn emit_group_dots(
             ctx.center + ctx.offset([x, y, 0.0]),
             Vec2::splat(ctx.side * (BLIP_PX / BLIP_BASIS_PX)),
         );
-        if ctx.cursor.is_some_and(|p| rect.contains(p)) {
-            let name = if m.name.is_empty() {
-                HoverName::Guid(m.guid)
-            } else {
-                HoverName::Known(m.name.clone())
-            };
-            hover.push(ObjectHover {
-                name,
-                grey: false,
-                flight_master: false,
-                title: None,
-            });
-        }
+        let name = if m.name.is_empty() {
+            HoverName::Guid(m.guid)
+        } else {
+            HoverName::Known(m.name.clone())
+        };
+        lists.push((ctx.hit(rect), name));
         let class = class_of(m.guid).or_else(|| names.player_traits(m.guid).map(|t| t.1));
         let (Some(blips), Some(cell)) = (blips, class.and_then(|c| group_cell(c, raid))) else {
             continue;

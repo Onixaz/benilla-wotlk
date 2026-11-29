@@ -479,19 +479,18 @@ fn emit_minimap(
         quest,
         guids,
         unit_pos,
-        window,
-        mut blip_hover,
+        mut blip_lists,
         group,
         tracked,
         self_store,
         (names, go_templates, locks, factions, reputations),
         poi_marker,
-        (pois, world_states, ui_hover),
+        (pois, world_states),
         script,
         (vehicle_units, vehicle_tables, self_seat, mut vehicle_scratch),
     ) = blip_inputs;
-    // Hover resets every frame; the blip pass re-establishes it while the map draws.
-    *blip_hover = blips::MinimapBlipHover::default();
+    // The lists empty every frame; the blip pass rebuilds them while the map draws.
+    blip_lists.clear();
     // The town tracking type the blips filter by.
     let town = script.as_ref().and_then(|s| s.minimap_town_tracking());
     let (Some(slot), Some(assets), Some(map), Some(catalog)) =
@@ -785,16 +784,6 @@ fn emit_minimap(
                 town.map(|t| t.token),
             );
         }
-        let win = window.iter().next();
-        // The OS pointer, else `WOW_HOVER_PROBE`'s aim, the pointer the UI mouse feed reads too;
-        // only while the hover walk landed on a Minimap, as its track update runs (`0x4946d5`).
-        let over_minimap = ui_hover
-            .0
-            .is_some_and(|id| script.as_ref().is_some_and(|s| s.is_minimap_frame(id)));
-        let cursor = win
-            .and_then(|w| w.cursor_position())
-            .or_else(crate::target::hover_probe_point)
-            .filter(|_| over_minimap);
         // The pan origin snapped to a half-logical-pixel grid: every blip offset and rim bearing
         // derives from `wx`/`wy`, so the layer steps together instead of rewriting the batch mesh
         // every frame while walking. Blip world positions stay exact.
@@ -808,7 +797,6 @@ fn emit_minimap(
             alpha: slot.alpha,
             wx: (wx / q).round() * q,
             wy: (wy / q).round() * q,
-            cursor,
             turn,
         }
     });
@@ -820,8 +808,8 @@ fn emit_minimap(
         }
         None => blips::VehicleSelection::default(),
     };
-    // Everything under the cursor, gathered as each layer draws (`0x57c720`).
-    let mut hover = blips::MinimapBlipHover::default();
+    // The lists the track update walks, built as each layer draws (`0x582199`).
+    let lists = &mut *blip_lists;
     // The guard-directions marker rides this pass as a landmark, as the reference appends its
     // static blip slot after the DBC scan, so it draws even without `AreaPOI.dbc`. The icons need
     // only their atlas; a rim arrow whose art is missing skips itself.
@@ -845,7 +833,7 @@ fn emit_minimap(
         )
     });
     if let (Some(ctx), Some(sel)) = (&blip_ctx, &landmarks) {
-        blips::emit_landmark_icons(ctx, sel, assets.poi.as_ref(), &mut quads, &mut hover);
+        blips::emit_landmark_icons(ctx, sel, assets.poi.as_ref(), &mut quads, lists);
     }
 
     // The group dots, vehicle and object blips, in `0x581e80`'s order.
@@ -855,7 +843,6 @@ fn emit_minimap(
             tracked.get(e).ok()?.3?.0.unit_class()
         };
         // The group dots name themselves first in the object half of the hover (`0x57c720`).
-        let mut hits = Vec::new();
         blips::emit_group_dots(
             ctx,
             &group,
@@ -866,7 +853,7 @@ fn emit_minimap(
             &names,
             assets.party_blips.as_ref(),
             &mut quads,
-            &mut hits,
+            &mut lists.group_dots,
         );
         blips::emit_vehicle_blips(ctx, &vehicles, &assets.vehicle_icons, &mut quads);
         if let Some(icons) = &assets.object_icons {
@@ -916,7 +903,7 @@ fn emit_minimap(
                 memo,
                 *world_stamp,
                 &mut quads,
-                &mut hits,
+                &mut lists.objects,
             );
             // `WOW_MM_BLIP_PROBE`: the drawn blips per atlas cell, on each change.
             static LAST: std::sync::Mutex<[u16; 16]> = std::sync::Mutex::new([0; 16]);
@@ -934,7 +921,6 @@ fn emit_minimap(
                 }
             }
         }
-        hover.objects = hits;
     }
     // The rim arrows close the blip pass: the landmarks', then the group's (`0x57d860`, `0x580ae0`,
     // `0x580ec0`).
@@ -945,7 +931,7 @@ fn emit_minimap(
             &assets.rim_arrows,
             player_indoors,
             &mut quads,
-            &mut hover,
+            lists,
         );
     }
     if let Some(ctx) = &blip_ctx {
@@ -957,7 +943,7 @@ fn emit_minimap(
             &unit_pos,
             &assets.rim_arrows,
             &mut quads,
-            &mut hover,
+            lists,
         );
     }
 
@@ -998,7 +984,6 @@ fn emit_minimap(
         });
     }
 
-    *blip_hover = hover;
     Some(player_indoors)
 }
 
@@ -1246,7 +1231,7 @@ impl Plugin for MinimapPlugin {
             .init_resource::<MinimapZoom>()
             .init_resource::<MinimapRotate>()
             .init_resource::<MinimapTileCache>()
-            .init_resource::<blips::MinimapBlipHover>()
+            .init_resource::<blips::MinimapBlipLists>()
             .init_resource::<MinimapInside>()
             .init_resource::<MinimapPing>()
             .init_resource::<ClientGameTime>()
