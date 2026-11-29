@@ -1,6 +1,6 @@
 //! The mouse cursor: the `Interface\Cursor\*.blp` set as a hardware cursor, as the reference shows
-//! it. The mode comes from the world classifier and FrameXML; a held payload's icon replaces it,
-//! composited to 32×32 and uploaded the same way.
+//! it. The mode comes from the world classifier and FrameXML; a held payload shows its icon under
+//! the `Item` cursor's arrow, composited to 32×32 and uploaded the same way.
 //!
 //! On macOS winit's cursor-rect route reverts to the arrow on every mouse move under a
 //! continuously redrawing Metal view, so this builds an `NSCursor` per mode, disables the window's
@@ -39,51 +39,63 @@ fn payload_icon(script: &benilla_ui::script::UiScript, covered: bool) -> Option<
     }
 }
 
-/// Box-downsample top-to-bottom RGBA8 to 32×32, each texel averaging a `(w/32)×(h/32)` block.
-fn box_downsample_32(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
-    const OUT: u32 = 32;
-    let mut out = vec![0u8; (OUT * OUT * 4) as usize];
-    if w == 0 || h == 0 {
-        return out;
-    }
-    for oy in 0..OUT {
-        let y0 = oy * h / OUT;
-        let y1 = ((oy + 1) * h / OUT).max(y0 + 1).min(h);
-        for ox in 0..OUT {
-            let x0 = ox * w / OUT;
-            let x1 = ((ox + 1) * w / OUT).max(x0 + 1).min(w);
-            let mut sum = [0u32; 4];
-            let mut n = 0u32;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let i = ((y * w + x) * 4) as usize;
-                    for (c, s) in sum.iter_mut().enumerate() {
-                        *s += u32::from(rgba[i + c]);
+/// The cursor's side in texels: every cursor image is 32×32 RGBA8.
+const CURSOR_SIDE: usize = 32;
+
+/// A file's texels as the client copies them into a cursor image (`0x6160b0`): a 32×32 file as is,
+/// a 64×64 one 2×2 box-filtered with rounding and alpha 0xFF, any other size all zero.
+fn cursor_image(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    const LEN: usize = CURSOR_SIDE * CURSOR_SIDE * 4;
+    let mut out = vec![0u8; LEN];
+    match (w, h) {
+        (32, 32) if rgba.len() >= LEN => out.copy_from_slice(&rgba[..LEN]),
+        (64, 64) if rgba.len() >= 4 * LEN => {
+            let at = |x: usize, y: usize, c: usize| u32::from(rgba[(y * 64 + x) * 4 + c]);
+            for y in 0..CURSOR_SIDE {
+                for x in 0..CURSOR_SIDE {
+                    let o = (y * CURSOR_SIDE + x) * 4;
+                    for c in 0..3 {
+                        let sum = at(2 * x, 2 * y, c)
+                            + at(2 * x + 1, 2 * y, c)
+                            + at(2 * x, 2 * y + 1, c)
+                            + at(2 * x + 1, 2 * y + 1, c);
+                        out[o + c] = ((sum + 2) >> 2) as u8;
                     }
-                    n += 1;
+                    out[o + 3] = 0xFF;
                 }
             }
-            let o = ((oy * OUT + ox) * 4) as usize;
-            for (c, byte) in out[o..o + 4].iter_mut().enumerate() {
-                *byte = (sum[c] / n) as u8;
-            }
         }
+        _ => {}
     }
     out
 }
 
-/// Decode a payload icon to an opaque 32×32 RGBA8 cursor, as the client's drag bitmap does (2×2 box
-/// filter, alpha 0xFF).
+/// The cursor while it holds an item, money or a spell (`0x6162c0`): the `Item` cursor, the arrow,
+/// with the held icon showing through each of its texels at alpha 0.
+fn held_cursor(frame: &[u8], icon: &[u8]) -> Vec<u8> {
+    let (frame, icon) = (frame.as_chunks::<4>().0, icon.as_chunks::<4>().0);
+    frame
+        .iter()
+        .zip(icon)
+        .flat_map(|(f, i)| if f[3] == 0 { i } else { f })
+        .copied()
+        .collect()
+}
+
+/// A held payload's 32×32 cursor: its icon under the `Item` cursor (`0x616630`, `0x6164b0`,
+/// `0x6162c0`). `None` when the icon does not decode; a missing `Item.blp` leaves its image zero,
+/// so the icon shows alone (`0x6163b0`).
 fn decode_payload_cursor_rgba(
     assets: &mut benilla_assets::WorldAssets,
     path: &str,
 ) -> Option<Vec<u8>> {
     let (w, h, rgba) = assets.decode_rgba(path)?;
-    let mut out = box_downsample_32(w, h, &rgba);
-    for a in out.iter_mut().skip(3).step_by(4) {
-        *a = 0xFF;
-    }
-    Some(out)
+    let icon = cursor_image(w, h, &rgba);
+    let frame = assets.decode_rgba(&cursor_path("Item")).map_or_else(
+        || cursor_image(0, 0, &[]),
+        |(w, h, f)| cursor_image(w, h, &f),
+    );
+    Some(held_cursor(&frame, &icon))
 }
 
 /// Every stem [`crate::target::WorldCursor::stem`] can name, preloaded at startup.
@@ -768,6 +780,62 @@ mod tests {
             .run_system_once(drive_displayed_cursor)
             .expect("the displayed cursor drives");
         app.world().resource::<DisplayedCursor>().0
+    }
+
+    /// A cursor image keeps a 32×32 file's texels and alpha, 2×2-averages a 64×64 one with rounding
+    /// and alpha 0xFF, and is zero for any other size (`0x6160b0`).
+    #[test]
+    fn a_cursor_image_copies_32_filters_64_and_zeroes_the_rest() {
+        let mut small = vec![0u8; 32 * 32 * 4];
+        small[..4].copy_from_slice(&[10, 20, 30, 0]);
+        assert_eq!(cursor_image(32, 32, &small), small, "as is, alpha kept");
+
+        let mut big = vec![0u8; 64 * 64 * 4];
+        // The first output texel's 2×2 block: red 0,1,1,1 (sum 3) and green 0,0,1,1 (sum 2).
+        for (x, y, r, g) in [(0, 0, 0, 0), (1, 0, 1, 0), (0, 1, 1, 1), (1, 1, 1, 1)] {
+            big[(y * 64 + x) * 4..][..2].copy_from_slice(&[r, g]);
+        }
+        let out = cursor_image(64, 64, &big);
+        assert_eq!(
+            &out[..4],
+            &[1, 1, 0, 0xFF],
+            "(sum + 2) >> 2 per channel, opaque"
+        );
+
+        assert!(cursor_image(16, 16, &[0xFF; 16 * 16 * 4])
+            .iter()
+            .all(|&b| b == 0));
+    }
+
+    /// The held cursor is the `Item` cursor with the icon in each of its alpha-0 texels (`0x6162c0`).
+    #[test]
+    fn the_held_icon_shows_only_where_the_item_cursor_is_clear() {
+        let frame = [1, 2, 3, 0xFF, 9, 9, 9, 0];
+        let icon = [50, 60, 70, 0xFF, 80, 90, 100, 0xFF];
+        assert_eq!(
+            held_cursor(&frame, &icon),
+            [1, 2, 3, 0xFF, 80, 90, 100, 0xFF]
+        );
+    }
+
+    /// On the install: `Item.blp` is a 32×32 image whose arrow keeps its alpha and whose clear
+    /// texels let the icon through; a 64×64 file would come out opaque and hide the icon.
+    #[test]
+    fn the_item_cursor_is_an_arrow_over_a_clear_field() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let (w, h, rgba) =
+            benilla_formats::read_texture_rgba(&mut chain, &cursor_path("Item")).expect("Item.blp");
+        assert_eq!((w, h), (32, 32));
+        let image = cursor_image(w, h, &rgba);
+        let clear = image
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|t| t[3] == 0)
+            .count();
+        assert!(clear > 0 && clear < 32 * 32, "{clear} clear texels");
+        assert_ne!(image[3], 0, "the arrow's tip is the top-left texel");
     }
 
     /// The insignia kinds draw from the preloaded table; a creature's own cursor name is the one

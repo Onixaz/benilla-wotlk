@@ -90,8 +90,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_script/glue_mgr.rs", "drive_glue_mgr"),
     ("ui_script/glue_scene.rs", "feed_stock_glue_preview"),
     ("ui_script/mod.rs", "feed_framerate"),
-    ("ui_social/feed.rs", "drain_social"),
-    ("ui_social/feed.rs", "feed_social"),
     ("ui_tooltip/mod.rs", "drive_mouseover_tooltip"),
     ("ui_trade/mod.rs", "drain_trade"),
     ("ui_transfer.rs", "feed_difficulty_notices"),
@@ -128,7 +126,7 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 52;
+const RAISE_STEPS: usize = 51;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

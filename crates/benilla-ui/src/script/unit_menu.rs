@@ -62,12 +62,9 @@ pub(crate) fn is_raf_player(model: &Model, unit: Option<&UnitState>) -> bool {
     if unit.has_object && unit.is_player {
         return unit.dynamic_flags & UNIT_DYNFLAG_REFER_A_FRIEND != 0;
     }
-    unit.guid != 0
-        && model
-            .social
-            .friends
-            .iter()
-            .any(|f| f.guid == unit.guid && f.raf)
+    model
+        .friend_of(unit.guid)
+        .is_some_and(|f| f.flags & super::friend_flag::RECRUIT_A_FRIEND != 0)
 }
 
 /// The party or raid membership test: a party slot or a raid row holds the guid.

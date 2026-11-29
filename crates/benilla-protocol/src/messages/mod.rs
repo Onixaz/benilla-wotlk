@@ -421,13 +421,12 @@ pub const LANGUAGE_ORCISH: u32 = 0x1;
 /// only PARTY, RAID, GUILD and BATTLEGROUND, and the receive side names any other lane "UNKNOWN".
 pub const LANGUAGE_ADDON: u32 = 0xFFFF_FFFF;
 
-/// A race's faction tongue. vmangos drops a chat line, `.command`s included, in a language the
-/// speaker does not know (`KnowsLanguage`, `Handlers/ChatHandler.cpp`); races 2/5/6/8 learn 669
-/// Language Orcish, the rest 668 Language Common (`playercreateinfo_spell`).
+/// A playable 3.3.5a race's faction tongue (`ChrRaces.dbc` `BaseLanguage`): Horde races
+/// (2/5/6/8/10) speak Orcish (1), Alliance races (1/3/4/7/11) speak Common (7).
 pub fn faction_language(race: u8) -> u32 {
     match race {
-        2 | 5 | 6 | 8 => LANGUAGE_ORCISH, // orc, undead, tauren, troll
-        _ => LANGUAGE_COMMON,             // human, dwarf, night elf, gnome
+        2 | 5 | 6 | 8 | 10 => LANGUAGE_ORCISH, // orc, undead, tauren, troll, blood elf
+        _ => LANGUAGE_COMMON,                  // human, dwarf, night elf, gnome, draenei
     }
 }
 /// The `ChatMsg` lanes the client sends as `CMSG_MESSAGECHAT`'s `u32` `type`: `SendChatMessage`'s

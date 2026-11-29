@@ -1130,6 +1130,8 @@ mod static_popup_tests;
 #[cfg(test)]
 mod npc_characterization_tests;
 #[cfg(test)]
+mod social_characterization_tests;
+#[cfg(test)]
 mod summon_tests;
 #[cfg(test)]
 pub(crate) mod test_live;

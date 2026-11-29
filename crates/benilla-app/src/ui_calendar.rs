@@ -67,12 +67,10 @@ impl Plugin for UiCalendarPlugin {
                     calendar_enter_world.in_set(UiFeed),
                     // Gated, so a frameless boot VM never takes a message the in-game VM needs;
                     // ahead of the world-entry fire, whose stock clock button reads the count.
-                    // After the social feed, whose ignore list filters the days, and the mail
-                    // systems that share its arrival state.
+                    // After the mail systems that share its arrival state.
                     feed_calendar
                         .in_set(UiFeed)
                         .after(calendar_enter_world)
-                        .after(crate::ui_social::feed_social)
                         .after(crate::ui_mail::send_query_next_mail_time_on_enter)
                         .after(crate::ui_session::update_interact_target)
                         .before(crate::ui_unit::EnterWorldFeed)
@@ -219,9 +217,8 @@ fn feed_calendar(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     self_guid: Res<SelfGuid>,
     factions: Option<Res<crate::target::ring::Factions>>,
-    (social, mut complaints, mut complaint_added): (
-        Res<crate::ui_social::SocialState>,
-        MessageWriter<crate::ui_social::Complained>,
+    (mut social, mut complaint_added): (
+        ResMut<crate::ui_social::SocialState>,
         MessageReader<CalendarComplaintAdded>,
     ),
     group: Res<GroupState>,
@@ -298,10 +295,8 @@ fn feed_calendar(
     for request in script.take_calendar_requests() {
         debug!("ui_calendar: send {request:?}");
         if let CalendarRequest::Complain { creator, .. } = request {
-            complaints.write(crate::ui_social::Complained {
-                guid: creator,
-                again: false,
-            });
+            // The complained-about ring's add (`0x5bca50`).
+            social.add_complained(creator);
         }
         match command(request) {
             Some(c) => {
