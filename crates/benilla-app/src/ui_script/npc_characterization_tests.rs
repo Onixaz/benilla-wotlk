@@ -759,7 +759,10 @@ fn the_player_flags_watch_writes_the_afk_mirror_at_its_step() {
     use crate::ui_chat::AfkMirror;
     use benilla_protocol::field::{FIELD_PLAYER_FLAGS, FIELD_PLAYER_WATCHED_FACTION_INDEX};
 
-    let Some(mut rig) = Rig::login(&guild_master()) else {
+    let (speaker, book) = super::characterization_tests::common_speaker();
+    let mut fields = guild_master();
+    fields.extend(speaker);
+    let Some(mut rig) = Rig::login_after(vec![book], &fields) else {
         return;
     };
     rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0x2)])], 2);

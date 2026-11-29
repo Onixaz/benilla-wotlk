@@ -1617,8 +1617,13 @@ pub(crate) fn send_chat_message(
     if send.ends_at_empty_line() {
         return None;
     }
-    // A named language needs our skill in it (`0x50d2b0`), else `ERR_CANT_SPEAK_LANGAGE` and the
-    // call returns (`0x50d2b9`).
+    // With no language named the line speaks the active player's default, its race's
+    // `ChrRaces` base language (`0x50d25e` -> `0x6d5e70`); a named one replaces it (`0x50d282`).
+    if send.language.is_none() {
+        send.language = super::language::default_language_id(world);
+    }
+    // The language needs our skill in it, named or the default (`0x50d2b0`), else
+    // `ERR_CANT_SPEAK_LANGAGE` and the call returns (`0x50d2b9`).
     if send.language.is_some_and(|l| !speaks_language(world, l)) {
         refuse(world, vm, "ERR_CANT_SPEAK_LANGAGE");
         return None;
