@@ -95,7 +95,7 @@ thread_local! {
 #[derive(Clone, Debug, Default)]
 struct MinimapAnswers {
     inside: bool,
-    game_time: Option<(u32, u32)>,
+    game_time: Option<(i32, i32)>,
     player_xy: Option<(f32, f32)>,
     ping_point: (f32, f32),
 }
@@ -105,7 +105,7 @@ pub(crate) trait MinimapAnswersExt {
     /// The indoor flag the minimap's draw last wrote.
     fn set_minimap_inside(&mut self, inside: bool);
     /// The game clock's hour and minute.
-    fn set_game_time(&mut self, hour: u32, minute: u32);
+    fn set_game_time(&mut self, hour: i32, minute: i32);
     /// Our world point, and with it the player object.
     fn set_player_world_xy(&mut self, xy: (f32, f32));
     /// The ping's stored world point.
@@ -117,7 +117,7 @@ impl MinimapAnswersExt for UiScript {
         MINIMAP.with(|m| m.borrow_mut().inside = inside);
     }
 
-    fn set_game_time(&mut self, hour: u32, minute: u32) {
+    fn set_game_time(&mut self, hour: i32, minute: i32) {
         MINIMAP.with(|m| m.borrow_mut().game_time = Some((hour, minute)));
     }
 
@@ -355,7 +355,7 @@ impl LiveState for View {
         MINIMAP.with(|m| m.borrow().inside)
     }
 
-    fn game_time(&self) -> Option<(u32, u32)> {
+    fn game_time(&self) -> Option<(i32, i32)> {
         MINIMAP.with(|m| m.borrow().game_time)
     }
 

@@ -450,7 +450,7 @@ impl LiveState for LiveView<'_, '_> {
         self.control.as_ref().is_none_or(|c| c.0)
     }
 
-    fn game_time(&self) -> Option<(u32, u32)> {
+    fn game_time(&self) -> Option<(i32, i32)> {
         self.minimap.game_time()
     }
 

@@ -48,14 +48,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetTime() (`0x6081f0`): one number, the OS millisecond clock times the f64 0.001, read live
     // on every call, so a time-sliced handler sees its own budget run down.
     g.set("GetTime", lua.create_function(|lua, ()| Ok(now(lua)))?)?;
-    // GetGameTime() (`0x608230`): the game clock's hour then minute, read at the call; 0:00
-    // before the first time set.
+    // GetGameTime() (`0x608230`): the game clock's hour then minute as signed ints, read at the
+    // call; -1, -1 before the first time set, the clock's constructor's unset fields (`0x76c190`).
     g.set(
         "GetGameTime",
         lua.create_function(|_, ()| {
             let (hour, minute) = super::live::read_live(|l| l.game_time())
                 .flatten()
-                .unwrap_or((0, 0));
+                .unwrap_or((-1, -1));
             Ok((f64::from(hour), f64::from(minute)))
         })?,
     )?;

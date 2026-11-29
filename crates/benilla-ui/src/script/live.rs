@@ -43,8 +43,8 @@ pub trait LiveState {
     fn far_sight(&self) -> bool;
 
     /// The game clock's hour and minute at the call (`0x608230` reads `0xd37f9c` and `0xd37f98`);
-    /// `None` before the first time set, which reads 0:00.
-    fn game_time(&self) -> Option<(u32, u32)> {
+    /// `None` before the first time set, whose fields the clock's constructor left at -1 (`0x76c190`).
+    fn game_time(&self) -> Option<(i32, i32)> {
         None
     }
 
@@ -2398,7 +2398,7 @@ impl TestView {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct MinimapTestView {
-    pub game_time: Option<(u32, u32)>,
+    pub game_time: Option<(i32, i32)>,
     pub game_clock: Option<super::WowTime>,
     pub camera_facing: Option<f32>,
     pub inside: bool,
@@ -2415,7 +2415,7 @@ pub(crate) struct MinimapTestView {
 
 #[cfg(test)]
 impl LiveState for TestView {
-    fn game_time(&self) -> Option<(u32, u32)> {
+    fn game_time(&self) -> Option<(i32, i32)> {
         self.minimap.game_time
     }
 

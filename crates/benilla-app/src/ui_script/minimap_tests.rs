@@ -75,7 +75,7 @@ fn minimap_zoom_buttons_resync_when_switching_inside_and_outside() {
 
 /// The cluster and the stock `GameTime.xml`, the clock at `hour:minute` as the lent view reads
 /// it; the caller lends [`View`] around it.
-fn game_time_session(hour: u32, minute: u32) -> UiScript {
+fn game_time_session(hour: i32, minute: i32) -> UiScript {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.run("function GetMinimapZoneText() return '' end")

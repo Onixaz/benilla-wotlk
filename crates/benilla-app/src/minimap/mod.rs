@@ -1056,11 +1056,11 @@ pub(crate) struct MinimapLive<'w> {
 }
 
 impl MinimapLive<'_> {
-    /// The game clock's hour and minute (`0x608230` reads `0xd37f9c`, `0xd37f98`), `None` before
-    /// the first time set.
-    pub(crate) fn game_time(&self) -> Option<(u32, u32)> {
+    /// The game clock's hour and minute as stored (`0x608230` reads `0xd37f9c`, `0xd37f98`),
+    /// `None` before the first time set.
+    pub(crate) fn game_time(&self) -> Option<(i32, i32)> {
         let t = self.game_clock()?;
-        Some((t.hour.max(0) as u32, t.minute.max(0) as u32))
+        Some((t.hour, t.minute))
     }
 
     /// The whole game clock, its date with it (`0x5b8160` reads `0xd37fa0`, `0xd37fa8`,

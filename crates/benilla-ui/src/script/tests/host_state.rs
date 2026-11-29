@@ -164,9 +164,11 @@ fn the_getters_answer_the_pushed_state_in_their_reference_shapes() {
         "|||nil|nil|nil",
         "before the first push: empty strings, never nil, and no PvP info"
     );
+    // Before the first time set the clock holds its constructor's unset fields (`0x76c190`),
+    // which `0x608230` pushes as signed ints.
     assert_eq!(
         s.eval::<(f64, f64)>("return GetGameTime()").unwrap(),
-        (0.0, 0.0)
+        (-1.0, -1.0)
     );
 
     s.set_zone_texts(crate::script::ZoneTexts {
