@@ -173,9 +173,13 @@ pub(crate) struct ObjectBlipHit {
     pub(super) title_entry: Option<u32>,
 }
 
-/// The blip lists the last draw built (`0x581e80` empties them at `0x5824a4`, `0x582a15`,
-/// `0x582a21` and adds at `0x582859`, `0x58289f`, `0x582961`), which the track update tests the
-/// current cursor against (`0x57c720`); each list in its draw order.
+/// The blip lists the last draw built, which the track update tests the current cursor against
+/// (`0x57c720`), each in its draw order: the landmarks (`0xbf5fb8`, sized to the POI count at
+/// `0x5824a4`), the directions (`0xbf8088`, built at `0x57d8de`), the party and raid slots
+/// (`0xbf8208`, `0xbf8398`, filled at `0x580b2a`, `0x580ee0`) and the object arrays (`0xbf8098`,
+/// emptied at `0x582a8c`-`0x582aa5`, filled through `0x57fb1e` and `0x582f5d`-`0x582fda`). A draw
+/// that returns at its head keeps them (`0x581e96`, `0x581f26`, `0x581f51`); the world leave
+/// frees the landmarks and the object arrays (`0x57fc5b`, `0x57fc6d`-`0x57fc99`).
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
 pub(crate) struct MinimapBlipLists {
     pub(super) directions: Vec<(BlipHit, String)>,
@@ -188,6 +192,25 @@ pub(crate) struct MinimapBlipLists {
 }
 
 impl MinimapBlipLists {
+    /// The world leave's frees (`0x57fc5b`, `0x57fc6d`-`0x57fc99`): the landmarks and the object
+    /// arrays, the group dots among them; the direction, party and raid lists stay.
+    pub(crate) fn leave_world(&mut self) {
+        self.landmarks.clear();
+        self.group_dots.clear();
+        self.objects.clear();
+    }
+
+    /// One landmark named `name` over the whole frame, for a pin that a draw kept or rebuilt
+    /// the lists.
+    #[cfg(test)]
+    pub(crate) fn one_landmark(name: &str) -> Self {
+        let all = BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(1e6)));
+        Self {
+            landmarks: vec![(all, name.to_string())],
+            ..Self::default()
+        }
+    }
+
     /// Empty every list, keeping the allocations for the next draw.
     pub(super) fn clear(&mut self) {
         self.directions.clear();
@@ -1119,6 +1142,43 @@ mod tests {
         // Frame N+1: the same blips, so nothing shows again.
         rig.track();
         assert_eq!(rig.plate(), "1:nil:nil");
+    }
+
+    /// The world leave frees the landmark list and the object arrays, the group dots among them
+    /// (`0x57fc5b`, `0x57fc6d`-`0x57fc99`); the direction, party and raid lists stay.
+    #[test]
+    fn the_world_leave_frees_the_landmark_and_object_blips() {
+        let quad = BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(16.0)));
+        let named = |n: &str| vec![(quad, n.to_string())];
+        let lists = MinimapBlipLists {
+            directions: named("Guard"),
+            party: named("Anna"),
+            raid: named("Bert"),
+            landmarks: named("Stormwind"),
+            group_dots: vec![(quad, HoverName::Known("Cora".into()))],
+            objects: vec![ObjectBlipHit {
+                hit: quad,
+                blip: dots::Blip::Interact,
+                order: 0,
+                guid: 9,
+                grey: false,
+                title_entry: None,
+            }],
+        };
+        let mut world = World::new();
+        world.insert_resource(lists.clone());
+        world
+            .run_system_cached(super::super::shutdown_game_mask)
+            .unwrap();
+        assert_eq!(
+            *world.resource::<MinimapBlipLists>(),
+            MinimapBlipLists {
+                landmarks: Vec::new(),
+                group_dots: Vec::new(),
+                objects: Vec::new(),
+                ..lists
+            }
+        );
     }
 
     /// The object half of the walk (`0x57c720`): the group dots first, then the object blips by

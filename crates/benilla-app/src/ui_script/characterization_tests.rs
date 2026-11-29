@@ -15166,6 +15166,42 @@ fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
     );
 }
 
+/// A draw with no mask returns at its head before any blip list is touched (`0x581e89`,
+/// `0x581e96`), so the track update keeps testing the last draw's lists (`0x57c720`); with a mask
+/// back, the next draw rebuilds them.
+#[test]
+fn a_draw_with_no_mask_keeps_the_last_blip_lists() {
+    use crate::minimap::blips::MinimapBlipLists;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"Minimap:SetMaskTexture("")"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    let seeded = MinimapBlipLists::one_landmark("Kept");
+    rig.app.world_mut().insert_resource(seeded.clone());
+    rig.run(2);
+    assert_eq!(
+        *rig.app.world().resource::<MinimapBlipLists>(),
+        seeded,
+        "no mask: the draw returns before the lists"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"Minimap:SetMaskTexture("Textures\\MinimapMask")"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.run(2);
+    assert_ne!(
+        *rig.app.world().resource::<MinimapBlipLists>(),
+        seeded,
+        "a mask back: the draw rebuilt the lists"
+    );
+}
+
 /// `GetPlayerFacing` reads the facing of what the camera follows at the call (`0x60a490`): a turn
 /// between frames reads back before any frame runs.
 #[test]

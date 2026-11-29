@@ -496,8 +496,6 @@ fn emit_minimap(
         script,
         (vehicle_units, vehicle_tables, self_seat, mut vehicle_scratch),
     ) = blip_inputs;
-    // The lists empty every frame; the blip pass rebuilds them while the map draws.
-    blip_lists.clear();
     // The town tracking type the blips filter by.
     let town = script.as_ref().and_then(|s| s.minimap_town_tracking());
     let (Some(slot), Some(assets), Some(map), Some(catalog)) =
@@ -517,6 +515,9 @@ fn emit_minimap(
     let Some(rt_image) = rig.map(|r| r.image.clone()) else {
         return None; // the composite rig's Startup system has not run yet
     };
+    // Past the head's returns, which keep the last draw's lists (`0x581e96`, `0x581f26`,
+    // `0x581f51`): the blip pass rebuilds them while the map draws.
+    blip_lists.clear();
     // `WOW_MM_ZOOM=0..5` forces both zoom indices, a capture instrument.
     static ZOOM_OVERRIDE: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
     let zoom_override = *ZOOM_OVERRIDE.get_or_init(|| {
@@ -824,8 +825,8 @@ fn emit_minimap(
         }
         None => blips::VehicleSelection::default(),
     };
-    // The lists the track update walks, built as each layer draws (adds at `0x582859`, `0x58289f`,
-    // `0x582961`).
+    // The lists the track update walks, built as each layer draws (`0x5824a4`, `0x57d8de`,
+    // `0x580b2a`, `0x580ee0`, `0x582f5d`-`0x582fda`).
     let lists = &mut *blip_lists;
     // The guard-directions marker rides this pass as a landmark, as the reference appends its
     // static blip slot after the DBC scan, so it draws even without `AreaPOI.dbc`. The icons need
@@ -1169,16 +1170,20 @@ fn init_game_mask(
 
 /// The minimap's game shutdown (`0x52916d` -> `0x57bd90`): the mask is closed and cleared. The
 /// world leave before it (`0x57fbd0` -> `0x7f4e50`) forgets the draw's last point, so the next
-/// draw takes its indoor verdict afresh.
+/// draw takes its indoor verdict afresh, and frees the landmark and object blip lists.
 fn shutdown_game_mask(
     mask: Option<ResMut<MinimapMask>>,
     indoor_at: Option<ResMut<MinimapIndoorAt>>,
+    blip_lists: Option<ResMut<blips::MinimapBlipLists>>,
 ) {
     if let Some(mut mask) = mask {
         mask.current = None;
     }
     if let Some(mut at) = indoor_at {
         at.0 = None;
+    }
+    if let Some(mut lists) = blip_lists {
+        lists.leave_world();
     }
 }
 
