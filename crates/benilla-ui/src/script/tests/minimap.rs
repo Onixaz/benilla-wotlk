@@ -861,3 +861,56 @@ fn the_calendar_date_verbs_read_the_game_clock_at_the_call() {
     let date: String = s.eval("return strjoin('/', CalendarGetDate())").unwrap();
     assert_eq!(date, "3/3/3/2026");
 }
+
+/// A calendar packet the in-turn feed applies reads the game clock the feed read at its call, as
+/// 12340's handler reads `0xd37f98`, so a VM no minute tick has reached yet still dates it: an
+/// invite to an event still ahead on that clock is pending, and an unset clock dates nothing
+/// ahead (`0x76c970`).
+#[test]
+fn a_calendar_packet_reads_the_clock_the_feed_read_at_its_call() {
+    let pending_after = |clock: Option<WowTime>| -> i64 {
+        let mut s = script();
+        s.set_calendar_player(Some(CalendarPlayerView {
+            guid: 0x10,
+            level: 80,
+            guild_id: 0,
+            arena_teams: [0; 3],
+            pvp_faction: 1,
+            faction_group: 1,
+        }));
+        // The 1st of November 2026, read by the feed; the event is on the 1st of December.
+        s.set_calendar_feed_clock(clock);
+        s.calendar_packet(CalendarWire::SendCalendar(Box::new(CalendarSnapshotView {
+            invites: vec![CalendarInviteRefView {
+                event_id: 7,
+                invite_id: 70,
+                status: 0,
+                rank: 0,
+                invite_type: 0,
+                inviter: 0x20,
+            }],
+            events: vec![CalendarEventRowView {
+                event_id: 7,
+                title: "Naxx".into(),
+                event_type: 0,
+                start: WowTime {
+                    hour: 20,
+                    ..WowTime::date(11, 0, 26)
+                }
+                .encode(),
+                flags: 0,
+                texture: -1,
+                creator: 0x20,
+            }],
+            ..Default::default()
+        })));
+        s.set_calendar_feed_clock(None);
+        s.eval("return CalendarGetNumPendingInvites()").unwrap()
+    };
+    assert_eq!(
+        pending_after(Some(WowTime::date(10, 0, 26))),
+        1,
+        "ahead on the clock"
+    );
+    assert_eq!(pending_after(None), 0, "an unset clock");
+}

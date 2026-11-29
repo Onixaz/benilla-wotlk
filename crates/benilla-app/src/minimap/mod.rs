@@ -1217,6 +1217,13 @@ fn on_clock_set(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
 #[derive(Resource, Default)]
 pub(crate) struct ClientGameTime(Option<benilla_ui::script::WowTime>);
 
+impl ClientGameTime {
+    /// The clock as it stands, `None` before the first time set.
+    pub(crate) fn now(&self) -> Option<benilla_ui::script::WowTime> {
+        self.0
+    }
+}
+
 /// The packet clock's time now, the one the client clock runs to.
 fn server_now(world: &World) -> Option<benilla_ui::script::WowTime> {
     world

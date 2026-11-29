@@ -15024,6 +15024,56 @@ fn the_calendar_date_reads_the_clock_set_by_the_packet_before() {
     }
 }
 
+/// `SMSG_CALENDAR_SEND_CALENDAR` reads the game clock at the packet (`0x5c29c0`, `0xd37f98`), the
+/// one set before it, even in a calendar no minute tick has reached: an invite to an event ahead
+/// of the clock stays pending.
+#[test]
+fn the_calendar_packet_dates_its_invites_on_the_clock_at_the_packet() {
+    use benilla_protocol::messages::{
+        CalendarEventRow, CalendarInviteRef, CalendarPacket, CalendarSnapshot,
+    };
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    rig.packets(vec![clock_on(4, 12, 0)], 2);
+    // A calendar minted after the time set, as an entry VM is: its last tick is unset.
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .restore_calendar(Box::default());
+    let start = benilla_ui::script::WowTime {
+        hour: 20,
+        minute: 0,
+        ..benilla_ui::script::WowTime::date(11, 20, 26)
+    }
+    .encode();
+    let send = CalendarPacket::SendCalendar(Box::new(CalendarSnapshot {
+        invites: vec![CalendarInviteRef {
+            event_id: 7,
+            invite_id: 70,
+            status: 0,
+            inviter: 0x20,
+            ..Default::default()
+        }],
+        events: vec![CalendarEventRow {
+            event_id: 7,
+            title: "Naxx".into(),
+            start,
+            texture: -1,
+            creator: 0x20,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    rig.packets(vec![SessionEvent::Calendar(send)], 2);
+    let pending: i64 = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval("return CalendarGetNumPendingInvites()")
+    })
+    .expect("a VM")
+    .unwrap();
+    assert_eq!(pending, 1, "the 21st of December is ahead of the 5th");
+}
+
 /// The minimap's world entry after `PLAYER_ENTERING_WORLD` (`0x5281ae` -> `0x5831d5` ->
 /// `0x7f6730`) reloads both zoom indices from their CVars and fires `MINIMAP_UPDATE_ZOOM`
 /// (`0x7f6974`), at login and at a reload's entry alike: `GetZoom` reads the CVar's index at it,

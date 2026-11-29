@@ -600,6 +600,12 @@ impl super::UiScript {
         self.calendar_run(|c, _| c.tick_clock(now));
     }
 
+    /// The game clock an in-turn feed read at its call, which the calendar's packets and entry
+    /// read with no view lent, as 12340's handlers read `0xd37f98`; `None` when the call ends.
+    pub fn set_calendar_feed_clock(&mut self, clock: Option<WowTime>) {
+        self.model_mut().calendar.feed_clock = clock;
+    }
+
     /// Push the ignore and friend lists; an ignore change rebuilds the day lists.
     pub fn set_calendar_social(&mut self, ignored: HashSet<u64>, friends: HashSet<u64>) {
         // Read first: the feed pushes every frame, and a `&mut` borrow alone moves the count.

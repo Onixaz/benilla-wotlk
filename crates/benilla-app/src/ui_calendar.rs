@@ -227,10 +227,13 @@ fn feed_calendar(
     commands: Res<NetCommands>,
     mut mail: crate::ui_mail::MailArrival,
     mut memory: Local<VmMemo<FeedMemory>>,
+    clock: Option<Res<crate::minimap::ClientGameTime>>,
 ) {
     let Some(mut script) = script.turn() else {
         return;
     };
+    // The game clock at this call, which the packets below read with no view lent (`0xd37f98`).
+    script.set_calendar_feed_clock(clock.and_then(|c| c.now()));
     let (memory, vm_reset) = memory.get_reset(&script);
     if vm_reset {
         if let Some(c) = catalog.as_ref() {
@@ -310,6 +313,7 @@ fn feed_calendar(
         }
     }
     push_names(&mut script, &source, memory, true);
+    script.set_calendar_feed_clock(None);
 }
 
 /// Where the calendar's names come from: the name cache, with the player's own class from its

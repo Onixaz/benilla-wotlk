@@ -280,6 +280,8 @@ pub struct CalendarModel {
     pub(crate) current: Option<CurrentEvent>,
     /// The game clock the last minute tick ran on, the event alarm's minute (`0x5b7910`).
     pub(crate) ticked: WowTime,
+    /// The game clock an in-turn feed read for its call, its packets read with no view lent.
+    pub(crate) feed_clock: Option<WowTime>,
     catalog: CalendarCatalogView,
     holiday_index: HashMap<u32, usize>,
     /// The client's region.
@@ -335,6 +337,7 @@ impl Default for CalendarModel {
             textures: Default::default(),
             current: None,
             ticked: WowTime::default(),
+            feed_clock: None,
             catalog: CalendarCatalogView::default(),
             holiday_index: HashMap::new(),
             region: 0,
@@ -591,11 +594,13 @@ impl CalendarModel {
         self.initialize = false;
     }
 
-    /// The game clock at the call, which the date verbs read (`0x5b8160` reads `0xd37fa0`,
-    /// `0xd37fa8`, `0xd37fa4`); the last tick's with no view lent.
+    /// The game clock at the call, which the date verbs and the packets read (`0x5b8160` reads
+    /// `0xd37fa0`, `0xd37fa8`, `0xd37fa4`): the lent view's, else the one the feed read for this
+    /// call, else, in a VM outside the app, the last tick's.
     pub(crate) fn now(&self) -> WowTime {
         crate::script::live::read_live(|l| l.game_clock())
             .flatten()
+            .or(self.feed_clock)
             .unwrap_or(self.ticked)
     }
 
