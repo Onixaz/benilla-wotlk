@@ -553,8 +553,8 @@ pub(super) fn emit_group_arrows(
 /// the hovered blips' names, a unit's read through the name cache now, rebuild `GameTooltip` when
 /// the hovered set moves, and hover loss hides it at once (`0x57d15e`); the plate follows the cursor
 /// by itself. Exclusive, so the tooltip's handlers run in the call with the `World` lent. Runs
-/// after `UnitFeed` and fires what its holders queued before it lends, so a same-frame move from a
-/// world hover to a blip fades the world plate first and ends on the blip's tooltip (`0x57d181`).
+/// after the feed phase's raise step, so a same-frame move from a world hover to a blip fades the
+/// world plate first and ends on the blip's tooltip (`0x57d181`).
 pub(super) fn drive_blip_tooltip(
     world: &mut World,
     mut last: Local<crate::ui_script::VmMemo<Option<String>>>,
@@ -588,15 +588,12 @@ pub(super) fn drive_blip_tooltip(
         (Some(t), Some(lt)) if t == lt => {}
         (Some(t), _) => {
             *last = Some(t.clone());
-            // A queued hover-loss fade lands ahead of the show, never on the plate it builds.
-            crate::ui_script::raises::fire_raises(world);
             crate::ui_script::safe_world::lend(world, |s| {
                 s.minimap_tooltip(t);
             });
         }
         (None, Some(_)) => {
             *last = None;
-            crate::ui_script::raises::fire_raises(world);
             crate::ui_script::safe_world::lend(world, |s| {
                 s.minimap_tooltip_hide();
             });
@@ -701,8 +698,9 @@ mod tests {
         assert_eq!(seen(&w), "show,hide");
     }
 
-    /// A world-hover loss queued in `UnitFeed` and a blip hover read in the same frame: the queued
-    /// fade fires before the track update's show, so the frame ends on the blip's tooltip (`0x57d181`).
+    /// A world-hover loss queued in `UnitFeed` and a blip hover read in the same frame: the feed
+    /// phase's raise step fires the fade before the track update's show, so the frame ends on the
+    /// blip's tooltip (`0x57d181`).
     #[test]
     fn a_same_frame_world_hover_loss_ends_on_the_blip_tooltip() {
         use benilla_ui::script::UiScript;
@@ -737,10 +735,14 @@ mod tests {
             !w.resource::<crate::ui_script::live::UiEvents>().is_empty(),
             "the fade waits on the raise queue"
         );
-        // Frame N, `UiFeed`: the cursor is on a blip.
+        // Frame N, the raise step after `UiFeed`, then `UiSignals`: the cursor is on a blip.
+        crate::ui_script::raises::fire_raises(&mut w);
         w.resource_mut::<MinimapBlipHover>().landmarks = vec!["Stormwind".into()];
         w.run_system(drive).unwrap();
-        crate::ui_script::raises::fire_raises(&mut w);
+        assert!(
+            w.resource::<crate::ui_script::live::UiEvents>().is_empty(),
+            "the track update queues nothing"
+        );
         let read = w
             .non_send_resource::<UiScript>()
             .eval::<String>("return (GameTooltip:IsShown() and 'shown' or 'hidden') .. ':' .. (GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText() or '')")

@@ -70,10 +70,6 @@ const KEPT: &[(&str, &str)] = &[
         "12340 tests the corpse distance on every world-frame update (0x4fa040 -> 0x51f5c0) and fires the corpse range events from that test (0x512c40), not from a packet",
     ),
     (
-        "benilla_app::minimap::blips::drive_blip_tooltip",
-        "the cursor's track update, no packet: 12340's minimap rebuilds GameTooltip from the last draw's blips each frame the hovered set moves under the cursor, reading the names then (0x57c720), and hides it on hover loss (0x57d15e); exclusive, the tooltip's handlers run inside it",
-    ),
-    (
         "benilla_app::ui_char::sync_char_booth",
         "rendering, no event: 12340's model frame reads its facing on every frame render (0x960240), the facing its rotate buttons write (0x9606e0); the sheet's verbs read the player at the call and its events fire from the player's watches",
     ),

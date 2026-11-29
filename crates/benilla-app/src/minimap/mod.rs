@@ -1271,11 +1271,11 @@ impl Plugin for MinimapPlugin {
                         .before(crate::ui_script::UiPress)
                         .before(crate::ui_party::ready_check_timer)
                         .before(crate::ui_unit::EnterWorldFeed),
-                    // After the world-mouseover drive (UnitFeed), whose queued fade it fires before
-                    // its show: a same-frame world-hover→blip move ends on the blip tooltip.
+                    // After the feed phase's raise step, so a world-hover fade queued in UnitFeed
+                    // has landed before its show; ahead of the frame's unique signals.
                     blips::drive_blip_tooltip
-                        .after(crate::ui_unit::UnitFeed)
-                        .in_set(crate::ui_script::UiFeed),
+                        .in_set(crate::ui_script::UiSignals)
+                        .before(crate::ui_script::live::flush_unique_signals),
                 ),
             );
     }
