@@ -309,6 +309,7 @@ local VERBS = {
     { "pingpos", function() return string.format("%.3f,%.3f", Minimap:GetPingPosition()) end },
     { "mmzoom", function() return Minimap:GetZoom() end },
     { "mmzoomin", function() return MinimapZoomIn:IsEnabled() end },
+    { "facing", function() return string.format("%.3f", GetPlayerFacing()) end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
             if TaxiNodeName(i) == "Sentinel Hill, Westfall" then return TaxiNodeCost(i) end
@@ -14998,4 +14999,108 @@ fn the_world_entry_reloads_the_zoom_and_fires_its_event() {
         ]
     );
     assert_eq!(rig.live_now().line(&["mmzoomin"]), "NOW | mmzoomin=0");
+}
+
+/// One synthetic building whose single interior group (flags 0) floors the player's own column:
+/// the indoor verdict the minimap draw reads, with a `World\` path for its interior tiles' stem.
+fn spawn_building_under_us(rig: &mut Rig) -> Entity {
+    use benilla_assets::{WmoGroupNav, WmoModel};
+    let pos = rig.app.world().resource::<crate::player::Player>().pos;
+    let mut model = WmoModel {
+        wmo_id: 4242,
+        group_collision_tris: vec![vec![
+            [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+            [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+        ]],
+        group_nav: vec![WmoGroupNav {
+            flags: 0,
+            bbox_min: [-10.0, -10.0, 0.0],
+            bbox_max: [10.0, 10.0, 10.0],
+            ref_start: 0,
+            ref_count: 0,
+            area_table_id: 0,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        }],
+        ..Default::default()
+    };
+    let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
+    model.group_collision_bounds = bounds;
+    model.collision_bounds = all;
+    let handle = rig
+        .app
+        .world()
+        .resource::<AssetServer>()
+        .load::<WmoModel>("World/wmo/Charz/CharzInn.wmo");
+    rig.app
+        .world_mut()
+        .resource_mut::<Assets<WmoModel>>()
+        .insert(handle.id(), model)
+        .unwrap();
+    rig.app
+        .world_mut()
+        .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::from_translation(pos),
+            name_set: 0,
+            visible: vec![true],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            flooded: vec![None],
+        })
+        .id()
+}
+
+/// The minimap draw's indoor edge (`0x5821c5` -> `0x7f5ba0`) writes the flag, then fires
+/// `MINIMAP_UPDATE_ZOOM` inside the draw (`0x7f5d53`): in the frame the player first stands
+/// inside, with `GetZoom` reading the indoor index at it (`0x7f3b40`), and again in the frame the
+/// building is gone, with the outdoor index. The draw fires nothing while the flag holds.
+#[test]
+fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // An outdoor index apart from the indoor one's stock 3.
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
+        .expect("a VM")
+        .unwrap();
+    rig.run(2);
+    rig.take();
+    let zoom = |seen: &[Seen]| pin(seen, &["MINIMAP_UPDATE_ZOOM"], &["mmzoom"]);
+    let building = spawn_building_under_us(&mut rig);
+    let seen = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        zoom(&seen),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=3"],
+        "the frame we stand inside"
+    );
+    assert!(
+        zoom(&rig.packets(Vec::new(), 2)).is_empty(),
+        "the flag holds"
+    );
+    rig.app.world_mut().despawn(building);
+    let seen = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        zoom(&seen),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
+        "the frame we stand outside"
+    );
+}
+
+/// `GetPlayerFacing` reads the facing of what the camera follows at the call (`0x60a490`): a turn
+/// between frames reads back before any frame runs.
+#[test]
+fn the_player_facing_reads_the_turn_at_the_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let before = rig.live_now().line(&["facing"]);
+    let mut player = rig.app.world_mut().resource_mut::<crate::player::Player>();
+    let to = (player.facing() + 1.0).rem_euclid(std::f32::consts::TAU);
+    player.turn_aim(1.0);
+    assert_eq!(
+        rig.live_now().line(&["facing"]),
+        format!("NOW | facing={to:.3}"),
+        "was {before}"
+    );
 }
