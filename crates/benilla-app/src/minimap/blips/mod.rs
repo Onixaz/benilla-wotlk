@@ -40,7 +40,6 @@ pub(super) use vehicles::{
     RIDING_ARROW_ALPHA, VEHICLE_ICONS,
 };
 
-use bevy::ecs::system::NonSendMut;
 use bevy::math::Rect;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -198,8 +197,7 @@ pub(super) type BlipInputs<'w, 's> = (
         Option<Res<'w, crate::area_poi::AreaPoiRes>>,
         Option<Res<'w, crate::world_state::WorldStates>>,
     ),
-    ResMut<'w, super::MinimapPing>,
-    Option<NonSendMut<'w, UiScript>>,
+    Option<NonSend<'w, UiScript>>,
     VehicleInputs<'w, 's>,
 );
 
@@ -248,9 +246,6 @@ pub(super) struct BlipCtx {
     pub(super) wy: f32,
     /// The cursor in the quads' y-down logical px.
     pub(super) cursor: Option<Vec2>,
-    /// Window px per UI unit: everything else here is window px, while Lua
-    /// ([`Minimap:PingLocation`](super::ping)) speaks UI units.
-    pub(super) seam: f32,
     /// The map's clockwise turn, the facing under `rotateMinimap` and 0 north up.
     pub(super) turn: f32,
 }
@@ -554,52 +549,53 @@ pub(super) fn emit_group_arrows(
     }
 }
 
-/// Show every hovered blip's name; a unit's resolves through the name cache. The plate follows
-/// the cursor by itself, and hover loss hides it at once (`0x57d15e`). Runs after `UnitFeed`, so a
-/// same-frame move from a world hover to a blip ends on the blip's tooltip.
+/// The minimap's track update (`0x57c720`), each frame after the draw that laid the blips out:
+/// the hovered blips' names, a unit's read through the name cache now, rebuild `GameTooltip` when
+/// the hovered set moves, and hover loss hides it at once (`0x57d15e`); the plate follows the cursor
+/// by itself. Exclusive, so the tooltip's handlers run in the call with the `World` lent. Runs
+/// after `UnitFeed`, so a same-frame move from a world hover to a blip ends on the blip's tooltip.
 pub(super) fn drive_blip_tooltip(
-    mut script: crate::ui_script::InTurn,
-    hover: Res<MinimapBlipHover>,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
+    world: &mut World,
     mut last: Local<crate::ui_script::VmMemo<Option<String>>>,
 ) {
-    let Some(mut script) = script.turn() else {
+    let Some(script) = world.get_non_send_resource::<UiScript>() else {
         return;
     };
-    let last = last.get(&script);
-    let show = if *hover == MinimapBlipHover::default() {
-        None
-    } else {
-        // `colorblindMode` names an unknown flight master in words (`0x57c720`).
-        let flight_master = script
-            .cvar("colorblindMode")
-            .is_some_and(|v| v.trim().parse::<i64>().unwrap_or(0) != 0)
-            .then(|| {
-                crate::ui_chat::combat::global_string(&script, "MINIMAP_TRACKING_FLIGHTMASTER")
+    let last = last.get(script);
+    let show = {
+        let hover = world.resource::<MinimapBlipHover>();
+        if *hover == MinimapBlipHover::default() {
+            None
+        } else {
+            // `colorblindMode` names an unknown flight master in words (`0x57c720`).
+            let flight_master = script
+                .cvar("colorblindMode")
+                .is_some_and(|v| v.trim().parse::<i64>().unwrap_or(0) != 0)
+                .then(|| {
+                    crate::ui_chat::combat::global_string(script, "MINIMAP_TRACKING_FLIGHTMASTER")
+                })
+                .flatten();
+            let names = world.resource::<NameCache>();
+            let commands = world.resource::<NetCommands>();
+            hover_tooltip_text(hover, flight_master.as_deref(), |g| {
+                names.resolve(g, commands).map(str::to_string)
             })
-            .flatten();
-        hover_tooltip_text(&hover, flight_master.as_deref(), |g| {
-            names.resolve(g, &commands).map(str::to_string)
-        })
+        }
     };
     match (&show, &*last) {
         // Same blips: the cursor mode's layer update keeps the plate on the pointer.
         (Some(t), Some(lt)) if t == lt => {}
-        // The tooltip runs its handlers: at the raise step after the feed, with the `World` lent,
-        // behind a world hover's plate queued this frame.
         (Some(t), _) => {
-            let text = t.clone();
-            benilla_ui::script::world_loan::in_turn_or_now(&mut script, move |s| {
-                s.minimap_tooltip(&text);
-            });
             *last = Some(t.clone());
+            crate::ui_script::safe_world::lend(world, |s| {
+                s.minimap_tooltip(t);
+            });
         }
         (None, Some(_)) => {
-            benilla_ui::script::world_loan::in_turn_or_now(&mut script, |s| {
+            *last = None;
+            crate::ui_script::safe_world::lend(world, |s| {
                 s.minimap_tooltip_hide();
             });
-            *last = None;
         }
         (None, None) => {}
     }
@@ -657,10 +653,10 @@ fn hover_tooltip_text(
 mod tests {
     use super::*;
 
-    /// The blip driver is a feed that holds the VM in turn: the tooltip's show and its hover-loss
-    /// hide run their handlers at the raise step after it, never inside the step.
+    /// The track update shows the tooltip and hides it on hover loss inside its own step
+    /// (`0x57c720`), its handlers running before it returns, with nothing left on a raise queue.
     #[test]
-    fn the_blip_tooltip_runs_its_handlers_at_the_raise() {
+    fn the_blip_tooltip_runs_its_handlers_inside_the_track_update() {
         use benilla_ui::script::UiScript;
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut w = World::new();
@@ -693,12 +689,11 @@ mod tests {
         // One system across both runs: its memory of the last blip arms the hide.
         let drive = w.register_system(drive_blip_tooltip);
         w.run_system(drive).unwrap();
-        assert_eq!(seen(&w), "", "nothing runs inside the feed");
-        crate::ui_script::raises::fire_raises(&mut w);
-        assert_eq!(seen(&w), "show");
+        assert_eq!(seen(&w), "show", "the show runs inside the step");
+        w.run_system(drive).unwrap();
+        assert_eq!(seen(&w), "show", "the same blips rebuild nothing");
         *w.resource_mut::<MinimapBlipHover>() = MinimapBlipHover::default();
         w.run_system(drive).unwrap();
-        crate::ui_script::raises::fire_raises(&mut w);
         assert_eq!(seen(&w), "show,hide");
     }
 
@@ -807,7 +802,6 @@ mod tests {
             wx: 0.0,
             wy: 0.0,
             cursor: Some(cursor),
-            seam: 1.0,
             turn: 0.0,
         }
     }

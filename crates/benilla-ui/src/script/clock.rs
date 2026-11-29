@@ -1,7 +1,7 @@
 //! The two clocks Lua reads: `GetTime()`, the session seconds [`UiScript::tick`] advances and a
 //! live VM runs on from between ticks, and
-//! `GetGameTime()`, the game clock the host pushes. Both live in the [`Model`], out of an addon's
-//! reach, as the reference's live in the client.
+//! `GetGameTime()`, the game clock read live at the call; the session clock lives in the
+//! [`Model`], out of an addon's reach, as the reference's lives in the client.
 //!
 //! [`UiScript::tick`]: super::UiScript::tick
 
@@ -23,11 +23,6 @@ impl super::UiScript {
         let model = self.model_ref();
         model.clock_wall.set(std::time::Instant::now());
         model.clock_floor.set(0.0);
-    }
-
-    /// Push the game clock `GetGameTime()` answers, `(hour, minute)`; 0:00 until the first push.
-    pub fn set_game_time(&mut self, hour: u32, minute: u32) {
-        set_field!(self, game_time, (hour, minute));
     }
 }
 
@@ -53,15 +48,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetTime() (`0x6081f0`): one number, the OS millisecond clock times the f64 0.001, read live
     // on every call, so a time-sliced handler sees its own budget run down.
     g.set("GetTime", lua.create_function(|lua, ()| Ok(now(lua)))?)?;
-    // GetGameTime(): two numbers, the hour then the minute, the clock `SMSG_LOGIN_SETTIMESPEED`
-    // seeds; minute resolution, no seconds.
+    // GetGameTime() (`0x608230`): the game clock's hour then minute, read at the call; 0:00
+    // before the first time set.
     g.set(
         "GetGameTime",
-        lua.create_function(|lua, ()| {
-            let (hour, minute) = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data")
-                .game_time;
+        lua.create_function(|_, ()| {
+            let (hour, minute) = super::live::read_live(|l| l.game_time())
+                .flatten()
+                .unwrap_or((0, 0));
             Ok((f64::from(hour), f64::from(minute)))
         })?,
     )?;

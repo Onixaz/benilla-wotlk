@@ -317,22 +317,32 @@ fn a_scaled_world_tooltip_stays_on_the_cursor() {
     assert_eq!(got, (1000.0, 400.0));
 }
 
-/// `0x57ed70` reads the offsets against the widget's unscaled size, a pure fraction of it, which
-/// the app's root-unit geometry reaches through the frame's scale.
+/// `0x57ed70` reads the offsets as a fraction of the widget's size, so a scaled minimap pings the
+/// same world point for the same fraction of itself.
 #[test]
 fn a_ping_is_the_same_fraction_of_a_scaled_minimap() {
     let mut s = root();
     s.run(
         r#"
-        local m = CreateFrame("Minimap", "Mm")
-        m:SetWidth(140); m:SetHeight(140)
-        m:SetPoint("CENTER")
-        m:SetScale(0.5)
-        m:PingLocation(70, -35)
+        Mm = CreateFrame("Minimap", "Mm")
+        Mm:SetWidth(140); Mm:SetHeight(140)
+        Mm:SetPoint("CENTER")
+        Mm:SetScale(0.5)
     "#,
     )
     .unwrap();
-    assert_eq!(s.take_minimap_ping_request(), Some((35.0, -17.5)));
+    s.resolve();
+    let mut view = crate::script::live::TestView {
+        player: Some(1),
+        ..Default::default()
+    };
+    view.minimap.player_xy = Some((0.0, 0.0));
+    crate::script::live::lending(&mut view, || {
+        // Half the width right and a quarter of the height down: 0.5 and -0.25 of the diameter.
+        s.run("Mm:PingLocation(70, -35)").unwrap();
+        let (x, y): (f32, f32) = s.eval("return Mm:GetPingPosition()").unwrap();
+        assert!((x - 0.5).abs() < 1e-4 && (y + 0.25).abs() < 1e-4, "{x} {y}");
+    });
 }
 
 /// Advances and pitch in root units, as the host's seam answers them.

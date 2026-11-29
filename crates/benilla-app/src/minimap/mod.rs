@@ -5,8 +5,8 @@
 //! - Tiles: one 256² BLP per ADT tile (533.33 yd), `map<X>_<Y>.blp` resolved through
 //!   `md5translate.trs` ([`benilla_formats::MinimapTranslate`]), indexed in ADT order.
 //! - Zoom to radius: two zoom indices, picked by WMO containment, each persisted (`minimapZoom`,
-//!   `minimapInsideZoom`); outdoors a chunk-count half-extent, indoors [`INTERIOR_ZOOM_RADIUS`]
-//!   yards.
+//!   `minimapInsideZoom`); outdoors a chunk-count half-extent, indoors a radius in yards
+//!   ([`benilla_ui::widget::minimap_view_radius`]).
 //! - North up: screen up is world +X, screen left world +Y. With `rotateMinimap` the whole map,
 //!   its blips and the ping turn clockwise by the player's facing so it points up (`0x581e80`),
 //!   the player arrow stays still (`0x57bcc0`) and `MinimapCompassTexture` turns the other way
@@ -44,30 +44,12 @@ use benilla_world::wmo_portal::{
 };
 use benilla_world::world_map::CurrentMap;
 
-/// Yards per ADT tile / per MCNK chunk (16 chunks per tile edge).
+/// Yards per ADT tile.
 const TILE_YARDS: f32 = 533.333_3;
-const CHUNK_YARDS: f32 = TILE_YARDS / 16.0;
 
-/// The outdoor zoom table: view diameter in chunks per zoom index; half-extent =
-/// `chunks · 0.5 · 33.333` yd.
-const ZOOM_CHUNKS: [f32; 6] = [14.0, 12.0, 10.0, 8.0, 6.0, 4.0];
-
-/// The indoor view radius in yards per indoor zoom index, indexed by `minimapInsideZoom`. The
-/// on-screen radius is exactly this (the composite is drawn at `1.5·c` and its middle two-thirds
-/// blitted), and the same `c` sizes the selection box.
-///
-/// Not a constant: the `10.0f` is only the field's static initializer, and the reference writes
-/// `radiusTable[indoorZoom]` into it whenever the zoom or indoor state changes.
-const INTERIOR_ZOOM_RADIUS: [f32; 6] = [150.0, 120.0, 90.0, 60.0, 40.0, 25.0];
-
-/// How far the map reaches, in yards; both branches of [`emit_minimap`] and the ping read it here.
+/// How far the map reaches, in yards (`0x7f3b90`); both branches of [`emit_minimap`] read it.
 fn view_radius_yd(zoom: u8, inside_zoom: u8, inside: bool) -> f32 {
-    let clamp = |z: u8| usize::from(z.min(5));
-    if inside {
-        INTERIOR_ZOOM_RADIUS[clamp(inside_zoom)]
-    } else {
-        ZOOM_CHUNKS[clamp(zoom)] * 0.5 * CHUNK_YARDS
-    }
+    benilla_ui::widget::minimap_view_radius(zoom, inside_zoom, inside)
 }
 
 /// The outer-edge bleed: a tile on its group grid's boundary grows 1 yd on that side, so groups
@@ -156,8 +138,8 @@ fn probe_minimap_widget(mut widget: ResMut<MinimapWidget>, windows: Query<&Windo
 #[derive(Resource, Default)]
 pub(crate) struct MinimapWidget(pub(crate) Option<MinimapSlot>);
 
-/// The player's WMO containment this frame, [`feed_minimap_inside`]'s verdict; the reference keeps
-/// one flag for the draw and the zoom buttons.
+/// The minimap's indoor flag, which its draw writes ([`draw_minimap`], `0x7f5ba0`) and the zoom
+/// verbs and the draw's radius read (`0x7f3b40`, `0x7f3b90`): one flag for both.
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct MinimapInside(pub(crate) bool);
 
@@ -462,7 +444,7 @@ fn emit_minimap(
     mut composite: ResMut<composite::MinimapComposite>,
     rig: Option<Res<composite::CompositeRig>>,
     mut quads: ResMut<UiQuads>,
-) {
+) -> Option<bool> {
     let (
         quest,
         guids,
@@ -475,31 +457,27 @@ fn emit_minimap(
         (names, go_templates, locks, factions, reputations),
         poi_marker,
         (pois, world_states),
-        mut ping,
-        mut script,
+        script,
         (vehicle_units, vehicle_tables, self_seat, mut vehicle_scratch),
     ) = blip_inputs;
     // Hover resets every frame; the blip pass re-establishes it while the map draws.
     *blip_hover = blips::MinimapBlipHover::default();
-    // Drain the `Minimap:PingLocation` click before any early return: it is spent in the frame it
-    // was made, and a click on a frame the map does not draw is not a ping.
-    let click = script.as_mut().and_then(|s| s.take_minimap_ping_request());
     // The town tracking type the blips filter by.
     let town = script.as_ref().and_then(|s| s.minimap_town_tracking());
     let (Some(slot), Some(assets), Some(map), Some(catalog)) =
         (widget.0.as_ref(), assets, map, catalog)
     else {
-        return;
+        return None;
     };
 
     let side = slot.rect.width().min(slot.rect.height());
     if side <= 0.0 {
-        return;
+        return None;
     }
     // The composite is off unless the interior branch below turns it on this frame.
     composite.active = false;
     let Some(rt_image) = rig.map(|r| r.image.clone()) else {
-        return; // the composite rig's Startup system has not run yet
+        return None; // the composite rig's Startup system has not run yet
     };
     // `WOW_MM_ZOOM=0..5` forces both zoom indices, a capture instrument.
     static ZOOM_OVERRIDE: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
@@ -780,7 +758,6 @@ fn emit_minimap(
         let cursor = win
             .and_then(|w| w.cursor_position())
             .or_else(crate::target::hover_probe_point);
-        let seam = win.map_or(1.0, |w| crate::ui_script::seam_scale(w.height()));
         // The pan origin snapped to a half-logical-pixel grid: every blip offset and rim bearing
         // derives from `wx`/`wy`, so the layer steps together instead of rewriting the batch mesh
         // every frame while walking. Blip world positions stay exact.
@@ -795,7 +772,6 @@ fn emit_minimap(
             wx: (wx / q).round() * q,
             wy: (wy / q).round() * q,
             cursor,
-            seam,
             turn,
         }
     });
@@ -986,12 +962,29 @@ fn emit_minimap(
     }
 
     *blip_hover = hover;
+    Some(player_indoors)
+}
 
-    // Seat the click against this frame's geometry; the marker is the stock `MiniMapPing`
-    // `<Model>`, drawn over the widget by `crate::ui_models`.
-    if let Some(ctx) = &blip_ctx {
-        ping::seat_click(ctx, &mut ping, click);
+/// The minimap draw (`0x581e80`): [`emit_minimap`] paints it and finds the indoor flag (`0x5821c5`
+/// runs the update, `0x7f5ba0`), and on the flag's edge `MINIMAP_UPDATE_ZOOM` fires inside the
+/// draw (`0x7f5d53`), with the `World` lent, so its listeners' `GetZoom` reads the new index.
+fn draw_minimap(world: &mut World) {
+    if let Ok(Some(inside)) = world.run_system_cached(emit_minimap) {
+        note_indoor_flag(world, inside);
     }
+}
+
+/// The draw's indoor flag (`0x7f5ba0`): on its edge the flag is written, then
+/// `MINIMAP_UPDATE_ZOOM` fires with the `World` lent (`0x7f5d53`).
+fn note_indoor_flag(world: &mut World, inside: bool) {
+    let Some(mut flag) = world.get_resource_mut::<MinimapInside>() else {
+        return;
+    };
+    if flag.0 == inside {
+        return;
+    }
+    flag.0 = inside;
+    crate::ui_script::safe_world::raise(world, "MINIMAP_UPDATE_ZOOM", Vec::new());
 }
 
 /// The object blips' indoor verdicts by guid: the feet and the world stamps (resident buildings,
@@ -1027,149 +1020,125 @@ impl IndoorMemo {
     }
 }
 
-/// The inputs [`feed_minimap_inside`]'s verdict last read.
-#[derive(Clone, Copy, PartialEq)]
-struct InsideProbe {
-    pos: Vec3,
-    terrain: Option<f32>,
-    instances: usize,
-    wmos: usize,
+/// What the minimap and clock verbs read at the call, and the mask `SetMaskTexture` loads in it.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct MinimapLive<'w> {
+    player: Option<Res<'w, Player>>,
+    subject: Option<Res<'w, crate::player::ViewSubject>>,
+    inside: Option<Res<'w, MinimapInside>>,
+    clock: Option<Res<'w, ClientGameTime>>,
+    ping: Option<ResMut<'w, MinimapPing>>,
+    assets: Option<ResMut<'w, MinimapAssets>>,
+    world_assets: Option<ResMut<'w, WorldAssets>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
 }
 
-/// Push the player's WMO containment onto the Minimap widget, so the zoom buttons drive the indoor
-/// index indoors and the outdoor one outside; the verdict is [`emit_minimap`]'s, as the reference
-/// keeps one flag. Pushed on the edge and whenever the VM's Minimap-creation count moves, so a
-/// widget built later is still told. The edge also fires `MINIMAP_UPDATE_ZOOM`, on which the stock
-/// `Minimap_OnEvent` re-syncs the +/- buttons to the other index's level.
-fn feed_minimap_inside(
-    mut vm: crate::ui_script::InTurn,
-    world: benilla_world::world_point::WorldPoint,
-    player: Res<Player>,
-    instances: Query<&WmoPortalInstance>,
-    wmos: Res<Assets<WmoModel>>,
-    asset_server: Res<AssetServer>,
-    mut inside_res: ResMut<MinimapInside>,
-    mut was_inside: Local<crate::ui_script::VmMemo<Option<bool>>>,
-    mut pushed_at: Local<crate::ui_script::VmMemo<u64>>,
-    mut probed: Local<Option<InsideProbe>>,
-    moved_instances: Query<(), Changed<WmoPortalInstance>>,
-) {
-    // The verdict reads these alone: a still player over the same ground under unchanged buildings
-    // keeps it. The WMO store is watched by count, as `Assets` is marked changed every frame.
-    let inside = if !player.active || player.detached {
-        // `minimap_interior`'s own first exit, before any probe.
-        *probed = None;
-        false
-    } else {
-        let probe = InsideProbe {
-            pos: player.pos,
-            terrain: world.terrain_height_under(player.pos + Vec3::Y * INTERIOR_PROBE_HEIGHT),
-            instances: instances.iter().len(),
-            wmos: wmos.len(),
-        };
-        if *probed == Some(probe) && moved_instances.is_empty() {
-            inside_res.0
-        } else {
-            *probed = Some(probe);
-            minimap_interior(&player, &instances, &wmos, &world, &asset_server).is_some()
+impl MinimapLive<'_> {
+    /// The game clock's hour and minute (`0x608230`), `None` before the first time set.
+    pub(crate) fn game_time(&self) -> Option<(u32, u32)> {
+        self.clock.as_ref()?.0
+    }
+
+    /// The facing of what the camera follows (`0x60a490`): a far-sight subject or a vehicle when
+    /// one is published, else our body, normalized to `[0, 2π)`, at file scope of the entry load
+    /// too; `None` with no player, as the glue has no camera.
+    pub(crate) fn camera_target_facing(&self) -> Option<f32> {
+        let player = self.player.as_ref()?;
+        let followed = self
+            .subject
+            .as_deref()
+            .and_then(|s| s.remote)
+            .map(|v| v.facing);
+        Some(
+            followed
+                .unwrap_or_else(|| player.facing())
+                .rem_euclid(std::f32::consts::TAU),
+        )
+    }
+
+    /// The indoor flag the minimap's draw last wrote (`0x7f5ba0`).
+    pub(crate) fn inside(&self) -> bool {
+        self.inside.as_ref().is_some_and(|i| i.0)
+    }
+
+    /// Our world `(x, y)`, `None` without the player.
+    pub(crate) fn player_world_xy(&self) -> Option<(f32, f32)> {
+        let player = self.player.as_ref().filter(|p| p.active)?;
+        let w = bevy_to_wow(player.pos);
+        Some((w[0], w[1]))
+    }
+
+    /// The ping's stored world point (`0x57eb80`).
+    pub(crate) fn ping_point(&self) -> (f32, f32) {
+        self.ping.as_ref().map_or((0.0, 0.0), |p| p.point)
+    }
+
+    /// Store the ping's world point.
+    pub(crate) fn set_ping_point(&mut self, point: (f32, f32)) {
+        if let Some(p) = self.ping.as_mut() {
+            p.point = point;
         }
-    };
-    inside_res.set_if_neq(MinimapInside(inside));
-    let Some(mut script) = vm.turn() else { return };
-    let edge = *was_inside.get(&script) != Some(inside);
-    let created = script.minimap_widgets_created();
-    if edge || *pushed_at.get(&script) != created {
-        script.set_minimap_inside(inside);
-        *pushed_at.get(&script) = created;
     }
-    if edge {
-        *was_inside.get(&script) = Some(inside);
-        script.fire_event("MINIMAP_UPDATE_ZOOM", vec![]);
+
+    /// Load `path` as the disc's mask (`0x583860`); false, keeping the current mask, when it does
+    /// not load or the art is not open.
+    pub(crate) fn set_mask(&mut self, path: &str) -> bool {
+        let (Some(assets), Some(world_assets), Some(images)) = (
+            self.assets.as_mut(),
+            self.world_assets.as_mut(),
+            self.images.as_mut(),
+        ) else {
+            return false;
+        };
+        match world_assets.mask_texture(path, images) {
+            Some(handle) => {
+                assets.mask = Some(handle);
+                true
+            }
+            None => false,
+        }
     }
 }
 
-/// Swap the disc's mask for the one `Minimap:SetMaskTexture` names (a 1.12 method). Memoised on the
-/// path and re-read with a fresh VM; a path that fails to load keeps the current mask and warns.
-fn feed_minimap_mask(
-    mut vm: crate::ui_script::InTurn,
-    assets: Option<ResMut<MinimapAssets>>,
-    world_assets: Option<ResMut<WorldAssets>>,
-    mut images: ResMut<Assets<Image>>,
-    mut last: Local<crate::ui_script::VmMemo<Option<String>>>,
-) {
-    let (Some(script), Some(mut assets), Some(mut world_assets)) =
-        (vm.turn(), assets, world_assets)
+/// A time set's minute tick in its handler, after the clock's own handler wrote it: the login set
+/// (`0x7e28e0`) and `SMSG_GAMETIME_SET` (`0x7e2b40`) tick the set minute (`0x76d810` ->
+/// `0x76d740`), `SMSG_GAMETIME_UPDATE` the minutes it skips (`0x7e29c0` -> `0x76d9a0`).
+fn on_clock_set(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
+    use benilla_protocol::SessionEvent;
+    if matches!(
+        ev,
+        SessionEvent::TimeSpeed { .. }
+            | SessionEvent::GameTimeSet(_)
+            | SessionEvent::GameTimeSync(_)
+    ) {
+        tick_game_clock(world);
+    }
+}
+
+/// The client game clock's hour and minute (`0xd37f9c`, `0xd37f98`), which only its minute tick
+/// writes (`0x76d740`); `None` before the first time set.
+#[derive(Resource, Default)]
+pub(crate) struct ClientGameTime(Option<(u32, u32)>);
+
+/// The game clock's frame tick (`0x7e27f0` -> `0x76d900`): a minute it runs on is written, then the
+/// minute's callbacks run (`0x76d740`), the calendar's event alarms among them (`0x5b7910`), with
+/// the `World` lent; `GetGameTime` reads the written minute at the call.
+fn tick_game_clock(world: &mut World) {
+    let Some(gt) = world
+        .get_resource::<crate::net::ServerTime>()
+        .and_then(|t| t.0)
     else {
         return;
     };
-    let want = script.minimap_mask_texture();
-    let last = last.get(&script);
-    if *last == want {
-        return;
-    }
-    *last = want.clone();
-    let path = want
-        .as_deref()
-        .unwrap_or(benilla_ui::widget::MINIMAP_DEFAULT_MASK);
-    match world_assets.mask_texture(path, &mut images) {
-        Some(handle) => assets.mask = Some(handle),
-        None => {
-            warn!("minimap: SetMaskTexture(\"{path}\") — no such texture; keeping the current mask")
+    let minute = gt.minute_of_day();
+    let now = Some((minute / 60, minute % 60));
+    if let Some(mut clock) = world.get_resource_mut::<ClientGameTime>() {
+        if clock.0 != now {
+            clock.0 = now;
         }
     }
-}
-
-/// Push the player's facing onto the Minimap's player-arrow `Model` every frame, as the reference's
-/// per-frame player-facing write sets `[+0x39c]`, what `Model:GetFacing()` reads.
-/// `player.facing()` is an unbounded accumulator, so it is normalized to `[0, 2π)`, the wire value
-/// vmangos's `VerifyMovementInfo` requires.
-///
-/// `GetPlayerFacing`'s answer rides along (`0x60a490`): the facing of what the camera follows, a
-/// far-sight subject or a vehicle when one is published, else our body.
-fn feed_minimap_player_facing(
-    mut vm: crate::ui_script::InTurn,
-    player: Res<Player>,
-    subject: Option<Res<crate::player::ViewSubject>>,
-) {
-    let Some(mut script) = vm.turn() else { return };
-    let own = player.facing().rem_euclid(std::f32::consts::TAU);
-    script.set_minimap_player_facing(own);
-    let followed = subject.as_deref().and_then(|s| s.remote).map(|v| v.facing);
-    let camera = followed.map_or(own, |f| f.rem_euclid(std::f32::consts::TAU));
-    script.set_camera_target_facing(Some(camera));
-}
-
-/// Turn the compass texture against the map while it rotates (by `-facing`, `0x57d5b0`, from the
-/// minimap draw); north-up leaves it alone, as the stock file hides it then.
-fn feed_minimap_compass(
-    mut vm: crate::ui_script::InTurn,
-    player: Res<Player>,
-    rotate: Res<MinimapRotate>,
-) {
-    let Some(mut script) = vm.turn() else { return };
-    if rotate.0 {
-        script.set_minimap_compass_rotation(-player.facing().rem_euclid(std::f32::consts::TAU));
-    }
-}
-
-/// Push the game clock `GetGameTime()` answers when the minute ticks, the API's own resolution,
-/// and the calendar's clock with it (`CalendarGetDate()`, an event's alarm). Before the first
-/// `SMSG_LOGIN_SETTIMESPEED` they read 0:00 and the unset date.
-fn feed_game_time(
-    mut vm: crate::ui_script::InTurn,
-    time: Res<crate::net::ServerTime>,
-    mut last: Local<crate::ui_script::VmMemo<Option<u32>>>,
-) {
-    let Some(mut script) = vm.turn() else { return };
-    let last = last.get(&script);
-    let Some(gt) = time.0 else { return };
-    let minute = gt.minute_of_day();
-    if *last == Some(minute) {
-        return;
-    }
-    *last = Some(minute);
-    script.set_game_time(minute / 60, minute % 60);
-    script.set_calendar_clock(gt.calendar_now());
+    let date = gt.calendar_now();
+    crate::ui_script::safe_world::lend(world, |s| s.set_calendar_clock(date));
 }
 
 /// The app half of the `<Minimap>` widget. The zone label feed is `crate::area`'s: the stock label
@@ -1179,6 +1148,14 @@ pub(crate) struct MinimapPlugin;
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         ping::register(app);
+        {
+            use crate::net::NetHandlerApp;
+            use benilla_protocol::SessionEventKind as K;
+            // After the net plugin's clock handler, which writes the clock they tick.
+            app.net_handler(K::TimeSpeed, on_clock_set)
+                .net_handler(K::GameTimeSet, on_clock_set)
+                .net_handler(K::GameTimeSync, on_clock_set);
+        }
         app.add_observer(on_cvar);
         app.init_resource::<MinimapWidget>()
             .init_resource::<MinimapZoom>()
@@ -1187,41 +1164,32 @@ impl Plugin for MinimapPlugin {
             .init_resource::<blips::MinimapBlipHover>()
             .init_resource::<MinimapInside>()
             .init_resource::<MinimapPing>()
+            .init_resource::<ClientGameTime>()
             .init_resource::<composite::MinimapComposite>()
             .add_systems(Startup, setup_minimap.after(AssetSet::Open))
             .add_systems(Startup, composite::setup_composite)
             .add_systems(
                 Update,
                 (
-                    // The headless probe's synthetic widget, ahead of the emit that reads it.
+                    // The headless probe's synthetic widget, ahead of the draw that reads it.
                     probe_minimap_widget
                         .in_set(UiQuadAppend)
-                        .before(emit_minimap),
+                        .before(draw_minimap),
                     // Not in `LightingConsumeSet` though it reads `WowLighting`: at most one frame
                     // of late tint on a 140 px map, not worth a world API item.
-                    emit_minimap.in_set(UiQuadAppend),
+                    // The draw, in the paint phase after the tick: it lends the `World` to its
+                    // zoom event.
+                    draw_minimap
+                        .in_set(crate::ui_script::UiPaint)
+                        .in_set(UiQuadAppend),
                     // After the emit that fills it, so the blit never samples a frame-old target.
                     composite::drive_composite.after(UiQuadAppend),
-                    // Before the script tick, so a zoom button routes to the live index.
-                    feed_minimap_inside.in_set(crate::ui_script::UiFeed),
-                    // Before the script tick, so an addon's OnUpdate reads this frame's heading.
-                    feed_minimap_player_facing.in_set(crate::ui_script::UiFeed),
-                    feed_minimap_compass.in_set(crate::ui_script::UiFeed),
-                    // After the tick that can set the mask, before the emit that draws with it.
-                    feed_minimap_mask
-                        .in_set(crate::ui_script::UiDrain)
-                        .before(UiQuadAppend),
-                    // Before the script tick, after the containment verdict it reads. Gated on the
-                    // in-game UI: a member's ping in the login burst would otherwise spend its
-                    // `fresh` latch on the boot VM, which has no `MiniMapPing` frame.
-                    ping::drive_minimap_ping
-                        .after(feed_minimap_inside)
-                        .in_set(crate::ui_script::UiFeed)
-                        .run_if(crate::ui_script::ingame_ui_up),
-                    // Before the script tick, so GameTimeFrame reads this frame's minute, and the
-                    // world-entry fire, whose `GameTimeFrame_SetDate` reads the date.
-                    feed_game_time
-                        .in_set(crate::ui_script::UiFeed)
+                    // The clock ticks ahead of the world-entry fire, whose `GameTimeFrame_SetDate`
+                    // reads the calendar's date.
+                    tick_game_clock
+                        .after(benilla_world::schedule::WorldStage::Net)
+                        .before(crate::ui_script::UiPress)
+                        .before(crate::ui_party::ready_check_timer)
                         .before(crate::ui_unit::EnterWorldFeed),
                     // After the world-mouseover drive (UnitFeed): a same-frame world-hover→blip
                     // transition must end with the blip tooltip shown, not the fade.
@@ -1269,6 +1237,47 @@ mod tests {
 mod indoor_memo_tests {
     use super::IndoorMemo;
     use bevy::math::Vec3;
+
+    /// The minimap draw's indoor edge (`0x7f5ba0`) writes the flag, then fires
+    /// `MINIMAP_UPDATE_ZOOM` in the draw (`0x7f5d53`), so its listener's `GetZoom` reads the index
+    /// for the new flag (`0x7f3b40`); a still flag fires nothing.
+    #[test]
+    fn the_indoor_edge_fires_the_zoom_event_with_the_new_index_read() {
+        use benilla_ui::script::UiScript;
+        use bevy::prelude::World;
+        let mut world = World::new();
+        world.init_resource::<super::MinimapInside>();
+        let mut script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"
+                Minimap = CreateFrame("Minimap", "Minimap")
+                Seen = {}
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("MINIMAP_UPDATE_ZOOM")
+                f:SetScript("OnEvent", function() Seen[#Seen + 1] = Minimap:GetZoom() end)
+            "#,
+            )
+            .unwrap();
+        script.set_minimap_zoom(1, 4);
+        world.insert_non_send_resource(script);
+        let seen = |w: &World| {
+            w.non_send_resource::<UiScript>()
+                .eval::<String>("return table.concat(Seen, ',')")
+                .unwrap()
+        };
+        super::note_indoor_flag(&mut world, false);
+        assert_eq!(seen(&world), "", "no edge, no event");
+        super::note_indoor_flag(&mut world, true);
+        assert_eq!(
+            seen(&world),
+            "4",
+            "indoors: the listener reads the indoor index"
+        );
+        super::note_indoor_flag(&mut world, true);
+        super::note_indoor_flag(&mut world, false);
+        assert_eq!(seen(&world), "4,1");
+    }
 
     /// A still object rays once; a move, a world stamp change, or dropping out of a frame rays again.
     #[test]

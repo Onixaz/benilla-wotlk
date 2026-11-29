@@ -88,6 +88,46 @@ thread_local! {
     static PET: RefCell<PetAnswers> = RefCell::default();
     /// The writes the verbs made inside their calls, in call order.
     static WRITES: RefCell<VerbWrites> = RefCell::default();
+    static MINIMAP: RefCell<MinimapAnswers> = RefCell::default();
+}
+
+/// The minimap and clock answers a test sets.
+#[derive(Clone, Debug, Default)]
+struct MinimapAnswers {
+    inside: bool,
+    game_time: Option<(u32, u32)>,
+    player_xy: Option<(f32, f32)>,
+    ping_point: (f32, f32),
+}
+
+/// Set the minimap and clock answers on a bare VM, as [`View`] answers them while lent.
+pub(crate) trait MinimapAnswersExt {
+    /// The indoor flag the minimap's draw last wrote.
+    fn set_minimap_inside(&mut self, inside: bool);
+    /// The game clock's hour and minute.
+    fn set_game_time(&mut self, hour: u32, minute: u32);
+    /// Our world point, and with it the player object.
+    fn set_player_world_xy(&mut self, xy: (f32, f32));
+    /// The ping's stored world point.
+    fn set_minimap_ping_point(&mut self, point: (f32, f32));
+}
+
+impl MinimapAnswersExt for UiScript {
+    fn set_minimap_inside(&mut self, inside: bool) {
+        MINIMAP.with(|m| m.borrow_mut().inside = inside);
+    }
+
+    fn set_game_time(&mut self, hour: u32, minute: u32) {
+        MINIMAP.with(|m| m.borrow_mut().game_time = Some((hour, minute)));
+    }
+
+    fn set_player_world_xy(&mut self, xy: (f32, f32)) {
+        MINIMAP.with(|m| m.borrow_mut().player_xy = Some(xy));
+    }
+
+    fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
+        MINIMAP.with(|m| m.borrow_mut().ping_point = point);
+    }
 }
 
 /// Run `f` with `view` lent as the live view, as a call into Lua lends the `World`.
@@ -309,6 +349,26 @@ impl LiveState for View {
 
     fn far_sight(&self) -> bool {
         false
+    }
+
+    fn minimap_inside(&self) -> bool {
+        MINIMAP.with(|m| m.borrow().inside)
+    }
+
+    fn game_time(&self) -> Option<(u32, u32)> {
+        MINIMAP.with(|m| m.borrow().game_time)
+    }
+
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        MINIMAP.with(|m| m.borrow().player_xy)
+    }
+
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        MINIMAP.with(|m| m.borrow().ping_point)
+    }
+
+    fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
+        MINIMAP.with(|m| m.borrow_mut().ping_point = point);
     }
 
     fn release_time_left_ms(&self) -> Option<u32> {

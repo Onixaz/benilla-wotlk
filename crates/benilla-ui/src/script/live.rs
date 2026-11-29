@@ -42,6 +42,45 @@ pub trait LiveState {
     /// out (`0x6e29b5`) and cleared ahead of the 0 (`0x6e2a65`), which `HasFullControl` refuses on.
     fn far_sight(&self) -> bool;
 
+    /// The game clock's hour and minute at the call (`0x608230` reads `0xd37f9c` and `0xd37f98`);
+    /// `None` before the first time set, which reads 0:00.
+    fn game_time(&self) -> Option<(u32, u32)> {
+        None
+    }
+
+    /// The facing of the object the active camera follows, else the camera's yaw (`0x60a490`,
+    /// `0x57c6a0`); `None` with no camera.
+    fn camera_target_facing(&self) -> Option<f32> {
+        None
+    }
+
+    /// The minimap's indoor flag, which its draw writes (`0x7f5ba0`) and the zoom reads (`0x7f3b40`).
+    fn minimap_inside(&self) -> bool {
+        false
+    }
+
+    /// The active player's world `(x, y)`, `None` without the player object (`0x57ed70`).
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        None
+    }
+
+    /// The ping's world `(x, y)`, the statics the ping seat writes and nothing clears (`0x57eb80`).
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    /// Store the ping's world point, as the ping seat does (`0x57eb80`).
+    fn set_minimap_ping_point(&mut self, _point: (f32, f32)) {}
+
+    /// Send `MSG_MINIMAP_PING` with a world point, as `PingLocation` does in a party or raid (`0x57ef25`).
+    fn minimap_ping_send(&mut self, _x: f32, _y: f32) {}
+
+    /// Load `path` as the minimap's mask, closing the old one (`0x583860`); false when it does not
+    /// load, which keeps the current mask.
+    fn set_minimap_mask(&mut self, _path: &str) -> bool {
+        true
+    }
+
     /// Milliseconds left on the release timer (`0xbd0848`), `None` while its no-timer flag
     /// (`0xbd084c`) is set; a UI load zeroes both (`0x52a9f6`).
     fn release_time_left_ms(&self) -> Option<u32> {
@@ -1993,6 +2032,8 @@ pub(crate) fn arena_teams(slots: [super::ArenaTeamSlotView; 3]) -> TestView {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestView {
+    /// The minimap and clock answers, and what the minimap verbs wrote.
+    pub minimap: MinimapTestView,
     /// The combat log the verbs read and write.
     pub combat_log: super::CombatLogStore,
     /// The active player's guid.
@@ -2239,8 +2280,57 @@ impl TestView {
     }
 }
 
+/// The minimap and clock answers a VM test sets, and the minimap verbs' writes.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MinimapTestView {
+    pub game_time: Option<(u32, u32)>,
+    pub camera_facing: Option<f32>,
+    pub inside: bool,
+    pub player_xy: Option<(f32, f32)>,
+    pub ping_point: (f32, f32),
+    /// The `MSG_MINIMAP_PING` points sent, in order.
+    pub pings_sent: Vec<(f32, f32)>,
+    /// The masks asked for, in order, and whether a load fails.
+    pub masks: Vec<String>,
+    pub mask_fails: bool,
+}
+
 #[cfg(test)]
 impl LiveState for TestView {
+    fn game_time(&self) -> Option<(u32, u32)> {
+        self.minimap.game_time
+    }
+
+    fn camera_target_facing(&self) -> Option<f32> {
+        self.minimap.camera_facing
+    }
+
+    fn minimap_inside(&self) -> bool {
+        self.minimap.inside
+    }
+
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        self.minimap.player_xy
+    }
+
+    fn minimap_ping_send(&mut self, x: f32, y: f32) {
+        self.minimap.pings_sent.push((x, y));
+    }
+
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        self.minimap.ping_point
+    }
+
+    fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
+        self.minimap.ping_point = point;
+    }
+
+    fn set_minimap_mask(&mut self, path: &str) -> bool {
+        self.minimap.masks.push(path.to_string());
+        !self.minimap.mask_fails
+    }
+
     fn channel_slots(&self) -> Vec<Option<super::ChannelSlotInfo>> {
         self.channel_slots.clone()
     }

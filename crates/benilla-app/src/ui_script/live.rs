@@ -65,6 +65,8 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) selection: Option<ResMut<'w, crate::target::Selection>>,
     /// The unit-token resolver's tables (`0x60abf0`), the target global apart: the selection's.
     units: crate::ui_unit::TokenView<'w, 's>,
+    /// The minimap's and the game clock's state, and the mask a verb loads in its call.
+    minimap: crate::minimap::MinimapLive<'w>,
     pub(crate) place: Option<ResMut<'w, crate::area::PlayerPlace>>,
     /// The player's cast state, which every loan owns: the pending cast (`0x805f30`), the queued
     /// on-swing strike, the auto-repeating spell (`0x7fe130`) and the ground-targeting cursor.
@@ -448,6 +450,40 @@ impl LiveState for LiveView<'_, '_> {
 
     /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and
     /// no immediate clear ending it (`0x6e2b00`).
+    fn game_time(&self) -> Option<(u32, u32)> {
+        self.minimap.game_time()
+    }
+
+    fn camera_target_facing(&self) -> Option<f32> {
+        self.minimap.camera_target_facing()
+    }
+
+    fn minimap_inside(&self) -> bool {
+        self.minimap.inside()
+    }
+
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        self.minimap.player_world_xy()
+    }
+
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        self.minimap.ping_point()
+    }
+
+    fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
+        self.minimap.set_ping_point(point);
+    }
+
+    fn minimap_ping_send(&mut self, x: f32, y: f32) {
+        if let Some(net) = self.net.as_ref() {
+            let _ = net.0.send(crate::net::ClientCommand::MinimapPing { x, y });
+        }
+    }
+
+    fn set_minimap_mask(&mut self, path: &str) -> bool {
+        self.minimap.set_mask(path)
+    }
+
     fn far_sight(&self) -> bool {
         let Some(index) = self.index.as_ref() else {
             return false;

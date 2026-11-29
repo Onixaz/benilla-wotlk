@@ -1718,7 +1718,6 @@ pub(crate) mod schedule_tests {
     /// by a suffix of the system's name, with the reason.
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
-        ("::minimap::feed_minimap_mask", "a feed in the drain phase: the minimap's mask shape, which no later drain writes"),
         ("::sound::ui::feed_drivers", "a feed in the drain phase: the device list, after the restart chain that writes it"),
         ("::ui_companion::feed_companion_booth", "a feed in the drain phase: the booth's model, which no later drain writes"),
         ("::ui_honor::feed_pvp_name_strings", "a feed in the drain phase: the rank names, which no later drain writes"),

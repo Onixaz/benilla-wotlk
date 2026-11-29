@@ -141,8 +141,6 @@ pub(super) struct ChatOut<'w, 's> {
     players: crate::target::PlayerLookup<'w, 's>,
     /// The party and raid `/wave <name>` searches before the visible objects.
     roster: Option<Res<'w, crate::spell::group_relation::GroupRoster>>,
-    /// `/partytest ping` seats a group member's ping through the wire arm's `seat`.
-    ping: ResMut<'w, crate::minimap::MinimapPing>,
 }
 
 /// The verbs the stock `ChatFrame.lua` handlers call once they have parsed a line (`DoEmote`,
@@ -546,7 +544,12 @@ fn chat_arm(
                     let w = benilla_assets::coords::bevy_to_wow(tf.translation());
                     // +x is north, -y is east.
                     let at = (w[0] + 24.75, w[1] - 24.75);
-                    chat_out.ping.seat(at, 0xF001);
+                    // The wire arm's seat, with the `World` lent (`0x57eb80`).
+                    chat_out.console.queue(move |world: &mut World| {
+                        crate::ui_script::safe_world::lend(world, |s| {
+                            s.minimap_seat_ping(0xF001, at);
+                        });
+                    });
                     format!(
                         "partytest: Alice pinged ({:.0}, {:.0}) — 35 yd NE, party1, 5 s",
                         at.0, at.1

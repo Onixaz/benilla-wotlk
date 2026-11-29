@@ -179,7 +179,6 @@ fn the_getters_answer_the_pushed_state_in_their_reference_shapes() {
         pvp_subzone: false,
         pvp_poi: false,
     });
-    s.set_game_time(21, 7);
     assert_eq!(
         s.eval::<(String, String, String, String)>(
             "return GetZoneText(), GetRealZoneText(), GetSubZoneText(), GetMinimapZoneText()"
@@ -213,10 +212,21 @@ fn the_getters_answer_the_pushed_state_in_their_reference_shapes() {
         .unwrap(),
         ("arena".into(), 1.0, 2)
     );
-    assert_eq!(
-        s.eval::<(f64, f64)>("return GetGameTime()").unwrap(),
-        (21.0, 7.0)
-    );
+    // The game clock is read at the call (`0x608230`), from what the lent view holds now.
+    let mut view = crate::script::live::TestView::default();
+    view.minimap.game_time = Some((21, 7));
+    crate::script::live::lending(&mut view, || {
+        assert_eq!(
+            s.eval::<(f64, f64)>("return GetGameTime()").unwrap(),
+            (21.0, 7.0)
+        );
+        crate::script::live::test_view(|v| v.minimap.game_time = Some((21, 8)));
+        assert_eq!(
+            s.eval::<(f64, f64)>("return GetGameTime()").unwrap(),
+            (21.0, 8.0),
+            "a minute that ticks between two calls reads at the second"
+        );
+    });
 }
 
 /// The reference's handler slot starts empty, so `geterrorhandler()` answers one nil until FrameXML

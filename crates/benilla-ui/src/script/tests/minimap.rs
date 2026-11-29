@@ -1,6 +1,7 @@
 //! The Minimap widget kind: the zoom API and the extracted content hole.
 
 use super::common::script;
+use crate::script::live::{lending, test_view, TestView};
 use crate::script::*;
 use crate::widget::{MINIMAP_DEFAULT_ZOOM, MINIMAP_ENGINE_CHILDREN, MINIMAP_ZOOM_LEVELS};
 
@@ -8,7 +9,7 @@ use crate::widget::{MINIMAP_DEFAULT_ZOOM, MINIMAP_ENGINE_CHILDREN, MINIMAP_ZOOM_
 /// verb alone; the camera's facing paints nothing.
 #[test]
 fn player_facing_reads_the_camera_target_and_zero_with_no_camera() {
-    let mut s = script();
+    let s = script();
     s.run(
         r#"
         assert(type(GetPlayerFacing) == "function")
@@ -18,23 +19,27 @@ fn player_facing_reads_the_camera_target_and_zero_with_no_camera() {
     )
     .unwrap();
     let quiet = s.visual_epoch();
-    for facing in [1.25, 4.5] {
-        s.set_camera_target_facing(Some(facing));
-        assert_eq!(s.eval::<f32>("return GetPlayerFacing()").unwrap(), facing);
-        assert_eq!(s.visual_epoch(), quiet, "a camera facing paints nothing");
-    }
-    s.set_camera_target_facing(None);
-    assert_eq!(s.eval::<f32>("return GetPlayerFacing()").unwrap(), 0.0);
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        for facing in [1.25, 4.5] {
+            test_view(|v| v.minimap.camera_facing = Some(facing));
+            assert_eq!(s.eval::<f32>("return GetPlayerFacing()").unwrap(), facing);
+            assert_eq!(s.visual_epoch(), quiet, "a camera facing paints nothing");
+        }
+        test_view(|v| v.minimap.camera_facing = None);
+        assert_eq!(s.eval::<f32>("return GetPlayerFacing()").unwrap(), 0.0);
+    });
     assert!(UiScript::new_glue()
         .unwrap()
         .eval::<bool>("return GetPlayerFacing == nil")
         .unwrap());
 }
 
-/// The arrow takes the player's facing and `GetPlayerFacing` the camera target's: a far-sight
-/// subject turns the one and not the other, and an addon's `SetFacing` on the arrow moves neither.
+/// The minimap's layer update turns its arrow to what the camera follows (`0x57c6a0` ->
+/// `0x57bcc0`), the facing `GetPlayerFacing` reads too (`0x60a490`), so a far-sight subject turns
+/// both; an addon's `SetFacing` on the arrow moves neither the verb nor the next update's turn.
 #[test]
-fn player_facing_is_independent_of_the_minimap_arrow() {
+fn player_facing_and_the_minimap_arrow_follow_the_camera_target() {
     let mut s = script();
     s.run(
         r#"
@@ -43,16 +48,68 @@ fn player_facing_is_independent_of_the_minimap_arrow() {
         "#,
     )
     .unwrap();
-    s.set_minimap_player_facing(2.5);
-    s.set_camera_target_facing(Some(0.5));
+    let mut view = TestView::default();
+    view.minimap.camera_facing = Some(0.5);
+    lending(&mut view, || {
+        s.tick(0.0);
+        s.run(
+            r#"
+            assert(GetPlayerFacing() == 0.5 and Arrow:GetFacing() == 0.5)
+            Arrow:SetFacing(1)
+            assert(GetPlayerFacing() == 0.5)
+            "#,
+        )
+        .unwrap();
+        s.tick(0.0);
+        assert_eq!(s.eval::<f32>("return Arrow:GetFacing()").unwrap(), 0.5);
+    });
+}
+
+/// The upper-left corner a turn by `angle` about the centre writes (`0x483120`).
+fn ul_corner(angle: f32) -> (f32, f32) {
+    let (s, c) = (angle - std::f32::consts::FRAC_PI_4).sin_cos();
+    (s + 0.5, 0.5 - c)
+}
+
+/// `rotateMinimap` holds the arrow at 0 (`0x57bce1`) and turns the compass by minus the facing in
+/// the draw (`0x581e80` -> `0x57d5b0`); off, the compass turns back to 0.
+#[test]
+fn a_rotating_minimap_holds_the_arrow_and_turns_the_compass() {
+    let mut s = script();
+    s.register_cvars([("rotateMinimap", "1")]);
     s.run(
         r#"
-        assert(GetPlayerFacing() == 0.5 and Arrow:GetFacing() == 2.5)
-        Arrow:SetFacing(1)
-        assert(GetPlayerFacing() == 0.5)
+        local m = CreateFrame("Minimap", "Minimap")
+        Arrow = ({m:GetChildren()})[9]
+        MinimapCompassTexture = m:CreateTexture("MinimapCompassTexture")
         "#,
     )
     .unwrap();
+    let mut view = TestView::default();
+    view.minimap.camera_facing = Some(1.0);
+    lending(&mut view, || {
+        s.tick(0.0);
+        assert_eq!(s.eval::<f32>("return Arrow:GetFacing()").unwrap(), 0.0);
+        let ul: (f32, f32) = s
+            .eval("return MinimapCompassTexture:GetTexCoord()")
+            .unwrap();
+        let want = ul_corner(-1.0);
+        assert!(
+            (ul.0 - want.0).abs() < 1e-5 && (ul.1 - want.1).abs() < 1e-5,
+            "{ul:?}"
+        );
+        s.run("SetCVar('rotateMinimap', '0')").unwrap();
+        s.tick(0.0);
+        assert_eq!(s.eval::<f32>("return Arrow:GetFacing()").unwrap(), 1.0);
+        let ul: (f32, f32) = s
+            .eval("return MinimapCompassTexture:GetTexCoord()")
+            .unwrap();
+        let zero = ul_corner(0.0);
+        assert!(
+            (ul.0 - zero.0).abs() < 1e-5 && (ul.1 - zero.1).abs() < 1e-5,
+            "{ul:?}"
+        );
+    });
 }
 
 /// The zoom rides extraction as [`QuadContent::Minimap`]; `SetZoom` clamps to 0..=5.
@@ -134,44 +191,47 @@ fn minimap_indoor_and_outdoor_zoom_indices_are_independent() {
     )
     .unwrap();
 
-    s.run("m:SetZoom(2)").unwrap();
-    assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 2);
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        s.run("m:SetZoom(2)").unwrap();
+        assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 2);
 
-    s.set_minimap_inside(true);
-    assert_eq!(
-        s.eval::<u8>("return m:GetZoom()").unwrap(),
-        MINIMAP_DEFAULT_ZOOM,
-        "indoors reads the separate indoor index, not the outdoor 2"
-    );
-    s.run("m:SetZoom(5)").unwrap();
-    assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 5);
+        test_view(|v| v.minimap.inside = true);
+        assert_eq!(
+            s.eval::<u8>("return m:GetZoom()").unwrap(),
+            MINIMAP_DEFAULT_ZOOM,
+            "indoors reads the separate indoor index, not the outdoor 2"
+        );
+        s.run("m:SetZoom(5)").unwrap();
+        assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 5);
 
-    // Both indices ride out through extraction, whatever the flag says.
-    s.resolve();
-    let mm = s
-        .extract()
-        .into_iter()
-        .find(|q| matches!(&q.content, QuadContent::Minimap { .. }))
-        .expect("the Minimap content quad");
-    assert!(
-        matches!(
-            &mm.content,
-            QuadContent::Minimap {
-                zoom: 2,
-                inside_zoom: 5,
-                ..
-            }
-        ),
-        "extract carries both indices independently, got {:?}",
-        mm.content
-    );
+        // Both indices ride out through extraction, whatever the flag says.
+        s.resolve();
+        let mm = s
+            .extract()
+            .into_iter()
+            .find(|q| matches!(&q.content, QuadContent::Minimap { .. }))
+            .expect("the Minimap content quad");
+        assert!(
+            matches!(
+                &mm.content,
+                QuadContent::Minimap {
+                    zoom: 2,
+                    inside_zoom: 5,
+                    ..
+                }
+            ),
+            "extract carries both indices independently, got {:?}",
+            mm.content
+        );
 
-    s.set_minimap_inside(false);
-    assert_eq!(
-        s.eval::<u8>("return m:GetZoom()").unwrap(),
-        2,
-        "the outdoor index survived an indoor zoom"
-    );
+        test_view(|v| v.minimap.inside = false);
+        assert_eq!(
+            s.eval::<u8>("return m:GetZoom()").unwrap(),
+            2,
+            "the outdoor index survived an indoor zoom"
+        );
+    });
 }
 
 /// `SetZoom` writes the live index and its CVar (`minimapInsideZoom` inside a WMO, `minimapZoom`
@@ -195,8 +255,9 @@ fn setzoom_persists_the_level_through_the_cvar_it_belongs_to() {
     );
     assert_eq!(s.cvar("minimapInsideZoom").as_deref(), Some("3"));
 
-    s.set_minimap_inside(true);
-    s.run("m:SetZoom(0)").unwrap();
+    let mut view = TestView::default();
+    view.minimap.inside = true;
+    lending(&mut view, || s.run("m:SetZoom(0)").unwrap());
     assert_eq!(
         s.take_cvar_changes(),
         vec![("minimapInsideZoom".to_string(), "0".to_string())]
@@ -204,12 +265,11 @@ fn setzoom_persists_the_level_through_the_cvar_it_belongs_to() {
     assert_eq!(s.cvar("minimapZoom").as_deref(), Some("5"));
 
     // A no-op zoom queues nothing.
-    s.run("m:SetZoom(0)").unwrap();
+    lending(&mut view, || s.run("m:SetZoom(0)").unwrap());
     assert!(s.take_cvar_changes().is_empty());
 
     // The seed clamps like the zoom setter.
     s.set_minimap_zoom(99, 99);
-    s.set_minimap_inside(false);
     assert_eq!(
         s.eval::<u8>("return m:GetZoom()").unwrap(),
         MINIMAP_ZOOM_LEVELS - 1
@@ -263,15 +323,23 @@ fn a_minimap_is_born_with_nine_model_children_and_the_ninth_is_the_player_arrow(
     s.run(r#"Minimap = m"#).unwrap();
     assert_eq!(s.eval::<f32>("return ArrowFacing()").unwrap(), 0.0);
 
-    // The player-facing set stores the argument into `[[minimap+0x338]+0x39c]` unchanged.
-    s.set_minimap_player_facing(2.5);
+    // The layer update turns the arrow to the camera target's facing, unchanged.
+    let mut view = TestView::default();
+    let mut turn = |s: &mut UiScript, facing: f32| {
+        lending(&mut view, || {
+            test_view(|v| v.minimap.camera_facing = Some(facing));
+            s.tick(0.0);
+        });
+    };
+    turn(&mut s, 2.5);
     assert_eq!(s.eval::<f32>("return ArrowFacing()").unwrap(), 2.5);
 
     // The arrow's pane is never anchored, so a turn moves no mutation count; one an addon anchors
     // paints its facing.
     s.resolve();
+    turn(&mut s, 2.5);
     let settled = s.visual_epoch();
-    s.set_minimap_player_facing(1.0);
+    turn(&mut s, 1.0);
     assert_eq!(
         s.visual_epoch(),
         settled,
@@ -283,7 +351,7 @@ fn a_minimap_is_born_with_nine_model_children_and_the_ninth_is_the_player_arrow(
         .unwrap();
     s.resolve();
     let settled = s.visual_epoch();
-    s.set_minimap_player_facing(2.0);
+    turn(&mut s, 2.0);
     assert_ne!(s.visual_epoch(), settled, "an anchored pane redraws");
     s.run("({Minimap:GetChildren()})[9]:ClearAllPoints()")
         .unwrap();
@@ -291,7 +359,7 @@ fn a_minimap_is_born_with_nine_model_children_and_the_ninth_is_the_player_arrow(
 
     // An addon's own child lands at index 10 and does not displace the arrow.
     s.run(r#"extra = CreateFrame("Frame", nil, m)"#).unwrap();
-    s.set_minimap_player_facing(-1.25);
+    turn(&mut s, -1.25);
     assert_eq!(s.eval::<f32>("return ArrowFacing()").unwrap(), -1.25);
     assert_eq!(
         s.eval::<usize>("return m:GetNumChildren()").unwrap(),
@@ -310,30 +378,87 @@ fn a_minimap_is_born_with_nine_model_children_and_the_ninth_is_the_player_arrow(
         .is_none_or(|p| p.is_empty()));
 }
 
-/// A 1.12 method with no getter, so the test reads the arena; pfUI's `modules/minimap.lua:27`
-/// squares its minimap with it.
+/// `SetMaskTexture(file)` loads the mask in the call (`0x583860`): a non-string is the usage
+/// error, a file that does not load raises its error, and there is no getter.
 #[test]
-fn set_mask_texture_is_state_and_empty_restores_the_default() {
+fn set_mask_texture_loads_in_the_call() {
     let s = script();
     s.run(r#"m = CreateFrame("Minimap", "TestMinimap")"#)
         .unwrap();
-    assert_eq!(s.minimap_mask_texture(), None, "fresh = the engine default");
-
-    s.run(r#"m:SetMaskTexture("Interface\\AddOns\\pfUI\\img\\minimap")"#)
-        .unwrap();
-    assert_eq!(
-        s.minimap_mask_texture().as_deref(),
-        Some("Interface\\AddOns\\pfUI\\img\\minimap")
-    );
-
-    // Empty and nil both restore the engine's circle, never "no mask".
-    s.run(r#"m:SetMaskTexture("")"#).unwrap();
-    assert_eq!(s.minimap_mask_texture(), None);
-    s.run(r#"m:SetMaskTexture("Interface\\Foo") m:SetMaskTexture(nil)"#)
-        .unwrap();
-    assert_eq!(s.minimap_mask_texture(), None);
-
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        s.run(r#"m:SetMaskTexture("Interface\\AddOns\\Sq\\mask")"#)
+            .unwrap();
+        assert_eq!(
+            test_view(|v| v.minimap.masks.clone()),
+            vec!["Interface\\AddOns\\Sq\\mask".to_string()]
+        );
+        let usage = s.run("m:SetMaskTexture(nil)").unwrap_err().to_string();
+        assert!(
+            usage.contains("Usage: TestMinimap:SetMaskTexture(\"file\")"),
+            "{usage}"
+        );
+        test_view(|v| v.minimap.mask_fails = true);
+        let load = s
+            .run(r#"m:SetMaskTexture("Nope")"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            load.contains("TestMinimap:SetMaskTexture(): Couldn't load the file Nope"),
+            "{load}"
+        );
+    });
     assert!(s.eval::<bool>("return m.GetMaskTexture == nil").unwrap());
+}
+
+/// `PingLocation` seats in the call (`0x57ed70`): `MINIMAP_PING` fires before the call returns,
+/// as `player`, with the offsets `GetPingPosition` answers (`0x57efe0`); the packet goes out only
+/// in a party or raid (`0x57ef25`), and nothing happens without the player object.
+#[test]
+fn ping_location_seats_and_fires_inside_the_call() {
+    let mut s = script();
+    s.run(
+        r#"
+        m = CreateFrame("Minimap", "Minimap")
+        m:SetWidth(140); m:SetHeight(140); m:SetPoint("CENTER")
+        Seen = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("MINIMAP_PING")
+        f:SetScript("OnEvent", function(_, e, unit, x, y)
+            Seen[#Seen + 1] = string.format("%s %.3f %.3f", unit, x, y)
+        end)
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        s.run("m:PingLocation(35, 0)").unwrap();
+        assert_eq!(
+            s.eval::<usize>("return #Seen").unwrap(),
+            0,
+            "no player object"
+        );
+        test_view(|v| {
+            v.player = Some(7);
+            v.minimap.player_xy = Some((100.0, 50.0));
+        });
+        let at_call = s
+            .eval::<String>("m:PingLocation(35, 0) return Seen[1] or 'none'")
+            .unwrap();
+        assert_eq!(at_call, "player 0.250 0.000", "fired inside the call");
+        let (x, y): (f32, f32) = s.eval("return m:GetPingPosition()").unwrap();
+        assert!((x - 0.25).abs() < 1e-4 && y.abs() < 1e-4, "{x} {y}");
+        assert!(
+            test_view(|v| v.minimap.pings_sent.is_empty()),
+            "solo: no packet"
+        );
+        // Walking half the offset east moves the read, not the stored point.
+        let radius = crate::widget::minimap_view_radius(3, 3, false);
+        test_view(|v| v.minimap.player_xy = Some((100.0, 50.0 - radius * 0.25)));
+        let (x, _): (f32, f32) = s.eval("return m:GetPingPosition()").unwrap();
+        assert!((x - 0.125).abs() < 1e-4, "{x}");
+    });
 }
 
 /// The host-side alpha read for a frame the app draws itself, such as the stock `MiniMapPing`.

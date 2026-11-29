@@ -305,6 +305,9 @@ local VERBS = {
     { "petitems", function() return GetNumPetitionItems() end },
     { "clnum", function() return CombatLogGetNumEntries(1) end },
     { "clpass", function() return CombatLogGetNumEntries() end },
+    { "gametime", function() return string.format("%d:%02d", GetGameTime()) end },
+    { "pingpos", function() return string.format("%.3f,%.3f", Minimap:GetPingPosition()) end },
+    { "mmzoom", function() return Minimap:GetZoom() end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
             if TaxiNodeName(i) == "Sentinel Hill, Westfall" then return TaxiNodeCost(i) end
@@ -14861,4 +14864,97 @@ fn a_party_members_object_enables_and_disables_its_slot() {
         pin(&seen, &["PARTY_MEMBER_ENABLE", "PARTY_MEMBER_DISABLE"], &[]),
         vec!["PARTY_MEMBER_DISABLE"]
     );
+}
+
+/// A time packet in our clock's words.
+fn clock_at(hours: u8, minutes: u8) -> SessionEvent {
+    SessionEvent::TimeSpeed {
+        hours,
+        minutes,
+        day_serial: 0,
+        timescale: 1.0 / 60.0,
+        packed: 0,
+        zone: 0,
+    }
+}
+
+/// A ping from `guid` a quarter of the view diameter east and an eighth north of our player.
+fn ping_near_us(rig: &Rig, guid: u64) -> SessionEvent {
+    let w = benilla_assets::coords::bevy_to_wow(
+        rig.app.world().resource::<crate::player::Player>().pos,
+    );
+    let d = 2.0 * benilla_ui::widget::minimap_view_radius(3, 3, false);
+    SessionEvent::MinimapPing {
+        guid,
+        x: w[0] + 0.125 * d,
+        y: w[1] - 0.25 * d,
+    }
+}
+
+/// The `MINIMAP_PING` lines: the token, then the verbs.
+fn pings(seen: &[Seen], verbs: &[&str]) -> Vec<String> {
+    seen.iter()
+        .filter(|s| s.event == "MINIMAP_PING")
+        .map(|s| {
+            let token = s.args.split(' ').next().unwrap_or_default();
+            let answers: Vec<String> = verbs
+                .iter()
+                .map(|v| format!("{v}={}", s.verbs.get(*v).map_or("?", String::as_str)))
+                .collect();
+            format!("MINIMAP_PING {token} | {}", answers.join(" "))
+        })
+        .collect()
+}
+
+/// A group member's `MSG_MINIMAP_PING` seats in its handler (`0x6e36d6` -> `0x57eb80`):
+/// `MINIMAP_PING` fires there with the token the group holds at that packet, `party1` behind the
+/// party list and `player` ahead of it, and `GetPingPosition` reads the new point at it.
+#[test]
+fn a_members_ping_fires_in_its_handler_with_the_group_at_that_packet() {
+    for party_first in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        rig.take();
+        let ping = ping_near_us(&rig, 0x50);
+        let order = if party_first {
+            vec![party_with(0x50), ping]
+        } else {
+            vec![ping, party_with(0x50)]
+        };
+        let seen = rig.packets(order, 3);
+        let token = if party_first { "party1" } else { "player" };
+        assert_eq!(
+            pings(&seen, &["pingpos"]),
+            vec![format!("MINIMAP_PING {token} | pingpos=0.250,0.125")],
+            "party first: {party_first}"
+        );
+    }
+}
+
+/// `GetGameTime` reads the clock at the call (`0x608230`): a listener of a ping behind a time set
+/// in the same frame reads the new minute, one ahead of it the old.
+#[test]
+fn the_game_time_reads_the_clock_set_by_the_packet_before() {
+    for clock_first in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        rig.packets(vec![clock_at(6, 0)], 2);
+        rig.take();
+        let ping = ping_near_us(&rig, ME);
+        let order = if clock_first {
+            vec![clock_at(10, 30), ping]
+        } else {
+            vec![ping, clock_at(10, 30)]
+        };
+        let seen = rig.packets(order, 2);
+        let at = if clock_first { "10:30" } else { "6:00" };
+        assert_eq!(
+            pings(&seen, &["gametime"]),
+            vec![format!("MINIMAP_PING player | gametime={at}")],
+            "clock first: {clock_first}"
+        );
+        assert_eq!(rig.live_now().line(&["gametime"]), "NOW | gametime=10:30");
+    }
 }

@@ -216,6 +216,8 @@ impl super::UiScript {
         leg(self, "hover repick");
         self.paint_model_panes();
         leg(self, "model panes");
+        super::minimap::paint(&self.lua);
+        leg(self, "minimap paint");
         // `WOW_UI_HANDLERS=<secs>`: last, so its report covers everything this tick fired.
         self.report_handler_profile(elapsed);
         leg(self, "handler profile");

@@ -377,11 +377,6 @@ fn mint_entry_vm(world: &mut World) {
     if let Some(mut script) = new_vm(world, UiScript::new) {
         crate::ui_spell_info::seed_spell_info_for_vm(world, &mut script);
         crate::ui_auction::seed_auction_categories_for_vm(world, &mut script);
-        // GetPlayerFacing answers at file scope: what the camera follows at entry is our body.
-        if let Some(player) = world.get_resource::<crate::player::Player>() {
-            let facing = player.facing().rem_euclid(std::f32::consts::TAU);
-            script.set_camera_target_facing(Some(facing));
-        }
         world.insert_non_send_resource(script);
     }
 }
@@ -1576,8 +1571,10 @@ mod tests {
         }
     }
 
+    /// `GetPlayerFacing` reads what the camera follows at the call (`0x60a490`), at file scope of
+    /// each entry load too, never a dying VM's value.
     #[test]
-    fn player_facing_is_seeded_before_files_on_entry_and_reload() {
+    fn player_facing_reads_the_player_at_file_scope_on_entry_and_reload() {
         let _files = super::super::reference_ui::fixture::lay(&[
             (super::super::reference_ui::TOC, Some(b"FacingProbe.lua\n")),
             (
@@ -1592,8 +1589,11 @@ mod tests {
             let old = player.facing();
             player.turn_aim(facing - old);
             mint_entry_vm(&mut world);
-            let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
-            let failures = super::super::manifest::load_core(&script);
+            let failures = super::super::safe_world::lend(&mut world, |s| {
+                super::super::manifest::load_core(s)
+            })
+            .unwrap();
+            let script = world.remove_non_send_resource::<UiScript>().unwrap();
             let heading = facing.rem_euclid(std::f32::consts::TAU);
             assert_eq!(
                 script.eval::<f32>("return FacingAtLoad").unwrap(),
@@ -1604,9 +1604,7 @@ mod tests {
                 script.eval::<f32>("return RotationAtLoad").unwrap(),
                 -heading
             );
-            // A new VM must read the player, not the dying VM's last snapshot.
-            script.set_camera_target_facing(Some(5.0));
-            world.insert_non_send_resource(script);
+            drop(script);
         }
     }
 

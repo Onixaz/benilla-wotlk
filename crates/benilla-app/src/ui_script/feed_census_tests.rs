@@ -7,12 +7,6 @@ use super::UiScript;
 /// The feeds left: each non-exclusive system in [`super::UiFeed`] (or a set inside it) that holds
 /// the VM, by its system name. Sorted.
 const FEEDS: &[&str] = &[
-    "benilla_app::minimap::blips::drive_blip_tooltip",
-    "benilla_app::minimap::feed_game_time",
-    "benilla_app::minimap::feed_minimap_compass",
-    "benilla_app::minimap::feed_minimap_inside",
-    "benilla_app::minimap::feed_minimap_player_facing",
-    "benilla_app::minimap::ping::drive_minimap_ping",
     "benilla_app::screenshot::report_captures",
     "benilla_app::tutorial::feed_tutorials",
     "benilla_app::ui_action::feed::feed_actions",
@@ -74,6 +68,10 @@ const KEPT: &[(&str, &str)] = &[
     (
         "benilla_app::death::update_corpse_distance",
         "12340 tests the corpse distance on every world-frame update (0x4fa040 -> 0x51f5c0) and fires the corpse range events from that test (0x512c40), not from a packet",
+    ),
+    (
+        "benilla_app::minimap::blips::drive_blip_tooltip",
+        "the cursor's track update, no packet: 12340's minimap rebuilds GameTooltip from the last draw's blips each frame the hovered set moves under the cursor, reading the names then (0x57c720), and hides it on hover loss (0x57d15e); exclusive, the tooltip's handlers run inside it",
     ),
     (
         "benilla_app::ui_char::sync_char_booth",

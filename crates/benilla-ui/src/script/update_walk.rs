@@ -63,12 +63,14 @@ fn gather(lua: &Lua, after: Option<(Strata, u16)>) -> Vec<Entry> {
     for &(h, id) in &m.on_update_frames {
         push(h, Some(id), false);
     }
-    // The kinds whose own update does work: every EditBox flushes, the fades, clocks and sweeps.
+    // The kinds whose own update does work: every EditBox flushes, the fades, clocks and sweeps,
+    // and every Minimap turns.
     for &h in arena
         .editbox_kinds()
         .iter()
         .chain(arena.ticked_kinds())
         .chain(arena.tooltip_kinds())
+        .chain(arena.minimap_kinds())
     {
         push(h, None, false);
     }
@@ -169,6 +171,7 @@ impl UiScript {
             FrameKind::EditBox => editbox::update(lua, entry.h, elapsed),
             FrameKind::Cooldown => super::cooldown_widget::update(lua, entry.h),
             FrameKind::GameTooltip => super::tooltip::update(lua, entry.h, elapsed),
+            FrameKind::Minimap => super::minimap::update(lua, entry.h),
             FrameKind::MessageFrame | FrameKind::ScrollingMessageFrame => {
                 self.update_message_lines(entry.h, kind, elapsed)
             }
