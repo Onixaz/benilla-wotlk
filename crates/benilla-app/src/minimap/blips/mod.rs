@@ -662,34 +662,43 @@ pub(super) fn emit_group_arrows(
     }
 }
 
-/// The cursor the track update tests, as an offset from the Minimap's centre: the pointer this
-/// frame's hover walk read (the OS pointer, else `WOW_HOVER_PROBE`'s aim), only while that walk
-/// landed on a Minimap (`0x4946d5`), and the frame's rect at the call (`0x57c7e9`).
-fn track_cursor(world: &mut World, script: &UiScript) -> Option<Vec2> {
-    let over_minimap = world
-        .get_resource::<crate::ui_script::PlayerUiHover>()
-        .and_then(|h| h.0)
-        .is_some_and(|id| script.is_minimap_frame(id));
-    if !over_minimap {
-        return None;
+/// What the hover walk asked of the Minimap's track update this frame (`0x4946a0`-`0x4946db`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Track {
+    /// A frame above the Minimap claimed the pointer first: the track update did not run.
+    Skipped,
+    /// The walk reached the Minimap and its base hit test missed (`0x57c73f`).
+    Miss,
+    /// The walk stopped on the Minimap: the cursor as window px from its centre, y down.
+    At(Vec2),
+}
+
+/// The track update's call: the Minimap's rect at the call (`0x57c7e9` -> `0x489230`) and the
+/// walk's cursor (`0x57c825`), both read from the VM now and taken to window px.
+fn track_cursor(world: &mut World, script: &UiScript) -> Track {
+    let (walked, (x, y)) = script.minimap_track_walk();
+    if walked.is_empty() {
+        return Track::Skipped;
     }
-    let center = world
-        .get_resource::<super::MinimapWidget>()
-        .and_then(|w| w.0.as_ref())
-        .map(|slot| slot.rect.center())?;
+    let Some(m) = walked.iter().find(|m| m.landed) else {
+        return Track::Miss;
+    };
     let mut windows = world.query_filtered::<&Window, With<PrimaryWindow>>();
-    let pointer = windows
-        .iter(world)
-        .next()
-        .and_then(Window::cursor_position)
-        .or_else(crate::target::hover_probe_point)?;
-    Some(pointer - center)
+    let height = windows.iter(world).next().map_or(0.0, Window::height);
+    let seam = crate::ui_script::seam_scale(height);
+    let (cx, cy) = (
+        (m.rect.left + m.rect.right) * 0.5,
+        (m.rect.top + m.rect.bottom) * 0.5,
+    );
+    // Root units are y-up, window px y-down.
+    Track::At(Vec2::new((x - cx) * seam, (cy - y) * seam))
 }
 
 /// The minimap's track update (`0x57c720`): this frame's cursor against the lists the last draw
 /// built (`0x582199`), the hovered blips' names, a unit's read through the name cache now,
 /// rebuild `GameTooltip` when the hovered set moves (`0x57d181`), keep it while the set holds, and
-/// hide it at once on hover loss (`0x57d15e`); the plate follows the cursor by itself. Exclusive,
+/// hide it at once on hover loss (`0x57d15e`) or on a miss (`0x57c790`-`0x57c7c4`); the plate
+/// follows the cursor by itself. A walk that stopped above the Minimap runs none of it. Exclusive,
 /// so the tooltip's handlers run in the call with the `World` lent. In the press pass after the
 /// hover walk and ahead of the feed phase's world-hover fade, as 12340's mouse move runs the new
 /// focus's track update (`0x4946d5`) before the world frame's cursor exit fades the tooltip
@@ -706,9 +715,12 @@ pub(super) fn drive_blip_tooltip(
     };
     let last = last.get(&script);
     let cursor = track_cursor(world, &script);
+    if cursor == Track::Skipped {
+        return;
+    }
     let show = {
         let hover = match cursor {
-            Some(c) => {
+            Track::At(c) => {
                 let templates = world.resource::<GameObjectTemplates>();
                 let names = world.resource::<NameCache>();
                 world.resource::<MinimapBlipLists>().hovered(
@@ -717,7 +729,7 @@ pub(super) fn drive_blip_tooltip(
                     |e| names.creature_subname(e).map(str::to_string),
                 )
             }
-            None => MinimapBlipHover::default(),
+            _ => MinimapBlipHover::default(),
         };
         if hover == MinimapBlipHover::default() {
             None
@@ -815,11 +827,11 @@ mod tests {
     use super::*;
     use bevy::ecs::system::SystemId;
 
-    /// A track-update rig: a 140-unit Minimap at the root's bottom-left, `GameTooltip`, the OS
-    /// pointer and the frame the hover walk landed on, all set per frame by the test.
+    /// A track-update rig: a 140-unit Minimap at the root's bottom-left in a 1024x768 window (one
+    /// root unit a pixel), a mouse-enabled `Cover` above it at root (70, 120), a mouse-enabled
+    /// `Floor` under everything, and `GameTooltip`; the test moves the VM's pointer per frame.
     struct TrackRig {
         w: World,
-        minimap: u32,
         drive: SystemId,
     }
 
@@ -830,52 +842,45 @@ mod tests {
             w.init_resource::<NameCache>();
             w.init_resource::<GameObjectTemplates>();
             w.init_resource::<crate::ui_script::live::UiEvents>();
-            w.init_resource::<crate::ui_script::PlayerUiHover>();
             w.init_resource::<MinimapBlipLists>();
             w.insert_resource(NetCommands(tx));
-            // The Minimap's slot as the paint laid it out: centre (100, 100) on the window.
-            w.insert_resource(super::super::MinimapWidget(Some(
-                super::super::MinimapSlot {
-                    rect: Rect::from_center_size(Vec2::splat(100.0), Vec2::splat(BLIP_BASIS_PX)),
-                    z: 0,
-                    zoom: 0,
-                    inside_zoom: 0,
-                    alpha: 1.0,
-                    player_texture: Vec2::ZERO,
+            w.spawn((
+                Window {
+                    resolution: (1024, 768).into(),
+                    ..Default::default()
                 },
-            )));
-            w.spawn((Window::default(), PrimaryWindow));
+                PrimaryWindow,
+            ));
             let mut script = UiScript::new().unwrap();
             script
                 .run(&format!(
                     r#"
                     UIParent = CreateFrame("Frame", "UIParent"); UIParent:SetAllPoints()
+                    local floor = CreateFrame("Frame", "Floor", UIParent)
+                    floor:SetFrameStrata("BACKGROUND"); floor:SetAllPoints(); floor:EnableMouse(true)
                     local m = CreateFrame("Minimap", "Minimap", UIParent)
                     m:SetWidth(140); m:SetHeight(140); m:SetPoint("BOTTOMLEFT", 0, 0)
+                    local cover = CreateFrame("Frame", "Cover", UIParent)
+                    cover:SetFrameStrata("HIGH"); cover:EnableMouse(true)
+                    cover:SetWidth(10); cover:SetHeight(10)
+                    cover:SetPoint("CENTER", UIParent, "BOTTOMLEFT", 70, 120)
                     local tt = CreateFrame("GameTooltip", "GameTooltip", UIParent); tt:Hide()
                     {extra}
                 "#
                 ))
                 .unwrap();
             script.resolve();
-            let minimap = script
-                .mouse_move(70.0, 70.0)
-                .expect("the minimap takes the mouse");
-            assert!(script.is_minimap_frame(minimap));
+            assert_eq!(script.hit_test_name(70.0, 70.0).as_deref(), Some("Minimap"));
             w.insert_non_send_resource(script);
             let drive = w.register_system(drive_blip_tooltip);
-            Self { w, minimap, drive }
+            Self { w, drive }
         }
 
-        /// This frame's pointer and where the hover walk landed: on the Minimap or elsewhere.
-        fn point(&mut self, at: Vec2, over_minimap: bool) {
-            let mut windows = self.w.query::<&mut Window>();
-            windows
-                .single_mut(&mut self.w)
-                .unwrap()
-                .set_cursor_position(Some(at));
-            self.w.resource_mut::<crate::ui_script::PlayerUiHover>().0 =
-                over_minimap.then_some(self.minimap);
+        /// This frame's hover walk at root `(x, y)`, y up; the name of the frame it stopped on.
+        fn point(&mut self, at: Vec2) -> Option<String> {
+            let mut script = self.w.non_send_resource_mut::<UiScript>();
+            script.mouse_move(at.x, at.y);
+            script.hit_test_name(at.x, at.y)
         }
 
         /// The track update's step.
@@ -926,7 +931,8 @@ mod tests {
             &mut lists,
         );
         assert_eq!(lists.landmarks.len(), 1);
-        (lists, Vec2::new(100.0, 80.0))
+        // 20 px north of the centre: root (70, 90) on the rig's Minimap.
+        (lists, Vec2::new(70.0, 90.0))
     }
 
     /// The track update shows the tooltip and hides it on hover loss inside its own step
@@ -943,7 +949,7 @@ mod tests {
         let (lists, on) = stormwind_lists();
         *rig.w.resource_mut::<MinimapBlipLists>() = lists;
         let seen = |rig: &TrackRig| rig.eval("return table.concat(Seen, ',')");
-        rig.point(on, true);
+        rig.point(on);
         rig.track();
         assert_eq!(seen(&rig), "show", "the show runs inside the step");
         assert!(rig
@@ -952,38 +958,81 @@ mod tests {
             .is_empty());
         rig.track();
         assert_eq!(seen(&rig), "show", "the same blips rebuild nothing");
-        rig.point(on + Vec2::new(0.0, 30.0), true);
+        rig.point(on + Vec2::new(30.0, 0.0));
         rig.track();
         assert_eq!(seen(&rig), "show,hide");
     }
 
-    /// The track update tests this frame's cursor (`0x57c720`, the event's point at `0x57c825`)
-    /// against the lists the last draw built (`0x582199`): a pointer that reaches the blip in
-    /// the frame after the draw shows it in that frame's track update, and a walk that landed on
-    /// another frame (`0x4946d5`) shows nothing over the same point.
+    /// The track update tests the walk's cursor (`0x57c720`, the event's point at `0x57c825`)
+    /// against the lists the last draw built (`0x582199`), at the Minimap's rect at the call
+    /// (`0x57c7e9`): a pointer that reaches the blip in the frame after the draw shows it in that
+    /// frame's track update, and a Minimap moved under a still pointer is tested where it is now.
     #[test]
     fn the_track_update_reads_the_cursor_at_the_call() {
         let mut rig = TrackRig::new("");
         // Frame N-1: the draw built its lists while the pointer was off the Minimap.
         let (lists, on) = stormwind_lists();
         *rig.w.resource_mut::<MinimapBlipLists>() = lists;
-        rig.point(Vec2::new(600.0, 400.0), false);
+        assert_eq!(rig.point(Vec2::new(600.0, 400.0)).as_deref(), Some("Floor"));
         rig.track();
         assert_eq!(rig.plate(), "nil:nil:nil");
-        // Frame N: the pointer lands on the blip, and the walk on the Minimap; no draw between.
-        rig.point(on, false);
-        rig.track();
-        assert_eq!(
-            rig.plate(),
-            "nil:nil:nil",
-            "only over a walk that landed on the Minimap"
-        );
-        rig.point(on, true);
+        // Frame N: the pointer lands on the blip; no draw between.
+        assert_eq!(rig.point(on).as_deref(), Some("Minimap"));
         rig.track();
         assert_eq!(
             rig.plate(),
             "1:1:Stormwind",
             "the plate goes up in the frame it is reached"
+        );
+        // A handler moves the Minimap 20 north under the still pointer, after the walk: the call
+        // tests the rect as it is now, its centre under the pointer and off the blip.
+        rig.w
+            .non_send_resource::<UiScript>()
+            .run(r#"Minimap:SetPoint("BOTTOMLEFT", 0, 20)"#)
+            .unwrap();
+        rig.track();
+        assert_eq!(rig.plate(), "nil:nil:nil", "the old rect's blip is gone");
+    }
+
+    /// 12340's walk calls each frame's track update top-down and stops at the first that claims
+    /// the pointer (`0x4946a0`-`0x4946db`): a frame above the Minimap that claims it first leaves
+    /// the Minimap's track update unrun and its plate up; a walk that reaches the Minimap and
+    /// misses, whether it then stops on a frame below or on none, clears the set and hides the
+    /// plate (`0x57c790`-`0x57c7c4`).
+    #[test]
+    fn only_a_walk_that_reaches_the_minimap_runs_its_track_update() {
+        let mut rig = TrackRig::new("");
+        let (lists, on) = stormwind_lists();
+        *rig.w.resource_mut::<MinimapBlipLists>() = lists;
+        rig.point(on);
+        rig.track();
+        assert_eq!(rig.plate(), "1:1:Stormwind");
+        // Onto the cover above the Minimap, which shows no tooltip of its own.
+        assert_eq!(rig.point(Vec2::new(70.0, 120.0)).as_deref(), Some("Cover"));
+        rig.track();
+        assert_eq!(
+            rig.plate(),
+            "1:1:Stormwind",
+            "the walk stopped above the Minimap"
+        );
+        // Off the Minimap onto the floor below it: the walk passed the Minimap, which missed.
+        assert_eq!(rig.point(Vec2::new(600.0, 400.0)).as_deref(), Some("Floor"));
+        rig.track();
+        assert_eq!(rig.plate(), "nil:nil:nil", "the miss hides the plate");
+        // And with nothing under the pointer at all.
+        rig.point(on);
+        rig.track();
+        assert_eq!(rig.plate(), "1:1:Stormwind");
+        rig.w
+            .non_send_resource::<UiScript>()
+            .run("Floor:EnableMouse(false)")
+            .unwrap();
+        assert_eq!(rig.point(Vec2::new(600.0, 400.0)), None);
+        rig.track();
+        assert_eq!(
+            rig.plate(),
+            "nil:nil:nil",
+            "a walk no frame claimed reached the Minimap"
         );
     }
 
@@ -1003,11 +1052,15 @@ mod tests {
             .world_tooltip_gameobject("Mailbox", &[], true));
         let (lists, on) = stormwind_lists();
         *rig.w.resource_mut::<MinimapBlipLists>() = lists;
-        rig.point(Vec2::new(600.0, 400.0), false);
+        rig.point(Vec2::new(600.0, 400.0));
         rig.track();
-        assert_eq!(rig.plate(), "1:1:Mailbox");
+        assert_eq!(
+            rig.plate(),
+            "1:1:Mailbox",
+            "an empty set's miss hides nothing"
+        );
         // Frame N, the press pass: the pointer is on the blip; the track update shows its plate.
-        rig.point(on, true);
+        rig.point(on);
         rig.track();
         assert!(
             rig.w

@@ -377,26 +377,22 @@ pub fn hit_test<F: Fn(FrameHandle) -> bool>(
     sorted: &[(ZTarget, ZKey)],
     hits: F,
 ) -> Option<FrameHandle> {
+    walk_order(sorted).find(|fh| hits(*fh))
+}
+
+/// The frames in the order the hover walk calls their track updates (`0x4946a0`-`0x4946d5`):
+/// planes high to low, the earlier-linked first within one, as [`hit_test`] probes them.
+pub fn walk_order(sorted: &[(ZTarget, ZKey)]) -> impl Iterator<Item = FrameHandle> + '_ {
     // The key's strata and level: one plane of the client's index.
     let plane = |k: ZKey| k.0 >> LEVEL_SHIFT;
-    let mut end = sorted.len();
-    while end > 0 {
-        let p = plane(sorted[end - 1].1);
-        let mut start = end;
-        while start > 0 && plane(sorted[start - 1].1) == p {
-            start -= 1;
-        }
-        // Planes descend; within one, the earlier-linked frame is probed first.
-        for (target, _) in &sorted[start..end] {
-            if let ZTarget::Frame(fh) = *target {
-                if hits(fh) {
-                    return Some(fh);
-                }
-            }
-        }
-        end = start;
-    }
-    None
+    sorted
+        .chunk_by(move |a, b| plane(a.1) == plane(b.1))
+        .rev()
+        .flatten()
+        .filter_map(|(target, _)| match *target {
+            ZTarget::Frame(fh) => Some(fh),
+            _ => None,
+        })
 }
 
 #[cfg(test)]

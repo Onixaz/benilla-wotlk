@@ -654,10 +654,12 @@ fn ping_location_on_an_anchor_sized_minimap_takes_the_laid_out_span() {
     });
 }
 
-/// The hover walk lands on a Minimap (`0x4946d5`) only where no mouse-enabled child sits above it,
-/// and only a Minimap's landing runs its track update (`0x57c720`).
+/// The hover walk calls each frame's track update top-down and stops at the first that claims the
+/// pointer (`0x4946a0`-`0x4946db`): over the Minimap its track update runs and lands, over a
+/// mouse-enabled child above it the walk stops first and the Minimap's never runs, and off every
+/// frame the walk reaches the Minimap, whose track update misses.
 #[test]
-fn the_hover_walk_names_a_minimap_and_not_its_button() {
+fn the_hover_walk_runs_the_minimaps_track_update_only_when_it_reaches_it() {
     let mut s = script();
     s.run(
         r#"
@@ -671,14 +673,35 @@ fn the_hover_walk_names_a_minimap_and_not_its_button() {
     )
     .unwrap();
     s.resolve();
-    let over_map = s
-        .mouse_move(70.0, 70.0)
-        .expect("the minimap takes the mouse");
-    assert!(s.is_minimap_frame(over_map));
-    let over_button = s
-        .mouse_move(10.0, 10.0)
-        .expect("the button takes the mouse");
-    assert!(!s.is_minimap_frame(over_button));
+    let walk = |s: &mut UiScript, x: f32, y: f32| {
+        s.mouse_move(x, y);
+        let (walked, cursor) = s.minimap_track_walk();
+        assert_eq!(cursor, (x, y), "the walk's cursor");
+        walked
+            .iter()
+            .map(|m| {
+                let r = m.rect;
+                (m.landed, (r.left, r.bottom, r.right, r.top))
+            })
+            .collect::<Vec<_>>()
+    };
+    let rect = (0.0, 0.0, 140.0, 140.0);
+    assert_eq!(walk(&mut s, 70.0, 70.0), [(true, rect)], "over the Minimap");
+    assert_eq!(
+        walk(&mut s, 10.0, 10.0),
+        [],
+        "the button above claimed it first"
+    );
+    assert_eq!(
+        walk(&mut s, 600.0, 400.0),
+        [(false, rect)],
+        "off every frame"
+    );
+    // The rect is the one at the call: a move after the walk is read.
+    s.run(r#"m:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 20)"#)
+        .unwrap();
+    let (walked, _) = s.minimap_track_walk();
+    assert_eq!(walked[0].rect.bottom, 20.0);
 }
 
 /// The host-side alpha read for a frame the app draws itself, such as the stock `MiniMapPing`.

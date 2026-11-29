@@ -245,6 +245,7 @@ mod party;
 mod pet;
 mod petition;
 mod pointer;
+pub use pointer::MinimapTrack;
 mod pvp;
 mod quest;
 mod quest_log;

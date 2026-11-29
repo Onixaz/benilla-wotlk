@@ -130,6 +130,16 @@ fn link_span_hit(model: &Model, fh: FrameHandle, x: f32, y: f32) -> bool {
         .is_some_and(|spans| spans.iter().any(|(r, _, _)| point_in_rect(*r, x, y)))
 }
 
+/// A Minimap the hover walk ran the track update of ([`UiScript::minimap_track_walk`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MinimapTrack {
+    pub id: u32,
+    /// The frame's rect at the call, root units, y-up.
+    pub rect: Rect,
+    /// The walk stopped on it: its track update claimed the pointer (`0x57c738`).
+    pub landed: bool,
+}
+
 impl UiScript {
     /// Whether a frame id names the world frame: hit-tested like any frame, so scripts on it fire,
     /// but not counted by the app as over the UI.
@@ -141,16 +151,38 @@ impl UiScript {
             .is_some_and(|h| is_world_handle(&model, *h))
     }
 
-    /// Whether a frame id names a Minimap, the one class whose track update (`0x57c720`) reads the
-    /// blips under the pointer once the hover walk lands on it (`0x4946d5`).
-    pub fn is_minimap_frame(&self, id: u32) -> bool {
+    /// The Minimaps whose track update the last hover walk ran (`0x4946a0`-`0x4946db`): in walk
+    /// order each shown mouse-enabled Minimap up to the frame the walk stopped on, or every one
+    /// when no frame claimed the pointer; none past a frame above that claimed it. Each rect is
+    /// resolved at the call (`0x57c7e9` -> `0x489230`), in root units, with the walk's cursor.
+    pub fn minimap_track_walk(&self) -> (Vec<MinimapTrack>, (f32, f32)) {
+        super::object::layout_methods::settle(&self.lua);
         let model = self.model_ref();
-        model.id_to_frame.get(&id).is_some_and(|h| {
-            model
+        let stop = model.mouseover;
+        let sorted = order::traversal(&model.arena);
+        let mut walked = Vec::new();
+        for fh in order::walk_order(&sorted) {
+            let landed = stop == Some(fh);
+            let minimap = model
                 .arena
-                .frame(*h)
-                .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
-        })
+                .frame(fh)
+                .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap);
+            if minimap && model.arena.is_mouse_enabled(fh) {
+                if let (Some(rect), Some(&id)) =
+                    (model.resolved.get(&fh), model.frame_to_id.get(&fh))
+                {
+                    walked.push(MinimapTrack {
+                        id,
+                        rect: *rect,
+                        landed,
+                    });
+                }
+            }
+            if landed {
+                break;
+            }
+        }
+        (walked, model.cursor_pos)
     }
 
     /// The handle of the frame that captures `(x, y)`, for a caller that checks it against a
