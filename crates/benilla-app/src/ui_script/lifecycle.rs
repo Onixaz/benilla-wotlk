@@ -456,13 +456,15 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     world.remove_resource::<PendingEntryUiLoad>();
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
-    // The UI init's world entry with our player seated (`0x52ae7b`-`0x52ae84`): the drain waits for its step.
+    // The UI init's world entry with our player seated (`0x52ae7b`-`0x52ae84`): the cascade our
+    // create held back, its sends included, and the drain waits for its step.
     if world
         .query_filtered::<(), With<crate::net::SelfPlayer>>()
         .iter(world)
         .next()
         .is_some()
     {
+        world.write_message(crate::net::WorldEnterCascadeMessage);
         crate::net::hold_for_entry(world);
     }
     // Every entry logs the load's cost, whether the cover hid it, and the session every

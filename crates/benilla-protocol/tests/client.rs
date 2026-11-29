@@ -9,18 +9,18 @@ use benilla_protocol::wire::Vector3d;
 use benilla_protocol::ServerPacket;
 use common::hx;
 
-/// Alliance races learn Common (spell 668), Horde races Orcish (669) in `playercreateinfo_spell`;
-/// `LANG_COMMON = 7`, `LANG_ORCISH = 1` (vmangos `SharedDefines.h:256-261`).
+/// Playable 3.3.5a Alliance races speak Common (7), Horde races Orcish (1) (`ChrRaces.dbc`
+/// `BaseLanguage`).
 #[test]
 fn faction_language_per_race() {
-    for race in [1u8, 3, 4, 7] {
+    for race in [1u8, 3, 4, 7, 11] {
         assert_eq!(
             messages::faction_language(race),
             messages::LANGUAGE_COMMON,
             "alliance race {race}"
         );
     }
-    for race in [2u8, 5, 6, 8] {
+    for race in [2u8, 5, 6, 8, 10] {
         assert_eq!(
             messages::faction_language(race),
             messages::LANGUAGE_ORCISH,

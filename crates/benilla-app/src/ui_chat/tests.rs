@@ -2987,8 +2987,34 @@ fn comprehend(world: &mut bevy::prelude::World, language: i32) {
         .insert(crate::unit_auras::UnitAuras::of(0, &[(0, TONGUE, 1)]));
 }
 
+/// Our race in `UNIT_FIELD_BYTES_0` byte 0 and `ChrRaces`' base language for it, which `0x6d5e70`
+/// reads, preserving any existing descriptor fields.
+fn speak_as_race(world: &mut bevy::prelude::World, race: u32, base: (u32, &str)) {
+    use benilla_protocol::field::FIELD_UNIT_BYTES_0;
+    world.insert_resource(crate::ui_unit::DefaultLanguagesRes(
+        benilla_formats::DefaultLanguages::from_rows(&[(race, base.0, base.1)]),
+    ));
+    let me = world
+        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .single(world)
+        .unwrap();
+    let mut pairs: Vec<(u16, u32)> = world
+        .get::<crate::net::ObjectStore>(me)
+        .map(|s| {
+            s.0.raw_fields()
+                .filter(|&(f, _)| f != FIELD_UNIT_BYTES_0)
+                .collect()
+        })
+        .unwrap_or_default();
+    pairs.push((FIELD_UNIT_BYTES_0, race));
+    world.entity_mut(me).insert(crate::net::ObjectStore(
+        benilla_protocol::ObjectFields::from_pairs(&pairs),
+    ));
+}
+
 /// `SendChatMessage`'s language inside the call: the id the binding resolved rides every type's
-/// packet but AFK's, whose AFK mark never reads it and writes 0 (`0x6dc724`).
+/// packet but AFK's, whose AFK mark never reads it and writes 0 (`0x6dc724`); a line naming none
+/// speaks our race's base language (`0x50d25e` -> `0x6d5e70`) with no skill check (`0x50d282`).
 #[test]
 fn a_named_language_rides_the_chat_command() {
     use crate::net::{ChatKind, ClientCommand};
@@ -2997,6 +3023,8 @@ fn a_named_language_rides_the_chat_command() {
     script.set_language_table(vec![(2, "Darnassian".into()), (7, "Common".into())]);
     let (mut world, rx) = send_world(script);
     comprehend(&mut world, 2);
+    // A Night Elf, whose `ChrRaces` base language is Common (7), while comprehending Darnassian.
+    speak_as_race(&mut world, 4, (7, "Common"));
     run_lent(
         &mut world,
         r#"
@@ -3019,10 +3047,32 @@ fn a_named_language_rides_the_chat_command() {
         vec![
             (ChatKind::Say, Some(2)),
             (ChatKind::Whisper, Some(2)),
-            (ChatKind::Say, None),
+            (ChatKind::Say, Some(7)),
             (ChatKind::Afk, Some(0)),
         ]
     );
+}
+
+/// A line naming no language speaks the race's base language with no skill check (`0x50d25e` ->
+/// `0x6d5e70`, `0x50d282`), never a faction tongue guessed from the race: a Blood Elf's is Orcish,
+/// so an addon's `SendChatMessage(msg, "SAY")` is not sent in Common.
+#[test]
+fn a_blood_elf_speaks_orcish_when_no_language_is_named() {
+    use crate::net::{ChatKind, ClientCommand};
+
+    let mut script = benilla_ui::script::UiScript::new().expect("VM");
+    script.set_language_table(vec![(1, "Orcish".into()), (7, "Common".into())]);
+    let (mut world, rx) = send_world(script);
+    speak_as_race(&mut world, 10, (1, "Orcish"));
+    run_lent(&mut world, r#"SendChatMessage("hi", "SAY")"#).expect("lua");
+    let sent: Vec<(ChatKind, Option<u32>)> = rx
+        .try_iter()
+        .map(|c| match c {
+            ClientCommand::Chat { kind, language, .. } => (kind, language),
+            other => panic!("unexpected command {other:?}"),
+        })
+        .collect();
+    assert_eq!(sent, vec![(ChatKind::Say, Some(1))]);
 }
 
 /// `SendChatMessage`'s `CHANNEL` target inside the call: an integer parse, so the packet carries

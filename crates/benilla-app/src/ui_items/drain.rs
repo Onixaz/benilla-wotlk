@@ -33,7 +33,7 @@ pub(crate) fn send_auto_equip(
 ) -> bool {
     if !suppress {
         if let Some(guid) = guid {
-            if gate.equip_binds(script, objects, items, commands, guid) {
+            if gate.equip_binds(objects, items, commands, guid) {
                 gate.defer_equip(
                     script,
                     crate::ui_bind_confirm::PendingEquip::AutoEquip {
@@ -177,7 +177,7 @@ pub(crate) struct ScriptItemUse<'w, 's> {
     loot: ResMut<'w, crate::ui_loot::LootState>,
     deselect: MessageWriter<'w, crate::target::DeselectGuid>,
     ladder: crate::spell::CastLadder<'w, 's>,
-    gate: crate::ui_bind_confirm::BindGate<'w>,
+    gate: crate::ui_bind_confirm::BindGate<'w, 's>,
     /// The banker, the bank flag's (`0xbeb9a0`).
     bank: Option<NonSend<'w, crate::ui_bank::BankOpen>>,
 }
@@ -205,7 +205,7 @@ pub(crate) fn send_equip_to_slot(
     if guid == 0 {
         return;
     }
-    if gate.equip_binds(script, objects, items, commands, guid) {
+    if gate.equip_binds(objects, items, commands, guid) {
         gate.defer_equip(
             script,
             crate::ui_bind_confirm::PendingEquip::Slot { bag, slot, dst },
@@ -509,7 +509,11 @@ impl ScriptItemUse<'_, '_> {
                 "ui_items: arm gift wrap with {:#x} (lua bag {bag} slot {slot})",
                 c.guid
             );
-            script.arm_gift_wrap(bag, slot);
+            // The arm locks the paper's slot through the lent view, so it runs in the caller's turn,
+            // once this applier's hold on the `World` ends.
+            benilla_ui::script::world_loan::in_turn_or_now(script, move |s| {
+                s.arm_gift_wrap(bag, slot)
+            });
             return;
         }
         // A quest-starter offers its quest, ahead of the readable and open arms.
@@ -963,7 +967,7 @@ pub(crate) fn send_container_move(
                     });
                     return false;
                 }
-                SwapGate::Ask(entry) if script.item_usable(entry) => {
+                SwapGate::Ask(entry) if gate.usable(entry) => {
                     gate.defer_equip(
                         script,
                         crate::ui_bind_confirm::PendingEquip::Swap {
@@ -1053,35 +1057,39 @@ fn destroy_step(In((bag, slot, count)): In<(i64, u32, u32)>, commands: Res<NetCo
 }
 
 /// The bag clicks as the frame applies them: the repair-mode drain, then the queued
-/// `UseContainerItem` calls through their applier.
+/// `UseContainerItem` calls through their applier, each as a verb's call applies inside the Lua
+/// call: with the `World` lent and the applier holding it, so a read through the VM's view panics.
 #[cfg(test)]
 fn run_container_clicks(world: &mut World) {
     use benilla_ui::script::ScriptCall;
     use bevy::ecs::system::RunSystemOnce;
     world.run_system_once(drain_container_repairs).unwrap();
+    // The drain's raises wait on the handler queue once a click has made one, as in a frame.
+    crate::ui_script::live::fire_handler_events(world);
     let Some(mut script) = world
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share)
     else {
         return;
     };
-    let lua = script.lua().clone();
     crate::script_calls::in_call_order(&mut script, |_, call| {
         let ScriptCall::UseContainerItem { bag, slot } = call else {
             return;
         };
-        // The applier's raises in turn, fired as it returns with the `World` lent.
-        let (_, raised) = benilla_ui::script::world_loan::raises_in_turn(&lua, || {
-            world.run_system_once_with(
-                |In((bag, slot)): In<(i64, u32)>,
-                 mut script: NonSendMut<UiScript>,
-                 mut items: ScriptItemUse| {
-                    items.use_container_item(&mut script, bag, slot, None);
-                },
-                (bag, slot),
-            )
+        crate::ui_script::safe_world::lend(world, |_| {
+            crate::ui_script::safe_world::with_world(|world| {
+                crate::script_calls::in_call_step(world, |world| {
+                    world.run_system_once_with(
+                        |In((bag, slot)): In<(i64, u32)>,
+                         mut script: NonSendMut<UiScript>,
+                         mut items: ScriptItemUse| {
+                            items.use_container_item(&mut script, bag, slot, None);
+                        },
+                        (bag, slot),
+                    )
+                })
+            })
         });
-        crate::ui_script::safe_world::lend(world, |s| raised.into_iter().for_each(|r| r.run(s)));
     });
 }
 
@@ -2709,6 +2717,44 @@ mod bind_confirm_tests {
     fn right_click_a_bind_on_use_item(
         no_use_spell: bool,
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
+        let mut template = crate::items::test_template("A Bind-On-Use Thing");
+        template.bonding = 3;
+        template.quality = 3;
+        template.inventory_type = 0; // not equippable, so the equip fork above cannot claim it
+        if !no_use_spell {
+            template.spells = vec![benilla_protocol::messages::ItemSpellEntry {
+                index: 0,
+                spell_id: 4321,
+                trigger: 0, // ON_USE
+                charges: 0,
+                cooldown_ms: -1,
+                category: 0,
+                category_cooldown_ms: -1,
+            }];
+            template.use_spell = Some(benilla_protocol::messages::ItemUseSpell {
+                spell_id: 4321,
+                cooldown_ms: -1,
+                category: 0,
+                category_cooldown_ms: -1,
+            });
+        }
+        let (mut app, rx) = bag_click_world(template, 0);
+        let mut script = UiScript::new().unwrap();
+        script.set_screen_size(1024.0, 768.0);
+        load_ui(&script);
+        script.set_container(0, Some(bag_with_the_axe(3)));
+        script.run("UseContainerItem(0, 1)").unwrap();
+        app.insert_non_send_resource(script);
+        run_container_clicks(app.world_mut());
+        (app, rx)
+    }
+
+    /// The axe in the backpack's first slot with `template`, held by a player of `level`, and
+    /// what a bag click's applier reads.
+    fn bag_click_world(
+        template: ItemInfo,
+        level: u32,
+    ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.add_message::<crate::sound::AutoEquipSound>()
@@ -2746,6 +2792,9 @@ mod bind_confirm_tests {
             ObjectStore(ObjectFields::from_pairs(&[
                 (F_PACK_SLOT_1, AXE_GUID as u32),
                 (F_PACK_SLOT_1 + 1, (AXE_GUID >> 32) as u32),
+                (benilla_protocol::field::FIELD_UNIT_LEVEL, level),
+                // A human warrior: the can-use test refuses class and race 0.
+                (benilla_protocol::field::FIELD_UNIT_BYTES_0, 1 | 1 << 8),
             ])),
         ));
         crate::items::test_spawn_item(
@@ -2754,38 +2803,84 @@ mod bind_confirm_tests {
             ObjectFields::from_pairs(&[(F_OBJECT_ENTRY, FLURRY_AXE)]),
             false,
         );
-        let mut items = app.world_mut().resource_mut::<Items>();
-        let mut template = crate::items::test_template("A Bind-On-Use Thing");
-        template.bonding = 3;
-        template.quality = 3;
-        template.inventory_type = 0; // not equippable, so the equip fork above cannot claim it
-        if !no_use_spell {
-            template.spells = vec![benilla_protocol::messages::ItemSpellEntry {
-                index: 0,
-                spell_id: 4321,
-                trigger: 0, // ON_USE
-                charges: 0,
-                cooldown_ms: -1,
-                category: 0,
-                category_cooldown_ms: -1,
-            }];
-            template.use_spell = Some(benilla_protocol::messages::ItemUseSpell {
-                spell_id: 4321,
-                cooldown_ms: -1,
-                category: 0,
-                category_cooldown_ms: -1,
-            });
-        }
-        items.insert_template(FLURRY_AXE, Some(template));
+        app.world_mut()
+            .resource_mut::<Items>()
+            .insert_template(FLURRY_AXE, Some(template));
+        (app, rx)
+    }
 
+    /// Right-clicks a bind-on-equip bracer in a bag with the `World` lent and held by the
+    /// applier, as the verb's call applies (`AUTOEQUIP_BIND`'s arm, `0x6dfdc8`/`0x6dfe31`); the
+    /// can-use test (`0x6dc3f0`) reads the held `World`, not the VM's view of it.
+    fn right_click_a_bind_on_equip_bracer(
+        level: u32,
+        required_level: u32,
+    ) -> (App, crossbeam_channel::Receiver<ClientCommand>, Option<i64>) {
+        let template = ItemInfo {
+            bonding: crate::ui_bind_confirm::BIND_WHEN_EQUIPPED,
+            quality: 2,
+            inventory_type: 9, // INVTYPE_WRISTS
+            required_level,
+            ..crate::items::test_template("Vizier Bracelets")
+        };
+        let (mut app, rx) = bag_click_world(template, level);
         let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        load_ui(&script);
-        script.set_container(0, Some(bag_with_the_axe(3)));
-        script.run("UseContainerItem(0, 1)").unwrap();
+        script.set_container(0, Some(bag_with_the_axe(2)));
+        script
+            .run(
+                r#"local f = CreateFrame("Frame")
+                   f:RegisterEvent("AUTOEQUIP_BIND_CONFIRM")
+                   f:SetScript("OnEvent", function(_, _, index) ASKED = index end)
+                   UseContainerItem(0, 1)"#,
+            )
+            .unwrap();
         app.insert_non_send_resource(script);
         run_container_clicks(app.world_mut());
-        (app, rx)
+        let asked = app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval::<Option<i64>>("return ASKED")
+            .unwrap();
+        (app, rx, asked)
+    }
+
+    /// The reported crash: right-clicking an unbound bind-on-equip item the player can wear asks
+    /// `AUTOEQUIP_BIND_CONFIRM` and sends nothing, with the applier holding the lent `World`.
+    #[test]
+    fn right_clicking_a_bind_on_equip_item_asks_before_equipping_it() {
+        let (app, rx, asked) = right_click_a_bind_on_equip_bracer(80, 79);
+        assert_eq!(asked, Some(0), "the question signals with its index");
+        assert!(
+            rx.try_iter().next().is_none(),
+            "the deferred equip sends nothing"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<crate::ui_bind_confirm::PendingEquips>()
+                .live(),
+            1
+        );
+    }
+
+    /// The conjunct's can-use leg off the player's fields: a level-79 bracer on a level-10 player
+    /// is not asked about, and the equip goes out for the server to refuse.
+    #[test]
+    fn a_bind_on_equip_item_the_player_cannot_use_is_not_asked_about() {
+        let (app, rx, asked) = right_click_a_bind_on_equip_bracer(10, 79);
+        assert_eq!(asked, None);
+        assert!(matches!(
+            rx.try_iter().next(),
+            Some(ClientCommand::AutoEquipItem {
+                bag_index: 255,
+                slot: 23
+            })
+        ));
+        assert_eq!(
+            app.world()
+                .resource::<crate::ui_bind_confirm::PendingEquips>()
+                .live(),
+            0
+        );
     }
 
     #[test]
