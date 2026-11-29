@@ -695,10 +695,11 @@ fn track_cursor(world: &mut World, script: &UiScript) -> Track {
 }
 
 /// The minimap's track update (`0x57c720`): this frame's cursor against the lists the last draw
-/// built (`0x582199`), the hovered blips' names, a unit's read through the name cache now,
+/// built (filled in `0x581e80`), the hovered blips' names, a unit's read through the name cache now,
 /// rebuild `GameTooltip` when the hovered set moves (`0x57d181`), keep it while the set holds, and
 /// hide it at once on hover loss (`0x57d15e`) or on a miss (`0x57c790`-`0x57c7c4`); the plate
-/// follows the cursor by itself. A walk that stopped above the Minimap runs none of it. Exclusive,
+/// follows the cursor by itself. A walk that stopped above the Minimap runs none of it; the
+/// Minimap's cursor exit on that focus change hides the plate and keeps the set (`0x57d580`). Exclusive,
 /// so the tooltip's handlers run in the call with the `World` lent. In the press pass after the
 /// hover walk and ahead of the feed phase's world-hover fade, as 12340's mouse move runs the new
 /// focus's track update (`0x4946d5`) before the world frame's cursor exit fades the tooltip
@@ -995,10 +996,12 @@ mod tests {
     }
 
     /// 12340's walk calls each frame's track update top-down and stops at the first that claims
-    /// the pointer (`0x4946a0`-`0x4946db`): a frame above the Minimap that claims it first leaves
-    /// the Minimap's track update unrun and its plate up; a walk that reaches the Minimap and
-    /// misses, whether it then stops on a frame below or on none, clears the set and hides the
-    /// plate (`0x57c790`-`0x57c7c4`).
+    /// the pointer (`0x4946a0`-`0x4946db`). A frame above the Minimap that claims it first leaves
+    /// the Minimap's track update unrun, but the focus change runs the Minimap's cursor exit
+    /// (`0x494704` -> `0x57d580`), which hides the plate and keeps the hovered set, so the same
+    /// blip shows nothing on the way back. A walk that reaches the Minimap and misses, whether it
+    /// then stops on a frame below or on none, clears the set and hides the plate
+    /// (`0x57c790`-`0x57c7c4`).
     #[test]
     fn only_a_walk_that_reaches_the_minimap_runs_its_track_update() {
         let mut rig = TrackRig::new("");
@@ -1009,20 +1012,26 @@ mod tests {
         assert_eq!(rig.plate(), "1:1:Stormwind");
         // Onto the cover above the Minimap, which shows no tooltip of its own.
         assert_eq!(rig.point(Vec2::new(70.0, 120.0)).as_deref(), Some("Cover"));
+        assert_eq!(rig.plate(), "nil:nil:nil", "the Minimap's exit hid it");
         rig.track();
         assert_eq!(
             rig.plate(),
-            "1:1:Stormwind",
+            "nil:nil:nil",
             "the walk stopped above the Minimap"
         );
-        // Off the Minimap onto the floor below it: the walk passed the Minimap, which missed.
+        // Back onto the same blip: the set the exit kept is unchanged, so nothing shows.
+        assert_eq!(rig.point(on).as_deref(), Some("Minimap"));
+        rig.track();
+        assert_eq!(rig.plate(), "nil:nil:nil", "the same blips show nothing");
+        // Off the Minimap onto the floor below it: the walk passed the Minimap, which missed and
+        // cleared the set, so the blip shows again on the way back.
         assert_eq!(rig.point(Vec2::new(600.0, 400.0)).as_deref(), Some("Floor"));
         rig.track();
-        assert_eq!(rig.plate(), "nil:nil:nil", "the miss hides the plate");
-        // And with nothing under the pointer at all.
+        assert_eq!(rig.plate(), "nil:nil:nil");
         rig.point(on);
         rig.track();
-        assert_eq!(rig.plate(), "1:1:Stormwind");
+        assert_eq!(rig.plate(), "1:1:Stormwind", "the cleared set shows again");
+        // And with nothing under the pointer at all.
         rig.w
             .non_send_resource::<UiScript>()
             .run("Floor:EnableMouse(false)")
@@ -1034,6 +1043,31 @@ mod tests {
             "nil:nil:nil",
             "a walk no frame claimed reached the Minimap"
         );
+    }
+
+    /// The Minimap's cursor exit hides `GameTooltip` whoever owns it (`0x57d58c` -> `0x48f620`),
+    /// with no blip set held, before the Minimap's `OnLeave` runs (`0x57d59b`).
+    #[test]
+    fn the_minimaps_cursor_exit_hides_the_tooltip_whoever_owns_it() {
+        let mut rig = TrackRig::new(
+            r#"
+            Seen = {}
+            Minimap:SetScript("OnLeave", function()
+                Seen[#Seen + 1] = "leave:" .. tostring(GameTooltip:IsShown())
+            end)
+        "#,
+        );
+        // Over the Minimap away from every blip, a tooltip owned elsewhere.
+        assert_eq!(rig.point(Vec2::new(30.0, 30.0)).as_deref(), Some("Minimap"));
+        rig.track();
+        rig.w
+            .non_send_resource::<UiScript>()
+            .run(r#"GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR") GameTooltip:SetText("Other")"#)
+            .unwrap();
+        assert_eq!(rig.plate(), "1:1:Other");
+        assert_eq!(rig.point(Vec2::new(600.0, 400.0)).as_deref(), Some("Floor"));
+        assert_eq!(rig.plate(), "nil:nil:nil");
+        assert_eq!(rig.eval("return table.concat(Seen, ',')"), "leave:nil");
     }
 
     /// 12340's mouse move runs the new focus's track update first (`0x4946d5`): the blip's plate

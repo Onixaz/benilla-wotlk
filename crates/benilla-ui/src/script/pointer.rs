@@ -303,12 +303,13 @@ impl UiScript {
         editbox::drag_update(&self.lua, x, y);
         let new_id = self.hit_test(x, y);
         #[allow(clippy::type_complexity)]
-        let (leave_id, drag_start, enter_id, slider_change, color_change): (
+        let (leave_id, drag_start, enter_id, slider_change, color_change, minimap_exit): (
             Option<u32>,
             Option<(u32, String)>,
             Option<u32>,
             Option<(u32, f32)>,
             Option<(u32, f64, f64, f64)>,
+            Option<FrameHandle>,
         ) = {
             let mut model = self.model_mut();
             model.cursor_pos = (x, y);
@@ -322,7 +323,7 @@ impl UiScript {
             let drag_start = cursor::maybe_start_drag(&mut model, (x, y));
             let new_handle = new_id.and_then(|id| model.id_to_frame.get(&id).copied());
             if new_handle == model.mouseover {
-                (None, drag_start, None, slider_change, color_change)
+                (None, drag_start, None, slider_change, color_change, None)
             } else {
                 let old_id = model.mouseover.and_then(|h| {
                     model
@@ -333,6 +334,16 @@ impl UiScript {
                         .flatten()
                 });
                 let old_handle = model.mouseover;
+                // A Minimap losing the focus hides `GameTooltip` in its cursor exit (`0x494704` ->
+                // `0x57d580`, the hide at `0x57d58c`), whoever owns it; its blip masks stay.
+                let minimap_exit = old_handle
+                    .filter(|&h| {
+                        model
+                            .arena
+                            .frame(h)
+                            .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
+                    })
+                    .and_then(|_| model.arena.lookup("GameTooltip"));
                 model.mouseover = new_handle;
                 // Crossing a button's boundary changes no button state: the enter/leave notifies
                 // read `[+0x328]` only as a disabled guard, so a press walked off a button stays
@@ -341,7 +352,14 @@ impl UiScript {
                 // `[root+0x7c]` before either notify.
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
                 let enter_id = new_id.filter(|_| button::hover_notify_runs(&model, new_handle));
-                (old_id, drag_start, enter_id, slider_change, color_change)
+                (
+                    old_id,
+                    drag_start,
+                    enter_id,
+                    slider_change,
+                    color_change,
+                    minimap_exit,
+                )
             }
         };
         // A thumb drag fires `OnValueChanged`, outside the borrow.
@@ -371,6 +389,10 @@ impl UiScript {
             if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnDragStart", vec![btn]) {
                 self.push_error(e);
             }
+        }
+        // The Minimap's exit hides the tooltip before its base exit runs `OnLeave` (`0x57d59b`).
+        if let Some(tip) = minimap_exit {
+            super::tooltip::hide_tooltip(&self.lua, tip);
         }
         if let Some(oid) = leave_id {
             if let Err(e) =
