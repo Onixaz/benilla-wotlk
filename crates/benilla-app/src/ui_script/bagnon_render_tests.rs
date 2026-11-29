@@ -472,6 +472,59 @@ fn the_roster_seat_names_the_character_the_addons_will_meet() {
     );
 }
 
+/// A lent view that holds our object, as the app's is during the entry load: our create applies
+/// before the addon walk (#1444), so `"player"` resolves to our guid there.
+struct InWorld;
+
+impl benilla_ui::script::LiveState for InWorld {
+    fn unit_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+
+    fn unit_health(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+
+    fn active_player(&self) -> Option<u64> {
+        Some(7)
+    }
+
+    fn has_control(&self) -> bool {
+        true
+    }
+
+    fn far_sight(&self) -> bool {
+        false
+    }
+
+    fn unit_token(
+        &self,
+        base: benilla_ui::script::UnitBase,
+        hops: benilla_ui::script::Hops<'_>,
+        _focus: u64,
+    ) -> Option<Option<u64>> {
+        Some((base == benilla_ui::script::UnitBase::Player && hops.is_empty()).then_some(7))
+    }
+}
+
+/// With our object held, the resolver answers our guid for `"player"`, so the seat is read only if
+/// it carries that guid: Carbonite's `ADDON_LOADED` takes `strsub` of `UnitFactionGroup("player")`,
+/// and stock `PVPMicroButton`'s `OnLoad` sets its icon from it (#1402).
+#[test]
+fn the_roster_seat_answers_once_the_resolver_names_our_guid() {
+    let mut s = UiScript::new().expect("VM");
+    let seat = super::seat_from_roster(&roster()).expect("a pending pick seats a player");
+    s.set_unit("player", Some(seat));
+    let (english, race) = s.with_live(&mut InWorld, |s| {
+        s.eval::<(Option<String>, Option<String>)>(
+            r#"return (UnitFactionGroup("player")), (UnitRace("player"))"#,
+        )
+        .expect("the getters run")
+    });
+    assert_eq!(english.as_deref(), Some("Alliance"));
+    assert_eq!(race.as_deref(), Some("Human"));
+}
+
 // ── Interaction: hover, click and drag through the engine's mouse path ──
 
 /// `Bagnon_Core/core/Item.lua:136` ends a hover in stock `ContainerFrameItemButton_OnEnter`.

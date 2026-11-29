@@ -739,6 +739,10 @@ pub(crate) fn seat_from_roster(
         // resolver reads the GUID from the object, and the fallback bails on the zero GUID to
         // `lua_pushnil`. `UnitLevel` answers the number 0; the two misses differ.
         exists: false,
+        // The char-enum row's guid is the one the live resolver answers for `"player"` once our
+        // create has applied, which here precedes the addon walk (#1444); a zero guid fails that
+        // match and the getters read nil at file scope and in `ADDON_LOADED`.
+        guid: row.guid,
         name: Some(row.name.clone()),
         race: race.map(|(n, _)| n.to_string()),
         race_file: race.map(|(_, f)| f.to_string()),
