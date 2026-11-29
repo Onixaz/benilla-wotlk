@@ -1,108 +1,102 @@
-//! The follow bridge: drains `FollowUnit` into [`crate::player::FollowRequest`]
-//! and fires `AUTOFOLLOW_BEGIN`/`AUTOFOLLOW_END` on [`crate::player::FollowState`]'s transitions,
-//! the reference's whole follow interface to the UI (there is no `IsFollowing()`).
-//!
-//! Deviation: every stop fires `END`, because the reference's three silent stops are a bug: two
-//! writers reset the follow mode cell directly, leaving a stale guid, and the canceller's early-out
-//! fires nothing.
+//! The follow events, the reference's whole follow interface to the UI (there is no
+//! `IsFollowing()`): `FollowUnit` arms inside its call (`0x5224c0` -> `0x72b4a0`), firing
+//! `AUTOFOLLOW_END` when its cancel ends an armed follow (`0x727439`) and `AUTOFOLLOW_BEGIN` with
+//! the followee's name once armed (`0x72b62a`); every other stop of an armed follow fires
+//! `AUTOFOLLOW_END` at its own step: the movement cancels and the tick's leash (`0x7272c0`), our
+//! own attack round, a knockback or a teleport, the mover's switch, an auto-move's arm, and the UI
+//! shutdown (`0x528fdf`). A reloaded UI is told nothing until the next edge, as in 12340.
 
 use bevy::prelude::*;
 
-use benilla_ui::script::{FollowRequest as ScriptFollowRequest, ScriptValue, UiScript};
+use benilla_ui::script::ScriptValue;
 
-use crate::player::{FollowRequest, FollowState};
-use crate::ui_script::{UiDrain, UiFeed};
+use crate::target::FollowArm;
+use crate::ui_action::UiError;
+use crate::ui_script::live::UiEvents;
 
-/// The followee guid each VM was last told of, so the events fire on transitions only; a VM
-/// replaced by `/reload` mid-follow starts at `None` and is told `BEGIN` again.
-#[derive(Resource, Default)]
-pub(crate) struct FollowFeed {
-    vm: crate::ui_script::VmMemo<FollowFeedMemo>,
-}
-
-#[derive(Default)]
-struct FollowFeedMemo {
-    told: Option<u64>,
-}
-
-/// Exclusive: the events fire with the `World` lent, so a listener's verb reads
-/// and writes it in its call; no borrow is held across a raise.
-fn feed_follow(world: &mut World) {
-    let Some(vm) = world
-        .get_non_send_resource::<UiScript>()
-        .map(UiScript::share)
-    else {
-        return;
-    };
-    let (guid, name) = {
-        let follow = world.resource::<FollowState>();
-        (follow.guid, follow.name.clone())
-    };
-    let told = world.resource_mut::<FollowFeed>().vm.get(&vm).told;
-    let (fires, now): (Vec<(&'static str, Vec<ScriptValue>)>, Option<u64>) = match (guid, told) {
-        // Started, or switched subject: a switch fires END first, as the reference's arm routine
-        // calls the canceller before arming.
-        (Some(guid), told) if told != Some(guid) => {
-            let mut fires = Vec::new();
-            if told.is_some() {
-                fires.push(("AUTOFOLLOW_END", vec![]));
-            }
-            fires.push(("AUTOFOLLOW_BEGIN", vec![ScriptValue::Str(name)]));
-            (fires, Some(guid))
+/// `FollowUnit(name, exact)`'s arm and its lines and events, in 12340's order, queued in turn for
+/// the caller's step: a miss or the gate's refusal shows its line; the leash's refusal ends an
+/// armed follow first; an arm ends an armed follow, then fires `AUTOFOLLOW_BEGIN`.
+pub(crate) fn follow_unit(world: &mut World, name: String, exact: bool) {
+    let arm = match world.run_system_cached_with(crate::target::arm_follow, (name, exact)) {
+        Ok(arm) => arm,
+        Err(e) => {
+            warn!("follow: the arm did not run: {e}");
+            return;
         }
-        // Stopped. END carries no name: `AutoFollowStatus` (`ZoneText.lua`) reuses BEGIN's.
-        (None, Some(_)) => (vec![("AUTOFOLLOW_END", vec![])], None),
-        _ => return,
     };
-    for (event, args) in fires {
-        crate::ui_script::safe_world::raise(world, event, args);
+    let mut ui = world.get_resource_or_init::<UiEvents>();
+    match arm {
+        FollowArm::Silent => {}
+        FollowArm::Miss(key) | FollowArm::Refused(key) => {
+            crate::ui_action::show_in_turn(&mut ui, "ui_follow", UiError::key(key));
+        }
+        FollowArm::TooFar { ended } => {
+            if ended {
+                ui.fire("AUTOFOLLOW_END", Vec::new());
+            }
+            crate::ui_action::show_in_turn(
+                &mut ui,
+                "ui_follow",
+                UiError::key(crate::target::FOLLOW_TOO_FAR),
+            );
+        }
+        FollowArm::Started { ended, name } => {
+            if ended {
+                ui.fire("AUTOFOLLOW_END", Vec::new());
+            }
+            ui.fire("AUTOFOLLOW_BEGIN", vec![ScriptValue::Str(name)]);
+        }
     }
-    world.resource_mut::<FollowFeed>().vm.get(&vm).told = now;
 }
 
-fn drain_follow(script: Option<NonSendMut<UiScript>>, mut out: MessageWriter<FollowRequest>) {
-    let Some(mut script) = script else {
-        return;
-    };
-    for ScriptFollowRequest { name, exact } in script.take_follow_requests() {
-        out.write(FollowRequest { name, exact });
-    }
+/// The stock `/follow` (`ChatFrame.lua:1507`) calls `FollowUnit(msg)` with no exact flag; the chat
+/// layer parses it in Rust, so its arm runs as the send's own step.
+pub(crate) fn follow_from_chat(commands: &mut Commands, name: String) {
+    commands.queue(move |world: &mut World| {
+        follow_unit(world, name, false);
+        crate::ui_script::live::fire_handler_events(world);
+    });
 }
 
-pub(crate) struct UiFollowPlugin;
+/// An armed follow's stop: `AUTOFOLLOW_END`, no arguments, raised with the `World` lent when the
+/// stopping system's commands apply, before the next system runs.
+pub(crate) fn announce_end(commands: &mut Commands) {
+    commands.queue(|world: &mut World| {
+        crate::ui_script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
+    });
+}
 
-impl Plugin for UiFollowPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<FollowFeed>().add_systems(
-            Update,
-            (feed_follow.in_set(UiFeed), drain_follow.in_set(UiDrain)),
-        );
+/// The UI shutdown's cancel on the active player (`0x528f00` -> `0x528fdf`), ahead of the world
+/// leave and `PLAYER_LOGOUT`.
+pub(crate) fn cancel_at_shutdown(world: &mut World) {
+    let ended = world
+        .get_resource_mut::<crate::player::FollowState>()
+        .is_some_and(|mut f| f.stop());
+    if ended {
+        crate::ui_script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::ecs::system::RunSystemOnce;
 
-    /// The converted feed fires `AUTOFOLLOW_BEGIN` with the `World` lent: the listener reads the
-    /// followee through the loan in its call, and an END on the stop; nothing fires twice.
+    /// The shutdown's cancel raises `END` once, with the `World` lent and the follow cleared.
     #[test]
-    fn the_exclusive_follow_feed_fires_with_the_world_lent() {
+    fn a_stop_raises_end_once_with_the_world_lent() {
         let mut world = World::new();
-        world.init_resource::<FollowFeed>();
-        let mut follow = FollowState::default();
-        follow.guid = Some(42);
-        follow.name = "Bob".into();
+        let mut follow = crate::player::FollowState::default();
+        follow.start(42);
         world.insert_resource(follow);
-        let script = UiScript::new().unwrap();
+        let script = benilla_ui::script::UiScript::new().unwrap();
         let lua = script.lua().clone();
         let read = lua
             .create_function(|_, ()| {
-                Ok(
-                    crate::ui_script::safe_world::with_world(|w| w.resource::<FollowState>().guid)
-                        .flatten(),
-                )
+                Ok(crate::ui_script::safe_world::with_world(|w| {
+                    w.resource::<crate::player::FollowState>().guid
+                })
+                .flatten())
             })
             .unwrap();
         lua.globals().set("LentFollowee", read).unwrap();
@@ -110,7 +104,6 @@ mod tests {
             .run(
                 r#"SEEN = {}
                    local f = CreateFrame("Frame")
-                   f:RegisterEvent("AUTOFOLLOW_BEGIN")
                    f:RegisterEvent("AUTOFOLLOW_END")
                    f:SetScript("OnEvent", function(self, event, name)
                        table.insert(SEEN, event .. ":" .. tostring(name) .. ":" .. tostring(LentFollowee()))
@@ -118,14 +111,12 @@ mod tests {
             )
             .unwrap();
         world.insert_non_send_resource(script);
-        world.run_system_once(feed_follow).unwrap();
-        world.run_system_once(feed_follow).unwrap();
-        world.resource_mut::<FollowState>().guid = None;
-        world.run_system_once(feed_follow).unwrap();
+        cancel_at_shutdown(&mut world);
+        cancel_at_shutdown(&mut world);
         let seen: String = world
-            .non_send_resource::<UiScript>()
+            .non_send_resource::<benilla_ui::script::UiScript>()
             .eval("return table.concat(SEEN, '|')")
             .unwrap();
-        assert_eq!(seen, "AUTOFOLLOW_BEGIN:Bob:42|AUTOFOLLOW_END:nil:nil");
+        assert_eq!(seen, "AUTOFOLLOW_END:nil:nil", "once, after the clear");
     }
 }

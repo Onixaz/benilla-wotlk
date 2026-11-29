@@ -61,6 +61,15 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // `FollowUnit`'s arm, its lines and its events inside the call (`0x5224c0`).
+    if let ScriptCall::Follow(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| {
+                crate::ui_follow::follow_unit(w, request.name, request.exact)
+            })
+        })
+        .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -438,7 +447,8 @@ fn apply_one(
             | ScriptCall::Press(_)
             | ScriptCall::Loot(_)
             | ScriptCall::Party(_)
-            | ScriptCall::Social(_) => {}
+            | ScriptCall::Social(_)
+            | ScriptCall::Follow(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

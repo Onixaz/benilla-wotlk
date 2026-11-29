@@ -82,12 +82,12 @@ fn match_distance(dist: f32, store: Option<&ObjectStore>) -> f32 {
 ///
 /// | check | failure |
 /// |---|---|
-/// | followee is a player (typemask `0x10`) | `0x128` `ERR_INVALID_FOLLOW_TARGET` |
-/// | the followee passes the cooperation check | `0x128`, the same line |
-/// | we are alive | `0x7e` `ERR_PLAYER_DEAD` |
-/// | we are not stunned (`UNIT_FIELD_FLAGS & 0x40000`) | `0x191` `ERR_GENERIC_STUNNED` |
-/// | we are not casting | `0x134` `ERR_TOOBUSYTOFOLLOW` |
-/// | the followee is inside the row's 30 yd (`0x715c70`, 3D) | `0x126` `ERR_AUTOFOLLOW_TOO_FAR` |
+/// | followee is a player (typemask `0x10`) | `0x13b` `ERR_INVALID_FOLLOW_TARGET` |
+/// | the followee passes the cooperation check | `0x13b`, the same line |
+/// | we are alive | `0x87` `ERR_PLAYER_DEAD` |
+/// | we are not stunned (`UNIT_FIELD_FLAGS & 0x40000`) | `0x1b2` `ERR_GENERIC_STUNNED` |
+/// | we are not casting | `0x147` `ERR_TOOBUSYTOFOLLOW` |
+/// | the followee is inside the row's 30 yd (`0x715c70`, 3D) | `0x139` `ERR_AUTOFOLLOW_TOO_FAR` |
 ///
 /// There is no followee-alive check; the distance is the arm's, past its canceller, which ran.
 fn follow_refusal_key(
@@ -117,7 +117,7 @@ fn follow_refusal_key(
 }
 
 /// The arm's refusal, the one past its canceller.
-const FOLLOW_TOO_FAR: &str = "ERR_AUTOFOLLOW_TOO_FAR";
+pub(crate) const FOLLOW_TOO_FAR: &str = "ERR_AUTOFOLLOW_TOO_FAR";
 
 /// The compare length, the resolver's exact-only argument. The unit popup's Target and Follow pass
 /// 1 (`UnitPopup.lua:557`, `UnitPopup.lua:623`), so a menu naming its unit never lands on a
@@ -698,11 +698,29 @@ fn follow_subject(
     found.ok_or_else(|| super::script::unit_miss_key(name))
 }
 
-/// Drain `FollowUnit` and `/follow [name]` into [`crate::player`]; follow sends nothing on the
-/// wire. The followee's name is latched here for `AUTOFOLLOW_BEGIN` ([`crate::ui_follow`]).
+/// What `FollowUnit`'s arm did (`0x5224c0` -> `0x72b4a0`), for its caller to show and fire in
+/// 12340's order.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FollowArm {
+    /// Nothing named: the miss line (`0x5225ad`, `0x5225c2`).
+    Miss(&'static str),
+    /// Ourselves: refused with nothing shown (`0x72b4b8`).
+    Silent,
+    /// The gate's line ahead of the arm's cancel (`0x729bd0`, `0x72b552`, `0x72b576`, `0x72b594`).
+    Refused(&'static str),
+    /// The leash, after the arm's cancel: whether a follow was armed (`0x727439`), then the line
+    /// (`0x715cd0`).
+    TooFar { ended: bool },
+    /// Armed: whether a follow was armed before (its `END` first), then `BEGIN` with the name
+    /// (`0x72b62a`).
+    Started { ended: bool, name: String },
+}
+
+/// `FollowUnit`'s arm, inside its call: resolve, gate, cancel what runs, arm, stand up. Follow
+/// sends nothing on the wire.
 #[allow(clippy::too_many_arguments)] // one system, the arm's whole read set
-pub(super) fn follow_requests(
-    mut requests: MessageReader<crate::player::FollowRequest>,
+pub(crate) fn arm_follow(
+    In((name, exact)): In<(String, bool)>,
     scan_params: ByNameScan,
     tokens: crate::ui_unit::UnitTokens,
     // The focus and the names a token reads, which the VM owns.
@@ -712,73 +730,56 @@ pub(super) fn follow_requests(
     stores: Query<&ObjectStore>,
     places: Query<&Transform>,
     cast: Option<Res<crate::spell::PendingCast>>,
-    mut errors: crate::ui_action::signals::QueuedSignals,
-    mut ecs: Commands,
     mut follow: ResMut<crate::player::FollowState>,
     mut approach: ResMut<crate::player::Approach>,
     mut stand: MessageWriter<crate::player::StandStateRequest>,
-) {
-    for request in requests.read() {
-        let guid = match follow_subject(
-            &scan_params,
-            &tokens,
-            &selection,
-            vm.view(),
-            &request.name,
-            request.exact,
-        ) {
-            Ok(guid) => guid,
-            Err(key) => {
-                // A follow in progress is left alone.
-                info!("follow: \"{}\" names no unit — {key}", request.name);
-                crate::ui_action::signals::SignalSink::line(
-                    &mut errors,
-                    crate::ui_action::UiError::key(key),
-                );
-                continue;
-            }
-        };
-        // Ourselves: the arm refuses silently (`0x72b4a0`).
-        if scan_params.me() == Some(guid) {
-            info!("follow: refused — the subject is ourselves");
-            continue;
+) -> FollowArm {
+    let guid = match follow_subject(&scan_params, &tokens, &selection, vm.view(), &name, exact) {
+        Ok(guid) => guid,
+        Err(key) => {
+            // A follow in progress is left alone.
+            info!("follow: \"{name}\" names no unit — {key}");
+            return FollowArm::Miss(key);
         }
-        // The start gate.
-        let entity = index.0.get(&guid);
-        let followee = entity.and_then(|e| stores.get(*e).ok());
-        let at = entity.and_then(|e| places.get(*e).ok().map(|t| t.translation));
-        if let Some(key) = scan_params.follow_refusal(
-            guid,
-            followee,
-            cast.as_deref().is_some_and(|c| c.in_flight()),
-            at,
-        ) {
-            info!("follow: refused — {key}");
-            crate::ui_action::signals::SignalSink::line(
-                &mut errors,
-                crate::ui_action::UiError::key(key),
-            );
-            if key == FOLLOW_TOO_FAR {
-                approach.stop();
-                follow.stop();
-            }
-            continue;
-        }
-        let name = scan_params.names.peek(guid).unwrap_or_default().to_string();
-        info!("follow: now following \"{name}\" guid {guid:#x}");
-        // The arm cancels what runs first, one auto-move cell, and stands us up.
-        approach.stop();
-        follow.start(guid, name);
-        let seated = scan_params
-            .self_q
-            .single()
-            .is_ok_and(|(_, _, _, s)| s.is_some_and(|s| s.0.unit_stand_state() != 0));
-        if seated {
-            stand.write(crate::player::StandStateRequest { state: 0 });
-        }
+    };
+    // Ourselves: the arm refuses silently (`0x72b4a0`).
+    if scan_params.me() == Some(guid) {
+        info!("follow: refused — the subject is ourselves");
+        return FollowArm::Silent;
     }
-    // Each refusal at the display (`0x5216f0`) in the drain's turn.
-    errors.flush(&mut ecs);
+    // The start gate.
+    let entity = index.0.get(&guid);
+    let followee = entity.and_then(|e| stores.get(*e).ok());
+    let at = entity.and_then(|e| places.get(*e).ok().map(|t| t.translation));
+    if let Some(key) = scan_params.follow_refusal(
+        guid,
+        followee,
+        cast.as_deref().is_some_and(|c| c.in_flight()),
+        at,
+    ) {
+        info!("follow: refused — {key}");
+        if key == FOLLOW_TOO_FAR {
+            approach.stop();
+            return FollowArm::TooFar {
+                ended: follow.stop(),
+            };
+        }
+        return FollowArm::Refused(key);
+    }
+    let name = scan_params.names.peek(guid).unwrap_or_default().to_string();
+    info!("follow: now following \"{name}\" guid {guid:#x}");
+    // The arm cancels what runs first, one auto-move cell, and stands us up.
+    approach.stop();
+    let ended = follow.stop();
+    follow.start(guid);
+    let seated = scan_params
+        .self_q
+        .single()
+        .is_ok_and(|(_, _, _, s)| s.is_some_and(|s| s.0.unit_stand_state() != 0));
+    if seated {
+        stand.write(crate::player::StandStateRequest { state: 0 });
+    }
+    FollowArm::Started { ended, name }
 }
 
 /// Everything [`scan::commit`], the one selection-set path, needs.

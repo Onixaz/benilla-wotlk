@@ -15,7 +15,6 @@ const BEYOND_REFERENCE: &[&str] = &[
     "__framescript_meta",
     "AssistByName",
     "ChannelModerate",
-    "FollowByName",
     "PlayerHasSpells",
     "TargetByName",
     "ToggleMouseMove",

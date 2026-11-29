@@ -7,10 +7,10 @@ use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 
 use super::{
     auction, backdrop, bind_confirm, calendar, camera_view, char_stats, chat_window, colorselect,
-    container, cursor, death, duel, follow, guild, inspect, lfg, macros, mirror_timer,
-    parse_unit_token, party, petition, pvp, quest, quest_log, session, simplehtml, skills, slider,
-    social, stable, trade, unit_menu, weapon_enchant, FontObject, MusicRequest, RegionData,
-    ScriptValue, SoundRequest, UnitState, UnitTokenParse,
+    container, cursor, death, duel, guild, inspect, lfg, macros, mirror_timer, parse_unit_token,
+    party, petition, pvp, quest, quest_log, session, simplehtml, skills, slider, social, stable,
+    trade, unit_menu, weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue,
+    SoundRequest, UnitState, UnitTokenParse,
 };
 
 // ── The Rust-side model ──
@@ -445,8 +445,6 @@ pub(crate) struct Model {
     pub(crate) duel_requests: Vec<duel::DuelRequest>,
     /// The three mirror-timer records (`0xbd0b80`); `None` is an empty one.
     pub(crate) mirror_timers: [Option<mirror_timer::MirrorTimer>; 3],
-    /// `FollowUnit` and follow-by-name calls; Lua sees following only as `AUTOFOLLOW_*` events.
-    pub(crate) follow_requests: Vec<follow::FollowRequest>,
     /// `SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView` and `FlipCameraYaw` calls;
     /// `cameraView` is visible to Lua while the 24 view-data CVars are hidden (`0x40`).
     pub(crate) camera_view_requests: Vec<camera_view::CameraViewRequest>,
@@ -1682,7 +1680,6 @@ impl Model {
             default_language: None,
             duel_requests: Vec::new(),
             mirror_timers: Default::default(),
-            follow_requests: Vec::new(),
             camera_view_requests: Vec::new(),
             session_requests: Vec::new(),
             glue: Default::default(),

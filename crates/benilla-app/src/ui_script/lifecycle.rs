@@ -915,6 +915,10 @@ fn close_ui_session(world: &mut World) {
     let identity = world
         .get_resource::<AddOnIdentity>()
         .and_then(|id| id.0.clone());
+    // The shutdown's follow cancel on the active player (`0x528fdf`), ahead of the world leave.
+    if !ui_never_loaded {
+        crate::ui_follow::cancel_at_shutdown(world);
+    }
     // Spent at the root: of this edge and the worldport's, the first to a departure owns it.
     let leaving_world = run_leave_world_sweep(world);
     if !ui_never_loaded {
