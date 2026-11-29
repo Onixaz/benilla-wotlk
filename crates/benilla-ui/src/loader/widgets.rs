@@ -38,8 +38,6 @@ impl Loader<'_> {
                     (file.to_string(), layer.clone()),
                     dbg,
                 );
-                // A `<Color>` beside `file=` is discarded, as on any texture; `<BarColor>` is the
-                // bar's tint.
             } else if let Some(c) = color {
                 self.call(
                     wrapper,
@@ -47,6 +45,16 @@ impl Loader<'_> {
                     (c[0], c[1], c[2], c[3]),
                     dbg,
                 );
+            }
+            // The bar texture is an ordinary texture element (`0x815f40`): its `<Color>` tints a
+            // loaded file and its `alpha=` applies, file or not; a `<BarColor>`, read later,
+            // replaces the tint.
+            if let Ok(Some(region)) =
+                wrapper.call_method::<Option<Table>>("GetStatusBarTexture", ())
+            {
+                if let Ok(rh) = crate::script::region::region_handle_of(self.lua(), &region) {
+                    self.apply_texture_tint_and_alpha(bar, rh);
+                }
             }
         }
         for bc in children_named(el, "BarColor") {

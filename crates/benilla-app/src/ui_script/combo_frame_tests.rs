@@ -108,6 +108,35 @@ fn combo_frame_follows_the_point_count() {
     assert!(!shown(&mut s), "zero points ⇒ hidden again");
 }
 
+/// The shine is `ComboPoint` tinted `<Color r=1 g=1 b=1 a=0/>` (`0x485f40`), invisible until its
+/// fade raises the tint's alpha through `SetAlpha` (`0x48c3e0`), then gone again.
+#[test]
+fn a_new_point_flashes_its_tinted_shine() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = load_combo_frame();
+    let tint = |s: &mut UiScript| -> (f32, f32, f32, f32) {
+        s.eval("return ComboPoint1Shine:GetVertexColor()").unwrap()
+    };
+    assert_eq!(tint(&mut s), (1.0, 1.0, 1.0, 0.0), "white, invisible");
+    play_as(&mut s, 4, Some(MOB_A));
+    bank(&mut s, 1, MOB_A);
+    let peak: f32 = s
+        .eval(
+            r#"
+            local d, peak = CreateFrame('Frame'), 0
+            for i = 1, 40 do
+                UIFrameFade_OnUpdate(d, 0.05)
+                peak = math.max(peak, select(4, ComboPoint1Shine:GetVertexColor()))
+            end
+            return peak
+        "#,
+        )
+        .unwrap();
+    // Sampled every 0.05 s, the peak lands just past the turn from the fade-in to the fade-out.
+    assert!(peak > 0.5, "the shine flashed, peak alpha {peak}");
+    assert_eq!(tint(&mut s), (1.0, 1.0, 1.0, 0.0), "and faded back out");
+}
+
 /// An event for another unit repaints nothing (`ComboFrame.lua:13`).
 #[test]
 fn another_units_event_is_ignored() {

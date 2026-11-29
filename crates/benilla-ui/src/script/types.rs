@@ -402,12 +402,12 @@ impl Gradient {
 pub(crate) struct RegionData {
     /// `Show`/`Hide` and XML `hidden=`: a hidden region emits no quad, whatever its owner's state.
     pub(crate) hidden: bool,
-    /// `SetAlpha`, XML `alpha=`; `None` is 1. Drawn times the owner frame's alpha, one hop only:
-    /// frame `SetAlpha` cascades to child frames and only invalidates regions.
+    /// A non-Texture region's `SetAlpha`, XML `alpha=`; `None` is 1. Drawn times the owner frame's
+    /// alpha, one hop only: frame `SetAlpha` cascades to child frames and only invalidates regions.
+    /// A Texture keeps its alpha in [`Self::vertex_color`] instead (`0x48c3e0`, `0x48c4c0`).
     ///
-    /// Deviation: kept apart from [`Self::vertex_color`], which the reference's `Texture:SetAlpha`
-    /// rewrites, because the drawn product differs only on a region that sets both, which no stock
-    /// code does, and a FontString's `SetAlpha` then keeps its font colour.
+    /// Deviation: a FontString's is kept apart from its colour too, though the reference's
+    /// `SetAlpha` (`0x48d030`) rewrites the colour's alpha, so that it keeps its font object's colour.
     pub(crate) alpha: Option<f32>,
     /// A texture path (`SetTexture("Interface\\...")`).
     pub(crate) texture: Option<String>,

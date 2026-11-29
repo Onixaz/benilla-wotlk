@@ -266,15 +266,11 @@ fn active(model: &Model, owner: Owner, alpha_only: bool) -> bool {
     })
 }
 
-/// The owner's alpha byte: a frame's own alpha, a region's.
+/// The owner's alpha byte: a frame's own alpha, a region's (a Texture's vertex alpha, `0x483460`).
 fn alpha_byte(model: &Model, owner: Owner) -> u8 {
     let a = match owner {
         Owner::Frame(h) => model.arena.frame(h).map_or(1.0, |f| f.alpha),
-        Owner::Region(r) => model
-            .region_data
-            .get(&r)
-            .and_then(|d| d.alpha)
-            .unwrap_or(1.0),
+        Owner::Region(r) => crate::script::region::paint::region_alpha(model, r),
     };
     (a.clamp(0.0, 1.0) * 255.0) as u8
 }
@@ -286,7 +282,7 @@ fn set_alpha_byte(model: &mut Model, owner: Owner, byte: u8) {
     let a = f32::from(byte) / 255.0;
     match owner {
         Owner::Frame(h) => model.arena.set_alpha(h, a),
-        Owner::Region(r) => model.region_data.entry(r).or_default().alpha = Some(a),
+        Owner::Region(r) => crate::script::region::paint::write_region_alpha(model, r, a),
     }
 }
 
