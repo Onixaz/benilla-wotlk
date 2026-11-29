@@ -14,18 +14,20 @@ fn the_stock_interface_loads_without_a_raise() {
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (_s, failures) = super::layer_tests::production_load_seeded(
+    let (s, failures) = super::layer_tests::production_load_seeded(
         "stock-census",
         true,
         "",
         |_| {},
         |s| {
-            // The character-select record `UnitRace("player")` reads, set before the UI loads.
+            // The character-select record `UnitRace("player")` and `UnitFactionGroup("player")`
+            // (`0x60d0a0`) read, set before the UI loads.
             s.set_player_record(benilla_ui::script::PlayerRecord {
                 name: "Probesix".into(),
                 race: Some(("Human".into(), "Human".into())),
                 class: Some(("Warrior".into(), "WARRIOR".into())),
                 sex: 2,
+                faction_group: Some(("Alliance".into(), "Alliance".into())),
             });
             // The display's mode list, which the app pushes before the load; `UpdateMenuBarTop`
             // divides the current one's sides.
@@ -54,6 +56,15 @@ fn the_stock_interface_loads_without_a_raise() {
         .filter(|f| !UNPORTED.iter().any(|(at, _)| f.contains(at)))
         .collect();
     assert!(unported.is_empty(), "stock load raised: {unported:#?}");
+    // `PVPMicroButton`'s `OnLoad` (`MainMenuBarMicroButtons.xml`) sets its faction icon once from
+    // `UnitFactionGroup("player")` (`0x60d0a0`); it never runs again (#1402).
+    assert_eq!(
+        s.eval::<Option<String>>("return PVPMicroButtonTexture:GetTexture()")
+            .unwrap()
+            .as_deref(),
+        Some(r"Interface\TargetingFrame\UI-PVP-Alliance"),
+        "PVPMicroButton OnLoad must see UnitFactionGroup(\"player\") from the player record"
+    );
     for (at, issue) in UNPORTED {
         assert!(
             failures.iter().any(|f| f.contains(at)),

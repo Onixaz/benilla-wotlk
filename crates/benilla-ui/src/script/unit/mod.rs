@@ -28,10 +28,10 @@ pub enum SelectionRequest {
 
 /// The reference's local player record: a copy of the chosen `SMSG_CHAR_ENUM` row, written once at
 /// the Enter World commit before FrameXML loads, and never cleared. `UnitName`, `UnitRace`,
-/// `UnitClass` and `UnitSex` answer `"player"`, matched whole in any case, from it and never from
-/// the descriptor, so they answer before the player object exists. `UnitLevel` reads the
-/// descriptor: the record's level accessor has no caller. Race and class are held resolved, as this
-/// crate has no DBC.
+/// `UnitClass`, `UnitClassBase`, `UnitSex` and `UnitFactionGroup` (`0x60d0a0` → `0x6b1070`) answer
+/// `"player"`, matched whole in any case, from it and never from the descriptor, so they answer
+/// before the player object exists. Race, class and faction group are held resolved, as this crate
+/// has no DBC.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerRecord {
     /// `+0x08`, the name; empty is the unset record, whose `UnitName("player")` is nil.
@@ -44,6 +44,10 @@ pub struct PlayerRecord {
     /// `+0x102` on `UnitSex`'s scale (2 male, 3 female), not the wire's 0/1. The unset 0 answers 2,
     /// as the reference's all-zero record does: `UnitSex` indexes `{2,3,1,6}` with no bounds check.
     pub sex: u8,
+    /// `+0x100` through `ChrRaces` → `FactionTemplate` → `FactionGroup` (`0x60d0a0`), as
+    /// `UnitFactionGroup`'s (English `InternalName`, localized `Name0`) pair; `None` is race 0 or
+    /// a race with no side, which answers `nil, nil`.
+    pub faction_group: Option<(String, String)>,
 }
 
 /// One unit's snapshot, pushed by the app each frame under a token, or under a guid for a unit a
@@ -356,6 +360,15 @@ impl super::UiScript {
                         }
                         if s.sex != 0 {
                             rec.sex = s.sex;
+                        }
+                        if let Some(english) = s.faction_group.as_ref() {
+                            let localized = s
+                                .faction_group_localized
+                                .as_deref()
+                                .filter(|l| !l.is_empty())
+                                .unwrap_or(english.as_str())
+                                .to_string();
+                            rec.faction_group = Some((english.clone(), localized));
                         }
                     }
                     model.units_by_lower.insert(token.to_ascii_lowercase(), s);

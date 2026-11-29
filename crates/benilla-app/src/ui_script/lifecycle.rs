@@ -580,12 +580,13 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
         script.set_cvar_read_only(name, true);
     }
     // The player too, before the addon walk. The record first: the reference's
-    // `UnitName`/`UnitRace`/`UnitClass`/`UnitSex` read only a copy of the char-enum row made at the
-    // Enter World commit and never cleared, and each rebuilt VM is told once. The snapshot stands
-    // in for the descriptor until that streams in.
+    // `UnitName`/`UnitRace`/`UnitClass`/`UnitClassBase`/`UnitSex`/`UnitFactionGroup` (`0x60d0a0`)
+    // read only a copy of the char-enum row made at the Enter World commit and never cleared, and
+    // each rebuilt VM is told once. The snapshot stands in for the descriptor until that streams in.
+    let factions = world.get_resource::<crate::target::Factions>();
     if let Some(record) = world
         .get_resource::<crate::char_select::Roster>()
-        .and_then(record_from_roster)
+        .and_then(|r| record_from_roster(r, factions))
     {
         script.set_player_record(record);
     }
@@ -704,29 +705,31 @@ fn roster_sex(gender: u8) -> u8 {
 }
 
 /// The local player record the UI loads under: our copy of the char-enum row the reference copies
-/// at the Enter World commit (layout on [`benilla_ui::script::PlayerRecord`]). Race and class go
-/// through the same lookups as [`seat_from_roster`]; the reference resolves them through
-/// `ChrRaces`/`ChrClasses` at call time, the same answer. No level: the reference's record has one
-/// at `+0x108`, but its accessor has no caller, so `UnitLevel("player")` reads the descriptor.
+/// at the Enter World commit (layout on [`benilla_ui::script::PlayerRecord`]). Race, class and
+/// faction group (`0x60d0a0` → `0x6b1070`) go through the same lookups as [`seat_from_roster`];
+/// the reference resolves them through `ChrRaces`/`ChrClasses`/`FactionTemplate`/`FactionGroup` at
+/// call time, the same answer.
 pub(crate) fn record_from_roster(
     roster: &crate::char_select::Roster,
+    factions: Option<&crate::target::Factions>,
 ) -> Option<benilla_ui::script::PlayerRecord> {
     let row = roster.pending_row()?;
     let race = crate::ui_unit::race_names_of(row.race, Some(row.gender));
     let class = crate::ui_unit::class_names_of(row.class, Some(row.gender));
+    let faction_group = crate::ui_unit::race_faction_group_pair(row.race, factions);
     Some(benilla_ui::script::PlayerRecord {
         name: row.name.clone(),
         race: race.map(|(n, f)| (n.to_string(), f.to_string())),
         class: class.map(|(n, f)| (n.to_string(), f.to_string())),
         sex: roster_sex(row.gender),
+        faction_group,
     })
 }
 
 /// The `"player"` snapshot the UI loads under, from the roster row of the pick in flight, until
 /// the self descriptor streams in; `None` with no pick (a capture, a scenario, a test world).
-/// [`record_from_roster`] answers name, race, class and sex; this carries what else addon file
-/// scope reads, the faction group chief among it. Health and power stay zero, the descriptor's
-/// to say.
+/// [`record_from_roster`] answers name, race, class, sex and faction group; health and power stay
+/// zero, the descriptor's to say.
 pub(crate) fn seat_from_roster(
     roster: &crate::char_select::Roster,
 ) -> Option<benilla_ui::script::UnitState> {
@@ -739,10 +742,6 @@ pub(crate) fn seat_from_roster(
         // resolver reads the GUID from the object, and the fallback bails on the zero GUID to
         // `lua_pushnil`. `UnitLevel` answers the number 0; the two misses differ.
         exists: false,
-        // The char-enum row's guid is the one the live resolver answers for `"player"` once our
-        // create has applied, which here precedes the addon walk (#1444); a zero guid fails that
-        // match and the getters read nil at file scope and in `ADDON_LOADED`.
-        guid: row.guid,
         name: Some(row.name.clone()),
         race: race.map(|(n, _)| n.to_string()),
         race_file: race.map(|(_, f)| f.to_string()),

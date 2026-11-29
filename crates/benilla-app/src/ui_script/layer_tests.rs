@@ -81,6 +81,7 @@ pub(super) fn production_load_seeded(
         race: Some(("Human".into(), "Human".into())),
         class: Some(("Warrior".into(), "WARRIOR".into())),
         sex: 2,
+        faction_group: Some(("Alliance".into(), "Alliance".into())),
     });
     s.set_unit(
         "player",
