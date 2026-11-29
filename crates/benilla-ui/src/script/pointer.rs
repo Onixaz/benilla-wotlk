@@ -141,6 +141,18 @@ impl UiScript {
             .is_some_and(|h| is_world_handle(&model, *h))
     }
 
+    /// Whether a frame id names a Minimap, the one class whose track update (`0x57c720`) reads the
+    /// blips under the pointer once the hover walk lands on it (`0x4946d5`).
+    pub fn is_minimap_frame(&self, id: u32) -> bool {
+        let model = self.model_ref();
+        model.id_to_frame.get(&id).is_some_and(|h| {
+            model
+                .arena
+                .frame(*h)
+                .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
+        })
+    }
+
     /// The handle of the frame that captures `(x, y)`, for a caller that checks it against a
     /// handle set taken earlier (an anonymous frame has no name). Needs [`Self::resolve`] first.
     pub fn hit_test_frame(&self, x: f32, y: f32) -> Option<FrameHandle> {

@@ -486,7 +486,7 @@ fn emit_minimap(
         self_store,
         (names, go_templates, locks, factions, reputations),
         poi_marker,
-        (pois, world_states),
+        (pois, world_states, ui_hover),
         script,
         (vehicle_units, vehicle_tables, self_seat, mut vehicle_scratch),
     ) = blip_inputs;
@@ -786,10 +786,15 @@ fn emit_minimap(
             );
         }
         let win = window.iter().next();
-        // The OS pointer, else `WOW_HOVER_PROBE`'s aim, the pointer the UI mouse feed reads too.
+        // The OS pointer, else `WOW_HOVER_PROBE`'s aim, the pointer the UI mouse feed reads too;
+        // only while the hover walk landed on a Minimap, as its track update runs (`0x4946d5`).
+        let over_minimap = ui_hover
+            .0
+            .is_some_and(|id| script.as_ref().is_some_and(|s| s.is_minimap_frame(id)));
         let cursor = win
             .and_then(|w| w.cursor_position())
-            .or_else(crate::target::hover_probe_point);
+            .or_else(crate::target::hover_probe_point)
+            .filter(|_| over_minimap);
         // The pan origin snapped to a half-logical-pixel grid: every blip offset and rim bearing
         // derives from `wx`/`wy`, so the layer steps together instead of rewriting the batch mesh
         // every frame while walking. Blip world positions stay exact.
@@ -1271,11 +1276,13 @@ impl Plugin for MinimapPlugin {
                         .before(crate::ui_script::UiPress)
                         .before(crate::ui_party::ready_check_timer)
                         .before(crate::ui_unit::EnterWorldFeed),
-                    // After the feed phase's raise step, so a world-hover fade queued in UnitFeed
-                    // has landed before its show; ahead of the frame's unique signals.
+                    // The track update after the pointer feed's hover walk (the arbiter follows
+                    // it) and before the feed phase's world-hover fade (`0x4946d5` before
+                    // `0x494704`).
                     blips::drive_blip_tooltip
-                        .in_set(crate::ui_script::UiSignals)
-                        .before(crate::ui_script::live::flush_unique_signals),
+                        .in_set(crate::ui_script::UiPress)
+                        .after(crate::ui_script::PointerArbiter)
+                        .before(crate::bindings::BindingSet),
                 ),
             );
     }

@@ -603,6 +603,33 @@ fn ping_location_on_an_anchor_sized_minimap_takes_the_laid_out_span() {
     });
 }
 
+/// The hover walk lands on a Minimap (`0x4946d5`) only where no mouse-enabled child sits above it,
+/// and only a Minimap's landing runs its track update (`0x57c720`).
+#[test]
+fn the_hover_walk_names_a_minimap_and_not_its_button() {
+    let mut s = script();
+    s.run(
+        r#"
+        m = CreateFrame("Minimap", "Minimap")
+        m:SetWidth(140); m:SetHeight(140)
+        m:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+        b = CreateFrame("Button", "MinimapZoomIn", m)
+        b:SetWidth(20); b:SetHeight(20)
+        b:SetPoint("BOTTOMLEFT", m, "BOTTOMLEFT", 0, 0)
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    let over_map = s
+        .mouse_move(70.0, 70.0)
+        .expect("the minimap takes the mouse");
+    assert!(s.is_minimap_frame(over_map));
+    let over_button = s
+        .mouse_move(10.0, 10.0)
+        .expect("the button takes the mouse");
+    assert!(!s.is_minimap_frame(over_button));
+}
+
 /// The host-side alpha read for a frame the app draws itself, such as the stock `MiniMapPing`.
 #[test]
 fn frame_effective_alpha_reads_the_shown_frames_alpha() {
