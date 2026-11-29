@@ -110,11 +110,14 @@ impl Loader<'_> {
         if region.attr_bool("hidden") {
             crate::script::region::set_region_hidden(self.lua, rh, true);
         }
-        if let Some(a) = region
-            .attr("alpha")
-            .and_then(|v| v.trim().parse::<f32>().ok())
-        {
-            crate::script::region::paint::set_region_alpha_direct(&mut self.model(), rh, a);
+        // A texture's `alpha=` is read after its file and colour (`0x485f40`), in the tail below.
+        if !is_texture {
+            if let Some(a) = region
+                .attr("alpha")
+                .and_then(|v| v.trim().parse::<f32>().ok())
+            {
+                crate::script::region::paint::set_region_alpha_direct(&mut self.model(), rh, a);
+            }
         }
         self.apply_region_layout_handle(region, region_wrapper, rh, parent_name, dbg);
         if !is_texture {
@@ -327,6 +330,9 @@ impl Loader<'_> {
     /// or colour-select texture: its own wrap stands whenever its file loaded.
     pub(super) fn apply_slot_texture_wrap(&mut self, el: &Element, region: &Table, dbg: &str) {
         self.apply_texture_non_blocking(el, region, dbg);
+        if let Ok(rh) = crate::script::region::region_handle_of(self.lua, region) {
+            self.apply_texture_tint_and_alpha(el, rh);
+        }
         let Some(file) = el.attr("file") else {
             return;
         };
@@ -338,6 +344,40 @@ impl Loader<'_> {
             self.report
                 .errors
                 .push(format!("{dbg}: region texture wrap: {e}"));
+        }
+    }
+
+    /// A texture element's load tail (`0x485f40`): a non-zero `<Color>` beside a `file=` that
+    /// loaded is `SetVertexColor`, a tint on the art; then `alpha=` writes that colour's alpha.
+    pub(super) fn apply_texture_tint_and_alpha(
+        &mut self,
+        el: &Element,
+        rh: crate::widget::RegionHandle,
+    ) {
+        if let Some(file) = el.attr("file") {
+            let loaded = self
+                .model()
+                .region_data
+                .get(&rh)
+                .is_some_and(|d| d.texture.as_deref() == Some(file));
+            // The colour is tested packed: one whose four bytes are all 0 tints nothing.
+            let tint = children_named(el, "Color")
+                .next()
+                .map(color_of)
+                .filter(|c| c.iter().any(|&v| (v.clamp(0.0, 1.0) * 255.0) as u8 != 0));
+            if let (true, Some(c)) = (loaded, tint) {
+                crate::script::region::paint::set_region_vertex_color_direct(
+                    &mut self.model(),
+                    rh,
+                    c[0],
+                    c[1],
+                    c[2],
+                    c[3],
+                );
+            }
+        }
+        if let Some(a) = el.attr("alpha").and_then(|v| v.trim().parse::<f32>().ok()) {
+            crate::script::region::paint::set_region_alpha_direct(&mut self.model(), rh, a);
         }
     }
 
@@ -408,8 +448,6 @@ impl Loader<'_> {
                 );
             }
             if let Some(file) = region.attr("file") {
-                // A `<Color>` beside `file=` is discarded, not a tint: the reference applies it in
-                // its child loop, then the file, read after, overwrites the same slot.
                 let wrap = xml_texture_wrap(region);
                 crate::script::region::paint::set_texture_file_direct(self.lua, rh, file, wrap);
             } else if let Some(c) = color {
@@ -417,8 +455,7 @@ impl Loader<'_> {
                 // with `SetVertexColor` rather than being replaced by it.
                 crate::script::region::paint::set_texture_color_direct(&mut self.model(), rh, c);
             }
-            // `<Gradient>` writes the vertex colours (`+0xb8`), which `file=` leaves alone, so
-            // unlike `<Color>` it tints the art. MinColor is the first stop and MaxColor the
+            // `<Gradient>` writes the vertex colours (`+0xb8`), so it tints the art. MinColor is the first stop and MaxColor the
             // second; the reference's stop-to-vertex order is untraced.
             if let Some(g) = children_named(region, "Gradient").next() {
                 let stop = |tag: &str| children_named(g, tag).next().map(color_of);
@@ -446,6 +483,7 @@ impl Loader<'_> {
             if let Some(mode) = region.attr("alphaMode") {
                 crate::script::region::paint::set_blend_mode_direct(&mut self.model(), rh, mode);
             }
+            self.apply_texture_tint_and_alpha(region, rh);
         } else {
             if let Some(text) = region.attr("text") {
                 // A global-string key, not a literal.

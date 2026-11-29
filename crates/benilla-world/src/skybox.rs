@@ -165,6 +165,12 @@ struct SkyModel {
     speed: f64,
     /// The sync's last minute of day, 0 at creation (`0x7ecf20`).
     last_minutes: u32,
+    /// GPU skin palette `(slot, base)` allocated in [`crate::rig_palette::RigPalettes`] when the
+    /// sky has moving bones, so skinned sky batches animate on the GPU (`WOW_RIG_SKIN`) without
+    /// mutating mesh assets.
+    rig_slot: Option<(u16, u32)>,
+    /// Reusable scratch buffer for Bevy-space bone rows uploaded to `RigPalettes`.
+    bone_rows: Vec<[[f32; 4]; 3]>,
     parts: Vec<Entity>,
 }
 
@@ -190,6 +196,22 @@ impl SkyModels {
     }
 }
 
+/// GPU `MatAnimTable` slot indices for one skybox batch (`0` = static / unused).
+#[derive(Default, Clone, Copy)]
+struct SkyAnimSlots {
+    uv0_t: u16,
+    uv0_aff: u16,
+    uv1_t: u16,
+    uv1_aff: u16,
+    rgb: u16,
+}
+
+impl SkyAnimSlots {
+    fn as_tuple(self) -> (u16, u16, u16, u16, u16) {
+        (self.uv0_t, self.uv0_aff, self.uv1_t, self.uv1_aff, self.rgb)
+    }
+}
+
 /// One batch of a built sky model.
 #[derive(Component)]
 struct SkyboxPart {
@@ -197,21 +219,16 @@ struct SkyboxPart {
     sub: Arc<RenderSubmesh>,
     /// The authored batch order + 1; the rung is added at material build.
     order: u16,
-    mesh: Handle<Mesh>,
     texture: Option<Handle<Image>>,
     texture2: Option<Handle<Image>>,
     /// The batch's combiner with stage 1's transform taken out: this lane writes stage 1's
-    /// coordinates itself, so the material must not fold a seed in again.
+    /// coordinates through [`crate::mat_anim_table::MatAnimTable`], so the material must not fold
+    /// a seed in again.
     combiner: Option<benilla_formats::Combiner>,
     /// The material pair per rung, built on first draw there.
     mats: [Option<SkyboxBatch>; SKY_RUNGS],
-    /// Whether any vertex rides a bone that moves.
-    skinned: bool,
-    /// Last uploaded animated attributes, so static plateaus skip `Assets<Mesh>::get_mut` and
-    /// avoid redundant GPU mesh re-uploads.
-    last_uv0: Option<([f32; 2], [f32; 4], [f32; 2])>,
-    last_uv1: Option<([f32; 2], [f32; 4], [f32; 2])>,
-    last_rgb: Option<[f32; 3]>,
+    /// `MatAnimTable` slots driving UV0, UV1 and RGB tint on the GPU.
+    anim_slots: SkyAnimSlots,
 }
 
 /// [`CameraSkybox`] is settled after this set; the dome's gate runs after it, so the two backdrops
@@ -343,6 +360,8 @@ fn build_skyboxes(
     world_assets: Option<ResMut<WorldAssets>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
+    mut rig_palettes: Option<ResMut<crate::rig_palette::RigPalettes>>,
+    mut mat_anim: Option<ResMut<crate::mat_anim_table::MatAnimTable>>,
 ) {
     let Some(mut world_assets) = world_assets else {
         return; // assetless run: the gradient dome stays the backdrop
@@ -367,11 +386,29 @@ fn build_skyboxes(
             }
         };
         let moving = rig.moving_bones();
+        let any_skinned = !rig.is_static()
+            && rig.bone_count() > 0
+            && subs.iter().any(|sub| {
+                sub.joints.iter().zip(&sub.weights).any(|(j, w)| {
+                    (0..4).any(|k| {
+                        w[k] > 0.0 && moving.get(usize::from(j[k])).copied().unwrap_or(false)
+                    })
+                })
+            });
+        // Allocate one extra identity bone at index `rig.bone_count()` for unweighted or
+        // out-of-range joint influences, matching `benilla_formats::skin_point`.
+        let rig_slot = if any_skinned {
+            rig_palettes.as_deref_mut().and_then(|p| {
+                let bones = u32::try_from(rig.bone_count() + 1).ok()?;
+                p.alloc_with_riders(bones, 0)
+            })
+        } else {
+            None
+        };
         let ranks = sky_draw_ranks(&subs);
         let mut parts = Vec::with_capacity(subs.len());
         for (i, sub) in subs.into_iter().enumerate() {
             let sub = Arc::new(sub);
-            let mesh = meshes.add(sky_mesh(&sub));
             // The batch's authored address mode: Caverns of Time's belts wrap their UVs.
             let texture = sub
                 .texture
@@ -385,39 +422,75 @@ fn build_skyboxes(
                 .as_ref()
                 .and_then(|c| c.texture2.as_deref().map(|t| (t, c.wrap2)))
                 .and_then(|(t, wrap)| world_assets.texture(t, wrap, &mut images));
-            let skinned = sub.joints.iter().zip(&sub.weights).any(|(j, w)| {
-                (0..4)
-                    .any(|k| w[k] > 0.0 && moving.get(usize::from(j[k])).copied().unwrap_or(false))
-            });
+            let skinned = rig_slot.is_some()
+                && sub.joints.iter().zip(&sub.weights).any(|(j, w)| {
+                    (0..4).any(|k| {
+                        w[k] > 0.0 && moving.get(usize::from(j[k])).copied().unwrap_or(false)
+                    })
+                });
+            let has_uv0_t = !sub.env_map && (sub.uv_seq.is_some() || sub.uv_anim.is_some());
+            let has_uv0_aff =
+                !sub.env_map && (sub.uv_rot_seq.is_some() || sub.uv_scale_seq.is_some());
+            let uv1_meta = combiner
+                .is_some()
+                .then(|| sub.combiner.as_ref()?.uv1.as_ref())
+                .flatten();
+            let has_uv1_t = uv1_meta.is_some_and(|u| u.seq.is_some() || u.anim.is_some());
+            let has_uv1_aff =
+                uv1_meta.is_some_and(|u| u.rot_seq.is_some() || u.scale_seq.is_some());
+            let has_rgb = sub.rgb_seq.is_some() || sub.rgb_anim.is_some();
+            let mut anim_slots = SkyAnimSlots::default();
+            if let Some(table) = mat_anim.as_deref_mut() {
+                if has_uv0_t {
+                    anim_slots.uv0_t = table.alloc().unwrap_or(0);
+                }
+                if has_uv0_aff {
+                    anim_slots.uv0_aff = table.alloc().unwrap_or(0);
+                }
+                if has_uv1_t {
+                    anim_slots.uv1_t = table.alloc().unwrap_or(0);
+                }
+                if has_uv1_aff {
+                    anim_slots.uv1_aff = table.alloc().unwrap_or(0);
+                }
+                if has_rgb {
+                    anim_slots.rgb = table.alloc().unwrap_or(0);
+                }
+            }
+            let skinned_bones = skinned.then(|| rig.bone_count());
+            let mesh = meshes.add(sky_mesh(&sub, skinned_bones, anim_slots.rgb != 0));
+            let part_rig_slot = if skinned {
+                rig_slot.map_or(0, |(s, _)| s)
+            } else {
+                0
+            };
             let part = commands
                 .spawn((
-                    Mesh3d(mesh.clone()),
+                    Mesh3d(mesh),
                     Transform::default(),
                     Visibility::Hidden, // `animate_skyboxes` turns on exactly the drawn ones
-                    // The bones move the vertices on the CPU, which the bind-pose AABB does not
+                    // The bones move the vertices on the GPU, which the bind-pose AABB does not
                     // follow; a sky surrounds the eye, so there is nothing to cull.
                     bevy::camera::visibility::NoFrustumCulling,
-                    // The batch alpha (bits 0..=5), written only by `animate_skyboxes`.
-                    MeshTag(crate::mesh_tag::spawn_tag(0, 1.0)),
+                    // Rig slot (bits 19..=29) + batch alpha (bits 0..=5), alpha updated by
+                    // `animate_skyboxes`.
+                    MeshTag(crate::mesh_tag::spawn_tag(part_rig_slot, 1.0)),
                     SkyboxPart {
                         path: path.to_owned(),
                         sub,
                         // The batch's place in the reference's transparent order, + 1.
                         order: ranks[i],
-                        mesh,
                         texture,
                         texture2,
                         combiner,
                         mats: Default::default(),
-                        skinned,
-                        last_uv0: None,
-                        last_uv1: None,
-                        last_rgb: None,
+                        anim_slots,
                     },
                 ))
                 .id();
             parts.push(part);
         }
+        let bone_rows_cap = rig_slot.map_or(0, |_| rig.bone_count() + 1);
         models.0.insert(
             path.to_owned(),
             Some(SkyModel {
@@ -428,6 +501,8 @@ fn build_skyboxes(
                 base_at: scene.now,
                 speed: 1.0,
                 last_minutes: 0,
+                rig_slot,
+                bone_rows: Vec::with_capacity(bone_rows_cap),
                 parts,
             }),
         );
@@ -488,14 +563,15 @@ fn sky_draw_ranks(subs: &[RenderSubmesh]) -> Vec<u16> {
     ranks
 }
 
-/// A batch's mesh in the sky's one layout: position, normal, both UV sets and colour, so every sky
-/// batch shares one vertex layout (a pipeline key) whatever it authors. The second set copies the
-/// first where the batch has none, and the colour is the static M2Color tint, else white.
-fn sky_mesh(sub: &RenderSubmesh) -> Mesh {
+/// A batch's mesh in the sky's layout: position, normal, both UV sets and colour, plus our
+/// palette-skinning joint attributes (`WOW_RIG_SKIN`) when `skinned_bone_count` is `Some`.
+/// The second UV set copies the first where the batch has none; colour is white when animated
+/// via `MatAnimTable`, else the static M2Color tint (or white).
+fn sky_mesh(sub: &RenderSubmesh, skinned_bone_count: Option<usize>, animated_rgb: bool) -> Mesh {
     let n = sub.positions.len();
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
@@ -516,19 +592,81 @@ fn sky_mesh(sub: &RenderSubmesh) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, sub.uvs.clone());
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, second_uvs(sub));
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, static_colors(sub));
+    let colors = if animated_rgb {
+        vec![[1.0; 4]; n]
+    } else {
+        static_colors(sub)
+    };
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    if let Some(bone_count) = skinned_bone_count {
+        let id_bone = u16::try_from(bone_count).unwrap_or(0);
+        let mut joints = Vec::with_capacity(n);
+        let mut weights = Vec::with_capacity(n);
+        for i in 0..n {
+            let raw_j = sub.joints.get(i).copied().unwrap_or([0; 4]);
+            let raw_w = sub.weights.get(i).copied().unwrap_or([0.0; 4]);
+            let mut total = 0.0f32;
+            let mut j = [id_bone; 4];
+            let mut w = [0.0f32; 4];
+            for k in 0..4 {
+                if raw_w[k] > 0.0 {
+                    j[k] = if usize::from(raw_j[k]) < bone_count {
+                        raw_j[k]
+                    } else {
+                        id_bone
+                    };
+                    w[k] = raw_w[k];
+                    total += raw_w[k];
+                }
+            }
+            if total <= 0.0 {
+                joints.push([id_bone; 4]);
+                weights.push([1.0, 0.0, 0.0, 0.0]);
+            } else {
+                let inv = 1.0 / total;
+                joints.push(j);
+                weights.push([w[0] * inv, w[1] * inv, w[2] * inv, w[3] * inv]);
+            }
+        }
+        mesh.insert_attribute(
+            benilla_assets::ATTRIBUTE_WOW_JOINT_INDEX,
+            bevy::mesh::VertexAttributeValues::Uint16x4(joints),
+        );
+        mesh.insert_attribute(
+            benilla_assets::ATTRIBUTE_WOW_JOINT_WEIGHT,
+            bevy::mesh::VertexAttributeValues::Float32x4(weights),
+        );
+    }
     mesh.insert_indices(Indices::U32(sub.indices.clone()));
     mesh
 }
 
-/// A one-triangle mesh in the sky lane's layout, for the pipeline warm pass.
+/// A one-triangle mesh in the unskinned sky lane's layout, for the pipeline warm pass.
 pub fn warm_mesh() -> Mesh {
-    sky_mesh(&RenderSubmesh {
-        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
-        indices: vec![0, 1, 2],
-        ..RenderSubmesh::default()
-    })
+    sky_mesh(
+        &RenderSubmesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            ..RenderSubmesh::default()
+        },
+        None,
+        false,
+    )
+}
+
+/// A one-triangle mesh in the GPU-skinned sky lane's layout (`WOW_RIG_SKIN`), for `pipe_warm`.
+pub fn warm_skinned_mesh() -> Mesh {
+    sky_mesh(
+        &RenderSubmesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            ..RenderSubmesh::default()
+        },
+        Some(1),
+        false,
+    )
 }
 
 fn second_uvs(sub: &RenderSubmesh) -> Vec<[f32; 2]> {
@@ -579,8 +717,28 @@ fn resolve_skybox_weight(
     });
 }
 
+/// Identity bone rows in `RigPalettes` format (3 `vec4` rows of the affine).
+const IDENTITY_BONE_ROWS: [[f32; 4]; 3] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+/// Convert a WoW-space `BoneMatrix` (`p_wow' = L · p_wow + t`) into a Bevy-space rig-relative
+/// 3×4 affine row triplet matching `wow_to_bevy([x, y, z]) = [-y, z, -x]`.
+fn wow_bone_to_bevy_rows(m: &benilla_formats::BoneMatrix) -> [[f32; 4]; 3] {
+    let l = m.linear;
+    let t = m.translation;
+    [
+        [l[1][1], -l[1][2], l[1][0], -t[1]],
+        [-l[2][1], l[2][2], -l[2][0], t[2]],
+        [l[0][1], -l[0][2], l[0][0], -t[0]],
+    ]
+}
+
 /// The sky render's model half (`0x7f09b0`): advance the scene clock, sync, animate and show the
-/// drawn skies; the sole writer of these entities' visibility, material, tag and mesh.
+/// drawn skies; the sole writer of these entities' visibility, material, tag and GPU animation
+/// slots.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn animate_skyboxes(
     time: Res<Time>,
@@ -589,7 +747,8 @@ fn animate_skyboxes(
     want: Res<CameraSkybox>,
     mut scene: ResMut<SkyScene>,
     mut models: ResMut<SkyModels>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    mut rig_palettes: Option<ResMut<crate::rig_palette::RigPalettes>>,
+    mut mat_anim: Option<ResMut<crate::mat_anim_table::MatAnimTable>>,
     mut mats: M2BatchMaterials,
     mut parts: Query<(
         Entity,
@@ -625,31 +784,37 @@ fn animate_skyboxes(
     }
 
     // Each drawn part's rung and alpha: the slot weight is the model's fade alpha (`0x7f08c0`).
-    let mut drawn: HashMap<Entity, (usize, f32, f32, f64, Arc<Vec<benilla_formats::BoneMatrix>>)> =
-        HashMap::new();
+    // Skinned skies upload their bone pose once per model into `RigPalettes`.
+    let mut drawn: HashMap<Entity, (usize, f32, f32, f64)> = HashMap::new();
     if rendering {
         for (rung, slot) in want.draws() {
-            let Some(Some(model)) = models.0.get(&slot.path) else {
+            let Some(Some(model)) = models.0.get_mut(&slot.path) else {
                 continue;
             };
             let (band_t, gseq_now) = model.clocks(now);
-            let pose = Arc::new(if model.rig.is_static() {
-                Vec::new()
-            } else {
-                model.rig.pose(band_t, gseq_now)
-            });
+            if let (Some((rig_slot, rig_base)), Some(palettes)) =
+                (model.rig_slot, rig_palettes.as_deref_mut())
+            {
+                let pose = model.rig.pose(band_t, gseq_now);
+                model.bone_rows.clear();
+                model
+                    .bone_rows
+                    .extend(pose.iter().map(wow_bone_to_bevy_rows));
+                model.bone_rows.push(IDENTITY_BONE_ROWS);
+                palettes.write_raw_rows(rig_slot, rig_base, &model.bone_rows);
+            }
             for &e in &model.parts {
                 // A sky named in two slots draws once, in the earlier: the reference's one model
                 // draws in each, at the later one's state.
                 drawn
                     .entry(e)
-                    .or_insert((rung, slot.weight, band_t, gseq_now, pose.clone()));
+                    .or_insert((rung, slot.weight, band_t, gseq_now));
             }
         }
     }
 
     for (entity, mut part, mut vis, mat, mut tag) in &mut parts {
-        let Some((rung, weight, band_t, gseq_now, pose)) = drawn.get(&entity) else {
+        let Some((rung, weight, band_t, gseq_now)) = drawn.get(&entity) else {
             vis.set_if_neq(Visibility::Hidden);
             continue;
         };
@@ -674,6 +839,7 @@ fn animate_skyboxes(
                 part.texture.clone(),
                 part.combiner.as_ref().map(|c| (c, part.texture2.as_ref())),
                 order,
+                part.anim_slots.as_tuple(),
             );
             let Some(built) = built else {
                 continue; // the light buffer is not resident yet; retry next frame
@@ -705,7 +871,55 @@ fn animate_skyboxes(
             tag.0 = bits;
         }
         vis.set_if_neq(Visibility::Visible);
-        write_animated_attributes(&mut meshes, &mut part, &sample, pose);
+        if let Some(table) = mat_anim.as_deref_mut() {
+            write_sky_mat_anim(table, part.anim_slots, &sample);
+        }
+    }
+}
+
+/// Push this frame's UV0, UV1 and RGB tint samples into [`crate::mat_anim_table::MatAnimTable`].
+/// `MatAnimTable::set` is a no-op when a row is unchanged or its slot is `0`.
+fn write_sky_mat_anim(
+    table: &mut crate::mat_anim_table::MatAnimTable,
+    slots: SkyAnimSlots,
+    sample: &SkySample,
+) {
+    if slots.uv0_t != 0 || slots.uv0_aff != 0 {
+        let (t, aff) = match sample.uv0 {
+            Some((t, q, s)) => (
+                [t[0], t[1], 0.0, 0.0],
+                crate::mat_anim_table::affine_row(q, s),
+            ),
+            None => ([0.0; 4], [0.0; 4]),
+        };
+        if slots.uv0_t != 0 {
+            table.set(slots.uv0_t, t);
+        }
+        if slots.uv0_aff != 0 {
+            table.set(slots.uv0_aff, aff);
+        }
+    }
+    if slots.uv1_t != 0 || slots.uv1_aff != 0 {
+        let (t, aff) = match sample.uv1 {
+            Some((t, q, s)) => (
+                [t[0], t[1], 0.0, 0.0],
+                crate::mat_anim_table::affine_row(q, s),
+            ),
+            None => ([0.0; 4], [0.0; 4]),
+        };
+        if slots.uv1_t != 0 {
+            table.set(slots.uv1_t, t);
+        }
+        if slots.uv1_aff != 0 {
+            table.set(slots.uv1_aff, aff);
+        }
+    }
+    if slots.rgb != 0 {
+        let row = match sample.rgb {
+            Some([r, g, b]) => [r - 1.0, g - 1.0, b - 1.0, 0.0],
+            None => [0.0; 4],
+        };
+        table.set(slots.rgb, row);
     }
 }
 
@@ -786,110 +1000,13 @@ impl SkySample {
     }
 }
 
-/// Write what moves this frame into the part's mesh: skinned positions, both stages' transformed
-/// coordinates and the animated tint. Unchanged attributes are skipped so `Assets<Mesh>::get_mut`
-/// does not trigger a GPU re-upload, and changed attributes update existing vertex buffers in place.
-fn write_animated_attributes(
-    meshes: &mut Assets<Mesh>,
-    part: &mut SkyboxPart,
-    sample: &SkySample,
-    pose: &[benilla_formats::BoneMatrix],
-) {
-    let skin = part.skinned && !pose.is_empty();
-    let uv0_dirty = sample.uv0.is_some() && sample.uv0 != part.last_uv0;
-    let uv1_dirty = sample.uv1.is_some() && sample.uv1 != part.last_uv1;
-    let rgb_dirty = sample.rgb.is_some() && sample.rgb != part.last_rgb;
-    if !skin && !uv0_dirty && !uv1_dirty && !rgb_dirty {
-        return;
-    }
-    let Some(mesh) = meshes.get_mut(&part.mesh) else {
-        return;
-    };
-    let sub = &part.sub;
-    if skin {
-        match mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x3(dst))
-                if dst.len() == sub.positions.len() =>
-            {
-                for (i, (out, p)) in dst.iter_mut().zip(sub.positions.iter()).enumerate() {
-                    let (j, w) = (
-                        sub.joints.get(i).copied().unwrap_or([0; 4]),
-                        sub.weights.get(i).copied().unwrap_or([0.0; 4]),
-                    );
-                    *out = wow_to_bevy(benilla_formats::skin_point(pose, j, w, *p)).to_array();
-                }
-            }
-            _ => {
-                let positions: Vec<[f32; 3]> = sub
-                    .positions
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        let (j, w) = (
-                            sub.joints.get(i).copied().unwrap_or([0; 4]),
-                            sub.weights.get(i).copied().unwrap_or([0.0; 4]),
-                        );
-                        wow_to_bevy(benilla_formats::skin_point(pose, j, w, *p)).to_array()
-                    })
-                    .collect();
-                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-            }
-        }
-    }
-    let write_uvs = |mesh: &mut Mesh,
-                     attr: bevy::mesh::MeshVertexAttribute,
-                     src: &[[f32; 2]],
-                     (t, q, s): ([f32; 2], [f32; 4], [f32; 2])| {
-        match mesh.attribute_mut(attr) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x2(dst)) if dst.len() == src.len() => {
-                for (out, uv) in dst.iter_mut().zip(src.iter()) {
-                    *out = benilla_formats::uv_transform(*uv, t, q, s);
-                }
-            }
-            _ => {
-                let uvs: Vec<[f32; 2]> = src
-                    .iter()
-                    .map(|uv| benilla_formats::uv_transform(*uv, t, q, s))
-                    .collect();
-                mesh.insert_attribute(attr, uvs);
-            }
-        }
-    };
-    if uv0_dirty {
-        if let Some(st) = sample.uv0 {
-            write_uvs(mesh, Mesh::ATTRIBUTE_UV_0, &sub.uvs, st);
-            part.last_uv0 = Some(st);
-        }
-    }
-    if uv1_dirty {
-        if let Some(st) = sample.uv1 {
-            write_uvs(mesh, Mesh::ATTRIBUTE_UV_1, &second_uvs(sub), st);
-            part.last_uv1 = Some(st);
-        }
-    }
-    if rgb_dirty {
-        if let Some(rgb) = sample.rgb {
-            let c = [rgb[0], rgb[1], rgb[2], 1.0];
-            match mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
-                Some(bevy::mesh::VertexAttributeValues::Float32x4(dst))
-                    if dst.len() == sub.positions.len() =>
-                {
-                    dst.fill(c);
-                }
-                _ => {
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![c; sub.positions.len()]);
-                }
-            }
-            part.last_rgb = Some(rgb);
-        }
-    }
-}
-
 /// Pin every sky to the camera, world-aligned and unscaled, its origin at the eye (`0x7f08c0`);
 /// `StratholmeSkybox` is authored off-centre, so it is never recentred.
 #[allow(clippy::type_complexity)]
 fn follow_camera(
     cam: Query<&GlobalTransform, With<WorldCamera>>,
+    models: Res<SkyModels>,
+    mut rig_palettes: Option<ResMut<crate::rig_palette::RigPalettes>>,
     mut parts: Query<
         (&mut Transform, &mut GlobalTransform),
         (With<SkyboxPart>, Without<WorldCamera>),
@@ -899,6 +1016,13 @@ fn follow_camera(
         return;
     };
     let eye = cam_gt.translation();
+    if let Some(palettes) = rig_palettes.as_deref_mut() {
+        for model in models.0.values().flatten() {
+            if let Some((slot, _)) = model.rig_slot {
+                palettes.set_slot_origin(slot, eye);
+            }
+        }
+    }
     for (mut tf, mut gt) in &mut parts {
         if tf.translation == eye && tf.rotation == Quat::IDENTITY && tf.scale == Vec3::ONE {
             continue;
@@ -1032,7 +1156,7 @@ mod tests {
             indices: vec![0, 1, 2],
             ..RenderSubmesh::default()
         };
-        let mesh = sky_mesh(&sub);
+        let mesh = sky_mesh(&sub, None, false);
         for attr in [
             Mesh::ATTRIBUTE_POSITION,
             Mesh::ATTRIBUTE_NORMAL,
@@ -1042,6 +1166,16 @@ mod tests {
         ] {
             assert!(mesh.attribute(attr).is_some(), "{} missing", attr.name);
         }
+        assert!(mesh
+            .attribute(benilla_assets::ATTRIBUTE_WOW_JOINT_INDEX)
+            .is_none());
+        let skinned = sky_mesh(&sub, Some(2), false);
+        assert!(skinned
+            .attribute(benilla_assets::ATTRIBUTE_WOW_JOINT_INDEX)
+            .is_some());
+        assert!(skinned
+            .attribute(benilla_assets::ATTRIBUTE_WOW_JOINT_WEIGHT)
+            .is_some());
         assert_eq!(
             second_uvs(&sub),
             sub.uvs,
@@ -1082,5 +1216,27 @@ mod tests {
         assert!((t[0] - 0.25).abs() < 1e-6 && t[1] == 0.0);
         assert_eq!((q, sc), ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0]));
         assert!(s.uv1.is_none() && s.rgb.is_none());
+    }
+
+    #[test]
+    fn wow_bone_to_bevy_rows_matches_wow_to_bevy_transform() {
+        let m = benilla_formats::BoneMatrix {
+            linear: [[0.5, -0.8, 0.3], [0.7, 0.4, -0.6], [-0.2, 0.9, 1.1]],
+            translation: [12.5, -4.25, 7.75],
+        };
+        let rows = wow_bone_to_bevy_rows(&m);
+        for p_wow in [[1.0, 2.0, 3.0], [-5.5, 0.25, 9.0], [0.0, 0.0, 0.0]] {
+            let expected = wow_to_bevy(m.transform_point(p_wow));
+            let pb = wow_to_bevy(p_wow);
+            let actual = Vec3::new(
+                rows[0][0] * pb.x + rows[0][1] * pb.y + rows[0][2] * pb.z + rows[0][3],
+                rows[1][0] * pb.x + rows[1][1] * pb.y + rows[1][2] * pb.z + rows[1][3],
+                rows[2][0] * pb.x + rows[2][1] * pb.y + rows[2][2] * pb.z + rows[2][3],
+            );
+            assert!(
+                (expected - actual).length() < 1e-5,
+                "expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 }

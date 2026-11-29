@@ -49,6 +49,33 @@ pub(super) struct MinimapComposite {
     pub(super) tiles: Vec<CompositeTile>,
 }
 
+/// Exact snapshot key of one rendered [`CompositeTile`], used to skip redundant offscreen passes
+/// when the player's minimap view is stationary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TileKey {
+    texture: AssetId<Image>,
+    cx: u32,
+    cy: u32,
+    sx: u32,
+    sy: u32,
+    rot: u32,
+    order: usize,
+}
+
+impl TileKey {
+    fn of(t: &CompositeTile) -> Self {
+        Self {
+            texture: t.texture.id(),
+            cx: t.center.x.to_bits(),
+            cy: t.center.y.to_bits(),
+            sx: t.size.x.to_bits(),
+            sy: t.size.y.to_bits(),
+            rot: t.rotation.to_bits(),
+            order: t.order,
+        }
+    }
+}
+
 /// The composite's durable pieces: target, camera, shared quad, material cache and entity pool.
 #[derive(Resource)]
 pub(super) struct CompositeRig {
@@ -59,6 +86,11 @@ pub(super) struct CompositeRig {
     /// Materials by tile texture, for the building the player is in: emptied outdoors.
     materials: bevy::platform::collections::HashMap<AssetId<Image>, Handle<UiQuadMaterial>>,
     pool: Vec<Entity>,
+    /// Last tile layout rendered into `image`, empty when outdoors or invalidated.
+    last_tiles: Vec<TileKey>,
+    /// Remaining active frames to render after a layout or texture change (2 frames ensure newly
+    /// created materials/pipelines are resident before the camera sleeps).
+    dirty_frames: u8,
 }
 
 /// Build the target, its camera and the shared quad once, at startup.
@@ -127,80 +159,115 @@ pub(super) fn setup_composite(
         quad,
         materials: bevy::platform::collections::HashMap::default(),
         pool: Vec::new(),
+        last_tiles: Vec::new(),
+        dirty_frames: 0,
     });
 }
 
 /// Draw [`MinimapComposite`] on the composite camera: one pooled entity per tile, the shared quad
-/// under a Transform with its texture's cached material.
+/// under a Transform with its texture's cached material. The offscreen camera sleeps once the
+/// current tile layout has rendered, avoiding a redundant `Core2d` pass on stationary frames.
 pub(super) fn drive_composite(
     mut composite: ResMut<MinimapComposite>,
     rig: Option<ResMut<CompositeRig>>,
     mut commands: Commands,
     mut materials: ResMut<Assets<UiQuadMaterial>>,
     mut cameras: Query<&mut Camera>,
+    mut image_events: MessageReader<AssetEvent<Image>>,
 ) {
     let Some(mut rig) = rig else { return };
-    if let Ok(mut cam) = cameras.get_mut(rig.camera) {
-        let want = composite.active;
-        if cam.is_active != want {
-            cam.is_active = want;
-        }
-    }
     if !composite.active {
+        if let Ok(mut cam) = cameras.get_mut(rig.camera) {
+            if cam.is_active {
+                cam.is_active = false;
+            }
+        }
         for e in rig.pool.drain(..) {
             commands.entity(e).despawn();
         }
         composite.tiles.clear();
         // Each material holds its tile texture strongly: outdoors, the last building's go.
         rig.materials.clear();
+        rig.last_tiles.clear();
+        rig.dirty_frames = 0;
+        image_events.clear();
         return;
     }
 
-    // Ascending order draws later; z stays within -50..50 whatever the tile count.
-    let count = composite.tiles.len().max(1);
-    for (i, tile) in composite.tiles.iter().enumerate() {
-        let material = rig
-            .materials
-            .entry(tile.texture.id())
-            .or_insert_with(|| {
-                materials.add(UiQuadMaterial::interior_tile(
-                    tile.texture.clone(),
-                    super::INTERIOR_TILE_ALPHA_REF,
-                ))
-            })
-            .clone();
-        #[allow(clippy::cast_precision_loss)] // tile counts are in the tens
-        let z = -50.0 + (tile.order as f32 / count as f32) * 100.0;
-        let transform = Transform {
-            translation: tile.center.extend(z),
-            // The screen path's angle is clockwise-on-screen; the camera's frame is y-up.
-            rotation: Quat::from_rotation_z(-tile.rotation),
-            scale: tile.size.extend(1.0),
-        };
-        match rig.pool.get(i) {
-            Some(&e) => {
-                commands.entity(e).insert((
-                    Mesh2d(rig.quad.clone()),
-                    MeshMaterial2d(material),
-                    transform,
-                ));
-            }
-            None => {
-                let e = commands
-                    .spawn((
+    let tile_image_updated = image_events.read().any(|ev| match ev {
+        AssetEvent::Added { id } | AssetEvent::Modified { id } => rig.materials.contains_key(id),
+        _ => false,
+    });
+    let layout_changed = rig.last_tiles.len() != composite.tiles.len()
+        || rig
+            .last_tiles
+            .iter()
+            .zip(composite.tiles.iter())
+            .any(|(prev, tile)| *prev != TileKey::of(tile));
+
+    if layout_changed {
+        rig.last_tiles.clear();
+        rig.last_tiles
+            .extend(composite.tiles.iter().map(TileKey::of));
+        // Ascending order draws later; z stays within -50..50 whatever the tile count.
+        let count = composite.tiles.len().max(1);
+        for (i, tile) in composite.tiles.iter().enumerate() {
+            let material = rig
+                .materials
+                .entry(tile.texture.id())
+                .or_insert_with(|| {
+                    materials.add(UiQuadMaterial::interior_tile(
+                        tile.texture.clone(),
+                        super::INTERIOR_TILE_ALPHA_REF,
+                    ))
+                })
+                .clone();
+            #[allow(clippy::cast_precision_loss)] // tile counts are in the tens
+            let z = -50.0 + (tile.order as f32 / count as f32) * 100.0;
+            let transform = Transform {
+                translation: tile.center.extend(z),
+                // The screen path's angle is clockwise-on-screen; the camera's frame is y-up.
+                rotation: Quat::from_rotation_z(-tile.rotation),
+                scale: tile.size.extend(1.0),
+            };
+            match rig.pool.get(i) {
+                Some(&e) => {
+                    commands.entity(e).insert((
                         Mesh2d(rig.quad.clone()),
                         MeshMaterial2d(material),
                         transform,
-                        RenderLayers::layer(MINIMAP_COMPOSITE_LAYER),
-                    ))
-                    .id();
-                rig.pool.push(e);
+                    ));
+                }
+                None => {
+                    let e = commands
+                        .spawn((
+                            Mesh2d(rig.quad.clone()),
+                            MeshMaterial2d(material),
+                            transform,
+                            RenderLayers::layer(MINIMAP_COMPOSITE_LAYER),
+                        ))
+                        .id();
+                    rig.pool.push(e);
+                }
             }
         }
+        let used = composite.tiles.len();
+        for e in rig.pool.drain(used..) {
+            commands.entity(e).despawn();
+        }
+        rig.dirty_frames = 2;
+    } else if tile_image_updated {
+        rig.dirty_frames = rig.dirty_frames.max(2);
     }
-    let used = composite.tiles.len();
-    for e in rig.pool.drain(used..) {
-        commands.entity(e).despawn();
+
+    let want_active = rig.dirty_frames > 0;
+    if rig.dirty_frames > 0 {
+        rig.dirty_frames -= 1;
+    }
+    if let Ok(mut cam) = cameras.get_mut(rig.camera) {
+        if cam.is_active != want_active {
+            cam.is_active = want_active;
+        }
     }
     composite.tiles.clear();
 }

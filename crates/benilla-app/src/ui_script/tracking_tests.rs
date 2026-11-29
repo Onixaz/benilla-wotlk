@@ -35,6 +35,24 @@ fn icon(s: &UiScript) -> String {
         .to_ascii_lowercase()
 }
 
+/// `MiniMapTrackingBackground` is `UI-Minimap-Background` with `<Color r=1 g=1 b=1 a=0.6/>`, a 60%
+/// tint (`0x485f40`): see-through, not solid black.
+#[test]
+fn the_button_background_is_a_sixty_percent_tint() {
+    benilla_formats::wow_data_or_skip!();
+    let (_lock, s) = setup();
+    let (r, g, b, a): (f32, f32, f32, f32) = s
+        .eval("return MiniMapTrackingBackground:GetVertexColor()")
+        .unwrap();
+    assert_eq!((r, g, b, a), (1.0, 1.0, 1.0, 0.6));
+    assert_eq!(
+        s.eval::<f32>("return MiniMapTrackingBackground:GetAlpha()")
+            .unwrap(),
+        0.6,
+        "the texture's alpha is its tint's"
+    );
+}
+
 #[test]
 fn the_button_shows_none_and_follows_the_town_type() {
     benilla_formats::wow_data_or_skip!();

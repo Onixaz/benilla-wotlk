@@ -1030,7 +1030,10 @@ fn a_windows_plate_fades_in_on_every_hover() {
         });
         assert!(
             over_frame1.is_some_and(|(_, a, c)| {
-                (a - 0.25).abs() < 1e-3 && c.is_some_and(|c| c[0] == 0.0 && c[1] == 0.0 && c[2] == 0.0)
+                // Drawn alpha: the quad's times the tint's, where a texture keeps its own.
+                c.is_some_and(|c| {
+                    (a * c[3] - 0.25).abs() < 1e-3 && c[0] == 0.0 && c[1] == 0.0 && c[2] == 0.0
+                })
             }),
             "hover {round}: the extracted plate quad over ChatFrame1 ({left}, {bottom}) — {plates:?}"
         );

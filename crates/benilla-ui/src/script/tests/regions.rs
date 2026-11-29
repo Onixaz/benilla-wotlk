@@ -398,12 +398,18 @@ fn region_alpha_is_its_own_and_multiplies_the_owner_frames() {
     .unwrap();
     s.resolve();
 
+    // The drawn alpha: the quad's (the owner frame's) times the tint's, where a texture keeps its own.
     let quad_alpha = |s: &UiScript| {
-        s.extract()
-            .iter()
+        let q = s
+            .extract()
+            .into_iter()
             .find(|q| matches!(&q.content, QuadContent::Texture { path: Some(_), .. }))
-            .expect("texture quad")
-            .alpha
+            .expect("texture quad");
+        let tint = match &q.content {
+            QuadContent::Texture { color, .. } => color.map_or(1.0, |c| c[3]),
+            _ => unreachable!(),
+        };
+        q.alpha * tint
     };
     assert_eq!(quad_alpha(&s), 1.0);
 

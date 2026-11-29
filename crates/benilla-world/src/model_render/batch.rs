@@ -104,19 +104,23 @@ impl M2BatchMaterials<'_> {
     /// batch to SRC_ALPHA blending: `fade_blend` is that twin, or `steady` when the batch already
     /// blends. `order` is [`super::skybox_order`]'s rung and batch.
     ///
-    /// No material-table loop is wired: the sky lane writes its texture transforms, tint and alpha
-    /// itself, on the sky scene's clock. `stage2` is the batch's combiner (its stage-1 transform
-    /// stripped, as the lane writes those coordinates too) and stage 1's texture.
+    /// When `anim_slots` carries any non-zero [`crate::mat_anim_table::MatAnimTable`] index
+    /// `(uv0_t, uv0_aff, uv1_t, uv1_aff, rgb)`, the built material is cloned out of the shared
+    /// cache with those slot indices wired so the sky lane drives UV transforms and tint on the
+    /// GPU without mutating mesh assets.
     pub fn skybox(
         &mut self,
         sub: &benilla_formats::RenderSubmesh,
         texture: Option<Handle<Image>>,
         stage2: Option<(&benilla_formats::Combiner, Option<&Handle<Image>>)>,
         order: u16,
+        anim_slots: (u16, u16, u16, u16, u16),
     ) -> Option<SkyboxBatch> {
         let light = self.light.as_ref()?.0.clone();
+        let (uv0_t, uv0_aff, uv1_t, uv1_aff, rgb) = anim_slots;
+        let has_anim = (uv0_t | uv0_aff | uv1_t | uv1_aff | rgb) != 0;
         let mut mk = |fade: bool| {
-            model_material(
+            let handle = model_material(
                 &mut self.cache.0,
                 &mut self.materials,
                 texture.clone(),
@@ -133,8 +137,8 @@ impl M2BatchMaterials<'_> {
                 sub.env_map,
                 ShadeSel::Lit, // unread: every shipped sky batch is UNLIT (0x01)
                 order,
-                None, // the lane writes the coordinates
-                None, // …and the tint, into the vertex colours
+                None, // the lane writes stage 0's transform via MatAnimTable
+                None, // …and the tint via MatAnimTable
                 None, // M2: no MOBA class, no SIDN, no WINDOW
                 None,
                 false,
@@ -143,7 +147,19 @@ impl M2BatchMaterials<'_> {
                 &light,
                 None, // one material per batch and rung, no per-sequence channel to key on
                 stage2.map(|(combiner, texture)| super::Stage2 { combiner, texture }),
-            )
+            );
+            if !has_anim {
+                return handle;
+            }
+            let Some(mut own) = self.materials.get(&handle).cloned() else {
+                return handle;
+            };
+            own.extension.anim_slots.x = f32::from(uv0_t);
+            own.extension.anim_slots.y = f32::from(rgb);
+            own.extension.anim_slots.z = f32::from(uv0_aff);
+            own.extension.stage1.z = f32::from(uv1_t);
+            own.extension.stage1.w = f32::from(uv1_aff);
+            self.materials.add(own)
         };
         let steady = mk(false);
         let fade_blend = if matches!(
