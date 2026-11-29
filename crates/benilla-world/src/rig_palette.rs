@@ -465,6 +465,41 @@ impl RigPalettes {
         }
     }
 
+    /// Copy raw rig-relative bone rows into `(slot, base)` without a [`RigSkin`] component (e.g.
+    /// a skybox evaluated on its own clock). Skips the copy-on-write and dirty push when every row
+    /// is unchanged.
+    pub(crate) fn write_raw_rows(&mut self, slot: u16, base: u32, bones: &[[[f32; 4]; 3]]) {
+        let n = bones.len() as u32;
+        if n == 0 {
+            return;
+        }
+        let r = 3 * base as usize;
+        let end = r + 3 * bones.len();
+        let flat = bones.as_flattened();
+        if self.rows.get(r..end) == Some(flat) {
+            return;
+        }
+        self.cost_rows += n;
+        let wm = self.bone_watermark();
+        let rows = rows_make_mut(
+            &mut self.rows,
+            &mut self.spare,
+            &mut self.since_swap,
+            wm,
+            (r, end),
+            &mut self.cost_copies,
+            &mut self.cost_copy_us,
+        );
+        rows[r..end].copy_from_slice(flat);
+        let mirrored = self.mirrored.get(slot as usize).copied().unwrap_or(false);
+        self.dirty.push((base, n, mirrored));
+    }
+
+    /// Publish a slot's world origin without rewriting its bone rows.
+    pub(crate) fn set_slot_origin(&mut self, slot: u16, origin: Vec3) {
+        self.set_origin(slot, origin);
+    }
+
     /// The rider write: every row of `slot` gets one rigid frame in the host rig's space (a model
     /// at bind pose has one placement for every joint), with the host's position as origin. An
     /// unchanged frame is a no-op, by bit equality so a sub-epsilon move still lands.
