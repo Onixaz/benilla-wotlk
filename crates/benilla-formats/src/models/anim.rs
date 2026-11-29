@@ -906,7 +906,12 @@ mod tests {
         let model = crate::read_m2(&chain, "Creature\\IronVrykulMale\\IronVrykulMale.M2")
             .expect("read the iron vrykul");
         let anims = parse_m2_animations(&model);
-        let tilt = |id: u16| anims.iter().find(|a| a.anim_id == id).map(|a| a.ground_tilt);
+        let tilt = |id: u16| {
+            anims
+                .iter()
+                .find(|a| a.anim_id == id)
+                .map(|a| a.ground_tilt)
+        };
         assert_eq!(tilt(1), Some(2), "Death eases the tilt in");
         assert_eq!(tilt(0), Some(0), "Stand stays upright");
         assert_eq!(tilt(6), None, "no Dead sequence: Dead falls back to Death");
