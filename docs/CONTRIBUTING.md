@@ -100,6 +100,10 @@ out of scope is closed with the reason.
   corpus does, and hands what it found to every test (`WOW_DATA`); it then runs the tests
   and the boot again with neither, as `scripts/gates.sh` always runs (`WOW_DATA=`,
   `BENILLA_ADDON_CORPUS=`).
+  Playing works on any 3.3.5a locale, while the install-gated data tests expect an **enUS** install
+  (English DBC/FrameXML strings, the enUS `reference/3.3.5a-globals.tsv` surface table, and US
+  realm-wizard categories) with `Wow.exe` beside `Data` and outside `benilla-config/`. Contributors
+  without an enUS install should run `scripts/gates.sh` for the data-free CI gate.
 - **A server to test against.** Any 3.3.5a server; `WOW_HOST` names it (default
   `localhost:3724`). A scripted run has no default account: `WOW_USER`, `WOW_PASS` and
   `WOW_CHAR` name a test account on your server whose login kicks nobody, all three, either in

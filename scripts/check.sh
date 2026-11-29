@@ -165,6 +165,9 @@ require_data=""
 require_corpus=""
 if [ -n "$wow_data" ]; then
     require_data=1
+    if [ ! -d "$wow_data/enUS" ]; then
+        echo "check: NOTE — $wow_data has no enUS/ folder: install-gated data tests expect an enUS install (run scripts/gates.sh for the data-free gate)"
+    fi
 else
     echo "check: NOTE — no WoW install found (set WOW_DATA): install-gated tests skip on this machine"
 fi

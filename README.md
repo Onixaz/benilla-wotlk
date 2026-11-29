@@ -105,7 +105,11 @@ BENILLA_PGO_LTO=fat cargo play
 
 `cargo dev` (or `cargo debug`) builds and runs the development build: incremental, with debug
 assertions and the developer instruments compiled in, so it is the one to work on Benilla with and
-not the one to play on. It also finds a `WoW` link at the repository root. See
+not the one to play on. It also finds a `WoW` link at the repository root.
+
+Playing supports any 3.3.5a locale, while the install-gated data tests (`scripts/check.sh`) expect
+an **enUS** 3.3.5a install (with `Wow.exe` beside `Data`, outside `benilla-config/`). Contributors
+on another locale can run `scripts/gates.sh` (the data-free CI gate). See
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md).
 
 ## Configuration
