@@ -59,6 +59,12 @@ pub trait LiveState {
         false
     }
 
+    /// Whether the disc has a mask (`0xbeba30`), the draw's first test (`0x581e89`); the stock
+    /// mask is there from the game init.
+    fn minimap_has_mask(&self) -> bool {
+        true
+    }
+
     /// The active player's world `(x, y)`, `None` without the player object (`0x57ed70`).
     fn player_world_xy(&self) -> Option<(f32, f32)> {
         None
@@ -2294,6 +2300,8 @@ pub(crate) struct MinimapTestView {
     /// The masks asked for, in order, and whether a load fails.
     pub masks: Vec<String>,
     pub mask_fails: bool,
+    /// The disc has no mask, as after `SetMaskTexture("")`.
+    pub no_mask: bool,
 }
 
 #[cfg(test)]
@@ -2308,6 +2316,10 @@ impl LiveState for TestView {
 
     fn minimap_inside(&self) -> bool {
         self.minimap.inside
+    }
+
+    fn minimap_has_mask(&self) -> bool {
+        !self.minimap.no_mask
     }
 
     fn player_world_xy(&self) -> Option<(f32, f32)> {

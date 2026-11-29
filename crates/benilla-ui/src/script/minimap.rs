@@ -189,6 +189,10 @@ pub(super) fn update(lua: &Lua, h: crate::widget::FrameHandle) {
 /// `MinimapCompassTexture` by minus its facing while the map rotates, else back to 0 (`0x57d5b0`),
 /// its corners written when the angle moves.
 pub(super) fn paint(lua: &Lua) {
+    // With no disc mask the draw returns before either turn (`0x581e89`): the corners stay put.
+    if !super::live::read_live(|l| l.minimap_has_mask()).unwrap_or(true) {
+        return;
+    }
     let angles: Vec<f32> = {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()

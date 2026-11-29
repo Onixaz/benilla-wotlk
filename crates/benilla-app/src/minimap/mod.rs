@@ -1093,6 +1093,12 @@ impl MinimapLive<'_> {
         self.inside.as_ref().is_some_and(|i| i.0)
     }
 
+    /// Whether the disc has a mask (`0xbeba30`): none before the game init, after the game
+    /// shutdown or after an empty `SetMaskTexture`.
+    pub(crate) fn has_mask(&self) -> bool {
+        self.mask.as_ref().is_some_and(|m| m.current.is_some())
+    }
+
     /// Our world `(x, y)`, `None` without the player.
     pub(crate) fn player_world_xy(&self) -> Option<(f32, f32)> {
         let player = self.player.as_ref().filter(|p| p.active)?;
@@ -1436,6 +1442,27 @@ mod mask_tests {
             });
         assert_eq!(asked.as_deref(), Some(r"Textures\MinimapMask"));
         assert_eq!(world.resource::<MinimapMask>().current, Some(stock));
+    }
+
+    /// The compass's mask test reads the slot at the call (`0x581e89`): an empty `SetMaskTexture`
+    /// leaves none, a failed load leaves the solid texture, which counts as a mask.
+    #[test]
+    fn the_mask_test_reads_the_slot_at_the_call() {
+        use bevy::ecs::system::SystemState;
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        let m = mask(&mut world);
+        world.insert_resource(m);
+        let mut live = SystemState::<super::MinimapLive>::new(&mut world);
+        assert!(live.get_mut(&mut world).has_mask());
+        world.resource_mut::<MinimapMask>().create("", |_| None);
+        assert!(!live.get_mut(&mut world).has_mask());
+        world
+            .resource_mut::<MinimapMask>()
+            .create(r"Interface\NoSuchMask", |_| None);
+        assert!(live.get_mut(&mut world).has_mask());
+        world.remove_resource::<MinimapMask>();
+        assert!(!live.get_mut(&mut world).has_mask(), "no slot, no mask");
     }
 
     /// The world entry (`0x7f6730`) copies both zoom CVars into the live indices, then fires

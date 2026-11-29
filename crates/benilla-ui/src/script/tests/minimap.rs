@@ -112,6 +112,49 @@ fn a_rotating_minimap_holds_the_arrow_and_turns_the_compass() {
     });
 }
 
+/// With no disc mask the draw returns before the compass turn (`0x581e89`), so the compass keeps
+/// its last corners while the facing moves and `rotateMinimap` goes off; a mask again turns it.
+#[test]
+fn a_disc_without_a_mask_leaves_the_compass_where_it_was() {
+    let mut s = script();
+    s.register_cvars([("rotateMinimap", "1")]);
+    s.run(
+        r#"
+        local m = CreateFrame("Minimap", "Minimap")
+        MinimapCompassTexture = m:CreateTexture("MinimapCompassTexture")
+        "#,
+    )
+    .unwrap();
+    let ul = |s: &UiScript| -> (f32, f32) {
+        s.eval("return MinimapCompassTexture:GetTexCoord()")
+            .unwrap()
+    };
+    let near = |got: (f32, f32), want: (f32, f32)| {
+        assert!(
+            (got.0 - want.0).abs() < 1e-5 && (got.1 - want.1).abs() < 1e-5,
+            "{got:?} vs {want:?}"
+        );
+    };
+    let mut view = TestView::default();
+    view.minimap.camera_facing = Some(1.0);
+    lending(&mut view, || {
+        s.tick(0.0);
+        near(ul(&s), ul_corner(-1.0));
+        test_view(|v| {
+            v.minimap.no_mask = true;
+            v.minimap.camera_facing = Some(2.0);
+        });
+        s.tick(0.0);
+        near(ul(&s), ul_corner(-1.0));
+        s.run("SetCVar('rotateMinimap', '0')").unwrap();
+        s.tick(0.0);
+        near(ul(&s), ul_corner(-1.0));
+        test_view(|v| v.minimap.no_mask = false);
+        s.tick(0.0);
+        near(ul(&s), ul_corner(0.0));
+    });
+}
+
 /// The zoom rides extraction as [`QuadContent::Minimap`]; `SetZoom` clamps to 0..=5.
 #[test]
 fn minimap_zoom_api_and_extract() {
