@@ -1494,6 +1494,133 @@ mod loader_tests {
         }
     }
 
+    /// A texture element's `<Color>` beside a `file=` that loaded is its vertex colour, a tint on
+    /// the art (`0x485f40`), on a `<Layers>` texture, a button state texture and a `<BarTexture>`
+    /// alike; an all-zero colour or a file that failed tints nothing, and `alpha=`, read last,
+    /// replaces the colour's alpha. The texture's `SetAlpha`/`GetAlpha` are that same alpha
+    /// (`0x48c3e0`, `0x48c4c0`), so an `a=0` shine still fades in.
+    #[test]
+    fn a_colour_beside_a_texture_file_tints_it_and_its_alpha_is_the_tints() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.set_texture_probe(Box::new(|path: &str| !path.contains("Missing")));
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="Tint">
+                    <Size><AbsDimension x="100" y="100"/></Size>
+                    <Anchors><Anchor point="CENTER"/></Anchors>
+                    <Layers><Layer level="ARTWORK">
+                        <Texture name="TintBack" file="Interface\Back">
+                            <Color r="1" g="1" b="1" a="0.6"/>
+                        </Texture>
+                        <Texture name="TintShine" file="Interface\Shine" alphaMode="ADD">
+                            <Color r="1" g="1" b="1" a="0"/>
+                        </Texture>
+                        <Texture name="TintZero" file="Interface\Zero">
+                            <Color r="0" g="0" b="0" a="0"/>
+                        </Texture>
+                        <Texture name="TintMissing" file="Interface\Missing">
+                            <Color r="1" g="0" b="0"/>
+                        </Texture>
+                        <Texture name="TintLate" file="Interface\Late" alpha="0.25">
+                            <Color r="0" g="0" b="0" a="0.85"/>
+                        </Texture>
+                    </Layer></Layers>
+                    <Frames>
+                        <Button name="TintButton">
+                            <Size><AbsDimension x="10" y="10"/></Size>
+                            <Anchors><Anchor point="CENTER"/></Anchors>
+                            <NormalTexture file="Interface\Normal">
+                                <Color r="0.2" g="0.4" b="0.8"/>
+                            </NormalTexture>
+                        </Button>
+                        <StatusBar name="TintFill" minValue="0" maxValue="1" defaultValue="1">
+                            <Size><AbsDimension x="10" y="10"/></Size>
+                            <Anchors><Anchor point="CENTER"/></Anchors>
+                            <BarTexture alpha="0.5"><Color r="1" g="0" b="0"/></BarTexture>
+                        </StatusBar>
+                        <StatusBar name="TintBar" minValue="0" maxValue="1" defaultValue="1">
+                            <Size><AbsDimension x="10" y="10"/></Size>
+                            <Anchors><Anchor point="CENTER"/></Anchors>
+                            <BarTexture file="Interface\Bar">
+                                <Color r="0.6" g="0.6" b="0.6" a="1"/>
+                            </BarTexture>
+                        </StatusBar>
+                    </Frames>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        let vertex = |s: &UiScript, name: &str| -> [f32; 4] {
+            let (r, g, b, a): (f32, f32, f32, f32) =
+                s.eval(&format!("return {name}:GetVertexColor()")).unwrap();
+            [r, g, b, a]
+        };
+        assert_eq!(vertex(&s, "TintBack"), [1.0, 1.0, 1.0, 0.6], "a 60% tint");
+        assert_eq!(vertex(&s, "TintShine"), [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(
+            vertex(&s, "TintZero"),
+            [1.0; 4],
+            "an all-zero colour is no tint"
+        );
+        assert_eq!(
+            vertex(&s, "TintMissing"),
+            [1.0; 4],
+            "no tint on a file that failed"
+        );
+        assert_eq!(
+            vertex(&s, "TintLate"),
+            [0.0, 0.0, 0.0, 0.25],
+            "alpha= after the colour"
+        );
+        assert_eq!(
+            vertex(&s, "TintButton:GetNormalTexture()"),
+            [0.2, 0.4, 0.8, 1.0]
+        );
+        assert_eq!(
+            vertex(&s, "TintBar:GetStatusBarTexture()"),
+            [0.6, 0.6, 0.6, 1.0]
+        );
+        assert_eq!(s.eval::<f32>("return TintBack:GetAlpha()").unwrap(), 0.6);
+        assert_eq!(
+            s.eval::<f32>("return TintFill:GetStatusBarTexture():GetAlpha()")
+                .unwrap(),
+            0.5,
+            "a colour-filled bar's alpha= applies too"
+        );
+
+        // The drawn tint: texel × vertex colour, alpha included.
+        s.resolve();
+        let drawn = |s: &UiScript, file: &str| {
+            s.extract()
+                .into_iter()
+                .find_map(|q| match q.content {
+                    QuadContent::Texture {
+                        path: Some(p),
+                        color,
+                        ..
+                    } if p.contains(file) => Some(color.map(|c| c[3] * q.alpha)),
+                    _ => None,
+                })
+                .expect("the texture's quad")
+        };
+        assert_eq!(
+            drawn(&s, "Back"),
+            Some(0.6),
+            "the background draws see-through"
+        );
+        assert_eq!(drawn(&s, "Shine"), Some(0.0), "the shine starts invisible");
+
+        // The shine fades in through `SetAlpha`, which keeps the tint's RGB; a 3-argument
+        // `SetVertexColor` keeps the alpha (`0x48c1c0`).
+        s.run("TintShine:SetAlpha(0.75)").unwrap();
+        assert_eq!(vertex(&s, "TintShine"), [1.0, 1.0, 1.0, 0.75]);
+        assert_eq!(drawn(&s, "Shine"), Some(0.75));
+        s.run("TintShine:SetVertexColor(0, 1, 0)").unwrap();
+        assert_eq!(s.eval::<f32>("return TintShine:GetAlpha()").unwrap(), 0.75);
+    }
+
     // ── TexCoords and font objects ──────────────────────────────────────────────────────────────
 
     /// The extracted quad carries the UV rect as `[left, right, top, bottom]`.
