@@ -576,6 +576,57 @@ fn ping_location_reads_the_set_size_past_a_stretch() {
     });
 }
 
+/// `PingLocation` tests both offsets with `lua_isnumber` (`0x57edbb`, `0x57edce`): a numeric
+/// string is a number, and any other value pings at the player's own point without an error
+/// (`0x57eefd`, the offsets at 0 from `0x57eda2`), the receiver unread on that path (`0x57edfa`).
+#[test]
+fn ping_location_pings_at_the_player_when_an_offset_is_not_a_number() {
+    let mut s = script();
+    s.run(
+        r#"
+        m = CreateFrame("Minimap", "Minimap")
+        m:SetWidth(140); m:SetHeight(140); m:SetPoint("CENTER")
+        Seen = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("MINIMAP_PING")
+        f:SetScript("OnEvent", function(_, e, unit, x, y)
+            Seen[#Seen + 1] = string.format("%s %.3f %.3f", unit, x, y)
+        end)
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        test_view(|v| {
+            v.player = Some(7);
+            v.minimap.player_xy = Some((100.0, 50.0));
+        });
+        s.run("m:PingLocation('35', '0')").unwrap();
+        for call in [
+            "m:PingLocation('a', 'b')",
+            "m:PingLocation({}, 0)",
+            "m:PingLocation(35, true)",
+            "m:PingLocation(35)",
+            "m.PingLocation(nil, 'a', 0)",
+        ] {
+            s.run(call).unwrap_or_else(|e| panic!("{call}: {e}"));
+        }
+        assert_eq!(
+            s.eval::<String>("return table.concat(Seen, '|')").unwrap(),
+            ["player 0.250 0.000"; 1]
+                .into_iter()
+                .chain(["player 0.000 0.000"; 5])
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        let (x, y): (f32, f32) = s.eval("return m:GetPingPosition()").unwrap();
+        assert!(x.abs() < 1e-4 && y.abs() < 1e-4, "{x} {y}");
+        let err = s.run("m.PingLocation(nil, 1, 2)").unwrap_err().to_string();
+        assert!(err.contains("non-table object"), "{err}");
+    });
+}
+
 /// A minimap sized by its anchors alone has zero slots, where 12340 divides by zero; benilla takes
 /// the laid-out span instead (DEVIATIONS.md), so the ping stays finite.
 #[test]

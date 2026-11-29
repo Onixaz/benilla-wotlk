@@ -3,7 +3,7 @@
 //! CVars (default `"3"`) that re-seed it; the app maps the index to a radius and holds the ping as
 //! a world point.
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 
 use super::object::{frame_handle_of, layout_methods};
 use crate::widget::{KindState, MinimapState, MINIMAP_ZOOM_LEVELS};
@@ -326,14 +326,25 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         // the frame's width, x of its height), turned by the minimap's facing while it rotates, and added to the
         // player's point. In a party or raid `MSG_MINIMAP_PING` goes out (`0x57ef25`), then the
         // seat stores it and fires `MINIMAP_PING`, all inside the call.
-        lua.create_function(|lua, (this, x, y): (Table, Option<f32>, Option<f32>)| {
-            let state = with_minimap(lua, &this, |m| m.clone())?;
+        lua.create_function(|lua, (this, x, y): (Value, Value, Value)| {
             let Some(player) = super::live::read_live(|l| l.player_world_xy()).flatten() else {
                 return Ok(());
             };
-            let h = frame_handle_of(lua, &this)?;
             let (mut dx, mut dy) = (0.0_f32, 0.0_f32);
+            // Both offsets `lua_isnumber`, numeric strings included (`0x57edbb`, `0x57edce`);
+            // otherwise the ping seats at the player's own point, receiver unread (`0x57eefd`).
+            let (x, y) = (lua.coerce_number(x)?, lua.coerce_number(y)?);
             if let (Some(x), Some(y)) = (x, y) {
+                let (x, y) = (x as f32, y as f32);
+                // The receiver only on this path (`0x57edfa`).
+                let this = match this {
+                    Value::Table(t) => t,
+                    _ => return Err(mlua::Error::runtime(
+                        "Attempt to find 'this' in non-table object (used '.' instead of ':' ?)",
+                    )),
+                };
+                let state = with_minimap(lua, &this, |m| m.clone())?;
+                let h = frame_handle_of(lua, &this)?;
                 // The size slots, in the same own units as the Lua offsets: no effective scale
                 // enters (`0x57ee20` and `0x49d45d` are the one NDC/DDC factor, both ways).
                 let width = layout_methods::frame_size(lua, h, true, false);
