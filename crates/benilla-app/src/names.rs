@@ -294,6 +294,11 @@ impl NameCache {
             .map(|(g, _)| *g)
     }
 
+    /// The player name `guid` holds, never asking: a record lookup with no callback (`0x67d7ae`).
+    pub(crate) fn cached_player(&self, guid: u64) -> Option<&str> {
+        self.players.get(guid).map(String::as_str)
+    }
+
     /// Every answered player guid.
     pub(crate) fn player_guids(&self) -> Vec<u64> {
         self.players.iter().map(|(g, _)| *g).collect()
@@ -561,6 +566,10 @@ pub(crate) mod net {
             ui.world(move |world| crate::ui_party::net::name_landed(world, guid, true));
             // The friend list's callbacks on the record (`0x6b6760`, `0x6b68b0`, `0x6b69d0`).
             ui.world(move |world| crate::ui_social::net::name_landed(world, guid, true));
+            // The raid browser list's callback on the record (`0x5528a0`).
+            ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
+            // The guild event log's callback on the record (`0x5ca460`).
+            ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
             // The calendar's callbacks on the record (`0x5b78d0`, `0x5f1b10`).
             ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
             // The chat module's callbacks on the record (`0x503c80`, `0x503fb0`, `0x6cb990`, `0x4ffe30`).
@@ -593,6 +602,8 @@ pub(crate) mod net {
                 ui.world(move |world| crate::ui_achievement::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_party::net::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_social::net::name_landed(world, guid, named));
+                ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
+                ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
                 ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
                 ui.world(move |world| {
                     crate::ui_chat::name_landed(world, super::NameKey::Player(guid));

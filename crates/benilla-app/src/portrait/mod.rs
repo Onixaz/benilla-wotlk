@@ -347,22 +347,6 @@ impl Default for PaperDollBooth {
     }
 }
 
-/// The inspect pane's yaw and unit ([`crate::ui_inspect`]'s resolve); `None` empties the booth.
-#[derive(Resource)]
-pub(crate) struct InspectBooth {
-    pub(crate) yaw: f32,
-    pub(crate) unit: Option<Entity>,
-}
-
-impl Default for InspectBooth {
-    fn default() -> Self {
-        Self {
-            yaw: 0.61,
-            unit: None,
-        }
-    }
-}
-
 /// The pet paper doll's yaw and unit ([`crate::ui_pet_doll`]'s resolve); `None` empties the booth.
 #[derive(Resource)]
 pub(crate) struct PetDollBooth {
@@ -796,7 +780,6 @@ impl Plugin for PortraitPlugin {
             .init_resource::<PaneRate>()
             .add_observer(on_cvar)
             .init_resource::<PaperDollBooth>()
-            .init_resource::<InspectBooth>()
             .init_resource::<PetDollBooth>()
             .init_resource::<StableBooth>()
             .init_resource::<StableStandIn>()
@@ -1714,7 +1697,7 @@ fn sync_paperdoll(
     );
 }
 
-/// The inspect window's pane, pointed at [`crate::ui_inspect`]'s unit.
+/// The inspect window's pane, pointed at the unit its `SetUnit` bound ([`crate::ui_inspect::InspectPane`]).
 fn sync_inspect_booth(
     mut commands: Commands,
     mut booths: ResMut<Booths>,
@@ -1723,7 +1706,7 @@ fn sync_inspect_booth(
     creatures: Option<Res<Creatures>>,
     ent_q: Query<&NetEntity>,
     look: DressedLook,
-    inspect: Res<InspectBooth>,
+    inspect: crate::ui_inspect::InspectPane,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
@@ -1735,11 +1718,12 @@ fn sync_inspect_booth(
     if test_mode(&mut env_cache) {
         return;
     }
+    let (unit, yaw) = inspect.unit_and_yaw();
     sync_body_booth(
         &mut palettes,
         INSPECT_SLOT,
-        inspect.unit,
-        inspect.yaw,
+        unit,
+        yaw,
         &mut last_pose,
         framing_in.gx.0,
         &mut commands,

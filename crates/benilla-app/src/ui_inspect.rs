@@ -1,31 +1,19 @@
-//! The inspect feed: another player's public descriptor as the slot views the inspect window's
-//! Lua reads. Their inventory guids are server-private, so there are no item objects, only the
-//! `PLAYER_VISIBLE_ITEM_*` entries and their templates, which is why the reference's inspect doll
-//! shows no counts and no durability.
-//!
-//! `NotifyInspect(unit)` sends `CMSG_INSPECT`, which also sets the server-side selection, and
-//! latches the token; the window paints without waiting for `SMSG_INSPECT`, a bare guid echo.
-//! `UNIT_INVENTORY_CHANGED` and `UNIT_LEVEL` fire for the inspected token on change, a first
-//! resolve included (`InspectPaperDollFrame.lua:2-5`, `82`).
+//! Inspect: the target (`0xc24220`), the inspected honor cells and teams (`0xc24208`-`0xc2422c`,
+//! `0xc241c0`), and the inspect item table (`[0xc9eae0]`), as 12340 keeps them engine-side. The
+//! verbs act and read at the call ([`InspectLive`]); the packet handlers write these and raise
+//! their events at their steps. Another player's inventory guids are server-private, so there are
+//! no item objects: a slot is the `PLAYER_VISIBLE_ITEM_*` entry, its link and enchants the item
+//! table's when the table is tagged with that player (`0x6de360`).
 
 use bevy::prelude::*;
 
 use benilla_protocol::messages::InspectItem;
 use benilla_protocol::{SessionEvent, SessionEventKind as K};
-use benilla_ui::script::{InspectView, InvSlotView, InventorySlots, ScriptValue};
+use benilla_ui::script::{InspectArenaTeamWords, InspectHonorData, InvSlotView};
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore};
-use crate::portrait::InspectBooth;
-use crate::ui_script::UiFeed;
-
-/// The reference's `InspectFrame.unit`. The token, not the guid, is the identity: the reference
-/// re-reads it on every retarget, so `"target"` follows the selection.
-#[derive(Resource, Default)]
-pub(crate) struct InspectTarget {
-    pub(crate) token: Option<String>,
-}
 
 /// The inspect target (`0xc24220`): set by `NotifyInspect` (`0x5e76cb`) and cleared by `ClearInspectPlayer` (`0x5e78ae`) when called.
 #[derive(Resource, Default)]
@@ -42,7 +30,66 @@ impl InspectGuid {
     }
 }
 
-/// The world leave's inspect part (`0x5eaf70`): a held target, its honor reply, latch, teams and talent target go (`0x5eaff5`-`0x5eb022`).
+/// The inspected player's honor and teams: the reply's cells (`0xc24208`-`0xc24218`), its latch
+/// (`0xc24228`), the ask in flight (`0xc2422c`), the three teams' words (`0xc241c0`, 24 bytes
+/// each) and the inspect asks the team cache owes a callback (`0x5e7640`).
+#[derive(Resource, Default)]
+pub(crate) struct InspectHonor {
+    /// Written only by the reply's handler (`0x5e7a50`): a new target leaves them standing.
+    cells: InspectHonorData,
+    latch: bool,
+    pending: bool,
+    teams: [InspectArenaTeamWords; 3],
+    /// The team ids `GetInspectArenaTeamData` asked the cache for on a miss, in order.
+    team_waits: Vec<u32>,
+}
+
+impl InspectHonor {
+    /// A new or cleared target (`0x5e76d9`-`0x5e76e3`, `0x5e78b8`-`0x5e78c2`): the latch, the ask
+    /// and the three team ids drop; the cells and the other team words stand.
+    fn retarget(&mut self) {
+        self.latch = false;
+        self.pending = false;
+        for t in &mut self.teams {
+            t.team_id = 0;
+        }
+    }
+
+    /// `MSG_INSPECT_HONOR_STATS`'s writes (`0x5e7a50`): the cells, the latch set, the ask done.
+    pub(crate) fn reply(&mut self, cells: InspectHonorData) {
+        self.cells = cells;
+        self.latch = true;
+        self.pending = false;
+    }
+
+    /// `MSG_INSPECT_ARENA_TEAMS`'s slot write (`0x5e7b57`).
+    pub(crate) fn set_team(&mut self, slot: usize, words: InspectArenaTeamWords) {
+        if let Some(t) = self.teams.get_mut(slot) {
+            *t = words;
+        }
+    }
+
+    /// The inspect asks waiting on `team_id`'s record, taken off in order.
+    pub(crate) fn take_team_waits(&mut self, team_id: u32) -> usize {
+        let before = self.team_waits.len();
+        self.team_waits.retain(|&t| t != team_id);
+        before - self.team_waits.len()
+    }
+}
+
+/// The inspect item table (`[0xc9eae0]`): allocated by the first `SMSG_INSPECT_TALENT` and tagged
+/// with its player (`0x6ce0ff`-`0x6ce120`); `SMSG_INSPECT_RESULTS_UPDATE` refills it without the
+/// tag (`0x6ce070`).
+#[derive(Resource, Default)]
+pub(crate) struct InspectTable(Option<ItemTable>);
+
+struct ItemTable {
+    tag: u64,
+    items: Vec<InspectItem>,
+}
+
+/// The world leave's inspect part (`0x5eaf70`): a held target, its honor latch, ask and teams and
+/// the talent target go (`0x5eaff5`-`0x5eb022`).
 pub(crate) fn leave_world(world: &mut World) {
     if !world
         .get_resource_mut::<InspectGuid>()
@@ -50,80 +97,244 @@ pub(crate) fn leave_world(world: &mut World) {
     {
         return;
     }
+    if let Some(mut honor) = world.get_resource_mut::<InspectHonor>() {
+        honor.retarget();
+    }
     // The talent target's reset with no player (`0x5eb022`).
     if let Some(mut talents) = world.get_resource_mut::<crate::ui_talent::TalentState>() {
         talents.0.set_inspect_target(0, None);
     }
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-        ui.write(|s| {
-            s.set_inspect_honor(None);
-            s.clear_inspect_arena_teams();
-        });
-    }
 }
 
-/// What the inspect verbs reach when called: the target and the send.
+/// What the inspect verbs reach when called: the target, the honor cells, the item table, the
+/// unit's descriptor and the tables a slot resolves through.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct InspectLive<'w> {
+pub(crate) struct InspectLive<'w, 's> {
     guid: Option<ResMut<'w, InspectGuid>>,
+    honor: Option<ResMut<'w, InspectHonor>>,
+    table: Option<Res<'w, InspectTable>>,
     net: Option<Res<'w, NetCommands>>,
+    index: Option<Res<'w, GuidIndex>>,
+    stores: Query<'w, 's, &'static ObjectStore>,
+    items: Option<Res<'w, Items>>,
+    icons: Option<Res<'w, ItemDisplays>>,
+    // `SpellItemEnchantment` names the enchant lines, `ItemRandomProperties` the roll suffix.
+    enchants: Option<Res<'w, crate::items::Enchants>>,
+    props: Option<Res<'w, crate::items::RandomProperties>>,
+    names: Option<Res<'w, crate::names::NameCache>>,
 }
 
-impl InspectLive<'_> {
-    /// `CMSG_INSPECT` (`0x5228c3`), then the target (`0x52291a`); whether it moved (`0x5e76c1`), where the caller resets the talent target (`0x5e76f2`).
+impl InspectLive<'_, '_> {
+    fn target(&self) -> u64 {
+        self.guid.as_deref().map_or(0, InspectGuid::get)
+    }
+
+    /// `CMSG_INSPECT` (`0x5228c3`), then the target (`0x52291a`); whether it moved (`0x5e76c1`),
+    /// where the latch, the ask and the teams drop and the caller resets the talent target
+    /// (`0x5e76f2`).
     pub(crate) fn notify(&mut self, guid: u64) -> bool {
         if let Some(net) = self.net.as_deref() {
             let _ = net.0.send(ClientCommand::Inspect { target: guid });
         }
-        self.guid.as_mut().is_none_or(|g| g.set(guid))
+        let moved = self.guid.as_mut().is_none_or(|g| g.set(guid));
+        if moved {
+            if let Some(honor) = self.honor.as_mut() {
+                honor.retarget();
+            }
+        }
+        moved
     }
 
-    /// `ClearInspectPlayer`'s target clear (`0x5e78ae`); whether one was held, where the caller resets the talent target (`0x5e78d5`).
+    /// `ClearInspectPlayer`'s clears (`0x5e7890`) with a target held; whether one was, where the
+    /// caller resets the talent target (`0x5e78d5`).
     pub(crate) fn clear(&mut self) -> bool {
-        self.guid.as_mut().is_some_and(|g| g.set(0))
+        let held = self.guid.as_mut().is_some_and(|g| g.set(0));
+        if held {
+            if let Some(honor) = self.honor.as_mut() {
+                honor.retarget();
+            }
+        }
+        held
     }
-}
 
-/// `SMSG_INSPECT_TALENT`'s worn items of the last player inspected (`0x6cdf30`): their twelve
-/// enchant slots, which the visible-item fields do not carry, and which count toward that player's
-/// gem conditions.
-#[derive(Resource, Default)]
-struct InspectWorn {
-    guid: u64,
-    items: Vec<InspectItem>,
-}
+    pub(crate) fn inspect_target(&self) -> Option<u64> {
+        Some(self.guid.as_deref()?.get())
+    }
 
-/// The last view pushed and level seen, per VM ([`crate::ui_script::VmMemo`]), so a `/reload`'s
-/// new VM gets the view re-pushed and its events re-fired.
-#[derive(Resource, Default)]
-struct InspectFeedState {
-    vm: crate::ui_script::VmMemo<InspectFeedMemo>,
-}
+    pub(crate) fn honor(&self) -> Option<(bool, InspectHonorData)> {
+        let h = self.honor.as_deref()?;
+        Some((h.latch, h.cells))
+    }
 
-/// The per-VM change bases.
-#[derive(Default)]
-struct InspectFeedMemo {
-    last: Option<InspectView>,
-    last_level: Option<u32>,
+    /// `RequestInspectHonorData` (`0x5e9140`): with no reply latched, none pending and a target,
+    /// `MSG_INSPECT_HONOR_STATS` and `MSG_INSPECT_ARENA_TEAMS` for it, then the pending latch
+    /// (`0x5e9207`).
+    pub(crate) fn request_honor(&mut self) {
+        let target = self.target();
+        let Some(honor) = self.honor.as_mut() else {
+            return;
+        };
+        if honor.latch || honor.pending || target == 0 {
+            return;
+        }
+        if let Some(net) = self.net.as_deref() {
+            let _ = net.0.send(ClientCommand::InspectHonorStats { target });
+        }
+        honor.pending = true;
+    }
+
+    /// The team words in 0-based `slot` with a team id (`0x5e8030`).
+    pub(crate) fn team(&self, slot: usize) -> Option<InspectArenaTeamWords> {
+        self.honor
+            .as_deref()?
+            .teams
+            .get(slot)
+            .copied()
+            .filter(|t| t.team_id != 0)
+    }
+
+    /// A miss on `team_id`'s record: the inspect callback linked (`0x5e7640`).
+    pub(crate) fn wait_for_team(&mut self, team_id: u32) {
+        if let Some(honor) = self.honor.as_mut() {
+            honor.team_waits.push(team_id);
+        }
+    }
+
+    /// The table's entries for `guid` when it is tagged with it (`0x6de360`).
+    fn table_items(&self, guid: u64) -> Option<&[InspectItem]> {
+        let t = self.table.as_deref()?.0.as_ref()?;
+        (t.tag == guid).then_some(t.items.as_slice())
+    }
+
+    /// The inspected `guid`'s worn gems by colour (`0x6de4d0`): meta, red, yellow and blue, each
+    /// gem in a counted item's sockets once per colour bit; a table not tagged with `guid` counts
+    /// nothing.
+    pub(crate) fn gem_counts(&self, guid: u64) -> [i32; 4] {
+        let mut counts = [0; 4];
+        let (Some(items), Some(enchants)) = (self.table_items(guid), self.enchants.as_deref())
+        else {
+            return counts;
+        };
+        for item in items.iter().filter(|i| i.counts_gems) {
+            for &id in &item.enchants[2..=4] {
+                let Some(t) = enchants.1.gem_type(id).filter(|&t| t != 0) else {
+                    continue;
+                };
+                for (bit, n) in counts.iter_mut().enumerate() {
+                    if t & (1 << bit) != 0 {
+                        *n += 1;
+                    }
+                }
+            }
+        }
+        counts
+    }
+
+    /// The inspected `guid`'s 1-based inventory slot (`0x5e7cf0`): the id, icon and quality off the
+    /// unit's visible item (`0x6de330`); the link's enchant, gems, roll and seed, the enchant lines
+    /// and the creator off the item table when it is tagged with `guid`, else the visible item's two
+    /// enchants (`0x6de360`). With no item object the count is 1 and durability, flags and locks
+    /// stay inert.
+    pub(crate) fn slot(&self, guid: u64, slot: usize) -> Option<Option<InvSlotView>> {
+        let slot0 = u8::try_from(slot.checked_sub(1)?)
+            .ok()
+            .filter(|&s| s < 19)?;
+        let entity = *self.index.as_deref()?.0.get(&guid)?;
+        let store = self.stores.get(entity).ok()?;
+        let items = self.items.as_deref()?;
+        let commands = self.net.as_deref()?;
+        let Some(entry) = store.0.player_visible_item_entry(slot0) else {
+            return Some(None);
+        };
+        let rolls = crate::items::RollCatalogs {
+            enchants: self.enchants.as_deref(),
+            props: self.props.as_deref(),
+        };
+        let worn = self
+            .table_items(guid)
+            .and_then(|items| items.iter().find(|i| i.slot == slot0));
+        let roll = worn.map_or(0, |w| i32::from(w.random_property));
+        // By entry alone (guid 0), as the item cache asks: there is no item object.
+        let (name, quality, display) = match items.template(entry, 0, commands) {
+            Some(t) => (
+                Some(rolls.name(&t.name, roll as u32)),
+                t.quality,
+                t.display_info_id,
+            ),
+            None => (None, 0, 0),
+        };
+        let fields = match worn {
+            Some(w) => benilla_ui::script::ItemLinkFields {
+                enchant: w.enchants[0] as i32,
+                gems: [
+                    w.enchants[2] as i32,
+                    w.enchants[3] as i32,
+                    w.enchants[4] as i32,
+                ],
+                random_property: roll,
+                seed: w.seed as i32,
+                ..Default::default()
+            },
+            None => benilla_ui::script::ItemLinkFields {
+                enchant: store.0.player_visible_item_enchant(slot0, 0).unwrap_or(0) as i32,
+                ..Default::default()
+            },
+        };
+        let link = name
+            .as_ref()
+            .map(|n| crate::ui_items::item_link_full(entry, &fields, n, quality));
+        let enchants = match worn {
+            Some(w) => crate::items::enchant_lines(
+                (0..12u8).map(|j| (j, w.enchants[usize::from(j)] as i32, 0, None)),
+                rolls.enchants,
+            ),
+            // The two broadcast enchants, the two `u16` halves of the visible slot's enchant word.
+            None => crate::items::enchant_lines(
+                (0..2).map(|j| {
+                    let id = store.0.player_visible_item_enchant(slot0, j).unwrap_or(0);
+                    (j, id as i32, 0, None)
+                }),
+                rolls.enchants,
+            ),
+        };
+        let creator = worn
+            .filter(|w| w.creator != 0)
+            .and_then(|w| self.names.as_deref()?.peek_full_name(w.creator));
+        Some(Some(InvSlotView {
+            item_id: entry,
+            icon: crate::ui_items::item_icon(self.icons.as_deref(), display),
+            count: 1,
+            quality: quality as i32,
+            name,
+            link,
+            // The tooltip reads an item object's `ITEM_FIELD_FLAGS`, which inspected gear lacks,
+            // so it prints the template's bind line.
+            already_bound: false,
+            enchants,
+            creator,
+            ..Default::default()
+        }))
+    }
 }
 
 pub(crate) struct InspectUiPlugin;
 
 impl Plugin for InspectUiPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<InspectTarget>()
-            .init_resource::<InspectGuid>()
-            .init_resource::<InspectFeedState>()
-            .init_resource::<InspectWorn>()
+        app.init_resource::<InspectGuid>()
+            .init_resource::<InspectHonor>()
+            .init_resource::<InspectTable>()
             .net_handler(K::InspectItems, on_inspect_items)
-            .net_handler(K::InspectTalents, on_inspect_talents)
-            .add_systems(Update, feed_inspect.in_set(UiFeed));
+            .net_handler(K::InspectTalents, on_inspect_talents);
     }
 }
 
+/// The worn items of `SMSG_INSPECT_TALENT` (`0x6cdf30`, read after the tag) and of
+/// `SMSG_INSPECT_RESULTS_UPDATE` (`0x6ce070`), for the target alone: the entries are cleared and
+/// read, the tag left as it stands; with no table yet, the results update reads nothing.
 fn on_inspect_items(
     In(ev): In<SessionEvent>,
-    mut worn: ResMut<InspectWorn>,
+    mut table: ResMut<InspectTable>,
     target: Res<InspectGuid>,
 ) {
     let SessionEvent::InspectItems { guid, items } = ev else {
@@ -133,11 +344,16 @@ fn on_inspect_items(
         debug!("inspect: items for {guid:#x}, not the inspected player — skipped");
         return;
     }
+    let Some(t) = table.0.as_mut() else {
+        return;
+    };
     debug!("inspect: {} worn items for {guid:#x}", items.len());
-    *worn = InspectWorn { guid, items };
+    t.items = items;
 }
 
-/// `SMSG_INSPECT_TALENT`'s talents, for the inspected player alone (`0x6ce0da`).
+/// `SMSG_INSPECT_TALENT`'s talents, for the inspected player alone (`0x6ce0da`): the talents read
+/// and `INSPECT_TALENT_READY` (`0x6ce0fa`), then the item table allocated and tagged with the
+/// player (`0x6ce0ff`-`0x6ce120`), ahead of its items.
 fn on_inspect_talents(In(ev): In<SessionEvent>, world: &mut World) {
     let SessionEvent::InspectTalents {
         guid,
@@ -146,206 +362,50 @@ fn on_inspect_talents(In(ev): In<SessionEvent>, world: &mut World) {
     else {
         return;
     };
-    if world.get_resource::<InspectGuid>().map(InspectGuid::get) == Some(guid) {
-        crate::ui_talent::inspect_talents(world, info);
+    if world.get_resource::<InspectGuid>().map(InspectGuid::get) != Some(guid) {
+        return;
     }
-}
-
-/// The inspected player's gem counts (`0x6de4d0`): meta, red, yellow and blue, each gem in a
-/// counted item's sockets once per colour bit.
-fn inspect_gem_counts(
-    items: &[InspectItem],
-    enchants: Option<&crate::items::Enchants>,
-) -> [i32; 4] {
-    let mut counts = [0; 4];
-    let Some(enchants) = enchants else {
-        return counts;
-    };
-    for item in items.iter().filter(|i| i.counts_gems) {
-        for &id in &item.enchants[2..=4] {
-            let Some(t) = enchants.1.gem_type(id).filter(|&t| t != 0) else {
-                continue;
-            };
-            for (bit, n) in counts.iter_mut().enumerate() {
-                if t & (1 << bit) != 0 {
-                    *n += 1;
-                }
+    crate::ui_talent::inspect_talents(world, info);
+    if let Some(mut table) = world.get_resource_mut::<InspectTable>() {
+        match table.0.as_mut() {
+            Some(t) => t.tag = guid,
+            None => {
+                table.0 = Some(ItemTable {
+                    tag: guid,
+                    items: Vec::new(),
+                })
             }
         }
     }
-    counts
 }
 
-/// One inspected slot from the target's visible-item entry; `slot0` is the 0-based
-/// `EQUIPMENT_SLOT_*` index, `slot0 + 1` in Lua. With no item object the count is the reference's
-/// always-1 and durability, flags, locks and creator stay inert. Only the permanent and temporary
-/// enchants broadcast, the two `u16` halves of `PLAYER_VISIBLE_ITEM_<slot>_ENCHANTMENT`.
-fn inspect_slot_view(
-    store: &ObjectStore,
-    items: &Items,
-    icons: Option<&ItemDisplays>,
-    rolls: crate::items::RollCatalogs,
-    commands: &NetCommands,
-    slot0: u8,
-) -> Option<InvSlotView> {
-    let entry = store.0.player_visible_item_entry(slot0)?;
-    // 12340's visible-item slot is the entry and two enchants; no random-property roll streams, so
-    // the name carries no suffix.
-    let roll = 0;
-    // By entry alone (guid 0), as the reference's item cache asks: there is no item object.
-    let (name, quality, display) = match items.template(entry, 0, commands) {
-        Some(t) => (
-            Some(rolls.name(&t.name, roll)),
-            t.quality,
-            t.display_info_id,
-        ),
-        None => (None, 0, 0),
-    };
-    let link = name.as_ref().map(|n| {
-        let fields = benilla_ui::script::ItemLinkFields {
-            enchant: store.0.player_visible_item_enchant(slot0, 0).unwrap_or(0) as i32,
-            random_property: roll as i32,
-            ..Default::default()
-        };
-        crate::ui_items::item_link_full(entry, &fields, n, quality)
-    });
-    Some(InvSlotView {
-        item_id: entry,
-        icon: crate::ui_items::item_icon(icons, display),
-        count: 1,
-        quality: quality as i32,
-        name,
-        link,
-        // The reference reads an item object's `ITEM_FIELD_FLAGS`, which inspected gear lacks, so
-        // the tooltip prints the template's bind line, as the reference's does.
-        already_bound: false,
-        // The two broadcast enchants, with no charges and no countdown: there is no item object.
-        enchants: crate::items::enchant_lines(
-            (0..2).map(|j| {
-                let id = store.0.player_visible_item_enchant(slot0, j).unwrap_or(0);
-                (j, id as i32, 0, None)
-            }),
-            rolls.enchants,
-        ),
-        ..Default::default()
-    })
+/// The inspect pane as the model frame draws it on every frame render (`0x960240`): the unit its
+/// `SetUnit` bound (`InspectPaperDollFrame.lua:64`) and its facing. Rendering, no event.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct InspectPane<'w> {
+    script: Option<NonSend<'w, benilla_ui::script::UiScript>>,
+    index: Res<'w, GuidIndex>,
+    selection: Res<'w, crate::target::Selection>,
+    group: Res<'w, crate::ui_party::GroupState>,
 }
 
-fn feed_inspect(
-    mut script: crate::ui_script::InTurn,
-    mut target: ResMut<InspectTarget>,
-    mut feed: ResMut<InspectFeedState>,
-    mut booth: ResMut<InspectBooth>,
-    items: Res<Items>,
-    icons: Option<Res<ItemDisplays>>,
-    // `SpellItemEnchantment` names the enchant lines, `ItemRandomProperties` the roll suffix.
-    catalogs: (
-        Option<Res<crate::items::Enchants>>,
-        Option<Res<crate::items::RandomProperties>>,
-    ),
-    commands: Res<NetCommands>,
-    index: Res<GuidIndex>,
-    stores: Query<&ObjectStore>,
-    selection: Res<crate::target::Selection>,
-    group: Res<crate::ui_party::GroupState>,
-    worn: Res<InspectWorn>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    // A `/reload` keeps the latched token, and the fresh memo re-pushes the view.
-    let memo = feed.vm.get(&script);
-
-    // The tokens `NotifyInspect` sent for, and where `ClearInspectPlayer` ran among them: the last token latches unless a clear followed it, the booth follows.
-    let notifies = script.take_inspect_notifies();
-    let clear_at = script.take_inspect_clear();
-    let notified = notifies.len();
-    if let Some((token, guid)) = notifies.into_iter().last() {
-        debug!("inspect: {token:?} -> {guid:#x}");
-        target.token = Some(token);
-    }
-    if clear_at.is_some_and(|at| at >= notified) {
-        target.token = None;
-    }
-
-    // Re-resolve the latched token every frame, so the window follows a retarget as the
-    // reference's `PLAYER_TARGET_CHANGED` arm does.
-    let resolved = target.token.as_ref().and_then(|token| {
-        let guid = crate::ui_unit::player_token_guid(token, &selection, &group)?;
-        let entity = *index.0.get(&guid)?;
-        Some((token.clone(), guid, entity))
-    });
-
-    let Some((token, guid, entity)) = resolved else {
-        // Nothing inspected, or the target is not streamed: clear the view and empty the booth.
-        if memo.last.is_some() {
-            script.set_inspect(None);
-            memo.last = None;
-            memo.last_level = None;
-        }
-        booth.unit = None;
-        return;
-    };
-
-    booth.unit = Some(entity);
-    // The stock Lua turns the doll through the pane (`InspectModelFrame:SetRotation`).
-    booth.yaw = script.model_pane_facing("InspectModelFrame");
-
-    let Ok(store) = stores.get(entity) else {
-        return;
-    };
-    let mut slots: InventorySlots = Default::default();
-    for slot in 1..=19u8 {
-        slots[usize::from(slot)] = inspect_slot_view(
-            store,
-            &items,
-            icons.as_deref(),
-            crate::items::RollCatalogs {
-                enchants: catalogs.0.as_deref(),
-                props: catalogs.1.as_deref(),
-            },
-            &commands,
-            slot - 1,
-        );
-    }
-    // The inspect packet's worn items replace the visible enchants with all twelve slots.
-    let worn = if worn.guid == guid {
-        worn.items.as_slice()
-    } else {
-        &[]
-    };
-    for item in worn {
-        let Some(view) = slots
-            .get_mut(usize::from(item.slot) + 1)
-            .and_then(Option::as_mut)
-            .filter(|v| v.item_id == item.entry)
+impl InspectPane<'_> {
+    /// The pane's unit and yaw; the stock `Model_OnLoad`'s 0.61 before the pane exists.
+    pub(crate) fn unit_and_yaw(&self) -> (Option<Entity>, f32) {
+        let Some(pane) = self
+            .script
+            .as_deref()
+            .and_then(|s| s.model_pane("InspectModelFrame"))
         else {
-            continue;
+            return (None, 0.61);
         };
-        view.enchants = crate::items::enchant_lines(
-            (0..12u8).map(|j| (j, item.enchants[usize::from(j)] as i32, 0, None)),
-            catalogs.0.as_deref(),
-        );
-    }
-    let view = InspectView {
-        unit: token.clone(),
-        guid,
-        slots,
-        gem_counts: inspect_gem_counts(worn, catalogs.0.as_deref()),
-    };
-    if memo.last.as_ref() != Some(&view) {
-        script.set_inspect(Some(view.clone()));
-        memo.last = Some(view);
-        // `InspectPaperDollItemSlotButton_OnEvent` filters it on `arg1` being the inspected unit.
-        script.fire_event(
-            "UNIT_INVENTORY_CHANGED",
-            vec![ScriptValue::Str(token.clone())],
-        );
-    }
-    let level = store.0.unit_level();
-    if memo.last_level != level {
-        memo.last_level = level;
-        script.fire_event("UNIT_LEVEL", vec![ScriptValue::Str(token)]);
+        let unit = pane
+            .unit
+            .and_then(|token| {
+                crate::ui_unit::player_token_guid(&token, &self.selection, &self.group)
+            })
+            .and_then(|guid| self.index.0.get(&guid).copied());
+        (unit, pane.facing)
     }
 }
 
@@ -363,6 +423,7 @@ mod leave_tests {
         };
         let mut world = World::new();
         world.init_resource::<InspectGuid>();
+        world.init_resource::<InspectHonor>();
         world.init_resource::<crate::ui_talent::TalentState>();
         let held = |world: &World| {
             world
@@ -377,9 +438,13 @@ mod leave_tests {
             .0
             .set_inspect_target(0x56, Some(tabs()));
         world.resource_mut::<InspectGuid>().set(0x56);
+        world
+            .resource_mut::<InspectHonor>()
+            .reply(InspectHonorData::default());
         leave_world(&mut world);
         assert_eq!(world.resource::<InspectGuid>().get(), 0);
         assert_eq!(held(&world), 0, "the talent target reset with no player");
+        assert!(!world.resource::<InspectHonor>().latch, "the latch drops");
         world
             .resource_mut::<crate::ui_talent::TalentState>()
             .0
@@ -439,5 +504,41 @@ mod leave_tests {
             true
         });
         assert_eq!(tabs(&world), 1, "no target held: nothing to reset");
+    }
+
+    /// A new target drops the honor latch, the ask and the team ids, and leaves the cells
+    /// (`0x5e76d9`-`0x5e76e3`); the same target keeps them.
+    #[test]
+    fn a_new_inspect_target_drops_the_latch_and_keeps_the_cells() {
+        use benilla_ui::script::LiveState;
+        let mut world = World::new();
+        world.init_resource::<InspectGuid>();
+        world.init_resource::<InspectHonor>();
+        world.init_resource::<crate::ui_talent::TalentState>();
+        let cells = InspectHonorData {
+            today_hk: 7,
+            ..Default::default()
+        };
+        world.resource_mut::<InspectGuid>().set(0x56);
+        world.resource_mut::<InspectHonor>().reply(cells);
+        world.resource_mut::<InspectHonor>().set_team(
+            0,
+            InspectArenaTeamWords {
+                team_id: 9,
+                rating: 1500,
+                ..Default::default()
+            },
+        );
+        crate::ui_script::live::with_world_view(&mut world, |l| l.notify_inspect(0x56));
+        assert!(world.resource::<InspectHonor>().latch, "the same target");
+        crate::ui_script::live::with_world_view(&mut world, |l| l.notify_inspect(0x57));
+        let h = world.resource::<InspectHonor>();
+        assert!(!h.latch && !h.pending);
+        assert_eq!(h.cells.today_hk, 7, "the cells stand");
+        assert_eq!(
+            (h.teams[0].team_id, h.teams[0].rating),
+            (0, 1500),
+            "the id drops"
+        );
     }
 }

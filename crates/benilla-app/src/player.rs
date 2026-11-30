@@ -89,7 +89,7 @@ use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 pub(crate) use movement_net::heartbeat_now;
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
-pub(crate) use follow::{FollowRequest, FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};
+pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};
 // Click to Move: `crate::target`'s dispatchers start it and run the verb it owes on arrival.
 pub(crate) use approach::{
     can_auto_interact, talk_stop, Approach, ApproachVerb, AutoMove, Refused, Subject,

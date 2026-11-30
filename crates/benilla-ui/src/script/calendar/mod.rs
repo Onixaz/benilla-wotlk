@@ -16,7 +16,7 @@ mod tests;
 
 pub(super) use api::install;
 pub use engine::CalendarModel;
-pub(super) use event::scrub;
+pub use event::scrub;
 pub use time::WowTime;
 
 use std::collections::{HashMap, HashSet};
@@ -460,17 +460,17 @@ pub(crate) fn with_calendar<R>(
         model.calendar.apply_facts(facts);
     }
     let filters = filters(model);
+    let can_edit_guild_event = super::guild::has_right_in(model, RIGHT_EDIT_GUILD_EVENT);
     let Model {
         calendar,
-        lfg,
-        guild,
+        lfg_catalog,
         now,
         ..
     } = model;
     let ctx = Ctx {
-        lfg: &lfg.catalog,
+        lfg: lfg_catalog,
         filters,
-        can_edit_guild_event: guild.in_guild && guild.rights & RIGHT_EDIT_GUILD_EVENT != 0,
+        can_edit_guild_event,
         now_secs: *now,
     };
     f(calendar, &ctx)
@@ -622,12 +622,19 @@ impl super::UiScript {
         }
     }
 
-    /// Push the game clock; each new minute may fire an event's alarm.
-    pub fn set_calendar_clock(&mut self, now: WowTime) {
-        if self.model_ref().calendar.now == now {
+    /// The game clock's minute tick (`0x76d740`): the event alarms' check for the new minute
+    /// (`0x5b7910`); the date verbs read the clock itself at the call.
+    pub fn calendar_minute_tick(&mut self, now: WowTime) {
+        if self.model_ref().calendar.ticked == now {
             return;
         }
         self.calendar_run(|c, _| c.tick_clock(now));
+    }
+
+    /// The game clock the calendar reads where no live view is lent, a test's fixture; a lent view
+    /// reads the game's clock at the step (`0xd37f98`).
+    pub fn set_calendar_feed_clock(&mut self, clock: Option<WowTime>) {
+        self.model_mut().calendar.feed_clock = clock;
     }
 
     /// The friend list's call into the calendar when an ignore is seated or removed (`0x6b724b`,

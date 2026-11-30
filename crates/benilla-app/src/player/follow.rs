@@ -37,12 +37,12 @@ const RESUME_DISTANCE: f32 = 4.5;
 /// Follow's row: a follow neither starts nor lasts at 30 yd or more.
 pub(crate) const LEASH_SQ: f32 = 900.0;
 
-/// Who we follow; the reference's followee guid, set when follow starts and cleared when it ends.
+/// Who we follow; the reference's followee guid (`0xca11f8`), set when follow arms and cleared
+/// when it ends. Every stop of an armed follow fires `AUTOFOLLOW_END` at its step
+/// ([`crate::ui_follow`]).
 #[derive(Resource, Default)]
 pub(crate) struct FollowState {
     pub(crate) guid: Option<u64>,
-    /// The followee's name at the start, `AUTOFOLLOW_BEGIN`'s argument, latched for the status.
-    pub(crate) name: String,
     /// The band's latch: the synthesized forward input is held.
     moving: bool,
     /// The first turn's latched rate.
@@ -54,9 +54,8 @@ pub(crate) struct FollowState {
 
 impl FollowState {
     /// Begin following `guid`, from a clean band.
-    pub(crate) fn start(&mut self, guid: u64, name: String) {
+    pub(crate) fn start(&mut self, guid: u64) {
         self.guid = Some(guid);
-        self.name = name;
         self.moving = false;
         self.turn_rate = None;
         self.traced_at = 0.0;
@@ -68,14 +67,6 @@ impl FollowState {
         self.moving = false;
         self.guid.take().is_some()
     }
-}
-
-/// A start-following request, `FollowUnit(nameOrUnit, exactMatch)`: a unit token or a name, the
-/// empty string the target; the unit popup passes `exact`, `/follow <name>` does not.
-#[derive(bevy::ecs::message::Message, Clone, Debug)]
-pub(crate) struct FollowRequest {
-    pub(crate) name: String,
-    pub(crate) exact: bool,
 }
 
 /// A stopped follow resumes at this distance or beyond, off the 3D distance.
@@ -201,6 +192,7 @@ impl FollowInput<'_, '_> {
 /// Cancel, re-resolve the followee, steer, and set [`Player::auto_forward`] for `control`. The
 /// cancel comes first, as the reference's start emitters run ahead of the axis math.
 pub(super) fn steer_follow(
+    mut commands: Commands,
     time: Res<Time>,
     mut follow: ResMut<FollowState>,
     mut player: ResMut<Player>,
@@ -222,6 +214,7 @@ pub(super) fn steer_follow(
     if input.cancels(&player) {
         info!("follow: cancelled by the player's own movement input");
         follow.stop();
+        crate::ui_follow::announce_end(&mut commands);
         return;
     }
     let Some(guid) = follow.guid else { return };
@@ -229,6 +222,7 @@ pub(super) fn steer_follow(
     let Some((target, store)) = index.0.get(&guid).and_then(|e| targets.get(*e).ok()) else {
         info!("follow: the followee is gone — follow ends");
         follow.stop();
+        crate::ui_follow::announce_end(&mut commands);
         return;
     };
     // A followee on a taxi or dead ends it (`0x731857`, `0x73185d`).
@@ -237,6 +231,7 @@ pub(super) fn steer_follow(
     }) {
         info!("follow: the followee left on a taxi or died — follow ends");
         follow.stop();
+        crate::ui_follow::announce_end(&mut commands);
         return;
     }
     let delta = target.translation - player.pos;
@@ -246,6 +241,7 @@ pub(super) fn steer_follow(
         super::move_trace::auto_move("follow-leash", player.pos, target.translation);
         info!("follow: the followee is past 30 yd — follow ends");
         follow.stop();
+        crate::ui_follow::announce_end(&mut commands);
         return;
     }
     let dt = super::mover::move_step(&time).as_secs_f32();
@@ -325,10 +321,9 @@ fn follow_trace_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("WOW_FOLLOW_TRACE").is_some())
 }
 
-/// Register the follow state and its request message.
+/// Register the follow state.
 pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<FollowState>()
-        .add_message::<FollowRequest>();
+    app.init_resource::<FollowState>();
 }
 
 #[cfg(test)]

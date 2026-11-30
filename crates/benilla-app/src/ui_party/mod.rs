@@ -62,7 +62,7 @@ pub(crate) fn decline_at_leave_world(held: bool, net: Option<&crate::net::NetCom
 /// The ready check's 30 s client timer, armed for the initiator as `READY_CHECK` fires
 /// (`0x57486b`), whose callback (`0x573670`) runs the time check (`0x573390`): past the deadline
 /// the check closes with its line and its finish send.
-fn ready_check_timer(world: &mut World) {
+pub(crate) fn ready_check_timer(world: &mut World) {
     let due = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .is_some_and(|s| s.ready_check_due());
@@ -149,6 +149,10 @@ pub struct GroupState {
     pub difficulties: benilla_protocol::messages::GroupDifficulties,
     /// The list's LFG-restricted bit `[0xbd19a8]`, `HasLFGRestrictions`.
     pub lfg_restricted: bool,
+    /// The list's dungeon finder slot `[0xbd19a4]`, which `IsPartyLFG` and the finder read.
+    pub lfg_slot: u32,
+    /// The list's dungeon finder status byte `[0xbd1989]`; `0x2` the dungeon finished.
+    pub lfg_flags: u8,
     /// The party's and the raid's real member counts: the group outside a battleground
     /// (`0x52bd60`, `0x572530`), kept across groups like the difficulties.
     pub real_party_members: u32,
@@ -415,6 +419,9 @@ impl GroupState {
         self.leader_index = 1;
         self.own_roles = 0;
         self.lfg_restricted = false;
+        // The dungeon finder's slot and status byte (`0x52d858`, `0x52d84c`).
+        self.lfg_slot = 0;
+        self.lfg_flags = 0;
         std::mem::take(&mut self.party)
             .into_iter()
             .map(|m| m.guid)
@@ -809,6 +816,8 @@ impl GroupState {
             player_difficulty: _,
             difficulties: _,
             lfg_restricted: _,
+            lfg_slot: _,
+            lfg_flags: _,
             real_party_members: _,
             real_raid_members: _,
             real_leader: _,

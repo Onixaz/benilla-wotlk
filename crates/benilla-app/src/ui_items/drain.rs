@@ -83,8 +83,20 @@ pub(crate) fn send_auto_equip(
     if let Some(entry) = ammo_entry {
         debug!("ui_items: set ammo entry {entry} (wire {bag_index}/{slot})");
         let _ = commands.0.send(ClientCommand::SetAmmo { entry });
-    } else {
+    } else if let Some(guid) = guid {
+        // The item locks before the send (`0x6dfc40` calls `0x513740`); the ammo arm does not.
         debug!("ui_items: autoequip wire {bag_index}/{slot}");
+        super::watch::lock_then_send_in_turn(
+            script,
+            LockStep {
+                guid,
+                locked: true,
+                args: super::watch::lock_args(objects, guid),
+            },
+            ClientCommand::AutoEquipItem { bag_index, slot },
+        );
+    } else {
+        debug!("ui_items: autoequip wire {bag_index}/{slot}, no item to lock");
         let _ = commands
             .0
             .send(ClientCommand::AutoEquipItem { bag_index, slot });
@@ -92,8 +104,8 @@ pub(crate) fn send_auto_equip(
     true
 }
 
-/// Sends the auto-equips `AutoEquipCursorItem` queued through [`send_auto_equip`]. It takes no
-/// pending lock, so the source slot does not dim while the equip is in flight.
+/// Sends the auto-equips `AutoEquipCursorItem` queued through [`send_auto_equip`], which locks the
+/// item before the send, so its slot dims while the equip is in flight.
 pub(super) fn drain_container_autoequips(
     mut script: crate::ui_script::InTurn,
     items: Res<Items>,
@@ -2924,6 +2936,55 @@ mod bind_confirm_tests {
             .non_send_resource::<UiScript>()
             .cursor_item()
             .is_none());
+        assert!(
+            app.world().resource::<PendingItemOps>().is_locked(AXE_GUID),
+            "the accepted equip locks the item before its send (`0x6dfc40`)"
+        );
+    }
+
+    /// A right-clicked bag item's equip locks it before the send (`0x6dfc40` calls `0x513740`), so
+    /// its slot dims and its lock edge fires at its place while the equip is in flight.
+    #[test]
+    fn a_right_clicked_equip_locks_the_item_before_it_goes_out() {
+        let template = ItemInfo {
+            inventory_type: 9, // INVTYPE_WRISTS
+            ..crate::items::test_template("Plain Bracers")
+        };
+        let (mut app, rx) = bag_click_world(template, 80);
+        let mut script = UiScript::new().unwrap();
+        script.set_container(0, Some(bag_with_the_axe(2)));
+        script
+            .run(
+                r#"Locked = {}
+                   local f = CreateFrame("Frame")
+                   f:RegisterEvent("ITEM_LOCK_CHANGED")
+                   f:SetScript("OnEvent", function(_, _, bag, slot)
+                       Locked[#Locked + 1] = bag .. "/" .. tostring(slot)
+                   end)
+                   UseContainerItem(0, 1)"#,
+            )
+            .unwrap();
+        app.insert_non_send_resource(script);
+        run_container_clicks(app.world_mut());
+        assert!(
+            app.world().resource::<PendingItemOps>().is_locked(AXE_GUID),
+            "the equip in flight holds the item locked"
+        );
+        assert_eq!(
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<Vec<String>>("return Locked")
+                .unwrap(),
+            ["0/1"],
+            "the lock edge fires once, at the item's bag and slot"
+        );
+        assert!(matches!(
+            rx.try_iter().next(),
+            Some(ClientCommand::AutoEquipItem {
+                bag_index: 255,
+                slot: 23
+            })
+        ));
     }
 
     /// The conjunct's can-use leg off the player's fields: a level-79 bracer on a level-10 player

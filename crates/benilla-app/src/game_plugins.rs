@@ -50,7 +50,6 @@ use crate::ui_currency::UiCurrencyPlugin;
 use crate::ui_dialog_verbs::UiDialogVerbsPlugin;
 use crate::ui_duel::UiDuelPlugin;
 use crate::ui_focus::UiFocusPlugin;
-use crate::ui_follow::UiFollowPlugin;
 use crate::ui_glyph::UiGlyphPlugin;
 use crate::ui_gm_ticket::UiGmTicketPlugin;
 use crate::ui_gossip::UiGossipPlugin;
@@ -195,7 +194,6 @@ impl PluginGroup for GamePlugins {
             .add(crate::swing_refusal::SwingRefusalPlugin)
             .add(UiSummonPlugin)
             .add(UiGmTicketPlugin)
-            .add(UiFollowPlugin)
             .add(UiInstancePlugin)
             .add(crate::ui_transfer::UiTransferPlugin)
             .add(UiLogoutPlugin)
@@ -1718,7 +1716,6 @@ pub(crate) mod schedule_tests {
     /// by a suffix of the system's name, with the reason.
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
-        ("::minimap::feed_minimap_mask", "a feed in the drain phase: the minimap's mask shape, which no later drain writes"),
         ("::sound::ui::feed_drivers", "a feed in the drain phase: the device list, after the restart chain that writes it"),
         ("::ui_companion::feed_companion_booth", "a feed in the drain phase: the booth's model, which no later drain writes"),
         ("::ui_honor::feed_pvp_name_strings", "a feed in the drain phase: the rank names, which no later drain writes"),
@@ -2003,8 +2000,6 @@ pub(crate) mod schedule_tests {
          "never scheduled: it ends the cascade or the mode setter inside its caller's step (a handler, the walk, a `SetCVar` call), as 12340 signals `UPDATE_CHAT_WINDOWS` there (`0x507db3`, `0x507df6`, `0x5082ab`)"),
         ("ui_gm_ticket.rs", "feed_gm_ticket", Because::MemoLatched,
          "`feed.vm: VmMemo<FedTicket>` counters restart per VM while `state.answers` keeps counting, so the latest answer is re-fired"),
-        ("ui_inspect.rs", "feed_inspect", Because::MemoLatched,
-         "the token is latched only by Lua's `NotifyInspect`, and the diffs ride a `VmMemo`"),
         ("ui_items/watch.rs", "lock_now", Because::FilledByVm,
          "not a system: the lock steps of the item drains here hand it the locks their VM queues filled"),
         ("ui_logout.rs", "feed_logout", Because::PlayerRoundTrip,

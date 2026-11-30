@@ -211,11 +211,6 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "takes the VM's queued emote, roll and console asks and its typed and probe lines",
     ),
     (
-        "ui_lfg.rs",
-        "show_step",
-        "reads the money line's global strings off the VM",
-    ),
-    (
         "target/click.rs",
         "act_on_right_click",
         "reads and takes the cursor's sale off the model; its talks run as steps with the `World`",
@@ -232,13 +227,18 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "target/by_name.rs",
-        "follow_requests",
+        "arm_follow",
         "reads the focus and the names a token resolves through off the model",
     ),
     (
         "portrait/mod.rs",
         "sync_portraits",
         "reads the focus off the model for the focus portrait",
+    ),
+    (
+        "portrait/mod.rs",
+        "sync_inspect_booth",
+        "reads the unit and facing the inspect pane's `SetUnit` bound off the model",
     ),
     (
         "death/mod.rs",
@@ -349,7 +349,7 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     (
         "minimap/mod.rs",
         "emit_minimap",
-        "takes the ping click and reads the town filter off the model",
+        "reads the town filter off the model",
     ),
     (
         "ui_dressup.rs",
@@ -692,8 +692,9 @@ fn every_scheduled_holder_in_turn_has_its_raise_step() {
             );
         });
     }
+    // A sanity floor on the walk, not a ceiling: the holders fall as each #1245 part converts its own.
     assert!(
-        holders > 100,
+        holders > 50,
         "the census found only {holders} holders in turn"
     );
     assert!(

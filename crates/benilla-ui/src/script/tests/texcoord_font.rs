@@ -235,7 +235,7 @@ fn justify_v_defaults_middle_and_overrides() {
 
 /// `Texture:SetRotation(angle[, cx, cy])` (`0x48c860` → the texture's rotation set `0x483120`):
 /// the corners on a unit radius about the centre from `angle - π/4`, read back by `GetTexCoord` in
-/// UL, LL, UR, LR order; the host's compass setter writes the same corners.
+/// UL, LL, UR, LR order; the minimap draw's compass turn writes the same corners.
 #[test]
 fn set_rotation_turns_the_corners_on_a_unit_radius() {
     let mut s = script();
@@ -279,7 +279,9 @@ fn set_rotation_turns_the_corners_on_a_unit_radius() {
         s.run("t:SetRotation('x')").is_err(),
         "a non-number angle raises"
     );
-    s.set_minimap_compass_rotation(0.0);
+    // A shown minimap's draw turns the compass back to 0 while the map does not rotate (`0x581e80`).
+    s.run(r#"CreateFrame("Minimap", "Minimap")"#).unwrap();
+    s.tick(0.0);
     let again: (f32, f32) = s.eval("return t:GetTexCoord()").unwrap();
     assert!((again.0 - (0.5 - r)).abs() < 1e-5, "{again:?}");
 }

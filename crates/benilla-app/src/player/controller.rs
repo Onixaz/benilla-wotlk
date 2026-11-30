@@ -327,7 +327,11 @@ pub(super) fn control(
 
     // A teleport ends the auto-move and closes the loot (`0x72d2d0` calls `0x72aec0(1, 0)`).
     if std::mem::take(&mut player.teleported) {
-        if speed_capsule.12.stop() || speed_capsule.13.active() {
+        let ended = speed_capsule.12.stop();
+        if ended {
+            crate::ui_follow::announce_end(&mut commands);
+        }
+        if ended || speed_capsule.13.active() {
             move_trace::auto_move("teleport", player.pos, player.pos);
         }
         speed_capsule.13.stop();
@@ -671,6 +675,7 @@ pub(super) fn control(
         if knockback.is_some() {
             if speed_capsule.12.stop() {
                 info!("follow: ended by a knockback");
+                crate::ui_follow::announce_end(&mut commands);
             }
             speed_capsule.13.stop();
             net.14 .0 = true;

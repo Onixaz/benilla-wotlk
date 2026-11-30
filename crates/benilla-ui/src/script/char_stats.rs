@@ -636,12 +636,21 @@ impl Model {
             }
             return self.worn_slot(slot);
         }
-        self.inspect
-            .as_ref()
-            .filter(|v| v.unit == token)?
-            .slots
-            .get(slot)?
-            .clone()
+        // Another unit answers only as the inspect target, by guid (`0x5e7a00`), read at the call.
+        let Some(target) = super::read_live(|l| l.inspect_target()).flatten() else {
+            return self
+                .fixture_inspect
+                .as_ref()
+                .filter(|v| v.unit == token)?
+                .slots
+                .get(slot)?
+                .clone();
+        };
+        let guid = self.resolve_token(token).ok().flatten()?;
+        if guid == 0 || guid != target {
+            return None;
+        }
+        super::read_live(|l| l.inspect_slot(guid, slot)).flatten()?
     }
 
     /// The player's repair cost at live id `slot`, the vault and keyring bands by their container

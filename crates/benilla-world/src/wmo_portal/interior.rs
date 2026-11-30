@@ -56,6 +56,9 @@ pub struct UnitWmoRoom {
     /// Where the claim was last sampled, and the WMO-residency generation then: the re-test gate.
     at: Vec3,
     generation: u32,
+    /// The link anchor the claim was cast from: a GameObject's arrives with its model, after its
+    /// first claim, and must re-cast it.
+    anchor: Option<Vec3>,
 }
 
 impl UnitWmoRoom {
@@ -71,6 +74,7 @@ impl UnitWmoRoom {
             room: Some(room),
             at: Vec3::ZERO,
             generation: 0,
+            anchor: None,
         }
     }
 }
@@ -272,31 +276,51 @@ pub(super) fn track_unit_interiors(
         // under, or it would read the lake overhead forever.
         if let Some(claim) = claim.as_ref() {
             if claim.generation == generation
+                && claim.anchor == body.link_anchor
                 && pos.distance_squared(claim.at) < UNIT_ROOM_RESAMPLE_DIST_SQ
             {
                 continue;
             }
         }
-        // The under-floor fallback reaches the body's bound centre, at least the tolerance: a
-        // point the body occupies, so it finds no floor the body does not straddle.
-        let reach = body
-            .bound
-            .map(|b| transform.transform_point(Vec3::from(b.center)).y - pos.y)
-            .unwrap_or(0.0)
-            .max(ROOM_UNDER_FLOOR_TOLERANCE);
-        let room = room_at(
-            &wmos,
-            &instances,
-            &footprints,
-            &streamer,
-            &adt_tiles,
-            pos,
-            reach,
-        );
+        let room = match body.link_anchor {
+            // A GameObject (`0x7c2e70`): one cast from its collision-box centre, not its feet.
+            Some(anchor) => {
+                let (probe, mid) = object_link_points(transform, anchor, body.bound);
+                room_cast(
+                    &wmos,
+                    &instances,
+                    &footprints,
+                    &streamer,
+                    &adt_tiles,
+                    probe,
+                    mid,
+                )
+            }
+            None => {
+                // The under-floor fallback reaches the body's bound centre, at least the
+                // tolerance: a point the body occupies, so it finds no floor the body does not
+                // straddle.
+                let reach = body
+                    .bound
+                    .map(|b| transform.transform_point(Vec3::from(b.center)).y - pos.y)
+                    .unwrap_or(0.0)
+                    .max(ROOM_UNDER_FLOOR_TOLERANCE);
+                room_at(
+                    &wmos,
+                    &instances,
+                    &footprints,
+                    &streamer,
+                    &adt_tiles,
+                    pos,
+                    reach,
+                )
+            }
+        };
         let next = UnitWmoRoom {
             room,
             at: pos,
             generation,
+            anchor: body.link_anchor,
         };
         match claim {
             Some(mut claim) => {
@@ -310,6 +334,38 @@ pub(super) fn track_unit_interiors(
             }
         }
     }
+}
+
+/// A GameObject's link cast (`0x7c2e70`) as `(probe, mid)` in world space: the anchor is its
+/// collision-box centre placed by the body's transform (`0x7438e0`); the cast starts 4 yd above
+/// it, no higher than its world bounding box's top + 0.1, and `mid`, the point an interior group's
+/// box must hold, is the anchor + 0.15. A model whose origin sits under its floor (Utgarde's
+/// glowing anvils, 3.5 yd under the box centre) links into the room it stands in.
+pub(crate) fn object_link_points(
+    transform: &GlobalTransform,
+    anchor: Vec3,
+    bound: Option<bevy::camera::primitives::Aabb>,
+) -> (Vec3, Vec3) {
+    let at = transform.transform_point(anchor);
+    let mut top = at.y + 4.0;
+    if let Some(b) = bound {
+        let (c, h) = (Vec3::from(b.center), Vec3::from(b.half_extents));
+        let box_top = (0..8)
+            .map(|i| {
+                let s = Vec3::new(
+                    if i & 1 == 0 { -1.0 } else { 1.0 },
+                    if i & 2 == 0 { -1.0 } else { 1.0 },
+                    if i & 4 == 0 { -1.0 } else { 1.0 },
+                );
+                transform.transform_point(c + s * h).y
+            })
+            .fold(f32::MIN, f32::max);
+        top = top.min(box_top + 0.1);
+    }
+    (
+        Vec3::new(at.x, top, at.z),
+        Vec3::new(at.x, at.y + 0.15, at.z),
+    )
 }
 
 /// The least reach (yd) of [`room_at`]'s second pass above a body's origin. A planted object's
@@ -328,29 +384,34 @@ fn room_at(
     feet_world: Vec3,
     reach: f32,
 ) -> Option<WmoRoom> {
+    let mid_world = feet_world + Vec3::Y * POSITION_PROBE_LIFT;
     room_cast(
-        wmos, instances, footprints, streamer, adt_tiles, feet_world, 0.0,
+        wmos, instances, footprints, streamer, adt_tiles, mid_world, mid_world,
     )
     .or_else(|| {
         room_cast(
-            wmos, instances, footprints, streamer, adt_tiles, feet_world, reach,
+            wmos,
+            instances,
+            footprints,
+            streamer,
+            adt_tiles,
+            mid_world + Vec3::Y * reach,
+            mid_world,
         )
     })
 }
 
-/// One faces-only room cast from `feet_world + rise`, linking as the reference links a world
-/// object (`0x7c2a70`): an interior group must hold the body's own point, its feet lifted.
+/// One faces-only room cast down from `probe_world`, linking as the reference links a world
+/// object (`0x7c2a70`): an interior group must hold the body's own point `mid_world`.
 fn room_cast(
     wmos: &Assets<WmoModel>,
     instances: &Query<(Entity, &WmoPortalInstance)>,
     footprints: &Query<&WmoFootprint>,
     streamer: &TerrainStreamer,
     adt_tiles: &Assets<AdtTile>,
-    feet_world: Vec3,
-    rise: f32,
+    probe_world: Vec3,
+    mid_world: Vec3,
 ) -> Option<WmoRoom> {
-    let probe_world = feet_world + Vec3::Y * (POSITION_PROBE_LIFT + rise);
-    let mid_world = feet_world + Vec3::Y * POSITION_PROBE_LIFT;
     let terrain = terrain_height_under(streamer, adt_tiles, probe_world);
     for (entity, inst) in instances {
         let footprint = footprints.get(entity).ok();
@@ -1197,5 +1258,70 @@ mod tests {
         let (min, max) = bounds[0].expect("group 0 has faces");
         assert!(max[0] <= 5.0 + 1e-6 && max[1] <= 5.0 + 1e-6);
         assert_eq!(min[2], 0.0);
+    }
+
+    /// `0x7c2e70` on `VR_Anvil_Glow_01` (collision box z 1.47..5.65, header box top 5.59, scale
+    /// 0.98): the cast starts at the box top + 0.1, under the centre + 4, and `mid` is the
+    /// collision-box centre + 0.15, both above an origin that sits 3.5 yd under the centre.
+    #[test]
+    fn an_object_links_from_its_collision_box_centre() {
+        let feet = Vec3::new(10.0, 20.0, -5.0);
+        let t = GlobalTransform::from(
+            Transform::from_translation(feet)
+                .with_rotation(Quat::from_rotation_y(2.0))
+                .with_scale(Vec3::splat(0.98)),
+        );
+        let anchor = Vec3::new(0.0, (1.47 + 5.65) * 0.5, 0.0);
+        let bound = bevy::camera::primitives::Aabb::from_min_max(
+            Vec3::new(-1.0, 1.45, -1.0),
+            Vec3::new(1.0, 5.59, 1.0),
+        );
+        let (probe, mid) = object_link_points(&t, anchor, Some(bound));
+        assert!(
+            (mid.y - (feet.y + 3.56 * 0.98 + 0.15)).abs() < 1e-4,
+            "{mid}"
+        );
+        assert!(
+            (probe.y - (feet.y + 5.59 * 0.98 + 0.1)).abs() < 1e-4,
+            "{probe}"
+        );
+        assert!((probe.xz() - feet.xz()).length() < 1e-4);
+        // No box: the cast starts the full 4 yd above the anchor.
+        let (probe, _) = object_link_points(&t, anchor, None);
+        assert!(
+            (probe.y - (feet.y + 3.56 * 0.98 + 4.0)).abs() < 1e-4,
+            "{probe}"
+        );
+    }
+
+    /// A GameObject is claimed on its first frame, before its model resolves; the anchor that
+    /// arrives with the model re-casts the claim, though the body has not moved.
+    #[test]
+    fn a_late_link_anchor_recasts_the_claim() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        world.init_resource::<Assets<AdtTile>>();
+        world.init_resource::<TerrainStreamer>();
+        world.init_resource::<crate::interior::WmoResidency>();
+        let unit = |link_anchor| crate::world_unit::WorldUnit {
+            wades: false,
+            character_light: false,
+            scale: 1.0,
+            height: 1.0,
+            bound: None,
+            link_anchor,
+        };
+        let body = world
+            .spawn((GlobalTransform::from_xyz(1.0, 2.0, 3.0), unit(None)))
+            .id();
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(world.get::<UnitWmoRoom>(body).unwrap().anchor, None);
+
+        let anchor = Some(Vec3::new(0.0, 3.5, 0.0));
+        world.entity_mut(body).insert(unit(anchor));
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(world.get::<UnitWmoRoom>(body).unwrap().anchor, anchor);
     }
 }

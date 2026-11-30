@@ -46,7 +46,7 @@ fn script() -> UiScript {
         pvp_faction: 1,
         faction_group: 1,
     }));
-    s.set_calendar_clock(today());
+    s.calendar_minute_tick(today());
     s.run(
         r#"
         LOG = {}
@@ -337,7 +337,7 @@ fn an_accepted_event_alarms_fifteen_minutes_early() {
     snapshot.events[0].start = at(24, 15, 0);
     s.calendar_packet(CalendarWire::SendCalendar(Box::new(snapshot)));
     log(&s);
-    s.set_calendar_clock(WowTime {
+    s.calendar_minute_tick(WowTime {
         minute: 45,
         ..today()
     });

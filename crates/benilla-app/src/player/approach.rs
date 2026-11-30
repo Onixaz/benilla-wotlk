@@ -44,7 +44,7 @@ pub(crate) enum Subject {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Refused {
     Silent,
-    /// `ERR_AUTOFOLLOW_TOO_FAR` (`0x126`).
+    /// `ERR_AUTOFOLLOW_TOO_FAR` (`0x139`).
     TooFar,
 }
 
@@ -184,9 +184,11 @@ impl Approach {
     }
 
     /// Our own attack round ends any auto-move but the facing turn (`0x75699a`, `0x7569a3`).
-    pub(crate) fn end_on_own_round(&mut self, follow: &mut FollowState) {
+    /// Our own attack round's cancel (`0x7569b6`); whether it ended a follow, whose
+    /// `AUTOFOLLOW_END` the caller fires.
+    pub(crate) fn end_on_own_round(&mut self, follow: &mut FollowState) -> bool {
         if self.facing() {
-            return;
+            return false;
         }
         if self.active() {
             info!("approach: ended by our own attack round");
@@ -194,8 +196,9 @@ impl Approach {
         }
         if follow.guid.is_some() {
             info!("follow: ended by our own attack round");
-            follow.stop();
+            return follow.stop();
         }
+        false
     }
 
     #[cfg(test)]
@@ -226,6 +229,8 @@ pub(crate) struct AutoMove<'w, 's> {
     me: Query<'w, 's, (&'static Guid, &'static ObjectStore), With<SelfPlayer>>,
     stand: MessageWriter<'w, super::StandStateRequest>,
     transports: Query<'w, 's, &'static Transform>,
+    /// The arm's `AUTOFOLLOW_END`, raised at the system's step.
+    commands: Commands<'w, 's>,
 }
 
 impl AutoMove<'_, '_> {
@@ -345,7 +350,10 @@ impl AutoMove<'_, '_> {
             .me
             .single()
             .is_ok_and(|(_, s)| s.0.unit_stand_state() == 0);
-        self.follow.stop();
+        // The arm's cancel (`0x727400`): an armed follow's `AUTOFOLLOW_END` (`0x727439`).
+        if self.follow.stop() {
+            crate::ui_follow::announce_end(&mut self.commands);
+        }
         self.approach.stop();
         if toward.leashed() && self.player.pos.distance_squared(at) >= LEASH_SQ {
             return Err(Refused::TooFar);
@@ -889,9 +897,7 @@ mod tests {
     fn the_arm_ends_a_follow_and_refuses_past_80_yards() {
         let near = Vec3::new(14.0, 0.0, 0.0);
         let mut app = world(near, 0);
-        app.world_mut()
-            .resource_mut::<FollowState>()
-            .start(0xBEEF, "Friend".into());
+        app.world_mut().resource_mut::<FollowState>().start(0xBEEF);
         assert_eq!(
             start(
                 &mut app,
@@ -1315,9 +1321,7 @@ mod tests {
         end(&mut app);
         assert!(!app.world().resource::<Approach>().active());
 
-        app.world_mut()
-            .resource_mut::<FollowState>()
-            .start(VENDOR, "Friend".into());
+        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
         end(&mut app);
         assert!(app.world().resource::<FollowState>().guid.is_none());
     }
@@ -1326,9 +1330,7 @@ mod tests {
     #[test]
     fn a_face_turns_to_the_enemy_ends_a_follow_and_never_walks() {
         let mut app = world(Vec3::new(14.0, 0.0, 0.0), 0);
-        app.world_mut()
-            .resource_mut::<FollowState>()
-            .start(0xBEEF, "Friend".into());
+        app.world_mut().resource_mut::<FollowState>().start(0xBEEF);
         let enemy = Vec3::new(3.0, 0.0, 0.0);
         assert!(app
             .world_mut()
@@ -1532,9 +1534,7 @@ mod tests {
             }
         );
         app.world_mut().resource_mut::<Approach>().stop();
-        app.world_mut()
-            .resource_mut::<FollowState>()
-            .start(VENDOR, "Friend".into());
+        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
         app.world_mut().resource_mut::<Player>().pos = Vec3::ZERO;
         frame(&mut app, true);
         assert!(app.world().resource::<FollowState>().guid.is_some());
@@ -1542,9 +1542,7 @@ mod tests {
 
     fn follow_world(at: Vec3) -> App {
         let mut app = world(at, 0);
-        app.world_mut()
-            .resource_mut::<FollowState>()
-            .start(VENDOR, "Friend".into());
+        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
         app
     }
 

@@ -195,6 +195,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         // Our own player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`) before the active player's init (`0x6e8378`).
         if sc.self_guid.0 == Some(guid) && kind == EntityKind::Player {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
+            crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
             // Then the guild-recruitment cascade (`0x6e82c5`).
             sc.ui.world(crate::ui_chat::update_guild_status_step);
         }
@@ -330,6 +331,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         }
         if kind == EntityKind::Player && sc.self_guid.0 != Some(guid) {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
+            crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
             // Then the guild-recruitment cascade, whoever the player is (`0x6e82c5`).
             sc.ui.world(crate::ui_chat::update_guild_status_step);
         }
@@ -2018,9 +2020,16 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
             });
         }
     }
-    // Another player's guild id watch (`0x6e1bb0` -> `0x6e1bd9` -> `0x6df7a0`).
+    // Another player's guild id watch (`0x6e1bb0` -> `0x6e1bd9` -> `0x6df7a0`): the guild change's
+    // event, then its unit signal (`0x6df7d2`).
     if merged.guild_moved {
         sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
+        crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
+    }
+    // Another player's guild rank watch (`0x6d1ae0`), after its guild id's in field order: a bare
+    // `PLAYER_GUILD_UPDATE` (`0x6d1b02`).
+    if merged.guild_rank_moved {
+        sc.ui.fire("PLAYER_GUILD_UPDATE", Vec::new());
     }
     // Another player's guild timestamp watch (`0x6e1c60`), after its guild id's (`0x6e1bb0`); ours runs in index order in [`own_player_watches`].
     if let Some(stamp) = merged.guild_stamp {
@@ -2034,6 +2043,13 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         for _ in 0..merged.other_visible_entries {
             sc.ui.world(crate::ui_tradeskill::refresh_in_place);
             sc.ui.world(crate::ui_char::update_inventory_alerts);
+        }
+        // Then, on the range's first moved word, the unit's inventory watch: `UNIT_INVENTORY_CHANGED`
+        // to every token naming the player (`0x4d567b` -> `0x60c260` -> `0x60bf10`).
+        if merged.other_visible_moved {
+            sc.ui.write(move |script| {
+                script.fire_unit_event(guid, "UNIT_INVENTORY_CHANGED", Vec::new())
+            });
         }
         if merged.aura_state_moved && target == Some(guid) {
             aura_state_watch(sc);
@@ -2298,11 +2314,8 @@ fn guild_stamp_watch(sc: &mut Scene, guid: u64, stamp: u32) {
         return;
     };
     let net = NetCommands(sc.net.0.clone());
-    sc.ui.world(move |world| {
-        if let Some(mut cache) = world.get_resource_mut::<crate::ui_guild::GuildCache>() {
-            cache.stamp_changed(guild_id, stamp, &net);
-        }
-    });
+    sc.ui
+        .world(move |world| crate::ui_guild::stamp_changed(world, guild_id, stamp, &net));
 }
 
 /// The possess lookup (`0x5d62a0`) over our held fields, auras and transport.
@@ -2671,15 +2684,31 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         if index == benilla_protocol::field::FIELD_PLAYER_GUILDID {
             if old != new {
                 sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
-                // The active player's calendar guild change, which only this watch asks for (`0x6e1bd5`, `0x6df7f1`).
+                crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
+                // The active player's calendar guild change, which only this watch asks for, after `PLAYER_GUILD_UPDATE` (`0x6e1bd5`, `0x6df7f1`).
                 let in_guild = new != 0;
                 sc.ui
                     .world(move |w| crate::ui_calendar::guild_changed(w, in_guild));
                 // The active player's guild-recruitment cascade (`0x6e1beb`).
                 sc.ui.world(crate::ui_chat::update_guild_status_step);
+                // Then the permission asks (`0x6e1bf0`).
+                let net = NetCommands(sc.net.0.clone());
+                sc.ui
+                    .world(move |_| crate::ui_guild::query_permissions(&net));
                 // The merchant's refresh with a vendor set (`0x6e1c09`), ahead of the tabs' clear.
                 sc.ui.world(crate::ui_merchant::refresh);
                 crate::ui_guild_bank::guild_id_changed(&mut sc.ui);
+            }
+            continue;
+        }
+        // Our guild rank's watch (`0x6d1ae0`): the permission asks (`0x6d1af6`), then a bare
+        // `PLAYER_GUILD_UPDATE` (`0x6d1b02`).
+        if index == benilla_protocol::field::FIELD_PLAYER_GUILDRANK {
+            if old != new {
+                let net = NetCommands(sc.net.0.clone());
+                sc.ui
+                    .world(move |_| crate::ui_guild::query_permissions(&net));
+                sc.ui.fire("PLAYER_GUILD_UPDATE", Vec::new());
             }
             continue;
         }
@@ -2860,6 +2889,10 @@ fn merge_fields(
             if own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2) {
                 merged.aura_vision |= ((e.old ^ e.new) >> 24) as u8;
             }
+            // Another player's visible slot words reach its unit's inventory watch (`0x614190`).
+            merged.other_visible_moved |= !own
+                && e.kind == benilla_protocol::messages::ObjectType::Player
+                && visible_item_field(e.index).is_some();
             // Another player's visible entries run its entry watch's alert recompute (`0x6e1ea4`).
             merged.other_visible_entries += u8::from(
                 !own && e.kind == benilla_protocol::messages::ObjectType::Player
@@ -2885,6 +2918,8 @@ fn merge_fields(
             if e.kind == benilla_protocol::messages::ObjectType::Player {
                 merged.guild_moved |=
                     !own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDID);
+                merged.guild_rank_moved |=
+                    !own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDRANK);
                 if !own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP) {
                     merged.guild_stamp = Some(e.new);
                 }
@@ -2895,6 +2930,7 @@ fn merge_fields(
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_BYTES)
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_BYTES_2)
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDID)
+                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDRANK)
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP)
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_WATCHED_FACTION_INDEX)
                     || crate::ui_title::known_titles_watch(e.index).is_some()
@@ -2999,10 +3035,14 @@ struct Merged {
     form: Option<u8>,
     /// Another player's `PLAYER_GUILDID` moved (`0x6e1bb0`).
     guild_moved: bool,
+    /// Another player's `PLAYER_GUILDRANK` moved (`0x6d1ae0`).
+    guild_rank_moved: bool,
     /// Another player's `PLAYER_GUILD_TIMESTAMP` moved to this stamp (`0x6e1c60`).
     guild_stamp: Option<u32>,
     /// How many visible entries of another player moved (`0x6e1e10`).
     other_visible_entries: u8,
+    /// Another player's visible slot range moved (`0x614190`'s watch on `+0x21c`, `0x98` bytes).
+    other_visible_moved: bool,
     /// Our own unit watches' events, by field (`0x60c240`).
     stat_signals: Vec<(u16, &'static str)>,
     /// An item's `ITEM_FIELD_FLAGS` `(old, new)` when it moved (`0x707a30`).

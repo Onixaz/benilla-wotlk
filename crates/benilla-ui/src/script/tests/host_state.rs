@@ -164,9 +164,11 @@ fn the_getters_answer_the_pushed_state_in_their_reference_shapes() {
         "|||nil|nil|nil",
         "before the first push: empty strings, never nil, and no PvP info"
     );
+    // Before the first time set the clock holds its constructor's unset fields (`0x76c190`),
+    // which `0x608230` pushes as signed ints.
     assert_eq!(
         s.eval::<(f64, f64)>("return GetGameTime()").unwrap(),
-        (0.0, 0.0)
+        (-1.0, -1.0)
     );
 
     s.set_zone_texts(crate::script::ZoneTexts {
@@ -179,7 +181,6 @@ fn the_getters_answer_the_pushed_state_in_their_reference_shapes() {
         pvp_subzone: false,
         pvp_poi: false,
     });
-    s.set_game_time(21, 7);
     assert_eq!(
         s.eval::<(String, String, String, String)>(
             "return GetZoneText(), GetRealZoneText(), GetSubZoneText(), GetMinimapZoneText()"
@@ -213,10 +214,21 @@ fn the_getters_answer_the_pushed_state_in_their_reference_shapes() {
         .unwrap(),
         ("arena".into(), 1.0, 2)
     );
-    assert_eq!(
-        s.eval::<(f64, f64)>("return GetGameTime()").unwrap(),
-        (21.0, 7.0)
-    );
+    // The game clock is read at the call (`0x608230`), from what the lent view holds now.
+    let mut view = crate::script::live::TestView::default();
+    view.minimap.game_time = Some((21, 7));
+    crate::script::live::lending(&mut view, || {
+        assert_eq!(
+            s.eval::<(f64, f64)>("return GetGameTime()").unwrap(),
+            (21.0, 7.0)
+        );
+        crate::script::live::test_view(|v| v.minimap.game_time = Some((21, 8)));
+        assert_eq!(
+            s.eval::<(f64, f64)>("return GetGameTime()").unwrap(),
+            (21.0, 8.0),
+            "a minute that ticks between two calls reads at the second"
+        );
+    });
 }
 
 /// The reference's handler slot starts empty, so `geterrorhandler()` answers one nil until FrameXML
@@ -271,8 +283,8 @@ fn the_engine_reads_the_handler_slot_not_the_geterrorhandler_global() {
 }
 
 /// The host's per-frame passes leave the model's mutation count standing when they change nothing
-/// drawn, so an idle frame skips the extract walk: a focused box's caret blink, the animation tick
-/// with nothing playing and an equal party.
+/// drawn, so an idle frame skips the extract walk: a focused box's caret blink and the animation
+/// tick with nothing playing.
 #[test]
 fn an_idle_frame_leaves_the_mutation_count_standing() {
     let mut s = script();
@@ -288,6 +300,6 @@ fn an_idle_frame_leaves_the_mutation_count_standing() {
         settled,
         "the caret blink and an idle animation tick"
     );
-    s.set_lfg_party(crate::script::LfgPartyView::default());
-    assert_eq!(s.visual_epoch(), settled, "an equal party");
+    s.set_calendar_player(None);
+    assert_eq!(s.visual_epoch(), settled, "an equal calendar player");
 }

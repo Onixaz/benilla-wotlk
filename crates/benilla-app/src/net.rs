@@ -846,6 +846,9 @@ pub(crate) struct GameTime {
     received: Instant,
     /// Game minutes the clock had already run at `received`, at the speeds before this one.
     carried: f64,
+    /// The whole minutes a sync found the clock ahead by, which it holds at until the packet's
+    /// time catches up (`0x76dae7` adds them to the hold the frame tick spends, `0x76d90c`).
+    lead: f64,
     /// The packed date and clock at `received`, the client game clock's seed (`0x7e28e0`).
     base: benilla_ui::script::WowTime,
 }
@@ -862,6 +865,7 @@ impl GameTime {
             timescale: timescale.clamp(Self::MIN_SPEED, Self::MAX_SPEED),
             received: Instant::now(),
             carried: 0.0,
+            lead: 0.0,
             base: benilla_ui::script::WowTime::default(),
         }
     }
@@ -879,19 +883,27 @@ impl GameTime {
     }
 
     /// `SMSG_GAMETIME_UPDATE`'s sync to `next` (`0x76d9a0`, not forced): a clock behind takes its
-    /// time, one ahead takes it run on by the whole minutes it leads, within a day.
+    /// time; one ahead keeps its own and holds there for the whole minutes it leads, within a day,
+    /// until the packet's time has run that far (`0x76da69`-`0x76da6f`, `0x76dae7`).
     pub(crate) fn synced(&self, mut next: GameTime) -> GameTime {
         let now = i64::from(self.base_day) * 1440
             + i64::from(self.base_minute)
             + self.elapsed_minutes().floor() as i64;
         let then = i64::from(next.base_day) * 1440 + i64::from(next.base_minute);
-        next.carried = ((now - then) % 1440).max(0) as f64;
+        next.lead = ((now - then) % 1440).max(0) as f64;
         next
     }
 
-    /// Game minutes run since the seed.
+    /// The whole minutes the last sync found the clock ahead by, 0 when it was not.
+    pub(crate) fn lead_minutes(&self) -> i32 {
+        self.lead as i32
+    }
+
+    /// Game minutes run since the seed; a held clock reads its lead until the run passes it (the
+    /// frame tick spends the hold before it ticks, `0x76d941`-`0x76d954`).
     fn elapsed_minutes(&self) -> f64 {
-        self.carried + self.received.elapsed().as_secs_f64() * f64::from(self.timescale)
+        (self.carried + self.received.elapsed().as_secs_f64() * f64::from(self.timescale))
+            .max(self.lead)
     }
 
     /// Seat the packed date and the zone offset the calendar reads.
@@ -3125,6 +3137,27 @@ mod tests {
         assert_eq!((next.minute_of_day(), next.base_day), (1, 101));
         let held = GameTime::new(0, 1, 101, GameTime::MIN_SPEED).synced(at(23, 59, 100));
         assert_eq!(held.minute_of_day(), 1);
+    }
+
+    /// A clock a sync finds ahead holds at its time until the packet's time has run the lead, then
+    /// runs on with it (`0x76dae7`, spent by the frame tick at `0x76d941`-`0x76d954`).
+    #[test]
+    fn a_clock_ahead_holds_until_the_packets_time_catches_up() {
+        let clock = GameTime::new(14, 5, 100, GameTime::MIN_SPEED);
+        let mut next = clock.synced(GameTime::new(14, 2, 100, GameTime::MIN_SPEED));
+        assert_eq!(next.lead_minutes(), 3);
+        let after = |next: &mut GameTime, secs: u64| {
+            next.received = Instant::now() - std::time::Duration::from_secs(secs);
+            next.minute_of_day()
+        };
+        // 1/60 of a game minute a second: two minutes in, still held.
+        assert_eq!(after(&mut next, 120), 14 * 60 + 5, "held");
+        assert_eq!(after(&mut next, 181), 14 * 60 + 5, "caught up");
+        assert_eq!(
+            after(&mut next, 241),
+            14 * 60 + 6,
+            "runs on with the packet's time"
+        );
     }
 
     /// A re-create of a live object notifies like a delta.

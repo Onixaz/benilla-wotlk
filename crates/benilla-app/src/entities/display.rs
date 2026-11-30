@@ -175,9 +175,18 @@ pub(crate) struct DisplayModel {
     /// The vertex-box centre in Bevy model space, the interior fold's MOLR reference point for a
     /// GameObject (the reference's `[def+0x5c]` anchor).
     pub(super) bake_center_local: Vec3,
+    /// The collision-box centre in Bevy model space, a GameObject's room-link anchor
+    /// (`0x7438e0`); zero without bounds.
+    pub(super) link_center_local: Vec3,
+    /// The header bounding box in Bevy model space before scale, `[min, max]`: the box a corpse
+    /// gathers its ground faces under (`0x7066b0`).
+    pub(super) bbox_local: [Vec3; 2],
     /// MD20 `GlobalModelFlags & 3`: `1` pitches to the slope, `3` pitches and rolls, anything else
     /// stays level.
     pub(super) terrain_tilt: u8,
+    /// The sequences whose flags blend the ground basis over the `terrain_tilt` result, as
+    /// `(file slot, mode)` with mode 2, 4 or 8 (`0x82dd80`): Death on nearly every body.
+    pub(super) sequence_tilt: std::sync::Arc<[(usize, u8)]>,
     /// A `Character\` model, the gate for the customization pipeline. It follows the display, not
     /// the entity kind (a druid in bear form wears a creature model), as the reference's race and
     /// gender getters read the display's row.
@@ -185,6 +194,17 @@ pub(crate) struct DisplayModel {
 }
 
 impl DisplayModel {
+    /// The ground tilt this model's transform can take, `None` when neither its header flags nor
+    /// any sequence's flags ever tilt it, so it needs no conform node.
+    pub(super) fn conform_spec(&self) -> Option<super::conform::ConformSpec> {
+        (self.terrain_tilt != 0 || !self.sequence_tilt.is_empty()).then(|| {
+            super::conform::ConformSpec {
+                mode: self.terrain_tilt,
+                sequences: self.sequence_tilt.clone(),
+            }
+        })
+    }
+
     /// Whether a built part is welded to a billboard bone: it has no rigid placement (the reference
     /// blends it per vertex), so even the item lane must rig for it (seven shoulder models).
     pub(super) fn welds_billboard(&self) -> bool {
@@ -275,7 +295,10 @@ pub(crate) fn empty_shell() -> DisplayModel {
         bbox_z_local: 0.0,
         stand_box_z_local: 0.0,
         bake_center_local: Vec3::ZERO,
+        link_center_local: Vec3::ZERO,
+        bbox_local: [Vec3::ZERO; 2],
         terrain_tilt: 0,
+        sequence_tilt: std::sync::Arc::from([]),
         is_character_body: false,
     }
 }
@@ -311,6 +334,7 @@ pub(super) fn build_parts(
     let mut lights = Vec::new();
     let mut collider = None;
     let mut terrain_tilt = 0u8;
+    let mut sequence_tilt: std::sync::Arc<[(usize, u8)]> = std::sync::Arc::from([]);
     let mut skeleton = ModelSkeleton::default();
     let mut attachments = Vec::new();
     let mut markers = Vec::new();
@@ -327,6 +351,8 @@ pub(super) fn build_parts(
     let mut bbox_z_local = 0.0;
     let mut stand_box_z_local = 0.0;
     let mut bake_center_local = Vec3::ZERO;
+    let mut link_center_local = Vec3::ZERO;
+    let mut bbox_local = [Vec3::ZERO; 2];
     let parts = match &dm.handle {
         ModelHandle::M2(h) => {
             let Some(model) = m2s.get(h) else {
@@ -351,6 +377,12 @@ pub(super) fn build_parts(
             ribbons = model.ribbons.clone();
             lights = model.lights.clone();
             terrain_tilt = (model.global_flags & 3) as u8;
+            sequence_tilt = model
+                .sequences
+                .iter()
+                .filter(|s| matches!(s.ground_tilt, 2 | 4 | 8))
+                .map(|s| (s.seq_index, s.ground_tilt))
+                .collect();
             // Not the render sphere (`0xCC`), which sizes the corpse decal.
             ground_radius_local = model.bounds.map_or(0.0, |b| b.ring_footprint);
             // Attachment 17's Z + 0.0972, about neck height on every character model, else 0.9 ×
@@ -366,11 +398,25 @@ pub(super) fn build_parts(
                 .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
             // The same Stand box the ring's footprint reads.
             stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
+            bbox_local = model.bounds.map_or([Vec3::ZERO; 2], |b| {
+                let (a, c) = (
+                    benilla_assets::coords::wow_to_bevy(b.bbox_min),
+                    benilla_assets::coords::wow_to_bevy(b.bbox_max),
+                );
+                [a.min(c), a.max(c)]
+            });
             bake_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
                 benilla_assets::coords::wow_to_bevy([
                     (b.bbox_min[0] + b.bbox_max[0]) * 0.5,
                     (b.bbox_min[1] + b.bbox_max[1]) * 0.5,
                     (b.bbox_min[2] + b.bbox_max[2]) * 0.5,
+                ])
+            });
+            link_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
+                benilla_assets::coords::wow_to_bevy([
+                    (b.collision_box_min[0] + b.collision_box_max[0]) * 0.5,
+                    (b.collision_box_min[1] + b.collision_box_max[1]) * 0.5,
+                    (b.collision_box_min[2] + b.collision_box_max[2]) * 0.5,
                 ])
             });
             skeleton = model.skeleton.clone();
@@ -514,7 +560,10 @@ pub(super) fn build_parts(
     dm.bbox_z_local = bbox_z_local;
     dm.stand_box_z_local = stand_box_z_local;
     dm.bake_center_local = bake_center_local;
+    dm.link_center_local = link_center_local;
+    dm.bbox_local = bbox_local;
     dm.terrain_tilt = terrain_tilt;
+    dm.sequence_tilt = sequence_tilt;
 }
 
 /// A model-local trimesh collider from the raw collision hull, through `wow_to_bevy` like the

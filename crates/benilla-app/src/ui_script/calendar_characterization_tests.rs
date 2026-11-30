@@ -57,8 +57,8 @@ fn snapshot() -> CalendarSnapshot {
     }
 }
 
-/// The game clock, which the minimap's minute feed pushes once the server's time lands: the 1st
-/// of June 2026, noon.
+/// The game clock (`0xd37f98`), which the calendar reads live once the server's time lands: the
+/// 1st of June 2026, noon.
 fn seat_clock(rig: &mut Rig) {
     let mut now = WowTime {
         hour: 12,
@@ -68,8 +68,7 @@ fn seat_clock(rig: &mut Rig) {
     now.add_days(0, true);
     rig.app
         .world_mut()
-        .non_send_resource_mut::<benilla_ui::script::UiScript>()
-        .set_calendar_clock(now);
+        .insert_resource(crate::minimap::ClientGameTime::at(now));
 }
 
 /// `OpenCalendar()` (`0x5bd7e0`) sends `CMSG_CALENDAR_GET_CALENDAR` inside its call, once: the
