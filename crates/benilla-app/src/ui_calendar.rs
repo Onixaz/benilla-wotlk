@@ -226,6 +226,21 @@ pub(crate) fn run_request(world: &mut World, request: CalendarRequest) {
     }
 }
 
+/// A player's cached name as the calendar reads it, the player's own class off its fields.
+pub(crate) fn cached_name(
+    names: &NameCache,
+    classes: Option<&ChrClassTable>,
+    own: Option<(u64, u8)>,
+    guid: u64,
+) -> Option<CalendarName> {
+    NameSource {
+        names,
+        classes,
+        own,
+    }
+    .name_of(guid)
+}
+
 /// The player's guid and class, which no name query answers.
 fn own_class(
     self_q: &Query<&ObjectStore, With<SelfPlayer>>,

@@ -1648,6 +1648,11 @@ pub trait LiveState {
         None
     }
 
+    /// A player's cached name record as the calendar reads it, `None` while not cached.
+    fn calendar_name(&self, _guid: u64) -> Option<super::CalendarName> {
+        None
+    }
+
     /// The tabard save latch (`0xc9eacc`).
     fn tabard_save_pending(&self) -> bool {
         false

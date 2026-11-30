@@ -128,6 +128,40 @@ fn the_snapshot_applies_and_asks_at_its_step() {
     );
 }
 
+/// A creator already in the name cache reads at the call: `CalendarGetDayEvent`'s `invitedBy`
+/// looks the record up when asked (`0x5b78d0`), and the snapshot asks nothing for it.
+#[test]
+fn a_cached_creator_reads_at_the_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    seat_clock(&mut rig);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(STRANGER, "Stranger".into(), None);
+    let rx = tap(&mut rig);
+    rig.packets(
+        vec![SessionEvent::Calendar(CalendarPacket::SendCalendar(
+            Box::new(snapshot()),
+        ))],
+        2,
+    );
+    assert!(
+        !rx.try_iter()
+            .any(|c| matches!(c, ClientCommand::NameQuery { guid } if guid == STRANGER)),
+        "a cached creator is not asked"
+    );
+    assert_eq!(
+        eval(
+            &mut rig,
+            "CalendarSetAbsMonth(6, 2030) \
+             return tostring((select(10, CalendarGetDayEvent(0, 11, 1))))"
+        ),
+        "Stranger"
+    );
+}
+
 /// The calendar is the game's: after the snapshot and a `/reload`, the pending invite still
 /// counts, with no new message.
 #[test]

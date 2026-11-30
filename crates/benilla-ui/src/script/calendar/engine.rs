@@ -483,8 +483,24 @@ impl CalendarModel {
         guid != 0 && self.ignored.contains(&guid)
     }
 
+    /// The name cache's record for `guid`, looked up at the read: a cached record answers at once
+    /// (`0x5b78d0`) and is kept.
+    fn cached_name(&mut self, guid: u64) -> bool {
+        if guid == 0 {
+            return false;
+        }
+        if !self.names.contains_key(&guid) {
+            if let Some(Some(name)) = crate::script::read_live(|l| l.calendar_name(guid)) {
+                self.prefetch_names.remove(&guid);
+                self.names.insert(guid, name);
+            }
+        }
+        self.names.contains_key(&guid)
+    }
+
     /// A player's name for a Lua answer, `""` while in flight; the guid is then asked for.
     pub(crate) fn name_or_ask(&mut self, guid: u64) -> String {
+        self.cached_name(guid);
         match self.names.get(&guid) {
             Some(n) => n.name.clone(),
             None => {
@@ -1673,7 +1689,7 @@ impl CalendarModel {
             let creator = e.creator;
             self.insert_event(e, Self::table_of(row.flags));
             // The creator's name record, no callback (`0x5c30af`): a miss asks, at the row.
-            if creator != 0 && !self.names.contains_key(&creator) {
+            if creator != 0 && !self.cached_name(creator) {
                 self.prefetch_names.insert(creator);
                 self.send(CalendarRequest::AskName(creator));
             }

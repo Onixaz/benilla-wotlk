@@ -197,6 +197,8 @@ pub(crate) struct LiveView<'w, 's> {
     party: crate::ui_party::live::PartyLive<'w, 's>,
     /// The friend list, the `/who` answer and the name records their verbs read (`0x6b4130`).
     social: crate::ui_social::live::SocialLive<'w>,
+    /// The name cache the calendar's name reads look up at the call (`0x5b78d0`).
+    names: Option<Res<'w, crate::names::NameCache>>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -1157,6 +1159,14 @@ impl LiveState for LiveView<'_, '_> {
 
     fn complaint_status(&self) -> Option<u8> {
         self.social.complaint_status()
+    }
+
+    fn calendar_name(&self, guid: u64) -> Option<benilla_ui::script::CalendarName> {
+        let own = self.self_guid.as_deref().and_then(|g| g.0).and_then(|me| {
+            let store = self.stores.get(*self.index.as_ref()?.0.get(&me)?).ok()?;
+            Some((me, store.0.unit_class()?))
+        });
+        crate::ui_calendar::cached_name(self.names.as_deref()?, self.classes.as_deref(), own, guid)
     }
 
     fn calendar_facts(&self) -> Option<benilla_ui::script::CalendarFacts> {
