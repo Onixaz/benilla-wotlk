@@ -584,7 +584,9 @@ pub(crate) mod net {
     }
 
     /// `SMSG_UPDATE_LAST_INSTANCE` (`0x4fe100`): a map with a `Map.dbc` row goes through the latch
-    /// against the map we stand on, at the handler (`0x4fe149`). No line.
+    /// against the map we stand on, at the handler (`0x4fe149`). No line. In a port's batch that is
+    /// still the map being left: `SMSG_NEW_WORLD` arms the load on a zero timer (`0x403dcb`) and the
+    /// poll runs the queued packets first (`0x6334f0`), as `CurrentMap` still names it here.
     pub(crate) fn update_last_instance(world: &mut World, map: u32) {
         let here = world
             .get_resource::<benilla_world::world_map::CurrentMap>()

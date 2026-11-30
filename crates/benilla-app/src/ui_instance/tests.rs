@@ -427,3 +427,42 @@ fn every_instance_token_resolves_in_the_real_global_strings() {
         assert!(template.contains("%s"), "{} names the instance", line.token);
     }
 }
+
+/// `SMSG_NEW_WORLD` only arms the new map's load on a zero timer (`0x403dcb` -> `0x403b70`), and
+/// the net poll runs every queued packet first (`0x6334f0`), so an `SMSG_UPDATE_LAST_INSTANCE` in
+/// the port's batch latches against the map being left (`0x4fe13e`), and the load's own write
+/// (`0x4d776a`) follows. Porting into a bound 5-man records it; leaving one with a bind elsewhere
+/// leaves the one walked out of. Skips without client data.
+#[test]
+fn a_last_instance_in_the_ports_batch_latches_against_the_map_before_the_load() {
+    use benilla_world::world_map::CurrentMap;
+    let data = benilla_formats::wow_data_or_skip!();
+    let world_at = |here: u32| {
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let rows = benilla_formats::load_map_difficulties(&mut chain).expect("MapDifficulty.dbc");
+        let mut world = World::new();
+        world.insert_resource(benilla_assets::MapCatalogRes(maps));
+        world.insert_resource(crate::ui_transfer::MapDifficulties(rows));
+        world.init_resource::<InstanceState>();
+        world.insert_resource(CurrentMap(here));
+        // The world entry's first sight records nothing.
+        world.run_system_cached(track_instance_state).unwrap();
+        world
+    };
+    // The batch, then the frame's map write and the load's latch write behind it.
+    let port = |world: &mut World, packet: u32, to: u32| {
+        net::update_last_instance(world, packet);
+        world.insert_resource(CurrentMap(to));
+        world.run_system_cached(track_instance_state).unwrap();
+        world.resource::<InstanceState>().last_instance
+    };
+
+    // Into Deadmines from Kalimdor with a bind on it: the packet sees Kalimdor.
+    let mut world = world_at(1);
+    assert_eq!(port(&mut world, 36, 36), Some(36));
+
+    // Out of Deadmines with a bind on Shadowfang Keep: the load latches Deadmines last.
+    let mut world = world_at(36);
+    assert_eq!(port(&mut world, 33, 0), Some(36));
+}
