@@ -26,7 +26,7 @@ pub(crate) struct LiveView<'w, 's> {
     honor: crate::ui_honor::HonorView<'w>,
     arena_teams: crate::ui_arena_team::ArenaTeamView<'w>,
     positions: crate::ui_battlefield_positions::PositionsView<'w, 's>,
-    inspect: crate::ui_inspect::InspectLive<'w>,
+    inspect: crate::ui_inspect::InspectLive<'w, 's>,
     quest: crate::ui_quest_watch::QuestView<'w, 's>,
     clock: Option<Res<'w, crate::net::ServerWallClock>>,
     world_state_ui: crate::world_state_ui::WorldStateUiLive<'w>,
@@ -953,6 +953,52 @@ impl LiveState for LiveView<'_, '_> {
     fn clear_inspect_target(&mut self) {
         if self.inspect.clear() {
             self.set_talent_target(0);
+        }
+    }
+
+    fn inspect_target(&self) -> Option<u64> {
+        self.inspect.inspect_target()
+    }
+
+    fn inspect_slot(
+        &self,
+        guid: u64,
+        slot: usize,
+    ) -> Option<Option<benilla_ui::script::InvSlotView>> {
+        self.inspect.slot(guid, slot)
+    }
+
+    fn inspect_gem_counts(&self, guid: u64) -> Option<[i32; 4]> {
+        Some(self.inspect.gem_counts(guid))
+    }
+
+    fn inspect_honor(&self) -> Option<(bool, benilla_ui::script::InspectHonorData)> {
+        self.inspect.honor()
+    }
+
+    fn request_inspect_honor(&mut self) {
+        self.inspect.request_honor();
+    }
+
+    fn inspect_arena_team(
+        &mut self,
+        slot: usize,
+    ) -> Option<
+        Option<(
+            benilla_ui::script::InspectArenaTeamWords,
+            benilla_ui::script::ArenaTeamRecordView,
+        )>,
+    > {
+        let Some(team) = self.inspect.team(slot) else {
+            return Some(None);
+        };
+        // The team cache's record, asked with the inspect callback on a miss (`0x5e7640`).
+        match self.arena_teams.record(team.team_id) {
+            Some(record) => Some(Some((team, record))),
+            None => {
+                self.inspect.wait_for_team(team.team_id);
+                Some(None)
+            }
         }
     }
 

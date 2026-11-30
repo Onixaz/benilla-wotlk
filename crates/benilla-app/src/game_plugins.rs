@@ -2054,8 +2054,6 @@ pub(crate) mod schedule_tests {
          "never scheduled: it ends the cascade or the mode setter inside its caller's step (a handler, the walk, a `SetCVar` call), as 12340 signals `UPDATE_CHAT_WINDOWS` there (`0x507db3`, `0x507df6`, `0x5082ab`)"),
         ("ui_gm_ticket.rs", "feed_gm_ticket", Because::MemoLatched,
          "`feed.vm: VmMemo<FedTicket>` counters restart per VM while `state.answers` keeps counting, so the latest answer is re-fired"),
-        ("ui_inspect.rs", "feed_inspect", Because::MemoLatched,
-         "the token is latched only by Lua's `NotifyInspect`, and the diffs ride a `VmMemo`"),
         ("ui_items/watch.rs", "lock_now", Because::FilledByVm,
          "not a system: the lock steps of the item drains here hand it the locks their VM queues filled"),
         ("ui_logout.rs", "feed_logout", Because::PlayerRoundTrip,

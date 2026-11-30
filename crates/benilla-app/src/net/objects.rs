@@ -2035,6 +2035,13 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
             sc.ui.world(crate::ui_tradeskill::refresh_in_place);
             sc.ui.world(crate::ui_char::update_inventory_alerts);
         }
+        // Then, on the range's first moved word, the unit's inventory watch: `UNIT_INVENTORY_CHANGED`
+        // to every token naming the player (`0x4d567b` -> `0x60c260` -> `0x60bf10`).
+        if merged.other_visible_moved {
+            sc.ui.write(move |script| {
+                script.fire_unit_event(guid, "UNIT_INVENTORY_CHANGED", Vec::new())
+            });
+        }
         if merged.aura_state_moved && target == Some(guid) {
             aura_state_watch(sc);
         }
@@ -2856,6 +2863,10 @@ fn merge_fields(
             if own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2) {
                 merged.aura_vision |= ((e.old ^ e.new) >> 24) as u8;
             }
+            // Another player's visible slot words reach its unit's inventory watch (`0x614190`).
+            merged.other_visible_moved |= !own
+                && e.kind == benilla_protocol::messages::ObjectType::Player
+                && visible_item_field(e.index).is_some();
             // Another player's visible entries run its entry watch's alert recompute (`0x6e1ea4`).
             merged.other_visible_entries += u8::from(
                 !own && e.kind == benilla_protocol::messages::ObjectType::Player
@@ -2999,6 +3010,8 @@ struct Merged {
     guild_stamp: Option<u32>,
     /// How many visible entries of another player moved (`0x6e1e10`).
     other_visible_entries: u8,
+    /// Another player's visible slot range moved (`0x614190`'s watch on `+0x21c`, `0x98` bytes).
+    other_visible_moved: bool,
     /// Our own unit watches' events, by field (`0x60c240`).
     stat_signals: Vec<(u16, &'static str)>,
     /// An item's `ITEM_FIELD_FLAGS` `(old, new)` when it moved (`0x707a30`).
