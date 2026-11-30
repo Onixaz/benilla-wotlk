@@ -547,12 +547,19 @@ fn scope_entity_art(
 #[component(storage = "SparseSet")]
 pub(crate) struct ModelBound(pub(crate) bevy::camera::primitives::Aabb);
 
+/// A built GameObject's collision-box centre in model space, which [`publish_world_units`]
+/// restates as `WorldUnit::link_anchor`; absent on units and until the model resolves.
+#[derive(Component, Clone, Copy)]
+#[component(storage = "SparseSet")]
+pub(crate) struct LinkAnchor(pub(crate) Vec3);
+
 /// What [`publish_world_units`] reads to restate one body.
 type WireBody = (
     Entity,
     &'static NetEntity,
     Option<&'static collision_height::CollisionHeight>,
     Option<&'static ModelBound>,
+    Option<&'static LinkAnchor>,
     Has<crate::transport::TransportAnchor>,
     Option<&'static benilla_world::world_unit::WorldUnit>,
 );
@@ -573,6 +580,7 @@ type WireBodyMoved = Or<(
     Changed<NetEntity>,
     Changed<collision_height::CollisionHeight>,
     Changed<ModelBound>,
+    Changed<LinkAnchor>,
     Added<crate::transport::TransportAnchor>,
 )>;
 
@@ -592,7 +600,7 @@ fn publish_world_units(
     let due = bodies
         .iter()
         .chain(freed.iter().filter_map(|&e| all_bodies.get(e).ok()));
-    for (entity, net, height, bound, anchored, current) in due {
+    for (entity, net, height, bound, link, anchored, current) in due {
         let want = benilla_world::world_unit::WorldUnit {
             // A live body wades; a GameObject or dynamic object standing in a lake makes no ripple.
             wades: matches!(net.kind, EntityKind::Unit | EntityKind::Player),
@@ -611,6 +619,7 @@ fn publish_world_units(
                     |b| b.0,
                 )
             }),
+            link_anchor: link.map(|l| l.0),
         };
         // Written only on a real change: its readers are change-detected.
         let same = current.is_some_and(|c| {
@@ -619,6 +628,7 @@ fn publish_world_units(
                 && c.scale == want.scale
                 && c.height == want.height
                 && c.bound == want.bound
+                && c.link_anchor == want.link_anchor
         });
         if !same {
             commands.entity(entity).insert(want);
