@@ -62,7 +62,7 @@ pub(crate) fn decline_at_leave_world(held: bool, net: Option<&crate::net::NetCom
 /// The ready check's 30 s client timer, armed for the initiator as `READY_CHECK` fires
 /// (`0x57486b`), whose callback (`0x573670`) runs the time check (`0x573390`): past the deadline
 /// the check closes with its line and its finish send.
-fn ready_check_timer(world: &mut World) {
+pub(crate) fn ready_check_timer(world: &mut World) {
     let due = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .is_some_and(|s| s.ready_check_due());

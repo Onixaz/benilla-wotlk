@@ -130,6 +130,16 @@ fn link_span_hit(model: &Model, fh: FrameHandle, x: f32, y: f32) -> bool {
         .is_some_and(|spans| spans.iter().any(|(r, _, _)| point_in_rect(*r, x, y)))
 }
 
+/// A Minimap the hover walk ran the track update of ([`UiScript::minimap_track_walk`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MinimapTrack {
+    pub id: u32,
+    /// The frame's rect at the call, root units, y-up.
+    pub rect: Rect,
+    /// The walk stopped on it: its track update claimed the pointer (`0x57c738`).
+    pub landed: bool,
+}
+
 impl UiScript {
     /// Whether a frame id names the world frame: hit-tested like any frame, so scripts on it fire,
     /// but not counted by the app as over the UI.
@@ -139,6 +149,94 @@ impl UiScript {
             .id_to_frame
             .get(&id)
             .is_some_and(|h| is_world_handle(&model, *h))
+    }
+
+    /// The Minimaps whose track update the last hover walk ran (`0x4946a0`-`0x4946db`): in walk
+    /// order each shown mouse-enabled Minimap up to the frame the walk stopped on, or every one
+    /// when no frame claimed the pointer; none past a frame above that claimed it. Each rect is
+    /// resolved at the call (`0x57c7e9` -> `0x489230`), in root units, with the walk's cursor.
+    pub fn minimap_track_walk(&self) -> (Vec<MinimapTrack>, (f32, f32)) {
+        super::object::layout_methods::settle(&self.lua);
+        let model = self.model_ref();
+        let stop = model.mouseover;
+        let sorted = order::traversal(&model.arena);
+        let mut walked = Vec::new();
+        for fh in order::walk_order(&sorted) {
+            let landed = stop == Some(fh);
+            let minimap = model
+                .arena
+                .frame(fh)
+                .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap);
+            if minimap && model.arena.is_mouse_enabled(fh) {
+                if let (Some(rect), Some(&id)) =
+                    (model.resolved.get(&fh), model.frame_to_id.get(&fh))
+                {
+                    walked.push(MinimapTrack {
+                        id,
+                        rect: *rect,
+                        landed,
+                    });
+                }
+            }
+            if landed {
+                break;
+            }
+        }
+        (walked, model.cursor_pos)
+    }
+
+    /// The mouse capture's track update, which the move runs ahead of the walk
+    /// (`0x494680`-`0x494690`): a Minimap that took the press tests the cursor against its own
+    /// shown, clipped hit rect (`0x48f9d0` -> `0x48f730`), whatever frame is over it now, and
+    /// misses off it (`0x57c73f`).
+    fn minimap_capture_track(&self) -> Option<super::MinimapTrackAsk> {
+        super::object::layout_methods::settle(&self.lua);
+        let model = self.model_ref();
+        let fh = model.mouse_capture?;
+        if model
+            .arena
+            .frame(fh)
+            .is_none_or(|f| f.kind != crate::widget::FrameKind::Minimap)
+        {
+            return None;
+        }
+        let (x, y) = model.cursor_pos;
+        let rect = model.resolved.get(&fh).copied();
+        let hit = rect.filter(|r| {
+            model.arena.is_visible(fh)
+                && point_in_rect(hit_rect(&model, fh, *r), x, y)
+                && effective_clip(&model, &scroll_clip_sources(&model), fh)
+                    .is_none_or(|c| point_in_rect(c, x, y))
+        });
+        Some(match hit {
+            Some(rect) => super::MinimapTrackAsk::At {
+                rect,
+                cursor: (x, y),
+            },
+            None => super::MinimapTrackAsk::Miss,
+        })
+    }
+
+    /// The move's Minimap track updates (`0x57c720`), each hovered set and tooltip decided by the
+    /// host over its lent state: the capture's first ([`Self::minimap_capture_track`]), then the
+    /// walk's, none when no Minimap was walked, a miss when the walk passed one without stopping
+    /// on it (`0x57c73f`).
+    fn minimap_track(&mut self) {
+        if let Some(ask) = self.minimap_capture_track() {
+            let _ = super::calls::ask_host(&self.lua, &super::HostAsk::MinimapTrack(ask));
+        }
+        let (walked, cursor) = self.minimap_track_walk();
+        if walked.is_empty() {
+            return;
+        }
+        let ask = match walked.iter().find(|m| m.landed) {
+            Some(m) => super::MinimapTrackAsk::At {
+                rect: m.rect,
+                cursor,
+            },
+            None => super::MinimapTrackAsk::Miss,
+        };
+        let _ = super::calls::ask_host(&self.lua, &super::HostAsk::MinimapTrack(ask));
     }
 
     /// The handle of the frame that captures `(x, y)`, for a caller that checks it against a
@@ -255,16 +353,30 @@ impl UiScript {
     /// hover but fires neither ([`button::hover_notify_runs`]). Drags and frame moves advance
     /// first. Returns the hovered frame id.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> Option<u32> {
+        self.mouse_walk(x, y, false)
+    }
+
+    /// [`Self::mouse_move`], or with `repick` the layer update's walk at the saved event
+    /// (`0x4953f8`). The Minimaps' track updates run only on a cursor that moved or on the repick
+    /// (`0x4945f9`-`0x494619`), and not while a frame moves or sizes (`0x494633` -> `0x49465e`).
+    pub(crate) fn mouse_walk(&mut self, x: f32, y: f32, repick: bool) -> Option<u32> {
+        let track = {
+            let model = self.model_ref();
+            (repick || model.cursor_pos != (x, y))
+                && model.moving.is_none()
+                && model.sizing.is_none()
+        };
         // A drag-active EditBox extends its selection on every move.
         editbox::drag_update(&self.lua, x, y);
         let new_id = self.hit_test(x, y);
         #[allow(clippy::type_complexity)]
-        let (leave_id, drag_start, enter_id, slider_change, color_change): (
+        let (leave_id, drag_start, enter_id, slider_change, color_change, minimap_exit): (
             Option<u32>,
             Option<(u32, String)>,
             Option<u32>,
             Option<(u32, f32)>,
             Option<(u32, f64, f64, f64)>,
+            Option<FrameHandle>,
         ) = {
             let mut model = self.model_mut();
             model.cursor_pos = (x, y);
@@ -278,7 +390,7 @@ impl UiScript {
             let drag_start = cursor::maybe_start_drag(&mut model, (x, y));
             let new_handle = new_id.and_then(|id| model.id_to_frame.get(&id).copied());
             if new_handle == model.mouseover {
-                (None, drag_start, None, slider_change, color_change)
+                (None, drag_start, None, slider_change, color_change, None)
             } else {
                 let old_id = model.mouseover.and_then(|h| {
                     model
@@ -289,6 +401,16 @@ impl UiScript {
                         .flatten()
                 });
                 let old_handle = model.mouseover;
+                // A Minimap losing the focus hides `GameTooltip` in its cursor exit (`0x494704` ->
+                // `0x57d580`, the hide at `0x57d58c`), whoever owns it; its blip masks stay.
+                let minimap_exit = old_handle
+                    .filter(|&h| {
+                        model
+                            .arena
+                            .frame(h)
+                            .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
+                    })
+                    .and_then(|_| model.arena.lookup("GameTooltip"));
                 model.mouseover = new_handle;
                 // Crossing a button's boundary changes no button state: the enter/leave notifies
                 // read `[+0x328]` only as a disabled guard, so a press walked off a button stays
@@ -297,7 +419,14 @@ impl UiScript {
                 // `[root+0x7c]` before either notify.
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
                 let enter_id = new_id.filter(|_| button::hover_notify_runs(&model, new_handle));
-                (old_id, drag_start, enter_id, slider_change, color_change)
+                (
+                    old_id,
+                    drag_start,
+                    enter_id,
+                    slider_change,
+                    color_change,
+                    minimap_exit,
+                )
             }
         };
         // A thumb drag fires `OnValueChanged`, outside the borrow.
@@ -327,6 +456,14 @@ impl UiScript {
             if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnDragStart", vec![btn]) {
                 self.push_error(e);
             }
+        }
+        // The walk's track updates, ahead of the old focus's exit (`0x4946d5` before `0x494704`).
+        if track {
+            self.minimap_track();
+        }
+        // The Minimap's exit hides the tooltip before its base exit runs `OnLeave` (`0x57d59b`).
+        if let Some(tip) = minimap_exit {
+            super::tooltip::hide_tooltip(&self.lua, tip);
         }
         if let Some(oid) = leave_id {
             if let Err(e) =

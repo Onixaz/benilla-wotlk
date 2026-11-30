@@ -1455,17 +1455,15 @@ fn convert_entry(
         }
         // The `<Minimap>` content hole, parked for the minimap renderer to fill at this `z`.
         QuadContent::Minimap {
-            zoom,
-            inside_zoom,
             player_texture,
+            facing,
         } => {
             *minimap_slot = Some(crate::minimap::MinimapSlot {
                 rect,
                 z: eq.z,
-                zoom,
-                inside_zoom,
                 alpha: eq.alpha,
                 player_texture: Vec2::from(player_texture) * s,
+                facing,
             });
         }
         // A playing MovieFrame: the black clear and the movie over the whole window, whatever the

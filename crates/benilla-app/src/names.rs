@@ -294,6 +294,11 @@ impl NameCache {
             .map(|(g, _)| *g)
     }
 
+    /// The player name `guid` holds, never asking: a record lookup with no callback (`0x67d7ae`).
+    pub(crate) fn cached_player(&self, guid: u64) -> Option<&str> {
+        self.players.get(guid).map(String::as_str)
+    }
+
     /// Every answered player guid.
     pub(crate) fn player_guids(&self) -> Vec<u64> {
         self.players.iter().map(|(g, _)| *g).collect()

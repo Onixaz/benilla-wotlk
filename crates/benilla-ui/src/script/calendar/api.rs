@@ -290,7 +290,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarGetDate",
-        lua.create_function(|lua, ()| Ok(date4(&model(lua).calendar.now)))?,
+        lua.create_function(|lua, ()| Ok(date4(&model(lua).calendar.now())))?,
     )?;
     // CalendarGetMinDate() (`0x5b81f0`): the 24th of November 2004.
     set(
@@ -317,7 +317,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarGetMinHistoryDate",
         lua.create_function(|lua, ()| {
-            let now = model(lua).calendar.now;
+            let now = model(lua).calendar.now();
             let mut d = WowTime {
                 weekday: now.weekday,
                 ..WowTime::date(now.month, now.month_day, now.year)
@@ -330,7 +330,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarGetMaxCreateDate",
-        lua.create_function(|lua, ()| Ok(date4(&max_create_date(&model(lua).calendar.now))))?,
+        lua.create_function(|lua, ()| Ok(date4(&max_create_date(&model(lua).calendar.now()))))?,
     )?;
     // CalendarGetMonth([offset]) (`0x5b99f0`): month, year, days, weekday of the 1st.
     set(

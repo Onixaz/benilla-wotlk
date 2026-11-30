@@ -20,7 +20,10 @@ use crate::net::{GuidIndex, NetEntity, ObjectStore, Reputations};
 use crate::target::Factions;
 use crate::ui_pass::{UiQuad, UiQuads, UvRect};
 
-use super::{party_member_pos, BlipCtx, HoverName, ObjectHover, TrackedCandidates, BLIP_BASIS_PX};
+use super::{
+    party_member_pos, BlipCtx, BlipHit, HoverName, ObjectBlipHit, ObjectHover, TrackedCandidates,
+    BLIP_BASIS_PX,
+};
 
 /// Every object and party blip's quad, `0.0125` of the screen height × 1.6667 (`0x57dd16`): 16 px
 /// on the 140.8-px basis, and the hover box too (`0x57c720`).
@@ -350,7 +353,8 @@ fn tracked_creature(
 }
 
 /// Draw every object blip by blip in order, the same floor first, then the other floor grey
-/// (`0xffb0b0b0`); our own pet's blank cell is not drawn but still names itself on hover.
+/// (`0xffb0b0b0`); our own pet's blank cell is not drawn but still names itself on hover. The hover
+/// lists the blips by type with both floors mixed.
 ///
 /// The reference's same-WMO test is read as indoor containment: indoors, only indoor objects
 /// draw; outdoors, an indoor object draws grey. Returns the count per atlas cell.
@@ -366,10 +370,10 @@ pub(in crate::minimap) fn emit_object_blips(
     memo: &mut ClassMemo,
     world_stamp: u64,
     quads: &mut UiQuads,
-    hover: &mut Vec<ObjectHover>,
+    lists: &mut Vec<ObjectBlipHit>,
 ) -> [u16; 16] {
     let cull = ctx.radius_yd * super::BLIP_EDGE_RATIO;
-    let mut blips: Vec<(bool, Classified, u64, Vec2, Option<String>)> = Vec::new();
+    let mut blips: Vec<(bool, Classified, u64, Vec2, Option<u32>, usize)> = Vec::new();
     for (guid, net, tf, store, fm) in candidates.iter() {
         let w = bevy_to_wow(tf.translation());
         if (w[0] - ctx.wx).powi(2) + (w[1] - ctx.wy).powi(2) > cull * cull {
@@ -392,18 +396,26 @@ pub(in crate::minimap) fn emit_object_blips(
             continue;
         }
         let grey = !player_indoors && inside;
-        let title = c
+        let title_entry = c
             .titled
             .then(|| store.as_ref().and_then(|s| s.0.object_entry()))
-            .flatten()
-            .and_then(|e| world.names.creature_subname(e))
-            .map(str::to_string);
-        blips.push((grey, c, guid.0, ctx.center + ctx.offset(w), title));
+            .flatten();
+        let order = blips.len();
+        blips.push((
+            grey,
+            c,
+            guid.0,
+            ctx.center + ctx.offset(w),
+            title_entry,
+            order,
+        ));
     }
     blips.sort_by_key(|&(grey, c, ..)| (grey, c.blip));
+    // The hover walks the lists by type, each in enumeration order with both floors mixed
+    // (`0x57c720`), while the draw keeps the other floor in its own pass.
     let size = Vec2::splat(ctx.side * (BLIP_PX / BLIP_BASIS_PX));
     let mut counts = [0u16; 16];
-    for (grey, c, guid, at, title) in blips {
+    for (grey, c, guid, at, title_entry, order) in blips {
         counts[c.blip as usize] += 1;
         let rect = Rect::from_center_size(at, size);
         if c.blip != Blip::OwnMinion {
@@ -417,20 +429,25 @@ pub(in crate::minimap) fn emit_object_blips(
                 ..default()
             });
         }
-        if ctx.cursor.is_some_and(|p| rect.contains(p)) {
-            let name = match world.templates.get(guid) {
-                Some(t) => HoverName::Known(t.name.clone()),
-                None => HoverName::Guid(guid),
-            };
-            hover.push(ObjectHover {
-                name,
-                grey,
-                flight_master: c.blip == Blip::Interact,
-                title,
-            });
-        }
+        lists.push(ObjectBlipHit {
+            hit: ctx.hit(rect),
+            blip: c.blip,
+            order,
+            guid,
+            grey,
+            title_entry,
+        });
     }
     counts
+}
+
+/// The hovered object blips in the hover's order (`0x57c720`): by type, each type in enumeration
+/// order, whatever floor each is on.
+pub(super) fn hover_order(
+    mut hovered: Vec<(Blip, usize, ObjectHover)>,
+) -> impl Iterator<Item = ObjectHover> {
+    hovered.sort_by_key(|&(blip, order, _)| (blip, order));
+    hovered.into_iter().map(|(.., h)| h)
 }
 
 /// `PartyRaidBlips.blp`'s 8×4 cell for a class (`0x57ff70`): `class − 1` on the party's list,
@@ -447,7 +464,8 @@ fn group_cell(class: u8, raid: bool) -> Option<[f32; 4]> {
 ///
 /// The dots sit on the object lists the hover walks, so a hovered one names its member ahead of
 /// the object blips, the raid's before the party's (`0x57c720`); it does so with or without the
-/// class texture, as the reference's list fills before the draw checks it.
+/// class texture, as the reference's list fills before the draw checks it, and only once the
+/// member has a name (`0x57cb10`).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::minimap) fn emit_group_dots(
     ctx: &BlipCtx,
@@ -459,7 +477,7 @@ pub(in crate::minimap) fn emit_group_dots(
     names: &NameCache,
     blips: Option<&Handle<Image>>,
     quads: &mut UiQuads,
-    hover: &mut Vec<ObjectHover>,
+    lists: &mut Vec<(BlipHit, HoverName)>,
 ) {
     let rows = super::raid_rows(group)
         .map(|m| (m, true))
@@ -479,19 +497,9 @@ pub(in crate::minimap) fn emit_group_dots(
             ctx.center + ctx.offset([x, y, 0.0]),
             Vec2::splat(ctx.side * (BLIP_PX / BLIP_BASIS_PX)),
         );
-        if ctx.cursor.is_some_and(|p| rect.contains(p)) {
-            let name = if m.name.is_empty() {
-                HoverName::Guid(m.guid)
-            } else {
-                HoverName::Known(m.name.clone())
-            };
-            hover.push(ObjectHover {
-                name,
-                grey: false,
-                flight_master: false,
-                title: None,
-            });
-        }
+        // The hover names a dot by its object, else its name record, not the group list
+        // (`0x57cad1`-`0x57cb24`).
+        lists.push((ctx.hit(rect), HoverName::Guid(m.guid)));
         let class = class_of(m.guid).or_else(|| names.player_traits(m.guid).map(|t| t.1));
         let (Some(blips), Some(cell)) = (blips, class.and_then(|c| group_cell(c, raid))) else {
             continue;
@@ -509,6 +517,47 @@ pub(in crate::minimap) fn emit_group_dots(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hover_order_tests {
+    use super::super::{HoverName, ObjectHover};
+    use super::{hover_order, Blip};
+
+    fn h(name: &str, grey: bool) -> ObjectHover {
+        ObjectHover {
+            name: HoverName::Known(name.into()),
+            grey,
+            flight_master: false,
+            title: None,
+        }
+    }
+
+    /// An other-floor blip of a lower type lists before a same-floor one of a higher type, and
+    /// within a type the enumeration order stands across floors (`0x57c720`).
+    #[test]
+    fn the_hover_lists_by_type_with_both_floors_mixed() {
+        let names: Vec<String> = hover_order(vec![
+            (Blip::FriendlyNpc, 0, h("same floor npc", false)),
+            (Blip::Tracked, 1, h("same floor mailbox", false)),
+            (Blip::HostileNpc, 2, h("other floor boar", true)),
+            (Blip::FriendlyNpc, 3, h("other floor guard", true)),
+        ])
+        .map(|o| match o.name {
+            HoverName::Known(n) => n,
+            HoverName::Guid(_) => String::new(),
+        })
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "other floor boar",
+                "same floor npc",
+                "other floor guard",
+                "same floor mailbox"
+            ]
+        );
+    }
+}
 
 #[cfg(test)]
 mod class_memo_tests {

@@ -196,6 +196,11 @@ pub(crate) fn answer_in_call(
     ask: &benilla_ui::script::HostAsk,
 ) -> Option<benilla_ui::script::HostAnswer> {
     use benilla_ui::script::{HostAnswer, HostAsk};
+    // The mouse walk's Minimap track update, whose tooltip handlers run with no borrow held.
+    if let HostAsk::MinimapTrack(track) = ask {
+        crate::minimap::blips::track_update(lua, *track);
+        return Some(HostAnswer::Done);
+    }
     crate::ui_script::safe_world::with_world(|world| {
         match ask.clone() {
         HostAsk::GuildBank(request) => world
@@ -307,6 +312,8 @@ pub(crate) fn answer_in_call(
             crate::ui_chat::input::send_addon_message(world, send);
             Some(HostAnswer::Done)
         }
+        // Answered above, outside the borrow.
+        HostAsk::MinimapTrack(_) => None,
     }
     })
     .flatten()
