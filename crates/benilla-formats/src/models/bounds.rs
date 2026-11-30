@@ -18,6 +18,9 @@ pub struct M2Bounds {
     /// The authored box; its centre is the sphere's.
     pub bbox_min: [f32; 3],
     pub bbox_max: [f32; 3],
+    /// The header's collision box (`MD20+0xBC`); its centre is a GameObject's room-link anchor.
+    pub collision_box_min: [f32; 3],
+    pub collision_box_max: [f32; 3],
     /// The largest vertex distance from the model origin.
     pub vert_max_from_origin: f32,
     /// The selection ring's footprint: `sqrt(0.5 · sqrt(dx² + dy²))` over the Stand box's X and Y
@@ -118,6 +121,8 @@ pub fn parse_m2_bounds(model: &M2Model) -> M2Bounds {
         sphere_radius: h.bounding_sphere_radius,
         bbox_min: h.bounding_box_min,
         bbox_max: h.bounding_box_max,
+        collision_box_min: h.collision_box_min,
+        collision_box_max: h.collision_box_max,
         vert_max_from_origin,
         ring_footprint,
         pivot_z: model.pivot_attach_z,

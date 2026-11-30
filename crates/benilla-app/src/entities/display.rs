@@ -175,6 +175,9 @@ pub(crate) struct DisplayModel {
     /// The vertex-box centre in Bevy model space, the interior fold's MOLR reference point for a
     /// GameObject (the reference's `[def+0x5c]` anchor).
     pub(super) bake_center_local: Vec3,
+    /// The collision-box centre in Bevy model space, a GameObject's room-link anchor
+    /// (`0x7438e0`); zero without bounds.
+    pub(super) link_center_local: Vec3,
     /// MD20 `GlobalModelFlags & 3`: `1` pitches to the slope, `3` pitches and rolls, anything else
     /// stays level.
     pub(super) terrain_tilt: u8,
@@ -275,6 +278,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         bbox_z_local: 0.0,
         stand_box_z_local: 0.0,
         bake_center_local: Vec3::ZERO,
+        link_center_local: Vec3::ZERO,
         terrain_tilt: 0,
         is_character_body: false,
     }
@@ -327,6 +331,7 @@ pub(super) fn build_parts(
     let mut bbox_z_local = 0.0;
     let mut stand_box_z_local = 0.0;
     let mut bake_center_local = Vec3::ZERO;
+    let mut link_center_local = Vec3::ZERO;
     let parts = match &dm.handle {
         ModelHandle::M2(h) => {
             let Some(model) = m2s.get(h) else {
@@ -371,6 +376,13 @@ pub(super) fn build_parts(
                     (b.bbox_min[0] + b.bbox_max[0]) * 0.5,
                     (b.bbox_min[1] + b.bbox_max[1]) * 0.5,
                     (b.bbox_min[2] + b.bbox_max[2]) * 0.5,
+                ])
+            });
+            link_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
+                benilla_assets::coords::wow_to_bevy([
+                    (b.collision_box_min[0] + b.collision_box_max[0]) * 0.5,
+                    (b.collision_box_min[1] + b.collision_box_max[1]) * 0.5,
+                    (b.collision_box_min[2] + b.collision_box_max[2]) * 0.5,
                 ])
             });
             skeleton = model.skeleton.clone();
@@ -514,6 +526,7 @@ pub(super) fn build_parts(
     dm.bbox_z_local = bbox_z_local;
     dm.stand_box_z_local = stand_box_z_local;
     dm.bake_center_local = bake_center_local;
+    dm.link_center_local = link_center_local;
     dm.terrain_tilt = terrain_tilt;
 }
 
