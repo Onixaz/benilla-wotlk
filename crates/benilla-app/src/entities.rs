@@ -193,8 +193,9 @@ impl AttachPoints<'_, '_> {
 ///
 /// When the rig root is the unit itself its frame comes from `tf`, not the `GlobalTransform` Bevy
 /// propagates in `PostUpdate`, which an `Update` reader sees a frame late (the chat bubble slid
-/// against the head). That is exact because a streamed unit is a world-root entity; a mounted
-/// rider or a conform-tilted model, rooted elsewhere, still reads the late propagated frame.
+/// against the head). That is exact because a streamed unit is a world-root entity. A root
+/// elsewhere (a conform node, a mounted rider's seat) keeps its last propagated offset from the
+/// unit, re-seated on `tf`: only that offset's change, a tilt or a mount's stride, is a frame late.
 pub(crate) fn overhead_anchor<F: bevy::ecs::query::QueryFilter>(
     entity: Entity,
     tf: &Transform,
@@ -210,14 +211,16 @@ pub(crate) fn overhead_anchor<F: bevy::ecs::query::QueryFilter>(
         .and_then(|a| {
             let &(bone, offset) = a.points.get(&overhead_slot(a, mounts.contains(entity))?)?;
             let pose = poses.get(entity).ok()?;
-            let own;
+            let root_global = globals.get(pose.joints_root).ok();
             let root = if pose.joints_root == entity {
-                own = GlobalTransform::from(*tf);
-                &own
+                GlobalTransform::from(*tf)
+            } else if let (Some(root), Ok(unit)) = (root_global, globals.get(entity)) {
+                let offset = unit.affine().inverse() * root.affine();
+                GlobalTransform::from(tf.compute_affine() * offset)
             } else {
-                globals.get(pose.joints_root).ok()?
+                *root_global?
             };
-            pose.posed_point(root, bone, offset)
+            pose.posed_point(&root, bone, offset)
         })
         .unwrap_or_else(|| {
             let bbox_z = fallbacks.get(entity).map_or(0.0, |f| f.0);
