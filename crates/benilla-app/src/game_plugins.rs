@@ -1728,6 +1728,58 @@ pub(crate) mod schedule_tests {
         ("::ui_script::glue_mgr::drive_glue_mgr", "the glue screen's driver: no in-world drain runs beside it"),
     ];
 
+    /// The calendar's world entry reads the game clock (`0xd37f98`) where `feed_calendar` runs, not
+    /// where the entry was queued; 12340's handler reads it at its step (`0x5c29c0`). Only the
+    /// frame tick and the net drain's clock handlers write it (`0x76d740`), and both run before the
+    /// entry is queued, so the two reads see one clock. Each packet carries its own read.
+    #[test]
+    fn no_clock_write_runs_between_the_calendar_entry_and_its_feed() {
+        let mut app = headless_client();
+        let c = census(&mut app, Update, SyncPoints::Declared);
+        if !type_names_available(&c) {
+            eprintln!(
+                "skipped: this build carries no type names (bevy/debug rides with the dev feature)"
+            );
+            return;
+        }
+        let one = |suffix: &str| -> SystemKey {
+            let mut hits = c.systems.iter().filter(|(_, s)| s.name.ends_with(suffix));
+            match (hits.next(), hits.next()) {
+                (Some((k, _)), None) => *k,
+                _ => panic!("exactly one system named `…{suffix}` in Update"),
+            }
+        };
+        let mut succ: HashMap<SystemKey, Vec<SystemKey>> = HashMap::new();
+        for (a, b) in &c.dependencies {
+            succ.entry(*a).or_default().push(*b);
+        }
+        let before = |a: SystemKey, b: SystemKey| {
+            let mut seen = HashSet::new();
+            let mut stack = vec![a];
+            while let Some(n) = stack.pop() {
+                for m in succ.get(&n).into_iter().flatten() {
+                    if seen.insert(*m) {
+                        stack.push(*m);
+                    }
+                }
+            }
+            seen.contains(&b)
+        };
+        let tick = one("::minimap::tick_game_clock");
+        let drain = one("::net::apply::apply_net_updates");
+        let entry = one("::ui_calendar::calendar_enter_world");
+        let feed = one("::ui_calendar::feed_calendar");
+        assert!(
+            before(tick, entry),
+            "the clock tick runs before the entry is queued"
+        );
+        assert!(
+            before(drain, entry),
+            "the clock handlers run before the entry is queued"
+        );
+        assert!(before(entry, feed), "the feed runs the entry it queued");
+    }
+
     /// A press or a drain raises at its step in 12340 (`0x81b530` runs the listeners in the
     /// caller), so a holder in turn outside the feed phases has a raise step of its own chained
     /// right after it, and every system declared after the holder runs after that step: no
