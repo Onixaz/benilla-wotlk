@@ -185,6 +185,24 @@ impl UiScript {
         (walked, model.cursor_pos)
     }
 
+    /// The walk's Minimap track update (`0x57c720`), its hovered set and tooltip decided by the
+    /// host over its lent state: none when no Minimap was walked, a miss when the walk passed one
+    /// without stopping on it (`0x57c73f`).
+    fn minimap_track(&mut self) {
+        let (walked, cursor) = self.minimap_track_walk();
+        if walked.is_empty() {
+            return;
+        }
+        let ask = match walked.iter().find(|m| m.landed) {
+            Some(m) => super::MinimapTrackAsk::At {
+                rect: m.rect,
+                cursor,
+            },
+            None => super::MinimapTrackAsk::Miss,
+        };
+        let _ = super::calls::ask_host(&self.lua, &super::HostAsk::MinimapTrack(ask));
+    }
+
     /// The handle of the frame that captures `(x, y)`, for a caller that checks it against a
     /// handle set taken earlier (an anonymous frame has no name). Needs [`Self::resolve`] first.
     pub fn hit_test_frame(&self, x: f32, y: f32) -> Option<FrameHandle> {
@@ -299,6 +317,19 @@ impl UiScript {
     /// hover but fires neither ([`button::hover_notify_runs`]). Drags and frame moves advance
     /// first. Returns the hovered frame id.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> Option<u32> {
+        self.mouse_walk(x, y, false)
+    }
+
+    /// [`Self::mouse_move`], or with `repick` the layer update's walk at the saved event
+    /// (`0x4953f8`). The Minimaps' track updates run only on a cursor that moved or on the repick
+    /// (`0x4945f9`-`0x494619`), and not while a frame moves or sizes (`0x494633` -> `0x49465e`).
+    pub(crate) fn mouse_walk(&mut self, x: f32, y: f32, repick: bool) -> Option<u32> {
+        let track = {
+            let model = self.model_ref();
+            (repick || model.cursor_pos != (x, y))
+                && model.moving.is_none()
+                && model.sizing.is_none()
+        };
         // A drag-active EditBox extends its selection on every move.
         editbox::drag_update(&self.lua, x, y);
         let new_id = self.hit_test(x, y);
@@ -389,6 +420,10 @@ impl UiScript {
             if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnDragStart", vec![btn]) {
                 self.push_error(e);
             }
+        }
+        // The walk's track updates, ahead of the old focus's exit (`0x4946d5` before `0x494704`).
+        if track {
+            self.minimap_track();
         }
         // The Minimap's exit hides the tooltip before its base exit runs `OnLeave` (`0x57d59b`).
         if let Some(tip) = minimap_exit {

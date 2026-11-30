@@ -1339,6 +1339,7 @@ impl Plugin for MinimapPlugin {
             .init_resource::<MinimapRotate>()
             .init_resource::<MinimapTileCache>()
             .init_resource::<blips::MinimapBlipLists>()
+            .init_resource::<blips::MinimapHoverSet>()
             .init_resource::<MinimapInside>()
             .init_resource::<MinimapIndoorAt>()
             .init_resource::<MinimapPing>()
@@ -1369,13 +1370,6 @@ impl Plugin for MinimapPlugin {
                         .before(crate::ui_script::UiPress)
                         .before(crate::ui_party::ready_check_timer)
                         .before(crate::ui_unit::EnterWorldFeed),
-                    // The track update after the pointer feed's hover walk (the arbiter follows
-                    // it) and before the feed phase's world-hover fade (`0x4946d5` before
-                    // `0x494704`).
-                    blips::drive_blip_tooltip
-                        .in_set(crate::ui_script::UiPress)
-                        .after(crate::ui_script::PointerArbiter)
-                        .before(crate::bindings::BindingSet),
                 ),
             );
     }

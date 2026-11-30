@@ -236,9 +236,10 @@ pub(crate) struct Model {
 
     /// The mouse-enabled frame under the cursor, for the next move's `OnLeave`/`OnEnter`.
     pub(crate) mouseover: Option<FrameHandle>,
-    /// A frame under a still cursor hid or showed, so the tick re-runs the hover walk at the saved
-    /// position and a newly exposed frame gets `OnEnter` without a mouse move: the reference's
-    /// `[root+0x1100]` flag.
+    /// A frame showed, hid, took or left the mouse, or moved or resized, so the tick re-runs the
+    /// hover walk at the saved position and a newly exposed frame gets `OnEnter` without a mouse
+    /// move: the reference's repick flag, set at `0x495871`, `0x4958e9` and `0x4959c2` and read by
+    /// the layer update (`0x4953db` -> `0x4953f8`).
     pub(crate) hover_repick: bool,
     /// Per button, the frame its press landed on, for `OnClick`'s same-frame release test.
     pub(crate) mouse_down_on: HashMap<String, FrameHandle>,
