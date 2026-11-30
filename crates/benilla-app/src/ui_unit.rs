@@ -64,26 +64,24 @@ pub(crate) struct CombatTextEvent {
 }
 
 /// `PLAYER_LEAVING_WORLD` on a cross-map worldport. The reference fires event `0x111` at one site,
-/// gated only by the latch, from the local player's destructor (this system), the shutdown tail
-/// (ours is `shutdown_ui_state`) and the local player's DESTROY or OUT_OF_RANGE; a same-map
-/// teleport destroys nothing.
+/// the world leave's tail (`0x528edc`), gated only by the latch, from the local player's
+/// destructor (the worldport's handler runs the leave's legs, this system its event), the
+/// shutdown tail (ours is `shutdown_ui_state`) and the local player's DESTROY or OUT_OF_RANGE; a
+/// same-map teleport destroys nothing.
 ///
 /// Deviation: fires with our descriptor present, so `UnitExists("player")` answers true where the
 /// reference's misses, because matching it breaks `UnitExists` for no stock reader.
 pub(crate) fn fire_leaving_world_on_worldport(
     mut script: crate::ui_script::InTurn,
-    mut sweep: crate::ui_script::LeaveWorldSweep,
+    mut swept: MessageReader<crate::ui_script::WorldLeaveSweepMessage>,
     mut ports: MessageReader<crate::net::WorldportMessage>,
 ) {
-    // `needs_ack` false is the initial-login map, an arrival; the whole iterator is read so no
+    // `needs_ack` false is the initial-login map, an arrival; both iterators are read whole so no
     // message carries over.
     let leaving = ports.read().filter(|w| w.needs_ack).count() > 0;
-    if !leaving {
-        return;
-    }
-    // The world latch keeps this producer and the shutdown tail from both claiming one departure;
-    // spent even with no VM, as the reference clears it, ahead of the fire.
-    if !sweep.run(script.events()) {
+    // The worldport's handler ran the world leave past its latch, legs and all (`0x6e50da`).
+    let left = swept.read().count() > 0;
+    if !(leaving && left) {
         return;
     }
     let Some(mut script) = script.turn() else {
@@ -4573,7 +4571,8 @@ mod tests {
     }
 
     /// Event `0x111` fires from the local player's destructor, which a same-map teleport never
-    /// reaches, and the initial-login map needs no ack.
+    /// reaches, and the initial-login map needs no ack; the worldport's handler runs the world
+    /// leave first.
     #[test]
     fn a_cross_map_worldport_fires_leaving_world_and_the_login_map_does_not() {
         let mut app = App::new();
@@ -4605,6 +4604,13 @@ mod tests {
             transport_entry: None,
         };
 
+        // The handler's step: the world leave on a port that owes the ack, then the message.
+        let ported = |app: &mut App, needs_ack: bool| {
+            if needs_ack {
+                crate::ui_script::run_leave_world_sweep(app.world_mut());
+            }
+            app.world_mut().write_message(port(needs_ack));
+        };
         let arm = |app: &mut App| {
             app.world_mut()
                 .resource_mut::<crate::ui_script::LeavingWorldArmed>()
@@ -4613,11 +4619,11 @@ mod tests {
 
         // A world began: the reference arms the latch from the local player's create.
         arm(&mut app);
-        app.world_mut().write_message(port(false));
+        ported(&mut app, false);
         app.update();
         assert_eq!(left(&mut app), 0, "the initial-login map is an arrival");
 
-        app.world_mut().write_message(port(true));
+        ported(&mut app, true);
         app.update();
         assert_eq!(left(&mut app), 1, "a cross-map port leaves a world");
 
@@ -4630,7 +4636,7 @@ mod tests {
 
         // Once per world: the port above spent the latch and no new avatar re-armed it, so a
         // second departure (a quit on the loading screen) fires nothing, as in the reference.
-        app.world_mut().write_message(port(true));
+        ported(&mut app, true);
         app.update();
         assert_eq!(
             left(&mut app),
@@ -4640,7 +4646,7 @@ mod tests {
 
         // Re-armed, as the new world's create does: the next departure is its own.
         arm(&mut app);
-        app.world_mut().write_message(port(true));
+        ported(&mut app, true);
         app.update();
         assert_eq!(left(&mut app), 2, "the next world's departure fires again");
     }

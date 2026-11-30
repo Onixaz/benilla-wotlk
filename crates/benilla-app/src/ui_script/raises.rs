@@ -40,12 +40,6 @@ impl InTurn<'_> {
         })
     }
 
-    /// The handler queue itself, VM or not: a step queued there runs in turn ahead of this
-    /// system's later raises.
-    pub(crate) fn events(&mut self) -> Option<&mut UiEvents> {
-        self.queue.as_deref_mut()
-    }
-
     /// Whether a VM is loaded.
     #[cfg(test)]
     pub(crate) fn is_some(&self) -> bool {

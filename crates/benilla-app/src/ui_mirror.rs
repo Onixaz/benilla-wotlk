@@ -141,7 +141,9 @@ fn stop(world: &mut World, index: usize) {
 }
 
 /// The game UI's world leave's first leg (`0x528cba` -> `0x513ea0`): each of the three records
-/// signals `MIRROR_TIMER_STOP` and empties, in record order, whether it ran or not.
+/// signals `MIRROR_TIMER_STOP` and empties, in record order, whether it ran or not. A worldport
+/// leaves once, from our player's destructor (`0x6e70a8` -> `0x6e50da`); only its disable cancels
+/// a second time ahead of the leave (`0x6e60a7`).
 pub(crate) fn cancel_mirror_timers(world: &mut World) {
     for index in 0..MIRROR_TIMER_TOKENS.len() {
         stop(world, index);

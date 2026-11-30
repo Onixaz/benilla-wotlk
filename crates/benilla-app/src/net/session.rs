@@ -350,12 +350,12 @@ fn on_worldport(
             });
         }
         // A new map's load closes the barber shop (`0x403ba2`), then its object manager teardown
-        // leaves the UI's world (`0x403ba7` -> `0x6e5090` -> `0x528c30`), ahead of the despawns.
+        // destroys our player, whose destructor leaves the UI's world (`0x403ba7` -> `0x4d4090` ->
+        // `0x6e70a8` -> `0x6e50da` -> `0x528c30`), ahead of the despawns.
         if needs_ack {
             b.commands.queue(|world: &mut World| {
                 crate::ui_barber::world_left(world);
-                crate::ui_script::live::fire_handler_events(world);
-                crate::ui_battlefield::leave_world(world);
+                crate::ui_script::run_leave_world_sweep(world);
             });
         }
         worldport(

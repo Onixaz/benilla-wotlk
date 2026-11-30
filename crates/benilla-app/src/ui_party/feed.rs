@@ -2630,8 +2630,8 @@ mod tests {
         assert_eq!(group.party.len(), 1);
     }
 
-    /// The sweep's party leg (`0x52d1e0` -> `0x6d44d0`): `CMSG_GROUP_DECLINE` with our object
-    /// held, pending invite or not; none without it; the group stays.
+    /// The world leave's party part (`0x528d32` -> `0x52d1e0` -> `0x6d44d0`): `CMSG_GROUP_DECLINE`
+    /// with our object held, pending invite or not; none without it; the group stays.
     #[test]
     fn the_leave_world_sweep_declines_with_our_object_held() {
         for held in [true, false] {
@@ -2647,12 +2647,12 @@ mod tests {
                 world.spawn((SelfPlayer, Guid(ME)));
             }
             assert!(crate::ui_script::run_leave_world_sweep(&mut world));
+            // The trade part's cancels (`0x528d05`) go out ahead of the party's.
             let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
-            let want = if held {
-                vec![format!("{:?}", ClientCommand::GroupDecline)]
-            } else {
-                Vec::new()
-            };
+            let mut want = vec![format!("{:?}", ClientCommand::CancelTrade); 2];
+            if held {
+                want.push(format!("{:?}", ClientCommand::GroupDecline));
+            }
             assert_eq!(sent, want, "held: {held}");
         }
     }

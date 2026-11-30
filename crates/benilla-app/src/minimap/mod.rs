@@ -1912,78 +1912,68 @@ mod mask_tests {
     /// sweep a `/reload` and a cross-map worldport also run, not at the game shutdown: the held
     /// indoor point is forgotten (`0x7f4e50`), the tile handles close (`0x57fbf0`-`0x57fc2a`) with
     /// the composite target (`0x57fc36`) and the draw stops (`0x57fc9b`), with the mask
-    /// kept (closed only at `0x52916d`); the world entry resumes the draw (`0x5831c5`). Both the
-    /// exclusive edge and the system's sweep run it.
+    /// kept (closed only at `0x52916d`); the world entry resumes the draw (`0x5831c5`). The
+    /// worldport's handler, the reload and the logout run it as one exclusive leave.
     #[test]
     fn the_world_leave_sweep_resets_the_minimap_until_the_next_entry() {
-        use bevy::ecs::system::RunSystemOnce;
-        for exclusive in [true, false] {
-            let mut world = World::new();
-            world.init_resource::<Assets<Image>>();
-            world.init_resource::<Messages<crate::ui_script::WorldLeaveSweepMessage>>();
-            let mut m = mask(&mut world);
-            let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
-            m.create(DEFAULT_MASK, |_| Some(stock.clone()));
-            world.insert_resource(m);
-            world.insert_resource(crate::minimap::MinimapIndoorAt {
-                held: Some(((1.0, 2.0, 0), true, 3)),
-                tiles_pending: true,
-            });
-            world.insert_resource(crate::minimap::MinimapInWorld(true));
-            let tile = world.resource_mut::<Assets<Image>>().add(Image::default());
-            let mut cache = super::MinimapTileCache {
-                map_id: Some(0),
-                interior_stem: Some("stem".into()),
-                ..Default::default()
-            };
-            cache.tiles.insert((32, 48), Some(tile.clone()));
-            cache.interior.insert((0, 0, 0), Some(tile));
-            world.insert_resource(cache);
-            world.insert_resource(super::composite::MinimapComposite {
-                active: true,
-                tiles: Vec::new(),
-            });
-            let mut armed = crate::ui_script::LeavingWorldArmed::default();
-            armed.arm();
-            world.insert_resource(armed);
-            let swept = if exclusive {
-                crate::ui_script::run_leave_world_sweep(&mut world)
-            } else {
-                world
-                    .run_system_once(|mut sweep: crate::ui_script::LeaveWorldSweep| sweep.run(None))
-                    .unwrap()
-            };
-            assert!(swept);
-            let at = world.resource::<crate::minimap::MinimapIndoorAt>();
-            assert_eq!(at.held, None);
-            assert!(!at.tiles_pending, "the dirty bits clear");
-            let cache = world.resource::<super::MinimapTileCache>();
-            assert!(
-                cache.tiles.is_empty() && cache.interior.is_empty(),
-                "every tile handle closes, so the next entry loads them afresh"
-            );
-            assert_eq!((cache.map_id, cache.interior_stem.as_deref()), (None, None));
-            assert!(
-                !world
-                    .resource::<super::composite::MinimapComposite>()
-                    .active,
-                "the composite target closes with them"
-            );
-            assert!(
-                !world.resource::<crate::minimap::MinimapInWorld>().0,
-                "the draw stops"
-            );
-            assert_eq!(
-                world.resource::<MinimapMask>().current,
-                Some(stock.clone()),
-                "the mask stays to the game shutdown"
-            );
-            super::enter_world(&mut world);
-            assert!(
-                world.resource::<crate::minimap::MinimapInWorld>().0,
-                "the entry resumes it"
-            );
-        }
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Messages<crate::ui_script::WorldLeaveSweepMessage>>();
+        let mut m = mask(&mut world);
+        let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
+        m.create(DEFAULT_MASK, |_| Some(stock.clone()));
+        world.insert_resource(m);
+        world.insert_resource(crate::minimap::MinimapIndoorAt {
+            held: Some(((1.0, 2.0, 0), true, 3)),
+            tiles_pending: true,
+        });
+        world.insert_resource(crate::minimap::MinimapInWorld(true));
+        let tile = world.resource_mut::<Assets<Image>>().add(Image::default());
+        let mut cache = super::MinimapTileCache {
+            map_id: Some(0),
+            interior_stem: Some("stem".into()),
+            ..Default::default()
+        };
+        cache.tiles.insert((32, 48), Some(tile.clone()));
+        cache.interior.insert((0, 0, 0), Some(tile));
+        world.insert_resource(cache);
+        world.insert_resource(super::composite::MinimapComposite {
+            active: true,
+            tiles: Vec::new(),
+        });
+        let mut armed = crate::ui_script::LeavingWorldArmed::default();
+        armed.arm();
+        world.insert_resource(armed);
+        assert!(crate::ui_script::run_leave_world_sweep(&mut world));
+        let at = world.resource::<crate::minimap::MinimapIndoorAt>();
+        assert_eq!(at.held, None);
+        assert!(!at.tiles_pending, "the dirty bits clear");
+        let cache = world.resource::<super::MinimapTileCache>();
+        assert!(
+            cache.tiles.is_empty() && cache.interior.is_empty(),
+            "every tile handle closes, so the next entry loads them afresh"
+        );
+        assert_eq!((cache.map_id, cache.interior_stem.as_deref()), (None, None));
+        assert!(
+            !world
+                .resource::<super::composite::MinimapComposite>()
+                .active,
+            "the composite target closes with them"
+        );
+        assert!(
+            !world.resource::<crate::minimap::MinimapInWorld>().0,
+            "the draw stops"
+        );
+        assert_eq!(
+            world.resource::<MinimapMask>().current,
+            Some(stock.clone()),
+            "the mask stays to the game shutdown"
+        );
+        super::enter_world(&mut world);
+        assert!(
+            world.resource::<crate::minimap::MinimapInWorld>().0,
+            "the entry resumes it"
+        );
     }
 
     /// The compass's mask test reads the slot at the call (`0x581e89`): an empty `SetMaskTexture`
