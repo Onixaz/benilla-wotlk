@@ -144,8 +144,6 @@ fn probe_minimap_widget(
     widget.0 = Some(MinimapSlot {
         rect: Rect::from_corners(min, min + Vec2::splat(side)),
         z: PROBE_SLOT_Z,
-        zoom: 3,
-        inside_zoom: 3,
         alpha: 1.0,
         // The stock 40 units of the 140-unit widget (`Minimap.lua:11-12`).
         player_texture: Vec2::splat(side * 40.0 / 140.0),
@@ -203,15 +201,27 @@ fn indoor_verdict(
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct MinimapInside(pub(crate) bool);
 
-/// The persisted zoom, CVars `minimapZoom` and `minimapInsideZoom` (default `"3"`): read once to
-/// seed a fresh widget, written on every `Minimap:SetZoom`, as the reference's zoom setter writes
-/// both the live index and the CVar.
+/// The persisted zoom, CVars `minimapZoom` and `minimapInsideZoom` (default `"3"`): each world
+/// entry copies them into [`MinimapLiveZoom`] (`0x7f6957`-`0x7f696f`), and `Minimap:SetZoom` writes
+/// the mode's CVar with its live index (`0x7f3b2d`).
 #[derive(Resource)]
 pub(crate) struct MinimapZoom {
     /// `minimapZoom`, the outdoor index.
     pub(crate) outdoor: u8,
     /// `minimapInsideZoom`, the indoor index, persisted apart from the outdoor level.
     pub(crate) inside: u8,
+}
+
+/// The minimap's live zoom indices `[outdoor, indoor]`, statics outside any UI (`0xaf4e4c`,
+/// `0xaf4e50`, 3 in `.data`): written only by `Minimap:SetZoom` (`0x7f3b09`) and the world entry
+/// (`0x7f695f`, `0x7f696f`), so a `ReloadUI` keeps them and the draw reads them (`0x7f3b90`).
+#[derive(Resource, Clone, Copy, PartialEq, Debug)]
+pub(crate) struct MinimapLiveZoom(pub(crate) [u8; 2]);
+
+impl Default for MinimapLiveZoom {
+    fn default() -> Self {
+        Self([MINIMAP_DEFAULT_ZOOM; 2])
+    }
 }
 
 /// `rotateMinimap` (`[0xbd093c]`, default "0"): the Display panel's Rotate Minimap.
@@ -229,8 +239,8 @@ impl MinimapRotate {
     }
 }
 
-/// The zoom CVars' change callback: each lands on its own field, clamped at 5 like the reference's
-/// zoom setter; `rotateMinimap` is a flag.
+/// The zoom CVars' change mirror (both register with no callback, `0x51dd07`, `0x51dd2c`): each
+/// lands on its own field for the next world entry to copy; `rotateMinimap` is a flag.
 pub(crate) fn on_cvar(
     ev: On<crate::cvars::CvarChanged>,
     mut zoom: ResMut<MinimapZoom>,
@@ -271,9 +281,6 @@ impl Default for MinimapZoom {
 pub(crate) struct MinimapSlot {
     pub(crate) rect: Rect,
     pub(crate) z: u64,
-    /// The outdoor zoom index; `inside_zoom` is the indoor one, picked by WMO containment.
-    pub(crate) zoom: u8,
-    pub(crate) inside_zoom: u8,
     pub(crate) alpha: f32,
     /// The player texture's size in pixels, from `Minimap:SetPlayerTextureWidth/Height`.
     pub(crate) player_texture: Vec2,
@@ -498,10 +505,11 @@ fn minimap_interior<'a>(
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn emit_minimap(
     widget: Res<MinimapWidget>,
-    (assets, disc_mask, in_world): (
+    (assets, disc_mask, in_world, live_zoom): (
         Option<Res<MinimapAssets>>,
         Option<Res<MinimapMask>>,
         Option<Res<MinimapInWorld>>,
+        Option<Res<MinimapLiveZoom>>,
     ),
     mut cache: ResMut<MinimapTileCache>,
     map: Option<Res<CurrentMap>>,
@@ -599,8 +607,9 @@ fn emit_minimap(
             .ok()
             .and_then(|s| s.parse::<u8>().ok())
     });
-    let zoom = zoom_override.unwrap_or(slot.zoom);
-    let inside_zoom = zoom_override.unwrap_or(slot.inside_zoom);
+    let [zoom, inside_zoom] = live_zoom.map_or([MINIMAP_DEFAULT_ZOOM; 2], |z| z.0);
+    let zoom = zoom_override.unwrap_or(zoom);
+    let inside_zoom = zoom_override.unwrap_or(inside_zoom);
     let center = (slot.rect.min + slot.rect.max) * 0.5;
 
     // The draw's point: the camera's followed object, a far-sight subject when one is published,
@@ -1193,6 +1202,7 @@ pub(crate) struct MinimapLive<'w> {
     player: Option<Res<'w, Player>>,
     subject: Option<Res<'w, crate::player::ViewSubject>>,
     inside: Option<Res<'w, MinimapInside>>,
+    zoom: Option<ResMut<'w, MinimapLiveZoom>>,
     clock: Option<Res<'w, ClientGameTime>>,
     ping: Option<ResMut<'w, MinimapPing>>,
     mask: Option<ResMut<'w, MinimapMask>>,
@@ -1234,6 +1244,18 @@ impl MinimapLive<'_> {
     /// The indoor flag the minimap's draw last wrote (`0x7f5ba0`).
     pub(crate) fn inside(&self) -> bool {
         self.inside.as_ref().is_some_and(|i| i.0)
+    }
+
+    /// The live zoom indices (`0xaf4e4c`, `0xaf4e50`), `None` where the minimap is not built.
+    pub(crate) fn zoom(&self) -> Option<[u8; 2]> {
+        self.zoom.as_ref().map(|z| z.0)
+    }
+
+    /// Store the indoor or outdoor live index, as `SetZoom` does (`0x7f3b09`).
+    pub(crate) fn set_zoom(&mut self, inside: bool, index: u8) {
+        if let Some(z) = self.zoom.as_mut() {
+            z.0[usize::from(inside)] = index;
+        }
     }
 
     /// Whether the disc has a mask (`0xbeba30`): none before the game init, after the game
@@ -1376,8 +1398,8 @@ pub(crate) fn enter_world(world: &mut World) {
     let Some(zoom) = world.get_resource::<MinimapZoom>() else {
         return;
     };
-    let (outdoor, inside) = (zoom.outdoor, zoom.inside);
-    crate::ui_script::safe_world::lend(world, |s| s.set_minimap_zoom(outdoor, inside));
+    let indices = [zoom.outdoor, zoom.inside];
+    world.insert_resource(MinimapLiveZoom(indices));
     crate::ui_script::safe_world::raise(world, "MINIMAP_UPDATE_ZOOM", Vec::new());
 }
 
@@ -1508,6 +1530,7 @@ impl Plugin for MinimapPlugin {
         );
         app.init_resource::<MinimapWidget>()
             .init_resource::<MinimapZoom>()
+            .init_resource::<MinimapLiveZoom>()
             .init_resource::<MinimapRotate>()
             .init_resource::<MinimapTileCache>()
             .init_resource::<blips::MinimapBlipLists>()
@@ -1679,7 +1702,8 @@ mod indoor_memo_tests {
         use bevy::prelude::World;
         let mut world = World::new();
         world.init_resource::<super::MinimapInside>();
-        let mut script = UiScript::new().unwrap();
+        world.insert_resource(super::MinimapLiveZoom([1, 4]));
+        let script = UiScript::new().unwrap();
         script
             .run(
                 r#"
@@ -1691,7 +1715,6 @@ mod indoor_memo_tests {
             "#,
             )
             .unwrap();
-        script.set_minimap_zoom(1, 4);
         world.insert_non_send_resource(script);
         let seen = |w: &World| {
             w.non_send_resource::<UiScript>()

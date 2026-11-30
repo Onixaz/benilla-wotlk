@@ -155,7 +155,7 @@ fn a_disc_without_a_mask_leaves_the_compass_where_it_was() {
     });
 }
 
-/// The zoom rides extraction as [`QuadContent::Minimap`]; `SetZoom` clamps to 0..=5.
+/// `GetZoom`/`SetZoom` over the live indices; `SetZoom` clamps to 0..=5.
 #[test]
 fn minimap_zoom_api_and_extract() {
     let mut s = script();
@@ -216,19 +216,6 @@ fn minimap_zoom_api_and_extract() {
         .find(|q| matches!(&q.content, QuadContent::Minimap { .. }))
         .expect("the Minimap content quad");
     assert!(
-        matches!(
-            &mm.content,
-            QuadContent::Minimap {
-                zoom: 0,
-                inside_zoom: 3,
-                ..
-            }
-        ),
-        "extract carries both live indices: the outdoor one we drove to 0, the indoor one still at \
-         its untouched default, got {:?}",
-        mm.content
-    );
-    assert!(
         mm.rect.is_some(),
         "a sized+anchored Minimap resolves a rect"
     );
@@ -269,26 +256,6 @@ fn minimap_indoor_and_outdoor_zoom_indices_are_independent() {
         s.run("m:SetZoom(5)").unwrap();
         assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 5);
 
-        // Both indices ride out through extraction, whatever the flag says.
-        s.resolve();
-        let mm = s
-            .extract()
-            .into_iter()
-            .find(|q| matches!(&q.content, QuadContent::Minimap { .. }))
-            .expect("the Minimap content quad");
-        assert!(
-            matches!(
-                &mm.content,
-                QuadContent::Minimap {
-                    zoom: 2,
-                    inside_zoom: 5,
-                    ..
-                }
-            ),
-            "extract carries both indices independently, got {:?}",
-            mm.content
-        );
-
         test_view(|v| v.minimap.inside = false);
         assert_eq!(
             s.eval::<u8>("return m:GetZoom()").unwrap(),
@@ -299,18 +266,13 @@ fn minimap_indoor_and_outdoor_zoom_indices_are_independent() {
 }
 
 /// `SetZoom` writes the live index and its CVar (`minimapInsideZoom` inside a WMO, `minimapZoom`
-/// outside), as the client's zoom setter sets the CVar; the host's seed does not echo back.
+/// outside), as the client's zoom setter sets the CVar (`0x7f3b09`, `0x7f3b2d`).
 #[test]
 fn setzoom_persists_the_level_through_the_cvar_it_belongs_to() {
     let mut s = script();
     s.register_cvars([("minimapZoom", "3"), ("minimapInsideZoom", "3")]);
     s.run(r#"m = CreateFrame("Minimap", "TestMinimap")"#)
         .unwrap();
-
-    // The seed is a host write: it moves both indices and queues nothing.
-    s.set_minimap_zoom(1, 4);
-    assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 1);
-    assert!(s.take_cvar_changes().is_empty(), "the seed must not echo");
 
     s.run("m:SetZoom(5)").unwrap();
     assert_eq!(
@@ -331,13 +293,39 @@ fn setzoom_persists_the_level_through_the_cvar_it_belongs_to() {
     // A no-op zoom queues nothing.
     lending(&mut view, || s.run("m:SetZoom(0)").unwrap());
     assert!(s.take_cvar_changes().is_empty());
+}
 
-    // The seed clamps like the zoom setter.
-    s.set_minimap_zoom(99, 99);
-    assert_eq!(
-        s.eval::<u8>("return m:GetZoom()").unwrap(),
-        MINIMAP_ZOOM_LEVELS - 1
-    );
+/// The live indices are statics outside the VM (`0xaf4e4c`, `0xaf4e50`): `GetZoom` reads the lent
+/// view's, `SetZoom` writes them (`0x7f3b09`), and a fresh VM, as a reload builds, reads what the
+/// last one left, never its CVar.
+#[test]
+fn the_zoom_indices_live_in_the_view_and_outlast_the_vm() {
+    let mut view = TestView::default();
+    view.minimap.zoom = Some([1, 4]);
+    let s = script();
+    s.register_cvars([("minimapZoom", "3"), ("minimapInsideZoom", "3")]);
+    s.run(r#"m = CreateFrame("Minimap", "TestMinimap")"#)
+        .unwrap();
+    lending(&mut view, || {
+        assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 1);
+        test_view(|v| v.minimap.inside = true);
+        assert_eq!(s.eval::<u8>("return m:GetZoom()").unwrap(), 4);
+        s.run("m:SetZoom(2)").unwrap();
+    });
+    assert_eq!(view.minimap.zoom, Some([1, 2]), "the indoor static took it");
+    drop(s);
+    let s = script();
+    s.register_cvars([("minimapZoom", "5"), ("minimapInsideZoom", "5")]);
+    s.run(r#"m = CreateFrame("Minimap", "TestMinimap")"#)
+        .unwrap();
+    view.minimap.inside = false;
+    lending(&mut view, || {
+        assert_eq!(
+            s.eval::<u8>("return m:GetZoom()").unwrap(),
+            1,
+            "the new VM reads the static, not minimapZoom"
+        );
+    });
 }
 
 /// With no host CVars (a bare harness, a glue-only run) the engine-side write is a silent no-op.

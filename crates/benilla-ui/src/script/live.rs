@@ -65,6 +65,17 @@ pub trait LiveState {
         false
     }
 
+    /// The minimap's live zoom indices `[outdoor, indoor]` (`0xaf4e4c`, `0xaf4e50`, 3 in `.data`):
+    /// statics only `SetZoom` and the world entry write, which a UI load leaves alone; `None`
+    /// where the view holds none, the VM's own pair then standing in.
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        None
+    }
+
+    /// Store `index` as the indoor (`inside`) or outdoor live zoom index, as `SetZoom` does
+    /// (`0x7f3b09`).
+    fn set_minimap_zoom(&mut self, _inside: bool, _index: u8) {}
+
     /// Whether the disc has a mask (`0xbeba30`), the draw's first test (`0x581e89`); the stock
     /// mask is there from the game init.
     fn minimap_has_mask(&self) -> bool {
@@ -2452,6 +2463,8 @@ pub(crate) struct MinimapTestView {
     pub mask_fails: bool,
     /// The disc has no mask, as after `SetMaskTexture("")`.
     pub no_mask: bool,
+    /// The live zoom indices the view holds, `None` for none.
+    pub zoom: Option<[u8; 2]>,
 }
 
 #[cfg(test)]
@@ -2470,6 +2483,16 @@ impl LiveState for TestView {
 
     fn minimap_inside(&self) -> bool {
         self.minimap.inside
+    }
+
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        self.minimap.zoom
+    }
+
+    fn set_minimap_zoom(&mut self, inside: bool, index: u8) {
+        if let Some(z) = self.minimap.zoom.as_mut() {
+            z[usize::from(inside)] = index;
+        }
     }
 
     fn minimap_has_mask(&self) -> bool {

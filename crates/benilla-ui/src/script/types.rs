@@ -65,10 +65,6 @@ pub enum QuadContent {
     /// A `Minimap` widget's content hole, which the app fills with the map; emitted at the
     /// frame's own z, so the widget's children (border art, buttons) paint above it.
     Minimap {
-        /// The outdoor zoom index, `0..MINIMAP_ZOOM_LEVELS`, 0 the widest.
-        zoom: u8,
-        /// The indoor zoom index, sent too so the renderer picks by its own test.
-        inside_zoom: u8,
         /// The player texture's `[width, height]`, scaled like the rect.
         player_texture: [f32; 2],
         /// The facing its layer update last stored (`0x57bcc0` writes `+0x2a4`), which the draw

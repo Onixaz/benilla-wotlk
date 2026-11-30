@@ -1059,6 +1059,9 @@ pub(crate) struct Model {
 
     /// The facing the minimap's layer update last turned it to (`0x57bcc0` writes `0xbeba70`).
     pub(crate) minimap_facing: f32,
+    /// The live zoom indices `[outdoor, indoor]` where no lent view holds them (a bare VM): the
+    /// statics' stand-in, 3 as in `.data` (`0xaf4e4c`, `0xaf4e50`).
+    pub(crate) minimap_zoom: [u8; 2],
     /// `SendChatMessage` lines, apart from chat-box input, whose drain runs the slash grammar.
     pub(crate) chat_sends: Vec<super::chat_send::ChatSend>,
     /// `SendAddonMessage` broadcasts: `LANG_ADDON`, four distributions, `prefix` TAB `message`.
@@ -1930,6 +1933,7 @@ impl Model {
             pending_events: Vec::new(),
             cursor_pos: (0.0, 0.0),
             minimap_facing: 0.0,
+            minimap_zoom: [crate::widget::MINIMAP_DEFAULT_ZOOM; 2],
             chat_sends: Vec::new(),
             addon_sends: Vec::new(),
             opening_cinematic_asks: 0,

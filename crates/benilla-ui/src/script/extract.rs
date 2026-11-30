@@ -158,8 +158,6 @@ fn extract_one(
             let clip = effective_clip(model, scroll_sources, fh);
             let content = match frame.map(|f| &f.kind_state) {
                 Some(crate::widget::KindState::Minimap(m)) => QuadContent::Minimap {
-                    zoom: m.zoom,
-                    inside_zoom: m.inside_zoom,
                     // A cleared player texture draws nothing at any size.
                     player_texture: if m.player_texture.as_deref() == Some("") {
                         [0.0; 2]

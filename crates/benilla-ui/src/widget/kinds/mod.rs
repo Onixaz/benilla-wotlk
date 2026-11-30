@@ -708,14 +708,11 @@ impl ModelState {
     }
 }
 
-/// The Minimap widget's state. The client keeps two zoom indices, outdoor (CVar `minimapZoom`) and
-/// indoor (CVar `minimapInsideZoom`, radii `{150,120,90,60,40,25}` yd); the indoor flag the
-/// minimap's draw writes (`0x7f5ba0`), read at the call, picks which one `GetZoom`/`SetZoom` use.
+/// The Minimap widget's state. Its zoom indices are not the widget's: the client keeps one outdoor
+/// and one indoor index as statics (`0xaf4e4c`, `0xaf4e50`), which `GetZoom`/`SetZoom` reach through
+/// the live view, the indoor flag the minimap's draw writes (`0x7f5ba0`) picking one (`0x7f3b40`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinimapState {
-    /// The outdoor zoom index, 0 widest to 5 tightest; `SetZoom` clamps at 5.
-    pub zoom: u8,
-    pub inside_zoom: u8,
     /// The facing its layer update last turned it to (`0x57bcc0` writes `+0x2a4`), `-10000` from
     /// the ctor (`0x57dcc0`); the shared copy the ping reads (`0xbeba70`) starts at 0.
     pub facing: f32,
@@ -736,33 +733,11 @@ pub const MINIMAP_DEFAULT_ZOOM: u8 = 3;
 impl Default for MinimapState {
     fn default() -> Self {
         Self {
-            zoom: MINIMAP_DEFAULT_ZOOM,
-            inside_zoom: MINIMAP_DEFAULT_ZOOM,
             facing: -10000.0,
             // Set by `WidgetArena::create` on insert, as the ctor builds its children.
             player_arrow: None,
             player_texture_size: [0.0; 2],
             player_texture: None,
-        }
-    }
-}
-
-impl MinimapState {
-    /// The index `GetZoom`/`SetZoom` act on for the indoor flag `inside` (`0x7f3b40`).
-    pub fn active_zoom(&self, inside: bool) -> u8 {
-        if inside {
-            self.inside_zoom
-        } else {
-            self.zoom
-        }
-    }
-
-    /// Writes the index the indoor flag selects (`0x7f3ae0`).
-    pub fn set_active_zoom(&mut self, inside: bool, zoom: u8) {
-        if inside {
-            self.inside_zoom = zoom;
-        } else {
-            self.zoom = zoom;
         }
     }
 }

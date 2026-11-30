@@ -1498,17 +1498,6 @@ impl UiScript {
         model.modifier_keys = keys;
     }
 
-    fn for_each_minimap(&mut self, mut f: impl FnMut(&mut crate::widget::MinimapState)) {
-        let mut model = self.model_mut();
-        for h in model.arena.minimap_kinds().to_vec() {
-            if let Some(frame) = model.arena.frame_mut(h) {
-                if let KindState::Minimap(m) = &mut frame.kind_state {
-                    f(m);
-                }
-            }
-        }
-    }
-
     /// Run `GetTime()` on from the host's last clock set, on every read, as the reference's OS
     /// clock does (`0x6081f0`); off, it holds between the host's sets, as a test wants.
     pub fn set_live_clock(&mut self, live: bool) {
@@ -1520,18 +1509,6 @@ impl UiScript {
     /// fires at once with the pinger's token, nothing without the player object.
     pub fn minimap_seat_ping(&mut self, guid: u64, point: (f32, f32)) {
         minimap::seat_ping(&self.lua, guid, point);
-    }
-
-    /// Seed every Minimap's two zoom indices from the persisted CVars, as the client's reset path
-    /// does. Call it once, when the UI and the widget exist: from then on `Minimap:SetZoom` keeps
-    /// the CVar following the widget, and a repeated seed would fight the +/- buttons.
-    pub fn set_minimap_zoom(&mut self, zoom: u8, inside_zoom: u8) {
-        let top = crate::widget::MINIMAP_ZOOM_LEVELS - 1;
-        let (zoom, inside_zoom) = (zoom.min(top), inside_zoom.min(top));
-        self.for_each_minimap(|m| {
-            m.zoom = zoom;
-            m.inside_zoom = inside_zoom;
-        });
     }
 
     /// Load and run a text chunk; handler errors during events go to [`UiScript::errors`] instead.

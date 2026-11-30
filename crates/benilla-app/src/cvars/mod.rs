@@ -2264,19 +2264,14 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<MinimapZoom>().outdoor, 5);
         assert_eq!(app.world().resource::<MinimapZoom>().inside, 3);
-        let seed = {
-            let z = app.world().resource::<MinimapZoom>();
-            (z.outdoor, z.inside)
-        };
         {
-            let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+            let script = app.world_mut().non_send_resource_mut::<UiScript>();
             assert_eq!(script.cvar("minimapZoom").as_deref(), Some("5"));
-            // The widget is born first, then the persisted level is pushed into it: seeding a
-            // widget that does not exist is a no-op.
             script.run(r#"m = CreateFrame("Minimap", "Mini")"#).unwrap();
-            script.set_minimap_zoom(seed.0, seed.1);
-            assert_eq!(script.eval::<u8>("return m:GetZoom()").unwrap(), 5);
-            script.run("m:SetZoom(m:GetZoom() - 2)").unwrap();
+            // The live index is a static only the world entry copies the CVar into (`0x7f695f`):
+            // a UI with no entry yet reads its `.data` 3 (`0xaf4e4c`).
+            assert_eq!(script.eval::<u8>("return m:GetZoom()").unwrap(), 3);
+            script.run("m:SetZoom(4) m:SetZoom(3)").unwrap();
         }
         app.update();
         assert_eq!(app.world().resource::<MinimapZoom>().outdoor, 3);

@@ -618,10 +618,6 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // text width, `UIPanelTemplates.xml:370-373`), which answers 0 with no measurer.
     seat_raster_seam_for_load(world, &mut script);
     // Read out of the world first: the bracket below borrows `world` for the chat-cache restore.
-    let zoom = {
-        let z = world.resource::<crate::minimap::MinimapZoom>();
-        (z.outdoor, z.inside)
-    };
     let ui_scale = world
         .get_resource::<super::UiScaleCvar>()
         .map_or(1.0, |c| c.0);
@@ -637,9 +633,6 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
                 script,
                 crate::run_mode::dev_affordances(),
             );
-            // The new Minimap's zoom indices from the persisted CVars, as the reference's minimap
-            // reset copies each CVar into its live index; `Minimap:SetZoom` owns them from here.
-            script.set_minimap_zoom(zoom.0, zoom.1);
         });
         // The saved-variables chunk runs after the files set their defaults and before
         // `VARIABLES_LOADED`, the reference's addon-load order; reversed, the defaults always win.

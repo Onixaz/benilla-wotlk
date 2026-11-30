@@ -470,6 +470,14 @@ impl LiveState for LiveView<'_, '_> {
         self.minimap.has_mask()
     }
 
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        self.minimap.zoom()
+    }
+
+    fn set_minimap_zoom(&mut self, inside: bool, index: u8) {
+        self.minimap.set_zoom(inside, index);
+    }
+
     fn player_world_xy(&self) -> Option<(f32, f32)> {
         self.minimap.player_world_xy()
     }

@@ -76,22 +76,18 @@ fn rotates(model: &super::Model) -> bool {
         .is_some_and(|c| super::cvars::sstr_to_int(&c.value) != 0)
 }
 
-/// The view radius in yards (`0x7f3b90`): `state`'s index for the indoor flag at the call.
-fn view_radius(state: &MinimapState) -> f32 {
-    crate::widget::minimap_view_radius(state.zoom, state.inside_zoom, inside())
+/// The live zoom indices `[outdoor, indoor]` at the call (`0xaf4e4c`, `0xaf4e50`): the lent
+/// view's statics, else the VM's own pair.
+fn zoom_indices(model: &super::Model) -> [u8; 2] {
+    super::live::read_live(|l| l.minimap_zoom())
+        .flatten()
+        .unwrap_or(model.minimap_zoom)
 }
 
-/// The first minimap's state, the zoom the ping seat measures in (one map, the reference's statics).
-fn first_minimap(model: &super::Model) -> MinimapState {
-    model
-        .arena
-        .minimap_kinds()
-        .iter()
-        .find_map(|&h| match model.arena.frame(h).map(|f| &f.kind_state) {
-            Some(KindState::Minimap(m)) => Some(m.clone()),
-            _ => None,
-        })
-        .unwrap_or_default()
+/// The view radius in yards (`0x7f3b90`): the live index for the indoor flag at the call.
+fn view_radius(model: &super::Model) -> f32 {
+    let [zoom, inside_zoom] = zoom_indices(model);
+    crate::widget::minimap_view_radius(zoom, inside_zoom, inside())
 }
 
 /// The ping's offsets from the player as fractions of the view diameter, x right and y up
@@ -136,7 +132,7 @@ pub(crate) fn seat_ping(lua: &Lua, guid: u64, point: (f32, f32)) {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
             .expect("model app_data");
-        let radius = view_radius(&first_minimap(&model));
+        let radius = view_radius(&model);
         ping_offsets(&model, radius, player)
     };
     super::tick::fire_event_into(
@@ -289,8 +285,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetZoom",
         // The indoor index while the draw last found us indoors, else the outdoor one (`0x7f3b40`).
         lua.create_function(|lua, this: Table| {
+            with_minimap(lua, &this, |_| ())?;
             let inside = inside();
-            with_minimap(lua, &this, |m| m.active_zoom(inside))
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            Ok(zoom_indices(&model)[usize::from(inside)])
         })?,
     )?;
     m.set(
@@ -301,17 +301,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime("Usage: SetZoom(level)"));
             };
             let index = zoom_index(zoom);
+            with_minimap(lua, &this, |_| ())?;
             let inside = inside();
-            let changed = with_minimap(lua, &this, |m| {
-                let changed = m.active_zoom(inside) != index;
-                m.set_active_zoom(inside, index);
-                changed
-            })?;
+            // The mode's static is written (`0x7f3b09`), in the lent view and the VM's stand-in.
+            let mut model = crate::script::model_mut_of(lua);
+            let changed = zoom_indices(&model)[usize::from(inside)] != index;
+            model.minimap_zoom[usize::from(inside)] = index;
+            super::live::write_live(|l| l.set_minimap_zoom(inside, index));
             // Only a changed index sets the mode's CVar, which is what survives a restart
-            // (`0x7f3b07`-`0x7f3b2d`). The borrow above is released first: both reach the `Model`.
+            // (`0x7f3b07`-`0x7f3b2d`).
             if changed {
                 super::cvars::set_from_engine(
-                    &mut crate::script::model_mut_of(lua),
+                    &mut model,
                     if inside {
                         "minimapInsideZoom"
                     } else {
@@ -387,7 +388,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         "Attempt to find 'this' in non-table object (used '.' instead of ':' ?)",
                     )),
                 };
-                let state = with_minimap(lua, &this, |m| m.clone())?;
+                with_minimap(lua, &this, |_| ())?;
                 let h = frame_handle_of(lua, &this)?;
                 // The size slots, in the same own units as the Lua offsets: no effective scale
                 // enters (`0x57ee20` and `0x49d45d` are the one NDC/DDC factor, both ways).
@@ -396,7 +397,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
-                let diameter = 2.0 * view_radius(&state);
+                let diameter = 2.0 * view_radius(&model);
                 // A zero slot divides by zero in 12340; the resolved span stands in (DEVIATIONS.md).
                 if width > 0.0 && height > 0.0 {
                     // Screen right is world -y, screen up world +x; y over the width (`0x57ee5f`),
@@ -430,14 +431,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         // `GetPingPosition()` (`0x57efe0`): the stored point's offsets from the player now, as
         // fractions of the view diameter (x right, y up); 0, 0 without the player object.
         lua.create_function(|lua, this: Table| {
-            let state = with_minimap(lua, &this, |m| m.clone())?;
+            with_minimap(lua, &this, |_| ())?;
             let Some(player) = super::live::read_live(|l| l.player_world_xy()).flatten() else {
                 return Ok((0.0_f32, 0.0_f32));
             };
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(ping_offsets(&model, view_radius(&state), player))
+            Ok(ping_offsets(&model, view_radius(&model), player))
         })?,
     )?;
     // SetPlayerTextureHeight/Width (`0x57e1c0`/`0x57e280`): frame units, else the named Usage.
