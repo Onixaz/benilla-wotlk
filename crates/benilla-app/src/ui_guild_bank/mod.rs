@@ -23,7 +23,7 @@ use crate::ui_script::UiDrain;
 
 mod net;
 
-pub(crate) use net::{guild_id_changed, name_landed, record_callback};
+pub(crate) use net::{disbanded, guild_id_changed, name_landed, record_callback};
 
 /// One slot as the reference keeps it (`0xc1dc40`, `0x2c` bytes): the wire fields and the lock (`+0x24`).
 #[derive(Clone, Debug, Default)]
@@ -181,7 +181,34 @@ impl GuildBankState {
         self.current_tab = 0;
     }
 
+    /// The world entry's reset (`0x5a56f0`): the logs emptied, no tabs, no banker or pending
+    /// banker, no log tab, every tab's slots dropped and marked for the full update. The money and
+    /// the tab names stay.
+    fn enter_world(&mut self) {
+        for log in &mut self.logs {
+            log.clear();
+        }
+        self.num_tabs = 0;
+        self.banker = None;
+        self.pending = None;
+        self.log_tab = None;
+        for tab in &mut self.tabs {
+            tab.slots.clear();
+            tab.stale = true;
+        }
+    }
+
     /// The tab query send (`0x5a5800`): only with a banker open.
+    /// The rank arm's tail (`0x6d9543`): the open banker's current tab asked again.
+    pub(crate) fn query_current_tab(&self, net: &NetCommands) {
+        self.query_tab(self.current_tab, net);
+    }
+
+    /// `MSG_GUILD_PERMISSIONS`' tab count (`0x5cba6a`).
+    pub(crate) fn set_num_tabs(&mut self, num_tabs: u8) {
+        self.num_tabs = num_tabs.min(GUILD_BANK_TABS as u8);
+    }
+
     fn query_tab(&self, tab: u8, net: &NetCommands) {
         let (Some(banker), Some(t)) = (self.banker, self.tabs.get(usize::from(tab))) else {
             return;
@@ -257,9 +284,7 @@ impl Plugin for UiGuildBankPlugin {
         net::register(app);
         app.init_non_send_resource::<GuildBankState>().add_systems(
             Update,
-            crate::ui_script::raises::then_fire(drain_guild_bank)
-                .in_set(UiDrain)
-                .after(crate::ui_guild::GuildDrain),
+            crate::ui_script::raises::then_fire(drain_guild_bank).in_set(UiDrain),
         );
     }
 }
@@ -277,6 +302,17 @@ pub(crate) fn set_guild_banker_none(ui: &mut UiEvents) {
             }
         });
     });
+}
+
+/// The world entry's guild bank step (`0x52827b` -> `0x5a56f0`), ahead of the guild's: the bank
+/// reset, then `MSG_GUILD_BANK_MONEY_WITHDRAWN` asked whatever the guild (`0x5a57ac`).
+pub(crate) fn enter_world(world: &mut World) {
+    if let Some(mut bank) = world.get_non_send_resource_mut::<GuildBankState>() {
+        bank.enter_world();
+    }
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::GuildBankMoneyWithdrawnRequest);
+    }
 }
 
 /// The open guild banker (`0xc1dc10`).
@@ -408,6 +444,15 @@ pub(crate) struct SwapInputs<'w, 's> {
     enchants: Option<Res<'w, crate::items::Enchants>>,
 }
 
+impl SwapInputs<'_, '_> {
+    /// Our rank's bank tab `tab`: rights and daily withdrawals off the rank table at the
+    /// descriptor's rank (`0x5a41c0`, `0x5a41f0`).
+    fn own_bank_tab(&self, tab: u8) -> (u32, u32) {
+        let rank = crate::ui_guild::own_guild(self.self_q.iter().next()).map_or(0, |(_, r)| r);
+        self.guild.rank_tab(rank, tab)
+    }
+}
+
 /// Drain the engine's sends: each gated on the open banker as the reference's senders are.
 fn drain_guild_bank(
     mut vm: crate::ui_script::InTurn,
@@ -502,7 +547,7 @@ fn handle(
             };
             // `AutoStoreGuildBankItem` (`0x5a63f0`): a rank with no withdrawals from the tab is
             // refused.
-            if inputs.guild.own_bank_tab(tab).1 == 0 {
+            if inputs.own_bank_tab(tab).1 == 0 {
                 return GuildBankVerdict::Refused("ERR_GUILD_PERMISSIONS");
             }
             send(
@@ -626,7 +671,7 @@ fn deposit_item(
     if wire_bag == BAG_PLAYER_INVENTORY && wire_slot < 23 {
         return GuildBankVerdict::Refused("ERR_GUILD_BANK_EQUIPPED_ITEM");
     }
-    if inputs.guild.own_bank_tab(tab).0 & 0x2 == 0 {
+    if inputs.own_bank_tab(tab).0 & 0x2 == 0 {
         return GuildBankVerdict::Refused("ERR_GUILD_PERMISSIONS");
     }
     let bank = state.slot(tab, slot);
@@ -677,7 +722,7 @@ fn move_item(
     let Some(banker) = state.banker else {
         return GuildBankVerdict::Nothing;
     };
-    if inputs.guild.own_bank_tab(tab).0 & 0x2 == 0 {
+    if inputs.own_bank_tab(tab).0 & 0x2 == 0 {
         return GuildBankVerdict::Refused("ERR_GUILD_PERMISSIONS");
     }
     let bank = state.slot(tab, slot);
@@ -703,8 +748,8 @@ fn move_item(
     };
     // Across tabs, both tabs need withdrawals left, the destination only when it holds an item.
     if src_tab != tab
-        && ((bank_item != 0 && inputs.guild.own_bank_tab(tab).1 == 0)
-            || inputs.guild.own_bank_tab(src_tab).1 == 0)
+        && ((bank_item != 0 && inputs.own_bank_tab(tab).1 == 0)
+            || inputs.own_bank_tab(src_tab).1 == 0)
     {
         return GuildBankVerdict::Refused("ERR_GUILD_PERMISSIONS");
     }
@@ -769,7 +814,7 @@ fn withdraw_item(
         }
         _ => 0,
     };
-    if inputs.guild.own_bank_tab(src_tab).1 == 0 {
+    if inputs.own_bank_tab(src_tab).1 == 0 {
         return GuildBankVerdict::Refused("ERR_GUILD_PERMISSIONS");
     }
     send(
@@ -842,7 +887,7 @@ mod swap_tests {
             .insert_template(ENTRY, Some(crate::items::test_template("Flurry Axe")));
         app.world_mut()
             .resource_mut::<GuildState>()
-            .set_own_bank_tab(0, rights, 1);
+            .set_rank_tab(0, 0, rights, 1);
         app.insert_non_send_resource(GuildBankState {
             banker: Some(BANKER),
             num_tabs: 1,
@@ -877,6 +922,44 @@ mod swap_tests {
                 .unwrap()
         })
         .unwrap()
+    }
+
+    /// The world entry's bank step (`0x5a56f0`): no banker, no tabs, no log tab, every tab's slots
+    /// marked for the full update, the money kept; then `MSG_GUILD_BANK_MONEY_WITHDRAWN` asked
+    /// whether or not the player is in a guild (`0x5a57ac`).
+    #[test]
+    fn the_world_entry_resets_the_bank_and_asks_the_withdrawn_money() {
+        let (mut app, rx) = world(false, 0);
+        {
+            let mut bank = app.world_mut().non_send_resource_mut::<GuildBankState>();
+            bank.money = 5;
+            bank.pending = Some(BANKER);
+            bank.log_tab = Some(2);
+            bank.tabs[0].stale = false;
+            bank.logs[0].push(LogRow {
+                entry: Default::default(),
+                written_at: 0,
+            });
+        }
+        rx.try_iter().count();
+        enter_world(app.world_mut());
+        let bank = app.world().non_send_resource::<GuildBankState>();
+        assert_eq!(
+            (
+                bank.banker,
+                bank.pending,
+                bank.num_tabs,
+                bank.log_tab,
+                bank.money
+            ),
+            (None, None, 0, None, 5)
+        );
+        assert!(bank.tabs.iter().all(|t| t.stale && t.slots.is_empty()));
+        assert!(bank.logs.iter().all(Vec::is_empty));
+        assert!(matches!(
+            rx.try_iter().collect::<Vec<_>>().as_slice(),
+            [ClientCommand::GuildBankMoneyWithdrawnRequest]
+        ));
     }
 
     /// A bag item dropped on a bank slot runs the swap inside the verb (`0x5a63a1` -> `0x5a50c0`): a bound item's line shows with the cursor still holding and nothing goes out (`0x5a5187`); an item that passes goes out, then the cursor clears and `GUILDBANKBAGSLOTS_CHANGED` signals before the verb returns (`0x5a53ca`, `0x5a53d3`, `0x5a53df`).

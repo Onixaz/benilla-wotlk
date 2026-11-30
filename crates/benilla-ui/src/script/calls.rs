@@ -238,6 +238,8 @@ pub enum ScriptCall {
     Lfg(super::LfgRequest),
     /// A social verb's send or app-side step (`AddFriend`, `SendWho`, `ComplainChat`, ...), inside its call.
     Social(super::SocialRequest),
+    /// A guild verb's send (`GuildRoster`, `GuildInvite`, `GuildControlSaveRank`, ...), inside its call.
+    Guild(super::GuildRequest),
     /// `DestroyTotem(slot)` behind a queued call, the 0-based slot (`0x5197d0`).
     DestroyTotem(u8),
     /// `UseContainerItem(bag, slot)` outside repair mode.

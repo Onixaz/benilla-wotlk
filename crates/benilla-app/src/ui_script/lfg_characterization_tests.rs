@@ -191,14 +191,20 @@ fn a_dungeon_finder_packet_in_the_login_burst_outlives_the_initialization() {
 }
 
 /// The world entry's battlefield part (`0x528230`), then the dungeon finder's status and lock asks
-/// (`0x528267` -> `0x557240`), then the arena teams' roster asks (`0x52826c` -> `0x5a3dc0`).
+/// (`0x528267` -> `0x557240`), the arena teams' roster asks (`0x52826c` -> `0x5a3dc0`), the guild
+/// bank's withdrawn-money ask (`0x52827b` -> `0x5a56f0`), then the guild's rights (`0x528280` ->
+/// `0x5cb900`).
 #[test]
-fn the_world_entry_asks_the_dungeon_finder_between_the_battlefield_and_the_arena_teams() {
+fn the_world_entry_asks_in_the_cascade_order_through_the_guild() {
     use crate::net::ArenaTeamCommand;
     use benilla_protocol::field::FIELD_PLAYER_FIELD_ARENA_TEAM_INFO_1_1 as TEAM;
+    use benilla_protocol::field::FIELD_PLAYER_GUILDID;
     use benilla_ui::script::LfgRequest;
 
-    let Some((_rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, (TEAM, 7)]) else {
+    let Some((_rig, rx)) = Rig::login_tapped(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER, (TEAM, 7), (FIELD_PLAYER_GUILDID, 9)],
+    ) else {
         return;
     };
     let sends: Vec<&str> = rx
@@ -208,6 +214,8 @@ fn the_world_entry_asks_the_dungeon_finder_between_the_battlefield_and_the_arena
             ClientCommand::Lfg(LfgRequest::GetStatus) => Some("lfg status"),
             ClientCommand::Lfg(LfgRequest::PlayerLockInfo) => Some("lfg locks"),
             ClientCommand::ArenaTeam(ArenaTeamCommand::Roster { .. }) => Some("arena roster"),
+            ClientCommand::GuildBankMoneyWithdrawnRequest => Some("bank money"),
+            ClientCommand::GuildPermissionsRequest => Some("guild rights"),
             _ => None,
         })
         .collect();
@@ -217,7 +225,9 @@ fn the_world_entry_asks_the_dungeon_finder_between_the_battlefield_and_the_arena
             "battlefield status",
             "lfg status",
             "lfg locks",
-            "arena roster"
+            "arena roster",
+            "bank money",
+            "guild rights"
         ]
     );
 }

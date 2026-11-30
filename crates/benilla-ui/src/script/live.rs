@@ -1744,6 +1744,88 @@ pub trait LiveState {
         None
     }
 
+    /// The active player's guild fields off its descriptor; `Some(None)` with no player object.
+    fn guild_player(&self) -> Option<Option<super::GuildPlayer>> {
+        None
+    }
+
+    /// The rank count the last roster gave (`[0xc22ab8]`).
+    fn guild_rank_count(&self) -> Option<u32> {
+        None
+    }
+
+    /// The rank table's record `rank` (`0xc21e60`), zeros past the ten.
+    fn guild_rank(&self, _rank: u32) -> Option<super::GuildRank> {
+        None
+    }
+
+    /// Write the rank table's record `rank` in place, as the bank-half setters do (`0x5cb470`).
+    fn set_guild_rank(&mut self, _rank: u32, _record: super::GuildRank) -> bool {
+        false
+    }
+
+    /// The roster's counts and the show-offline word (`0xc22ab0`, `0xc22ab4`, `0xc22abc`).
+    fn guild_counts(&self) -> Option<super::GuildCounts> {
+        None
+    }
+
+    /// The sorted roster's row `index`, 0-based; `Some(None)` past the count.
+    fn guild_member(&self, _index: u32) -> Option<Option<super::GuildMember>> {
+        None
+    }
+
+    /// The MOTD (`0xc22868`).
+    fn guild_motd(&self) -> Option<String> {
+        None
+    }
+
+    /// The info text (`0xc22090`).
+    fn guild_info_text(&self) -> Option<String> {
+        None
+    }
+
+    /// The selected member's row, 1-based, 0 for none or not listed (`0x5ca950`).
+    fn guild_selection(&self) -> Option<u32> {
+        None
+    }
+
+    /// Store row `index`'s guid as the selection, 0 past the count (`0x5caf40`).
+    fn select_guild_member(&mut self, _index: u32) -> bool {
+        false
+    }
+
+    /// Promote `column` on the sort chain and sort the roster (`0x5ca8b0`).
+    fn sort_guild_roster(&mut self, _column: u8) -> bool {
+        false
+    }
+
+    /// The show-offline word set (`0x5ca870`): whether it moved over a roster with members, which
+    /// re-sorts and owes a `GUILD_ROSTER_UPDATE`.
+    fn set_guild_show_offline(&mut self, _on: bool) -> Option<bool> {
+        None
+    }
+
+    /// Whether our guild's record is in the guild cache (`0x67d930`); a miss leaves the roster
+    /// callback (`0x5cc990`) and asks.
+    fn guild_record_wait(&mut self) -> Option<bool> {
+        None
+    }
+
+    /// Our guild's record's rank name `rank`, `""` with no record or past the ten.
+    fn guild_rank_name(&self, _rank: u32) -> Option<String> {
+        None
+    }
+
+    /// The event log's row count (`[0xc22acc]`).
+    fn guild_event_count(&self) -> Option<u32> {
+        None
+    }
+
+    /// The event log's row `index`, 0-based, its names peeked; `Some(None)` past the count.
+    fn guild_event(&self, _index: u32) -> Option<Option<super::GuildEventRow>> {
+        None
+    }
+
     /// The dungeon finder's engine (`0x552850`-`0x55d440`), its names, reward icons and area
     /// names read at the borrow.
     fn lfg_engine(&mut self) -> Option<&mut super::LfgModel> {

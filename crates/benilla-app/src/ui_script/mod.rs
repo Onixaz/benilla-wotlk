@@ -1153,6 +1153,8 @@ mod enchant_confirm_tests;
 #[cfg(test)]
 mod friends_tests;
 
+#[cfg(test)]
+mod guild_characterization_tests;
 /// The four guild windows, over a Lua stand-in for the guild engine API.
 #[cfg(test)]
 mod guild_tests;

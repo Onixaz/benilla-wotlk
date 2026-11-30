@@ -66,6 +66,13 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| in_call_step(world, |w| crate::ui_lfg::send(w, request)))
             .is_some();
     }
+    // A guild verb's send inside the call (`0x5cb810`, `0x522a20`, `0x5cb170`, `0x5cc470`).
+    if let ScriptCall::Guild(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_guild::request::run_request(w, request))
+        })
+        .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -451,7 +458,8 @@ fn apply_one(
             | ScriptCall::Loot(_)
             | ScriptCall::Party(_)
             | ScriptCall::Social(_)
-            | ScriptCall::Lfg(_) => {}
+            | ScriptCall::Lfg(_)
+            | ScriptCall::Guild(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

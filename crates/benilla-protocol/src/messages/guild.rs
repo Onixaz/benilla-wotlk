@@ -118,10 +118,11 @@ pub mod guild_event {
     pub const DISBANDED: u8 = 0x08;
     /// `GE_TABARDCHANGE`; the reference handles it in its default arm.
     pub const TABARD_CHANGE: u8 = 0x09;
-    /// `GE_UPDATE_RANK_NAME`, params: rank id, new rank name. The reference writes it into the
-    /// roster cache and fires no UI event.
+    /// The rank update, params: rank id, new rank name, rank count. 12340 writes the name and the
+    /// count into our guild's cached record, then fires `GUILD_ROSTER_UPDATE(1)` (`0x6d94b7`-`0x6d950d`).
     pub const UPDATE_RANK_NAME: u8 = 0x0A;
-    /// `GE_UPDATE_ROSTER`: silent in the reference, and vmangos never sends it.
+    /// The rank count's update, param: the rank count. 12340 writes it into our guild's cached
+    /// record, then fires `GUILD_ROSTER_UPDATE(1)` (`0x6d95b3`).
     pub const UPDATE_ROSTER: u8 = 0x0B;
     /// `GE_SIGNED_ON`, param: the guildmate's name; carries the trailing guid.
     pub const SIGNED_ON: u8 = 0x0C;

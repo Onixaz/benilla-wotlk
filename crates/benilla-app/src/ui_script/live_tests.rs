@@ -694,7 +694,7 @@ fn every_scheduled_holder_in_turn_has_its_raise_step() {
     }
     // A sanity floor on the walk, not a ceiling: the holders fall as each #1245 part converts its own.
     assert!(
-        holders > 90,
+        holders > 50,
         "the census found only {holders} holders in turn"
     );
     assert!(

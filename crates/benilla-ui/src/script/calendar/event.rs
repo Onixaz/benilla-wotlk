@@ -112,7 +112,7 @@ impl Default for CurrentEvent {
 
 /// The string scrub (`0x7e1830`): pipes stripped, cut to the buffer, at a line break when asked,
 /// and to one character short of `max_chars`.
-pub(crate) fn scrub(source: &str, max_chars: usize, size: usize, cut_lines: bool) -> String {
+pub fn scrub(source: &str, max_chars: usize, size: usize, cut_lines: bool) -> String {
     let mut out = String::new();
     for c in source.chars().filter(|&c| c != '|') {
         if out.len() + c.len_utf8() > size - 1 {
