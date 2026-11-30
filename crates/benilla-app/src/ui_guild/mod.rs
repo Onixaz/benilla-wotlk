@@ -80,8 +80,9 @@ pub(crate) struct GuildState {
     members: Vec<GuildRosterMember>,
     /// `[0xc22ab4]`.
     online: u32,
-    /// The show-offline word (`0xc22abc`), which the `guildShowOffline` CVar's callback writes;
-    /// 0 at game init, whatever the CVar.
+    /// The show-offline word (`0xc22abc`), which the `guildShowOffline` CVar's callback writes:
+    /// 0 at game init, then the CVar's value when the in-game UI's init registers it
+    /// ([`show_offline_from_cvar`]).
     show_offline: bool,
     /// The sort chain (`0xc22a70`).
     sort: SortStack,
@@ -825,6 +826,9 @@ pub(crate) mod net {
                 let rank = benilla_ui::script::sstr_to_int(param(0)) as u32;
                 if let Some(slot) = identity.rank_names.get_mut(rank as usize) {
                     *slot = benilla_ui::script::scrub_text(param(1), 16, 64, true);
+                    // `GetGuildInfo(unit)` reads the record at the call (`0x5e7760`): the unit
+                    // views read it again.
+                    cache.generation = cache.generation.wrapping_add(1);
                 }
                 update_roster(ui);
                 if own_rank == rank {
@@ -977,6 +981,25 @@ pub(crate) fn on_cvar(
                 }
             }
         }
+    }
+}
+
+/// The game CVars' registration in the in-game UI's init (`0x52a980` -> `0x51d9b0`), at each
+/// world entry and each reload, after the guild's game init (`0x52b823` before `0x52baa3`): the
+/// registration runs `guildShowOffline`'s callback with the CVar's value (`0x512730` ->
+/// `0x5ca870`), so the word follows the CVar from the UI's load. The UI is not loaded yet, so a
+/// moved word over a roster re-sorts with no listener to tell.
+pub(crate) fn show_offline_from_cvar(world: &mut World) {
+    let on = world
+        .get_resource::<crate::cvars::Cvars>()
+        .and_then(|c| c.flag("guildShowOffline"))
+        .unwrap_or(true);
+    let areas = world.remove_resource::<crate::area::AreaTableRes>();
+    if let Some(mut guild) = world.get_resource_mut::<GuildState>() {
+        guild.set_show_offline(on, areas.as_ref().map(|a| &a.0));
+    }
+    if let Some(areas) = areas {
+        world.insert_resource(areas);
     }
 }
 
@@ -1274,6 +1297,25 @@ mod tests {
         let mut ui = UiEvents::default();
         net::event(cache, &mut ui, false, me, &commands, n);
         ui
+    }
+
+    /// The rank rename writes our record's rank name and moves the record's generation, so a
+    /// unit's `GetGuildInfo` reads the new name, as 12340's reads the record at the call
+    /// (`0x5e7760`).
+    #[test]
+    fn a_rank_rename_moves_the_record_generation() {
+        let mut cache = GuildCache::default();
+        cache
+            .identities
+            .insert(7, Some(identity("Legacy", &["Guild Master", "Officer"])));
+        let before = cache.generation();
+        run_event(
+            &mut cache,
+            Some((7, 0)),
+            notice(guild_event::UPDATE_RANK_NAME, &["1", "Veteran", "5"], None),
+        );
+        assert_eq!(cache.rank_name(7, 1), "Veteran");
+        assert_ne!(cache.generation(), before);
     }
 
     /// `0x6d92d0`'s arms: the MOTD's event before its store, the shared tail's line before

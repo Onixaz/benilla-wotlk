@@ -458,6 +458,24 @@ impl Rig {
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
     ) -> Option<Self> {
+        Self::login_full(before, fields, after, None)
+    }
+
+    /// [`Self::login_after`] with every command the client sends from the first frame on.
+    pub fn login_tapped(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+    ) -> Option<(Self, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        Some((Self::login_full(before, fields, Vec::new(), Some(tx))?, rx))
+    }
+
+    fn login_full(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+        after: Vec<SessionEvent>,
+        tap: Option<Sender<crate::net::ClientCommand>>,
+    ) -> Option<Self> {
         benilla_formats::wow_data_or_skip!(None);
         if std::env::var_os(CHILD).is_none() {
             run_in_child();
@@ -503,6 +521,9 @@ impl Rig {
             .init_asset::<benilla_assets::WdtIndex>();
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
+        if let Some(tap) = tap {
+            app.insert_resource(crate::net::NetCommands(tap));
+        }
         let mut rig = Self {
             app,
             tx,

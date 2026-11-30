@@ -443,10 +443,13 @@ pub(crate) fn with_calendar<R>(
     let filters = filters(model);
     let can_edit_guild_event = super::guild::has_right_in(model, RIGHT_EDIT_GUILD_EVENT);
     let Model {
-        calendar, lfg, now, ..
+        calendar,
+        lfg_catalog,
+        now,
+        ..
     } = model;
     let ctx = Ctx {
-        lfg: &lfg.catalog,
+        lfg: lfg_catalog,
         filters,
         can_edit_guild_event,
         now_secs: *now,

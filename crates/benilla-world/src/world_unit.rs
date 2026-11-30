@@ -39,6 +39,10 @@ pub struct WorldUnit {
     /// is culled as a degenerate box at its origin, not admitted. `None` is not the world's to
     /// decide: the transport, whose root `Visibility` its own tick writes.
     pub bound: Option<bevy::camera::primitives::Aabb>,
+    /// A GameObject's room-link anchor in model space, unscaled: its model's collision-box centre
+    /// (`0x7438e0`). The room claim casts from here (`0x7c2e70`), not from the feet. `None` for a
+    /// unit, a player or a body whose model has not resolved.
+    pub link_anchor: Option<Vec3>,
 }
 
 /// The viewer's own body; a marker because every use is a query filter.

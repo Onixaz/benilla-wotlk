@@ -218,6 +218,8 @@ pub enum ScriptCall {
     UseAction(ActionUse),
     /// A party or raid verb's request (`AcceptGroup`, `InviteUnit`, `SetLootMethod`, ...), sent inside its call.
     Party(super::PartyRequest),
+    /// A dungeon finder verb's send (`JoinLFG`, `AcceptProposal`, `SearchLFGJoin`, ...), inside its call.
+    Lfg(super::LfgRequest),
     /// A social verb's send or app-side step (`AddFriend`, `SendWho`, `ComplainChat`, ...), inside its call.
     Social(super::SocialRequest),
     /// A guild verb's send (`GuildRoster`, `GuildInvite`, `GuildControlSaveRank`, ...), inside its call.

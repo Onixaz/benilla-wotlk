@@ -61,7 +61,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_items/drain.rs", "equip_answer_step"),
     ("ui_items/drain.rs", "move_step"),
     ("ui_items/drain.rs", "send_container_wraps"),
-    ("ui_lfg.rs", "feed_lfg"),
     ("ui_logout.rs", "drain_logout"),
     ("ui_logout.rs", "feed_logout"),
     ("ui_macro/mod.rs", "load_icon_catalog"),

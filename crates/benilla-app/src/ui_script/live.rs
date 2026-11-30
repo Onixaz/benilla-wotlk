@@ -197,6 +197,8 @@ pub(crate) struct LiveView<'w, 's> {
     party: crate::ui_party::live::PartyLive<'w, 's>,
     /// The friend list, the `/who` answer and the name records their verbs read (`0x6b4130`).
     social: crate::ui_social::live::SocialLive<'w>,
+    /// The dungeon finder's engine and the facts it reads (`0x552850`-`0x55d440`).
+    lfg: crate::ui_lfg::LfgLive<'w, 's>,
     /// The guild state, our guild's record and the event log (`0x5ca380`'s table).
     guild: crate::ui_guild::live::GuildLive<'w, 's>,
 }
@@ -1205,6 +1207,14 @@ impl LiveState for LiveView<'_, '_> {
 
     fn guild_event(&self, index: u32) -> Option<Option<benilla_ui::script::GuildEventRow>> {
         self.guild.event(index)
+    }
+
+    fn lfg_engine(&mut self) -> Option<&mut benilla_ui::script::LfgModel> {
+        self.lfg.engine()
+    }
+
+    fn lfg_engine_slot(&mut self) -> Option<&mut benilla_ui::script::LfgModel> {
+        self.lfg.slot()
     }
 
     fn friend_counts(&self) -> Option<(u32, u32)> {

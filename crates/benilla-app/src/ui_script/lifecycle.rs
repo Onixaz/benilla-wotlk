@@ -223,6 +223,10 @@ fn new_vm<E: std::fmt::Display>(
     script.set_live_clock(true);
     seed_class_names(world, &mut script);
     seed_paperdoll_item_frame(world, &mut script);
+    // The dungeon tables the instance, calendar and tooltip verbs read.
+    if let Some(engine) = world.get_resource::<crate::ui_lfg::LfgEngine>() {
+        script.seed_lfg_catalog(engine.0.catalog.clone());
+    }
     install_addon_asset_resolvers(world, &mut script);
     crate::ui_movie::player::seat_movie_host(world, &mut script);
     info!("ui_script: new VM, session {}", script.session());
@@ -528,6 +532,9 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // The account's and the character's `config-cache.wtf` before the UI reads a CVar
     // (`0x518c80`, in the FrameXML init).
     crate::account_data::load_config_slots(world);
+    // The game CVars' registration (`0x52ab2d` -> `0x51d9b0`), after the guild's game init: it runs
+    // `guildShowOffline`'s callback with the CVar's value (`0x768038`, `0x768190` -> `0x512730`).
+    crate::ui_guild::show_offline_from_cvar(world);
     let Some(mut script) = world.remove_non_send_resource::<UiScript>() else {
         warn!("ui_script: entering the world with no VM — the in-game UI will not load");
         return;

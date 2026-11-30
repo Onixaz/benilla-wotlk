@@ -498,25 +498,23 @@ pub(super) fn attach_entity_visuals(
                 (EntityKind::Unit | EntityKind::Player, Some(d))
                     if !d.skeleton.joints.is_empty() =>
                 {
-                    // Terrain conform: a flagged model's root bones sit under a node
-                    // `conform_units` rotates. A mounted rider never gets one: the reference
-                    // dispatches on the mount's model and tilts through its node.
+                    // Terrain conform: a model that can tilt (its header or a sequence's flags)
+                    // roots its bones under a node `conform_units` rotates. A mounted rider never
+                    // gets one: the reference transforms the mount's model and tilts through its
+                    // node.
                     let mut joints_root = rider_root;
-                    if d.terrain_tilt != 0 && rider_root == entity {
-                        let node = commands
-                            .spawn((
-                                super::conform::ConformNode {
-                                    // The ground and yaw source: the unit, or a mount child's
-                                    // host.
-                                    unit: mount_body.map_or(entity, |mb| mb.host),
-                                    mode: d.terrain_tilt,
-                                },
-                                Transform::default(),
-                                Visibility::default(),
-                            ))
-                            .id();
-                        commands.entity(entity).add_child(node);
-                        joints_root = node;
+                    if let Some(spec) = d.conform_spec().filter(|_| rider_root == entity) {
+                        joints_root = super::conform::spawn_node(
+                            &mut commands,
+                            entity,
+                            super::conform::ConformNode {
+                                // The ground and yaw source: the unit, or a mount child's host.
+                                unit: mount_body.map_or(entity, |mb| mb.host),
+                                model: entity,
+                                spec,
+                                corpse_box: None,
+                            },
+                        );
                     }
                     setup_skinned_instance(
                         &mut commands,
@@ -533,11 +531,25 @@ pub(super) fn attach_entity_visuals(
                 (EntityKind::Corpse, Some(d))
                     if !d.skeleton.joints.is_empty() && d.animations.is_some() =>
                 {
+                    // The corpse transforms its model as a unit does, on its own held normal
+                    // (`0x7068d0`): Dead holds Death, whose flags tilt it fully.
+                    let joints_root = d.conform_spec().map_or(entity, |spec| {
+                        super::conform::spawn_node(
+                            &mut commands,
+                            entity,
+                            super::conform::ConformNode {
+                                unit: entity,
+                                model: entity,
+                                spec,
+                                corpse_box: Some(d.bbox_local),
+                            },
+                        )
+                    });
                     setup_skinned_instance(
                         &mut commands,
                         &mut palettes,
                         entity,
-                        entity,
+                        joints_root,
                         d,
                         skins,
                         0,
@@ -682,6 +694,14 @@ pub(super) fn attach_entity_visuals(
                 .or_else(|| union_aabb(model.unwrap_or_default().iter().filter_map(|p| p.aabb)));
             if let Some(aabb) = election_bound {
                 commands.entity(entity).insert(super::ModelBound(aabb));
+            }
+            // A GameObject links to its WMO room from its collision-box centre (`0x7438e0`).
+            if net.kind == EntityKind::GameObject {
+                if let Some(d) = dm.filter(|_| named_a_model) {
+                    commands
+                        .entity(entity)
+                        .insert(super::LinkAnchor(d.link_center_local));
+                }
             }
             // A billboard card rides its live joint, so card anchors resolve here, over the spawn
             // loop's geoset predicate: a hidden variant's card bone spawns no anchor.

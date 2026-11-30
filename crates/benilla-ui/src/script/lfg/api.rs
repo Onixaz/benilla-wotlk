@@ -30,9 +30,49 @@ const ROLES_CVAR: &str = "lfgSelectedRoles";
 const COLLAPSED_CVAR: &str = "lfdCollapsedHeaders";
 const SELECTED_CVAR: &str = "lfdSelectedDungeons";
 
-pub(super) fn read<R>(lua: &Lua, f: impl FnOnce(&Model) -> R) -> R {
-    let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
-    f(&model)
+/// Read the dungeon finder with the model: the app's engine, lent with the view, else a test's
+/// fixture.
+pub(super) fn read<R>(lua: &Lua, f: impl FnOnce(&Model, &LfgModel) -> R) -> R {
+    match super::take_live() {
+        Some(engine) => {
+            let r = {
+                let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
+                f(&model, &engine)
+            };
+            super::put_back(engine);
+            r
+        }
+        None => {
+            let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
+            f(&model, &model.fixture_lfg)
+        }
+    }
+}
+
+/// Write the dungeon finder with the model, then send what the write queued, each inside the
+/// call ([`crate::script::ScriptCall::Lfg`]): the app's engine, lent with the view, else a
+/// test's fixture.
+pub(super) fn write<R>(lua: &Lua, f: impl FnOnce(&mut Model, &mut LfgModel) -> R) -> R {
+    let (r, requests) = match super::take_live() {
+        Some(mut engine) => {
+            let r = f(&mut crate::script::model_mut_of(lua), &mut engine);
+            let requests = std::mem::take(&mut engine.requests);
+            super::put_back(engine);
+            (r, requests)
+        }
+        None => {
+            let mut model = crate::script::model_mut_of(lua);
+            let mut lfg = std::mem::take(&mut model.fixture_lfg);
+            let r = f(&mut model, &mut lfg);
+            let requests = std::mem::take(&mut lfg.requests);
+            model.fixture_lfg = lfg;
+            (r, requests)
+        }
+    };
+    for request in requests {
+        crate::script::calls::make(lua, crate::script::ScriptCall::Lfg(request));
+    }
+    r
 }
 
 pub(super) fn num(v: impl Into<f64>) -> Value {
@@ -247,33 +287,33 @@ fn reward_name(lua: &Lua, item: u32) -> String {
 /// `JoinLFG` (`0x5572d0`): nothing while joined and unchanged, past the throttle or with no
 /// role but leader.
 fn join(lua: &Lua) {
-    let mut model = crate::script::model_mut_of(lua);
-    let Some(selected) = roles_cvar(&model) else {
-        return;
-    };
-    let now = model.now;
-    let lfg = &mut model.lfg;
-    if lfg.local.joined && !lfg.local.dirty {
-        return;
-    }
-    if !lfg.throttles.join.allow(now, 10.0) {
-        return;
-    }
-    let roles = filter_roles(lfg, selected);
-    if roles & !0x1 == 0 {
-        return;
-    }
-    let request = LfgRequest::Join {
-        roles,
-        no_partial_clear: lfg.local.no_partial_clear,
-        achievements: lfg.local.achievements,
-        slots: lfg.local.dungeons.clone(),
-        needs: lfg.local.needs,
-        comment: lfg.local.comment.clone(),
-    };
-    lfg.local.joined = true;
-    lfg.local.dirty = false;
-    lfg.requests.push(request);
+    write(lua, |model, lfg| {
+        let Some(selected) = roles_cvar(model) else {
+            return;
+        };
+        let now = model.now;
+        if lfg.local.joined && !lfg.local.dirty {
+            return;
+        }
+        if !lfg.throttles.join.allow(now, 10.0) {
+            return;
+        }
+        let roles = filter_roles(lfg, selected);
+        if roles & !0x1 == 0 {
+            return;
+        }
+        let request = LfgRequest::Join {
+            roles,
+            no_partial_clear: lfg.local.no_partial_clear,
+            achievements: lfg.local.achievements,
+            slots: lfg.local.dungeons.clone(),
+            needs: lfg.local.needs,
+            comment: lfg.local.comment.clone(),
+        };
+        lfg.local.joined = true;
+        lfg.local.dirty = false;
+        lfg.requests.push(request);
+    });
 }
 
 fn ui_error(lua: &Lua, key: &'static str) {
@@ -293,10 +333,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetLFGDungeon",
         lua.create_function(|lua, id: Value| {
             let id = number_arg(lua, id, "Usage: SetLFGDungeon(type)")?;
-            let mut model = crate::script::model_mut_of(lua);
-            if let Some(slot) = model.lfg.catalog.dungeon(id).map(slot_of) {
-                model.lfg.set_dungeon(slot);
-            }
+            write(lua, |_, lfg| {
+                if let Some(slot) = lfg.catalog.dungeon(id).map(slot_of) {
+                    lfg.set_dungeon(slot);
+                }
+            });
             Ok(())
         })?,
     )?;
@@ -314,10 +355,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 ty.unwrap_or(0.0) as i64 as u32,
                 id.unwrap_or(0.0) as i64 as i32,
             );
-            let mut model = crate::script::model_mut_of(lua);
-            if ty < 7 && model.lfg.catalog.dungeon(id).is_some() {
-                model.lfg.clear_dungeon(ty << 24 | (id as u32 & 0xff_ffff));
-            }
+            write(lua, |_, lfg| {
+                if ty < 7 && lfg.catalog.dungeon(id).is_some() {
+                    lfg.clear_dungeon(ty << 24 | (id as u32 & 0xff_ffff));
+                }
+            });
             Ok(())
         })?,
     )?;
@@ -325,7 +367,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ClearAllLFGDungeons",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua).lfg.clear_dungeon_list();
+            write(lua, |_, lfg| lfg.clear_dungeon_list());
             Ok(())
         })?,
     )?;
@@ -334,8 +376,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGInfoLocal",
         lua.create_function(|lua, ()| {
-            read(lua, |m| {
-                let l = &m.lfg.local;
+            read(lua, |_m, lfg| {
+                let l = &lfg.local;
                 Ok(values(vec![
                     Value::Boolean(l.joined),
                     Value::Boolean(l.no_partial_clear),
@@ -354,9 +396,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGInfoServer",
         lua.create_function(|lua, ()| {
-            read(lua, |m| {
-                let grouped = m.lfg.party.grouped();
-                let i = m.lfg.server_info();
+            read(lua, |_m, lfg| {
+                let grouped = lfg.party.grouped();
+                let i = lfg.server_info();
                 Ok(values(vec![
                     Value::Boolean(grouped),
                     Value::Boolean(i.joined),
@@ -378,9 +420,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGQueuedList",
         lua.create_function(|lua, arg: Value| {
             let t = out_table(lua, arg, "Usage: GetLFDQueuedList([table])")?;
-            let ids: Vec<u32> = read(lua, |m| {
-                m.lfg
-                    .server_info()
+            let ids: Vec<u32> = read(lua, |_m, lfg| {
+                lfg.server_info()
                     .dungeons
                     .iter()
                     .map(|s| s & 0xff_ffff)
@@ -403,17 +444,17 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .chars()
                 .take(64)
                 .collect();
-            let mut model = crate::script::model_mut_of(lua);
-            let now = model.now;
-            let lfg = &mut model.lfg;
-            lfg.local.comment = comment.clone();
-            if !lfg.local.joined {
-                lfg.local.dirty = true;
-                return Ok(());
-            }
-            if lfg.throttles.comment.allow(now, 2.0) {
-                lfg.requests.push(LfgRequest::SetComment(comment));
-            }
+            write(lua, |model, lfg| {
+                let now = model.now;
+                lfg.local.comment = comment.clone();
+                if !lfg.local.joined {
+                    lfg.local.dirty = true;
+                    return;
+                }
+                if lfg.throttles.comment.allow(now, 2.0) {
+                    lfg.requests.push(LfgRequest::SetComment(comment));
+                }
+            });
             Ok(())
         })?,
     )?;
@@ -425,23 +466,25 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "LFGTeleport",
         lua.create_function(|lua, out: MultiValue| {
             let out = bool_or_default(out.front(), false);
-            let refusal = {
-                let mut model = crate::script::model_mut_of(lua);
-                let Some(player) = model.unit("player").filter(|u| u.exists).cloned() else {
-                    return Ok(MultiValue::new());
-                };
+            let refusal = write(lua, |model, lfg| {
+                let player = model.unit("player").filter(|u| u.exists).cloned()?;
                 let now = model.now;
-                if !model.lfg.throttles.teleport.allow(now, 10.0) {
-                    return Ok(values(vec![Value::Boolean(false)]));
+                if !lfg.throttles.teleport.allow(now, 10.0) {
+                    return Some(Err(()));
                 }
-                if player.in_combat {
+                Some(Ok(if player.in_combat {
                     Some("ERR_NOT_IN_COMBAT")
                 } else if player.dead || player.ghost {
                     Some("ERR_PLAYER_DEAD")
                 } else {
-                    model.lfg.requests.push(LfgRequest::Teleport(out));
+                    lfg.requests.push(LfgRequest::Teleport(out));
                     None
-                }
+                }))
+            });
+            let refusal = match refusal {
+                None => return Ok(MultiValue::new()),
+                Some(Err(())) => return Ok(values(vec![Value::Boolean(false)])),
+                Some(Ok(refusal)) => refusal,
             };
             if let Some(key) = refusal {
                 ui_error(lua, key);
@@ -454,8 +497,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "JoinLFG",
         lua.create_function(|lua, ()| {
-            let refusal = read(lua, |m| {
-                if m.lfg.local.dungeons.is_empty() {
+            let refusal = read(lua, |m, lfg| {
+                if lfg.local.dungeons.is_empty() {
                     Some("ERR_LFG_NO_SLOTS_SELECTED")
                 } else if roles_cvar(m).is_none_or(|r| r & !0x1 == 0) {
                     Some("ERR_LFG_NO_ROLES_SELECTED")
@@ -475,14 +518,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "LeaveLFG",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            let lfg = &mut model.lfg;
-            if !lfg.local.joined && !lfg.server_info().joined {
-                return Ok(());
-            }
-            lfg.local.joined = false;
-            lfg.local.dirty = false;
-            lfg.requests.push(LfgRequest::Leave);
+            write(lua, |_, lfg| {
+                if !lfg.local.joined && !lfg.server_info().joined {
+                    return;
+                }
+                lfg.requests.push(LfgRequest::Leave);
+                lfg.local.joined = false;
+                lfg.local.dirty = false;
+            });
             Ok(())
         })?,
     )?;
@@ -504,8 +547,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGRoleUpdate",
         lua.create_function(|lua, ()| {
-            read(lua, |m| {
-                let l = &m.lfg;
+            read(lua, |_m, lfg| {
+                let l = lfg;
                 Ok(values(vec![
                     Value::Boolean(l.role_check_state == 2),
                     num(l.role_check_slots.len() as u32),
@@ -520,10 +563,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGRoleUpdateSlot",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetLFGRoleUpdateSlot(index)")?;
-            read(lua, |m| {
+            read(lua, |_m, lfg| {
                 let Some(&slot) = usize::try_from(index - 1)
                     .ok()
-                    .and_then(|i| m.lfg.role_check_slots.get(i))
+                    .and_then(|i| lfg.role_check_slots.get(i))
                 else {
                     return Ok(MultiValue::new());
                 };
@@ -538,15 +581,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGRoleUpdateMember",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetLFGRoleUpdateMember(index)")?;
-            read(lua, |m| {
+            read(lua, |_m, lfg| {
                 let Some(member) = usize::try_from(index - 1)
                     .ok()
-                    .and_then(|i| m.lfg.role_check_members.get(i))
+                    .and_then(|i| lfg.role_check_members.get(i))
                 else {
                     return Ok(MultiValue::new());
                 };
                 let mut v = vec![Value::Boolean(member.confirmed), num(member.level)];
-                match m.lfg.names.get(&member.guid) {
+                match lfg.names.get(&member.guid) {
                     Some(n) => {
                         v.push(text(lua, &n.name)?);
                         v.push(text(lua, &n.class_name)?);
@@ -569,7 +612,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGRoles",
         lua.create_function(|lua, ()| {
-            Ok(read(lua, |m| match roles_cvar(m) {
+            Ok(read(lua, |m, _lfg| match roles_cvar(m) {
                 Some(r) => values(
                     [0x1, 0x2, 0x4, 0x8]
                         .map(|b| Value::Boolean(r & b != 0))
@@ -592,11 +635,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     roles |= bit;
                 }
             }
-            {
-                let mut model = crate::script::model_mut_of(lua);
-                let roles = filter_roles(&model.lfg, roles);
-                crate::script::cvars::set_from_engine(&mut model, ROLES_CVAR, roles.to_string());
-            }
+            write(lua, |model, lfg| {
+                let roles = filter_roles(lfg, roles);
+                crate::script::cvars::set_from_engine(model, ROLES_CVAR, roles.to_string());
+            });
             fire(lua, "LFG_ROLE_UPDATE");
             Ok(())
         })?,
@@ -608,25 +650,31 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "CompleteLFGRoleCheck",
         lua.create_function(|lua, args: MultiValue| {
             let accept = bool_or_default(args.front(), false);
-            let mut model = crate::script::model_mut_of(lua);
-            let now = model.now;
-            if !model.lfg.throttles.role_check.allow(now, 10.0) {
-                return Ok(MultiValue::new());
-            }
-            let Some(selected) = roles_cvar(&model) else {
-                return Ok(MultiValue::new());
-            };
-            let mut roles = 0;
-            if accept {
-                roles = filter_roles(&model.lfg, selected) as u8;
-                if roles & 0xe == 0 {
-                    drop(model);
-                    crate::script::ui_errors::show_now(lua, "ERR_LFG_NO_ROLES_SELECTED");
-                    return Ok(values(vec![Value::Boolean(false)]));
+            // `None` no return; `Some(false)` the no-role refusal; `Some(true)` sent.
+            let sent = write(lua, |model, lfg| {
+                let now = model.now;
+                if !lfg.throttles.role_check.allow(now, 10.0) {
+                    return None;
                 }
+                let selected = roles_cvar(model)?;
+                let mut roles = 0;
+                if accept {
+                    roles = filter_roles(lfg, selected) as u8;
+                    if roles & 0xe == 0 {
+                        return Some(false);
+                    }
+                }
+                lfg.requests.push(LfgRequest::SetRoles(roles));
+                Some(true)
+            });
+            match sent {
+                None => Ok(MultiValue::new()),
+                Some(false) => {
+                    crate::script::ui_errors::show_now(lua, "ERR_LFG_NO_ROLES_SELECTED");
+                    Ok(values(vec![Value::Boolean(false)]))
+                }
+                Some(true) => Ok(values(vec![Value::Boolean(true)])),
             }
-            model.lfg.requests.push(LfgRequest::SetRoles(roles));
-            Ok(values(vec![Value::Boolean(true)]))
         })?,
     )?;
 
@@ -634,8 +682,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGProposal",
         lua.create_function(|lua, ()| {
-            read(lua, |m| {
-                let l = &m.lfg;
+            read(lua, |_m, lfg| {
+                let l = lfg;
                 let p = &l.proposal;
                 if p.slot == 0 {
                     return Ok(MultiValue::new());
@@ -680,8 +728,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGProposalMember",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetLFGProposalMember(index)")?;
-            read(lua, |m| {
-                let p = &m.lfg.proposal;
+            read(lua, |_m, lfg| {
+                let p = &lfg.proposal;
                 let i = (index as u32).wrapping_sub(1);
                 if p.slot == 0 || i > 4 {
                     return Ok(MultiValue::new());
@@ -705,8 +753,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGProposalEncounter",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetLFGProposalEncounter(index)")?;
-            read(lua, |m| {
-                let l = &m.lfg;
+            read(lua, |_m, lfg| {
+                let l = lfg;
                 let p = &l.proposal;
                 match (p.slot != 0)
                     .then(|| l.catalog.dungeon(p.slot as i32 & 0xff_ffff))
@@ -733,10 +781,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, ()| {
-                let fired = {
-                    let mut model = crate::script::model_mut_of(lua);
+                let fired = write(lua, |model, lfg| {
                     let now = model.now;
-                    let lfg = &mut model.lfg;
                     if lfg.proposal.slot == 0 || !lfg.throttles.proposal.allow(now, 10.0) {
                         false
                     } else {
@@ -754,7 +800,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                         }
                         true
                     }
-                };
+                });
                 if fired {
                     fire(lua, "LFG_PROPOSAL_UPDATE");
                 }
@@ -768,12 +814,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGBootProposal",
         lua.create_function(|lua, ()| {
-            read(lua, |m| {
-                let b = &m.lfg.boot;
+            read(lua, |_m, lfg| {
+                let b = &lfg.boot;
                 if !b.in_progress {
                     return Ok(values(vec![Value::Boolean(false)]));
                 }
-                let target = match m.lfg.names.get(&b.target) {
+                let target = match lfg.names.get(&b.target) {
                     Some(n) if n.realm.is_empty() => text(lua, &n.name)?,
                     Some(n) => text(lua, &format!("{}-{}", n.name, n.realm))?,
                     None => Value::Nil,
@@ -797,13 +843,13 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetLFGBootVote",
         lua.create_function(|lua, args: MultiValue| {
             let vote = bool_or_default(args.front(), false);
-            let mut model = crate::script::model_mut_of(lua);
-            let now = model.now;
-            let lfg = &mut model.lfg;
-            if lfg.boot.in_progress && lfg.throttles.boot_vote.allow(now, 10.0) {
-                lfg.boot.my_vote = vote;
-                lfg.requests.push(LfgRequest::BootVote(vote));
-            }
+            write(lua, |model, lfg| {
+                let now = model.now;
+                if lfg.boot.in_progress && lfg.throttles.boot_vote.allow(now, 10.0) {
+                    lfg.boot.my_vote = vote;
+                    lfg.requests.push(LfgRequest::BootVote(vote));
+                }
+            });
             Ok(())
         })?,
     )?;
@@ -813,8 +859,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGQueueStats",
         lua.create_function(|lua, ()| {
-            read(lua, |m| {
-                let l = &m.lfg;
+            read(lua, |_m, lfg| {
+                let l = lfg;
                 let info = l.server_info();
                 let q = &l.queue;
                 if !info.joined || !info.queued || q.lfg_id == 0 {
@@ -851,9 +897,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLastQueueStatusIndex",
         lua.create_function(|lua, ()| {
-            Ok(read(lua, |m| {
-                m.lfg
-                    .server_info()
+            Ok(read(lua, |_m, lfg| {
+                lfg.server_info()
                     .dungeons
                     .iter()
                     .position(|&s| s == 0)
@@ -867,7 +912,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGDungeonInfo",
         lua.create_function(|lua, id: Value| {
             let id = number_arg(lua, id, "Usage: GetLFGDungeonInfo(dungeonID)")?;
-            Ok(values(read(lua, |m| dungeon_info(lua, &m.lfg, id))?))
+            Ok(values(read(lua, |_m, lfg| dungeon_info(lua, lfg, id))?))
         })?,
     )?;
 
@@ -876,16 +921,16 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGRandomDungeonInfo",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetLFGRandomDungeonInfo(index)")?;
-            read(lua, |m| {
+            read(lua, |_m, lfg| {
                 let Some(&slot) = (index as u32)
                     .checked_sub(1)
-                    .and_then(|i| m.lfg.random_dungeons.get(i as usize))
+                    .and_then(|i| lfg.random_dungeons.get(i as usize))
                 else {
                     return Ok(MultiValue::new());
                 };
                 let id = (slot & 0xff_ffff) as i32;
                 let mut v = vec![num(id)];
-                v.extend(dungeon_info(lua, &m.lfg, id)?);
+                v.extend(dungeon_info(lua, lfg, id)?);
                 Ok(values(v))
             })
         })?,
@@ -896,8 +941,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsLFGDungeonJoinable",
         lua.create_function(|lua, id: Value| {
             let id = number_arg(lua, id, "Usage: IsLFGDungeonJoinable(dungeonID)")?;
-            Ok(read(lua, |m| match m.lfg.catalog.dungeon(id) {
-                Some(d) => values(vec![Value::Boolean(m.lfg.slot_valid_for_all(slot_of(d)))]),
+            Ok(read(lua, |_m, lfg| match lfg.catalog.dungeon(id) {
+                Some(d) => values(vec![Value::Boolean(lfg.slot_valid_for_all(slot_of(d)))]),
                 None => MultiValue::new(),
             }))
         })?,
@@ -913,7 +958,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 "Usage: SetLFGHeaderCollapsed(headerID, isCollapsed)",
             )?;
             let collapsed = bool_or_default(args.get(1), false);
-            let known = header < 0 && read(lua, |m| m.lfg.catalog.group(-header).is_some());
+            let known = header < 0 && read(lua, |_m, lfg| lfg.catalog.group(-header).is_some());
             if known {
                 set_array_bit(lua, COLLAPSED_CVAR, -header, collapsed);
             }
@@ -942,12 +987,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGCompletionReward",
         lua.create_function(|lua, ()| {
-            read(lua, |m| {
-                let r = &m.lfg.reward;
+            read(lua, |_m, lfg| {
+                let r = &lfg.reward;
                 if r.actual_slot == 0 {
                     return Ok(MultiValue::new());
                 }
-                let Some(d) = m.lfg.catalog.dungeon(r.actual_slot as i32 & 0xff_ffff) else {
+                let Some(d) = lfg.catalog.dungeon(r.actual_slot as i32 & 0xff_ffff) else {
                     return Ok(MultiValue::new());
                 };
                 Ok(values(vec![
@@ -970,15 +1015,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGCompletionRewardItem",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetLFGCompletionRewardItem(index)")?;
-            read(lua, |m| {
+            read(lua, |_m, lfg| {
                 let Some(item) = usize::try_from(index - 1)
                     .ok()
-                    .and_then(|i| m.lfg.reward.items.get(i))
+                    .and_then(|i| lfg.reward.items.get(i))
                 else {
                     return Ok(MultiValue::new());
                 };
-                let icon = m
-                    .lfg
+                let icon = lfg
                     .display_icons
                     .get(&item.display)
                     .cloned()
@@ -992,8 +1036,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsInLFGDungeon",
         lua.create_function(|lua, ()| {
-            Ok(read(lua, |m| {
-                let l = &m.lfg;
+            Ok(read(lua, |_m, lfg| {
+                let l = lfg;
                 if l.party.lfg_slot == 0 {
                     return MultiValue::new();
                 }
@@ -1011,8 +1055,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsPartyLFG",
         lua.create_function(|lua, ()| {
-            Ok(read(lua, |m| {
-                crate::script::binding_abi::flag(m.lfg.party.lfg_slot != 0)
+            Ok(read(lua, |_m, lfg| {
+                crate::script::binding_abi::flag(lfg.party.lfg_slot != 0)
             }))
         })?,
     )?;
@@ -1020,15 +1064,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // CanPartyLFGBackfill() (`0x553170`): an LFG party of two to four, not finished.
     g.set(
         "CanPartyLFGBackfill",
-        lua.create_function(|lua, ()| Ok(read(lua, |m| Value::Boolean(can_backfill(&m.lfg)))))?,
+        lua.create_function(|lua, ()| Ok(read(lua, |_m, lfg| Value::Boolean(can_backfill(lfg)))))?,
     )?;
 
     // GetPartyLFGBackfillInfo() (`0x5556d0`): the dungeon's name, id and type.
     g.set(
         "GetPartyLFGBackfillInfo",
         lua.create_function(|lua, ()| {
-            read(lua, |m| {
-                let l = &m.lfg;
+            read(lua, |_m, lfg| {
+                let l = lfg;
                 if !can_backfill(l) {
                     return Ok(MultiValue::new());
                 }
@@ -1044,19 +1088,22 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PartyLFGStartBackfill",
         lua.create_function(|lua, ()| {
-            let has_role = read(lua, |m| roles_cvar(m).is_some_and(|r| r & !0x1 != 0));
+            let has_role = read(lua, |m, _lfg| roles_cvar(m).is_some_and(|r| r & !0x1 != 0));
             if !has_role {
                 ui_error(lua, "ERR_LFG_NO_ROLES_SELECTED");
                 return Ok(MultiValue::new());
             }
-            {
-                let mut model = crate::script::model_mut_of(lua);
-                if !can_backfill(&model.lfg) {
-                    return Ok(MultiValue::new());
+            let backfill = write(lua, |_, lfg| {
+                if !can_backfill(lfg) {
+                    return false;
                 }
-                let slot = model.lfg.party.lfg_slot;
-                model.lfg.clear_dungeon_list();
-                model.lfg.set_dungeon(slot);
+                let slot = lfg.party.lfg_slot;
+                lfg.clear_dungeon_list();
+                lfg.set_dungeon(slot);
+                true
+            });
+            if !backfill {
+                return Ok(MultiValue::new());
             }
             join(lua);
             Ok(values(vec![Value::Boolean(true)]))
@@ -1068,12 +1115,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGRandomCooldownExpiration",
         lua.create_function(|lua, ()| {
-            Ok(read(lua, |m| player_aura_end(m, RANDOM_COOLDOWN_SPELL)))
+            Ok(read(lua, |m, _lfg| {
+                player_aura_end(m, RANDOM_COOLDOWN_SPELL)
+            }))
         })?,
     )?;
     g.set(
         "GetLFGDeserterExpiration",
-        lua.create_function(|lua, ()| Ok(read(lua, |m| player_aura_end(m, DESERTER_SPELL))))?,
+        lua.create_function(|lua, ()| Ok(read(lua, |m, _lfg| player_aura_end(m, DESERTER_SPELL))))?,
     )?;
 
     // UnitHasLFGRandomCooldown(unit)/UnitHasLFGDeserter(unit) (`0x555760`/`0x555840`).
@@ -1095,7 +1144,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(token) = crate::script::binding_abi::optional_string(lua, &unit) else {
                     return Err(raise(usage));
                 };
-                Ok(read(lua, |m| match unit_has_aura(m, &token, spell) {
+                Ok(read(lua, |m, _lfg| match unit_has_aura(m, &token, spell) {
                     Some(b) => values(vec![Value::Boolean(b)]),
                     None => MultiValue::new(),
                 }))
@@ -1107,7 +1156,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetAvailableRoles",
         lua.create_function(|lua, ()| {
-            let roles = read(lua, |m| class_roles(m.lfg.class_id));
+            let roles = read(lua, |_m, lfg| class_roles(lfg.class_id));
             Ok(values(
                 [0x2, 0x4, 0x8]
                     .map(|b| Value::Boolean(roles & b != 0))
@@ -1134,11 +1183,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, arg: Value| {
                 let t = out_table(lua, arg, usage)?;
-                let ids: Vec<i32> = read(lua, |m| {
+                let ids: Vec<i32> = read(lua, |_m, lfg| {
                     let list = if raid {
-                        &m.lfg.lfr_entries
+                        &lfg.lfr_entries
                     } else {
-                        &m.lfg.lfd_entries
+                        &lfg.lfd_entries
                     };
                     list.iter().map(|e| e.0).collect()
                 });
@@ -1156,9 +1205,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFDChoiceInfo",
         lua.create_function(|lua, arg: Value| {
             let t = out_table(lua, arg, "Usage: GetLFDChoiceInfo([table])")?;
-            read(lua, |m| -> mlua::Result<()> {
-                for (id, _) in all_entries(&m.lfg) {
-                    t.raw_set(id, choice_info(lua, &m.lfg, id)?)?;
+            read(lua, |_m, lfg| -> mlua::Result<()> {
+                for (id, _) in all_entries(lfg) {
+                    t.raw_set(id, choice_info(lua, lfg, id)?)?;
                 }
                 Ok(())
             })?;
@@ -1172,11 +1221,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFDChoiceCollapseState",
         lua.create_function(|lua, arg: Value| {
             let t = out_table(lua, arg, "Usage: GetLFDChoiceCollapseState([table])")?;
-            let rows: Vec<(i32, bool)> = read(lua, |m| {
-                all_entries(&m.lfg)
+            let rows: Vec<(i32, bool)> = read(lua, |m, lfg| {
+                all_entries(lfg)
                     .map(|(id, _)| {
                         let header = if id >= 0 {
-                            m.lfg.catalog.dungeon(id).map_or(0, |d| d.group_id)
+                            lfg.catalog.dungeon(id).map_or(0, |d| d.group_id)
                         } else {
                             -id
                         };
@@ -1196,8 +1245,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFDChoiceEnabledState",
         lua.create_function(|lua, arg: Value| {
             let t = out_table(lua, arg, "Usage: GetLFDChoiceEnabledState([table])")?;
-            let ids: Vec<i32> = read(lua, |m| {
-                all_entries(&m.lfg)
+            let ids: Vec<i32> = read(lua, |m, lfg| {
+                all_entries(lfg)
                     .map(|e| e.0)
                     .filter(|&id| id > 0 && array_bit(m, SELECTED_CVAR, id))
                     .collect()
@@ -1215,8 +1264,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFDChoiceLockedState",
         lua.create_function(|lua, arg: Value| {
             let t = out_table(lua, arg, "Usage: GetLFDChoiceLockedState([table])")?;
-            let rows: Vec<(u32, u32)> = read(lua, |m| {
-                let l = &m.lfg;
+            let rows: Vec<(u32, u32)> = read(lua, |_m, lfg| {
+                let l = lfg;
                 let mut rows = Vec::new();
                 if l.party_lock_valid {
                     for member in &l.party_lock {
@@ -1251,8 +1300,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFDLockPlayerCount",
         lua.create_function(|lua, ()| {
-            Ok(read(lua, |m| {
-                let l = &m.lfg;
+            Ok(read(lua, |_m, lfg| {
+                let l = lfg;
                 if !l.player_lock.valid {
                     0
                 } else if !l.party_lock_valid {
@@ -1272,8 +1321,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let usage = "Usage: GetLFDLockInfo(dungeonID, playerIndex)";
             let id = number_arg(lua, id, usage)?;
             let index = number_arg(lua, index, usage)?;
-            read(lua, |m| {
-                let l = &m.lfg;
+            read(lua, |_m, lfg| {
+                let l = lfg;
                 if id < 0 {
                     return Ok(MultiValue::new());
                 }
@@ -1312,30 +1361,30 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, ()| {
-                let mut model = crate::script::model_mut_of(lua);
-                let now = model.now;
-                let lfg = &mut model.lfg;
-                let throttle = if party {
-                    &mut lfg.throttles.party_lock
-                } else {
-                    &mut lfg.throttles.player_lock
-                };
-                if !throttle.allow(now, 10.0) {
-                    return Ok(false);
-                }
-                lfg.requests.push(if party {
-                    LfgRequest::PartyLockInfo
-                } else {
-                    LfgRequest::PlayerLockInfo
-                });
-                Ok(true)
+                Ok(write(lua, |model, lfg| {
+                    let now = model.now;
+                    let throttle = if party {
+                        &mut lfg.throttles.party_lock
+                    } else {
+                        &mut lfg.throttles.player_lock
+                    };
+                    if !throttle.allow(now, 10.0) {
+                        return false;
+                    }
+                    lfg.requests.push(if party {
+                        LfgRequest::PartyLockInfo
+                    } else {
+                        LfgRequest::PlayerLockInfo
+                    });
+                    true
+                }))
             })?,
         )?;
     }
 
     g.set(
         "GetNumRandomDungeons",
-        lua.create_function(|lua, ()| Ok(read(lua, |m| m.lfg.random_dungeons.len())))?,
+        lua.create_function(|lua, ()| Ok(read(lua, |_m, lfg| lfg.random_dungeons.len())))?,
     )?;
 
     // GetLFGDungeonRewards(dungeonID) (`0x557aa0`): done, base money, variable money, base and
@@ -1344,8 +1393,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGDungeonRewards",
         lua.create_function(|lua, id: Value| {
             let id = number_arg(lua, id, "Usage: GetLFGDungeonRewards(dungeonID)")?;
-            Ok(read(lua, |m| {
-                let l = &m.lfg;
+            Ok(read(lua, |_m, lfg| {
+                let l = lfg;
                 let Some(d) = l.catalog.dungeon(id) else {
                     return MultiValue::new();
                 };
@@ -1384,8 +1433,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let usage = "Usage: GetLFGDungeonRewardInfo(dungeonID, lootIndex)";
             let id = number_arg(lua, id, usage)?;
             let index = number_arg(lua, index, usage)?;
-            let found = read(lua, |m| {
-                let l = &m.lfg;
+            let found = read(lua, |_m, lfg| {
+                let l = lfg;
                 let d = l.catalog.dungeon(id)?;
                 if d.type_id != TYPE_RANDOM && d.flags & FLAG_SEASONAL == 0 {
                     return None;
@@ -1420,7 +1469,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let id = number_arg(lua, id, usage)?;
             let index = number_arg(lua, index, usage)?;
             let slot = id as u32 & 0xff_ffff | 0x0600_0000;
-            let Some(item) = read(lua, |m| m.lfg.reward_item(slot, i64::from(index) - 1)) else {
+            let Some(item) = read(lua, |_m, lfg| lfg.reward_item(slot, i64::from(index) - 1))
+            else {
                 return Ok(MultiValue::new());
             };
             let link = {
@@ -1447,7 +1497,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRandomDungeonBestChoice",
         lua.create_function(|lua, ()| {
-            Ok(read(lua, |m| match m.lfg.best_choice {
+            Ok(read(lua, |_m, lfg| match lfg.best_choice {
                 0 => MultiValue::new(),
                 s => values(vec![num(s & 0xff_ffff)]),
             }))
@@ -1458,8 +1508,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsListedInLFR",
         lua.create_function(|lua, ()| {
-            Ok(read(lua, |m| {
-                let l = &m.lfg;
+            Ok(read(lua, |_m, lfg| {
+                let l = lfg;
                 let info = l.server_info();
                 info.joined
                     && info.dungeons.iter().any(|&s| {

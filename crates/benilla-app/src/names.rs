@@ -561,6 +561,8 @@ pub(crate) mod net {
             ui.world(move |world| crate::ui_party::net::name_landed(world, guid, true));
             // The friend list's callbacks on the record (`0x6b6760`, `0x6b68b0`, `0x6b69d0`).
             ui.world(move |world| crate::ui_social::net::name_landed(world, guid, true));
+            // The raid browser list's callback on the record (`0x5528a0`).
+            ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
             // The guild event log's callback on the record (`0x5ca460`).
             ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
             // The chat module's callbacks on the record (`0x503c80`, `0x503fb0`, `0x6cb990`, `0x4ffe30`).
@@ -593,6 +595,7 @@ pub(crate) mod net {
                 ui.world(move |world| crate::ui_achievement::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_party::net::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_social::net::name_landed(world, guid, named));
+                ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
                 ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
                 ui.world(move |world| {
                     crate::ui_chat::name_landed(world, super::NameKey::Player(guid));

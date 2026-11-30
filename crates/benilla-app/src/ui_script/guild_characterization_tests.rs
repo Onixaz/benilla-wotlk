@@ -97,8 +97,8 @@ fn call(rig: &mut Rig, chunk: &str) {
 }
 
 /// `SMSG_GUILD_ROSTER` (`0x5cc5d0`) with our record held: one bare `GUILD_ROSTER_UPDATE` in the
-/// handler's step, the verbs reading the roster sorted and scrubbed, offline members uncounted
-/// with the show-offline word at its game-init 0.
+/// handler's step, the verbs reading the roster sorted and scrubbed, offline members counted and
+/// listed by the rank chain with the show-offline word at the CVar's default 1.
 #[test]
 fn a_roster_fires_once_and_the_verbs_read_it_live() {
     let Some(mut rig) = Rig::login(MEMBER) else {
@@ -109,7 +109,7 @@ fn a_roster_fires_once_and_the_verbs_read_it_live() {
     let seen = rig.packets(vec![roster("Raid|cff at eight\nsecond")], 2);
     assert_eq!(
         pin(&seen, &["GUILD_ROSTER_UPDATE", "GUILD_MOTD"], GUILD_VERBS),
-        ["GUILD_ROSTER_UPDATE | gmembers=1,2 gmotd=Raidcff at eight grow1=Tigole/Guild Master granks=5"],
+        ["GUILD_ROSTER_UPDATE | gmembers=2,2 gmotd=Raidcff at eight grow1=Kaplan/Officer granks=5"],
         "bare, no MOTD event from a roster"
     );
 }
@@ -133,7 +133,7 @@ fn a_record_miss_fires_the_roster_update_when_the_record_lands() {
         !updates.is_empty()
             && updates
                 .iter()
-                .all(|u| u == "GUILD_ROSTER_UPDATE | grow1=Tigole/Guild Master"),
+                .all(|u| u == "GUILD_ROSTER_UPDATE | grow1=Kaplan/Officer"),
         "one bare update per callback the misses left: {updates:?}"
     );
 }
@@ -209,7 +209,7 @@ fn the_verbs_act_inside_their_call() {
          local f = CreateFrame('Frame') f:RegisterEvent('GUILD_ROSTER_UPDATE') \
          f:SetScript('OnEvent', function() CHARZ_SORTED = CHARZ_SORTED + 1 end) \
          SortGuildRoster('level') CHARZ_AFTER_SORT = CHARZ_SORTED \
-         SetGuildRosterShowOffline(1) CHARZ_AFTER_SHOW = GetNumGuildMembers() \
+         SetGuildRosterShowOffline(false) CHARZ_AFTER_SHOW = GetNumGuildMembers() \
          GuildRoster() GuildRoster() QueryGuildEventLog()",
     );
     let lua = |rig: &Rig, chunk: &str| {
@@ -225,7 +225,11 @@ fn the_verbs_act_inside_their_call() {
         "in the sort's call"
     );
     assert_eq!(lua(&rig, "return CHARZ_SORTED"), 2, "and the word's change");
-    assert_eq!(lua(&rig, "return CHARZ_AFTER_SHOW"), 2);
+    assert_eq!(
+        lua(&rig, "return CHARZ_AFTER_SHOW"),
+        1,
+        "the word off: online only"
+    );
     let sent: Vec<_> = rx.try_iter().collect();
     assert!(
         matches!(
@@ -305,8 +309,8 @@ fn permissions_and_the_rank_watch() {
 }
 
 /// A `/reload` keeps the guild state, which 12340 resets only at game init (`0x5cd0b0`); the world
-/// entry's guild step (`0x5cb900`) clears the MOTD after `PLAYER_ENTERING_WORLD` and asks only
-/// `MSG_GUILD_PERMISSIONS`.
+/// entry's guild bank step (`0x5a56f0`) asks the withdrawn money, then the guild's step (`0x5cb900`)
+/// clears the MOTD after `PLAYER_ENTERING_WORLD` and asks `MSG_GUILD_PERMISSIONS` alone.
 #[test]
 fn a_reload_keeps_the_roster_and_the_world_entry_clears_the_motd() {
     let Some(mut rig) = Rig::login(MEMBER) else {
@@ -328,21 +332,48 @@ fn a_reload_keeps_the_roster_and_the_world_entry_clears_the_motd() {
             &["PLAYER_ENTERING_WORLD", "GUILD_ROSTER_UPDATE"],
             &["gmembers", "gmotd"]
         ),
-        ["PLAYER_ENTERING_WORLD | gmembers=1,2 gmotd=Raid"]
+        ["PLAYER_ENTERING_WORLD | gmembers=2,2 gmotd=Raid"]
     );
     assert_eq!(rig.live_now().verbs["gmotd"], "", "cleared after the entry");
-    let sent: Vec<_> = rx.try_iter().collect();
+    let sent: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::GuildBankMoneyWithdrawnRequest => Some("bank money"),
+            ClientCommand::GuildPermissionsRequest => Some("permissions"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["bank money", "permissions"]);
+}
+
+/// The in-game UI's init registers `guildShowOffline` after the guild's game init, and the
+/// registration runs its callback (`0x52b823`, `0x52baa3` -> `0x51d9b0` -> `0x512730`): the word
+/// follows the CVar from the load, so the stock checkbox and the count agree; a reload runs it
+/// again (`0x52af40`).
+#[test]
+fn the_show_offline_word_follows_the_cvar_from_the_ui_load() {
+    let Some(mut rig) = Rig::login(MEMBER) else {
+        return;
+    };
+    rig.packets(vec![record(), roster("")], 2);
+    rig.take();
     assert_eq!(
-        sent.iter()
-            .filter(|c| matches!(c, ClientCommand::GuildPermissionsRequest))
-            .count(),
-        1,
-        "{sent:?}"
+        rig.live_now().verbs["gmembers"],
+        "2,2",
+        "the CVar's default 1"
     );
-    assert!(
-        !sent
-            .iter()
-            .any(|c| matches!(c, ClientCommand::GuildBankMoneyWithdrawnRequest)),
-        "the entry asks no bank money"
+    call(&mut rig, "SetGuildRosterShowOffline(false)");
+    assert_eq!(rig.live_now().verbs["gmembers"], "1,2");
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    rig.take();
+    assert_eq!(
+        rig.live_now().verbs["gmembers"],
+        "1,2",
+        "the reload's registration keeps the word at the CVar's 0"
     );
 }

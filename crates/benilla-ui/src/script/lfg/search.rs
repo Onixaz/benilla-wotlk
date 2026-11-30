@@ -4,7 +4,7 @@
 //! are kept in arrival order until a header sorts them.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -112,6 +112,8 @@ struct List {
     parties: Vec<Party>,
     /// The players in no listed group.
     players: Vec<Player>,
+    /// The name answers the list still waits on (`[list+0x14]`), zeroed with the list (`0x558c25`).
+    pending_names: u32,
 }
 
 /// Where a player sits in a list.
@@ -179,7 +181,7 @@ fn is_party_guid(guid: u64) -> bool {
 
 /// The raid browser's search state.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LfrSearch {
+pub struct LfrSearch {
     /// The joined key (`0xbeaa14`), 0 for none.
     joined: u32,
     received: List,
@@ -188,10 +190,11 @@ pub(crate) struct LfrSearch {
     sort: [(u8, bool); 7],
     /// Solo players list ahead of groups (`0xacd660`).
     solo_first: bool,
-    /// Players whose name the list still waits on (`0x5528a0`).
-    unnamed: HashSet<u64>,
+    /// The list's name callbacks still registered, by player (`0x55bc98`): a name answer runs each
+    /// one, whatever the list holds by then (`0x5528a0`).
+    name_callbacks: HashMap<u64, u32>,
     /// `AreaTable.dbc` names the app resolved, for the zone column and its sort.
-    pub(crate) area_names: HashMap<u32, String>,
+    pub area_names: HashMap<u32, String>,
 }
 
 impl Default for LfrSearch {
@@ -203,7 +206,7 @@ impl Default for LfrSearch {
             shown: List::default(),
             sort: std::array::from_fn(|i| (i as u8, false)),
             solo_first: true,
-            unnamed: HashSet::new(),
+            name_callbacks: HashMap::new(),
             area_names: HashMap::new(),
         }
     }
@@ -211,7 +214,7 @@ impl Default for LfrSearch {
 
 impl LfrSearch {
     /// The guids whose names the list reads.
-    pub(crate) fn guids(&self) -> impl Iterator<Item = u64> + '_ {
+    pub fn guids(&self) -> impl Iterator<Item = u64> + '_ {
         [&self.received, &self.shown].into_iter().flat_map(|l| {
             l.players
                 .iter()
@@ -221,7 +224,7 @@ impl LfrSearch {
     }
 
     /// The areas the list names.
-    pub(crate) fn areas(&self) -> impl Iterator<Item = u32> + '_ {
+    pub fn areas(&self) -> impl Iterator<Item = u32> + '_ {
         [&self.received, &self.shown].into_iter().flat_map(|l| {
             l.players
                 .iter()
@@ -260,7 +263,7 @@ impl LfrSearch {
     }
 
     /// `SMSG_LFG_UPDATE_SEARCH` (`0x55c68b`): the server dropped the search. True to fire.
-    pub(crate) fn update_search(&mut self, joined: bool) -> bool {
+    pub fn update_search(&mut self, joined: bool) -> bool {
         if joined || self.joined == 0 {
             return false;
         }
@@ -271,7 +274,7 @@ impl LfrSearch {
     /// `SMSG_UPDATE_LFG_LIST` (`0x55b770`). A list for another key is dropped; the first one after
     /// a join is copied to the shown list, which is then true to fire; later ones edit the
     /// received list alone.
-    pub(crate) fn apply(&mut self, list: LfrListView, names: &HashMap<u64, LfgName>) -> bool {
+    pub fn apply(&mut self, list: LfrListView, names: &HashMap<u64, LfgName>) -> bool {
         let key = list.lfg_type << 24 | list.dungeon & 0xFF_FFFF;
         if key != self.joined {
             return false;
@@ -316,8 +319,11 @@ impl LfrSearch {
             let seat = match r.seat(p.guid) {
                 Some(seat) => seat,
                 None => {
+                    // The name asked with the list's callback; a miss counts it (`0x55bcb1`,
+                    // `0x55bcba`).
                     if !names.contains_key(&p.guid) {
-                        self.unnamed.insert(p.guid);
+                        *self.name_callbacks.entry(p.guid).or_default() += 1;
+                        r.pending_names += 1;
                     }
                     r.players.push(Player {
                         guid: p.guid,
@@ -366,13 +372,41 @@ impl LfrSearch {
         changed
     }
 
-    /// Names landed (`0x5528a0`): the last one awaited fires the list's event. True to fire.
-    pub(crate) fn names_landed(&mut self, names: &HashMap<u64, LfgName>) -> bool {
-        if self.unnamed.is_empty() {
-            return false;
+    /// A player's name answer, named or denied (`0x5528a0`): each callback the list registered for
+    /// them counts the received list's wait down and fires at zero, or fires at once when the wait
+    /// is already zero. The number of `UPDATE_LFG_LIST` fires.
+    pub fn name_answered(&mut self, guid: u64) -> usize {
+        let callbacks = self.name_callbacks.remove(&guid).unwrap_or(0);
+        let pending = &mut self.received.pending_names;
+        let mut fires = 0;
+        for _ in 0..callbacks {
+            if *pending == 0 {
+                fires += 1;
+            } else {
+                *pending -= 1;
+                if *pending == 0 {
+                    fires += 1;
+                }
+            }
         }
-        self.unnamed.retain(|g| !names.contains_key(g));
-        self.unnamed.is_empty()
+        fires
+    }
+
+    /// [`Self::name_answered`] for every waited-on player `names` now holds.
+    pub fn names_landed(&mut self, names: &HashMap<u64, LfgName>) -> usize {
+        let landed: Vec<u64> = self
+            .name_callbacks
+            .keys()
+            .copied()
+            .filter(|g| names.contains_key(g))
+            .collect();
+        landed.into_iter().map(|g| self.name_answered(g)).sum()
+    }
+
+    /// The game shutdown's clear of both lists (`0x55af21`, `0x55af2b`); the joined key stays.
+    pub(crate) fn clear_lists(&mut self) {
+        self.received = List::default();
+        self.shown = List::default();
     }
 
     /// `SearchLFGSort` (`0x55d2b0`): "group" flips the solo-first order; any other key moves to the
@@ -522,8 +556,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SearchLFGGetNumResults",
         lua.create_function(|lua, _: MultiValue| {
-            read(lua, |m| {
-                let l = &m.lfg.search.shown;
+            read(lua, |_m, lfg| {
+                let l = &lfg.search.shown;
                 if l.key == 0 {
                     return Ok((0, 0));
                 }
@@ -539,7 +573,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SearchLFGGetJoinedID",
         lua.create_function(|lua, _: MultiValue| {
-            let id = read(lua, |m| m.lfg.search.joined & 0xFF_FFFF);
+            let id = read(lua, |_m, lfg| lfg.search.joined & 0xFF_FFFF);
             Ok(if id == 0 {
                 MultiValue::new()
             } else {
@@ -555,8 +589,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, index: Value| {
             let index = index_arg(lua, index, "Usage: SearchLFGGetResults(index)")?;
             let unknown = unknown(lua);
-            read(lua, |m| {
-                let lfg = &m.lfg;
+            read(lua, |_m, lfg| {
                 let s = &lfg.search;
                 let Some((map, difficulty)) = dungeon_scope(lfg) else {
                     return Ok(MultiValue::new());
@@ -617,8 +650,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let index = index_arg(lua, index, usage)?;
             let member = number_arg(lua, member, usage)? as i64;
             let unknown = unknown(lua);
-            read(lua, |m| {
-                let lfg = &m.lfg;
+            read(lua, |m, lfg| {
                 let s = &lfg.search;
                 let Some((party, _)) = index.and_then(|i| s.shown.row(s.solo_first, i)) else {
                     return Ok(MultiValue::new());
@@ -670,8 +702,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let usage = "Usage: SearchLFGGetEncounterResults(index, encounterIndex)";
             let index = index_arg(lua, index, usage)?;
             let encounter = number_arg(lua, encounter, usage)? as i64 - 1;
-            read(lua, |m| {
-                let lfg = &m.lfg;
+            read(lua, |_m, lfg| {
                 let s = &lfg.search;
                 let Some((map, difficulty)) = dungeon_scope(lfg) else {
                     return Ok(MultiValue::new());
@@ -697,17 +728,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let usage = "Usage: SearchLFGJoin(typeID, lfgID)";
             let kind = number_arg(lua, kind, usage)? as i64;
             let id = number_arg(lua, id, usage)? as i64;
-            let fired = {
-                let mut model = crate::script::model_mut_of(lua);
-                let lfg = &mut model.lfg;
+            // The lists cleared and `UPDATE_LFG_LIST` (`0x558f13`), then the join's send.
+            let mut sends = Vec::new();
+            let fired = super::api::write(lua, |_, lfg| {
                 if !(0..7).contains(&kind) || lfg.catalog.dungeon(id as i32).is_none() {
-                    return Ok(());
+                    return false;
                 }
                 let key = (kind as u32) << 24 | (id as u32 & 0xFF_FFFF);
-                lfg.search.join(key, &mut lfg.requests)
-            };
+                lfg.search.join(key, &mut sends)
+            });
             if fired {
                 fire(lua, UPDATE);
+            }
+            for request in sends {
+                crate::script::calls::make(lua, crate::script::ScriptCall::Lfg(request));
             }
             Ok(())
         })?,
@@ -717,11 +751,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SearchLFGLeave",
         lua.create_function(|lua, _: MultiValue| {
-            let fired = {
-                let mut model = crate::script::model_mut_of(lua);
-                let lfg = &mut model.lfg;
-                lfg.search.leave(&mut lfg.requests)
-            };
+            // The leave's send first, then the lists cleared and `UPDATE_LFG_LIST` (`0x559013`).
+            let fired = super::api::write(lua, |_, lfg| lfg.search.leave(&mut lfg.requests));
             if fired {
                 fire(lua, UPDATE);
             }
@@ -733,11 +764,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RefreshLFGList",
         lua.create_function(|lua, _: MultiValue| {
-            {
-                let mut model = crate::script::model_mut_of(lua);
-                let s = &mut model.lfg.search;
+            super::api::write(lua, |_, lfg| {
+                let s = &mut lfg.search;
                 s.shown = s.received.clone();
-            }
+            });
             fire(lua, UPDATE);
             Ok(())
         })?,
@@ -751,13 +781,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::String(s) => s.to_string_lossy(),
                 _ => return Err(mlua::Error::runtime("Usage: SearchLFGSort(type)")),
             };
-            {
-                let mut model = crate::script::model_mut_of(lua);
-                let lfg = &mut model.lfg;
+            super::api::write(lua, |_, lfg| {
                 let names = std::mem::take(&mut lfg.names);
                 lfg.search.sort_by(&kind, &names);
                 lfg.names = names;
-            }
+            });
             fire(lua, UPDATE);
             Ok(())
         })?,

@@ -138,6 +138,8 @@ struct WowVsOut {
 #endif
     // The point-light sum `Σ att·sat(N·L)·colour`, per vertex like the reference FFP.
     @location(8) point_lit: vec3<f32>,
+    // 1 at a vertex with a normal, 0 at an authored `(0,0,0)` one (see `wow_normalize`).
+    @location(12) normal_w: f32,
     // The combiner's stage-1 coordinate: the second UV set or the sphere map.
     @location(11) uv2: vec2<f32>,
 #ifdef WOW_MERGED_FADE
@@ -368,6 +370,10 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     );
 #endif
 #endif
+    // The reference lights per vertex (`Model2.bls`), so a zero-normal vertex's DC-only colour
+    // blends into its lit neighbours. Lit per fragment, the interpolated normal renormalizes to
+    // full length up to the zero vertex; this weight fades the normal's terms there instead.
+    out.normal_w = select(0.0, 1.0, dot(out.world_normal, out.world_normal) > 1e-12);
 
 #ifdef VERTEX_POSITIONS
     // Precision: camera-relative to clip space; `clip_from_world × p_world` cancels
@@ -764,7 +770,11 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // Bevy negates `world_normal` on back faces of double-sided materials (foliage, every WMO
     // face); the reference never enables GL_LIGHT_MODEL_TWO_SIDE, so undo it.
     let n_lit = select(-n_m2, n_m2, is_front);
-    let ndotl = max(dot(n_lit, L), 0.0);
+    // The normal's terms fade toward an authored zero normal (`normal_w`): linear in the weight,
+    // as the reference's per-vertex colours interpolate. 1.0 everywhere on a fully normalled mesh.
+    let n_w = in.normal_w;
+    let n_sh = n_lit * n_w;
+    let ndotl = max(dot(n_lit, L), 0.0) * n_w;
     // A unit's part (exterior payload bit 14) takes the character ambient, row 0 `.w`: its ambient
     // times the area's factor, each channel held at 1 (`0x7c1968`).
     let unit_lit = !interior_prop && (fade_tag & 0x4000u) != 0u;
@@ -772,9 +782,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let ambient_nl = min(wow_light.light_ambient.rgb * character_ambient, vec3<f32>(1.0));
     let lit_nl = clamp(ambient_nl + wow_light.light_diffuse.rgb * ndotl, vec3<f32>(0.0), vec3<f32>(1.0));
     // The order-2 SH basis, shared by the exterior lobe and the interior probes.
-    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z);
-    let n1 = vec4<f32>(n_lit, 1.0);
-    let x2y2 = n_lit.x * n_lit.x - n_lit.y * n_lit.y;
+    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z)
+        * n_w;
+    let n1 = vec4<f32>(n_sh, 1.0);
+    let x2y2 = (n_lit.x * n_lit.x - n_lit.y * n_lit.y) * n_w;
     // Exterior doodads and entities: the header's `Model2.bls` lobe at the per-instance intensity
     // I, `[node+0xa4]` (animator targets 2.5 lit and 0.5 shadowed; 1.0
     // indoors). `sun_scale.x` picks the family:
@@ -802,15 +813,15 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let sun_lobe = vec3<f32>(
         ambient_dc.x + sun_dc.x
             + intensity
-                * (dot(wow_light.sh_c10_r.xyz, n_lit) + dot(wow_light.sh_c13_r, quad)
+                * (dot(wow_light.sh_c10_r.xyz, n_sh) + dot(wow_light.sh_c13_r, quad)
                     + wow_light.sh_c16.x * x2y2),
         ambient_dc.y + sun_dc.y
             + intensity
-                * (dot(wow_light.sh_c10_g.xyz, n_lit) + dot(wow_light.sh_c13_g, quad)
+                * (dot(wow_light.sh_c10_g.xyz, n_sh) + dot(wow_light.sh_c13_g, quad)
                     + wow_light.sh_c16.y * x2y2),
         ambient_dc.z + sun_dc.z
             + intensity
-                * (dot(wow_light.sh_c10_b.xyz, n_lit) + dot(wow_light.sh_c13_b, quad)
+                * (dot(wow_light.sh_c10_b.xyz, n_sh) + dot(wow_light.sh_c13_b, quad)
                     + wow_light.sh_c16.z * x2y2),
     );
     // Clamp the sum, never a term: the lobe's own ringing dips to −0.037·C near μ ≈ −0.53, and a

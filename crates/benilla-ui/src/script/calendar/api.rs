@@ -200,8 +200,7 @@ fn is_sign_up(e: &DayEvent) -> bool {
 /// A lockout's or reset's difficulty token through `MapDifficulty.dbc`, as `GetText` reads it.
 fn difficulty_name(lua: &Lua, model: &Model, map: u32, difficulty: u32) -> String {
     model
-        .lfg
-        .catalog
+        .lfg_catalog
         .map_difficulty(map as i32, difficulty as i32)
         .map(|d| global_text(lua, &d.difficulty_string))
         .unwrap_or_default()
@@ -219,7 +218,7 @@ fn day_texture(model: &Model, e: &DayEvent) -> String {
             return h.texture.clone();
         }
     } else if e.kind & kind::FETCHED != 0 && e.texture >= 0 {
-        if let Some(d) = model.lfg.catalog.dungeon(e.texture) {
+        if let Some(d) = model.lfg_catalog.dungeon(e.texture) {
             return d.texture.clone();
         }
     }
@@ -921,7 +920,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
             let m = model(lua);
             let mut out = Vec::new();
             for &id in m.calendar.textures_for(lua_type) {
-                match m.lfg.catalog.dungeon(id) {
+                match m.lfg_catalog.dungeon(id) {
                     Some(d) => {
                         let difficulty = if lua_type == 1.0 {
                             difficulty_name(lua, &m, d.map_id as u32, d.difficulty as u32)

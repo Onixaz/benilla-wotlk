@@ -22,7 +22,6 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_gm_ticket::feed_gm_ticket",
     "benilla_app::ui_instance::feed_instance",
     "benilla_app::ui_layout::load_layout",
-    "benilla_app::ui_lfg::feed_lfg",
     "benilla_app::ui_logout::feed_logout",
     "benilla_app::ui_macro::load_icon_catalog",
     "benilla_app::ui_macro::load_macros",

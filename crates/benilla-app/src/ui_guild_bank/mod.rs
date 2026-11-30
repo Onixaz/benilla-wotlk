@@ -181,6 +181,23 @@ impl GuildBankState {
         self.current_tab = 0;
     }
 
+    /// The world entry's reset (`0x5a56f0`): the logs emptied, no tabs, no banker or pending
+    /// banker, no log tab, every tab's slots dropped and marked for the full update. The money and
+    /// the tab names stay.
+    fn enter_world(&mut self) {
+        for log in &mut self.logs {
+            log.clear();
+        }
+        self.num_tabs = 0;
+        self.banker = None;
+        self.pending = None;
+        self.log_tab = None;
+        for tab in &mut self.tabs {
+            tab.slots.clear();
+            tab.stale = true;
+        }
+    }
+
     /// The tab query send (`0x5a5800`): only with a banker open.
     /// The rank arm's tail (`0x6d9543`): the open banker's current tab asked again.
     pub(crate) fn query_current_tab(&self, net: &NetCommands) {
@@ -285,6 +302,17 @@ pub(crate) fn set_guild_banker_none(ui: &mut UiEvents) {
             }
         });
     });
+}
+
+/// The world entry's guild bank step (`0x52827b` -> `0x5a56f0`), ahead of the guild's: the bank
+/// reset, then `MSG_GUILD_BANK_MONEY_WITHDRAWN` asked whatever the guild (`0x5a57ac`).
+pub(crate) fn enter_world(world: &mut World) {
+    if let Some(mut bank) = world.get_non_send_resource_mut::<GuildBankState>() {
+        bank.enter_world();
+    }
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::GuildBankMoneyWithdrawnRequest);
+    }
 }
 
 /// The open guild banker (`0xc1dc10`).
@@ -894,6 +922,44 @@ mod swap_tests {
                 .unwrap()
         })
         .unwrap()
+    }
+
+    /// The world entry's bank step (`0x5a56f0`): no banker, no tabs, no log tab, every tab's slots
+    /// marked for the full update, the money kept; then `MSG_GUILD_BANK_MONEY_WITHDRAWN` asked
+    /// whether or not the player is in a guild (`0x5a57ac`).
+    #[test]
+    fn the_world_entry_resets_the_bank_and_asks_the_withdrawn_money() {
+        let (mut app, rx) = world(false, 0);
+        {
+            let mut bank = app.world_mut().non_send_resource_mut::<GuildBankState>();
+            bank.money = 5;
+            bank.pending = Some(BANKER);
+            bank.log_tab = Some(2);
+            bank.tabs[0].stale = false;
+            bank.logs[0].push(LogRow {
+                entry: Default::default(),
+                written_at: 0,
+            });
+        }
+        rx.try_iter().count();
+        enter_world(app.world_mut());
+        let bank = app.world().non_send_resource::<GuildBankState>();
+        assert_eq!(
+            (
+                bank.banker,
+                bank.pending,
+                bank.num_tabs,
+                bank.log_tab,
+                bank.money
+            ),
+            (None, None, 0, None, 5)
+        );
+        assert!(bank.tabs.iter().all(|t| t.stale && t.slots.is_empty()));
+        assert!(bank.logs.iter().all(Vec::is_empty));
+        assert!(matches!(
+            rx.try_iter().collect::<Vec<_>>().as_slice(),
+            [ClientCommand::GuildBankMoneyWithdrawnRequest]
+        ));
     }
 
     /// A bag item dropped on a bank slot runs the swap inside the verb (`0x5a63a1` -> `0x5a50c0`): a bound item's line shows with the cursor still holding and nothing goes out (`0x5a5187`); an item that passes goes out, then the cursor clears and `GUILDBANKBAGSLOTS_CHANGED` signals before the verb returns (`0x5a53ca`, `0x5a53d3`, `0x5a53df`).
