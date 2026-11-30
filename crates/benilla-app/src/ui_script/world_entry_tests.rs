@@ -432,7 +432,7 @@ fn a_shutdown_with_no_player_fires_logout_without_leaving_world() {
         )
         .expect("the probe frame registers");
 
-    super::shutdown_ui_state(&mut script, None, false);
+    super::shutdown_ui_state(&mut script, None);
     assert_eq!(
         script.eval::<i64>("return SeenLeaving").unwrap(),
         0,
@@ -444,7 +444,16 @@ fn a_shutdown_with_no_player_fires_logout_without_leaving_world() {
         "…and it must still fire PLAYER_LOGOUT, which is the whole of the taken side"
     );
 
-    super::shutdown_ui_state(&mut script, None, true);
+    // With the player, the leave past its latch fires `PLAYER_LEAVING_WORLD` itself (`0x528edc`).
+    world.insert_non_send_resource(script);
+    world
+        .get_resource_or_init::<super::LeavingWorldArmed>()
+        .arm();
+    assert!(super::run_leave_world_sweep(&mut world));
+    let mut script = world
+        .remove_non_send_resource::<benilla_ui::script::UiScript>()
+        .expect("the VM");
+    super::shutdown_ui_state(&mut script, None);
     assert_eq!(
         script.eval::<i64>("return SeenLeaving").unwrap(),
         1,

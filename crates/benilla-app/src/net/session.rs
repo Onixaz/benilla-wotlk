@@ -327,7 +327,58 @@ fn on_control_flag(
     ));
 }
 
-fn on_worldport(
+/// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs
+/// once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch
+/// still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`).
+fn on_worldport(In(ev): In<SessionEvent>, world: &mut World) {
+    let SessionEvent::Worldport { needs_ack, .. } = ev else {
+        return;
+    };
+    if needs_ack {
+        world.get_resource_or_init::<NewWorldLoad>().0 = Some(ev);
+    } else {
+        load_new_world(world, ev);
+    }
+}
+
+/// The load `SMSG_NEW_WORLD` armed and the net poll has not yet run; the last one armed wins, as
+/// the timer's map global does (`0x403dc5`).
+#[derive(Resource, Default)]
+pub(crate) struct NewWorldLoad(Option<SessionEvent>);
+
+/// Run the armed load, after the poll's batch.
+pub(crate) fn run_new_world_load(world: &mut World) {
+    if let Some(ev) = world
+        .get_resource_mut::<NewWorldLoad>()
+        .and_then(|mut l| l.0.take())
+    {
+        load_new_world(world, ev);
+    }
+}
+
+/// The new world's load (`0x403b70`): on a port that owes the ack, the barber shop's close
+/// (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player
+/// leaves the UI's world, ahead of the despawns.
+fn load_new_world(world: &mut World, ev: SessionEvent) {
+    if matches!(
+        ev,
+        SessionEvent::Worldport {
+            needs_ack: true,
+            ..
+        }
+    ) {
+        crate::ui_barber::world_left(world);
+        crate::ui_unit::destroy_active_player(world);
+    }
+    crate::ui_script::live::fire_handler_events(world);
+    if let Err(e) = world.run_system_cached_with(unload_world, ev) {
+        error!("net: the worldport's load did not run: {e}");
+    }
+    crate::ui_script::live::fire_handler_events(world);
+}
+
+/// The teardown's object side: every streamed object purged, the destination handed on.
+fn unload_world(
     In(ev): In<SessionEvent>,
     mut e: Edges,
     mut b: Bridge,
@@ -347,15 +398,6 @@ fn on_worldport(
         ) {
             b.commands.queue(|world: &mut World| {
                 crate::ui_script::live::queue_unit_signal(world, 0, "PARTY_MEMBER_DISABLE");
-            });
-        }
-        // A new map's load closes the barber shop (`0x403ba2`), then its object manager teardown
-        // destroys our player, whose destructor leaves the UI's world (`0x403ba7` -> `0x4d4090` ->
-        // `0x6e70a8` -> `0x6e50da` -> `0x528c30`), ahead of the despawns.
-        if needs_ack {
-            b.commands.queue(|world: &mut World| {
-                crate::ui_barber::world_left(world);
-                crate::ui_script::run_leave_world_sweep(world);
             });
         }
         worldport(

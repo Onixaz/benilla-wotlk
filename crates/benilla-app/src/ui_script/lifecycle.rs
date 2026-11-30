@@ -762,20 +762,20 @@ pub(crate) struct AddOnIdentity(pub(crate) Option<(String, String)>);
 /// game UI's world leave (`0x528c39`, `0x528c4b`), which ends with `PLAYER_LEAVING_WORLD`
 /// (`0x528edc`), so the first departure in a world leaves it and the rest are no-ops until the
 /// next entry. Ours is spent by [`run_leave_world_sweep`], from [`shutdown_ui_state`]'s roots and
-/// the worldport's handler. A cross-map worldport spends it without leaving `InWorld`, so a quit
+/// the worldport's load. A cross-map worldport spends it without leaving `InWorld`, so a quit
 /// on its loading screen fires nothing; a `/reload` fires, and its rebuild re-arms.
 #[derive(Resource, Default)]
 pub(crate) struct LeavingWorldArmed(bool);
 
 /// The game UI's world leave ran past its latch: a cross-map worldport (the local player's
-/// destructor), a `/reload` or leaving the world. The worldport's `PLAYER_LEAVING_WORLD` reads
-/// this; a same-map teleport destroys nothing and never leaves.
+/// destructor), a `/reload` or leaving the world; a same-map teleport destroys nothing and never
+/// leaves.
 #[derive(Message)]
 pub(crate) struct WorldLeaveSweepMessage;
 
 /// The game UI's world leave (`0x528c30`), exclusive, its legs in its order with the `World` lent
-/// at each raise: `true`, and [`WorldLeaveSweepMessage`] written, at most once per world. The
-/// caller fires `PLAYER_LEAVING_WORLD` after it (`0x528edc`); no latch is no world to leave.
+/// at each raise and `PLAYER_LEAVING_WORLD` its own last step (`0x528edc`): `true`, and
+/// [`WorldLeaveSweepMessage`] written, at most once per world; no latch is no world to leave.
 pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
     // The latch test and clear (`0x528c39`, `0x528c4b`).
     let swept = world
@@ -797,8 +797,11 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
     // The modules' parts, inspect to the interaction close (`0x528cd3`-`0x528dce`).
     crate::ui_battlefield::leave_world(world);
     super::live::fire_handler_events(world);
-    // The lock clock's stop, the leave's last leg ahead of `PLAYER_LEAVING_WORLD` (`0x528ebb`).
+    // The lock clock's stop (`0x528ebb`).
     crate::ui_instance::leave_world(world);
+    super::live::fire_handler_events(world);
+    // The leave's own tail (`0x528edc`), past the trial streaming check alone.
+    super::safe_world::raise(world, "PLAYER_LEAVING_WORLD", Vec::new());
     if let Some(mut sweeps) = world.get_resource_mut::<Messages<WorldLeaveSweepMessage>>() {
         sweeps.write(WorldLeaveSweepMessage);
     }
@@ -834,24 +837,14 @@ pub(crate) fn arm_leaving_world_on_self_create(
     }
 }
 
-/// The UI shutdown's tail in the reference's order: `PLAYER_LEAVING_WORLD` (273) → `PLAYER_LOGOUT`
-/// (271) → the two `SavedVariables.lua` files → the per-addon files → `AddOns.txt` → destroy the
-/// frame-script owner → nil all 216 C bindings out of `_G`.
+/// The UI shutdown's tail after its world leave, in the reference's order: `PLAYER_LOGOUT`
+/// (`0x52902a`) → the two `SavedVariables.lua` files → the per-addon files → `AddOns.txt` →
+/// destroy the frame-script owner → nil all 216 C bindings out of `_G`.
 ///
 /// `PLAYER_LOGOUT` fires before any write, an addon's last chance to change a saved global. One
 /// function on every root because the steps are ordered against each other. No autosave, as the
 /// reference has none.
-pub(crate) fn shutdown_ui_state(
-    script: &mut UiScript,
-    identity: Option<&(String, String)>,
-    leaving_world: bool,
-) {
-    // The one conditional step: the reference reaches the leave-world sweep only past the
-    // active-player guard and the world latch, while `PLAYER_LOGOUT` fires on every root. The
-    // caller spends the latch.
-    if leaving_world {
-        script.fire_event("PLAYER_LEAVING_WORLD", vec![]);
-    }
+pub(crate) fn shutdown_ui_state(script: &mut UiScript, identity: Option<&(String, String)>) {
     script.fire_event("PLAYER_LOGOUT", vec![]);
     // The tracked achievements save before the saved variables (`0x528f00` -> `0x5b1fa0`).
     script.save_tracked_achievements();
@@ -896,13 +889,13 @@ fn close_ui_session(world: &mut World) {
         crate::ui_tradeskill::shutdown_close(world);
         crate::ui_follow::cancel_at_shutdown(world);
     }
-    // Then the world leave (`0x52901a` -> `0x528c30`), ahead of `PLAYER_LEAVING_WORLD`
-    // (`0x528edc`) and `PLAYER_LOGOUT` (`0x52902a`); of this edge and the worldport's, the first to
-    // a departure spends the latch.
-    let leaving_world = run_leave_world_sweep(world);
+    // Then the world leave with its `PLAYER_LEAVING_WORLD` (`0x52901a` -> `0x528c30`), ahead of
+    // `PLAYER_LOGOUT` (`0x52902a`); of this edge and the worldport's, the first to a departure
+    // spends the latch.
+    run_leave_world_sweep(world);
     if !ui_never_loaded {
         super::live::with_live_world(world, |script| {
-            shutdown_ui_state(script, identity.as_ref(), leaving_world);
+            shutdown_ui_state(script, identity.as_ref());
         });
     }
     // After the shutdown events (a `PLAYER_LOGOUT` handler may `SetCVar`, which in the reference
@@ -1024,9 +1017,9 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
     // The game's destroy runs the UI shutdown: the trade skill close (`0x528f96`), then the world
     // leave past the latch (`0x52901a`), then the shutdown's events.
     crate::ui_tradeskill::shutdown_close(world);
-    let leaving_world = run_leave_world_sweep(world);
+    run_leave_world_sweep(world);
     super::safe_world::lend(world, |script| {
-        shutdown_ui_state(script, identity.as_ref(), leaving_world);
+        shutdown_ui_state(script, identity.as_ref());
     });
 }
 
@@ -1291,17 +1284,18 @@ mod tests {
     }
 
     /// Every root runs the world leave in 12340's order: the mirror stops first (`0x528cba`), the
-    /// modules' parts (the pet's, `0x528d14`), the lock clock's stop (`0x528ebb`), then
-    /// `PLAYER_LEAVING_WORLD` (`0x528edc`). A worldport's handler (`0x6e50da`), a quit
-    /// (`0x52901a`, then `PLAYER_LOGOUT` at `0x52902a`) and a logout leave alike.
+    /// modules' parts (the pet's, `0x528d14`), the lock clock's stop (`0x528ebb`), then the leave's
+    /// own `PLAYER_LEAVING_WORLD` (`0x528edc`). A worldport's destroy (`0x6e50da`) runs the leave
+    /// alone; a logout or `/reload` and a quit run the UI shutdown, whose trade skill close
+    /// (`0x528f96`) precedes the leave (`0x52901a`) and `PLAYER_LOGOUT` (`0x52902a`) follows it.
     #[test]
     fn every_root_leaves_the_world_in_the_reference_order() {
         use crate::ui_pet::possess::PossessSpell;
         let spy = concat!(
             "SEEN = {} local f = CreateFrame('Frame') for _, e in ipairs({'MIRROR_TIMER_STOP', ",
             "'UPDATE_BONUS_ACTIONBAR', 'INSTANCE_LOCK_STOP', 'PLAYER_LEAVING_WORLD', ",
-            "'PLAYER_LOGOUT'}) do f:RegisterEvent(e) end f:SetScript('OnEvent', ",
-            "function(_, e, a) SEEN[#SEEN + 1] = a and (e .. ':' .. a) or e end)",
+            "'PLAYER_LOGOUT', 'TRADE_SKILL_CLOSE'}) do f:RegisterEvent(e) end ",
+            "f:SetScript('OnEvent', function(_, e, a) SEEN[#SEEN + 1] = a and (e .. ':' .. a) or e end)",
         );
         let world_at = || {
             let mut world = World::new();
@@ -1313,6 +1307,7 @@ mod tests {
             world.resource_mut::<LeavingWorldArmed>().arm();
             world.init_resource::<super::super::live::UiEvents>();
             world.init_resource::<crate::ui_instance::InstanceState>();
+            world.init_resource::<crate::ui_tradeskill::TradeSkillOpen>();
             world.insert_resource(PossessSpell(42, false));
             let script = UiScript::new().unwrap();
             script.run(spy).unwrap();
@@ -1327,16 +1322,13 @@ mod tests {
         };
         let leave = concat!(
             "MIRROR_TIMER_STOP:EXHAUSTION MIRROR_TIMER_STOP:BREATH MIRROR_TIMER_STOP:FEIGNDEATH ",
-            "UPDATE_BONUS_ACTIONBAR INSTANCE_LOCK_STOP",
+            "UPDATE_BONUS_ACTIONBAR INSTANCE_LOCK_STOP PLAYER_LEAVING_WORLD",
         );
 
-        // The worldport: the handler's leave, then the unit side's `PLAYER_LEAVING_WORLD`.
+        // The worldport's destroy: the leave and its event, no shutdown.
         let mut world = world_at();
-        assert!(run_leave_world_sweep(&mut world));
-        super::super::live::with_live_world(&mut world, |s| {
-            s.fire_event("PLAYER_LEAVING_WORLD", Vec::new())
-        });
-        assert_eq!(seen(&world), format!("{leave} PLAYER_LEAVING_WORLD"));
+        crate::ui_unit::destroy_active_player(&mut world);
+        assert_eq!(seen(&world), leave);
         assert!(!run_leave_world_sweep(&mut world), "once per world");
 
         // The quit.
@@ -1345,7 +1337,15 @@ mod tests {
         shutdown_on_exit(&mut world);
         assert_eq!(
             seen(&world),
-            format!("{leave} PLAYER_LEAVING_WORLD PLAYER_LOGOUT")
+            format!("TRADE_SKILL_CLOSE {leave} PLAYER_LOGOUT")
+        );
+
+        // The logout and the `/reload`, whose session close runs the same shutdown.
+        let mut world = world_at();
+        close_ui_session(&mut world);
+        assert_eq!(
+            seen(&world),
+            format!("TRADE_SKILL_CLOSE {leave} PLAYER_LOGOUT")
         );
     }
 

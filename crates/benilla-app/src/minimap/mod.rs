@@ -1913,7 +1913,7 @@ mod mask_tests {
     /// indoor point is forgotten (`0x7f4e50`), the tile handles close (`0x57fbf0`-`0x57fc2a`) with
     /// the composite target (`0x57fc36`) and the draw stops (`0x57fc9b`), with the mask
     /// kept (closed only at `0x52916d`); the world entry resumes the draw (`0x5831c5`). The
-    /// worldport's handler, the reload and the logout run it as one exclusive leave.
+    /// worldport's load, the reload and the logout run it as one exclusive leave.
     #[test]
     fn the_world_leave_sweep_resets_the_minimap_until_the_next_entry() {
         let mut world = World::new();

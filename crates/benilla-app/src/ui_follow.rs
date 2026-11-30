@@ -67,8 +67,8 @@ pub(crate) fn announce_end(commands: &mut Commands) {
     });
 }
 
-/// The UI shutdown's cancel on the active player (`0x528f00` -> `0x528fdf`), ahead of the world
-/// leave and `PLAYER_LOGOUT`.
+/// The cancel on the active player: the UI shutdown's (`0x528f00` -> `0x528fdf`), ahead of the
+/// world leave and `PLAYER_LOGOUT`, and a worldport's disable after its leave (`0x734fd0`).
 pub(crate) fn cancel_at_shutdown(world: &mut World) {
     let ended = world
         .get_resource_mut::<crate::player::FollowState>()
