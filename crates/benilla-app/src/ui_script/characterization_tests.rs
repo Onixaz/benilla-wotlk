@@ -15074,6 +15074,57 @@ fn the_calendar_packet_dates_its_invites_on_the_clock_at_the_packet() {
     assert_eq!(pending, 1, "the 21st of December is ahead of the 5th");
 }
 
+/// The calendar packet reads the clock at its own step (`0x5c29c0` reads `0xd37f98`), not where
+/// the feed applies it: a time set later in the same batch, and the frame tick after the net
+/// stage, leave its dates alone. An invite to the 6th, sent on the 5th before a set to the 11th,
+/// stays pending.
+#[test]
+fn a_calendar_packet_dates_on_the_clock_at_its_step_not_a_later_set() {
+    use benilla_protocol::messages::{
+        CalendarEventRow, CalendarInviteRef, CalendarPacket, CalendarSnapshot,
+    };
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    rig.packets(vec![clock_on(4, 12, 0)], 2);
+    let start = benilla_ui::script::WowTime {
+        hour: 20,
+        minute: 0,
+        ..benilla_ui::script::WowTime::date(11, 5, 26)
+    }
+    .encode();
+    let send = CalendarPacket::SendCalendar(Box::new(CalendarSnapshot {
+        invites: vec![CalendarInviteRef {
+            event_id: 8,
+            invite_id: 80,
+            status: 0,
+            inviter: 0x20,
+            ..Default::default()
+        }],
+        events: vec![CalendarEventRow {
+            event_id: 8,
+            title: "Ulduar".into(),
+            start,
+            texture: -1,
+            creator: 0x20,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    // One batch: the calendar first, then a time set past its event.
+    rig.packets(vec![SessionEvent::Calendar(send), clock_on(10, 12, 0)], 2);
+    let (pending, day): (i64, i64) = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval("local _, _, d = CalendarGetDate() return CalendarGetNumPendingInvites(), d")
+    })
+    .expect("a VM")
+    .unwrap();
+    assert_eq!(
+        day, 11,
+        "the set after the packet moved the clock to the 11th"
+    );
+    assert_eq!(pending, 1, "the 6th was ahead of the clock at the packet");
+}
+
 /// The minimap's world entry after `PLAYER_ENTERING_WORLD` (`0x5281ae` -> `0x5831d5` ->
 /// `0x7f6730`) reloads both zoom indices from their CVars and fires `MINIMAP_UPDATE_ZOOM`
 /// (`0x7f6974`), at login and at a reload's entry alike: `GetZoom` reads the CVar's index at it,

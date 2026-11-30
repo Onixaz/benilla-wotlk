@@ -862,8 +862,9 @@ fn the_calendar_date_verbs_read_the_game_clock_at_the_call() {
     assert_eq!(date, "3/3/3/2026");
 }
 
-/// A calendar packet the in-turn feed applies reads the game clock the feed read at its call, as
-/// 12340's handler reads `0xd37f98`, so a VM no minute tick has reached yet still dates it: an
+/// A calendar packet the in-turn feed applies reads the game clock the feed set for it, the one
+/// its handler read at the packet as 12340's reads `0xd37f98`, so a VM no minute tick has reached
+/// yet still dates it: an
 /// invite to an event still ahead on that clock is pending, and an unset clock dates nothing
 /// ahead (`0x76c970`).
 #[test]

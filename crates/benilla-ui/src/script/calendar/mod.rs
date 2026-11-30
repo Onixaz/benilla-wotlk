@@ -600,8 +600,8 @@ impl super::UiScript {
         self.calendar_run(|c, _| c.tick_clock(now));
     }
 
-    /// The game clock an in-turn feed read at its call, which the calendar's packets and entry
-    /// read with no view lent, as 12340's handlers read `0xd37f98`; `None` when the call ends.
+    /// The game clock an in-turn feed applies its next step on with no view lent: a packet's, as
+    /// its handler read `0xd37f98` at the packet, or the call's; `None` when the call ends.
     pub fn set_calendar_feed_clock(&mut self, clock: Option<WowTime>) {
         self.model_mut().calendar.feed_clock = clock;
     }
