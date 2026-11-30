@@ -192,10 +192,10 @@ fn a_dungeon_finder_packet_in_the_login_burst_outlives_the_initialization() {
 
 /// The world entry's battlefield part (`0x528230`), then the dungeon finder's status and lock asks
 /// (`0x528267` -> `0x557240`), the arena teams' roster asks (`0x52826c` -> `0x5a3dc0`), the guild
-/// bank's withdrawn-money ask (`0x52827b` -> `0x5a56f0`), then the guild's rights (`0x528280` ->
-/// `0x5cb900`).
+/// bank's withdrawn-money ask (`0x52827b` -> `0x5a56f0`), the guild's rights (`0x528280` ->
+/// `0x5cb900`), then the calendar's pending-invite count (`0x528285` -> `0x5be2a0`).
 #[test]
-fn the_world_entry_asks_in_the_cascade_order_through_the_guild() {
+fn the_world_entry_asks_in_the_cascade_order_through_the_calendar() {
     use crate::net::ArenaTeamCommand;
     use benilla_protocol::field::FIELD_PLAYER_FIELD_ARENA_TEAM_INFO_1_1 as TEAM;
     use benilla_protocol::field::FIELD_PLAYER_GUILDID;
@@ -216,6 +216,9 @@ fn the_world_entry_asks_in_the_cascade_order_through_the_guild() {
             ClientCommand::ArenaTeam(ArenaTeamCommand::Roster { .. }) => Some("arena roster"),
             ClientCommand::GuildBankMoneyWithdrawnRequest => Some("bank money"),
             ClientCommand::GuildPermissionsRequest => Some("guild rights"),
+            ClientCommand::Calendar(benilla_protocol::messages::CalendarCommand::GetNumPending) => {
+                Some("calendar pending")
+            }
             _ => None,
         })
         .collect();
@@ -227,7 +230,8 @@ fn the_world_entry_asks_in_the_cascade_order_through_the_guild() {
             "lfg locks",
             "arena roster",
             "bank money",
-            "guild rights"
+            "guild rights",
+            "calendar pending"
         ]
     );
 }

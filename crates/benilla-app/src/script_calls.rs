@@ -82,6 +82,13 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A calendar send inside the call: the wire command, the mailbox re-query, a name ask or a complaint (`0x5bcb41`).
+    if let ScriptCall::Calendar(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_calendar::run_request(w, request))
+        })
+        .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -469,7 +476,8 @@ fn apply_one(
             | ScriptCall::Social(_)
             | ScriptCall::Lfg(_)
             | ScriptCall::Guild(_)
-            | ScriptCall::Follow(_) => {}
+            | ScriptCall::Follow(_)
+            | ScriptCall::Calendar(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

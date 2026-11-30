@@ -225,12 +225,15 @@ fn day_texture(model: &Model, e: &DayEvent) -> String {
     String::new()
 }
 
-/// A creator's name for a Lua answer; one not yet cached is asked for and repaints on landing.
+/// A creator's name for a Lua answer, the name cache's record looked up at the call; one not
+/// cached is asked for inside the call and repaints on landing (`0x5b78d0`).
 fn creator_name(lua: &Lua, guid: u64) -> String {
     if let Some(name) = model(lua).calendar.names.get(&guid) {
         return name.name.clone();
     }
-    crate::script::model_mut_of(lua).calendar.name_or_ask(guid)
+    let name = crate::script::model_mut_of(lua).calendar.name_or_ask(guid);
+    super::fire_signals(lua);
+    name
 }
 
 /// The rights the open event's setters test (`0x5bb22c`): an announcement takes the guild

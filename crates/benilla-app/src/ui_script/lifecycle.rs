@@ -223,6 +223,11 @@ fn new_vm<E: std::fmt::Display>(
     script.set_live_clock(true);
     seed_class_names(world, &mut script);
     seed_paperdoll_item_frame(world, &mut script);
+    // The holiday and map tables the calendar reads, and the client's region.
+    if let Some(catalog) = world.get_resource::<crate::ui_calendar::CalendarCatalog>() {
+        script.set_calendar_catalog((*catalog.view).clone());
+        script.set_calendar_region(catalog.region);
+    }
     // The dungeon tables the instance, calendar and tooltip verbs read.
     if let Some(engine) = world.get_resource::<crate::ui_lfg::LfgEngine>() {
         script.seed_lfg_catalog(engine.0.catalog.clone());
@@ -523,7 +528,17 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     if !ui_wanted(world) {
         return;
     }
+    // The calendar is the game's (`0xc207e8`-`0xc20f90`): what the login's packets wrote into the
+    // boot VM goes on into the in-game one.
+    let calendar = world
+        .get_non_send_resource_mut::<UiScript>()
+        .map(|mut s| s.take_calendar());
     mint_entry_vm(world);
+    if let (Some(calendar), Some(mut script)) =
+        (calendar, world.get_non_send_resource_mut::<UiScript>())
+    {
+        script.restore_calendar(calendar);
+    }
     // The account's and the character's `config-cache.wtf` before the UI reads a CVar
     // (`0x518c80`, in the FrameXML init).
     crate::account_data::load_config_slots(world);

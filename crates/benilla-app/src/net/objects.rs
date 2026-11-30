@@ -2685,6 +2685,10 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             if old != new {
                 sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
                 crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
+                // The active player's calendar guild change, which only this watch asks for, after `PLAYER_GUILD_UPDATE` (`0x6e1bd5`, `0x6df7f1`).
+                let in_guild = new != 0;
+                sc.ui
+                    .world(move |w| crate::ui_calendar::guild_changed(w, in_guild));
                 // The active player's guild-recruitment cascade (`0x6e1beb`).
                 sc.ui.world(crate::ui_chat::update_guild_status_step);
                 // Then the permission asks (`0x6e1bf0`).

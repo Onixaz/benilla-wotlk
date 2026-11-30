@@ -236,6 +236,8 @@ pub enum ScriptCall {
     Party(super::PartyRequest),
     /// A dungeon finder verb's send (`JoinLFG`, `AcceptProposal`, `SearchLFGJoin`, ...), inside its call.
     Lfg(super::LfgRequest),
+    /// A calendar verb's or packet arm's send, at its step (`0x5bbb40`, `0x5bbd60`, `0x5bc360`).
+    Calendar(super::CalendarRequest),
     /// A social verb's send or app-side step (`AddFriend`, `SendWho`, `ComplainChat`, ...), inside its call.
     Social(super::SocialRequest),
     /// `FollowUnit(nameOrUnit, exactMatch)`: the follow arm inside its call (`0x5224c0`).
