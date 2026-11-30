@@ -223,6 +223,10 @@ fn new_vm<E: std::fmt::Display>(
     script.set_live_clock(true);
     seed_class_names(world, &mut script);
     seed_paperdoll_item_frame(world, &mut script);
+    // The dungeon tables the instance, calendar and tooltip verbs read.
+    if let Some(engine) = world.get_resource::<crate::ui_lfg::LfgEngine>() {
+        script.seed_lfg_catalog(engine.0.catalog.clone());
+    }
     install_addon_asset_resolvers(world, &mut script);
     crate::ui_movie::player::seat_movie_host(world, &mut script);
     info!("ui_script: new VM, session {}", script.session());
