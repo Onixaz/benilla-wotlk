@@ -2401,6 +2401,86 @@ mod tests {
         );
     }
 
+    /// A list with its header's dungeon finder slot set.
+    fn with_slot(mut ev: SessionEvent, slot: u32) -> SessionEvent {
+        if let SessionEvent::GroupList { lfg_slot, .. } = &mut ev {
+            *lfg_slot = slot;
+        }
+        ev
+    }
+
+    /// `0x52d858`, `0x6d8d9d` -> `0x52c0a0`: the clear-all zeroes the dungeon finder slot, so every
+    /// list naming one queues `LFG_UPDATE`, changed or not, ahead of the restricted setter's
+    /// `PARTY_LFG_RESTRICTED` (`0x6d8dad`); the all-zero list queues none.
+    #[test]
+    fn every_list_naming_a_dungeon_finder_slot_queues_lfg_update() {
+        let (mut world, _rx) = list_world();
+        let party = |restricted| {
+            let ev = group_list(0, vec![member(0x22, "Aldwyn")], 0x22, loot(3, 0, 2));
+            with_slot(list_with(ev, 0, restricted, 0), 0x0600_0105)
+        };
+        let fired = handle(&mut world, run_list, party(true)).fired;
+        let at = |e| fired.iter().position(|f| *f == e);
+        assert!(
+            at("LFG_UPDATE") < at("PARTY_LFG_RESTRICTED") && at("LFG_UPDATE").is_some(),
+            "{fired:?}"
+        );
+        assert!(handle(&mut world, run_list, party(true))
+            .fired
+            .contains(&"LFG_UPDATE"));
+        assert!(!handle(&mut world, run_list, leave_list())
+            .fired
+            .contains(&"LFG_UPDATE"));
+    }
+
+    /// The join edge (`0x6d918a` -> `0x6d91bc` -> `0x559310`): a first list seating a member asks the
+    /// dungeon finder's status again; a resent one, with the group already held, does not.
+    #[test]
+    fn a_first_list_asks_the_dungeon_finder_status_and_a_resent_one_does_not() {
+        let (mut world, rx) = list_world();
+        world.init_resource::<crate::ui_lfg::LfgEngine>();
+        let party = || group_list(0, vec![member(0x22, "Aldwyn")], 0x22, loot(3, 0, 2));
+        let asks = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
+            rx.try_iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        ClientCommand::Lfg(benilla_ui::script::LfgRequest::GetStatus)
+                    )
+                })
+                .count()
+        };
+        handle(&mut world, run_list, party());
+        assert_eq!(asks(&rx), 1, "the join");
+        handle(&mut world, run_list, party());
+        assert_eq!(asks(&rx), 0, "a resent list");
+    }
+
+    /// `0x6cc274`: the kick vote's reason ask raises `VOTE_KICK_REASON_NEEDED` naming the member,
+    /// with no line.
+    #[test]
+    fn the_kick_votes_reason_ask_raises_its_event_with_no_line() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = handler_world();
+        crate::ui_action::take_lines_in_turn();
+        world
+            .run_system_once_with(
+                on_command_result,
+                SessionEvent::PartyCommandResult {
+                    operation: party_operation::INVITE,
+                    member: "Brisca".into(),
+                    result: party_result::VOTE_KICK_REASON_NEEDED,
+                    value: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            world.resource::<UiEvents>().names(),
+            ["VOTE_KICK_REASON_NEEDED"]
+        );
+        assert!(crate::ui_action::take_lines_in_turn().is_empty());
+    }
+
     /// A list with its header's role byte, restricted bit and difficulties set.
     fn list_with(mut ev: SessionEvent, roles: u8, restricted: bool, dungeon: u8) -> SessionEvent {
         if let SessionEvent::GroupList {

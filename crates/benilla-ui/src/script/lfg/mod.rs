@@ -29,7 +29,7 @@ pub(crate) fn take_live() -> Option<LfgModel> {
 /// Return the engine [`take_live`] moved out.
 pub(crate) fn put_back(engine: LfgModel) {
     super::write_live(|l| {
-        if let Some(slot) = l.lfg_engine() {
+        if let Some(slot) = l.lfg_engine_slot() {
             *slot = engine;
         }
     });
@@ -375,7 +375,15 @@ impl super::UiScript {
             lfg.names = names;
             lfg.search.names_landed(&lfg.names)
         };
-        if landed {
+        for _ in 0..landed {
+            self.fire_event("UPDATE_LFG_LIST", Vec::new());
+        }
+    }
+
+    /// A player's name answer, named or denied, on the fixture's raid browser list (`0x5528a0`).
+    pub fn lfr_name_answered(&mut self, guid: u64) {
+        let fires = self.model_mut().fixture_lfg.search.name_answered(guid);
+        for _ in 0..fires {
             self.fire_event("UPDATE_LFG_LIST", Vec::new());
         }
     }

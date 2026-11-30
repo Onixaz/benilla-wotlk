@@ -1101,6 +1101,10 @@ impl LiveState for LiveView<'_, '_> {
         self.lfg.engine()
     }
 
+    fn lfg_engine_slot(&mut self) -> Option<&mut benilla_ui::script::LfgModel> {
+        self.lfg.slot()
+    }
+
     fn friend_counts(&self) -> Option<(u32, u32)> {
         self.social.friend_counts()
     }

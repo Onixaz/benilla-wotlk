@@ -4,7 +4,7 @@
 //! are kept in arrival order until a header sorts them.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -112,6 +112,8 @@ struct List {
     parties: Vec<Party>,
     /// The players in no listed group.
     players: Vec<Player>,
+    /// The name answers the list still waits on (`[list+0x14]`), zeroed with the list (`0x558c25`).
+    pending_names: u32,
 }
 
 /// Where a player sits in a list.
@@ -188,8 +190,9 @@ pub struct LfrSearch {
     sort: [(u8, bool); 7],
     /// Solo players list ahead of groups (`0xacd660`).
     solo_first: bool,
-    /// Players whose name the list still waits on (`0x5528a0`).
-    unnamed: HashSet<u64>,
+    /// The list's name callbacks still registered, by player (`0x55bc98`): a name answer runs each
+    /// one, whatever the list holds by then (`0x5528a0`).
+    name_callbacks: HashMap<u64, u32>,
     /// `AreaTable.dbc` names the app resolved, for the zone column and its sort.
     pub area_names: HashMap<u32, String>,
 }
@@ -203,7 +206,7 @@ impl Default for LfrSearch {
             shown: List::default(),
             sort: std::array::from_fn(|i| (i as u8, false)),
             solo_first: true,
-            unnamed: HashSet::new(),
+            name_callbacks: HashMap::new(),
             area_names: HashMap::new(),
         }
     }
@@ -316,8 +319,11 @@ impl LfrSearch {
             let seat = match r.seat(p.guid) {
                 Some(seat) => seat,
                 None => {
+                    // The name asked with the list's callback; a miss counts it (`0x55bcb1`,
+                    // `0x55bcba`).
                     if !names.contains_key(&p.guid) {
-                        self.unnamed.insert(p.guid);
+                        *self.name_callbacks.entry(p.guid).or_default() += 1;
+                        r.pending_names += 1;
                     }
                     r.players.push(Player {
                         guid: p.guid,
@@ -366,13 +372,41 @@ impl LfrSearch {
         changed
     }
 
-    /// Names landed (`0x5528a0`): the last one awaited fires the list's event. True to fire.
-    pub fn names_landed(&mut self, names: &HashMap<u64, LfgName>) -> bool {
-        if self.unnamed.is_empty() {
-            return false;
+    /// A player's name answer, named or denied (`0x5528a0`): each callback the list registered for
+    /// them counts the received list's wait down and fires at zero, or fires at once when the wait
+    /// is already zero. The number of `UPDATE_LFG_LIST` fires.
+    pub fn name_answered(&mut self, guid: u64) -> usize {
+        let callbacks = self.name_callbacks.remove(&guid).unwrap_or(0);
+        let pending = &mut self.received.pending_names;
+        let mut fires = 0;
+        for _ in 0..callbacks {
+            if *pending == 0 {
+                fires += 1;
+            } else {
+                *pending -= 1;
+                if *pending == 0 {
+                    fires += 1;
+                }
+            }
         }
-        self.unnamed.retain(|g| !names.contains_key(g));
-        self.unnamed.is_empty()
+        fires
+    }
+
+    /// [`Self::name_answered`] for every waited-on player `names` now holds.
+    pub fn names_landed(&mut self, names: &HashMap<u64, LfgName>) -> usize {
+        let landed: Vec<u64> = self
+            .name_callbacks
+            .keys()
+            .copied()
+            .filter(|g| names.contains_key(g))
+            .collect();
+        landed.into_iter().map(|g| self.name_answered(g)).sum()
+    }
+
+    /// The game shutdown's clear of both lists (`0x55af21`, `0x55af2b`); the joined key stays.
+    pub(crate) fn clear_lists(&mut self) {
+        self.received = List::default();
+        self.shown = List::default();
     }
 
     /// `SearchLFGSort` (`0x55d2b0`): "group" flips the solo-first order; any other key moves to the

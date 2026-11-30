@@ -514,23 +514,41 @@ impl LfgModel {
         }
     }
 
-    /// The game initialization (`0x55d440`).
+    /// The game initialization (`0x55d440`): every list and state reset but the boot vote
+    /// (`[0xbea858]`-`[0xbea87c]`), which neither it nor the shutdown touches.
     pub fn initialize_game(&mut self, expansion: u8) {
         let keep = (
             std::mem::take(&mut self.catalog),
             self.class_id,
             self.party,
             self.world,
+            std::mem::take(&mut self.boot),
         );
         *self = Self {
             catalog: keep.0,
             class_id: keep.1,
             party: keep.2,
             world: keep.3,
+            boot: keep.4,
             account_expansion: i32::from(expansion),
             ..Default::default()
         };
         self.update_entries(i32::from(expansion));
+    }
+
+    /// The game shutdown (`0x55af20`): the raid browser's two lists, the three infos, the player
+    /// lock, the party locks, the queue status and the reward cleared, with no event; the joined
+    /// search key, the proposal, the role check and the boot vote stay.
+    pub fn shutdown_game(&mut self) {
+        self.search.clear_lists();
+        self.local = LfgInfo::default();
+        self.player_info = LfgInfo::default();
+        self.party_info = LfgInfo::default();
+        self.player_lock = LockInfo::default();
+        self.party_lock.clear();
+        self.party_lock_valid = false;
+        self.queue = QueueStatus::default();
+        self.reward = LfgCompletionRewardView::default();
     }
 
     /// The dungeon and raid list updates (`0x558350`, `0x558520`).

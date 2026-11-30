@@ -1649,6 +1649,11 @@ pub trait LiveState {
         None
     }
 
+    /// The dungeon finder's engine as held, its facts not read again: where a borrow puts it back.
+    fn lfg_engine_slot(&mut self) -> Option<&mut super::LfgModel> {
+        None
+    }
+
     /// The tabard save latch (`0xc9eacc`).
     fn tabard_save_pending(&self) -> bool {
         false

@@ -143,3 +143,81 @@ fn the_verbs_send_and_fire_inside_their_call() {
         .count();
     assert_eq!(asks, 3, "each allowed ask sent in its call");
 }
+
+/// The install's first random dungeon (a type-6 row), as `GetLFGDungeonInfo` lists it.
+fn first_random_dungeon() -> Option<u32> {
+    let data = benilla_formats::wow_data_or_skip!(None);
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let catalog = crate::ui_lfg::read_catalog(&mut chain).expect("the dungeon tables");
+    catalog
+        .dungeons
+        .iter()
+        .filter(|d| d.type_id == 6)
+        .map(|d| d.id as u32)
+        .min()
+}
+
+/// 12340 initializes the dungeon finder before it sends the login (`0x405540` -> `0x55d440`), so
+/// its handlers take the whole login burst: `SMSG_LFG_PLAYER_INFO` in the frame `Connected` lands,
+/// ahead of our create, is still read after the in-game UI loads.
+#[test]
+fn a_dungeon_finder_packet_in_the_login_burst_outlives_the_initialization() {
+    let Some(dungeon) = first_random_dungeon() else {
+        return;
+    };
+    let info = SessionEvent::Lfg(LfgPacket::PlayerInfo {
+        rewards: vec![LfgDungeonReward {
+            slot: dungeon | 6 << 24,
+            base_money: 100,
+            ..Default::default()
+        }],
+        locks: Vec::new(),
+    });
+    let Some(mut rig) = Rig::login_after(vec![info], &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    assert_ne!(
+        eval(&mut rig, "return tostring(GetNumRandomDungeons())"),
+        "0",
+        "the burst's packet filled the random list"
+    );
+    assert_eq!(
+        eval(
+            &mut rig,
+            &format!("return tostring((select(2, GetLFGDungeonRewards({dungeon}))))")
+        ),
+        "100",
+    );
+}
+
+/// The world entry's battlefield part (`0x528230`), then the dungeon finder's status and lock asks
+/// (`0x528267` -> `0x557240`), then the arena teams' roster asks (`0x52826c` -> `0x5a3dc0`).
+#[test]
+fn the_world_entry_asks_the_dungeon_finder_between_the_battlefield_and_the_arena_teams() {
+    use crate::net::ArenaTeamCommand;
+    use benilla_protocol::field::FIELD_PLAYER_FIELD_ARENA_TEAM_INFO_1_1 as TEAM;
+    use benilla_ui::script::LfgRequest;
+
+    let Some((_rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, (TEAM, 7)]) else {
+        return;
+    };
+    let sends: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::BattlefieldStatusRequest => Some("battlefield status"),
+            ClientCommand::Lfg(LfgRequest::GetStatus) => Some("lfg status"),
+            ClientCommand::Lfg(LfgRequest::PlayerLockInfo) => Some("lfg locks"),
+            ClientCommand::ArenaTeam(ArenaTeamCommand::Roster { .. }) => Some("arena roster"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sends,
+        [
+            "battlefield status",
+            "lfg status",
+            "lfg locks",
+            "arena roster"
+        ]
+    );
+}

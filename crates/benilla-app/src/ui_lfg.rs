@@ -51,8 +51,8 @@ impl Plugin for UiLfgPlugin {
         app.init_resource::<LfgEngine>()
             .init_resource::<InstanceDifficulty>()
             .add_systems(Startup, load_lfg_catalog.after(AssetSet::Open))
-            .add_systems(OnEnter(ClientState::InWorld), initialize_game)
             .add_systems(OnExit(ClientState::InWorld), shutdown_game)
+            .net_handler(K::Connected, initialize_game)
             .net_handler(K::Lfg, on_lfg)
             .net_handler(K::InstanceDifficulty, on_instance_difficulty);
     }
@@ -81,18 +81,17 @@ fn load_lfg_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
 
 /// The client's game initialization (`0x405540` -> `0x55d440`), at each world login and never on
 /// a `/reload`: every list and state reset, the choice lists rebuilt for the account's expansion.
-fn initialize_game(
-    mut engine: ResMut<LfgEngine>,
-    expansion: Option<Res<crate::net::AccountExpansion>>,
-) {
-    let expansion = expansion.map_or(0, |e| e.0);
-    engine.0.initialize_game(expansion);
+/// 12340 runs it before the login goes out, so its handlers take the whole login burst; here it is
+/// the session's first event's step, ahead of every packet behind it.
+fn initialize_game(In(ev): In<SessionEvent>, mut engine: ResMut<LfgEngine>) {
+    if let SessionEvent::Connected { expansion, .. } = ev {
+        engine.0.initialize_game(expansion);
+    }
 }
 
-/// The game's shutdown at logout (`0x406510` -> `0x55af20`): the lists, the infos, the locks, the
-/// queue and the reward cleared; the next login's initialization rebuilds the rest.
+/// The game's shutdown at logout (`0x406510` -> `0x55af20`), with no event.
 fn shutdown_game(mut engine: ResMut<LfgEngine>) {
-    let _ = engine.0.disabled();
+    engine.0.shutdown_game();
 }
 
 /// The live facts the engine reads at each borrow.
@@ -212,10 +211,16 @@ pub(crate) struct LfgLive<'w, 's> {
 }
 
 impl LfgLive<'_, '_> {
+    /// The engine with its facts read now.
     pub(crate) fn engine(&mut self) -> Option<&mut LfgModel> {
         let engine = &mut self.engine.as_deref_mut()?.0;
         self.sources.refresh(engine);
         Some(engine)
+    }
+
+    /// The engine as held, for a borrow to put it back.
+    pub(crate) fn slot(&mut self) -> Option<&mut LfgModel> {
+        Some(&mut self.engine.as_deref_mut()?.0)
     }
 }
 
@@ -360,16 +365,14 @@ pub(crate) fn enter_world(world: &mut World) {
     send(world, LfgRequest::PlayerLockInfo);
 }
 
-/// A player's name answer, named or denied: the raid browser's list waiting on it fires
-/// `UPDATE_LFG_LIST` once every name it waits on is in (`0x5528a0`).
+/// A player's name answer, named or denied: each callback the raid browser's list registered for
+/// them counts its wait down, firing `UPDATE_LFG_LIST` at zero (`0x5528a0`). The name itself is read
+/// at the verbs' next borrow.
 pub(crate) fn name_landed(world: &mut World, guid: u64) {
-    let landed = with_engine(world, |e| {
-        e.search.guids().any(|g| g == guid) && {
-            let names = e.names.clone();
-            e.search.names_landed(&names)
-        }
-    });
-    if landed == Some(true) {
+    let fires = world
+        .get_resource_mut::<LfgEngine>()
+        .map_or(0, |mut e| e.0.search.name_answered(guid));
+    for _ in 0..fires {
         crate::ui_script::safe_world::raise(world, "UPDATE_LFG_LIST", Vec::new());
     }
 }
@@ -738,5 +741,54 @@ fn show(world: &mut World, lines: Vec<LfgLine>) {
         };
         // Each line at the display (`0x5216f0`) in the item's turn, in order with its sounds.
         crate::ui_action::show_line_in_world(world, "ui_lfg", line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// `SMSG_INSTANCE_DIFFICULTY` (`0x526bac`): the dynamic difficulty into the group's cell
+    /// (`[0xbd1980]`), the instance difficulty into its own (`[0xbd0894]`).
+    #[test]
+    fn the_instance_difficulty_writes_both_cells() {
+        let mut world = World::new();
+        world.init_resource::<GroupState>();
+        world.init_resource::<InstanceDifficulty>();
+        world
+            .run_system_once_with(
+                on_instance_difficulty,
+                SessionEvent::InstanceDifficulty {
+                    difficulty: 3,
+                    dynamic: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(world.resource::<GroupState>().difficulties.dynamic, 1);
+        assert_eq!(world.resource::<InstanceDifficulty>().0, 3);
+    }
+
+    /// The session's first event initializes the engine (`0x55d440`), before any packet behind it.
+    #[test]
+    fn the_connect_initializes_the_engine() {
+        let mut world = World::new();
+        world.init_resource::<LfgEngine>();
+        world.resource_mut::<LfgEngine>().0.last_proposal_id = 7;
+        world
+            .run_system_once_with(
+                initialize_game,
+                SessionEvent::Connected {
+                    self_guid: 1,
+                    name: "Me".into(),
+                    billing_time_rested: 0,
+                    expansion: 2,
+                    tutorial_flags: None,
+                    addon_info: None,
+                },
+            )
+            .unwrap();
+        let engine = &world.resource::<LfgEngine>().0;
+        assert_eq!((engine.last_proposal_id, engine.account_expansion), (0, 2));
     }
 }
