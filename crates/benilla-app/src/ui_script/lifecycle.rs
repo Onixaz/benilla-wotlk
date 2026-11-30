@@ -223,6 +223,10 @@ fn new_vm<E: std::fmt::Display>(
     script.set_live_clock(true);
     seed_class_names(world, &mut script);
     seed_paperdoll_item_frame(world, &mut script);
+    // The dungeon tables the instance, calendar and tooltip verbs read.
+    if let Some(engine) = world.get_resource::<crate::ui_lfg::LfgEngine>() {
+        script.seed_lfg_catalog(engine.0.catalog.clone());
+    }
     install_addon_asset_resolvers(world, &mut script);
     crate::ui_movie::player::seat_movie_host(world, &mut script);
     info!("ui_script: new VM, session {}", script.session());
@@ -377,11 +381,6 @@ fn mint_entry_vm(world: &mut World) {
     if let Some(mut script) = new_vm(world, UiScript::new) {
         crate::ui_spell_info::seed_spell_info_for_vm(world, &mut script);
         crate::ui_auction::seed_auction_categories_for_vm(world, &mut script);
-        // GetPlayerFacing answers at file scope: what the camera follows at entry is our body.
-        if let Some(player) = world.get_resource::<crate::player::Player>() {
-            let facing = player.facing().rem_euclid(std::f32::consts::TAU);
-            script.set_camera_target_facing(Some(facing));
-        }
         world.insert_non_send_resource(script);
     }
 }
@@ -623,10 +622,6 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // text width, `UIPanelTemplates.xml:370-373`), which answers 0 with no measurer.
     seat_raster_seam_for_load(world, &mut script);
     // Read out of the world first: the bracket below borrows `world` for the chat-cache restore.
-    let zoom = {
-        let z = world.resource::<crate::minimap::MinimapZoom>();
-        (z.outdoor, z.inside)
-    };
     let ui_scale = world
         .get_resource::<super::UiScaleCvar>()
         .map_or(1.0, |c| c.0);
@@ -642,9 +637,6 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
                 script,
                 crate::run_mode::dev_affordances(),
             );
-            // The new Minimap's zoom indices from the persisted CVars, as the reference's minimap
-            // reset copies each CVar into its live index; `Minimap:SetZoom` owns them from here.
-            script.set_minimap_zoom(zoom.0, zoom.1);
         });
         // The saved-variables chunk runs after the files set their defaults and before
         // `VARIABLES_LOADED`, the reference's addon-load order; reversed, the defaults always win.
@@ -786,6 +778,7 @@ pub(crate) struct LeaveWorldSweep<'w, 's> {
     chat: Option<ResMut<'w, crate::ui_chat::ChatLog>>,
     net: Option<Res<'w, crate::net::NetCommands>>,
     me: Query<'w, 's, (), With<crate::net::SelfPlayer>>,
+    minimap: crate::minimap::MinimapWorldLeave<'w>,
 }
 
 impl LeaveWorldSweep<'_, '_> {
@@ -793,6 +786,8 @@ impl LeaveWorldSweep<'_, '_> {
     pub(crate) fn run(&mut self) -> bool {
         let swept = self.armed.spend();
         if swept {
+            // The minimap's world leave, ahead of the chat's (`0x528cc4`).
+            self.minimap.run();
             // The chat add queues from here to the next entry (`0x528cc9`).
             if let Some(chat) = self.chat.as_mut() {
                 chat.leave_world();
@@ -810,6 +805,8 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
         .get_resource_mut::<LeavingWorldArmed>()
         .is_some_and(|mut l| l.spend());
     if swept {
+        // The minimap's world leave, ahead of the chat's (`0x528cc4`).
+        crate::minimap::leave_world(world);
         // The chat add queues from here to the next entry (`0x528cc9`).
         if let Some(mut chat) = world.get_resource_mut::<crate::ui_chat::ChatLog>() {
             chat.leave_world();
@@ -1585,8 +1582,10 @@ mod tests {
         }
     }
 
+    /// `GetPlayerFacing` reads what the camera follows at the call (`0x60a490`), at file scope of
+    /// each entry load too, never a dying VM's value.
     #[test]
-    fn player_facing_is_seeded_before_files_on_entry_and_reload() {
+    fn player_facing_reads_the_player_at_file_scope_on_entry_and_reload() {
         let _files = super::super::reference_ui::fixture::lay(&[
             (super::super::reference_ui::TOC, Some(b"FacingProbe.lua\n")),
             (
@@ -1601,8 +1600,11 @@ mod tests {
             let old = player.facing();
             player.turn_aim(facing - old);
             mint_entry_vm(&mut world);
-            let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
-            let failures = super::super::manifest::load_core(&script);
+            let failures = super::super::safe_world::lend(&mut world, |s| {
+                super::super::manifest::load_core(s)
+            })
+            .unwrap();
+            let script = world.remove_non_send_resource::<UiScript>().unwrap();
             let heading = facing.rem_euclid(std::f32::consts::TAU);
             assert_eq!(
                 script.eval::<f32>("return FacingAtLoad").unwrap(),
@@ -1613,9 +1615,7 @@ mod tests {
                 script.eval::<f32>("return RotationAtLoad").unwrap(),
                 -heading
             );
-            // A new VM must read the player, not the dying VM's last snapshot.
-            script.set_camera_target_facing(Some(5.0));
-            world.insert_non_send_resource(script);
+            drop(script);
         }
     }
 

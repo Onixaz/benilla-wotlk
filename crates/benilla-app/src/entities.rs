@@ -193,8 +193,9 @@ impl AttachPoints<'_, '_> {
 ///
 /// When the rig root is the unit itself its frame comes from `tf`, not the `GlobalTransform` Bevy
 /// propagates in `PostUpdate`, which an `Update` reader sees a frame late (the chat bubble slid
-/// against the head). That is exact because a streamed unit is a world-root entity; a mounted
-/// rider or a conform-tilted model, rooted elsewhere, still reads the late propagated frame.
+/// against the head). That is exact because a streamed unit is a world-root entity. A root
+/// elsewhere (a conform node, a mounted rider's seat) keeps its last propagated offset from the
+/// unit, re-seated on `tf`: only that offset's change, a tilt or a mount's stride, is a frame late.
 pub(crate) fn overhead_anchor<F: bevy::ecs::query::QueryFilter>(
     entity: Entity,
     tf: &Transform,
@@ -210,14 +211,16 @@ pub(crate) fn overhead_anchor<F: bevy::ecs::query::QueryFilter>(
         .and_then(|a| {
             let &(bone, offset) = a.points.get(&overhead_slot(a, mounts.contains(entity))?)?;
             let pose = poses.get(entity).ok()?;
-            let own;
+            let root_global = globals.get(pose.joints_root).ok();
             let root = if pose.joints_root == entity {
-                own = GlobalTransform::from(*tf);
-                &own
+                GlobalTransform::from(*tf)
+            } else if let (Some(root), Ok(unit)) = (root_global, globals.get(entity)) {
+                let offset = unit.affine().inverse() * root.affine();
+                GlobalTransform::from(tf.compute_affine() * offset)
             } else {
-                globals.get(pose.joints_root).ok()?
+                *root_global?
             };
-            pose.posed_point(root, bone, offset)
+            pose.posed_point(&root, bone, offset)
         })
         .unwrap_or_else(|| {
             let bbox_z = fallbacks.get(entity).map_or(0.0, |f| f.0);
@@ -547,12 +550,19 @@ fn scope_entity_art(
 #[component(storage = "SparseSet")]
 pub(crate) struct ModelBound(pub(crate) bevy::camera::primitives::Aabb);
 
+/// A built GameObject's collision-box centre in model space, which [`publish_world_units`]
+/// restates as `WorldUnit::link_anchor`; absent on units and until the model resolves.
+#[derive(Component, Clone, Copy)]
+#[component(storage = "SparseSet")]
+pub(crate) struct LinkAnchor(pub(crate) Vec3);
+
 /// What [`publish_world_units`] reads to restate one body.
 type WireBody = (
     Entity,
     &'static NetEntity,
     Option<&'static collision_height::CollisionHeight>,
     Option<&'static ModelBound>,
+    Option<&'static LinkAnchor>,
     Has<crate::transport::TransportAnchor>,
     Option<&'static benilla_world::world_unit::WorldUnit>,
 );
@@ -573,6 +583,7 @@ type WireBodyMoved = Or<(
     Changed<NetEntity>,
     Changed<collision_height::CollisionHeight>,
     Changed<ModelBound>,
+    Changed<LinkAnchor>,
     Added<crate::transport::TransportAnchor>,
 )>;
 
@@ -592,7 +603,7 @@ fn publish_world_units(
     let due = bodies
         .iter()
         .chain(freed.iter().filter_map(|&e| all_bodies.get(e).ok()));
-    for (entity, net, height, bound, anchored, current) in due {
+    for (entity, net, height, bound, link, anchored, current) in due {
         let want = benilla_world::world_unit::WorldUnit {
             // A live body wades; a GameObject or dynamic object standing in a lake makes no ripple.
             wades: matches!(net.kind, EntityKind::Unit | EntityKind::Player),
@@ -611,6 +622,7 @@ fn publish_world_units(
                     |b| b.0,
                 )
             }),
+            link_anchor: link.map(|l| l.0),
         };
         // Written only on a real change: its readers are change-detected.
         let same = current.is_some_and(|c| {
@@ -619,6 +631,7 @@ fn publish_world_units(
                 && c.scale == want.scale
                 && c.height == want.height
                 && c.bound == want.bound
+                && c.link_anchor == want.link_anchor
         });
         if !same {
             commands.entity(entity).insert(want);

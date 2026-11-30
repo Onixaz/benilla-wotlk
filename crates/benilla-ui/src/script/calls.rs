@@ -79,6 +79,22 @@ pub enum HostAsk {
     /// `guildRecruitmentChannel`'s change callback (`0x512750`): the mode setter on the value's
     /// integer (`0x51275f` -> `0x508260`), its cascade or leave run in the call.
     GuildRecruitmentMode(i32),
+    /// The mouse walk's Minimap track update (`0x4946d5` -> `0x57c720`): the host compares the
+    /// hovered set with the held one and shows, hides or keeps `GameTooltip` in the call.
+    MinimapTrack(MinimapTrackAsk),
+}
+
+/// Where the walk's cursor fell for the Minimap's track update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MinimapTrackAsk {
+    /// The walk passed the Minimap without stopping on it (`0x57c73f`).
+    Miss,
+    /// The walk stopped on the Minimap: its rect at the call (`0x57c7e9` -> `0x489230`) and the
+    /// walk's cursor, both in root units, y-up.
+    At {
+        rect: crate::layout::Rect,
+        cursor: (f32, f32),
+    },
 }
 
 /// What the host answered a [`HostAsk`].
@@ -218,6 +234,8 @@ pub enum ScriptCall {
     UseAction(ActionUse),
     /// A party or raid verb's request (`AcceptGroup`, `InviteUnit`, `SetLootMethod`, ...), sent inside its call.
     Party(super::PartyRequest),
+    /// A dungeon finder verb's send (`JoinLFG`, `AcceptProposal`, `SearchLFGJoin`, ...), inside its call.
+    Lfg(super::LfgRequest),
     /// A social verb's send or app-side step (`AddFriend`, `SendWho`, `ComplainChat`, ...), inside its call.
     Social(super::SocialRequest),
     /// `FollowUnit(nameOrUnit, exactMatch)`: the follow arm inside its call (`0x5224c0`).

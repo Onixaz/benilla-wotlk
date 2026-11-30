@@ -183,17 +183,10 @@ pub(crate) fn info_changed(
     ui.fire("ARENA_TEAM_UPDATE", Vec::new());
 }
 
-/// The world-enter cascade's team update (`0x52826c` -> `0x5a3dc0`), with no signal, after the dungeon finder's (`0x528267`).
-pub(crate) fn enter_world(
-    mut cascades: MessageReader<crate::net::WorldEnterCascadeMessage>,
-    mut commands: Commands,
-) {
-    if cascades.read().next().is_some() {
-        commands.queue(|world: &mut World| {
-            if let Err(e) = world.run_system_cached(update_teams_on_enter) {
-                warn!("ui_arena_team: the world entry's update did not run: {e}");
-            }
-        });
+/// The world entry's team update (`0x52826c` -> `0x5a3dc0`) as its step, with no signal, after the dungeon finder's (`0x528267`).
+pub(crate) fn enter_world(world: &mut World) {
+    if let Err(e) = world.run_system_cached(update_teams_on_enter) {
+        warn!("ui_arena_team: the world entry's update did not run: {e}");
     }
 }
 
@@ -400,8 +393,35 @@ mod net {
             .net_handler(K::ArenaTeamCommandResult, on_packet)
             .net_handler(K::ArenaTeamEvent, on_packet)
             .net_handler(K::ArenaTeamInvite, on_packet)
-            .net_handler(K::InspectArenaTeam, on_packet)
+            .net_handler(K::InspectArenaTeam, on_inspect_team)
             .net_handler(K::Disconnected, on_session_end);
+    }
+
+    /// `MSG_INSPECT_ARENA_TEAMS` (`0x5e7b00`) for the target alone (`0x5e7b18`): the slot's words
+    /// (`0x5e7b57`), then `INSPECT_HONOR_UPDATE` (`0x5e7bdb`). Deviation: slot 3 is dropped, where
+    /// 12340 writes past the array over the honor cells.
+    fn on_inspect_team(
+        In(ev): In<SessionEvent>,
+        target: Res<crate::ui_inspect::InspectGuid>,
+        mut inspect: ResMut<crate::ui_inspect::InspectHonor>,
+        mut ui: ResMut<UiEvents>,
+    ) {
+        let SessionEvent::InspectArenaTeam(t) = ev else {
+            return;
+        };
+        if t.player_guid == 0 || t.player_guid != target.get() || t.slot >= 3 {
+            return;
+        }
+        let words = InspectArenaTeamWords {
+            team_id: t.team_id,
+            rating: t.rating,
+            games: t.games,
+            wins: t.wins,
+            played: t.played,
+            personal_rating: t.personal_rating,
+        };
+        inspect.set_team(usize::from(t.slot), words);
+        ui.fire("INSPECT_HONOR_UPDATE", Vec::new());
     }
 
     /// The game shutdown frees every team (`0x5a3dd0`); the cache is the session's.
@@ -419,14 +439,20 @@ mod net {
         mut teams: ResMut<ArenaTeams>,
         names: Res<NameCache>,
         me: Res<SelfGuid>,
-        target: Res<crate::ui_inspect::InspectGuid>,
+        mut inspect: ResMut<crate::ui_inspect::InspectHonor>,
         mut ui: ResMut<UiEvents>,
     ) {
         match ev {
-            // The team cache's answer callback (`0x5a28c0`).
+            // The team cache's answer callback (`0x5a28c0`), then each inspect ask's on this team
+            // (`0x5e7640` -> `INSPECT_HONOR_UPDATE`, `0x5e7650`).
             SessionEvent::ArenaTeamQueryResponse(r) => {
-                teams.records.insert(r.team_id, Some(r));
+                let team_id = r.team_id;
+                teams.records.insert(team_id, Some(r));
+                let inspect_waits = inspect.take_team_waits(team_id);
                 ui.fire("ARENA_TEAM_UPDATE", Vec::new());
+                for _ in 0..inspect_waits {
+                    ui.fire("INSPECT_HONOR_UPDATE", Vec::new());
+                }
             }
             // `SMSG_ARENA_TEAM_ROSTER` (`0x5a3e10`): dropped for a team in no slot.
             SessionEvent::ArenaTeamRoster(r) => {
@@ -487,23 +513,6 @@ mod net {
                     vec![inviter.clone(), inviter, team],
                 );
             }
-            // `MSG_INSPECT_ARENA_TEAMS` (`0x5e7b00`) for the target alone (`0x5e7b18`); deviation: slot 3 is dropped, where 12340 writes past the array.
-            SessionEvent::InspectArenaTeam(t) => {
-                if t.player_guid == 0 || t.player_guid != target.get() || t.slot >= 3 {
-                    return;
-                }
-                let words = InspectArenaTeamWords {
-                    team_id: t.team_id,
-                    rating: t.rating,
-                    games: t.games,
-                    wins: t.wins,
-                    played: t.played,
-                    personal_rating: t.personal_rating,
-                };
-                let slot = usize::from(t.slot);
-                ui.write(move |s| s.set_inspect_arena_team(slot, words));
-                ui.fire("INSPECT_HONOR_UPDATE", Vec::new());
-            }
             _ => {}
         }
     }
@@ -518,16 +527,10 @@ impl Plugin for UiArenaTeamPlugin {
         app.init_resource::<ArenaTeams>()
             .init_resource::<RosterThrottle>()
             .init_resource::<crate::ui_inspect::InspectGuid>()
+            .init_resource::<crate::ui_inspect::InspectHonor>()
             .add_systems(
                 Update,
-                (
-                    // The world entry's list runs it after the dungeon finder's (`0x528267`, `0x52826c`).
-                    enter_world
-                        .in_set(crate::ui_script::UiFeed)
-                        .after(crate::ui_lfg::lfg_enter_world)
-                        .after(crate::query_cache::release_on_enter::<ArenaTeams>),
-                    crate::ui_script::raises::then_fire(drain_arena_teams).in_set(UiDrain),
-                ),
+                crate::ui_script::raises::then_fire(drain_arena_teams).in_set(UiDrain),
             );
     }
 }

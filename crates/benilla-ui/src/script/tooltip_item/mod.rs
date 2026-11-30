@@ -881,10 +881,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
-                let lfg = &model.lfg;
-                lfg.catalog.dungeon(id).and_then(|d| {
-                    let slot = (d.id as u32 & 0xff_ffff) | ((d.type_id as u32) << 24);
-                    lfg.reward_item(slot, i64::from(index) - 1)
+                crate::script::lfg::with(&model, |lfg| {
+                    lfg.catalog.dungeon(id).and_then(|d| {
+                        let slot = (d.id as u32 & 0xff_ffff) | ((d.type_id as u32) << 24);
+                        lfg.reward_item(slot, i64::from(index) - 1)
+                    })
                 })
             };
             match item {
@@ -905,9 +906,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
-                usize::try_from(index - 1)
-                    .ok()
-                    .and_then(|i| model.lfg.reward.items.get(i).copied())
+                crate::script::lfg::with(&model, |lfg| {
+                    usize::try_from(index - 1)
+                        .ok()
+                        .and_then(|i| lfg.reward.items.get(i).copied())
+                })
             };
             match item {
                 Some(it) => render_reward(lua, &this, it.item, it.count),

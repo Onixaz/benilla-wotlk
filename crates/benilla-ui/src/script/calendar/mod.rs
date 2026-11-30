@@ -443,13 +443,13 @@ pub(crate) fn with_calendar<R>(
     let filters = filters(model);
     let Model {
         calendar,
-        lfg,
+        lfg_catalog,
         guild,
         now,
         ..
     } = model;
     let ctx = Ctx {
-        lfg: &lfg.catalog,
+        lfg: lfg_catalog,
         filters,
         can_edit_guild_event: guild.in_guild && guild.rights & RIGHT_EDIT_GUILD_EVENT != 0,
         now_secs: *now,
@@ -591,12 +591,19 @@ impl super::UiScript {
         }
     }
 
-    /// Push the game clock; each new minute may fire an event's alarm.
-    pub fn set_calendar_clock(&mut self, now: WowTime) {
-        if self.model_ref().calendar.now == now {
+    /// The game clock's minute tick (`0x76d740`): the event alarms' check for the new minute
+    /// (`0x5b7910`); the date verbs read the clock itself at the call.
+    pub fn calendar_minute_tick(&mut self, now: WowTime) {
+        if self.model_ref().calendar.ticked == now {
             return;
         }
         self.calendar_run(|c, _| c.tick_clock(now));
+    }
+
+    /// The game clock an in-turn feed applies its next step on with no view lent: a packet's, as
+    /// its handler read `0xd37f98` at the packet, or the call's; `None` when the call ends.
+    pub fn set_calendar_feed_clock(&mut self, clock: Option<WowTime>) {
+        self.model_mut().calendar.feed_clock = clock;
     }
 
     /// Push the ignore and friend lists; an ignore change rebuilds the day lists.

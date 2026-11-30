@@ -236,9 +236,10 @@ pub(crate) struct Model {
 
     /// The mouse-enabled frame under the cursor, for the next move's `OnLeave`/`OnEnter`.
     pub(crate) mouseover: Option<FrameHandle>,
-    /// A frame under a still cursor hid or showed, so the tick re-runs the hover walk at the saved
-    /// position and a newly exposed frame gets `OnEnter` without a mouse move: the reference's
-    /// `[root+0x1100]` flag.
+    /// A frame showed, hid, took or left the mouse, or moved or resized, so the tick re-runs the
+    /// hover walk at the saved position and a newly exposed frame gets `OnEnter` without a mouse
+    /// move: the reference's repick flag, set at `0x495871`, `0x4958e9` and `0x4959c2` and read by
+    /// the layer update (`0x4953db` -> `0x4953f8`).
     pub(crate) hover_repick: bool,
     /// Per button, the frame its press landed on, for `OnClick`'s same-frame release test.
     pub(crate) mouse_down_on: HashMap<String, FrameHandle>,
@@ -335,8 +336,6 @@ pub(crate) struct Model {
     pub(crate) clock_live: Cell<bool>,
     /// The latest `GetTime()` answered; the clock never reads below it.
     pub(crate) clock_floor: Cell<f64>,
-    /// `GetGameTime()`'s `(hour, minute)`, pushed by the host as the game clock ticks.
-    pub(crate) game_time: (u32, u32),
     /// The zone caches the four zone-text getters and `GetZonePVPInfo` read.
     pub(crate) zone: super::ZoneTexts,
     /// The current map's `Map.dbc` `InstanceType`, all `IsInInstance()` reads; `None` for no row.
@@ -461,17 +460,11 @@ pub(crate) struct Model {
     pub(crate) pvp_toggles: u32,
     /// `SetPVP` calls, each the byte its `CMSG_TOGGLE_PVP` carries.
     pub(crate) pvp_sets: Vec<u8>,
-    /// The inspected player's arena teams by slot, resolved by the app.
-    pub(crate) inspect_arena_teams: [Option<pvp::InspectArenaTeamWords>; 3],
+    /// A test's inspected unit and honor reply, read where no view is lent.
+    pub(crate) fixture_inspect: Option<inspect::InspectView>,
+    pub(crate) fixture_inspect_honor: Option<pvp::InspectHonorData>,
     /// The arena-team state the VM owns: the roster's sort, offline filter, selection and sends.
     pub(crate) arena_teams: super::arena_team::ArenaTeams,
-    /// The last `MSG_INSPECT_HONOR_STATS` reply; its presence is `HasInspectHonorData`'s answer.
-    pub(crate) inspect_honor: Option<pvp::InspectHonorData>,
-    /// `RequestInspectHonorData` calls; the pending gate keeps this at 0 or 1.
-    pub(crate) inspect_honor_requests: u32,
-    /// An inspect-honor query is out; `RequestInspectHonorData` refuses while set. Cleared by a
-    /// reply or by the app clearing the slot.
-    pub(crate) inspect_honor_pending: bool,
     /// `ShowingHelm()`: `PLAYER_FLAGS`' `HIDE_HELM` bit as pushed, set ahead on `ShowHelm` because
     /// the wire verb is a blind toggle. Starts shown, as a fresh character's flags are 0.
     pub(crate) helm_shown: bool,
@@ -787,8 +780,10 @@ pub(crate) struct Model {
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) trade_skill: Option<Box<super::tradeskill::TradeSkillFixture>>,
 
-    /// The dungeon finder.
-    pub(crate) lfg: lfg::LfgModel,
+    /// A test's dungeon finder, read where no view is lent.
+    pub(crate) fixture_lfg: lfg::LfgModel,
+    /// The dungeon tables (`LfgDungeons.dbc` and its siblings), seeded with the VM.
+    pub(crate) lfg_catalog: lfg::Catalog,
 
     /// The calendar.
     pub(crate) calendar: calendar::CalendarModel,
@@ -1037,13 +1032,6 @@ pub(crate) struct Model {
     /// Main- and off-hand temporary enchants in `GetWeaponEnchantInfo`'s order, pushed each frame.
     pub(crate) weapon_enchants: [Option<weapon_enchant::WeaponEnchant>; 2],
 
-    /// The inspected unit's gear, from its public `PLAYER_VISIBLE_ITEM_*` fields.
-    pub(crate) inspect: Option<inspect::InspectView>,
-    /// `NotifyInspect` unit tokens, sent as `CMSG_INSPECT`.
-    pub(crate) inspect_notifies: Vec<(String, u64)>,
-    /// `ClearInspectPlayer` ran, after this many of [`Self::inspect_notifies`]: the app drops its
-    /// inspect target there, keeping the call order.
-    pub(crate) inspect_clear: Option<usize>,
     /// Tabard designs per `TabardModel`, the app's preview five, the host facts and queued calls.
     pub(crate) tabard_designs: HashMap<crate::widget::FrameHandle, [i32; 5]>,
     pub(crate) tabard_preview: Option<[i32; 5]>,
@@ -1060,8 +1048,6 @@ pub(crate) struct Model {
 
     /// The world map's pushed catalog and feed, and its selection.
     pub(crate) worldmap: super::worldmap::WorldMapState,
-    /// `GetPlayerFacing`'s camera-target facing, pushed by the host; `None` with no camera.
-    pub(crate) camera_facing: std::cell::Cell<Option<f32>>,
     /// Nameplate `Button`s under `WorldFrame`, never shrunk, visible to `GetChildren()`.
     pub(crate) nameplates: super::nameplate::NamePlates,
     /// The world-state readout's rows, gated and resolved by the app.
@@ -1071,12 +1057,11 @@ pub(crate) struct Model {
     /// The last cursor position in UI space (logical px, y-up), behind `GetCursorPosition()`.
     pub(crate) cursor_pos: (f32, f32),
 
-    /// A `Minimap:PingLocation(x, y)`, drained the same frame: centre-relative offsets in UI units,
-    /// `GetCursorPosition`'s space, not the window pixels of the app's minimap geometry.
-    pub(crate) minimap_ping_request: Option<(f32, f32)>,
-    /// The ping's offsets as fractions of the minimap's side, updated by the app every frame.
-    /// `GetPingPosition()` always answers both, from statics never cleared.
-    pub(crate) minimap_ping: (f32, f32),
+    /// The facing the minimap's layer update last turned it to (`0x57bcc0` writes `0xbeba70`).
+    pub(crate) minimap_facing: f32,
+    /// The live zoom indices `[outdoor, indoor]` where no lent view holds them (a bare VM): the
+    /// statics' stand-in, 3 as in `.data` (`0xaf4e4c`, `0xaf4e50`).
+    pub(crate) minimap_zoom: [u8; 2],
     /// `SendChatMessage` lines, apart from chat-box input, whose drain runs the slash grammar.
     pub(crate) chat_sends: Vec<super::chat_send::ChatSend>,
     /// `SendAddonMessage` broadcasts: `LANG_ADDON`, four distributions, `prefix` TAB `message`.
@@ -1622,7 +1607,6 @@ impl Model {
             clock_wall: Cell::new(Instant::now()),
             clock_live: Cell::new(false),
             clock_floor: Cell::new(0.0),
-            game_time: (0, 0),
             zone: Default::default(),
             instance_type: None,
             can_reset_instances: false,
@@ -1687,11 +1671,9 @@ impl Model {
             key_capture: Default::default(),
             pvp_toggles: 0,
             pvp_sets: Vec::new(),
-            inspect_arena_teams: Default::default(),
+            fixture_inspect: None,
+            fixture_inspect_honor: None,
             arena_teams: Default::default(),
-            inspect_honor: None,
-            inspect_honor_requests: 0,
-            inspect_honor_pending: false,
             helm_shown: true,
             cloak_shown: true,
             worn_display_toggles: Vec::new(),
@@ -1838,7 +1820,8 @@ impl Model {
             taxi: None,
             #[cfg(any(test, feature = "fixtures"))]
             trade_skill: None,
-            lfg: Default::default(),
+            fixture_lfg: Default::default(),
+            lfg_catalog: Default::default(),
             calendar: Default::default(),
             #[cfg(any(test, feature = "fixtures"))]
             loot: None,
@@ -1945,13 +1928,12 @@ impl Model {
             quest_watch: Default::default(),
             anims: Default::default(),
             worldmap: super::worldmap::WorldMapState::default(),
-            camera_facing: std::cell::Cell::new(None),
             nameplates: super::nameplate::NamePlates::default(),
             worldstate: super::worldstate::WorldStateUiState::default(),
             pending_events: Vec::new(),
             cursor_pos: (0.0, 0.0),
-            minimap_ping_request: None,
-            minimap_ping: (0.0, 0.0),
+            minimap_facing: 0.0,
+            minimap_zoom: [crate::widget::MINIMAP_DEFAULT_ZOOM; 2],
             chat_sends: Vec::new(),
             addon_sends: Vec::new(),
             opening_cinematic_asks: 0,
@@ -2010,9 +1992,6 @@ impl Model {
             inventory_alerts: [0; 12],
             inventory_repairs: Vec::new(),
             weapon_enchants: [None; 2],
-            inspect: None,
-            inspect_notifies: Vec::new(),
-            inspect_clear: None,
             tabard_designs: HashMap::new(),
             tabard_preview: None,
             world_frame_made: false,

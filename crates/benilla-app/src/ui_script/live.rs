@@ -26,7 +26,7 @@ pub(crate) struct LiveView<'w, 's> {
     honor: crate::ui_honor::HonorView<'w>,
     arena_teams: crate::ui_arena_team::ArenaTeamView<'w>,
     positions: crate::ui_battlefield_positions::PositionsView<'w, 's>,
-    inspect: crate::ui_inspect::InspectLive<'w>,
+    inspect: crate::ui_inspect::InspectLive<'w, 's>,
     quest: crate::ui_quest_watch::QuestView<'w, 's>,
     clock: Option<Res<'w, crate::net::ServerWallClock>>,
     world_state_ui: crate::world_state_ui::WorldStateUiLive<'w>,
@@ -65,6 +65,8 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) selection: Option<ResMut<'w, crate::target::Selection>>,
     /// The unit-token resolver's tables (`0x60abf0`), the target global apart: the selection's.
     units: crate::ui_unit::TokenView<'w, 's>,
+    /// The minimap's and the game clock's state, and the mask a verb loads in its call.
+    minimap: crate::minimap::MinimapLive<'w>,
     pub(crate) place: Option<ResMut<'w, crate::area::PlayerPlace>>,
     /// The player's cast state, which every loan owns: the pending cast (`0x805f30`), the queued
     /// on-swing strike, the auto-repeating spell (`0x7fe130`) and the ground-targeting cursor.
@@ -197,6 +199,8 @@ pub(crate) struct LiveView<'w, 's> {
     party: crate::ui_party::live::PartyLive<'w, 's>,
     /// The friend list, the `/who` answer and the name records their verbs read (`0x6b4130`).
     social: crate::ui_social::live::SocialLive<'w>,
+    /// The dungeon finder's engine and the facts it reads (`0x552850`-`0x55d440`).
+    lfg: crate::ui_lfg::LfgLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -446,6 +450,56 @@ impl LiveState for LiveView<'_, '_> {
     /// An app without the net plugin boots in control.
     fn has_control(&self) -> bool {
         self.control.as_ref().is_none_or(|c| c.0)
+    }
+
+    fn game_time(&self) -> Option<(i32, i32)> {
+        self.minimap.game_time()
+    }
+
+    fn game_clock(&self) -> Option<benilla_ui::script::WowTime> {
+        self.minimap.game_clock()
+    }
+
+    fn camera_target_facing(&self) -> Option<f32> {
+        self.minimap.camera_target_facing()
+    }
+
+    fn minimap_inside(&self) -> bool {
+        self.minimap.inside()
+    }
+
+    fn minimap_has_mask(&self) -> bool {
+        self.minimap.has_mask()
+    }
+
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        self.minimap.zoom()
+    }
+
+    fn set_minimap_zoom(&mut self, inside: bool, index: u8) {
+        self.minimap.set_zoom(inside, index);
+    }
+
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        self.minimap.player_world_xy()
+    }
+
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        self.minimap.ping_point()
+    }
+
+    fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
+        self.minimap.set_ping_point(point);
+    }
+
+    fn minimap_ping_send(&mut self, x: f32, y: f32) {
+        if let Some(net) = self.net.as_ref() {
+            let _ = net.0.send(crate::net::ClientCommand::MinimapPing { x, y });
+        }
+    }
+
+    fn set_minimap_mask(&mut self, path: &str) -> bool {
+        self.minimap.set_mask(path)
     }
 
     /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and
@@ -912,6 +966,52 @@ impl LiveState for LiveView<'_, '_> {
         }
     }
 
+    fn inspect_target(&self) -> Option<u64> {
+        self.inspect.inspect_target()
+    }
+
+    fn inspect_slot(
+        &self,
+        guid: u64,
+        slot: usize,
+    ) -> Option<Option<benilla_ui::script::InvSlotView>> {
+        self.inspect.slot(guid, slot)
+    }
+
+    fn inspect_gem_counts(&self, guid: u64) -> Option<[i32; 4]> {
+        Some(self.inspect.gem_counts(guid))
+    }
+
+    fn inspect_honor(&self) -> Option<(bool, benilla_ui::script::InspectHonorData)> {
+        self.inspect.honor()
+    }
+
+    fn request_inspect_honor(&mut self) {
+        self.inspect.request_honor();
+    }
+
+    fn inspect_arena_team(
+        &mut self,
+        slot: usize,
+    ) -> Option<
+        Option<(
+            benilla_ui::script::InspectArenaTeamWords,
+            benilla_ui::script::ArenaTeamRecordView,
+        )>,
+    > {
+        let Some(team) = self.inspect.team(slot) else {
+            return Some(None);
+        };
+        // The team cache's record, asked with the inspect callback on a miss (`0x5e7640`).
+        match self.arena_teams.record(team.team_id) {
+            Some(record) => Some(Some((team, record))),
+            None => {
+                self.inspect.wait_for_team(team.team_id);
+                Some(None)
+            }
+        }
+    }
+
     fn companion_spells(&self, ty: benilla_ui::script::CompanionType) -> Vec<u32> {
         self.companions.spells(ty)
     }
@@ -1093,6 +1193,14 @@ impl LiveState for LiveView<'_, '_> {
 
     fn raid_targets(&self) -> Option<[u64; 8]> {
         Some(self.party.raid_targets())
+    }
+
+    fn lfg_engine(&mut self) -> Option<&mut benilla_ui::script::LfgModel> {
+        self.lfg.engine()
+    }
+
+    fn lfg_engine_slot(&mut self) -> Option<&mut benilla_ui::script::LfgModel> {
+        self.lfg.slot()
     }
 
     fn friend_counts(&self) -> Option<(u32, u32)> {

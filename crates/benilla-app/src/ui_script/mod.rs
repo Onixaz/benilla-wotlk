@@ -1128,6 +1128,8 @@ mod instance_tests;
 mod static_popup_tests;
 
 #[cfg(test)]
+mod inspect_characterization_tests;
+#[cfg(test)]
 mod npc_characterization_tests;
 #[cfg(test)]
 mod social_characterization_tests;
@@ -1156,6 +1158,8 @@ mod follow_characterization_tests;
 /// The four guild windows, over a Lua stand-in for the guild engine API.
 #[cfg(test)]
 mod guild_tests;
+#[cfg(test)]
+mod lfg_characterization_tests;
 
 /// The GM help window and its ticket toast, over a pushed `GMTicketCategory.dbc` catalog.
 #[cfg(test)]

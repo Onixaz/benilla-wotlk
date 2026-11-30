@@ -10,9 +10,10 @@
 //! cut (only the corpse slot is exempt). This module holds the record and its lifetime; the drawing
 //! is [`crate::minimap::blips`] and the world map's POI pool.
 //!
-//! The marker clears on whichever comes first:
-//! - 480 seconds after the marker is set (the clock is a cached `time()`, in seconds);
-//! - arriving strictly inside 10 yd (the minimap's update, `(player - marker)^2 < 100`);
+//! The marker clears on whichever comes first, the first two in the minimap's update, which runs
+//! only while the minimap draws (`0x5821c5` -> `0x7f5ba0`):
+//! - the first update 480 seconds after the marker is set (`0x7f5bb7`-`0x7f5bf6`);
+//! - an update that runs with the minimap's point strictly inside 10 yd (`0x7f643e`-`0x7f6526`);
 //! - the next set of directions, which overwrites the one slot;
 //! - world entry, here a worldport or a logout.
 //!
@@ -22,10 +23,7 @@ use benilla_formats::AreaPoi;
 use bevy::prelude::*;
 use bevy::time::Real;
 
-use benilla_assets::coords::bevy_to_wow;
-
 use crate::net::{LoggedOutMessage, WorldportMessage};
-use crate::player::Player;
 
 /// The arrival radius squared, 100 yd^2, compared strictly.
 const ARRIVE_CLEAR_YD_SQ: f32 = 100.0;
@@ -70,27 +68,38 @@ impl PoiMarker {
         });
     }
 
+    /// The minimap update's expiry (`0x7f5bb7`-`0x7f5bf0`): at or past the deadline the marker
+    /// clears; true when it did.
+    pub(crate) fn expire(&mut self, now_secs: f64) -> bool {
+        let Some(poi) = &self.poi else {
+            return false;
+        };
+        if now_secs < self.expires_at {
+            return false;
+        }
+        debug!("poi: \"{}\" expired — clearing the marker", poi.name);
+        self.poi = None;
+        true
+    }
+
+    /// The minimap update's arrival clear (`0x7f64b2`-`0x7f64f3`): the update's point `(x, y)`
+    /// strictly inside 10 yd of the marker clears it; true when it did.
+    pub(crate) fn arrive(&mut self, x: f32, y: f32) -> bool {
+        let Some(poi) = &self.poi else {
+            return false;
+        };
+        let d2 = (poi.pos[0] - x).powi(2) + (poi.pos[1] - y).powi(2);
+        if d2 >= ARRIVE_CLEAR_YD_SQ {
+            return false;
+        }
+        debug!("poi: arrived at \"{}\" — clearing the marker", poi.name);
+        self.poi = None;
+        true
+    }
+
     /// The marker, if it is on `map_id`.
     pub(crate) fn on_map(&self, map_id: u32) -> Option<&AreaPoi> {
         self.poi.as_ref().filter(|p| p.continent_id == map_id)
-    }
-}
-
-/// Clears the marker on arrival or at its deadline, once a frame as the minimap driver does.
-fn expire_marker(mut marker: ResMut<PoiMarker>, player: Res<Player>, time: Res<Time<Real>>) {
-    let Some(poi) = &marker.poi else {
-        return;
-    };
-    if time.elapsed_secs_f64() >= marker.expires_at {
-        debug!("poi: \"{}\" expired — clearing the marker", poi.name);
-        marker.poi = None;
-        return;
-    }
-    let w = bevy_to_wow(player.pos);
-    let d2 = (poi.pos[0] - w[0]).powi(2) + (poi.pos[1] - w[1]).powi(2);
-    if d2 < ARRIVE_CLEAR_YD_SQ {
-        debug!("poi: arrived at \"{}\" — clearing the marker", poi.name);
-        marker.poi = None;
     }
 }
 
@@ -146,7 +155,7 @@ impl Plugin for PoiMarkerPlugin {
             app.net_handler(K::GossipPoi, on_gossip_poi);
         }
         app.init_resource::<PoiMarker>()
-            .add_systems(Update, (expire_marker, clear_on_world_entry));
+            .add_systems(Update, clear_on_world_entry);
     }
 }
 
@@ -218,5 +227,28 @@ mod tests {
         m.set(&wire("The Bank", -8900.0, 600.0), 0, 0.0);
         assert!(m.on_map(0).is_some());
         assert!(m.on_map(1).is_none(), "Kalimdor sees no Stormwind flag");
+    }
+
+    /// The update clears the marker at its deadline, not before (`0x7f5bd2`: `jl` holds it).
+    #[test]
+    fn the_update_expires_the_marker_at_its_deadline() {
+        let mut m = PoiMarker::default();
+        assert!(!m.expire(1e9), "no marker, nothing clears");
+        m.set(&wire("The Inn", 0.0, 0.0), 0, 10.0);
+        assert!(!m.expire(489.9));
+        assert!(m.poi.is_some());
+        assert!(m.expire(490.0), "at the deadline");
+        assert!(m.poi.is_none());
+    }
+
+    /// The update clears the marker strictly inside 10 yd of its point (`0x7f64ca`).
+    #[test]
+    fn the_update_clears_the_marker_strictly_inside_ten_yards() {
+        let mut m = PoiMarker::default();
+        m.set(&wire("The Inn", 100.0, 200.0), 0, 0.0);
+        assert!(!m.arrive(110.0, 200.0), "10 yd is not inside");
+        assert!(m.arrive(109.9, 200.0));
+        assert!(m.poi.is_none());
+        assert!(!m.arrive(100.0, 200.0), "cleared once");
     }
 }

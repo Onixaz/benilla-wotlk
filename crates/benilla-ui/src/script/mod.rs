@@ -35,6 +35,7 @@ pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 /// Drain an `Option` field whose payload has no `PartialEq`.
+#[cfg(any(test, feature = "fixtures"))]
 macro_rules! drain_option {
     ($self:expr, $($field:ident).+) => {{
         if $self.model_ref().$($field).+.is_none() {
@@ -244,6 +245,7 @@ mod party;
 mod pet;
 mod petition;
 mod pointer;
+pub use pointer::MinimapTrack;
 mod pvp;
 mod quest;
 mod quest_log;
@@ -332,7 +334,7 @@ pub use battlefield_score::{
 pub use bind_confirm::PendingEquipAnswer;
 pub use calls::{
     apply_queued, set_answer, set_apply, AnswerHost, ApplyCall, CastAt, GuildBankVerdict,
-    HostAnswer, HostAsk, LootVerb, NearestMode, ScriptCall, VerbPress,
+    HostAnswer, HostAsk, LootVerb, MinimapTrackAsk, NearestMode, ScriptCall, VerbPress,
 };
 pub use camera_view::{
     CameraViewRequest, CAMERA_USER_VIEW_MAX, CAMERA_USER_VIEW_MIN, CAMERA_VIEW_COUNT,
@@ -441,6 +443,9 @@ pub use item_stats::{
 pub use item_text::ItemTextRead;
 pub use layout_cache::PlacedFrame;
 pub use lfg::{
+    lfg_teleport_denied_lines, open_from_gossip, Catalog as LfgTables, LfgModel, LfgStep, LfgSteps,
+};
+pub use lfg::{
     EncounterView, LfgBootView, LfgCatalogView, LfgCompletionRewardView, LfgDungeonRewardView,
     LfgDungeonView, LfgExpansionView, LfgGroupView, LfgLine, LfgMemberLocksView, LfgName,
     LfgPartyView, LfgProposalMemberView, LfgProposalView, LfgQueueStatusView, LfgRequest,
@@ -541,9 +546,9 @@ pub use types::{
 };
 pub(crate) use types::{FontExplicit, MeasuredText, RegionData};
 pub use unit::{
-    grey_band, level_reads_unknown, parse_unit_token, power_token, split_name, unit_is_grey, Hop,
-    Hops, HostBases, PlayerRecord, SelectionRequest, UnitBase, UnitCounts, UnitGuids, UnitState,
-    UnitTokenParse, PET_OF_ANYONE,
+    grey_band, level_reads_unknown, parse_unit_token, power_token, split_name, unit_is_grey,
+    unknownobject, Hop, Hops, HostBases, PlayerRecord, SelectionRequest, UnitBase, UnitCounts,
+    UnitGuids, UnitState, UnitTokenParse, PET_OF_ANYONE,
 };
 pub use vehicle::{
     AimRec, AimUnit, PowerDisplayView, VehicleIndicatorView, VehicleRequest, VehicleSeatView,
@@ -1496,128 +1501,17 @@ impl UiScript {
         model.modifier_keys = keys;
     }
 
-    /// Push the player's WMO-containment state onto every Minimap: it picks which persisted zoom
-    /// index `GetZoom`/`SetZoom` act on. Call it before the script tick, on each inside/outside
-    /// edge and whenever [`Self::minimap_widgets_created`] moves.
-    pub fn set_minimap_inside(&mut self, inside: bool) {
-        self.for_each_minimap(|m| m.inside = inside);
-    }
-
-    fn for_each_minimap(&mut self, mut f: impl FnMut(&mut crate::widget::MinimapState)) {
-        let mut model = self.model_mut();
-        for h in model.arena.minimap_kinds().to_vec() {
-            if let Some(frame) = model.arena.frame_mut(h) {
-                if let KindState::Minimap(m) = &mut frame.kind_state {
-                    f(m);
-                }
-            }
-        }
-    }
-
-    /// Push the player's facing (radians) onto every Minimap's player-arrow `Model`, every frame,
-    /// raw: the minimap's player-facing set copies it into the field `Model:SetFacing` writes, so
-    /// the arrow's `GetFacing()` reads it.
-    pub fn set_minimap_player_facing(&mut self, facing: f32) {
-        let mut model = self.model_mut();
-        let quiet = model.epoch();
-        let mut moved = false;
-        let arrows: Vec<crate::widget::FrameHandle> = model
-            .arena
-            .minimap_kinds()
-            .iter()
-            .filter_map(|&h| match model.arena.frame(h).map(|f| &f.kind_state) {
-                Some(KindState::Minimap(m)) => m.player_arrow,
-                _ => None,
-            })
-            .collect();
-        for h in arrows {
-            // The arrow draws in the minimap's overlay; its pane paints only if an addon anchors
-            // it, so a turn otherwise leaves the extract its paint path.
-            let paints = model.resolved.contains_key(&h);
-            if let Some(frame) = model.arena.frame_mut(h) {
-                if let KindState::Model(state) = &mut frame.kind_state {
-                    if state.facing != facing {
-                        state.facing = facing;
-                        moved |= paints;
-                    }
-                }
-            }
-        }
-        if !moved {
-            model.set_epoch(quiet);
-        }
-    }
-
-    /// `GetPlayerFacing`'s answer: the facing of what the camera follows, our body, a far-sight
-    /// subject or a vehicle; `None` while no camera exists, which reads 0. No extract reads it.
-    pub fn set_camera_target_facing(&mut self, facing: Option<f32>) {
-        self.model_ref().camera_facing.set(facing);
-    }
-
     /// Run `GetTime()` on from the host's last clock set, on every read, as the reference's OS
     /// clock does (`0x6081f0`); off, it holds between the host's sets, as a test wants.
     pub fn set_live_clock(&mut self, live: bool) {
         self.model_ref().clock_live.set(live);
     }
 
-    /// Turn `MinimapCompassTexture` to `radians` as the minimap frame's compass rotation
-    /// (`0x57d5b0`) does each frame: its corners only, written when the angle moves.
-    pub fn set_minimap_compass_rotation(&mut self, radians: f32) {
-        let Ok(mlua::Value::Table(t)) = self
-            .lua
-            .globals()
-            .get::<mlua::Value>("MinimapCompassTexture")
-        else {
-            return;
-        };
-        let Ok(rh) = region::region_handle_of(&self.lua, &t) else {
-            return;
-        };
-        let coords = Some(region::rotation_corners(radians, 0.5, 0.5));
-        let mut model = self.model_mut();
-        if model.region_data.get(&rh).map(|d| d.tex_coords) != Some(coords) {
-            model.region_data.entry(rh).or_default().tex_coords = coords;
-        }
-    }
-
-    /// Publish `Minimap:GetPingPosition()`'s offsets from the widget centre, as fractions of its
-    /// side (x right, y up); the app recomputes them from the ping's world point each frame.
-    pub fn set_minimap_ping(&mut self, ping: (f32, f32)) {
-        set_field!(self, minimap_ping, ping);
-    }
-
-    /// Drain a `Minimap:PingLocation(x, y)`: centre-relative offsets in UI units, x right, y up.
-    pub fn take_minimap_ping_request(&mut self) -> Option<(f32, f32)> {
-        drain_option!(self, minimap_ping_request)
-    }
-
-    /// `Minimap:SetMaskTexture`'s value from the first Minimap (the app draws one map), `None`
-    /// until one is set, while the app keeps [`crate::widget::MINIMAP_DEFAULT_MASK`].
-    pub fn minimap_mask_texture(&self) -> Option<String> {
-        let model = self.model_ref();
-        model.arena.minimap_kinds().iter().find_map(|&h| {
-            match model.arena.frame(h).map(|f| &f.kind_state) {
-                Some(KindState::Minimap(m)) => m.mask_texture.clone(),
-                _ => None,
-            }
-        })
-    }
-
-    /// Minimap widgets ever created in this VM: a move means a new one needs the containment state.
-    pub fn minimap_widgets_created(&self) -> u64 {
-        self.model_ref().arena.minimap_created()
-    }
-
-    /// Seed every Minimap's two zoom indices from the persisted CVars, as the client's reset path
-    /// does. Call it once, when the UI and the widget exist: from then on `Minimap:SetZoom` keeps
-    /// the CVar following the widget, and a repeated seed would fight the +/- buttons.
-    pub fn set_minimap_zoom(&mut self, zoom: u8, inside_zoom: u8) {
-        let top = crate::widget::MINIMAP_ZOOM_LEVELS - 1;
-        let (zoom, inside_zoom) = (zoom.min(top), inside_zoom.min(top));
-        self.for_each_minimap(|m| {
-            m.zoom = zoom;
-            m.inside_zoom = inside_zoom;
-        });
+    /// Seat a ping at the world point `point` for the pinger `guid`, as `MSG_MINIMAP_PING`'s
+    /// handler does (`0x6e36d6` runs the seat, `0x57eb80`): the point is stored and `MINIMAP_PING`
+    /// fires at once with the pinger's token, nothing without the player object.
+    pub fn minimap_seat_ping(&mut self, guid: u64, point: (f32, f32)) {
+        minimap::seat_ping(&self.lua, guid, point);
     }
 
     /// Load and run a text chunk; handler errors during events go to [`UiScript::errors`] instead.

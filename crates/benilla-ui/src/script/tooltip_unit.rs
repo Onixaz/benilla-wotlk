@@ -575,21 +575,11 @@ impl super::UiScript {
         true
     }
 
-    /// The blip hover's loss: `Hide`, not a fade (`0x57d15e`); a no-op unless a world-owned plate
-    /// is shown.
+    /// The blip hover's loss: `Hide` on `GameTooltip`, whoever owns it, not a fade (`0x57d15e`,
+    /// `0x57c7c4`).
     pub fn minimap_tooltip_hide(&mut self) {
-        let h = {
-            let model = self.model_mut();
-            let Some(h) = model.arena.lookup("GameTooltip") else {
-                return;
-            };
-            let up = model.arena.frame(h).is_some_and(|f| {
-                f.shown && matches!(&f.kind_state, KindState::Tooltip(t) if t.world_owned)
-            });
-            if !up {
-                return;
-            }
-            h
+        let Some(h) = self.model_ref().arena.lookup("GameTooltip") else {
+            return;
         };
         super::tooltip::hide_tooltip(&self.lua, h);
     }
