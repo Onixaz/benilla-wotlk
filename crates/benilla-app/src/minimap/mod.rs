@@ -1271,6 +1271,8 @@ pub(crate) struct MinimapInWorld(bool);
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct MinimapWorldLeave<'w> {
     indoor_at: Option<ResMut<'w, MinimapIndoorAt>>,
+    tiles: Option<ResMut<'w, MinimapTileCache>>,
+    composite: Option<ResMut<'w, composite::MinimapComposite>>,
     blip_lists: Option<ResMut<'w, blips::MinimapBlipLists>>,
     in_world: Option<ResMut<'w, MinimapInWorld>>,
 }
@@ -1280,6 +1282,8 @@ impl MinimapWorldLeave<'_> {
     pub(crate) fn run(&mut self) {
         leave_world_parts(
             self.indoor_at.as_deref_mut(),
+            self.tiles.as_deref_mut(),
+            self.composite.as_deref_mut(),
             self.blip_lists.as_deref_mut(),
             self.in_world.as_deref_mut(),
         );
@@ -1292,15 +1296,26 @@ pub(crate) fn leave_world(world: &mut World) {
 }
 
 /// The leave's writes: the draw's last point and its dirty bits forgotten, so the next draw takes
-/// its indoor verdict afresh (`0x57fbd9` -> `0x7f4e50`, `0x7f4eb9`); the landmark and object blip lists freed (`0x57fc5b`,
+/// its indoor verdict afresh (`0x57fbd9` -> `0x7f4e50`, `0x7f4eb9`); every tile handle closed
+/// (`0x57fbf0`-`0x57fc2a`) and the interior composite target with it (`0x57fc36`); the landmark and object blip lists freed (`0x57fc5b`,
 /// `0x57fc6d`-`0x57fc99`); and the draw stopped until the next world entry (`0x57fc9b`).
 fn leave_world_parts(
     indoor_at: Option<&mut MinimapIndoorAt>,
+    tiles: Option<&mut MinimapTileCache>,
+    composite: Option<&mut composite::MinimapComposite>,
     blip_lists: Option<&mut blips::MinimapBlipLists>,
     in_world: Option<&mut MinimapInWorld>,
 ) {
     if let Some(at) = indoor_at {
         *at = MinimapIndoorAt::default();
+    }
+    if let Some(tiles) = tiles {
+        *tiles = MinimapTileCache::default();
+    }
+    // Off, the composite drops its pool and the materials holding the tile textures.
+    if let Some(composite) = composite {
+        composite.active = false;
+        composite.tiles.clear();
     }
     if let Some(lists) = blip_lists {
         lists.leave_world();
@@ -1809,7 +1824,8 @@ mod mask_tests {
 
     /// The minimap's world leave runs in the game UI's world leave (`0x528cc4` -> `0x57fbd0`), the
     /// sweep a `/reload` and a cross-map worldport also run, not at the game shutdown: the held
-    /// indoor point is forgotten (`0x7f4e50`) and the draw stops (`0x57fc9b`), with the mask
+    /// indoor point is forgotten (`0x7f4e50`), the tile handles close (`0x57fbf0`-`0x57fc2a`) with
+    /// the composite target (`0x57fc36`) and the draw stops (`0x57fc9b`), with the mask
     /// kept (closed only at `0x52916d`); the world entry resumes the draw (`0x5831c5`). Both the
     /// exclusive edge and the system's sweep run it.
     #[test]
@@ -1828,6 +1844,19 @@ mod mask_tests {
                 tiles_pending: true,
             });
             world.insert_resource(crate::minimap::MinimapInWorld(true));
+            let tile = world.resource_mut::<Assets<Image>>().add(Image::default());
+            let mut cache = super::MinimapTileCache {
+                map_id: Some(0),
+                interior_stem: Some("stem".into()),
+                ..Default::default()
+            };
+            cache.tiles.insert((32, 48), Some(tile.clone()));
+            cache.interior.insert((0, 0, 0), Some(tile));
+            world.insert_resource(cache);
+            world.insert_resource(super::composite::MinimapComposite {
+                active: true,
+                tiles: Vec::new(),
+            });
             let mut armed = crate::ui_script::LeavingWorldArmed::default();
             armed.arm();
             world.insert_resource(armed);
@@ -1842,6 +1871,18 @@ mod mask_tests {
             let at = world.resource::<crate::minimap::MinimapIndoorAt>();
             assert_eq!(at.held, None);
             assert!(!at.tiles_pending, "the dirty bits clear");
+            let cache = world.resource::<super::MinimapTileCache>();
+            assert!(
+                cache.tiles.is_empty() && cache.interior.is_empty(),
+                "every tile handle closes, so the next entry loads them afresh"
+            );
+            assert_eq!((cache.map_id, cache.interior_stem.as_deref()), (None, None));
+            assert!(
+                !world
+                    .resource::<super::composite::MinimapComposite>()
+                    .active,
+                "the composite target closes with them"
+            );
             assert!(
                 !world.resource::<crate::minimap::MinimapInWorld>().0,
                 "the draw stops"
