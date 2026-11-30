@@ -1752,8 +1752,9 @@ mod tests {
         );
         apply(&mut app, "minimapinsidezoom", "9");
         assert_eq!(res::<MinimapZoom>(&app).inside, MINIMAP_ZOOM_LEVELS - 1);
+        // Unsigned against 5, as `SetZoom` clamps (`0x7f3afb`); 12340's entry copies it raw.
         apply(&mut app, "minimapZoom", "-2");
-        assert_eq!(res::<MinimapZoom>(&app).outdoor, 0);
+        assert_eq!(res::<MinimapZoom>(&app).outdoor, MINIMAP_ZOOM_LEVELS - 1);
         assert_eq!(apply(&mut app, "uiScale", "banana"), SetOutcome::Refused);
         assert_eq!(res::<UiScaleSetting>(&app).ui_scale, 1.0);
         apply(&mut app, "uiScale", "0.75");
