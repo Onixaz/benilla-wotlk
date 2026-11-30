@@ -2269,8 +2269,7 @@ mod tests {
             let script = app.world_mut().non_send_resource_mut::<UiScript>();
             assert_eq!(script.cvar("minimapZoom").as_deref(), Some("5"));
             script.run(r#"m = CreateFrame("Minimap", "Mini")"#).unwrap();
-            // The live index is a static only the world entry copies the CVar into (`0x7f695f`):
-            // a UI with no entry yet reads its `.data` 3 (`0xaf4e4c`).
+            // No world entry has copied the CVar in yet (`0x7f695f`): the `.data` 3 (`0xaf4e4c`).
             assert_eq!(script.eval::<u8>("return m:GetZoom()").unwrap(), 3);
             script.run("m:SetZoom(4) m:SetZoom(3)").unwrap();
         }
