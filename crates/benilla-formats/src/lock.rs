@@ -27,13 +27,16 @@ pub const LOCK_KEY_ITEM: u32 = 1;
 /// A skill slot; `LockSlot::index` is the `LockType.dbc` index the opening spell's
 /// `EffectMiscValue` must match, `LockSlot::skill` the skill value it needs.
 pub const LOCK_KEY_SKILL: u32 = 2;
+/// A spell slot; `LockSlot::index` is the spell that opens it, cast whether or not we know it
+/// (`0x70f160`). In 3.3.5a: the Seaforium charges' Disarm and a lever's Opening.
+pub const LOCK_KEY_SPELL: u32 = 3;
 
 /// One requirement slot; an all-zero slot is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LockSlot {
-    /// `LOCK_KEY_NONE`, `LOCK_KEY_ITEM` or `LOCK_KEY_SKILL`.
+    /// `LOCK_KEY_NONE`, `LOCK_KEY_ITEM`, `LOCK_KEY_SKILL` or `LOCK_KEY_SPELL`.
     pub key_type: u32,
-    /// Key item entry (item) or `LockType` index (skill); 0 when empty.
+    /// Key item entry (item), `LockType` index (skill) or spell id (spell); 0 when empty.
     pub index: u32,
     /// The skill value a skill slot needs. 0 is not free: the reference substitutes
     /// `GAMEOBJECT_LEVEL * 5`.

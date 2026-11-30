@@ -1600,14 +1600,25 @@ pub(crate) fn resolve_go_action(
             } else {
                 KeyFact::Unknown
             };
-            let lock_types = inputs.lock_types.as_deref();
+            let slot0_name = if slot0.key_type == benilla_formats::LOCK_KEY_SPELL {
+                inputs
+                    .spells
+                    .as_deref()
+                    .and_then(|s| s.catalog.get(slot0.index))
+                    .map(|s| s.name.as_str())
+            } else {
+                inputs
+                    .lock_types
+                    .as_deref()
+                    .and_then(|lt| lt.0.name(slot0.index))
+            };
             return GoAction::Refuse(route_lock_refusal(
                 &slot0,
                 matched.is_some(),
                 facts.flag_locked,
                 go.map_or(-1, |(s, _)| s.0.gameobject_type_id()),
                 facts.level,
-                lock_types.and_then(|lt| lt.0.name(slot0.index)),
+                slot0_name,
                 key,
             ));
         }
@@ -1647,9 +1658,10 @@ pub(crate) fn resolve_go_action(
 }
 
 /// The client-local toast for an unopenable lock: `GO_FLAG_LOCKED` takes the strategy default
-/// first; otherwise Lock.dbc slot 0 picks `0xde` (key item), `0xdf` (skill unknown), `0xe0` (under
-/// rank: `Skill[0]`, else GO level × 5) or `0xda`. `"UNKNOWN"` is the reference's missing-LockType
-/// fallback. The chest-in-use check (`0xd9`) is not built; `GO_FLAG_IN_USE` already fails the
+/// first; otherwise Lock.dbc slot 0 picks `0xde` (key item), `0xdf` (skill unknown, or a spell
+/// slot by its spell's name, `0x7116c0`), `0xe0` (under rank: `Skill[0]`, else GO level × 5) or
+/// `0xda`. `slot0_name` is the slot's LockType name, or its spell's for a spell slot; `"UNKNOWN"`
+/// is the reference's missing-LockType fallback, and a spell with no record shows nothing. The chest-in-use check (`0xd9`) is not built; `GO_FLAG_IN_USE` already fails the
 /// highlightable gate.
 fn route_lock_refusal(
     slot0: &benilla_formats::LockSlot,
@@ -1657,7 +1669,7 @@ fn route_lock_refusal(
     flag_locked: bool,
     go_type: i32,
     go_level: u32,
-    lock_type_name: Option<&str>,
+    slot0_name: Option<&str>,
     key: KeyFact,
 ) -> Option<crate::ui_action::UiError> {
     use crate::ui_action::{FillArg, UiError};
@@ -1674,7 +1686,7 @@ fn route_lock_refusal(
             KeyFact::Named(name) => Some(UiError::s("ERR_USE_LOCKED_WITH_ITEM_S", name)),
         },
         benilla_formats::LOCK_KEY_SKILL => {
-            let name = lock_type_name.unwrap_or("UNKNOWN").to_string();
+            let name = slot0_name.unwrap_or("UNKNOWN").to_string();
             if opener_known {
                 let required = super::lock::required_skill(slot0, go_level).max(0) as u32;
                 // String-then-Integer, the template's own order.
@@ -1685,6 +1697,9 @@ fn route_lock_refusal(
             } else {
                 Some(UiError::s("ERR_USE_LOCKED_WITH_SPELL_S", name))
             }
+        }
+        benilla_formats::LOCK_KEY_SPELL => {
+            slot0_name.map(|name| UiError::s("ERR_USE_LOCKED_WITH_SPELL_S", name.to_string()))
         }
         _ => Some(UiError::key("ERR_USE_CANT_OPEN")),
     }
@@ -2167,6 +2182,30 @@ mod tests {
         );
         assert!(
             route_lock_refusal(&key_slot, false, false, 0, 0, None, KeyFact::Unknown).is_none()
+        );
+        // A spell slot names its spell (`0x7116c0`); one with no record is silent.
+        let spell_slot = LockSlot {
+            key_type: benilla_formats::LOCK_KEY_SPELL,
+            index: 1843,
+            skill: 0,
+            action: 0,
+        };
+        let e = route_lock_refusal(
+            &spell_slot,
+            false,
+            false,
+            6,
+            0,
+            Some("Disarm"),
+            KeyFact::Unknown,
+        )
+        .unwrap();
+        assert_eq!(
+            (e.key, e.arg_s()),
+            ("ERR_USE_LOCKED_WITH_SPELL_S", Some("Disarm"))
+        );
+        assert!(
+            route_lock_refusal(&spell_slot, false, false, 6, 0, None, KeyFact::Unknown).is_none()
         );
         // GO_FLAG_LOCKED: the strategy default, even on a skill lock: door 0xdc, button 0xdd, else
         // 0xdb.
