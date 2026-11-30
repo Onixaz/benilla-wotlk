@@ -512,7 +512,7 @@ pub(super) fn attach_entity_visuals(
                                 unit: mount_body.map_or(entity, |mb| mb.host),
                                 model: entity,
                                 spec,
-                                corpse: false,
+                                corpse_box: None,
                             },
                         );
                     }
@@ -541,7 +541,7 @@ pub(super) fn attach_entity_visuals(
                                 unit: entity,
                                 model: entity,
                                 spec,
-                                corpse: true,
+                                corpse_box: Some(d.bbox_local),
                             },
                         )
                     });

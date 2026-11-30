@@ -178,6 +178,9 @@ pub(crate) struct DisplayModel {
     /// The collision-box centre in Bevy model space, a GameObject's room-link anchor
     /// (`0x7438e0`); zero without bounds.
     pub(super) link_center_local: Vec3,
+    /// The header bounding box in Bevy model space before scale, `[min, max]`: the box a corpse
+    /// gathers its ground faces under (`0x7066b0`).
+    pub(super) bbox_local: [Vec3; 2],
     /// MD20 `GlobalModelFlags & 3`: `1` pitches to the slope, `3` pitches and rolls, anything else
     /// stays level.
     pub(super) terrain_tilt: u8,
@@ -293,6 +296,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         stand_box_z_local: 0.0,
         bake_center_local: Vec3::ZERO,
         link_center_local: Vec3::ZERO,
+        bbox_local: [Vec3::ZERO; 2],
         terrain_tilt: 0,
         sequence_tilt: std::sync::Arc::from([]),
         is_character_body: false,
@@ -348,6 +352,7 @@ pub(super) fn build_parts(
     let mut stand_box_z_local = 0.0;
     let mut bake_center_local = Vec3::ZERO;
     let mut link_center_local = Vec3::ZERO;
+    let mut bbox_local = [Vec3::ZERO; 2];
     let parts = match &dm.handle {
         ModelHandle::M2(h) => {
             let Some(model) = m2s.get(h) else {
@@ -393,6 +398,13 @@ pub(super) fn build_parts(
                 .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
             // The same Stand box the ring's footprint reads.
             stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
+            bbox_local = model.bounds.map_or([Vec3::ZERO; 2], |b| {
+                let (a, c) = (
+                    benilla_assets::coords::wow_to_bevy(b.bbox_min),
+                    benilla_assets::coords::wow_to_bevy(b.bbox_max),
+                );
+                [a.min(c), a.max(c)]
+            });
             bake_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
                 benilla_assets::coords::wow_to_bevy([
                     (b.bbox_min[0] + b.bbox_max[0]) * 0.5,
@@ -549,6 +561,7 @@ pub(super) fn build_parts(
     dm.stand_box_z_local = stand_box_z_local;
     dm.bake_center_local = bake_center_local;
     dm.link_center_local = link_center_local;
+    dm.bbox_local = bbox_local;
     dm.terrain_tilt = terrain_tilt;
     dm.sequence_tilt = sequence_tilt;
 }

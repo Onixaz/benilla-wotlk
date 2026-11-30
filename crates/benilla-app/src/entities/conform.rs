@@ -7,7 +7,10 @@
 
 use std::sync::Arc;
 
-use avian3d::prelude::SpatialQuery;
+use avian3d::parry::bounding_volume::Aabb as ParryAabb;
+use avian3d::prelude::{
+    Collider, ColliderAabb, CollisionLayers, Position, Rotation, SpatialQuery, SpatialQueryFilter,
+};
 use benilla_assets::ModelAnimations;
 use bevy::animation::transition::AnimationTransitions;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
@@ -47,8 +50,9 @@ pub(super) struct ConformNode {
     /// The entity whose animation player drives the model: the unit, or the mount child.
     pub(super) model: Entity,
     pub(super) spec: ConformSpec,
-    /// A corpse object: its ground normal is sampled once and held (`0x7066b0`), not smoothed.
-    pub(super) corpse: bool,
+    /// A corpse object's header box (Bevy model space before scale, `[min, max]`): its ground
+    /// normal is gathered once under that box and held (`0x7066b0`), not smoothed.
+    pub(super) corpse_box: Option<[Vec3; 2]>,
 }
 
 /// Spawn a conform node under `parent` for a model that can tilt, and return it.
@@ -172,10 +176,81 @@ fn tilt_rotation(mode: u8, blend: f32, n_local: Vec3) -> Quat {
     base.slerp(conform_rotation(3, n_local), blend.min(1.0))
 }
 
+/// Write a node's rotation only when it moves: a written `Transform` re-propagates the node and
+/// refreshes its rig, and every humanoid carries a node that stays level until it dies.
+fn set_rotation(tf: &mut Mut<Transform>, rotation: Quat) {
+    if tf.rotation != rotation {
+        tf.rotation = rotation;
+    }
+}
+
+/// A corpse's held up-vector (`0x7066b0`): the mean of the up-facing ground faces under its
+/// model's header box, scaled and placed on the corpse with its floor lowered by half its height,
+/// else level. `None` while no ground collider reaches the box yet.
+#[allow(clippy::type_complexity)] // the ground query `conform_units` holds
+fn corpse_ground_normal(
+    spatial: &SpatialQuery,
+    ground: &Query<
+        (&Collider, &Position, &Rotation, Option<&CollisionLayers>),
+        With<benilla_world::collision::WalkGround>,
+    >,
+    filter: &SpatialQueryFilter,
+    corpse: &Transform,
+    [lo, hi]: [Vec3; 2],
+) -> Option<Vec3> {
+    let scale = corpse.scale.y;
+    let (mut min, max) = (
+        corpse.translation + lo * scale,
+        corpse.translation + hi * scale,
+    );
+    min.y -= (max.y - min.y) * 0.5;
+    let (mut sum, mut count, mut reached) = (Vec3::ZERO, 0u32, false);
+    for entity in spatial.aabb_intersections_with_aabb(ColliderAabb { min, max }) {
+        let Ok((collider, pos, rot, layers)) = ground.get(entity) else {
+            continue;
+        };
+        if !filter.test(entity, layers.copied().unwrap_or_default()) {
+            continue;
+        }
+        let Some(trimesh) = collider.shape_scaled().as_trimesh() else {
+            continue;
+        };
+        reached = true;
+        let inv = rot.0.inverse();
+        let (mut a, mut b) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for i in 0..8 {
+            let corner = Vec3::new(
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 2 == 0 { min.y } else { max.y },
+                if i & 4 == 0 { min.z } else { max.z },
+            );
+            let local = inv * (corner - pos.0);
+            (a, b) = (a.min(local), b.max(local));
+        }
+        for tri in trimesh.bvh().intersect_aabb(&ParryAabb::new(a, b)) {
+            let Some(n) = trimesh.triangle(tri).normal().map(|n| rot.0 * n) else {
+                continue;
+            };
+            if n.y > 0.0 {
+                sum += n;
+                count += 1;
+            }
+        }
+    }
+    reached.then(|| {
+        if count > 0 {
+            sum / count as f32
+        } else {
+            Vec3::Y
+        }
+    })
+}
+
 /// Conform every tilting model to the ground under its unit: one face normal per unit from a
 /// down-ray against the body's ground (the reference averages its walkable contact normals,
 /// the movement block's `+0x24`; the two agree on a uniform slope), smoothed on the up-vector. A
-/// corpse object samples once and holds it, unsmoothed (`0x7066b0`/`0x7068d0`).
+/// corpse object gathers the faces under its box once and holds their mean, unsmoothed
+/// (`0x7066b0`/`0x7068d0`).
 ///
 /// Deviation: the reference updates every unit every frame; here a unit is tracked only while its
 /// model tilts (a flagged header, or a tilting sequence's blend above zero), and a parked rig
@@ -183,15 +258,19 @@ fn tilt_rotation(mode: u8, blend: f32, n_local: Vec3) -> Quat {
 /// unit on screen. Nothing shows: an untilted unit's vector is never read, and a first-sight seed
 /// at the slope seats a mount-up or a death at once, as the reference's settled vector would.
 ///
-/// Deviation: the reference blends the two bases' matrices linearly; this slerps their rotations,
-/// which keeps the body's length mid-blend (a 30° ease shrinks the reference's by 3.4% at worst).
-/// The corpse's normal is one down-ray's face, not the average of the up-facing faces under its
-/// box; they agree on one slope and differ only on a corpse astride a crease.
+/// Deviation: the reference blends the two bases' matrices linearly, which shrinks the body
+/// across the tilt by `cos(θ/2)` mid-blend (3.4% on a 30° slope, 13% at the 69° walkable limit)
+/// for the half-second Death eases in; this slerps their rotations, a rigid turn, as a `Transform`
+/// can hold. The corpse's gathered mean is normalized where the reference's is not, which would
+/// shorten a body astride a crease.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn conform_units(
     time: Res<Time>,
     spatial: SpatialQuery,
-    ground: Query<(), With<benilla_world::collision::WalkGround>>,
+    ground: Query<
+        (&Collider, &Position, &Rotation, Option<&CollisionLayers>),
+        With<benilla_world::collision::WalkGround>,
+    >,
     units: Query<
         (
             &Transform,
@@ -232,40 +311,44 @@ pub(super) fn conform_units(
         if in_swim_matrix(flags, unit_tf.rotation) {
             seen.insert(node.unit);
             ups.entry(node.unit).or_insert(Vec3::Y);
-            node_tf.rotation = Quat::IDENTITY;
+            set_rotation(&mut node_tf, Quat::IDENTITY);
             continue;
         }
         let blend = node_blend(&node.spec, clocks.get(node.model).ok());
         // Nothing to tilt: an unflagged header with no sequence blend stays level, untracked.
         if !matches!(node.spec.mode, 1 | 3) && blend <= 0.0 {
-            node_tf.rotation = Quat::IDENTITY;
+            set_rotation(&mut node_tf, Quat::IDENTITY);
             continue;
         }
-        let probe = |spatial: &SpatialQuery| {
-            let origin = unit_tf.translation + Vec3::Y * TILT_PROBE_UP;
-            spatial
-                .cast_ray_predicate(
-                    origin,
-                    Dir3::NEG_Y,
-                    TILT_PROBE_UP + TILT_PROBE_DOWN,
-                    true,
-                    &filter,
-                    &|e| ground.contains(e),
-                )
-                .map(|hit| hit.normal)
-        };
-        if node.corpse {
-            // Sampled once, an up-facing face only, else the level default (`0x7066b0`).
+        if let Some(bbox) = node.corpse_box {
+            // Gathered once and held (`0x7066b0`); retried only while no ground has streamed in
+            // under the box, which the reference's world never shows it.
             seen.insert(node.unit);
-            ups.entry(node.unit)
-                .or_insert_with(|| probe(&spatial).filter(|n| n.y > 0.0).unwrap_or(Vec3::Y));
+            if !ups.contains_key(&node.unit) {
+                if let Some(n) = corpse_ground_normal(&spatial, &ground, &filter, unit_tf, bbox) {
+                    ups.insert(node.unit, n);
+                }
+            }
         } else if seen.insert(node.unit) {
             // Sample and smooth once per unit per frame: a unit can host two tilting visuals (a
             // flagged body over a mount), and stepping twice would square the decay.
             // A unit on a flying spline eases level here: its flying pitch and bank are on the unit
             // transform, from `sample_splines`, whatever the model flags. The probe misses in the
             // air, so `tilt_target` yields world-up.
-            let target = tilt_target(probe(&spatial));
+            let target = {
+                let origin = unit_tf.translation + Vec3::Y * TILT_PROBE_UP;
+                let sampled = spatial
+                    .cast_ray_predicate(
+                        origin,
+                        Dir3::NEG_Y,
+                        TILT_PROBE_UP + TILT_PROBE_DOWN,
+                        true,
+                        &filter,
+                        &|e| ground.contains(e),
+                    )
+                    .map(|hit| hit.normal);
+                tilt_target(sampled)
+            };
             let s = ups
                 .entry(node.unit)
                 .or_insert_with(|| target.unwrap_or(Vec3::Y));
@@ -277,7 +360,7 @@ pub(super) fn conform_units(
             continue;
         };
         let n_local = unit_tf.rotation.inverse() * s;
-        node_tf.rotation = tilt_rotation(node.spec.mode, blend, n_local);
+        set_rotation(&mut node_tf, tilt_rotation(node.spec.mode, blend, n_local));
         count += 1;
         let pitch = n_local.z.atan2(n_local.y);
         if max_pitch.is_none_or(|(_, p)| pitch.abs() > p.abs()) {
@@ -486,6 +569,91 @@ mod tests {
         assert!((blend - 0.5).abs() < 1e-6, "{blend}");
     }
 
+    /// A corpse box on a ridge: the mean of the up-facing faces under it (`0x7066b0`), a ceiling
+    /// face in the box skipped; one slope alone gives its own normal; no ground in reach, nothing.
+    #[test]
+    fn a_corpse_averages_the_up_facing_faces_under_its_box() {
+        use avian3d::prelude::{PhysicsPlugins, RigidBody};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(bevy::app::PostUpdate),
+        ));
+        app.init_asset::<Mesh>();
+        // A ridge along Z at x = 0, rising 1 yd over 2 each side, and a ceiling wound downward.
+        let verts = vec![
+            Vec3::new(-2.0, 0.0, -2.0),
+            Vec3::new(0.0, 1.0, -2.0),
+            Vec3::new(0.0, 1.0, 2.0),
+            Vec3::new(-2.0, 0.0, 2.0),
+            Vec3::new(0.0, 1.0, -2.0),
+            Vec3::new(2.0, 0.0, -2.0),
+            Vec3::new(2.0, 0.0, 2.0),
+            Vec3::new(0.0, 1.0, 2.0),
+            Vec3::new(-2.0, 2.0, -2.0),
+            Vec3::new(2.0, 2.0, -2.0),
+            Vec3::new(2.0, 2.0, 2.0),
+            Vec3::new(-2.0, 2.0, 2.0),
+        ];
+        let tris = vec![
+            [0u32, 2, 1],
+            [0, 3, 2],
+            [4, 6, 5],
+            [4, 7, 6],
+            [8, 9, 10],
+            [8, 10, 11],
+        ];
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::trimesh(verts, tris),
+            Transform::default(),
+            benilla_world::collision::WalkGround,
+        ));
+        app.finish();
+        app.cleanup();
+        app.update();
+        let mut gather = |at: Vec3, bbox: [Vec3; 2]| {
+            app.world_mut()
+                .run_system_once(
+                    move |spatial: SpatialQuery,
+                          ground: Query<
+                        (&Collider, &Position, &Rotation, Option<&CollisionLayers>),
+                        With<benilla_world::collision::WalkGround>,
+                    >| {
+                        let filter = benilla_world::collision::WorldCollision::body_filter();
+                        corpse_ground_normal(
+                            &spatial,
+                            &ground,
+                            &filter,
+                            &Transform::from_translation(at),
+                            bbox,
+                        )
+                    },
+                )
+                .unwrap()
+        };
+        let body = [Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.6, 0.5)];
+        // Astride the ridge: both slopes' faces, an unnormalized mean straight up.
+        let ridge = gather(Vec3::new(0.0, 1.0, 0.0), body).expect("ground in the box");
+        assert!(
+            (ridge - Vec3::new(0.0, 2.0 / 5f32.sqrt(), 0.0)).length() < 1e-4,
+            "{ridge}"
+        );
+        // On the left slope alone: its face's normal.
+        let thin = [Vec3::new(-0.2, 0.0, -0.2), Vec3::new(0.2, 0.6, 0.2)];
+        let left = gather(Vec3::new(-1.0, 0.5, 0.0), thin).expect("ground in the box");
+        assert!(
+            (left - Vec3::new(-1.0, 2.0, 0.0).normalize()).length() < 1e-4,
+            "{left}"
+        );
+        // No collider reaches the box: nothing yet.
+        assert_eq!(gather(Vec3::new(50.0, 0.0, 50.0), body), None);
+    }
+
     /// One `conform_units` pass over a unit pitched 0.5 rad, in a world with no ground.
     fn node_rotation(unit: impl Bundle) -> Quat {
         use bevy::ecs::system::RunSystemOnce;
@@ -503,7 +671,7 @@ mod tests {
                         mode: 1,
                         sequences: Arc::from([]),
                     },
-                    corpse: false,
+                    corpse_box: None,
                 },
                 Transform::default(),
             ))

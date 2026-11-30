@@ -250,7 +250,7 @@ pub(crate) fn ground_frame(
             unit,
             model: unit,
             spec,
-            corpse: false,
+            corpse_box: None,
         },
     )
 }
