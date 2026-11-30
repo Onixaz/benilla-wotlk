@@ -1643,6 +1643,11 @@ pub trait LiveState {
         None
     }
 
+    /// The game's facts the calendar reads at each borrow.
+    fn calendar_facts(&self) -> Option<super::CalendarFacts> {
+        None
+    }
+
     /// The tabard save latch (`0xc9eacc`).
     fn tabard_save_pending(&self) -> bool {
         false

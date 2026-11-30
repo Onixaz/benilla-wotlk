@@ -65,7 +65,7 @@ fn on_complaint_result(In(ev): In<SessionEvent>, world: &mut World) {
         }
     }
     if r.reason == 12 {
-        world.write_message(crate::ui_calendar::CalendarComplaintAdded);
+        crate::ui_calendar::complaint_added(world);
     } else {
         complaint_added_line(world, false);
     }

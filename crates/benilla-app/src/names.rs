@@ -561,6 +561,8 @@ pub(crate) mod net {
             ui.world(move |world| crate::ui_party::net::name_landed(world, guid, true));
             // The friend list's callbacks on the record (`0x6b6760`, `0x6b68b0`, `0x6b69d0`).
             ui.world(move |world| crate::ui_social::net::name_landed(world, guid, true));
+            // The calendar's callbacks on the record (`0x5b78d0`, `0x5f1b10`).
+            ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
             // The chat module's callbacks on the record (`0x503c80`, `0x503fb0`, `0x6cb990`, `0x4ffe30`).
             ui.world(move |world| crate::ui_chat::name_landed(world, super::NameKey::Player(guid)));
             // The combat log's callbacks on the record (`0x74fe90`), last by module, not in the record's registration order (#1487).
@@ -591,6 +593,7 @@ pub(crate) mod net {
                 ui.world(move |world| crate::ui_achievement::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_party::net::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_social::net::name_landed(world, guid, named));
+                ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
                 ui.world(move |world| {
                     crate::ui_chat::name_landed(world, super::NameKey::Player(guid));
                 });

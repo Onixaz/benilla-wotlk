@@ -218,6 +218,11 @@ pub(crate) enum Signal {
     /// The calendar error (`0x5b9960`): the key's text, filled with the argument, is
     /// `CALENDAR_UPDATE_ERROR`'s.
     Error(&'static str, Option<ErrorArg>),
+    /// A send at its step, in order with the events around it.
+    Send(CalendarRequest),
+    /// The packet group's pending clear (`0x5c404a`), after the arm's events: the flag written,
+    /// then `CALENDAR_ACTION_PENDING(false)`.
+    ClearPending,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,7 +304,6 @@ pub struct CalendarModel {
     pub(crate) complaints_enabled: bool,
     /// The players complained about this session (`0x6b3700`).
     pub(crate) complained: HashSet<u64>,
-    pub(crate) requests: Vec<CalendarRequest>,
     pub(crate) signals: Vec<Signal>,
 }
 
@@ -347,7 +351,6 @@ impl Default for CalendarModel {
             raid_members: HashSet::new(),
             complaints_enabled: false,
             complained: HashSet::new(),
-            requests: Vec::new(),
             signals: Vec::new(),
         }
     }
@@ -442,6 +445,17 @@ impl CalendarModel {
         self.region = region;
     }
 
+    /// The game's facts, read at the borrow; the lists change no day list here, as the ignore
+    /// list's own steps rebuild them.
+    pub(crate) fn apply_facts(&mut self, f: super::CalendarFacts) {
+        self.player = f.player;
+        self.ignored = f.ignored;
+        self.friends = f.friends;
+        self.complaints_enabled = f.complaints_enabled;
+        self.complained = f.complained;
+        self.raid_members = f.raid_members;
+    }
+
     /// The ignore and friend lists already stand as given.
     pub(crate) fn social_is(&self, ignored: &HashSet<u64>, friends: &HashSet<u64>) -> bool {
         self.ignored == *ignored && self.friends == *friends
@@ -474,8 +488,9 @@ impl CalendarModel {
         match self.names.get(&guid) {
             Some(n) => n.name.clone(),
             None => {
-                if guid != 0 {
-                    self.wanted_names.insert(guid);
+                // The name record with the list callback (`0x5b78d0`): a miss asks in the call.
+                if guid != 0 && self.wanted_names.insert(guid) {
+                    self.send(CalendarRequest::AskName(guid));
                 }
                 String::new()
             }
@@ -544,7 +559,7 @@ impl CalendarModel {
     }
 
     fn send(&mut self, request: CalendarRequest) {
-        self.requests.push(request);
+        self.signals.push(Signal::Send(request));
     }
 
     // ── World entry and the clock ───────────────────────────────────────────────────────────
@@ -1562,9 +1577,10 @@ impl CalendarModel {
             }
             W::ClearPendingAction => {}
         }
+        // The group's clear runs after the arm returns, so its events read the flag as before
+        // the packet (`0x5c3fe0`).
         if clear {
-            self.action_pending = false;
-            self.signal("CALENDAR_ACTION_PENDING", vec![ScriptValue::Bool(false)]);
+            self.signals.push(Signal::ClearPending);
         }
     }
 
@@ -1656,8 +1672,10 @@ impl CalendarModel {
             e.schedule_alarm();
             let creator = e.creator;
             self.insert_event(e, Self::table_of(row.flags));
+            // The creator's name record, no callback (`0x5c30af`): a miss asks, at the row.
             if creator != 0 && !self.names.contains_key(&creator) {
                 self.prefetch_names.insert(creator);
+                self.send(CalendarRequest::AskName(creator));
             }
         }
         let ignored = &self.ignored;

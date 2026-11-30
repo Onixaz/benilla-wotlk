@@ -2671,6 +2671,10 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         if index == benilla_protocol::field::FIELD_PLAYER_GUILDID {
             if old != new {
                 sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
+                // The active player's calendar guild change, which only this watch asks for (`0x6e1bd5`, `0x6df7f1`).
+                let in_guild = new != 0;
+                sc.ui
+                    .world(move |w| crate::ui_calendar::guild_changed(w, in_guild));
                 // The active player's guild-recruitment cascade (`0x6e1beb`).
                 sc.ui.world(crate::ui_chat::update_guild_status_step);
                 // The merchant's refresh with a vendor set (`0x6e1c09`), ahead of the tabs' clear.

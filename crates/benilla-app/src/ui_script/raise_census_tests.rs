@@ -44,7 +44,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_arena_team.rs", "drain_arena_teams"),
     ("ui_aura.rs", "drain_aura_cancels"),
     ("ui_battlefield.rs", "drain_battlefield"),
-    ("ui_calendar.rs", "feed_calendar"),
     ("ui_companion.rs", "drain_companions"),
     ("ui_companion.rs", "feed_companion_booth"),
     ("ui_duel.rs", "drain_duel"),

@@ -416,6 +416,21 @@ pub enum CalendarRequest {
     },
     /// The mail info's received-mail notice, with 0 (`0x5c0c8f`): a removal mailed its notice.
     ReceivedMail,
+    /// A name the calendar reads asked for, with the list callback (`0x5b78d0`).
+    AskName(u64),
+}
+
+/// The game's facts the calendar reads at each borrow: the player's (`0x5bbe50`, `0x5bc030`,
+/// `0x5bc240`), the ignore and friend lists (`0x6b52e0`, `0x6b3920`), the complaint status and
+/// ring (`0x5bc9ff`, `0x6b3700`), and the raid roster (`0x549670`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalendarFacts {
+    pub player: Option<CalendarPlayerView>,
+    pub ignored: HashSet<u64>,
+    pub friends: HashSet<u64>,
+    pub complaints_enabled: bool,
+    pub complained: HashSet<u64>,
+    pub raid_members: HashSet<u64>,
 }
 
 /// The guild's event-edit right (`0x5cbca0`): the rank's right bit 20.
@@ -440,6 +455,10 @@ pub(crate) fn with_calendar<R>(
     model: &mut Model,
     f: impl FnOnce(&mut CalendarModel, &Ctx) -> R,
 ) -> R {
+    // The facts the calendar reads off the game, live at the borrow.
+    if let Some(Some(facts)) = super::read_live(|l| l.calendar_facts()) {
+        model.calendar.apply_facts(facts);
+    }
     let filters = filters(model);
     let Model {
         calendar,
@@ -492,6 +511,18 @@ pub(crate) fn fire_signals(lua: &mlua::Lua) {
                     lua,
                     "CALENDAR_UPDATE_ERROR",
                     vec![ScriptValue::Str(text)],
+                );
+            }
+            // Each send inside the call or the handler's step, in order with the events.
+            Signal::Send(request) => {
+                super::calls::make(lua, super::ScriptCall::Calendar(request));
+            }
+            Signal::ClearPending => {
+                crate::script::model_mut_of(lua).calendar.action_pending = false;
+                super::tick::fire_event_into(
+                    lua,
+                    "CALENDAR_ACTION_PENDING",
+                    vec![ScriptValue::Bool(false)],
                 );
             }
         }
@@ -685,9 +716,12 @@ impl super::UiScript {
         self.calendar_run(|c, _| c.invalidate_player(guid));
     }
 
-    /// Drain the calendar's queued requests, in call order.
+    /// The calendar's sends made with no view lent to apply them, in call order.
     pub fn take_calendar_requests(&mut self) -> Vec<CalendarRequest> {
-        drain_field!(self, calendar.requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Calendar(request) => Some(request.clone()),
+            _ => None,
+        })
     }
 
     /// Take the calendar out of this VM, for the one a `ReloadUI` builds.

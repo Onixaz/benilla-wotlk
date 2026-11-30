@@ -1128,6 +1128,8 @@ mod instance_tests;
 mod static_popup_tests;
 
 #[cfg(test)]
+mod calendar_characterization_tests;
+#[cfg(test)]
 mod npc_characterization_tests;
 #[cfg(test)]
 mod social_characterization_tests;

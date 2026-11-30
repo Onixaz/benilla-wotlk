@@ -1159,6 +1159,30 @@ impl LiveState for LiveView<'_, '_> {
         self.social.complaint_status()
     }
 
+    fn calendar_facts(&self) -> Option<benilla_ui::script::CalendarFacts> {
+        let player = self
+            .self_guid
+            .as_deref()
+            .and_then(|g| g.0)
+            .and_then(|guid| {
+                let store = self.stores.get(*self.index.as_ref()?.0.get(&guid)?).ok()?;
+                Some(crate::ui_calendar::player_view(
+                    store,
+                    guid,
+                    self.factions.as_deref(),
+                ))
+            });
+        let social = self.social.state();
+        Some(benilla_ui::script::CalendarFacts {
+            player,
+            ignored: social.map(|s| s.ignored_set()).unwrap_or_default(),
+            friends: social.map(|s| s.friend_set()).unwrap_or_default(),
+            complaints_enabled: social.is_some_and(|s| s.complaint_status() != 0),
+            complained: social.map(|s| s.complained_set()).unwrap_or_default(),
+            raid_members: self.party.raid_guids(),
+        })
+    }
+
     fn who_counts(&self) -> Option<(u32, u32)> {
         self.social.who_counts()
     }

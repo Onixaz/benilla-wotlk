@@ -36,6 +36,16 @@ pub(crate) struct PartyLive<'w, 's> {
 }
 
 impl PartyLive<'_, '_> {
+    /// The raid's member guids, the calendar invite list's "party" sort key; empty out of a raid.
+    pub(crate) fn raid_guids(&self) -> std::collections::HashSet<u64> {
+        match self.group.as_deref() {
+            Some(g) if g.in_group && g.group_type == super::GROUPTYPE_RAID => {
+                g.members.iter().map(|m| m.guid).collect()
+            }
+            _ => std::collections::HashSet::new(),
+        }
+    }
+
     fn store(&self, guid: u64) -> Option<&ObjectStore> {
         let &entity = self.index.as_ref()?.0.get(&guid)?;
         self.stores.get(entity).ok()
