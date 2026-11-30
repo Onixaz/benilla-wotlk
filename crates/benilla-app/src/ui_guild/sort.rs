@@ -1,9 +1,11 @@
-//! The guild roster's display order: sorted, never filtered. With show-offline off, offline members
-//! sink below online ones, so `GetNumGuildMembers`' online count addresses the leading rows.
+//! The guild roster's order (`0x5ca490`): sorted, never filtered. With the show-offline word off,
+//! offline members sink below online ones, so `GetNumGuildMembers`' online count addresses the
+//! leading rows. 12340 sorts its roster in place at three steps only: a parsed roster (`0x5cc954`),
+//! a moved show-offline word (`0x5ca89a`) and a sort verb (`0x5ca8b0`).
 
 use std::cmp::Ordering;
 
-use benilla_ui::script::GuildMemberInfo;
+use benilla_protocol::messages::GuildRosterMember;
 
 /// A `SortGuildRoster` column, in the reference's key order: `rank` 0, `level` 1, `name` 2, `zone`
 /// 3, `class` 4, `group` 5, `online` 6, `note` 7. The chain starts as `key[i] = i`.
@@ -34,19 +36,12 @@ const SORT_FIELDS: [SortField; 8] = [
 ];
 
 impl SortField {
-    /// The column a `SortGuildRoster` string names, case-insensitively; anything else sorts by
-    /// `name`, the preloaded key.
-    pub(super) fn parse(field: &str) -> SortField {
-        match field {
-            f if f.eq_ignore_ascii_case("rank") => SortField::Rank,
-            f if f.eq_ignore_ascii_case("level") => SortField::Level,
-            f if f.eq_ignore_ascii_case("zone") => SortField::Zone,
-            f if f.eq_ignore_ascii_case("class") => SortField::Class,
-            f if f.eq_ignore_ascii_case("group") => SortField::Group,
-            f if f.eq_ignore_ascii_case("online") => SortField::Online,
-            f if f.eq_ignore_ascii_case("note") => SortField::Note,
-            _ => SortField::Name,
-        }
+    /// The column `SortGuildRoster` passes (`0x5cb000`): its index on the chain.
+    pub(super) fn from_column(column: u8) -> SortField {
+        SORT_FIELDS
+            .get(usize::from(column))
+            .copied()
+            .unwrap_or(SortField::Name)
     }
 
     /// Order two rows by this column alone; `Equal` is the reference arm's jump to the loop tail.
@@ -54,24 +49,27 @@ impl SortField {
         match self {
             // Reversed: the higher rank id sorts first, so the guild master sorts last; every other
             // numeric column is plain a-vs-b.
-            SortField::Rank => b.info.rank_index.cmp(&a.info.rank_index),
-            SortField::Level => a.info.level.cmp(&b.info.level),
-            SortField::Name => icmp(&a.info.name, &b.info.name),
+            SortField::Rank => b.member.rank_id.cmp(&a.member.rank_id),
+            SortField::Level => a.member.level.cmp(&b.member.level),
+            SortField::Name => icmp(&a.member.name, &b.member.name),
             // By the localized DBC name, not the id; an id the DBC does not resolve ties with
             // another miss and sorts after a hit.
-            SortField::Zone => misses_last(&a.info.zone, &b.info.zone),
-            SortField::Class => misses_last(&a.info.class, &b.info.class),
+            SortField::Zone => misses_last(&a.zone, &b.zone),
+            SortField::Class => misses_last(&a.class, &b.class),
             SortField::Group => Ordering::Equal,
-            SortField::Online => match (a.info.online, b.info.online) {
+            SortField::Online => match (a.member.is_online(), b.member.is_online()) {
                 (true, true) => Ordering::Equal,
                 (true, false) => Ordering::Less,
                 (false, true) => Ordering::Greater,
                 // Both offline: the more recently seen first, on the raw days float. Deviation: an
                 // exact tie is `Equal` where the reference answers ±1, and a NaN has a place
                 // (`total_cmp`), because Rust's sort requires a total order.
-                (false, false) => a.last_online_days.total_cmp(&b.last_online_days),
+                (false, false) => a
+                    .member
+                    .last_online_days
+                    .total_cmp(&b.member.last_online_days),
             },
-            SortField::Note => icmp(&a.info.note, &b.info.note),
+            SortField::Note => icmp(&a.member.public_note, &b.member.public_note),
         }
     }
 }
@@ -132,7 +130,7 @@ impl SortStack {
     /// first deciding key wins, in its own direction, not slot 0's.
     fn compare(&self, a: &RosterRow, b: &RosterRow, show_offline: bool) -> Ordering {
         if !show_offline {
-            match (a.info.online, b.info.online) {
+            match (a.member.is_online(), b.member.is_online()) {
                 (true, false) => return Ordering::Less,
                 (false, true) => return Ordering::Greater,
                 _ => {}
@@ -147,36 +145,50 @@ impl SortStack {
         Ordering::Equal
     }
 
-    /// Put `rows` in display order; unstable, like the reference's MSVC CRT `qsort`.
-    pub(super) fn order(&self, rows: &mut [RosterRow], show_offline: bool) {
+    /// Sort the roster in place, unstable like the reference's MSVC CRT `qsort`; each member's zone
+    /// and class name resolved once for the comparator's DBC reads.
+    pub(super) fn order(
+        &self,
+        members: &mut Vec<GuildRosterMember>,
+        show_offline: bool,
+        zone_of: impl Fn(u32) -> String,
+        class_of: impl Fn(u8) -> String,
+    ) {
+        let mut rows: Vec<RosterRow> = members
+            .drain(..)
+            .map(|member| RosterRow {
+                zone: zone_of(member.zone),
+                class: class_of(member.class),
+                member,
+            })
+            .collect();
         rows.sort_unstable_by(|a, b| self.compare(a, b, show_offline));
+        members.extend(rows.into_iter().map(|r| r.member));
     }
 }
 
-/// One roster row: the resolved [`GuildMemberInfo`] the VM gets, plus the guid the selection keys
-/// on and the raw days-since-logout the online column's tie-break compares.
+/// One roster member with the zone and class names the comparator reads, `""` without a DBC row.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct RosterRow {
-    pub(crate) guid: u64,
-    pub(crate) last_online_days: f32,
-    pub(crate) info: GuildMemberInfo,
+pub(super) struct RosterRow {
+    member: GuildRosterMember,
+    zone: String,
+    class: String,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn row(name: &str, online: bool, level: u32, rank_index: u32) -> RosterRow {
+    fn row(name: &str, online: bool, level: u8, rank_id: u32) -> RosterRow {
         RosterRow {
-            guid: 0,
-            last_online_days: 0.0,
-            info: GuildMemberInfo {
+            member: GuildRosterMember {
                 name: name.to_string(),
-                rank_index,
+                rank_id,
                 level,
-                online,
+                presence: u8::from(online),
                 ..Default::default()
             },
+            ..Default::default()
         }
     }
 
@@ -223,21 +235,18 @@ mod tests {
     }
 
     #[test]
-    fn the_sort_field_names_are_the_references_eight() {
-        for (text, field) in [
-            ("rank", SortField::Rank),
-            ("level", SortField::Level),
-            ("name", SortField::Name),
-            ("zone", SortField::Zone),
-            ("class", SortField::Class),
-            ("group", SortField::Group),
-            ("online", SortField::Online),
-            ("note", SortField::Note),
-            ("ZONE", SortField::Zone),
-            ("nonsense", SortField::Name),
-            ("", SortField::Name),
+    fn the_columns_are_the_references_eight() {
+        for (column, field) in [
+            (0, SortField::Rank),
+            (1, SortField::Level),
+            (2, SortField::Name),
+            (3, SortField::Zone),
+            (4, SortField::Class),
+            (5, SortField::Group),
+            (6, SortField::Online),
+            (7, SortField::Note),
         ] {
-            assert_eq!(SortField::parse(text), field, "{text:?}");
+            assert_eq!(SortField::from_column(column), field, "{column}");
         }
     }
 
@@ -268,20 +277,24 @@ mod tests {
     fn show_offline_sinks_rather_than_filters() {
         let mut sort = SortStack::default();
         sort.select(SortField::Name);
-        let mut rows = vec![
+        let mut rows: Vec<GuildRosterMember> = [
             row("Alice", false, 60, 0),
             row("Bob", true, 60, 0),
             row("Carol", false, 60, 0),
             row("Dave", true, 60, 0),
-        ];
+        ]
+        .into_iter()
+        .map(|r| r.member)
+        .collect();
+        let none = |_| String::new();
 
-        sort.order(&mut rows, false);
-        let names: Vec<&str> = rows.iter().map(|r| r.info.name.as_str()).collect();
+        sort.order(&mut rows, false, none, |_| String::new());
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["Bob", "Dave", "Alice", "Carol"], "online prefix");
         assert_eq!(rows.len(), 4, "nothing is removed, ever");
 
-        sort.order(&mut rows, true);
-        let names: Vec<&str> = rows.iter().map(|r| r.info.name.as_str()).collect();
+        sort.order(&mut rows, true, none, |_| String::new());
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["Alice", "Bob", "Carol", "Dave"], "interleaved");
     }
 
@@ -289,14 +302,10 @@ mod tests {
     fn the_online_tiebreak_and_the_dbc_miss_order() {
         let mut sort = SortStack::default();
         sort.select(SortField::Online);
-        let recent = RosterRow {
-            last_online_days: 0.5,
-            ..row("Recent", false, 60, 0)
-        };
-        let ancient = RosterRow {
-            last_online_days: 90.0,
-            ..row("Ancient", false, 60, 0)
-        };
+        let mut recent = row("Recent", false, 60, 0);
+        recent.member.last_online_days = 0.5;
+        let mut ancient = row("Ancient", false, 60, 0);
+        ancient.member.last_online_days = 90.0;
         assert_eq!(sort.compare(&recent, &ancient, true), Ordering::Less);
 
         assert_eq!(misses_last("", "Ironforge"), Ordering::Greater);
@@ -314,9 +323,9 @@ mod tests {
         let mut rows = Vec::new();
         for i in 0..24usize {
             let mut r = row(&format!("P{i}"), i % 3 == 0, 60, 0);
-            r.info.zone = zones[i % 4].to_string();
-            r.info.class = classes[(i / 2) % 3].to_string();
-            r.last_online_days = days[(i / 3) % 4];
+            r.zone = zones[i % 4].to_string();
+            r.class = classes[(i / 2) % 3].to_string();
+            r.member.last_online_days = days[(i / 3) % 4];
             rows.push(r);
         }
         rows
@@ -358,14 +367,14 @@ mod tests {
         for (field, get) in [
             (
                 SortField::Zone,
-                (|r: &RosterRow| r.info.zone.clone()) as fn(&RosterRow) -> String,
+                (|r: &RosterRow| r.zone.clone()) as fn(&RosterRow) -> String,
             ),
-            (SortField::Class, |r: &RosterRow| r.info.class.clone()),
+            (SortField::Class, |r: &RosterRow| r.class.clone()),
         ] {
             let mut sort = SortStack::default();
             sort.select(field);
             let mut rows = mixed();
-            sort.order(&mut rows, true);
+            rows.sort_unstable_by(|a, b| sort.compare(a, b, true));
             let first_miss = rows.iter().position(|r| get(r).is_empty()).unwrap();
             assert!(
                 rows[first_miss..].iter().all(|r| get(r).is_empty()),
@@ -376,6 +385,6 @@ mod tests {
         let mut sort = SortStack::default();
         sort.select(SortField::Online);
         let mut rows = mixed();
-        sort.order(&mut rows, true);
+        rows.sort_unstable_by(|a, b| sort.compare(a, b, true));
     }
 }

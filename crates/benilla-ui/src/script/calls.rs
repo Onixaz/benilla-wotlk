@@ -240,6 +240,8 @@ pub enum ScriptCall {
     Social(super::SocialRequest),
     /// `FollowUnit(nameOrUnit, exactMatch)`: the follow arm inside its call (`0x5224c0`).
     Follow(super::FollowRequest),
+    /// A guild verb's send (`GuildRoster`, `GuildInvite`, `GuildControlSaveRank`, ...), inside its call.
+    Guild(super::GuildRequest),
     /// `DestroyTotem(slot)` behind a queued call, the 0-based slot (`0x5197d0`).
     DestroyTotem(u8),
     /// `UseContainerItem(bag, slot)` outside repair mode.
