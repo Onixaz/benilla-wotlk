@@ -356,20 +356,12 @@ pub(crate) fn run_new_world_load(world: &mut World) {
     }
 }
 
-/// The new world's load (`0x403b70`): on a port that owes the ack, the barber shop's close
+/// The new world's load (`0x403b70`), on a port and a login verify alike: the barber shop's close
 /// (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player
-/// leaves the UI's world, ahead of the despawns.
+/// leaves the UI's world, ahead of the despawns; only the ack waits on the port (`0x403c9c`).
 fn load_new_world(world: &mut World, ev: SessionEvent) {
-    if matches!(
-        ev,
-        SessionEvent::Worldport {
-            needs_ack: true,
-            ..
-        }
-    ) {
-        crate::ui_barber::world_left(world);
-        crate::ui_unit::destroy_active_player(world);
-    }
+    crate::ui_barber::world_left(world);
+    crate::ui_unit::destroy_active_player(world);
     crate::ui_script::live::fire_handler_events(world);
     if let Err(e) = world.run_system_cached_with(unload_world, ev) {
         error!("net: the worldport's load did not run: {e}");

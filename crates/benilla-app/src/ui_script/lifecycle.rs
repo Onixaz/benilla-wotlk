@@ -1342,6 +1342,10 @@ mod tests {
 
         // The worldport's destroy: the leave and its event, no shutdown.
         let mut world = world_at();
+        world.spawn((
+            crate::net::SelfPlayer,
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
+        ));
         crate::ui_unit::destroy_active_player(&mut world);
         assert_eq!(seen(&world), leave);
         assert!(!run_leave_world_sweep(&mut world), "once per world");

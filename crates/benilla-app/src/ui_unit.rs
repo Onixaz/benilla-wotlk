@@ -64,22 +64,26 @@ pub(crate) struct CombatTextEvent {
     pub(crate) args: Vec<ScriptValue>,
 }
 
-/// The local player's destructor on a cross-map worldport's load (`0x403ba7` -> `0x6e70a8` ->
-/// `0x6e5090`), exclusive: an active player in combat regains regen first (`0x6e50c8` ->
-/// `0x6e50d2`), then the game UI's world leave runs past its latch with its
-/// `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528c30`), then the unit's destructor idles the
-/// auto-move state with no event (`0x6e71bf` -> `0x734b50`, `0x734c06`). The player-type skip
-/// (`0x6e50ba`) never applies: the standard object manager is built with type 0 (`0x4d778c`).
+/// The local player's destructor on a new world's load (`0x403ba7` -> `0x6e70a8` -> `0x6e5090`),
+/// exclusive, run only while our player's object exists (`0x6e709e`): an active player in combat
+/// regains regen first (`0x6e50c8` -> `0x6e50d2`), then the game UI's world leave runs past its
+/// latch with its `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528c30`), then the unit's destructor
+/// idles the auto-move state with no event (`0x6e71bf` -> `0x734b50`, `0x734c06`). The player-type
+/// skip (`0x6e50ba`) never applies: the standard object manager is built with type 0 (`0x4d778c`).
 ///
 /// Deviation: `PLAYER_LEAVING_WORLD` fires with our descriptor present, so `UnitExists("player")`
 /// answers true where the reference's misses, because matching it breaks `UnitExists` for no stock
 /// reader.
 pub(crate) fn destroy_active_player(world: &mut World) {
-    let in_combat = world
+    let Some(flags) = world
         .query_filtered::<&ObjectStore, With<SelfPlayer>>()
         .iter(world)
         .next()
-        .is_some_and(|store| store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0);
+        .map(|store| store.0.unit_flags())
+    else {
+        return;
+    };
+    let in_combat = flags & UNIT_FLAG_IN_COMBAT != 0;
     if in_combat {
         crate::ui_script::safe_world::lend(world, |script| script.set_regen_enabled(true));
         // The feed's combat edge reads the raise as made, so the next body's flags fire nothing.
@@ -4638,6 +4642,24 @@ mod tests {
             .resource_mut::<crate::ui_script::LeavingWorldArmed>()
             .arm();
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
+    }
+
+    /// The destroy runs only on our player's object (`0x6e709e`): with none, as at a login verify
+    /// ahead of our create, it leaves nothing and keeps the latch for the object's own departure.
+    #[test]
+    fn a_destroy_with_no_player_object_leaves_nothing() {
+        let (mut world, destroy) = destroyer(0);
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.despawn(me);
+        assert_eq!(destroy(&mut world), "");
+        world.spawn((SelfPlayer, ObjectStore(Default::default())));
+        assert_eq!(
+            destroy(&mut world),
+            "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,PLAYER_LEAVING_WORLD"
+        );
     }
 
     /// An active player in combat regains regen ahead of the leave (`0x6e50c8` -> `0x6e50d2`,
