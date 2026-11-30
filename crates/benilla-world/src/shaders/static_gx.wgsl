@@ -135,6 +135,8 @@ struct GxVsOut {
     @location(3) @interpolate(flat) word: u32,
     @location(4) point_lit: vec3<f32>,
     @location(5) color: vec4<f32>,
+    // 1 at a vertex with a normal, 0 at an authored `(0,0,0)` one (wow_model.wgsl's `normal_w`).
+    @location(6) normal_w: f32,
 }
 
 @vertex
@@ -150,6 +152,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
         out.word = v.word;
         out.point_lit = vec3<f32>(0.0);
         out.color = vec4<f32>(1.0);
+        out.normal_w = 1.0;
         return out;
     }
     // Camera-relative for f32 precision: the recentred vertex plus (cell origin - camera).
@@ -166,6 +169,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
     // reverse-Z GreaterEqual in any draw order, because the draw sort does not keep authored order.
     out.position.z *= 1.0 + f32(recs[v.word & 0xffffu].x >> 16u) * 1.1920929e-7;
     out.world_normal = v.normal;
+    out.normal_w = select(0.0, 1.0, dot(v.normal, v.normal) > 1e-12);
     out.uv = v.uv;
     out.word = v.word;
     out.color = v.color;
@@ -232,15 +236,19 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // this pipeline never negates back faces, so it has no front-face select like wow_model.wgsl.
     let n_lit = wow_normalize(in.world_normal);
     let L = -normalize(wow_light.light_sun.xyz);
-    let ndotl = max(dot(n_lit, L), 0.0);
+    // The normal's terms fade toward an authored zero normal, as wow_model.wgsl's `n_w`.
+    let n_w = in.normal_w;
+    let n_sh = n_lit * n_w;
+    let ndotl = max(dot(n_lit, L), 0.0) * n_w;
     let lit_nl = clamp(
         wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl,
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
     // Order-2 SH basis terms of the fragment normal, for the doodad lobe and the probe lane.
-    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z);
-    let x2y2 = n_lit.x * n_lit.x - n_lit.y * n_lit.y;
+    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z)
+        * n_w;
+    let x2y2 = (n_lit.x * n_lit.x - n_lit.y * n_lit.y) * n_w;
     // A colour-less batch takes a constant 1.0, not interpolated white: interpolating a constant
     // attribute gives 1.0±ε, and base × 0.99999994 rounds about half the pixels one byte down.
     let has_vc = (in.word & WORD_HAS_VC) != 0u;
@@ -312,7 +320,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // The spawn-folded SH probe (MODD ambient, fixed-axis diffuse, the group's MOLR lobes)
         // over the fragment normal; its soft wrap is the reference's, not a hard max(N·L, 0).
         let probe = 7u * ((recs[in.word & 0xffffu].w >> 1u) & 0x1fffu);
-        let n1 = vec4<f32>(n_lit, 1.0);
+        let n1 = vec4<f32>(n_sh, 1.0);
         let lit_prop = clamp(
             vec3<f32>(
                 dot(wow_light.prop_probes[probe + 0u], n1)
@@ -344,15 +352,15 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         let sun_lobe = vec3<f32>(
             wow_light.sh_c10_r.w + sun_dc.x
                 + intensity
-                    * (dot(wow_light.sh_c10_r.xyz, n_lit) + dot(wow_light.sh_c13_r, quad)
+                    * (dot(wow_light.sh_c10_r.xyz, n_sh) + dot(wow_light.sh_c13_r, quad)
                         + wow_light.sh_c16.x * x2y2),
             wow_light.sh_c10_g.w + sun_dc.y
                 + intensity
-                    * (dot(wow_light.sh_c10_g.xyz, n_lit) + dot(wow_light.sh_c13_g, quad)
+                    * (dot(wow_light.sh_c10_g.xyz, n_sh) + dot(wow_light.sh_c13_g, quad)
                         + wow_light.sh_c16.y * x2y2),
             wow_light.sh_c10_b.w + sun_dc.z
                 + intensity
-                    * (dot(wow_light.sh_c10_b.xyz, n_lit) + dot(wow_light.sh_c13_b, quad)
+                    * (dot(wow_light.sh_c10_b.xyz, n_sh) + dot(wow_light.sh_c13_b, quad)
                         + wow_light.sh_c16.z * x2y2),
         );
         let lit_doodad = clamp(sun_lobe, vec3<f32>(0.0), vec3<f32>(1.0));
