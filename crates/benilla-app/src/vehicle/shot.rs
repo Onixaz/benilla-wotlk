@@ -275,7 +275,7 @@ impl LocalTrajectoryGos {
     }
 
     /// Record a locally launched trajectory cast waiting for its server GO.
-    fn record(&mut self, caster: Entity, spell_id: u32, at: f64) {
+    pub(crate) fn record(&mut self, caster: Entity, spell_id: u32, at: f64) {
         self.sent.push((caster, spell_id, at));
     }
 }

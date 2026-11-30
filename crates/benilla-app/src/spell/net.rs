@@ -146,6 +146,8 @@ pub(crate) struct Scene<'w, 's> {
     sheaths: MessageWriter<'w, crate::creature_anim::SheathRequest>,
     /// Where a GO's extra points' transports are.
     decks: Query<'w, 's, &'static GlobalTransform>,
+    /// Our sent trajectory casts, whose start sets no cast state.
+    local_trajectory: Option<Res<'w, crate::vehicle::LocalTrajectoryGos>>,
 }
 
 /// `SMSG_INITIAL_SPELLS`, once at login, into the action store the UI feed reads.
@@ -777,6 +779,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
             &l.self_guid,
             &mut l.ui,
             l.spells.as_deref(),
+            sc.local_trajectory.as_deref(),
             l.play_seq.next(),
         );
     }
@@ -1718,6 +1721,7 @@ fn spell_start(
     self_guid: &SelfGuid,
     ui: &mut crate::ui_script::live::UiEvents,
     spells: Option<&crate::ui_action::Spells>,
+    local_trajectory: Option<&crate::vehicle::LocalTrajectoryGos>,
     seq: u64,
 ) {
     debug!(
@@ -1794,8 +1798,12 @@ fn spell_start(
                 .is_none_or(|d| {
                     crate::ui_cast::raises_events(d, self_guid.0 == Some(caster), false)
                 });
+        // Our sent trajectory cast sets no state and plays no precast at its start: `0x8053cd`
+        // skips a trajectory-marked cast, whose visuals played at the press.
+        let trajectory = local_trajectory.is_some_and(|l| l.has(e, spell_id));
         // Whether this start sets the state, and with it plays the precast.
         let visuals = match casting.get(e).ok().copied() {
+            _ if trajectory => false,
             // Our sent state is this start's own pending cast, no longer hidden (`0x805344`): it
             // keeps the state and plays nothing again.
             Some(held) if held.hidden && held.spell_id == spell_id => {
@@ -3541,6 +3549,7 @@ mod tests {
                             &self_guid,
                             &mut cast_bar,
                             None,
+                            None,
                             2,
                         );
                     },
@@ -3584,6 +3593,87 @@ mod tests {
         start(&mut app, 4, 133, 2500, 0x1);
         assert_eq!(held(&app), Some((6136, 3, true)));
         assert!(app.world().resource::<Messages<CastEvent>>().is_empty());
+    }
+
+    /// Our sent trajectory cast's start sets no cast state and plays no precast (`0x8053cd`
+    /// skips a trajectory-marked cast): the Glaive Thrower's precast LoadThrown cut its throw
+    /// short. The same start on a caster with no local trajectory cast sets both.
+    #[test]
+    fn our_trajectory_cast_s_start_sets_no_state_and_plays_no_precast() {
+        use crate::creature_anim::Casting;
+        use bevy::ecs::system::RunSystemOnce;
+        const THROW: u32 = 66456;
+        const VEHICLE: u64 = 0x2A;
+
+        let mut app = App::new();
+        app.add_message::<CastEvent>()
+            .init_resource::<GuidIndex>()
+            .init_resource::<SelfGuid>()
+            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<crate::vehicle::LocalTrajectoryGos>();
+        let vehicle = app.world_mut().spawn(crate::net::Guid(VEHICLE)).id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(VEHICLE, vehicle);
+        app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
+        let start = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(
+                    move |mut commands: Commands,
+                          index: Res<GuidIndex>,
+                          casting: Query<&Casting>,
+                          mut cast_events: MessageWriter<CastEvent>,
+                          self_guid: Res<SelfGuid>,
+                          mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
+                          local: Res<crate::vehicle::LocalTrajectoryGos>| {
+                        spell_start(
+                            VEHICLE,
+                            3,
+                            THROW,
+                            0,
+                            0,
+                            None,
+                            None,
+                            None,
+                            &mut commands,
+                            &index,
+                            &casting,
+                            &mut cast_events,
+                            &self_guid,
+                            &mut cast_bar,
+                            None,
+                            Some(&local),
+                            2,
+                        );
+                    },
+                )
+                .unwrap();
+            let edges: Vec<CastEventKind> = app
+                .world_mut()
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .map(|e| e.kind)
+                .collect();
+            (app.world().get::<Casting>(vehicle).is_some(), edges)
+        };
+
+        app.world_mut()
+            .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
+            .record(vehicle, THROW, 0.0);
+        assert_eq!(
+            start(&mut app),
+            (false, vec![CastEventKind::Start { visuals: false }]),
+            "our sent throw"
+        );
+        app.world_mut()
+            .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
+            .take(vehicle, THROW);
+        assert_eq!(
+            start(&mut app),
+            (true, vec![CastEventKind::Start { visuals: true }]),
+            "a start with no local trajectory cast"
+        );
     }
 
     /// The send's hidden state against the server: its own start takes it over with the wire's
@@ -3645,6 +3735,7 @@ mod tests {
                             &mut cast_events,
                             &self_guid,
                             &mut cast_bar,
+                            None,
                             None,
                             2,
                         );
