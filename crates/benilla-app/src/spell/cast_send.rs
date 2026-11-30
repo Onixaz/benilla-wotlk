@@ -621,36 +621,14 @@ impl CastLadder<'_, '_> {
             ..crate::spell::PendingRecord::player(spell_id, count, pet)
         });
         start_sent_cast(&mut self.ecs, Some(pet), spell_id, count, aimed);
-        let now = Instant::now();
-        let mods = self.spell_mods.clone();
-        let speed = cast_speed(self.objects.object(pet));
-        self.ecs.queue(move |world: &mut World| {
-            if !world.contains_resource::<crate::ui_pet::PetBar>() {
-                return;
-            }
-            let armed = world.resource_scope(|world, mut bar: Mut<crate::ui_pet::PetBar>| {
-                let d = world
-                    .get_resource::<crate::ui_action::Spells>()
-                    .and_then(|s| s.catalog.get(spell_id));
-                d.and_then(|d| {
-                    bar.cooldowns
-                        .start_gcd(spell_id, d, now, &mods, speed)
-                        .then(|| d.cooldown_on_event())
-                })
-            });
-            // The pet's armed start: the spellbook's signals, the usable update when on hold, then
-            // the pet bar's (`0x805ec3`-`0x805eda`), fired as this send's commands apply.
-            if let Some(on_hold) = armed {
-                if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-                    crate::ui_action::signals::cooldown_site(
-                        &mut ui,
-                        on_hold,
-                        crate::ui_action::signals::Tail::Pet,
-                    );
-                }
-                crate::ui_script::live::fire_handler_events(world);
-            }
-        });
+        // A cast that flies an aim starts its GCD at its own send ([`crate::vehicle`]'s): a held one
+        // goes only at its animation's release, and its press starts none (`0x809f80` returns
+        // before `0x80ac90`'s cooldown start).
+        if !aimed {
+            let mods = self.spell_mods.clone();
+            let speed = cast_speed(self.objects.object(pet));
+            start_pet_gcd(&mut self.ecs, spell_id, mods, speed);
+        }
     }
 
     /// The cast attempt's dead rung alone, for the Attack button, whose short-circuit leaves the
@@ -1898,6 +1876,42 @@ fn attempt_tail(
 
 /// The wand end's cancel reason (`0x806467`).
 const WAND_END_REASON: u8 = 0x1b;
+/// The pet's cooldown start at its cast send (`0x80ac90`'s tail, the pet as caster): its GCD into
+/// the pet bar's list, then the armed start's spellbook signals, the usable update when on hold
+/// and the pet bar's (`0x805ec3`-`0x805eda`), fired as `ecs` applies.
+pub(crate) fn start_pet_gcd(
+    ecs: &mut Commands,
+    spell_id: u32,
+    mods: crate::spell::SpellModifiers,
+    speed: f32,
+) {
+    let now = Instant::now();
+    ecs.queue(move |world: &mut World| {
+        if !world.contains_resource::<crate::ui_pet::PetBar>() {
+            return;
+        }
+        let armed = world.resource_scope(|world, mut bar: Mut<crate::ui_pet::PetBar>| {
+            let d = world
+                .get_resource::<crate::ui_action::Spells>()
+                .and_then(|s| s.catalog.get(spell_id));
+            d.and_then(|d| {
+                bar.cooldowns
+                    .start_gcd(spell_id, d, now, &mods, speed)
+                    .then(|| d.cooldown_on_event())
+            })
+        });
+        if let Some(on_hold) = armed {
+            if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+                crate::ui_action::signals::cooldown_site(
+                    &mut ui,
+                    on_hold,
+                    crate::ui_action::signals::Tail::Pet,
+                );
+            }
+            crate::ui_script::live::fire_handler_events(world);
+        }
+    });
+}
 
 /// A caster's `UNIT_MOD_CAST_SPEED`, the GCD arm's haste factor (`0x805e09`); 1.0 before it streams.
 pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectFields>) -> f32 {
@@ -2814,6 +2828,71 @@ mod tests {
         assert!(sent_edges(&mut world).is_empty());
         commit(&mut world, TargetedBind::Glyph(0));
         assert!(world.get::<Casting>(me).is_some_and(|c| c.hidden));
+    }
+
+    /// A pet cast that flies an aim starts no GCD at its commit: a held one is sent only at its
+    /// animation's release (`0x809f80` returns before `0x80ac90`'s cooldown start), so the GCD
+    /// waits for the trajectory send, which starts it there. A plain pet cast starts it at once.
+    #[test]
+    fn a_pet_cast_that_flies_an_aim_starts_its_gcd_at_its_send_not_its_commit() {
+        use std::collections::HashMap;
+        const AIM: u32 = 66456;
+        const PLAIN: u32 = 900;
+        const PET: u64 = 0x2A;
+        let gcd = |flies_aim| benilla_formats::SpellDisplay {
+            flies_aim,
+            start_recovery_category: 133,
+            start_recovery_ms: 1500,
+            ..Default::default()
+        };
+        let (mut world, rx, _me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
+            (AIM, gcd(true)),
+            (PLAIN, gcd(false)),
+        ]));
+        world.insert_resource(spells);
+        world.init_resource::<crate::ui_pet::PetBar>();
+        world.init_resource::<crate::vehicle::TrajectoryCasts>();
+        let ready = |world: &World, spell_id: u32| {
+            let def = world.resource::<Spells>().catalog.get(spell_id);
+            !world
+                .resource::<crate::ui_pet::PetBar>()
+                .cooldowns
+                .not_ready(spell_id, 0, def, Instant::now())
+        };
+        let commit = |world: &mut World, spell_id: u32| {
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.commit_pet(spell_id, PET, UseItemTarget::SelfImplicit, 1);
+                })
+                .expect("one-shot");
+        };
+
+        commit(&mut world, AIM);
+        assert_eq!(
+            world.resource::<crate::vehicle::TrajectoryCasts>().0.len(),
+            1,
+            "the aimed cast goes to the trajectory send"
+        );
+        assert!(ready(&world, AIM), "and its commit starts no GCD");
+
+        world
+            .run_system_once(|mut ecs: Commands| {
+                start_pet_gcd(&mut ecs, AIM, Default::default(), 1.0);
+            })
+            .expect("one-shot");
+        assert!(!ready(&world, AIM), "the send starts it");
+
+        world.insert_resource(crate::ui_pet::PetBar::default());
+        commit(&mut world, PLAIN);
+        assert!(
+            rx.try_iter().any(
+                |c| matches!(c, ClientCommand::PetCastSpell { spell_id, .. } if spell_id == PLAIN)
+            ),
+            "a plain pet cast is sent at its commit"
+        );
+        assert!(!ready(&world, PLAIN), "with its GCD");
     }
 
     /// A flown aim marks an instant cast whose visual has a missile as a trajectory cast, which
