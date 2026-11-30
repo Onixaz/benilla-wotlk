@@ -449,7 +449,18 @@ impl Loader<'_> {
             }
             if let Some(file) = region.attr("file") {
                 let wrap = xml_texture_wrap(region);
-                crate::script::region::paint::set_texture_file_direct(self.lua, rh, file, wrap);
+                if !crate::script::region::paint::set_texture_file_direct(self.lua, rh, file, wrap)
+                {
+                    // A file that fails to load warns and paints the opaque green (`0x485f40`).
+                    self.report
+                        .warnings
+                        .push(format!("{dbg}: Unable to load texture file {file}"));
+                    crate::script::region::paint::set_texture_color_direct(
+                        &mut self.model(),
+                        rh,
+                        [0.0, 1.0, 0.0, 1.0],
+                    );
+                }
             } else if let Some(c) = color {
                 // No file: a solid fill, an 8×8 texture in the reference, so its alpha multiplies
                 // with `SetVertexColor` rather than being replaced by it.

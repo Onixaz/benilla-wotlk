@@ -136,14 +136,15 @@ pub(crate) fn set_region_gradient_direct(
     });
 }
 
-/// Direct `Texture:SetTexture(path)` + XML wrap on a region handle.
+/// Direct `Texture:SetTexture(path)` + XML wrap on a region handle; `false` when the probe
+/// refuses the path, which leaves the slot as it was.
 pub(crate) fn set_texture_file_direct(
     lua: &Lua,
     rh: crate::widget::RegionHandle,
     path: &str,
     xml_wrap: (bool, bool),
-) {
-    let derived = {
+) -> bool {
+    let (derived, loaded) = {
         let mut model = crate::script::model_mut_of(lua);
         let data = model.region_data.entry(rh).or_default();
         data.circular = false;
@@ -154,6 +155,7 @@ pub(crate) fn set_texture_file_direct(
         }
         let derived =
             !data.anchors.is_empty() && data.size.is_none_or(|(w, h)| w == 0.0 || h == 0.0);
+        let mut loaded = true;
         if path.is_empty() {
             data.texture = None;
             data.fill = None;
@@ -176,12 +178,14 @@ pub(crate) fn set_texture_file_direct(
                 data.texture = Some(path.to_string());
                 data.fill = None;
             }
+            loaded = resolvable;
         }
-        derived
+        (derived, loaded)
     };
     if derived {
         crate::script::model_mut_of(lua).touch_layout_region(rh);
     }
+    loaded
 }
 
 /// Direct `Texture:SetTexture(r, g, b, a)` solid fill on a region handle.

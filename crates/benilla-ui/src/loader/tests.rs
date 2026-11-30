@@ -1621,6 +1621,56 @@ mod loader_tests {
         assert_eq!(s.eval::<f32>("return TintShine:GetAlpha()").unwrap(), 0.75);
     }
 
+    /// A `file=` that fails to load warns and paints the opaque green (`0x485f40`); a file that
+    /// loads keeps its art.
+    #[test]
+    fn an_xml_texture_file_that_fails_to_load_is_the_solid_green() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.set_texture_probe(Box::new(|path: &str| !path.contains("Nope")));
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="Green">
+                    <Size><AbsDimension x="100" y="100"/></Size>
+                    <Anchors><Anchor point="CENTER"/></Anchors>
+                    <Layers><Layer level="ARTWORK">
+                        <Texture name="$parentBad" file="Interface\Nope"/>
+                        <Texture name="$parentGood" file="Interface\Real"/>
+                    </Layer></Layers>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Unable to load texture file Interface\\Nope")),
+            "warnings: {:?}",
+            report.warnings
+        );
+        s.resolve();
+        let painted: Vec<_> = s
+            .extract()
+            .into_iter()
+            .filter_map(|q| match q.content {
+                QuadContent::Texture { path, color, .. } => Some((path, color)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            painted.contains(&(None, Some([0.0, 1.0, 0.0, 1.0]))),
+            "the failed file draws the opaque green: {painted:?}"
+        );
+        assert!(
+            painted
+                .iter()
+                .any(|(p, _)| p.as_deref() == Some("Interface\\Real")),
+            "the loaded file keeps its art: {painted:?}"
+        );
+    }
+
     // ── TexCoords and font objects ──────────────────────────────────────────────────────────────
 
     /// The extracted quad carries the UV rect as `[left, right, top, bottom]`.
