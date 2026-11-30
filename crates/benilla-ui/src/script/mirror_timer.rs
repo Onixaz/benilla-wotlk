@@ -19,7 +19,8 @@ pub struct MirrorTimer {
     /// The owning spell's name when its row exists, which the label read (`0x5199a0`) reads before
     /// `<TOKEN>_LABEL`.
     pub spell_name: Option<String>,
-    /// `OsGetAsyncTimeMs()` at the call less the record's stamp, wrapping as the `u32` clock does.
+    /// The millisecond clock at the call (`0x517af9` -> `0x86ae20`) less the record's stamp, wrapping
+    /// as the `u32` clock does.
     pub elapsed_ms: u32,
 }
 
