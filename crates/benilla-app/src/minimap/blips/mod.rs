@@ -230,24 +230,30 @@ impl MinimapBlipLists {
 
     /// The hovered set at `cursor`, an offset from the frame's centre: each list's positions under
     /// it, the masks the track update compares (`0x57d050`-`0x57d0a6`). A group dot or object
-    /// blip joins only when `named` finds its guid a name (`0x57cad1`-`0x57cb24`).
+    /// blip under the cursor joins only when `named` finds its guid a name (`0x57cad1`-`0x57cb24`);
+    /// one off it is never named (`0x57ca74`-`0x57cab6`).
     pub(super) fn hovered_set(&self, cursor: Vec2, named: impl Fn(u64) -> bool) -> MinimapHoverSet {
-        fn under<T>(list: &[T], hit: impl Fn(&T) -> Option<BlipHit>, c: Vec2) -> Vec<usize> {
+        fn under<T>(
+            list: &[T],
+            hit: impl Fn(&T) -> BlipHit,
+            gate: impl Fn(&T) -> bool,
+            c: Vec2,
+        ) -> Vec<usize> {
             (0..list.len())
-                .filter(|&i| hit(&list[i]).is_some_and(|h| h.contains(c)))
+                .filter(|&i| hit(&list[i]).contains(c) && gate(&list[i]))
                 .collect()
         }
         let dot = |e: &(BlipHit, HoverName)| match e.1 {
-            HoverName::Guid(g) if !named(g) => None,
-            _ => Some(e.0),
+            HoverName::Guid(g) => named(g),
+            _ => true,
         };
         MinimapHoverSet([
-            under(&self.directions, |e| Some(e.0), cursor),
-            under(&self.party, |e| Some(e.0), cursor),
-            under(&self.raid, |e| Some(e.0), cursor),
-            under(&self.landmarks, |e| Some(e.0), cursor),
-            under(&self.group_dots, dot, cursor),
-            under(&self.objects, |o| named(o.guid).then_some(o.hit), cursor),
+            under(&self.directions, |e| e.0, |_| true, cursor),
+            under(&self.party, |e| e.0, |_| true, cursor),
+            under(&self.raid, |e| e.0, |_| true, cursor),
+            under(&self.landmarks, |e| e.0, |_| true, cursor),
+            under(&self.group_dots, |e| e.0, dot, cursor),
+            under(&self.objects, |o| o.hit, |o| named(o.guid), cursor),
         ])
     }
 
@@ -915,6 +921,43 @@ fn hover_tooltip_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hovered set tests each entry's box before it reads a name (`0x57ca74`-`0x57cab6`, the
+    /// name at `0x57cad1`/`0x57cb0b`): an entry off the cursor is never named, so a name lookup
+    /// that would query a server runs for the entries under it alone.
+    #[test]
+    fn the_hovered_set_names_only_the_entries_under_the_cursor() {
+        let at =
+            |x: f32| BlipHit::Quad(Rect::from_center_size(Vec2::new(x, 0.0), Vec2::splat(4.0)));
+        let object = |x: f32, guid: u64| ObjectBlipHit {
+            hit: at(x),
+            blip: dots::Blip::FriendlyNpc,
+            order: 0,
+            guid,
+            grey: false,
+            title_entry: None,
+        };
+        let lists = MinimapBlipLists {
+            group_dots: vec![
+                (at(0.0), HoverName::Guid(1)),
+                (at(40.0), HoverName::Guid(2)),
+            ],
+            objects: vec![object(0.0, 3), object(40.0, 4)],
+            ..Default::default()
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let set = lists.hovered_set(Vec2::ZERO, |g| {
+            asked.borrow_mut().push(g);
+            g != 3
+        });
+        assert_eq!(
+            asked.into_inner(),
+            [1, 3],
+            "only the entries under the cursor are named"
+        );
+        assert_eq!(set.0[4], [0]);
+        assert!(set.0[5].is_empty(), "an unnamed object holds no bit");
+    }
 
     /// A track-update rig: a 140-unit Minimap at the root's bottom-left in a 1024x768 window (one
     /// root unit a pixel), a mouse-enabled `Cover` above it at root (70, 120), a mouse-enabled
