@@ -830,98 +830,52 @@ fn get_inspect_honor_data_answers_six_zeros_when_no_reply_is_held() {
     });
 }
 
-/// Eighteen values for a cached team, nothing for an empty slot.
+/// Eighteen values for a cached team, nothing for an empty slot or a record not cached.
 #[test]
 fn get_inspect_arena_team_data_answers_eighteen_or_nothing() {
-    let (mut s, mut live_v) = seated();
+    let (s, mut live_v) = seated();
     crate::script::live::lending(&mut live_v, || {
         assert_eq!(s.arity("GetInspectArenaTeamData(1)").unwrap(), 0);
-        s.set_inspect_arena_team(
-            0,
-            InspectArenaTeamWords {
-                team_id: 7,
-                rating: 1600,
-                games: 20,
-                wins: 12,
-                played: 18,
-                personal_rating: 1580,
-            },
-        );
-        assert_eq!(
-            s.arity("GetInspectArenaTeamData(1)").unwrap(),
-            0,
-            "no cache record yet"
-        );
         crate::script::live::test_view(|live| {
-            *live = crate::script::live::TestView {
-                honor: Some(honor_state()),
-                arena_teams: [
-                    crate::script::ArenaTeamSlotView {
-                        info: [7, 2, 0, 0, 0, 0, 0],
-                        record: Some(crate::script::ArenaTeamRecordView {
-                            name: "Probes".into(),
-                            team_type: 2,
-                            background_color: 0xFFFF_8000,
-                            emblem_style: 7,
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                    Default::default(),
-                    Default::default(),
-                ],
-                ..Default::default()
-            }
+            live.inspect_teams[0] = Some((
+                InspectArenaTeamWords {
+                    team_id: 7,
+                    rating: 1600,
+                    games: 20,
+                    wins: 12,
+                    played: 18,
+                    personal_rating: 1580,
+                },
+                crate::script::ArenaTeamRecordView {
+                    name: "Probes".into(),
+                    team_type: 2,
+                    background_color: 0xFFFF_8000,
+                    emblem_style: 7,
+                    ..Default::default()
+                },
+            ));
         });
         assert_eq!(s.arity("GetInspectArenaTeamData(1)").unwrap(), 18);
         assert_eq!(
-        s.eval::<String>(
-            "local n, size, rating, a, b, c, personal = GetInspectArenaTeamData(1)              return n .. size .. rating .. personal"
-        )
-        .unwrap(),
-        "Probes216001580"
-    );
+            s.eval::<String>(
+                "local n, size, rating, a, b, c, personal = GetInspectArenaTeamData(1) \
+                 return n .. size .. rating .. personal"
+            )
+            .unwrap(),
+            "Probes216001580"
+        );
         assert_eq!(s.arity("GetInspectArenaTeamData(2)").unwrap(), 0);
+        assert_eq!(s.arity("GetInspectArenaTeamData(4)").unwrap(), 0);
     });
 }
 
-/// The inspect honor request refuses while one is in flight and once data is held; `TogglePVP` has
-/// no latch.
+/// `TogglePVP` has no latch: two calls, two packets. `RequestInspectHonorData` answers zero
+/// values (its gate is the app's, `0x5e9140`).
 #[test]
-fn the_intent_queues_drain_and_the_honor_query_refuses_to_double_up() {
+fn the_toggle_queue_drains_and_the_honor_ask_returns_nothing() {
     let (mut s, mut live_v) = seated();
     crate::script::live::lending(&mut live_v, || {
-        assert_eq!(s.take_inspect_honor_requests(), 0);
-
-        // Two calls, one query: the second sees `pending`.
-        s.eval::<()>("RequestInspectHonorData() RequestInspectHonorData()")
-            .unwrap();
-        assert_eq!(s.take_inspect_honor_requests(), 1);
-        assert_eq!(s.take_inspect_honor_requests(), 0);
-
-        // Still latched after the drain: sent, not yet answered.
-        s.eval::<()>("RequestInspectHonorData()").unwrap();
-        assert_eq!(s.take_inspect_honor_requests(), 0, "still in flight");
-
-        // The reply clears `pending` and sets `hasData`, which refuses the next ask instead.
-        s.set_inspect_honor(Some(inspect_state()));
-        s.eval::<()>("RequestInspectHonorData()").unwrap();
-        assert_eq!(s.take_inspect_honor_requests(), 0, "data already held");
-
-        // Dropping the inspected player clears both, and the next ask goes out.
-        s.set_inspect_honor(None);
-        s.eval::<()>("RequestInspectHonorData()").unwrap();
-        assert_eq!(s.take_inspect_honor_requests(), 1);
-
-        // `ClearInspectPlayer` drops the latch at once (`0x5e78b8`), so the same chunk asks again.
-        s.set_inspect_honor(Some(inspect_state()));
-        s.eval::<()>("ClearInspectPlayer() RequestInspectHonorData()")
-            .unwrap();
-        assert_eq!(s.take_inspect_honor_requests(), 1);
-
-        // The binding answers zero Lua values on every one of those paths.
         assert_eq!(s.arity("RequestInspectHonorData()").unwrap(), 0);
-
         s.eval::<()>("TogglePVP() TogglePVP()").unwrap();
         assert_eq!(s.take_pvp_toggles(), 2, "no latch here — two packets");
         assert_eq!(s.take_pvp_toggles(), 0);

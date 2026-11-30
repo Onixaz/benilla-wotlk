@@ -86,39 +86,16 @@ impl super::UiScript {
         drain_field!(self, pvp_sets)
     }
 
-    /// Write one of the inspected player's arena teams, as its reply's handler does (`0x5e7b57`).
-    pub fn set_inspect_arena_team(&mut self, slot: usize, words: InspectArenaTeamWords) {
-        if let Some(t) = self.model_mut().inspect_arena_teams.get_mut(slot) {
-            *t = Some(words);
-        }
-    }
-
-    /// Drop the inspected player's arena teams, as a new inspect target does (`0x5e76e3`).
-    pub fn clear_inspect_arena_teams(&mut self) {
-        self.model_mut().inspect_arena_teams = Default::default();
+    /// A test's inspect honor reply, read where no view is lent; `Some` is latched.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn set_inspect_honor(&mut self, data: Option<InspectHonorData>) {
+        self.model_mut().fixture_inspect_honor = data;
     }
 
     /// Queue a toggle for `/pvp`, which benilla parses in Rust; the reference's `/pvp` is Lua over
     /// `TogglePVP`.
     pub fn queue_pvp_toggle(&mut self) {
         self.model_mut().pvp_toggles += 1;
-    }
-
-    /// Push or clear the last `MSG_INSPECT_HONOR_STATS` reply, paired with the pane's
-    /// `INSPECT_HONOR_UPDATE`. Its presence is `HasInspectHonorData`, so the app clears it on
-    /// `ClearInspectPlayer` and the pane's `OnShow` asks again for the next player. Either way the
-    /// in-flight latch clears, as the engine's reply and re-key do.
-    pub fn set_inspect_honor(&mut self, data: Option<InspectHonorData>) {
-        let mut model = self.model_mut();
-        model.inspect_honor = data;
-        model.inspect_honor_pending = false;
-    }
-
-    /// Drain the queued `RequestInspectHonorData` calls, each a `MSG_INSPECT_HONOR_STATS` and a
-    /// `MSG_INSPECT_ARENA_TEAMS` send for the app's inspect target (`0x5e9140`). At most 1: the
-    /// `pending` latch refuses another until [`Self::set_inspect_honor`] resolves the first.
-    pub fn take_inspect_honor_requests(&mut self) -> u32 {
-        drain_field!(self, inspect_honor_requests)
     }
 
     /// A rank's localized title for the app's `SMSG_PVP_CREDIT` chat line, `None` if missing or
@@ -162,10 +139,15 @@ fn read(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
         .expect("model app_data")
 }
 
-fn inspect_honor(lua: &Lua) -> Option<InspectHonorData> {
-    lua.app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
-        .inspect_honor
+/// The inspected honor cells and their latch, read at the call (`0x5e7780`, `0x5e77c0`); with
+/// no view lent, a test's reply.
+fn inspect_honor(lua: &Lua) -> (bool, InspectHonorData) {
+    crate::script::live::read_live(|l| l.inspect_honor())
+        .flatten()
+        .unwrap_or_else(|| {
+            let fixture = read(lua).fixture_inspect_honor;
+            (fixture.is_some(), fixture.unwrap_or_default())
+        })
 }
 
 /// A GlobalString off the VM's globals, `None` when absent or empty, as `GetPVPRankInfo` tests
@@ -488,45 +470,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // ── The inspect half ─────────────────────────────────────────────────────────────────────
 
-    // RequestInspectHonorData(): `InspectHonorFrame_OnShow` calls it while `HasInspectHonorData()`
-    // is false; the app sends `MSG_INSPECT_HONOR_STATS` for its inspect target. Zero return values.
-    //
-    // The reference bails silently if data is held, if a query is in flight (`pending`) or if the
-    // target guid is 0. The first two are here; the guid is the app's, which drops a request with
-    // no target. Our `pending` latches on queue, not send, so a dropped request holds it until the
-    // next `set_inspect_honor` or `ClearInspectPlayer`, which clears both at once as the
-    // reference's does.
+    // RequestInspectHonorData() (`0x5eac90` -> `0x5e9140`): with no reply latched, none pending and
+    // a target held, `MSG_INSPECT_HONOR_STATS` and `MSG_INSPECT_ARENA_TEAMS` for the target and the
+    // pending latch, inside the call. Zero return values.
     g.set(
         "RequestInspectHonorData",
-        lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            if model.inspect_honor.is_some() || model.inspect_honor_pending {
-                return Ok(());
-            }
-            model.inspect_honor_requests += 1;
-            model.inspect_honor_pending = true;
+        lua.create_function(|_, ()| {
+            crate::script::live::write_live(|l| l.request_inspect_honor());
             Ok(())
         })?,
     )?;
 
-    // HasInspectHonorData() → 1 or nil: whether a reply is held.
+    // HasInspectHonorData() (`0x5e7780`) → 1 or nil: the reply's latch.
     g.set(
         "HasInspectHonorData",
-        lua.create_function(|lua, ()| {
-            Ok(if inspect_honor(lua).is_some() {
-                Value::Integer(1)
-            } else {
-                Value::Nil
-            })
-        })?,
+        lua.create_function(|lua, ()| Ok(super::binding_abi::flag(inspect_honor(lua).0)))?,
     )?;
 
     // GetInspectHonorData() (`0x5e77c0`) → todayHK, todayHonor, yesterdayHK, yesterdayHonor,
-    // lifetimeHK, lifetimeHighestRank; six on every path, zeros with nothing held.
+    // lifetimeHK, lifetimeHighestRank: the cells as the last reply left them, with no latch check.
     g.set(
         "GetInspectHonorData",
         lua.create_function(|lua, ()| {
-            let d = inspect_honor(lua).unwrap_or_default();
+            let d = inspect_honor(lua).1;
             Ok(MultiValue::from_vec(vec![
                 Value::Number(f64::from(d.today_hk)),
                 Value::Number(f64::from(d.today_honor)),
@@ -548,20 +514,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 index,
                 "Usage: GetInspectArenaTeamData(index)",
             )?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let team = usize::try_from(index)
+            // The 0-based slot below 3 with a team id, then the team cache's record, asked with
+            // the inspect callback on a miss (`0x5e8030`).
+            let Some((t, r)) = usize::try_from(index)
                 .ok()
                 .and_then(|i| i.checked_sub(1))
-                .and_then(|i| model.inspect_arena_teams.get(i).copied().flatten())
-                .filter(|t| t.team_id != 0);
-            drop(model);
-            // The team cache's record when called.
-            let Some((t, r)) = team.and_then(|t| {
-                let r = crate::script::live::read_live(|l| l.arena_team_record(t.team_id))??;
-                Some((t, r))
-            }) else {
+                .filter(|&i| i < 3)
+                .and_then(|i| crate::script::live::write_live(|l| l.inspect_arena_team(i)))
+                .flatten()
+                .flatten()
+            else {
                 return Ok(MultiValue::new());
             };
             let n = |v: u32| Value::Number(f64::from(v as i32));

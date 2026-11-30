@@ -463,17 +463,11 @@ pub(crate) struct Model {
     pub(crate) pvp_toggles: u32,
     /// `SetPVP` calls, each the byte its `CMSG_TOGGLE_PVP` carries.
     pub(crate) pvp_sets: Vec<u8>,
-    /// The inspected player's arena teams by slot, resolved by the app.
-    pub(crate) inspect_arena_teams: [Option<pvp::InspectArenaTeamWords>; 3],
+    /// A test's inspected unit and honor reply, read where no view is lent.
+    pub(crate) fixture_inspect: Option<inspect::InspectView>,
+    pub(crate) fixture_inspect_honor: Option<pvp::InspectHonorData>,
     /// The arena-team state the VM owns: the roster's sort, offline filter, selection and sends.
     pub(crate) arena_teams: super::arena_team::ArenaTeams,
-    /// The last `MSG_INSPECT_HONOR_STATS` reply; its presence is `HasInspectHonorData`'s answer.
-    pub(crate) inspect_honor: Option<pvp::InspectHonorData>,
-    /// `RequestInspectHonorData` calls; the pending gate keeps this at 0 or 1.
-    pub(crate) inspect_honor_requests: u32,
-    /// An inspect-honor query is out; `RequestInspectHonorData` refuses while set. Cleared by a
-    /// reply or by the app clearing the slot.
-    pub(crate) inspect_honor_pending: bool,
     /// `ShowingHelm()`: `PLAYER_FLAGS`' `HIDE_HELM` bit as pushed, set ahead on `ShowHelm` because
     /// the wire verb is a blind toggle. Starts shown, as a fresh character's flags are 0.
     pub(crate) helm_shown: bool,
@@ -1039,13 +1033,6 @@ pub(crate) struct Model {
     /// Main- and off-hand temporary enchants in `GetWeaponEnchantInfo`'s order, pushed each frame.
     pub(crate) weapon_enchants: [Option<weapon_enchant::WeaponEnchant>; 2],
 
-    /// The inspected unit's gear, from its public `PLAYER_VISIBLE_ITEM_*` fields.
-    pub(crate) inspect: Option<inspect::InspectView>,
-    /// `NotifyInspect` unit tokens, sent as `CMSG_INSPECT`.
-    pub(crate) inspect_notifies: Vec<(String, u64)>,
-    /// `ClearInspectPlayer` ran, after this many of [`Self::inspect_notifies`]: the app drops its
-    /// inspect target there, keeping the call order.
-    pub(crate) inspect_clear: Option<usize>,
     /// Tabard designs per `TabardModel`, the app's preview five, the host facts and queued calls.
     pub(crate) tabard_designs: HashMap<crate::widget::FrameHandle, [i32; 5]>,
     pub(crate) tabard_preview: Option<[i32; 5]>,
@@ -1690,11 +1677,9 @@ impl Model {
             key_capture: Default::default(),
             pvp_toggles: 0,
             pvp_sets: Vec::new(),
-            inspect_arena_teams: Default::default(),
+            fixture_inspect: None,
+            fixture_inspect_honor: None,
             arena_teams: Default::default(),
-            inspect_honor: None,
-            inspect_honor_requests: 0,
-            inspect_honor_pending: false,
             helm_shown: true,
             cloak_shown: true,
             worn_display_toggles: Vec::new(),
@@ -2013,9 +1998,6 @@ impl Model {
             inventory_alerts: [0; 12],
             inventory_repairs: Vec::new(),
             weapon_enchants: [None; 2],
-            inspect: None,
-            inspect_notifies: Vec::new(),
-            inspect_clear: None,
             tabard_designs: HashMap::new(),
             tabard_preview: None,
             world_frame_made: false,

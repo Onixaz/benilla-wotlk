@@ -2840,7 +2840,7 @@ mod tests {
             assert!(
                 answer(
                     &app,
-                    r#"return CheckInteractDistance("partypet1", 1) == nil"#
+                    r#"return CheckInteractDistance("partypet1", 3) == nil"#
                 ),
                 "15 yards is outside the 10-yard row"
             );
@@ -3270,21 +3270,21 @@ mod tests {
             })
             .expect("a VM")
         };
-        // The base and each hop, at their own distances: the 10-yard row is `1`, the 30-yard `4`.
+        // The base and each hop, at their own distances: the 10-yard row is `3`, the 30-yard `4`.
         for (token, kind, want) in [
-            ("player", 1, true),
-            ("target", 1, false),
+            ("player", 3, true),
+            ("target", 3, false),
             ("target", 4, true),
-            ("playertarget", 1, false),
+            ("playertarget", 3, false),
             ("playertarget", 4, true),
-            ("party1target", 1, false),
+            ("party1target", 3, false),
             ("party1target", 4, true),
             ("PARTY1TARGET", 4, true),
-            ("party1targettarget", 1, true),
-            ("targettarget", 1, true),
-            ("partypet1", 1, false),
+            ("party1targettarget", 3, true),
+            ("targettarget", 3, true),
+            ("partypet1", 3, false),
             ("partypet1", 4, true),
-            ("partypet1target", 1, true),
+            ("partypet1target", 3, true),
             // `B` targets nobody, so the chain ends there.
             ("party1targettargettarget", 4, false),
             ("party2target", 4, false),
@@ -4001,7 +4001,7 @@ mod tests {
                 BOAR,
                 0,
                 15.0,
-                r#"return CheckInteractDistance("target", 1) == nil"#
+                r#"return CheckInteractDistance("target", 3) == nil"#
             ),
             "…and outside the 10-yard one: the table is indexed, not a constant"
         );

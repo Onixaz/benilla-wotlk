@@ -132,7 +132,7 @@ fn armed() -> UiScript {
     s.set_unit("target", Some(target_unit()));
     s.set_unit_guids(&target_guids());
     s.set_inspect(Some(inspect_view("target")));
-    // 4 yards away (d² = 16), inside the 10-yard gate (100.0).
+    // 4 yards away (d² = 16), inside the 30-yard gate (900.0).
     s.set_unit_reach(HashMap::from([(TARGET, reach(16.0))]));
     s
 }
@@ -184,8 +184,8 @@ fn shipped_inspect_frame_loads_clean() {
 fn inspect_unit_refuses_out_of_range() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = armed();
-    // 11 yards (d² = 121), past the 100.0 threshold.
-    s.set_unit_reach(HashMap::from([(TARGET, reach(121.0))]));
+    // 31 yards (d² = 961), past the 900.0 threshold (`[0xac8a6c]`).
+    s.set_unit_reach(HashMap::from([(TARGET, reach(961.0))]));
 
     s.run(r#"InspectUnit("target")"#).unwrap();
     assert!(s.errors().is_empty(), "errors: {:?}", s.errors());
@@ -193,35 +193,26 @@ fn inspect_unit_refuses_out_of_range() {
         !s.eval::<bool>("return InspectFrame:IsVisible()").unwrap(),
         "out of range: the window must not open"
     );
-    assert!(
-        s.take_inspect_notifies().is_empty(),
-        "out of range: no CMSG_INSPECT request is queued"
-    );
 
-    s.set_unit_reach(HashMap::from([(TARGET, reach(99.9))]));
+    s.set_unit_reach(HashMap::from([(TARGET, reach(899.9))]));
     s.run(r#"InspectUnit("target")"#).unwrap();
     assert!(
         s.eval::<bool>("return InspectFrame:IsVisible()").unwrap(),
         "in range: the window opens"
     );
-    assert_eq!(
-        s.take_inspect_notifies(),
-        vec![("target".to_string(), TARGET)],
-        "in range: NotifyInspect sent for the token's guid"
-    );
 }
 
-/// `CanInspect` refuses only when `100.0 < d²`, so exactly 100.0 is in range;
-/// `CheckInteractDistance` admits only when `d² < table[type - 1]`, so 100.0 is out.
+/// `CanInspect` refuses only when `900.0 < d²` (`[0xac8a6c]`), so exactly 900.0 is in range;
+/// `CheckInteractDistance` admits only when `d² < table[type - 1]`, so 900.0 is out.
 #[test]
 #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn range_predicates_transcribe_the_verified_thresholds() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = armed();
     for (d2, can_inspect, interact1) in [
-        (99.9_f64, true, true),
-        (100.0, true, false),
-        (100.1, false, false),
+        (899.9_f64, true, true),
+        (900.0, true, false),
+        (900.1, false, false),
     ] {
         s.set_unit_reach(HashMap::from([(TARGET, reach(d2))]));
         assert_eq!(
@@ -237,13 +228,13 @@ fn range_predicates_transcribe_the_verified_thresholds() {
             "CheckInteractDistance(type 1) at d²={d2}"
         );
     }
-    // Type 4 is the 30-yard row (900.0).
+    // Types 1 and 4 are the 30-yard rows (900.0), type 3 the 10-yard one (100.0).
     s.set_unit_reach(HashMap::from([(TARGET, reach(899.0))]));
     assert!(s
         .eval::<bool>(r#"return CheckInteractDistance("target", 4) ~= nil"#)
         .unwrap());
     assert!(
-        !s.eval::<bool>(r#"return CheckInteractDistance("target", 1) ~= nil"#)
+        !s.eval::<bool>(r#"return CheckInteractDistance("target", 3) ~= nil"#)
             .unwrap(),
         "the same distance is out of range for the 10-yard type"
     );
@@ -430,11 +421,9 @@ fn shipped_inspect_frame_drives_end_to_end() {
         "each rotate click plays the kit"
     );
 
-    // Closing plays its sound and calls `ClearInspectPlayer`, which stops the app's inspect feed.
-    assert!(
-        s.take_inspect_clear().is_none(),
-        "ClearInspectPlayer not called while open"
-    );
+    // Closing plays its sound and calls `ClearInspectPlayer` (`InspectFrame_OnHide`).
+    s.run("CLEARS = 0 local o = ClearInspectPlayer ClearInspectPlayer = function() CLEARS = CLEARS + 1 return o() end")
+        .unwrap();
     s.run(r#"HideUIPanel(InspectFrame)"#).unwrap();
     assert!(!s.eval::<bool>("return InspectFrame:IsVisible()").unwrap());
     assert_eq!(
@@ -442,8 +431,9 @@ fn shipped_inspect_frame_drives_end_to_end() {
         vec![SoundRequest::KitName("igCharacterInfoClose".into())],
         "closing plays igCharacterInfoClose"
     );
-    assert!(
-        s.take_inspect_clear().is_some(),
+    assert_eq!(
+        s.eval::<i64>("return CLEARS").unwrap(),
+        1,
         "closing called ClearInspectPlayer (the ref's InspectFrame_OnHide)"
     );
     assert!(s.errors().is_empty(), "close errors: {:?}", s.errors());
