@@ -521,6 +521,8 @@ fn the_error_log_collects_off_the_error_handler() {
 /// `ScrollingEdit_OnUpdate` reads a nil `cursorOffset`, as in the reference: the box is hidden at
 /// `scriptErrors` 0 and never flushed. The handler is handed that error in turn (`0x850830`), so
 /// the frame files it as a third entry and the host sees only the faults, here and on a repeat.
+/// The re-entries stay cheap: each one used to walk the deepening stack and search `_G` for every
+/// frame's name, seconds for the pair.
 #[test]
 fn two_errors_in_one_tick_file_through_the_stock_error_frame() {
     benilla_formats::wow_data_or_skip!();
@@ -530,6 +532,7 @@ fn two_errors_in_one_tick_file_through_the_stock_error_frame() {
     let (mut s, failures) = production_load("errtwice", false);
     assert!(failures.is_empty(), "load failures: {failures:#?}");
     s.take_errors();
+    let started = std::time::Instant::now();
     s.run(
         "ZZTwiceA = CreateFrame('Button') ZZTwiceA:SetScript('OnClick', function() error('fault a') end) \
          ZZTwiceB = CreateFrame('Button') ZZTwiceB:SetScript('OnClick', function() error('fault b') end) \
@@ -537,6 +540,13 @@ fn two_errors_in_one_tick_file_through_the_stock_error_frame() {
     )
     .unwrap();
     s.dispatch_script_errors_to_handler();
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_millis(500),
+        "the pair and the handler's re-entries took {took:?}"
+    );
+    let reentered: i64 = s.eval("return ScriptErrorsFrame.count[3]").unwrap();
+    assert!(reentered > 90, "re-entered to the limit: {reentered}");
     let filed: Vec<String> = s.eval("return ScriptErrorsFrame.messages").unwrap();
     assert_eq!(filed.len(), 3, "{filed:#?}");
     assert!(filed[0].contains("fault a") && filed[1].contains("fault b"));
