@@ -228,6 +228,27 @@ fn minimap_zoom_api_and_extract() {
     );
 }
 
+/// `GetZoom` and `SetZoom` never read `self` (`0x57bf90`, `0x57bfd0`): a dot call or another
+/// frame as `self` reaches the same statics.
+#[test]
+fn minimap_zoom_ignores_self() {
+    let s = script();
+    s.run(
+        r#"
+        m = CreateFrame("Minimap", "TestMinimap")
+        plain = CreateFrame("Frame", "PlainF")
+    "#,
+    )
+    .unwrap();
+    s.run("m.SetZoom(plain, 4)").unwrap();
+    assert_eq!(s.eval::<u8>("return m.GetZoom()").unwrap(), 4);
+    s.run("m.SetZoom(nil, 1)").unwrap();
+    assert_eq!(s.eval::<u8>("return m.GetZoom(plain)").unwrap(), 1);
+    assert_eq!(s.eval::<u8>("return m.GetZoom(42)").unwrap(), 1);
+    let err = s.run("m.SetZoom(plain)").unwrap_err().to_string();
+    assert!(err.contains("Usage: SetZoom(level)"), "{err}");
+}
+
 /// Two zoom indices, outdoor and indoor, picked by the WMO inside flag; each persists across the
 /// transition.
 #[test]

@@ -283,9 +283,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     m.set(
         "GetZoom",
-        // The indoor index while the draw last found us indoors, else the outdoor one (`0x7f3b40`).
-        lua.create_function(|lua, this: Table| {
-            with_minimap(lua, &this, |_| ())?;
+        // The index of the side last drawn (`0x7f3b40`); `self` is never read (`0x57bf90`).
+        lua.create_function(|lua, _: mlua::Value| {
             let inside = inside();
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
@@ -295,13 +294,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     m.set(
         "SetZoom",
-        lua.create_function(|lua, (this, zoom): (Table, mlua::Value)| {
-            // A non-number is the usage error (`0x57bfdd`, `0x57c01c`).
+        lua.create_function(|lua, (_, zoom): (mlua::Value, mlua::Value)| {
+            // Only argument 2 is read, a non-number the usage error (`0x57bfdd`, `0x57c01c`).
             let Some(zoom) = lua_number(lua, &zoom)? else {
                 return Err(mlua::Error::runtime("Usage: SetZoom(level)"));
             };
             let index = zoom_index(zoom);
-            with_minimap(lua, &this, |_| ())?;
             let inside = inside();
             // The mode's static is written (`0x7f3b09`), in the lent view and the VM's stand-in.
             let mut model = crate::script::model_mut_of(lua);
