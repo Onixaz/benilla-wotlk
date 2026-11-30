@@ -123,6 +123,10 @@ pub(super) struct InspectStores<'w, 's> {
     /// and name.
     go_templates: Res<'w, crate::go_templates::GameObjectTemplates>,
     destructibles: Option<Res<'w, crate::entities::destructible::Destructibles>>,
+    /// The trap arm's inputs, for the `interact` verdict.
+    locks: Option<Res<'w, crate::go_templates::Locks>>,
+    guid_index: Res<'w, crate::net::GuidIndex>,
+    self_guid: Res<'w, crate::net::SelfGuid>,
     /// The published GameObject mouseover the tooltip reads; the card's own dev pick bypasses the
     /// publish, so this shows when the two differ.
     hovered_go: Res<'w, crate::target::HoveredObject>,
@@ -211,6 +215,8 @@ pub(super) fn inspect_ui(
     let go_templates = &*stores.go_templates;
     let destructibles = stores.destructibles.as_deref();
     let hovered_go = &*stores.hovered_go;
+    let (guid_index, self_guid) = (&*stores.guid_index, stores.self_guid.0);
+    let (locks, group) = (stores.locks.as_deref(), stores.group.as_deref());
     // The picked submesh's shading payload, off the hit entity itself.
     let tag_line = mouseover
         .entity
@@ -344,10 +350,24 @@ pub(super) fn inspect_ui(
             let reaction =
                 crate::target::cursor_mode::go_reaction(factions, s.0.gameobject_faction(), self_store);
             let go_guid = net_entity.and_then(|p| guids.get(p).ok()).map(|g| g.0);
+            let traps = crate::target::trap::TrapViewer {
+                locks: locks.map(|l| &l.0),
+                me: self_store.map(|s| &s.0),
+                self_guid,
+                group,
+            };
+            let lock_id = go_guid
+                .and_then(|g| go_templates.get(g))
+                .map_or(0, |t| t.lock_id);
+            let creator = |g| {
+                let &e = guid_index.0.get(&g)?;
+                stores.get(e).ok().map(|s| &s.0)
+            };
             let overrides = crate::target::cursor_mode::GoOverrides {
                 channel_owned: crate::target::cursor_mode::fishing_channel_owned(
                     self_store, go_guid,
                 ),
+                trap_open: traps.trap_open(&s.0, lock_id, creator),
             };
             let interact = if crate::target::cursor_mode::go_highlightable(s, reaction, overrides) {
                 "interact ✓"

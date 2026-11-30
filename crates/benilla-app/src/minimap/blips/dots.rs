@@ -10,6 +10,7 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::{LockCatalog, ShapeshiftForm};
+use benilla_protocol::messages::ObjectFields;
 use benilla_protocol::EntityKind;
 use benilla_ui::script::{TownKind, TownType};
 
@@ -95,6 +96,8 @@ pub(in crate::minimap) struct BlipWorld<'a> {
     pub(in crate::minimap) factions: Option<&'a Factions>,
     pub(in crate::minimap) reputations: &'a Reputations,
     pub(in crate::minimap) group: &'a crate::ui_party::GroupState,
+    /// A streamed object's fields by guid, for a player's trap.
+    pub(in crate::minimap) object: &'a dyn Fn(u64) -> Option<&'a ObjectFields>,
 }
 
 /// What an object's classification was computed from: its store's change tick, its flight-master
@@ -317,10 +320,18 @@ impl BlipWorld<'_> {
             self.self_dead(),
             type_id,
             || {
+                let traps = crate::target::trap::TrapViewer {
+                    locks: self.locks,
+                    me: self.me.map(|m| &m.0),
+                    self_guid: self.self_guid,
+                    group: Some(self.group),
+                };
                 crate::target::cursor_mode::go_can_use(
+                    type_id,
                     f.gameobject_flags(),
                     f.gameobject_dynamic_flags(),
                     reaction,
+                    traps.trap_open(f, lock, self.object),
                 )
             },
             self.tracking.resources,
