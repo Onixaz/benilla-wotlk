@@ -107,16 +107,28 @@ pub(crate) fn armed_anim(
     player: &AnimationPlayer,
     anims: &ModelAnimations,
 ) -> Option<(u16, bool, RepeatAnimation)> {
-    let (clip, active) = anims
-        .clips
-        .iter()
-        .filter_map(|c| player.animation(c.node).map(|a| (c, a)))
-        .min_by(|a, b| a.1.seek_time().total_cmp(&b.1.seek_time()))?;
+    let (clip, active) = newest_clip(player, anims)?;
     Some((
         clip.anim_id,
         go.transient.is_some_and(|t| t.id == clip.anim_id),
         active.repeat_mode(),
     ))
+}
+
+/// The sequence the model is playing: of the clips armed on `player`, the newest arm, the one with
+/// the smallest seek.
+pub(crate) fn newest_clip<'a>(
+    player: &'a AnimationPlayer,
+    anims: &'a ModelAnimations,
+) -> Option<(
+    &'a benilla_assets::AnimClip,
+    &'a bevy::animation::ActiveAnimation,
+)> {
+    anims
+        .clips
+        .iter()
+        .filter_map(|c| player.animation(c.node).map(|a| (c, a)))
+        .min_by(|a, b| a.1.seek_time().total_cmp(&b.1.seek_time()))
 }
 
 /// Which types run the state machine: the object's base load switches on the type through the

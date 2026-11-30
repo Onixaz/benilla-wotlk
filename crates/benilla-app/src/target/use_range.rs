@@ -5,12 +5,13 @@
 
 use std::collections::HashMap;
 
-use benilla_assets::coords::bevy_to_wow;
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use bevy::prelude::*;
 
 use super::lock::LockOutcome;
 use crate::net::ObjectStore;
 
+const GO_TYPE_DOOR: i32 = 0;
 const GO_TYPE_QUESTGIVER: i32 = 2;
 const GO_TYPE_BINDER: i32 = 4;
 const GO_TYPE_CHAIR: i32 = 7;
@@ -55,6 +56,26 @@ fn in_box(
     (0..3).all(|i| min[i] * scale - reach < local[i] && local[i] < max[i] * scale + reach)
 }
 
+/// A clip's bounds, kept in the mesh's frame, as a box in the model's own (WoW) axes.
+fn model_box(min: Vec3, max: Vec3) -> [[f32; 3]; 2] {
+    let (a, b) = (bevy_to_wow(min), bevy_to_wow(max));
+    [
+        std::array::from_fn(|i| a[i].min(b[i])),
+        std::array::from_fn(|i| a[i].max(b[i])),
+    ]
+}
+
+/// Whether `player` is strictly within `reach` of one of a chair's `seats`: a row along the
+/// object's own y axis, one yard apart and centred on its origin, scaled with it (`0x4f55f0`).
+fn seat_within(seats: u32, scale: f32, reach: f32, placement: &Transform, player: Vec3) -> bool {
+    let first = -((seats as f32 - 1.0) * 0.5);
+    (0..seats).any(|k| {
+        let along = (first + k as f32) * scale;
+        let seat = placement.translation + placement.rotation * wow_to_bevy([0.0, along, 0.0]);
+        seat.distance_squared(player) < reach * reach
+    })
+}
+
 /// What the range check reads beside the object. Everything but the object lookups is optional,
 /// so a harness without the client tables measures from the object's origin.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -70,14 +91,21 @@ pub(crate) struct GoUseRange<'w, 's> {
     range_units: crate::spell::RangeUnits<'w, 's>,
     boxes: Option<Res<'w, GoGeoBoxes>>,
     anims: Query<'w, 's, &'static crate::go_anim::GoAnim>,
+    playing: Query<
+        'w,
+        's,
+        (
+            &'static AnimationPlayer,
+            &'static benilla_assets::ModelAnimations,
+        ),
+    >,
 }
 
 impl GoUseRange<'_, '_> {
     /// Whether the GameObject `entity` is within use range of us at `player`.
     ///
-    /// Deviations: a door takes its display's box where the reference reads the current
-    /// sequence's bounds, and a chair is measured to its origin where the reference also asks
-    /// for the nearest seat. A display with no box row reads an empty box.
+    /// Deviation: a display with no box row reads an empty box, where the reference falls back
+    /// to the loaded model's bounds.
     pub(crate) fn within(
         &self,
         entity: Entity,
@@ -104,22 +132,58 @@ impl GoUseRange<'_, '_> {
             None if state == benilla_formats::GO_STATE_ACTIVE_ALTERNATIVE => return false,
             None => go_interact_distance(go_type),
         };
-        let dist_sq = placement.translation.distance_squared(player);
-        match go_type {
-            GO_TYPE_SPELL_FOCUS => dist_sq <= reach * reach,
-            GO_TYPE_CHAIR | GO_TYPE_BARBER_CHAIR => dist_sq <= reach * reach,
-            _ => {
-                // The template's display (`0x70fb9b`), else the object's own.
-                let display = template
-                    .map(|t| t.display_id)
-                    .or_else(|| store.0.gameobject_displayid().map(|d| d as u32));
-                let geo_box = display
-                    .and_then(|d| self.boxes.as_deref()?.0.get(&d).copied())
-                    .unwrap_or_default();
-                let scale = store.0.object_scale_x().unwrap_or(1.0);
-                in_box(geo_box, scale, reach, placement, player)
-            }
+        if go_type == GO_TYPE_SPELL_FOCUS {
+            return placement.translation.distance_squared(player) <= reach * reach;
         }
+        let geo_box = if go_type == GO_TYPE_DOOR {
+            self.sequence_box(entity)
+        } else {
+            // The template's display (`0x70fb9b`), else the object's own.
+            let display = template
+                .map(|t| t.display_id)
+                .or_else(|| store.0.gameobject_displayid().map(|d| d as u32));
+            display
+                .and_then(|d| self.boxes.as_deref()?.0.get(&d).copied())
+                .unwrap_or_default()
+        };
+        let scale = store.0.object_scale_x().unwrap_or(1.0);
+        if !in_box(geo_box, scale, reach, placement, player) {
+            return false;
+        }
+        match go_type {
+            // A chair then wants a seat within its own distance (`0x711db0`); a barber chair has
+            // the one (`0x8c8de0`). A template not yet answered reads one seat.
+            GO_TYPE_CHAIR | GO_TYPE_BARBER_CHAIR => {
+                let seats = match go_type {
+                    GO_TYPE_BARBER_CHAIR => 1,
+                    _ => template.map_or(1, |t| t.seats),
+                };
+                seat_within(
+                    seats,
+                    scale,
+                    go_interact_distance(go_type),
+                    placement,
+                    player,
+                )
+            }
+            _ => true,
+        }
+    }
+
+    /// A door's box: the bounds of the sequence its model is playing (`0x70fb3f`-`0x70fb8c`), so an
+    /// open door's swung leaf counts. A model not loaded yet, or with nothing armed, reads an
+    /// empty box, as a sequence the reference cannot find does (`0x82ced0`'s miss); the reference
+    /// waits for the load instead.
+    fn sequence_box(&self, entity: Entity) -> [[f32; 3]; 2] {
+        let Some((clip, _)) = self
+            .playing
+            .get(entity)
+            .ok()
+            .and_then(|(player, anims)| crate::go_anim::newest_clip(player, anims))
+        else {
+            return Default::default();
+        };
+        model_box(clip.bounds_min, clip.bounds_max)
     }
 
     /// The spell that would open the object's lock, whose range then replaces the type's
@@ -164,7 +228,6 @@ impl GoUseRange<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_assets::coords::wow_to_bevy;
 
     /// The Titan Relic: `GameObjectDisplayInfo` 7967's box at the template's 0.7 scale.
     const ORB: [[f32; 3]; 2] = [[-14.7, -34.2, -33.7], [14.6, 34.4, 33.7]];
@@ -220,6 +283,53 @@ mod tests {
             &placement,
             Vec3::new(5.0, 0.0, 0.0)
         ));
+    }
+
+    /// A door reads the bounds of the sequence it plays: a leaf swung open along the model's y
+    /// reaches further that way than the closed box.
+    #[test]
+    fn a_doors_box_is_its_playing_sequence_in_the_models_axes() {
+        let (closed_min, closed_max) = ([-0.5, -2.0, 0.0], [0.5, 2.0, 4.0]);
+        let (open_min, open_max) = ([-0.5, -2.0, 0.0], [0.5, 6.0, 4.0]);
+        // The clips keep their bounds in the mesh's frame, min and max re-derived per axis.
+        let clip = |min: [f32; 3], max: [f32; 3]| {
+            let (a, b) = (wow_to_bevy(min), wow_to_bevy(max));
+            model_box(a.min(b), a.max(b))
+        };
+        assert_eq!(clip(closed_min, closed_max), [closed_min, closed_max]);
+        let placement = Transform::default();
+        let past_the_leaf = wow_to_bevy([0.0, 9.0, 1.0]);
+        assert!(!in_box(
+            clip(closed_min, closed_max),
+            1.0,
+            5.0,
+            &placement,
+            past_the_leaf
+        ));
+        assert!(in_box(
+            clip(open_min, open_max),
+            1.0,
+            5.0,
+            &placement,
+            past_the_leaf
+        ));
+    }
+
+    /// A bench's seats run along its own y, a yard apart and scaled with it; the reach is strict.
+    #[test]
+    fn a_chair_wants_a_seat_within_its_distance() {
+        let placement = Transform::from_translation(wow_to_bevy([10.0, 20.0, 0.0]))
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        // Turned a quarter, the bench's y runs along world x; three seats at -1, 0 and +1.
+        let at = |x: f32, y: f32| wow_to_bevy([10.0 + x, 20.0 + y, 0.0]);
+        assert!(seat_within(3, 1.0, 3.0, &placement, at(3.9, 0.0)));
+        assert!(!seat_within(1, 1.0, 3.0, &placement, at(3.9, 0.0)));
+        assert!(!seat_within(3, 1.0, 3.0, &placement, at(0.0, 3.9)));
+        // Scaled by two, the end seats sit two yards out.
+        assert!(seat_within(3, 2.0, 3.0, &placement, at(-4.9, 0.0)));
+        // Exactly the reach is out, and no seats is never in reach.
+        assert!(!seat_within(1, 1.0, 3.0, &placement, at(0.0, 3.0)));
+        assert!(!seat_within(0, 1.0, 3.0, &placement, at(0.0, 0.0)));
     }
 
     #[test]
