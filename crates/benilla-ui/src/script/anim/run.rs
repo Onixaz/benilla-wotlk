@@ -266,7 +266,8 @@ fn active(model: &Model, owner: Owner, alpha_only: bool) -> bool {
     })
 }
 
-/// The owner's alpha byte: a frame's own alpha, a region's (a Texture's vertex alpha, `0x483460`).
+/// The owner's alpha byte: a frame's own alpha, a region's (a Texture's or FontString's vertex
+/// alpha, `0x483460`, `0x4842a0`).
 fn alpha_byte(model: &Model, owner: Owner) -> u8 {
     let a = match owner {
         Owner::Frame(h) => model.arena.frame(h).map_or(1.0, |f| f.alpha),

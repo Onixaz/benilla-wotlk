@@ -110,20 +110,19 @@ impl Loader<'_> {
         if region.attr_bool("hidden") {
             crate::script::region::set_region_hidden(self.lua, rh, true);
         }
-        // A texture's `alpha=` is read after its file and colour (`0x485f40`), in the tail below.
+        self.apply_region_layout_handle(region, region_wrapper, rh, parent_name, dbg);
         if !is_texture {
+            // Before the visual pass, so an explicit `<Color>` beats the font object's.
+            self.apply_fontstring_font_handle(region, region_wrapper, rh, dbg);
+            self.apply_fontstring_flags_handle(region, rh);
+            // `alpha=` writes the colour's alpha after the font object's colour and before
+            // `<Color>` (`0x4873e0`'s tail); a texture's is read in its own tail (`0x485f40`).
             if let Some(a) = region
                 .attr("alpha")
                 .and_then(|v| v.trim().parse::<f32>().ok())
             {
                 crate::script::region::paint::set_region_alpha_direct(&mut self.model(), rh, a);
             }
-        }
-        self.apply_region_layout_handle(region, region_wrapper, rh, parent_name, dbg);
-        if !is_texture {
-            // Before the visual pass, so an explicit `<Color>` beats the font object's.
-            self.apply_fontstring_font_handle(region, region_wrapper, rh, dbg);
-            self.apply_fontstring_flags_handle(region, rh);
         }
         self.apply_region_visual_handle(region, region_wrapper, rh, is_texture, dbg);
         crate::script::region::implicit_creation_anchor(&mut self.model(), rh);

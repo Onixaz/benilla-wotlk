@@ -41,16 +41,21 @@ pub(crate) fn set_texture_wrap(lua: &Lua, this: &Table, wrap: (bool, bool)) -> m
     Ok(())
 }
 
-/// Whether `rh` keeps its alpha in its vertex colour: a Texture's `SetAlpha`/`GetAlpha` write and
-/// read that alpha (`0x48c3e0`, `0x48c4c0`), the channel `<Color>` and `SetVertexColor` also set.
+/// Whether `rh` keeps its alpha in its vertex colour: a Texture's and a FontString's
+/// `SetAlpha`/`GetAlpha` write and read that alpha (`0x48c3e0`, `0x48c4c0`; `0x48d030`,
+/// `0x48cfc0`), the channel `<Color>` and `SetVertexColor` also set. A FontString's `SetAlpha`
+/// keeps it linked to its font object, whose next colour push rewrites the alpha (`0x4872f0`).
 fn alpha_is_vertex_alpha(model: &crate::script::Model, rh: crate::widget::RegionHandle) -> bool {
-    model
-        .arena
-        .region(rh)
-        .is_some_and(|r| r.kind == crate::widget::RegionKind::Texture)
+    model.arena.region(rh).is_some_and(|r| {
+        matches!(
+            r.kind,
+            crate::widget::RegionKind::Texture | crate::widget::RegionKind::FontString
+        )
+    })
 }
 
-/// A region's alpha, 1 when never set: a Texture's vertex alpha, another region's own.
+/// A region's alpha, 1 when never set: a Texture's or FontString's vertex alpha, another region's
+/// own.
 pub(crate) fn region_alpha(model: &crate::script::Model, rh: crate::widget::RegionHandle) -> f32 {
     let data = model.region_data.get(&rh);
     if alpha_is_vertex_alpha(model, rh) {
