@@ -151,7 +151,7 @@ impl CooldownInfo {
 /// [`crate::ui_pet::PetBar::cooldowns`], which the pet bar, the pet book and the pet's
 /// `SMSG_SPELL_GO` leg read and write. Each site that writes a list signals it
 /// ([`crate::ui_action::signals`]).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Cooldowns {
     records: Vec<Record>,
     /// Bumped on every mutation the reference flushes, the flush's edge. Only counts up, across

@@ -414,6 +414,9 @@ pub(super) fn send_trajectory_casts(
         .into_iter()
         .map(|c| (c, false))
         .collect();
+    // Whether a cast was held as this frame's presses ran: the press runs ahead of the release, so
+    // it still meets the delayed cast (`0x809f80`, error 105).
+    let held_at_press = memory.held.is_some();
     if let Some(h) = &mut memory.held {
         let keyframe = released(h.mover, &keys);
         let live = oneshot_live(h.mover);
@@ -449,6 +452,9 @@ pub(super) fn send_trajectory_casts(
     let Some((entity, guid, vehicle, flags2, height, store, casting)) = active_mover else {
         memory.final_aim = None;
         debug!("vehicle: {} trajectory casts with no mover", todo.len());
+        // `0x80b3a6`: no mover as caster fails each unreported, releasing its record.
+        let refused = todo.into_iter().map(|(c, _)| (c, None)).collect();
+        refuse_casts(&mut ecs, &mut targeting, refused);
         return;
     };
     // The flight from the mover's aim this frame, for spell `def`'s missile row.
@@ -499,6 +505,15 @@ pub(super) fn send_trajectory_casts(
             });
         }
     }
+    // Each refused cast and the reason it reports: its failure releases its record (`0x808200`,
+    // `0x8054f0`), as an answer would.
+    let mut refused: Vec<(TrajectoryCast, Option<u8>)> = Vec::new();
+    // The pet's history as this loop's sends leave it: each send starts its GCD at once
+    // (`0x80ac90`'s tail), so a later cast of the frame reads it; the resource's start applies
+    // with the frame's commands.
+    let mut history = pet_bar.as_deref().map(|b| b.cooldowns.clone());
+    let spell_mods = mods.as_deref().cloned().unwrap_or_default();
+    let speed = crate::spell::cast_speed(store.map(|s| &s.0));
     for (cast, freed) in todo {
         // `0x80b3a6`: a caster that is not the active mover fails unreported.
         if guid.0 != cast.caster {
@@ -506,6 +521,7 @@ pub(super) fn send_trajectory_casts(
                 "vehicle: trajectory cast {} from {:#x}, not the mover",
                 cast.spell_id, cast.caster
             );
+            refused.push((cast, None));
             continue;
         }
         let Some((def, missile)) = spells
@@ -514,8 +530,24 @@ pub(super) fn send_trajectory_casts(
             .zip(visuals.as_deref())
             .and_then(|(d, v)| Some((d, v.0.missile(d.missile)?)))
         else {
+            refused.push((cast, None));
             continue;
         };
+        // The not-ready leg (`0x739650`): a released cast is cast anew (`0x80de60`), so a GCD
+        // started over the hold refuses it, and a press reads a send this frame made ahead of it.
+        let now_i = std::time::Instant::now();
+        if history
+            .as_ref()
+            .is_some_and(|h| h.not_ready(cast.spell_id, 0, Some(def), now_i))
+        {
+            debug!(
+                "vehicle: trajectory cast {} refused, not ready{}",
+                cast.spell_id,
+                if freed { " at its release" } else { "" }
+            );
+            refused.push((cast, Some(NOT_READY)));
+            continue;
+        }
         let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
         let cast_ms = spells.as_deref().map_or(0, |s| match mods.as_deref() {
             Some(m) => s.cast_time_unclamped_ms(def, level, m),
@@ -538,15 +570,17 @@ pub(super) fn send_trajectory_casts(
                     "vehicle: trajectory cast {} refused, final aim pending",
                     cast.spell_id
                 );
+                refused.push((cast, Some(IN_PROGRESS)));
                 continue;
             }
             if held {
-                if memory.held.is_some() {
+                if held_at_press || memory.held.is_some() {
                     // `0x809f80`: one held cast at a time; the second fails (error 105).
                     debug!(
                         "vehicle: trajectory cast {} refused, one is held",
                         cast.spell_id
                     );
+                    refused.push((cast, Some(IN_PROGRESS)));
                     continue;
                 }
                 // Drop any stale local-GO suppression left behind by a previously failed cast.
@@ -580,21 +614,9 @@ pub(super) fn send_trajectory_casts(
             }
             targeting.sent(cast.caster, cast.count, cast.spell_id, false);
         }
-        // `0x80de60` casts the released spell anew, so its not-ready leg runs again: a GCD another
-        // pet spell started over the hold refuses it.
-        if freed
-            && pet_bar.as_deref().is_some_and(|b| {
-                b.cooldowns
-                    .not_ready(cast.spell_id, 0, Some(def), std::time::Instant::now())
-            })
-        {
-            debug!(
-                "vehicle: held trajectory cast {} refused at its release, not ready",
-                cast.spell_id
-            );
-            continue;
-        }
         let Some(shot) = fly_now(missile) else {
+            // `0x809f80`: no trajectory computes, error 0x1c.
+            refused.push((cast, Some(ERROR)));
             continue;
         };
         debug!(
@@ -655,9 +677,10 @@ pub(super) fn send_trajectory_casts(
             orientation: pose.3,
         });
         // The GCD starts at the send (`0x80ac90`'s tail), for a held cast at its release.
-        let speed = crate::spell::cast_speed(store.map(|s| &s.0));
-        let spell_mods = mods.as_deref().cloned().unwrap_or_default();
-        crate::spell::start_pet_gcd(&mut ecs, cast.spell_id, spell_mods, speed);
+        if let Some(h) = history.as_mut() {
+            h.start_gcd(cast.spell_id, def, now_i, &spell_mods, speed);
+        }
+        crate::spell::start_pet_gcd(&mut ecs, cast.spell_id, spell_mods.clone(), speed);
         // A cast with a cast time sends its final aim once the time has run (`0x6fbe50`), at the
         // missile's release for a kit with an animation (`0x6fbf90`'s tail).
         if cast_ms > 0 && missile.flags & 0x1 != 0 {
@@ -672,11 +695,114 @@ pub(super) fn send_trajectory_casts(
             });
         }
     }
+    refuse_casts(&mut ecs, &mut targeting, refused);
+}
+
+/// `SPELL_FAILED_NOT_READY`, `SPELL_FAILED_SPELL_IN_PROGRESS` and `SPELL_FAILED_ERROR` on the wire.
+const NOT_READY: u8 = 0x3c;
+const IN_PROGRESS: u8 = 0x61;
+const ERROR: u8 = 0x1c;
+
+/// The local failure of each refused trajectory cast (`0x808200`): its reason shown, `None` for an
+/// unreported one, its pending record released as the frame's commands apply, and the held cast it
+/// names ended at once.
+fn refuse_casts(
+    ecs: &mut Commands,
+    targeting: &mut super::targeting::TrajectoryTargeting,
+    refused: Vec<(TrajectoryCast, Option<u8>)>,
+) {
+    if refused.is_empty() {
+        return;
+    }
+    for (cast, _) in &refused {
+        targeting.refused(cast.caster, cast.count);
+    }
+    ecs.queue(move |world: &mut World| {
+        if let Some(mut pending) = world.get_resource_mut::<crate::spell::PendingCast>() {
+            for (cast, _) in &refused {
+                pending.release(cast.spell_id, cast.count);
+            }
+        }
+        let mut shown = false;
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+            use crate::ui_action::CastRefusals;
+            for &(cast, reason) in &refused {
+                if let Some(reason) = reason {
+                    ui.push_local(cast.spell_id, reason);
+                    shown = true;
+                }
+            }
+        }
+        if shown {
+            crate::ui_script::live::fire_handler_events(world);
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused trajectory cast fails locally (`0x808200`): its record is released, as no answer
+    /// comes for a cast never sent, its reason is shown unless it is unreported, and the held cast
+    /// it names ends ([`super::super::targeting`]'s own test).
+    #[test]
+    fn a_refused_cast_releases_its_record_and_shows_its_reason() {
+        use crate::spell::{PendingCast, PendingRecord};
+        use bevy::ecs::system::RunSystemOnce;
+        const PET: u64 = 0xF150_0000_0000_0001;
+        const GLAIVE: u32 = 66456;
+        let mut world = World::new();
+        world.init_resource::<PendingCast>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world.init_resource::<super::super::targeting::TrajectoryTargeting>();
+        {
+            let mut pending = world.resource_mut::<PendingCast>();
+            for count in [3, 4, 5] {
+                pending.file(PendingRecord {
+                    pet: true,
+                    ..PendingRecord::player(GLAIVE, count, PET)
+                });
+            }
+        }
+        world
+            .resource_mut::<super::super::targeting::TrajectoryTargeting>()
+            .sent(PET, 3, GLAIVE, true);
+        let cast = |count| TrajectoryCast {
+            caster: PET,
+            spell_id: GLAIVE,
+            count,
+        };
+        world
+            .run_system_once(
+                move |mut ecs: Commands,
+                      mut targeting: ResMut<super::super::targeting::TrajectoryTargeting>| {
+                    refuse_casts(
+                        &mut ecs,
+                        &mut targeting,
+                        vec![(cast(3), Some(NOT_READY)), (cast(4), None)],
+                    );
+                },
+            )
+            .expect("one-shot");
+        let left: Vec<u8> = world
+            .resource::<PendingCast>()
+            .records()
+            .iter()
+            .map(|r| r.count)
+            .collect();
+        assert_eq!(
+            left,
+            vec![5],
+            "the refused records are released, the third kept"
+        );
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            vec![crate::ui_action::CastFail::local(GLAIVE, NOT_READY)],
+            "the not-ready refusal shows, the unreported one does not"
+        );
+    }
 
     /// A released cast's GO is ours once: it is found by caster and spell, then spent.
     #[test]

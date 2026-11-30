@@ -217,6 +217,16 @@ impl TrajectoryTargeting {
         });
     }
 
+    /// A cast refused before it went, as its refusal's answer would: the held cast it names ends.
+    pub(crate) fn refused(&mut self, caster: u64, count: u8) {
+        if self
+            .held_cast
+            .is_some_and(|h| h.caster == caster && h.count == count)
+        {
+            self.held_cast = None;
+        }
+    }
+
     /// What `ev` does to the held cast: its go starts the wait for the release, a refusal ends it.
     fn answer(&self, ev: &SessionEvent) -> Answer {
         let Some(h) = self.held_cast else {
@@ -891,6 +901,20 @@ mod tests {
             texture_url("Spells\\Textures\\Target_Line.blp  ", true),
             benilla_assets::texture_url("Spells\\Textures\\Target_Line.blp", (true, true))
         );
+    }
+
+    /// A cast refused before it went ends the held cast it names, as its refusal's answer would:
+    /// no answer comes for a cast never sent, so the cast leg would hold the preview up.
+    #[test]
+    fn a_local_refusal_ends_only_its_own_held_cast() {
+        let mut s = state();
+        s.sent(0xF150_0000_0000_0001, 3, 66456, true);
+        s.refused(0xF150_0000_0000_0001, 4);
+        assert!(s.held_cast.is_some(), "another count's refusal");
+        s.refused(0xF150_0000_0000_0002, 3);
+        assert!(s.held_cast.is_some(), "another caster's refusal");
+        s.refused(0xF150_0000_0000_0001, 3);
+        assert!(s.held_cast.is_none(), "its own refusal ends it");
     }
 
     /// The held cast ends with its own go or refusal, not another cast's.
