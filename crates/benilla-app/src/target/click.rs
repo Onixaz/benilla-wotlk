@@ -2,6 +2,7 @@
 //! and a loot close's deselect clears the same [`super::Selection`].
 
 use super::lock::GoLockInputs;
+use super::use_range;
 use super::*;
 
 /// The right-click payload leg of the reference's click router (clean clicks only): over terrain or
@@ -225,6 +226,7 @@ pub(crate) struct Dispatch<'w, 's> {
     // Through `creature_anim::gesture`, the chat path's entry, as the reference's dispatcher does.
     gestures: ResMut<'w, crate::creature_anim::GestureQueue>,
     go_inputs: GoLockInputs<'w, 's>,
+    go_range: use_range::GoUseRange<'w, 's>,
     player_actions: Res<'w, crate::ui_action::PlayerActions>,
     skin: SkinInputs<'w, 's>,
     // The GameObject leg also reads the object's anim state (the Action gate).
@@ -547,6 +549,28 @@ impl Dispatch<'_, '_> {
         Some(a.distance_squared(self.places.get(target).ok()?.translation))
     }
 
+    /// The GameObject's range check ([`use_range::GoUseRange::within`]) from where we stand.
+    fn go_in_use_range(&self, target: Entity, guid: u64) -> bool {
+        let Some((me, ..)) = self.me() else {
+            return false;
+        };
+        let (Ok((store, _)), Ok(at), Ok(from)) = (
+            self.stores.get(target),
+            self.places.get(target),
+            self.places.get(me),
+        ) else {
+            return false;
+        };
+        self.go_range.within(
+            target,
+            Some(guid),
+            store,
+            at,
+            self.self_store(),
+            from.translation,
+        )
+    }
+
     fn melee_reach(&self, target: Entity) -> f32 {
         match (self.stores.get(target).ok(), self.self_store()) {
             (Some((it, _)), Some(me)) => cursor_mode::melee_reach(it, me),
@@ -596,8 +620,7 @@ impl Dispatch<'_, '_> {
                 entity,
                 guid,
                 crate::player::Subject::GameObject,
-                crate::player::RANGE_STOP_FRACTION
-                    * cursor_mode::go_interact_range_sq(go_type).sqrt(),
+                crate::player::RANGE_STOP_FRACTION * use_range::go_interact_distance(go_type),
             );
         if !walked {
             self.feedback
@@ -1149,13 +1172,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                 // Walking, the range arm is the object's own: the PickLock cursor never grays, and
                 // the gray folds the lock in.
                 let in_reach = if walk {
-                    let go_type = dispatch
-                        .stores
-                        .get(entity)
-                        .map_or(-1, |(s, _)| s.0.gameobject_type_id());
-                    dispatch
-                        .dist_sq(entity)
-                        .is_some_and(|d2| d2 <= cursor_mode::go_interact_range_sq(go_type))
+                    dispatch.go_in_use_range(entity, guid)
                 } else {
                     !cursor.unable
                 };
@@ -1471,18 +1488,10 @@ pub(super) fn act_on_arrival(
             }
         }
         ApproachVerb::Use if kind == Some(EntityKind::GameObject) => {
-            let go_type = dispatch
-                .stores
-                .get(entity)
-                .map_or(-1, |(s, _)| s.0.gameobject_type_id());
             // Still out of range, the reference's range arm walks again.
             let walk = dispatch.auto.can_auto_interact();
-            dispatch.use_gameobject(
-                entity,
-                guid,
-                d2 <= cursor_mode::go_interact_range_sq(go_type),
-                walk,
-            );
+            let in_reach = dispatch.go_in_use_range(entity, guid);
+            dispatch.use_gameobject(entity, guid, in_reach, walk);
         }
         // The combat enter, no auto flag (`0x71b1e0`), through the click's select and start.
         ApproachVerb::Attack if unit => {

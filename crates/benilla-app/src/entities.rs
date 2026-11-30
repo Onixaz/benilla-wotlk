@@ -923,6 +923,9 @@ pub(crate) fn setup_entities(
     match load_gameobject_catalog(&mut chain) {
         Ok(catalog) => {
             info!("gameobject catalog: {} display entries", catalog.len());
+            commands.insert_resource(crate::target::use_range::GoGeoBoxes(
+                catalog.geo_boxes().clone(),
+            ));
             commands.insert_resource(GameObjects {
                 catalog,
                 models: HashMap::new(),

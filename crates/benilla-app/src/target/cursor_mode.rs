@@ -395,27 +395,11 @@ pub(super) const GO_TYPE_MAILBOX: i32 = 19;
 /// `GAMEOBJECT_TYPE_GUILD_BANK` (34), a guild vault: 3.3.5a gives it a strategy of its own
 /// (`0x712ac0`), whose cursor is Buy, grayed out of reach (`0x70b910`).
 pub(super) const GO_TYPE_GUILD_BANK: i32 = 34;
-/// Every other type's interact range: the NPC-service reach, standing in for the reference's
-/// per-type strategy constant (`[strat+0xc]`, compared squared by `usable`; base 5.0, overridden by
-/// several types), which is not transcribed.
-const GO_INTERACT_RANGE_SQ: f32 = SERVICE_RANGE_SQ;
-/// `GAMEOBJECT_TYPE_FISHINGNODE` (17), the bobber: its strategy overrides only the highlightable
-/// slot, and its interact range is 100 yd.
+/// `GAMEOBJECT_TYPE_FISHINGNODE` (17), the bobber: its highlightable slot adds the channel test.
 pub(crate) const GO_TYPE_FISHINGNODE: i32 = 17;
-/// `GAMEOBJECT_TYPE_CHAIR` (7): its own range predicate accepts within 3.0 yd.
-pub(crate) const GO_TYPE_CHAIR: i32 = 7;
 /// `GAMEOBJECT_TYPE_BARBER_CHAIR` (32): a chair (`0x70c7f0` builds on the chair's `0x70c6a0`), so
 /// its reach is the chair's 3.0 yd.
 pub(crate) const GO_TYPE_BARBER_CHAIR: i32 = 32;
-pub(crate) fn go_interact_range_sq(type_id: i32) -> f32 {
-    match type_id {
-        GO_TYPE_FISHINGNODE => 100.0 * 100.0,
-        // Measured to the object; the reference and vmangos (`GameObject.cpp:2231-2236`) measure to
-        // the nearest seat, so only a multi-seat bench differs, by up to half its span.
-        GO_TYPE_CHAIR | GO_TYPE_BARBER_CHAIR => 9.0,
-        _ => GO_INTERACT_RANGE_SQ,
-    }
-}
 /// `GameObjectFlags` IN_USE (`0x1`) and NO_INTERACT (`0x10`), which the reference rejects together.
 const GO_FLAG_IN_USE_OR_NO_INTERACT: u32 = 0x11;
 /// `GO_FLAG_INTERACT_COND`: usable only while the per-player activate bit is set, the quest gate.
@@ -787,6 +771,7 @@ pub(super) struct CursorInputs<'w, 's> {
     >,
     self_q: Query<'w, 's, (&'static Transform, &'static ObjectStore), With<SelfPlayer>>,
     go_inputs: super::lock::GoLockInputs<'w, 's>,
+    go_range: super::use_range::GoUseRange<'w, 's>,
     player_actions: Res<'w, crate::ui_action::PlayerActions>,
     // The skin legs' learned-spell slots.
     learned: Res<'w, crate::ui_action::LearnedAbilities>,
@@ -860,6 +845,7 @@ pub(super) fn classify(
         player_vehicles,
         auto_dismount,
         auto,
+        go_range,
     } = inputs;
     let party = super::party_of(group.as_deref());
     let skin_max_range = |spell_id: u32, target: Option<benilla_formats::RangeUnit>| -> f32 {
@@ -901,7 +887,6 @@ pub(super) fn classify(
             go_inputs.lock_types.as_deref(),
         );
         let kind = go_cursor_kind(store.0.gameobject_type_id(), lock_cursor);
-        let dist_sq = go_tf.translation.distance_squared(self_tf.translation);
         // `usable`'s lock arm then range arm; its player-state arm is not applied. The lock arm
         // needs `GO_FLAG_LOCKED`, so an herb the player cannot gather stays lit and refuses on the
         // click, while a padlocked door grays.
@@ -924,7 +909,15 @@ pub(super) fn classify(
                 .blocks_usable(facts.flag_locked)
             });
         let unable = kind != CursorKind::PickLock
-            && (lock_unmet || dist_sq > go_interact_range_sq(store.0.gameobject_type_id()));
+            && (lock_unmet
+                || !go_range.within(
+                    hovered_object.target?,
+                    hovered_object.guid,
+                    store,
+                    go_tf,
+                    Some(self_store),
+                    self_tf.translation,
+                ));
         Some((kind, unable))
     };
     // The reference picks once over all objects; benilla picks units and GameObjects apart and
@@ -1719,7 +1712,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bobber_is_channel_gated_and_reaches_a_hundred_yards() {
+    fn the_bobber_is_channel_gated() {
         assert!(highlightable_flags(
             GO_TYPE_FISHINGNODE,
             0,
@@ -1765,14 +1758,6 @@ mod tests {
             }
         ));
         assert!(highlightable_flags(0, 0, 0, None, GoOverrides::default()));
-        assert_eq!(go_interact_range_sq(GO_TYPE_FISHINGNODE), 100.0 * 100.0);
-        assert_eq!(go_interact_range_sq(0), GO_INTERACT_RANGE_SQ);
-        assert_eq!(go_interact_range_sq(GO_TYPE_CHAIR), 9.0);
-        assert_eq!(go_interact_range_sq(GO_TYPE_BARBER_CHAIR), 9.0);
-        assert!(
-            go_interact_range_sq(GO_TYPE_CHAIR) < GO_INTERACT_RANGE_SQ,
-            "a chair's reach is shorter than the default GameObject reach"
-        );
         assert!(!fishing_channel_owned(None, Some(7)));
         assert!(!fishing_channel_owned(None, None));
     }

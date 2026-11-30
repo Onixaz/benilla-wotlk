@@ -25,6 +25,8 @@ pub(crate) struct LockTypes(pub(crate) LockTypeCatalog);
 pub(crate) struct GoTemplate {
     /// The `Lock.dbc` id; `0` is no lock.
     pub(crate) lock_id: u32,
+    /// The template's `GameObjectDisplayInfo` id, whose box the use range reads (`0x70fb9b`).
+    pub(crate) display_id: u32,
     /// The hover tooltip's first line.
     pub(crate) name: String,
     /// 12340 property `0x5b` (`0x746190`), where the type has one: a rider keeps the mount.
@@ -248,6 +250,7 @@ impl GameObjectTemplates {
                 destructible,
                 interact_anim,
                 lock_id,
+                display_id,
                 name,
                 allow_mounted,
                 highlight_column,

@@ -417,7 +417,8 @@ fn mail_step(
             });
             // The open sets the interact target, whose watchdog closes the window past the
             // mailbox's reach: a landing inside the scan but past the reach steps onto it once.
-            let reach_sq = crate::target::cursor_mode::go_interact_range_sq(GO_TYPE_MAILBOX);
+            let reach = crate::target::use_range::go_interact_distance(GO_TYPE_MAILBOX);
+            let reach_sq = reach * reach;
             if let Some((guid, _, _, tf)) = found
                 .filter(|(.., tf)| tf.translation.distance_squared(me) > reach_sq && !probe.stepped)
             {
