@@ -175,7 +175,8 @@ pub(crate) struct ObjectBlipHit {
 
 /// The blip lists the last draw built, which the track update tests the current cursor against
 /// (`0x57c720`), each in its draw order: the landmarks (`0xbf5fb8`, sized to the POI count at
-/// `0x5824a4`), the directions (`0xbf8088`, built at `0x57d8de`), the party and raid slots
+/// `0x5824a4` only on a change the POI update reports, `0x58248d`, and it reports every one, so a
+/// full draw rebuilds the same list), the directions (`0xbf8088`, built at `0x57d8de`), the party and raid slots
 /// (`0xbf8208`, `0xbf8398`, filled at `0x580b2a`, `0x580ee0`) and the object arrays (`0xbf8098`,
 /// emptied at `0x582a8c`-`0x582aa5`, filled through `0x57fb1e` and `0x582f5d`-`0x582fda`). A draw
 /// that returns at its head keeps them (`0x581e96`, `0x581f26`, `0x581f51`); the world leave
@@ -529,7 +530,9 @@ fn poi_icon_cell(icon: u32, width: u32) -> Option<[f32; 4]> {
     Some([u0, u0 + pitch - texel, v0, v0 + pitch - texel])
 }
 
-/// Draw the in-range POI icons, the first thing on the map after the tiles (`0x581e80`).
+/// Draw the in-range POI icons, the first thing on the map after the tiles (`0x581e80`). The
+/// draw seats each icon's hover position before its texture is asked for (`0x582793`), which
+/// gates only the batch (`0x58297e`): an icon hovers with the atlas missing.
 pub(super) fn emit_landmark_icons(
     ctx: &BlipCtx,
     sel: &LandmarkSelection,
@@ -537,17 +540,20 @@ pub(super) fn emit_landmark_icons(
     quads: &mut UiQuads,
     lists: &mut MinimapBlipLists,
 ) {
-    let Some(atlas) = poi_icons else {
-        return;
-    };
     for &(poi, icon) in &sel.icons {
-        let Some(cell) = atlas.cell(icon) else {
+        // A cell past the atlas's 196 is skipped (`0x5826b9`); 12340 still hovers it at its
+        // slot's stale position, which benilla does not keep.
+        if icon >= POI_CELLS {
             continue;
-        };
+        }
         let rect = Rect::from_center_size(
             ctx.center + ctx.offset(poi.pos),
             Vec2::splat(ctx.side * (POI_ICON_PX / BLIP_BASIS_PX)),
         );
+        lists.landmarks.push((ctx.hit(rect), poi.name.clone()));
+        let Some((atlas, cell)) = poi_icons.and_then(|a| Some((a, a.cell(icon)?))) else {
+            continue;
+        };
         quads.overlays.push(UiQuad {
             rect,
             z_key: ctx.z,
@@ -556,7 +562,6 @@ pub(super) fn emit_landmark_icons(
             color: [1.0, 1.0, 1.0, ctx.alpha],
             ..default()
         });
-        lists.landmarks.push((ctx.hit(rect), poi.name.clone()));
     }
 }
 
@@ -958,6 +963,61 @@ mod tests {
         assert_eq!(lists.landmarks.len(), 1);
         // 20 px north of the centre: root (70, 90) on the rig's Minimap.
         (lists, Vec2::new(70.0, 90.0))
+    }
+
+    /// An in-range icon hovers with the POI atlas missing: the draw seats its hover position
+    /// before it asks for the texture (`0x582793`, `0x58297e`); only the quad is skipped.
+    #[test]
+    fn a_landmark_icon_hovers_without_its_atlas() {
+        let stormwind = poi(0, 0x3, 40.0, "Stormwind");
+        let ctx = hover_ctx();
+        let sel = select_landmarks(
+            std::iter::once(&stormwind),
+            StaticPois::default(),
+            0,
+            ctx.wx,
+            ctx.wy,
+            ctx.radius_yd,
+            |_| 0,
+        );
+        let mut quads = UiQuads::default();
+        let mut lists = MinimapBlipLists::default();
+        emit_landmark_icons(&ctx, &sel, None, &mut quads, &mut lists);
+        assert!(quads.overlays.is_empty(), "no atlas, no quad");
+        let hover = lists.hovered(Vec2::new(0.0, -20.0), |_| None, |_| None);
+        assert_eq!(hover.landmarks, ["Stormwind"]);
+    }
+
+    /// A draw lists the landmark icons the POI update holds at it, as 12340's kept list does: it
+    /// resizes the list only when the update reports a change (`0x58248d`), and every change in
+    /// or out of range (`0x7f4613`), every world-state write (`0x5494e4` -> `0x7f485f`) and the
+    /// world entry's reset (`0x7f6856`) reports one. A world state that moves an icon's cell
+    /// re-icons the next draw, and one that hides it empties the list.
+    #[test]
+    fn each_draw_lists_the_icons_the_poi_update_holds() {
+        let mut tower = poi(0, 0x3, 40.0, "Tower");
+        tower.world_state_id = 77;
+        tower.icons = [10, 11, 12, 0, 0, 0, 0, 0, 0];
+        let ctx = hover_ctx();
+        let draw = |state: i32| {
+            let sel = select_landmarks(
+                std::iter::once(&tower),
+                StaticPois::default(),
+                0,
+                ctx.wx,
+                ctx.wy,
+                ctx.radius_yd,
+                |_| state,
+            );
+            let icons: Vec<u32> = sel.icons.iter().map(|&(_, i)| i).collect();
+            let mut lists = MinimapBlipLists::default();
+            emit_landmark_icons(&ctx, &sel, None, &mut UiQuads::default(), &mut lists);
+            (icons, lists.landmarks.len())
+        };
+        assert_eq!(draw(1), (vec![10], 1));
+        assert_eq!(draw(1), (vec![10], 1), "no change, the same list");
+        assert_eq!(draw(2), (vec![11], 1), "the world state re-icons it");
+        assert_eq!(draw(0), (vec![], 0), "a zero state hides it");
     }
 
     /// The track update shows the tooltip and hides it on hover loss inside its own step
