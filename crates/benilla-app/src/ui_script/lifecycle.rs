@@ -527,6 +527,9 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // The account's and the character's `config-cache.wtf` before the UI reads a CVar
     // (`0x518c80`, in the FrameXML init).
     crate::account_data::load_config_slots(world);
+    // The game CVars' registration (`0x52ab2d` -> `0x51d9b0`), after the guild's game init: it runs
+    // `guildShowOffline`'s callback with the CVar's value (`0x768038`, `0x768190` -> `0x512730`).
+    crate::ui_guild::show_offline_from_cvar(world);
     let Some(mut script) = world.remove_non_send_resource::<UiScript>() else {
         warn!("ui_script: entering the world with no VM — the in-game UI will not load");
         return;
@@ -887,9 +890,11 @@ fn close_ui_session(world: &mut World) {
     let identity = world
         .get_resource::<AddOnIdentity>()
         .and_then(|id| id.0.clone());
-    // The UI shutdown's trade skill close (`0x528f96`), ahead of its world leave.
+    // The UI shutdown's trade skill close (`0x528f96`), then its follow cancel on the active
+    // player (`0x528fdf`), ahead of its world leave.
     if !ui_never_loaded {
         crate::ui_tradeskill::shutdown_close(world);
+        crate::ui_follow::cancel_at_shutdown(world);
     }
     // Then the world leave (`0x52901a` -> `0x528c30`), ahead of `PLAYER_LEAVING_WORLD`
     // (`0x528edc`) and `PLAYER_LOGOUT` (`0x52902a`); of this edge and the worldport's, the first to

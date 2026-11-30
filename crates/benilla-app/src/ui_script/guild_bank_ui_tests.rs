@@ -3,7 +3,8 @@
 
 use benilla_ui::script::{
     GuildBankLogView, GuildBankRequest, GuildBankSlotView, GuildBankTabView, GuildBankView,
-    GuildRankInfo, GuildState, GUILD_BANK_MONEY_LOG, GUILD_BANK_TABS, GUILD_BANK_TAB_SLOTS,
+    GuildPlayer, GuildRank, GuildState, GUILD_BANK_MONEY_LOG, GUILD_BANK_TABS,
+    GUILD_BANK_TAB_SLOTS,
 };
 
 use super::bank_ui_tests::{bank_errors, container, load};
@@ -65,17 +66,17 @@ fn guild_bank() -> GuildBankView {
 /// A guild leader with every tab right, two hundred gold a day, and a tabard.
 fn guild() -> GuildState {
     GuildState {
-        in_guild: true,
-        name: "Benilla".into(),
-        rank_index: 0,
-        is_leader: true,
-        rights: 0x000f_f1ff,
-        ranks: vec![GuildRankInfo {
-            name: "Guild Master".into(),
+        player: Some(GuildPlayer {
+            guild_id: 7,
+            rank: 0,
+        }),
+        rank_count: 1,
+        ranks: vec![GuildRank {
             rights: 0x000f_f1ff,
-            bank_money_per_day: 2_000_000,
-            bank_tabs: vec![(0x7, 100); 6],
+            money_per_day: 2_000_000,
+            tabs: [(0x7, 100); 6],
         }],
+        rank_names: Some(vec!["Guild Master".into()]),
         tabard: Some([1, 2, 3, 4, 5]),
         ..Default::default()
     }

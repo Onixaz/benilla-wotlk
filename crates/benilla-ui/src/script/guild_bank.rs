@@ -354,17 +354,10 @@ fn str_or_nil(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
     s.map_or(Ok(Value::Nil), |s| lua.create_string(s).map(Value::String))
 }
 
-/// Our rank's bank rights for `tab`: `(rights, withdrawals per day)`, 0s outside a guild.
+/// Our rank's bank rights for `tab`: `(rights, withdrawals per day)` off the rank table at the
+/// descriptor's rank, 0s with no player (`0x5a41c0`, `0x5a41f0`).
 fn tab_rights(model: &Model, tab: u8) -> (u32, u32) {
-    let g = &model.guild;
-    if !g.in_guild {
-        return (0, 0);
-    }
-    g.ranks
-        .get(g.rank_index as usize)
-        .and_then(|r| r.bank_tabs.get(usize::from(tab)))
-        .copied()
-        .unwrap_or((0, 0))
+    super::guild::own_tab_in(model, tab)
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -718,11 +711,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "CanWithdrawGuildBankMoney",
         lua.create_function(|lua, ()| {
             let model = read!(lua);
-            let g = &model.guild;
-            let can = g.in_guild
-                && g.ranks
-                    .get(g.rank_index as usize)
-                    .is_some_and(|r| r.bank_money_per_day != 0 && r.rights & WITHDRAW_GOLD != 0);
+            // A player in a guild whose rank has a daily gold limit and the right.
+            let can = super::guild::player_in(&model)
+                .filter(|p| p.guild_id != 0)
+                .is_some_and(|p| {
+                    let r = super::guild::rank_in(&model, p.rank);
+                    r.money_per_day != 0 && r.rights & WITHDRAW_GOLD != 0
+                });
             Ok(flag(can))
         })?,
     )?;
@@ -762,12 +757,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGuildTabardFileNames",
         lua.create_function(|lua, ()| {
+            // No player object: no values at all.
             let model = read!(lua);
-            let Some([emblem, emblem_color, border, border_color, background]) = model
-                .guild
-                .tabard
-                .filter(|t| t[0] != -1 && t[2] != -1 && t[4] != -1)
-            else {
+            if super::guild::player_in(&model).is_none() {
+                return Ok(MultiValue::new());
+            }
+            // The record's five fields, all -1 when any is; nils when the emblem, border or
+            // background is.
+            let record = read_live(|l| l.tabard_guild_record())
+                .unwrap_or(model.fixture_guild.tabard)
+                .filter(|t| !t.contains(&-1));
+            let Some([emblem, emblem_color, border, border_color, background]) = record else {
                 return Ok(MultiValue::from_vec(vec![Value::Nil; 6]));
             };
             let names = [
@@ -1014,7 +1014,7 @@ fn build_item_icons(model: &mut Model) {
 mod tests {
     use super::*;
     use crate::script::live::TestView;
-    use crate::script::{GuildRankInfo, GuildState, UiScript};
+    use crate::script::{GuildPlayer, GuildRank, GuildState, UiScript};
 
     fn slot(item_id: u32, count: u32) -> Option<GuildBankSlotView> {
         Some(GuildBankSlotView {
@@ -1072,16 +1072,17 @@ mod tests {
 
     fn member(rank_rights: u32, money_per_day: u32, tabs: [(u32, u32); 6]) -> GuildState {
         GuildState {
-            in_guild: true,
-            rank_index: 1,
-            rights: rank_rights,
+            player: Some(GuildPlayer {
+                guild_id: 7,
+                rank: 1,
+            }),
+            rank_count: 2,
             ranks: vec![
-                GuildRankInfo::default(),
-                GuildRankInfo {
+                GuildRank::default(),
+                GuildRank {
                     rights: rank_rights,
-                    bank_money_per_day: money_per_day,
-                    bank_tabs: tabs.to_vec(),
-                    ..Default::default()
+                    money_per_day,
+                    tabs,
                 },
             ],
             ..Default::default()
@@ -1416,13 +1417,20 @@ mod tests {
     fn tabard_files_follow_the_tabard_or_are_nil() {
         let (mut s, mut bank_v) = vm();
         crate::script::live::lending(&mut bank_v, || {
+            s.set_guild(GuildState::default());
+            assert_eq!(
+                s.arity("GetGuildTabardFileNames()").unwrap(),
+                0,
+                "no player object, no values"
+            );
+            s.set_guild(member(0, 0, [(0, 0); 6]));
             assert_eq!(s.arity("GetGuildTabardFileNames()").unwrap(), 6);
             assert!(s
                 .eval::<bool>("return GetGuildTabardFileNames() == nil")
                 .unwrap());
-            let mut g = member(0, 0, [(0, 0); 6]);
-            g.tabard = Some([3, 15, 1, 4, 41]);
-            s.set_guild(g);
+        });
+        bank_v.tabard_record = Some([3, 15, 1, 4, 41]);
+        crate::script::live::lending(&mut bank_v, || {
             assert_eq!(
                 s.eval::<(String, String, String, String, String, String)>(
                     "return GetGuildTabardFileNames()"

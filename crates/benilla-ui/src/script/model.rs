@@ -7,10 +7,10 @@ use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 
 use super::{
     auction, backdrop, bind_confirm, calendar, camera_view, char_stats, chat_window, colorselect,
-    container, cursor, death, duel, follow, guild, inspect, lfg, macros, parse_unit_token, party,
-    petition, pvp, quest, quest_log, session, simplehtml, skills, slider, social, stable, trade,
-    unit_menu, weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest,
-    UnitState, UnitTokenParse,
+    container, cursor, death, duel, guild, inspect, lfg, macros, parse_unit_token, party, petition,
+    pvp, quest, quest_log, session, simplehtml, skills, slider, social, stable, trade, unit_menu,
+    weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest, UnitState,
+    UnitTokenParse,
 };
 
 // ── The Rust-side model ──
@@ -340,14 +340,10 @@ pub(crate) struct Model {
     pub(crate) zone: super::ZoneTexts,
     /// A test's friends, ignores and last `/who`, read where no view is lent.
     pub(crate) fixture_social: social::SocialState,
-    /// Guild roster, ranks, MOTD and info, sorted and filtered by the app, which holds the toggles.
-    pub(crate) guild: guild::GuildState,
-    /// The rank editor's unsaved edits, apart from `guild` so a push cannot discard them.
+    /// A test's guild, read where no view is lent.
+    pub(crate) fixture_guild: guild::GuildState,
+    /// The rank editor's control rank and staged flags (`0xad07a8`, `0xad07b8`).
     pub(crate) guild_control: guild::GuildRankEdit,
-    /// Guild calls (`GuildInvite`, `GuildSetMOTD`, `GuildControlSaveRank`, …) queued.
-    pub(crate) guild_requests: Vec<guild::GuildRequest>,
-    /// The guild event log as the app pushes it, oldest first.
-    pub(crate) guild_event_log: Vec<guild::GuildEventView>,
     /// Guild bank sends, queued for the app.
     pub(crate) guild_bank_requests: Vec<super::guild_bank::GuildBankRequest>,
     /// A test's charter window, read where the lent view does not answer it.
@@ -430,8 +426,6 @@ pub(crate) struct Model {
     pub(crate) default_language: Option<String>,
     /// `AcceptDuel`, `CancelDuel` and `StartDuel` calls; Lua sees duels only through events.
     pub(crate) duel_requests: Vec<duel::DuelRequest>,
-    /// `FollowUnit` and follow-by-name calls; Lua sees following only as `AUTOFOLLOW_*` events.
-    pub(crate) follow_requests: Vec<follow::FollowRequest>,
     /// `SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView` and `FlipCameraYaw` calls;
     /// `cameraView` is visible to Lua while the 24 view-data CVars are hidden (`0x40`).
     pub(crate) camera_view_requests: Vec<camera_view::CameraViewRequest>,
@@ -1595,10 +1589,8 @@ impl Model {
             clock_floor: Cell::new(0.0),
             zone: Default::default(),
             fixture_social: social::SocialState::default(),
-            guild: guild::GuildState::default(),
+            fixture_guild: guild::GuildState::default(),
             guild_control: guild::GuildRankEdit::default(),
-            guild_requests: Vec::new(),
-            guild_event_log: Vec::new(),
             guild_bank_requests: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             petition: petition::PetitionState::default(),
@@ -1643,7 +1635,6 @@ impl Model {
             logging_combat: false,
             default_language: None,
             duel_requests: Vec::new(),
-            follow_requests: Vec::new(),
             camera_view_requests: Vec::new(),
             session_requests: Vec::new(),
             glue: Default::default(),

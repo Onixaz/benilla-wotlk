@@ -75,19 +75,27 @@ pub(crate) fn fire_leaving_world_on_worldport(
     mut script: crate::ui_script::InTurn,
     mut swept: MessageReader<crate::ui_script::WorldLeaveSweepMessage>,
     mut ports: MessageReader<crate::net::WorldportMessage>,
+    follow: Option<ResMut<crate::player::FollowState>>,
+    mut commands: Commands,
 ) {
     // `needs_ack` false is the initial-login map, an arrival; both iterators are read whole so no
     // message carries over.
     let leaving = ports.read().filter(|w| w.needs_ack).count() > 0;
     // The worldport's handler ran the world leave past its latch, legs and all (`0x6e50da`).
     let left = swept.read().count() > 0;
-    if !(leaving && left) {
+    if !leaving {
         return;
     }
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    script.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
+    if left {
+        if let Some(mut script) = script.turn() {
+            script.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
+        }
+    }
+    // The player's disable runs the unit's after its leave-world (`0x6e6020` -> `0x734fd0`): an
+    // armed follow ends there, with its `AUTOFOLLOW_END` (`0x735680`), whatever the latch says.
+    if follow.is_some_and(|mut f| f.stop()) {
+        crate::ui_follow::announce_end(&mut commands);
+    }
 }
 
 /// The feed's change-tracking memory: what we last told the VM.
@@ -1937,10 +1945,12 @@ fn feed_units(
             });
             // The battlefield entry (`0x528230`), ahead of the corpse reset (`0x528362`) and our create's refresh (`0x6e818b`).
             crate::ui_battlefield::queue_enter_world(&mut deferred);
-            // The dungeon finder's part (`0x528267`), then the arena teams' (`0x52826c`).
+            // The dungeon finder's part (`0x528267`), then the arena teams' (`0x52826c`), the guild bank's (`0x52827b`), then the guild's (`0x528280`).
             deferred.queue(|world: &mut World| {
                 crate::ui_lfg::enter_world(world);
                 crate::ui_arena_team::enter_world(world);
+                crate::ui_guild_bank::enter_world(world);
+                crate::ui_guild::enter_world(world);
             });
             // The rune table's reset (`0x528294`), ahead of the corpse step.
             deferred.queue(crate::ui_rune::enter_world);
@@ -4649,6 +4659,87 @@ mod tests {
         ported(&mut app, true);
         app.update();
         assert_eq!(left(&mut app), 2, "the next world's departure fires again");
+    }
+
+    /// A cross-map worldport ends an armed follow after `PLAYER_LEAVING_WORLD`, as the player's
+    /// disable runs the unit's after its leave-world (`0x6e6020` -> `0x734fd0`), with the latch
+    /// spent too; the initial-login map leaves the follow alone.
+    #[test]
+    fn a_worldport_ends_an_armed_follow_after_leaving_world() {
+        let mut app = App::new();
+        app.add_message::<crate::net::WorldportMessage>()
+            .init_resource::<crate::ui_script::LeavingWorldArmed>()
+            .init_resource::<crate::player::FollowState>()
+            .add_message::<crate::ui_script::WorldLeaveSweepMessage>()
+            .add_systems(Update, fire_leaving_world_on_worldport);
+        app.insert_non_send_resource(UiScript::new().expect("VM"));
+        app.world_mut()
+            .non_send_resource::<UiScript>()
+            .run(
+                "SEEN = {} \
+                 local f = CreateFrame(\"Frame\") \
+                 f:RegisterEvent(\"PLAYER_LEAVING_WORLD\") \
+                 f:RegisterEvent(\"AUTOFOLLOW_END\") \
+                 f:SetScript(\"OnEvent\", function(_, e) table.insert(SEEN, e) end)",
+            )
+            .expect("probe frame");
+        let seen = |app: &mut App| -> String {
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .eval::<String>("local s = table.concat(SEEN, ','); SEEN = {}; return s")
+                .unwrap()
+        };
+        let port = |needs_ack: bool| crate::net::WorldportMessage {
+            map_id: 1,
+            position: [0.0; 3],
+            orientation: 0.0,
+            needs_ack,
+            transport_entry: None,
+        };
+        // The handler's step: the world leave on a port that owes the ack, then the message.
+        let ported = |app: &mut App, needs_ack: bool| {
+            if needs_ack {
+                crate::ui_script::run_leave_world_sweep(app.world_mut());
+            }
+            app.world_mut().write_message(port(needs_ack));
+        };
+        let follow = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<crate::player::FollowState>()
+                .start(42);
+        };
+        let following = |app: &App| {
+            app.world()
+                .resource::<crate::player::FollowState>()
+                .guid
+                .is_some()
+        };
+
+        app.world_mut()
+            .resource_mut::<crate::ui_script::LeavingWorldArmed>()
+            .arm();
+        follow(&mut app);
+        ported(&mut app, false);
+        app.update();
+        assert_eq!(seen(&mut app), "", "the initial-login map is an arrival");
+        assert!(following(&app));
+
+        ported(&mut app, true);
+        app.update();
+        assert_eq!(seen(&mut app), "PLAYER_LEAVING_WORLD,AUTOFOLLOW_END");
+        assert!(!following(&app));
+
+        // The latch is spent, but the disable still ends a follow armed since.
+        follow(&mut app);
+        ported(&mut app, true);
+        app.update();
+        assert_eq!(seen(&mut app), "AUTOFOLLOW_END");
+        assert!(!following(&app));
+
+        // Nothing armed: no END.
+        ported(&mut app, true);
+        app.update();
+        assert_eq!(seen(&mut app), "");
     }
 
     /// Every combo packet fires `UNIT_COMBO_POINTS` to the tokens naming its unit, an unchanged

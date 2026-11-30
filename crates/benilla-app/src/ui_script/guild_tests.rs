@@ -1178,6 +1178,19 @@ fn the_rank_flags_binding_answers_seventeen_values_even_when_all_are_nil() {
     );
 }
 
+/// A player at rank 0 of guild `guild_id` (0 guildless), whose rank holds `rights`.
+fn in_rank(rights: u32, guild_id: u32) -> GuildState {
+    GuildState {
+        player: Some(benilla_ui::script::GuildPlayer { guild_id, rank: 0 }),
+        rank_count: 1,
+        ranks: vec![benilla_ui::script::GuildRank {
+            rights,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
 /// Asks the real globals over a snapshot with one right set. Checkboxes 5-8 own bits 0x80, 0x100,
 /// 0x10 and 0x20, out of order, so a `1 << (i - 1)` table reads the wrong bit for each.
 #[test]
@@ -1185,11 +1198,7 @@ fn each_permission_predicate_reads_the_bit_its_checkbox_owns() {
     let _data = benilla_formats::wow_data_or_skip!();
     // Checkbox 7, Invite Member, is bit 0x10, which a shift-based table gives checkbox 5, Promote.
     let mut s = UiScript::new().unwrap();
-    s.set_guild(GuildState {
-        in_guild: true,
-        rights: 0x0000_0010,
-        ..Default::default()
-    });
+    s.set_guild(in_rank(0x0000_0010, 7));
     assert_eq!(
         s.eval::<i64>("return CanGuildInvite() and 1 or 0").unwrap(),
         1,
@@ -1206,11 +1215,7 @@ fn each_permission_predicate_reads_the_bit_its_checkbox_owns() {
     }
 
     // Checkbox 5, Promote, is bit 0x80, which a shift-based table gives checkbox 8, Remove Member.
-    s.set_guild(GuildState {
-        in_guild: true,
-        rights: 0x0000_0080,
-        ..Default::default()
-    });
+    s.set_guild(in_rank(0x0000_0080, 7));
     assert_eq!(
         s.eval::<i64>("return CanGuildPromote() and 1 or 0")
             .unwrap(),
@@ -1222,11 +1227,7 @@ fn each_permission_predicate_reads_the_bit_its_checkbox_owns() {
         0
     );
 
-    s.set_guild(GuildState {
-        in_guild: false,
-        rights: u32::MAX,
-        ..Default::default()
-    });
+    s.set_guild(in_rank(u32::MAX, 0));
     for global in ["CanGuildInvite", "CanGuildPromote", "CanEditMOTD"] {
         assert_eq!(
             s.eval::<i64>(&format!("return {global}() and 1 or 0"))

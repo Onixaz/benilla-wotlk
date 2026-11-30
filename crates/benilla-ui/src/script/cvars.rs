@@ -363,6 +363,13 @@ fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
 /// change is queued only when the value moved. `false`, with a warning, for an unknown name.
 /// A registered row's callback, run ahead of the store on every set, whichever verb sets it (`0x7668c0`).
 pub(super) fn set_callback(lua: &Lua, name: &str, value: &str) {
+    if name.eq_ignore_ascii_case("guildShowOffline") && read_cvar(lua, name, |_| ()).is_some() {
+        // `0x512730`: the show-offline word set to the value as a boolean (`0x5ca870`).
+        super::guild::show_offline_callback(
+            lua,
+            super::binding_abi::str_bool_or_default(value.as_bytes(), false),
+        );
+    }
     if name.eq_ignore_ascii_case("previewTalents") && read_cvar(lua, name, |_| ()).is_some() {
         super::talent::preview_talents_changed(lua);
     }
