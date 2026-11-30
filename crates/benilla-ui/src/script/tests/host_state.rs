@@ -290,12 +290,4 @@ fn an_idle_frame_leaves_the_mutation_count_standing() {
     );
     s.set_lfg_party(crate::script::LfgPartyView::default());
     assert_eq!(s.visual_epoch(), settled, "an equal party");
-    s.set_calendar_social(Default::default(), Default::default());
-    s.set_calendar_player(None);
-    s.set_calendar_raid_members(Default::default());
-    assert_eq!(
-        s.visual_epoch(),
-        settled,
-        "the calendar feed's equal social, player and raid pushes"
-    );
 }

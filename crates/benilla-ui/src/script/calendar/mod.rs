@@ -615,7 +615,7 @@ impl super::UiScript {
         self.model_mut().calendar.set_region(region);
     }
 
-    /// Push the player's facts; `None` out of world.
+    /// The fixture's player, read where no live view is lent; `None` out of world.
     pub fn set_calendar_player(&mut self, player: Option<CalendarPlayerView>) {
         if self.model_ref().calendar.player != player {
             self.model_mut().calendar.player = player;
@@ -630,18 +630,6 @@ impl super::UiScript {
         self.calendar_run(|c, _| c.tick_clock(now));
     }
 
-    /// Push the ignore and friend lists; an ignore change rebuilds the day lists.
-    pub fn set_calendar_social(&mut self, ignored: HashSet<u64>, friends: HashSet<u64>) {
-        // Read first: the feed pushes every frame, and a `&mut` borrow alone moves the count.
-        if self.model_ref().calendar.social_is(&ignored, &friends) {
-            return;
-        }
-        let moved = self.model_mut().calendar.set_social(ignored, friends);
-        if moved {
-            self.calendar_run(|c, ctx| c.ignores_changed(ctx));
-        }
-    }
-
     /// The friend list's call into the calendar when an ignore is seated or removed (`0x6b724b`,
     /// `0x6b64dc`, `0x6b80b4`): the lists stored, the day lists rebuilt and
     /// `CALENDAR_UPDATE_PENDING_INVITES` raised, whether or not the set moved.
@@ -650,30 +638,9 @@ impl super::UiScript {
         self.calendar_run(|c, ctx| c.ignores_changed(ctx));
     }
 
-    /// Push the complaint system's state: on or off, and the players already complained about.
-    pub fn set_calendar_complaints(&mut self, enabled: bool, complained: HashSet<u64>) {
-        {
-            let model = self.model_ref();
-            let c = &model.calendar;
-            if c.complaints_enabled == enabled && c.complained == complained {
-                return;
-            }
-        }
-        let mut model = self.model_mut();
-        model.calendar.complaints_enabled = enabled;
-        model.calendar.complained = complained;
-    }
-
     /// A complaint result for an event: the calendar's `COMPLAINT_ADDED` error.
     pub fn calendar_complaint_added(&mut self) {
         self.calendar_run(|c, _| c.error("COMPLAINT_ADDED", None));
-    }
-
-    /// Push the raid roster's guids, the invite list's "party" sort key.
-    pub fn set_calendar_raid_members(&mut self, raid: HashSet<u64>) {
-        if self.model_ref().calendar.raid_members != raid {
-            self.model_mut().calendar.raid_members = raid;
-        }
     }
 
     /// The guids the calendar wants named.
