@@ -12626,7 +12626,8 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
             "RegisterCVar('charzTsShutdown', '') \
              local f = CreateFrame('Frame') \
              for _, e in ipairs({ 'UPDATE_TRADESKILL_RECAST', 'TRADE_SKILL_CLOSE', \
-               'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT' }) do f:RegisterEvent(e) end \
+               'MIRROR_TIMER_STOP', 'INSTANCE_LOCK_STOP', 'PLAYER_LEAVING_WORLD', \
+               'PLAYER_LOGOUT' }) do f:RegisterEvent(e) end \
              f:SetScript('OnEvent', function(_, e) \
                SetCVar('charzTsShutdown', GetCVar('charzTsShutdown') .. e .. ',') end)",
         )
@@ -12647,8 +12648,12 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
         .unwrap_or_default();
     assert_eq!(
         order,
-        "UPDATE_TRADESKILL_RECAST,TRADE_SKILL_CLOSE,TRADE_SKILL_CLOSE,PLAYER_LEAVING_WORLD,PLAYER_LOGOUT,",
-        "the stock hide's CloseTradeSkill signals again (`0x5da8ef`)"
+        concat!(
+            "UPDATE_TRADESKILL_RECAST,TRADE_SKILL_CLOSE,TRADE_SKILL_CLOSE,MIRROR_TIMER_STOP,",
+            "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,INSTANCE_LOCK_STOP,PLAYER_LEAVING_WORLD,",
+            "PLAYER_LOGOUT,",
+        ),
+        "the stock hide's CloseTradeSkill signals again (`0x5da8ef`); the shutdown's close (`0x528f96`) precedes its world leave (`0x52901a` -> `0x528c30`)"
     );
     let list = &rig
         .app
@@ -12714,7 +12719,8 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
         s.run(concat!(
             "RegisterCVar('charzTsLogout', '') local f = CreateFrame('Frame') ",
             "for _, e in ipairs({ 'UPDATE_TRADESKILL_RECAST', 'TRADE_SKILL_CLOSE', ",
-            "'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT' }) do f:RegisterEvent(e) end ",
+            "'MIRROR_TIMER_STOP', 'INSTANCE_LOCK_STOP', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT' }) ",
+            "do f:RegisterEvent(e) end ",
             "f:SetScript('OnEvent', function(_, e) SetCVar('charzTsLogout', ",
             "GetCVar('charzTsLogout') .. e .. ':' .. GetNumTradeSkills() .. ',') end)",
         ))
@@ -12734,8 +12740,12 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
         .unwrap_or_default();
     assert_eq!(
         order,
-        "UPDATE_TRADESKILL_RECAST:2,TRADE_SKILL_CLOSE:2,TRADE_SKILL_CLOSE:2,PLAYER_LEAVING_WORLD:2,PLAYER_LOGOUT:2,",
-        "the stock hide's CloseTradeSkill signals again (`0x5da8ef`)"
+        concat!(
+            "UPDATE_TRADESKILL_RECAST:2,TRADE_SKILL_CLOSE:2,TRADE_SKILL_CLOSE:2,",
+            "MIRROR_TIMER_STOP:2,MIRROR_TIMER_STOP:2,MIRROR_TIMER_STOP:2,INSTANCE_LOCK_STOP:2,",
+            "PLAYER_LEAVING_WORLD:2,PLAYER_LOGOUT:2,",
+        ),
+        "the stock hide's CloseTradeSkill signals again (`0x5da8ef`); the shutdown's close (`0x528f96`) precedes its world leave (`0x52901a` -> `0x528c30`)"
     );
     let list = &rig
         .app
@@ -15807,6 +15817,85 @@ fn a_reload_stops_the_mirror_timers_and_the_lock_clock_ahead_of_leaving_the_worl
             "INSTANCE_LOCK_STOP | mirror=UNKNOWN/0/0 lock=0",
             "PLAYER_LEAVING_WORLD | mirror=UNKNOWN/0/0 lock=0",
             "PLAYER_ENTERING_WORLD | mirror=UNKNOWN/0/0 lock=0",
+        ]
+    );
+}
+
+/// A cross-map `SMSG_NEW_WORLD` to Stormwind.
+fn new_world() -> SessionEvent {
+    SessionEvent::Worldport {
+        map_id: 0,
+        position: [-8949.95, -132.493, 83.5312],
+        orientation: 0.0,
+        needs_ack: true,
+    }
+}
+
+/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs once
+/// the poll has handled every packet queued with it (`0x6334f0`): a line behind the port fires in
+/// its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last
+/// step (`0x528edc`), right behind its lock stop (`0x528ebb`).
+#[test]
+fn a_line_behind_a_port_fires_ahead_of_the_whole_leave() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    const ANN: u64 = 0x31;
+    rig.packets(vec![name_answer(ANN, "Ann")], 1);
+    let seen = rig.packets(vec![new_world(), say_from(ANN, "bye")], 2);
+    assert_eq!(
+        fired(
+            &seen,
+            &[
+                "CHAT_MSG_SAY",
+                "MIRROR_TIMER_STOP",
+                "INSTANCE_LOCK_STOP",
+                "PLAYER_LEAVING_WORLD",
+            ]
+        ),
+        [
+            "CHAT_MSG_SAY",
+            "MIRROR_TIMER_STOP",
+            "MIRROR_TIMER_STOP",
+            "MIRROR_TIMER_STOP",
+            "INSTANCE_LOCK_STOP",
+            "PLAYER_LEAVING_WORLD",
+        ]
+    );
+}
+
+/// Our player's destructor on a port regains regen for an active player in combat before it
+/// leaves (`0x6e50c8` -> `0x6e50d2`, `0x52461f`), lockdown lifted at the event; the next body's
+/// create, out of combat, fires no second edge.
+#[test]
+fn a_port_in_combat_enables_regen_ahead_of_the_leave_once() {
+    let Some((_rig, seen)) = (|| {
+        let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER])?;
+        rig.packets(vec![flags(crate::player::UNIT_FLAG_IN_COMBAT)], 3);
+        let mut seen = rig.packets(vec![new_world()], 3);
+        seen.extend(rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4));
+        Some((rig, seen))
+    })() else {
+        return;
+    };
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "PLAYER_REGEN_ENABLED",
+                "MIRROR_TIMER_STOP",
+                "PLAYER_LEAVING_WORLD",
+                "PLAYER_ENTERING_WORLD",
+            ],
+            &["lockdown"],
+        ),
+        vec![
+            "PLAYER_REGEN_ENABLED | lockdown=nil",
+            "MIRROR_TIMER_STOP EXHAUSTION | lockdown=nil",
+            "MIRROR_TIMER_STOP BREATH | lockdown=nil",
+            "MIRROR_TIMER_STOP FEIGNDEATH | lockdown=nil",
+            "PLAYER_LEAVING_WORLD | lockdown=nil",
+            "PLAYER_ENTERING_WORLD | lockdown=nil",
         ]
     );
 }
