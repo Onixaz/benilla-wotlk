@@ -416,11 +416,11 @@ pub use achievement::{
 };
 pub use calendar::{
     date_time_text, CalendarCatalogView, CalendarCommandResultView, CalendarEventRowView,
-    CalendarEventUpdateView, CalendarEventView, CalendarHolidayRowView, CalendarHolidayView,
-    CalendarInviteAddedView, CalendarInviteAlertView, CalendarInviteRefView, CalendarInviteeView,
-    CalendarLockoutView, CalendarModel, CalendarName, CalendarNewInviteView, CalendarPlayerView,
-    CalendarRequest, CalendarResetView, CalendarSnapshotView, CalendarStatusView, CalendarWire,
-    WowTime,
+    CalendarEventUpdateView, CalendarEventView, CalendarFacts, CalendarHolidayRowView,
+    CalendarHolidayView, CalendarInviteAddedView, CalendarInviteAlertView, CalendarInviteRefView,
+    CalendarInviteeView, CalendarLockoutView, CalendarModel, CalendarName, CalendarNewInviteView,
+    CalendarPlayerView, CalendarRequest, CalendarResetView, CalendarSnapshotView,
+    CalendarStatusView, CalendarWire, WowTime,
 };
 pub use companion::{CompanionIntent, CompanionState, CompanionType, CompanionView};
 pub use currency::{

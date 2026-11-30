@@ -1423,9 +1423,10 @@ fn on_clock_set(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
 pub(crate) struct ClientGameTime(Option<benilla_ui::script::WowTime>);
 
 impl ClientGameTime {
-    /// The clock as it stands, `None` before the first time set.
-    pub(crate) fn now(&self) -> Option<benilla_ui::script::WowTime> {
-        self.0
+    /// A clock already set, for a test that seats the time.
+    #[cfg(test)]
+    pub(crate) fn at(now: benilla_ui::script::WowTime) -> Self {
+        Self(Some(now))
     }
 }
 

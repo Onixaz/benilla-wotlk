@@ -203,6 +203,8 @@ pub(crate) struct LiveView<'w, 's> {
     instance: crate::ui_instance::InstanceLive<'w>,
     /// The mirror-timer records (`0xbd0b80`).
     mirror: crate::ui_mirror::MirrorLive<'w>,
+    /// The name cache the calendar's name reads look up at the call (`0x5b78d0`).
+    names: Option<Res<'w, crate::names::NameCache>>,
     /// The dungeon finder's engine and the facts it reads (`0x552850`-`0x55d440`).
     lfg: crate::ui_lfg::LfgLive<'w, 's>,
     /// The guild state, our guild's record and the event log (`0x5ca380`'s table).
@@ -1369,6 +1371,38 @@ impl LiveState for LiveView<'_, '_> {
 
     fn complaint_status(&self) -> Option<u8> {
         self.social.complaint_status()
+    }
+
+    fn calendar_name(&self, guid: u64) -> Option<benilla_ui::script::CalendarName> {
+        let own = self.self_guid.as_deref().and_then(|g| g.0).and_then(|me| {
+            let store = self.stores.get(*self.index.as_ref()?.0.get(&me)?).ok()?;
+            Some((me, store.0.unit_class()?))
+        });
+        crate::ui_calendar::cached_name(self.names.as_deref()?, self.classes.as_deref(), own, guid)
+    }
+
+    fn calendar_facts(&self) -> Option<benilla_ui::script::CalendarFacts> {
+        let player = self
+            .self_guid
+            .as_deref()
+            .and_then(|g| g.0)
+            .and_then(|guid| {
+                let store = self.stores.get(*self.index.as_ref()?.0.get(&guid)?).ok()?;
+                Some(crate::ui_calendar::player_view(
+                    store,
+                    guid,
+                    self.factions.as_deref(),
+                ))
+            });
+        let social = self.social.state();
+        Some(benilla_ui::script::CalendarFacts {
+            player,
+            ignored: social.map(|s| s.ignored_set()).unwrap_or_default(),
+            friends: social.map(|s| s.friend_set()).unwrap_or_default(),
+            complaints_enabled: social.is_some_and(|s| s.complaint_status() != 0),
+            complained: social.map(|s| s.complained_set()).unwrap_or_default(),
+            raid_members: self.party.raid_guids(),
+        })
     }
 
     fn who_counts(&self) -> Option<(u32, u32)> {

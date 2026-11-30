@@ -1777,6 +1777,16 @@ pub trait LiveState {
         None
     }
 
+    /// The game's facts the calendar reads at each borrow.
+    fn calendar_facts(&self) -> Option<super::CalendarFacts> {
+        None
+    }
+
+    /// A player's cached name record as the calendar reads it, `None` while not cached.
+    fn calendar_name(&self, _guid: u64) -> Option<super::CalendarName> {
+        None
+    }
+
     /// The active player's guild fields off its descriptor; `Some(None)` with no player object.
     fn guild_player(&self) -> Option<Option<super::GuildPlayer>> {
         None
