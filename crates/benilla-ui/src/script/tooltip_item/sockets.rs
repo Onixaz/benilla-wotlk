@@ -225,7 +225,17 @@ pub(super) fn socket_lines(
     let (counts, req) = {
         let model = crate::script::model_mut_of(lua);
         let counts = if inst.inspected {
-            model.inspect.as_ref().map_or([0; 4], |i| i.gem_counts)
+            crate::script::read_live(|l| {
+                let target = l.inspect_target()?;
+                l.inspect_gem_counts(target)
+            })
+            .flatten()
+            .unwrap_or_else(|| {
+                model
+                    .fixture_inspect
+                    .as_ref()
+                    .map_or([0; 4], |i| i.gem_counts)
+            })
         } else {
             crate::script::socket::equipped_gem_counts(&model)
         };

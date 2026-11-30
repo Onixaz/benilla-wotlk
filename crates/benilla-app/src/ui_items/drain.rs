@@ -16,6 +16,35 @@ use crate::pending_item_ops::PendingItemOps;
 use super::watch::LockStep;
 use super::{slot_guid, slot_guid_count, wire_pos, INVTYPE_AMMO};
 
+/// A carried item's auto-equip (`0x6dfee0`): the item goes up on the cursor (`0x520770`), then
+/// [`send_auto_equip`] runs as the held item's auto-equip, whose send clears the cursor with the
+/// item left locked (`0x6dfebd`) and whose bind question leaves it held (`0x6dfe31`). The cursor
+/// writes go through the lent view, so they run in the caller's turn. Answers whether it sent.
+pub(crate) fn auto_equip_item(
+    script: &mut UiScript,
+    gate: &mut crate::ui_bind_confirm::BindGate,
+    objects: &Objects,
+    items: &Items,
+    commands: &NetCommands,
+    bag_index: u8,
+    slot: u8,
+    guid: Option<u64>,
+    suppress: bool,
+) -> bool {
+    use benilla_ui::script::world_loan::in_turn_or_now;
+    let held = guid.and(super::carried_lua_pos(bag_index, slot));
+    if let Some((bag, lua_slot)) = held {
+        in_turn_or_now(script, move |s| s.hold_bag_item(bag, lua_slot));
+    }
+    let sent = send_auto_equip(
+        script, gate, objects, items, commands, bag_index, slot, guid, suppress,
+    );
+    if sent && held.is_some() {
+        in_turn_or_now(script, UiScript::clear_cursor_after_equip);
+    }
+    sent
+}
+
 /// The one auto-equip sender, as in the reference (`AutoEquipCursorItem`); answers whether it sent.
 /// An ammo item loads by entry with `CMSG_SET_AMMO` and stays in its bag. An unbound, equippable
 /// `bonding == 2` item raises `AUTOEQUIP_BIND_CONFIRM` and sends nothing unless `suppress`, the
@@ -54,8 +83,20 @@ pub(crate) fn send_auto_equip(
     if let Some(entry) = ammo_entry {
         debug!("ui_items: set ammo entry {entry} (wire {bag_index}/{slot})");
         let _ = commands.0.send(ClientCommand::SetAmmo { entry });
-    } else {
+    } else if let Some(guid) = guid {
+        // The item locks before the send (`0x6dfc40` calls `0x513740`); the ammo arm does not.
         debug!("ui_items: autoequip wire {bag_index}/{slot}");
+        super::watch::lock_then_send_in_turn(
+            script,
+            LockStep {
+                guid,
+                locked: true,
+                args: super::watch::lock_args(objects, guid),
+            },
+            ClientCommand::AutoEquipItem { bag_index, slot },
+        );
+    } else {
+        debug!("ui_items: autoequip wire {bag_index}/{slot}, no item to lock");
         let _ = commands
             .0
             .send(ClientCommand::AutoEquipItem { bag_index, slot });
@@ -63,8 +104,8 @@ pub(crate) fn send_auto_equip(
     true
 }
 
-/// Sends the auto-equips `AutoEquipCursorItem` queued through [`send_auto_equip`]. It takes no
-/// pending lock, so the source slot does not dim while the equip is in flight.
+/// Sends the auto-equips `AutoEquipCursorItem` queued through [`send_auto_equip`], which locks the
+/// item before the send, so its slot dims while the equip is in flight.
 pub(super) fn drain_container_autoequips(
     mut script: crate::ui_script::InTurn,
     items: Res<Items>,
@@ -259,7 +300,7 @@ impl ScriptItemUse<'_, '_> {
             };
             let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
             let guid = store.and_then(|s| slot_guid(&s.0, bag, slot0, &self.ladder.objects));
-            send_auto_equip(
+            auto_equip_item(
                 script,
                 &mut self.gate,
                 &self.ladder.objects,
@@ -463,7 +504,7 @@ impl ScriptItemUse<'_, '_> {
         {
             // This path never moves the cursor, so it plays the equip sound itself; a deferred
             // equip plays none, as the reference's sound rides the arm that sends.
-            if send_auto_equip(
+            if auto_equip_item(
                 script,
                 gate,
                 &ladder.objects,
@@ -1624,7 +1665,7 @@ pub(super) fn equip_answer_step(
                 slot,
                 guid,
             }) => {
-                send_auto_equip(
+                auto_equip_item(
                     &mut script,
                     &mut gate,
                     &objects,
@@ -2850,6 +2891,14 @@ mod bind_confirm_tests {
     fn right_clicking_a_bind_on_equip_item_asks_before_equipping_it() {
         let (app, rx, asked) = right_click_a_bind_on_equip_bracer(80, 79);
         assert_eq!(asked, Some(0), "the question signals with its index");
+        assert_eq!(
+            app.world()
+                .non_send_resource::<UiScript>()
+                .cursor_item()
+                .map(|i| (i.bag, i.slot, i.item_id)),
+            Some((0, 1, FLURRY_AXE)),
+            "the bracer went up on the cursor and stays there under the question (`0x6dfee0`)"
+        );
         assert!(
             rx.try_iter().next().is_none(),
             "the deferred equip sends nothing"
@@ -2862,12 +2911,95 @@ mod bind_confirm_tests {
         );
     }
 
+    /// The question's accept re-runs the bag item's auto-equip suppressed (`0x6e01a0` ->
+    /// `0x6dfee0`): the equip goes out and the cursor it holds clears.
+    #[test]
+    fn accepting_the_right_clicked_bracer_equips_it_and_empties_the_cursor() {
+        let (mut app, rx, asked) = right_click_a_bind_on_equip_bracer(80, 79);
+        assert_eq!(asked, Some(0));
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("EquipPendingItem(0)")
+            .unwrap();
+        app.world_mut()
+            .run_system_once(drain_bind_confirm_answers)
+            .unwrap();
+        assert!(matches!(
+            rx.try_iter().next(),
+            Some(ClientCommand::AutoEquipItem {
+                bag_index: 255,
+                slot: 23
+            })
+        ));
+        assert!(app
+            .world()
+            .non_send_resource::<UiScript>()
+            .cursor_item()
+            .is_none());
+        assert!(
+            app.world().resource::<PendingItemOps>().is_locked(AXE_GUID),
+            "the accepted equip locks the item before its send (`0x6dfc40`)"
+        );
+    }
+
+    /// A right-clicked bag item's equip locks it before the send (`0x6dfc40` calls `0x513740`), so
+    /// its slot dims and its lock edge fires at its place while the equip is in flight.
+    #[test]
+    fn a_right_clicked_equip_locks_the_item_before_it_goes_out() {
+        let template = ItemInfo {
+            inventory_type: 9, // INVTYPE_WRISTS
+            ..crate::items::test_template("Plain Bracers")
+        };
+        let (mut app, rx) = bag_click_world(template, 80);
+        let mut script = UiScript::new().unwrap();
+        script.set_container(0, Some(bag_with_the_axe(2)));
+        script
+            .run(
+                r#"Locked = {}
+                   local f = CreateFrame("Frame")
+                   f:RegisterEvent("ITEM_LOCK_CHANGED")
+                   f:SetScript("OnEvent", function(_, _, bag, slot)
+                       Locked[#Locked + 1] = bag .. "/" .. tostring(slot)
+                   end)
+                   UseContainerItem(0, 1)"#,
+            )
+            .unwrap();
+        app.insert_non_send_resource(script);
+        run_container_clicks(app.world_mut());
+        assert!(
+            app.world().resource::<PendingItemOps>().is_locked(AXE_GUID),
+            "the equip in flight holds the item locked"
+        );
+        assert_eq!(
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<Vec<String>>("return Locked")
+                .unwrap(),
+            ["0/1"],
+            "the lock edge fires once, at the item's bag and slot"
+        );
+        assert!(matches!(
+            rx.try_iter().next(),
+            Some(ClientCommand::AutoEquipItem {
+                bag_index: 255,
+                slot: 23
+            })
+        ));
+    }
+
     /// The conjunct's can-use leg off the player's fields: a level-79 bracer on a level-10 player
     /// is not asked about, and the equip goes out for the server to refuse.
     #[test]
     fn a_bind_on_equip_item_the_player_cannot_use_is_not_asked_about() {
         let (app, rx, asked) = right_click_a_bind_on_equip_bracer(10, 79);
         assert_eq!(asked, None);
+        assert!(
+            app.world()
+                .non_send_resource::<UiScript>()
+                .cursor_item()
+                .is_none(),
+            "the send clears the cursor it set (`0x6dfebd`)"
+        );
         assert!(matches!(
             rx.try_iter().next(),
             Some(ClientCommand::AutoEquipItem {

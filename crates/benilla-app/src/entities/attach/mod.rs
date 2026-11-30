@@ -695,6 +695,14 @@ pub(super) fn attach_entity_visuals(
             if let Some(aabb) = election_bound {
                 commands.entity(entity).insert(super::ModelBound(aabb));
             }
+            // A GameObject links to its WMO room from its collision-box centre (`0x7438e0`).
+            if net.kind == EntityKind::GameObject {
+                if let Some(d) = dm.filter(|_| named_a_model) {
+                    commands
+                        .entity(entity)
+                        .insert(super::LinkAnchor(d.link_center_local));
+                }
+            }
             // A billboard card rides its live joint, so card anchors resolve here, over the spawn
             // loop's geoset predicate: a hidden variant's card bone spawns no anchor.
             let card_anchors: std::collections::HashMap<u16, Entity> = match skin.as_mut() {

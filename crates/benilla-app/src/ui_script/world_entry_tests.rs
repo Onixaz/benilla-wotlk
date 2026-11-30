@@ -822,6 +822,49 @@ fn no_cover_means_the_entry_load_runs_at_once() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The fresh login's load runs the UI init's world entry with our player seated (`0x52a980` ends
+/// by calling the world entry `0x528010` when there is an active player): the world-enter cascade
+/// our create held back, with the drain held for its step. Unseated (our create still to come), the
+/// create runs it instead.
+#[test]
+fn the_entry_load_runs_the_cascade_with_our_player_seated() {
+    let _l = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (tmp, _c, _h) = hermetic_probe("cascade");
+    for seated in [true, false] {
+        let mut world = booted_world();
+        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        world.insert_resource(crate::loading_screen::LoadingScreen::default());
+        world.insert_resource(roster_named("Onehunter", 1));
+        world.insert_resource(super::PendingEntryUiLoad);
+        world.init_resource::<Messages<crate::net::WorldEnterCascadeMessage>>();
+        world.init_resource::<crate::net::EntryHold>();
+        if seated {
+            world.spawn((crate::net::Guid(1), crate::net::SelfPlayer));
+        }
+
+        super::lifecycle::run_pending_entry_load(&mut world);
+        assert_eq!(
+            probe_saw(&world).as_deref(),
+            Some("Onehunter"),
+            "the load ran"
+        );
+        let cascades = world
+            .resource_mut::<Messages<crate::net::WorldEnterCascadeMessage>>()
+            .drain()
+            .count();
+        assert_eq!(cascades, usize::from(seated), "seated: {seated}");
+        assert_eq!(
+            world.resource::<crate::net::EntryHold>().0,
+            seated,
+            "seated: {seated}"
+        );
+        drop(world);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// An exit inside the deferral window drops the armed load and writes nothing: a shutdown tail
 /// against the boot VM would compose every saved file from nothing.
 #[test]
