@@ -1939,6 +1939,11 @@ fn feed_units(
             });
             // The battlefield entry (`0x528230`), ahead of the corpse reset (`0x528362`) and our create's refresh (`0x6e818b`).
             crate::ui_battlefield::queue_enter_world(&mut deferred);
+            // The dungeon finder's part (`0x528267`), then the arena teams' (`0x52826c`).
+            deferred.queue(|world: &mut World| {
+                crate::ui_lfg::enter_world(world);
+                crate::ui_arena_team::enter_world(world);
+            });
             // The rune table's reset (`0x528294`), ahead of the corpse step.
             deferred.queue(crate::ui_rune::enter_world);
             crate::death::queue_enter_world(&mut deferred);

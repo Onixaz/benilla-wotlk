@@ -879,6 +879,7 @@ mod tests {
             frequency: 0,
             min_replay: 0,
             max_replay: 0,
+            ground_tilt: 0,
             bones,
             events: Vec::new(),
         }

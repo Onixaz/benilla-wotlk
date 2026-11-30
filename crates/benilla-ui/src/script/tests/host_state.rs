@@ -283,8 +283,8 @@ fn the_engine_reads_the_handler_slot_not_the_geterrorhandler_global() {
 }
 
 /// The host's per-frame passes leave the model's mutation count standing when they change nothing
-/// drawn, so an idle frame skips the extract walk: a focused box's caret blink, the animation tick
-/// with nothing playing and an equal party.
+/// drawn, so an idle frame skips the extract walk: a focused box's caret blink and the animation
+/// tick with nothing playing.
 #[test]
 fn an_idle_frame_leaves_the_mutation_count_standing() {
     let mut s = script();
@@ -300,8 +300,6 @@ fn an_idle_frame_leaves_the_mutation_count_standing() {
         settled,
         "the caret blink and an idle animation tick"
     );
-    s.set_lfg_party(crate::script::LfgPartyView::default());
-    assert_eq!(s.visual_epoch(), settled, "an equal party");
     s.set_calendar_social(Default::default(), Default::default());
     s.set_calendar_player(None);
     s.set_calendar_raid_members(Default::default());

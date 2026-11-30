@@ -781,6 +781,86 @@ fn the_raid_browser_lists_groups_and_sorts() {
     assert_eq!(names(&s), ["Lead", "Amy", "Zed"]);
 }
 
+/// The list's name callbacks count its wait down on any answer, a denial too, and fire at the
+/// last (`0x5528a0`); emptying the list zeroes the wait (`0x558c25`), so a callback still out
+/// fires at once.
+#[test]
+fn a_denied_name_still_counts_the_raid_browser_list_down() {
+    let mut s = script(MAGE);
+    s.run("SearchLFGJoin(2, 159)").unwrap();
+    log(&mut s);
+    s.lfr_list(LfrListView {
+        lfg_type: 2,
+        dungeon: 159,
+        total_players: 2,
+        players: vec![lfr_player(0x10, 80, 0x2), lfr_player(0x11, 79, 0x4)],
+        ..Default::default()
+    });
+    assert_eq!(log(&mut s), ["UPDATE_LFG_LIST"], "the first list shows");
+    s.lfr_name_answered(0x10);
+    assert!(log(&mut s).is_empty(), "one name still out");
+    s.lfr_name_answered(0x77);
+    assert!(log(&mut s).is_empty(), "a player the list never asked");
+    s.lfr_name_answered(0x11);
+    assert_eq!(log(&mut s), ["UPDATE_LFG_LIST"], "the denial is the last");
+
+    s.lfr_list(LfrListView {
+        lfg_type: 2,
+        dungeon: 159,
+        removed: Some(Vec::new()),
+        players: vec![lfr_player(0x12, 80, 0x8)],
+        ..Default::default()
+    });
+    assert!(
+        log(&mut s).is_empty(),
+        "a later list edits the received list alone"
+    );
+    s.run("SearchLFGLeave()").unwrap();
+    log(&mut s);
+    s.lfr_name_answered(0x12);
+    assert_eq!(
+        log(&mut s),
+        ["UPDATE_LFG_LIST"],
+        "the emptied list waits on nothing"
+    );
+}
+
+/// The game shutdown (`0x55af20`) empties the raid browser's lists and keeps its joined key and
+/// the boot vote; the next initialization (`0x55d440`) drops the key and keeps the vote, which
+/// neither touches (`[0xbea858]`).
+#[test]
+fn the_shutdown_and_the_initialization_keep_the_boot_vote() {
+    let mut s = script(MAGE);
+    s.lfg_boot(
+        LfgBootView {
+            in_progress: true,
+            target: 0x30,
+            votes_needed: 3,
+            ..Default::default()
+        },
+        None,
+    );
+    s.run("SearchLFGJoin(2, 159)").unwrap();
+    s.lfr_list(LfrListView {
+        lfg_type: 2,
+        dungeon: 159,
+        total_players: 1,
+        players: vec![lfr_player(0x10, 80, 0x2)],
+        ..Default::default()
+    });
+    assert_eq!(s.eval::<i64>("return SearchLFGGetNumResults()").unwrap(), 1);
+    s.model_mut().fixture_lfg.shutdown_game();
+    assert_eq!(s.eval::<i64>("return SearchLFGGetNumResults()").unwrap(), 0);
+    assert_eq!(s.eval::<i64>("return SearchLFGGetJoinedID()").unwrap(), 159);
+    assert!(s.eval::<bool>("return (GetLFGBootProposal())").unwrap());
+    s.lfg_initialize_game();
+    assert_eq!(s.arity("SearchLFGGetJoinedID()").unwrap(), 0);
+    assert!(
+        s.eval::<bool>("return (GetLFGBootProposal())").unwrap(),
+        "the vote outlives the initialization"
+    );
+}
+
 /// The server dropping the search empties both lists (`0x55c68b`).
 #[test]
 fn the_server_ends_a_raid_browser_search() {

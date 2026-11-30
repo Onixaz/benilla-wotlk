@@ -766,8 +766,10 @@ pub(crate) struct Model {
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) trade_skill: Option<Box<super::tradeskill::TradeSkillFixture>>,
 
-    /// The dungeon finder.
-    pub(crate) lfg: lfg::LfgModel,
+    /// A test's dungeon finder, read where no view is lent.
+    pub(crate) fixture_lfg: lfg::LfgModel,
+    /// The dungeon tables (`LfgDungeons.dbc` and its siblings), seeded with the VM.
+    pub(crate) lfg_catalog: lfg::Catalog,
 
     /// The calendar.
     pub(crate) calendar: calendar::CalendarModel,
@@ -1797,7 +1799,8 @@ impl Model {
             taxi: None,
             #[cfg(any(test, feature = "fixtures"))]
             trade_skill: None,
-            lfg: Default::default(),
+            fixture_lfg: Default::default(),
+            lfg_catalog: Default::default(),
             calendar: Default::default(),
             #[cfg(any(test, feature = "fixtures"))]
             loot: None,

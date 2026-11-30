@@ -65,11 +65,6 @@ pub(crate) struct VmTurn<'a> {
 }
 
 impl VmTurn<'_> {
-    /// Whether this turn has raised anything yet.
-    pub(crate) fn has_raised(&self) -> bool {
-        self.raised || benilla_ui::script::world_loan::raised_in_turn(self.script.lua())
-    }
-
     /// Write the model with `op` once the raises made so far have reached their listeners, which
     /// read the model as of their raise; at once when this turn has raised nothing.
     pub(crate) fn after_raises(&mut self, op: impl FnOnce(&mut UiScript) + Send + Sync + 'static) {

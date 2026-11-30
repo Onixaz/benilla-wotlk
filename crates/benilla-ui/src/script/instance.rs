@@ -160,16 +160,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let (map_id, difficulty, dynamic_difficulty) = model.lfg.world;
-            let (size_name, size) =
-                match model.lfg.catalog.map_difficulty(map_id, difficulty as i32) {
-                    Some(row) => (
-                        crate::strings::global(lua, &row.difficulty_string)
-                            .unwrap_or_else(|| row.difficulty_string.clone()),
-                        row.max_players,
-                    ),
-                    None => (String::new(), 0),
-                };
+            let (map_id, difficulty, dynamic_difficulty) = super::lfg::with(&model, |l| l.world);
+            let row = super::lfg::with(&model, |l| {
+                l.catalog.map_difficulty(map_id, difficulty as i32).cloned()
+            });
+            let (size_name, size) = match row {
+                Some(row) => (
+                    crate::strings::global(lua, &row.difficulty_string)
+                        .unwrap_or_else(|| row.difficulty_string.clone()),
+                    row.max_players,
+                ),
+                None => (String::new(), 0),
+            };
             Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(&map.name)?),
                 Value::String(lua.create_string(instance_type_name(map.instance_type))?),
@@ -197,7 +199,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetInstanceDifficulty",
         lua.create_function(|lua, ()| {
             let model = model_of(lua);
-            Ok(f64::from(model.lfg.world.1) + 1.0)
+            Ok(f64::from(super::lfg::with(&model, |l| l.world.1)) + 1.0)
         })?,
     )?;
 
@@ -225,12 +227,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let lock = read_live(|l| l.instance_lock()).unwrap_or_default();
             let model = model_of(lua);
-            let (map, difficulty, _) = model.lfg.world;
-            let (total, done) =
-                model
-                    .lfg
-                    .catalog
-                    .encounter_counts(map, difficulty as i32, lock.completed_mask);
+            let (total, done) = super::lfg::with(&model, |l| {
+                let (map, difficulty, _) = l.world;
+                l.catalog
+                    .encounter_counts(map, difficulty as i32, lock.completed_mask)
+            });
             Ok(MultiValue::from_vec(vec![
                 Value::Number(f64::from(lock.secs)),
                 Value::Boolean(lock.extending),
@@ -257,19 +258,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // The clock read at the call (`0x51645d` -> `0x513b90`).
             let lock = read_live(|l| l.instance_lock()).unwrap_or_default();
             let model = model_of(lua);
-            let (map, difficulty, _) = model.lfg.world;
-            if lock.running {
-                super::lfg::encounter_info(
-                    lua,
-                    &model.lfg,
-                    map,
-                    difficulty as i32,
-                    i64::from(super::binding_abi::ftol(index - 1.0)),
-                    lock.completed_mask,
-                )
-            } else {
-                super::lfg::encounter_info(lua, &model.lfg, 0, 0, 0, 0)
-            }
+            super::lfg::with(&model, |l| {
+                let (map, difficulty, _) = l.world;
+                if lock.running {
+                    super::lfg::encounter_info(
+                        lua,
+                        l,
+                        map,
+                        difficulty as i32,
+                        i64::from(super::binding_abi::ftol(index - 1.0)),
+                        lock.completed_mask,
+                    )
+                } else {
+                    super::lfg::encounter_info(lua, l, 0, 0, 0, 0)
+                }
+            })
         })?,
     )?;
 

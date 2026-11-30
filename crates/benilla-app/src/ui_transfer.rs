@@ -75,7 +75,6 @@ fn cancel_player_spells(
 fn on_difficulty_change(
     In(ev): In<SessionEvent>,
     mut group: ResMut<crate::ui_party::GroupState>,
-    mut lfg: ResMut<crate::ui_lfg::LfgFeed>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mut screen: ResMut<crate::loading_screen::LoadingScreen>,
     map: Option<Res<benilla_world::world_map::CurrentMap>>,
@@ -89,7 +88,6 @@ fn on_difficulty_change(
     match result {
         DifficultyChangeResult::Stored(dynamic) => {
             group.difficulties.dynamic = dynamic;
-            lfg.set_dynamic_difficulty(u32::from(dynamic));
         }
         DifficultyChangeResult::Started(_) => {
             screen.raise_for_difficulty_change(map.map(|m| m.0), time.elapsed_secs());
