@@ -42,6 +42,8 @@ local function button2()
 end
 local VERBS = {
     { "taxi", function() return UnitOnTaxi("player") end },
+    { "mirror", function() local t, v, _, sc = GetMirrorTimerInfo(2) return t .. "/" .. v .. "/" .. sc end },
+    { "lock", function() return (GetInstanceLockTimeRemaining()) end },
     { "friends", function() return table.concat({ GetNumFriends() }, ",") end },
     { "friend1", function() local n, _, _, _, on = GetFriendInfo(1) return tostring(n) .. "/" .. tostring(on) end },
     { "friend2", function() local n, _, _, _, on = GetFriendInfo(2) return tostring(n) .. "/" .. tostring(on) end },
@@ -15646,5 +15648,298 @@ fn the_player_facing_reads_the_turn_at_the_call() {
         rig.live_now().line(&["facing"]),
         format!("NOW | facing={to:.3}"),
         "was {before}"
+    );
+}
+
+// ── The world module (#1286): mirror timers, instance lockouts, transfer refusals ────────────────
+
+/// The breath timer's start.
+fn breath_start(remaining_ms: u32, scale: i32) -> SessionEvent {
+    SessionEvent::MirrorTimerStart(benilla_protocol::messages::MirrorTimerStart {
+        kind: 1,
+        remaining_ms,
+        duration_ms: 60_000,
+        scale,
+        paused: false,
+        spell_id: 0,
+    })
+}
+
+/// `MIRROR_TIMER_START` fires from its handler ahead of the record's write (`0x519c06` before
+/// `0x519c40`), so its listener reads the previous record; `MIRROR_TIMER_STOP` fires ahead of the
+/// clear (`0x519abc` before `0x519ad9`), so its listener reads the timer still running. A restate
+/// and a stop in one frame fire in wire order, each reading the record as of its step.
+#[test]
+fn mirror_timer_edges_fire_from_their_handler_around_the_record() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let seen = rig.packets(vec![breath_start(45_000, -1)], 2);
+    assert_eq!(
+        pin(&seen, &["MIRROR_TIMER_START"], &["mirror"]),
+        vec!["MIRROR_TIMER_START BREATH 45000 60000 -1 0 Breath | mirror=UNKNOWN/0/0"]
+    );
+    let now = rig.live_now().line(&["mirror"]);
+    assert!(
+        now.starts_with("NOW | mirror=BREATH/45000/-1"),
+        "the record is written behind the event: {now}"
+    );
+    let seen = rig.packets(
+        vec![
+            breath_start(30_000, 10),
+            SessionEvent::MirrorTimerStop { kind: 1 },
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["MIRROR_TIMER_START", "MIRROR_TIMER_STOP"],
+            &["mirror"]
+        ),
+        vec![
+            "MIRROR_TIMER_START BREATH 30000 60000 10 0 Breath | mirror=BREATH/45000/-1",
+            "MIRROR_TIMER_STOP BREATH | mirror=BREATH/30000/10",
+        ]
+    );
+    assert_eq!(rig.live_now().line(&["mirror"]), "NOW | mirror=UNKNOWN/0/0");
+}
+
+fn lock_warning(ms: u32) -> SessionEvent {
+    SessionEvent::InstanceLockWarning {
+        warning: benilla_protocol::messages::InstanceLockWarning {
+            ms,
+            completed_mask: 0,
+            extending: false,
+        },
+    }
+}
+
+/// The game UI's world leave on a `/reload` stops every mirror timer first, in record order, each
+/// read before its clear (`0x528cba` -> `0x513ea0`), and the lock clock last, ahead of
+/// `PLAYER_LEAVING_WORLD` (`0x528ebb`, `0x528edc`); the rebuilt UI reads both empty.
+#[test]
+fn a_reload_stops_the_mirror_timers_and_the_lock_clock_ahead_of_leaving_the_world() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    rig.packets(vec![breath_start(45_000, -1), lock_warning(90_000)], 2);
+    // The dying UI's events reach a sink outside it, as the rebuilt UI's own observer cannot.
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let script = rig
+            .app
+            .world()
+            .non_send_resource::<benilla_ui::script::UiScript>();
+        let into = sink.clone();
+        let f = script
+            .lua()
+            .create_function(move |_, line: String| {
+                into.lock().unwrap().push(line);
+                Ok(())
+            })
+            .unwrap();
+        script.lua().globals().set("CHARZ_SINK", f).unwrap();
+        script
+            .run(
+                r##"local f = CreateFrame("Frame") f:RegisterAllEvents()
+                f:SetScript("OnEvent", function(_, e, ...)
+                    local args = {}
+                    for i = 1, select("#", ...) do args[#args + 1] = tostring((select(i, ...))) end
+                    CHARZ_SINK(e .. "\t" .. table.concat(args, " ") .. "\t" .. CHARZ_ANSWERS())
+                end)
+                ReloadUI()"##,
+            )
+            .unwrap();
+    }
+    rig.run(4);
+    let mut seen: Vec<Seen> = sink
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|l| Seen::parse(l))
+        .collect();
+    seen.extend(rig.take());
+    let lines = pin(
+        &seen,
+        &[
+            "MIRROR_TIMER_STOP",
+            "INSTANCE_LOCK_STOP",
+            "PLAYER_LEAVING_WORLD",
+            "PLAYER_ENTERING_WORLD",
+        ],
+        &["mirror", "lock"],
+    );
+    assert_eq!(
+        lines,
+        vec![
+            "MIRROR_TIMER_STOP EXHAUSTION | mirror=BREATH/45000/-1 lock=89",
+            "MIRROR_TIMER_STOP BREATH | mirror=BREATH/45000/-1 lock=89",
+            "MIRROR_TIMER_STOP FEIGNDEATH | mirror=UNKNOWN/0/0 lock=89",
+            "INSTANCE_LOCK_STOP | mirror=UNKNOWN/0/0 lock=0",
+            "PLAYER_LEAVING_WORLD | mirror=UNKNOWN/0/0 lock=0",
+            "PLAYER_ENTERING_WORLD | mirror=UNKNOWN/0/0 lock=0",
+        ]
+    );
+}
+
+/// The rest of a `CHAT_MSG_SYSTEM` line's arguments after its text, as the observer logged them.
+fn chat_tail(seen: &[Seen], text: &str) -> String {
+    seen.iter()
+        .find(|s| s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with(text))
+        .map(|s| s.args[text.len()..].to_string())
+        .unwrap_or_default()
+}
+
+/// The lock clock's handler writes, then raises (`0x513b35` before `0x513b4f`); the save's handler
+/// stops the clock, its event raised, before it adds its line (`0x52bb54` before `0x52bbae`). In
+/// both packet orders each listener reads the clock as of its step.
+#[test]
+fn the_lock_clock_and_the_save_fire_in_wire_order_with_the_clock_at_each() {
+    let saved = "You are now saved to this instance";
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let events = [
+        "INSTANCE_LOCK_START",
+        "INSTANCE_LOCK_STOP",
+        "CHAT_MSG_SYSTEM",
+    ];
+    let seen = rig.packets(
+        vec![
+            lock_warning(90_000),
+            SessionEvent::InstanceSaveCreated { flag: 0 },
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &events, &["lock"]),
+        vec![
+            "INSTANCE_LOCK_START | lock=89".to_string(),
+            "INSTANCE_LOCK_STOP | lock=0".to_string(),
+            format!(
+                "CHAT_MSG_SYSTEM {saved}{} | lock=0",
+                chat_tail(&seen, saved)
+            ),
+        ]
+    );
+    let seen = rig.packets(
+        vec![
+            SessionEvent::InstanceSaveCreated { flag: 0 },
+            lock_warning(90_000),
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &events, &["lock"]),
+        vec![
+            "INSTANCE_LOCK_STOP | lock=0".to_string(),
+            format!(
+                "CHAT_MSG_SYSTEM {saved}{} | lock=0",
+                chat_tail(&seen, saved)
+            ),
+            "INSTANCE_LOCK_START | lock=89".to_string(),
+        ]
+    );
+}
+
+/// The raid welcome fires from its handler (`0x50cc44`) with the map's name and its difficulty's
+/// text, and a countdown line is added at its own packet's step, in wire order.
+#[test]
+fn the_raid_welcome_and_a_countdown_fire_in_wire_order() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let message = |message_type, welcome| SessionEvent::RaidInstanceMessage {
+        message: benilla_protocol::messages::RaidInstanceMessage {
+            message_type,
+            map: 631,
+            difficulty: 1,
+            seconds: 2 * 3_600 + 30,
+            welcome,
+        },
+    };
+    let seen = rig.packets(vec![message(4, Some((true, false))), message(1, None)], 2);
+    let events: Vec<String> = seen
+        .iter()
+        .filter(|s| s.event == "RAID_INSTANCE_WELCOME" || s.event == "CHAT_MSG_SYSTEM")
+        .map(|s| {
+            format!(
+                "{} {}",
+                s.event,
+                s.args.split(' ').next().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        vec!["RAID_INSTANCE_WELCOME Icecrown", "CHAT_MSG_SYSTEM Your"],
+        "{seen:?}"
+    );
+    let welcome = seen
+        .iter()
+        .find(|s| s.event == "RAID_INSTANCE_WELCOME")
+        .expect("the welcome");
+    assert!(
+        welcome.args.ends_with("7230 1 0"),
+        "seconds, locked, extended: {}",
+        welcome.args
+    );
+}
+
+/// The difficulty change's last step raises `PLAYER_DIFFICULTY_CHANGED`, then its line
+/// (`0x52c5a5` before `0x52c5d7`); a transfer refusal behind it is a system line added at its own
+/// handler (`0x403910`, `0x403acc`), in wire order.
+#[test]
+fn a_difficulty_change_and_a_transfer_refusal_fire_from_their_handlers_in_wire_order() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            SessionEvent::DifficultyChangeResult(
+                benilla_protocol::messages::DifficultyChangeResult::Done,
+            ),
+            SessionEvent::TransferAborted {
+                map: 33,
+                reason: 2,
+                arg: None,
+            },
+        ],
+        2,
+    );
+    let events: Vec<&str> = seen
+        .iter()
+        .map(|s| s.event.as_str())
+        .filter(|e| {
+            matches!(
+                *e,
+                "PLAYER_DIFFICULTY_CHANGED"
+                    | "CHAT_MSG_SYSTEM"
+                    | "UI_INFO_MESSAGE"
+                    | "UI_ERROR_MESSAGE"
+            )
+        })
+        .collect();
+    assert_eq!(
+        events.len(),
+        3,
+        "the event, its line, the refusal: {seen:?}"
+    );
+    assert_eq!(events[0], "PLAYER_DIFFICULTY_CHANGED", "{seen:?}");
+    let refusal = seen
+        .iter()
+        .rfind(|s| s.event == "CHAT_MSG_SYSTEM")
+        .expect("the refusal");
+    assert!(
+        refusal
+            .args
+            .starts_with("Transfer Aborted: instance is full"),
+        "reason 2's text: {}",
+        refusal.args
+    );
+    assert_eq!(
+        events[2], "CHAT_MSG_SYSTEM",
+        "the refusal comes last: {seen:?}"
     );
 }
