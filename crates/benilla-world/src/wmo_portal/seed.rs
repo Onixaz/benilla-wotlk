@@ -253,7 +253,9 @@ pub fn standing_group(model: &WmoModel, eye: [f32; 3], terrain_z: Option<f32>) -
 /// its authored box, so a cast through a hole in an exterior floor cannot claim a room beneath it.
 /// It casts on the link query's faces ([`WmoLinkFaces`], not the walking set): the nearest
 /// interior-class hit, else the nearest ground-only hit (`0x7c2700`), and only then the terrain race
-/// (`0x7c28f0`).
+/// (`0x7c28f0`). The room claim runs [`link_ray`] itself, for the retry's hit test; this is the
+/// one-placement form its tests and the audit read.
+#[cfg(test)]
 pub(crate) fn link_down_ray(
     links: &WmoLinkFaces,
     nav: &[WmoGroupNav],
@@ -261,18 +263,25 @@ pub(crate) fn link_down_ray(
     mid: [f32; 3],
     terrain_z: Option<f32>,
 ) -> Option<usize> {
+    let hit = link_ray(links, nav, eye, mid, false)?;
+    // Strictly nearer terrain wins the column, as in [`ray_claim`].
+    if terrain_z.is_some_and(|tz| tz <= eye[2] && eye[2] - tz < hit.depth) {
+        return None;
+    }
+    hit.interior.then_some(hit.group)
+}
+
+/// One link cast on a placement, before the terrain race: the nearest interior-class hit, else the
+/// nearest ground-only hit (`0x7c2700`), cast down, or up for the link step's retry (`0x7c28f0`).
+pub(crate) fn link_ray(
+    links: &WmoLinkFaces,
+    nav: &[WmoGroupNav],
+    eye: [f32; 3],
+    mid: [f32; 3],
+    up: bool,
+) -> Option<LinkHit> {
     let cast = |tris: &[Vec<[[f32; 3]; 3]>], bounds: &[_], grids: &[_]| {
-        ray_claim(
-            tris,
-            bounds,
-            grids,
-            nav,
-            eye,
-            None,
-            EXTERIOR,
-            false,
-            Some(mid),
-        )
+        ray_claim(tris, bounds, grids, nav, eye, None, EXTERIOR, up, Some(mid))
     };
     let claim = cast(
         &links.interior,
@@ -280,11 +289,20 @@ pub(crate) fn link_down_ray(
         &links.interior_grids,
     )
     .or_else(|| cast(&links.ground, &links.ground_bounds, &links.ground_grids))?;
-    // Strictly nearer terrain wins the column, as in [`ray_claim`].
-    if terrain_z.is_some_and(|tz| tz <= eye[2] && eye[2] - tz < claim.depth) {
-        return None;
-    }
-    (!claim.outdoor).then_some(claim.group)
+    Some(LinkHit {
+        group: claim.group,
+        depth: claim.depth,
+        interior: !claim.outdoor,
+    })
+}
+
+/// A link cast's hit ([`link_ray`]): the group, its depth along the cast, and whether the group is
+/// interior (no `0x8`), the class that links the object into rooms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LinkHit {
+    pub(crate) group: usize,
+    pub(crate) depth: f32,
+    pub(crate) interior: bool,
 }
 
 /// Whether a group can take a link from an object at `mid`: an exterior one always, an interior
@@ -370,7 +388,7 @@ fn ray_claim(
     terrain_z: Option<f32>,
     outdoor_mask: u32,
     up: bool,
-    // An object link's own point ([`link_down_ray`]); `None` for the position casts.
+    // An object link's own point ([`link_ray`]); `None` for the position casts.
     link_mid: Option<[f32; 3]>,
 ) -> Option<DownRayClaim> {
     // Candidates are per face: the client's query has no bbox, portals or camera. The broad phase
