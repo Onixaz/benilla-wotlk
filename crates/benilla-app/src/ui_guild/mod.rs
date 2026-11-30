@@ -1,4 +1,4 @@
-//! The guild session: 12340's engine-side guild state (`CGGuildInfo`) and the guild cache. The
+//! The guild session: 12340's engine-side guild state and the guild cache. The
 //! roster handler writes the rank table, the MOTD, the info text and the sorted roster; the verbs
 //! read them at the call through [`live::GuildLive`], and each event fires at its handler's or its
 //! verb's step. The roster carries no guild or rank names: those come only from
@@ -63,7 +63,7 @@ impl Identity {
 #[derive(Resource, Default)]
 pub(crate) struct GuildMemberNotify(pub(crate) bool);
 
-/// 12340's guild state (`CGGuildInfo`): written by the roster and permissions handlers, the
+/// 12340's guild state: written by the roster and permissions handlers, the
 /// guild events and the verbs' steps, read by the verbs at the call; reset at session end, as game
 /// init (`0x5cd0b0`) resets it.
 #[derive(Resource)]
@@ -247,7 +247,7 @@ impl GuildCache {
     }
 
     /// The record lookup with a callback (`0x67d930`): whether `guild_id`'s record is held; a miss
-    /// asks and links `wait`. Guild 0 has no record and links nothing.
+    /// asks and links `wait`. Guild 0 and an answered negative have no record and link nothing.
     pub(crate) fn record_or_wait(
         &self,
         guild_id: u32,
@@ -260,6 +260,9 @@ impl GuildCache {
         }
         if self.identity(guild_id).is_some() {
             return true;
+        }
+        if self.identities.answered(guild_id) {
+            return false;
         }
         self.request(guild_id, commands);
         waits.link(guild_id, wait);
@@ -459,8 +462,8 @@ pub(crate) fn query_permissions(commands: &NetCommands) {
         .send(ClientCommand::GuildBankMoneyWithdrawnRequest);
 }
 
-/// `UpdateGuildRoster(1)` (`0x5ca0f0`): the throttle cleared, then `GUILD_ROSTER_UPDATE` with 1, in
-/// turn with the handler's other steps.
+/// The stale-roster update (`0x5ca0f0` with arg1 = 1): the throttle cleared, then
+/// `GUILD_ROSTER_UPDATE` with 1, in turn with the handler's other steps.
 fn update_roster(ui: &mut UiEvents) {
     ui.world(|world| {
         if let Some(mut guild) = world.get_resource_mut::<GuildState>() {
@@ -693,8 +696,7 @@ pub(crate) mod net {
 
     /// `SMSG_GUILD_EVENT` (`0x6d92d0`) outside its bank arms, which [`crate::ui_guild_bank`]'s
     /// handler runs. Reads the friends list, the notify CVar and our player for the sign-on line
-    /// ([`announce_signon`]), our guild record for the rank arms, and the banker for the rank and
-    /// disband arms' bank steps.
+    /// ([`announce_signon`]), and our guild record for the rank arms.
     #[allow(clippy::too_many_arguments)]
     fn on_event(
         In(ev): In<SessionEvent>,
@@ -704,7 +706,6 @@ pub(crate) mod net {
         notify: Res<GuildMemberNotify>,
         self_guid: Res<crate::net::SelfGuid>,
         me: Query<&ObjectStore, With<SelfPlayer>>,
-        bank: Option<NonSend<crate::ui_guild_bank::GuildBankState>>,
         commands: Res<NetCommands>,
     ) {
         let SessionEvent::GuildEvent(notice) = ev else {
@@ -716,14 +717,13 @@ pub(crate) mod net {
             &mut ui,
             announce,
             own_guild(me.iter().next()),
-            bank.as_deref(),
             &commands,
             notice,
         );
     }
 
-    /// `SMSG_GUILD_COMMAND_RESULT` (`0x6cc590`): the result's line, and `UpdateGuildRoster(1)` for
-    /// a successful command 19 or 20 and for result 20 on command 5 (`0x6cc806`).
+    /// `SMSG_GUILD_COMMAND_RESULT` (`0x6cc590`): the result's line, and the stale-roster update
+    /// (`0x5ca0f0`) for a successful command 19 or 20 and for result 20 on command 5 (`0x6cc806`).
     fn on_command_result(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
         if let SessionEvent::GuildCommandResult(result) = ev {
             command_result(&mut ui, result);
@@ -787,7 +787,6 @@ pub(crate) mod net {
         ui: &mut UiEvents,
         announce: bool,
         me: Option<(u32, u32)>,
-        bank: Option<&crate::ui_guild_bank::GuildBankState>,
         commands: &NetCommands,
         mut notice: GuildEventNotice,
     ) {
@@ -799,7 +798,7 @@ pub(crate) mod net {
         let param = |i: usize| notice.params.get(i).map(String::as_str).unwrap_or_default();
         match notice.event {
             // `GUILD_MOTD` with the text, before the store (`0x6d9444`), then the store scrubbed
-            // (`0x6d9450`) and `UpdateGuildRoster(1)` (`0x6d9457`); no line.
+            // (`0x6d9450`) and the stale-roster update (`0x6d9457`); no line.
             guild_event::MOTD => {
                 let text = param(0).to_string();
                 ui.fire("GUILD_MOTD", vec![ScriptValue::Str(text.clone())]);
@@ -811,9 +810,10 @@ pub(crate) mod net {
                 update_roster(ui);
             }
             // The rank rename: with a player (`0x6d948c`) and our guild's record held
-            // (`0x6d94b7`), the name scrubbed into the record's slot, then `UpdateGuildRoster(1)` (`0x6d950d`); for our
-            // own rank the permission asks (`0x6d9524`), then the open banker's current tab again
-            // (`0x6d9543`). Deviation: a rank past the ten slots writes nothing.
+            // (`0x6d94b7`), the name scrubbed into the record's slot, then the stale-roster update
+            // (`0x6d950d`); for our own rank the permission asks (`0x6d9524`), then the open
+            // banker's current tab again (`0x6d9543`). Deviation: a rank past the ten slots writes
+            // nothing.
             guild_event::UPDATE_RANK_NAME => {
                 let Some((guild_id, own_rank)) = me else {
                     return;
@@ -828,14 +828,19 @@ pub(crate) mod net {
                 }
                 update_roster(ui);
                 if own_rank == rank {
-                    query_permissions(commands);
-                    if let Some(bank) = bank {
-                        bank.query_current_tab(commands);
-                    }
+                    let net = NetCommands(commands.0.clone());
+                    ui.world(move |world| {
+                        query_permissions(&net);
+                        if let Some(bank) =
+                            world.get_non_send_resource::<crate::ui_guild_bank::GuildBankState>()
+                        {
+                            bank.query_current_tab(&net);
+                        }
+                    });
                 }
             }
-            // The rank count's update (`0x6d95b3`): with a player and our record, only
-            // `UpdateGuildRoster(1)`.
+            // The rank count's update (`0x6d95b3`): with a player and our record, only the
+            // stale-roster update (`0x5ca0f0`).
             guild_event::UPDATE_ROSTER => {
                 let held = me.is_some_and(|(guild_id, _)| cache.identity(guild_id).is_some());
                 if held {
@@ -855,8 +860,8 @@ pub(crate) mod net {
                 push_lines(ui, lines::event_line(&notice, announce));
                 update_roster(ui);
             }
-            // The shared tail (`0x6d98a4`-`0x6d98f9`): the arm's line, then
-            // `UpdateGuildRoster(1)`, for the promotion and demotion, the member arms, the leader
+            // The shared tail (`0x6d98a4`-`0x6d98f9`): the arm's line, then the stale-roster
+            // update (`0x5ca0f0`), for the promotion and demotion, the member arms, the leader
             // arms and the default arm.
             _ => {
                 push_lines(ui, lines::event_line(&notice, announce));
@@ -951,10 +956,27 @@ pub(crate) mod net {
 /// The guild windows' session: the engine state, its handlers and the verbs' steps.
 pub(crate) struct UiGuildPlugin;
 
-/// `guildMemberNotify`'s change callback: conjunct 2 of the sign-on/sign-off line's condition.
-pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut notify: ResMut<GuildMemberNotify>) {
+/// The guild CVar callbacks: `guildMemberNotify` (conjunct 2 of the sign-on/sign-off line's
+/// condition) and `guildShowOffline` (`0x512730` -> `0x5ca870`, for non-VM writes such as
+/// `config-cache.wtf` or the console; script writes run it inside their call).
+pub(crate) fn on_cvar(
+    ev: On<crate::cvars::CvarChanged>,
+    mut notify: ResMut<GuildMemberNotify>,
+    guild: Option<ResMut<GuildState>>,
+    areas: Option<Res<crate::area::AreaTableRes>>,
+    ui: Option<ResMut<UiEvents>>,
+) {
     if ev.is("guildMemberNotify") {
         notify.0 = ev.flag();
+    } else if ev.is("guildShowOffline") && !ev.from_vm {
+        if let Some(mut guild) = guild {
+            let areas = areas.as_deref().map(|a| &a.0);
+            if guild.set_show_offline(ev.flag(), areas) {
+                if let Some(mut ui) = ui {
+                    ui.fire("GUILD_ROSTER_UPDATE", Vec::new());
+                }
+            }
+        }
     }
 }
 
@@ -1173,8 +1195,8 @@ mod tests {
         assert_eq!(guild.selected_row(), 0, "no longer listed");
     }
 
-    /// `0x5ca9b0`: one send per 10 s, the rest swallowed; the throttle cleared by
-    /// `UpdateGuildRoster(1)` lets the next through.
+    /// `0x5ca9b0`: one send per 10 s, the rest swallowed; the throttle cleared by the stale-roster
+    /// update (`0x5ca0f0`) lets the next through.
     #[test]
     fn the_roster_query_is_throttled() {
         let (commands, rx) = net_commands();
@@ -1234,12 +1256,23 @@ mod tests {
             .insert(9, Some(identity("Legacy", &["GM"])));
         assert!(cache.record_or_wait(9, RecordWait::Roster, &mut waits, &commands));
         assert_eq!(waits.waiting(9), 0, "a held record links nothing");
+        cache.insert(&GuildQueryResponse {
+            guild_id: 10,
+            name: String::new(),
+            ..Default::default()
+        });
+        assert!(!cache.record_or_wait(10, RecordWait::Roster, &mut waits, &commands));
+        assert_eq!(
+            waits.waiting(10),
+            0,
+            "an answered negative sends nothing and links nothing"
+        );
     }
 
     fn run_event(cache: &mut GuildCache, me: Option<(u32, u32)>, n: GuildEventNotice) -> UiEvents {
         let (commands, _rx) = net_commands();
         let mut ui = UiEvents::default();
-        net::event(cache, &mut ui, false, me, None, &commands, n);
+        net::event(cache, &mut ui, false, me, &commands, n);
         ui
     }
 
@@ -1317,7 +1350,8 @@ mod tests {
             .lines(),
             ["<world>", "GUILD_ROSTER_UPDATE 1"]
         );
-        // The rename: the record's slot scrubbed, the update, then for our own rank the asks.
+        // The rename: the record's slot scrubbed, the update, then for our own rank the asks in a
+        // later step (after `GUILD_ROSTER_UPDATE 1` runs, `0x6d950d` -> `0x6d9524`).
         let (commands, rx) = net_commands();
         let mut ui = UiEvents::default();
         net::event(
@@ -1325,12 +1359,23 @@ mod tests {
             &mut ui,
             false,
             me,
-            None,
             &commands,
             notice(guild_event::UPDATE_RANK_NAME, &["1", "Of|ficer", "5"], None),
         );
         assert_eq!(cache.identity(7).unwrap().rank_name(1), "Officer");
-        assert_eq!(ui.lines(), ["<world>", "GUILD_ROSTER_UPDATE 1"]);
+        assert_eq!(
+            ui.lines(),
+            ["<world>", "GUILD_ROSTER_UPDATE 1", "<world>"],
+            "the throttle, the update, then the permission asks"
+        );
+        assert_eq!(
+            rx.try_iter().count(),
+            0,
+            "the permission asks wait until after GUILD_ROSTER_UPDATE(1)"
+        );
+        let mut world = World::new();
+        world.insert_resource(ui);
+        UiEvents::run_steps(&mut world);
         assert!(matches!(
             rx.try_iter().collect::<Vec<_>>().as_slice(),
             [
@@ -1338,14 +1383,19 @@ mod tests {
                 ClientCommand::GuildBankMoneyWithdrawnRequest
             ]
         ));
+        let mut ui = UiEvents::default();
         net::event(
             &mut cache,
             &mut ui,
             false,
             me,
-            None,
             &commands,
             notice(guild_event::UPDATE_RANK_NAME, &["2", "Member", "5"], None),
+        );
+        assert_eq!(
+            ui.lines(),
+            ["<world>", "GUILD_ROSTER_UPDATE 1"],
+            "another rank queues no permission step"
         );
         assert_eq!(rx.try_iter().count(), 0, "another rank asks nothing");
     }
@@ -1495,5 +1545,57 @@ mod tests {
             rx.try_iter().collect::<Vec<_>>().as_slice(),
             [ClientCommand::GuildPermissionsRequest]
         ));
+    }
+
+    /// Non-VM `guildShowOffline` changes (`config-cache.wtf` or console) run the same callback
+    /// (`0x512730` -> `0x5ca870`), while VM writes are ignored here because they ran in the call.
+    #[test]
+    fn non_vm_show_offline_cvar_changes_move_the_word_and_resort() {
+        let mut app = App::new();
+        app.init_resource::<GuildMemberNotify>()
+            .init_resource::<GuildState>()
+            .init_resource::<UiEvents>()
+            .add_observer(on_cvar);
+        app.world_mut().resource_mut::<GuildState>().apply_roster(
+            GuildRoster {
+                members: vec![
+                    member(1, "Alice", guild_presence::OFFLINE),
+                    member(2, "Bob", guild_presence::ONLINE),
+                ],
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(
+            names(app.world().resource::<GuildState>()),
+            ["Bob", "Alice"]
+        );
+
+        // VM write: ignored by the observer (already ran inside the script call).
+        app.world_mut().trigger(crate::cvars::CvarChanged {
+            name: "guildShowOffline".into(),
+            old: "0".into(),
+            new: "1".into(),
+            from_vm: true,
+        });
+        assert!(!app.world().resource::<GuildState>().show_offline);
+        assert!(app.world().resource::<UiEvents>().names().is_empty());
+
+        // Non-VM write: flips the word, re-sorts, and fires a bare `GUILD_ROSTER_UPDATE`.
+        app.world_mut().trigger(crate::cvars::CvarChanged {
+            name: "guildShowOffline".into(),
+            old: "0".into(),
+            new: "1".into(),
+            from_vm: false,
+        });
+        assert!(app.world().resource::<GuildState>().show_offline);
+        assert_eq!(
+            names(app.world().resource::<GuildState>()),
+            ["Alice", "Bob"]
+        );
+        assert_eq!(
+            app.world().resource::<UiEvents>().lines(),
+            ["GUILD_ROSTER_UPDATE"]
+        );
     }
 }
