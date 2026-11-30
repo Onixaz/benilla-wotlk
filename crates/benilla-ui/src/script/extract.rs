@@ -166,6 +166,7 @@ fn extract_one(
                     } else {
                         m.player_texture_size.map(|v| v * scale)
                     },
+                    facing: m.facing,
                 },
                 // The layout scale the edge's UV spin reads is the frame's effective one.
                 Some(crate::widget::KindState::Cooldown(c)) => c

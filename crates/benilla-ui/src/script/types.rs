@@ -71,6 +71,9 @@ pub enum QuadContent {
         inside_zoom: u8,
         /// The player texture's `[width, height]`, scaled like the rect.
         player_texture: [f32; 2],
+        /// The facing its layer update last stored (`0x57bcc0` writes `+0x2a4`), which the draw
+        /// turns the map, its blips and the compass by while it rotates (`0x5820af`, `0x5820e5`).
+        facing: f32,
     },
     /// A `Model` or `PlayerModel` widget's 3D pane: a `model` file draws as a tile, a unit pane
     /// samples the bake of the window its name belongs to, or nothing. The host memoizes on this

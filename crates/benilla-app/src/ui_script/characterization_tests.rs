@@ -15319,6 +15319,96 @@ fn a_far_sight_subject_indoors_takes_the_minimap_inside() {
     rig.app.world_mut().despawn(building);
 }
 
+/// The map's turn, the compass's and the ping's, as the rig reads them: the drawn tiles'
+/// rotations, `MinimapCompassTexture`'s corners and `GetPingPosition` after a ping near us.
+fn minimap_turns(rig: &mut Rig) -> (Vec<f32>, String, String) {
+    let ping = ping_near_us(rig, ME);
+    rig.packets(vec![ping], 2);
+    let tiles: Vec<f32> = rig
+        .app
+        .world()
+        .resource::<crate::ui_pass::UiQuads>()
+        .overlays
+        .iter()
+        .filter(|q| q.gamma_texel)
+        .map(|q| q.rotation)
+        .collect();
+    let (compass, ping) = super::live::with_live_world(rig.app.world_mut(), |s| {
+        let c = s.eval::<String>(
+            "local t = { MinimapCompassTexture:GetTexCoord() } \
+             for i = 1, #t do t[i] = string.format('%.3f', t[i]) end \
+             return table.concat(t, ',')",
+        );
+        let p = s.eval::<String>("return string.format('%.3f,%.3f', Minimap:GetPingPosition())");
+        (c, p)
+    })
+    .expect("a VM");
+    (tiles, compass.unwrap(), ping.unwrap())
+}
+
+/// Under `rotateMinimap` the draw turns the map by the facing the layer update stored, the
+/// followed object's (`0x57c6e7` -> `0x57bcc0` -> `0x5820e5`), the value the compass turns by
+/// (`0x5820af`) and the ping verbs read (`0xbeba70`, `0x57f0c9`): a far-sight subject facing away
+/// from our body turns all three as our body facing that way does.
+#[test]
+fn a_far_sight_subject_turns_the_map_the_compass_and_the_ping_alike() {
+    const FARSIGHT: u16 = benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
+    const EYE: u64 = 0xF130_0000_0000_4243;
+    const UNTURNED: &str = "0.000,0.000,0.000,1.000,1.000,0.000,1.000,1.000";
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // The compass shown too: the draw turns it only while it is visible.
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"SetCVar("rotateMinimap", "1") MinimapCompassTexture:Show()"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.run(2);
+    let turn = |rig: &mut Rig, by: f32| {
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::player::Player>()
+            .turn_aim(by);
+    };
+    // Our body itself facing one radian further: what every turn should read.
+    turn(&mut rig, 1.0);
+    rig.run(2);
+    let to = rig.app.world().resource::<crate::player::Player>().facing();
+    let wrapped = to.rem_euclid(std::f32::consts::TAU);
+    let alone = minimap_turns(&mut rig);
+    assert!(!alone.0.is_empty(), "the rig draws outdoor tiles");
+    assert_ne!(alone.1, UNTURNED, "the compass turns with the body");
+    assert!(
+        alone.0.iter().all(|r| (r - wrapped).abs() < 1e-3),
+        "the body's own turn: {alone:?} vs {wrapped}"
+    );
+    // Our body turned back, an eye at its feet facing that way, and `PLAYER_FARSIGHT` naming it.
+    turn(&mut rig, -1.0);
+    let feet = rig.app.world().resource::<crate::player::Player>().pos;
+    let eye = rig
+        .app
+        .world_mut()
+        .spawn(Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(to)))
+        .id();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(EYE, eye);
+    #[allow(clippy::cast_possible_truncation)] // the guid's two halves
+    let watch = self_values(&[(FARSIGHT, EYE as u32), (FARSIGHT + 1, (EYE >> 32) as u32)]);
+    rig.packets(vec![watch], 2);
+    let watched = minimap_turns(&mut rig);
+    assert!(!watched.0.is_empty(), "the rig draws outdoor tiles");
+    assert!(
+        watched.0.iter().all(|r| (r - wrapped).abs() < 1e-3),
+        "the map turns with the subject: {watched:?} vs {wrapped}"
+    );
+    assert_eq!(watched.1, alone.1, "the compass turns with the subject");
+    assert_eq!(watched.2, alone.2, "the ping turns with the subject");
+}
+
 /// A draw with no mask returns at its head before any blip list is touched (`0x581e89`,
 /// `0x581e96`), so the track update keeps testing the last draw's lists (`0x57c720`); with a mask
 /// back, the next draw rebuilds them.

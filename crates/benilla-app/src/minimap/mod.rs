@@ -8,9 +8,9 @@
 //!   `minimapInsideZoom`); outdoors a chunk-count half-extent, indoors a radius in yards
 //!   ([`benilla_ui::widget::minimap_view_radius`]).
 //! - North up: screen up is world +X, screen left world +Y. With `rotateMinimap` the whole map,
-//!   its blips and the ping turn clockwise by the player's facing so it points up (`0x581e80`),
-//!   the player arrow stays still (`0x57bcc0`) and `MinimapCompassTexture` turns the other way
-//!   (`0x57d5b0`).
+//!   its blips and the ping turn clockwise by the followed object's facing so it points up
+//!   (`0x581e80`), the player arrow stays still (`0x57bcc0`) and `MinimapCompassTexture` turns
+//!   the other way (`0x57d5b0`).
 
 pub(crate) mod blips;
 /// Where a party member is, shared with the world map so the two surfaces never disagree.
@@ -113,10 +113,25 @@ fn load_tile(asset_server: &AssetServer) -> impl Fn(&str) -> Handle<Image> + '_ 
     }
 }
 
+/// The synthetic slot's z, which tells it from a FrameXML one.
+const PROBE_SLOT_Z: u64 = u64::MAX / 2;
+
 /// Under `WOW_MM_PROBE` alone, a synthetic minimap slot for a server-less capture
 /// ([`crate::capture`]), which has no FrameXML to publish one: a top-right square at zoom 3.
-fn probe_minimap_widget(mut widget: ResMut<MinimapWidget>, windows: Query<&Window>) {
-    if widget.0.is_some() || std::env::var("WOW_MM_PROBE").is_err() {
+/// It has no layer update either, so it keeps the body's facing as its own slot's facing.
+fn probe_minimap_widget(
+    mut widget: ResMut<MinimapWidget>,
+    windows: Query<&Window>,
+    player: Option<Res<Player>>,
+) {
+    if std::env::var("WOW_MM_PROBE").is_err() {
+        return;
+    }
+    let facing = player.map_or(0.0, |p| p.facing().rem_euclid(std::f32::consts::TAU));
+    if let Some(slot) = widget.0.as_mut() {
+        if slot.z == PROBE_SLOT_Z {
+            slot.facing = facing;
+        }
         return;
     }
     let Ok(win) = windows.single() else { return };
@@ -125,12 +140,13 @@ fn probe_minimap_widget(mut widget: ResMut<MinimapWidget>, windows: Query<&Windo
     let min = Vec2::new(win.width() - side - margin, margin);
     widget.0 = Some(MinimapSlot {
         rect: Rect::from_corners(min, min + Vec2::splat(side)),
-        z: u64::MAX / 2,
+        z: PROBE_SLOT_Z,
         zoom: 3,
         inside_zoom: 3,
         alpha: 1.0,
         // The stock 40 units of the 140-unit widget (`Minimap.lua:11-12`).
         player_texture: Vec2::splat(side * 40.0 / 140.0),
+        facing,
     });
 }
 
@@ -222,6 +238,9 @@ pub(crate) struct MinimapSlot {
     pub(crate) alpha: f32,
     /// The player texture's size in pixels, from `Minimap:SetPlayerTextureWidth/Height`.
     pub(crate) player_texture: Vec2,
+    /// The facing of what the camera follows, as the layer update stored it (`0x57bcc0`): the
+    /// map, its blips and the player arrow turn by it (`0x5820e5`, `0x57bcc0`).
+    pub(crate) facing: f32,
 }
 
 /// The loaded minimap fixtures; absent, the map draws nothing and its XML children still render.
@@ -541,7 +560,8 @@ fn emit_minimap(
         .map_or(player.pos, |v| v.feet);
     let wow = bevy_to_wow(followed);
     let (wx, wy) = (wow[0], wow[1]);
-    let turn = rotate.turn(player.facing());
+    // The draw turns by the facing the layer update stored, the followed object's (`0x5820e5`).
+    let turn = rotate.turn(slot.facing);
     // The drawn family's world-to-px scale, for the point blips drawn after the tiles.
     let mut blip_px_per_yd = 0.0_f32;
 
@@ -989,7 +1009,7 @@ fn emit_minimap(
     {
         // Still while the map turns (`0x57bcdc`, facing 0); our quad turns clockwise and WoW's
         // facing counterclockwise, so the angle is negated.
-        let rotation = if rotate.0 { 0.0 } else { -player.facing() };
+        let rotation = if rotate.0 { 0.0 } else { -slot.facing };
         let uv = match benilla_ui::script::rotation_corners(0.0, 0.5, 0.5) {
             benilla_ui::script::TexCoords::Corners(c) => UvRect::from_corners(c),
             benilla_ui::script::TexCoords::Rect(edges) => UvRect::from_tex_coords(edges),
