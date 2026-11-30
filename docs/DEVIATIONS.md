@@ -382,3 +382,15 @@ means and records the difference here.
   `MSG_MINIMAP_PING` (`0x57ef25`).
 - **benilla:** divides by the frame's resolved span where the slot is 0, as `GetWidth` and
   `GetHeight` answer it (`0x49d436`), and pings the player's own point when that is 0 too.
+
+### Minimap zoom: a zoom CVar past the six levels
+
+- **12340:** The world entry copies the `minimapZoom` and `minimapInsideZoom` ints into the live
+  indices as they are (`0x7f6957`–`0x7f696f`); both CVars register with no callback (`0x51dd07`,
+  `0x51dd2c`), so nothing bounds them, where `SetZoom` clamps its index at 5 (`0x7f3afb`). The view
+  radius (`0x7f3b90`) and the minimap's update (`0x7f5a95`, `0x7f5d86`) then index the six-entry
+  zoom tables with it, so `minimapZoom 9` or `-1` reads the words around them: 9 outdoors takes the
+  bits of the indoor table's 60.0 as a chunk count, 9 indoors a 0.25 yd radius, and `GetZoom`
+  answers 9.
+- **benilla:** clamps the CVar's int at the entry as `SetZoom` clamps a level, unsigned against 5,
+  so 9 and -1 both land on 5.

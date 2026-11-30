@@ -263,9 +263,10 @@ pub(crate) fn turn_offset(v: Vec2, turn: f32) -> Vec2 {
     Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c)
 }
 
-/// A stored zoom level to an index, truncated and clamped into `[0, MINIMAP_ZOOM_LEVELS)`.
+/// A stored zoom level to an index: its int, clamped as `SetZoom` clamps (`0x7f3afb`, unsigned
+/// against 5), where 12340's entry copies it raw (docs/DEVIATIONS.md, "Bugs in 12340").
 fn zoom_index(v: f32) -> u8 {
-    v.clamp(0.0, f32::from(benilla_ui::widget::MINIMAP_ZOOM_LEVELS - 1)) as u8
+    (v as i32 as u32).min(u32::from(benilla_ui::widget::MINIMAP_ZOOM_LEVELS - 1)) as u8
 }
 
 impl Default for MinimapZoom {
@@ -2004,6 +2005,17 @@ mod mask_tests {
         assert!(live.get_mut(&mut world).has_mask());
         world.remove_resource::<MinimapMask>();
         assert!(!live.get_mut(&mut world).has_mask(), "no slot, no mask");
+    }
+
+    /// 12340's entry copies the CVar's int raw (`0x7f695f`), which `0x7f3b90` then reads its tables
+    /// past (docs/DEVIATIONS.md, "Bugs in 12340"): ours clamps it as `SetZoom` does, unsigned
+    /// against 5 (`0x7f3afb`), so -1 lands on 5 as `SetZoom(-1)` does.
+    #[test]
+    fn a_zoom_cvar_past_the_tables_clamps_as_setzoom_does() {
+        assert_eq!(super::zoom_index(9.0), 5);
+        assert_eq!(super::zoom_index(-1.0), 5);
+        assert_eq!(super::zoom_index(2.9), 2);
+        assert_eq!(super::zoom_index(0.0), 0);
     }
 
     /// The world entry (`0x7f6730`) copies both zoom CVars into the live indices, then fires
