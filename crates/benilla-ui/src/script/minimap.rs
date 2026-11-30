@@ -160,16 +160,21 @@ pub(super) fn update(lua: &Lua, h: crate::widget::FrameHandle) {
     let mut model = crate::script::model_mut_of(lua);
     let quiet = model.epoch();
     let rotates = rotates(&model);
-    let arrow = match model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+    let (arrow, turned) = match model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
         Some(KindState::Minimap(m)) => {
+            let turned = m.facing != facing;
             m.facing = facing;
-            m.player_arrow
+            (m.player_arrow, turned)
         }
         _ => return,
     };
     model.minimap_facing = facing;
     let turn = if rotates { 0.0 } else { facing };
     let mut moved = false;
+    // The draw turns the map and arrow by the stored facing (`0x5820af`, `0x5820e5`): a new one
+    // re-reads the Minimap's own entry, and an unanchored arrow pane's.
+    let mut marks = [crate::order::ZTarget::Frame(h); 2];
+    let mut n = usize::from(turned);
     if let Some(a) = arrow {
         // The arrow draws in the minimap's overlay; its pane paints only if an addon anchors it.
         let paints = model.resolved.contains_key(&a);
@@ -177,11 +182,16 @@ pub(super) fn update(lua: &Lua, h: crate::widget::FrameHandle) {
             if state.facing != turn {
                 state.facing = turn;
                 moved |= paints;
+                marks[n] = crate::order::ZTarget::Frame(a);
+                n += 1;
             }
         }
     }
     if !moved {
         model.set_epoch(quiet);
+        if n > 0 {
+            model.paint_mut(&marks[..n]);
+        }
     }
 }
 

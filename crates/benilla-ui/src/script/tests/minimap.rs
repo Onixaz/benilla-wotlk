@@ -354,6 +354,47 @@ fn zooming_without_a_registered_cvar_table_is_silent() {
     );
 }
 
+/// The layer update stores the facing the draw turns the map and arrow by (`0x57bcc0`, read at
+/// `0x5820af`/`0x5820e5`): a turn with nothing else moving re-reads the Minimap's own entry.
+#[test]
+fn a_turn_on_a_quiet_ui_reaches_the_minimap_entry() {
+    let mut s = script();
+    s.run(
+        "m = CreateFrame('Minimap', 'Minimap') m:SetPoint('TOPLEFT') m:SetWidth(140)          m:SetHeight(140)",
+    )
+    .unwrap();
+    let facing = |q: &[ExtractedQuad]| {
+        q.iter()
+            .find_map(|q| match q.content {
+                QuadContent::Minimap { facing, .. } => Some(facing),
+                _ => None,
+            })
+            .expect("the Minimap content quad")
+    };
+    let mut view = TestView::default();
+    let mut turn = |s: &mut UiScript, f: f32| {
+        lending(&mut view, || {
+            test_view(|v| v.minimap.camera_facing = Some(f));
+            s.tick(0.0);
+        });
+    };
+    turn(&mut s, 0.5);
+    s.resolve();
+    let held = s.extract();
+    assert_eq!(facing(&held), 0.5);
+    let (epoch, paint) = (s.visual_epoch(), s.paint_epoch());
+    turn(&mut s, 2.0);
+    assert_eq!(s.visual_epoch(), epoch, "a turn moves no layout");
+    assert_ne!(s.paint_epoch(), paint, "a turn repaints the Minimap");
+    let patched = s.extract_patched(&held).expect("a paint-only patch");
+    assert_eq!(facing(&patched), 2.0);
+    assert_eq!(patched, s.extract());
+    // An unchanged facing paints nothing.
+    let paint = s.paint_epoch();
+    turn(&mut s, 2.0);
+    assert_eq!(s.paint_epoch(), paint);
+}
+
 /// The minimap's constructor builds nine model children before the XML `<Frames>` descent, the last
 /// being the player arrow `[Minimap+0x338]`, so `({Minimap:GetChildren()})[9]` is the arrow;
 /// Questie and pfQuest read the player's heading from it.
