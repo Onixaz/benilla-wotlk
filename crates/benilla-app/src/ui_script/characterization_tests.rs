@@ -15152,6 +15152,11 @@ fn the_world_entry_reloads_the_zoom_and_fires_its_event() {
         ]
     );
     assert_eq!(rig.live_now().line(&["mmzoomin"]), "NOW | mmzoomin=1");
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
+        .expect("a VM")
+        .unwrap();
+    rig.run(2);
+    rig.take();
     rig.app
         .world()
         .non_send_resource::<benilla_ui::script::UiScript>()
@@ -15161,10 +15166,10 @@ fn the_world_entry_reloads_the_zoom_and_fires_its_event() {
     assert_eq!(
         entry(&rig.take()),
         vec![
-            "PLAYER_ENTERING_WORLD | mmzoom=3",
+            "PLAYER_ENTERING_WORLD | mmzoom=1",
             "MINIMAP_UPDATE_ZOOM | mmzoom=5",
         ],
-        "the reload kept the static; the entry copied the CVar in"
+        "the reload kept the static SetZoom wrote; the entry copied the CVar in"
     );
     assert_eq!(rig.live_now().line(&["mmzoomin"]), "NOW | mmzoomin=0");
 }
@@ -15179,7 +15184,7 @@ fn a_worldport_copies_a_console_zoom_change_in_at_its_entry() {
         return;
     };
     super::live::with_live_world(rig.app.world_mut(), |s| {
-        s.run(r#"ConsoleExec("minimapZoom 4")"#)
+        s.run(r#"Minimap:SetZoom(1) ConsoleExec("minimapZoom 4")"#)
     })
     .expect("a VM")
     .unwrap();
@@ -15187,7 +15192,7 @@ fn a_worldport_copies_a_console_zoom_change_in_at_its_entry() {
     rig.take();
     assert_eq!(
         rig.live_now().line(&["mmzoom"]),
-        "NOW | mmzoom=3",
+        "NOW | mmzoom=1",
         "the console change moved no live index"
     );
     rig.packets(
@@ -15207,9 +15212,10 @@ fn a_worldport_copies_a_console_zoom_change_in_at_its_entry() {
             &["mmzoom"]
         ),
         vec![
-            "PLAYER_ENTERING_WORLD | mmzoom=3",
+            "PLAYER_ENTERING_WORLD | mmzoom=1",
             "MINIMAP_UPDATE_ZOOM | mmzoom=4",
-        ]
+        ],
+        "the worldport kept the static SetZoom wrote; the entry copied the CVar in"
     );
 }
 
@@ -15408,7 +15414,8 @@ fn a_hidden_minimap_keeps_the_gossip_point_until_its_next_draw() {
 
 /// The update's arrival clear runs after its indoor edge: the zoom event fires in the verdict's
 /// write (`0x7f5d53`), then the update's point strictly inside 10 yd of the gossip point clears it
-/// (`0x7f643e`-`0x7f64f3`) and refreshes the world map (`0x7f6508` -> `0x50f490`, `0x7f651e`).
+/// (`0x7f643e`-`0x7f64f3`) and sets the world map's map again (`0x7f6508`, `0x7f651e` ->
+/// `0x546310`).
 #[test]
 fn a_shown_minimap_clears_an_arrived_point_after_the_zoom_event() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
