@@ -158,9 +158,31 @@ fn probe_minimap_widget(
 pub(crate) struct MinimapWidget(pub(crate) Option<MinimapSlot>);
 
 /// The point and map the minimap draw last took its indoor verdict at, and that verdict
-/// (`0xd39454`, `0xd39458`, `0xaf4e48`); the world leave clears it (`0x57fbd9` -> `0x7f4e50`).
+/// (`0xd39454`, `0xd39458`, `0xaf4e48`), with the zoom index it drew at; the world leave clears
+/// it (`0x57fbd9` -> `0x7f4e50`).
 #[derive(Resource, Default)]
-pub(crate) struct MinimapIndoorAt(Option<((f32, f32, u32), bool)>);
+pub(crate) struct MinimapIndoorAt(Option<((f32, f32, u32), bool, u8)>);
+
+/// The draw's indoor verdict: re-taken (`found`) when x, y or the map moved since the last one
+/// (`0x7f5c0f`-`0x7f5c39`) or the zoom of the held side changed, which `SetZoom` flags
+/// (`0x7f3b0d`, read at `0x7f5bb1`); otherwise the last one holds (`0x7f5c41`).
+fn indoor_verdict(
+    held: &mut MinimapIndoorAt,
+    at: (f32, f32, u32),
+    zoom: u8,
+    inside_zoom: u8,
+    found: impl FnOnce() -> bool,
+) -> bool {
+    let side = |inside: bool| if inside { inside_zoom } else { zoom };
+    match held.0 {
+        Some((last, inside, z)) if last == at && z == side(inside) => inside,
+        _ => {
+            let inside = found();
+            held.0 = Some((at, inside, side(inside)));
+            inside
+        }
+    }
+}
 
 /// The minimap's indoor flag, which its draw writes ([`draw_minimap`], `0x7f5ba0`) and the zoom
 /// verbs and the draw's radius read (`0x7f3b40`, `0x7f3b90`): one flag for both.
@@ -296,7 +318,9 @@ impl MinimapMask {
 }
 
 /// Tile handles by ADT index for one [`CurrentMap`], `None` for a tile with no art (open ocean);
-/// the interior half by `(group, col, row)` for the building whose tile stem is resident.
+/// the interior half by `(group, col, row)` for the building whose tile stem is resident. Kept
+/// past the world leave, whose tile-handle closes (`0x57fbf0`-`0x57fc3b`) the next draw reopens on
+/// the same art; dropping these asynchronous loads would blank the map until they land.
 #[derive(Resource, Default)]
 struct MinimapTileCache {
     map_id: Option<u32>,
@@ -581,17 +605,10 @@ fn emit_minimap(
         rect: slot.rect,
     });
     let interior = minimap_interior(&player, followed, &instances, &wmos, &world, &asset_server);
-    // The indoor verdict is re-taken only when x, y or the map moved since the last draw
-    // (`0x7f5c0f`-`0x7f5c39`); otherwise the last one holds (`0x7f5c41`, `0x7f5c56`). A held
-    // indoor verdict over a building since unloaded draws the terrain.
-    let at = (wx, wy, map.0);
-    let player_indoors = match indoor_at.0 {
-        Some((last, inside)) if last == at => inside,
-        _ => {
-            indoor_at.0 = Some((at, interior.is_some()));
-            interior.is_some()
-        }
-    };
+    // A held indoor verdict over a building since unloaded draws the terrain.
+    let player_indoors = indoor_verdict(&mut indoor_at, (wx, wy, map.0), zoom, inside_zoom, || {
+        interior.is_some()
+    });
     let interior = interior.filter(|_| player_indoors);
     let view_radius = view_radius_yd(zoom, inside_zoom, player_indoors);
     if let Some((world_from_local, model, stem, tiles)) = interior {
@@ -1451,6 +1468,32 @@ impl Plugin for MinimapPlugin {
 mod tests {
     use super::minimap_day_tint;
 
+    /// The verdict holds while the point stays, and a `SetZoom` on the held side re-takes it
+    /// (`0x7f3b0d`, `0x7f5bb1`); the other side's zoom does not.
+    #[test]
+    fn a_zoom_change_on_the_held_side_retakes_the_indoor_verdict() {
+        let mut held = super::MinimapIndoorAt::default();
+        let at = (1.0, 2.0, 0);
+        assert!(super::indoor_verdict(&mut held, at, 3, 3, || true));
+        assert!(super::indoor_verdict(&mut held, at, 3, 3, || false), "held");
+        assert!(
+            super::indoor_verdict(&mut held, at, 1, 3, || false),
+            "outdoor zoom: held"
+        );
+        assert!(
+            !super::indoor_verdict(&mut held, at, 1, 4, || false),
+            "indoor zoom: re-taken"
+        );
+        assert!(
+            !super::indoor_verdict(&mut held, at, 1, 4, || true),
+            "held again"
+        );
+        assert!(
+            super::indoor_verdict(&mut held, (1.5, 2.0, 0), 1, 4, || true),
+            "a move"
+        );
+    }
+
     fn approx(a: [f32; 3], b: [f32; 3]) {
         for c in 0..3 {
             assert!((a[c] - b[c]).abs() < 0.01, "{a:?} vs {b:?} @ {c}");
@@ -1714,7 +1757,11 @@ mod mask_tests {
             let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
             m.create(DEFAULT_MASK, |_| Some(stock.clone()));
             world.insert_resource(m);
-            world.insert_resource(crate::minimap::MinimapIndoorAt(Some(((1.0, 2.0, 0), true))));
+            world.insert_resource(crate::minimap::MinimapIndoorAt(Some((
+                (1.0, 2.0, 0),
+                true,
+                3,
+            ))));
             world.insert_resource(crate::minimap::MinimapInWorld(true));
             let mut armed = crate::ui_script::LeavingWorldArmed::default();
             armed.arm();
