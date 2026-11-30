@@ -206,8 +206,14 @@ impl MinimapBlipLists {
     #[cfg(test)]
     pub(crate) fn one_landmark(name: &str) -> Self {
         let all = BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(1e6)));
+        Self::one_landmark_at(all, name)
+    }
+
+    /// One landmark named `name` hovering at `hit`.
+    #[cfg(test)]
+    pub(crate) fn one_landmark_at(hit: BlipHit, name: &str) -> Self {
         Self {
-            landmarks: vec![(all, name.to_string())],
+            landmarks: vec![(hit, name.to_string())],
             ..Self::default()
         }
     }
@@ -1320,6 +1326,39 @@ mod tests {
         // A miss with that set held hides the plate.
         rig.point(Vec2::new(600.0, 400.0));
         assert_eq!(rig.eval("return tostring(GameTooltip:IsShown())"), "nil");
+    }
+
+    /// A move runs the mouse capture's track update ahead of the walk (`0x494680`-`0x494690`): a
+    /// Minimap the press landed on (`0x495597`) tests a move onto the frame above it against its
+    /// own rect, finds no blip there and drops the held set (`0x57d15e`), so moving back onto the
+    /// blip shows its plate again. With no press held the walk stops on the frame above, the
+    /// Minimap's exit hides the plate and keeps the set (`0x57d580`), and the way back shows
+    /// nothing (`0x57d565`).
+    #[test]
+    fn the_capture_minimap_tracks_a_move_onto_a_frame_above_it() {
+        for pressed in [true, false] {
+            let mut rig = TrackRig::new("");
+            *rig.w.resource_mut::<MinimapBlipLists>() = MinimapBlipLists::one_landmark_at(
+                BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(8.0))),
+                "Wolf",
+            );
+            rig.point(Vec2::new(70.0, 70.0));
+            assert_eq!(rig.plate(), "1:1:Wolf");
+            if pressed {
+                crate::ui_script::safe_world::lend(&mut rig.w, |s| {
+                    s.mouse_button(70.0, 70.0, "LeftButton", true)
+                });
+            }
+            assert_eq!(rig.point(Vec2::new(70.0, 120.0)).as_deref(), Some("Cover"));
+            assert_eq!(rig.eval("return tostring(GameTooltip:IsShown())"), "nil");
+            rig.point(Vec2::new(70.0, 70.0));
+            let want = if pressed { "1" } else { "nil" };
+            assert_eq!(
+                rig.eval("return tostring(GameTooltip:IsShown())"),
+                want,
+                "pressed {pressed}"
+            );
+        }
     }
 
     /// An object-list entry joins the hovered set only once it has a name (`0x57cad1`-`0x57cb24`):

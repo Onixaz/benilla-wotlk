@@ -185,10 +185,46 @@ impl UiScript {
         (walked, model.cursor_pos)
     }
 
-    /// The walk's Minimap track update (`0x57c720`), its hovered set and tooltip decided by the
-    /// host over its lent state: none when no Minimap was walked, a miss when the walk passed one
-    /// without stopping on it (`0x57c73f`).
+    /// The mouse capture's track update, which the move runs ahead of the walk
+    /// (`0x494680`-`0x494690`): a Minimap that took the press tests the cursor against its own
+    /// shown, clipped hit rect (`0x48f9d0` -> `0x48f730`), whatever frame is over it now, and
+    /// misses off it (`0x57c73f`).
+    fn minimap_capture_track(&self) -> Option<super::MinimapTrackAsk> {
+        super::object::layout_methods::settle(&self.lua);
+        let model = self.model_ref();
+        let fh = model.mouse_capture?;
+        if model
+            .arena
+            .frame(fh)
+            .is_none_or(|f| f.kind != crate::widget::FrameKind::Minimap)
+        {
+            return None;
+        }
+        let (x, y) = model.cursor_pos;
+        let rect = model.resolved.get(&fh).copied();
+        let hit = rect.filter(|r| {
+            model.arena.is_visible(fh)
+                && point_in_rect(hit_rect(&model, fh, *r), x, y)
+                && effective_clip(&model, &scroll_clip_sources(&model), fh)
+                    .is_none_or(|c| point_in_rect(c, x, y))
+        });
+        Some(match hit {
+            Some(rect) => super::MinimapTrackAsk::At {
+                rect,
+                cursor: (x, y),
+            },
+            None => super::MinimapTrackAsk::Miss,
+        })
+    }
+
+    /// The move's Minimap track updates (`0x57c720`), each hovered set and tooltip decided by the
+    /// host over its lent state: the capture's first ([`Self::minimap_capture_track`]), then the
+    /// walk's, none when no Minimap was walked, a miss when the walk passed one without stopping
+    /// on it (`0x57c73f`).
     fn minimap_track(&mut self) {
+        if let Some(ask) = self.minimap_capture_track() {
+            let _ = super::calls::ask_host(&self.lua, &super::HostAsk::MinimapTrack(ask));
+        }
         let (walked, cursor) = self.minimap_track_walk();
         if walked.is_empty() {
             return;
