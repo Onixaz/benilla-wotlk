@@ -50,7 +50,6 @@ use crate::ui_currency::UiCurrencyPlugin;
 use crate::ui_dialog_verbs::UiDialogVerbsPlugin;
 use crate::ui_duel::UiDuelPlugin;
 use crate::ui_focus::UiFocusPlugin;
-use crate::ui_follow::UiFollowPlugin;
 use crate::ui_glyph::UiGlyphPlugin;
 use crate::ui_gm_ticket::UiGmTicketPlugin;
 use crate::ui_gossip::UiGossipPlugin;
@@ -195,7 +194,6 @@ impl PluginGroup for GamePlugins {
             .add(crate::swing_refusal::SwingRefusalPlugin)
             .add(UiSummonPlugin)
             .add(UiGmTicketPlugin)
-            .add(UiFollowPlugin)
             .add(UiInstancePlugin)
             .add(crate::ui_transfer::UiTransferPlugin)
             .add(UiLogoutPlugin)

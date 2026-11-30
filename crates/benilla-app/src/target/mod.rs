@@ -81,7 +81,8 @@ pub(crate) use relations::{
 pub(crate) use scan::{AttackNearestRequest, AttackPick};
 // The chat layer's by-name asks (`/target`, `/assist`).
 pub(crate) use by_name::{
-    emote_name_match, AssistRequest, Match as NameMatch, PlayerLookup, TargetByNameRequest,
+    arm_follow, emote_name_match, AssistRequest, FollowArm, Match as NameMatch, PlayerLookup,
+    TargetByNameRequest, FOLLOW_TOO_FAR,
 };
 // The one selection-set path, for the loot response's select.
 pub(crate) use by_name::SelectCommit;
@@ -439,14 +440,10 @@ impl Plugin for TargetPlugin {
                     // The loot close's guid-scoped deselect.
                     click::clear_target_requests,
                     // The chat layer's by-name asks: `/target` and `/assist` commit through
-                    // `scan::commit`; `/follow` hands its subject to `crate::player`.
+                    // `scan::commit`.
                     (
-                        (
-                            crate::ui_script::raises::then_fire(script::target_by_name_requests),
-                            crate::ui_script::raises::then_fire(script::assist_requests),
-                        )
-                            .chain(),
-                        by_name::follow_requests,
+                        crate::ui_script::raises::then_fire(script::target_by_name_requests),
+                        crate::ui_script::raises::then_fire(script::assist_requests),
                     )
                         .chain(),
                     scan::auto_acquire_attacker,

@@ -133,7 +133,6 @@ pub(super) struct ChatOut<'w, 's> {
     anim: MessageWriter<'w, crate::creature_anim::EmoteAnim>,
     target: MessageWriter<'w, crate::target::TargetByNameRequest>,
     assist: MessageWriter<'w, crate::target::AssistRequest>,
-    follow: MessageWriter<'w, crate::player::FollowRequest>,
     /// The voice file `CMSG_TEXT_EMOTE` names: the kits, and our display's race and sex.
     sound_kits: Option<ResMut<'w, crate::sound::SoundKits>>,
     creatures: Option<Res<'w, crate::entities::Creatures>>,
@@ -654,10 +653,7 @@ fn chat_arm(
         // The stock handler's `FollowUnit(msg)` (`ChatFrame.lua:1507`): bare is the empty
         // string, the target, and a name has no exact flag, so prefix matching.
         ParsedChat::Follow { name } => {
-            chat_out.follow.write(crate::player::FollowRequest {
-                name: name.unwrap_or_default(),
-                exact: false,
-            });
+            crate::ui_follow::follow_from_chat(&mut chat_out.console, name.unwrap_or_default());
         }
         // `SlashCmdList["PVP"]` is `TogglePVP()`, the popup row's intent queue.
         ParsedChat::Pvp => script.queue_pvp_toggle(),

@@ -1,12 +1,12 @@
-//! `FollowUnit` and the 1.12 `FollowByName`; each call queues a [`FollowRequest`] the app drains.
-//! 12340's `FollowUnit(nameOrUnit, exactMatch)` (`0x5224c0`) takes a unit token or a name: the
-//! stock `/follow` passes its text (`""` bare, which names the target) and the unit popup the
-//! unit's name with `1` (`UnitPopup.lua:1325`). The app resolves it.
+//! `FollowUnit(nameOrUnit [, exactMatch])` (`0x5224c0`): the whole follow arm runs inside the call
+//! ([`super::ScriptCall::Follow`]), its lines and `AUTOFOLLOW_END`/`AUTOFOLLOW_BEGIN` fired in it.
+//! It takes a unit token or a name: the stock `/follow` passes its text (`""` bare, which names the
+//! target) and the unit popup the unit's name with `1` (`UnitPopup.lua:1325`). 12340 has no
+//! `FollowByName`.
 
 use mlua::Lua;
 
-/// A follow intent queued by the globals: the first argument as given, and the second as the
-/// resolver's exact-only flag.
+/// A follow call: the first argument as given, and the second as the resolver's exact-only flag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FollowRequest {
     pub name: String,
@@ -14,36 +14,36 @@ pub struct FollowRequest {
 }
 
 impl super::UiScript {
-    /// Drain the follow intents queued since the last call.
+    /// The follow calls queued with no view lent to apply them.
     pub fn take_follow_requests(&mut self) -> Vec<FollowRequest> {
-        drain_field!(self, follow_requests)
-    }
-}
-
-/// The reference's boolean read with default false: nil, false and 0 are false, any other value
-/// true.
-fn flag(value: Option<mlua::Value>) -> bool {
-    match value {
-        None | Some(mlua::Value::Nil) | Some(mlua::Value::Boolean(false)) => false,
-        Some(mlua::Value::Integer(n)) => n != 0,
-        Some(mlua::Value::Number(n)) => n != 0.0,
-        Some(_) => true,
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Follow(request) => Some(request.clone()),
+            _ => None,
+        })
     }
 }
 
 /// Register the follow globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    let g = lua.globals();
-    // A nil first argument reads as the empty string, the target.
-    let queue = |lua: &Lua, (name, exact): (Option<String>, Option<mlua::Value>)| {
-        let mut model = crate::script::model_mut_of(lua);
-        model.follow_requests.push(FollowRequest {
-            name: name.unwrap_or_default(),
-            exact: flag(exact),
-        });
+    // Argument 2 as a boolean, default false (`0x5224eb`); a nil first argument reads as the empty
+    // string, the target.
+    let follow = |lua: &Lua, args: mlua::MultiValue| {
+        let mut args = args.into_iter();
+        let name = match args.next() {
+            Some(v) => lua.coerce_string(v)?.map(|s| s.to_string_lossy()),
+            None => None,
+        };
+        let exact = super::binding_abi::bool_or_default(args.next().as_ref(), false);
+        super::calls::make(
+            lua,
+            super::ScriptCall::Follow(FollowRequest {
+                name: name.unwrap_or_default(),
+                exact,
+            }),
+        );
         Ok(())
     };
-    g.set("FollowUnit", lua.create_function(queue)?)?;
-    g.set("FollowByName", lua.create_function(queue)?)?;
+    lua.globals()
+        .set("FollowUnit", lua.create_function(follow)?)?;
     Ok(())
 }
