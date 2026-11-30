@@ -884,8 +884,8 @@ fn track_plate(world: &mut World, script: &UiScript, ask: MinimapTrackAsk) -> Pl
 /// A group dot's or object blip's name as the track update reads it (`0x57cad1`-`0x57cb24`): a
 /// loaded object's own name, else the player name cache's record without asking, else none. A
 /// unit names itself through the name cache, asking on a miss, `UNKNOWNOBJECT` meanwhile
-/// (`0x6e6ee0` -> `0x72a000`, `0x72a251`); a GameObject by its template, else the empty string
-/// (`0x70cdf0`, `0x70ce01`).
+/// (`0x6e6ee0` -> `0x72a000`, `0x72a251`), the static text when that is empty (`0x72a267`); a
+/// GameObject by its template, else the empty string (`0x70cdf0`, `0x70ce01`).
 fn blip_name(world: &World, script: &UiScript, guid: u64) -> Option<String> {
     let names = world.resource::<NameCache>();
     let Some(&entity) = world
@@ -910,7 +910,11 @@ fn blip_name(world: &World, script: &UiScript, guid: u64) -> Option<String> {
         names
             .resolve_unit(guid, store, commands)
             .map(str::to_string)
-            .or_else(|| crate::ui_chat::combat::global_string(script, "UNKNOWNOBJECT"))
+            .or_else(|| {
+                benilla_ui::script::unknownobject(script.lua())
+                    .ok()
+                    .map(|s| s.to_string_lossy())
+            })
             .unwrap_or_default(),
     )
 }
@@ -1461,6 +1465,30 @@ mod tests {
         // A miss with that set held hides the plate.
         rig.point(Vec2::new(600.0, 400.0));
         assert_eq!(rig.eval("return tostring(GameTooltip:IsShown())"), "nil");
+    }
+
+    /// A loaded unit with no cached name and an empty `UNKNOWNOBJECT` reads the unit name's
+    /// static text, as `0x72a25e`-`0x72a267` falls back from an empty global.
+    #[test]
+    fn an_unnamed_unit_with_an_empty_unknownobject_reads_the_static_text() {
+        const ANNA: u64 = 0x42;
+        let mut rig = TrackRig::new("UNKNOWNOBJECT = ''");
+        let anna = rig.w.spawn_empty().id();
+        rig.w
+            .insert_resource(GuidIndex([(ANNA, anna)].into_iter().collect()));
+        *rig.w.resource_mut::<MinimapBlipLists>() = MinimapBlipLists {
+            objects: vec![ObjectBlipHit {
+                hit: BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(8.0))),
+                blip: dots::Blip::FriendlyNpc,
+                order: 0,
+                guid: ANNA,
+                grey: false,
+                title_entry: None,
+            }],
+            ..Default::default()
+        };
+        rig.point(Vec2::new(70.0, 70.0));
+        assert_eq!(rig.plate(), "1:1:Unknown Being");
     }
 
     /// A move runs the mouse capture's track update ahead of the walk (`0x494680`-`0x494690`): a
