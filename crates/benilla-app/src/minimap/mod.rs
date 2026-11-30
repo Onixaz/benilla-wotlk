@@ -157,29 +157,42 @@ fn probe_minimap_widget(
 #[derive(Resource, Default)]
 pub(crate) struct MinimapWidget(pub(crate) Option<MinimapSlot>);
 
-/// The point and map the minimap draw last took its indoor verdict at, and that verdict
-/// (`0xd39454`, `0xd39458`, `0xaf4e48`), with the zoom index it drew at; the world leave clears
-/// it (`0x57fbd9` -> `0x7f4e50`).
+/// The minimap update's held state, which the world leave clears (`0x57fbd9` -> `0x7f4e50`,
+/// `0x7f4eb9`).
 #[derive(Resource, Default)]
-pub(crate) struct MinimapIndoorAt(Option<((f32, f32, u32), bool, u8)>);
+pub(crate) struct MinimapIndoorAt {
+    /// The point and map the indoor verdict was last taken at, that verdict (`0xd39454`,
+    /// `0xd39458`, `0xaf4e48`), and the zoom index of its side as the update last saw it.
+    held: Option<((f32, f32, u32), bool, u8)>,
+    /// An interior tile still loading: bit 1 of `0xd3922c`, set by the indoor tile setup
+    /// (`0x7f5f8a`-`0x7f5f95`), cleared once every tile has loaded (`0x7f60dd`, `0x7f610c`).
+    tiles_pending: bool,
+}
 
-/// The draw's indoor verdict: re-taken (`found`) when x, y or the map moved since the last one
-/// (`0x7f5c0f`-`0x7f5c39`) or the zoom of the held side changed, which `SetZoom` flags
-/// (`0x7f3b0d`, read at `0x7f5bb1`); otherwise the last one holds (`0x7f5c41`).
+/// The update's head (`0x7f5ba0`): `(inside, ran)`. A moved x, y or map re-takes the verdict
+/// (`found`, `0x7f5c0f`-`0x7f5c39`). On a still point the update still runs, holding the verdict,
+/// when a zoom bit or the tile bit is set (`0x7f5bb1`; `SetZoom` sets the zoom bit, `0x7f3b0d`):
+/// `0x7f5c47` jumps past the verdict's writes (`0x7f5d24`, `0x7f5fd9`). Otherwise nothing runs
+/// (`0x7f5c41`).
 fn indoor_verdict(
     held: &mut MinimapIndoorAt,
     at: (f32, f32, u32),
     zoom: u8,
     inside_zoom: u8,
     found: impl FnOnce() -> bool,
-) -> bool {
+) -> (bool, bool) {
     let side = |inside: bool| if inside { inside_zoom } else { zoom };
-    match held.0 {
-        Some((last, inside, z)) if last == at && z == side(inside) => inside,
+    match held.held {
+        Some((last, inside, z)) if last == at => {
+            let flagged = z != side(inside) || held.tiles_pending;
+            // The run's setup clears the zoom bit (`0x7f5f8a`, `0x7f5a54`).
+            held.held = Some((at, inside, side(inside)));
+            (inside, flagged)
+        }
         _ => {
             let inside = found();
-            held.0 = Some((at, inside, side(inside)));
-            inside
+            held.held = Some((at, inside, side(inside)));
+            (inside, true)
         }
     }
 }
@@ -318,9 +331,9 @@ impl MinimapMask {
 }
 
 /// Tile handles by ADT index for one [`CurrentMap`], `None` for a tile with no art (open ocean);
-/// the interior half by `(group, col, row)` for the building whose tile stem is resident. Kept
-/// past the world leave, whose tile-handle closes (`0x57fbf0`-`0x57fc3b`) the next draw reopens on
-/// the same art; dropping these asynchronous loads would blank the map until they land.
+/// the interior half by `(group, col, row)` for the building whose tile stem is resident. The
+/// world leave closes them all (`0x57fbf0`-`0x57fc2a`), so after the next entry the tiles load
+/// afresh and the map shows blank until they land (`0x7f60dd`).
 #[derive(Resource, Default)]
 struct MinimapTileCache {
     map_id: Option<u32>,
@@ -606,9 +619,14 @@ fn emit_minimap(
     });
     let interior = minimap_interior(&player, followed, &instances, &wmos, &world, &asset_server);
     // A held indoor verdict over a building since unloaded draws the terrain.
-    let player_indoors = indoor_verdict(&mut indoor_at, (wx, wy, map.0), zoom, inside_zoom, || {
-        interior.is_some()
-    });
+    let (player_indoors, ran) =
+        indoor_verdict(&mut indoor_at, (wx, wy, map.0), zoom, inside_zoom, || {
+            interior.is_some()
+        });
+    // A run indoors sets the tile bit (`0x7f5f95`); the laid tiles below clear it.
+    if ran && player_indoors {
+        indoor_at.tiles_pending = false;
+    }
     let interior = interior.filter(|_| player_indoors);
     let view_radius = view_radius_yd(zoom, inside_zoom, player_indoors);
     if let Some((world_from_local, model, stem, tiles)) = interior {
@@ -733,6 +751,15 @@ fn emit_minimap(
                     });
                 }
             }
+        }
+        // The poll over the laid tiles (`0x7f60c0`-`0x7f60e7`): one still loading keeps the tile
+        // bit, which runs the next update on a still point; all landed clears it (`0x7f610c`). A
+        // failed load lands as its fallback texture.
+        if ran {
+            indoor_at.tiles_pending = composite
+                .tiles
+                .iter()
+                .any(|t| asset_server.load_state(t.texture.id()).is_loading());
         }
 
         // `WOW_MM_STATS=1` prints the kept groups and tiles; the reference's Stormwind capture
@@ -1264,8 +1291,8 @@ pub(crate) fn leave_world(world: &mut World) {
     let _ = world.run_system_cached(|mut leave: MinimapWorldLeave| leave.run());
 }
 
-/// The leave's writes: the draw's last point forgotten, so the next draw takes its indoor verdict
-/// afresh (`0x57fbd9` -> `0x7f4e50`); the landmark and object blip lists freed (`0x57fc5b`,
+/// The leave's writes: the draw's last point and its dirty bits forgotten, so the next draw takes
+/// its indoor verdict afresh (`0x57fbd9` -> `0x7f4e50`, `0x7f4eb9`); the landmark and object blip lists freed (`0x57fc5b`,
 /// `0x57fc6d`-`0x57fc99`); and the draw stopped until the next world entry (`0x57fc9b`).
 fn leave_world_parts(
     indoor_at: Option<&mut MinimapIndoorAt>,
@@ -1273,7 +1300,7 @@ fn leave_world_parts(
     in_world: Option<&mut MinimapInWorld>,
 ) {
     if let Some(at) = indoor_at {
-        at.0 = None;
+        *at = MinimapIndoorAt::default();
     }
     if let Some(lists) = blip_lists {
         lists.leave_world();
@@ -1469,29 +1496,67 @@ impl Plugin for MinimapPlugin {
 mod tests {
     use super::minimap_day_tint;
 
-    /// The verdict holds while the point stays, and a `SetZoom` on the held side re-takes it
-    /// (`0x7f3b0d`, `0x7f5bb1`); the other side's zoom does not.
+    /// A `SetZoom` on the held side runs the next update on a still point (`0x7f3b0d`,
+    /// `0x7f5bb1`) but holds the verdict, whose writes that run skips (`0x7f5c47` -> `0x7f5d5b`);
+    /// the other side's zoom runs nothing, and only a move re-takes it.
     #[test]
-    fn a_zoom_change_on_the_held_side_retakes_the_indoor_verdict() {
+    fn a_zoom_change_on_the_held_side_runs_the_update_and_holds_the_verdict() {
         let mut held = super::MinimapIndoorAt::default();
         let at = (1.0, 2.0, 0);
-        assert!(super::indoor_verdict(&mut held, at, 3, 3, || true));
-        assert!(super::indoor_verdict(&mut held, at, 3, 3, || false), "held");
-        assert!(
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 3, 3, || true),
+            (true, true)
+        );
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 3, 3, || false),
+            (true, false),
+            "held, nothing runs"
+        );
+        assert_eq!(
             super::indoor_verdict(&mut held, at, 1, 3, || false),
-            "outdoor zoom: held"
+            (true, false),
+            "the outdoor zoom: nothing runs"
         );
-        assert!(
-            !super::indoor_verdict(&mut held, at, 1, 4, || false),
-            "indoor zoom: re-taken"
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 1, 4, || false),
+            (true, true),
+            "the indoor zoom: the update runs, the verdict holds"
         );
-        assert!(
-            !super::indoor_verdict(&mut held, at, 1, 4, || true),
-            "held again"
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 1, 4, || false),
+            (true, false),
+            "the run cleared the zoom bit"
         );
-        assert!(
-            super::indoor_verdict(&mut held, (1.5, 2.0, 0), 1, 4, || true),
-            "a move"
+        assert_eq!(
+            super::indoor_verdict(&mut held, (1.5, 2.0, 0), 1, 4, || false),
+            (false, true),
+            "a move re-takes it"
+        );
+    }
+
+    /// An interior tile still loading keeps the tile bit, so the update runs on a still point
+    /// every draw, holding the verdict (`0x7f60dd`-`0x7f60e7`); once all land it stops (`0x7f610c`).
+    #[test]
+    fn a_loading_interior_tile_runs_the_update_on_a_still_point() {
+        let mut held = super::MinimapIndoorAt::default();
+        let at = (1.0, 2.0, 0);
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 3, 3, || true),
+            (true, true)
+        );
+        held.tiles_pending = true;
+        for _ in 0..2 {
+            assert_eq!(
+                super::indoor_verdict(&mut held, at, 3, 3, || false),
+                (true, true),
+                "runs while a tile loads, the verdict held"
+            );
+        }
+        held.tiles_pending = false;
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 3, 3, || false),
+            (true, false),
+            "all landed: nothing runs"
         );
     }
 
@@ -1758,11 +1823,10 @@ mod mask_tests {
             let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
             m.create(DEFAULT_MASK, |_| Some(stock.clone()));
             world.insert_resource(m);
-            world.insert_resource(crate::minimap::MinimapIndoorAt(Some((
-                (1.0, 2.0, 0),
-                true,
-                3,
-            ))));
+            world.insert_resource(crate::minimap::MinimapIndoorAt {
+                held: Some(((1.0, 2.0, 0), true, 3)),
+                tiles_pending: true,
+            });
             world.insert_resource(crate::minimap::MinimapInWorld(true));
             let mut armed = crate::ui_script::LeavingWorldArmed::default();
             armed.arm();
@@ -1775,7 +1839,9 @@ mod mask_tests {
                     .unwrap()
             };
             assert!(swept);
-            assert_eq!(world.resource::<crate::minimap::MinimapIndoorAt>().0, None);
+            let at = world.resource::<crate::minimap::MinimapIndoorAt>();
+            assert_eq!(at.held, None);
+            assert!(!at.tiles_pending, "the dirty bits clear");
             assert!(
                 !world.resource::<crate::minimap::MinimapInWorld>().0,
                 "the draw stops"
