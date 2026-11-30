@@ -269,8 +269,8 @@ fn zoom_index(level: f64) -> u8 {
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    // GetPlayerFacing (`0x60a490`): the facing of the object the active camera follows, else the
-    // camera's yaw, 0 with no camera; read at the call.
+    // GetPlayerFacing (`0x60a490`): the facing of the object the active camera follows, else our
+    // body's (12340's camera fallback at `0x57c6fa` is #1585), 0 with no camera; read at the call.
     lua.globals().set(
         "GetPlayerFacing",
         lua.create_function(|_, ()| {
