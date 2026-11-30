@@ -15267,6 +15267,58 @@ fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
     );
 }
 
+/// The draw's point is the camera's followed object (`0x581eb8`-`0x581f2c`): its position is the
+/// held verdict's point (`0x7f5c0f`) and its inside state the query's (`0x581f17` -> `0x7f5c4b`).
+/// A far-sight subject standing in a building flips the minimap indoors while our body stays out,
+/// and the release flips it back.
+#[test]
+fn a_far_sight_subject_indoors_takes_the_minimap_inside() {
+    const FARSIGHT: u16 = benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
+    const EYE: u64 = 0xF130_0000_0000_4242;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
+        .expect("a VM")
+        .unwrap();
+    rig.run(2);
+    let building = spawn_building_under_us(&mut rig);
+    let inside_at = rig.app.world().resource::<crate::player::Player>().pos;
+    // Our body walks out of it: the verdict, re-taken at the moved point, stays outdoors.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .pos
+        .x += 100.0;
+    rig.run(2);
+    rig.take();
+    let zoom = |seen: &[Seen]| pin(seen, &["MINIMAP_UPDATE_ZOOM"], &["mmzoom"]);
+    // The eye, streamed inside the building, and our `PLAYER_FARSIGHT` naming it.
+    let eye = rig
+        .app
+        .world_mut()
+        .spawn(Transform::from_translation(inside_at))
+        .id();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(EYE, eye);
+    #[allow(clippy::cast_possible_truncation)] // the guid's two halves
+    let watch = |lo: u64| self_values(&[(FARSIGHT, lo as u32), (FARSIGHT + 1, (lo >> 32) as u32)]);
+    assert_eq!(
+        zoom(&rig.packets(vec![watch(EYE)], 2)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=3"],
+        "the subject indoors, our body outdoors"
+    );
+    assert_eq!(
+        zoom(&rig.packets(vec![watch(0)], 2)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
+        "the release: the body's point, outdoors"
+    );
+    rig.app.world_mut().despawn(building);
+}
+
 /// A draw with no mask returns at its head before any blip list is touched (`0x581e89`,
 /// `0x581e96`), so the track update keeps testing the last draw's lists (`0x57c720`); with a mask
 /// back, the next draw rebuilds them.

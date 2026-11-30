@@ -363,7 +363,7 @@ enum WmoTiles {
 }
 
 /// The minimap's one containment verdict: the placement, model, tile stem and tile set of the WMO
-/// the player stands in, or `None` for terrain. There the reference draws the building's own tiles
+/// the draw's point `at` stands in, or `None` for terrain. There the reference draws the building's own tiles
 /// and no terrain, and the same flag picks the zoom index.
 ///
 /// The standing group is the one owning the nearest face under the feet, terrain raced
@@ -372,6 +372,7 @@ enum WmoTiles {
 /// render down-ray's group ([`down_ray_seeds`]) where it finds one.
 fn minimap_interior<'a>(
     player: &Player,
+    at: Vec3,
     instances: &Query<&WmoPortalInstance>,
     wmos: &'a Assets<WmoModel>,
     world: &benilla_world::world_point::WorldPoint,
@@ -380,8 +381,8 @@ fn minimap_interior<'a>(
     if !player.active || player.detached {
         return None;
     }
-    let feet = player.pos + Vec3::Y * STANDING_PROBE_LIFT;
-    let eye = player.pos + Vec3::Y * INTERIOR_PROBE_HEIGHT;
+    let feet = at + Vec3::Y * STANDING_PROBE_LIFT;
+    let eye = at + Vec3::Y * INTERIOR_PROBE_HEIGHT;
     // The down-ray races the terrain, as the zone tracker does: grass above a mine is not in it.
     let terrain = world.terrain_height_under(eye);
     instances.iter().find_map(|inst| {
@@ -458,6 +459,7 @@ fn emit_minimap(
         rotate,
         release_poi,
         mut indoor_at,
+        subject,
     ): (
         Res<crate::death::CorpsePoi>,
         Local<IndoorMemo>,
@@ -476,6 +478,7 @@ fn emit_minimap(
         Res<MinimapRotate>,
         Res<crate::death::ReleasePoi>,
         ResMut<MinimapIndoorAt>,
+        Option<Res<crate::player::ViewSubject>>,
     ),
     blip_inputs: blips::BlipInputs,
     mut composite: ResMut<composite::MinimapComposite>,
@@ -529,7 +532,14 @@ fn emit_minimap(
     let inside_zoom = zoom_override.unwrap_or(slot.inside_zoom);
     let center = (slot.rect.min + slot.rect.max) * 0.5;
 
-    let wow = bevy_to_wow(player.pos);
+    // The draw's point: the camera's followed object, a far-sight subject when one is published,
+    // else our body (`0x581eb8`-`0x581f2c`); it centres the map and takes the indoor query
+    // (`0x581f17` -> `0x7f5c4b`).
+    let followed = subject
+        .as_ref()
+        .and_then(|s| s.remote)
+        .map_or(player.pos, |v| v.feet);
+    let wow = bevy_to_wow(followed);
     let (wx, wy) = (wow[0], wow[1]);
     let turn = rotate.turn(player.facing());
     // The drawn family's world-to-px scale, for the point blips drawn after the tiles.
@@ -539,7 +549,7 @@ fn emit_minimap(
         texture: disc_mask,
         rect: slot.rect,
     });
-    let interior = minimap_interior(&player, &instances, &wmos, &world, &asset_server);
+    let interior = minimap_interior(&player, followed, &instances, &wmos, &world, &asset_server);
     // The indoor verdict is re-taken only when x, y or the map moved since the last draw
     // (`0x7f5c0f`-`0x7f5c39`); otherwise the last one holds (`0x7f5c41`, `0x7f5c56`). A held
     // indoor verdict over a building since unloaded draws the terrain.
@@ -600,7 +610,7 @@ fn emit_minimap(
                 drawable = interior_group_selection(
                     model,
                     &world_from_local,
-                    player.pos,
+                    followed,
                     radius,
                     seed,
                     inside,
@@ -608,7 +618,7 @@ fn emit_minimap(
                 // Draw order: ascending by `Zmidpoint − playerZ`, the player's own group keyed
                 // `FLT_MAX`, so it draws last and no storey covers the room.
                 let player_z =
-                    bevy_to_wow(world_from_local.inverse().transform_point3(player.pos))[2];
+                    bevy_to_wow(world_from_local.inverse().transform_point3(followed))[2];
                 let sort_key = |gi: usize| -> f32 {
                     if gi == seed {
                         f32::MAX
