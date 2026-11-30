@@ -145,3 +145,41 @@ fn a_followee_gone_ends_the_follow_at_the_tick() {
         ["AUTOFOLLOW_END"]
     );
 }
+
+/// A port's teardown idles an armed follow with no event (`0x6e71bf` -> `0x734b50`, `0x734c06`):
+/// the leave runs, the followee despawns and the next body enters, and `AUTOFOLLOW_END` never
+/// fires; a follow still armed would end at the despawn's tick.
+#[test]
+fn a_port_idles_an_armed_follow_with_no_end() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    call(&mut rig, "FollowUnit('Galas')");
+    rig.run(1);
+    rig.take();
+    let port = SessionEvent::Worldport {
+        map_id: 0,
+        position: [-8949.95, -132.493, 83.5312],
+        orientation: 0.0,
+        needs_ack: true,
+    };
+    let mut seen = rig.packets(vec![port], 3);
+    seen.extend(rig.packets(
+        vec![super::characterization_tests::self_create(&[
+            OBJECT_TYPE_PLAYER,
+        ])],
+        4,
+    ));
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "AUTOFOLLOW_END",
+                "PLAYER_LEAVING_WORLD",
+                "PLAYER_ENTERING_WORLD"
+            ],
+            &[],
+        ),
+        ["PLAYER_LEAVING_WORLD", "PLAYER_ENTERING_WORLD"]
+    );
+}

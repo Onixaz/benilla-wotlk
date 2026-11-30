@@ -67,9 +67,9 @@ pub(crate) struct CombatTextEvent {
 /// The local player's destructor on a cross-map worldport's load (`0x403ba7` -> `0x6e70a8` ->
 /// `0x6e5090`), exclusive: an active player in combat regains regen first (`0x6e50c8` ->
 /// `0x6e50d2`), then the game UI's world leave runs past its latch with its
-/// `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528c30`), then the unit's disable ends an armed follow
-/// (`0x734fd0`). The player-type skip (`0x6e50ba`) never applies: the standard object manager is
-/// built with type 0 (`0x4d778c`).
+/// `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528c30`), then the unit's destructor idles the
+/// auto-move state with no event (`0x6e71bf` -> `0x734b50`, `0x734c06`). The player-type skip
+/// (`0x6e50ba`) never applies: the standard object manager is built with type 0 (`0x4d778c`).
 ///
 /// Deviation: `PLAYER_LEAVING_WORLD` fires with our descriptor present, so `UnitExists("player")`
 /// answers true where the reference's misses, because matching it breaks `UnitExists` for no stock
@@ -90,8 +90,8 @@ pub(crate) fn destroy_active_player(world: &mut World) {
         });
     }
     crate::ui_script::run_leave_world_sweep(world);
-    // An armed follow ends there, with its `AUTOFOLLOW_END` (`0x735680`), whatever the latch says.
-    crate::ui_follow::cancel_at_shutdown(world);
+    // The unit's destructor idles an armed follow silently (`0x734c06`): no `AUTOFOLLOW_END`.
+    crate::ui_follow::clear_at_destroy(world);
 }
 
 /// The feed's change-tracking memory: what we last told the VM.
@@ -4573,7 +4573,7 @@ mod tests {
         );
     }
 
-    /// A world with the latch armed, our player's store carrying `flags`, an armed follow and a
+    /// A world with the latch armed, our player's store carrying `flags`, a follow state and a
     /// spy on the destructor's events; what [`destroy_active_player`] fired, each call.
     fn destroyer(flags: u32) -> (World, impl Fn(&mut World) -> String) {
         let mut world = World::new();
@@ -4611,28 +4611,28 @@ mod tests {
     }
 
     /// The destructor leaves the world past the latch, `PLAYER_LEAVING_WORLD` the leave's own last
-    /// step (`0x6e50da` -> `0x528c30`, `0x528edc`), once per world; the disable after it ends an
-    /// armed follow whatever the latch says (`0x734fd0`, `0x735680`).
+    /// step (`0x6e50da` -> `0x528c30`, `0x528edc`), once per world; the unit's destructor after it
+    /// idles an armed follow with no `AUTOFOLLOW_END` (`0x6e71bf` -> `0x734b50`, `0x734c06`).
     #[test]
-    fn the_active_players_destroy_leaves_once_per_world_then_ends_the_follow() {
+    fn the_active_players_destroy_leaves_once_per_world_and_ends_the_follow_silently() {
         let stops = "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP";
         let (mut world, destroy) = destroyer(0);
         let follow = |world: &mut World| {
             world.resource_mut::<crate::player::FollowState>().start(42);
         };
+        let following = |world: &World| {
+            world
+                .resource::<crate::player::FollowState>()
+                .guid
+                .is_some()
+        };
         follow(&mut world);
-        assert_eq!(
-            destroy(&mut world),
-            format!("{stops},PLAYER_LEAVING_WORLD,AUTOFOLLOW_END")
-        );
-        assert!(world
-            .resource::<crate::player::FollowState>()
-            .guid
-            .is_none());
-        // The latch is spent: a second departure leaves nothing, but the follow still ends.
+        assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
+        assert!(!following(&world), "the follow is idle after the destroy");
+        // The latch is spent: a second departure leaves nothing, and the follow still idles.
         follow(&mut world);
-        assert_eq!(destroy(&mut world), "AUTOFOLLOW_END");
-        assert_eq!(destroy(&mut world), "", "nothing armed, nothing ended");
+        assert_eq!(destroy(&mut world), "");
+        assert!(!following(&world));
         // Re-armed, as the next world's create does: its departure is its own.
         world
             .resource_mut::<crate::ui_script::LeavingWorldArmed>()
