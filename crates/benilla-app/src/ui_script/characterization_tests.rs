@@ -15315,6 +15315,137 @@ fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
     );
 }
 
+/// Directions to `pos` (wow x, y) on our map, given `age` seconds ago by the gossip point's clock
+/// (`0x7f48de` arms `time() + 480`).
+fn give_directions(rig: &mut Rig, pos: [f32; 2], age: f64) {
+    let now = rig
+        .app
+        .world()
+        .resource::<Time<bevy::time::Real>>()
+        .elapsed_secs_f64();
+    let map = rig
+        .app
+        .world()
+        .get_resource::<benilla_world::world_map::CurrentMap>()
+        .map_or(0, |m| m.0);
+    let wire = benilla_protocol::messages::GossipPoi {
+        flags: 99,
+        pos,
+        icon: 6,
+        data: 0,
+        name: "Directions".into(),
+    };
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::poi_marker::PoiMarker>()
+        .set(&wire, map, now - age);
+}
+
+/// Whether the gossip point is still set.
+fn has_directions(rig: &Rig) -> bool {
+    rig.app
+        .world()
+        .resource::<crate::poi_marker::PoiMarker>()
+        .poi
+        .is_some()
+}
+
+/// Our body's step along x, a moved point for the minimap update's verdict (`0x7f5c0f`).
+fn step_x(rig: &mut Rig, dx: f32) {
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .pos
+        .x += dx;
+}
+
+/// The gossip point expires only in the minimap's update, which runs from the Minimap draw
+/// (`0x5821c5` -> `0x7f5ba0`): hidden, the map keeps a point past its 480 s (`0x7f5bb7`). The next
+/// shown draw clears it at the update's head (`0x7f5bdc`-`0x7f5bf0`) and refreshes the world map
+/// (`0x7f5bf6` -> `0x50f490`) before the indoor edge's `MINIMAP_UPDATE_ZOOM` (`0x7f5d53`).
+#[test]
+fn a_hidden_minimap_keeps_the_gossip_point_until_its_next_draw() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("Minimap:SetZoom(1) MinimapCluster:Hide()")
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.run(2);
+    let here = benilla_assets::coords::bevy_to_wow(
+        rig.app.world().resource::<crate::player::Player>().pos,
+    );
+    give_directions(&mut rig, [here[0] + 500.0, here[1]], 481.0);
+    let building = spawn_building_under_us(&mut rig);
+    step_x(&mut rig, 1.0);
+    let hidden = rig.packets(Vec::new(), 4);
+    assert!(
+        pin(&hidden, &["MINIMAP_UPDATE_ZOOM"], &[]).is_empty(),
+        "no draw, no update"
+    );
+    assert!(has_directions(&rig), "hidden past 480 s, the point stays");
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("MinimapCluster:Show()"))
+        .expect("a VM")
+        .unwrap();
+    let shown = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        pin(
+            &shown,
+            &["WORLD_MAP_UPDATE", "MINIMAP_UPDATE_ZOOM"],
+            &["mmzoom"]
+        ),
+        vec![
+            "WORLD_MAP_UPDATE | mmzoom=1",
+            "MINIMAP_UPDATE_ZOOM | mmzoom=3",
+        ],
+        "the expiry's refresh, then the indoor edge"
+    );
+    assert!(!has_directions(&rig));
+    rig.app.world_mut().despawn(building);
+}
+
+/// The update's arrival clear runs after its indoor edge: the zoom event fires in the verdict's
+/// write (`0x7f5d53`), then the update's point strictly inside 10 yd of the gossip point clears it
+/// (`0x7f643e`-`0x7f64f3`) and refreshes the world map (`0x7f6508` -> `0x50f490`, `0x7f651e`).
+#[test]
+fn a_shown_minimap_clears_an_arrived_point_after_the_zoom_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
+        .expect("a VM")
+        .unwrap();
+    rig.run(2);
+    let here = benilla_assets::coords::bevy_to_wow(
+        rig.app.world().resource::<crate::player::Player>().pos,
+    );
+    give_directions(&mut rig, [here[0], here[1]], 0.0);
+    rig.run(2);
+    assert!(
+        has_directions(&rig),
+        "under a still player the update does not run"
+    );
+    let building = spawn_building_under_us(&mut rig);
+    step_x(&mut rig, 1.0);
+    let seen = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        pin(
+            &seen,
+            &["WORLD_MAP_UPDATE", "MINIMAP_UPDATE_ZOOM"],
+            &["mmzoom"]
+        ),
+        vec![
+            "MINIMAP_UPDATE_ZOOM | mmzoom=3",
+            "WORLD_MAP_UPDATE | mmzoom=3",
+        ],
+        "the indoor edge, then the arrival's refresh"
+    );
+    assert!(!has_directions(&rig));
+    rig.app.world_mut().despawn(building);
+}
+
 /// The draw's point is the camera's followed object (`0x581eb8`-`0x581f2c`): its position is the
 /// held verdict's point (`0x7f5c0f`) and its inside state the query's (`0x581f17` -> `0x7f5c4b`).
 /// A far-sight subject standing in a building flips the minimap indoors while our body stays out,
