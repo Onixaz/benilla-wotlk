@@ -987,7 +987,7 @@ fn a_stand_state_update_closes_the_barber_in_its_turn() {
     assert_eq!(stands, [0], "the close stood us up from the sit");
 }
 
-/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the worldport's turn ahead of the next packet's line; a login verify and our create again leave the barber open, the reader closed by the watchdog once the purge takes its object.
+/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the load the worldport arms (`0x403dcb`), behind the line of the packet queued with it (`0x6334f0`); a login verify and our create again leave the barber open, the reader closed by the watchdog once the purge takes its object.
 #[test]
 fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -1032,14 +1032,16 @@ fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
     let mut reread = plaque(false);
     reread.push(SessionEvent::GameObjectPageText { guid: PLAQUE });
     rig.packets(reread, 2);
+    // The port only arms its load (`0x403dcb`): the result behind it runs first, the shop and the
+    // reader still open, then the load closes both (`0x6334f0`, then `0x403b70`).
     let seen = rig.packets(vec![port(true), SessionEvent::BarberShopResult(2)], 2);
     assert_eq!(
         pin(&seen, events, verbs),
         [
+            format!("{error} | barberinfo=4 ittext=Page one"),
             "BARBER_SHOP_CLOSE | barberinfo=0 ittext=Page one".to_string(),
             "ITEM_TEXT_CLOSED | barberinfo=0 ittext=".to_string(),
             "ITEM_TEXT_CLOSED | barberinfo=0 ittext=".to_string(),
-            format!("{error} | barberinfo=0 ittext="),
         ]
     );
 }
