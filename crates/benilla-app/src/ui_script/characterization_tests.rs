@@ -15127,9 +15127,11 @@ fn a_calendar_packet_dates_on_the_clock_at_its_step_not_a_later_set() {
 }
 
 /// The minimap's world entry after `PLAYER_ENTERING_WORLD` (`0x5281ae` -> `0x5831d5` ->
-/// `0x7f6730`) reloads both zoom indices from their CVars and fires `MINIMAP_UPDATE_ZOOM`
-/// (`0x7f6974`), at login and at a reload's entry alike: `GetZoom` reads the CVar's index at it,
-/// and the stock `Minimap_OnEvent` disables the zoom-in button at the last level.
+/// `0x7f6730`) copies both zoom CVars into the live indices and fires `MINIMAP_UPDATE_ZOOM`
+/// (`0x7f6974`). The indices are statics (`0xaf4e4c`, `0xaf4e50`, 3 in `.data`) that only
+/// `SetZoom` (`0x7f3b09`) and that entry (`0x7f695f`, `0x7f696f`) write: `PLAYER_ENTERING_WORLD`'s
+/// `GetZoom` reads the index the last entry left, 3 at the first login and the old one after a
+/// `ReloadUI`, and only the zoom event reads the CVar's.
 #[test]
 fn the_world_entry_reloads_the_zoom_and_fires_its_event() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -15159,11 +15161,56 @@ fn the_world_entry_reloads_the_zoom_and_fires_its_event() {
     assert_eq!(
         entry(&rig.take()),
         vec![
-            "PLAYER_ENTERING_WORLD | mmzoom=5",
+            "PLAYER_ENTERING_WORLD | mmzoom=3",
             "MINIMAP_UPDATE_ZOOM | mmzoom=5",
-        ]
+        ],
+        "the reload kept the static; the entry copied the CVar in"
     );
     assert_eq!(rig.live_now().line(&["mmzoomin"]), "NOW | mmzoomin=0");
+}
+
+/// A console change to `minimapZoom` moves no live index (the CVar registers with no callback,
+/// `0x51dd07`): a far teleport's entry copies it in (`0x7f695f`) and fires `MINIMAP_UPDATE_ZOOM`
+/// once (`0x7f6974`), `GetZoom` reading the old static at `PLAYER_ENTERING_WORLD` and the CVar's
+/// index at the zoom event.
+#[test]
+fn a_worldport_copies_a_console_zoom_change_in_at_its_entry() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"ConsoleExec("minimapZoom 4")"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.run(2);
+    rig.take();
+    assert_eq!(
+        rig.live_now().line(&["mmzoom"]),
+        "NOW | mmzoom=3",
+        "the console change moved no live index"
+    );
+    rig.packets(
+        vec![SessionEvent::Worldport {
+            map_id: 1,
+            position: [1629.36, -4373.39, 31.2564],
+            orientation: 0.0,
+            needs_ack: true,
+        }],
+        3,
+    );
+    let seen = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYER_ENTERING_WORLD", "MINIMAP_UPDATE_ZOOM"],
+            &["mmzoom"]
+        ),
+        vec![
+            "PLAYER_ENTERING_WORLD | mmzoom=3",
+            "MINIMAP_UPDATE_ZOOM | mmzoom=4",
+        ]
+    );
 }
 
 /// One synthetic building whose single interior group (flags 0) floors the player's own column:
