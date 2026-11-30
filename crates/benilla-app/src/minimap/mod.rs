@@ -123,10 +123,13 @@ fn probe_minimap_widget(
     mut widget: ResMut<MinimapWidget>,
     windows: Query<&Window>,
     player: Option<Res<Player>>,
+    mut in_world: ResMut<MinimapInWorld>,
 ) {
     if std::env::var("WOW_MM_PROBE").is_err() {
         return;
     }
+    // No world entry runs server-less; the probe stands in for it (`0x5831c5`).
+    in_world.0 = true;
     let facing = player.map_or(0.0, |p| p.facing().rem_euclid(std::f32::consts::TAU));
     if let Some(slot) = widget.0.as_mut() {
         if slot.z == PROBE_SLOT_Z {
@@ -457,7 +460,11 @@ fn minimap_interior<'a>(
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn emit_minimap(
     widget: Res<MinimapWidget>,
-    (assets, disc_mask): (Option<Res<MinimapAssets>>, Option<Res<MinimapMask>>),
+    (assets, disc_mask, in_world): (
+        Option<Res<MinimapAssets>>,
+        Option<Res<MinimapMask>>,
+        Option<Res<MinimapInWorld>>,
+    ),
     mut cache: ResMut<MinimapTileCache>,
     map: Option<Res<CurrentMap>>,
     catalog: Option<Res<MapCatalogRes>>,
@@ -534,6 +541,10 @@ fn emit_minimap(
     composite.active = false;
     // No mask, no map, the indoor update included (`0x581e89`).
     let disc_mask = disc_mask.as_ref().and_then(|m| m.current.clone())?;
+    // Outside the world, no draw (`0x581ea9`).
+    if !in_world.is_some_and(|f| f.0) {
+        return None;
+    }
     let Some(rt_image) = rig.map(|r| r.image.clone()) else {
         return None; // the composite rig's Startup system has not run yet
     };
@@ -1198,29 +1209,69 @@ fn init_game_mask(
     mask.create(DEFAULT_MASK, |p| world_assets.mask_texture(p, &mut images));
 }
 
-/// The minimap's game shutdown (`0x52916d` -> `0x57bd90`): the mask is closed and cleared. The
-/// world leave before it (`0x57fbd0` -> `0x7f4e50`) forgets the draw's last point, so the next
-/// draw takes its indoor verdict afresh, and frees the landmark and object blip lists.
-fn shutdown_game_mask(
-    mask: Option<ResMut<MinimapMask>>,
-    indoor_at: Option<ResMut<MinimapIndoorAt>>,
-    blip_lists: Option<ResMut<blips::MinimapBlipLists>>,
-) {
+/// The minimap's game shutdown (`0x52916d` -> `0x57bd90`): the mask is closed and cleared.
+fn shutdown_game_mask(mask: Option<ResMut<MinimapMask>>) {
     if let Some(mut mask) = mask {
         mask.current = None;
     }
-    if let Some(mut at) = indoor_at {
-        at.0 = None;
-    }
-    if let Some(mut lists) = blip_lists {
-        lists.leave_world();
+}
+
+/// Whether the minimap draws past its head (`0xbeba40`, read at `0x581ea9`): set by its world
+/// entry (`0x5831c5`), cleared by its world leave (`0x57fc9b`).
+#[derive(Resource, Default)]
+pub(crate) struct MinimapInWorld(bool);
+
+/// The minimap's world leave (`0x57fbd0`), which the game UI's world leave runs ahead of the
+/// chat's (`0x528cc4`, `0x528cc9`), on a logout, a `/reload` and a cross-map worldport alike.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct MinimapWorldLeave<'w> {
+    indoor_at: Option<ResMut<'w, MinimapIndoorAt>>,
+    blip_lists: Option<ResMut<'w, blips::MinimapBlipLists>>,
+    in_world: Option<ResMut<'w, MinimapInWorld>>,
+}
+
+impl MinimapWorldLeave<'_> {
+    /// Run the leave: see [`leave_world_parts`].
+    pub(crate) fn run(&mut self) {
+        leave_world_parts(
+            self.indoor_at.as_deref_mut(),
+            self.blip_lists.as_deref_mut(),
+            self.in_world.as_deref_mut(),
+        );
     }
 }
 
-/// The minimap's world entry after `PLAYER_ENTERING_WORLD` (`0x5281ae` -> `0x5831d5` ->
-/// `0x7f6730`): both zoom indices reload from `minimapZoom` and `minimapInsideZoom`, then
-/// `MINIMAP_UPDATE_ZOOM` fires (`0x7f6974`) with the `World` lent.
+/// [`MinimapWorldLeave::run`] for an exclusive edge.
+pub(crate) fn leave_world(world: &mut World) {
+    let _ = world.run_system_cached(|mut leave: MinimapWorldLeave| leave.run());
+}
+
+/// The leave's writes: the draw's last point forgotten, so the next draw takes its indoor verdict
+/// afresh (`0x57fbd9` -> `0x7f4e50`); the landmark and object blip lists freed (`0x57fc5b`,
+/// `0x57fc6d`-`0x57fc99`); and the draw stopped until the next world entry (`0x57fc9b`).
+fn leave_world_parts(
+    indoor_at: Option<&mut MinimapIndoorAt>,
+    blip_lists: Option<&mut blips::MinimapBlipLists>,
+    in_world: Option<&mut MinimapInWorld>,
+) {
+    if let Some(at) = indoor_at {
+        at.0 = None;
+    }
+    if let Some(lists) = blip_lists {
+        lists.leave_world();
+    }
+    if let Some(flag) = in_world {
+        flag.0 = false;
+    }
+}
+
+/// The minimap's world entry after `PLAYER_ENTERING_WORLD` (`0x5281ae`): the draw resumes
+/// (`0x5831c5`), then both zoom indices reload from `minimapZoom` and `minimapInsideZoom`
+/// (`0x5831d5` -> `0x7f6730`) and `MINIMAP_UPDATE_ZOOM` fires (`0x7f6974`) with the `World` lent.
 pub(crate) fn enter_world(world: &mut World) {
+    if let Some(mut flag) = world.get_resource_mut::<MinimapInWorld>() {
+        flag.0 = true;
+    }
     let Some(zoom) = world.get_resource::<MinimapZoom>() else {
         return;
     };
@@ -1362,6 +1413,7 @@ impl Plugin for MinimapPlugin {
             .init_resource::<blips::MinimapHoverSet>()
             .init_resource::<MinimapInside>()
             .init_resource::<MinimapIndoorAt>()
+            .init_resource::<MinimapInWorld>()
             .init_resource::<MinimapPing>()
             .init_resource::<ClientGameTime>()
             .init_resource::<composite::MinimapComposite>()
@@ -1644,6 +1696,53 @@ mod mask_tests {
             });
         assert_eq!(asked.as_deref(), Some(r"Textures\MinimapMask"));
         assert_eq!(world.resource::<MinimapMask>().current, Some(stock));
+    }
+
+    /// The minimap's world leave runs in the game UI's world leave (`0x528cc4` -> `0x57fbd0`), the
+    /// sweep a `/reload` and a cross-map worldport also run, not at the game shutdown: the held
+    /// indoor point is forgotten (`0x7f4e50`) and the draw stops (`0x57fc9b`), with the mask
+    /// kept (closed only at `0x52916d`); the world entry resumes the draw (`0x5831c5`). Both the
+    /// exclusive edge and the system's sweep run it.
+    #[test]
+    fn the_world_leave_sweep_resets_the_minimap_until_the_next_entry() {
+        use bevy::ecs::system::RunSystemOnce;
+        for exclusive in [true, false] {
+            let mut world = World::new();
+            world.init_resource::<Assets<Image>>();
+            world.init_resource::<Messages<crate::ui_script::WorldLeaveSweepMessage>>();
+            let mut m = mask(&mut world);
+            let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
+            m.create(DEFAULT_MASK, |_| Some(stock.clone()));
+            world.insert_resource(m);
+            world.insert_resource(crate::minimap::MinimapIndoorAt(Some(((1.0, 2.0, 0), true))));
+            world.insert_resource(crate::minimap::MinimapInWorld(true));
+            let mut armed = crate::ui_script::LeavingWorldArmed::default();
+            armed.arm();
+            world.insert_resource(armed);
+            let swept = if exclusive {
+                crate::ui_script::run_leave_world_sweep(&mut world)
+            } else {
+                world
+                    .run_system_once(|mut sweep: crate::ui_script::LeaveWorldSweep| sweep.run())
+                    .unwrap()
+            };
+            assert!(swept);
+            assert_eq!(world.resource::<crate::minimap::MinimapIndoorAt>().0, None);
+            assert!(
+                !world.resource::<crate::minimap::MinimapInWorld>().0,
+                "the draw stops"
+            );
+            assert_eq!(
+                world.resource::<MinimapMask>().current,
+                Some(stock.clone()),
+                "the mask stays to the game shutdown"
+            );
+            super::enter_world(&mut world);
+            assert!(
+                world.resource::<crate::minimap::MinimapInWorld>().0,
+                "the entry resumes it"
+            );
+        }
     }
 
     /// The compass's mask test reads the slot at the call (`0x581e89`): an empty `SetMaskTexture`

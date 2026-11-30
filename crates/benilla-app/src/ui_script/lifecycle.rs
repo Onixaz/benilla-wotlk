@@ -781,6 +781,7 @@ pub(crate) struct LeaveWorldSweep<'w, 's> {
     chat: Option<ResMut<'w, crate::ui_chat::ChatLog>>,
     net: Option<Res<'w, crate::net::NetCommands>>,
     me: Query<'w, 's, (), With<crate::net::SelfPlayer>>,
+    minimap: crate::minimap::MinimapWorldLeave<'w>,
 }
 
 impl LeaveWorldSweep<'_, '_> {
@@ -788,6 +789,8 @@ impl LeaveWorldSweep<'_, '_> {
     pub(crate) fn run(&mut self) -> bool {
         let swept = self.armed.spend();
         if swept {
+            // The minimap's world leave, ahead of the chat's (`0x528cc4`).
+            self.minimap.run();
             // The chat add queues from here to the next entry (`0x528cc9`).
             if let Some(chat) = self.chat.as_mut() {
                 chat.leave_world();
@@ -805,6 +808,8 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
         .get_resource_mut::<LeavingWorldArmed>()
         .is_some_and(|mut l| l.spend());
     if swept {
+        // The minimap's world leave, ahead of the chat's (`0x528cc4`).
+        crate::minimap::leave_world(world);
         // The chat add queues from here to the next entry (`0x528cc9`).
         if let Some(mut chat) = world.get_resource_mut::<crate::ui_chat::ChatLog>() {
             chat.leave_world();

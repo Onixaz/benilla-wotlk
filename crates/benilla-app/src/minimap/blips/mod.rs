@@ -1416,8 +1416,9 @@ mod tests {
         assert_eq!(rig.plate(), "1:nil:nil");
     }
 
-    /// The world leave frees the landmark list and the object arrays, the group dots among them
-    /// (`0x57fc5b`, `0x57fc6d`-`0x57fc99`); the direction, party and raid lists stay.
+    /// The game UI's world leave runs the minimap's (`0x528cc4` -> `0x57fbd0`), which frees the
+    /// landmark list and the object arrays, the group dots among them (`0x57fc5b`,
+    /// `0x57fc6d`-`0x57fc99`); the direction, party and raid lists stay.
     #[test]
     fn the_world_leave_frees_the_landmark_and_object_blips() {
         let quad = BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(16.0)));
@@ -1427,7 +1428,7 @@ mod tests {
             party: named("Anna"),
             raid: named("Bert"),
             landmarks: named("Stormwind"),
-            group_dots: vec![(quad, HoverName::Known("Cora".into()))],
+            group_dots: vec![(quad, HoverName::Guid(3))],
             objects: vec![ObjectBlipHit {
                 hit: quad,
                 blip: dots::Blip::Interact,
@@ -1439,9 +1440,10 @@ mod tests {
         };
         let mut world = World::new();
         world.insert_resource(lists.clone());
-        world
-            .run_system_cached(super::super::shutdown_game_mask)
-            .unwrap();
+        let mut armed = crate::ui_script::LeavingWorldArmed::default();
+        armed.arm();
+        world.insert_resource(armed);
+        assert!(crate::ui_script::run_leave_world_sweep(&mut world));
         assert_eq!(
             *world.resource::<MinimapBlipLists>(),
             MinimapBlipLists {
