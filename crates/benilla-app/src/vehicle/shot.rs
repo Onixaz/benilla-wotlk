@@ -338,7 +338,18 @@ pub(super) fn send_trajectory_casts(
     units: crate::entities::AttachPosQuery,
     joints: Query<&GlobalTransform>,
     world: benilla_world::collision::WorldCollision,
-    (mut targeting, mods, mut memory, time, mut keys, mut anims, mut local_gos, rigs, anim_data): (
+    (
+        mut targeting,
+        mods,
+        mut memory,
+        time,
+        mut keys,
+        mut anims,
+        mut local_gos,
+        rigs,
+        anim_data,
+        (mut ecs, pet_bar),
+    ): (
         ResMut<super::targeting::TrajectoryTargeting>,
         Option<Res<crate::spell::SpellModifiers>>,
         Local<ShotMemory>,
@@ -356,6 +367,7 @@ pub(super) fn send_trajectory_casts(
             &benilla_assets::ModelAnimations,
         )>,
         Option<Res<crate::creature_anim::AnimData>>,
+        (Commands, Option<Res<crate::ui_pet::PetBar>>),
     ),
 ) {
     let now = time.elapsed_secs_f64();
@@ -568,6 +580,20 @@ pub(super) fn send_trajectory_casts(
             }
             targeting.sent(cast.caster, cast.count, cast.spell_id, false);
         }
+        // `0x80de60` casts the released spell anew, so its not-ready leg runs again: a GCD another
+        // pet spell started over the hold refuses it.
+        if freed
+            && pet_bar.as_deref().is_some_and(|b| {
+                b.cooldowns
+                    .not_ready(cast.spell_id, 0, Some(def), std::time::Instant::now())
+            })
+        {
+            debug!(
+                "vehicle: held trajectory cast {} refused at its release, not ready",
+                cast.spell_id
+            );
+            continue;
+        }
         let Some(shot) = fly_now(missile) else {
             continue;
         };
@@ -628,6 +654,10 @@ pub(super) fn send_trajectory_casts(
             pos: pose.2,
             orientation: pose.3,
         });
+        // The GCD starts at the send (`0x80ac90`'s tail), for a held cast at its release.
+        let speed = crate::spell::cast_speed(store.map(|s| &s.0));
+        let spell_mods = mods.as_deref().cloned().unwrap_or_default();
+        crate::spell::start_pet_gcd(&mut ecs, cast.spell_id, spell_mods, speed);
         // A cast with a cast time sends its final aim once the time has run (`0x6fbe50`), at the
         // missile's release for a kit with an animation (`0x6fbf90`'s tail).
         if cast_ms > 0 && missile.flags & 0x1 != 0 {
