@@ -445,6 +445,45 @@ pub trait LiveState {
     /// `ClearInspectPlayer`'s target clear (`0x5e78ae`); a held one resets the inspected talent tabs (`0x5e78d5`).
     fn clear_inspect_target(&mut self) {}
 
+    /// The inspect target (`0xc24220`), 0 with none; `None` where no view holds it.
+    fn inspect_target(&self) -> Option<u64> {
+        None
+    }
+
+    /// The inspected `guid`'s inventory slot `slot` (1-based) as `GetInventoryItem*` and
+    /// `SetInventoryItem` read it (`0x5e7cf0`): the visible item off the unit, its link, enchants
+    /// and creator off the inspect item table when that is tagged with `guid` (`0x6de360`).
+    /// `Some(None)` for an empty slot or a unit not held.
+    fn inspect_slot(&self, _guid: u64, _slot: usize) -> Option<Option<super::InvSlotView>> {
+        None
+    }
+
+    /// The inspected `guid`'s worn gems by colour (meta, red, yellow, blue), off the inspect item
+    /// table when it is tagged with `guid` (`0x6de4d0`).
+    fn inspect_gem_counts(&self, _guid: u64) -> Option<[i32; 4]> {
+        None
+    }
+
+    /// The inspected honor cells (`0xc24208`-`0xc24218`) and the latch `HasInspectHonorData` reads
+    /// (`0xc24228`).
+    fn inspect_honor(&self) -> Option<(bool, super::InspectHonorData)> {
+        None
+    }
+
+    /// `RequestInspectHonorData` (`0x5e9140`): with no reply held, none pending and a target, both
+    /// sends and the pending latch, inside the call.
+    fn request_inspect_honor(&mut self) {}
+
+    /// The inspected arena team in 0-based `slot` (`0x5e8030`): its words and the team cache's
+    /// record, asked with the inspect callback on a miss (`0x5e7640`); `Some(None)` for an empty
+    /// slot or a record not cached.
+    fn inspect_arena_team(
+        &mut self,
+        _slot: usize,
+    ) -> Option<Option<(super::InspectArenaTeamWords, super::ArenaTeamRecordView)>> {
+        None
+    }
+
     /// Companion list `ty`'s spells in order (`0xbe8df4`), as the known-spell adds file them.
     fn companion_spells(&self, _ty: super::CompanionType) -> Vec<u32> {
         Vec::new()
@@ -2206,6 +2245,8 @@ pub(crate) struct TestView {
     pub pvp_timer: Option<i32>,
     /// Our arena-team slots.
     pub arena_teams: [super::ArenaTeamSlotView; 3],
+    /// The inspected player's teams with their cached records, by slot.
+    pub inspect_teams: [Option<(super::InspectArenaTeamWords, super::ArenaTeamRecordView)>; 3],
     /// The inspect target the inspect verbs set.
     pub inspect_target: Cell<u64>,
     /// Each logged quest's title by id, and the quests `expire_quest` marked, in order.
@@ -3099,6 +3140,13 @@ impl LiveState for TestView {
 
     fn clear_inspect_target(&mut self) {
         self.inspect_target.set(0);
+    }
+
+    fn inspect_arena_team(
+        &mut self,
+        slot: usize,
+    ) -> Option<Option<(super::InspectArenaTeamWords, super::ArenaTeamRecordView)>> {
+        Some(self.inspect_teams.get(slot).cloned().flatten())
     }
 
     fn companion_spells(&self, ty: super::CompanionType) -> Vec<u32> {

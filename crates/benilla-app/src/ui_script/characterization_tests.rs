@@ -3312,7 +3312,7 @@ fn arena_team_events_fire_from_their_handlers_in_wire_order() {
     );
 }
 
-/// The inspect target's team reply writes its slot and signals from its handler (`0x5e7b57`, `0x5e7bdb`).
+/// The inspect target's team reply writes its slot and signals from its handler (`0x5e7b57`, `0x5e7bdb`). The observer's `GetInspectArenaTeamData` at that event misses the team cache and links the inspect callback (`0x5e7640`), so the record's answer fires `INSPECT_HONOR_UPDATE` after the cache's own callback (`0x5e7650`).
 #[test]
 fn the_inspect_arena_team_reply_signals_from_its_handler() {
     let Some(mut rig) = Rig::login(&[]) else {
@@ -3356,6 +3356,7 @@ fn the_inspect_arena_team_reply_signals_from_its_handler() {
         vec![
             "INSPECT_HONOR_UPDATE | inspteam=nil",
             "ARENA_TEAM_UPDATE | inspteam=Probes",
+            "INSPECT_HONOR_UPDATE | inspteam=Probes",
         ]
     );
 }

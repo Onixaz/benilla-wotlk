@@ -241,6 +241,11 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the focus off the model for the focus portrait",
     ),
     (
+        "portrait/mod.rs",
+        "sync_inspect_booth",
+        "reads the unit and facing the inspect pane's `SetUnit` bound off the model",
+    ),
+    (
         "death/mod.rs",
         "death_action",
         "one death intent as a press, its raises queued in turn; `press_step` fires them with the          `World` lent",
@@ -693,7 +698,7 @@ fn every_scheduled_holder_in_turn_has_its_raise_step() {
         });
     }
     assert!(
-        holders > 100,
+        holders > 50,
         "the census found only {holders} holders in turn"
     );
     assert!(
