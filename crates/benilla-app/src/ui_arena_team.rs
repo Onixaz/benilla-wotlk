@@ -183,17 +183,10 @@ pub(crate) fn info_changed(
     ui.fire("ARENA_TEAM_UPDATE", Vec::new());
 }
 
-/// The world-enter cascade's team update (`0x52826c` -> `0x5a3dc0`), with no signal, after the dungeon finder's (`0x528267`).
-pub(crate) fn enter_world(
-    mut cascades: MessageReader<crate::net::WorldEnterCascadeMessage>,
-    mut commands: Commands,
-) {
-    if cascades.read().next().is_some() {
-        commands.queue(|world: &mut World| {
-            if let Err(e) = world.run_system_cached(update_teams_on_enter) {
-                warn!("ui_arena_team: the world entry's update did not run: {e}");
-            }
-        });
+/// The world entry's team update (`0x52826c` -> `0x5a3dc0`) as its step, with no signal, after the dungeon finder's (`0x528267`).
+pub(crate) fn enter_world(world: &mut World) {
+    if let Err(e) = world.run_system_cached(update_teams_on_enter) {
+        warn!("ui_arena_team: the world entry's update did not run: {e}");
     }
 }
 
@@ -520,14 +513,7 @@ impl Plugin for UiArenaTeamPlugin {
             .init_resource::<crate::ui_inspect::InspectGuid>()
             .add_systems(
                 Update,
-                (
-                    // The world entry's list runs it after the dungeon finder's (`0x528267`, `0x52826c`).
-                    enter_world
-                        .in_set(crate::ui_script::UiFeed)
-                        .after(crate::ui_lfg::lfg_enter_world)
-                        .after(crate::query_cache::release_on_enter::<ArenaTeams>),
-                    crate::ui_script::raises::then_fire(drain_arena_teams).in_set(UiDrain),
-                ),
+                crate::ui_script::raises::then_fire(drain_arena_teams).in_set(UiDrain),
             );
     }
 }

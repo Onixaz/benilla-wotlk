@@ -170,6 +170,8 @@ fn on_uninvited(In(ev): In<SessionEvent>, group: Res<GroupState>, mut ui: ResMut
         let lines = group.apply_uninvited();
         queue_clear_all(&group, &mut ui);
         push_group_lines(&mut *ui, lines);
+        // The dungeon finder's party info clear (`0x6cbe1e` -> `0x55b120`).
+        ui.world(crate::ui_lfg::clear_party_info);
         crate::ui_summon::cancel(&mut ui);
     }
 }
@@ -260,6 +262,8 @@ fn on_destroyed(In(ev): In<SessionEvent>, group: Res<GroupState>, mut ui: ResMut
             ui.line(line);
         }
         queue_clear_all(&group, &mut ui);
+        // The dungeon finder's party info clear (`0x6cbe5a` -> `0x55b120`).
+        ui.world(crate::ui_lfg::clear_party_info);
         crate::ui_summon::cancel(&mut ui);
     }
 }
@@ -295,6 +299,8 @@ struct ListTail {
     loot: Option<GroupLootInfo>,
     difficulties: Option<benilla_protocol::messages::GroupDifficulties>,
     lfg_restricted: bool,
+    lfg_slot: u32,
+    lfg_status: u8,
     battleground: bool,
     before: ListBefore,
     /// The old roster's rows (ours among them), empty with no roster held.
@@ -339,6 +345,8 @@ fn on_list(
         loot,
         difficulties,
         lfg_restricted,
+        lfg_slot,
+        lfg_status,
         battleground,
         group_guid,
         counter,
@@ -415,6 +423,8 @@ fn on_list(
         loot,
         difficulties,
         lfg_restricted,
+        lfg_slot,
+        lfg_status,
         battleground,
         before,
         old_roster,
@@ -486,6 +496,10 @@ fn list_after_loop(world: &mut World, tail: ListTail) {
     }
     // The clear-all zeroed the leader, so every list naming one signals (`0x52bce4`).
     let led = group.set_party_leader(tail.leader);
+    // The dungeon finder's slot setter (`0x6d8d9d` -> `0x52c0a0`): against the slot the clear-all
+    // just zeroed, so every list naming a slot fires `LFG_UPDATE`.
+    let lfg_moved = group.lfg_slot != tail.lfg_slot;
+    group.lfg_slot = tail.lfg_slot;
     let restricted = group.set_lfg_restricted(tail.lfg_restricted);
     if converted {
         unique_in(world, "PARTY_CONVERTED_TO_RAID");
@@ -502,6 +516,9 @@ fn list_after_loop(world: &mut World, tail: ListTail) {
     let Some(mut ui) = world.get_resource_mut::<UiEvents>() else {
         return;
     };
+    if lfg_moved {
+        ui.fire("LFG_UPDATE", Vec::new());
+    }
     if restricted {
         ui.fire("PARTY_LFG_RESTRICTED", Vec::new());
     }
@@ -527,6 +544,8 @@ fn list_loot(world: &mut World, tail: ListTail) {
         Some(new) => {
             group.own_flags = tail.own_flags;
             group.own_roles = tail.own_roles;
+            // The dungeon finder's status byte (`0x6d8f9b`).
+            group.lfg_flags = tail.lfg_status;
             loot_method_step(world, tail, new);
         }
         None => {
@@ -824,7 +843,13 @@ fn list_end(world: &mut World, tail: ListTail) {
         }
     }
     let old_leader = tail.before.leader;
+    // The join edge (`0x6d918a`): nothing held before and a member seated, or a first raid.
+    let joining = (!tail.before.held && tail.rows != 0) || (!tail.before.roster && tail.raid());
     let mut ui = world.resource_mut::<UiEvents>();
+    // The dungeon finder's party join (`0x6d91bc` -> `0x559310`), ahead of the difficulty lines.
+    if joining {
+        ui.world(crate::ui_lfg::joining_party);
+    }
     push_group_lines(&mut *ui, lines);
     if roles_moved {
         ui.fire("PLAYER_ROLES_ASSIGNED", Vec::new());
@@ -885,7 +910,16 @@ fn on_command_result(In(ev): In<SessionEvent>, group: Res<GroupState>, mut ui: R
         if swap_failed {
             ui.fire("RAID_ROSTER_UPDATE", Vec::new());
         }
+        // The kick vote's reason ask, naming the member, with no line (`0x6cc274`).
+        if result == party_result::VOTE_KICK_REASON_NEEDED {
+            ui.fire(
+                "VOTE_KICK_REASON_NEEDED",
+                vec![benilla_ui::script::ScriptValue::Str(member.clone())],
+            );
+        }
         if left {
+            // The dungeon finder's party info clear (`0x6cbf22` -> `0x55b120`).
+            ui.world(crate::ui_lfg::clear_party_info);
             crate::ui_summon::cancel(&mut ui);
         }
     }
@@ -1517,11 +1551,11 @@ mod tests {
             keys,
             ["ERR_DUNGEON_DIFFICULTY_CHANGED_S", "ERR_LEFT_GROUP_YOU"]
         );
-        // The clear-all's step, each line at the display in the handler's turn (`0x6cbf1d`), then
-        // `CANCEL_SUMMON` (`0x6cbf2e`).
+        // The clear-all's step, each line at the display in the handler's turn (`0x6cbf1d`), the
+        // dungeon finder's party info clear (`0x6cbf22`), then `CANCEL_SUMMON` (`0x6cbf2e`).
         assert_eq!(
             world.resource::<crate::ui_script::live::UiEvents>().names(),
-            ["<world>", "<world>", "<world>", "CANCEL_SUMMON"]
+            ["<world>", "<world>", "<world>", "<world>", "CANCEL_SUMMON"]
         );
     }
 

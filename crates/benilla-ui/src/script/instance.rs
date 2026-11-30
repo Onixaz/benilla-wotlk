@@ -205,8 +205,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ),
                 None => (Value::Nil, Value::Nil),
             };
-            let (map, difficulty, dynamic_difficulty) = model.lfg.world;
-            let (size_name, size) = match model.lfg.catalog.map_difficulty(map, difficulty as i32) {
+            let (map, difficulty, dynamic_difficulty) = super::lfg::with(&model, |l| l.world);
+            let row = super::lfg::with(&model, |l| {
+                l.catalog.map_difficulty(map, difficulty as i32).cloned()
+            });
+            let (size_name, size) = match row {
                 Some(row) => (
                     crate::strings::global(lua, &row.difficulty_string)
                         .unwrap_or_else(|| row.difficulty_string.clone()),
@@ -241,7 +244,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetInstanceDifficulty",
         lua.create_function(|lua, ()| {
             let model = model_of(lua);
-            Ok(f64::from(model.lfg.world.1) + 1.0)
+            Ok(f64::from(super::lfg::with(&model, |l| l.world.1)) + 1.0)
         })?,
     )?;
 
@@ -253,7 +256,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = model_of(lua);
             let map = match lua.coerce_number(map)? {
                 Some(n) => super::binding_abi::ftol(n),
-                None => model.lfg.world.0,
+                None => super::lfg::with(&model, |l| l.world.0),
             };
             Ok(super::binding_abi::flag(
                 model.dynamic_difficulty_maps.contains(&map),
@@ -268,12 +271,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let model = model_of(lua);
             let lock = model.instance_lock;
-            let (map, difficulty, _) = model.lfg.world;
-            let (total, done) =
-                model
-                    .lfg
-                    .catalog
-                    .encounter_counts(map, difficulty as i32, lock.completed_mask);
+            let (total, done) = super::lfg::with(&model, |l| {
+                let (map, difficulty, _) = l.world;
+                l.catalog
+                    .encounter_counts(map, difficulty as i32, lock.completed_mask)
+            });
             Ok(MultiValue::from_vec(vec![
                 Value::Number(f64::from(lock.secs)),
                 Value::Boolean(lock.extending),
@@ -299,19 +301,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let model = model_of(lua);
             let lock = model.instance_lock;
-            let (map, difficulty, _) = model.lfg.world;
-            if lock.running {
-                super::lfg::encounter_info(
-                    lua,
-                    &model.lfg,
-                    map,
-                    difficulty as i32,
-                    i64::from(super::binding_abi::ftol(index - 1.0)),
-                    lock.completed_mask,
-                )
-            } else {
-                super::lfg::encounter_info(lua, &model.lfg, 0, 0, 0, 0)
-            }
+            super::lfg::with(&model, |l| {
+                let (map, difficulty, _) = l.world;
+                if lock.running {
+                    super::lfg::encounter_info(
+                        lua,
+                        l,
+                        map,
+                        difficulty as i32,
+                        i64::from(super::binding_abi::ftol(index - 1.0)),
+                        lock.completed_mask,
+                    )
+                } else {
+                    super::lfg::encounter_info(lua, l, 0, 0, 0, 0)
+                }
+            })
         })?,
     )?;
 

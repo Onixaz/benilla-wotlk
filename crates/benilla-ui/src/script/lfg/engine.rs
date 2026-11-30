@@ -1,5 +1,6 @@
 //! The dungeon finder's state and its packet handler's transitions (`0x55bdc0`). Each transition
-//! returns the events it fires, in order, and the lines it shows.
+//! returns its steps in 12340's order: the events it fires interleaved with the lines and sounds
+//! it shows ([`LfgStep`]).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -12,7 +13,20 @@ use super::{
     LfgRoleCheckView, LfgUpdateView, MapDifficultyView,
 };
 
-pub(super) type Events = Vec<(&'static str, Vec<ScriptValue>)>;
+/// One step of a packet's transition, in 12340's order: an event, or a line or a sound at the
+/// display (`0x5216f0`), which runs before the next step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LfgStep {
+    Event(&'static str, Vec<ScriptValue>),
+    Line(LfgLine),
+}
+
+/// A transition's steps, in order.
+pub type Steps = Vec<LfgStep>;
+
+fn event(name: &'static str) -> LfgStep {
+    LfgStep::Event(name, Vec::new())
+}
 
 /// `LfgDungeons` flag `0x2`: the row is listed in the dungeon window.
 pub(super) const FLAG_LISTED: i32 = 0x2;
@@ -78,7 +92,7 @@ pub(crate) fn role_chosen_args(name: String, roles: u32) -> Vec<ScriptValue> {
 }
 
 /// `SMSG_LFG_TELEPORT_DENIED`'s lines: 0, 5 and 7 are silent.
-pub(super) fn teleport_denied(reason: u32) -> Vec<LfgLine> {
+pub fn teleport_denied(reason: u32) -> Vec<LfgLine> {
     match reason {
         0 | 5 | 7 => Vec::new(),
         1 => vec![LfgLine::Key("ERR_PLAYER_DEAD")],
@@ -299,16 +313,27 @@ pub(crate) struct Throttles {
     pub(crate) party_lock: Throttle,
 }
 
-/// The tables, by id where 12340 looks rows up by id, in file order otherwise.
+/// The tables, by id where 12340 looks rows up by id, in file order otherwise; one shared copy.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Catalog {
+pub struct Catalog(std::sync::Arc<CatalogData>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CatalogData {
     pub(crate) view: LfgCatalogView,
     dungeon_index: HashMap<i32, usize>,
     group_index: HashMap<i32, usize>,
 }
 
+impl std::ops::Deref for Catalog {
+    type Target = CatalogData;
+    fn deref(&self) -> &CatalogData {
+        &self.0
+    }
+}
+
 impl Catalog {
-    fn new(view: LfgCatalogView) -> Self {
+    /// Index the tables.
+    pub fn new(view: LfgCatalogView) -> Self {
         let dungeon_index = view
             .dungeons
             .iter()
@@ -321,13 +346,15 @@ impl Catalog {
             .enumerate()
             .map(|(i, g)| (g.id, i))
             .collect();
-        Self {
+        Self(std::sync::Arc::new(CatalogData {
             view,
             dungeon_index,
             group_index,
-        }
+        }))
     }
+}
 
+impl CatalogData {
     pub(crate) fn dungeon(&self, id: i32) -> Option<&LfgDungeonView> {
         self.dungeon_index.get(&id).map(|&i| &self.view.dungeons[i])
     }
@@ -431,8 +458,8 @@ fn compare_entries(a: Entry, b: Entry, catalog: &Catalog, expansion: i32) -> Ord
 
 /// The engine's whole state.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct LfgModel {
-    pub(crate) catalog: Catalog,
+pub struct LfgModel {
+    pub catalog: Catalog,
     /// `[0xacd880]`, the window's own selection.
     pub(crate) local: LfgInfo,
     /// `[0xacd9a0]` and `[0xacdac0]`: the server's view, solo and grouped.
@@ -444,7 +471,7 @@ pub(crate) struct LfgModel {
     pub(crate) reward: LfgCompletionRewardView,
     pub(crate) queue: QueueStatus,
     pub(crate) proposal: Proposal,
-    pub(crate) last_proposal_id: u32,
+    pub last_proposal_id: u32,
     pub(crate) boot: LfgBootView,
     pub(crate) role_check_state: u32,
     pub(crate) role_check_slots: Vec<u32>,
@@ -455,25 +482,40 @@ pub(crate) struct LfgModel {
     pub(crate) lfr_entries: Vec<Entry>,
     pub(crate) throttles: Throttles,
     /// `GetAccountExpansionLevel`, which picks a dungeon's `LfgDungeonExpansion` brackets.
-    pub(crate) account_expansion: i32,
-    pub(crate) class_id: u32,
-    pub(crate) party: LfgPartyView,
+    pub account_expansion: i32,
+    pub class_id: u32,
+    pub party: LfgPartyView,
     /// `(map, SMSG_INSTANCE_DIFFICULTY difficulty, dynamic difficulty)`.
-    pub(crate) world: (i32, u32, u32),
-    pub(crate) names: HashMap<u64, LfgName>,
-    pub(crate) display_icons: HashMap<u32, String>,
-    pub(crate) requests: Vec<LfgRequest>,
+    pub world: (i32, u32, u32),
+    pub names: HashMap<u64, LfgName>,
+    pub display_icons: HashMap<u32, String>,
+    pub requests: Vec<LfgRequest>,
     /// The raid browser's search list.
-    pub(crate) search: super::search::LfrSearch,
+    pub search: super::search::LfrSearch,
 }
 
 impl LfgModel {
-    pub(super) fn set_catalog(&mut self, view: LfgCatalogView) {
-        self.catalog = Catalog::new(view);
+    /// The group facts as a whole; a moved LFG slot fires `LFG_UPDATE` (`0x52c0a0`).
+    pub fn set_party(&mut self, party: LfgPartyView) -> Steps {
+        let moved = self.party.lfg_slot != party.lfg_slot;
+        self.party = party;
+        if moved {
+            vec![event("LFG_UPDATE")]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The engine over `catalog`, before the game initialization.
+    pub fn with_catalog(catalog: Catalog) -> Self {
+        Self {
+            catalog,
+            ..Default::default()
+        }
     }
 
     /// The game initialization (`0x55d440`).
-    pub(super) fn initialize_game(&mut self, expansion: u8) {
+    pub fn initialize_game(&mut self, expansion: u8) {
         let keep = (
             std::mem::take(&mut self.catalog),
             self.class_id,
@@ -669,36 +711,39 @@ impl LfgModel {
             .and_then(|i| e.rewards.get(i).copied())
     }
 
-    /// The party info clear (`0x55b120`).
-    pub(super) fn clear_party_info(&mut self) -> Events {
-        let mut events = Vec::new();
+    /// The party info clear (`0x55b120`): the party locks gone, a role check in progress reset
+    /// and hidden (`0x55b14e`), a held proposal cleared and failed (`0x55b18f`).
+    pub fn clear_party_info(&mut self) -> Steps {
+        let mut steps = Vec::new();
         self.party_lock.clear();
         self.party_lock_valid = false;
         if self.role_check_state == 2 {
             self.role_check_state = 0;
             self.role_check_slots.clear();
             self.role_check_members.clear();
-            events.push(("LFG_ROLE_CHECK_HIDE", Vec::new()));
+            steps.push(event("LFG_ROLE_CHECK_HIDE"));
         }
         if self.proposal.slot != 0 {
             self.proposal = Proposal::default();
-            events.push(("LFG_PROPOSAL_FAILED", Vec::new()));
+            steps.push(event("LFG_PROPOSAL_FAILED"));
         }
-        events
+        steps
     }
 
     /// The proposal show (`0x552900`): an update, and a show for a new proposal id.
-    fn show_proposal(&mut self, events: &mut Events) {
-        events.push(("LFG_PROPOSAL_UPDATE", Vec::new()));
+    fn show_proposal(&mut self, steps: &mut Steps) {
+        steps.push(event("LFG_PROPOSAL_UPDATE"));
         if self.last_proposal_id != self.proposal.id {
             self.last_proposal_id = self.proposal.id;
             if !self.proposal.silent {
-                events.push(("LFG_PROPOSAL_SHOW", Vec::new()));
+                steps.push(event("LFG_PROPOSAL_SHOW"));
             }
         }
     }
 
-    pub(super) fn proposal_update(&mut self, p: LfgProposalView) -> (Events, Vec<LfgLine>) {
+    /// `SMSG_LFG_PROPOSAL_UPDATE`: the proposal written and shown (`0x55c88f`); a decline's sound,
+    /// line, clear and `LFG_PROPOSAL_FAILED` (`0x55c8a2`-`0x55c8e3`, `0x55c906`-`0x55c928`).
+    pub fn proposal_update(&mut self, p: LfgProposalView) -> Steps {
         let mut members = [LfgProposalMemberView::default(); 5];
         let mut declined_self = false;
         let mut declined_party = false;
@@ -720,30 +765,32 @@ impl LfgModel {
             silent: p.silent,
             members,
         };
-        let mut events = Vec::new();
-        let mut lines = Vec::new();
-        self.show_proposal(&mut events);
+        let mut steps = Vec::new();
+        self.show_proposal(&mut steps);
         if declined_party || declined_self {
-            lines.push(LfgLine::Sound(SOUND_FAILED));
-            lines.push(LfgLine::Key(if declined_party {
+            steps.push(LfgStep::Line(LfgLine::Sound(SOUND_FAILED)));
+            steps.push(LfgStep::Line(LfgLine::Key(if declined_party {
                 "ERR_LFG_PROPOSAL_DECLINED_PARTY"
             } else {
                 "ERR_LFG_PROPOSAL_DECLINED_SELF"
-            }));
+            })));
             self.proposal = Proposal::default();
-            events.push(("LFG_PROPOSAL_FAILED", Vec::new()));
+            steps.push(event("LFG_PROPOSAL_FAILED"));
         }
-        (events, lines)
+        steps
     }
 
-    pub(super) fn role_check_update(
+    /// `SMSG_LFG_ROLE_CHECK_UPDATE`: a beginning's line and sound (`0x55ca78`, `0x55ca82`) and each
+    /// confirmed member's choice whose name is cached (`0x55caf7`), then `LFG_ROLE_CHECK_UPDATE`
+    /// (`0x55cb18`), then the show (`0x55cb41`), or an abort's sound, line and hide
+    /// (`0x55cb5f`-`0x55cb77`), or a finish's sound and hide (`0x55cb95`, `0x55cba3`).
+    pub fn role_check_update(
         &mut self,
         rc: LfgRoleCheckView,
         player: u64,
         names: &dyn Fn(u64) -> Option<String>,
-    ) -> (Events, Vec<LfgLine>) {
-        let mut events = Vec::new();
-        let mut lines = Vec::new();
+    ) -> Steps {
+        let mut steps = Vec::new();
         self.role_check_state = rc.state;
         self.role_check_slots = rc.slots;
         self.role_check_members = rc.members;
@@ -753,43 +800,44 @@ impl LfgModel {
             .position(|m| m.guid == player)
             .unwrap_or(0);
         if rc.beginning {
-            lines.push(LfgLine::Key("ERR_LFG_ROLE_CHECK_INITIATED"));
-            lines.push(LfgLine::Sound(SOUND_ROLE_CHECK));
+            steps.push(LfgStep::Line(LfgLine::Key("ERR_LFG_ROLE_CHECK_INITIATED")));
+            steps.push(LfgStep::Line(LfgLine::Sound(SOUND_ROLE_CHECK)));
             for m in self.role_check_members.iter().filter(|m| m.confirmed) {
                 if let Some(name) = names(m.guid) {
-                    events.push((
+                    steps.push(LfgStep::Event(
                         "LFG_ROLE_CHECK_ROLE_CHOSEN",
                         role_chosen_args(name, m.roles),
                     ));
                 }
             }
         }
-        events.push(("LFG_ROLE_CHECK_UPDATE", Vec::new()));
+        steps.push(event("LFG_ROLE_CHECK_UPDATE"));
         let local_confirmed = self
             .role_check_members
             .get(local)
             .is_some_and(|m| m.confirmed);
         if !local_confirmed && self.role_check_state == 2 {
-            events.push(("LFG_ROLE_CHECK_SHOW", Vec::new()));
+            steps.push(event("LFG_ROLE_CHECK_SHOW"));
         } else if self.role_check_state == 5 {
-            lines.push(LfgLine::Sound(SOUND_FAILED));
-            lines.push(LfgLine::Key("ERR_LFG_ROLE_CHECK_ABORTED"));
-            events.push(("LFG_ROLE_CHECK_HIDE", Vec::new()));
+            steps.push(LfgStep::Line(LfgLine::Sound(SOUND_FAILED)));
+            steps.push(LfgStep::Line(LfgLine::Key("ERR_LFG_ROLE_CHECK_ABORTED")));
+            steps.push(event("LFG_ROLE_CHECK_HIDE"));
         } else {
             if self.role_check_state == 6 {
-                lines.push(LfgLine::Sound(SOUND_FAILED));
+                steps.push(LfgStep::Line(LfgLine::Sound(SOUND_FAILED)));
             }
-            events.push(("LFG_ROLE_CHECK_HIDE", Vec::new()));
+            steps.push(event("LFG_ROLE_CHECK_HIDE"));
         }
-        (events, lines)
+        steps
     }
 
-    pub(super) fn join_result(
+    /// `SMSG_LFG_JOIN_RESULT`'s writes and line; no event.
+    pub fn join_result(
         &mut self,
         result: u32,
         reason: u32,
         party_locks: Option<Vec<LfgMemberLocksView>>,
-    ) -> Vec<LfgLine> {
+    ) -> Steps {
         if result == 6 {
             self.party_lock.clear();
             self.add_party_locks(party_locks.unwrap_or_default());
@@ -797,15 +845,23 @@ impl LfgModel {
         }
         if result == 1 {
             match reason {
-                3 => return vec![LfgLine::Key("ERR_LFG_ROLE_CHECK_FAILED_TIMEOUT")],
-                4 => return vec![LfgLine::Key("ERR_LFG_ROLE_CHECK_FAILED_NOT_VIABLE")],
+                3 => {
+                    return vec![LfgStep::Line(LfgLine::Key(
+                        "ERR_LFG_ROLE_CHECK_FAILED_TIMEOUT",
+                    ))]
+                }
+                4 => {
+                    return vec![LfgStep::Line(LfgLine::Key(
+                        "ERR_LFG_ROLE_CHECK_FAILED_NOT_VIABLE",
+                    ))]
+                }
                 _ => {}
             }
         }
         JOIN_RESULT_ERRORS
             .iter()
             .find(|(r, _)| *r == result)
-            .map(|&(_, key)| vec![LfgLine::Key(key)])
+            .map(|&(_, key)| vec![LfgStep::Line(LfgLine::Key(key))])
             .unwrap_or_default()
     }
 
@@ -829,7 +885,8 @@ impl LfgModel {
         }
     }
 
-    pub(super) fn queue_status(&mut self, s: LfgQueueStatusView, now: f64) {
+    /// `SMSG_LFG_QUEUE_STATUS` (`0x55ce3d` after every write).
+    pub fn queue_status(&mut self, s: LfgQueueStatusView, now: f64) -> Steps {
         let mut q = QueueStatus {
             lfg_id: s.dungeon,
             my_wait: s.my_wait,
@@ -847,71 +904,64 @@ impl LfgModel {
             q.damage_needed = 1;
         }
         self.queue = q;
+        vec![event("LFG_QUEUE_STATUS_UPDATE")]
     }
 
-    pub(super) fn update_player(
-        &mut self,
-        u: LfgUpdateView,
-        grouped: bool,
-    ) -> (Events, Vec<LfgLine>) {
+    pub fn update_player(&mut self, u: LfgUpdateView, grouped: bool) -> Steps {
         let info = LfgInfo::from_update(&u);
-        let mut events = Vec::new();
-        let mut lines = Vec::new();
+        let mut steps = Vec::new();
         if self.proposal.slot != 0 && (!u.joined || u.queued) && !grouped {
             self.proposal = Proposal::default();
             if u.joined {
-                lines.push(LfgLine::Key("ERR_LFG_PROPOSAL_FAILED"));
+                steps.push(LfgStep::Line(LfgLine::Key("ERR_LFG_PROPOSAL_FAILED")));
             }
-            events.push(if u.update_type == 10 {
-                ("LFG_PROPOSAL_SUCCEEDED", Vec::new())
+            steps.push(if u.update_type == 10 {
+                event("LFG_PROPOSAL_SUCCEEDED")
             } else {
-                ("LFG_PROPOSAL_FAILED", Vec::new())
+                event("LFG_PROPOSAL_FAILED")
             });
         }
         if info.equals(&self.player_info) {
-            return (events, lines);
+            return steps;
         }
         let current = &self.player_info;
-        let left = Self::join_lines(&info, current, true, &self.catalog, &mut lines);
+        let left = Self::join_lines(&info, current, true, &self.catalog, &mut steps);
         if left && matches!(u.update_type, 7 | 15) {
-            lines.push(LfgLine::Sound(SOUND_FAILED));
-            lines.push(LfgLine::Key(if current.has_raid(&self.catalog) {
-                "ERR_LFG_LEFT_LIST"
-            } else {
-                "ERR_LFG_LEFT_QUEUE"
-            }));
+            steps.push(LfgStep::Line(LfgLine::Sound(SOUND_FAILED)));
+            steps.push(LfgStep::Line(LfgLine::Key(
+                if current.has_raid(&self.catalog) {
+                    "ERR_LFG_LEFT_LIST"
+                } else {
+                    "ERR_LFG_LEFT_QUEUE"
+                },
+            )));
         }
         self.player_info.copy_from(&info);
         if !grouped {
             if !info.queued {
                 self.queue = QueueStatus::default();
             }
-            events.push(("LFG_UPDATE", vec![ScriptValue::Bool(false)]));
+            steps.push(LfgStep::Event("LFG_UPDATE", vec![ScriptValue::Bool(false)]));
         }
-        (events, lines)
+        steps
     }
 
-    pub(super) fn update_party(
-        &mut self,
-        u: LfgUpdateView,
-        grouped: bool,
-    ) -> (Events, Vec<LfgLine>) {
+    pub fn update_party(&mut self, u: LfgUpdateView, grouped: bool) -> Steps {
         let info = LfgInfo::from_update(&u);
-        let mut events = Vec::new();
-        let mut lines = Vec::new();
+        let mut steps = Vec::new();
         if self.proposal.slot != 0 && (!u.joined || u.queued) && grouped {
             self.proposal = Proposal::default();
             if u.joined {
-                lines.push(LfgLine::Key("ERR_LFG_PROPOSAL_FAILED"));
+                steps.push(LfgStep::Line(LfgLine::Key("ERR_LFG_PROPOSAL_FAILED")));
             }
-            events.push(if matches!(u.update_type, 10 | 1 | 16) {
-                ("LFG_PROPOSAL_SUCCEEDED", Vec::new())
+            steps.push(if matches!(u.update_type, 10 | 1 | 16) {
+                event("LFG_PROPOSAL_SUCCEEDED")
             } else {
-                ("LFG_PROPOSAL_FAILED", Vec::new())
+                event("LFG_PROPOSAL_FAILED")
             });
         }
         if info.equals(&self.party_info) {
-            return (events, lines);
+            return steps;
         }
         let current = &self.party_info;
         let left = Self::join_lines(
@@ -919,24 +969,26 @@ impl LfgModel {
             current,
             !u.slots.is_empty(),
             &self.catalog,
-            &mut lines,
+            &mut steps,
         );
         if left && matches!(u.update_type, 7 | 15) {
-            lines.push(LfgLine::Sound(SOUND_FAILED));
-            lines.push(LfgLine::Key(if current.has_raid(&self.catalog) {
-                "ERR_LFG_LEFT_LIST"
-            } else {
-                "ERR_LFG_LEFT_QUEUE"
-            }));
+            steps.push(LfgStep::Line(LfgLine::Sound(SOUND_FAILED)));
+            steps.push(LfgStep::Line(LfgLine::Key(
+                if current.has_raid(&self.catalog) {
+                    "ERR_LFG_LEFT_LIST"
+                } else {
+                    "ERR_LFG_LEFT_QUEUE"
+                },
+            )));
         }
         self.party_info.copy_from(&info);
         if grouped {
             if !info.queued {
                 self.queue = QueueStatus::default();
             }
-            events.push(("LFG_UPDATE", vec![ScriptValue::Bool(false)]));
+            steps.push(LfgStep::Event("LFG_UPDATE", vec![ScriptValue::Bool(false)]));
         }
-        (events, lines)
+        steps
     }
 
     /// The joined line for a fresh join (with dungeons, for the party), and whether the update
@@ -946,16 +998,16 @@ impl LfgModel {
         current: &LfgInfo,
         has_dungeons: bool,
         catalog: &Catalog,
-        lines: &mut Vec<LfgLine>,
+        steps: &mut Steps,
     ) -> bool {
         if info.lfg_joined {
             if !current.lfg_joined && has_dungeons {
-                lines.push(LfgLine::Sound(SOUND_JOINED));
-                lines.push(LfgLine::Key(if info.has_raid(catalog) {
+                steps.push(LfgStep::Line(LfgLine::Sound(SOUND_JOINED)));
+                steps.push(LfgStep::Line(LfgLine::Key(if info.has_raid(catalog) {
                     "ERR_LFG_JOINED_LIST"
                 } else {
                     "ERR_LFG_JOINED_QUEUE"
-                }));
+                })));
                 false
             } else {
                 !info.queued && current.queued
@@ -965,11 +1017,13 @@ impl LfgModel {
         }
     }
 
-    pub(super) fn player_info_packet(
+    /// `SMSG_LFG_PLAYER_INFO`: the lock and rewards written, the random list updated, then
+    /// `LFG_LOCK_INFO_RECEIVED` and `LFG_UPDATE_RANDOM_INFO` (`0x55d0d2`, `0x55d0de`).
+    pub fn player_info_packet(
         &mut self,
         rewards: Vec<LfgDungeonRewardView>,
         locks: Vec<(u32, u32)>,
-    ) {
+    ) -> Steps {
         let mut lock = LockInfo::default();
         for r in rewards {
             let e = lock.entry(r.slot);
@@ -984,46 +1038,61 @@ impl LfgModel {
         lock.valid = true;
         self.player_lock = lock;
         self.update_random_dungeons();
+        vec![
+            event("LFG_LOCK_INFO_RECEIVED"),
+            event("LFG_UPDATE_RANDOM_INFO"),
+        ]
     }
 
-    pub(super) fn party_info_packet(&mut self, members: Vec<LfgMemberLocksView>) {
+    /// `SMSG_LFG_PARTY_INFO`: the party locks replaced, the random list updated, then
+    /// `LFG_LOCK_INFO_RECEIVED` and `LFG_UPDATE_RANDOM_INFO` (`0x55d125`, `0x55d131`).
+    pub fn party_info_packet(&mut self, members: Vec<LfgMemberLocksView>) -> Steps {
         self.party_lock.clear();
         self.add_party_locks(members);
         self.party_lock_valid = true;
         self.update_random_dungeons();
+        vec![
+            event("LFG_LOCK_INFO_RECEIVED"),
+            event("LFG_UPDATE_RANDOM_INFO"),
+        ]
     }
 
-    /// `SMSG_LFG_PLAYER_REWARD`'s lines: the base and the strangers' bonus, experience then money.
-    pub(super) fn completion_reward(&mut self, r: LfgCompletionRewardView) -> Vec<LfgLine> {
+    /// `SMSG_LFG_PLAYER_REWARD`: the reward stored, its lines (the base and the strangers' bonus,
+    /// experience then money, `0x55bff4`-`0x55c069`), then `LFG_COMPLETION_REWARD` (`0x55c078`).
+    pub fn completion_reward(&mut self, r: LfgCompletionRewardView) -> Steps {
         let variable_money = r.variable_money.wrapping_mul(r.strangers);
         let variable_xp = r.variable_xp.wrapping_mul(r.strangers);
-        let mut lines = Vec::new();
+        let mut steps = Vec::new();
+        let mut line = |l: LfgLine| steps.push(LfgStep::Line(l));
         if r.base_xp > 0 {
-            lines.push(LfgLine::Int("ERR_QUEST_REWARD_EXP_I", i64::from(r.base_xp)));
+            line(LfgLine::Int("ERR_QUEST_REWARD_EXP_I", i64::from(r.base_xp)));
         }
         if variable_xp > 0 {
-            lines.push(LfgLine::Int(
+            line(LfgLine::Int(
                 "ERR_QUEST_REWARD_EXP_I",
                 i64::from(variable_xp),
             ));
         }
         if r.base_money > 0 {
-            lines.push(LfgLine::Money(
+            line(LfgLine::Money(
                 "ERR_QUEST_REWARD_MONEY_S",
                 i64::from(r.base_money),
             ));
         }
         if variable_money > 0 {
-            lines.push(LfgLine::Money(
+            line(LfgLine::Money(
                 "ERR_QUEST_REWARD_MONEY_S",
                 i64::from(variable_money),
             ));
         }
         self.reward = r;
-        lines
+        steps.push(event("LFG_COMPLETION_REWARD"));
+        steps
     }
 
-    pub(super) fn disabled(&mut self) {
+    /// `SMSG_LFG_DISABLED`: every info reset, `LFG_UPDATE(false)` (`0x55c750`), then the line
+    /// (`0x55c75a`).
+    pub fn disabled(&mut self) -> Steps {
         self.local = LfgInfo::default();
         self.player_info = LfgInfo::default();
         self.party_info = LfgInfo::default();
@@ -1032,6 +1101,65 @@ impl LfgModel {
         self.party_lock_valid = false;
         self.queue = QueueStatus::default();
         self.reward = LfgCompletionRewardView::default();
+        vec![
+            LfgStep::Event("LFG_UPDATE", vec![ScriptValue::Bool(false)]),
+            LfgStep::Line(LfgLine::Key("ERR_SYSTEM_DISABLED")),
+        ]
+    }
+
+    /// `SMSG_LFG_OFFER_CONTINUE`: `LFG_OFFER_CONTINUE` with the dungeon's name, id and type, for a
+    /// row the table holds (`0x55c0f3`).
+    pub fn offer_continue(&self, slot: u32) -> Steps {
+        self.offer_continue_args(slot)
+            .map(|args| vec![LfgStep::Event("LFG_OFFER_CONTINUE", args)])
+            .unwrap_or_default()
+    }
+
+    /// `SMSG_LFG_BOOT_PROPOSAL_UPDATE`: the vote written; a finished vote's line when its target's
+    /// name is cached (`0x55cf5c`), then `LFG_BOOT_PROPOSAL_UPDATE` (`0x55cf6a`).
+    pub fn boot_update(&mut self, boot: LfgBootView, target_name: Option<String>) -> Steps {
+        let mut steps = Vec::new();
+        let finished = !boot.in_progress;
+        let failed = boot.boot_votes < boot.votes_needed;
+        self.boot = boot;
+        if finished {
+            if let Some(name) = target_name {
+                let key = if failed {
+                    "ERR_PARTY_LFG_BOOT_VOTE_FAILED"
+                } else {
+                    "ERR_PARTY_LFG_BOOT_VOTE_SUCCEEDED"
+                };
+                steps.push(LfgStep::Line(LfgLine::Str(key, name)));
+            }
+        }
+        steps.push(event("LFG_BOOT_PROPOSAL_UPDATE"));
+        steps
+    }
+
+    /// `SMSG_LFG_ROLE_CHOSEN` for a member whose name is cached: its choice (`0x55cc45`), or the
+    /// decline's line with no event (`0x55cc5f`); nothing for a name not cached.
+    pub fn role_chosen(name: Option<String>, accepted: bool, roles: u32) -> Steps {
+        let Some(name) = name else {
+            return Vec::new();
+        };
+        if accepted {
+            vec![LfgStep::Event(
+                "LFG_ROLE_CHECK_ROLE_CHOSEN",
+                role_chosen_args(name, roles),
+            )]
+        } else {
+            vec![LfgStep::Line(LfgLine::Str(
+                "ERR_LFG_PLAYER_DECLINED_ROLE_CHECK",
+                name,
+            ))]
+        }
+    }
+
+    /// The party join (`0x559310`), from `SMSG_GROUP_LIST`'s join edge: the server infos reset;
+    /// the caller sends the status ask, then fires `LFG_UPDATE(true)` (`0x559335`).
+    pub fn joining_party(&mut self) {
+        self.player_info = LfgInfo::default();
+        self.party_info = LfgInfo::default();
     }
 
     pub(super) fn offer_continue_args(&self, slot: u32) -> Option<Vec<ScriptValue>> {
@@ -1043,7 +1171,9 @@ impl LfgModel {
         ])
     }
 
-    pub(super) fn wanted_names(&self) -> Vec<u64> {
+    /// The guids the verbs name: role check members, the boot target, the party's lock owners
+    /// and the raid browser's players.
+    pub fn wanted_names(&self) -> Vec<u64> {
         let mut v: Vec<u64> = self.role_check_members.iter().map(|m| m.guid).collect();
         if self.boot.target != 0 {
             v.push(self.boot.target);
@@ -1055,7 +1185,8 @@ impl LfgModel {
         v
     }
 
-    pub(super) fn wanted_displays(&self) -> Vec<u32> {
+    /// The `ItemDisplayInfo` ids of every reward item held.
+    pub fn wanted_displays(&self) -> Vec<u32> {
         let mut v: Vec<u32> = self
             .player_lock
             .dungeons

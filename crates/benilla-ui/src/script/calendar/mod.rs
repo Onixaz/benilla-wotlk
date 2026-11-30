@@ -443,13 +443,13 @@ pub(crate) fn with_calendar<R>(
     let filters = filters(model);
     let Model {
         calendar,
-        lfg,
+        lfg_catalog,
         guild,
         now,
         ..
     } = model;
     let ctx = Ctx {
-        lfg: &lfg.catalog,
+        lfg: lfg_catalog,
         filters,
         can_edit_guild_event: guild.in_guild && guild.rights & RIGHT_EDIT_GUILD_EVENT != 0,
         now_secs: *now,

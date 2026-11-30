@@ -1643,6 +1643,12 @@ pub trait LiveState {
         None
     }
 
+    /// The dungeon finder's engine (`0x552850`-`0x55d440`), its names, reward icons and area
+    /// names read at the borrow.
+    fn lfg_engine(&mut self) -> Option<&mut super::LfgModel> {
+        None
+    }
+
     /// The tabard save latch (`0xc9eacc`).
     fn tabard_save_pending(&self) -> bool {
         false

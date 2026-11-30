@@ -441,6 +441,9 @@ pub use item_stats::{
 pub use item_text::ItemTextRead;
 pub use layout_cache::PlacedFrame;
 pub use lfg::{
+    lfg_teleport_denied_lines, open_from_gossip, Catalog as LfgTables, LfgModel, LfgStep, LfgSteps,
+};
+pub use lfg::{
     EncounterView, LfgBootView, LfgCatalogView, LfgCompletionRewardView, LfgDungeonRewardView,
     LfgDungeonView, LfgExpansionView, LfgGroupView, LfgLine, LfgMemberLocksView, LfgName,
     LfgPartyView, LfgProposalMemberView, LfgProposalView, LfgQueueStatusView, LfgRequest,
