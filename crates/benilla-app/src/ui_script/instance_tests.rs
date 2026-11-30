@@ -1,21 +1,24 @@
 //! The instance-lockout verbs and their one stock caller, the SELF menu's reset row and its
 //! confirm. The family's chat lines have no Lua; `crate::ui_instance` composes and tests them.
 
-use benilla_ui::script::UiScript;
+use benilla_ui::script::{MapRecordView, UiScript};
 
+use super::test_live::{InstanceAnswersExt, VerbWritesExt};
 use super::test_ui::load_ui as load_xml;
 
-/// `IsInInstance` returns a pair; it and `CanShowResetInstances` answer 1 or nil, not booleans.
+/// `IsInInstance` returns a pair; it and `CanShowResetInstances` answer 1 or nil, not booleans,
+/// read at the call; `ResetInstances` sends inside its call (`0x515630`).
 #[test]
 fn the_three_bindings_have_the_reference_shapes() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
 
+    s.set_current_map(None);
     assert_eq!(
-        s.eval::<(Option<f64>, String)>("return IsInInstance()")
+        s.with_writes(|s| s.eval::<(Option<f64>, String)>("return IsInInstance()"))
             .unwrap(),
         (None, "none".into()),
-        "no map pushed reads as not-an-instance"
+        "no map row reads as not-an-instance (`0x51572b`)"
     );
 
     for (ty, inside, name) in [
@@ -23,35 +26,41 @@ fn the_three_bindings_have_the_reference_shapes() {
         (1, Some(1.0), "party"),
         (2, Some(1.0), "raid"),
         (3, Some(1.0), "pvp"),
-        // Type 4 and up fall past the reference's `cmp esi,4; jae` guard.
-        (4, Some(1.0), "none"),
+        // The five-entry word table (`0xac8074`, `cmp esi,0x5; jb` at `0x5156f3`).
+        (4, Some(1.0), "arena"),
+        (5, Some(1.0), "none"),
     ] {
-        s.set_instance_type(Some(ty));
+        s.set_current_map(Some(MapRecordView {
+            instance_type: ty,
+            ..Default::default()
+        }));
         assert_eq!(
-            s.eval::<(Option<f64>, String)>("return IsInInstance()")
+            s.with_writes(|s| s.eval::<(Option<f64>, String)>("return IsInInstance()"))
                 .unwrap(),
             (inside, name.into()),
             "InstanceType {ty}"
         );
     }
 
+    s.set_can_show_reset_instances(false);
     assert_eq!(
-        s.eval::<Option<f64>>("return CanShowResetInstances()")
+        s.with_writes(|s| s.eval::<Option<f64>>("return CanShowResetInstances()"))
             .unwrap(),
         None,
         "false by default — no bind, no dungeon behind us"
     );
-    s.set_can_reset_instances(true);
+    s.set_can_show_reset_instances(true);
     assert_eq!(
-        s.eval::<Option<f64>>("return CanShowResetInstances()")
+        s.with_writes(|s| s.eval::<Option<f64>>("return CanShowResetInstances()"))
             .unwrap(),
         Some(1.0)
     );
 
-    assert_eq!(s.take_reset_instance_asks(), 0);
-    s.run("ResetInstances(); ResetInstances()").unwrap();
-    assert_eq!(s.take_reset_instance_asks(), 2, "each call is one send");
-    assert_eq!(s.take_reset_instance_asks(), 0, "the drain is a take");
+    assert_eq!(s.take_reset_instance_sends(), 0);
+    s.with_writes(|s| s.run("ResetInstances(); ResetInstances()"))
+        .unwrap();
+    assert_eq!(s.take_reset_instance_sends(), 2, "each call is one send");
+    assert_eq!(s.take_reset_instance_sends(), 0);
 }
 
 /// Through the real hit test: right-click the player portrait, click the row, answer the confirm.
@@ -133,7 +142,7 @@ fn the_self_menu_row_gates_on_the_binding_and_confirms_before_sending() {
         "solo with no lockout to reset, the SELF menu has nothing to show"
     );
 
-    s.set_can_reset_instances(true);
+    s.set_can_show_reset_instances(true);
     open_self_menu(&mut s);
     assert!(
         s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
@@ -153,7 +162,7 @@ fn the_self_menu_row_gates_on_the_binding_and_confirms_before_sending() {
     s.mouse_button(cx as f32, cy as f32, "LeftButton", false);
     s.resolve();
     assert_eq!(
-        s.take_reset_instance_asks(),
+        s.take_reset_instance_sends(),
         0,
         "the row itself never sends — it asks"
     );
@@ -184,7 +193,7 @@ fn the_self_menu_row_gates_on_the_binding_and_confirms_before_sending() {
     s.mouse_button(nx as f32, ny as f32, "LeftButton", false);
     s.resolve();
     assert_eq!(
-        s.take_reset_instance_asks(),
+        s.take_reset_instance_sends(),
         0,
         "No is not an answer that sends"
     );
@@ -209,7 +218,7 @@ fn the_self_menu_row_gates_on_the_binding_and_confirms_before_sending() {
     s.mouse_button(yx as f32, yy as f32, "LeftButton", false);
     s.resolve();
     assert_eq!(
-        s.take_reset_instance_asks(),
+        s.take_reset_instance_sends(),
         1,
         "Yes is the one call that sends CMSG_RESET_INSTANCES"
     );

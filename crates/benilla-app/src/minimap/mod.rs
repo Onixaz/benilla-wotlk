@@ -1950,7 +1950,7 @@ mod mask_tests {
                 crate::ui_script::run_leave_world_sweep(&mut world)
             } else {
                 world
-                    .run_system_once(|mut sweep: crate::ui_script::LeaveWorldSweep| sweep.run())
+                    .run_system_once(|mut sweep: crate::ui_script::LeaveWorldSweep| sweep.run(None))
                     .unwrap()
             };
             assert!(swept);

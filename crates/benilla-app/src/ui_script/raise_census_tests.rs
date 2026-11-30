@@ -47,8 +47,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_guild/feed.rs", "feed_guild"),
     ("ui_guild_bank/mod.rs", "drain_guild_bank"),
     ("ui_honor.rs", "feed_pvp_name_strings"),
-    ("ui_instance.rs", "drain_instance"),
-    ("ui_instance.rs", "feed_instance"),
     ("ui_items/drain.rs", "drain_bag_autostores"),
     ("ui_items/drain.rs", "drain_bind_on_use_confirms"),
     ("ui_items/drain.rs", "drain_container_autoequips"),
@@ -83,8 +81,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_script/mod.rs", "feed_framerate"),
     ("ui_tooltip/mod.rs", "drive_mouseover_tooltip"),
     ("ui_trade/mod.rs", "drain_trade"),
-    ("ui_transfer.rs", "feed_difficulty_notices"),
-    ("ui_transfer.rs", "feed_transfer_aborts"),
     ("ui_unit.rs", "drain_action_bar_toggles"),
     ("ui_unit.rs", "drain_pvp_toggles"),
     ("ui_unit.rs", "drain_worn_display_toggles"),
@@ -117,7 +113,7 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 50;
+const RAISE_STEPS: usize = 49;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

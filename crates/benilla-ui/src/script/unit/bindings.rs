@@ -649,7 +649,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            if !matches!(model.instance_type, Some(3 | 4)) {
+            if !matches!(super::super::instance::current_instance_type(), Some(3 | 4)) {
                 return Ok(Value::Nil);
             }
             let row = token

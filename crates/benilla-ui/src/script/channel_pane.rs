@@ -247,9 +247,7 @@ fn group(model: &Model) -> Group {
     let party = cells.first_slot != 0;
     let raid = cells.raid_count != 0;
     if raid
-        && model
-            .instance_type
-            .is_some_and(|t| PVP_INSTANCE_TYPES.contains(&t))
+        && super::instance::current_instance_type().is_some_and(|t| PVP_INSTANCE_TYPES.contains(&t))
     {
         Group {
             party,

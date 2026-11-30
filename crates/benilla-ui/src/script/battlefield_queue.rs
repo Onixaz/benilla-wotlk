@@ -491,7 +491,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         return Ok(());
                     }
                 }
-                if !arena && model.instance_type == Some(INSTANCE_TYPE_BATTLEGROUND) {
+                if !arena
+                    && super::instance::current_instance_type() == Some(INSTANCE_TYPE_BATTLEGROUND)
+                {
                     drop(model);
                     crate::script::ui_errors::show_now(lua, "ERR_BATTLEGROUND_NOT_IN_BATTLEGROUND");
                     return Ok(());
@@ -668,8 +670,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let mut model = crate::script::model_mut_of(lua);
             if accept {
                 // The fatigue leg reads the mirror timer table last (`0x54dbab`).
-                let fatigued = model.mirror_timers[0]
-                    .as_ref()
+                let fatigued = super::read_live(|l| l.mirror_timer(0))
+                    .flatten()
                     .is_some_and(|t| t.scale < 0)
                     .then_some("ERR_NOT_WHILE_FATIGUED");
                 let refusal = super::read_live(|l| l.battlefield_port_refusal())

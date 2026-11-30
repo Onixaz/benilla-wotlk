@@ -83,7 +83,7 @@ pub(crate) fn fire_leaving_world_on_worldport(
     }
     // The world latch keeps this producer and the shutdown tail from both claiming one departure;
     // spent even with no VM, as the reference clears it, ahead of the fire.
-    if !sweep.run() {
+    if !sweep.run(script.events()) {
         return;
     }
     let Some(mut script) = script.turn() else {

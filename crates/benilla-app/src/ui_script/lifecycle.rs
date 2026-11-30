@@ -778,10 +778,15 @@ pub(crate) struct LeaveWorldSweep<'w, 's> {
 }
 
 impl LeaveWorldSweep<'_, '_> {
-    /// Run the sweep: `true`, and [`WorldLeaveSweepMessage`] written, at most once per world.
-    pub(crate) fn run(&mut self) -> bool {
+    /// Run the sweep: `true`, and [`WorldLeaveSweepMessage`] written, at most once per world. The
+    /// legs that raise queue on `ui`, in turn ahead of the caller's `PLAYER_LEAVING_WORLD`.
+    pub(crate) fn run(&mut self, mut ui: Option<&mut super::live::UiEvents>) -> bool {
         let swept = self.armed.spend();
         if swept {
+            // The mirror timers' stops first (`0x528cba` -> `0x513ea0`).
+            if let Some(ui) = ui.as_deref_mut() {
+                ui.world(crate::ui_mirror::cancel_mirror_timers);
+            }
             // The minimap's world leave, ahead of the chat's (`0x528cc4`).
             self.minimap.run();
             // The chat add queues from here to the next entry (`0x528cc9`).
@@ -789,6 +794,10 @@ impl LeaveWorldSweep<'_, '_> {
                 chat.leave_world();
             }
             crate::ui_party::decline_at_leave_world(!self.me.is_empty(), self.net.as_deref());
+            // The lock clock's stop last, ahead of `PLAYER_LEAVING_WORLD` (`0x528ebb`).
+            if let Some(ui) = ui {
+                ui.world(crate::ui_instance::leave_world);
+            }
             self.sweeps.write(WorldLeaveSweepMessage);
         }
         swept
@@ -801,6 +810,8 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
         .get_resource_mut::<LeavingWorldArmed>()
         .is_some_and(|mut l| l.spend());
     if swept {
+        // The mirror timers' stops first (`0x528cba` -> `0x513ea0`).
+        crate::ui_mirror::cancel_mirror_timers(world);
         // The minimap's world leave, ahead of the chat's (`0x528cc4`).
         crate::minimap::leave_world(world);
         // The chat add queues from here to the next entry (`0x528cc9`).
@@ -917,6 +928,8 @@ fn close_ui_session(world: &mut World) {
     // run ahead of `PLAYER_LEAVING_WORLD` (`0x528edc`) and `PLAYER_LOGOUT` (`0x52902a`).
     if leaving_world {
         crate::ui_battlefield::leave_world(world);
+        // The lock clock's stop, the leave's last leg ahead of `PLAYER_LEAVING_WORLD` (`0x528ebb`).
+        crate::ui_instance::leave_world(world);
     }
     if !ui_never_loaded {
         super::live::with_live_world(world, |script| {
@@ -1044,6 +1057,8 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
     if leaving_world {
         crate::ui_battlefield::leave_world(world);
     }
+    // The sweep's queued legs (the mirror stops, the lock clock's) ahead of the shutdown's events.
+    super::live::fire_handler_events(world);
     super::safe_world::lend(world, |script| {
         shutdown_ui_state(script, identity.as_ref(), leaving_world);
     });
@@ -1057,6 +1072,7 @@ fn exit_sweep(
     state: Option<Res<State<crate::char_select::ClientState>>>,
     mut sweep: LeaveWorldSweep,
     mut exits: MessageReader<AppExit>,
+    mut ui: Option<ResMut<super::live::UiEvents>>,
 ) -> Option<(Option<(String, String)>, bool)> {
     exits.read().next()?;
     // Same guard as [`end_ui_session`]: a quit inside the entry-load window has no UI to save.
@@ -1068,7 +1084,7 @@ fn exit_sweep(
     if !state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld) {
         return None;
     }
-    Some((id.0.clone(), sweep.run()))
+    Some((id.0.clone(), sweep.run(ui.as_deref_mut())))
 }
 
 /// The load's ordered tail without the host seams, for tests; production runs

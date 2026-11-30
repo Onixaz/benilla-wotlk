@@ -5,6 +5,8 @@ use benilla_ui::script::{
     ExtractedQuad, MirrorTimer, QuadContent, ScriptValue, UiScript, MIRROR_TIMER_TOKENS,
 };
 
+use super::test_live::{InstanceAnswersExt, VerbWritesExt};
+
 /// The whole production interface, the three mirror bars among it.
 fn harness() -> UiScript {
     super::test_ui::stock_ui(1024.0, 768.0)
@@ -18,8 +20,8 @@ fn record(name: &str) -> usize {
         .expect("a timer token")
 }
 
-/// `MIRROR_TIMER_START` as `ui_mirror::feed_mirror_timers` fires it (the timer name, ms left, ms
-/// total, the signed rate, the paused flag, the caption), then the record it writes.
+/// `MIRROR_TIMER_START` as the handler fires it (the timer name, ms left, ms total, the signed
+/// rate, the paused flag, the caption), then the record it writes (`0x519c06`, `0x519c40`).
 fn start(
     s: &mut UiScript,
     name: &str,
@@ -39,21 +41,21 @@ fn start(
             ScriptValue::Str(label.into()),
         ],
     );
-    s.start_mirror_timer(
+    s.set_mirror_timer(
         record(name),
-        MirrorTimer {
+        Some(MirrorTimer {
             value: remaining_ms as i32,
             max_value: duration_ms as i32,
             scale: scale as i32,
             ..Default::default()
-        },
+        }),
     );
 }
 
-/// `MIRROR_TIMER_STOP` as the drain fires it, then the record empties.
+/// `MIRROR_TIMER_STOP` as the handler fires it, then the record empties (`0x519abc`, `0x519ad9`).
 fn stop(s: &mut UiScript, name: &str) {
     s.fire_event("MIRROR_TIMER_STOP", vec![ScriptValue::Str(name.into())]);
-    s.stop_mirror_timer(record(name));
+    s.set_mirror_timer(record(name), None);
 }
 
 fn shown(s: &UiScript, frame: &str) -> bool {
@@ -86,9 +88,11 @@ fn caption(s: &UiScript, frame: &str) -> Option<String> {
         .unwrap()
 }
 
-/// One app tick in order (`tick_script`, then `paint_script`): OnUpdate, resolve, draw list.
+/// One app tick in order (`tick_script`, then `paint_script`): OnUpdate with the records lent at
+/// the clock moved by `dt`, resolve, draw list.
 fn frame(s: &mut UiScript, dt: f32) -> Vec<ExtractedQuad> {
-    s.tick(dt);
+    s.advance_mirror_clock(dt);
+    s.with_writes(|s| s.tick(dt));
     s.resolve();
     s.extract()
 }
@@ -291,18 +295,20 @@ fn entering_the_world_shows_the_running_timers_and_hides_the_rest() {
             ScriptValue::Str("Fatigue".into()),
         ],
     );
-    // Breath is running in the table.
-    s.start_mirror_timer(
+    // Breath is running in the table, the stock poll reading it at the call.
+    s.set_mirror_timer(
         record("BREATH"),
-        MirrorTimer {
+        Some(MirrorTimer {
             value: 45_000,
             max_value: 60_000,
             scale: -1,
             ..Default::default()
-        },
+        }),
     );
+    s.set_mirror_timer(record("EXHAUSTION"), None);
+    s.set_mirror_timer(record("FEIGNDEATH"), None);
 
-    s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
+    s.with_writes(|s| s.fire_event("PLAYER_ENTERING_WORLD", vec![]));
     assert!(
         super::test_ui::errors_but_unported(&s).is_empty(),
         "{:?}",

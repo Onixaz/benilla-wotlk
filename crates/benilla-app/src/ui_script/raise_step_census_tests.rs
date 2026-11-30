@@ -15,7 +15,6 @@ const RAISES_BEFORE_A_WRITE: &[(&str, &str, u16)] = &[
     ("ui_loot/net.rs", "on_error", 1280),
     ("ui_loot/net.rs", "on_response", 1280),
     ("ui_trade/net.rs", "on_trade_status_extended", 1280),
-    ("ui_transfer.rs", "on_transfer_pending", 1286),
 ];
 
 /// The walker's rows read by hand against 12340: every write it sees after the first raise is at the reference's place. (file, handler, why).
