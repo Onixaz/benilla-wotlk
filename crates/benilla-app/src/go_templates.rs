@@ -30,6 +30,8 @@ pub(crate) struct GoTemplate {
     /// CHAIR (type 7) only: property `0xb`, `data[0]`, the seats the use range measures to
     /// (`0x710240`).
     pub(crate) seats: u32,
+    /// CHAIR (type 7) only: property `0x5e`, `data[2]`, use by the creator alone (`0x710410`).
+    pub(crate) creator_only: bool,
     /// The hover tooltip's first line.
     pub(crate) name: String,
     /// 12340 property `0x5b` (`0x746190`), where the type has one: a rider keeps the mount.
@@ -242,11 +244,11 @@ impl GameObjectTemplates {
         } else {
             0
         };
-        // Property `0xb` is CHAIR's alone (`0x746190`).
-        let seats = if type_id == 7 {
-            data[0].max(0) as u32
+        // Properties `0xb` and `0x5e` are CHAIR's alone (`0x746190`).
+        let (seats, creator_only) = if type_id == 7 {
+            (data[0].max(0) as u32, data[2] != 0)
         } else {
-            0
+            (0, false)
         };
         // DESTRUCTIBLE_BUILDING (type 33) only: property `0x7c`, `data[18]` (`0x710be0`).
         let destructible = (type_id == 33).then(|| DestructibleTemplate {
@@ -261,6 +263,7 @@ impl GameObjectTemplates {
                 lock_id,
                 display_id,
                 seats,
+                creator_only,
                 name,
                 allow_mounted,
                 highlight_column,

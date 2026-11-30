@@ -643,6 +643,26 @@ pub(crate) struct GoGateInputs<'w> {
     pub(crate) destructibles: Option<Res<'w, crate::entities::destructible::Destructibles>>,
 }
 
+impl GoGateInputs<'_> {
+    /// The use check's inputs beyond the descriptor of the GameObject `guid`, whose fields are
+    /// `store`.
+    fn overrides(
+        &self,
+        store: &ObjectStore,
+        guid: Option<u64>,
+        self_store: Option<&ObjectStore>,
+    ) -> crate::target::cursor_mode::GoOverrides {
+        crate::target::cursor_mode::GoOverrides {
+            channel_owned: crate::target::cursor_mode::fishing_channel_owned(self_store, guid),
+            creator_refused: crate::target::cursor_mode::creator_only_refuses(
+                guid.and_then(|g| self.templates.get(g)),
+                store,
+                self_store,
+            ),
+        }
+    }
+}
+
 pub(super) fn update_hovered_object(
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     window: Query<&Window, With<PrimaryWindow>>,
@@ -769,9 +789,7 @@ pub(super) fn update_hovered_object(
                 store.0.gameobject_faction(),
                 self_store,
             ),
-            crate::target::cursor_mode::GoOverrides {
-                channel_owned: crate::target::cursor_mode::fishing_channel_owned(self_store, guid),
-            },
+            go_gate.overrides(store, guid, self_store),
         )
     };
 
@@ -818,11 +836,7 @@ pub(super) fn update_hovered_object(
                         self_store,
                     );
                     let go_guid = guids.get(net).ok().map(|g| g.0);
-                    let overrides = crate::target::cursor_mode::GoOverrides {
-                        channel_owned: crate::target::cursor_mode::fishing_channel_owned(
-                            self_store, go_guid,
-                        ),
-                    };
+                    let overrides = go_gate.overrides(s, go_guid, self_store);
                     u32::from(crate::target::cursor_mode::go_highlightable(
                         s, reaction, overrides,
                     ))
@@ -872,12 +886,7 @@ pub(super) fn update_hovered_object(
             store.0.gameobject_dynamic_flags(),
             tmpl.map(|t| t.mouseover_column(go_gate.destructibles.as_deref())),
             reaction,
-            crate::target::cursor_mode::GoOverrides {
-                channel_owned: crate::target::cursor_mode::fishing_channel_owned(
-                    self_store,
-                    Some(guid.0),
-                ),
-            },
+            go_gate.overrides(store, Some(guid.0), self_store),
         ) {
             if probing {
                 cache.report.say(format!(

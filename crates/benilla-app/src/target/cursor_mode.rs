@@ -435,12 +435,14 @@ const GO_TYPE_AUCTIONHOUSE: i32 = 20;
 /// `GAMEOBJECT_TYPE_CAPTURE_POINT` (29): never a cursor, but a tooltip and brighten when its
 /// highlight column `data[19]` is set, GENERIC's rule. No 1.12 data uses it.
 const GO_TYPE_CAPTURE_POINT: i32 = 29;
-/// Input of the one type whose `+0x14` adds a predicate of its own; the caller resolves it, and it
-/// is ignored for every other type.
+/// The use check's inputs beyond the descriptor; the caller resolves them, and the type-bound
+/// ones are ignored for every other type.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct GoOverrides {
     /// FISHINGNODE: the local player is channeling at this bobber.
     pub(crate) channel_owned: bool,
+    /// The creator-only rule refuses us: [`creator_only_refuses`].
+    pub(crate) creator_refused: bool,
 }
 
 /// `GAMEOBJECT_TYPE_MEETINGSTONE` (23): the animated type's table with only the use slot replaced
@@ -450,7 +452,7 @@ pub(super) const GO_TYPE_MEETINGSTONE: i32 = 23;
 /// Whether a GameObject shows an interact cursor at all: the shared gate plus the per-type
 /// overrides. An INTERACT_COND object passes only while the server has set its per-player activate
 /// bit: the quest gate. The FISHINGNODE override compares our channel object, not `CREATED_BY`,
-/// then runs the shared gate.
+/// then runs the shared gate, whose last test is the creator-only rule (`0x711437`).
 fn highlightable_flags(
     type_id: i32,
     flags: u32,
@@ -481,7 +483,7 @@ fn highlightable_flags(
     if flags & GO_FLAG_INTERACT_COND != 0 && dyn_flags & GO_DYNFLAG_ACTIVATE == 0 {
         return false;
     }
-    true
+    !overrides.creator_refused
 }
 
 /// `GAMEOBJECT_DYNFLAG` `0x4`, which the use check refuses.
@@ -489,7 +491,8 @@ const GO_DYNFLAG_NO_USE: u32 = 0x4;
 
 /// The shared use check (`0x7112a0`) of an ordinary GameObject type: a reaction toward us above
 /// hostile (an unresolved one passes), not in use or uninteractable, and an interact-condition
-/// object only while activated for us. The trap arm and the creator-only rule are not applied.
+/// object only while activated for us. The trap arm is not applied, nor the creator-only rule
+/// ([`creator_only_refuses`]): only a chair carries it, and no caller asks about a chair.
 pub(crate) fn go_can_use(flags: u32, dyn_flags: u32, reaction: Option<u8>) -> bool {
     reaction.is_none_or(|r| r > 1)
         && dyn_flags & GO_DYNFLAG_NO_USE == 0
@@ -573,6 +576,20 @@ pub(crate) fn fishing_channel_owned(
         (Some(s), Some(g)) => s.0.unit_channel_object() == Some(g),
         _ => false,
     }
+}
+
+/// The use check's creator-only rule (`0x711437`): an object whose template says only its creator
+/// may use it (`0x710410`, property `0x5e`, a CHAIR's `data[2]`) refuses everyone whose guid is
+/// not its `GAMEOBJECT_CREATED_BY`. A template not yet answered, or no guid of our own, passes.
+pub(crate) fn creator_only_refuses(
+    template: Option<&crate::go_templates::GoTemplate>,
+    store: &ObjectStore,
+    self_store: Option<&ObjectStore>,
+) -> bool {
+    template.is_some_and(|t| t.creator_only)
+        && self_store
+            .and_then(|s| s.0.object_guid())
+            .is_some_and(|me| store.0.gameobject_created_by() != Some(me))
 }
 
 /// A `LockType.dbc` CursorName to its cursor, the reference's cursor-name lookup over the three
@@ -875,6 +892,7 @@ pub(super) fn classify(
         let tmpl = hovered_object.guid.and_then(|g| go_inputs.templates.get(g));
         let overrides = GoOverrides {
             channel_owned: fishing_channel_owned(Some(self_store), hovered_object.guid),
+            creator_refused: creator_only_refuses(tmpl, store, Some(self_store)),
         };
         if !go_highlightable(store, reaction, overrides) {
             return None;
@@ -1688,6 +1706,57 @@ mod tests {
         )); // quest chest, quest held → usable
     }
 
+    /// Drostan's Chair (190945) is its creator's alone (`data[2]`); an ordinary chair is anyone's.
+    #[test]
+    fn a_creator_only_chair_refuses_everyone_but_its_creator() {
+        use benilla_protocol::field::{FIELD_GAMEOBJECT_CREATED_BY, FIELD_OBJECT_GUID};
+        use benilla_protocol::messages::ObjectFields;
+        const CHAIR: i32 = 7;
+        let mut templates = crate::go_templates::GameObjectTemplates::default();
+        let mut data = [0i32; 24];
+        data[0] = 1;
+        templates.insert(1, 7, 1, "Bench".into(), &data);
+        data[2] = 1;
+        templates.insert(2, 7, 1, "Drostan's Chair".into(), &data);
+        let (bench, own) = (
+            templates.template_by_entry(1),
+            templates.template_by_entry(2),
+        );
+        assert!(own.is_some_and(|t| t.creator_only && t.seats == 1));
+        let guid_pairs = |at: u16, guid: u64| [(at, guid as u32), (at + 1, (guid >> 32) as u32)];
+        let me = ObjectStore(ObjectFields::from_pairs(&guid_pairs(FIELD_OBJECT_GUID, 7)));
+        let chair_by = |guid| {
+            ObjectStore(ObjectFields::from_pairs(&guid_pairs(
+                FIELD_GAMEOBJECT_CREATED_BY,
+                guid,
+            )))
+        };
+        assert!(!creator_only_refuses(own, &chair_by(7), Some(&me)));
+        assert!(creator_only_refuses(own, &chair_by(8), Some(&me)));
+        assert!(
+            creator_only_refuses(own, &chair_by(0), Some(&me)),
+            "no creator at all"
+        );
+        assert!(!creator_only_refuses(bench, &chair_by(8), Some(&me)));
+        // Not yet answered, or no guid of our own: the gate passes.
+        assert!(!creator_only_refuses(None, &chair_by(8), Some(&me)));
+        assert!(!creator_only_refuses(own, &chair_by(8), None));
+        // The rule is the shared gate's last test, so the cursor, the hover and the click agree.
+        let refused = GoOverrides {
+            creator_refused: true,
+            ..GoOverrides::default()
+        };
+        assert!(highlightable_flags(
+            CHAIR,
+            0,
+            0,
+            None,
+            GoOverrides::default()
+        ));
+        assert!(!highlightable_flags(CHAIR, 0, 0, None, refused));
+        assert!(!mouseover_eligible(CHAIR, 0, 0, None, None, refused));
+    }
+
     #[test]
     fn the_meeting_stone_takes_the_shared_gate() {
         assert!(highlightable_flags(
@@ -1720,6 +1789,7 @@ mod tests {
             None,
             GoOverrides {
                 channel_owned: true,
+                ..GoOverrides::default()
             }
         ));
         assert!(!highlightable_flags(
@@ -1737,6 +1807,7 @@ mod tests {
             None,
             GoOverrides {
                 channel_owned: true,
+                ..GoOverrides::default()
             }
         ));
         assert!(!mouseover_eligible(
@@ -1755,6 +1826,7 @@ mod tests {
             None,
             GoOverrides {
                 channel_owned: true,
+                ..GoOverrides::default()
             }
         ));
         assert!(highlightable_flags(0, 0, 0, None, GoOverrides::default()));
