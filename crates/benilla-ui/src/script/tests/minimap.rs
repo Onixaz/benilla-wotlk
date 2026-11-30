@@ -395,6 +395,32 @@ fn a_turn_on_a_quiet_ui_reaches_the_minimap_entry() {
     assert_eq!(s.paint_epoch(), paint);
 }
 
+/// Before its first layer update a Minimap draws at the ctor's facing, `-10000` (`0x57dcb3` loads
+/// `0x9ea4cc` into `+0x2a4` at `0x57dcc0`), as 12340's draw reads it (`0x5820af`); a camera with no
+/// layer update between leaves it there.
+#[test]
+fn a_minimap_draws_at_the_ctors_facing_until_its_first_layer_update() {
+    let mut s = script();
+    s.run("m = CreateFrame('Minimap', 'Minimap') m:SetPoint('TOPLEFT') m:SetWidth(140) m:SetHeight(140)")
+        .unwrap();
+    s.resolve();
+    let facing = |q: &[ExtractedQuad]| {
+        q.iter()
+            .find_map(|q| match q.content {
+                QuadContent::Minimap { facing, .. } => Some(facing),
+                _ => None,
+            })
+            .expect("the Minimap content quad")
+    };
+    assert_eq!(facing(&s.extract()), -10000.0);
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        test_view(|v| v.minimap.camera_facing = Some(1.5));
+        s.tick(0.0);
+    });
+    assert_eq!(facing(&s.extract()), 1.5, "the first layer update turns it");
+}
+
 /// The minimap's constructor builds nine model children before the XML `<Frames>` descent, the last
 /// being the player arrow `[Minimap+0x338]`, so `({Minimap:GetChildren()})[9]` is the arrow;
 /// Questie and pfQuest read the player's heading from it.

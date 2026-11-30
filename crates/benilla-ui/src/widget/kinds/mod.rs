@@ -717,7 +717,7 @@ pub struct MinimapState {
     pub zoom: u8,
     pub inside_zoom: u8,
     /// The facing its layer update last turned it to (`0x57bcc0` writes `+0x2a4`), `-10000` from
-    /// the ctor (`0x57dca0`).
+    /// the ctor (`0x57dcc0`); the shared copy the ping reads (`0xbeba70`) starts at 0.
     pub facing: f32,
     /// The player-arrow `Model` (`[Minimap+0x338]`), reached by the minimap's player-facing setter.
     pub player_arrow: Option<FrameHandle>,
