@@ -7,12 +7,6 @@ use super::UiScript;
 /// The feeds left: each non-exclusive system in [`super::UiFeed`] (or a set inside it) that holds
 /// the VM, by its system name. Sorted.
 const FEEDS: &[&str] = &[
-    "benilla_app::minimap::blips::drive_blip_tooltip",
-    "benilla_app::minimap::feed_game_time",
-    "benilla_app::minimap::feed_minimap_compass",
-    "benilla_app::minimap::feed_minimap_inside",
-    "benilla_app::minimap::feed_minimap_player_facing",
-    "benilla_app::minimap::ping::drive_minimap_ping",
     "benilla_app::screenshot::report_captures",
     "benilla_app::tutorial::feed_tutorials",
     "benilla_app::ui_action::feed::feed_actions",

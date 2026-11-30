@@ -708,18 +708,14 @@ impl ModelState {
     }
 }
 
-/// The Minimap widget's state. The client keeps two zoom indices, outdoor (CVar `minimapZoom`) and
-/// indoor (CVar `minimapInsideZoom`, radii `{150,120,90,60,40,25}` yd); the WMO-interior flag picks
-/// which one `GetZoom`/`SetZoom` use.
+/// The Minimap widget's state. Its zoom indices are not the widget's: the client keeps one outdoor
+/// and one indoor index as statics (`0xaf4e4c`, `0xaf4e50`), which `GetZoom`/`SetZoom` reach through
+/// the live view, the indoor flag the minimap's draw writes (`0x7f5ba0`) picking one (`0x7f3b40`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinimapState {
-    /// The outdoor zoom index, 0 widest to 5 tightest; `SetZoom` clamps at 5.
-    pub zoom: u8,
-    pub inside_zoom: u8,
-    /// Inside a WMO interior, which picks the index; pushed by the app, which owns that test.
-    pub inside: bool,
-    /// `Minimap:SetMaskTexture`'s mask, write-only from Lua; `None` is [`MINIMAP_DEFAULT_MASK`].
-    pub mask_texture: Option<String>,
+    /// The facing its layer update last turned it to (`0x57bcc0` writes `+0x2a4`), `-10000` from
+    /// the ctor (`0x57dcc0`); the shared copy the ping reads (`0xbeba70`) starts at 0.
+    pub facing: f32,
     /// The player-arrow `Model` (`[Minimap+0x338]`), reached by the minimap's player-facing setter.
     pub player_arrow: Option<FrameHandle>,
     /// The player texture's `[width, height]` in frame units (`0x57e280`/`0x57e1c0`), unsized
@@ -737,10 +733,7 @@ pub const MINIMAP_DEFAULT_ZOOM: u8 = 3;
 impl Default for MinimapState {
     fn default() -> Self {
         Self {
-            zoom: MINIMAP_DEFAULT_ZOOM,
-            inside_zoom: MINIMAP_DEFAULT_ZOOM,
-            inside: false,
-            mask_texture: None,
+            facing: -10000.0,
             // Set by `WidgetArena::create` on insert, as the ctor builds its children.
             player_arrow: None,
             player_texture_size: [0.0; 2],
@@ -749,23 +742,20 @@ impl Default for MinimapState {
     }
 }
 
-impl MinimapState {
-    /// The index `GetZoom`/`SetZoom` act on now.
-    pub fn active_zoom(&self) -> u8 {
-        if self.inside {
-            self.inside_zoom
-        } else {
-            self.zoom
-        }
-    }
+/// The outdoor zoom table, chunks across per index; the radius is half of it in 33.33 yd chunks.
+pub const MINIMAP_OUTDOOR_ZOOM_CHUNKS: [f32; 6] = [14.0, 12.0, 10.0, 8.0, 6.0, 4.0];
 
-    /// Writes the index the inside flag selects.
-    pub fn set_active_zoom(&mut self, zoom: u8) {
-        if self.inside {
-            self.inside_zoom = zoom;
-        } else {
-            self.zoom = zoom;
-        }
+/// The indoor view radius in yards per index.
+pub const MINIMAP_INDOOR_ZOOM_RADIUS: [f32; 6] = [150.0, 120.0, 90.0, 60.0, 40.0, 25.0];
+
+/// The minimap's view radius in yards (`0x7f3b90`): the indoor index's radius indoors, else half
+/// the outdoor index's chunk span.
+pub fn minimap_view_radius(zoom: u8, inside_zoom: u8, inside: bool) -> f32 {
+    let clamp = |z: u8| usize::from(z.min(MINIMAP_ZOOM_LEVELS - 1));
+    if inside {
+        MINIMAP_INDOOR_ZOOM_RADIUS[clamp(inside_zoom)]
+    } else {
+        MINIMAP_OUTDOOR_ZOOM_CHUNKS[clamp(zoom)] * 0.5 * (533.333_3 / 16.0)
     }
 }
 

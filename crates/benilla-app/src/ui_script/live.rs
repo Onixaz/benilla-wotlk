@@ -65,6 +65,8 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) selection: Option<ResMut<'w, crate::target::Selection>>,
     /// The unit-token resolver's tables (`0x60abf0`), the target global apart: the selection's.
     units: crate::ui_unit::TokenView<'w, 's>,
+    /// The minimap's and the game clock's state, and the mask a verb loads in its call.
+    minimap: crate::minimap::MinimapLive<'w>,
     pub(crate) place: Option<ResMut<'w, crate::area::PlayerPlace>>,
     /// The player's cast state, which every loan owns: the pending cast (`0x805f30`), the queued
     /// on-swing strike, the auto-repeating spell (`0x7fe130`) and the ground-targeting cursor.
@@ -448,6 +450,56 @@ impl LiveState for LiveView<'_, '_> {
     /// An app without the net plugin boots in control.
     fn has_control(&self) -> bool {
         self.control.as_ref().is_none_or(|c| c.0)
+    }
+
+    fn game_time(&self) -> Option<(i32, i32)> {
+        self.minimap.game_time()
+    }
+
+    fn game_clock(&self) -> Option<benilla_ui::script::WowTime> {
+        self.minimap.game_clock()
+    }
+
+    fn camera_target_facing(&self) -> Option<f32> {
+        self.minimap.camera_target_facing()
+    }
+
+    fn minimap_inside(&self) -> bool {
+        self.minimap.inside()
+    }
+
+    fn minimap_has_mask(&self) -> bool {
+        self.minimap.has_mask()
+    }
+
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        self.minimap.zoom()
+    }
+
+    fn set_minimap_zoom(&mut self, inside: bool, index: u8) {
+        self.minimap.set_zoom(inside, index);
+    }
+
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        self.minimap.player_world_xy()
+    }
+
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        self.minimap.ping_point()
+    }
+
+    fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
+        self.minimap.set_ping_point(point);
+    }
+
+    fn minimap_ping_send(&mut self, x: f32, y: f32) {
+        if let Some(net) = self.net.as_ref() {
+            let _ = net.0.send(crate::net::ClientCommand::MinimapPing { x, y });
+        }
+    }
+
+    fn set_minimap_mask(&mut self, path: &str) -> bool {
+        self.minimap.set_mask(path)
     }
 
     /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and

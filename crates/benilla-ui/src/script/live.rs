@@ -42,6 +42,68 @@ pub trait LiveState {
     /// out (`0x6e29b5`) and cleared ahead of the 0 (`0x6e2a65`), which `HasFullControl` refuses on.
     fn far_sight(&self) -> bool;
 
+    /// The game clock's hour and minute at the call (`0x608230` reads `0xd37f9c` and `0xd37f98`);
+    /// `None` before the first time set, whose fields the clock's constructor left at -1 (`0x76c190`).
+    fn game_time(&self) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// The whole game clock at the call, its date with it, which the calendar's date verbs read
+    /// (`0x5b8160` reads `0xd37fa0`, `0xd37fa8`, `0xd37fa4`); `None` before the first time set.
+    fn game_clock(&self) -> Option<super::WowTime> {
+        None
+    }
+
+    /// The facing of the object the active camera follows, else the camera's yaw (`0x60a490`,
+    /// `0x57c6a0`); `None` with no camera.
+    fn camera_target_facing(&self) -> Option<f32> {
+        None
+    }
+
+    /// The minimap's indoor flag, which its draw writes (`0x7f5ba0`) and the zoom reads (`0x7f3b40`).
+    fn minimap_inside(&self) -> bool {
+        false
+    }
+
+    /// The minimap's live zoom indices `[outdoor, indoor]` (`0xaf4e4c`, `0xaf4e50`, 3 in `.data`):
+    /// statics only `SetZoom` and the world entry write, which a UI load leaves alone; `None`
+    /// where the view holds none, the VM's own pair then standing in.
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        None
+    }
+
+    /// Store `index` as the indoor (`inside`) or outdoor live zoom index, as `SetZoom` does
+    /// (`0x7f3b09`).
+    fn set_minimap_zoom(&mut self, _inside: bool, _index: u8) {}
+
+    /// Whether the disc has a mask (`0xbeba30`), the draw's first test (`0x581e89`); the stock
+    /// mask is there from the game init.
+    fn minimap_has_mask(&self) -> bool {
+        true
+    }
+
+    /// The active player's world `(x, y)`, `None` without the player object (`0x57ed70`).
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        None
+    }
+
+    /// The ping's world `(x, y)`, the statics the ping seat writes and nothing clears (`0x57eb80`).
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    /// Store the ping's world point, as the ping seat does (`0x57eb80`).
+    fn set_minimap_ping_point(&mut self, _point: (f32, f32)) {}
+
+    /// Send `MSG_MINIMAP_PING` with a world point, as `PingLocation` does in a party or raid (`0x57ef25`).
+    fn minimap_ping_send(&mut self, _x: f32, _y: f32) {}
+
+    /// Load `path` as the minimap's mask, closing the old one (`0x583860`); false when it does not
+    /// load, the solid stand-in then masking nothing.
+    fn set_minimap_mask(&mut self, _path: &str) -> bool {
+        true
+    }
+
     /// Milliseconds left on the release timer (`0xbd0848`), `None` while its no-timer flag
     /// (`0xbd084c`) is set; a UI load zeroes both (`0x52a9f6`).
     fn release_time_left_ms(&self) -> Option<u32> {
@@ -2145,6 +2207,8 @@ pub(crate) fn arena_teams(slots: [super::ArenaTeamSlotView; 3]) -> TestView {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestView {
+    /// The minimap and clock answers, and what the minimap verbs wrote.
+    pub minimap: MinimapTestView,
     /// The combat log the verbs read and write.
     pub combat_log: super::CombatLogStore,
     /// The active player's guid.
@@ -2393,8 +2457,80 @@ impl TestView {
     }
 }
 
+/// The minimap and clock answers a VM test sets, and the minimap verbs' writes.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MinimapTestView {
+    pub game_time: Option<(i32, i32)>,
+    pub game_clock: Option<super::WowTime>,
+    pub camera_facing: Option<f32>,
+    pub inside: bool,
+    pub player_xy: Option<(f32, f32)>,
+    pub ping_point: (f32, f32),
+    /// The `MSG_MINIMAP_PING` points sent, in order.
+    pub pings_sent: Vec<(f32, f32)>,
+    /// The masks asked for, in order, and whether a load fails.
+    pub masks: Vec<String>,
+    pub mask_fails: bool,
+    /// The disc has no mask, as after `SetMaskTexture("")`.
+    pub no_mask: bool,
+    /// The live zoom indices the view holds, `None` for none.
+    pub zoom: Option<[u8; 2]>,
+}
+
 #[cfg(test)]
 impl LiveState for TestView {
+    fn game_time(&self) -> Option<(i32, i32)> {
+        self.minimap.game_time
+    }
+
+    fn game_clock(&self) -> Option<super::WowTime> {
+        self.minimap.game_clock
+    }
+
+    fn camera_target_facing(&self) -> Option<f32> {
+        self.minimap.camera_facing
+    }
+
+    fn minimap_inside(&self) -> bool {
+        self.minimap.inside
+    }
+
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        self.minimap.zoom
+    }
+
+    fn set_minimap_zoom(&mut self, inside: bool, index: u8) {
+        if let Some(z) = self.minimap.zoom.as_mut() {
+            z[usize::from(inside)] = index;
+        }
+    }
+
+    fn minimap_has_mask(&self) -> bool {
+        !self.minimap.no_mask
+    }
+
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        self.minimap.player_xy
+    }
+
+    fn minimap_ping_send(&mut self, x: f32, y: f32) {
+        self.minimap.pings_sent.push((x, y));
+    }
+
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        self.minimap.ping_point
+    }
+
+    fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
+        self.minimap.ping_point = point;
+    }
+
+    fn set_minimap_mask(&mut self, path: &str) -> bool {
+        self.minimap.masks.push(path.to_string());
+        !self.minimap.mask_fails
+    }
+
     fn channel_slots(&self) -> Vec<Option<super::ChannelSlotInfo>> {
         self.channel_slots.clone()
     }

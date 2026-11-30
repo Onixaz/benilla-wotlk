@@ -40,11 +40,15 @@ pub(crate) struct CalendarCatalog {
     pub(crate) region: i32,
 }
 
+/// The game clock as its handler read it at the packet's step (`0xd37f98`), before the frame's
+/// minute tick or a later packet's time set moves it.
+type ClockAtPacket = Option<benilla_ui::script::WowTime>;
+
 /// What waits for the VM, in wire order.
 enum Pending {
-    Packet(CalendarWire),
+    Packet(CalendarWire, ClockAtPacket),
     EnterWorld,
-    InvalidatePlayer(u64),
+    InvalidatePlayer(u64, ClockAtPacket),
 }
 
 /// The feed's session state.
@@ -134,18 +138,29 @@ pub(crate) fn read_catalog(
     })
 }
 
-fn on_calendar(In(ev): In<SessionEvent>, mut feed: ResMut<CalendarFeed>) {
+fn on_calendar(
+    In(ev): In<SessionEvent>,
+    mut feed: ResMut<CalendarFeed>,
+    clock: Option<Res<crate::minimap::ClientGameTime>>,
+) {
     if let SessionEvent::Calendar(packet) = ev {
         debug!("ui_calendar: {}", packet.name());
-        feed.pending.push(Pending::Packet(wire(packet)));
+        // The handler reads the clock at its packet (`0x5c29c0` reads `0xd37f98`).
+        let at = clock.and_then(|c| c.now());
+        feed.pending.push(Pending::Packet(wire(packet), at));
     }
 }
 
-fn on_invalidate_player(In(ev): In<SessionEvent>, mut feed: ResMut<CalendarFeed>) {
+fn on_invalidate_player(
+    In(ev): In<SessionEvent>,
+    mut feed: ResMut<CalendarFeed>,
+    clock: Option<Res<crate::minimap::ClientGameTime>>,
+) {
     // A guild guid reaches only the guild cache (`0x635442`).
     if let SessionEvent::InvalidatePlayer { guid } = ev {
         if !benilla_protocol::guid::is_guild(guid) {
-            feed.pending.push(Pending::InvalidatePlayer(guid));
+            let at = clock.and_then(|c| c.now());
+            feed.pending.push(Pending::InvalidatePlayer(guid, at));
         }
     }
 }
@@ -227,10 +242,15 @@ fn feed_calendar(
     commands: Res<NetCommands>,
     mut mail: crate::ui_mail::MailArrival,
     mut memory: Local<VmMemo<FeedMemory>>,
+    clock: Option<Res<crate::minimap::ClientGameTime>>,
 ) {
     let Some(mut script) = script.turn() else {
         return;
     };
+    // The game clock at this call, which the world entry below reads with no view lent
+    // (`0xd37f98`); each packet reads the clock its handler read at it.
+    let call_clock = clock.and_then(|c| c.now());
+    script.set_calendar_feed_clock(call_clock);
     let (memory, vm_reset) = memory.get_reset(&script);
     if vm_reset {
         if let Some(c) = catalog.as_ref() {
@@ -283,15 +303,23 @@ fn feed_calendar(
     push_names(&mut script, &source, memory, false);
     for item in std::mem::take(&mut feed.pending) {
         match item {
-            Pending::EnterWorld => script.calendar_enter_world(),
-            Pending::InvalidatePlayer(guid) => script.calendar_invalidate_player(guid),
-            Pending::Packet(wire) => {
+            Pending::EnterWorld => {
+                script.set_calendar_feed_clock(call_clock);
+                script.calendar_enter_world();
+            }
+            Pending::InvalidatePlayer(guid, at) => {
+                script.set_calendar_feed_clock(at);
+                script.calendar_invalidate_player(guid);
+            }
+            Pending::Packet(wire, at) => {
+                script.set_calendar_feed_clock(at);
                 prefetch_names(&mut script, &wire, &source);
                 script.calendar_packet(wire);
             }
         }
     }
 
+    script.set_calendar_feed_clock(call_clock);
     for request in script.take_calendar_requests() {
         debug!("ui_calendar: send {request:?}");
         if let CalendarRequest::Complain { creator, .. } = request {
@@ -310,6 +338,7 @@ fn feed_calendar(
         }
     }
     push_names(&mut script, &source, memory, true);
+    script.set_calendar_feed_clock(None);
 }
 
 /// Where the calendar's names come from: the name cache, with the player's own class from its
