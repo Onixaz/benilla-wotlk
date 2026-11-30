@@ -174,9 +174,8 @@ pub(crate) struct ObjectBlipHit {
 }
 
 /// The blip lists the last draw built, which the track update tests the current cursor against
-/// (`0x57c720`), each in its draw order: the landmarks (`0xbf5fb8`, sized to the POI count at
-/// `0x5824a4` only on a change the POI update reports, `0x58248d`, and it reports every one, so a
-/// full draw rebuilds the same list), the directions (`0xbf8088`, built at `0x57d8de`), the party and raid slots
+/// (`0x57c720`), each in its draw order: the landmarks (`0xbf5fb8`, re-iconed at `0x5824a4` only
+/// on a change the POI update reports, `0x58248d`, and kept past it to `0x582511` otherwise), the directions (`0xbf8088`, built at `0x57d8de`), the party and raid slots
 /// (`0xbf8208`, `0xbf8398`, filled at `0x580b2a`, `0x580ee0`) and the object arrays (`0xbf8098`,
 /// emptied at `0x582a8c`-`0x582aa5`, filled through `0x57fb1e` and `0x582f5d`-`0x582fda`). A draw
 /// that returns at its head keeps them (`0x581e96`, `0x581f26`, `0x581f51`); the world leave
@@ -190,6 +189,12 @@ pub(crate) struct MinimapBlipLists {
     /// The group dots, which head the object half of the hover (`0x57c720`).
     pub(super) group_dots: Vec<(BlipHit, HoverName)>,
     pub(super) objects: Vec<ObjectBlipHit>,
+    /// The kept landmark icons (`0xbf5fc0`, `+0x0`), one per in-range row, re-read only on a
+    /// change (`0x58248d`): a full draw does not empty them.
+    pub(super) landmark_icons: Vec<u32>,
+    /// Each candidate's state at the last change, the POI update's in-range and rim words
+    /// (`0xd39604`, `0xd39610`) and the world state a placed row reads (`0x7f4810`).
+    pub(super) landmark_states: Vec<(u8, i32)>,
 }
 
 impl MinimapBlipLists {
@@ -197,6 +202,9 @@ impl MinimapBlipLists {
     /// arrays, the group dots among them; the direction, party and raid lists stay.
     pub(crate) fn leave_world(&mut self) {
         self.landmarks.clear();
+        self.landmark_icons.clear();
+        // The world entry zeroes the states (`0x7f6856`, `0x7f6870`), so its first draw re-icons.
+        self.landmark_states.clear();
         self.group_dots.clear();
         self.objects.clear();
     }
@@ -460,6 +468,9 @@ pub(super) struct LandmarkSelection<'a> {
     /// still draws indoors: the gossip POI's and the corpse's (dynamic slots 1 and 2; slot 0's
     /// quest point is not built), or a row with [`FLAG_ALWAYS_SHOWN`] (`0x7f4b60`).
     pub(super) arrows: Vec<(f32, &'a AreaPoi, RimArrow, bool)>,
+    /// Each candidate's `(state, world state)`, DBC rows then the static slots: `0` neither,
+    /// `1` in range with an icon, `2` past the edge (`0x7f44a0`); a change re-icons the draw.
+    pub(super) states: Vec<(u8, i32)>,
 }
 
 /// The static POI slots appended after the DBC scan, each placed on the shown map by its caller.
@@ -487,27 +498,48 @@ pub(super) fn select_landmarks<'a>(
 ) -> LandmarkSelection<'a> {
     let mut icons = Vec::new();
     let mut arrows: Vec<(f32, &AreaPoi, RimArrow, bool)> = Vec::new();
-    // `(poi, art, uncut, slot always shown)`.
+    let mut states = Vec::new();
+    // `(poi, art, uncut, slot always shown)`; an unset static slot is an unplaced candidate.
     let candidates = pois
         .filter(|p| p.continent_id == map_id && p.flags & FLAG_CANDIDATE != 0)
-        .map(|p| (p, RimArrow::Landmark, false, false))
-        .chain(statics.marker.map(|m| (m, RimArrow::Guide, false, true)))
-        .chain(statics.corpse.map(|c| (c, RimArrow::Corpse, true, true)))
-        .chain(statics.release.map(|r| (r, RimArrow::Guide, false, false)));
-    for (p, art, uncut, slot_shown) in candidates {
+        .map(|p| Some((p, RimArrow::Landmark, false, false)))
+        .chain([
+            statics.marker.map(|m| (m, RimArrow::Guide, false, true)),
+            statics.corpse.map(|c| (c, RimArrow::Corpse, true, true)),
+            statics.release.map(|r| (r, RimArrow::Guide, false, false)),
+        ]);
+    for slot in candidates {
+        let Some((p, art, uncut, slot_shown)) = slot else {
+            states.push((0, 0));
+            continue;
+        };
+        // A world-state write re-icons a row placed off both axes (`0x7f4810`).
+        let ws = if p.world_state_id != 0 && p.pos[0] != 0.0 && p.pos[1] != 0.0 {
+            world_state(p.world_state_id)
+        } else {
+            0
+        };
         // Neither drawn nor on the rim: a row at (0, 0), or one whose world state reads 0
         // (`0x7f44a0`); Isle of Conquest keeps one row per node state.
         let unplaced = p.pos[0] == 0.0 && p.pos[1] == 0.0;
         if unplaced || (p.world_state_id != 0 && world_state(p.world_state_id) == 0) {
+            states.push((0, ws));
             continue;
         }
         let d = ((p.pos[0] - wx).powi(2) + (p.pos[1] - wy).powi(2)).sqrt();
         if d / radius_yd <= BLIP_EDGE_RATIO {
+            // In range without the icon bit is the unplaced state (`0x7f45ce`).
             if p.flags & FLAG_IN_RANGE_ICON != 0 {
                 icons.push((p, landmark_icon(p, &world_state)));
+                states.push((1, ws));
+            } else {
+                states.push((0, ws));
             }
-        } else if uncut || d <= LANDMARK_RANK_YD {
-            arrows.push((d, p, art, slot_shown || p.flags & FLAG_ALWAYS_SHOWN != 0));
+        } else {
+            states.push((2, ws));
+            if uncut || d <= LANDMARK_RANK_YD {
+                arrows.push((d, p, art, slot_shown || p.flags & FLAG_ALWAYS_SHOWN != 0));
+            }
         }
     }
     arrows.sort_by(|a, b| {
@@ -516,7 +548,11 @@ pub(super) fn select_landmarks<'a>(
             .then(a.0.total_cmp(&b.0))
     });
     arrows.truncate(3);
-    LandmarkSelection { icons, arrows }
+    LandmarkSelection {
+        icons,
+        arrows,
+        states,
+    }
 }
 
 /// The drawn `Icon` column: `Icon[state − 1]` for a row with a world state, the first outside
@@ -575,7 +611,16 @@ pub(super) fn emit_landmark_icons(
     quads: &mut UiQuads,
     lists: &mut MinimapBlipLists,
 ) {
-    for &(poi, icon) in &sel.icons {
+    // The icons are re-read only on a change the POI update reports (`0x58248d` -> `0x5824a4`);
+    // otherwise the last ones stay (`0x582511`), and only the positions are new (`0x582793`).
+    if lists.landmark_states != sel.states {
+        lists.landmark_states.clone_from(&sel.states);
+        lists.landmark_icons.clear();
+        lists
+            .landmark_icons
+            .extend(sel.icons.iter().map(|&(_, i)| i));
+    }
+    for (&(poi, _), &icon) in sel.icons.iter().zip(&lists.landmark_icons) {
         // A cell past the atlas's 196 is skipped (`0x5826b9`); 12340 still hovers it at its
         // slot's stale position, which benilla does not keep.
         if icon >= POI_CELLS {
@@ -1131,6 +1176,53 @@ mod tests {
         assert_eq!(draw(0), (vec![], 0), "a zero state hides it");
     }
 
+    /// A static slot re-set while it stays in range keeps the drawn icon: the POI update reports
+    /// no change, so the draw skips the re-icon (`0x58248d` -> `0x582511`); one that leaves range
+    /// and comes back is re-iconed (`0x7f4613`, `0x5824a4`).
+    #[test]
+    fn a_landmark_reset_in_range_keeps_its_drawn_icon() {
+        let ctx = hover_ctx();
+        let draw = |m: &AreaPoi, lists: &mut MinimapBlipLists| {
+            let statics = StaticPois {
+                marker: Some(m),
+                ..Default::default()
+            };
+            let sel = select_landmarks(
+                std::iter::empty(),
+                statics,
+                0,
+                ctx.wx,
+                ctx.wy,
+                ctx.radius_yd,
+                |_| 0,
+            );
+            lists.clear();
+            emit_landmark_icons(&ctx, &sel, None, &mut UiQuads::default(), lists);
+            (lists.landmark_icons.clone(), lists.landmarks.len())
+        };
+        let mut lists = MinimapBlipLists::default();
+        let mut inn = poi(0, 0x3, 40.0, "Inn");
+        inn.icon = 5;
+        assert_eq!(draw(&inn, &mut lists), (vec![5], 1));
+        // A new gossip point in range with a cell past the atlas: the kept cell still hovers.
+        inn.icon = 200;
+        inn.pos[0] = 30.0;
+        assert_eq!(
+            draw(&inn, &mut lists),
+            (vec![5], 1),
+            "no change, the icon stays"
+        );
+        inn.pos[0] = 1000.0;
+        assert_eq!(draw(&inn, &mut lists), (vec![], 0), "out of range");
+        inn.pos[0] = 30.0;
+        inn.icon = 7;
+        assert_eq!(
+            draw(&inn, &mut lists),
+            (vec![7], 1),
+            "back in range re-icons"
+        );
+    }
+
     /// The track update shows the tooltip and hides it on hover loss inside the mouse walk's call
     /// (`0x4946d5` -> `0x57c720`), its handlers running before it returns, with nothing left on a
     /// raise queue.
@@ -1500,7 +1592,8 @@ mod tests {
 
     /// The game UI's world leave runs the minimap's (`0x528cc4` -> `0x57fbd0`), which frees the
     /// landmark list and the object arrays, the group dots among them (`0x57fc5b`,
-    /// `0x57fc6d`-`0x57fc99`); the direction, party and raid lists stay.
+    /// `0x57fc6d`-`0x57fc99`); the direction, party and raid lists stay. The landmark states go
+    /// too, as the world entry zeroes them (`0x7f6856`).
     #[test]
     fn the_world_leave_frees_the_landmark_and_object_blips() {
         let quad = BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(16.0)));
@@ -1519,6 +1612,8 @@ mod tests {
                 grey: false,
                 title_entry: None,
             }],
+            landmark_icons: vec![5],
+            landmark_states: vec![(1, 0)],
         };
         let mut world = World::new();
         world.insert_resource(lists.clone());
@@ -1532,6 +1627,8 @@ mod tests {
                 landmarks: Vec::new(),
                 group_dots: Vec::new(),
                 objects: Vec::new(),
+                landmark_icons: Vec::new(),
+                landmark_states: Vec::new(),
                 ..lists
             }
         );
