@@ -846,7 +846,7 @@ fn emit_minimap(
         static BLIP_PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *BLIP_PROBE.get_or_init(|| std::env::var_os("WOW_MM_BLIP_PROBE").is_some()) {
             eprintln!(
-                "BLIP-PROBE: arrow_art={} pois={} map={} wx={wx:.0} wy={wy:.0} px_per_yd={blip_px_per_yd:.3} track_c={:#x} track_r={:#x} track_s={} town={:?}",
+                "BLIP-PROBE: arrow_art={} pois={} map={} wx={wx:.0} wy={wy:.0} px_per_yd={blip_px_per_yd:.3} track_c={:#x} track_r={:#x} track_s={} town={:?} facing={:.3}",
                 blips::RimArrow::ALL
                     .iter()
                     .filter(|k| assets.rim_arrows.get(**k).is_some())
@@ -857,6 +857,7 @@ fn emit_minimap(
                 tracking.resources,
                 tracking.stealthed,
                 town.map(|t| t.token),
+                slot.facing,
             );
         }
         // The pan origin snapped to a half-logical-pixel grid: every blip offset and rim bearing
