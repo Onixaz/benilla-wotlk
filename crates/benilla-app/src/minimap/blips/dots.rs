@@ -464,7 +464,8 @@ fn group_cell(class: u8, raid: bool) -> Option<[f32; 4]> {
 ///
 /// The dots sit on the object lists the hover walks, so a hovered one names its member ahead of
 /// the object blips, the raid's before the party's (`0x57c720`); it does so with or without the
-/// class texture, as the reference's list fills before the draw checks it.
+/// class texture, as the reference's list fills before the draw checks it, and only once the
+/// member has a name (`0x57cb10`).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::minimap) fn emit_group_dots(
     ctx: &BlipCtx,
@@ -496,12 +497,9 @@ pub(in crate::minimap) fn emit_group_dots(
             ctx.center + ctx.offset([x, y, 0.0]),
             Vec2::splat(ctx.side * (BLIP_PX / BLIP_BASIS_PX)),
         );
-        let name = if m.name.is_empty() {
-            HoverName::Guid(m.guid)
-        } else {
-            HoverName::Known(m.name.clone())
-        };
-        lists.push((ctx.hit(rect), name));
+        // The hover names a dot by its object, else its name record, not the group list
+        // (`0x57cad1`-`0x57cb24`).
+        lists.push((ctx.hit(rect), HoverName::Guid(m.guid)));
         let class = class_of(m.guid).or_else(|| names.player_traits(m.guid).map(|t| t.1));
         let (Some(blips), Some(cell)) = (blips, class.and_then(|c| group_cell(c, raid))) else {
             continue;

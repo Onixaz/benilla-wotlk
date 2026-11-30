@@ -223,20 +223,25 @@ impl MinimapBlipLists {
     }
 
     /// The hovered set at `cursor`, an offset from the frame's centre: each list's positions under
-    /// it, the masks the track update compares (`0x57d050`-`0x57d0a6`).
-    pub(super) fn hovered_set(&self, cursor: Vec2) -> MinimapHoverSet {
-        fn under<T>(list: &[T], hit: impl Fn(&T) -> BlipHit, c: Vec2) -> Vec<usize> {
+    /// it, the masks the track update compares (`0x57d050`-`0x57d0a6`). A group dot or object
+    /// blip joins only when `named` finds its guid a name (`0x57cad1`-`0x57cb24`).
+    pub(super) fn hovered_set(&self, cursor: Vec2, named: impl Fn(u64) -> bool) -> MinimapHoverSet {
+        fn under<T>(list: &[T], hit: impl Fn(&T) -> Option<BlipHit>, c: Vec2) -> Vec<usize> {
             (0..list.len())
-                .filter(|&i| hit(&list[i]).contains(c))
+                .filter(|&i| hit(&list[i]).is_some_and(|h| h.contains(c)))
                 .collect()
         }
+        let dot = |e: &(BlipHit, HoverName)| match e.1 {
+            HoverName::Guid(g) if !named(g) => None,
+            _ => Some(e.0),
+        };
         MinimapHoverSet([
-            under(&self.directions, |e| e.0, cursor),
-            under(&self.party, |e| e.0, cursor),
-            under(&self.raid, |e| e.0, cursor),
-            under(&self.landmarks, |e| e.0, cursor),
-            under(&self.group_dots, |e| e.0, cursor),
-            under(&self.objects, |o| o.hit, cursor),
+            under(&self.directions, |e| Some(e.0), cursor),
+            under(&self.party, |e| Some(e.0), cursor),
+            under(&self.raid, |e| Some(e.0), cursor),
+            under(&self.landmarks, |e| Some(e.0), cursor),
+            under(&self.group_dots, dot, cursor),
+            under(&self.objects, |o| named(o.guid).then_some(o.hit), cursor),
         ])
     }
 
@@ -783,7 +788,9 @@ fn track_plate(world: &mut World, script: &UiScript, ask: MinimapTrackAsk) -> Pl
         }
     };
     let set = cursor.map_or_else(MinimapHoverSet::default, |c| {
-        world.resource::<MinimapBlipLists>().hovered_set(c)
+        world
+            .resource::<MinimapBlipLists>()
+            .hovered_set(c, |g| blip_name(world, script, g).is_some())
     });
     let mut held = world.get_resource_or_init::<MinimapHoverSet>();
     if *held == set {
@@ -808,14 +815,46 @@ fn track_plate(world: &mut World, script: &UiScript, ask: MinimapTrackAsk) -> Pl
         .is_some_and(|v| v.trim().parse::<i64>().unwrap_or(0) != 0)
         .then(|| crate::ui_chat::combat::global_string(script, "MINIMAP_TRACKING_FLIGHTMASTER"))
         .flatten();
-    let names = world.resource::<NameCache>();
-    let commands = world.resource::<NetCommands>();
-    // A set whose names are all unknown still shows, its one line empty (`0x57d559`).
+    // The text pass names each set blip the same way (`0x57d3b2`-`0x57d407`).
     Plate::Show(
         hover_tooltip_text(&hover, flight_master.as_deref(), |g| {
-            names.resolve(g, commands).map(str::to_string)
+            blip_name(world, script, g)
         })
         .unwrap_or_default(),
+    )
+}
+
+/// A group dot's or object blip's name as the track update reads it (`0x57cad1`-`0x57cb24`): a
+/// loaded object's own name, else the player name cache's record without asking, else none. A
+/// unit names itself through the name cache, asking on a miss, `UNKNOWNOBJECT` meanwhile
+/// (`0x6e6ee0` -> `0x72a000`, `0x72a251`); a GameObject by its template, else the empty string
+/// (`0x70cdf0`, `0x70ce01`).
+fn blip_name(world: &World, script: &UiScript, guid: u64) -> Option<String> {
+    let names = world.resource::<NameCache>();
+    let Some(&entity) = world
+        .get_resource::<GuidIndex>()
+        .and_then(|index| index.0.get(&guid))
+    else {
+        return names.cached_player(guid).map(str::to_string);
+    };
+    if !benilla_protocol::guid::is_player(guid) && !benilla_protocol::guid::is_creature_or_pet(guid)
+    {
+        let templates = world.resource::<GameObjectTemplates>();
+        return Some(
+            templates
+                .get(guid)
+                .map(|t| t.name.clone())
+                .unwrap_or_default(),
+        );
+    }
+    let commands = world.resource::<NetCommands>();
+    let store = world.get::<ObjectStore>(entity);
+    Some(
+        names
+            .resolve_unit(guid, store, commands)
+            .map(str::to_string)
+            .or_else(|| crate::ui_chat::combat::global_string(script, "UNKNOWNOBJECT"))
+            .unwrap_or_default(),
     )
 }
 
@@ -826,8 +865,8 @@ const OTHER_FLOOR_COLOR: &str = "|cffb0b0b0";
 /// The minimap tooltip's one text (`0x57c720`), a line per entry: the landmark rim arrows, the
 /// party's and the raid's rim arrows, the landmark icons, then the object blips. An object adds
 /// ` <flight_master>` for an unknown flight master when given (colour-blind mode) and its tracked
-/// trainer's ` <title>`, all inside the grey of an other-floor blip. An object whose name is not
-/// yet known is left out; `None` when nothing is left.
+/// trainer's ` <title>`, all inside the grey of an other-floor blip. An object `resolve` finds no
+/// name for is left out, as the text pass skips it (`0x57d3fc`); `None` when nothing is left.
 fn hover_tooltip_text(
     hover: &MinimapBlipHover,
     flight_master: Option<&str>,
@@ -1228,13 +1267,14 @@ mod tests {
     }
 
     /// The held set is the hovered blips by list position, not their text (`0x57d050`-`0x57d0a6`):
-    /// a second blip of the same name re-shows a plate something hid, a name the cache learns
-    /// while the set holds leaves the plate as it was built, and a set of unknown names still
-    /// shows (`0x57d559`) and is hidden by the miss (`0x57c7c4`).
+    /// a second blip of the same name re-shows a plate something hid, and a name the cache learns
+    /// while the set holds leaves the plate as it was built. A loaded unit whose name is not cached
+    /// reads `UNKNOWNOBJECT` (`0x6e6ee0` -> `0x72a000`, `0x72a251`-`0x72a267`); a miss hides the
+    /// plate (`0x57c7c4`).
     #[test]
     fn the_held_set_is_the_hovered_blips_not_their_text() {
         const ANNA: u64 = 0x42;
-        let mut rig = TrackRig::new("");
+        let mut rig = TrackRig::new(r#"UNKNOWNOBJECT = "Unknown""#);
         let box_at =
             |x: f32| BlipHit::Quad(Rect::from_center_size(Vec2::new(x, 0.0), Vec2::splat(8.0)));
         *rig.w.resource_mut::<MinimapBlipLists>() = MinimapBlipLists {
@@ -1250,7 +1290,10 @@ mod tests {
         rig.run("GameTooltip:Hide()");
         rig.point(Vec2::new(90.0, 70.0));
         assert_eq!(rig.plate(), "1:1:Wolf", "the other Wolf is another set");
-        // A player blip whose name is unknown: the plate goes up with an empty line.
+        // A loaded player whose name is not cached.
+        let anna = rig.w.spawn_empty().id();
+        rig.w
+            .insert_resource(GuidIndex([(ANNA, anna)].into_iter().collect()));
         *rig.w.resource_mut::<MinimapBlipLists>() = MinimapBlipLists {
             objects: vec![ObjectBlipHit {
                 hit: box_at(0.0),
@@ -1263,21 +1306,66 @@ mod tests {
             ..Default::default()
         };
         rig.point(Vec2::new(70.0, 70.0));
-        let shown = "return tostring(GameTooltip:IsShown()) .. ':' .. GameTooltip:NumLines() \
-                     .. ':' .. tostring(GameTooltipTextLeft1:GetText())";
-        assert_eq!(rig.eval(shown), "1:1:nil", "no name yet: one empty line");
+        let shown = "return tostring(GameTooltip:IsShown()) .. ':' .. GameTooltip:NumLines()                      .. ':' .. tostring(GameTooltipTextLeft1:GetText())";
+        assert_eq!(rig.eval(shown), "1:1:Unknown", "no name yet: UNKNOWNOBJECT");
         rig.w
             .resource_mut::<NameCache>()
             .insert_player(ANNA, "Anna".into(), None);
         rig.point(Vec2::new(71.0, 70.0));
         assert_eq!(
             rig.eval(shown),
-            "1:1:nil",
+            "1:1:Unknown",
             "the held set keeps the plate it built"
         );
         // A miss with that set held hides the plate.
         rig.point(Vec2::new(600.0, 400.0));
         assert_eq!(rig.eval("return tostring(GameTooltip:IsShown())"), "nil");
+    }
+
+    /// An object-list entry joins the hovered set only once it has a name (`0x57cad1`-`0x57cb24`):
+    /// a group dot whose member is not loaded reads the name cache's record without asking
+    /// (`0x57cb0b`, `0x67d7ae`), so with no record nothing is hovered and with one its name
+    /// shows; a loaded GameObject with no template names itself with the empty string
+    /// (`0x70ce01`) and shows one empty line (`0x57d559`).
+    #[test]
+    fn an_object_blip_is_hovered_only_once_it_has_a_name() {
+        const CORA: u64 = 0x43;
+        const CRATE: u64 = 0xF110_0000_0000_0009;
+        let mut rig = TrackRig::new("");
+        let quad = BlipHit::Quad(Rect::from_center_size(Vec2::ZERO, Vec2::splat(8.0)));
+        *rig.w.resource_mut::<MinimapBlipLists>() = MinimapBlipLists {
+            group_dots: vec![(quad, HoverName::Guid(CORA))],
+            ..Default::default()
+        };
+        let shown = "return tostring(GameTooltip:IsShown()) .. ':' .. GameTooltip:NumLines()                      .. ':' .. tostring(GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText())";
+        rig.point(Vec2::new(70.0, 70.0));
+        assert_eq!(rig.eval(shown), "nil:0:nil", "no record: not in the set");
+        assert!(
+            rig.w.resource::<MinimapHoverSet>().is_empty(),
+            "the unnamed dot holds no bit"
+        );
+        rig.w
+            .resource_mut::<NameCache>()
+            .insert_player(CORA, "Cora".into(), None);
+        rig.point(Vec2::new(71.0, 70.0));
+        assert_eq!(rig.eval(shown), "1:1:Cora", "its record names it");
+        rig.point(Vec2::new(600.0, 400.0));
+        let crate_box = rig.w.spawn_empty().id();
+        rig.w
+            .insert_resource(GuidIndex([(CRATE, crate_box)].into_iter().collect()));
+        *rig.w.resource_mut::<MinimapBlipLists>() = MinimapBlipLists {
+            objects: vec![ObjectBlipHit {
+                hit: quad,
+                blip: dots::Blip::Tracked,
+                order: 0,
+                guid: CRATE,
+                grey: false,
+                title_entry: None,
+            }],
+            ..Default::default()
+        };
+        rig.point(Vec2::new(70.0, 70.0));
+        assert_eq!(rig.eval(shown), "1:1:nil", "no template: one empty line");
     }
 
     /// 12340's mouse move runs the new focus's track update first (`0x4946d5`): the blip's plate
@@ -1809,13 +1897,7 @@ mod tests {
             })
             .unwrap();
         let names: Vec<_> = hits.iter().map(|h| h.name.clone()).collect();
-        assert_eq!(
-            names,
-            [
-                HoverName::Known("Bert".into()),
-                HoverName::Known("Anna".into())
-            ]
-        );
+        assert_eq!(names, [HoverName::Guid(3), HoverName::Guid(2)]);
     }
 
     fn poi(importance: u32, flags: u32, x: f32, name: &str) -> AreaPoi {
