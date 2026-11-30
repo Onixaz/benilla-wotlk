@@ -171,20 +171,21 @@ pub(crate) struct MinimapIndoorAt {
 
 /// The update's head (`0x7f5ba0`): `(inside, ran)`. A moved x, y or map re-takes the verdict
 /// (`found`, `0x7f5c0f`-`0x7f5c39`). On a still point the update still runs, holding the verdict,
-/// when a zoom bit or the tile bit is set (`0x7f5bb1`; `SetZoom` sets the zoom bit, `0x7f3b0d`):
-/// `0x7f5c47` jumps past the verdict's writes (`0x7f5d24`, `0x7f5fd9`). Otherwise nothing runs
-/// (`0x7f5c41`).
+/// when a zoom bit or the tile bit is set (`0x7f5bb1`; `SetZoom` sets the zoom bit, `0x7f3b0d`) or
+/// the gossip point `expired` (`0x7f5bec`): `0x7f5c47` jumps past the verdict's writes
+/// (`0x7f5d24`, `0x7f5fd9`). Otherwise nothing runs (`0x7f5c41`).
 fn indoor_verdict(
     held: &mut MinimapIndoorAt,
     at: (f32, f32, u32),
     zoom: u8,
     inside_zoom: u8,
+    expired: bool,
     found: impl FnOnce() -> bool,
 ) -> (bool, bool) {
     let side = |inside: bool| if inside { inside_zoom } else { zoom };
     match held.held {
         Some((last, inside, z)) if last == at => {
-            let flagged = z != side(inside) || held.tiles_pending;
+            let flagged = z != side(inside) || held.tiles_pending || expired;
             // The run's setup clears the zoom bit (`0x7f5f8a`, `0x7f5a54`).
             held.held = Some((at, inside, side(inside)));
             (inside, flagged)
@@ -523,6 +524,7 @@ fn emit_minimap(
         release_poi,
         mut indoor_at,
         subject,
+        real_clock,
     ): (
         Res<crate::death::CorpsePoi>,
         Local<IndoorMemo>,
@@ -542,12 +544,14 @@ fn emit_minimap(
         Res<crate::death::ReleasePoi>,
         ResMut<MinimapIndoorAt>,
         Option<Res<crate::player::ViewSubject>>,
+        // The gossip point's clock (`0x7f5bca`).
+        Res<Time<bevy::time::Real>>,
     ),
     blip_inputs: blips::BlipInputs,
     mut composite: ResMut<composite::MinimapComposite>,
     rig: Option<Res<composite::CompositeRig>>,
     mut quads: ResMut<UiQuads>,
-) -> Option<bool> {
+) -> Option<MinimapUpdate> {
     let (
         quest,
         guids,
@@ -557,7 +561,7 @@ fn emit_minimap(
         tracked,
         self_store,
         (names, go_templates, locks, factions, reputations),
-        poi_marker,
+        mut poi_marker,
         (pois, world_states),
         script,
         (vehicle_units, vehicle_tables, self_seat, mut vehicle_scratch),
@@ -619,10 +623,16 @@ fn emit_minimap(
     });
     let interior = minimap_interior(&player, followed, &instances, &wmos, &world, &asset_server);
     // A held indoor verdict over a building since unloaded draws the terrain.
-    let (player_indoors, ran) =
-        indoor_verdict(&mut indoor_at, (wx, wy, map.0), zoom, inside_zoom, || {
-            interior.is_some()
-        });
+    // The gossip point's expiry heads the update (`0x7f5bb7`-`0x7f5bec`).
+    let expired = poi_marker.expire(real_clock.elapsed_secs_f64());
+    let (player_indoors, ran) = indoor_verdict(
+        &mut indoor_at,
+        (wx, wy, map.0),
+        zoom,
+        inside_zoom,
+        expired,
+        || interior.is_some(),
+    );
     // A run indoors sets the tile bit (`0x7f5f95`); the laid tiles below clear it.
     if ran && player_indoors {
         indoor_at.tiles_pending = false;
@@ -1088,16 +1098,47 @@ fn emit_minimap(
         });
     }
 
-    Some(player_indoors)
+    // The arrival clear, after the landmark list is built, on a run only (`0x7f643e`; a still,
+    // clean point returns at `0x7f5c41` before it).
+    let arrived = ran && poi_marker.arrive(wx, wy);
+    Some(MinimapUpdate {
+        inside: player_indoors,
+        expired,
+        arrived,
+    })
+}
+
+/// What one minimap update did, for the draw's edges in [`draw_minimap`].
+struct MinimapUpdate {
+    /// The indoor flag the update holds.
+    inside: bool,
+    /// The gossip point expired at the update's head (`0x7f5bdc`).
+    expired: bool,
+    /// The update's point reached the gossip point (`0x7f64f3`).
+    arrived: bool,
 }
 
 /// The minimap draw (`0x581e80`): [`emit_minimap`] paints it and finds the indoor flag (`0x5821c5`
 /// runs the update, `0x7f5ba0`), and on the flag's edge `MINIMAP_UPDATE_ZOOM` fires inside the
 /// draw (`0x7f5d53`), with the `World` lent, so its listeners' `GetZoom` reads the new index.
 fn draw_minimap(world: &mut World) {
-    if let Ok(Some(inside)) = world.run_system_cached(emit_minimap) {
-        note_indoor_flag(world, inside);
+    let Ok(Some(update)) = world.run_system_cached(emit_minimap) else {
+        return;
+    };
+    // Each gossip clear refreshes the world map: the expiry ahead of the zoom event (`0x7f5bf6`),
+    // the arrival after it (`0x7f6508`, `0x7f651e`).
+    if update.expired {
+        refresh_world_map_marker(world);
     }
+    note_indoor_flag(world, update.inside);
+    if update.arrived {
+        refresh_world_map_marker(world);
+    }
+}
+
+/// The world map's refresh over its current map (`0x50f490`), which drops the cleared gossip point.
+fn refresh_world_map_marker(world: &mut World) {
+    crate::ui_script::safe_world::lend(world, |s| s.set_world_map_gossip_poi(None));
 }
 
 /// The draw's indoor flag (`0x7f5ba0`): on its edge the flag is written, then
@@ -1519,31 +1560,31 @@ mod tests {
         let mut held = super::MinimapIndoorAt::default();
         let at = (1.0, 2.0, 0);
         assert_eq!(
-            super::indoor_verdict(&mut held, at, 3, 3, || true),
+            super::indoor_verdict(&mut held, at, 3, 3, false, || true),
             (true, true)
         );
         assert_eq!(
-            super::indoor_verdict(&mut held, at, 3, 3, || false),
+            super::indoor_verdict(&mut held, at, 3, 3, false, || false),
             (true, false),
             "held, nothing runs"
         );
         assert_eq!(
-            super::indoor_verdict(&mut held, at, 1, 3, || false),
+            super::indoor_verdict(&mut held, at, 1, 3, false, || false),
             (true, false),
             "the outdoor zoom: nothing runs"
         );
         assert_eq!(
-            super::indoor_verdict(&mut held, at, 1, 4, || false),
+            super::indoor_verdict(&mut held, at, 1, 4, false, || false),
             (true, true),
             "the indoor zoom: the update runs, the verdict holds"
         );
         assert_eq!(
-            super::indoor_verdict(&mut held, at, 1, 4, || false),
+            super::indoor_verdict(&mut held, at, 1, 4, false, || false),
             (true, false),
             "the run cleared the zoom bit"
         );
         assert_eq!(
-            super::indoor_verdict(&mut held, (1.5, 2.0, 0), 1, 4, || false),
+            super::indoor_verdict(&mut held, (1.5, 2.0, 0), 1, 4, false, || false),
             (false, true),
             "a move re-takes it"
         );
@@ -1556,22 +1597,43 @@ mod tests {
         let mut held = super::MinimapIndoorAt::default();
         let at = (1.0, 2.0, 0);
         assert_eq!(
-            super::indoor_verdict(&mut held, at, 3, 3, || true),
+            super::indoor_verdict(&mut held, at, 3, 3, false, || true),
             (true, true)
         );
         held.tiles_pending = true;
         for _ in 0..2 {
             assert_eq!(
-                super::indoor_verdict(&mut held, at, 3, 3, || false),
+                super::indoor_verdict(&mut held, at, 3, 3, false, || false),
                 (true, true),
                 "runs while a tile loads, the verdict held"
             );
         }
         held.tiles_pending = false;
         assert_eq!(
-            super::indoor_verdict(&mut held, at, 3, 3, || false),
+            super::indoor_verdict(&mut held, at, 3, 3, false, || false),
             (true, false),
             "all landed: nothing runs"
+        );
+    }
+
+    /// The gossip point's expiry runs the update on a still point (`0x7f5bec`), so its arrival
+    /// clear can run, holding the verdict.
+    #[test]
+    fn the_gossip_expiry_runs_the_update_on_a_still_point() {
+        let mut held = super::MinimapIndoorAt::default();
+        let at = (1.0, 2.0, 0);
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 3, 3, false, || false),
+            (false, true)
+        );
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 3, 3, true, || true),
+            (false, true),
+            "runs, the verdict held"
+        );
+        assert_eq!(
+            super::indoor_verdict(&mut held, at, 3, 3, false, || true),
+            (false, false)
         );
     }
 

@@ -372,7 +372,8 @@ pub(super) type BlipInputs<'w, 's> = (
         Option<Res<'w, crate::target::Factions>>,
         Res<'w, crate::net::Reputations>,
     ),
-    Res<'w, crate::poi_marker::PoiMarker>,
+    // Mutable: the update expires and clears it (`0x7f5bdc`, `0x7f64f3`).
+    ResMut<'w, crate::poi_marker::PoiMarker>,
     // The landmark rows and the world states that gate them.
     (
         Option<Res<'w, crate::area_poi::AreaPoiRes>>,
