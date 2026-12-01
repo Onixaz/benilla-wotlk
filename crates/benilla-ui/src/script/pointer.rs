@@ -412,6 +412,14 @@ impl UiScript {
                     })
                     .and_then(|_| model.arena.lookup("GameTooltip"));
                 model.mouseover = new_handle;
+                // Re-link any button leaving or entering hover to its state's font object
+                // (`0x96fd00`/`0x96fca0` → `0x96f4a0`).
+                if let Some(h) = old_handle {
+                    button::update_text_state(&mut model, h);
+                }
+                if let Some(h) = new_handle {
+                    button::update_text_state(&mut model, h);
+                }
                 // Crossing a button's boundary changes no button state: the enter/leave notifies
                 // read `[+0x328]` only as a disabled guard, so a press walked off a button stays
                 // pushed until the drag start un-presses a drag-registered one. A disabled Button

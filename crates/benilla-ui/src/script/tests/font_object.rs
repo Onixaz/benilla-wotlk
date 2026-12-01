@@ -1360,3 +1360,119 @@ fn a_fontstring_alpha_is_its_colour_alpha_and_stays_linked() {
     s.resolve();
     assert_eq!(painted(&s, "go").2, Some([0.0, 1.0, 0.0, 0.4]));
 }
+
+/// A font-object edit pushes only the axes that changed (`0x4963f0` → `0x4872f0`), so an
+/// unrelated setter (`SetSpacing`, `SetJustifyH`, `SetShadowOffset`, or a no-op `SetTextColor`)
+/// leaves a linked FontString's `SetAlpha` intact; 3-arg `Font:SetTextColor` resets alpha to 1.0
+/// (`0x4a3c50`).
+#[test]
+fn font_object_unrelated_edits_preserve_linked_fontstring_alpha() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    load(
+        &s,
+        r#"<Ui>
+             <Font name="DirtyFont" font="Fonts\FRIZQT__.TTF">
+               <FontHeight><AbsValue val="12"/></FontHeight>
+               <Color r="1" g="0.82" b="0"/>
+             </Font>
+             <Frame name="DirtyHost">
+               <Size><AbsDimension x="200" y="40"/></Size>
+               <Anchors><Anchor point="CENTER"/></Anchors>
+               <Layers><Layer level="ARTWORK">
+                 <FontString name="$parentLabel" inherits="DirtyFont" text="hello"/>
+               </Layer></Layers>
+             </Frame>
+           </Ui>"#,
+    );
+    s.run("DirtyHostLabel:SetAlpha(0.3)").unwrap();
+    // Unrelated axes and an unchanged colour push must not overwrite the label's alpha.
+    s.run(
+        r#"
+        DirtyFont:SetSpacing(3)
+        DirtyFont:SetJustifyH("LEFT")
+        DirtyFont:SetShadowOffset(1, -1)
+        DirtyFont:SetTextColor(1, 0.82, 0, 1)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "hello").2, Some([1.0, 0.82, 0.0, 0.3]));
+
+    // Changing the font's alpha pushes it; then 3-arg `SetTextColor` defaults alpha back to 1.0.
+    s.run("DirtyFont:SetAlpha(0.6)").unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "hello").2, Some([1.0, 0.82, 0.0, 0.6]));
+    s.run("DirtyFont:SetTextColor(0, 1, 0)").unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "hello").2, Some([0.0, 1.0, 0.0, 1.0]));
+    assert_eq!(s.eval::<f32>("return DirtyFont:GetAlpha()").unwrap(), 1.0);
+}
+
+/// Button state fonts are pushed on state transitions (`0x96f4a0` → `0x485160` → `0x4872f0`), not
+/// overlaid per frame: `SetAlpha` made while hovered or disabled holds until the next state
+/// change, and leaving that state re-links the normal font and replaces the alpha.
+#[test]
+fn button_state_font_pushes_on_transitions_and_keeps_in_state_alpha() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    load(
+        &s,
+        r#"<Ui>
+             <Font name="BtnNorm" font="Fonts\FRIZQT__.TTF">
+               <FontHeight><AbsValue val="12"/></FontHeight>
+               <Color r="1" g="0.82" b="0"/>
+             </Font>
+             <Font name="BtnHigh" font="Fonts\FRIZQT__.TTF">
+               <FontHeight><AbsValue val="12"/></FontHeight>
+               <Color r="1" g="1" b="1"/>
+             </Font>
+             <Font name="BtnDis" font="Fonts\FRIZQT__.TTF">
+               <FontHeight><AbsValue val="12"/></FontHeight>
+               <Color r="0.5" g="0.5" b="0.5"/>
+             </Font>
+             <Button name="StateAlphaBtn" text="click">
+               <Size><AbsDimension x="100" y="24"/></Size>
+               <Anchors><Anchor point="TOPLEFT"/></Anchors>
+               <NormalFont style="btnnorm"/>
+               <HighlightFont style="BtnHigh"/>
+               <DisabledFont style="BtnDis"/>
+             </Button>
+           </Ui>"#,
+    );
+    s.resolve();
+    assert_eq!(painted(&s, "click").2, Some([1.0, 0.82, 0.0, 1.0]));
+
+    // Normal state with case-differing name keeps `SetAlpha`.
+    s.run("StateAlphaBtn:GetFontString():SetAlpha(0.4)")
+        .unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "click").2, Some([1.0, 0.82, 0.0, 0.4]));
+
+    // Entering highlight pushes highlight font's colour + alpha, replacing 0.4; setting alpha while
+    // highlighted holds until highlight ends.
+    s.run("StateAlphaBtn:LockHighlight()").unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "click").2, Some([1.0, 1.0, 1.0, 1.0]));
+    s.run("StateAlphaBtn:GetFontString():SetAlpha(0.35)")
+        .unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "click").2, Some([1.0, 1.0, 1.0, 0.35]));
+
+    // Leaving highlight pushes normal font's colour + alpha (does not resurrect old 0.4).
+    s.run("StateAlphaBtn:UnlockHighlight()").unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "click").2, Some([1.0, 0.82, 0.0, 1.0]));
+
+    // Disabling pushes disabled font; `SetAlpha` while disabled holds; re-enabling pushes normal.
+    s.run("StateAlphaBtn:Disable()").unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "click").2, Some([0.5, 0.5, 0.5, 1.0]));
+    s.run("StateAlphaBtn:GetFontString():SetAlpha(0.25)")
+        .unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "click").2, Some([0.5, 0.5, 0.5, 0.25]));
+    s.run("StateAlphaBtn:Enable()").unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "click").2, Some([1.0, 0.82, 0.0, 1.0]));
+}

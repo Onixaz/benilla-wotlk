@@ -22,10 +22,10 @@ impl Loader<'_> {
         };
         for layer in children_named(layers, "Layer") {
             let level = layer.attr("level").unwrap_or("ARTWORK");
-            for region in &layer.children {
+            for raw_region in &layer.children {
                 // `inherits=` may name a region template, in the frames' one registry; a font
                 // object's name passes on to `apply_fontstring_font`.
-                let region = &self.expand_region(region);
+                let region = &self.expand_region(raw_region);
                 let is_texture = region.tag.eq_ignore_ascii_case("Texture");
                 let is_fontstring = region.tag.eq_ignore_ascii_case("FontString");
                 if !is_texture && !is_fontstring {
@@ -66,6 +66,7 @@ impl Loader<'_> {
                 let anim_base = rname.as_deref().unwrap_or(parent_name);
                 self.load_region_with_handle(
                     region,
+                    Some(raw_region),
                     &region_wrapper,
                     rh,
                     anim_base,
@@ -93,12 +94,21 @@ impl Loader<'_> {
                 return;
             }
         };
-        self.load_region_with_handle(region, region_wrapper, rh, anim_base, parent_name, dbg);
+        self.load_region_with_handle(
+            region,
+            None,
+            region_wrapper,
+            rh,
+            anim_base,
+            parent_name,
+            dbg,
+        );
     }
 
     fn load_region_with_handle(
         &mut self,
         region: &Element,
+        raw: Option<&Element>,
         region_wrapper: &Table,
         rh: crate::widget::RegionHandle,
         anim_base: &str,
@@ -115,16 +125,8 @@ impl Loader<'_> {
             // Before the visual pass, so an explicit `<Color>` beats the font object's.
             self.apply_fontstring_font_handle(region, region_wrapper, rh, dbg);
             self.apply_fontstring_flags_handle(region, rh);
-            // `alpha=` writes the colour's alpha after the font object's colour and before
-            // `<Color>` (`0x4873e0`'s tail); a texture's is read in its own tail (`0x485f40`).
-            if let Some(a) = region
-                .attr("alpha")
-                .and_then(|v| v.trim().parse::<f32>().ok())
-            {
-                crate::script::region::paint::set_region_alpha_direct(&mut self.model(), rh, a);
-            }
         }
-        self.apply_region_visual_handle(region, region_wrapper, rh, is_texture, dbg);
+        self.apply_region_visual_handle(region, raw, region_wrapper, rh, is_texture, dbg);
         crate::script::region::implicit_creation_anchor(&mut self.model(), rh);
     }
 
@@ -207,7 +209,26 @@ impl Loader<'_> {
             if let Some(on) = xml_flag(region, "indented") {
                 self.call(wrapper, "SetIndentedWordWrap", on, dbg);
             }
-            self.apply_region_visual_handle(region, &region_wrapper, rh, false, dbg);
+            // Special `<FontString>` loads through the font XML loader (`0x497070`), which reads
+            // `<Color>` but not `alpha=`.
+            if let Some(text) = region.attr("text") {
+                let text = self.resolve_text(text, dbg);
+                if let Err(e) = crate::script::store_text(self.lua, &region_wrapper, Some(text)) {
+                    self.report
+                        .errors
+                        .push(format!("{dbg}: region SetText: {e}"));
+                }
+            }
+            if let Some(c) = children_named(region, "Color").next().map(color_of) {
+                crate::script::region::paint::set_region_vertex_color_direct(
+                    &mut self.model(),
+                    rh,
+                    c[0],
+                    c[1],
+                    c[2],
+                    c[3],
+                );
+            }
             // The implicit creation anchor, as in `apply_layers`; an EditBox's adopt replaces it.
             crate::script::region::implicit_creation_anchor(&mut self.model(), rh);
             // It is the EditBox's text region by slot, never found by a search, which could take a
@@ -325,27 +346,6 @@ impl Loader<'_> {
         }
     }
 
-    /// The wrap of a texture slot the XML builds fresh (`0x815f40`), a button state, slider thumb
-    /// or colour-select texture: its own wrap stands whenever its file loaded.
-    pub(super) fn apply_slot_texture_wrap(&mut self, el: &Element, region: &Table, dbg: &str) {
-        self.apply_texture_non_blocking(el, region, dbg);
-        if let Ok(rh) = crate::script::region::region_handle_of(self.lua, region) {
-            self.apply_texture_tint_and_alpha(el, rh);
-        }
-        let Some(file) = el.attr("file") else {
-            return;
-        };
-        if crate::script::region::texture_path_of(self.lua, region).as_deref() != Some(file) {
-            return;
-        }
-        let wrap = xml_texture_wrap(el);
-        if let Err(e) = crate::script::region::set_texture_wrap(self.lua, region, wrap) {
-            self.report
-                .errors
-                .push(format!("{dbg}: region texture wrap: {e}"));
-        }
-    }
-
     /// A texture element's load tail (`0x485f40`): a non-zero `<Color>` beside a `file=` that
     /// loaded is `SetVertexColor`, a tint on the art; then `alpha=` writes that colour's alpha.
     pub(super) fn apply_texture_tint_and_alpha(
@@ -353,7 +353,7 @@ impl Loader<'_> {
         el: &Element,
         rh: crate::widget::RegionHandle,
     ) {
-        if let Some(file) = el.attr("file") {
+        if let Some(file) = el.attr("file").filter(|f| !f.is_empty()) {
             let loaded = self
                 .model()
                 .region_data
@@ -380,7 +380,96 @@ impl Loader<'_> {
         }
     }
 
-    fn apply_fontstring_flags_handle(&mut self, el: &Element, rh: crate::widget::RegionHandle) {
+    /// A texture element's visual load (`0x485f40`), shared by `<Layers>` and every slot texture
+    /// built through `0x815f40` (button state, check, status-bar, slider thumb, colour-select).
+    pub(super) fn apply_xml_texture_visuals(
+        &mut self,
+        region: &Element,
+        rh: crate::widget::RegionHandle,
+        tex_name: Option<&str>,
+    ) {
+        let color = children_named(region, "Color").next().map(color_of);
+        if let Some(on) = xml_flag(region, "nonBlocking") {
+            crate::script::region::paint::set_texture_non_blocking_direct(
+                &mut self.model(),
+                rh,
+                on,
+            );
+        }
+        // `horizTile`/`vertTile`, present and non-empty, set their tile bit to the value read
+        // as a boolean (`0x485f40`), before the file, which they also wrap.
+        if let Some(on) = xml_flag(region, "horizTile") {
+            crate::script::region::paint::set_texture_horiz_tile_direct(&mut self.model(), rh, on);
+        }
+        if let Some(on) = xml_flag(region, "vertTile") {
+            crate::script::region::paint::set_texture_vert_tile_direct(&mut self.model(), rh, on);
+        }
+        // Only a non-empty `file=` enters the file set (`0x485f40`); an empty `file=""` is skipped
+        // so a `<Color>` fill survives.
+        if let Some(file) = region.attr("file").filter(|f| !f.is_empty()) {
+            let wrap = xml_texture_wrap(region);
+            if !crate::script::region::paint::set_texture_file_direct(self.lua, rh, file, wrap) {
+                // A file that fails to load warns and paints the opaque green (`0x485f40`).
+                let name = tex_name
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let model = self.model();
+                        model
+                            .region_to_id
+                            .get(&rh)
+                            .and_then(|id| model.region_name_by_id.get(id).cloned())
+                    })
+                    .unwrap_or_else(|| "<unnamed>".to_string());
+                self.report.warnings.push(format!(
+                    "Texture {name}: Unable to load texture file {file}"
+                ));
+                crate::script::region::paint::set_texture_color_direct(
+                    &mut self.model(),
+                    rh,
+                    [0.0, 1.0, 0.0, 1.0],
+                );
+            }
+        } else if let Some(c) = color {
+            // No file: a solid fill, an 8×8 texture in the reference, so its alpha multiplies
+            // with `SetVertexColor` rather than being replaced by it.
+            crate::script::region::paint::set_texture_color_direct(&mut self.model(), rh, c);
+        }
+        // `<Gradient>` writes the vertex colours (`+0xb8`), so it tints the art. MinColor is the
+        // first stop and MaxColor the second; the reference's stop-to-vertex order is untraced.
+        if let Some(g) = children_named(region, "Gradient").next() {
+            let stop = |tag: &str| children_named(g, tag).next().map(color_of);
+            // A gradient missing a stop is skipped: an absent stop is not a black one.
+            if let (Some(min), Some(max)) = (stop("MinColor"), stop("MaxColor")) {
+                let vertical = g
+                    .attr("orientation")
+                    .is_some_and(|o| o.eq_ignore_ascii_case("VERTICAL"));
+                crate::script::region::paint::set_region_gradient_direct(
+                    &mut self.model(),
+                    rh,
+                    vertical,
+                    min,
+                    max,
+                );
+            }
+        }
+        if let Some(tc) = tex_coords_of(region) {
+            crate::script::region::paint::set_tex_coords_rect_direct(
+                &mut self.model(),
+                rh,
+                [tc.0, tc.1, tc.2, tc.3],
+            );
+        }
+        if let Some(mode) = region.attr("alphaMode") {
+            crate::script::region::paint::set_blend_mode_direct(&mut self.model(), rh, mode);
+        }
+        self.apply_texture_tint_and_alpha(region, rh);
+    }
+
+    pub(super) fn apply_fontstring_flags_handle(
+        &mut self,
+        el: &Element,
+        rh: crate::widget::RegionHandle,
+    ) {
         let non_space = xml_flag(el, "nonspacewrap");
         let word = xml_flag(el, "wordwrap");
         let indented = xml_flag(el, "indented");
@@ -399,110 +488,41 @@ impl Loader<'_> {
         }
     }
 
-    /// A texture element's `nonBlocking` (`0x485f40`), present and non-empty, through its setter.
-    pub(super) fn apply_texture_non_blocking(&mut self, el: &Element, wrapper: &Table, dbg: &str) {
-        if let Some(on) = xml_flag(el, "nonBlocking") {
-            match crate::script::region::region_handle_of(self.lua, wrapper) {
-                Ok(rh) => crate::script::region::paint::set_texture_non_blocking_direct(
-                    &mut self.model(),
-                    rh,
-                    on,
-                ),
-                Err(e) => self.report_error(format!("{dbg}: region SetNonBlocking: {e}"), &e),
-            }
-        }
-    }
-
-    fn apply_region_visual_handle(
+    /// A FontString's `alpha=` and `<Color>` (`0x4873e0`): on the same element, `alpha=` runs
+    /// before `<Color>` so `<Color>` wins; when `<Color>` came from an inherited template and
+    /// `alpha=` is on the child (`raw`), the template's `<Color>` ran during the recursive load so
+    /// the child's `alpha=` updates its alpha while keeping its RGB.
+    pub(super) fn apply_fontstring_color_and_alpha(
         &mut self,
         region: &Element,
-        region_wrapper: &Table,
+        raw: Option<&Element>,
         rh: crate::widget::RegionHandle,
-        is_texture: bool,
-        dbg: &str,
     ) {
+        let alpha = region
+            .attr("alpha")
+            .and_then(|v| v.trim().parse::<f32>().ok());
         let color = children_named(region, "Color").next().map(color_of);
-        if is_texture {
-            if let Some(on) = xml_flag(region, "nonBlocking") {
-                crate::script::region::paint::set_texture_non_blocking_direct(
+        let child_alpha_over_template_color = raw.is_some_and(|r| {
+            r.attr("alpha").is_some_and(|v| !v.is_empty())
+                && children_named(r, "Color").next().is_none()
+        });
+        if child_alpha_over_template_color {
+            if let Some(c) = color {
+                crate::script::region::paint::set_region_vertex_color_direct(
                     &mut self.model(),
                     rh,
-                    on,
+                    c[0],
+                    c[1],
+                    c[2],
+                    c[3],
                 );
             }
-            // `horizTile`/`vertTile`, present and non-empty, set their tile bit to the value read
-            // as a boolean (`0x485f40`), before the file, which they also wrap.
-            if let Some(on) = xml_flag(region, "horizTile") {
-                crate::script::region::paint::set_texture_horiz_tile_direct(
-                    &mut self.model(),
-                    rh,
-                    on,
-                );
+            if let Some(a) = alpha {
+                crate::script::region::paint::set_region_alpha_direct(&mut self.model(), rh, a);
             }
-            if let Some(on) = xml_flag(region, "vertTile") {
-                crate::script::region::paint::set_texture_vert_tile_direct(
-                    &mut self.model(),
-                    rh,
-                    on,
-                );
-            }
-            if let Some(file) = region.attr("file") {
-                let wrap = xml_texture_wrap(region);
-                if !crate::script::region::paint::set_texture_file_direct(self.lua, rh, file, wrap)
-                {
-                    // A file that fails to load warns and paints the opaque green (`0x485f40`).
-                    self.report
-                        .warnings
-                        .push(format!("{dbg}: Unable to load texture file {file}"));
-                    crate::script::region::paint::set_texture_color_direct(
-                        &mut self.model(),
-                        rh,
-                        [0.0, 1.0, 0.0, 1.0],
-                    );
-                }
-            } else if let Some(c) = color {
-                // No file: a solid fill, an 8×8 texture in the reference, so its alpha multiplies
-                // with `SetVertexColor` rather than being replaced by it.
-                crate::script::region::paint::set_texture_color_direct(&mut self.model(), rh, c);
-            }
-            // `<Gradient>` writes the vertex colours (`+0xb8`), so it tints the art. MinColor is the first stop and MaxColor the
-            // second; the reference's stop-to-vertex order is untraced.
-            if let Some(g) = children_named(region, "Gradient").next() {
-                let stop = |tag: &str| children_named(g, tag).next().map(color_of);
-                // A gradient missing a stop is skipped: an absent stop is not a black one.
-                if let (Some(min), Some(max)) = (stop("MinColor"), stop("MaxColor")) {
-                    let vertical = g
-                        .attr("orientation")
-                        .is_some_and(|o| o.eq_ignore_ascii_case("VERTICAL"));
-                    crate::script::region::paint::set_region_gradient_direct(
-                        &mut self.model(),
-                        rh,
-                        vertical,
-                        min,
-                        max,
-                    );
-                }
-            }
-            if let Some(tc) = tex_coords_of(region) {
-                crate::script::region::paint::set_tex_coords_rect_direct(
-                    &mut self.model(),
-                    rh,
-                    [tc.0, tc.1, tc.2, tc.3],
-                );
-            }
-            if let Some(mode) = region.attr("alphaMode") {
-                crate::script::region::paint::set_blend_mode_direct(&mut self.model(), rh, mode);
-            }
-            self.apply_texture_tint_and_alpha(region, rh);
         } else {
-            if let Some(text) = region.attr("text") {
-                // A global-string key, not a literal.
-                let text = self.resolve_text(text, dbg);
-                if let Err(e) = crate::script::store_text(self.lua, region_wrapper, Some(text)) {
-                    self.report
-                        .errors
-                        .push(format!("{dbg}: region SetText: {e}"));
-                }
+            if let Some(a) = alpha {
+                crate::script::region::paint::set_region_alpha_direct(&mut self.model(), rh, a);
             }
             if let Some(c) = color {
                 crate::script::region::paint::set_region_vertex_color_direct(
@@ -514,6 +534,31 @@ impl Loader<'_> {
                     c[3],
                 );
             }
+        }
+    }
+
+    fn apply_region_visual_handle(
+        &mut self,
+        region: &Element,
+        raw: Option<&Element>,
+        region_wrapper: &Table,
+        rh: crate::widget::RegionHandle,
+        is_texture: bool,
+        dbg: &str,
+    ) {
+        if is_texture {
+            self.apply_xml_texture_visuals(region, rh, None);
+        } else {
+            if let Some(text) = region.attr("text") {
+                // A global-string key, not a literal.
+                let text = self.resolve_text(text, dbg);
+                if let Err(e) = crate::script::store_text(self.lua, region_wrapper, Some(text)) {
+                    self.report
+                        .errors
+                        .push(format!("{dbg}: region SetText: {e}"));
+                }
+            }
+            self.apply_fontstring_color_and_alpha(region, raw, rh);
         }
     }
 

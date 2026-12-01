@@ -101,91 +101,150 @@ fn resolve_required(verb: &str, v: &Value) -> mlua::Result<String> {
 
 // ── The live link: a font object to the regions that inherit it ──────────────────────────────
 
-/// Copy a font object's paint onto one region, skipping each property the region set itself
-/// ([`RegionData::font_explicit`]) and each the font does not hold: the reference gates every merge
-/// on the source's held-value bits (`+0x38`), so an empty `CreateFont` font changes nothing.
-///
-/// The outline is always copied, as [`Outline`] has no unset state; only an empty `CreateFont` font
-/// on an outlined FontString differs from the reference, clearing the outline.
+/// Per-axis dirty bits matching `0x4872f0` / `0x4963f0`: a font-object edit only pushes the axes
+/// that changed, so an unrelated setter (e.g. `SetSpacing`) leaves a linked FontString's
+/// `SetAlpha` untouched.
+const UPDATE_FONT: u8 = 0x01;
+const UPDATE_STYLE: u8 = 0x02;
+const UPDATE_COLOR: u8 = 0x04;
+const UPDATE_SHADOW: u8 = 0x08;
+const UPDATE_SPACING: u8 = 0x10;
+const UPDATE_ALL: u8 = 0x1f;
+
+/// Copy all held axes of a font object onto one region (`0x485160` initial link).
 pub(crate) fn repaint(d: &mut RegionData, fo: &FontObject) {
+    repaint_axes(d, fo, UPDATE_ALL);
+}
+
+/// Copy a font object's changed axes (`mask`) onto one region, skipping each property the region
+/// set itself ([`RegionData::font_explicit`]) and each the font does not hold (`0x4872f0`).
+///
+/// The outline is always copied with `UPDATE_FONT`, as [`Outline`] has no unset state; only an
+/// empty `CreateFont` font on an outlined FontString differs from the reference, clearing the
+/// outline.
+fn repaint_axes(d: &mut RegionData, fo: &FontObject, mask: u8) {
     let ex = d.font_explicit;
-    if !ex.face {
-        if let Some(f) = &fo.font {
-            d.font_path = Some(f.clone());
+    if mask & UPDATE_FONT != 0 {
+        if !ex.face {
+            if let Some(f) = &fo.font {
+                d.font_path = Some(f.clone());
+            }
+        }
+        if !ex.height {
+            if let Some(h) = fo.height {
+                d.font_height = Some(h);
+            }
+        }
+        if !ex.outline {
+            d.outline = fo.outline;
         }
     }
-    if !ex.height {
-        if let Some(h) = fo.height {
-            d.font_height = Some(h);
-        }
-    }
-    if !ex.outline {
-        d.outline = fo.outline;
-    }
-    if !ex.shadow {
+    if mask & UPDATE_SHADOW != 0 && !ex.shadow {
         if let Some(s) = fo.shadow {
             d.font_shadow = Some(s);
         }
     }
-    if !ex.color {
+    if mask & UPDATE_COLOR != 0 && !ex.color {
         if let Some(c) = fo.color {
             d.vertex_color = Some(c);
         }
     }
-    if !ex.justify_h {
-        if let Some(j) = fo.justify_h {
-            d.justify.set_h(j);
+    if mask & UPDATE_STYLE != 0 {
+        if !ex.justify_h {
+            if let Some(j) = fo.justify_h {
+                d.justify.set_h(j);
+            }
+        }
+        if !ex.justify_v {
+            if let Some(j) = fo.justify_v {
+                d.justify.set_v(j);
+            }
         }
     }
-    if !ex.justify_v {
-        if let Some(j) = fo.justify_v {
-            d.justify.set_v(j);
-        }
-    }
-    if !ex.spacing {
+    if mask & UPDATE_SPACING != 0 && !ex.spacing {
         if let Some(sp) = fo.spacing {
             d.font_spacing = sp;
         }
     }
 }
 
-/// Repaint every region that inherits `name`, as the reference's live parent link does. Linear in
-/// regions: font-object setters are addon configuration, never per frame. Button state fonts are
-/// stored by name and re-resolved at every `extract`, so they need no push.
-pub(crate) fn propagate(model: &mut Model, name: &str) {
+/// Which axes changed between `before` and `after`, matching the dirty flags checked in `0x4872f0`
+/// and cleared at the end of `0x4963f0`.
+fn diff_axes(before: &FontObject, after: &FontObject) -> u8 {
+    let mut mask = 0u8;
+    if before.font != after.font || before.height != after.height || before.outline != after.outline
+    {
+        mask |= UPDATE_FONT;
+    }
+    if before.justify_h != after.justify_h
+        || before.justify_v != after.justify_v
+        || before.indented_word_wrap != after.indented_word_wrap
+    {
+        mask |= UPDATE_STYLE;
+    }
+    if before.color != after.color {
+        mask |= UPDATE_COLOR;
+    }
+    if before.shadow != after.shadow {
+        mask |= UPDATE_SHADOW;
+    }
+    if before.spacing != after.spacing {
+        mask |= UPDATE_SPACING;
+    }
+    mask
+}
+
+/// Repaint the changed axes (`mask`) on every region that inherits `name` (`0x4963f0` →
+/// `0x4872f0`). Linear in regions: font-object setters are addon configuration, never per frame.
+pub(crate) fn propagate_axes(model: &mut Model, name: &str, mask: u8) {
+    if mask == 0 {
+        return;
+    }
     let Some(fo) = model.font_object(name).cloned() else {
         return;
     };
     for d in model.region_data.values_mut() {
-        if d.font_object.as_deref() == Some(name) {
-            repaint(d, &fo);
+        if d.font_object
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        {
+            repaint_axes(d, &fo, mask);
         }
     }
     // A fan-out cannot name its regions without a second pass, so every region is re-measured.
     model.touch_measure_all();
 }
 
-/// Run `f` on the named font object's record, then [`propagate`]: every setter's one write path.
+/// Run `f` on the named font object's record, then propagate only the changed axes (`0x4963f0`).
 fn edit<R>(lua: &Lua, this: &Table, f: impl FnOnce(&mut FontObject) -> R) -> mlua::Result<R> {
     let name = name_of(this)?;
     let mut model = crate::script::model_mut_of(lua);
-    let out = f(model
+    let fo = model
         .font_objects_by_lower
         .entry(name.to_ascii_lowercase())
-        .or_default());
-    propagate(&mut model, &name);
+        .or_default();
+    let before = fo.clone();
+    let out = f(fo);
+    let mask = diff_axes(&before, fo);
+    propagate_axes(&mut model, &name, mask);
     Ok(out)
 }
 
-/// Writes `color` into the named font object and repaints its users, as the button's XML colours
-/// do (`0x96f8d0`).
+/// Writes `color` into the named font object and repaints its users' colour axis, as the button's
+/// XML colours do (`0x96f8d0`).
 pub(crate) fn set_object_color(model: &mut Model, name: &str, color: [f32; 4]) {
-    if let Some(fo) = model
+    let changed = if let Some(fo) = model
         .font_objects_by_lower
         .get_mut(&name.to_ascii_lowercase())
     {
+        let changed = fo.color != Some(color);
         fo.color = Some(color);
-        propagate(model, name);
+        changed
+    } else {
+        false
+    };
+    if changed {
+        propagate_axes(model, name, UPDATE_COLOR);
     }
 }
 
@@ -363,8 +422,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     super::object::as_f32(&b),
                 );
                 edit(lua, &this, |fo| {
-                    let keep = fo.color.map_or(1.0, |c| c[3]);
-                    fo.color = Some([r, g, b, a.unwrap_or(keep)]);
+                    // Missing alpha defaults to 1.0 (`0x4a3c50`), not the previous alpha.
+                    fo.color = Some([r, g, b, a.unwrap_or(1.0)]);
                 })
             },
         )?,

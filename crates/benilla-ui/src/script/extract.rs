@@ -7,9 +7,7 @@ use crate::widget::{FrameHandle, HandleMap, HandleSet};
 
 use super::clip::{effective_clip, scroll_clip_sources};
 use super::model::ExtractIndex;
-use super::{
-    backdrop, colorselect, slider, ExtractedQuad, FontObject, QuadContent, TexCoords, UiScript,
-};
+use super::{backdrop, colorselect, slider, ExtractedQuad, QuadContent, TexCoords, UiScript};
 
 impl UiScript {
     /// Every live draw target, visible or not: each frame's slot then its regions, in arena order.
@@ -278,10 +276,8 @@ fn extract_one(
                     });
                 }
             }
-            // A Button's non-current state textures emit no quad, and its ButtonText takes
-            // the current state's font object (disabled > highlighted > normal).
-            let mut state_font: Option<&FontObject> = None;
-            let mut state_font_name: Option<&str> = None;
+            // A Button's non-current state textures emit no quad, and its ButtonText carries the
+            // state font pushed on each transition (`0x96f4a0`) plus the pushed offset while held.
             let mut pushed_offset: Option<[f32; 2]> = None;
             if let Some(crate::widget::KindState::Button(bs)) = owner_frame.map(|f| &f.kind_state) {
                 let hovered = owner.is_some() && model.mouseover == owner;
@@ -291,21 +287,6 @@ fn extract_one(
                     return;
                 }
                 if bs.text == Some(rh) {
-                    // The label is linked to one shared font object (the button's text-state
-                    // update, `0x96f4a0`): the disabled slot, else the highlight one while the
-                    // highlight layer is on, which a locked highlight also turns on, else the
-                    // normal one. An empty slot unlinks and keeps the last paint
-                    // (`SetFontObject 0x485160`), modelled as staying on normal.
-                    let highlighted = hovered || bs.locked_highlight;
-                    let name = if !bs.enabled() && bs.disabled_font.is_some() {
-                        bs.disabled_font.as_ref()
-                    } else if bs.enabled() && highlighted && bs.highlight_font.is_some() {
-                        bs.highlight_font.as_ref()
-                    } else {
-                        bs.normal_font.as_ref()
-                    };
-                    state_font = name.and_then(|n| model.font_object(n));
-                    state_font_name = name.map(String::as_str);
                     // The pushed label's justification offset (`0x96f4a0`).
                     pushed_offset = (bs.button_state() == crate::widget::ButtonVisualState::Pushed)
                         .then_some(bs.pushed_text_offset);
@@ -343,7 +324,7 @@ fn extract_one(
                     target,
                     z: zkey.raw(),
                     rect,
-                    alpha: owner_frame.map_or(1.0, |f| f.effective_alpha) * d.alpha.unwrap_or(1.0),
+                    alpha: owner_frame.map_or(1.0, |f| f.effective_alpha),
                     content: QuadContent::Backdrop {
                         path: path.clone(),
                         color: d.vertex_color.unwrap_or([1.0, 1.0, 1.0, 1.0]),
@@ -356,44 +337,9 @@ fn extract_one(
                 return;
             }
             let mut data = data_ref.cloned().unwrap_or_default();
-            // One hop: the region's alpha times its owner's `effective_alpha`, which `SetAlpha`
-            // already carries down the tree.
-            let alpha =
-                owner_frame.map(|f| f.effective_alpha).unwrap_or(1.0) * data.alpha.unwrap_or(1.0);
-            if let Some(fo) = state_font {
-                // The font object's paint, behind the severance mask (`font_explicit`) on
-                // every axis as in `font::repaint`: an axis the label set itself stays.
-                if !data.font_explicit.face {
-                    data.font_path = fo.font.clone().or(data.font_path);
-                }
-                if !data.font_explicit.height {
-                    data.font_height = fo.height.or(data.font_height);
-                }
-                if !data.font_explicit.shadow {
-                    data.font_shadow = fo.shadow.or(data.font_shadow);
-                }
-                if !data.font_explicit.outline {
-                    data.outline = fo.outline;
-                }
-                // The mask, not `vertex_color.is_none()`. The linked object's colour is already
-                // the label's, pushed at the link and at each change (`0x4872f0`), and `SetAlpha`
-                // may have rewritten its alpha since (`0x48d030`): only another state's is overlaid.
-                if !data.font_explicit.color && state_font_name != data.font_object.as_deref() {
-                    data.vertex_color = fo.color.or(data.vertex_color);
-                }
-                // The object's `justifyH`; a hover or disable swaps it here, as the
-                // client re-links the label (`0x96f4a0`).
-                if !data.font_explicit.justify_h {
-                    if let Some(j) = fo.justify_h {
-                        data.justify.set_h(j);
-                    }
-                }
-                if !data.font_explicit.justify_v {
-                    if let Some(j) = fo.justify_v {
-                        data.justify.set_v(j);
-                    }
-                }
-            }
+            // Owner's effective alpha; a Texture or FontString keeps its own alpha in
+            // `vertex_color[3]` (`0x48c3e0`, `0x48d030`).
+            let alpha = owner_frame.map(|f| f.effective_alpha).unwrap_or(1.0);
             // A region draws at its resolved rect only: drawable regions carry anchors (authored,
             // or `region::implicit_creation_anchor`) and a failed resolve latches unresolvable, so
             // an unanchored Lua region draws nowhere, as in the reference. The bar fill and thumbs
