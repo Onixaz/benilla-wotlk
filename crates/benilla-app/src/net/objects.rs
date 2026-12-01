@@ -2342,7 +2342,7 @@ fn possess_lookup(sc: &mut Scene, guid: u64) {
     );
 }
 
-/// Our far-sight watch: a subject held as an object engages the view (`0x6e502f`) and looks the possess spell up (`0x6e5034`); any other releases it (`0x6e503b`) and clears the spell (`0x6e5042`).
+/// Our far-sight watch's possess half: a subject held as an object looks the spell up (`0x6e5034`), any other clears it (`0x6e5042`).
 fn farsight_possess(sc: &mut Scene, guid: u64) {
     let subject = sc
         .index
@@ -2350,26 +2350,10 @@ fn farsight_possess(sc: &mut Scene, guid: u64) {
         .get(&guid)
         .and_then(|&e| sc.stores.get(e).ok())
         .and_then(|s| s.0.player_farsight());
-    let held = subject.is_some_and(|g| sc.index.0.contains_key(&g));
-    sc.ui.world(move |world| far_sight_toggle(world, held));
-    if held {
+    if subject.is_some_and(|g| sc.index.0.contains_key(&g)) {
         possess_lookup(sc, guid);
     } else {
         crate::ui_pet::possess::set_possess_spell(&mut sc.possess.0, 0, &mut sc.ui);
-    }
-}
-
-/// Our far sight's engaged bit (`[player+0x1858] & 1`), set as a held subject engages it (`0x6e29b5`), cleared at its release (`0x6e2a65`) and with our player's object.
-#[derive(Resource, Default)]
-pub(crate) struct FarSightEngaged(pub(crate) bool);
-
-/// The far-sight toggle's targeting half: an engage sets the bit (`0x6e29b5`); a release of an engaged view stops the targeting cursor (`0x6e2b03` -> `0x6e290a` / `0x6e2aab` -> `0x809a60`).
-fn far_sight_toggle(world: &mut World, held: bool) {
-    let mut engaged = world.get_resource_or_init::<FarSightEngaged>();
-    if held {
-        engaged.0 = true;
-    } else if std::mem::take(&mut engaged.0) {
-        crate::spell::targeting::queue_targeting_stop(world);
     }
 }
 

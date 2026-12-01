@@ -96,8 +96,6 @@ pub(crate) fn destroy_active_player(world: &mut World) {
     crate::ui_script::run_leave_world_sweep(world);
     // The unit's destructor idles an armed follow silently (`0x734c06`): no `AUTOFOLLOW_END`.
     crate::ui_follow::clear_at_destroy(world);
-    // The far-sight bit dies with our object (`0x6e6b97` builds the next one clear).
-    world.remove_resource::<crate::net::FarSightEngaged>();
 }
 
 /// The feed's change-tracking memory: what we last told the VM.

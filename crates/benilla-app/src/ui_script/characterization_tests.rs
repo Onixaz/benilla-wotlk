@@ -8293,66 +8293,6 @@ fn a_new_world_stops_the_targeting_cursor_ahead_of_its_teardown() {
         .active());
 }
 
-/// The far-sight watch stops the targeting cursor at the release of an engaged view (`0x6e503b` -> `0x6e2b03` -> `0x6e2aab` -> `0x809a60`), ahead of the focus event (`0x6e5056`); an engage (`0x6e502f`) and a release of a view never engaged (`0x6e2b0a`) leave it up.
-#[test]
-fn a_far_sight_release_stops_the_targeting_cursor() {
-    use benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
-    const VICTIM: u64 = 0xF130_0000_0000_0077;
-    const UNHELD: u64 = 0xF130_0000_0000_0099;
-    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
-        return;
-    };
-    let victim = SessionEvent::ObjectCreate {
-        guid: VICTIM,
-        kind: EntityKind::Unit,
-        display_id: None,
-        position: [-8949.0, -132.0, 83.5],
-        orientation: 0.0,
-        scale: 1.0,
-        speeds: None,
-        mover: None,
-        transport_progress: None,
-        transport: None,
-        spline: None,
-        vehicle: None,
-        attack_target: None,
-        spawned: false,
-        fields: ObjectFields::from_pairs(&[(2, 0x9), (FIELD_UNIT_HEALTH, 50)])
-            .into_created(ObjectType::Unit),
-    };
-    let farsight = |g: u64| {
-        self_values(&[
-            (FIELD_PLAYER_FARSIGHT, g as u32),
-            (FIELD_PLAYER_FARSIGHT + 1, (g >> 32) as u32),
-        ])
-    };
-    let events = &[
-        "UNIT_SPELLCAST_FAILED_QUIET",
-        "CURRENT_SPELL_CAST_CHANGED",
-        "PLAYER_FARSIGHT_FOCUS_CHANGED",
-    ];
-    rig.packets(vec![victim], 2);
-    raise_cursor(&mut rig);
-    for (subject, what) in [(UNHELD, "a view never engaged"), (VICTIM, "an engage")] {
-        let kept = rig.packets(vec![farsight(subject)], 3);
-        assert_eq!(
-            pin(&kept, events, &["targeting"]),
-            ["PLAYER_FARSIGHT_FOCUS_CHANGED | targeting=1"],
-            "{what} keeps the cursor"
-        );
-    }
-    let released = rig.packets(vec![farsight(0)], 3);
-    assert_eq!(
-        pin(&released, events, &["targeting"]),
-        [
-            "UNIT_SPELLCAST_FAILED_QUIET player Fireball Rank 1 4 | targeting=1",
-            "CURRENT_SPELL_CAST_CHANGED | targeting=nil",
-            "PLAYER_FARSIGHT_FOCUS_CHANGED | targeting=nil",
-        ],
-        "the release stops it"
-    );
-}
-
 /// Pushback keeps the cast's length (`0x726246`, `0x72624c`); a channel update keeps its length (`0x726287`), a zero one ends it (`0x801ead`).
 #[test]
 fn pushback_and_channel_updates_keep_their_lengths_inside_their_events() {

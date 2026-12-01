@@ -254,16 +254,6 @@ fn auto_equip_held(model: &mut crate::script::ModelGuard<'_>, suppress: bool) ->
 /// mode a worn item is repaired, locked or not.
 pub(super) fn use_inventory_item(model: &mut crate::script::ModelGuard<'_>, id: u32) {
     super::clear_cursor(model);
-    // An item-targeting cursor takes the worn item as its target, never using it (`0x5e8ac9` -> `0x5e8ade`); an empty slot does nothing (`0x5e8aac`).
-    if crate::script::spellbook::targeting().wants_item {
-        if model
-            .inv_slot("player", id as usize)
-            .is_some_and(|s| s.item_id != 0)
-        {
-            model.item_picks.push((EQUIPMENT_BAG, id));
-        }
-        return;
-    }
     if !crate::script::merchant::repair_mode(model) {
         model
             .script_calls
@@ -1007,24 +997,6 @@ mod tests {
             s.run("PickupContainerItem(0, 1)").unwrap();
             assert!(s.take_item_picks().is_empty());
             assert!(s.cursor_item().is_some_and(|i| (i.bag, i.slot) == (0, 1)));
-        });
-    }
-
-    /// `UseInventoryItem` under an item-targeting cursor takes the worn item as the cursor's target and never uses it (`0x5e8ac9` -> `0x5e8ade`), an empty slot doing nothing (`0x5e8aac`); under any other cursor the use goes on to the app, which stops that cursor first (`0x5e8ac4`).
-    #[test]
-    fn use_inventory_item_binds_an_item_cursor_to_the_worn_item() {
-        crate::script::live::lending(&mut crate::script::live::TestView::default(), || {
-            let mut s = UiScript::new().unwrap();
-            s.set_inventory_slots(doll_slots());
-            s.set_item_pick_armed(true);
-            s.run("UseInventoryItem(1) UseInventoryItem(2)").unwrap();
-            assert_eq!(s.take_item_picks(), vec![(EQUIPMENT_BAG, 1)]);
-            assert!(s.take_inventory_uses().is_empty(), "nothing is used");
-            s.set_item_pick_armed(false);
-            s.set_spell_targeting(true);
-            s.run("UseInventoryItem(1)").unwrap();
-            assert!(s.take_item_picks().is_empty());
-            assert_eq!(s.take_inventory_uses(), vec![1]);
         });
     }
 
