@@ -17025,3 +17025,42 @@ fn the_leave_parts_ahead_of_the_barber_read_the_shop_open() {
         "{order}"
     );
 }
+
+/// The world entry fires `PLAYER_ENTERING_BATTLEGROUND` (`0x528408`), then reads our health (`0x528410`) and, dead, sends the automatic release request (`0x52841f` -> `0x6d2950`): a packet the event's listener sends goes out first.
+#[test]
+fn a_dead_battleground_entry_sends_the_release_after_the_events_listeners() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('PLAYER_ENTERING_BATTLEGROUND') \
+             f:SetScript('OnEvent', function() RequestTimePlayed() end)",
+        )
+    })
+    .expect("a VM")
+    .expect("the listener loads");
+    rig.packets(
+        vec![SessionEvent::Worldport {
+            map_id: 489,
+            position: [1000.0, 1000.0, 300.0],
+            orientation: 0.0,
+            needs_ack: true,
+        }],
+        3,
+    );
+    rx.try_iter().for_each(drop);
+    rig.packets(
+        vec![self_create(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_HEALTH, 0)])],
+        4,
+    );
+    let sent: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::PlayedTime { show: true } => Some("played"),
+            crate::net::ClientCommand::RepopRequest { automatic: true } => Some("repop"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["played", "repop"]);
+}
