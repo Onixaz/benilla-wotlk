@@ -14,6 +14,7 @@ use crate::transport::TransportRider;
 
 use benilla_formats::VehicleSeatRec;
 
+use super::transit::skips_motion;
 use super::{Vehicle, VehicleTables};
 
 /// Seated (passenger state 3).
@@ -223,6 +224,7 @@ pub(super) fn track_passengers(
     mut stop: ResMut<super::SeatStop>,
     time: Res<Time<Real>>,
     mut wait: VehicleWaits,
+    positions: Query<&GlobalTransform>,
 ) {
     let now = time.elapsed_secs_f64();
     // A seat's stop lasts 2 s at most (`0x74af70`).
@@ -356,6 +358,23 @@ pub(super) fn track_passengers(
                 let state = allowed.then(|| exit_state(seat, voluntary)).flatten()?;
                 Some(Passenger { state, ..h })
             }),
+        };
+        // `0x74ad70`: an animated change whose end lies too far goes straight to its last state.
+        let far = |p: &Passenger| {
+            let at = |g: Option<Entity>| {
+                g.and_then(|e| positions.get(e).ok())
+                    .map(|t| t.translation())
+            };
+            at(Some(e))
+                .zip(at(index.0.get(&p.vehicle).copied()))
+                .is_some_and(|(from, to)| skips_motion(from, to))
+        };
+        let next = match next {
+            Some(p) if matches!(p.state, 1 | 2) && far(&p) => {
+                Some(Passenger { state: SEATED, ..p })
+            }
+            Some(p) if matches!(p.state, 4 | 5) && far(&p) => None,
+            other => other,
         };
         let to = next.map_or(0, |p| p.state);
         let seat_side = next.or(held_c).expect("one side is seated");
@@ -677,6 +696,7 @@ pub(super) fn advance_transits(
     tables: Res<VehicleTables>,
     mut stop: ResMut<super::SeatStop>,
     time: Res<Time<Real>>,
+    positions: Query<&GlobalTransform>,
 ) {
     let now = time.elapsed_secs_f64();
     if units.iter().all(|(.., t)| t.is_none()) {
@@ -708,9 +728,22 @@ pub(super) fn advance_transits(
             continue;
         };
         let from = p.state;
+        // The pre-delay's end posts again (`0x74af70` -> `0x74ad70`): a far end goes straight to
+        // the last state.
+        let far = || {
+            let at = |g: Option<Entity>| {
+                g.and_then(|e| positions.get(e).ok())
+                    .map(|t| t.translation())
+            };
+            at(Some(e))
+                .zip(at(index.0.get(&p.vehicle).copied()))
+                .is_some_and(|(from, to)| skips_motion(from, to))
+        };
         let to = match from {
+            1 if far() => SEATED,
             1 => 2,
             2 => SEATED,
+            4 if far() => 0,
             4 => 5,
             5 => 0,
             _ => continue,
@@ -1012,6 +1045,50 @@ mod tests {
                 "UNIT_ENTERING_VEHICLE player true Mechanical  true 5",
                 "VEHICLE_PASSENGERS_CHANGED",
                 "UNIT_ENTERED_VEHICLE player true Mechanical  true 5",
+                "VEHICLE_PASSENGERS_CHANGED",
+            ]
+        );
+    }
+
+    /// A server move onto an animated seat 200 yd off goes straight to the seat in one post, its
+    /// two enter events and one `VEHICLE_PASSENGERS_CHANGED` (`0x74ad70`); its exit straight off.
+    #[test]
+    fn a_far_animated_change_posts_once_at_its_last_state() {
+        let (mut w, me, cart) = world();
+        let mut cat = (*w.resource::<VehicleTables>().catalog).clone();
+        let seat = cat.seats.get_mut(&7).unwrap();
+        seat.flags |= 0x1 | 0x8000;
+        seat.enter_speed = 2.0;
+        seat.enter_pre_delay = 0.5;
+        seat.exit_speed = 2.0;
+        w.resource_mut::<VehicleTables>().catalog = Arc::new(cat);
+        w.entity_mut(me)
+            .insert(GlobalTransform::from_translation(Vec3::new(
+                200.0, 0.0, 0.0,
+            )));
+        w.entity_mut(cart).insert(GlobalTransform::default());
+        w.entity_mut(me).insert((rider(CART, 0), TransitionCue));
+        w.run_system_once(track_passengers).unwrap();
+        assert_eq!(w.entity(me).get::<Passenger>().unwrap().state, SEATED);
+        assert!(w.entity(me).get::<Transit>().is_none());
+        assert_eq!(
+            heard(&mut w),
+            [
+                "UNIT_ENTERING_VEHICLE player true Mechanical  true 5",
+                "UNIT_ENTERED_VEHICLE player true Mechanical  true 5",
+                "VEHICLE_PASSENGERS_CHANGED",
+            ]
+        );
+        w.entity_mut(me)
+            .remove::<TransportRider>()
+            .insert(TransitionCue);
+        w.run_system_once(track_passengers).unwrap();
+        assert!(w.entity(me).get::<Passenger>().is_none());
+        assert_eq!(
+            heard(&mut w),
+            [
+                "UNIT_EXITING_VEHICLE player",
+                "UNIT_EXITED_VEHICLE player ",
                 "VEHICLE_PASSENGERS_CHANGED",
             ]
         );

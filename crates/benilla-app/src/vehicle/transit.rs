@@ -76,7 +76,8 @@ pub(super) fn motion(seat: &VehicleSeatRec, entering: bool, distance: f32) -> (f
 }
 
 /// `0x74ad70`'s distance test: an enter or exit whose end lies more than 150 yd from where it
-/// started (the square against `22500.0`, `0x74addc`) goes straight to seated or to none.
+/// started (the square against `22500.0`, `0x74addc`) goes straight to seated or to none, before
+/// its post's events; the passenger's place and its vehicle's stand in for the two ends.
 pub(super) fn skips_motion(from: Vec3, to: Vec3) -> bool {
     from.distance_squared(to) > 22500.0
 }
@@ -244,15 +245,6 @@ pub(super) fn ride_transits(
             seat_world(seat, facing, vehicle, vehicle_points, &poses, &transforms)
         };
         let Some(to) = to else { continue };
-        // A transition whose end lies too far skips to its last state, no motion run.
-        if skips_motion(from.0, to) && t.end_s.is_none_or(|e| e > t.start_s) {
-            debug!(
-                "vehicle: passenger {entity} {} end {:.0} yd off, skipped at {now:.3} s",
-                if entering { "enter" } else { "exit" },
-                from.0.distance(to),
-            );
-            t.end_s = Some(t.start_s);
-        }
         if t.end_s.is_none() && p.state != 1 {
             let distance = from.0.distance(to);
             let (duration, gravity, scale) = motion(seat, entering, distance);

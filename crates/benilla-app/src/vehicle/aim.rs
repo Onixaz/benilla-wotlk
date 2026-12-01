@@ -121,6 +121,34 @@ pub(super) fn set_pitch(
     angle_event(angles, rec, pitch);
 }
 
+/// `0x5fb3a0` on an aim unit other than the mover (`0x5f9d20`: the vehicle the mover sits in a
+/// control seat of): the pitch clamped by its record, set on its own movement and reported under
+/// its guid (`0x6ee460`), the angle update normalised by the mover's record (`0x5fa910`). A unit
+/// that pitches at full speed turns over frames (`0x72d470`), which only the mover's drive runs:
+/// `None`, nothing set.
+pub(super) fn set_unit_pitch(
+    unit: &MoverPose,
+    rec: Option<&VehicleRec>,
+    mover_rec: Option<&VehicleRec>,
+    pitch: f32,
+    net: &crate::net::NetCommands,
+    angles: &mut Angles,
+) -> Option<f32> {
+    if unit.flags2 & FLAG2_FULL_SPEED_PITCHING != 0 {
+        return None;
+    }
+    let pitch = match rec.map(limits) {
+        Some((min, _)) if pitch < min => min,
+        Some((_, max)) if max <= pitch => max,
+        _ => pitch,
+    };
+    unit.send(net, opcode::MSG_MOVE_SET_PITCH, unit.flags, pitch);
+    if let (Some(_), Some(mover_rec)) = (rec.filter(|r| r.flags & 0x400 != 0), mover_rec) {
+        angles.push(super::control::angle_update(mover_rec, pitch));
+    }
+    Some(pitch)
+}
+
 /// The mouse's say in the aim this frame.
 pub(super) struct MouseAim {
     /// Mouselook syncs the mover's facing to the camera (`0x5fa110`).

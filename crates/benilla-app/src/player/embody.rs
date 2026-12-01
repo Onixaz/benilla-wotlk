@@ -33,7 +33,7 @@ pub(super) fn maintain_embodiment(
     attached: Query<Entity, With<Embodied>>,
     steering: Query<Entity, With<ActiveMover>>,
     mut held: Local<Option<u64>>,
-    mut mover_set: Local<u64>,
+    (mover_global, mut mover_seen): (Option<Res<crate::vehicle::MoverGlobal>>, Local<Option<u64>>),
 ) {
     let (self_guid, index) = (&guids.0, &guids.1);
     // A claimed foreign mover is the body if streamed, else nobody; otherwise our own body. Lost
@@ -74,16 +74,22 @@ pub(super) fn maintain_embodiment(
         }
     }
 
-    // The mover setter (`0x729010`) by guid, held or not: a lost control stores none
-    // (`0x72cca0`); before our own create's init stores us (`0x717c50`) there is no mover to set.
+    // The mover setter (`0x729010`) by guid, held or not, against the global itself, which our
+    // create's init and a disabled mover also write (`0x717c50`, `0x7351c8`): a lost control
+    // stores none (`0x72cca0`); before our own create's init stores us there is no mover to set.
     // Its tail raises once the reins above have changed hands.
     let mover = match (player.control_lost, player.foreign_mover) {
         (true, _) => Some(0),
         (false, Some(guid)) => Some(guid),
         (false, None) => self_body.iter().next().and(self_guid.0),
     };
-    if let Some(mover) = mover.filter(|&m| std::mem::replace(&mut *mover_set, m) != m) {
-        commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, mover));
+    // Only a new answer calls it: a mover whose unit went (`0x7351c8` zeroed the global) is not
+    // stored again until the reins change.
+    let global = mover_global.map_or(0, |g| g.0);
+    if let Some(mover) = mover {
+        if std::mem::replace(&mut *mover_seen, Some(mover)) != Some(mover) && mover != global {
+            commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, mover));
+        }
     }
 
     if attached.iter().next() == want {
@@ -149,6 +155,34 @@ mod tests {
             last_apply_ms: 0.0,
             last_apply_pos: [0.0; 3],
         }
+    }
+
+    /// Our create's init stores us as the mover (`0x717c50`); a revoke the same frame stores none
+    /// through the setter (`0x72cca0`), though the system never saw us as its mover; and a mover
+    /// whose unit went (`0x7351c8`) is not stored again until the reins change.
+    #[test]
+    fn the_setter_answers_the_global_the_init_and_a_disable_wrote() {
+        let (mut app, _) = harness();
+        app.init_resource::<crate::vehicle::MoverGlobal>();
+        app.world_mut()
+            .resource_mut::<crate::vehicle::MoverGlobal>()
+            .0 = 0xAA;
+        app.world_mut().resource_mut::<Player>().control_lost = true;
+        app.update();
+        assert_eq!(app.world().resource::<crate::vehicle::MoverGlobal>().0, 0);
+        app.world_mut().resource_mut::<Player>().control_lost = false;
+        app.update();
+        assert_eq!(
+            app.world().resource::<crate::vehicle::MoverGlobal>().0,
+            0xAA
+        );
+        crate::vehicle::mover_disabled(app.world_mut(), 0xAA);
+        app.update();
+        assert_eq!(
+            app.world().resource::<crate::vehicle::MoverGlobal>().0,
+            0,
+            "no re-store without a change of reins"
+        );
     }
 
     #[test]

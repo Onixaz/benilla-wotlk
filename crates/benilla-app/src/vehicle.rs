@@ -30,7 +30,7 @@ mod transit;
 
 pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
-pub(crate) use control::{init_active_mover, set_active_mover, MoverGlobal};
+pub(crate) use control::{init_active_mover, mover_disabled, set_active_mover, MoverGlobal};
 pub(crate) use passenger::{party_seat_events, Passenger, TransitionCue, SEATED};
 pub(crate) use ride::{SeatPose, VehicleSeatLoop};
 
@@ -150,6 +150,7 @@ impl Plugin for VehiclePlugin {
             .init_resource::<targeting::TrajectoryTargeting>()
             // After the object handlers, whose commands spawn the unit this reads.
             .net_handler(SessionEventKind::ObjectCreate, on_object_create)
+            .net_handler(SessionEventKind::Connected, on_login)
             .net_handler(SessionEventKind::PlayerVehicleData, on_player_vehicle_data)
             .net_handler(
                 SessionEventKind::CancelExpectedRideVehicleAura,
@@ -285,6 +286,13 @@ fn on_object_create(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut command
     }
 }
 
+/// A login starts the unit system with no mover (`0x742b1e`).
+fn on_login(In(ev): In<SessionEvent>, mut commands: Commands) {
+    if let SessionEvent::Connected { .. } = ev {
+        commands.queue(control::clear_mover);
+    }
+}
+
 /// `PLAYER_GAINS_VEHICLE_DATA` for our player with the vehicle's indicator (`0x74bbd0`).
 fn gains(ui: &mut UiEvents, guid: u64, indicator: u32) {
     ui.write(move |s| {
@@ -387,7 +395,8 @@ fn seat_view(s: &VehicleSeatRec) -> VehicleSeatView {
     }
 }
 
-/// The units the vehicle walks read: every vehicle and every rider.
+/// The units the vehicle walks read: every vehicle, every rider and every passenger, an exiting one
+/// whose transport has already cleared among them.
 type VehicleUnits<'w, 's> = Query<
     'w,
     's,
@@ -398,7 +407,7 @@ type VehicleUnits<'w, 's> = Query<
         Option<&'static Passenger>,
         Option<&'static Vehicle>,
     ),
-    Or<(With<Vehicle>, With<TransportRider>)>,
+    Or<(With<Vehicle>, With<TransportRider>, With<Passenger>)>,
 >;
 
 /// The vehicle state the verbs read at the call (`0x613600`, `0x74c650`, `0x757550`, `0x5fb560`,
@@ -499,7 +508,7 @@ impl VehicleLive<'_, '_> {
 impl VehicleRead for VehicleLive<'_, '_> {
     fn unit(&self, guid: u64) -> Option<VehicleUnitView> {
         let tables = self.tables.as_deref()?;
-        let Some((store, _, p, v)) = self.held(guid) else {
+        let Some((store, rider, p, v)) = self.held(guid) else {
             // An unheld group member by the party record's seat id.
             let held = self.index.as_ref().is_some_and(|i| i.0.contains_key(&guid));
             let seat = self
@@ -516,16 +525,21 @@ impl VehicleRead for VehicleLive<'_, '_> {
                 ..Default::default()
             });
         };
-        let mut view = p.map(|p| {
-            let seat = self
-                .vehicle_of(p.vehicle)
-                .and_then(|v| tables.seat(v.id, usize::from(p.seat)));
-            VehicleUnitView {
-                state: p.state,
-                seat: seat.map(seat_view),
-                controlling: p.state == SEATED && store.0.unit_charm() == Some(p.vehicle),
-                ..Default::default()
-            }
+        // `0x613600`: the seat of the unit's vehicle transport by its seat byte, on a transport
+        // holding a vehicle; the passenger state apart (`0x6134a0`), which an exit keeps after
+        // its transport clears.
+        let seat = rider
+            .filter(|r| passenger::is_vehicle_transport(r.transport_guid) && r.seat >= 0)
+            .and_then(|r| {
+                let v = self.vehicle_of(r.transport_guid)?;
+                tables.seat(v.id, usize::try_from(r.seat).ok()?)
+            });
+        let mut view = (p.is_some() || seat.is_some()).then(|| VehicleUnitView {
+            state: p.map_or(0, |p| p.state),
+            seat: seat.map(seat_view),
+            controlling: p
+                .is_some_and(|p| p.state == SEATED && store.0.unit_charm() == Some(p.vehicle)),
+            ..Default::default()
         });
         // `UnitPowerType`'s vehicle arm: only a record with flag `0x100000` (`0x60f1b8`).
         if let Some(rec) = v
@@ -654,14 +668,16 @@ fn request_step(
     In(request): In<VehicleRequest>,
     net: Option<Res<crate::net::NetCommands>>,
     me: Query<Option<&Passenger>, With<crate::net::SelfPlayer>>,
-    mover: Query<
+    mut units: Query<
         (
-            &crate::net::Guid,
+            &Transform,
             Option<&Vehicle>,
             Option<&aim::MoveFlags2>,
+            Option<&mut crate::net::RemoteMotion>,
         ),
-        With<crate::net::ActiveMover>,
+        With<ObjectStore>,
     >,
+    (index, global): (Res<GuidIndex>, Option<Res<MoverGlobal>>),
     player: Option<Res<crate::player::Player>>,
     tables: Res<VehicleTables>,
     time: Res<Time<Real>>,
@@ -673,8 +689,15 @@ fn request_step(
         return angles;
     };
     let net = net.into_inner();
-    let (mover, mover_vehicle, flags2) = mover.single().map_or((0, None, 0), |(g, v, f)| {
-        (g.0, v.copied(), f.map_or(0, |f| f.0))
+    // The mover global's unit as the verbs resolve it (`[0xca1238]`), held or none.
+    let mover_entity = global
+        .map(|g| g.0)
+        .filter(|&g| g != 0)
+        .and_then(|g| Some((g, *index.0.get(&g)?)))
+        .filter(|&(_, e)| units.contains(e));
+    let (mover, mover_vehicle, flags2) = mover_entity.map_or((0, None, 0), |(g, e)| {
+        let (_, v, f, _) = units.get(e).expect("held");
+        (g, v.copied(), f.map_or(0, |f| f.0))
     });
     let mover_rec = mover_vehicle.and_then(|v| tables.vehicle(v.id));
     let pose = player.as_deref().map(|p| aim::MoverPose {
@@ -729,10 +752,31 @@ fn request_step(
             }
         }
         VehicleRequest::Exit => Some(VehicleCommand::Empty(opcode::CMSG_REQUEST_VEHICLE_EXIT)),
-        // The aim moves only the mover we drive.
+        // The mover's pitch, at our aim; or the aim unit's own, the vehicle the mover sits in a
+        // control seat of, which `VehicleAimRequestNormAngle` asks (`0x5fb8c0`).
         VehicleRequest::Pitch { unit, pitch } => {
             if let Some(pose) = pose.as_ref().filter(|_| unit == mover && mover != 0) {
                 aim::set_pitch(&mut aim, pose, mover_rec, pitch, net, &mut angles);
+            } else if let Some(e) = index.0.get(&unit).copied().filter(|_| mover != 0) {
+                if let Ok((tf, v, f, motion)) = units.get_mut(e) {
+                    let rec = v.and_then(|v| tables.vehicle(v.id));
+                    let unit_pose = aim::MoverPose {
+                        guid: unit,
+                        flags: motion.as_deref().map_or(0, |m| m.flags),
+                        flags2: f.map_or(0, |f| f.0),
+                        pos: benilla_assets::coords::bevy_to_wow(tf.translation),
+                        orientation: tf
+                            .rotation
+                            .to_euler(EulerRot::YXZ)
+                            .0
+                            .rem_euclid(std::f32::consts::TAU),
+                    };
+                    let set =
+                        aim::set_unit_pitch(&unit_pose, rec, mover_rec, pitch, net, &mut angles);
+                    if let (Some(set), Some(mut motion)) = (set, motion) {
+                        motion.pitch = set;
+                    }
+                }
             }
             None
         }
@@ -1182,5 +1226,17 @@ mod tests {
         let live = state.get_mut(&mut w);
         assert_eq!(live.input_seat_flags(), Some(0x2000_0800));
         assert_eq!(live.aim().map(|a| a.guid), Some(CART));
+        // An exit under way: the transport has cleared, so no seat answers (`0x613600`), but the
+        // passenger state still uses the vehicle (`0x6134a0`).
+        w.entity_mut(me)
+            .remove::<TransportRider>()
+            .insert(Passenger {
+                vehicle: CART,
+                seat: 0,
+                state: 5,
+            });
+        let live = state.get_mut(&mut w);
+        let exiting = live.unit(ME).expect("still a passenger");
+        assert_eq!((exiting.state, exiting.seat), (5, None));
     }
 }

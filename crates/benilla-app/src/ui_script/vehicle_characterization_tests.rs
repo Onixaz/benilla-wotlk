@@ -432,33 +432,44 @@ fn the_exit_and_the_power_act_inside_their_call() {
     );
 }
 
-/// A member out of view whose party stats name a seat, then none: the dispatch's seat arm
-/// (`0x6cf740`) enters the seat with no vehicle record (`0x6cf988`) and leaves it (`0x6cf9a3`); the
-/// feeds this replaced fired nothing. `UnitInVehicle` reads the record's status bit, which these
-/// packets leave.
+/// A member out of view whose party stats move its seat: the dispatch's seat arm (`0x6cf740`)
+/// runs on the stored record's change, its seat id against the new one (`0x6cfd79` -> `0x6cba60`),
+/// not on the packet's flag. A first seat of 0 and a seat sent again are no change; a seat id
+/// enters the seat with no vehicle record (`0x6cf988`); a full packet without the seat zeroes the
+/// record, which leaves it (`0x6cf9a3`). The feeds this replaced fired nothing. `UnitInVehicle`
+/// reads the record's status bit, which these packets leave.
 #[test]
 fn an_unheld_member_s_seat_from_the_party_stats() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     rig.packets(vec![party()], 2);
-    let stats = |seat: u32| SessionEvent::PartyMemberStats {
+    let stats = |full: bool, seat: Option<u32>| SessionEvent::PartyMemberStats {
         guid: P1,
-        full: false,
+        full,
         info: Box::new(benilla_protocol::messages::PartyMemberStatsInfo {
-            vehicle_seat: Some(seat),
+            vehicle_seat: seat,
             ..Default::default()
         }),
     };
     let verbs = &["p1veh", "p1vui"];
-    let on = rig.packets(vec![stats(1554)], 2);
-    let off = rig.packets(vec![stats(0)], 2);
+    let none = rig.packets(vec![stats(true, Some(0))], 2);
+    let on = rig.packets(vec![stats(false, Some(1554))], 2);
+    let again = rig.packets(vec![stats(false, Some(1554))], 2);
+    let off = rig.packets(vec![stats(true, None)], 2);
     assert_eq!(
-        sections(&[("on", pin(&on, EVENTS, verbs)), ("off", pin(&off, EVENTS, verbs))]),
+        sections(&[
+            ("none", pin(&none, EVENTS, verbs)),
+            ("on", pin(&on, EVENTS, verbs)),
+            ("again", pin(&again, EVENTS, verbs)),
+            ("off", pin(&off, EVENTS, verbs)),
+        ]),
         [
+            "-- none",
             "-- on",
             "UNIT_ENTERING_VEHICLE party1 true Mechanical VehicleMount true 0 | p1veh=nil p1vui=true",
             "UNIT_ENTERED_VEHICLE party1 true Mechanical VehicleMount true 0 | p1veh=nil p1vui=true",
+            "-- again",
             "-- off",
             "UNIT_EXITING_VEHICLE party1 | p1veh=nil p1vui=false",
             "UNIT_EXITED_VEHICLE party1  | p1veh=nil p1vui=false",

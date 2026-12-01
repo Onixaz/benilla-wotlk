@@ -79,6 +79,23 @@ pub(crate) fn set_active_mover(world: &mut World, guid: u64) {
     on_set_active_mover(world, guid);
 }
 
+/// A unit's disable or destruction (`0x7351c8`, `0x734c16`): the global zeroed when it names that
+/// unit, with no tail run.
+pub(crate) fn mover_disabled(world: &mut World, guid: u64) {
+    if let Some(mut global) = world.get_resource_mut::<MoverGlobal>() {
+        if global.0 == guid && guid != 0 {
+            global.0 = 0;
+        }
+    }
+}
+
+/// The unit system's init at a world session's start (`0x742b1e`): no mover.
+pub(crate) fn clear_mover(world: &mut World) {
+    if let Some(mut global) = world.get_resource_mut::<MoverGlobal>() {
+        global.0 = 0;
+    }
+}
+
 /// The active player's mover init (`0x717c50`): our guid stored and the tail run, as at every
 /// create of our own player.
 pub(crate) fn init_active_mover(world: &mut World, guid: u64) {
