@@ -1820,6 +1820,61 @@ fn every_targeting_stop_ends_the_cursors_cast_quietly_then_stops_the_repeat() {
     );
 }
 
+/// A worn item's use stops a cursor that cannot take an item, then uses the item (`0x5e8ab2`-`0x5e8ac4` -> `0x809a60`, then `0x5e8ac9`): the stop's events ahead of the use's send.
+#[test]
+fn a_worn_items_use_stops_a_cursor_that_takes_no_item() {
+    let worn = |world: &mut World| {
+        let head = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD;
+        let water = world
+            .spawn((
+                Guid(WATER_GUID),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_ENTRY, WATER),
+                    (benilla_protocol::field::FIELD_UNIT_CREATEDBY, 5),
+                ])),
+            ))
+            .id();
+        world
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(WATER_GUID, water);
+        let mut q = world.query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        q.single_mut(world).expect("our player").0.merge(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (head, WATER_GUID as u32),
+                (head + 1, (WATER_GUID >> 32) as u32),
+            ]),
+        );
+        world.resource_mut::<crate::items::Items>().insert_template(
+            WATER,
+            Some(benilla_protocol::ItemInfo {
+                use_spell: Some(benilla_protocol::messages::ItemUseSpell {
+                    spell_id: DRINK,
+                    cooldown_ms: -1,
+                    category: 59,
+                    category_cooldown_ms: 1000,
+                }),
+                ..crate::items::test_template("Water")
+            }),
+        );
+    };
+    let commit = crate::spell::CastCommit::Spell;
+    let Some(order) = cursor_stop_with(NOVA, commit, Some("UseInventoryItem(1)"), worn) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(
+        order,
+        [
+            "UNIT_SPELLCAST_FAILED_QUIET:player:5@1",
+            "ACTIONBAR_UPDATE_STATE@nil",
+            "CURRENT_SPELL_CAST_CHANGED@nil",
+            "UPDATE_TRADESKILL_RECAST@nil",
+            "UNIT_SPELLCAST_SENT@nil",
+        ]
+    );
+}
+
 /// A pet cursor's stop runs the finish's selection update only for our pet (`0x805504`, `0x7fe8d0`: our `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON`); another held caster still has its end signalled (`0x806358`). A caster gone skips both (`0x806345` -> `0x80636e`), the word cleared all the same (a 12340 bug fixed, docs/DEVIATIONS.md), and the repeat stop still runs (`0x806375`).
 #[test]
 fn a_pet_cursors_stop_updates_the_selection_for_our_pet_alone() {

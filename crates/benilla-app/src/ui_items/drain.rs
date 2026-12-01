@@ -363,6 +363,16 @@ impl ScriptItemUse<'_, '_> {
                 ))
             })
             .unwrap_or((None, 0, None, None, false));
+        // A worn item stops a cursor that cannot take an item, then is used (`0x5e8ab2`-`0x5e8ac4` -> `0x809a60`).
+        if guid.is_some()
+            && ladder.ground.active()
+            && !ladder
+                .ground
+                .wants(crate::spell::targeting::TargetingWants::Item)
+        {
+            let stop = ladder.ground.stop();
+            ladder.press.cursor_stop(stop);
+        }
         debug!("ui_items: use equipped item, lua slot {id} (wire 255/{slot})");
         super::send_item_use(
             super::ItemUse {

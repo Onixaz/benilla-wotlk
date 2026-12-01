@@ -369,8 +369,9 @@ pub(crate) fn run_new_world_load(world: &mut World) {
     }
 }
 
-/// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the barber shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player leaves the UI's world, ahead of the despawns, its rebuild for the new map (`0x403bf9`), the close of every roll (`0x403c03`), then the LFG slot check (`0x403c08`); only the ack waits on the port (`0x403c9c`).
+/// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the targeting stop (`0x403b9d`), the barber shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player leaves the UI's world, ahead of the despawns, its rebuild for the new map (`0x403bf9`), the close of every roll (`0x403c03`), then the LFG slot check (`0x403c08`); only the ack waits on the port (`0x403c9c`).
 fn load_new_world(world: &mut World, ev: SessionEvent) {
+    crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_barber::world_left(world);
     crate::ui_unit::destroy_active_player(world);
     if let SessionEvent::Worldport { map_id, .. } = ev {
@@ -632,7 +633,7 @@ fn logged_out(
     info!("net: logged out — back to character select");
     // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x6b21b0` -> `0x406510` (`0x4065fc`, `0x406601`)).
     // Queued ahead of the despawn below, so the stop still finds our player's object as its caster (`0x80633b`).
-    commands.queue(crate::spell::targeting::stop_targeting_at_game_destroy);
+    commands.queue(crate::spell::targeting::stop_targeting_in_world);
     commands.queue(crate::ui_unit::destroy_active_player);
     if let Some(guid) = self_guid.0.take() {
         if let Some(e) = index.0.remove(&guid) {
@@ -679,7 +680,7 @@ fn disconnected(
     if character_over {
         self_guid.0 = None;
         // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x4daa8e` -> `0x406510` (`0x4065fc`, `0x406601`)).
-        commands.queue(crate::spell::targeting::stop_targeting_at_game_destroy);
+        commands.queue(crate::spell::targeting::stop_targeting_in_world);
         commands.queue(crate::ui_unit::destroy_active_player);
     }
     index.0.retain(|guid, e| {

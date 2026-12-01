@@ -481,21 +481,28 @@ pub(crate) fn cancel_targeting_on_right_press(
     }
 }
 
-/// The game destroy's targeting stop, ahead of the object manager's destroy (`0x6b21b0`/`0x4daa8e` -> `0x406510` (`0x4065fc`) -> `0x809a60`), with our player still held.
-pub(crate) fn stop_targeting_at_game_destroy(world: &mut World) {
+/// The targeting stop (`0x809a60`) over the world, its edges fired in turn: the game's destroy ahead of the object manager's (`0x6b21b0`/`0x4daa8e` -> `0x406510` (`0x4065fc`)) and a new world's load (`0x403b9d`), with our player still held.
+pub(crate) fn stop_targeting_in_world(world: &mut World) {
+    if queue_targeting_stop(world) {
+        crate::ui_script::live::fire_handler_events(world);
+    }
+}
+
+/// The targeting stop (`0x809a60`) inside a step: its edges queued to fire next; whether a cursor stood.
+pub(crate) fn queue_targeting_stop(world: &mut World) -> bool {
     let Some(mut targeting) = world.get_resource_mut::<SpellTargeting>() else {
-        return;
+        return false;
     };
     let edges = targeting.stop();
     if edges.is_empty() {
-        return;
+        return false;
     }
     if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
         for edge in edges {
             ui.cast_edge(edge);
         }
     }
-    crate::ui_script::live::fire_handler_events(world);
+    true
 }
 
 /// [`SpellTargeting::picks_self`] as the frame began, which the world pick reads

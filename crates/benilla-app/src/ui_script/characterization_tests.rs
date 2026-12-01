@@ -212,6 +212,7 @@ local VERBS = {
     { "page", function() return GetActionBarPage() end },
     { "bonus", function() return GetBonusBarOffset() end },
     { "stopcast", function() return SpellStopCasting ~= nil end },
+    { "targeting", function() return SpellIsTargeting() end },
     { "tabs", function() return GetNumSpellTabs() end },
     { "book1", function() return (GetSpellName(1, "spell")) end },
     { "book2", function() return (GetSpellName(2, "spell")) end },
@@ -8237,6 +8238,118 @@ fn stopcasting_a_running_cast_stops_a_waiting_craft_repeat() {
             "UPDATE_TRADESKILL_RECAST",
         ],
         "{seen:?}"
+    );
+}
+
+/// A targeting cursor up at count 4 for Fireball, as a press arms it (`0x80d7f7`).
+fn raise_cursor(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+    targeting.enter(133, crate::spell::CastCommit::Spell, 0x40);
+    targeting.count_at_commit(4);
+}
+
+/// The events a targeting stop fires, and the leave behind it.
+const CURSOR_STOP: &[&str] = &[
+    "UNIT_SPELLCAST_FAILED_QUIET",
+    "ACTIONBAR_UPDATE_STATE",
+    "CURRENT_SPELL_CAST_CHANGED",
+    "PLAYER_LEAVING_WORLD",
+];
+
+/// A new world's load stops the targeting cursor first (`0x403b70`: `0x403b9d` -> `0x809a60`), ahead of the barber shop's close (`0x403ba2`) and the object manager's teardown (`0x403ba7`): the end's `FAILED_QUIET` with the word still up (`0x7fee2c`), then the selection update with it cleared (`0x7fee85`, `0x8055b5`), then `PLAYER_LEAVING_WORLD`.
+#[test]
+fn a_new_world_stops_the_targeting_cursor_ahead_of_its_teardown() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    raise_cursor(&mut rig);
+    let port = SessionEvent::Worldport {
+        map_id: 1,
+        position: [0.0; 3],
+        orientation: 0.0,
+        needs_ack: true,
+    };
+    let seen = rig.packets(vec![port], 3);
+    let lines = pin(&seen, CURSOR_STOP, &["targeting"]);
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("UNIT_SPELLCAST_FAILED_QUIET player Fireball Rank 1 4 | targeting=1"),
+        "{lines:?}"
+    );
+    let leave = lines
+        .iter()
+        .position(|l| l.starts_with("PLAYER_LEAVING_WORLD"))
+        .expect("the load leaves the world");
+    assert!(
+        lines[1..leave].contains(&"ACTIONBAR_UPDATE_STATE | targeting=nil".to_string())
+            && lines[1..leave].contains(&"CURRENT_SPELL_CAST_CHANGED | targeting=nil".to_string()),
+        "the stop's selection update runs ahead of the leave: {lines:?}"
+    );
+    assert!(!rig
+        .app
+        .world()
+        .resource::<crate::spell::SpellTargeting>()
+        .active());
+}
+
+/// The far-sight watch stops the targeting cursor at the release of an engaged view (`0x6e503b` -> `0x6e2b03` -> `0x6e2aab` -> `0x809a60`), ahead of the focus event (`0x6e5056`); an engage (`0x6e502f`) and a release of a view never engaged (`0x6e2b0a`) leave it up.
+#[test]
+fn a_far_sight_release_stops_the_targeting_cursor() {
+    use benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
+    const VICTIM: u64 = 0xF130_0000_0000_0077;
+    const UNHELD: u64 = 0xF130_0000_0000_0099;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let victim = SessionEvent::ObjectCreate {
+        guid: VICTIM,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: false,
+        fields: ObjectFields::from_pairs(&[(2, 0x9), (FIELD_UNIT_HEALTH, 50)])
+            .into_created(ObjectType::Unit),
+    };
+    let farsight = |g: u64| {
+        self_values(&[
+            (FIELD_PLAYER_FARSIGHT, g as u32),
+            (FIELD_PLAYER_FARSIGHT + 1, (g >> 32) as u32),
+        ])
+    };
+    let events = &[
+        "UNIT_SPELLCAST_FAILED_QUIET",
+        "CURRENT_SPELL_CAST_CHANGED",
+        "PLAYER_FARSIGHT_FOCUS_CHANGED",
+    ];
+    rig.packets(vec![victim], 2);
+    raise_cursor(&mut rig);
+    for (subject, what) in [(UNHELD, "a view never engaged"), (VICTIM, "an engage")] {
+        let kept = rig.packets(vec![farsight(subject)], 3);
+        assert_eq!(
+            pin(&kept, events, &["targeting"]),
+            ["PLAYER_FARSIGHT_FOCUS_CHANGED | targeting=1"],
+            "{what} keeps the cursor"
+        );
+    }
+    let released = rig.packets(vec![farsight(0)], 3);
+    assert_eq!(
+        pin(&released, events, &["targeting"]),
+        [
+            "UNIT_SPELLCAST_FAILED_QUIET player Fireball Rank 1 4 | targeting=1",
+            "CURRENT_SPELL_CAST_CHANGED | targeting=nil",
+            "PLAYER_FARSIGHT_FOCUS_CHANGED | targeting=nil",
+        ],
+        "the release stops it"
     );
 }
 

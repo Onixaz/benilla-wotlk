@@ -878,7 +878,7 @@ pub(crate) enum ShutdownRoot {
 fn shutdown_head(world: &mut World, root: ShutdownRoot, ui_loaded: bool) {
     // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x4065fc`, `0x406601` -> `0x6e5090`).
     if root == ShutdownRoot::GameDestroy {
-        crate::spell::targeting::stop_targeting_at_game_destroy(world);
+        crate::spell::targeting::stop_targeting_in_world(world);
         crate::ui_unit::destroy_active_player(world);
     }
     if !ui_loaded {
