@@ -42,6 +42,8 @@ local function button2()
 end
 local VERBS = {
     { "taxi", function() return UnitOnTaxi("player") end },
+    { "mirror", function() local t, v, _, sc = GetMirrorTimerInfo(2) return t .. "/" .. v .. "/" .. sc end },
+    { "lock", function() return (GetInstanceLockTimeRemaining()) end },
     { "friends", function() return table.concat({ GetNumFriends() }, ",") end },
     { "friend1", function() local n, _, _, _, on = GetFriendInfo(1) return tostring(n) .. "/" .. tostring(on) end },
     { "friend2", function() local n, _, _, _, on = GetFriendInfo(2) return tostring(n) .. "/" .. tostring(on) end },
@@ -135,6 +137,7 @@ local VERBS = {
     { "party1", function() return (UnitName("party1")) end },
     { "mark", function() return GetRaidTargetIndex("player") end },
     { "saved", function() return GetNumSavedInstances() end },
+    { "inst", function() return (select(2, IsInInstance())) end },
     { "popup", popup },
     { "button2", button2 },
     { "soulstone", function() return HasSoulstone() end },
@@ -224,6 +227,7 @@ local VERBS = {
     { "page", function() return GetActionBarPage() end },
     { "bonus", function() return GetBonusBarOffset() end },
     { "stopcast", function() return SpellStopCasting ~= nil end },
+    { "targeting", function() return SpellIsTargeting() end },
     { "tabs", function() return GetNumSpellTabs() end },
     { "book1", function() return (GetSpellName(1, "spell")) end },
     { "book2", function() return (GetSpellName(2, "spell")) end },
@@ -299,6 +303,7 @@ local VERBS = {
     { "pgold", function() return GetPlayerTradeMoney() end },
     { "lootn", function() return GetNumLootItems() end },
     { "roll0", function() return (select(2, GetLootRollItemInfo(0))) end },
+    { "qgreet", function() return GetGreetingText() end },
     { "roll1", function() return (select(2, GetLootRollItemInfo(1))) end },
     { "roll2", function() return (select(2, GetLootRollItemInfo(2))) end },
     { "rleft1", function() return GetLootRollTimeLeft(1) > 0 end },
@@ -448,6 +453,8 @@ pub(super) struct Rig {
     pub app: App,
     tx: Sender<SessionEvent>,
     seen: Vec<Seen>,
+    /// When the login's packets went on the line, ahead of the frame whose handlers take them.
+    pub injected: std::time::Instant,
     _env: (EnvGuard, EnvGuard),
     tmp: std::path::PathBuf,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -564,6 +571,7 @@ impl Rig {
             app,
             tx,
             seen: Vec::new(),
+            injected: std::time::Instant::now(),
             _env: env,
             tmp,
             _lock: lock,
@@ -610,6 +618,7 @@ impl Rig {
         for ev in after {
             rig.send(ev);
         }
+        rig.injected = std::time::Instant::now();
         for _ in 0..30 {
             rig.run(1);
             if rig.seen.iter().any(|s| s.event == "PLAYER_LOGIN") {
@@ -8217,6 +8226,92 @@ fn a_cast_ends_quiet_on_stopcasting_and_by_reason_on_a_failure() {
     );
 }
 
+/// Esc's cancel of our running cast asks the repeat stop (`0x809aac` -> `0x806375` -> `0x5d9ff0`): the end's `FAILED_QUIET` and `STOP` (`0x806358`), the finish's selection update (`0x806366`), then a waiting craft repeat cleared with `UPDATE_TRADESKILL_RECAST` (`0x5da012`).
+#[test]
+fn stopcasting_a_running_cast_stops_a_waiting_craft_repeat() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    const FIREBALL: u32 = 133;
+    let events = &[
+        "UNIT_SPELLCAST_FAILED_QUIET",
+        "UNIT_SPELLCAST_STOP",
+        "CURRENT_SPELL_CAST_CHANGED",
+        "UPDATE_TRADESKILL_RECAST",
+    ];
+    rig.packets(vec![own_start(FIREBALL, 1, 3000)], 2);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_tradeskill::TradeSkillOpen>()
+        .list
+        .set_recast(3275, 2);
+    lua(&mut rig, "SpellStopCasting()");
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "UNIT_SPELLCAST_FAILED_QUIET player Fireball Rank 1 1",
+            "UNIT_SPELLCAST_STOP player Fireball Rank 1 1",
+            "CURRENT_SPELL_CAST_CHANGED",
+            "UPDATE_TRADESKILL_RECAST",
+        ],
+        "{seen:?}"
+    );
+}
+
+/// A targeting cursor up at count 4 for Fireball, as a press arms it (`0x80d7f1`).
+fn raise_cursor(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+    targeting.enter(133, crate::spell::CastCommit::Spell, 0x40);
+    targeting.count_at_commit(4);
+}
+
+/// The events a targeting stop fires, and the leave behind it.
+const CURSOR_STOP: &[&str] = &[
+    "UNIT_SPELLCAST_FAILED_QUIET",
+    "ACTIONBAR_UPDATE_STATE",
+    "CURRENT_SPELL_CAST_CHANGED",
+    "PLAYER_LEAVING_WORLD",
+];
+
+/// A new world's load stops the targeting cursor first (`0x403b70`: `0x403b9d` -> `0x809a60`), ahead of the barber shop's close (`0x403ba2`) and the object manager's teardown (`0x403ba7`): the end's `FAILED_QUIET` with the word still up (`0x7fee2c`), then the selection update with it cleared (`0x7fee85`, `0x8055b5`), then `PLAYER_LEAVING_WORLD`.
+#[test]
+fn a_new_world_stops_the_targeting_cursor_ahead_of_its_teardown() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    raise_cursor(&mut rig);
+    let port = SessionEvent::Worldport {
+        map_id: 1,
+        position: [0.0; 3],
+        orientation: 0.0,
+        needs_ack: true,
+    };
+    let seen = rig.packets(vec![port], 3);
+    let lines = pin(&seen, CURSOR_STOP, &["targeting"]);
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("UNIT_SPELLCAST_FAILED_QUIET player Fireball Rank 1 4 | targeting=1"),
+        "{lines:?}"
+    );
+    let leave = lines
+        .iter()
+        .position(|l| l.starts_with("PLAYER_LEAVING_WORLD"))
+        .expect("the load leaves the world");
+    assert!(
+        lines[1..leave].contains(&"ACTIONBAR_UPDATE_STATE | targeting=nil".to_string())
+            && lines[1..leave].contains(&"CURRENT_SPELL_CAST_CHANGED | targeting=nil".to_string()),
+        "the stop's selection update runs ahead of the leave: {lines:?}"
+    );
+    assert!(!rig
+        .app
+        .world()
+        .resource::<crate::spell::SpellTargeting>()
+        .active());
+}
+
 /// Pushback keeps the cast's length (`0x726246`, `0x72624c`); a channel update keeps its length (`0x726287`), a zero one ends it (`0x801ead`).
 #[test]
 fn pushback_and_channel_updates_keep_their_lengths_inside_their_events() {
@@ -9825,6 +9920,224 @@ fn group_loot_rolls_fire_from_their_handlers_with_the_rolls_read_at_the_call() {
                 "CANCEL_LOOT_ROLL 1 | roll0=nil roll1=nil roll2=nil rleft1=false".to_string(),
             ],
         ]
+    );
+}
+
+/// A new map's load closes the loot window inside its world leave and the rolls after it, and a
+/// packet the load gates out closes neither:
+/// - a login verify naming the object manager's map returns ahead of the load (`0x403e37`): the
+///   window, the roll, the gossip, the quest panel and the quest latch stay, nothing fires;
+/// - a port's load leaves the world from its teardown (`0x403ba7`), whose loot part closes the
+///   window and releases it (`0x528cd8` -> `0x588180`), whose gossip part fires `GOSSIP_CLOSED`
+///   (`0x528ce7` -> `0x58ab20`) and whose quest part `QUEST_FINISHED` (`0x528cec` -> `0x58dd30`),
+///   all ahead of `PLAYER_LEAVING_WORLD` (`0x528edc`), then closes every roll after the rebuild
+///   (`0x403c03` -> `0x6fafd0`);
+/// - a panel published during the load, and the quest latch, zero with no event at the next world
+///   entry (`0x5281d6` -> `0x58b940`), not at the load.
+#[test]
+fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
+    use benilla_protocol::messages::{LootItem, LootStartRoll};
+    const CORPSE: u64 = 0x0000_0000_0000_0B99;
+    const GEM: u32 = 0x9_2001;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    // The object manager holds Eastern Kingdoms.
+    rig.app
+        .world_mut()
+        .insert_resource(crate::net::LoadedMap(Some(0)));
+    rig.packets(
+        vec![
+            player_create_with(CORPSE, &[(FIELD_UNIT_HEALTH, 0)]),
+            SessionEvent::ItemTemplate {
+                entry: GEM,
+                info: Some(Box::new(crate::items::test_template("Charz Gem"))),
+            },
+        ],
+        2,
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_loot::LootLatch>()
+        .0 = Some(CORPSE);
+    let opened = rig.packets(
+        vec![
+            SessionEvent::LootResponse {
+                guid: CORPSE,
+                loot_type: 1,
+                gold: 0,
+                items: vec![LootItem {
+                    slot: 0,
+                    item_id: GEM,
+                    count: 1,
+                    display_info_id: 1,
+                    random_property_id: 0,
+                    random_suffix: 0,
+                    slot_type: 0,
+                }],
+            },
+            SessionEvent::LootStartRoll(LootStartRoll {
+                looted_target: CORPSE,
+                map_id: 0,
+                item_slot: 0,
+                item_id: GEM,
+                random_suffix: 0,
+                random_property_id: 0,
+                count: 1,
+                countdown_ms: 60_000,
+                vote_mask: 0x0F,
+            }),
+        ],
+        3,
+    );
+    const EVENTS: &[&str] = &[
+        "LOOT_OPENED",
+        "START_LOOT_ROLL",
+        "LOOT_CLOSED",
+        "GOSSIP_CLOSED",
+        "QUEST_FINISHED",
+        "PLAYER_LEAVING_WORLD",
+        "CANCEL_LOOT_ROLL",
+    ];
+    const VERBS: &[&str] = &["lootn", "roll0", "gossipopts", "qgreet"];
+    assert_eq!(
+        pin(&opened, EVENTS, VERBS),
+        [
+            "LOOT_OPENED 0 | lootn=1 roll0=nil gossipopts=0 qgreet=",
+            "START_LOOT_ROLL 0 60000 | lootn=1 roll0=Charz Gem gossipopts=0 qgreet=",
+        ]
+    );
+    rx.try_iter().for_each(drop);
+    // A gossip menu with one option and a quest greeting are open on two NPCs out of view.
+    const GOSSIPER: u64 = 0xF130_0000_0000_0C01;
+    const GIVER: u64 = 0xF130_0000_0000_0C02;
+    let open_panels = |rig: &mut Rig, publish: bool| {
+        let world = rig.app.world_mut();
+        {
+            let mut g = world.resource_mut::<crate::ui_gossip::GossipState>();
+            g.npc = Some(GOSSIPER);
+            g.read_menu(benilla_protocol::messages::GossipMenu {
+                npc: GOSSIPER,
+                menu_id: 1,
+                text_id: 0,
+                options: vec![benilla_protocol::messages::GossipOption {
+                    index: 0,
+                    icon: 0,
+                    coded: false,
+                    box_money: 0,
+                    message: "Charz option".into(),
+                    box_text: None,
+                }],
+                quests: Vec::new(),
+            });
+        }
+        world
+            .non_send_resource_mut::<crate::ui_quest::QuestGiver>()
+            .open(
+                GIVER,
+                crate::ui_quest::QuestView::Greeting(benilla_protocol::messages::QuestGiverList {
+                    npc: GIVER,
+                    greeting: "Charz greeting".into(),
+                    ..Default::default()
+                }),
+            );
+        if publish {
+            crate::ui_quest::publish_panel(world);
+        } else {
+            // Published with no `QUEST_GREETING`, so the stock `PLAYER_ENTERING_WORLD` hide (`0x5281a6`, ahead of the quest part) finds no frame shown to close.
+            crate::ui_script::live::with_live_world(world, |s| {
+                s.set_quest(Some(benilla_ui::script::QuestState {
+                    panel: benilla_ui::script::QuestPanel::Greeting,
+                    greeting: "Charz greeting".into(),
+                    ..Default::default()
+                }))
+            });
+        }
+    };
+    open_panels(&mut rig, true);
+    {
+        let mut quest = rig
+            .app
+            .world_mut()
+            .non_send_resource_mut::<crate::ui_quest::QuestGiver>();
+        quest.close_on_cancel = 1;
+        quest.chosen_reward = 7;
+    }
+    let latch = |rig: &Rig| {
+        let q = rig
+            .app
+            .world()
+            .non_send_resource::<crate::ui_quest::QuestGiver>();
+        (q.close_on_cancel, q.chosen_reward)
+    };
+    let port = |map_id, needs_ack| SessionEvent::Worldport {
+        map_id,
+        position: [0.0; 3],
+        orientation: 0.0,
+        needs_ack,
+    };
+    let same = rig.packets(vec![port(0, false)], 3);
+    assert!(
+        pin(&same, EVENTS, VERBS).is_empty(),
+        "a same-map verify closes nothing"
+    );
+    assert_eq!(rx.try_iter().count(), 0, "and sends nothing");
+    assert_eq!(latch(&rig), (1, 7), "nor resets the quest latch");
+    let left = rig.packets(vec![port(1, true)], 3);
+    assert_eq!(
+        pin(&left, EVENTS, VERBS),
+        [
+            "LOOT_CLOSED | lootn=0 roll0=Charz Gem gossipopts=1 qgreet=Charz greeting",
+            "GOSSIP_CLOSED | lootn=0 roll0=Charz Gem gossipopts=1 qgreet=Charz greeting",
+            "QUEST_FINISHED | lootn=0 roll0=Charz Gem gossipopts=0 qgreet=Charz greeting",
+            "PLAYER_LEAVING_WORLD | lootn=0 roll0=Charz Gem gossipopts=0 qgreet=Charz greeting",
+            "CANCEL_LOOT_ROLL 0 | lootn=0 roll0=nil gossipopts=0 qgreet=Charz greeting",
+        ]
+    );
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, crate::net::ClientCommand::LootRelease { guid: CORPSE })),
+        "the leave releases the window: {sent:?}"
+    );
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            crate::net::ClientCommand::LootRoll {
+                looted_target: CORPSE,
+                roll_type: 0,
+                ..
+            }
+        )),
+        "the load passes the roll: {sent:?}"
+    );
+    assert_eq!(latch(&rig), (1, 7), "the load leaves the quest latch");
+    // A greeting published while the load waits for our create.
+    open_panels(&mut rig, false);
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_quest::QuestGiver>()
+        .chosen_reward = 7;
+    let entered = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(latch(&rig), (0, 0), "the world entry zeroes it");
+    assert!(
+        fired(&entered, &["QUEST_FINISHED"]).is_empty(),
+        "the entry zeroes the panel with no event"
+    );
+    let quest = rig
+        .app
+        .world()
+        .non_send_resource::<crate::ui_quest::QuestGiver>();
+    assert!(
+        quest.npc.is_none() && quest.view.is_none(),
+        "the entry zeroes the giver and the panel"
+    );
+    assert_eq!(
+        rig.live_now().line(&["qgreet"]),
+        "NOW | qgreet=",
+        "and its text (`0x58b979` -> `0x58b720`)"
     );
 }
 
@@ -12727,7 +13040,8 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
             "RegisterCVar('charzTsShutdown', '') \
              local f = CreateFrame('Frame') \
              for _, e in ipairs({ 'UPDATE_TRADESKILL_RECAST', 'TRADE_SKILL_CLOSE', \
-               'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT' }) do f:RegisterEvent(e) end \
+               'MIRROR_TIMER_STOP', 'INSTANCE_LOCK_STOP', 'PLAYER_LEAVING_WORLD', \
+               'PLAYER_LOGOUT' }) do f:RegisterEvent(e) end \
              f:SetScript('OnEvent', function(_, e) \
                SetCVar('charzTsShutdown', GetCVar('charzTsShutdown') .. e .. ',') end)",
         )
@@ -12748,8 +13062,12 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
         .unwrap_or_default();
     assert_eq!(
         order,
-        "UPDATE_TRADESKILL_RECAST,TRADE_SKILL_CLOSE,TRADE_SKILL_CLOSE,PLAYER_LEAVING_WORLD,PLAYER_LOGOUT,",
-        "the stock hide's CloseTradeSkill signals again (`0x5da8ef`)"
+        concat!(
+            "UPDATE_TRADESKILL_RECAST,TRADE_SKILL_CLOSE,TRADE_SKILL_CLOSE,MIRROR_TIMER_STOP,",
+            "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,INSTANCE_LOCK_STOP,PLAYER_LEAVING_WORLD,",
+            "PLAYER_LOGOUT,",
+        ),
+        "the stock hide's CloseTradeSkill signals again (`0x5da8ef`); the shutdown's close (`0x528f96`) precedes its world leave (`0x52901a` -> `0x528c30`)"
     );
     let list = &rig
         .app
@@ -12765,10 +13083,7 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
     );
 }
 
-/// A logout runs the UI shutdown before the game shutdown (`0x529163` -> `0x528f00`, then
-/// `0x5291a4` -> `0x5dcaf0`): the close stops a waiting repeat with `UPDATE_TRADESKILL_RECAST`
-/// (`0x5da5d1`), then `TRADE_SKILL_CLOSE` (`0x5da5df`), and every listener up to `PLAYER_LOGOUT`
-/// (`0x52902a`) reads the list whole; the reset empties it after.
+/// A logout's game destroy destroys our player ahead of the UI shutdown, its world leave and `PLAYER_LEAVING_WORLD` (`0x406601` -> `0x6e50da`), then runs the UI shutdown before the game shutdown (`0x529163` -> `0x528f00`, then `0x5291a4` -> `0x5dcaf0`): the close stops a waiting repeat with `UPDATE_TRADESKILL_RECAST` (`0x5da5d1`), then `TRADE_SKILL_CLOSE` (`0x5da5df`), then `PLAYER_LOGOUT` (`0x52902a`), no `AUTOFOLLOW_END`; each reads the list whole, the reset after.
 #[test]
 fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     use benilla_protocol::field::{FIELD_PLAYER_SKILL_INFO_1_1 as SKILL, FIELD_UNIT_BYTES_0};
@@ -12815,18 +13130,20 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
         s.run(concat!(
             "RegisterCVar('charzTsLogout', '') local f = CreateFrame('Frame') ",
             "for _, e in ipairs({ 'UPDATE_TRADESKILL_RECAST', 'TRADE_SKILL_CLOSE', ",
-            "'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT' }) do f:RegisterEvent(e) end ",
+            "'MIRROR_TIMER_STOP', 'INSTANCE_LOCK_STOP', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT', ",
+            "'AUTOFOLLOW_END' }) do f:RegisterEvent(e) end ",
             "f:SetScript('OnEvent', function(_, e) SetCVar('charzTsLogout', ",
             "GetCVar('charzTsLogout') .. e .. ':' .. GetNumTradeSkills() .. ',') end)",
         ))
     })
     .expect("a VM")
     .unwrap();
+    // An armed follow, which the player's destroy idles silently (`0x734c06`).
     rig.app
         .world_mut()
-        .resource_mut::<NextState<crate::char_select::ClientState>>()
-        .set(crate::char_select::ClientState::CharSelect);
-    rig.run(2);
+        .resource_mut::<crate::player::FollowState>()
+        .start(42);
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
     let order = rig
         .app
         .world()
@@ -12835,8 +13152,12 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
         .unwrap_or_default();
     assert_eq!(
         order,
-        "UPDATE_TRADESKILL_RECAST:2,TRADE_SKILL_CLOSE:2,TRADE_SKILL_CLOSE:2,PLAYER_LEAVING_WORLD:2,PLAYER_LOGOUT:2,",
-        "the stock hide's CloseTradeSkill signals again (`0x5da8ef`)"
+        concat!(
+            "MIRROR_TIMER_STOP:2,MIRROR_TIMER_STOP:2,MIRROR_TIMER_STOP:2,INSTANCE_LOCK_STOP:2,",
+            "PLAYER_LEAVING_WORLD:2,UPDATE_TRADESKILL_RECAST:2,TRADE_SKILL_CLOSE:2,",
+            "TRADE_SKILL_CLOSE:2,PLAYER_LOGOUT:2,",
+        ),
+        "the player's destroy leaves first (`0x6e50da`); the stock hide's CloseTradeSkill signals again (`0x5da8ef`)"
     );
     let list = &rig
         .app
@@ -15778,4 +16099,1056 @@ fn the_player_facing_reads_the_turn_at_the_call() {
         format!("NOW | facing={to:.3}"),
         "was {before}"
     );
+}
+
+// ── The world module (#1286): mirror timers, instance lockouts, transfer refusals ────────────────
+
+/// The breath timer's start.
+fn breath_start(remaining_ms: u32, scale: i32) -> SessionEvent {
+    SessionEvent::MirrorTimerStart(benilla_protocol::messages::MirrorTimerStart {
+        kind: 1,
+        remaining_ms,
+        duration_ms: 60_000,
+        scale,
+        paused: false,
+        spell_id: 0,
+    })
+}
+
+/// `MIRROR_TIMER_START` fires from its handler ahead of the record's write (`0x519c06` before `0x519c40`), so its listener reads the previous record; `MIRROR_TIMER_STOP` fires ahead of the clear (`0x519abc` before `0x519ad9`), so its listener reads the timer still running. A restate and a stop in one frame fire in wire order, each reading the record as of its step.
+#[test]
+fn mirror_timer_edges_fire_from_their_handler_around_the_record() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let seen = rig.packets(vec![breath_start(45_000, -1)], 2);
+    assert_eq!(
+        pin(&seen, &["MIRROR_TIMER_START"], &["mirror"]),
+        vec!["MIRROR_TIMER_START BREATH 45000 60000 -1 0 Breath | mirror=UNKNOWN/0/0"]
+    );
+    let now = rig.live_now().line(&["mirror"]);
+    assert!(
+        now.starts_with("NOW | mirror=BREATH/45000/-1"),
+        "the record is written behind the event: {now}"
+    );
+    let seen = rig.packets(
+        vec![
+            breath_start(30_000, 10),
+            SessionEvent::MirrorTimerStop { kind: 1 },
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["MIRROR_TIMER_START", "MIRROR_TIMER_STOP"],
+            &["mirror"]
+        ),
+        vec![
+            "MIRROR_TIMER_START BREATH 30000 60000 10 0 Breath | mirror=BREATH/45000/-1",
+            "MIRROR_TIMER_STOP BREATH | mirror=BREATH/30000/10",
+        ]
+    );
+    assert_eq!(rig.live_now().line(&["mirror"]), "NOW | mirror=UNKNOWN/0/0");
+}
+
+fn lock_warning(ms: u32) -> SessionEvent {
+    SessionEvent::InstanceLockWarning {
+        warning: benilla_protocol::messages::InstanceLockWarning {
+            ms,
+            completed_mask: 0,
+            extending: false,
+        },
+    }
+}
+
+/// The game UI's world leave on a `/reload` stops every mirror timer first, in record order, each read before its clear (`0x528cba` -> `0x513ea0`), and the lock clock last, ahead of `PLAYER_LEAVING_WORLD` (`0x528ebb`, `0x528edc`); the rebuilt UI reads both empty.
+#[test]
+fn a_reload_stops_the_mirror_timers_and_the_lock_clock_ahead_of_leaving_the_world() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    rig.packets(vec![breath_start(45_000, -1), lock_warning(90_000)], 2);
+    // The dying UI's events reach a sink outside it, as the rebuilt UI's own observer cannot.
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let script = rig
+            .app
+            .world()
+            .non_send_resource::<benilla_ui::script::UiScript>();
+        let into = sink.clone();
+        let f = script
+            .lua()
+            .create_function(move |_, line: String| {
+                into.lock().unwrap().push(line);
+                Ok(())
+            })
+            .unwrap();
+        script.lua().globals().set("CHARZ_SINK", f).unwrap();
+        script
+            .run(
+                r##"local f = CreateFrame("Frame") f:RegisterAllEvents()
+                f:SetScript("OnEvent", function(_, e, ...)
+                    local args = {}
+                    for i = 1, select("#", ...) do args[#args + 1] = tostring((select(i, ...))) end
+                    CHARZ_SINK(e .. "\t" .. table.concat(args, " ") .. "\t" .. CHARZ_ANSWERS())
+                end)
+                ReloadUI()"##,
+            )
+            .unwrap();
+    }
+    rig.run(4);
+    let mut seen: Vec<Seen> = sink
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|l| Seen::parse(l))
+        .collect();
+    seen.extend(rig.take());
+    let lines = pin(
+        &seen,
+        &[
+            "MIRROR_TIMER_STOP",
+            "INSTANCE_LOCK_STOP",
+            "PLAYER_LEAVING_WORLD",
+            "PLAYER_ENTERING_WORLD",
+        ],
+        &["mirror", "lock"],
+    );
+    assert_eq!(
+        lines,
+        vec![
+            "MIRROR_TIMER_STOP EXHAUSTION | mirror=BREATH/45000/-1 lock=89",
+            "MIRROR_TIMER_STOP BREATH | mirror=BREATH/45000/-1 lock=89",
+            "MIRROR_TIMER_STOP FEIGNDEATH | mirror=UNKNOWN/0/0 lock=89",
+            "INSTANCE_LOCK_STOP | mirror=UNKNOWN/0/0 lock=0",
+            "PLAYER_LEAVING_WORLD | mirror=UNKNOWN/0/0 lock=0",
+            "PLAYER_ENTERING_WORLD | mirror=UNKNOWN/0/0 lock=0",
+        ]
+    );
+}
+
+/// The load writes the game UI's map inside itself (`0x4d776a` -> `0x519627`), before the rolls close (`0x403c03`): a changed-map login verify loads in its handler (`0x403ea3`), so the welcome behind it in the batch reads the new map in `IsInInstance` (`0x5156a3`), and one behind a same-map verify reads the map loaded.
+#[test]
+fn a_handler_behind_a_login_verify_reads_the_map_it_loaded() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let verify = |map_id| SessionEvent::Worldport {
+        map_id,
+        position: [0.0; 3],
+        orientation: 0.0,
+        needs_ack: false,
+    };
+    let welcome = || SessionEvent::RaidInstanceMessage {
+        message: benilla_protocol::messages::RaidInstanceMessage {
+            message_type: 4,
+            map: 36,
+            difficulty: 0,
+            seconds: 0,
+            welcome: Some((false, false)),
+        },
+    };
+    let inst = |seen: &[Seen]| {
+        pin(seen, &["RAID_INSTANCE_WELCOME"], &["inst"])
+            .into_iter()
+            .map(|l| l.rsplit(" | ").next().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    // When the load last wrote the object manager's map: a load writes it even with the same map.
+    let written = |rig: &Rig| {
+        rig.app
+            .world()
+            .get_resource_ref::<crate::net::LoadedMap>()
+            .map(|m| m.last_changed())
+    };
+    assert_eq!(
+        inst(&rig.packets(vec![verify(0), welcome()], 2)),
+        ["inst=none"],
+        "Eastern Kingdoms"
+    );
+    let before = written(&rig);
+    let seen = rig.packets(vec![verify(36), welcome()], 2);
+    assert_eq!(
+        inst(&seen),
+        ["inst=party"],
+        "Deadmines, written inside the verify's load"
+    );
+    let loaded = written(&rig);
+    assert_ne!(loaded, before, "a changed-map verify writes the loaded map");
+    let seen = rig.packets(vec![verify(36), welcome()], 2);
+    assert_eq!(inst(&seen), ["inst=party"], "the map stays");
+    assert_eq!(
+        written(&rig),
+        loaded,
+        "a same-map verify loads nothing: the loaded map not written"
+    );
+}
+
+/// A quest a player shares, open across a port: the leave's quest part closes it (`0x528cec` -> `0x58dd30` -> `0x58ca70`) from our player's destroy, while the sharer is still an object (`0x58caa5`), so the decline goes to the sharer naming the quest (`0x58cadc`-`0x58cb1f`), and `QUEST_FINISHED` fires ahead of `PLAYER_LEAVING_WORLD`.
+#[test]
+fn a_shared_quest_open_across_a_port_declines_to_the_sharer() {
+    use benilla_protocol::messages::{QuestDetails, QuestShareMsg};
+    const SHARER: u64 = 0x0000_0000_0000_0B01;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![player_create_with(SHARER, &[])], 2);
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_quest::QuestGiver>()
+        .open(
+            SHARER,
+            crate::ui_quest::QuestView::Detail(QuestDetails {
+                npc: SHARER,
+                sharer: SHARER,
+                quest_id: QUEST,
+                title: "Charz".into(),
+                ..Default::default()
+            }),
+        );
+    rx.try_iter().for_each(drop);
+    let seen = rig.packets(vec![new_world()], 3);
+    assert_eq!(
+        fired(&seen, &["QUEST_FINISHED", "PLAYER_LEAVING_WORLD"]),
+        ["QUEST_FINISHED", "PLAYER_LEAVING_WORLD"]
+    );
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            crate::net::ClientCommand::QuestPushResult {
+                sharer: SHARER,
+                quest: QUEST,
+                msg,
+            } if *msg == QuestShareMsg::DECLINE_QUEST
+        )),
+        "the decline goes to the sharer: {sent:?}"
+    );
+}
+
+/// A cross-map `SMSG_NEW_WORLD` to Stormwind.
+fn new_world() -> SessionEvent {
+    SessionEvent::Worldport {
+        map_id: 0,
+        position: [-8949.95, -132.493, 83.5312],
+        orientation: 0.0,
+        needs_ack: true,
+    }
+}
+
+/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs once the poll has handled every packet queued with it (`0x6334f0`): a line behind the port fires in its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last step (`0x528edc`), right behind its lock stop (`0x528ebb`).
+#[test]
+fn a_line_behind_a_port_fires_ahead_of_the_whole_leave() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    const ANN: u64 = 0x31;
+    rig.packets(vec![name_answer(ANN, "Ann")], 1);
+    let seen = rig.packets(vec![new_world(), say_from(ANN, "bye")], 2);
+    assert_eq!(
+        fired(
+            &seen,
+            &[
+                "CHAT_MSG_SAY",
+                "MIRROR_TIMER_STOP",
+                "INSTANCE_LOCK_STOP",
+                "PLAYER_LEAVING_WORLD",
+            ]
+        ),
+        [
+            "CHAT_MSG_SAY",
+            "MIRROR_TIMER_STOP",
+            "MIRROR_TIMER_STOP",
+            "MIRROR_TIMER_STOP",
+            "INSTANCE_LOCK_STOP",
+            "PLAYER_LEAVING_WORLD",
+        ]
+    );
+}
+
+/// Our player's destructor on a port regains regen for an active player in combat before it leaves (`0x6e50c8` -> `0x6e50d2`, `0x52461f`), lockdown lifted at the event; the next body's create, out of combat, fires no second edge.
+#[test]
+fn a_port_in_combat_enables_regen_ahead_of_the_leave_once() {
+    let Some((_rig, seen)) = (|| {
+        let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER])?;
+        rig.packets(vec![flags(crate::player::UNIT_FLAG_IN_COMBAT)], 3);
+        let mut seen = rig.packets(vec![new_world()], 3);
+        seen.extend(rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4));
+        Some((rig, seen))
+    })() else {
+        return;
+    };
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "PLAYER_REGEN_ENABLED",
+                "MIRROR_TIMER_STOP",
+                "PLAYER_LEAVING_WORLD",
+                "PLAYER_ENTERING_WORLD",
+            ],
+            &["lockdown"],
+        ),
+        vec![
+            "PLAYER_REGEN_ENABLED | lockdown=nil",
+            "MIRROR_TIMER_STOP EXHAUSTION | lockdown=nil",
+            "MIRROR_TIMER_STOP BREATH | lockdown=nil",
+            "MIRROR_TIMER_STOP FEIGNDEATH | lockdown=nil",
+            "PLAYER_LEAVING_WORLD | lockdown=nil",
+            "PLAYER_ENTERING_WORLD | lockdown=nil",
+        ]
+    );
+}
+
+/// The rest of a `CHAT_MSG_SYSTEM` line's arguments after its text, as the observer logged them.
+fn chat_tail(seen: &[Seen], text: &str) -> String {
+    seen.iter()
+        .find(|s| s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with(text))
+        .map(|s| s.args[text.len()..].to_string())
+        .unwrap_or_default()
+}
+
+/// The lock clock's handler writes, then raises (`0x513b35` before `0x513b4f`); the save's handler stops the clock, its event raised, before it adds its line (`0x52bb54` before `0x52bbae`). In both packet orders each listener reads the clock as of its step.
+#[test]
+fn the_lock_clock_and_the_save_fire_in_wire_order_with_the_clock_at_each() {
+    let saved = "You are now saved to this instance";
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let events = [
+        "INSTANCE_LOCK_START",
+        "INSTANCE_LOCK_STOP",
+        "CHAT_MSG_SYSTEM",
+    ];
+    let seen = rig.packets(
+        vec![
+            lock_warning(90_000),
+            SessionEvent::InstanceSaveCreated { flag: 0 },
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &events, &["lock"]),
+        vec![
+            "INSTANCE_LOCK_START | lock=89".to_string(),
+            "INSTANCE_LOCK_STOP | lock=0".to_string(),
+            format!(
+                "CHAT_MSG_SYSTEM {saved}{} | lock=0",
+                chat_tail(&seen, saved)
+            ),
+        ]
+    );
+    let seen = rig.packets(
+        vec![
+            SessionEvent::InstanceSaveCreated { flag: 0 },
+            lock_warning(90_000),
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &events, &["lock"]),
+        vec![
+            "INSTANCE_LOCK_STOP | lock=0".to_string(),
+            format!(
+                "CHAT_MSG_SYSTEM {saved}{} | lock=0",
+                chat_tail(&seen, saved)
+            ),
+            "INSTANCE_LOCK_START | lock=89".to_string(),
+        ]
+    );
+}
+
+/// The raid welcome fires from its handler (`0x50cc44`) with the map's name and its difficulty's text, and a countdown line is added at its own packet's step, in wire order.
+#[test]
+fn the_raid_welcome_and_a_countdown_fire_in_wire_order() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let message = |message_type, welcome| SessionEvent::RaidInstanceMessage {
+        message: benilla_protocol::messages::RaidInstanceMessage {
+            message_type,
+            map: 631,
+            difficulty: 1,
+            seconds: 2 * 3_600 + 30,
+            welcome,
+        },
+    };
+    let seen = rig.packets(vec![message(4, Some((true, false))), message(1, None)], 1);
+    let events: Vec<String> = seen
+        .iter()
+        .filter(|s| s.event == "RAID_INSTANCE_WELCOME" || s.event == "CHAT_MSG_SYSTEM")
+        .map(|s| {
+            format!(
+                "{} {}",
+                s.event,
+                s.args.split(' ').next().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        vec!["RAID_INSTANCE_WELCOME Icecrown", "CHAT_MSG_SYSTEM Your"],
+        "{seen:?}"
+    );
+    let welcome = seen
+        .iter()
+        .find(|s| s.event == "RAID_INSTANCE_WELCOME")
+        .expect("the welcome");
+    assert!(
+        welcome.args.ends_with("7230 1 0"),
+        "seconds, locked, extended: {}",
+        welcome.args
+    );
+}
+
+/// A login inside a raid: the in-game UI is up before the login goes (`0x4db8f5`, then `0x4db95a`), so the burst's welcome (`0x50cc44`), lock warning (clock write `0x513b35`, then fire `0x513b4f`) raise at their handlers in arrival order, and `PLAYER_LOGIN` and `PLAYER_ENTERING_WORLD` fire from our create's world entry (`0x6e8186` -> `0x528010`, `0x528193`, `0x5281a6`), behind or ahead of them by where the create lands. The countdown line ahead of our create queues outside the world (`0x509f48`) until the chat's world entry behind `PLAYER_ENTERING_WORLD` (`0x5281b3`).
+#[test]
+fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
+    let message = |message_type, welcome| SessionEvent::RaidInstanceMessage {
+        message: benilla_protocol::messages::RaidInstanceMessage {
+            message_type,
+            map: 631,
+            difficulty: 1,
+            seconds: 2 * 3_600 + 30,
+            welcome,
+        },
+    };
+    let burst = || {
+        vec![
+            message(4, Some((true, false))),
+            lock_warning(90_000),
+            message(1, None),
+        ]
+    };
+    let order = |seen: &[Seen]| -> Vec<String> {
+        seen.iter()
+            .filter(|s| {
+                [
+                    "PLAYER_LOGIN",
+                    "PLAYER_ENTERING_WORLD",
+                    "RAID_INSTANCE_WELCOME",
+                    "INSTANCE_LOCK_START",
+                ]
+                .contains(&s.event.as_str())
+                    || (s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with("Your instance lock"))
+            })
+            .map(|s| {
+                format!(
+                    "{} {} | lock={}",
+                    s.event,
+                    s.args.split(' ').next().unwrap_or_default(),
+                    s.verbs.get("lock").map_or("?", String::as_str),
+                )
+            })
+            .collect()
+    };
+    // The clock counts down from the packet's arrival, which is at or after `injected`: a nonzero read lies at most 89 and at least the 90 s span less the whole seconds since `injected`, then pins as `lock=89`.
+    let ran = |lines: Vec<String>, injected: std::time::Instant| -> Vec<String> {
+        let gone = injected.elapsed().as_secs() as u32;
+        lines
+            .into_iter()
+            .map(|l| match l.rsplit_once("lock=") {
+                Some((head, n)) if n != "0" => {
+                    let left: u32 = n.parse().expect("the clock reads");
+                    assert!(left <= 89 && left + gone + 1 >= 90, "{l}: {gone} s gone");
+                    format!("{head}lock=89")
+                }
+                _ => l,
+            })
+            .collect()
+    };
+
+    // The burst ahead of our create.
+    let Some(mut rig) = Rig::login_after(burst(), &[]) else {
+        return;
+    };
+    let seen = rig.take();
+    assert_eq!(
+        ran(order(&seen), rig.injected),
+        vec![
+            "RAID_INSTANCE_WELCOME Icecrown | lock=0",
+            "INSTANCE_LOCK_START  | lock=89",
+            "PLAYER_LOGIN  | lock=89",
+            "PLAYER_ENTERING_WORLD  | lock=89",
+            "CHAT_MSG_SYSTEM Your | lock=89",
+        ],
+        "{seen:?}"
+    );
+    let welcome = seen
+        .iter()
+        .find(|s| s.event == "RAID_INSTANCE_WELCOME")
+        .expect("the welcome");
+    assert!(
+        welcome.args.ends_with("7230 1 0"),
+        "seconds, locked, extended: {}",
+        welcome.args
+    );
+    // Two seconds on, the clock has counted down from the arrival: at most 88, at least the span less the time since `injected`.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let gone = rig.injected.elapsed().as_secs() as u32;
+    let left: u32 = rig.live_now().verbs["lock"]
+        .parse()
+        .expect("the clock reads");
+    assert!(
+        left <= 90 - 2 && left + gone + 1 >= 90,
+        "the 90 s clock from its arrival, {gone} s gone: {left}"
+    );
+    drop(rig);
+
+    // The same burst behind our create: our create's world entry first.
+    let Some(mut rig) = Rig::login_around(Vec::new(), &[], burst()) else {
+        return;
+    };
+    let seen = rig.take();
+    assert_eq!(
+        ran(order(&seen), rig.injected),
+        vec![
+            "PLAYER_LOGIN  | lock=0",
+            "PLAYER_ENTERING_WORLD  | lock=0",
+            "RAID_INSTANCE_WELCOME Icecrown | lock=0",
+            "INSTANCE_LOCK_START  | lock=89",
+            "CHAT_MSG_SYSTEM Your | lock=89",
+        ],
+        "{seen:?}"
+    );
+}
+
+/// The difficulty change's last step raises `PLAYER_DIFFICULTY_CHANGED`, then its line (`0x52c5a5` before `0x52c5d7`); a transfer refusal behind it is a system line added at its own handler (`0x403910`, `0x403acc`), in wire order.
+#[test]
+fn a_difficulty_change_and_a_transfer_refusal_fire_from_their_handlers_in_wire_order() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            SessionEvent::DifficultyChangeResult(
+                benilla_protocol::messages::DifficultyChangeResult::Done,
+            ),
+            SessionEvent::TransferAborted {
+                map: 33,
+                reason: 2,
+                arg: None,
+            },
+        ],
+        2,
+    );
+    let events: Vec<&str> = seen
+        .iter()
+        .map(|s| s.event.as_str())
+        .filter(|e| {
+            matches!(
+                *e,
+                "PLAYER_DIFFICULTY_CHANGED"
+                    | "CHAT_MSG_SYSTEM"
+                    | "UI_INFO_MESSAGE"
+                    | "UI_ERROR_MESSAGE"
+            )
+        })
+        .collect();
+    assert_eq!(
+        events.len(),
+        3,
+        "the event, its line, the refusal: {seen:?}"
+    );
+    assert_eq!(events[0], "PLAYER_DIFFICULTY_CHANGED", "{seen:?}");
+    let refusal = seen
+        .iter()
+        .rfind(|s| s.event == "CHAT_MSG_SYSTEM")
+        .expect("the refusal");
+    assert!(
+        refusal
+            .args
+            .starts_with("Transfer Aborted: instance is full"),
+        "reason 2's text: {}",
+        refusal.args
+    );
+    assert_eq!(
+        events[2], "CHAT_MSG_SYSTEM",
+        "the refusal comes last: {seen:?}"
+    );
+}
+
+// ── The world module's teardown order (#1286) ────────────────────────────────────────────────────
+
+/// Record, into the CVar `name` (which outlives the VM), each of `events` as `EVENT[:arg1]@probe,`, `probe` a Lua expression read at the event.
+fn record_into_cvar(rig: &mut Rig, name: &str, events: &[&str], probe: &str) {
+    let list = events
+        .iter()
+        .map(|e| format!("'{e}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let chunk = format!(
+        "RegisterCVar('{name}', '') SetCVar('{name}', '') local f = CreateFrame('Frame') \
+         for _, e in ipairs({{ {list} }}) do f:RegisterEvent(e) end \
+         f:SetScript('OnEvent', function(_, e, a1) \
+         if e == 'START_LOOT_ROLL' then CHARZ_ROLL = a1 end \
+         SetCVar('{name}', GetCVar('{name}') .. e .. (a1 and (':' .. tostring(a1)) or '') .. '@' .. tostring({probe}) .. ',') end)"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run(&chunk))
+        .expect("a VM")
+        .expect("the recorder loads");
+}
+
+/// The CVar [`record_into_cvar`] wrote.
+fn recorded(rig: &Rig, name: &str) -> String {
+    rig.app
+        .world()
+        .resource::<crate::cvars::Cvars>()
+        .get(name)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Our pet, held, and named in our summon field.
+fn summon_pet(rig: &mut Rig) {
+    let pet = SessionEvent::ObjectCreate {
+        guid: PET,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, 500),
+            (FIELD_UNIT_MAXHEALTH, 500),
+            (FIELD_UNIT_LEVEL, 80),
+        ])
+        .into_created(ObjectType::Unit),
+    };
+    rig.packets(
+        vec![
+            pet,
+            self_values(&[
+                (FIELD_UNIT_SUMMON, PET as u32),
+                (FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+            ]),
+        ],
+        3,
+    );
+}
+
+/// Our pet's targeting cursor up at count 4 for Fireball.
+fn raise_pet_cursor(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+    targeting.enter(133, crate::spell::CastCommit::Pet { caster: PET }, 0x40);
+    targeting.count_at_commit(4);
+}
+
+/// A lost link ends the character through the game's destroy, whose targeting stop and our player's destroy run with every object still held (`0x4daa8e` -> `0x406510`: `0x4065fc`, then `0x406601`): our pet's cursor ends with `UNIT_SPELLCAST_FAILED_QUIET` to `"pet"` (`0x80633b`, `0x806358`) and the selection update for our pet (`0x8055b5`), ahead of the leave's `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528edc`), which still finds our pet.
+#[test]
+fn a_lost_link_stops_a_pet_cursor_with_every_object_held() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // Attended: nothing reconnects, so the link's loss ends the character.
+    let _attended = EnvGuard::unset("WOW_UNATTENDED");
+    summon_pet(&mut rig);
+    raise_pet_cursor(&mut rig);
+    record_into_cvar(
+        &mut rig,
+        "charzLost",
+        &[
+            "UNIT_SPELLCAST_FAILED_QUIET",
+            "ACTIONBAR_UPDATE_STATE",
+            "CURRENT_SPELL_CAST_CHANGED",
+            "PLAYER_LEAVING_WORLD",
+        ],
+        "tostring(SpellIsTargeting()) .. '/' .. tostring(UnitExists('pet'))",
+    );
+    rig.packets(
+        vec![SessionEvent::Disconnected {
+            reason: "socket".into(),
+            end: benilla_protocol::SessionEnd::Lost,
+        }],
+        3,
+    );
+    assert_eq!(
+        recorded(&rig, "charzLost"),
+        concat!(
+            "UNIT_SPELLCAST_FAILED_QUIET:pet@1/1,",
+            "ACTIONBAR_UPDATE_STATE@nil/1,",
+            "CURRENT_SPELL_CAST_CHANGED@nil/1,",
+            "PLAYER_LEAVING_WORLD@nil/1,",
+        )
+    );
+}
+
+/// A logout's game destroy drops every roll with no event first (`0x4065eb` -> `0x6fafb0`), then destroys our player with our pet still held (`0x406601`), so the leave's `PLAYER_LEAVING_WORLD` reads no roll and our pet (`0x528edc`).
+#[test]
+fn a_logout_drops_the_rolls_ahead_of_its_leave_with_our_pet_held() {
+    use benilla_protocol::messages::LootStartRoll;
+    const GEM: u32 = 0x9_3001;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    summon_pet(&mut rig);
+    record_into_cvar(
+        &mut rig,
+        "charzOut",
+        &["START_LOOT_ROLL", "CANCEL_LOOT_ROLL", "PLAYER_LEAVING_WORLD"],
+        "tostring((select(3, pcall(GetLootRollItemInfo, CHARZ_ROLL or 0)))) .. '/' .. tostring(UnitExists('pet'))",
+    );
+    rig.packets(
+        vec![
+            SessionEvent::ItemTemplate {
+                entry: GEM,
+                info: Some(Box::new(crate::items::test_template("Charz Gem"))),
+            },
+            SessionEvent::LootStartRoll(LootStartRoll {
+                looted_target: 0x999,
+                map_id: 0,
+                item_slot: 0,
+                item_id: GEM,
+                random_suffix: 0,
+                random_property_id: 0,
+                count: 1,
+                countdown_ms: 60_000,
+                vote_mask: 0x0F,
+            }),
+        ],
+        3,
+    );
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert_eq!(
+        recorded(&rig, "charzOut"),
+        "START_LOOT_ROLL:0@Charz Gem/1,PLAYER_LEAVING_WORLD@nil/1,"
+    );
+}
+
+/// A new world's load closes the barber shop (`0x403ba2`), its `BARBER_SHOP_CLOSE` fired at that step, ahead of our player's destroy, whose regen in combat (`0x403ba7` -> `0x6e50d2`) and leave (`0x6e50da`) follow.
+#[test]
+fn a_port_in_combat_closes_the_barber_ahead_of_the_regen() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            SessionEvent::EnableBarberShop,
+            flags(crate::player::UNIT_FLAG_IN_COMBAT),
+        ],
+        3,
+    );
+    let seen = rig.packets(vec![new_world()], 3);
+    assert_eq!(
+        fired(
+            &seen,
+            &[
+                "BARBER_SHOP_CLOSE",
+                "PLAYER_REGEN_ENABLED",
+                "MIRROR_TIMER_STOP",
+                "PLAYER_LEAVING_WORLD",
+            ]
+        ),
+        [
+            "BARBER_SHOP_CLOSE",
+            "PLAYER_REGEN_ENABLED",
+            "MIRROR_TIMER_STOP",
+            "MIRROR_TIMER_STOP",
+            "MIRROR_TIMER_STOP",
+            "PLAYER_LEAVING_WORLD",
+        ]
+    );
+}
+
+/// The game UI's world leave closes the barber shop (`0x528da5` -> `0x52ed90` -> `0x52e9f0`), ahead of its lock stop (`0x528ebb`) and `PLAYER_LEAVING_WORLD` (`0x528edc`): a `/reload` (`0x52901a`) and a logout (`0x406601` -> `0x6e50da`) close it.
+#[test]
+fn the_world_leave_closes_the_barber_on_a_reload_and_a_logout() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let events = &[
+        "BARBER_SHOP_CLOSE",
+        "INSTANCE_LOCK_STOP",
+        "PLAYER_LEAVING_WORLD",
+    ];
+    rig.packets(vec![SessionEvent::EnableBarberShop], 3);
+    record_into_cvar(&mut rig, "charzBarber", events, "''");
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    let order = "BARBER_SHOP_CLOSE@,INSTANCE_LOCK_STOP@,PLAYER_LEAVING_WORLD@,";
+    assert_eq!(recorded(&rig, "charzBarber"), order, "the reload");
+    rig.packets(vec![SessionEvent::EnableBarberShop], 3);
+    record_into_cvar(&mut rig, "charzBarber", events, "''");
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert_eq!(recorded(&rig, "charzBarber"), order, "the logout");
+}
+
+/// The game shutdown resets the three mirror records whatever the leave did (`0x406641` -> `0x529160`: `0x529363`-`0x5293e2`): a timer started after a port spent the leave's latch (`0x528c39`) does not outlive the logout.
+#[test]
+fn the_game_shutdown_resets_the_mirror_records_past_a_spent_leave() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![new_world()], 3);
+    rig.packets(vec![breath_start(45_000, -1)], 2);
+    assert!(
+        !rig.app
+            .world()
+            .resource::<crate::ui_mirror::MirrorRecords>()
+            .is_empty(),
+        "the start wrote its record"
+    );
+    let seen = rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert!(
+        fired(&seen, &["MIRROR_TIMER_STOP"]).is_empty(),
+        "the spent leave stops nothing"
+    );
+    assert!(rig
+        .app
+        .world()
+        .resource::<crate::ui_mirror::MirrorRecords>()
+        .is_empty());
+}
+
+/// `SMSG_TRANSFER_PENDING`'s controls clear cancels our casts by caster (`0x4014ce` -> `0x5194c0` -> `0x809ac0` -> `0x806390`), the record's caster the unit for a spell (`0x80cdc6`): our own spell's cursor ends as a stop does (`0x8063c8` -> `0x806200`), and our pet's cursor, cast by the pet, stays up.
+#[test]
+fn a_transfer_pending_ends_our_own_cursor_and_keeps_our_pets() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let pending = || SessionEvent::TransferPending {
+        map_id: 1,
+        transport_entry: None,
+        transport_map: None,
+    };
+    raise_cursor(&mut rig);
+    let seen = rig.packets(vec![pending()], 2);
+    assert_eq!(
+        pin(&seen, &CURSOR_STOP[..3], &["targeting"]),
+        [
+            "UNIT_SPELLCAST_FAILED_QUIET player Fireball Rank 1 4 | targeting=1",
+            "ACTIONBAR_UPDATE_STATE | targeting=nil",
+            "CURRENT_SPELL_CAST_CHANGED | targeting=nil",
+        ]
+    );
+    summon_pet(&mut rig);
+    raise_pet_cursor(&mut rig);
+    let seen = rig.packets(vec![pending()], 2);
+    assert!(pin(&seen, &CURSOR_STOP[..1], &[]).is_empty(), "{seen:?}");
+    assert!(rig
+        .app
+        .world()
+        .resource::<crate::spell::SpellTargeting>()
+        .active());
+}
+
+/// The game UI's world leave drops the encounter's boss slots (`0x528db4` -> `0x5edb10`) ahead of `PLAYER_LEAVING_WORLD` (`0x528edc`), but not on a `/reload` (`[0xbd0790]`, set at `0x52b00c`; `0x5edb17`).
+#[test]
+fn the_world_leave_drops_the_boss_slots_outside_a_reload() {
+    use benilla_protocol::messages::EncounterUnitUpdate;
+    const BOSS: u64 = 0xF130_0000_0400_0001;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            player_create(BOSS),
+            SessionEvent::EncounterUnit {
+                update: EncounterUnitUpdate::Engage {
+                    guid: BOSS,
+                    priority: 0,
+                },
+            },
+        ],
+        3,
+    );
+    let probe = "UnitExists('boss1')";
+    record_into_cvar(&mut rig, "charzBoss", &["PLAYER_LEAVING_WORLD"], probe);
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    assert_eq!(
+        recorded(&rig, "charzBoss"),
+        "PLAYER_LEAVING_WORLD@1,",
+        "the reload"
+    );
+    record_into_cvar(&mut rig, "charzBoss", &["PLAYER_LEAVING_WORLD"], probe);
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert_eq!(
+        recorded(&rig, "charzBoss"),
+        "PLAYER_LEAVING_WORLD@nil,",
+        "the logout"
+    );
+}
+
+/// The world entry fires `PLAYER_ENTERING_BATTLEGROUND` behind `PLAYER_ENTERING_WORLD` when the UI's map is a battleground or an arena (`0x5283cf`-`0x528408`, `InstanceType` 3 or 4): Warsong Gulch fires it, Eastern Kingdoms does not.
+#[test]
+fn a_battleground_entry_fires_its_event_behind_the_world_entry() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let port = |map_id| SessionEvent::Worldport {
+        map_id,
+        position: [1000.0, 1000.0, 300.0],
+        orientation: 0.0,
+        needs_ack: true,
+    };
+    let events = &["PLAYER_ENTERING_WORLD", "PLAYER_ENTERING_BATTLEGROUND"];
+    rig.packets(vec![port(489)], 3);
+    let seen = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(fired(&seen, events), events, "Warsong Gulch");
+    rig.packets(vec![port(0)], 3);
+    let seen = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(
+        fired(&seen, events),
+        ["PLAYER_ENTERING_WORLD"],
+        "Eastern Kingdoms"
+    );
+}
+
+/// The world leave's barber part closes the shop at its step (`0x528da5`), so the stable part's `PET_STABLE_CLOSED` ahead of it (`0x528d5a` -> `0x5a1160`) still reads the shop open, and `BARBER_SHOP_CLOSE` reads it closed.
+#[test]
+fn the_leave_parts_ahead_of_the_barber_read_the_shop_open() {
+    let Some(mut rig) = Rig::login_around(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER],
+        vec![stable_master_create()],
+    ) else {
+        return;
+    };
+    rig.packets(vec![family_answer(300, 1), stable_list()], 3);
+    rig.packets(vec![SessionEvent::EnableBarberShop], 3);
+    record_into_cvar(
+        &mut rig,
+        "charzBarberOpen",
+        &["PET_STABLE_CLOSED", "BARBER_SHOP_CLOSE"],
+        "select('#', GetBarberShopStyleInfo(2))",
+    );
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    let order = recorded(&rig, "charzBarberOpen");
+    assert!(
+        order.starts_with("PET_STABLE_CLOSED@4,") && order.ends_with("BARBER_SHOP_CLOSE@0,"),
+        "{order}"
+    );
+}
+
+/// The world entry fires `PLAYER_ENTERING_BATTLEGROUND` (`0x528408`), then reads our health (`0x528410`) and, dead, sends the automatic release request (`0x52841f` -> `0x6d2950`): a packet the event's listener sends goes out first.
+#[test]
+fn a_dead_battleground_entry_sends_the_release_after_the_events_listeners() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('PLAYER_ENTERING_BATTLEGROUND') \
+             f:SetScript('OnEvent', function() RequestTimePlayed() end)",
+        )
+    })
+    .expect("a VM")
+    .expect("the listener loads");
+    rig.packets(
+        vec![SessionEvent::Worldport {
+            map_id: 489,
+            position: [1000.0, 1000.0, 300.0],
+            orientation: 0.0,
+            needs_ack: true,
+        }],
+        3,
+    );
+    rx.try_iter().for_each(drop);
+    rig.packets(
+        vec![self_create(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_HEALTH, 0)])],
+        4,
+    );
+    let sent: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::PlayedTime { show: true } => Some("played"),
+            crate::net::ClientCommand::RepopRequest { automatic: true } => Some("repop"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["played", "repop"]);
+}
+
+/// The world leave unregisters `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT`'s handler (`0x5edb1e`) and only the next world entry registers it again (`0x5282b2` -> `0x5eded0`, `0x5edee5`): an engage between a port's leave and its entry is dropped, one after it lands.
+#[test]
+fn an_engage_between_a_ports_leave_and_its_entry_is_dropped() {
+    use benilla_protocol::messages::EncounterUnitUpdate;
+    const BOSS: u64 = 0xF130_0000_0400_0002;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let engage = || SessionEvent::EncounterUnit {
+        update: EncounterUnitUpdate::Engage {
+            guid: BOSS,
+            priority: 0,
+        },
+    };
+    let engaged = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::ui_instance::EncounterUnits>()
+            .boss(0)
+    };
+    rig.packets(vec![new_world()], 3);
+    rig.packets(vec![engage()], 2);
+    assert_eq!(engaged(&rig), 0, "the leave unregistered the handler");
+    rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    rig.packets(vec![engage()], 2);
+    assert_eq!(engaged(&rig), BOSS, "the entry registered it again");
+}
+
+/// The corpse location update fires `CORPSE_OUT_OF_RANGE` on the range latch (`0x524a72`), then a ghost asks where its corpse is (`0x524ae1`): at a ghost's world entry (`0x528362` -> `0x524a30`) a packet the event's listener sends goes out ahead of the ask.
+#[test]
+fn a_ghosts_entry_asks_for_its_corpse_after_the_range_events_listeners() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('CORPSE_OUT_OF_RANGE') \
+             f:SetScript('OnEvent', function() RequestTimePlayed() end)",
+        )
+    })
+    .expect("a VM")
+    .expect("the listener loads");
+    rig.packets(vec![new_world()], 3);
+    // Our corpse where the create lands us, in range (`0xbd0820`), so the range watcher keeps the latch.
+    let mut death = rig.app.world_mut().resource_mut::<crate::death::DeathNet>();
+    death.corpse = Some(crate::death::CorpsePoint {
+        display_map: 0,
+        position: [-8949.95, -132.493, 83.5312],
+        local: [-8949.95, -132.493, 83.5312],
+        corpse_map: 0,
+        transport: 0,
+    });
+    death.in_range = true;
+    rx.try_iter().for_each(drop);
+    rig.packets(
+        vec![self_create(&[
+            OBJECT_TYPE_PLAYER,
+            (FIELD_UNIT_HEALTH, 1),
+            (FIELD_PLAYER_FLAGS, GHOST),
+        ])],
+        4,
+    );
+    let sent: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::PlayedTime { show: true } => Some("played"),
+            crate::net::ClientCommand::CorpseQuery => Some("corpse"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["played", "corpse"]);
 }

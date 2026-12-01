@@ -712,7 +712,7 @@ fn a_raid_lists_its_entry_and_a_battleground_raid_the_battleground() {
              assert(IsDisplayChannelOwner() == 1, 'the player leads')",
         )
         .unwrap();
-        s.set_instance_type(Some(3));
+        test_view(|v| v.instance.current_map = Some(crate::script::live::map_of_type(3)));
         s.run(
             "assert(GetNumDisplayChannels() == 8, 'party and battleground') \
              local n, _, _, _, count = GetChannelDisplayInfo(2) \

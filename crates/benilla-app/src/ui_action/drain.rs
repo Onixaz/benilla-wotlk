@@ -344,12 +344,12 @@ pub(crate) fn use_action(
                     "ui_action: cast {} re-pressed — targeting toggles off",
                     b.action
                 );
-                let item = ladder.ground.cast_item();
-                ladder.press.cast_item_cancelled(item);
-                ladder.ground.clear();
+                // The re-press's targeting stop (`0x5abe54` -> `0x80da80`, `0x80db83` -> `0x809a60`).
+                let stop = ladder.ground.stop();
+                ladder.press.cursor_stop(stop);
                 return UseOutcome::Done;
             }
-            // `ClickSpell` (`0x80da80`): an active spell re-pressed cancels. The form-match toggle
+            // The spell click (`0x80da80`): an active spell re-pressed cancels. The form-match toggle
             // is `CastSpell`'s alone, not `UseAction`'s.
             let auras = targeting.self_auras.iter().next();
             let store = targeting.self_store.iter().next();

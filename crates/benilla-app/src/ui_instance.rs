@@ -1,28 +1,15 @@
-//! The instance packets the 12340 client handles itself: the lockout lines it composes from
-//! `GlobalStrings.lua` and hands to chat as `CHAT_MSG_SYSTEM`, the raid welcome it signals as
-//! `RAID_INSTANCE_WELCOME`, the instance lock clock behind the `INSTANCE_LOCK` dialog, the
-//! encounter's boss slots behind `bossN`, and the bookkeeping behind `CanShowResetInstances()`.
-//! The net handlers queue; [`feed_instance`], which has the VM, resolves and fires.
+//! The instance packets the 12340 client handles itself: the lockout lines it composes from `GlobalStrings.lua` and hands to chat as `CHAT_MSG_SYSTEM`, the raid welcome it signals as `RAID_INSTANCE_WELCOME`, the instance lock clock behind the `INSTANCE_LOCK` dialog, the encounter's boss slots behind `bossN`, and the bookkeeping behind `CanShowResetInstances()`. The handlers are exclusive: each line is added and each event raised at its step with the `World` lent, and the verbs read [`InstanceLive`] at the call.
 //!
-//! Deviation: walking out of a resettable instance ourselves also counts as holding a bind
-//! ([`InstanceState::saw_own_dungeon`]), because AzerothCore never sends
-//! `SMSG_UPDATE_INSTANCE_OWNERSHIP`, so the server alone would never offer the reset.
+//! Deviation: walking out of a resettable instance ourselves also counts as holding a bind ([`InstanceState::saw_own_dungeon`]), because AzerothCore never sends `SMSG_UPDATE_INSTANCE_OWNERSHIP`, so the server alone would never offer the reset.
 
-use crate::ui_chat::ChatSink as _;
-#[cfg(test)]
-use benilla_ui::script::UiScript;
 use std::time::{Duration, Instant};
 
 use benilla_protocol::messages::{
     EncounterUnitUpdate, InstanceLockWarning, InstanceResetFailure, RaidInstanceMessage,
     RaidInstanceWarning,
 };
-use benilla_ui::script::{InstanceLock, ScriptValue};
+use benilla_ui::script::{InstanceLock, MapRecordView, ScriptValue, UiScript};
 use bevy::prelude::*;
-
-use crate::net::{ClientCommand, NetCommands};
-use crate::ui_chat::{ChatEvent, ChatEventKind};
-use crate::ui_script::{UiDrain, UiFeed, WorldLeaveSweepMessage};
 
 /// `CanShowResetInstances()`'s window, 25 hours: `cmp eax, 0x15f90` against `time(0)` minus when we
 /// left, signed, so the boundary is inclusive (`0x51959e`).
@@ -37,9 +24,8 @@ pub(crate) const BOSS_TOKENS: [&str; BOSS_SLOTS] = [
     "boss11", "boss12", "boss13", "boss14", "boss15", "boss16",
 ];
 
-/// The lockout bookkeeping (`[0xbd0884]`-`[0xbd0890]`) and what the packets owe the VM.
-/// Session-scoped, like the reference's zero-initialized globals.
-#[derive(Resource, Default)]
+/// The lockout bookkeeping (`[0xbd0884]`-`[0xbd088c]`) and the instance lock clock (`[0xbd0858]`-`[0xbd0860]`), the game UI's globals the verbs read at the call, kept across a logout as the reference's are.
+#[derive(Resource)]
 pub(crate) struct InstanceState {
     /// "do you hold any bind", `SMSG_UPDATE_INSTANCE_OWNERSHIP` (`0x513b0b`).
     owns_saved: bool,
@@ -48,22 +34,28 @@ pub(crate) struct InstanceState {
     saw_own_dungeon: bool,
     /// The `Map.dbc` id of the last resettable instance left (`[0xbd0888]`).
     last_instance: Option<u32>,
-    /// When [`Self::last_instance`] was recorded, in seconds (`[0xbd0884]`). Deviation: the app's
-    /// monotonic clock, not `time(0)`, because it cannot run backwards; they differ only across a
-    /// suspend.
+    /// When [`Self::last_instance`] was recorded, in seconds (`[0xbd0884]`). Deviation: seconds on a monotonic clock ([`Self::now_secs`]), not `time(0)`, as it cannot run backwards.
     last_instance_at: u64,
-    /// `SMSG_UPDATE_LAST_INSTANCE` map ids for [`track_instance_state`]: the packet tests against
-    /// the current map, which [`benilla_world::world_map::CurrentMap`] reaches only after the
-    /// drain's deferred insert.
-    pending_last_instance: Vec<u32>,
-    /// Lines for [`feed_instance`] to resolve against the VM's `GlobalStrings.lua`.
-    lines: Vec<LockoutLine>,
-    /// `RAID_INSTANCE_WELCOME`s to fire: the map, its difficulty, seconds, locked, extended.
-    welcomes: Vec<(u32, u32, i32, bool, bool)>,
+    /// The map the game UI stands on (`[0xbd088c]`), written by the latch (`0x519627`) at the load and at `SMSG_UPDATE_LAST_INSTANCE`.
+    ui_map: Option<u32>,
     /// The instance lock clock (`[0xbd0858]`-`[0xbd0860]`).
     lock: LockClock,
-    /// `INSTANCE_LOCK_START`/`_STOP` owed, in order.
-    lock_events: Vec<&'static str>,
+    /// The anchor of [`Self::now_secs`].
+    epoch: Instant,
+}
+
+impl Default for InstanceState {
+    fn default() -> Self {
+        Self {
+            owns_saved: false,
+            saw_own_dungeon: false,
+            last_instance: None,
+            last_instance_at: 0,
+            ui_map: None,
+            lock: LockClock::default(),
+            epoch: Instant::now(),
+        }
+    }
 }
 
 /// How a line names its map.
@@ -140,8 +132,7 @@ impl LockClock {
     }
 }
 
-/// Which of the last-instance latch's two writers is speaking. The reference does not care;
-/// benilla does, as only the world entry is first-hand evidence of a bind.
+/// Which of the last-instance latch's two writers is speaking: the reference does not care, benilla does, as only the world entry is first-hand evidence of a bind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LatchWriter {
     /// The map-load path: we just walked out of this map.
@@ -160,6 +151,28 @@ pub(crate) struct MapFacts<'a> {
 }
 
 impl InstanceState {
+    /// Seconds on the monotonic clock the latch stamps and the reset verb reads (`0x5194e0`'s `time(0)`).
+    pub(crate) fn now_secs(&self) -> u64 {
+        self.epoch.elapsed().as_secs()
+    }
+
+    /// The map the game UI stands on (`[0xbd088c]`), `None` before the first load.
+    pub(crate) fn ui_map(&self) -> Option<u32> {
+        self.ui_map
+    }
+
+    /// The load's latch (`0x4d776a` -> `0x5195c0`): the map left latched when resettable, then the new map written (`0x519627`), a same map skipped (`0x5195cd`).
+    pub(crate) fn load_map(&mut self, map: u32, resettable_left: bool, writer: LatchWriter) {
+        if self.ui_map == Some(map) {
+            return;
+        }
+        if let Some(left) = self.ui_map {
+            let now = self.now_secs();
+            self.note_last_instance(left, Some(map), resettable_left, now, writer);
+        }
+        self.ui_map = Some(map);
+    }
+
     /// A UI load zeroes the lock clock (`0x52aa0e`-`0x52aa1a`), with no event.
     pub(crate) fn reset_at_ui_load(&mut self) {
         self.lock = LockClock::default();
@@ -170,8 +183,7 @@ impl InstanceState {
         self.owns_saved = owns;
     }
 
-    /// The latch (`0x5195c0`): record `map` as the instance just left when it is resettable and
-    /// not the map we stand on, tested first (`cmp esi,edi; je`).
+    /// The latch (`0x5195c0`): record `map` as the instance just left when it is resettable and not the map we stand on, tested first (`cmp esi,edi; je`).
     pub(crate) fn note_last_instance(
         &mut self,
         map: u32,
@@ -230,16 +242,6 @@ impl InstanceState {
         }
         now.saturating_sub(self.last_instance_at) <= RESET_OFFER_WINDOW_SECS
     }
-
-    /// The leave-world sweep's leg (`0x5258f6`): the lock clock stops, signalled.
-    fn leave_world(&mut self) {
-        self.lock = LockClock::default();
-        self.lock_events.push("INSTANCE_LOCK_STOP");
-    }
-
-    fn push(&mut self, line: LockoutLine) {
-        self.lines.push(line);
-    }
 }
 
 /// One encounter slot (`0x5ed7b0`): a unit, its priority and its place.
@@ -257,6 +259,8 @@ pub(crate) struct EncounterUnits {
     slots: Vec<EncounterSlot>,
     /// `INSTANCE_ENCOUNTER_ENGAGE_UNIT`s owed, fired by the unit feed after it pushes `bossN`.
     signals: u32,
+    /// The packet's handler is registered: from the world entry (`0x5eded0` -> `0x5edee5`) to the world leave (`0x5edb1e`).
+    listening: bool,
 }
 
 impl EncounterUnits {
@@ -430,7 +434,39 @@ fn raid_instance_line(message: &RaidInstanceMessage) -> Option<LockoutLine> {
     })
 }
 
-/// The instance packet handlers; the feed, which has the VM, resolves what they queue.
+/// Fire `event` into the VM with the `World` lent, at the caller's step (`0x81b530`).
+fn fire(world: &mut World, event: &'static str, args: Vec<ScriptValue>) {
+    crate::ui_script::live::with_live_world(world, |script| script.fire_event(event, args));
+}
+
+/// One lockout line's text off the VM's `GlobalStrings.lua` and the map tables, as the handler composes it (`0x819d40`, `0x50cda0`, `0x4fe070`); `None` with no VM or an empty template.
+fn line_text(world: &World, line: &LockoutLine) -> Option<String> {
+    let script = world.get_non_send_resource::<UiScript>()?;
+    let maps = world.get_resource::<benilla_assets::MapCatalogRes>();
+    let difficulties = world.get_resource::<crate::ui_transfer::MapDifficulties>();
+    let text = |token: &str| script.engine_text(token);
+    let name = match line.map {
+        LineMap::None => None,
+        LineMap::Name(m) => Some(map_name(m, maps)),
+        LineMap::WithDifficulty(m, d) => {
+            Some(map_name_with_difficulty(m, d, maps, difficulties, &text))
+        }
+    };
+    lockout_text(line, name.as_deref(), &text(line.token))
+}
+
+/// Add `line` as `CHAT_MSG_SYSTEM` at the handler's step (`0x509dd0`).
+fn show_line(world: &mut World, line: LockoutLine) {
+    match line_text(world, &line) {
+        Some(text) => {
+            debug!("ui_instance: {} -> {text:?}", line.token);
+            crate::ui_chat::add_chat_line_now(world, 0, text);
+        }
+        None => debug!("ui_instance: {} resolves to nothing — no line", line.token),
+    }
+}
+
+/// The instance packet handlers, exclusive: each writes, adds its line and raises its event at its step, as 12340's handlers do.
 pub(crate) mod net {
     use super::*;
 
@@ -452,50 +488,68 @@ pub(crate) mod net {
             .net_handler(K::EncounterUnit, on_encounter_unit);
     }
 
-    fn on_packet(In(ev): In<SessionEvent>, mut state: ResMut<InstanceState>) {
+    fn on_packet(In(ev): In<SessionEvent>, world: &mut World) {
         match ev {
-            SessionEvent::RaidInstanceMessage { message } => {
-                raid_instance_message(&mut state, message)
-            }
-            SessionEvent::InstanceSaveCreated { flag } => instance_save_created(&mut state, flag),
-            SessionEvent::InstanceReset { map } => instance_reset(&mut state, map),
-            SessionEvent::InstanceResetFailed { failure } => {
-                instance_reset_failed(&mut state, failure)
-            }
-            SessionEvent::ResetFailedNotify => reset_failed_notify(&mut state),
+            SessionEvent::RaidInstanceMessage { message } => raid_instance_message(world, message),
+            SessionEvent::InstanceSaveCreated { flag } => instance_save_created(world, flag),
+            SessionEvent::InstanceReset { map } => instance_reset(world, map),
+            SessionEvent::InstanceResetFailed { failure } => instance_reset_failed(world, failure),
+            SessionEvent::ResetFailedNotify => reset_failed_notify(world),
             SessionEvent::InstanceLockWarning { warning } => {
                 debug!("ui_instance: lock warning {warning:?}");
-                instance_lock_warning(&mut state, warning, Instant::now())
+                instance_lock_warning(world, warning, Instant::now())
             }
-            SessionEvent::UpdateLastInstance { map } => update_last_instance(&mut state, map),
+            SessionEvent::UpdateLastInstance { map } => update_last_instance(world, map),
             SessionEvent::UpdateInstanceOwnership { owns } => {
-                update_instance_ownership(&mut state, owns)
+                update_instance_ownership(world, owns)
             }
             _ => {}
         }
     }
 
+    /// `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT` (`0x5eddd0`), dropped while its handler is unregistered, between a world leave and the next entry.
     fn on_encounter_unit(In(ev): In<SessionEvent>, mut units: ResMut<EncounterUnits>) {
         if let SessionEvent::EncounterUnit { update } = ev {
+            if !units.listening {
+                debug!("ui_instance: encounter unit {update:?} outside the world — dropped");
+                return;
+            }
             debug!("ui_instance: encounter unit {update:?}");
             units.apply(update);
         }
     }
 
-    /// `SMSG_RAID_INSTANCE_MESSAGE`: a countdown or expiry line, or the welcome event.
-    pub(crate) fn raid_instance_message(state: &mut InstanceState, message: RaidInstanceMessage) {
+    /// `SMSG_RAID_INSTANCE_MESSAGE` (`0x50ca80`): a countdown or expiry line, or the welcome event (`0x50cc44`), each raised in the handler.
+    pub(crate) fn raid_instance_message(world: &mut World, message: RaidInstanceMessage) {
         if let Some((locked, extended)) = message.welcome {
-            state.welcomes.push((
-                message.map,
-                message.difficulty,
-                message.seconds,
-                locked,
-                extended,
-            ));
+            let name = world.get_non_send_resource::<UiScript>().map(|script| {
+                map_name_with_difficulty(
+                    message.map,
+                    message.difficulty,
+                    world.get_resource::<benilla_assets::MapCatalogRes>(),
+                    world.get_resource::<crate::ui_transfer::MapDifficulties>(),
+                    &|token: &str| script.engine_text(token),
+                )
+            });
+            let Some(name) = name else { return };
+            debug!(
+                "ui_instance: RAID_INSTANCE_WELCOME {name:?} {} {locked} {extended}",
+                message.seconds
+            );
+            fire(
+                world,
+                "RAID_INSTANCE_WELCOME",
+                vec![
+                    ScriptValue::Str(name),
+                    ScriptValue::Int(i64::from(message.seconds)),
+                    ScriptValue::Int(i64::from(locked)),
+                    ScriptValue::Int(i64::from(extended)),
+                ],
+            );
             return;
         }
         match raid_instance_line(&message) {
-            Some(line) => state.push(line),
+            Some(line) => show_line(world, line),
             None => debug!(
                 "ui_instance: SMSG_RAID_INSTANCE_MESSAGE type {} has no arm — silent, as the \
                  reference's jump table is",
@@ -504,24 +558,25 @@ pub(crate) mod net {
         }
     }
 
-    /// `SMSG_INSTANCE_RESET` (`0x50ccd0`): clear the latch before the body is read, then print
-    /// `INSTANCE_RESET_SUCCESS`.
-    pub(crate) fn instance_reset(state: &mut InstanceState, map: u32) {
-        state.clear_last_instance();
-        state.push(LockoutLine::plain(
-            "INSTANCE_RESET_SUCCESS",
-            LineMap::Name(map),
-        ));
+    /// `SMSG_INSTANCE_RESET` (`0x50ccd0`): clear the latch before the body is read (`0x50ccd9`), then add `INSTANCE_RESET_SUCCESS`.
+    pub(crate) fn instance_reset(world: &mut World, map: u32) {
+        if let Some(mut state) = world.get_resource_mut::<InstanceState>() {
+            state.clear_last_instance();
+        }
+        show_line(
+            world,
+            LockoutLine::plain("INSTANCE_RESET_SUCCESS", LineMap::Name(map)),
+        );
     }
 
     /// `SMSG_INSTANCE_RESET_FAILED` (`0x50cda0`): one of three refusals. Deviation: reason 3 and
     /// up prints nothing, where the reference prints an uninitialized stack buffer.
-    pub(crate) fn instance_reset_failed(state: &mut InstanceState, failure: InstanceResetFailed) {
+    pub(crate) fn instance_reset_failed(world: &mut World, failure: InstanceResetFailed) {
         match InstanceResetFailure::from_wire(failure.reason) {
-            Some(reason) => state.push(LockoutLine::plain(
-                reason.token(),
-                LineMap::Name(failure.map),
-            )),
+            Some(reason) => show_line(
+                world,
+                LockoutLine::plain(reason.token(), LineMap::Name(failure.map)),
+            ),
             None => debug!(
                 "ui_instance: SMSG_INSTANCE_RESET_FAILED reason {} has no line",
                 failure.reason
@@ -530,35 +585,57 @@ pub(crate) mod net {
     }
 
     /// `SMSG_RESET_FAILED_NOTIFY` (`0x50cee0`): `RESET_FAILED_NOTIFY`, the body unread.
-    pub(crate) fn reset_failed_notify(state: &mut InstanceState) {
-        state.push(LockoutLine::plain("RESET_FAILED_NOTIFY", LineMap::None));
+    pub(crate) fn reset_failed_notify(world: &mut World) {
+        show_line(
+            world,
+            LockoutLine::plain("RESET_FAILED_NOTIFY", LineMap::None),
+        );
     }
 
-    /// `SMSG_INSTANCE_LOCK_WARNING_QUERY` (`0x6e2e90`): the lock clock, and its event.
+    /// `SMSG_INSTANCE_LOCK_WARNING_QUERY` (`0x6e2e90` -> `0x513b20`): the lock clock written, then its event.
     pub(crate) fn instance_lock_warning(
-        state: &mut InstanceState,
+        world: &mut World,
         warning: InstanceLockWarning,
         now: Instant,
     ) {
+        let Some(mut state) = world.get_resource_mut::<InstanceState>() else {
+            return;
+        };
         let event = state.lock.set(warning, now);
-        state.lock_events.push(event);
+        fire(world, event, Vec::new());
     }
 
-    /// `SMSG_UPDATE_LAST_INSTANCE` (`0x4fe100`): queued for [`track_instance_state`] to weigh
-    /// against the map we end up on. No line.
-    pub(crate) fn update_last_instance(state: &mut InstanceState, map: u32) {
-        state.pending_last_instance.push(map);
+    /// `SMSG_UPDATE_LAST_INSTANCE` (`0x4fe100`): a map with a `Map.dbc` row goes through the latch against the object manager's map (`0x4fe13e` -> `0x4d37e0`), at the handler (`0x4fe149`); in a port's batch still the map being left (`0x403dcb`, `0x6334f0`).
+    pub(crate) fn update_last_instance(world: &mut World, map: u32) {
+        let here = world
+            .get_resource::<crate::net::LoadedMap>()
+            .and_then(|m| m.0);
+        let (known, resettable) = {
+            let inputs = MapTables::of(world);
+            (inputs.known(map), inputs.resettable(map))
+        };
+        if !known {
+            return;
+        }
+        if let Some(mut state) = world.get_resource_mut::<InstanceState>() {
+            let now = state.now_secs();
+            state.note_last_instance(map, here, resettable, now, LatchWriter::Packet);
+            // Past the same-map return (`0x5195cd`), the UI's map takes the object manager's (`0x519627`).
+            if let Some(here) = here.filter(|&h| h != map) {
+                state.ui_map = Some(here);
+            }
+        }
     }
 
     /// `SMSG_UPDATE_INSTANCE_OWNERSHIP` (`0x4fb990`): one store, no line.
-    pub(crate) fn update_instance_ownership(state: &mut InstanceState, owns: bool) {
-        state.set_ownership(owns);
+    pub(crate) fn update_instance_ownership(world: &mut World, owns: bool) {
+        if let Some(mut state) = world.get_resource_mut::<InstanceState>() {
+            state.set_ownership(owns);
+        }
     }
 
-    /// `SMSG_INSTANCE_SAVE_CREATED` (`0x52bb10`): flag 0 prints `INSTANCE_SAVED` and stops the
-    /// lock clock; flag 1 prints it wrapped. Deviation: flag 2 and up prints nothing, where the
-    /// reference prints an uninitialized stack buffer.
-    pub(crate) fn instance_save_created(state: &mut InstanceState, flag: u32) {
+    /// `SMSG_INSTANCE_SAVE_CREATED` (`0x52bb10`): flag 0 stops the lock clock (`0x52bb54`) and then adds `INSTANCE_SAVED`; flag 1 adds it wrapped. Deviation: flag 2 and up prints nothing, where the reference prints an uninitialized stack buffer.
+    pub(crate) fn instance_save_created(world: &mut World, flag: u32) {
         let debug_notice = match flag {
             0 => {
                 let stop = InstanceLockWarning {
@@ -566,7 +643,7 @@ pub(crate) mod net {
                     completed_mask: 0,
                     extending: false,
                 };
-                instance_lock_warning(state, stop, Instant::now());
+                instance_lock_warning(world, stop, Instant::now());
                 false
             }
             1 => true,
@@ -575,10 +652,13 @@ pub(crate) mod net {
                 return;
             }
         };
-        state.push(LockoutLine {
-            debug_notice,
-            ..LockoutLine::plain("INSTANCE_SAVED", LineMap::None)
-        });
+        show_line(
+            world,
+            LockoutLine {
+                debug_notice,
+                ..LockoutLine::plain("INSTANCE_SAVED", LineMap::None)
+            },
+        );
     }
 }
 
@@ -598,199 +678,160 @@ fn resettable(
             .is_none_or(|r| r.raid_duration == 0)
 }
 
-/// The map catalog, the difficulty rows and the group, the inputs of [`resettable`].
+/// The map catalog, the difficulty rows and the group, the inputs of [`resettable`] and the instance verbs.
 #[derive(bevy::ecs::system::SystemParam)]
-struct ResetInputs<'w> {
+pub(crate) struct ResetInputs<'w> {
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
     difficulties: Option<Res<'w, crate::ui_transfer::MapDifficulties>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
-    current_map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
 }
 
-impl ResetInputs<'_> {
+/// [`ResetInputs`]' tables over a `&World`, for an exclusive handler.
+struct MapTables<'a> {
+    maps: Option<&'a benilla_assets::MapCatalogRes>,
+    difficulties: Option<&'a crate::ui_transfer::MapDifficulties>,
+    group: Option<&'a crate::ui_party::GroupState>,
+}
+
+impl<'a> MapTables<'a> {
+    /// The tables as an exclusive system holds them.
+    fn of(world: &'a World) -> Self {
+        Self {
+            maps: world.get_resource(),
+            difficulties: world.get_resource(),
+            group: world.get_resource(),
+        }
+    }
+
     fn resettable(&self, map: u32) -> bool {
-        let difficulty = self
-            .group
-            .as_ref()
-            .map_or(0, |g| g.current_dungeon_difficulty());
-        resettable(
-            map,
-            self.maps.as_deref(),
-            self.difficulties.as_deref(),
-            difficulty,
-        )
+        let difficulty = self.group.map_or(0, |g| g.current_dungeon_difficulty());
+        resettable(map, self.maps, self.difficulties, difficulty)
     }
 
     fn known(&self, map: u32) -> bool {
-        self.maps
-            .as_ref()
-            .is_some_and(|c| c.0.instance_type(map).is_some())
+        self.maps.is_some_and(|c| c.0.instance_type(map).is_some())
     }
 }
 
-/// Runs both latch writers, VM-free so the latch survives a `/reload` as the reference's globals
-/// do. The first observed map records nothing: there is no map left at login.
-fn track_instance_state(
-    mut state: ResMut<InstanceState>,
-    inputs: ResetInputs,
-    time: Res<Time<Real>>,
-    mut last_map: Local<Option<u32>>,
-) {
-    let Some(here) = inputs.current_map.as_ref().map(|m| m.0) else {
-        return;
-    };
-    let now = time.elapsed().as_secs();
-
-    // Writer 1, the world entry: `prev` is the map we are leaving.
-    if let Some(prev) = last_map.replace(here) {
-        if prev != here {
-            let resettable = inputs.resettable(prev);
-            state.note_last_instance(prev, Some(here), resettable, now, LatchWriter::WorldEntry);
-        }
-    }
-    // Writer 2, the packet, now that `CurrentMap` has caught up with the transfer.
-    if !state.pending_last_instance.is_empty() {
-        for map in std::mem::take(&mut state.pending_last_instance) {
-            let resettable = inputs.resettable(map);
-            state.note_last_instance(map, Some(here), resettable, now, LatchWriter::Packet);
+impl ResetInputs<'_> {
+    fn tables(&self) -> MapTables<'_> {
+        MapTables {
+            maps: self.maps.as_deref(),
+            difficulties: self.difficulties.as_deref(),
+            group: self.group.as_deref(),
         }
     }
 }
 
-/// Show every queued line as `CHAT_MSG_SYSTEM`, fire the welcomes and the lock events, then
-/// publish what the instance verbs read; the setters diff.
-#[allow(clippy::too_many_arguments)]
-fn feed_instance(
-    mut script: crate::ui_script::InTurn,
-    mut state: ResMut<InstanceState>,
-    inputs: ResetInputs,
-    time: Res<Time<Real>>,
-    mut fed_maps: Local<crate::ui_script::VmMemo<bool>>,
-) {
-    let Some(mut script) = script.turn() else {
-        // No VM (an engine-only run): drop the queues rather than let them grow.
-        state.lines.clear();
-        state.welcomes.clear();
-        state.lock_events.clear();
-        return;
+/// What the instance verbs read at the call: the lockout globals, the lock clock and the map the game UI stands on (`[0xbd088c]`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct InstanceLive<'w> {
+    state: Option<Res<'w, InstanceState>>,
+    inputs: ResetInputs<'w>,
+}
+
+impl InstanceLive<'_> {
+    /// `map`'s `Map.dbc` record (`0x517d70`), `None` for no row.
+    pub(crate) fn map_record(&self, map: i32) -> Option<MapRecordView> {
+        let map = u32::try_from(map).ok()?;
+        let c = &self.inputs.maps.as_deref()?.0;
+        Some(MapRecordView {
+            instance_type: c.instance_type(map)?,
+            name: c.name(map).unwrap_or_default().to_string(),
+            dynamic_difficulty: c.has_dynamic_difficulty(map),
+        })
+    }
+
+    /// The record of the map the game UI stands on (`0x5156a3`, `0x51a8ca`, `0x517d86`).
+    pub(crate) fn current_map_record(&self) -> Option<MapRecordView> {
+        let here = self.state.as_deref()?.ui_map?;
+        self.map_record(i32::try_from(here).ok()?)
+    }
+
+    /// `CanShowResetInstances`' predicate at the call (`0x5194e0`).
+    pub(crate) fn can_show_reset_instances(&self) -> bool {
+        let Some(state) = self.state.as_deref() else {
+            return false;
+        };
+        // The map read at the call (`0x5194ec`).
+        let here = state.ui_map;
+        let tables = self.inputs.tables();
+        let facts = MapFacts {
+            known: &|m| tables.known(m),
+            resettable: &|m| tables.resettable(m),
+        };
+        state.can_reset(here, &facts, state.now_secs())
+    }
+
+    /// The lock clock read now (`0x513b90`).
+    pub(crate) fn lock(&self) -> InstanceLock {
+        self.state
+            .as_deref()
+            .map_or_else(InstanceLock::default, |s| s.lock.read(Instant::now()))
+    }
+}
+
+/// The load's map write (`0x403bf9` -> `0x4d776a`): the map left latched, then `[0xbd088c]` the new map, ahead of the load's closes.
+pub(crate) fn load_map(world: &mut World, map: u32) {
+    let resettable_left = {
+        let left = world.get_resource::<InstanceState>().and_then(|s| s.ui_map);
+        left.is_some_and(|m| MapTables::of(world).resettable(m))
     };
-    let maps = inputs.maps.as_deref();
-    let difficulties = inputs.difficulties.as_deref();
-    if !state.lines.is_empty() {
-        for line in std::mem::take(&mut state.lines) {
-            let text = |token: &str| script.engine_text(token);
-            let name = match line.map {
-                LineMap::None => None,
-                LineMap::Name(m) => Some(map_name(m, maps)),
-                LineMap::WithDifficulty(m, d) => {
-                    Some(map_name_with_difficulty(m, d, maps, difficulties, &text))
-                }
-            };
-            match lockout_text(&line, name.as_deref(), &text(line.token)) {
-                Some(text) => {
-                    debug!("ui_instance: {} -> {text:?}", line.token);
-                    script.push_event(ChatEvent::text_only(ChatEventKind::System, text));
-                }
-                None => debug!("ui_instance: {} resolves to nothing — no line", line.token),
+    // Only a load that replaces this session's object manager walked out of the map left.
+    let writer = if world
+        .get_resource::<crate::net::LoadedMap>()
+        .is_some_and(|m| m.0.is_some())
+    {
+        LatchWriter::WorldEntry
+    } else {
+        LatchWriter::Packet
+    };
+    if let Some(mut state) = world.get_resource_mut::<InstanceState>() {
+        state.load_map(map, resettable_left, writer);
+    }
+}
+
+/// The game UI's world leave's lock leg (`0x528ea9`-`0x528ebb`): the clock zeroed, then `INSTANCE_LOCK_STOP`, ahead of `PLAYER_LEAVING_WORLD` (`0x528edc`).
+pub(crate) fn leave_world(world: &mut World) {
+    if let Some(mut state) = world.get_resource_mut::<InstanceState>() {
+        state.lock = LockClock::default();
+    }
+    fire(world, "INSTANCE_LOCK_STOP", Vec::new());
+}
+
+/// The game UI's world leave's encounter part (`0x528db4` -> `0x5edb10`): outside a `/reload` (`[0xbd0790]`, `0x5edb17`) the boss slots are dropped with no event (`0x5edb3e`-`0x5edb52`), in the leave's turn.
+pub(crate) fn encounter_leave_world(world: &mut World) {
+    if world
+        .get_resource::<crate::ui_script::ReloadEntry>()
+        .is_some_and(|r| r.0)
+    {
+        return;
+    }
+    crate::ui_script::live::in_turn(world, |w| {
+        if let Some(mut units) = w.get_resource_mut::<EncounterUnits>() {
+            // The packet's handler unregistered first (`0x5edb1e`).
+            units.listening = false;
+            if !units.slots.is_empty() {
+                units.clear();
             }
         }
-    }
-    for (map, difficulty, seconds, locked, extended) in std::mem::take(&mut state.welcomes) {
-        let text = |token: &str| script.engine_text(token);
-        let name = map_name_with_difficulty(map, difficulty, maps, difficulties, &text);
-        debug!("ui_instance: RAID_INSTANCE_WELCOME {name:?} {seconds} {locked} {extended}");
-        script.fire_event(
-            "RAID_INSTANCE_WELCOME",
-            vec![
-                ScriptValue::Str(name),
-                ScriptValue::Int(i64::from(seconds)),
-                ScriptValue::Int(i64::from(locked)),
-                ScriptValue::Int(i64::from(extended)),
-            ],
-        );
-    }
-    // The clock before its events, so `INSTANCE_LOCK_START`'s `OnShow` reads the time; after the
-    // welcomes' listeners, which read the model as of their raise, as every write below.
-    let lock = state.lock.read(Instant::now());
-    script.after_raises(move |s| s.set_instance_lock(lock));
-    if !state.lock_events.is_empty() {
-        for event in std::mem::take(&mut state.lock_events) {
-            debug!("ui_instance: {event}");
-            script.fire_event(event, vec![]);
-        }
-    }
-
-    let fed = fed_maps.get(&script);
-    if !*fed {
-        if let Some(maps) = maps {
-            let dynamic = maps.0.dynamic_difficulty_maps();
-            script.after_raises(move |s| s.set_dynamic_difficulty_maps(dynamic));
-            *fed = true;
-        }
-    }
-    let here = inputs.current_map.as_ref().map(|m| m.0);
-    let instance_type = here.and_then(|m| maps.and_then(|c| c.0.instance_type(m)));
-    let map_info = here.and_then(|m| {
-        let c = &maps?.0;
-        c.instance_type(m)?;
-        Some((
-            c.name(m).unwrap_or_default().to_string(),
-            c.has_dynamic_difficulty(m),
-        ))
-    });
-    let facts = MapFacts {
-        known: &|m| inputs.known(m),
-        resettable: &|m| inputs.resettable(m),
-    };
-    let can_reset = state.can_reset(here, &facts, time.elapsed().as_secs());
-    script.after_raises(move |s| {
-        s.set_instance_type(instance_type);
-        s.set_map_info(map_info);
-        s.set_can_reset_instances(can_reset);
     });
 }
 
-/// Turn the `ResetInstances()` calls and `RespondInstanceLock` answers into their sends.
-fn drain_instance(mut script: crate::ui_script::InTurn, commands: Res<NetCommands>) {
-    let Some(mut script) = script.turn() else {
+/// The UI world entry's encounter part (`0x5282b2` -> `0x5eded0`): outside a `/reload` (`[0xbd0790]`) the packet's handler is registered again (`0x5edee5`).
+pub(crate) fn encounter_enter_world(world: &mut World) {
+    if world
+        .get_resource::<crate::ui_script::ReloadEntry>()
+        .is_some_and(|r| r.0)
+    {
         return;
-    };
-    for _ in 0..script.take_reset_instance_asks() {
-        let _ = commands.0.send(ClientCommand::ResetInstances);
     }
-    for accept in script.take_instance_lock_responses() {
-        let _ = commands
-            .0
-            .send(ClientCommand::InstanceLockResponse { accept });
+    if let Some(mut units) = world.get_resource_mut::<EncounterUnits>() {
+        units.listening = true;
     }
 }
 
-/// The leave-world sweep (a cross-map worldport, a `/reload`, a logout): the lock clock stops.
-fn instance_leave_world(
-    mut sweeps: MessageReader<WorldLeaveSweepMessage>,
-    mut state: ResMut<InstanceState>,
-) {
-    if sweeps.read().next().is_some() {
-        state.leave_world();
-    }
-}
-
-/// The encounter's world leave (`0x5edb10`), skipped on a `/reload`: a cross-map worldport and a
-/// logout drop the boss slots.
-fn encounter_leave_world(
-    mut ports: MessageReader<crate::net::WorldportMessage>,
-    mut logged_out: MessageReader<crate::net::LoggedOutMessage>,
-    mut units: ResMut<EncounterUnits>,
-) {
-    let ported = ports.read().filter(|w| w.needs_ack).count() > 0;
-    let out = logged_out.read().count() > 0;
-    if (ported || out) && !units.slots.is_empty() {
-        units.clear();
-    }
-}
-
-/// Drop the witness at logout, as the next login may be another character. The reference's
-/// globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
+/// Drop the witness at logout, as the next login may be another character. The reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
 fn clear_witness_on_logout(
     mut state: ResMut<InstanceState>,
     mut logged_out: MessageReader<crate::net::LoggedOutMessage>,
@@ -807,29 +848,10 @@ impl Plugin for UiInstancePlugin {
         net::register(app);
         app.init_resource::<InstanceState>()
             .init_resource::<EncounterUnits>()
-            .add_message::<WorldLeaveSweepMessage>()
             .add_systems(
                 Update,
-                (
-                    // After the drain that writes the logout and sweep messages; the latch before
-                    // the feed, so a map change and its answer share a frame.
-                    (
-                        clear_witness_on_logout,
-                        instance_leave_world,
-                        track_instance_state,
-                        feed_instance
-                            .in_set(UiFeed)
-                            .run_if(crate::ui_script::ingame_ui_up),
-                    )
-                        .chain()
-                        .after(crate::net::apply_net_updates)
-                        .after(crate::ui_unit::fire_leaving_world_on_worldport),
-                    // Before the feeds that read the slots, so a port's frame pushes no boss.
-                    encounter_leave_world
-                        .after(crate::net::apply_net_updates)
-                        .before(crate::ui_script::UiPress),
-                    crate::ui_script::raises::then_fire(drain_instance).in_set(UiDrain),
-                ),
+                // After the drain that writes the logout message.
+                clear_witness_on_logout.after(crate::net::apply_net_updates),
             );
     }
 }

@@ -253,6 +253,13 @@ pub(crate) fn world_left(world: &mut World) {
     close_in_turn(world);
 }
 
+/// The game UI's world leave's barber part (`0x528da5` -> `0x52ed90` -> `0x52e9f0`): the close and its `BARBER_SHOP_CLOSE` at the leave's step, so the parts' events ahead of it read the shop open.
+pub(crate) fn leave_world(world: &mut World) {
+    crate::ui_script::live::in_turn(world, |w| {
+        close_in_turn(w);
+    });
+}
+
 /// The barber shop's packet handlers.
 mod net {
     use benilla_protocol::{SessionEvent, SessionEventKind};

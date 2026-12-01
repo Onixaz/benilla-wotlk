@@ -2653,16 +2653,17 @@ fn unit_in_battleground_reads_the_raid_row_on_a_pvp_map() {
         ],
         ..Default::default()
     });
-    let row = |s: &mut UiScript| {
-        s.eval::<Option<i64>>(r#"return UnitInBattleground("player")"#)
-            .unwrap()
+    let row = |s: &mut UiScript, ty: u32| {
+        let mut view = crate::script::live::TestView::default();
+        view.instance.current_map = Some(crate::script::live::map_of_type(ty));
+        s.with_live(&mut view, |s| {
+            s.eval::<Option<i64>>(r#"return UnitInBattleground("player")"#)
+                .unwrap()
+        })
     };
-    s.set_instance_type(Some(0));
-    assert_eq!(row(&mut s), None, "the open world");
-    s.set_instance_type(Some(3));
-    assert_eq!(row(&mut s), Some(1), "the second row, 0-based");
-    s.set_instance_type(Some(4));
-    assert_eq!(row(&mut s), Some(1), "an arena too");
+    assert_eq!(row(&mut s, 0), None, "the open world");
+    assert_eq!(row(&mut s, 3), Some(1), "the second row, 0-based");
+    assert_eq!(row(&mut s, 4), Some(1), "an arena too");
     assert_eq!(
         s.eval::<Option<i64>>(r#"return UnitInBattleground("bogus")"#)
             .unwrap(),

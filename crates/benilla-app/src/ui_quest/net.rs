@@ -13,7 +13,7 @@ use crate::ui_action::{show_in_turn, UiError};
 use crate::ui_quest_log::QuestLog;
 use crate::ui_script::live::UiEvents;
 
-/// One handler per kind, plus the session-end and world-enter listeners.
+/// One handler per kind, plus the session-end listener.
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.net_handler(K::QuestGiverStatus, on_giver_status)
@@ -29,30 +29,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::QuestLogFull, on_log_full)
         .net_handler(K::QuestGiverInvalid, on_giver_invalid)
         .net_handler(K::QuestGiverFailed, on_giver_failed)
-        .net_handler(K::Disconnected, on_session_end)
-        .net_handler(K::Connected, on_login)
-        .net_handler(K::Worldport, on_worldport);
-}
-
-/// The reference's world-enter reset, run by the enter-world cascade on a login and on every
-/// worldport, is the latch's only clear.
-fn on_login(In(ev): In<SessionEvent>, mut quest: NonSendMut<QuestGiver>) {
-    if let SessionEvent::Connected { .. } = ev {
-        world_enter_reset(&mut quest);
-    }
-}
-
-/// The same reset on a worldport.
-fn on_worldport(In(ev): In<SessionEvent>, mut quest: NonSendMut<QuestGiver>) {
-    if let SessionEvent::Worldport { .. } = ev {
-        world_enter_reset(&mut quest);
-    }
-}
-
-fn world_enter_reset(quest: &mut QuestGiver) {
-    quest.close_on_cancel = 0;
-    // The same reset zeroes the chosen reward.
-    quest.chosen_reward = 0;
+        .net_handler(K::Disconnected, on_session_end);
 }
 
 fn on_giver_status(In(ev): In<SessionEvent>, mut statuses: ResMut<QuestStatuses>) {
@@ -666,7 +643,7 @@ mod tests {
         quest_offer(offer(NPC, 100, 1), &mut quest);
         assert_eq!(quest.close_on_cancel, 1, "OFFER_REWARD writes it");
 
-        world_enter_reset(&mut quest);
+        quest.enter_world();
         assert_eq!(quest.close_on_cancel, 0, "the world-enter reset zeroes it");
     }
 

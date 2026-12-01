@@ -987,13 +987,17 @@ fn a_stand_state_update_closes_the_barber_in_its_turn() {
     assert_eq!(stands, [0], "the close stood us up from the sit");
 }
 
-/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the worldport's turn ahead of the next packet's line; a login verify and our create again leave the barber open, the reader closed by the watchdog once the purge takes its object.
+/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the load the worldport arms (`0x403dcb`), behind the line of the packet queued with it (`0x6334f0`); a login verify naming another map than the object manager's runs the same load inside its handler (`0x403ea3`), so both close ahead of the line behind it, and one naming the same map does nothing (`0x403e34`, `0x403e37`).
 #[test]
 fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let _rx = tap(&mut rig);
+    // The object manager holds Eastern Kingdoms, the map the verify leaves.
+    rig.app
+        .world_mut()
+        .insert_resource(crate::net::LoadedMap(Some(0)));
     rig.packets(plaque(false), 2);
     // Landing beside the plaque, so the reread stays in the GameObject's reach (`0x51fe86`).
     let port = |needs_ack| SessionEvent::Worldport {
@@ -1020,19 +1024,7 @@ fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
         2,
     );
     let error = "UI_ERROR_MESSAGE You must be sitting in a barber chair";
-    // The verify's own handler closes neither; its purge takes the plaque, so the interact target's watchdog, run by the world frame's update (`0x4fa34a`), clears the reader's hold (`0x51fe2e` -> `0x512ecf`) with our create of the same frame already in the object table (`0x51fe55` -> `0x4038f0`), so the open shop answers; `ui_session::tests::the_watchdog_runs_after_our_create_is_tagged` holds the order.
-    assert_eq!(
-        pin(&seen, events, verbs),
-        [
-            "ITEM_TEXT_CLOSED | barberinfo=4 ittext=".to_string(),
-            format!("{error} | barberinfo=4 ittext="),
-        ],
-        "a login verify leaves the barber open"
-    );
-    let mut reread = plaque(false);
-    reread.push(SessionEvent::GameObjectPageText { guid: PLAQUE });
-    rig.packets(reread, 2);
-    let seen = rig.packets(vec![port(true), SessionEvent::BarberShopResult(2)], 2);
+    // The verify's load closes the shop (`0x403ba2`) and its teardown's destroy of our player leaves the world (`0x403ba7`), closing the reader, all ahead of the result behind it.
     assert_eq!(
         pin(&seen, events, verbs),
         [
@@ -1040,6 +1032,33 @@ fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
             "ITEM_TEXT_CLOSED | barberinfo=0 ittext=".to_string(),
             "ITEM_TEXT_CLOSED | barberinfo=0 ittext=".to_string(),
             format!("{error} | barberinfo=0 ittext="),
+        ],
+        "a login verify loads in its handler"
+    );
+    let mut reread = plaque(false);
+    reread.push(SessionEvent::GameObjectPageText { guid: PLAQUE });
+    reread.push(SessionEvent::EnableBarberShop);
+    rig.packets(reread, 2);
+    // A verify naming Kalimdor, now the object manager's map, returns ahead of the load (`0x403e37`): the shop and the reader stay open behind it, our player stays in the world.
+    let seen = rig.packets(vec![port(false), SessionEvent::BarberShopResult(2)], 2);
+    assert_eq!(
+        pin(&seen, events, verbs),
+        [format!("{error} | barberinfo=4 ittext=Page one")],
+        "a login verify for the map we are on loads nothing"
+    );
+    assert!(
+        !seen.iter().any(|s| s.event == "PLAYER_LEAVING_WORLD"),
+        "the same-map verify leaves nothing"
+    );
+    // The port only arms its load (`0x403dcb`), the same map or not: the result behind it runs first, the shop and the reader still open, then the load closes both (`0x6334f0`, then `0x403b70`).
+    let seen = rig.packets(vec![port(true), SessionEvent::BarberShopResult(2)], 2);
+    assert_eq!(
+        pin(&seen, events, verbs),
+        [
+            format!("{error} | barberinfo=4 ittext=Page one"),
+            "BARBER_SHOP_CLOSE | barberinfo=0 ittext=Page one".to_string(),
+            "ITEM_TEXT_CLOSED | barberinfo=0 ittext=".to_string(),
+            "ITEM_TEXT_CLOSED | barberinfo=0 ittext=".to_string(),
         ]
     );
 }

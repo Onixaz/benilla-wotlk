@@ -570,14 +570,17 @@ fn join_results_pick_their_lines() {
     );
 }
 
-/// A dungeon instance answers its `MapDifficulty` row's cap.
+/// A dungeon instance answers its `MapDifficulty` row's cap; the current map has a `Map.dbc` row, as one without answers zeros before any row is read (`0x51aa26`).
 #[test]
 fn instance_info_reads_its_map_difficulty() {
     let mut s = script(WARRIOR);
     s.set_lfg_world(802, 0, 0);
-    let (difficulty, size): (i32, i32) = s
-        .eval("local _, _, d, _, n = GetInstanceInfo() return d, n")
-        .unwrap();
+    let mut view = crate::script::live::TestView::default();
+    view.instance.current_map = Some(crate::script::live::map_of_type(1));
+    let (difficulty, size): (i32, i32) = s.with_live(&mut view, |s| {
+        s.eval("local _, _, d, _, n = GetInstanceInfo() return d, n")
+            .unwrap()
+    });
     assert_eq!((difficulty, size), (1, 5));
 }
 
