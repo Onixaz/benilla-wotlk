@@ -117,6 +117,13 @@ impl QuestGiver {
         std::mem::take(&mut self.messages)
     }
 
+    /// The UI world entry's quest part (`0x58b940`): the close-on-cancel latch and the chosen
+    /// reward zero.
+    pub(crate) fn enter_world(&mut self) {
+        self.close_on_cancel = 0;
+        self.chosen_reward = 0;
+    }
+
     pub(crate) fn clear_session(&mut self) {
         self.clear();
         self.messages.clear();
@@ -224,6 +231,13 @@ mod net;
 pub(crate) mod rewards;
 
 pub(crate) use lines::coin_text;
+
+/// The UI world entry's quest part (`0x5281d6` -> `0x58b940`), on a login and after every load.
+pub(crate) fn enter_world(world: &mut World) {
+    if let Some(mut quest) = world.get_non_send_resource_mut::<QuestGiver>() {
+        quest.enter_world();
+    }
+}
 
 pub(crate) struct UiQuestPlugin;
 

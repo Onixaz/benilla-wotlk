@@ -24,6 +24,7 @@ mod net;
 mod push;
 
 pub(crate) use looters::{apply_looters, LootLists};
+pub(crate) use net::leave_world;
 pub(crate) use push::push_callback;
 
 /// `ItemBondingType::BIND_WHEN_PICKED_UP`, the first conjunct of the `LOOT_BIND` confirm: the take

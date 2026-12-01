@@ -825,9 +825,11 @@ fn bank_banker(world: &World) -> Option<u64> {
         .banker
 }
 
-/// The world leave's inspect (`0x528cd3`), item text (`0x528ce2`), taxi (`0x528cf6`), trainer (`0x528cfb`), merchant (`0x528d00`), trade (`0x528d05`), trade skill (`0x528d0f`), pet (`0x528d14`), duel (`0x528d23`), party (`0x528d32`), battlefield (`0x528d46`), talent (`0x528d4b`), auction house (`0x528d55`), stable (`0x528d5a`) and interaction close (`0x528dce`) parts, in its order.
+/// The world leave's inspect (`0x528cd3`), loot (`0x528cd8`), item text (`0x528ce2`), taxi (`0x528cf6`), trainer (`0x528cfb`), merchant (`0x528d00`), trade (`0x528d05`), trade skill (`0x528d0f`), pet (`0x528d14`), duel (`0x528d23`), party (`0x528d32`), battlefield (`0x528d46`), talent (`0x528d4b`), auction house (`0x528d55`), stable (`0x528d5a`) and interaction close (`0x528dce`) parts, in its order.
 pub(crate) fn leave_world(world: &mut World) {
     crate::ui_inspect::leave_world(world);
+    // The loot window's part (`0x528cd8`), ahead of the item text's (`0x528ce2`).
+    crate::ui_loot::leave_world(world);
     crate::ui_item_text::leave_world(world);
     crate::ui_taxi::leave_world(world);
     crate::ui_trainer::leave_world(world);

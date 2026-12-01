@@ -292,7 +292,6 @@ mod net {
             .net_handler(K::LootAllPassed, on_line)
             .net_handler(K::PlayerName, on_name_answer)
             .net_handler(K::PlayerNameMiss, on_name_answer)
-            .net_handler(K::Worldport, on_world_change)
             .net_handler(K::Disconnected, on_session_end);
     }
 
@@ -455,21 +454,25 @@ mod net {
         }
     }
 
-    /// `SMSG_NEW_WORLD`'s world load closes every roll (`0x403c03` -> `0x6fafd0`).
-    pub(super) fn on_world_change(
-        In(ev): In<SessionEvent>,
-        mut rolls: ResMut<LootRolls>,
-        net: Res<NetCommands>,
-        mut ui: ResMut<UiEvents>,
-    ) {
-        if matches!(ev, SessionEvent::Worldport { .. }) {
-            rolls.close_all(&net, &mut *ui);
-        }
-    }
-
     fn on_session_end(In(_): In<SessionEvent>, mut rolls: ResMut<LootRolls>) {
         rolls.clear();
     }
+}
+
+/// The new world's load closes every roll after the object manager's rebuild (`0x403c03` ->
+/// `0x6fafd0`); a packet the load gates out closes none.
+pub(crate) fn close_all_rolls(world: &mut World) {
+    use crate::ui_script::live::UiEvents;
+    if !world.contains_resource::<NetCommands>() {
+        return;
+    }
+    let Some(mut rolls) = world.remove_resource::<LootRolls>() else {
+        return;
+    };
+    let mut ui = world.remove_resource::<UiEvents>().unwrap_or_default();
+    rolls.close_all(world.resource::<NetCommands>(), &mut ui);
+    world.insert_resource(ui);
+    world.insert_resource(rolls);
 }
 
 pub(crate) struct UiLootRollPlugin;
@@ -1208,7 +1211,10 @@ mod tests {
         let world = app.world_mut();
         let ran = match &ev {
             SessionEvent::LootStartRoll(_) => world.run_system_once_with(net::on_start, ev),
-            SessionEvent::Worldport { .. } => world.run_system_once_with(net::on_world_change, ev),
+            SessionEvent::Worldport { .. } => {
+                close_all_rolls(world);
+                Ok(())
+            }
             SessionEvent::PlayerName { .. } | SessionEvent::PlayerNameMiss { .. } => {
                 world.run_system_once_with(net::on_name_answer, ev)
             }

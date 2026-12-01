@@ -9727,6 +9727,147 @@ fn group_loot_rolls_fire_from_their_handlers_with_the_rolls_read_at_the_call() {
     );
 }
 
+/// A new map's load closes the loot window inside its world leave and the rolls after it, and a
+/// packet the load gates out closes neither:
+/// - a login verify naming the object manager's map returns ahead of the load (`0x403e37`): the
+///   window, the roll and the quest latch stay, nothing fires;
+/// - a port's load leaves the world from its teardown (`0x403ba7`), whose loot part closes the
+///   window and releases it (`0x528cd8` -> `0x588180`) ahead of `PLAYER_LEAVING_WORLD`
+///   (`0x528edc`), then closes every roll after the rebuild (`0x403c03` -> `0x6fafd0`);
+/// - the quest latch zeroes at the next world entry (`0x5281d6` -> `0x58b940`), not at the load.
+#[test]
+fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
+    use benilla_protocol::messages::{LootItem, LootStartRoll};
+    const CORPSE: u64 = 0x0000_0000_0000_0B99;
+    const GEM: u32 = 0x9_2001;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    // The object manager holds Eastern Kingdoms.
+    rig.app
+        .world_mut()
+        .insert_resource(crate::net::LoadedMap(Some(0)));
+    rig.packets(
+        vec![
+            player_create_with(CORPSE, &[(FIELD_UNIT_HEALTH, 0)]),
+            SessionEvent::ItemTemplate {
+                entry: GEM,
+                info: Some(Box::new(crate::items::test_template("Charz Gem"))),
+            },
+        ],
+        2,
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_loot::LootLatch>()
+        .0 = Some(CORPSE);
+    let opened = rig.packets(
+        vec![
+            SessionEvent::LootResponse {
+                guid: CORPSE,
+                loot_type: 1,
+                gold: 0,
+                items: vec![LootItem {
+                    slot: 0,
+                    item_id: GEM,
+                    count: 1,
+                    display_info_id: 1,
+                    random_property_id: 0,
+                    random_suffix: 0,
+                    slot_type: 0,
+                }],
+            },
+            SessionEvent::LootStartRoll(LootStartRoll {
+                looted_target: CORPSE,
+                map_id: 0,
+                item_slot: 0,
+                item_id: GEM,
+                random_suffix: 0,
+                random_property_id: 0,
+                count: 1,
+                countdown_ms: 60_000,
+                vote_mask: 0x0F,
+            }),
+        ],
+        3,
+    );
+    const EVENTS: &[&str] = &[
+        "LOOT_OPENED",
+        "START_LOOT_ROLL",
+        "LOOT_CLOSED",
+        "PLAYER_LEAVING_WORLD",
+        "CANCEL_LOOT_ROLL",
+    ];
+    const VERBS: &[&str] = &["lootn", "roll0"];
+    assert_eq!(
+        pin(&opened, EVENTS, VERBS),
+        [
+            "LOOT_OPENED 0 | lootn=1 roll0=nil",
+            "START_LOOT_ROLL 0 60000 | lootn=1 roll0=Charz Gem",
+        ]
+    );
+    rx.try_iter().for_each(drop);
+    {
+        let mut quest = rig
+            .app
+            .world_mut()
+            .non_send_resource_mut::<crate::ui_quest::QuestGiver>();
+        quest.close_on_cancel = 1;
+        quest.chosen_reward = 7;
+    }
+    let latch = |rig: &Rig| {
+        let q = rig
+            .app
+            .world()
+            .non_send_resource::<crate::ui_quest::QuestGiver>();
+        (q.close_on_cancel, q.chosen_reward)
+    };
+    let port = |map_id, needs_ack| SessionEvent::Worldport {
+        map_id,
+        position: [0.0; 3],
+        orientation: 0.0,
+        needs_ack,
+    };
+    let same = rig.packets(vec![port(0, false)], 3);
+    assert!(
+        pin(&same, EVENTS, VERBS).is_empty(),
+        "a same-map verify closes nothing"
+    );
+    assert_eq!(rx.try_iter().count(), 0, "and sends nothing");
+    assert_eq!(latch(&rig), (1, 7), "nor resets the quest latch");
+    let left = rig.packets(vec![port(1, true)], 3);
+    assert_eq!(
+        pin(&left, EVENTS, VERBS),
+        [
+            "LOOT_CLOSED | lootn=0 roll0=Charz Gem",
+            "PLAYER_LEAVING_WORLD | lootn=0 roll0=Charz Gem",
+            "CANCEL_LOOT_ROLL 0 | lootn=0 roll0=nil",
+        ]
+    );
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, crate::net::ClientCommand::LootRelease { guid: CORPSE })),
+        "the leave releases the window: {sent:?}"
+    );
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            crate::net::ClientCommand::LootRoll {
+                looted_target: CORPSE,
+                roll_type: 0,
+                ..
+            }
+        )),
+        "the load passes the roll: {sent:?}"
+    );
+    assert_eq!(latch(&rig), (1, 7), "the load leaves the quest latch");
+    rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(latch(&rig), (0, 0), "the world entry zeroes it");
+}
+
 /// The roll votes act inside their call (`0x588d60`, `0x588dd0` -> `0x6fbc70`), and a roll's Need
 /// reason reads the carried-count check (`0x6fa7db`):
 /// - with Need off the vote mask, a held `MaxCount` 1 item's roll reads Need reason 2, a plain
