@@ -633,20 +633,30 @@ mod tests {
         }
     }
 
-    /// The tutorials shown since the last look, by bank A's bits in id order.
+    /// The `TUTORIAL_TRIGGER` ids (published as id + 1) a VM listener saw since the last look, in
+    /// raise order.
     fn triggered(app: &mut App) -> Vec<u32> {
-        app.world_mut()
-            .resource_mut::<crate::tutorial::Tutorials>()
-            .take_shown_for_test()
+        let script = app.world().non_send_resource::<UiScript>();
+        let ids: Vec<u32> = script.eval("return Triggered").unwrap();
+        script.run("Triggered = {}").unwrap();
+        ids.into_iter().map(|n| n - 1).collect()
     }
 
     /// 12340 raises the Quest Log tutorial from the accept callback on the fourth accept, never on
-    /// the click (`0x6df341`), and a group quest's two with every accept (`0x6df307`).
+    /// the click (`0x6df341`), and a group quest's two with every accept: Group Quest (`0x6df44e`),
+    /// Groups (`0x6df455`), then Quest Log (`0x6df481`), each inside its trigger call.
     #[test]
     fn the_quest_log_tutorial_waits_for_the_fourth_accept() {
         use crate::tutorial::id;
         let (mut app, _rx) = app();
         app.insert_resource(crate::tutorial::Tutorials::banked_for_test());
+        app.world()
+            .non_send_resource::<UiScript>()
+            .run(
+                "Triggered = {} local t = CreateFrame('Frame') t:RegisterEvent('TUTORIAL_TRIGGER')
+                 t:SetScript('OnEvent', function(_, _, n) Triggered[#Triggered + 1] = n end)",
+            )
+            .unwrap();
         let mut group = template(9, "Group Quest", 0);
         group.quest_type = 1;
         {
@@ -672,7 +682,7 @@ mod tests {
                 vec![],
                 vec![],
                 vec![],
-                vec![id::QUEST_LOG, id::GROUPS, id::GROUP_QUEST]
+                vec![id::GROUP_QUEST, id::GROUPS, id::QUEST_LOG]
             ]
         );
     }

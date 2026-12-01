@@ -1835,8 +1835,9 @@ pub(crate) mod schedule_tests {
             offenders.len(),
             offenders.join("\n")
         );
+        // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 40,
+            own >= 37,
             "the census found only {own} holders with their own step"
         );
     }
