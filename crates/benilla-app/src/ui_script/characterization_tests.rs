@@ -16812,3 +16812,65 @@ fn a_logout_drops_the_rolls_ahead_of_its_leave_with_our_pet_held() {
     );
 }
 
+/// A new world's load closes the barber shop (`0x403ba2`), its `BARBER_SHOP_CLOSE` fired at that step, ahead of our player's destroy, whose regen in combat (`0x403ba7` -> `0x6e50d2`) and leave (`0x6e50da`) follow.
+#[test]
+fn a_port_in_combat_closes_the_barber_ahead_of_the_regen() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            SessionEvent::EnableBarberShop,
+            flags(crate::player::UNIT_FLAG_IN_COMBAT),
+        ],
+        3,
+    );
+    let seen = rig.packets(vec![new_world()], 3);
+    assert_eq!(
+        fired(
+            &seen,
+            &[
+                "BARBER_SHOP_CLOSE",
+                "PLAYER_REGEN_ENABLED",
+                "MIRROR_TIMER_STOP",
+                "PLAYER_LEAVING_WORLD",
+            ]
+        ),
+        [
+            "BARBER_SHOP_CLOSE",
+            "PLAYER_REGEN_ENABLED",
+            "MIRROR_TIMER_STOP",
+            "MIRROR_TIMER_STOP",
+            "MIRROR_TIMER_STOP",
+            "PLAYER_LEAVING_WORLD",
+        ]
+    );
+}
+
+/// The game UI's world leave closes the barber shop (`0x528da5` -> `0x52ed90` -> `0x52e9f0`), ahead of its lock stop (`0x528ebb`) and `PLAYER_LEAVING_WORLD` (`0x528edc`): a `/reload` (`0x52901a`) and a logout (`0x406601` -> `0x6e50da`) close it.
+#[test]
+fn the_world_leave_closes_the_barber_on_a_reload_and_a_logout() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let events = &[
+        "BARBER_SHOP_CLOSE",
+        "INSTANCE_LOCK_STOP",
+        "PLAYER_LEAVING_WORLD",
+    ];
+    rig.packets(vec![SessionEvent::EnableBarberShop], 3);
+    record_into_cvar(&mut rig, "charzBarber", events, "''");
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    let order = "BARBER_SHOP_CLOSE@,INSTANCE_LOCK_STOP@,PLAYER_LEAVING_WORLD@,";
+    assert_eq!(recorded(&rig, "charzBarber"), order, "the reload");
+    rig.packets(vec![SessionEvent::EnableBarberShop], 3);
+    record_into_cvar(&mut rig, "charzBarber", events, "''");
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert_eq!(recorded(&rig, "charzBarber"), order, "the logout");
+}
+

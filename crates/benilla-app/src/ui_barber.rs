@@ -253,6 +253,11 @@ pub(crate) fn world_left(world: &mut World) {
     close_in_turn(world);
 }
 
+/// The game UI's world leave's barber part (`0x528da5` -> `0x52ed90` -> `0x52e9f0`), its `BARBER_SHOP_CLOSE` queued in the leave's turn.
+pub(crate) fn leave_world(world: &mut World) {
+    close_in_turn(world);
+}
+
 /// The barber shop's packet handlers.
 mod net {
     use benilla_protocol::{SessionEvent, SessionEventKind};

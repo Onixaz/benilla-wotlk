@@ -401,6 +401,8 @@ pub(crate) fn run_new_world_load(world: &mut World) {
 fn load_new_world(world: &mut World, ev: SessionEvent) {
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_barber::world_left(world);
+    // The close's `BARBER_SHOP_CLOSE` at its step, ahead of the destroy's regen (`0x403ba2` before `0x403ba7`).
+    crate::ui_script::live::fire_handler_events(world);
     crate::ui_unit::destroy_active_player(world);
     if let SessionEvent::Worldport { map_id, .. } = ev {
         // The rebuild (`0x403bf9` -> `0x4d7750`): the UI's map latched and written, then the object manager's (`0x4d77d2`).
