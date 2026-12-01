@@ -87,7 +87,7 @@ pub(super) fn maintain_embodiment(
     // stored again until the reins change.
     let global = mover_global.map_or(0, |g| g.0);
     if let Some(mover) = mover {
-        if std::mem::replace(&mut *mover_seen, Some(mover)) != Some(mover) && mover != global {
+        if mover_seen.replace(mover) != Some(mover) && mover != global {
             commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, mover));
         }
     }
