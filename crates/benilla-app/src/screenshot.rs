@@ -89,7 +89,7 @@ struct ScreenshotState {
     /// may not have created the previous file yet.
     last_stamp: String,
     within_second: u32,
-    /// Captures asked for this frame, stored by the verb inside its call.
+    /// Whether a capture was asked for this frame, stored by the verb inside its call.
     asked: u32,
     /// Captures asked for on the previous frame (module doc).
     pending: u32,
@@ -137,10 +137,11 @@ impl ScreenshotState {
     }
 }
 
-/// `Screenshot()`'s store inside its call (`0x4a855c`-`0x4a8567`): one capture asked.
+/// `Screenshot()`'s store inside its call (`0x4a855c`-`0x4a8567`): one request, which a second
+/// call in the same frame stores again, so the paint captures once (`0x4a8acd`).
 pub(crate) fn request_capture(world: &mut World) {
     if let Some(mut state) = world.get_resource_mut::<ScreenshotState>() {
-        state.asked += 1;
+        state.asked = 1;
     }
 }
 
@@ -350,7 +351,8 @@ mod tests {
         // No VM: the asks are stored as the call stores them.
         app.add_systems(Update, ask_for_captures);
 
-        // Frame N: the binding asked, inside the call.
+        // Frame N: the binding asked twice, inside the calls: one request.
+        request_capture(app.world_mut());
         request_capture(app.world_mut());
         app.update();
         assert_eq!(
