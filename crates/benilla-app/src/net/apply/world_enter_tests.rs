@@ -5,9 +5,8 @@
 //! and the dungeon finder's `CMSG_LFG_GET_STATUS` and `CMSG_LFG_PLAYER_LOCK_INFO_REQUEST` (`0x557240`);
 //! a worldport's fresh create sends them all again. `CMSG_BATTLEFIELD_STATUS` waits for the UI's
 //! world entry, which this harness lacks (`0x54cc40`, after `0x5281a6`). The harness is in the
-//! world with the in-game UI up; a create before the deferred UI load sends only the first two,
-//! and the load's tail runs the cascade (`0x52a980` ends by calling the world entry `0x528010` when
-//! there is an active player).
+//! world with the in-game UI up, as every create finds it: the UI init precedes the login
+//! (`0x4db8f5`, then `0x4db95a`).
 
 use bevy::prelude::*;
 use crossbeam_channel::Receiver;
@@ -111,68 +110,6 @@ fn the_self_create_sends_them_in_the_reference_order() {
     app.update();
     app.update();
     assert_eq!(sent(&rx), Vec::<String>::new());
-}
-
-/// The create before the in-game UI is up (the deferred load still owed): only the played-time
-/// ask and the mover go out, since the cascade's replies would raise their events into no UI. The
-/// load's tail runs it (`crate::ui_script` pins that leg).
-#[test]
-fn a_create_before_the_ui_load_holds_the_cascade() {
-    let (mut app, rx) = app();
-    app.insert_resource(crate::ui_script::PendingEntryUiLoad);
-    log_in(&mut app);
-    self_create(&mut app);
-    app.update();
-    assert_eq!(
-        sent(&rx),
-        vec![
-            "PlayedTime { show: false }".to_string(),
-            format!("SetActiveMover {ME:#x}")
-        ],
-    );
-    assert_eq!(
-        *app.world()
-            .resource::<crate::ui_pet::possess::WorldEntryPetStep>(),
-        Default::default(),
-        "the pet step waits for the cascade too",
-    );
-    app.update();
-    assert_eq!(sent(&rx), Vec::<String>::new());
-}
-
-/// The drain's own frame: our create lands with the state still at the character screen, a frame
-/// before `OnEnter(InWorld)` arms the load, and the cascade waits for it all the same.
-#[test]
-fn a_create_on_the_drains_own_frame_holds_the_cascade() {
-    let (mut app, rx) = app();
-    app.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
-    log_in(&mut app);
-    self_create(&mut app);
-    app.update();
-    assert_eq!(
-        sent(&rx),
-        vec![
-            "PlayedTime { show: false }".to_string(),
-            format!("SetActiveMover {ME:#x}")
-        ],
-    );
-}
-
-/// The cascade the load's tail writes sends the cascade's own asks, and only those: the mover
-/// stays the create's.
-#[test]
-fn the_held_cascade_sends_its_asks_when_written() {
-    let (mut app, rx) = app();
-    app.insert_resource(crate::ui_script::PendingEntryUiLoad);
-    log_in(&mut app);
-    self_create(&mut app);
-    app.update();
-    let _ = sent(&rx);
-    app.world_mut()
-        .remove_resource::<crate::ui_script::PendingEntryUiLoad>();
-    app.world_mut().write_message(WorldEnterCascadeMessage);
-    app.update();
-    assert_eq!(sent(&rx), the_sends()[2..].to_vec());
 }
 
 /// Frames never ask the time: the world entry asks it (`0x5e6fa9`), the log's rebuild re-asks (`0x5e6d79`).

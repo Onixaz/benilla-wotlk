@@ -695,12 +695,16 @@ pub(super) fn attach_entity_visuals(
             if let Some(aabb) = election_bound {
                 commands.entity(entity).insert(super::ModelBound(aabb));
             }
-            // A GameObject links to its WMO room from its collision-box centre (`0x7438e0`).
+            // A GameObject links to its WMO rooms from its collision-box centre and by its header
+            // box (`0x7438e0`).
             if net.kind == EntityKind::GameObject {
                 if let Some(d) = dm.filter(|_| named_a_model) {
-                    commands
-                        .entity(entity)
-                        .insert(super::LinkAnchor(d.link_center_local));
+                    commands.entity(entity).insert(super::LinkAnchor(
+                        benilla_world::world_unit::ObjectLink {
+                            anchor: d.link_center_local,
+                            bbox: d.bbox_local,
+                        },
+                    ));
                 }
             }
             // A billboard card rides its live joint, so card anchors resolve here, over the spawn

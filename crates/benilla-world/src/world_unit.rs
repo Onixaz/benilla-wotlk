@@ -39,10 +39,21 @@ pub struct WorldUnit {
     /// is culled as a degenerate box at its origin, not admitted. `None` is not the world's to
     /// decide: the transport, whose root `Visibility` its own tick writes.
     pub bound: Option<bevy::camera::primitives::Aabb>,
-    /// A GameObject's room-link anchor in model space, unscaled: its model's collision-box centre
-    /// (`0x7438e0`). The room claim casts from here (`0x7c2e70`), not from the feet. `None` for a
-    /// unit, a player or a body whose model has not resolved.
-    pub link_anchor: Option<Vec3>,
+    /// A GameObject's room-link inputs (`0x7438e0`), from which the room claim links it
+    /// (`0x7c2e70`) instead of from its feet. `None` for a unit, a player or a body whose model has
+    /// not resolved.
+    pub link: Option<ObjectLink>,
+}
+
+/// What a GameObject's room link reads of its model, in model space, unscaled (`0x7438e0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectLink {
+    /// The collision box's centre: the point the link casts from.
+    pub anchor: Vec3,
+    /// The header bounding box `[min, max]`: placed by the body's transform, it caps the cast's
+    /// top and picks the other rooms the object is linked into. A degenerate box stands in as a
+    /// point at the origin, as the reference's object update does.
+    pub bbox: [Vec3; 2],
 }
 
 /// The viewer's own body; a marker because every use is a query filter.

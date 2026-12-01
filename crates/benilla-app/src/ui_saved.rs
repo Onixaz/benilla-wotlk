@@ -1,7 +1,8 @@
 //! The saved-variables host side: FrameXML's two files and when they are read and written. The
 //! declaration sets and the serializer are [`benilla_ui::script`]'s.
 //!
-//! The saved-variables load (`0x512930`) runs after the addons and before `VARIABLES_LOADED`: it
+//! The saved-variables load (`0x512930`) runs after the addons and before the account-data loads,
+//! whose CVar join fires `VARIABLES_LOADED` ([`crate::account_data::load_account_variables`]): it
 //! creates the account's and the character's folders, then runs the account's `SavedVariables.lua`
 //! and the character's, each a chunk, so a saved value overrides a file-scope default before any
 //! consumer reads it; a file that is missing or fails logs `Error loading <path>` (`0xa4486c`) to
@@ -32,19 +33,11 @@ fn files(identity: Option<&(String, String)>) -> Vec<PathBuf> {
     account.into_iter().chain(character).collect()
 }
 
-/// Run the two saved-variables files into the VM, then `host_settings`, then fire
-/// `VARIABLES_LOADED`. A malformed or unreadable file warns and is held
+/// Run the two saved-variables files into the VM. A malformed or unreadable file warns and is held
 /// ([`UiScript::hold_saved_file`]), so the shutdown write leaves it alone. Read as bytes: the
 /// writer keeps a Lua string's raw bytes.
-///
-/// `host_settings` seats host state after the chunks, so it outranks the files, and before the
-/// event, where the consumers run (the minimap's tracked town type, `0x5128d0`).
-pub(crate) fn load_saved_variables(
-    script: &mut UiScript,
-    identity: Option<&(String, String)>,
-    host_settings: impl FnOnce(&mut UiScript),
-) {
-    // None in a capture or before a login: nothing is read, and the event still fires.
+pub(crate) fn load_saved_variables(script: &mut UiScript, identity: Option<&(String, String)>) {
+    // None in a capture or before a login: nothing is read.
     for path in files(identity) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -76,9 +69,6 @@ pub(crate) fn load_saved_variables(
             report_error_loading(script, &path);
         }
     }
-    host_settings(script);
-    // Fired whether or not there was a file, as a step of the reference's load sequence.
-    script.fire_event("VARIABLES_LOADED", vec![]);
 }
 
 /// `Error loading <path>` into the load's record, the path as the reference prints it.
@@ -150,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn the_files_round_trip_through_the_folder_and_then_fire_variables_loaded() {
+    fn the_files_round_trip_through_the_folder() {
         let _l = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -169,19 +159,19 @@ mod tests {
 
         // The restart: this VM's own defaults are 1 and 'a', the files say 7 and 'b'.
         let mut fresh = script("1");
-        load_saved_variables(&mut fresh, Some(&id()), |_| {});
+        load_saved_variables(&mut fresh, Some(&id()));
         assert_eq!(fresh.eval::<i64>("return KEPT").unwrap(), 7);
         assert_eq!(fresh.eval::<String>("return MINE").unwrap(), "b");
         assert_eq!(
             fresh.eval::<i64>("return VL_SEEN").unwrap(),
-            1,
-            "VARIABLES_LOADED fires exactly once, after the chunks"
+            0,
+            "VARIABLES_LOADED is the CVar join's, not the saved variables'"
         );
 
         // A malformed file is left alone and the session runs on defaults.
         std::fs::write(&account, "KEPT = = 3\n").unwrap();
         let mut broken = script("1");
-        load_saved_variables(&mut broken, Some(&id()), |_| {});
+        load_saved_variables(&mut broken, Some(&id()));
         assert_eq!(broken.eval::<i64>("return KEPT").unwrap(), 1);
         save(&mut broken, Some(&id()));
         assert_eq!(
@@ -230,7 +220,7 @@ mod tests {
         let _h = EnvGuard::set("BENILLA_HOME", tmp.to_str().unwrap());
 
         let mut s = script("1");
-        load_saved_variables(&mut s, Some(&id()), |_| {});
+        load_saved_variables(&mut s, Some(&id()));
         s.finish_ui_load_log();
         let writes = format!("{:?}", s.take_load_log_writes());
         assert!(
@@ -260,7 +250,7 @@ mod tests {
         let mut s = script("string.char(65, 233, 255)");
         save(&mut s, None);
         let mut fresh = script("'x'");
-        load_saved_variables(&mut fresh, None, |_| {});
+        load_saved_variables(&mut fresh, None);
         assert!(fresh
             .eval::<bool>(
                 "return string.len(KEPT) == 3 and string.byte(KEPT, 2) == 233 \
@@ -284,11 +274,10 @@ mod tests {
         let mut s = script("7");
         save(&mut s, Some(&id()));
         assert!(!tmp.exists(), "a capture must not plant a settings file");
-        // The load reads nothing, but the event still fires.
+        // The load reads nothing.
         let mut fresh = script("1");
-        load_saved_variables(&mut fresh, Some(&id()), |_| {});
+        load_saved_variables(&mut fresh, Some(&id()));
         assert_eq!(fresh.eval::<i64>("return KEPT").unwrap(), 1);
-        assert_eq!(fresh.eval::<i64>("return VL_SEEN").unwrap(), 1);
     }
 
     #[test]

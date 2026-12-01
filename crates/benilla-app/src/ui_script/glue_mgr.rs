@@ -1047,8 +1047,10 @@ impl GlueMgr {
     /// realm selected, no record there or no world link; a record locked for a transfer (flag
     /// `0x4`) or by billing (`0x1000000`) opens `OKAY` with its text, one flagged for a rename
     /// (`0x4000`) answers `FORCE_RENAME_CHARACTER`, neither entering. Otherwise
-    /// `lastCharacterIndex` takes the selection, the state goes to 10 and the pick leaves with the
-    /// park's other requests; a later call in the same frame replaces its guid.
+    /// `lastCharacterIndex` takes the selection and the state goes to 10, whose poll draws the
+    /// loading screen, runs the game init with the record (`0x4db8f5`) and only on its next pass
+    /// sends the login (`0x4db95a`): the app enters the world on the pick
+    /// ([`crate::char_select::WorldEntryCommitted`]) and the UI load owes the login.
     fn enter_world(&mut self, index: i32) -> EnterWorld {
         if self.selected.is_none() || !self.connected {
             return EnterWorld::Nothing;
@@ -1069,16 +1071,8 @@ impl GlueMgr {
             return EnterWorld::Rename("CHAR_RENAME_DESCRIPTION");
         }
         self.last_character = Some(index);
-        let queued = self.park_out.iter_mut().find_map(|r| match r {
-            ParkRequest::Char(CharRequest::Enter(g)) => Some(g),
-            _ => None,
-        });
-        match queued {
-            Some(g) => *g = guid,
-            None if self.state != ScreenState::EnterWorld => {
-                self.park_out.push(CharRequest::Enter(guid).into());
-            }
-            None => {}
+        if self.state == ScreenState::EnterWorld {
+            return EnterWorld::Nothing;
         }
         self.state = ScreenState::EnterWorld;
         EnterWorld::Picked(guid)
@@ -1704,6 +1698,8 @@ pub(crate) struct GlueAsks<'w> {
     /// `accountName`, the remembered login, and Enter World's `Config.wtf` save.
     cvars: Option<ResMut<'w, crate::cvars::Cvars>>,
     save_config: Option<ResMut<'w, Messages<crate::cvars::SaveConfig>>>,
+    /// Enter World's commit: the cover, the world, the UI, then the login.
+    entries: Option<ResMut<'w, Messages<crate::char_select::WorldEntryCommitted>>>,
 }
 
 /// The scripted run's pick on the stock screen, once its roster has loaded: the named row's
@@ -1941,6 +1937,9 @@ pub(crate) fn drive_glue_mgr(
                             }
                             if let Some(roster) = asks.roster.as_deref_mut() {
                                 roster.pending_pick = Some(guid);
+                            }
+                            if let Some(m) = asks.entries.as_deref_mut() {
+                                m.write(crate::char_select::WorldEntryCommitted { guid });
                             }
                         }
                     }

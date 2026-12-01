@@ -128,6 +128,9 @@ struct SlotState {
     server_time: i32,
     /// Seconds until the save's upload check.
     timer: Option<f32>,
+    /// A load asked while the slot waited, owed when it stops waiting (the stored callback,
+    /// `0xad94f8`, which `0x6b9050` keeps and the times and bytes handlers run).
+    load_owed: bool,
 }
 
 /// What goes to the server.
@@ -219,6 +222,7 @@ impl AccountData {
                 time,
                 server_time: 0,
                 timer: None,
+                load_owed: false,
             };
             if let (Some(cache), Some(old)) = (self.cache_file(slot), SLOTS[slot].old) {
                 let old = cache.with_file_name(old);
@@ -305,6 +309,7 @@ impl AccountData {
     }
 
     /// No live slot of the scope still waits for the server; a scope never opened waits for nothing.
+    #[cfg(test)]
     pub(crate) fn scope_ready(&self, global: bool) -> bool {
         Self::scope(global).all(|s| !self.slots[s].active || !self.slots[s].downloading)
     }
@@ -319,6 +324,32 @@ impl AccountData {
                 .and_then(|p| std::fs::read(p).ok())
                 .unwrap_or_default(),
         )
+    }
+
+    /// The slot load (`0x6b9050`): the file's bytes now, empty when there is none or the slot is
+    /// not live; `None` while the slot waits for the server (`0x6b905a`), the load then owed until
+    /// [`Self::on_times`] or [`Self::on_update`] frees it and names it due.
+    pub(crate) fn load(&mut self, slot: usize) -> Option<Vec<u8>> {
+        if self.slots[slot].active && self.slots[slot].downloading {
+            self.slots[slot].load_owed = true;
+            return None;
+        }
+        Some(
+            self.file(slot)
+                .filter(|_| self.slots[slot].active)
+                .and_then(|p| std::fs::read(p).ok())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The owed load of `slot` if it no longer waits, taken: the handlers' callback run
+    /// (`0x6b962a`-`0x6b963d`, `0x6b98c5`-`0x6b98df`).
+    fn take_due(&mut self, slot: usize, due: &mut Vec<usize>) {
+        let s = &mut self.slots[slot];
+        if s.load_owed && !s.downloading {
+            s.load_owed = false;
+            due.push(slot);
+        }
     }
 
     /// The slot save (`0x6b9be0`) then its upload scheduled (`0x6b9440`): refused while the server
@@ -344,8 +375,14 @@ impl AccountData {
     }
 
     /// `SMSG_ACCOUNT_DATA_TIMES` (`0x6b94c0`): the server's times; each live slot stops waiting and
-    /// goes up if it changed or is newer here, down if the server's is newer.
-    pub(crate) fn on_times(&mut self, times: &AccountDataTimes, gate: &impl SyncGate) {
+    /// goes up if it changed or is newer here, down if the server's is newer. The slots whose owed
+    /// load is now due, in slot order: one whose download was just asked stays owed.
+    pub(crate) fn on_times(
+        &mut self,
+        times: &AccountDataTimes,
+        gate: &impl SyncGate,
+    ) -> Vec<usize> {
+        let mut due = Vec::new();
         self.clock = times.server_time;
         for (slot, def) in SLOTS.iter().enumerate() {
             let sent = times.times[slot];
@@ -364,28 +401,30 @@ impl AccountData {
                 s.server_time = s.time;
             }
             s.downloading = false;
-            if def.local_only() || !gate.allows(def) {
-                continue;
+            if !def.local_only() && gate.allows(def) {
+                if s.changed || s.time > s.server_time {
+                    self.upload(slot);
+                } else if s.time < s.server_time {
+                    self.slots[slot].downloading = true;
+                    self.outbox.push(Wire::Request { slot: slot as u32 });
+                }
             }
-            if s.changed || s.time > s.server_time {
-                self.upload(slot);
-            } else if s.time < s.server_time {
-                self.slots[slot].downloading = true;
-                self.outbox.push(Wire::Request { slot: slot as u32 });
-            }
+            self.take_due(slot, &mut due);
         }
+        due
     }
 
     /// `SMSG_UPDATE_ACCOUNT_DATA` (`0x6b9730`): the server's bytes for a slot this side asked for,
     /// a global one or the active character's, written over the file unless it was edited here
-    /// since and is not older.
-    pub(crate) fn on_update(&mut self, update: &AccountDataUpdate, active_guid: u64) {
+    /// since and is not older; the slot's owed load is then due.
+    pub(crate) fn on_update(&mut self, update: &AccountDataUpdate, active_guid: u64) -> Vec<usize> {
+        let mut due = Vec::new();
         let slot = update.slot as usize;
         let Some(def) = SLOTS.get(slot) else {
-            return;
+            return due;
         };
         if !(update.guid == active_guid || def.global) || !self.slots[slot].downloading {
-            return;
+            return due;
         }
         // An unedited file at least as new as the server's stays (`0x6b97c4`-`0x6b97d6`); a body
         // that does not inflate leaves the file empty.
@@ -401,6 +440,8 @@ impl AccountData {
             }
         }
         self.slots[slot].downloading = false;
+        self.take_due(slot, &mut due);
+        due
     }
 
     /// The upload (`0x6b9100`): the file's bytes under the next clock step.
@@ -597,6 +638,41 @@ mod tests {
         assert!(ad.ready(CONFIG_CHARACTER));
         assert!(!ad.ready(CHAT));
         assert!(ad.ready(LAYOUT), "local only: any times packet frees it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A load while the slot waits is owed (`0x6b905a`, `0x6b9069`), and runs when the times free
+    /// it (`0x6b962a`), in slot order; a slot whose download the times ask stays owed until its
+    /// bytes land (`0x6b98c5`-`0x6b98df`). A ready slot loads at once.
+    #[test]
+    fn a_load_while_waiting_is_owed_until_the_server_frees_it() {
+        let dir = tmp("owed");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("chat-cache.txt"), b"WINDOW 1\n").unwrap();
+        let mut ad = AccountData::default();
+        ad.initialize(false, Some(dir.clone()));
+        // Mark the chat file as synced at time 5, so the server's 9 asks for a download.
+        ad.slots[CHAT].changed = false;
+        ad.slots[CHAT].time = 5;
+        for slot in [CONFIG_CHARACTER, BINDINGS_CHARACTER, CHAT] {
+            assert_eq!(ad.load(slot), None, "slot {slot} waits");
+        }
+        let due = ad.on_times(&times(9, 0xea, &[(1, 0), (3, 0), (5, 0), (7, 9)]), &always);
+        assert_eq!(due, vec![CONFIG_CHARACTER, BINDINGS_CHARACTER]);
+        assert_eq!(ad.take_outbox(), [Wire::Request { slot: 7 }]);
+        assert_eq!(
+            ad.load(CONFIG_CHARACTER),
+            Some(Vec::new()),
+            "ready: at once"
+        );
+
+        let body = benilla_protocol::messages::update_account_data(7, 9, b"WINDOW 2\n");
+        let mut wire = 42u64.to_le_bytes().to_vec();
+        wire.extend_from_slice(&body);
+        let update =
+            benilla_protocol::messages::read_update_account_data(&mut wire.as_slice()).unwrap();
+        assert_eq!(ad.on_update(&update, 42), vec![CHAT]);
+        assert_eq!(ad.load(CHAT).unwrap(), b"WINDOW 2\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

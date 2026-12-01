@@ -950,7 +950,7 @@ fn drive_loading_screen(
     entry_ui_pending: Option<Res<crate::ui_script::PendingEntryUiLoad>>,
     edges: (
         Res<State<crate::char_select::ClientState>>,
-        MessageReader<crate::net::EnteredWorldMessage>,
+        MessageReader<crate::char_select::WorldEntryCommitted>,
         MessageReader<crate::net::WorldportMessage>,
         MessageReader<crate::net::TeleportMessage>,
         MessageReader<crate::net::LoggedOutMessage>,
@@ -981,8 +981,9 @@ fn drive_loading_screen(
     let player_settling = player.as_ref().is_some_and(|p| p.settling);
 
     // --- The edges. ---
-    // A glue entry (not the seamless in-world reconnect), raised on the frame the glue tears down
-    // and held across the server's character load; the art comes from the roster's map.
+    // Enter World's commit (not the seamless in-world reconnect): up before the UI loads behind it
+    // and the login goes, held across the server's character load (`0x4db864` waits for it to
+    // draw); the art comes from the roster's map.
     if entered.read().next().is_some() && *state.get() != crate::char_select::ClientState::InWorld {
         let map = roster.as_ref().and_then(|r| r.pending_map());
         screen.raise("world entry", true, map, now);
