@@ -435,6 +435,12 @@ pub(crate) fn set_trade_skill(world: &mut World, spell_id: u32) {
         debug!("ui_tradeskill: opener {spell_id} has no line for our name record — no open");
         return;
     };
+    stop_recast(world);
+    crate::ui_script::live::in_turn(world, move |world| open_rest(world, spell_id, line));
+}
+
+/// The repeat stop (`0x5d9ff0`): a waiting repeat cleared and signalled (`0x5da012`).
+pub(crate) fn stop_recast(world: &mut World) {
     let stopped = world
         .get_resource_mut::<TradeSkillOpen>()
         .is_some_and(|mut o| o.list.stop_recast());
@@ -443,7 +449,6 @@ pub(crate) fn set_trade_skill(world: &mut World, spell_id: u32) {
             ui.fire("UPDATE_TRADESKILL_RECAST", Vec::new());
         }
     }
-    crate::ui_script::live::in_turn(world, move |world| open_rest(world, spell_id, line));
 }
 
 /// The open after its repeat stop: the item callbacks cleared (`0x5de1cc`); the opener of the line

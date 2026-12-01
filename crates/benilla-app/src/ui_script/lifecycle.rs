@@ -1420,15 +1420,17 @@ mod tests {
         );
     }
 
-    /// The game's destroy stops a held targeting cursor ahead of our player's destroy (`0x4065fc` -> `0x809a60`, then `0x406601`): the quiet cancel's selection update fires before `PLAYER_LEAVING_WORLD`, and an idle cursor fires nothing.
+    /// The game's destroy stops a held targeting cursor ahead of our player's destroy (`0x406510`: `0x4065fc` -> `0x809a60`, then `0x406601`): the cancel's `UNIT_SPELLCAST_FAILED_QUIET` to "player" (`0x806358`), the finish's selection update (`0x806366`), the repeat stop (`0x806375`), then `PLAYER_LEAVING_WORLD`; the shutdown's close finds no repeat left (`0x5da5a3`). A logout's `SelfGuid` is gone by then, our object held; an idle cursor fires nothing.
     #[test]
     fn the_game_destroy_stops_the_targeting_cursor_ahead_of_the_player() {
         let spy = concat!(
-            "SEEN = {} local f = CreateFrame('Frame') for _, e in ipairs({'ACTIONBAR_UPDATE_STATE', ",
-            "'CURRENT_SPELL_CAST_CHANGED', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT'}) do f:RegisterEvent(e) end ",
-            "f:SetScript('OnEvent', function(_, e) SEEN[#SEEN + 1] = e end)",
+            "SEEN = {} local f = CreateFrame('Frame') for _, e in ipairs({'UNIT_SPELLCAST_FAILED_QUIET', ",
+            "'ACTIONBAR_UPDATE_STATE', 'CURRENT_SPELL_CAST_CHANGED', 'UPDATE_TRADESKILL_RECAST', ",
+            "'PLAYER_LEAVING_WORLD', 'TRADE_SKILL_CLOSE', 'PLAYER_LOGOUT'}) do f:RegisterEvent(e) end ",
+            "f:SetScript('OnEvent', function(_, e, unit, _, _, count) ",
+            "SEEN[#SEEN + 1] = unit and (e .. ':' .. unit .. ':' .. count) or e end)",
         );
-        let close = |held: bool| {
+        let close = |held: bool, repeat: bool, self_guid: Option<u64>| {
             let mut world = World::new();
             world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
             world.init_resource::<Messages<WorldLeaveSweepMessage>>();
@@ -1438,17 +1440,22 @@ mod tests {
             world.init_resource::<super::super::live::UiEvents>();
             world.init_resource::<crate::ui_instance::InstanceState>();
             world.init_resource::<crate::ui_tradeskill::TradeSkillOpen>();
-            world.insert_resource(crate::net::SelfGuid(Some(7)));
+            if repeat {
+                world
+                    .resource_mut::<crate::ui_tradeskill::TradeSkillOpen>()
+                    .list
+                    .set_recast(3275, 2);
+            }
+            world.insert_resource(crate::net::SelfGuid(self_guid));
             world.init_resource::<crate::spell::SpellTargeting>();
             if held {
-                world.resource_mut::<crate::spell::SpellTargeting>().enter(
-                    2050,
-                    crate::spell::CastCommit::Spell,
-                    0x0002,
-                );
+                let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+                targeting.enter(2050, crate::spell::CastCommit::Spell, 0x0002);
+                targeting.count_at_commit(3);
             }
             world.spawn((
                 crate::net::SelfPlayer,
+                crate::net::Guid(7),
                 crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
             ));
             let script = UiScript::new().unwrap();
@@ -1462,19 +1469,33 @@ mod tests {
             let active = world.resource::<crate::spell::SpellTargeting>().active();
             (seen, active)
         };
+        let stop = "UNIT_SPELLCAST_FAILED_QUIET:player:3 ACTIONBAR_UPDATE_STATE CURRENT_SPELL_CAST_CHANGED";
         assert_eq!(
-            close(true),
+            close(true, true, Some(7)),
             (
-                "ACTIONBAR_UPDATE_STATE CURRENT_SPELL_CAST_CHANGED PLAYER_LEAVING_WORLD PLAYER_LOGOUT"
+                format!(
+                    "{stop} UPDATE_TRADESKILL_RECAST PLAYER_LEAVING_WORLD TRADE_SKILL_CLOSE PLAYER_LOGOUT"
+                ),
+                false
+            ),
+            "the held cursor's cancel runs ahead of the player's destroy and stops the repeat once"
+        );
+        assert_eq!(
+            close(true, false, None),
+            (
+                format!("{stop} PLAYER_LEAVING_WORLD TRADE_SKILL_CLOSE PLAYER_LOGOUT"),
+                false
+            ),
+            "a logout's stop finds our player by its object"
+        );
+        assert_eq!(
+            close(false, true, Some(7)),
+            (
+                "PLAYER_LEAVING_WORLD UPDATE_TRADESKILL_RECAST TRADE_SKILL_CLOSE PLAYER_LOGOUT"
                     .to_string(),
                 false
             ),
-            "the held cursor's cancel runs ahead of the player's destroy"
-        );
-        assert_eq!(
-            close(false),
-            ("PLAYER_LEAVING_WORLD PLAYER_LOGOUT".to_string(), false),
-            "an idle cursor fires nothing"
+            "an idle cursor fires nothing, and the close stops the repeat"
         );
     }
 

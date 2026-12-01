@@ -638,7 +638,8 @@ fn logged_out(
     // A logout ends the character's session, so the avatar goes too, unlike a reconnectable
     // disconnect; clearing `SelfGuid` first makes the following teardown total.
     info!("net: logged out — back to character select");
-    // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x6b21b0` -> `0x4065fc`, `0x406601`).
+    // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x6b21b0` -> `0x406510` (`0x4065fc`, `0x406601`)).
+    // Queued ahead of the despawn below, so the stop still finds our player's object as its caster (`0x80633b`).
     commands.queue(crate::spell::targeting::stop_targeting_at_game_destroy);
     commands.queue(crate::ui_unit::destroy_active_player);
     if let Some(guid) = self_guid.0.take() {
@@ -685,7 +686,7 @@ fn disconnected(
     let keep = if character_over { None } else { self_guid.0 };
     if character_over {
         self_guid.0 = None;
-        // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x4daa8e` -> `0x4065fc`, `0x406601`).
+        // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x4daa8e` -> `0x406510` (`0x4065fc`, `0x406601`)).
         commands.queue(crate::spell::targeting::stop_targeting_at_game_destroy);
         commands.queue(crate::ui_unit::destroy_active_player);
         // What the login held for its UI goes with the character (#1444).

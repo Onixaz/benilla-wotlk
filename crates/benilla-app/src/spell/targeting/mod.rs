@@ -23,8 +23,9 @@
 //! Cancels: ESC through `UIParent.lua:1490` (`SpellStopTargeting`,
 //! [`ScriptCursor::stop_targeting`]), the right-button down edge
 //! ([`cancel_targeting_on_right_press`]), a new spell's press, which aborts and proceeds (the cast
-//! attempt), and the bar's re-press of the same spell (`UseAction`). A cancel clears the word and
-//! sends nothing; movement never cancels.
+//! attempt), and the bar's re-press of the same spell (`UseAction`). Each is the stop
+//! ([`SpellTargeting::stop`]): the word cleared, nothing sent, the cursor's cast ended quietly and
+//! a craft repeat stopped. Movement never cancels.
 
 mod corpse;
 mod cursor;
@@ -383,6 +384,28 @@ impl SpellTargeting {
         self.0 = None;
     }
 
+    /// The targeting stop (`0x809a60` -> `0x806200`, reason `0x1b`), the word cleared: its edges in order, none for an idle cursor.
+    pub(crate) fn stop(&mut self) -> Vec<crate::ui_cast::CastBarEdge> {
+        use crate::ui_cast::CastBarEdge;
+        let item = self.cast_item().filter(|&g| g != 0);
+        let Some(t) = self.0.take() else {
+            return Vec::new();
+        };
+        let caster = match t.commit {
+            super::cast_send::CastCommit::Pet { caster } => Some(caster),
+            _ => None,
+        };
+        // The trade's enchanting item is released first (`0x806258`); the cursor's cast skips the send (`0x806260`).
+        item.map(CastBarEdge::CastItemCancelled)
+            .into_iter()
+            .chain([CastBarEdge::CursorStop {
+                caster,
+                spell_id: t.spell_id,
+                cast_count: t.count,
+            }])
+            .collect()
+    }
+
     /// The guid of the item whose use raised the cursor, which the cursor's cancel hands on (`0x809a70` -> `0x80624d`).
     pub(crate) fn cast_item(&self) -> Option<u64> {
         match self.0.as_ref()?.commit {
@@ -412,33 +435,28 @@ pub(crate) fn cancel_targeting_on_right_press(
         return;
     }
     debug!("ui_action: targeting cancelled (right-click)");
-    let item = targeting.cast_item().filter(|&g| g != 0);
-    targeting.clear();
-    // The cancel releases the trade's enchanting item first (`0x806258`); then the cursor's cast ends, and its finish runs the selection update (`0x8054f0`).
+    let edges = targeting.stop();
     if let Some(mut ui) = ui {
-        if let Some(item) = item {
-            ui.write(move |script| script.cast_item_cancelled(item));
+        for edge in edges {
+            ui.cast_edge(edge);
         }
-        crate::ui_action::signals::selection(&mut ui);
         ecs.queue(crate::ui_script::live::fire_handler_events);
     }
 }
 
-/// The game destroy's targeting stop, ahead of the object manager's destroy (`0x4065fc` -> `0x809a60`): a held cursor cancels quietly (`0x809a70` -> `0x806200`), its item released, then the selection update.
+/// The game destroy's targeting stop, ahead of the object manager's destroy (`0x6b21b0`/`0x4daa8e` -> `0x406510` (`0x4065fc`) -> `0x809a60`), with our player still held.
 pub(crate) fn stop_targeting_at_game_destroy(world: &mut World) {
     let Some(mut targeting) = world.get_resource_mut::<SpellTargeting>() else {
         return;
     };
-    if !targeting.active() {
+    let edges = targeting.stop();
+    if edges.is_empty() {
         return;
     }
-    let item = targeting.cast_item().filter(|&g| g != 0);
-    targeting.clear();
     if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-        if let Some(item) = item {
-            ui.write(move |script| script.cast_item_cancelled(item));
+        for edge in edges {
+            ui.cast_edge(edge);
         }
-        crate::ui_action::signals::selection(&mut ui);
     }
     crate::ui_script::live::fire_handler_events(world);
 }
@@ -566,14 +584,9 @@ impl ScriptCursor<'_, '_> {
     /// The ESC chain's `SpellStopTargeting()`: the targeting stop, word cleared, no packet.
     pub(crate) fn stop_targeting(&mut self) {
         debug!("ui_action: targeting cancelled (ESC chain)");
-        if self.ladder.ground.active() {
-            // The cancel releases the trade's enchanting item first (`0x809a70` -> `0x806258`).
-            let item = self.ladder.ground.cast_item();
-            self.ladder.press.cast_item_cancelled(item);
-            self.ladder.ground.clear();
-            // The cursor's cast ends, and its finish runs the selection update (`0x8054f0`).
-            self.ladder.press.selection();
-        }
+        // The verb's own call of the stop's cancel (`0x809e5b` -> `0x806200`, reason `0x1b`).
+        let stop = self.ladder.ground.stop();
+        self.ladder.press.cursor_stop(stop);
     }
 
     /// `PlaceGlyphInSocket(index)` (`0x5b75a0` → the glyph click, `0x80c3e0`), judged by the VM: a

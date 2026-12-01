@@ -1721,6 +1721,92 @@ fn a_stopped_cursors_selection_listener_reads_the_press_unsent() {
     );
 }
 
+/// What a targeting stop fires with `spell`'s cursor up at count 5 and a craft repeat waiting: the stop's events, in order, through the first `UNIT_SPELLCAST_SENT`. `call` runs inside an `OnUpdate`; `None` runs the right press instead.
+fn cursor_stop_order(spell: u32, call: Option<&str>) -> Option<Vec<String>> {
+    let mut rig = Rig::new(&[Step::Tick])?;
+    let world = rig.app.world_mut();
+    let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+    targeting.enter(spell, crate::spell::CastCommit::Spell, 0x40);
+    targeting.count_at_commit(5);
+    world
+        .resource_mut::<crate::ui_tradeskill::TradeSkillOpen>()
+        .list
+        .set_recast(3275, 2);
+    rig.lua(TICK_DO);
+    rig.lua(
+        r#"ORDER = {}
+        local f = CreateFrame("Frame")
+        for _, e in ipairs({ "UNIT_SPELLCAST_FAILED_QUIET", "ACTIONBAR_UPDATE_STATE",
+                             "CURRENT_SPELL_CAST_CHANGED", "UPDATE_TRADESKILL_RECAST",
+                             "UNIT_SPELLCAST_SENT" }) do
+            f:RegisterEvent(e)
+        end
+        f:SetScript("OnEvent", function(_, e, unit, _, _, count)
+            if e == "UNIT_SPELLCAST_FAILED_QUIET" then e = e .. ":" .. unit .. ":" .. count end
+            ORDER[#ORDER + 1] = e
+        end)"#,
+    );
+    match call {
+        Some(call) => {
+            rig.lua(&format!("TICK_DO = function() {call} TICK_DO = nil end"));
+            rig.frame();
+        }
+        None => {
+            let world = rig.app.world_mut();
+            world.write_message(benilla_world::interact::WorldRightPress);
+            world
+                .run_system_cached(crate::spell::targeting::cancel_targeting_on_right_press)
+                .expect("the right press runs");
+            world.flush();
+        }
+    }
+    assert!(
+        !rig.app
+            .world()
+            .resource::<crate::spell::SpellTargeting>()
+            .active(),
+        "the stop clears the word"
+    );
+    let order: Vec<String> = rig.vm().eval("return ORDER").expect("the order");
+    let sent = order
+        .iter()
+        .position(|e| e == "UNIT_SPELLCAST_SENT")
+        .map_or(order.len(), |at| at + 1);
+    Some(order[..sent].to_vec())
+}
+
+/// Every targeting stop is the cursor's cancel (`0x809a60` -> `0x806200`, reason `0x1b`): the end's `UNIT_SPELLCAST_FAILED_QUIET` to "player" with the record's count (`0x806358` -> `0x7fee0f`), the finish's selection update (`0x806366` -> `0x8055b5`), then the repeat stop (`0x806375` -> `0x5d9ff0`). The ESC verb (`0x809e5b`), the bar's re-press (`0x80db83`), the right press (`0x51fb25`) and another spell's press, whose rungs below run after (`0x80d3ce`).
+#[test]
+fn every_targeting_stop_ends_the_cursors_cast_quietly_then_stops_the_repeat() {
+    let stop = [
+        "UNIT_SPELLCAST_FAILED_QUIET:player:5",
+        "ACTIONBAR_UPDATE_STATE",
+        "CURRENT_SPELL_CAST_CHANGED",
+        "UPDATE_TRADESKILL_RECAST",
+    ];
+    let Some(esc) = cursor_stop_order(NOVA, Some("SpellStopTargeting()")) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(esc, stop, "SpellStopTargeting");
+    assert_eq!(
+        cursor_stop_order(BOLT, Some("UseAction(1)")).expect("a rig"),
+        stop,
+        "the bar's re-press"
+    );
+    assert_eq!(
+        cursor_stop_order(NOVA, None).expect("a rig"),
+        stop,
+        "the right press"
+    );
+    let press = cursor_stop_order(NOVA, Some("UseAction(1)")).expect("a rig");
+    assert_eq!(press[..4], stop, "another spell's press: {press:?}");
+    assert_eq!(
+        press.last().map(String::as_str),
+        Some("UNIT_SPELLCAST_SENT")
+    );
+}
+
 /// A listener on `event`, raised by the call `call` makes inside an `OnUpdate`, that targets
 /// `party1` and reads the target back inside the listener: what it read, and the selection after.
 fn listener_selects(rig: &mut Rig, event: &str, call: &str) -> (Option<String>, Option<u64>) {

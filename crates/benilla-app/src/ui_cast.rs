@@ -54,6 +54,12 @@ pub(crate) enum CastBarEdge {
     },
     /// Our cancel (`0x806200`) by its reason (`0x7fedd0`): quiet for Esc's `0x1b` (`0x809aa8`), interrupted for a move's `0x28` (`0x8066ce`).
     Cancelled { caster: u64, reason: u8 },
+    /// The targeting cursor's cast cancelled (`0x809a60` -> `0x806200`, reason `0x1b`), its caster `None` for the active player: the end and the finish when the caster resolves (`0x806345`), then the repeat stop (`0x806375`).
+    CursorStop {
+        caster: Option<u64>,
+        spell_id: u32,
+        cast_count: u8,
+    },
     /// `SMSG_SPELL_DELAYED`: pushback moves the running cast's start and end out by `delay_ms`.
     Delayed { caster: u64, delay_ms: u32 },
     /// `MSG_CHANNEL_START`.
@@ -125,6 +131,7 @@ impl CastBarEdge {
                 | Self::PendingBail
                 | Self::ItemUnlocked(_)
                 | Self::TradeSkillOpen(_)
+                | Self::CursorStop { .. }
         )
     }
 
@@ -294,6 +301,13 @@ impl PressSignals<'_, '_> {
     pub(crate) fn cast_item_cancelled(&mut self, item: Option<u64>) {
         if let (Some(edges), Some(item)) = (self.edges.as_mut(), item.filter(|&g| g != 0)) {
             edges.0.push(CastBarEdge::CastItemCancelled(item));
+        }
+    }
+
+    /// The targeting stop's edges ([`crate::spell::SpellTargeting::stop`]), in order with the press's other edges.
+    pub(crate) fn cursor_stop(&mut self, stop: Vec<CastBarEdge>) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.extend(stop);
         }
     }
 
@@ -511,6 +525,7 @@ impl PressSignals<'_, '_> {
                 | CastBarEdge::ItemUseRest(_)
                 | CastBarEdge::ItemUnlocked(_)
                 | CastBarEdge::TradeSkillOpen(_)
+                | CastBarEdge::CursorStop { .. }
                 | CastBarEdge::PendingBail => {}
                 // Shown in place by `fire`.
                 CastBarEdge::Refused(_) | CastBarEdge::Line(_) => {}
@@ -877,6 +892,15 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         crate::ui_tradeskill::set_trade_skill(world, spell_id);
         return;
     }
+    if let CastBarEdge::CursorStop {
+        caster,
+        spell_id,
+        cast_count,
+    } = edge
+    {
+        cursor_stop(world, caster, spell_id, cast_count);
+        return;
+    }
     if let CastBarEdge::CastItemCancelled(item) = edge {
         if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
             ui.write(move |script| script.cast_item_cancelled(item));
@@ -941,6 +965,35 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
     if let Err(e) = world.run_system_cached_with(edge_system, (edge, focus)) {
         warn!("ui_cast: a cast edge did not apply: {e}");
     }
+}
+
+/// The targeting cursor's cancel past its send (`0x806327`-`0x806375`): with its caster held, the end's `UNIT_SPELLCAST_FAILED_QUIET` to the caster's tokens (`0x806358` -> `0x7fee0f`) and the finish's selection update (`0x806366` -> `0x8055b5`); then the repeat stop (`0x806375` -> `0x5d9ff0`).
+fn cursor_stop(world: &mut World, caster: Option<u64>, spell_id: u32, cast_count: u8) {
+    // The object lookup (`0x80633b`): the active player is our object while it is held.
+    let resolved = match caster {
+        None => world
+            .query_filtered::<&crate::net::Guid, With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .next()
+            .map(|g| g.0),
+        Some(g) => world
+            .get_resource::<GuidIndex>()
+            .is_some_and(|i| i.0.contains_key(&g))
+            .then_some(g),
+    };
+    let args = spell_args(world.get_resource::<Spells>(), spell_id, cast_count);
+    let Some(mut ui) = world.get_resource_mut::<UiEvents>() else {
+        return;
+    };
+    if let Some(guid) = resolved {
+        // The end's `STOP` needs the unit's running cast (`0x7fee38`), which a cursor's cast never is.
+        ui.write(move |script| {
+            script.fire_unit_event(guid, "UNIT_SPELLCAST_FAILED_QUIET", args);
+        });
+        // The finish's `modalNextSpell` chain (`0x80559a`) is not ported; its count gate (`0x8055ab`) always passes, a record's count never 0 (`0x80cda8`).
+        crate::ui_action::signals::selection(&mut ui);
+    }
+    ui.world(crate::ui_tradeskill::stop_recast);
 }
 
 /// A press step that did not run loses the rest of its press (the GCD arm, the send): a hard failure in a debug build.
@@ -1014,6 +1067,7 @@ fn edge_system(
         | CastBarEdge::ItemUseRest(_)
         | CastBarEdge::ItemUnlocked(_)
         | CastBarEdge::TradeSkillOpen(_)
+        | CastBarEdge::CursorStop { .. }
         | CastBarEdge::PendingBail => {}
         CastBarEdge::Selection => crate::ui_action::signals::selection(&mut ui),
         CastBarEdge::Signal(event) => ui.fire(event, Vec::new()),

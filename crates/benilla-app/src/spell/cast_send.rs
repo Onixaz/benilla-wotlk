@@ -446,11 +446,9 @@ impl CastLadder<'_, '_> {
             }
         }
         if !rest && self.ground.active() {
-            let item = self.ground.cast_item();
-            self.press.cast_item_cancelled(item);
-            self.ground.clear();
-            self.press.selection();
-            // The rungs below run after the stop's selection update has (`0x80d3ce`).
+            let stop = self.ground.stop();
+            self.press.cursor_stop(stop);
+            // The rungs below run after the stop's events have (`0x80d3ce`).
             if self.press.raises_at_step() {
                 self.press.ladder_rest(LadderRest {
                     spell_id,
@@ -862,11 +860,10 @@ fn send_spell_cast(
     // with no packet, and continues down the ladder.
     if top && ground.active() {
         debug!("ui_action: cast {spell_id} supersedes the targeting cursor");
-        press.cast_item_cancelled(ground.cast_item());
-        ground.clear();
-        // The cursor's cast ends, and its finish runs the selection update (`0x8054f0`).
-        press.selection();
-        // The rungs below run after that update's listeners have (`0x80d3ce`).
+        // The targeting stop (`0x80d3ce` -> `0x809a60`).
+        let stop = ground.stop();
+        press.cursor_stop(stop);
+        // The rungs below run after the stop's listeners have.
         if press.raises_at_step() {
             press.ladder_rest(LadderRest {
                 spell_id,
