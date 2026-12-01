@@ -446,7 +446,11 @@ pub(crate) fn update_corpse_location(ghost: bool, cx: &mut DeathCx) {
         cx.ui.fire("CORPSE_OUT_OF_RANGE", Vec::new());
     }
     if ghost && !cx.arena {
-        let _ = cx.net.0.send(ClientCommand::CorpseQuery);
+        // The ask goes out at its step (`0x524ae1`), behind the event's listeners (`0x524a72`).
+        let net = NetCommands(cx.net.0.clone());
+        cx.ui.world(move |_| {
+            let _ = net.0.send(ClientCommand::CorpseQuery);
+        });
     }
 }
 
@@ -1212,12 +1216,10 @@ mod tests {
                 &ghost,
                 &[(FIELD_UNIT_HEALTH, 0, 1), (FIELD_PLAYER_FLAGS, 0, 0x10)]
             ),
-            ["PLAYER_ALIVE"]
+            ["PLAYER_ALIVE", "<world>"],
+            "the corpse ask is a step behind the events (`0x524ae1`)"
         );
-        assert!(matches!(
-            rig.sent().as_slice(),
-            [ClientCommand::CorpseQuery]
-        ));
+        assert!(rig.sent().is_empty(), "nothing goes out ahead of its step");
         assert!(
             rig.death_net.release.is_some(),
             "a ghost keeps the release point"
@@ -1302,10 +1304,11 @@ mod tests {
         ];
         assert_eq!(
             rig.changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)]),
-            ["CORPSE_OUT_OF_RANGE"]
+            ["CORPSE_OUT_OF_RANGE", "<world>"],
+            "the event, then the ask's step (`0x524a72`, `0x524ae1`)"
         );
         assert!(!rig.death_net.in_range);
-        assert_eq!(rig.sent().len(), 1);
+        assert!(rig.sent().is_empty(), "the ask waits for its step");
         rig.arena = true;
         rig.death_net.in_range = true;
         assert!(rig

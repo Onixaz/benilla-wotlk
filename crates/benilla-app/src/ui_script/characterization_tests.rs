@@ -17092,3 +17092,48 @@ fn an_engage_between_a_ports_leave_and_its_entry_is_dropped() {
     rig.packets(vec![engage()], 2);
     assert_eq!(engaged(&rig), BOSS, "the entry registered it again");
 }
+
+/// The corpse location update fires `CORPSE_OUT_OF_RANGE` on the range latch (`0x524a72`), then a ghost asks where its corpse is (`0x524ae1`): at a ghost's world entry (`0x528362` -> `0x524a30`) a packet the event's listener sends goes out ahead of the ask.
+#[test]
+fn a_ghosts_entry_asks_for_its_corpse_after_the_range_events_listeners() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('CORPSE_OUT_OF_RANGE') \
+             f:SetScript('OnEvent', function() RequestTimePlayed() end)",
+        )
+    })
+    .expect("a VM")
+    .expect("the listener loads");
+    rig.packets(vec![new_world()], 3);
+    // Our corpse where the create lands us, in range (`0xbd0820`), so the range watcher keeps the latch.
+    let mut death = rig.app.world_mut().resource_mut::<crate::death::DeathNet>();
+    death.corpse = Some(crate::death::CorpsePoint {
+        display_map: 0,
+        position: [-8949.95, -132.493, 83.5312],
+        local: [-8949.95, -132.493, 83.5312],
+        corpse_map: 0,
+        transport: 0,
+    });
+    death.in_range = true;
+    rx.try_iter().for_each(drop);
+    rig.packets(
+        vec![self_create(&[
+            OBJECT_TYPE_PLAYER,
+            (FIELD_UNIT_HEALTH, 1),
+            (FIELD_PLAYER_FLAGS, GHOST),
+        ])],
+        4,
+    );
+    let sent: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::PlayedTime { show: true } => Some("played"),
+            crate::net::ClientCommand::CorpseQuery => Some("corpse"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["played", "corpse"]);
+}
