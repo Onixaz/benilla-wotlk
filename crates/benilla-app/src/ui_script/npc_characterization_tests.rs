@@ -987,13 +987,17 @@ fn a_stand_state_update_closes_the_barber_in_its_turn() {
     assert_eq!(stands, [0], "the close stood us up from the sit");
 }
 
-/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the load the worldport arms (`0x403dcb`), behind the line of the packet queued with it (`0x6334f0`); a login verify runs the same load inside its handler (`0x403ea3`), so both close ahead of the line behind it.
+/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the load the worldport arms (`0x403dcb`), behind the line of the packet queued with it (`0x6334f0`); a login verify naming another map than the object manager's runs the same load inside its handler (`0x403ea3`), so both close ahead of the line behind it, and one naming the same map does nothing (`0x403e34`, `0x403e37`).
 #[test]
 fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let _rx = tap(&mut rig);
+    // The object manager holds Eastern Kingdoms, the map the verify leaves.
+    rig.app
+        .world_mut()
+        .insert_resource(crate::net::LoadedMap(Some(0)));
     rig.packets(plaque(false), 2);
     // Landing beside the plaque, so the reread stays in the GameObject's reach (`0x51fe86`).
     let port = |needs_ack| SessionEvent::Worldport {
@@ -1035,8 +1039,20 @@ fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
     reread.push(SessionEvent::GameObjectPageText { guid: PLAQUE });
     reread.push(SessionEvent::EnableBarberShop);
     rig.packets(reread, 2);
-    // The port only arms its load (`0x403dcb`): the result behind it runs first, the shop and the
-    // reader still open, then the load closes both (`0x6334f0`, then `0x403b70`).
+    // A verify naming Kalimdor, now the object manager's map, returns ahead of the load
+    // (`0x403e37`): the shop and the reader stay open behind it, our player stays in the world.
+    let seen = rig.packets(vec![port(false), SessionEvent::BarberShopResult(2)], 2);
+    assert_eq!(
+        pin(&seen, events, verbs),
+        [format!("{error} | barberinfo=4 ittext=Page one")],
+        "a login verify for the map we are on loads nothing"
+    );
+    assert!(
+        !seen.iter().any(|s| s.event == "PLAYER_LEAVING_WORLD"),
+        "the same-map verify leaves nothing"
+    );
+    // The port only arms its load (`0x403dcb`), the same map or not: the result behind it runs
+    // first, the shop and the reader still open, then the load closes both (`0x6334f0`, then `0x403b70`).
     let seen = rig.packets(vec![port(true), SessionEvent::BarberShopResult(2)], 2);
     assert_eq!(
         pin(&seen, events, verbs),

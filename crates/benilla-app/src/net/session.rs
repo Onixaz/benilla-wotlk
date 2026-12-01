@@ -55,7 +55,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ForcedReactions, on_reputations)
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),
-            clear_forced_reactions,
+            (clear_forced_reactions, forget_loaded_map),
         )
         .net_handler(K::BindPoint, on_player_store)
         .net_handler(K::Proficiency, on_player_store)
@@ -329,16 +329,44 @@ fn on_control_flag(
 
 /// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs
 /// once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch
-/// still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`).
+/// still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`),
+/// only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map
+/// with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).
 fn on_worldport(In(ev): In<SessionEvent>, world: &mut World) {
-    let SessionEvent::Worldport { needs_ack, .. } = ev else {
+    let SessionEvent::Worldport {
+        map_id, needs_ack, ..
+    } = ev
+    else {
         return;
     };
+    if world
+        .get_resource::<benilla_assets::MapCatalogRes>()
+        .is_some_and(|c| c.0.directory(map_id).is_none())
+    {
+        warn!("net: worldport to map {map_id}, which has no Map.dbc row: not loaded");
+        return;
+    }
     if needs_ack {
         world.get_resource_or_init::<NewWorldLoad>().0 = Some(ev);
+    } else if world
+        .get_resource::<LoadedMap>()
+        .is_some_and(|m| m.0 == Some(map_id))
+    {
+        debug!("net: login verify names map {map_id}, the one loaded: nothing to do");
     } else {
         load_new_world(world, ev);
     }
+}
+
+/// The map the object manager was built for (`0x403bf9` -> `0x4d77d2`), `None` with no game.
+/// benilla's first load is the login verify's, which stands in for the game's own build at the
+/// character's login (`0x4055dd`).
+#[derive(Resource, Default)]
+pub(crate) struct LoadedMap(pub(crate) Option<u32>);
+
+/// The game's teardown drops the object manager (`0x406601`).
+fn forget_loaded_map(mut commands: Commands) {
+    commands.remove_resource::<LoadedMap>();
 }
 
 /// The load `SMSG_NEW_WORLD` armed and the net poll has not yet run; the last one armed wins, as
@@ -356,12 +384,16 @@ pub(crate) fn run_new_world_load(world: &mut World) {
     }
 }
 
-/// The new world's load (`0x403b70`), on a port and a login verify alike: the barber shop's close
-/// (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player
-/// leaves the UI's world, ahead of the despawns; only the ack waits on the port (`0x403c9c`).
+/// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the barber
+/// shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of
+/// our player leaves the UI's world, ahead of the despawns, and its rebuild for the new map
+/// (`0x403bf9`); only the ack waits on the port (`0x403c9c`).
 fn load_new_world(world: &mut World, ev: SessionEvent) {
     crate::ui_barber::world_left(world);
     crate::ui_unit::destroy_active_player(world);
+    if let SessionEvent::Worldport { map_id, .. } = ev {
+        world.get_resource_or_init::<LoadedMap>().0 = Some(map_id);
+    }
     crate::ui_script::live::fire_handler_events(world);
     if let Err(e) = world.run_system_cached_with(unload_world, ev) {
         error!("net: the worldport's load did not run: {e}");
@@ -1060,6 +1092,55 @@ mod teardown_tests {
         assert_eq!(guid, Some(7));
         assert!(reason.is_some());
         assert!(avatar);
+    }
+}
+
+#[cfg(test)]
+mod worldport_gate_tests {
+    use super::*;
+
+    fn port(map_id: u32, needs_ack: bool) -> SessionEvent {
+        SessionEvent::Worldport {
+            map_id,
+            position: [0.0; 3],
+            orientation: 0.0,
+            needs_ack,
+        }
+    }
+
+    /// Both handlers drop a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`), and a
+    /// port arms its load even for the object manager's own map (`0x403dcb`): only the verify
+    /// gates on the map (`0x403e37`, pinned in the barber characterization). Skips without data.
+    #[test]
+    fn a_port_loads_only_a_known_map() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let mut world = World::new();
+        world.insert_resource(benilla_assets::MapCatalogRes(maps));
+        let armed = |world: &World| {
+            world
+                .get_resource::<NewWorldLoad>()
+                .is_some_and(|l| l.0.is_some())
+        };
+
+        world
+            .run_system_cached_with(on_worldport, port(9999, true))
+            .unwrap();
+        assert!(!armed(&world), "an unknown map arms no load");
+        world
+            .run_system_cached_with(on_worldport, port(9999, false))
+            .unwrap();
+        assert!(world.get_resource::<LoadedMap>().is_none(), "nor loads one");
+
+        world.insert_resource(LoadedMap(Some(1)));
+        world
+            .run_system_cached_with(on_worldport, port(1, true))
+            .unwrap();
+        assert!(
+            armed(&world),
+            "a port to the map we are on still arms its load"
+        );
     }
 }
 
