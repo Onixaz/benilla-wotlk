@@ -438,6 +438,8 @@ pub(super) struct Rig {
     pub app: App,
     tx: Sender<SessionEvent>,
     seen: Vec<Seen>,
+    /// When the login's packets went on the line, ahead of the frame whose handlers take them.
+    pub injected: std::time::Instant,
     _env: (EnvGuard, EnvGuard),
     tmp: std::path::PathBuf,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -554,6 +556,7 @@ impl Rig {
             app,
             tx,
             seen: Vec::new(),
+            injected: std::time::Instant::now(),
             _env: env,
             tmp,
             _lock: lock,
@@ -600,6 +603,7 @@ impl Rig {
         for ev in after {
             rig.send(ev);
         }
+        rig.injected = std::time::Instant::now();
         for _ in 0..30 {
             rig.run(1);
             if rig.seen.iter().any(|s| s.event == "PLAYER_LOGIN") {
@@ -16524,9 +16528,9 @@ fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
             })
             .collect()
     };
-    // A running clock's read as `lock=89` when it lies within the 90 s span less the time measured since `sent` (a whole second of rounding kept), so a slow machine passes and a clock started anew at the load fails.
-    let ran = |lines: Vec<String>, sent: std::time::Instant| -> Vec<String> {
-        let gone = sent.elapsed().as_secs() as u32;
+    // The clock counts down from the packet's arrival, which is at or after `injected`: a nonzero read lies at most 89 and at least the 90 s span less the whole seconds since `injected`, then pins as `lock=89`.
+    let ran = |lines: Vec<String>, injected: std::time::Instant| -> Vec<String> {
+        let gone = injected.elapsed().as_secs() as u32;
         lines
             .into_iter()
             .map(|l| match l.rsplit_once("lock=") {
@@ -16541,13 +16545,12 @@ fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
     };
 
     // The burst ahead of our create.
-    let sent = std::time::Instant::now();
     let Some(mut rig) = Rig::login_after(burst(), &[]) else {
         return;
     };
     let seen = rig.take();
     assert_eq!(
-        ran(order(&seen), sent),
+        ran(order(&seen), rig.injected),
         vec![
             "RAID_INSTANCE_WELCOME Icecrown | lock=0",
             "INSTANCE_LOCK_START  | lock=89",
@@ -16566,9 +16569,9 @@ fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
         "seconds, locked, extended: {}",
         welcome.args
     );
-    // The clock runs from the packet's arrival: the full span less the time since.
+    // Two seconds on, the clock has counted down from the arrival: at most 88, at least the span less the time since `injected`.
     std::thread::sleep(std::time::Duration::from_secs(2));
-    let gone = sent.elapsed().as_secs() as u32;
+    let gone = rig.injected.elapsed().as_secs() as u32;
     let left: u32 = rig.live_now().verbs["lock"]
         .parse()
         .expect("the clock reads");
@@ -16579,13 +16582,12 @@ fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
     drop(rig);
 
     // The same burst behind our create: our create's world entry first.
-    let sent = std::time::Instant::now();
     let Some(mut rig) = Rig::login_around(Vec::new(), &[], burst()) else {
         return;
     };
     let seen = rig.take();
     assert_eq!(
-        ran(order(&seen), sent),
+        ran(order(&seen), rig.injected),
         vec![
             "PLAYER_LOGIN  | lock=0",
             "PLAYER_ENTERING_WORLD  | lock=0",
