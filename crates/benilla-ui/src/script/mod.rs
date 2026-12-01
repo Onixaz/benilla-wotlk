@@ -553,8 +553,8 @@ pub use unit::{
     UnitGuids, UnitState, UnitTokenParse, PET_OF_ANYONE,
 };
 pub use vehicle::{
-    AimRec, AimUnit, PowerDisplayView, VehicleIndicatorView, VehicleRequest, VehicleSeatView,
-    VehicleTree, VehicleUnitView, VehicleView, VirtualSeat,
+    AimRec, AimUnit, PowerDisplayView, VehicleIndicatorView, VehicleRead, VehicleRequest,
+    VehicleSeatView, VehicleTree, VehicleUnitView, VehicleView, VirtualSeat,
 };
 pub use weapon_enchant::WeaponEnchant;
 pub use who_sort::{WhoSortChain, WhoSortKey};

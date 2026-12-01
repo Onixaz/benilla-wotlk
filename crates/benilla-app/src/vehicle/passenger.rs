@@ -1,9 +1,11 @@
 //! Passengers: a unit whose movement transport is a vehicle or a player sits in one of its seats
-//! (`0x6ea1d0` → `0x74cf30` → `0x74b200`), the reference's `CVehiclePassenger_C`. The state runs
+//! (`0x6ea1d0` -> `0x74cf30` -> `0x74b200`), the reference's passenger object. The state runs
 //! 0 (none) to 3 (seated) and back; the animated enter and exit states 1, 2, 4 and 5 are the
-//! transitions' timing, built with their motion. Each transition of our player or a group member
-//! fires the `UNIT_*_VEHICLE` events (`0x749fb0`), and one that touches our own vehicle chain fires
-//! `VEHICLE_PASSENGERS_CHANGED` (`0x74ad70`).
+//! transitions' timing, built with their motion. The passenger's frame update (`0x74b0b0` ->
+//! `0x74af70`) posts each state change (`0x74ad70`): the transition events of our player or a
+//! group member or their pet (`0x749fb0`), then `VEHICLE_PASSENGERS_CHANGED` for one that touches
+//! our own vehicle chain; the state setter's slider update for the mover comes first (`0x748eae`).
+//! Each change raises at its step, with the `World` lent, ahead of the next.
 
 use bevy::prelude::*;
 
@@ -12,9 +14,9 @@ use crate::transport::TransportRider;
 
 use benilla_formats::VehicleSeatRec;
 
-use super::{Vehicle, VehicleSignals, VehicleTables};
+use super::{Vehicle, VehicleTables};
 
-/// Seated (`m_state` 3).
+/// Seated (passenger state 3).
 pub(crate) const SEATED: u8 = 3;
 
 /// A unit seated in a vehicle: the vehicle's guid and the seat slot.
@@ -119,7 +121,7 @@ pub(crate) struct TransitWait {
     vehicle: Entity,
     /// Seat index for `$VG0`..`$VG8` grab-event matching (`0x747930`).
     seat: u8,
-    /// Enters listen for grab events (`m_flags & 0x100`, `0x747930`); exits wait for anim end.
+    /// Enters listen for grab events (the passenger's flag `0x100`, `0x747930`); exits wait for anim end.
     entering: bool,
     /// Key-bone slot (`0..35`, excluding 26) for per-bone anims, or `None` for the whole model.
     key_bone: Option<u8>,
@@ -218,7 +220,6 @@ pub(super) fn track_passengers(
     self_guid: Res<SelfGuid>,
     group: Option<Res<crate::ui_party::GroupState>>,
     tables: Res<VehicleTables>,
-    mut signals: ResMut<VehicleSignals>,
     mut stop: ResMut<super::SeatStop>,
     time: Res<Time<Real>>,
     mut wait: VehicleWaits,
@@ -388,16 +389,8 @@ pub(super) fn track_passengers(
         if guid == me {
             stop.at = None;
         }
-        signal(
-            &ctx,
-            &mut signals,
-            guid,
-            from,
-            to,
-            &seat_side,
-            &root,
-            &vehicle_of,
-        );
+        let post = signal(&ctx, guid, from, to, &seat_side, &root, &vehicle_of);
+        commands.queue(move |world: &mut World| post.raise(world));
     }
 }
 
@@ -518,39 +511,85 @@ struct SignalCtx<'a> {
     tables: &'a VehicleTables,
 }
 
-/// One state change's interface signals: `VEHICLE_PASSENGERS_CHANGED` for one touching our
-/// chain (`0x74ad70`), and the transition events for our player or a group member (`0x749fb0`).
-#[allow(clippy::too_many_arguments)] // the change and what it reads, one each
-fn signal<'v>(
-    ctx: &SignalCtx<'_>,
-    signals: &mut VehicleSignals,
-    guid: u64,
+/// One state change's interface signals, raised at its step: the setter's slider update when the
+/// passenger or its vehicle is the mover (`0x748eae`), the transition events of our player or a
+/// group member or its pet (`0x74ad70` -> `0x749fb0`), then `VEHICLE_PASSENGERS_CHANGED` for one
+/// touching our chain.
+#[derive(Clone, Debug)]
+pub(crate) struct Posted {
+    unit: u64,
+    vehicle: u64,
+    transition: Option<Transition>,
+    passengers_changed: bool,
+}
+
+impl Posted {
+    /// Raise the change's signals in their order, each at its step with the `World` lent.
+    pub(crate) fn raise(self, world: &mut World) {
+        let mover = world
+            .get_resource::<super::control::MoverGlobal>()
+            .map_or(0, |m| m.0);
+        if mover != 0 && (mover == self.unit || mover == self.vehicle) {
+            super::control::update_sliders(world, Some(mover));
+        }
+        if let Some(t) = self.transition {
+            crate::ui_script::safe_world::lend(world, |s| fire_transition(s, &t));
+        }
+        if self.passengers_changed {
+            crate::ui_script::safe_world::raise(world, "VEHICLE_PASSENGERS_CHANGED", Vec::new());
+        }
+    }
+}
+
+/// `0x749650`: a transition's events bit by bit, each once per token naming the unit (`0x748810`
+/// for the two enters, the unit signal for the exiting, the exit sound for the exited).
+pub(crate) fn fire_transition(script: &mut benilla_ui::script::UiScript, t: &Transition) {
+    use benilla_ui::script::ScriptValue;
+    let bits = event_bits(t.from, t.to);
+    let enter = |name: &str, script: &mut benilla_ui::script::UiScript| {
+        script.fire_unit_event(
+            t.unit,
+            name,
+            vec![
+                ScriptValue::Bool(t.vehicle_ui),
+                ScriptValue::Str(t.skin.to_string()),
+                ScriptValue::Str(t.sound.clone()),
+                ScriptValue::Bool(t.control_seat),
+                ScriptValue::Int(i64::from(t.indicator)),
+            ],
+        )
+    };
+    if bits & 1 != 0 {
+        enter("UNIT_ENTERING_VEHICLE", script);
+    }
+    if bits & 2 != 0 {
+        enter("UNIT_ENTERED_VEHICLE", script);
+    }
+    if bits & 4 != 0 {
+        script.fire_unit_event(t.unit, "UNIT_EXITING_VEHICLE", vec![]);
+    }
+    if bits & 8 != 0 {
+        script.fire_unit_event(
+            t.unit,
+            "UNIT_EXITED_VEHICLE",
+            vec![ScriptValue::Str(t.sound.clone())],
+        );
+    }
+}
+
+/// A transition's event facts off `seat` and the vehicle's record `rec` (`0x748810`); the sound
+/// is the seat's enter sound for an enter, its exit sound otherwise (`0x74970f`).
+fn transition(
+    tables: &VehicleTables,
+    unit: u64,
     from: u8,
     to: u8,
-    seat_side: &Passenger,
-    root: &impl Fn(u64) -> u64,
-    vehicle_of: &impl Fn(u64) -> Option<&'v Vehicle>,
-) {
-    // The vehicle's root against ours, before or after the change, on a step to or from 0 or 3.
-    let settles = |s: u8| s == 0 || s == SEATED;
-    if (root(seat_side.vehicle) == ctx.my_root || guid == ctx.me) && (settles(from) || settles(to))
-    {
-        signals.passengers_changed = true;
-    }
-    let in_group = guid == ctx.me
-        || ctx
-            .group
-            .is_some_and(|g| g.members.iter().any(|m| m.guid == guid));
-    if !in_group {
-        return;
-    }
-    let tables = ctx.tables;
-    let vehicle = vehicle_of(seat_side.vehicle);
-    let rec = vehicle.and_then(|v| tables.vehicle(v.id));
-    let seat = vehicle.and_then(|v| tables.seat(v.id, usize::from(seat_side.seat)));
+    seat: Option<&VehicleSeatRec>,
+    indicator: u32,
+) -> Transition {
     let entering = matches!(to, 1..=3);
-    signals.transitions.push(Transition {
-        unit: guid,
+    Transition {
+        unit,
         from,
         to,
         vehicle_ui: seat.is_some_and(|s| s.flags & 0x2000_0000 != 0),
@@ -566,8 +605,63 @@ fn signal<'v>(
             })
             .unwrap_or_default(),
         control_seat: seat.is_some_and(|s| s.flags & 0x800 != 0),
-        indicator: rec.map_or(0, |r| r.ui_indicator_id),
+        indicator,
+    }
+}
+
+/// One state change's signals: `VEHICLE_PASSENGERS_CHANGED` for one touching our chain
+/// (`0x74ad70`), and the transition events for our player or a group member or its pet
+/// (`0x749fb0`, the party and raid tests `0x52c8c0` and `0x573200`).
+fn signal<'v>(
+    ctx: &SignalCtx<'_>,
+    guid: u64,
+    from: u8,
+    to: u8,
+    seat_side: &Passenger,
+    root: &impl Fn(u64) -> u64,
+    vehicle_of: &impl Fn(u64) -> Option<&'v Vehicle>,
+) -> Posted {
+    // The vehicle's root against ours, before or after the change, on a step to or from 0 or 3.
+    let settles = |s: u8| s == 0 || s == SEATED;
+    let passengers_changed = (root(seat_side.vehicle) == ctx.my_root || guid == ctx.me)
+        && (settles(from) || settles(to));
+    let in_group = guid == ctx.me || ctx.group.is_some_and(|g| g.is_member_or_pet(guid));
+    let transition = in_group.then(|| {
+        let tables = ctx.tables;
+        let vehicle = vehicle_of(seat_side.vehicle);
+        let rec = vehicle.and_then(|v| tables.vehicle(v.id));
+        let seat = vehicle.and_then(|v| tables.seat(v.id, usize::from(seat_side.seat)));
+        transition(
+            tables,
+            guid,
+            from,
+            to,
+            seat,
+            rec.map_or(0, |r| r.ui_indicator_id),
+        )
     });
+    Posted {
+        unit: guid,
+        vehicle: seat_side.vehicle,
+        transition,
+        passengers_changed,
+    }
+}
+
+/// The party stats' seat arm (`0x6cf740`, update flag `0x80000`): a seat id with a row enters it,
+/// with no vehicle record (`0x6cf988`); any other leaves the seat (`0x6cf9a3`). Raised in the
+/// handler's turn, for any member, held or not.
+pub(crate) fn party_seat_events(
+    ui: &mut crate::ui_script::live::UiEvents,
+    tables: &VehicleTables,
+    guid: u64,
+    seat_id: u32,
+) {
+    let t = match tables.catalog.seats.get(&seat_id) {
+        Some(seat) => transition(tables, guid, 0, SEATED, Some(seat), 0),
+        None => transition(tables, guid, SEATED, 0, None, 0),
+    };
+    ui.write(move |s| fire_transition(s, &t));
 }
 
 /// Run each transition to its next state at its end (`0x74af70`): the pre-delay to the motion,
@@ -581,7 +675,6 @@ pub(super) fn advance_transits(
     self_guid: Res<SelfGuid>,
     group: Option<Res<crate::ui_party::GroupState>>,
     tables: Res<VehicleTables>,
-    mut signals: ResMut<VehicleSignals>,
     mut stop: ResMut<super::SeatStop>,
     time: Res<Time<Real>>,
 ) {
@@ -609,7 +702,6 @@ pub(super) fn advance_transits(
         group: group.as_deref(),
         tables: &tables,
     };
-    let mut changes = Vec::new();
     for (e, guid, p, t) in &units {
         let Some(t) = t else { continue };
         let Some(end) = t.end_s.filter(|&end| now >= end) else {
@@ -629,7 +721,7 @@ pub(super) fn advance_transits(
              (timed, due {end:.3} s)",
             guid.0, p.vehicle, p.seat
         );
-        // Written through commands, so the passenger's readers see the step whole next frame.
+        // Written through commands, ahead of the change's post.
         match to {
             0 => {
                 commands.entity(e).remove::<(Passenger, Transit)>();
@@ -652,19 +744,9 @@ pub(super) fn advance_transits(
         if guid.0 == me {
             stop.at = None;
         }
-        changes.push((guid.0, from, to, seat_side));
-    }
-    for (guid, from, to, seat_side) in changes {
-        signal(
-            &ctx,
-            &mut signals,
-            guid,
-            from,
-            to,
-            &seat_side,
-            &root,
-            &vehicle_of,
-        );
+        // The change's post, raised once its write applies and ahead of the next change's.
+        let post = signal(&ctx, guid.0, from, to, &seat_side, &root, &vehicle_of);
+        commands.queue(move |world: &mut World| post.raise(world));
     }
 }
 
@@ -806,14 +888,36 @@ mod tests {
             catalog: Arc::new(cat),
             ..Default::default()
         });
-        w.init_resource::<VehicleSignals>();
         w.init_resource::<super::super::SeatStop>();
         w.init_resource::<Time<Real>>();
+        // A VM whose listener logs every event with its arguments; `"player"` names us.
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        script.set_unit_guids(&benilla_ui::script::UnitGuids {
+            player: ME,
+            ..Default::default()
+        });
+        script
+            .run(
+                "LOG = {} local f = CreateFrame('Frame') f:RegisterAllEvents() \
+                 f:SetScript('OnEvent', function(_, e, ...) \
+                   local t = { e } for i = 1, select('#', ...) do t[#t + 1] = tostring((select(i, ...))) end \
+                   LOG[#LOG + 1] = table.concat(t, ' ') end)",
+            )
+            .unwrap();
+        w.insert_non_send_resource(script);
         (w, me, cart)
     }
 
-    /// Our player boards a control seat with the vehicle UI and leaves it again; a stranger
-    /// seated on another vehicle is a passenger with no events.
+    /// The events the VM heard since the last look.
+    fn heard(w: &mut World) -> Vec<String> {
+        w.non_send_resource::<benilla_ui::script::UiScript>()
+            .eval::<Vec<String>>("local t = LOG LOG = {} return t")
+            .unwrap()
+    }
+
+    /// Our player boards a control seat with the vehicle UI and leaves it again, each change's
+    /// events then `VEHICLE_PASSENGERS_CHANGED` at its step; a stranger seated on another vehicle
+    /// is a passenger with no events.
     #[test]
     fn our_player_boards_and_leaves_with_the_seat_facts() {
         let (mut w, me, _) = world();
@@ -827,25 +931,48 @@ mod tests {
                 state: SEATED,
             })
         );
-        let s = w.resource::<VehicleSignals>();
         assert_eq!(
-            s.transitions.len(),
-            1,
-            "the stranger is silent: {:?}",
-            s.transitions
+            heard(&mut w),
+            [
+                "UNIT_ENTERING_VEHICLE player true Mechanical  true 5",
+                "UNIT_ENTERED_VEHICLE player true Mechanical  true 5",
+                "VEHICLE_PASSENGERS_CHANGED",
+            ],
+            "the stranger is silent"
         );
-        let t = &s.transitions[0];
-        assert_eq!((t.unit, t.from, t.to), (ME, 0, SEATED));
-        assert!(t.vehicle_ui && t.control_seat);
-        assert_eq!((t.skin, t.indicator), ("Mechanical", 5));
-        assert!(s.passengers_changed);
-
-        w.resource_mut::<VehicleSignals>().transitions.clear();
         w.entity_mut(me).remove::<TransportRider>();
         w.run_system_once(track_passengers).unwrap();
         assert!(w.entity(me).get::<Passenger>().is_none());
-        let t = &w.resource::<VehicleSignals>().transitions[0];
-        assert_eq!((t.from, t.to), (SEATED, 0));
+        assert_eq!(
+            heard(&mut w),
+            [
+                "UNIT_EXITING_VEHICLE player",
+                "UNIT_EXITED_VEHICLE player ",
+                "VEHICLE_PASSENGERS_CHANGED",
+            ]
+        );
+    }
+
+    /// The party stats' seat arm: a seat id with a row enters it with no vehicle record, any other
+    /// leaves.
+    #[test]
+    fn the_party_stats_seat_arm_enters_and_leaves() {
+        let (mut w, ..) = world();
+        let tables = w.resource::<VehicleTables>().clone();
+        let mut ui = crate::ui_script::live::UiEvents::default();
+        party_seat_events(&mut ui, &tables, ME, 7);
+        party_seat_events(&mut ui, &tables, ME, 0);
+        w.insert_resource(ui);
+        crate::ui_script::live::fire_handler_events(&mut w);
+        assert_eq!(
+            heard(&mut w),
+            [
+                "UNIT_ENTERING_VEHICLE player true Mechanical  true 0",
+                "UNIT_ENTERED_VEHICLE player true Mechanical  true 0",
+                "UNIT_EXITING_VEHICLE player",
+                "UNIT_EXITED_VEHICLE player ",
+            ]
+        );
     }
 
     /// A server move onto an animated seat runs the pre-delay and the motion before the seat,
@@ -877,13 +1004,17 @@ mod tests {
         w.run_system_once(advance_transits).unwrap();
         assert_eq!(w.entity(me).get::<Passenger>().unwrap().state, SEATED);
         assert!(w.entity(me).get::<Transit>().is_none());
-        let steps: Vec<_> = w
-            .resource::<VehicleSignals>()
-            .transitions
-            .iter()
-            .map(|t| (t.from, t.to))
-            .collect();
-        assert_eq!(steps, [(0, 1), (1, 2), (2, SEATED)]);
+        // Entering at the first step, entered at the seat; each step to or from 0 or 3 touches
+        // our chain.
+        assert_eq!(
+            heard(&mut w),
+            [
+                "UNIT_ENTERING_VEHICLE player true Mechanical  true 5",
+                "VEHICLE_PASSENGERS_CHANGED",
+                "UNIT_ENTERED_VEHICLE player true Mechanical  true 5",
+                "VEHICLE_PASSENGERS_CHANGED",
+            ]
+        );
     }
 
     /// A transport without a vehicle record seats nobody (`0x74b810`).

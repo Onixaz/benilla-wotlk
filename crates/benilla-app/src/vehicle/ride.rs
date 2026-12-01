@@ -1,6 +1,6 @@
 //! A seated passenger drawn on its seat (`0x74a7f0` in state 3): its model hangs from the vehicle
-//! model's seat attachment (`s_seatAttachments[seat.attachmentID]`, `0xa2d3f0`), the model being a
-//! mounted unit's mount before its body (`0x6e6f80`), placed by
+//! model's seat attachment (the attachment table by the seat's attachment id, `0xa2d3f0`), the
+//! model being a mounted unit's mount before its body (`0x6e6f80`), placed by
 //! `0x7490f0`: turned by its facing less the seat's yaw, rolled and pitched by the seat, scaled
 //! to its own size, its own `passengerAttachmentID` point (`0x748400`) on the seat's offset. A
 //! vehicle model without that attachment carries the passenger at the vehicle's own frame. The

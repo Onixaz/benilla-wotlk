@@ -205,6 +205,8 @@ pub(crate) struct LiveView<'w, 's> {
     lfg: crate::ui_lfg::LfgLive<'w, 's>,
     /// The guild state, our guild's record and the event log (`0x5ca380`'s table).
     guild: crate::ui_guild::live::GuildLive<'w, 's>,
+    /// The units' seats and vehicles, the active mover, the aim and the launch power.
+    vehicles: crate::vehicle::VehicleLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -1014,6 +1016,14 @@ impl LiveState for LiveView<'_, '_> {
                 Some(None)
             }
         }
+    }
+
+    fn vehicles(&self) -> Option<&dyn benilla_ui::script::VehicleRead> {
+        Some(&self.vehicles)
+    }
+
+    fn set_vehicle_aim_power(&mut self, power: f32) -> bool {
+        self.vehicles.set_power(power)
     }
 
     fn companion_spells(&self, ty: benilla_ui::script::CompanionType) -> Vec<u32> {

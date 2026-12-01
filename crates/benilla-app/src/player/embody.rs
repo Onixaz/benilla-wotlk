@@ -33,6 +33,7 @@ pub(super) fn maintain_embodiment(
     attached: Query<Entity, With<Embodied>>,
     steering: Query<Entity, With<ActiveMover>>,
     mut held: Local<Option<u64>>,
+    mut mover_set: Local<u64>,
 ) {
     let (self_guid, index) = (&guids.0, &guids.1);
     // A claimed foreign mover is the body if streamed, else nobody; otherwise our own body. Lost
@@ -71,6 +72,18 @@ pub(super) fn maintain_embodiment(
                 .entity(e)
                 .insert((ActiveMover, MovementState::default()));
         }
+    }
+
+    // The mover setter (`0x729010`) by guid, held or not: a lost control stores none
+    // (`0x72cca0`); before our own create's init stores us (`0x717c50`) there is no mover to set.
+    // Its tail raises once the reins above have changed hands.
+    let mover = match (player.control_lost, player.foreign_mover) {
+        (true, _) => Some(0),
+        (false, Some(guid)) => Some(guid),
+        (false, None) => self_body.iter().next().and(self_guid.0),
+    };
+    if let Some(mover) = mover.filter(|&m| std::mem::replace(&mut *mover_set, m) != m) {
+        commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, mover));
     }
 
     if attached.iter().next() == want {

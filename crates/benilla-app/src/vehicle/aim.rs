@@ -9,7 +9,6 @@ use bevy::prelude::*;
 
 use benilla_formats::VehicleRec;
 use benilla_protocol::messages::opcode;
-use benilla_ui::script::{ScriptValue, UiScript};
 
 use crate::net::{ClientCommand, VehicleCommand};
 
@@ -34,7 +33,7 @@ pub(crate) struct MoveFlags2(pub(crate) u16);
 pub(crate) struct VehicleAim {
     /// The mover's pitch.
     pub(crate) pitch: f32,
-    /// The last requested aim (`m_vehicleAim`), `None` until one is (`m_vehicleAimValid`).
+    /// The last requested aim (the input's held aim), `None` until one is.
     pub(crate) held: Option<f32>,
     /// A full-speed mover's pitch-to-angle target.
     pub(crate) target: Option<f32>,
@@ -83,19 +82,15 @@ impl MoverPose {
     }
 }
 
-/// `VEHICLE_ANGLE_UPDATE` for an aiming record: the normalised pitch and the pitch.
-fn angle_event(script: Option<&mut UiScript>, rec: Option<&VehicleRec>, pitch: f32) {
-    let (Some(script), Some(rec)) = (script, rec.filter(|r| r.flags & 0x400 != 0)) else {
-        return;
-    };
-    let [norm, angle] = super::control::angle_update(rec, pitch);
-    script.fire_event(
-        "VEHICLE_ANGLE_UPDATE",
-        vec![
-            ScriptValue::Number(f64::from(norm)),
-            ScriptValue::Number(f64::from(angle)),
-        ],
-    );
+/// The `VEHICLE_ANGLE_UPDATE`s a step owes, in order: each the normalised pitch and the pitch, for
+/// the caller to raise at its step.
+pub(super) type Angles = Vec<[f32; 2]>;
+
+/// `VEHICLE_ANGLE_UPDATE` for an aiming record (`0x5fb3f3`).
+fn angle_event(angles: &mut Angles, rec: Option<&VehicleRec>, pitch: f32) {
+    if let Some(rec) = rec.filter(|r| r.flags & 0x400 != 0) {
+        angles.push(super::control::angle_update(rec, pitch));
+    }
 }
 
 /// `0x5fb3a0` on the mover.
@@ -105,7 +100,7 @@ pub(super) fn set_pitch(
     rec: Option<&VehicleRec>,
     pitch: f32,
     net: &crate::net::NetCommands,
-    script: Option<&mut UiScript>,
+    angles: &mut Angles,
 ) {
     let pitch = match rec.map(limits) {
         Some((min, _)) if pitch < min => min,
@@ -123,7 +118,7 @@ pub(super) fn set_pitch(
     }
     aim.pitch = pitch;
     mover.send(net, opcode::MSG_MOVE_SET_PITCH, mover.flags, pitch);
-    angle_event(script, rec, pitch);
+    angle_event(angles, rec, pitch);
 }
 
 /// The mouse's say in the aim this frame.
@@ -150,7 +145,7 @@ pub(super) fn mouse_aim(
     rec: &VehicleRec,
     mouse: &MouseAim,
     net: &crate::net::NetCommands,
-    script: Option<&mut UiScript>,
+    angles: &mut Angles,
 ) {
     if !mouse.syncing {
         aim.mouse_seen = None;
@@ -162,14 +157,14 @@ pub(super) fn mouse_aim(
     if mouse.held {
         if mouse.delta != 0.0 {
             let from = aim.held.unwrap_or(aim.pitch);
-            set_pitch(aim, mover, Some(rec), from + mouse.delta, net, script);
+            set_pitch(aim, mover, Some(rec), from + mouse.delta, net, angles);
         }
         return;
     }
     if aim.mouse_seen != Some(mouse.camera_pitch) {
         aim.mouse_seen = Some(mouse.camera_pitch);
         let pitch = rec.mouse_look_offset_pitch + mouse.camera_pitch;
-        set_pitch(aim, mover, Some(rec), pitch, net, script);
+        set_pitch(aim, mover, Some(rec), pitch, net, angles);
     }
 }
 
@@ -216,7 +211,7 @@ pub(super) fn drive(
     rate: f32,
     dt: f32,
     net: &crate::net::NetCommands,
-    script: Option<&mut UiScript>,
+    angles: &mut Angles,
 ) {
     let (min, max) = rec.map_or(
         (-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2),
@@ -249,7 +244,7 @@ pub(super) fn drive(
     let next = step(aim.pitch, toward, rate, dt).clamp(min, max);
     if next != aim.pitch {
         aim.pitch = next;
-        angle_event(script, rec, next);
+        angle_event(angles, rec, next);
     }
 }
 
@@ -300,7 +295,7 @@ mod tests {
     fn a_pitch_snaps_within_the_record_s_limits() {
         let (net, rx) = net_pair();
         let mut aim = VehicleAim::default();
-        set_pitch(&mut aim, &pose(0), Some(&rec()), 2.0, &net, None);
+        set_pitch(&mut aim, &pose(0), Some(&rec()), 2.0, &net, &mut Vec::new());
         assert_eq!(aim.pitch, 1.0);
         assert_eq!(sent(&rx), [(opcode::MSG_MOVE_SET_PITCH, 1.0)]);
     }
@@ -311,13 +306,13 @@ mod tests {
         let (net, rx) = net_pair();
         let mut aim = VehicleAim::default();
         let p = pose(FLAG2_FULL_SPEED_PITCHING);
-        set_pitch(&mut aim, &p, Some(&rec()), 0.5, &net, None);
+        set_pitch(&mut aim, &p, Some(&rec()), 0.5, &net, &mut Vec::new());
         assert_eq!(aim.pitch, 0.0, "nothing moves until the turn runs");
-        drive(&mut aim, &p, Some(&rec()), 1.0, 0.25, &net, None);
+        drive(&mut aim, &p, Some(&rec()), 1.0, 0.25, &net, &mut Vec::new());
         assert!((aim.pitch - 0.25).abs() < 1.0e-6);
-        drive(&mut aim, &p, Some(&rec()), 1.0, 0.5, &net, None);
+        drive(&mut aim, &p, Some(&rec()), 1.0, 0.5, &net, &mut Vec::new());
         assert_eq!(aim.pitch, 0.5);
-        drive(&mut aim, &p, Some(&rec()), 1.0, 0.5, &net, None);
+        drive(&mut aim, &p, Some(&rec()), 1.0, 0.5, &net, &mut Vec::new());
         let ops: Vec<u16> = sent(&rx).into_iter().map(|(o, _)| o).collect();
         assert_eq!(
             ops,
@@ -334,10 +329,10 @@ mod tests {
             ..Default::default()
         };
         let p = pose(0);
-        drive(&mut aim, &p, Some(&rec()), 1.0, 1.0, &net, None);
+        drive(&mut aim, &p, Some(&rec()), 1.0, 1.0, &net, &mut Vec::new());
         assert_eq!(aim.pitch, -0.5);
         aim.keys = [false, false];
-        drive(&mut aim, &p, Some(&rec()), 1.0, 1.0, &net, None);
+        drive(&mut aim, &p, Some(&rec()), 1.0, 1.0, &net, &mut Vec::new());
         let ops: Vec<u16> = sent(&rx).into_iter().map(|(o, _)| o).collect();
         assert_eq!(
             ops,
@@ -374,7 +369,7 @@ mod tests {
             &rec,
             &mouse(true, false, 0.25, 0.0),
             &net,
-            None,
+            &mut Vec::new(),
         );
         assert_eq!(aim.pitch, 0.5);
         assert!(aim.pitched, "the preview sees the pitch");
@@ -384,7 +379,7 @@ mod tests {
             &rec,
             &mouse(true, false, 0.25, 0.0),
             &net,
-            None,
+            &mut Vec::new(),
         );
         assert_eq!(sent(&rx).len(), 1, "a still camera sends nothing more");
         mouse_aim(
@@ -393,7 +388,7 @@ mod tests {
             &rec,
             &mouse(false, false, 0.25, 0.0),
             &net,
-            None,
+            &mut Vec::new(),
         );
         assert_eq!(aim.mouse_seen, None, "mouselook ended");
         mouse_aim(
@@ -402,7 +397,7 @@ mod tests {
             &rec,
             &mouse(true, false, 0.25, 0.0),
             &net,
-            None,
+            &mut Vec::new(),
         );
         assert_eq!(
             sent(&rx).len(),
@@ -426,7 +421,7 @@ mod tests {
             &rec(),
             &mouse(true, true, 0.9, 0.125),
             &net,
-            None,
+            &mut Vec::new(),
         );
         assert_eq!(aim.pitch, 0.375);
         mouse_aim(
@@ -435,7 +430,7 @@ mod tests {
             &rec(),
             &mouse(true, true, 0.9, 0.0),
             &net,
-            None,
+            &mut Vec::new(),
         );
         assert_eq!(sent(&rx), [(opcode::MSG_MOVE_SET_PITCH, 0.375)]);
     }
@@ -449,14 +444,14 @@ mod tests {
             can_pitch: false,
             ..mouse(true, false, 0.5, 0.0)
         };
-        mouse_aim(&mut aim, &pose(0), &rec(), &gated, &net, None);
+        mouse_aim(&mut aim, &pose(0), &rec(), &gated, &net, &mut Vec::new());
         mouse_aim(
             &mut aim,
             &pose(0),
             &rec(),
             &mouse(false, true, 0.0, 0.5),
             &net,
-            None,
+            &mut Vec::new(),
         );
         assert!(sent(&rx).is_empty());
     }

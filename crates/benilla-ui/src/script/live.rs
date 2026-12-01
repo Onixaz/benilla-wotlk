@@ -546,6 +546,18 @@ pub trait LiveState {
         None
     }
 
+    /// The vehicle state at the call: the units' seats and vehicles, the active mover, the aim and
+    /// the launch power; `None` where no view holds it.
+    fn vehicles(&self) -> Option<&dyn super::VehicleRead> {
+        None
+    }
+
+    /// `VehicleAimSetNormPower`'s write of the launch power (`0x5f9f37`); false where no view holds
+    /// it.
+    fn set_vehicle_aim_power(&mut self, _power: f32) -> bool {
+        false
+    }
+
     /// Companion list `ty`'s spells in order (`0xbe8df4`), as the known-spell adds file them.
     fn companion_spells(&self, _ty: super::CompanionType) -> Vec<u32> {
         Vec::new()

@@ -932,12 +932,22 @@ fn on_member_stats(
     In(ev): In<SessionEvent>,
     mut group: ResMut<GroupState>,
     signals: Option<NonSendMut<crate::ui_script::live::UniqueSignals>>,
+    (mut ui, vehicles): (
+        ResMut<crate::ui_script::live::UiEvents>,
+        Option<Res<crate::vehicle::VehicleTables>>,
+    ),
 ) {
     if let SessionEvent::PartyMemberStats { guid, full, info } = ev {
         // Only a full packet or one carrying a block can move one.
         let moves = full || info.auras.is_some() || info.pet_auras.is_some();
         let before = moves.then(|| group.aura_blocks(guid));
+        let seat = info.vehicle_seat;
         group.apply_stats(guid, full, *info);
+        // The dispatch's seat arm after the record's store (`0x6cfe4d` -> `0x6cf740`), for any
+        // member the update flag `0x80000` names.
+        if let (Some(seat), Some(vehicles)) = (seat, vehicles.as_deref()) {
+            crate::vehicle::party_seat_events(&mut ui, vehicles, guid, seat);
+        }
         let (Some(before), Some(mut signals)) = (before, signals) else {
             return;
         };

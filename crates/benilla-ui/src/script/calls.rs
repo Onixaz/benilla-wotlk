@@ -242,6 +242,9 @@ pub enum ScriptCall {
     Social(super::SocialRequest),
     /// `FollowUnit(nameOrUnit, exactMatch)`: the follow arm inside its call (`0x5224c0`).
     Follow(super::FollowRequest),
+    /// A vehicle verb's request (`VehicleExit`, `UnitSwitchToVehicleSeat`, `VehicleAimIncrement`,
+    /// ...): its send, its pitch or its key, inside its call.
+    Vehicle(super::VehicleRequest),
     /// A guild verb's send (`GuildRoster`, `GuildInvite`, `GuildControlSaveRank`, ...), inside its call.
     Guild(super::GuildRequest),
     /// `DestroyTotem(slot)` behind a queued call, the 0-based slot (`0x5197d0`).
