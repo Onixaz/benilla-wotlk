@@ -16584,6 +16584,21 @@ fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
             })
             .collect()
     };
+    // A running clock's read as `lock=89` when it lies within the 90 s span less the time measured since `sent` (a whole second of rounding kept), so a slow machine passes and a clock started anew at the load fails.
+    let ran = |lines: Vec<String>, sent: std::time::Instant| -> Vec<String> {
+        let gone = sent.elapsed().as_secs() as u32;
+        lines
+            .into_iter()
+            .map(|l| match l.rsplit_once("lock=") {
+                Some((head, n)) if n != "0" => {
+                    let left: u32 = n.parse().expect("the clock reads");
+                    assert!(left <= 89 && left + gone + 1 >= 90, "{l}: {gone} s gone");
+                    format!("{head}lock=89")
+                }
+                _ => l,
+            })
+            .collect()
+    };
 
     // The burst ahead of our create.
     let sent = std::time::Instant::now();
@@ -16592,7 +16607,7 @@ fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
     };
     let seen = rig.take();
     assert_eq!(
-        order(&seen),
+        ran(order(&seen), sent),
         vec![
             "RAID_INSTANCE_WELCOME Icecrown | lock=0",
             "INSTANCE_LOCK_START  | lock=89",
@@ -16624,12 +16639,13 @@ fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
     drop(rig);
 
     // The same burst behind our create: our create's world entry first.
+    let sent = std::time::Instant::now();
     let Some(mut rig) = Rig::login_around(Vec::new(), &[], burst()) else {
         return;
     };
     let seen = rig.take();
     assert_eq!(
-        order(&seen),
+        ran(order(&seen), sent),
         vec![
             "PLAYER_LOGIN  | lock=0",
             "PLAYER_ENTERING_WORLD  | lock=0",
