@@ -203,15 +203,24 @@ fn on_connected(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
     }
 }
 
-fn on_logged_out(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
-    if let SessionEvent::LoggedOut = ev {
-        logged_out(
-            &mut b.commands,
-            &mut b.index,
-            &mut b.self_guid,
-            &mut e.logged_out,
-        );
+/// `SMSG_LOGOUT_COMPLETE` (`0x6b21b0` -> `0x406510`): the game's destroy runs its head with every object still held, then the bridge drops our player.
+fn on_logged_out(In(ev): In<SessionEvent>, world: &mut World) {
+    if !matches!(ev, SessionEvent::LoggedOut) {
+        return;
     }
+    crate::ui_script::destroy_game_head(world);
+    if let Err(e) = world.run_system_cached(logged_out_edge) {
+        error!("net: the logout's teardown did not run: {e}");
+    }
+}
+
+fn logged_out_edge(mut e: Edges, mut b: Bridge) {
+    logged_out(
+        &mut b.commands,
+        &mut b.index,
+        &mut b.self_guid,
+        &mut e.logged_out,
+    );
 }
 
 /// The bridge's half of the session end; each window's own listener runs after it.
@@ -224,7 +233,26 @@ fn on_kick_reason(In(ev): In<SessionEvent>, mut kick: ResMut<super::KickReason>)
     }
 }
 
-fn on_disconnected(
+/// The connection's end (`0x4daa8e` -> `0x406510`): a character's end runs the game's destroy head with every object still held, then the bridge tears the world down.
+fn on_disconnected(In(ev): In<SessionEvent>, world: &mut World) {
+    let SessionEvent::Disconnected { end, .. } = &ev else {
+        return;
+    };
+    if character_ends(*end) {
+        crate::ui_script::destroy_game_head(world);
+    }
+    if let Err(e) = world.run_system_cached_with(disconnected_edge, ev) {
+        error!("net: the disconnect's teardown did not run: {e}");
+    }
+}
+
+/// Whether a session end ends the character: a logout, a refused login, or a lost link nothing reconnects.
+fn character_ends(end: benilla_protocol::SessionEnd) -> bool {
+    end == benilla_protocol::SessionEnd::LoggedOut
+        || DisconnectedMessage::new(String::new(), end).session_over
+}
+
+fn disconnected_edge(
     In(ev): In<SessionEvent>,
     mut e: Edges,
     mut b: Bridge,
@@ -631,10 +659,6 @@ fn logged_out(
     // A logout ends the character's session, so the avatar goes too, unlike a reconnectable
     // disconnect; clearing `SelfGuid` first makes the following teardown total.
     info!("net: logged out — back to character select");
-    // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x6b21b0` -> `0x406510` (`0x4065fc`, `0x406601`)).
-    // Queued ahead of the despawn below, so the stop still finds our player's object as its caster (`0x80633b`).
-    commands.queue(crate::spell::targeting::stop_targeting_in_world);
-    commands.queue(crate::ui_unit::destroy_active_player);
     if let Some(guid) = self_guid.0.take() {
         if let Some(e) = index.0.remove(&guid) {
             commands.entity(e).despawn();
@@ -664,14 +688,13 @@ fn disconnected(
         kick_reason,
         ..DisconnectedMessage::new(reason.clone(), end)
     };
-    let over = msg.session_over;
     disconnects.write(msg);
     warn!("net: {reason} — tearing down the streamed world");
     // An unfinished far teleport dies with the socket.
     pending_transfer.0 = None;
     status.connected = false;
     // A logout or a refused login ends the character, the link kept: nothing reconnects it.
-    let character_over = over || end == benilla_protocol::SessionEnd::LoggedOut;
+    let character_over = character_ends(end);
     // The RTT ring is not cleared here: the read thread wipes it as it re-enters its cycle loop.
     // Every streamed entity despawns at once, not faded, so none races the reconnect's creates.
     // The self avatar stays as the local puppet for the reconnect to refresh, unless the
@@ -679,9 +702,6 @@ fn disconnected(
     let keep = if character_over { None } else { self_guid.0 };
     if character_over {
         self_guid.0 = None;
-        // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x4daa8e` -> `0x406510` (`0x4065fc`, `0x406601`)).
-        commands.queue(crate::spell::targeting::stop_targeting_in_world);
-        commands.queue(crate::ui_unit::destroy_active_player);
     }
     index.0.retain(|guid, e| {
         if Some(*guid) == keep {

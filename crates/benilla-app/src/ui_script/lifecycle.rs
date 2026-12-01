@@ -874,12 +874,17 @@ pub(crate) enum ShutdownRoot {
     GameDestroy,
 }
 
+/// The game's destroy ahead of the UI shutdown (`0x406510`), every object still held: the rolls dropped silently (`0x4065eb` -> `0x6fafb0`), the targeting stop (`0x4065fc`), then the object manager's teardown destroying our player (`0x406601` -> `0x6e5090`); the bridge's purge follows it.
+pub(crate) fn destroy_game_head(world: &mut World) {
+    crate::ui_loot_roll::shutdown(world);
+    crate::spell::targeting::stop_targeting_in_world(world);
+    crate::ui_unit::destroy_active_player(world);
+}
+
 /// The UI shutdown's steps up to `PLAYER_LOGOUT` (`0x528f00`), on `root`; a UI never loaded runs only the player's destroy.
 fn shutdown_head(world: &mut World, root: ShutdownRoot, ui_loaded: bool) {
-    // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x4065fc`, `0x406601` -> `0x6e5090`).
     if root == ShutdownRoot::GameDestroy {
-        crate::spell::targeting::stop_targeting_in_world(world);
-        crate::ui_unit::destroy_active_player(world);
+        destroy_game_head(world);
     }
     if !ui_loaded {
         return;

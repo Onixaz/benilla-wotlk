@@ -16653,3 +16653,162 @@ fn a_difficulty_change_and_a_transfer_refusal_fire_from_their_handlers_in_wire_o
         "the refusal comes last: {seen:?}"
     );
 }
+
+// ── The world module's teardown order (#1286) ────────────────────────────────────────────────────
+
+/// Record, into the CVar `name` (which outlives the VM), each of `events` as `EVENT[:arg1]@probe,`, `probe` a Lua expression read at the event.
+fn record_into_cvar(rig: &mut Rig, name: &str, events: &[&str], probe: &str) {
+    let list = events
+        .iter()
+        .map(|e| format!("'{e}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let chunk = format!(
+        "RegisterCVar('{name}', '') SetCVar('{name}', '') local f = CreateFrame('Frame') \
+         for _, e in ipairs({{ {list} }}) do f:RegisterEvent(e) end \
+         f:SetScript('OnEvent', function(_, e, a1) \
+         if e == 'START_LOOT_ROLL' then CHARZ_ROLL = a1 end \
+         SetCVar('{name}', GetCVar('{name}') .. e .. (a1 and (':' .. tostring(a1)) or '') .. '@' .. tostring({probe}) .. ',') end)"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run(&chunk))
+        .expect("a VM")
+        .expect("the recorder loads");
+}
+
+/// The CVar [`record_into_cvar`] wrote.
+fn recorded(rig: &Rig, name: &str) -> String {
+    rig.app
+        .world()
+        .resource::<crate::cvars::Cvars>()
+        .get(name)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Our pet, held, and named in our summon field.
+fn summon_pet(rig: &mut Rig) {
+    let pet = SessionEvent::ObjectCreate {
+        guid: PET,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, 500),
+            (FIELD_UNIT_MAXHEALTH, 500),
+            (FIELD_UNIT_LEVEL, 80),
+        ])
+        .into_created(ObjectType::Unit),
+    };
+    rig.packets(
+        vec![
+            pet,
+            self_values(&[
+                (FIELD_UNIT_SUMMON, PET as u32),
+                (FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+            ]),
+        ],
+        3,
+    );
+}
+
+/// Our pet's targeting cursor up at count 4 for Fireball.
+fn raise_pet_cursor(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+    targeting.enter(133, crate::spell::CastCommit::Pet { caster: PET }, 0x40);
+    targeting.count_at_commit(4);
+}
+
+/// A lost link ends the character through the game's destroy, whose targeting stop and our player's destroy run with every object still held (`0x4daa8e` -> `0x406510`: `0x4065fc`, then `0x406601`): our pet's cursor ends with `UNIT_SPELLCAST_FAILED_QUIET` to `"pet"` (`0x80633b`, `0x806358`) and the selection update for our pet (`0x8055b5`), ahead of the leave's `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528edc`), which still finds our pet.
+#[test]
+fn a_lost_link_stops_a_pet_cursor_with_every_object_held() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // Attended: nothing reconnects, so the link's loss ends the character.
+    let _attended = EnvGuard::unset("WOW_UNATTENDED");
+    summon_pet(&mut rig);
+    raise_pet_cursor(&mut rig);
+    record_into_cvar(
+        &mut rig,
+        "charzLost",
+        &[
+            "UNIT_SPELLCAST_FAILED_QUIET",
+            "ACTIONBAR_UPDATE_STATE",
+            "CURRENT_SPELL_CAST_CHANGED",
+            "PLAYER_LEAVING_WORLD",
+        ],
+        "tostring(SpellIsTargeting()) .. '/' .. tostring(UnitExists('pet'))",
+    );
+    rig.packets(
+        vec![SessionEvent::Disconnected {
+            reason: "socket".into(),
+            end: benilla_protocol::SessionEnd::Lost,
+        }],
+        3,
+    );
+    assert_eq!(
+        recorded(&rig, "charzLost"),
+        concat!(
+            "UNIT_SPELLCAST_FAILED_QUIET:pet@1/1,",
+            "ACTIONBAR_UPDATE_STATE@nil/1,",
+            "CURRENT_SPELL_CAST_CHANGED@nil/1,",
+            "PLAYER_LEAVING_WORLD@nil/1,",
+        )
+    );
+}
+
+/// A logout's game destroy drops every roll with no event first (`0x4065eb` -> `0x6fafb0`), then destroys our player with our pet still held (`0x406601`), so the leave's `PLAYER_LEAVING_WORLD` reads no roll and our pet (`0x528edc`).
+#[test]
+fn a_logout_drops_the_rolls_ahead_of_its_leave_with_our_pet_held() {
+    use benilla_protocol::messages::LootStartRoll;
+    const GEM: u32 = 0x9_3001;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    summon_pet(&mut rig);
+    record_into_cvar(
+        &mut rig,
+        "charzOut",
+        &["START_LOOT_ROLL", "CANCEL_LOOT_ROLL", "PLAYER_LEAVING_WORLD"],
+        "tostring((select(3, pcall(GetLootRollItemInfo, CHARZ_ROLL or 0)))) .. '/' .. tostring(UnitExists('pet'))",
+    );
+    rig.packets(
+        vec![
+            SessionEvent::ItemTemplate {
+                entry: GEM,
+                info: Some(Box::new(crate::items::test_template("Charz Gem"))),
+            },
+            SessionEvent::LootStartRoll(LootStartRoll {
+                looted_target: 0x999,
+                map_id: 0,
+                item_slot: 0,
+                item_id: GEM,
+                random_suffix: 0,
+                random_property_id: 0,
+                count: 1,
+                countdown_ms: 60_000,
+                vote_mask: 0x0F,
+            }),
+        ],
+        3,
+    );
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert_eq!(
+        recorded(&rig, "charzOut"),
+        "START_LOOT_ROLL:0@Charz Gem/1,PLAYER_LEAVING_WORLD@nil/1,"
+    );
+}
+

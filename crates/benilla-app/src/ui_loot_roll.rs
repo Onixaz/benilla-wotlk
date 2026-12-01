@@ -474,6 +474,13 @@ pub(crate) fn close_all_rolls(world: &mut World) {
     world.insert_resource(rolls);
 }
 
+/// The game's destroy drops every roll with no event (`0x4065eb` -> `0x6fafb0`), ahead of its targeting stop and our player's destroy.
+pub(crate) fn shutdown(world: &mut World) {
+    if let Some(mut rolls) = world.get_resource_mut::<LootRolls>() {
+        rolls.clear();
+    }
+}
+
 pub(crate) struct UiLootRollPlugin;
 
 impl Plugin for UiLootRollPlugin {
