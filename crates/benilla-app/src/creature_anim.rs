@@ -862,8 +862,11 @@ pub(crate) use gesture::{select_gesture, Gesture, GestureQueue};
 
 /// The Bevy systems that execute the state machine `select` picks.
 mod driver;
+// A monster move's anim tier, applied at its effect start.
+mod spline_tier;
 pub(crate) use driver::oneshot_is_live;
 use driver::{drive_animations, drive_hand_grip};
+pub(crate) use spline_tier::{PendingSplineTier, SplineTier};
 
 /// The model event-keyframe scanner.
 mod events;
@@ -1304,7 +1307,8 @@ impl Plugin for CreatureAnimPlugin {
                     emote_queue::set_emote_queues,
                     emote_queue::drive_emote_queues,
                     // Before the driver, so the flourish lands the frame it arrived.
-                    flourish_to_anim,
+                    // The move's tier and its ToFly/ToGround one-shot, before the driver reads them.
+                    (spline_tier::apply_spline_tiers, flourish_to_anim).chain(),
                     drive_animations,
                     // Right after the driver, which rewrites `AnimDriver::started_anim` each pass.
                     crate::weapon_trail::fire_weapon_trails,

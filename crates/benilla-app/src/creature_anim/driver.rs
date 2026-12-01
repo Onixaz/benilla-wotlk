@@ -296,8 +296,12 @@ type UnitData = (
         // The unit's effect list: its state kits' anims and its live kit models' (`0x71f560`).
         Option<&'static super::StateKitAnims>,
         Option<&'static crate::entities::spell_fx::FxAttached>,
-        // A display swap's carry-over to this rebuilt driver (`0x73e410`).
-        Option<&'static super::SwapReplay>,
+        // A display swap's carry-over to this rebuilt driver (`0x73e410`), and the tier a
+        // monster move set (`0x73af00`).
+        (
+            Option<&'static super::SwapReplay>,
+            Option<&'static super::SplineTier>,
+        ),
     ),
 );
 
@@ -317,6 +321,8 @@ type HostData = (
     Has<benilla_world::model_fade::DespawnFade>,
     // The rider's descriptor: its anim tier resolves the mount model's rows (`0x7176f0`).
     Option<&'static ObjectStore>,
+    // The tier the rider's monster move set, over the descriptor's.
+    Option<&'static super::SplineTier>,
 );
 
 /// The per-unit animation state machine: death overrides; otherwise Specials as bracketed loops,
@@ -650,7 +656,7 @@ fn drive_unit(
             fresh_spawn,
             state_kits,
             kit_fx,
-            swap_replay,
+            (swap_replay, spline_tier),
         ),
     ) = item;
     // A mount fades with its host, so it plays on with it too.
@@ -680,7 +686,7 @@ fn drive_unit(
         // rider's own model first and hands that result to the mount's resolve; this resolves once,
         // on the mount, which differs only where the rider's model folds the request elsewhere.
         Some(mb) => match mount_hosts.get(mb.host) {
-            Ok((s, r, m, sp, f, sw, md, t, host_self, _, host_store)) => (
+            Ok((s, r, m, sp, f, sw, md, t, host_self, _, host_store, host_tier)) => (
                 s,
                 r,
                 m,
@@ -690,7 +696,10 @@ fn drive_unit(
                 md,
                 t.scale.x,
                 host_self,
-                host_store.map_or(0, |s| s.0.unit_anim_tier()),
+                super::SplineTier::effective(
+                    host_tier,
+                    host_store.map_or(0, |s| s.0.unit_anim_tier()),
+                ),
             ),
             Err(_) => (None, None, None, None, None, false, None, 1.0, false, 0),
         },
@@ -704,7 +713,7 @@ fn drive_unit(
             move_modes,
             1.0,
             false,
-            store.map_or(0, |s| s.0.unit_anim_tier()),
+            super::SplineTier::effective(spline_tier, store.map_or(0, |s| s.0.unit_anim_tier())),
         ),
     };
     // The rate divisor's `|modelScale|`: a mount child's display column composes under the rider's
