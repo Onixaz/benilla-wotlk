@@ -633,17 +633,9 @@ pub(crate) struct Model {
     pub(crate) spell_info: Option<std::rc::Rc<dyn super::spell_info::SpellInfoSource>>,
     /// Each held unit's threat list.
     pub(crate) threat: super::threat::ThreatView,
-    /// Each unit's passenger state and seat.
+    /// A fixture's vehicle state, read where no view is lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) vehicles: super::vehicle::VehicleView,
-    /// The seat indicators by id.
-    pub(crate) vehicle_indicators:
-        std::sync::Arc<HashMap<u32, super::vehicle::VehicleIndicatorView>>,
-    /// The `PowerDisplay.dbc` rows by id.
-    pub(crate) power_displays: std::sync::Arc<HashMap<u32, super::vehicle::PowerDisplayView>>,
-    /// The vehicle verbs' requests, for the app to send.
-    pub(crate) vehicle_requests: Vec<super::vehicle::VehicleRequest>,
-    /// `s_vehicleAimNormPower`, 0..1.
-    pub(crate) vehicle_aim_power: f32,
 
     /// `PetAbandon()` and `PetDismiss()` calls, counted apart though both end at one opcode.
     pub(crate) pet_abandons: u32,
@@ -1747,11 +1739,8 @@ impl Model {
             title_throttle: Default::default(),
             spell_info: None,
             threat: Default::default(),
+            #[cfg(any(test, feature = "fixtures"))]
             vehicles: Default::default(),
-            vehicle_indicators: Default::default(),
-            power_displays: Default::default(),
-            vehicle_requests: Vec::new(),
-            vehicle_aim_power: 0.0,
             pet_abandons: 0,
             pet_dismisses: 0,
             pet_renames: Vec::new(),

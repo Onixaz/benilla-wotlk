@@ -15,7 +15,7 @@ pub(super) struct UnitFacts {
     /// Its movement transport's guid and seat byte, 0 and -1 for none.
     pub(super) transport: u64,
     pub(super) seat: i8,
-    /// Registered as a passenger of its transport (`m_passengers`).
+    /// Registered as a passenger of its transport (the vehicle's passenger list).
     pub(super) passenger: bool,
     /// Its `Vehicle.dbc` id with a record, `None` without.
     pub(super) vehicle: Option<u32>,
@@ -62,35 +62,38 @@ fn passengers(units: &HashMap<u64, UnitFacts>) -> HashMap<u64, Vec<(u8, u64)>> {
     by_vehicle
 }
 
+/// Root `root`'s seat tree (`0x757470`, `0x757550`), `None` for a root with no vehicle record.
+pub(super) fn tree(
+    units: &HashMap<u64, UnitFacts>,
+    tables: &VehicleTables,
+    root: u64,
+    mover: u64,
+) -> Option<VehicleTree> {
+    units.get(&root)?.vehicle?;
+    let riders = passengers(units);
+    let mut seats = Vec::new();
+    walk(units, &riders, tables, root, mover, &mut seats, 0);
+    Some(VehicleTree {
+        count: count(units, &riders, tables, root, 0),
+        seats,
+    })
+}
+
 /// The seat tree of every root with a vehicle record, and every held unit's root.
+#[cfg(test)]
 pub(super) fn build(
     units: &HashMap<u64, UnitFacts>,
     tables: &VehicleTables,
     mover: u64,
 ) -> (HashMap<u64, u64>, HashMap<u64, VehicleTree>) {
-    let riders = passengers(units);
     let roots: HashMap<u64, u64> = units
         .keys()
         .filter_map(|&g| Some((g, root_vehicle(units, g, 0)?)))
         .collect();
-    let mut trees = HashMap::new();
-    for &root in roots.values() {
-        if trees.contains_key(&root) {
-            continue;
-        }
-        if units.get(&root).and_then(|u| u.vehicle).is_none() {
-            continue;
-        }
-        let mut seats = Vec::new();
-        walk(units, &riders, tables, root, mover, &mut seats, 0);
-        trees.insert(
-            root,
-            VehicleTree {
-                count: count(units, &riders, tables, root, 0),
-                seats,
-            },
-        );
-    }
+    let trees = roots
+        .values()
+        .filter_map(|&root| Some((root, tree(units, tables, root, mover)?)))
+        .collect();
     (roots, trees)
 }
 

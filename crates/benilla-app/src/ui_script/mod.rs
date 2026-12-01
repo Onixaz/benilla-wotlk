@@ -1170,6 +1170,8 @@ mod guild_characterization_tests;
 mod guild_tests;
 #[cfg(test)]
 mod lfg_characterization_tests;
+#[cfg(test)]
+mod vehicle_characterization_tests;
 
 /// The GM help window and its ticket toast, over a pushed `GMTicketCategory.dbc` catalog.
 #[cfg(test)]

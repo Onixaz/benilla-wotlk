@@ -4,9 +4,6 @@
 //! `CanEjectPassengerFromSeat` (`0x613d20`) and `EjectPassengerFromSeat` (`0x613e10`); and the seat
 //! indicator's `GetVehicleUIIndicator` (`0x614e60`) and `GetVehicleUIIndicatorSeat` (`0x614ef0`).
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use mlua::{Lua, MultiValue, Value};
 
 use super::super::binding_abi::{number_arg, optional_string};
@@ -78,48 +75,47 @@ pub struct VehicleIndicatorView {
 }
 
 impl super::super::UiScript {
-    /// The seat indicators by id, from client data.
-    pub fn set_vehicle_indicators(&mut self, indicators: Arc<HashMap<u32, VehicleIndicatorView>>) {
-        self.model_mut().vehicle_indicators = indicators;
+    /// A fixture's seat indicators by id.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn set_vehicle_indicators(
+        &mut self,
+        indicators: std::sync::Arc<std::collections::HashMap<u32, VehicleIndicatorView>>,
+    ) {
+        self.model_mut().vehicles.indicators = indicators;
     }
 
-    /// Queue a request a verb the app ran made, behind the verbs' own.
-    pub fn push_vehicle_request(&mut self, request: VehicleRequest) {
-        self.model_mut().vehicle_requests.push(request);
-    }
-
-    /// Drain the verbs' requests.
+    /// The vehicle requests queued with no view lent to apply them.
     pub fn take_vehicle_requests(&mut self) -> Vec<VehicleRequest> {
-        drain_field!(self, vehicle_requests)
+        self.take_calls_where(|c| match c {
+            super::super::ScriptCall::Vehicle(request) => Some(*request),
+            _ => None,
+        })
     }
 }
 
 /// The root vehicle of the unit `token` names (`0x74c650` with no stop) and its seats.
-fn tree_of<'m>(
-    model: &'m super::super::Model,
-    token: &Value,
-    lua: &Lua,
-) -> Option<(u64, &'m VehicleTree)> {
-    let guid = model.unit(&optional_string(lua, token)?)?.guid;
-    let root = *model.vehicles.roots.get(&guid)?;
-    Some((root, model.vehicles.trees.get(&root)?))
+fn tree_of(lua: &Lua, token: &Value) -> Option<(u64, VehicleTree)> {
+    let token = optional_string(lua, token)?;
+    let model = model_of(lua);
+    let guid = model.unit(&token)?.guid;
+    super::read(&model, |v| {
+        let root = v.root(guid)?;
+        Some((root, v.tree(root)?))
+    })
 }
 
 /// The root of the active mover's chain and its seat `index` (1-based), as the eject verbs find
 /// it.
-fn mover_seat(model: &super::super::Model, index: i32) -> Option<&VirtualSeat> {
-    let mover = model.vehicles.mover;
-    let root = model.vehicles.roots.get(&(mover != 0).then_some(mover)?)?;
+fn mover_seat(v: &dyn super::VehicleRead, index: i32) -> Option<VirtualSeat> {
+    let mover = v.mover();
+    let root = v.root((mover != 0).then_some(mover)?)?;
     let at = usize::try_from(index.checked_sub(1)?).ok()?;
-    model.vehicles.trees.get(root)?.seats.get(at)
+    v.tree(root)?.seats.get(at).cloned()
 }
 
 /// `0x5fb560`: the player's seat flags hold any of `flags`.
-pub(super) fn seat_flag_set(model: &super::super::Model, flags: u32) -> bool {
-    model
-        .vehicles
-        .input_seat_flags
-        .is_some_and(|f| f & flags != 0)
+fn seat_flag_set(v: &dyn super::VehicleRead, flags: u32) -> bool {
+    v.input_seat_flags().is_some_and(|f| f & flags != 0)
 }
 
 fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, super::super::ModelCell> {
@@ -133,7 +129,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "UnitVehicleSeatCount",
         lua.create_function(move |lua, token: Value| {
-            Ok(tree_of(&model_of(lua), &token, lua).map_or(0, |(_, t)| t.count))
+            Ok(tree_of(lua, &token).map_or(0, |(_, t)| t.count))
         })?,
     )?;
     // `UnitVehicleSeatInfo`: nothing past the seats, else the type (`0xad6734`), the occupant's
@@ -143,8 +139,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitVehicleSeatInfo",
         lua.create_function(move |lua, (token, index): (Value, Value)| {
             let index = lua.coerce_number(index)?.unwrap_or(0.0) as i32 - 1;
-            let model = model_of(lua);
-            let Some((root, tree)) = tree_of(&model, &token, lua) else {
+            let Some((root, tree)) = tree_of(lua, &token) else {
                 return Ok(MultiValue::new());
             };
             let Some(s) = usize::try_from(index).ok().and_then(|i| tree.seats.get(i)) else {
@@ -173,37 +168,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     // `UnitSwitchToVehicleSeat`: the player only, on the root of its own vehicle; a free seat
-    // allowing switches (`0x4000000`) while the player's own seat allows them too.
+    // allowing switches (`0x4000000`) while the player's own seat allows them too, asked inside
+    // the call (`0x74ca90`).
     g.set(
         "UnitSwitchToVehicleSeat",
         lua.create_function(move |lua, (token, index): (Value, Value)| {
             let index = lua.coerce_number(index)?.unwrap_or(0.0);
-            let mut model = super::super::model_mut_of(lua);
             let Some(token) = optional_string(lua, &token) else {
                 return Ok(());
             };
-            let guid = model.unit(&token).map(|u| u.guid);
-            let player = model.player_guid();
-            let Some(vehicle) = model
-                .vehicles
-                .player_vehicle
-                .filter(|_| guid == Some(player) && player != 0)
-            else {
-                return Ok(());
+            let target = {
+                let model = model_of(lua);
+                let guid = model.unit(&token).map(|u| u.guid);
+                let player = model.player_guid();
+                super::read(&model, |v| {
+                    let vehicle = v
+                        .player_vehicle()
+                        .filter(|_| guid == Some(player) && player != 0)?;
+                    let root = v.root(vehicle)?;
+                    let at = usize::try_from((index - 1.0) as i32).ok()?;
+                    v.tree(root)?
+                        .seats
+                        .get(at)
+                        .filter(|s| s.occupant == 0 && s.flags & 0x400_0000 != 0)
+                        .map(|s| (s.vehicle, s.seat))
+                        .filter(|_| seat_flag_set(v, 0x400_0000))
+                })
             };
-            let Some(root) = model.vehicles.roots.get(&vehicle).copied() else {
-                return Ok(());
-            };
-            let at = (index - 1.0) as i32;
-            let target = usize::try_from(at)
-                .ok()
-                .and_then(|i| model.vehicles.trees.get(&root)?.seats.get(i))
-                .filter(|s| s.occupant == 0 && s.flags & 0x400_0000 != 0)
-                .map(|s| (s.vehicle, s.seat));
-            if let Some((vehicle, seat)) = target.filter(|_| seat_flag_set(&model, 0x400_0000)) {
-                model
-                    .vehicle_requests
-                    .push(VehicleRequest::SwitchSeat { vehicle, seat });
+            if let Some((vehicle, seat)) = target {
+                super::request(lua, VehicleRequest::SwitchSeat { vehicle, seat });
             }
             Ok(())
         })?,
@@ -219,10 +212,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, ()| {
-                Ok(super::super::binding_abi::flag(seat_flag_set(
-                    &model_of(lua),
-                    bit,
-                )))
+                Ok(super::super::binding_abi::flag(super::read_in(lua, |v| {
+                    seat_flag_set(v, bit)
+                })))
             })?,
         )?;
     }
@@ -231,19 +223,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "VehicleExit",
         lua.create_function(move |lua, ()| {
-            let refusal =
-                super::super::get_text::global_text(lua, "SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW");
-            let mut model = super::super::model_mut_of(lua);
-            if model.vehicles.mover == 0 {
+            let (mover, allowed) =
+                super::read_in(lua, |v| (v.mover(), seat_flag_set(v, 0x200_0000)));
+            if mover == 0 {
                 return Ok(());
             }
-            if seat_flag_set(&model, 0x200_0000) {
-                model.vehicle_requests.push(VehicleRequest::Exit);
+            if allowed {
+                super::request(lua, VehicleRequest::Exit);
             } else {
-                {
-                    drop(model);
-                    crate::script::ui_errors::show_now_s(lua, "ERR_SPELL_FAILED_S", refusal);
-                }
+                let refusal =
+                    super::super::get_text::global_text(lua, "SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW");
+                crate::script::ui_errors::show_now_s(lua, "ERR_SPELL_FAILED_S", refusal);
             }
             Ok(())
         })?,
@@ -257,9 +247,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, ()| {
-                let mut model = super::super::model_mut_of(lua);
-                if model.vehicles.mover != 0 && seat_flag_set(&model, 0x400_0000) {
-                    model.vehicle_requests.push(request);
+                if super::read_in(lua, |v| v.mover() != 0 && seat_flag_set(v, 0x400_0000)) {
+                    super::request(lua, request);
                 }
                 Ok(())
             })?,
@@ -268,7 +257,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `CanSwitchVehicleSeat`: the player's seat allows switches.
     g.set(
         "CanSwitchVehicleSeat",
-        lua.create_function(move |lua, ()| Ok(seat_flag_set(&model_of(lua), 0x400_0000)))?,
+        lua.create_function(move |lua, ()| {
+            Ok(super::read_in(lua, |v| seat_flag_set(v, 0x400_0000)))
+        })?,
     )?;
     // `CanEjectPassengerFromSeat`: a seat of the mover's root, occupied by a passenger under the
     // mover, on a seat that allows it (`flagsB & 0x20`).
@@ -276,21 +267,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "CanEjectPassengerFromSeat",
         lua.create_function(move |lua, index: Value| {
             let index = number_arg(lua, index, "Usage: CanEjectPassengerFromSeat(seatIndex)")?;
-            Ok(mover_seat(&model_of(lua), index)
-                .is_some_and(|s| s.occupant != 0 && s.under_mover && s.flags_b & 0x20 != 0))
+            Ok(super::read_in(lua, |v| {
+                mover_seat(v, index)
+                    .is_some_and(|s| s.occupant != 0 && s.under_mover && s.flags_b & 0x20 != 0)
+            }))
         })?,
     )?;
-    // `EjectPassengerFromSeat`: the passenger on that seat, whatever its seat allows.
+    // `EjectPassengerFromSeat`: the passenger on that seat, whatever its seat allows, sent inside
+    // the call (`0x757200`).
     g.set(
         "EjectPassengerFromSeat",
         lua.create_function(move |lua, index: Value| {
             let index = number_arg(lua, index, "Usage: EjectPassengerFromSeat(seatIndex)")?;
-            let mut model = super::super::model_mut_of(lua);
-            if let Some(occupant) = mover_seat(&model, index)
-                .map(|s| s.occupant)
-                .filter(|&o| o != 0)
-            {
-                model.vehicle_requests.push(VehicleRequest::Eject(occupant));
+            let occupant = super::read_in(lua, |v| {
+                mover_seat(v, index).map(|s| s.occupant).filter(|&o| o != 0)
+            });
+            if let Some(occupant) = occupant {
+                super::request(lua, VehicleRequest::Eject(occupant));
             }
             Ok(())
         })?,
@@ -300,10 +293,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetVehicleUIIndicator",
         lua.create_function(move |lua, id: Value| {
             let id = number_arg(lua, id, "Usage: GetVehicleUIIndicator(indicatorID)")?;
-            let model = model_of(lua);
             let Some(ind) = u32::try_from(id)
                 .ok()
-                .and_then(|id| model.vehicle_indicators.get(&id))
+                .and_then(|id| super::read_in(lua, |v| v.indicator(id)))
             else {
                 return Ok(MultiValue::new());
             };
@@ -320,13 +312,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             const USAGE: &str = "Usage: GetVehicleUIIndicatorSeat(indicatorID, indicatorSeatIndex)";
             let id = number_arg(lua, id, USAGE)?;
             let index = number_arg(lua, index, USAGE)?;
-            let model = model_of(lua);
             let seat = u32::try_from(id)
                 .ok()
-                .and_then(|id| model.vehicle_indicators.get(&id))
-                .and_then(|ind| ind.seats.get(usize::try_from(index.wrapping_sub(1)).ok()?));
+                .and_then(|id| super::read_in(lua, |v| v.indicator(id)))
+                .and_then(|ind| {
+                    ind.seats
+                        .get(usize::try_from(index.wrapping_sub(1)).ok()?)
+                        .copied()
+                });
             Ok(match seat {
-                Some(&(virtual_seat, x, y)) => MultiValue::from_iter([
+                Some((virtual_seat, x, y)) => MultiValue::from_iter([
                     Value::Integer(i64::from(virtual_seat)),
                     Value::Number(f64::from(x)),
                     Value::Number(f64::from(y)),
@@ -343,6 +338,8 @@ mod tests {
     use super::super::VehicleView;
     use super::*;
     use crate::script::{UiScript, UnitGuids, UnitState};
+    use std::collections::HashMap;
+    use std::sync::Arc;
 
     const ME: u64 = 0x10;
     const P2: u64 = 0x22;
@@ -465,18 +462,6 @@ mod tests {
         );
     }
 
-    /// The host drains the requests every frame: an empty drain is no extract input, so the
-    /// mutation count stands; a queued request still comes out.
-    #[test]
-    fn an_empty_drain_leaves_the_mutation_count_standing() {
-        let mut s = script();
-        let before = s.visual_epoch();
-        assert!(s.take_vehicle_requests().is_empty());
-        assert_eq!(s.visual_epoch(), before, "an empty drain moved the count");
-        s.run("UnitSwitchToVehicleSeat('player', 2)").unwrap();
-        assert_eq!(s.take_vehicle_requests().len(), 1);
-    }
-
     /// Eject reads the mover's root: the seat's own bit gates the ask, not the send.
     #[test]
     fn eject_reads_the_mover_s_root() {
@@ -519,7 +504,7 @@ mod tests {
             "no GlobalStrings loaded: the empty text"
         );
         // A seat that allows the exit answers 1 and asks.
-        let mut view = s.model_ref().vehicles.clone();
+        let mut view = s.fixture_vehicles();
         view.input_seat_flags = Some(0x200_0000);
         s.set_vehicles(view);
         assert_eq!(

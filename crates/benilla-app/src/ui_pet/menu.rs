@@ -135,6 +135,7 @@ pub(super) fn drain_pet_menu(
     spells: Option<Res<crate::ui_action::Spells>>,
     summons: Option<Res<crate::spell::SummonSlots>>,
     mover: Query<&crate::net::Guid, With<crate::net::ActiveMover>>,
+    mut commands_out: Commands,
 ) {
     let Some(mut script) = vm.turn() else {
         return;
@@ -174,8 +175,11 @@ pub(super) fn drain_pet_menu(
             PetMenuOutcome::DismissStart => {
                 script.fire_event("PET_DISMISS_START", vec![ScriptValue::Int(PET_DISMISS_MS)]);
             }
+            // The dismiss's exit request (`0x5d46f0`), sent as the drain's commands apply.
             PetMenuOutcome::VehicleExit => {
-                script.push_vehicle_request(benilla_ui::script::VehicleRequest::Exit);
+                commands_out.queue(|world: &mut World| {
+                    crate::vehicle::run_request(world, benilla_ui::script::VehicleRequest::Exit)
+                });
             }
             // The refusal shows inside the verb's turn, in order with the menu's other events.
             PetMenuOutcome::Refused(key) => {

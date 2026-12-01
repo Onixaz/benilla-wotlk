@@ -1107,13 +1107,13 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .coerce_number(index)?
                 .map_or(0, |n| (n as i64 as u32).wrapping_sub(1));
             let unit = with_unit(lua, &token, None, |u| Some((u.guid, u.power_type)))?;
+            // The unit's vehicle record and its display rows, read at the call (`0x60f1b8`).
             let display = unit.and_then(|(guid, power_type)| {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data");
-                let ids = model.vehicles.units.get(&guid)?.power_displays;
-                let row = model.power_displays.get(ids.get(slot as usize)?)?;
-                (row.actual_type == u32::from(power_type)).then(|| row.clone())
+                crate::script::vehicle::read_in(lua, |v| {
+                    let ids = v.unit(guid)?.power_displays;
+                    let row = v.power_display(*ids.get(slot as usize)?)?;
+                    (row.actual_type == u32::from(power_type)).then_some(row)
+                })
             });
             if let Some(row) = display {
                 // `0x60f224`: each byte times the float 1/255, widened to a double.

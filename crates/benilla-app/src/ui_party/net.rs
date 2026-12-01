@@ -932,12 +932,33 @@ fn on_member_stats(
     In(ev): In<SessionEvent>,
     mut group: ResMut<GroupState>,
     signals: Option<NonSendMut<crate::ui_script::live::UniqueSignals>>,
+    (mut ui, vehicles): (
+        ResMut<crate::ui_script::live::UiEvents>,
+        Option<Res<crate::vehicle::VehicleTables>>,
+    ),
 ) {
     if let SessionEvent::PartyMemberStats { guid, full, info } = ev {
         // Only a full packet or one carrying a block can move one.
         let moves = full || info.auras.is_some() || info.pet_auras.is_some();
         let before = moves.then(|| group.aura_blocks(guid));
+        // The stored record's seat id, 0 with no record: the change mask's seat bit `0x80000` is
+        // the old record's seat against the new (`0x6cfd79` -> `0x6cba60`, `+0x308`), not the
+        // packet's own flag.
+        let seat_of = |group: &GroupState| {
+            group
+                .stats
+                .get(&guid)
+                .and_then(|s| s.vehicle_seat)
+                .unwrap_or(0)
+        };
+        let seat_before = seat_of(&group);
         group.apply_stats(guid, full, *info);
+        let seat_after = seat_of(&group);
+        // The dispatch's seat arm after the record's store (`0x6cfe4d` -> `0x6cf740`), for any
+        // member whose seat moved.
+        if let Some(vehicles) = vehicles.as_deref().filter(|_| seat_after != seat_before) {
+            crate::vehicle::party_seat_events(&mut ui, vehicles, guid, seat_after);
+        }
         let (Some(before), Some(mut signals)) = (before, signals) else {
             return;
         };

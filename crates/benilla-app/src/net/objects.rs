@@ -223,6 +223,12 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 crate::ui_action::usable_cache::Pass::Full,
             ));
         }
+        // The control state's re-seed (`0x6e8160` -> `0x513880`): our guid the active mover and
+        // its tail run (`0x717c50` -> `0x747f40`), ahead of the UI's world entry.
+        if sc.self_guid.0 == Some(guid) {
+            sc.ui
+                .world(move |world| crate::vehicle::init_active_mover(world, guid));
+        }
         // The UI's world entry runs inside our create (`0x6e8186`).
         if sc.self_guid.0 == Some(guid) {
             sc.ui
@@ -1507,6 +1513,8 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     // The disable destroys the totem slot the unit holds (`0x73574a`).
     if let Some(&Guid(guid)) = ent.get::<Guid>() {
         ent.world_scope(|world| crate::ui_totem::unit_disabled(world, guid));
+        // The active mover's disable zeroes the mover global, and runs no tail (`0x7351c8`).
+        ent.world_scope(|world| crate::vehicle::mover_disabled(world, guid));
     }
     ent.remove::<Guid>();
     // The movement disable (`0x6ec390` at `0x735198`) deletes the spline and frees the move queue.

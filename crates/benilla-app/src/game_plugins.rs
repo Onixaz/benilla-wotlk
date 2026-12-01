@@ -1027,10 +1027,6 @@ pub(crate) mod schedule_tests {
     ///   rest.
     /// - The override bar (#632) adds 10: `vehicle::override_bar::update_override_bar` writes the
     ///   same slots after the pet's, against the same ten readers, on the same frame-late terms.
-    /// - The vehicle aim (#632) adds 2: `vehicle::feed_vehicle_view` reads a control-seat
-    ///   vehicle's reported pitch from `RemoteMotion` against `transport::compose_riders` and
-    ///   `ground_deck_riders`, which move only its pose; in `UnitFeed` it cannot follow them, and
-    ///   the pitch it reads is the packet's.
     /// - The vehicle transitions (#632) add 15: `vehicle::transit::ride_transits` carries an
     ///   entering or exiting passenger's rig on a free anchor just before `ride_seats`, and shares
     ///   the same unordered `RigPose`, `NetEntity`, `GlobalTransform` and `Commands` pairs on the

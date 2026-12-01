@@ -47,11 +47,6 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_unit::held::feed_chain_units",
     "benilla_app::ui_unit::load_exhaustion_rows",
     "benilla_app::ui_unit::taxi_benchmark",
-    "benilla_app::vehicle::control::on_mover_change",
-    "benilla_app::vehicle::drive_vehicle_aim",
-    "benilla_app::vehicle::feed_vehicle_signals",
-    "benilla_app::vehicle::feed_vehicle_view",
-    "benilla_app::vehicle::send_vehicle_requests",
     "benilla_app::video::publish_display_modes",
 ];
 
