@@ -12,7 +12,6 @@ use crate::items::Items;
 use crate::items::{RecordWait, RecordWaits};
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands, NetHandlerApp, SelfPlayer};
-use crate::ui_guild::GuildState;
 use crate::ui_script::live::UiEvents;
 use benilla_ui::script::GUILD_BANK_TABS;
 
@@ -24,7 +23,6 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::GuildBankWithdrawMoney, on_withdraw_money)
         .net_handler(K::GuildEvent, on_event)
         .net_handler(K::GuildCommandResult, on_command_result)
-        .net_handler(K::GuildPermissions, on_permissions)
         .net_handler(K::Disconnected, on_session_end);
 }
 
@@ -288,12 +286,6 @@ fn apply_log(
 }
 
 /// `MSG_GUILD_PERMISSIONS` carries the bank's tab count too (`0x5cba6a`).
-fn on_permissions(In(ev): In<SessionEvent>, mut state: NonSendMut<GuildBankState>) {
-    if let SessionEvent::GuildPermissions(p) = ev {
-        state.num_tabs = p.num_tabs.min(GUILD_BANK_TABS as u8);
-    }
-}
-
 /// `MSG_QUERY_GUILD_BANK_TEXT`'s answer (`0x5a4ae0`): the text, then `GUILDBANK_UPDATE_TEXT(tab)`.
 fn on_text(
     In(ev): In<SessionEvent>,
@@ -327,11 +319,10 @@ fn on_event(
     In(ev): In<SessionEvent>,
     mut state: NonSendMut<GuildBankState>,
     commands: Res<NetCommands>,
-    guild: Res<GuildState>,
     mut ui: ResMut<UiEvents>,
 ) {
     if let SessionEvent::GuildEvent(notice) = ev {
-        apply_event(&mut state, &commands, &notice, guild.rank_index(), &mut ui);
+        apply_event(&mut state, &commands, &notice, &mut ui);
     }
 }
 
@@ -357,36 +348,32 @@ fn ask_withdraw_money(commands: &NetCommands) {
         .send(ClientCommand::GuildBankMoneyWithdrawnRequest);
 }
 
-/// The guild events' bank arms (`SMSG_GUILD_EVENT`'s handler), each firing in the handler.
+/// The disband arm's bank half (`0x6d9416`, `0x6d9426`): the banker setter with no banker, then
+/// every tab record zeroed, ahead of the arm's line in the guild's handler.
+pub(crate) fn disbanded(ui: &mut UiEvents) {
+    set_guild_banker_none(ui);
+    ui.world(|world| {
+        if let Some(mut bank) = bank_mut(world) {
+            for t in &mut bank.tabs {
+                t.name.clear();
+                t.icon.clear();
+                t.text.clear();
+                t.stale = false;
+            }
+        }
+    });
+}
+
+/// The guild events' bank arms (`SMSG_GUILD_EVENT`'s handler), each firing in the handler; the
+/// rank and disband arms' bank steps run in the guild's handler, in their arm's order.
 fn apply_event(
     state: &mut GuildBankState,
     commands: &NetCommands,
     notice: &GuildEventNotice,
-    own_rank: u32,
     ui: &mut UiEvents,
 ) {
     let param = |i: usize| notice.params.get(i).map(String::as_str).unwrap_or("");
     match notice.event {
-        // Our rank renamed: the open banker's current tab again (`0x6d9543`).
-        guild_event::UPDATE_RANK_NAME => {
-            if param(0).parse::<u32>().ok() == Some(own_rank) {
-                state.query_tab(state.current_tab, commands);
-            }
-        }
-        // The banker setter with no banker, then every tab record zeroed (`0x6d9416`, `0x6d9426`).
-        guild_event::DISBANDED => {
-            set_guild_banker_none(ui);
-            ui.world(|world| {
-                if let Some(mut bank) = bank_mut(world) {
-                    for t in &mut bank.tabs {
-                        t.name.clear();
-                        t.icon.clear();
-                        t.text.clear();
-                        t.stale = false;
-                    }
-                }
-            });
-        }
         // The current tab again, then the slots' event (`0x6d96d7`, `0x6d96e3`).
         guild_event::BANK_BAGSLOTS_CHANGED => {
             state.query_tab(state.current_tab, commands);

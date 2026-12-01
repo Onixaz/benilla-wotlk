@@ -635,15 +635,19 @@ fn net_entity_of(
 }
 
 /// What the GameObject gates read beside the object's store: the template cache (GENERIC's
-/// eligibility is its `data[1]`) and the faction catalog.
+/// eligibility is its `data[1]`), the faction catalog and the trap arm's inputs.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct GoGateInputs<'w> {
+pub(crate) struct GoGateInputs<'w, 's> {
     pub(crate) templates: Res<'w, crate::go_templates::GameObjectTemplates>,
     pub(crate) factions: Option<Res<'w, super::ring::Factions>>,
     pub(crate) destructibles: Option<Res<'w, crate::entities::destructible::Destructibles>>,
+    locks: Option<Res<'w, crate::go_templates::Locks>>,
+    objects: crate::net::Objects<'w, 's>,
+    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
 }
 
-impl GoGateInputs<'_> {
+impl GoGateInputs<'_, '_> {
     /// The use check's inputs beyond the descriptor of the GameObject `guid`, whose fields are
     /// `store`.
     fn overrides(
@@ -652,12 +656,20 @@ impl GoGateInputs<'_> {
         guid: Option<u64>,
         self_store: Option<&ObjectStore>,
     ) -> crate::target::cursor_mode::GoOverrides {
+        let traps = super::trap::TrapViewer {
+            locks: self.locks.as_deref().map(|l| &l.0),
+            me: self_store.map(|s| &s.0),
+            self_guid: self.self_guid.as_deref().and_then(|g| g.0),
+            group: self.group.as_deref(),
+        };
+        let template = guid.and_then(|g| self.templates.get(g));
         crate::target::cursor_mode::GoOverrides {
             channel_owned: crate::target::cursor_mode::fishing_channel_owned(self_store, guid),
+            trap_open: traps.trap_open(&store.0, template.map_or(0, |t| t.lock_id), |g| {
+                self.objects.object(g)
+            }),
             creator_refused: crate::target::cursor_mode::creator_only_refuses(
-                guid.and_then(|g| self.templates.get(g)),
-                store,
-                self_store,
+                template, store, self_store,
             ),
         }
     }

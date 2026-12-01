@@ -218,6 +218,11 @@ pub(crate) enum Signal {
     /// The calendar error (`0x5b9960`): the key's text, filled with the argument, is
     /// `CALENDAR_UPDATE_ERROR`'s.
     Error(&'static str, Option<ErrorArg>),
+    /// A send at its step, in order with the events around it.
+    Send(CalendarRequest),
+    /// The packet group's pending clear (`0x5c404a`), after the arm's events: the flag written,
+    /// then `CALENDAR_ACTION_PENDING(false)`.
+    ClearPending,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -278,8 +283,11 @@ pub struct CalendarModel {
     textures: [Vec<i32>; 2],
     /// The current event (`0xc207ec`).
     pub(crate) current: Option<CurrentEvent>,
-    /// The client's game time.
-    pub(crate) now: WowTime,
+    /// The game clock the last minute tick ran on, the event alarm's minute (`0x5b7910`).
+    pub(crate) ticked: WowTime,
+    /// The game clock an in-turn feed set for the step it applies: a packet's, as its handler
+    /// read it at the packet, or the call's.
+    pub(crate) feed_clock: Option<WowTime>,
     catalog: CalendarCatalogView,
     holiday_index: HashMap<u32, usize>,
     /// The client's region.
@@ -299,7 +307,6 @@ pub struct CalendarModel {
     pub(crate) complaints_enabled: bool,
     /// The players complained about this session (`0x6b3700`).
     pub(crate) complained: HashSet<u64>,
-    pub(crate) requests: Vec<CalendarRequest>,
     pub(crate) signals: Vec<Signal>,
 }
 
@@ -334,7 +341,8 @@ impl Default for CalendarModel {
             dynamic: HashMap::new(),
             textures: Default::default(),
             current: None,
-            now: WowTime::default(),
+            ticked: WowTime::default(),
+            feed_clock: None,
             catalog: CalendarCatalogView::default(),
             holiday_index: HashMap::new(),
             region: 0,
@@ -347,7 +355,6 @@ impl Default for CalendarModel {
             raid_members: HashSet::new(),
             complaints_enabled: false,
             complained: HashSet::new(),
-            requests: Vec::new(),
             signals: Vec::new(),
         }
     }
@@ -442,9 +449,15 @@ impl CalendarModel {
         self.region = region;
     }
 
-    /// The ignore and friend lists already stand as given.
-    pub(crate) fn social_is(&self, ignored: &HashSet<u64>, friends: &HashSet<u64>) -> bool {
-        self.ignored == *ignored && self.friends == *friends
+    /// The game's facts, read at the borrow; the lists change no day list here, as the ignore
+    /// list's own steps rebuild them.
+    pub(crate) fn apply_facts(&mut self, f: super::CalendarFacts) {
+        self.player = f.player;
+        self.ignored = f.ignored;
+        self.friends = f.friends;
+        self.complaints_enabled = f.complaints_enabled;
+        self.complained = f.complained;
+        self.raid_members = f.raid_members;
     }
 
     pub(crate) fn set_social(&mut self, ignored: HashSet<u64>, friends: HashSet<u64>) -> bool {
@@ -469,13 +482,30 @@ impl CalendarModel {
         guid != 0 && self.ignored.contains(&guid)
     }
 
+    /// The name cache's record for `guid`, looked up at the read: a cached record answers at once
+    /// (`0x5b78d0`) and is kept.
+    fn cached_name(&mut self, guid: u64) -> bool {
+        if guid == 0 {
+            return false;
+        }
+        if !self.names.contains_key(&guid) {
+            if let Some(Some(name)) = crate::script::read_live(|l| l.calendar_name(guid)) {
+                self.prefetch_names.remove(&guid);
+                self.names.insert(guid, name);
+            }
+        }
+        self.names.contains_key(&guid)
+    }
+
     /// A player's name for a Lua answer, `""` while in flight; the guid is then asked for.
     pub(crate) fn name_or_ask(&mut self, guid: u64) -> String {
+        self.cached_name(guid);
         match self.names.get(&guid) {
             Some(n) => n.name.clone(),
             None => {
-                if guid != 0 {
-                    self.wanted_names.insert(guid);
+                // The name record with the list callback (`0x5b78d0`): a miss asks in the call.
+                if guid != 0 && self.wanted_names.insert(guid) {
+                    self.send(CalendarRequest::AskName(guid));
                 }
                 String::new()
             }
@@ -544,7 +574,7 @@ impl CalendarModel {
     }
 
     fn send(&mut self, request: CalendarRequest) {
-        self.requests.push(request);
+        self.signals.push(Signal::Send(request));
     }
 
     // ── World entry and the clock ───────────────────────────────────────────────────────────
@@ -591,11 +621,21 @@ impl CalendarModel {
         self.initialize = false;
     }
 
+    /// The game clock at the call, which the date verbs and the packets read (`0x5b8160` reads
+    /// `0xd37fa0`, `0xd37fa8`, `0xd37fa4`): the lent view's, else the one the feed set for the step
+    /// it applies, else, in a VM outside the app, the last tick's.
+    pub(crate) fn now(&self) -> WowTime {
+        crate::script::live::read_live(|l| l.game_clock())
+            .flatten()
+            .or(self.feed_clock)
+            .unwrap_or(self.ticked)
+    }
+
     /// The game clock moved to `now`; an alarm whose minute this is fires for an accepted or
     /// confirmed invite (the event alarm `0x5b7910`).
     pub(crate) fn tick_clock(&mut self, now: WowTime) {
-        let moved = self.now.hour_and_minutes() != now.hour_and_minutes();
-        self.now = now;
+        let moved = self.ticked.hour_and_minutes() != now.hour_and_minutes();
+        self.ticked = now;
         if !moved || now.hour < 0 {
             return;
         }
@@ -674,7 +714,7 @@ impl CalendarModel {
         let (mut month, mut year) = if self.abs_month_days != 0 {
             (self.abs_month, self.abs_year)
         } else {
-            (self.now.month, self.now.year)
+            (self.now().month, self.now().year)
         };
         if offset != 0 {
             year += offset / 12;
@@ -699,10 +739,10 @@ impl CalendarModel {
     /// The year an absolute-month verb starts from: the shown one, or this year (`0x5c43d5`).
     pub(crate) fn abs_year_or_now(&mut self) -> i32 {
         if self.abs_year < 0 {
-            self.abs_year = if self.now.year < 0 {
+            self.abs_year = if self.now().year < 0 {
                 MIN_YEAR
             } else {
-                self.now.year
+                self.now().year
             };
         }
         self.abs_year
@@ -711,7 +751,7 @@ impl CalendarModel {
     /// The absolute month clamp (`0x5b8f70`): the year within five of this one and 2004 to 2030,
     /// the month as `abs(month % 12)`.
     pub(crate) fn clamp_abs_month(&self, month: i32, year: i32) -> (i32, i32, i32, i32) {
-        let min = self.now.year - 5;
+        let min = self.now().year - 5;
         let year = year.clamp(min, min + 10).clamp(MIN_YEAR, MAX_YEAR);
         let month = (month % 12).abs();
         let (days, weekday) = days_in_month(month, year);
@@ -1035,14 +1075,14 @@ impl CalendarModel {
     /// shows this one and computes its events instead.
     pub(crate) fn update_display_list(&mut self, ctx: &Ctx, signal: bool) {
         if self.abs_month_days == 0 {
-            let (mut month, mut year) = (self.now.month, self.now.year);
+            let (mut month, mut year) = (self.now().month, self.now().year);
             self.abs_month = month;
             self.abs_year = year;
             if year < MAX_YEAR {
                 if year <= MIN_YEAR {
                     year = MIN_YEAR;
                     self.abs_year = MIN_YEAR;
-                    if self.now.month <= MIN_MONTH {
+                    if self.now().month <= MIN_MONTH {
                         month = MIN_MONTH;
                         self.abs_month = MIN_MONTH;
                     }
@@ -1191,7 +1231,7 @@ impl CalendarModel {
             24
         };
         let duration_minutes = 60 * duration;
-        let now = self.now;
+        let now = self.now();
         for &date in dates.iter() {
             if date == 0 {
                 continue;
@@ -1464,7 +1504,7 @@ impl CalendarModel {
                 match lockout {
                     None => self.drop_lockouts(None, |_| true),
                     Some(l) => {
-                        let mut reset = self.now;
+                        let mut reset = self.now();
                         reset.add_minutes(l.reset / 60);
                         let key = WowTime::date(reset.month, reset.month_day, reset.year).encode();
                         self.drop_lockouts(Some(key), |e| {
@@ -1562,9 +1602,10 @@ impl CalendarModel {
             }
             W::ClearPendingAction => {}
         }
+        // The group's clear runs after the arm returns, so its events read the flag as before
+        // the packet (`0x5c3fe0`).
         if clear {
-            self.action_pending = false;
-            self.signal("CALENDAR_ACTION_PENDING", vec![ScriptValue::Bool(false)]);
+            self.signals.push(Signal::ClearPending);
         }
     }
 
@@ -1596,7 +1637,7 @@ impl CalendarModel {
         self.clear_table(0);
         self.clear_table(TABLE_GUILD);
         let me = self.player_guid();
-        let now = self.now;
+        let now = self.now();
         for row in &s.events {
             let mut e = DayEvent {
                 event_id: row.event_id,
@@ -1656,8 +1697,10 @@ impl CalendarModel {
             e.schedule_alarm();
             let creator = e.creator;
             self.insert_event(e, Self::table_of(row.flags));
-            if creator != 0 && !self.names.contains_key(&creator) {
+            // The creator's name record, no callback (`0x5c30af`): a miss asks, at the row.
+            if creator != 0 && !self.cached_name(creator) {
                 self.prefetch_names.insert(creator);
+                self.send(CalendarRequest::AskName(creator));
             }
         }
         let ignored = &self.ignored;
@@ -1733,7 +1776,7 @@ impl CalendarModel {
         self.current = Some(cur);
         let cur = self.current.as_ref().expect("just set");
         let event_id = cur.event_id;
-        if status == 0 && cur.date.gt(&self.now) && !self.has_pending_invite(event_id) {
+        if status == 0 && cur.date.gt(&self.now()) && !self.has_pending_invite(event_id) {
             let inviter = self.current_day_event().map(|id| {
                 let e = self.event_mut(id);
                 e.flags |= mark::PENDING;
@@ -2340,11 +2383,11 @@ impl CalendarModel {
             self.error("CALENDAR_ERROR_EVENT_THROTTLED", None);
             return;
         }
-        if !validate_create_date(&cur.date, &self.now) {
+        if !validate_create_date(&cur.date, &self.now()) {
             return;
         }
         let guild_id = self.player.as_ref().map_or(0, |p| p.guild_id);
-        match cur.add_request(&self.now, guild_id) {
+        match cur.add_request(&self.now(), guild_id) {
             Ok(request) => {
                 self.send(request);
                 self.last_event = Some(ctx.now_secs);
@@ -2364,7 +2407,7 @@ impl CalendarModel {
             self.error("CALENDAR_ERROR_PERMISSIONS", None);
             return;
         }
-        let now = self.now;
+        let now = self.now();
         let cur = self.current.as_mut().expect("checked");
         match cur.update_request(&now) {
             Ok(Some(request)) => {
@@ -2747,7 +2790,7 @@ impl CalendarModel {
         date.month_day = day as i32;
         date.year = year;
         date.add_days(0, false);
-        if !validate_create_date(&date, &self.now) {
+        if !validate_create_date(&date, &self.now()) {
             return;
         }
         self.send(CalendarRequest::CopyEvent {

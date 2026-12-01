@@ -50,7 +50,6 @@ use crate::ui_currency::UiCurrencyPlugin;
 use crate::ui_dialog_verbs::UiDialogVerbsPlugin;
 use crate::ui_duel::UiDuelPlugin;
 use crate::ui_focus::UiFocusPlugin;
-use crate::ui_follow::UiFollowPlugin;
 use crate::ui_glyph::UiGlyphPlugin;
 use crate::ui_gm_ticket::UiGmTicketPlugin;
 use crate::ui_gossip::UiGossipPlugin;
@@ -195,7 +194,6 @@ impl PluginGroup for GamePlugins {
             .add(crate::swing_refusal::SwingRefusalPlugin)
             .add(UiSummonPlugin)
             .add(UiGmTicketPlugin)
-            .add(UiFollowPlugin)
             .add(UiInstancePlugin)
             .add(crate::ui_transfer::UiTransferPlugin)
             .add(UiLogoutPlugin)
@@ -1000,7 +998,7 @@ pub(crate) mod schedule_tests {
     /// - The relation colours (#83) add 14: the nameplate, ring, flash, cursor and last-enemy
     ///   readers, and the systems sharing the relation param, read `GroupState` and `SocialState`
     ///   for the party rung and the friend colour, against their writers the group handlers,
-    ///   `feed_calendar`'s complaint add and `drain_chat_input`. They only read membership, so a frame on either
+    ///   and `drain_chat_input`. They only read membership, so a frame on either
     ///   side of a roster change gives the same colour a frame late, and nothing else they touch is
     ///   written by those drains.
     /// - The zone PvP answer (#689) adds 6: `area::feed_zone_events` reads the character
@@ -1718,7 +1716,6 @@ pub(crate) mod schedule_tests {
     /// by a suffix of the system's name, with the reason.
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
-        ("::minimap::feed_minimap_mask", "a feed in the drain phase: the minimap's mask shape, which no later drain writes"),
         ("::sound::ui::feed_drivers", "a feed in the drain phase: the device list, after the restart chain that writes it"),
         ("::ui_companion::feed_companion_booth", "a feed in the drain phase: the booth's model, which no later drain writes"),
         ("::ui_honor::feed_pvp_name_strings", "a feed in the drain phase: the rank names, which no later drain writes"),

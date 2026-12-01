@@ -123,9 +123,6 @@ const TYPES: &[(&str, &str, &[&str])] = &[
 const UNBUILT: &[(&str, &str)] = &[
     // #1026.
     ("GameTooltip", "SetFrameStack"),
-    // #1233.
-    ("ScrollingMessageFrame", "GetMessageInfo"),
-    ("ScrollingMessageFrame", "RemoveMessagesByAccessID"),
 ];
 
 /// Each class's method names from the shapes table.

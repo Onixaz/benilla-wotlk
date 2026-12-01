@@ -2,7 +2,7 @@
 //! event and decline handlers and 12340's invite and command-result handlers (`0x6cc3b0`,
 //! `0x6cc590`) pass them to the message display (`0x5216f0`), and the catalog row picks the surface
 //! and the sound. The `GUILD_MOTD` line is the FrameXML's (`ChatFrame.lua:1335-1340`) and
-//! `/ginfo`'s are not catalog rows (built in [`super::feed`]), so neither is here.
+//! `/ginfo`'s are not catalog rows (built in [`super::net`]), so neither is here.
 
 use benilla_protocol::messages::{
     guild_command, guild_command_error, guild_event, GuildCommandResult, GuildEventNotice,

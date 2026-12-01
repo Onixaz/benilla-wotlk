@@ -97,7 +97,6 @@ fn on_transfer_pending(
 fn on_difficulty_change(
     In(ev): In<SessionEvent>,
     mut group: ResMut<crate::ui_party::GroupState>,
-    mut lfg: ResMut<crate::ui_lfg::LfgFeed>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mut notices: ResMut<DifficultyNotices>,
     mut screen: ResMut<crate::loading_screen::LoadingScreen>,
@@ -112,7 +111,6 @@ fn on_difficulty_change(
     match result {
         DifficultyChangeResult::Stored(dynamic) => {
             group.difficulties.dynamic = dynamic;
-            lfg.set_dynamic_difficulty(u32::from(dynamic));
         }
         DifficultyChangeResult::Started(_) => {
             screen.raise_for_difficulty_change(map.map(|m| m.0), time.elapsed_secs());

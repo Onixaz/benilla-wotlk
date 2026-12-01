@@ -37,7 +37,6 @@ fn app() -> (App, Receiver<ClientCommand>) {
         .init_resource::<crate::ui_battlefield::Battlefield>()
         .init_resource::<crate::ui_battlefield::StatusRequestOwed>()
         .init_resource::<crate::ui_battlefield::BattlefieldQueue>()
-        .init_resource::<crate::ui_lfg::LfgFeed>()
         .init_resource::<crate::ui_pet::PetBar>()
         .init_resource::<crate::ui_pet::possess::WorldEntryPetStep>()
         .add_message::<EnteredWorldMessage>()
@@ -51,7 +50,6 @@ fn app() -> (App, Receiver<ClientCommand>) {
                 crate::ui_pet::request_pet_info_on_world_enter,
                 crate::ui_mail::send_query_next_mail_time_on_enter,
                 crate::ui_battlefield::request_status_on_world_enter,
-                crate::ui_lfg::lfg_enter_world,
             )
                 .chain(),
         );
@@ -86,8 +84,6 @@ fn the_sends() -> Vec<String> {
         format!("SetActiveMover {ME:#x}"),
         "QueryTime".into(),
         "QueryNextMailTime".into(),
-        "Lfg(GetStatus)".into(),
-        "Lfg(PlayerLockInfo)".into(),
     ]
 }
 
@@ -405,16 +401,5 @@ fn the_client_schedules_the_sends_in_the_reference_order() {
         &mut app,
         crate::ui_mail::send_query_next_mail_time_on_enter,
         crate::ui_battlefield::request_status_on_world_enter
-    ));
-    assert!(runs_before(
-        &mut app,
-        crate::ui_battlefield::request_status_on_world_enter,
-        crate::ui_lfg::lfg_enter_world
-    ));
-    // The arena-team update's roster asks follow the dungeon finder's (`0x528267`, `0x52826c`).
-    assert!(runs_before(
-        &mut app,
-        crate::ui_lfg::lfg_enter_world,
-        crate::ui_arena_team::enter_world
     ));
 }

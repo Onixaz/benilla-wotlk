@@ -42,6 +42,68 @@ pub trait LiveState {
     /// out (`0x6e29b5`) and cleared ahead of the 0 (`0x6e2a65`), which `HasFullControl` refuses on.
     fn far_sight(&self) -> bool;
 
+    /// The game clock's hour and minute at the call (`0x608230` reads `0xd37f9c` and `0xd37f98`);
+    /// `None` before the first time set, whose fields the clock's constructor left at -1 (`0x76c190`).
+    fn game_time(&self) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// The whole game clock at the call, its date with it, which the calendar's date verbs read
+    /// (`0x5b8160` reads `0xd37fa0`, `0xd37fa8`, `0xd37fa4`); `None` before the first time set.
+    fn game_clock(&self) -> Option<super::WowTime> {
+        None
+    }
+
+    /// The facing of the object the active camera follows, else the camera's yaw (`0x60a490`,
+    /// `0x57c6a0`); `None` with no camera.
+    fn camera_target_facing(&self) -> Option<f32> {
+        None
+    }
+
+    /// The minimap's indoor flag, which its draw writes (`0x7f5ba0`) and the zoom reads (`0x7f3b40`).
+    fn minimap_inside(&self) -> bool {
+        false
+    }
+
+    /// The minimap's live zoom indices `[outdoor, indoor]` (`0xaf4e4c`, `0xaf4e50`, 3 in `.data`):
+    /// statics only `SetZoom` and the world entry write, which a UI load leaves alone; `None`
+    /// where the view holds none, the VM's own pair then standing in.
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        None
+    }
+
+    /// Store `index` as the indoor (`inside`) or outdoor live zoom index, as `SetZoom` does
+    /// (`0x7f3b09`).
+    fn set_minimap_zoom(&mut self, _inside: bool, _index: u8) {}
+
+    /// Whether the disc has a mask (`0xbeba30`), the draw's first test (`0x581e89`); the stock
+    /// mask is there from the game init.
+    fn minimap_has_mask(&self) -> bool {
+        true
+    }
+
+    /// The active player's world `(x, y)`, `None` without the player object (`0x57ed70`).
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        None
+    }
+
+    /// The ping's world `(x, y)`, the statics the ping seat writes and nothing clears (`0x57eb80`).
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    /// Store the ping's world point, as the ping seat does (`0x57eb80`).
+    fn set_minimap_ping_point(&mut self, _point: (f32, f32)) {}
+
+    /// Send `MSG_MINIMAP_PING` with a world point, as `PingLocation` does in a party or raid (`0x57ef25`).
+    fn minimap_ping_send(&mut self, _x: f32, _y: f32) {}
+
+    /// Load `path` as the minimap's mask, closing the old one (`0x583860`); false when it does not
+    /// load, the solid stand-in then masking nothing.
+    fn set_minimap_mask(&mut self, _path: &str) -> bool {
+        true
+    }
+
     /// Milliseconds left on the release timer (`0xbd0848`), `None` while its no-timer flag
     /// (`0xbd084c`) is set; a UI load zeroes both (`0x52a9f6`).
     fn release_time_left_ms(&self) -> Option<u32> {
@@ -1682,6 +1744,109 @@ pub trait LiveState {
         None
     }
 
+    /// The game's facts the calendar reads at each borrow.
+    fn calendar_facts(&self) -> Option<super::CalendarFacts> {
+        None
+    }
+
+    /// A player's cached name record as the calendar reads it, `None` while not cached.
+    fn calendar_name(&self, _guid: u64) -> Option<super::CalendarName> {
+        None
+    }
+
+    /// The active player's guild fields off its descriptor; `Some(None)` with no player object.
+    fn guild_player(&self) -> Option<Option<super::GuildPlayer>> {
+        None
+    }
+
+    /// The rank count the last roster gave (`[0xc22ab8]`).
+    fn guild_rank_count(&self) -> Option<u32> {
+        None
+    }
+
+    /// The rank table's record `rank` (`0xc21e60`), zeros past the ten.
+    fn guild_rank(&self, _rank: u32) -> Option<super::GuildRank> {
+        None
+    }
+
+    /// Write the rank table's record `rank` in place, as the bank-half setters do (`0x5cb470`).
+    fn set_guild_rank(&mut self, _rank: u32, _record: super::GuildRank) -> bool {
+        false
+    }
+
+    /// The roster's counts and the show-offline word (`0xc22ab0`, `0xc22ab4`, `0xc22abc`).
+    fn guild_counts(&self) -> Option<super::GuildCounts> {
+        None
+    }
+
+    /// The sorted roster's row `index`, 0-based; `Some(None)` past the count.
+    fn guild_member(&self, _index: u32) -> Option<Option<super::GuildMember>> {
+        None
+    }
+
+    /// The MOTD (`0xc22868`).
+    fn guild_motd(&self) -> Option<String> {
+        None
+    }
+
+    /// The info text (`0xc22090`).
+    fn guild_info_text(&self) -> Option<String> {
+        None
+    }
+
+    /// The selected member's row, 1-based, 0 for none or not listed (`0x5ca950`).
+    fn guild_selection(&self) -> Option<u32> {
+        None
+    }
+
+    /// Store row `index`'s guid as the selection, 0 past the count (`0x5caf40`).
+    fn select_guild_member(&mut self, _index: u32) -> bool {
+        false
+    }
+
+    /// Promote `column` on the sort chain and sort the roster (`0x5ca8b0`).
+    fn sort_guild_roster(&mut self, _column: u8) -> bool {
+        false
+    }
+
+    /// The show-offline word set (`0x5ca870`): whether it moved over a roster with members, which
+    /// re-sorts and owes a `GUILD_ROSTER_UPDATE`.
+    fn set_guild_show_offline(&mut self, _on: bool) -> Option<bool> {
+        None
+    }
+
+    /// Whether our guild's record is in the guild cache (`0x67d930`); a miss leaves the roster
+    /// callback (`0x5cc990`) and asks.
+    fn guild_record_wait(&mut self) -> Option<bool> {
+        None
+    }
+
+    /// Our guild's record's rank name `rank`, `""` with no record or past the ten.
+    fn guild_rank_name(&self, _rank: u32) -> Option<String> {
+        None
+    }
+
+    /// The event log's row count (`[0xc22acc]`).
+    fn guild_event_count(&self) -> Option<u32> {
+        None
+    }
+
+    /// The event log's row `index`, 0-based, its names peeked; `Some(None)` past the count.
+    fn guild_event(&self, _index: u32) -> Option<Option<super::GuildEventRow>> {
+        None
+    }
+
+    /// The dungeon finder's engine (`0x552850`-`0x55d440`), its names, reward icons and area
+    /// names read at the borrow.
+    fn lfg_engine(&mut self) -> Option<&mut super::LfgModel> {
+        None
+    }
+
+    /// The dungeon finder's engine as held, its facts not read again: where a borrow puts it back.
+    fn lfg_engine_slot(&mut self) -> Option<&mut super::LfgModel> {
+        None
+    }
+
     /// The tabard save latch (`0xc9eacc`).
     fn tabard_save_pending(&self) -> bool {
         false
@@ -2134,6 +2299,8 @@ pub(crate) fn arena_teams(slots: [super::ArenaTeamSlotView; 3]) -> TestView {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestView {
+    /// The minimap and clock answers, and what the minimap verbs wrote.
+    pub minimap: MinimapTestView,
     /// The combat log the verbs read and write.
     pub combat_log: super::CombatLogStore,
     /// The active player's guid.
@@ -2382,8 +2549,80 @@ impl TestView {
     }
 }
 
+/// The minimap and clock answers a VM test sets, and the minimap verbs' writes.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MinimapTestView {
+    pub game_time: Option<(i32, i32)>,
+    pub game_clock: Option<super::WowTime>,
+    pub camera_facing: Option<f32>,
+    pub inside: bool,
+    pub player_xy: Option<(f32, f32)>,
+    pub ping_point: (f32, f32),
+    /// The `MSG_MINIMAP_PING` points sent, in order.
+    pub pings_sent: Vec<(f32, f32)>,
+    /// The masks asked for, in order, and whether a load fails.
+    pub masks: Vec<String>,
+    pub mask_fails: bool,
+    /// The disc has no mask, as after `SetMaskTexture("")`.
+    pub no_mask: bool,
+    /// The live zoom indices the view holds, `None` for none.
+    pub zoom: Option<[u8; 2]>,
+}
+
 #[cfg(test)]
 impl LiveState for TestView {
+    fn game_time(&self) -> Option<(i32, i32)> {
+        self.minimap.game_time
+    }
+
+    fn game_clock(&self) -> Option<super::WowTime> {
+        self.minimap.game_clock
+    }
+
+    fn camera_target_facing(&self) -> Option<f32> {
+        self.minimap.camera_facing
+    }
+
+    fn minimap_inside(&self) -> bool {
+        self.minimap.inside
+    }
+
+    fn minimap_zoom(&self) -> Option<[u8; 2]> {
+        self.minimap.zoom
+    }
+
+    fn set_minimap_zoom(&mut self, inside: bool, index: u8) {
+        if let Some(z) = self.minimap.zoom.as_mut() {
+            z[usize::from(inside)] = index;
+        }
+    }
+
+    fn minimap_has_mask(&self) -> bool {
+        !self.minimap.no_mask
+    }
+
+    fn player_world_xy(&self) -> Option<(f32, f32)> {
+        self.minimap.player_xy
+    }
+
+    fn minimap_ping_send(&mut self, x: f32, y: f32) {
+        self.minimap.pings_sent.push((x, y));
+    }
+
+    fn minimap_ping_point(&self) -> (f32, f32) {
+        self.minimap.ping_point
+    }
+
+    fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
+        self.minimap.ping_point = point;
+    }
+
+    fn set_minimap_mask(&mut self, path: &str) -> bool {
+        self.minimap.masks.push(path.to_string());
+        !self.minimap.mask_fails
+    }
+
     fn channel_slots(&self) -> Vec<Option<super::ChannelSlotInfo>> {
         self.channel_slots.clone()
     }

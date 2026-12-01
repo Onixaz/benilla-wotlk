@@ -158,14 +158,13 @@ fn extract_one(
             let clip = effective_clip(model, scroll_sources, fh);
             let content = match frame.map(|f| &f.kind_state) {
                 Some(crate::widget::KindState::Minimap(m)) => QuadContent::Minimap {
-                    zoom: m.zoom,
-                    inside_zoom: m.inside_zoom,
                     // A cleared player texture draws nothing at any size.
                     player_texture: if m.player_texture.as_deref() == Some("") {
                         [0.0; 2]
                     } else {
                         m.player_texture_size.map(|v| v * scale)
                     },
+                    facing: m.facing,
                 },
                 // The layout scale the edge's UV spin reads is the frame's effective one.
                 Some(crate::widget::KindState::Cooldown(c)) => c

@@ -1,8 +1,11 @@
-//! The guild bindings: roster, ranks, notes, MOTD and the membership verbs. The app pushes a
-//! display-ready [`GuildState`] ([`UiScript::set_guild`]) that joins two caches: the roster (MOTD,
-//! info text, rank rights, members) and the guild query (the name and ten rank names). Each verb
-//! queues a [`GuildRequest`] the app drains ([`UiScript::take_guild_requests`]). 12340 registers
-//! the table at `0x5ca380` (registrar `0xad0840`).
+//! The guild bindings: roster, ranks, notes, MOTD, the event log and the membership verbs (12340's
+//! table at `0xad0840`, registered by `0x5ca380`). 12340 keeps the guild as engine state the verbs
+//! read at the call: the active player's descriptor (guild id and rank), the rank table
+//! (`0xc21e60`) and its count (`0xc22ab8`), the sorted roster (`0xc22ad8`), the MOTD and info text,
+//! the show-offline word (`0xc22abc`), the selected member's guid (`0xc22ac0`), the event log
+//! (`0xc211e0`), and the guild cache's record for the rank names. Here the app keeps them and the
+//! verbs read them through the lent view ([`super::LiveState`]); a verb that sends does it inside
+//! its call ([`super::ScriptCall::Guild`]). Where no view is lent, a test's fixture answers.
 //!
 //! Two index bases: a roster `rankIndex` is 0-based with 0 the guild master, while the
 //! `GuildControl*` family is 1-based, driven by the dropdown IDs (`FriendsFrame.lua:1760-1780`).
@@ -10,6 +13,7 @@
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi;
+use super::get_text::global_text;
 use super::Model;
 
 /// The seventeen rank rights in `GuildControlGetRankFlags`' return order, which is also
@@ -43,6 +47,9 @@ const BANK_TAB_RIGHT_BITS: [u32; 3] = [0x1, 0x2, 0x4];
 /// The bank tabs a rank record carries (`0x5cb285`'s loop of 6).
 pub const BANK_TABS: usize = 6;
 
+/// The rank table's records (`0xc21e60`, ten of 56 bytes).
+pub const RANK_SLOTS: usize = 10;
+
 /// One-based indices into [`RANK_RIGHT_BITS`], numbered as `GUILDCONTROL_OPTION<n>`.
 mod right {
     pub(super) const PROMOTE: usize = 5;
@@ -55,25 +62,50 @@ mod right {
     pub(super) const EDIT_OFFICER_NOTE: usize = 12;
     pub(super) const MODIFY_GUILD_INFO: usize = 13;
     pub(super) const WITHDRAW_REPAIR: usize = 15;
+    pub(super) const CREATE_GUILD_EVENT: usize = 17;
 }
 
 /// The fewest ranks: `GuildControlDelRank` sends only above it (`0x5cb3f0`).
-pub const MIN_RANKS: usize = 5;
+pub const MIN_RANKS: u32 = 5;
 /// The most ranks: `GuildControlAddRank` sends only below it (`0x5cb330`).
-pub const MAX_RANKS: usize = 10;
+pub const MAX_RANKS: u32 = 10;
 
 /// The rank indices `GuildControlSetRank` loads, 0-based; past them it clears the selection
 /// (`0x5ca090`, `rank > 16`).
 const CONTROL_RANKS: u32 = 17;
 
-/// `GetGuildRosterLastOnline`'s four units, decomposed by the app from the wire's one `f32` of
-/// days offline (`0x5cabb0`).
+/// `GetGuildRosterLastOnline`'s four units, decomposed from the roster's one `f32` of days offline
+/// (`0x5cabb0`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LastOnline {
     pub years: u32,
     pub months: u32,
     pub days: u32,
     pub hours: u32,
+}
+
+/// Days offline decomposed as `GetGuildRosterLastOnline` does (`0x5cabb0`): each step truncated,
+/// the remainder after months narrowed to f32. The stock frame shows only the largest non-zero
+/// unit, and all zeroes as under an hour (`FriendsFrame.lua:957-978`).
+pub fn last_online(days: f32) -> LastOnline {
+    if days.is_nan() || days <= 0.0 {
+        return LastOnline::default();
+    }
+    // f64 for the reference's x87 extended precision; it multiplies by f32 reciprocals.
+    const PER_YEAR: f32 = 1.0 / 365.0;
+    const PER_MONTH: f32 = 1.0 / 30.0;
+    let days = f64::from(days);
+    let years = (days * f64::from(PER_YEAR)) as u32;
+    let rem = days - f64::from(years) * 365.0;
+    let months = (rem * f64::from(PER_MONTH)) as u32;
+    let rem = (rem - f64::from(months) * 30.0) as f32;
+    let day = rem as u32;
+    LastOnline {
+        years,
+        months,
+        days: day,
+        hours: ((rem - day as f32) * 24.0) as u32,
+    }
 }
 
 /// A unit's guild as `GetGuildInfo(unit)` reports it. `PLAYER_GUILDID` and `PLAYER_GUILDRANK` are
@@ -89,170 +121,157 @@ pub struct UnitGuild {
     pub rank_index: u32,
 }
 
-/// One guild rank: its name from the guild query, its rights and bank half from the roster
-/// (12340's 56-byte record at `0xc21e60`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuildRankInfo {
-    /// Empty until the guild query names it.
-    pub name: String,
+/// The active player's guild fields, which every guild verb reads off the descriptor at the call
+/// (`PLAYER_GUILDID`, `PLAYER_GUILDRANK`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuildPlayer {
+    /// 0 guildless.
+    pub guild_id: u32,
+    /// 0-based, 0 the guild master.
+    pub rank: u32,
+}
+
+/// One rank record of the rank table (`0xc21e60`): rights, the daily gold and each bank tab's
+/// rights and daily withdrawals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuildRank {
     /// Tested with [`RANK_RIGHT_BITS`].
     pub rights: u32,
     /// The daily gold withdrawal: copper off the roster, and the gold amount
     /// `SetGuildBankWithdrawLimit` stores in place until the next roster (`0x5cb6f4`).
-    pub bank_money_per_day: u32,
+    pub money_per_day: u32,
     /// Per bank tab: its rights and its daily item withdrawals.
-    pub bank_tabs: Vec<(u32, u32)>,
+    pub tabs: [(u32, u32); BANK_TABS],
 }
 
-impl GuildRankInfo {
-    /// Bank tab `tab` (0-based), zeros past the record.
-    fn tab(&self, tab: usize) -> (u32, u32) {
-        self.bank_tabs.get(tab).copied().unwrap_or_default()
-    }
-
-    /// A mutable bank tab, growing the record to [`BANK_TABS`] first.
-    fn tab_mut(&mut self, tab: usize) -> &mut (u32, u32) {
-        if self.bank_tabs.len() < BANK_TABS {
-            self.bank_tabs.resize(BANK_TABS, (0, 0));
-        }
-        &mut self.bank_tabs[tab]
-    }
-}
-
-/// One roster row resolved for display: `GetGuildRosterInfo`'s eleven returns in order, then the
-/// last-online time.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuildMemberInfo {
-    /// On the wire in the roster itself, so it never waits on a name query.
+/// One roster row as `GetGuildRosterInfo` (`0x5cc9c0`) reads it, the DBC names resolved.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GuildMember {
+    /// Not a Lua return: what the selection stores (`0x5caf40`).
+    pub guid: u64,
     pub name: String,
-    /// The rank's name.
-    pub rank: String,
-    /// 0-based, 0 the guild master; the `GuildControl*` family is 1-based.
-    pub rank_index: u32,
+    /// 0-based, 0 the guild master.
+    pub rank: u32,
     pub level: u32,
-    /// The localized class name in the member's gender; empty, answered nil, without a
-    /// `ChrClasses` row.
-    pub class: String,
-    /// The zone name; empty, answered nil, without an `AreaTable` row.
-    pub zone: String,
-    /// The public note.
+    /// The class name in the member's gender (`0x7159e0`); `None` without a `ChrClasses` row.
+    pub class: Option<String>,
+    /// The zone's name; `None` without an `AreaTable` row.
+    pub zone: Option<String>,
     pub note: String,
-    /// Empty both when unset and when the server blanks it for a viewer without View Officer
-    /// Note; the frame gates on `CanViewOfficerNote` instead.
     pub officer_note: String,
     pub online: bool,
-    /// The tenth return: `""`, `CHAT_FLAG_AFK` or `CHAT_FLAG_DND`.
-    pub status: String,
-    /// The eleventh return, `ChrClasses`' file name (`"WARRIOR"`); empty, answered nil, without a
-    /// row.
-    pub class_file: String,
-    /// Meaningful only offline; the wire omits it for online members.
-    pub last_online: LastOnline,
+    /// The status byte: `0x2` AFK, `0x4` DND.
+    pub status: u8,
+    /// `ChrClasses`' file name (`"WARRIOR"`); `None` without a row.
+    pub class_file: Option<String>,
+    /// Days offline; 0 for an online member.
+    pub last_online: f32,
 }
 
-/// The guild snapshot the app pushes whole when it changes ([`UiScript::set_guild`]); the default
-/// is guildless.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuildState {
-    /// `IsInGuild`, from the player's own `PLAYER_GUILDID`, so true before any roster.
-    pub in_guild: bool,
-    /// Only `SMSG_GUILD_QUERY_RESPONSE` carries it, so it is empty until that query answers.
-    pub name: String,
-    pub rank_name: String,
-    /// The player's own rank, 0-based, 0 the guild master.
-    pub rank_index: u32,
-    /// `IsGuildLeader`: the player is the guild master.
-    pub is_leader: bool,
-    /// The player's own rank's rights, which every `Can*` predicate tests.
-    pub rights: u32,
-    pub motd: String,
-    /// The `GuildInfoFrame` body.
-    pub info_text: String,
-    /// The whole roster, sorted and never filtered: `GetGuildRosterInfo`,
-    /// `GetGuildRosterLastOnline` and `SetGuildRosterSelection` index it 1-based.
-    pub roster: Vec<GuildMemberInfo>,
-    /// `GetNumGuildMembers()`, the UI's loop bound, which respects [`Self::show_offline`]. The
-    /// index-taking bindings bound against the full count (`[0xc22ab0]`), so an index past this
-    /// still returns a real offline member.
-    pub num_members: usize,
-    /// Every rank, 0 the guild master; the length is `GuildControlGetNumRanks`.
-    pub ranks: Vec<GuildRankInfo>,
-    /// The selected row, 1-based into [`Self::roster`], 0 for none.
-    pub selection: u32,
-    /// Changes [`Self::num_members`] only, never [`Self::roster`].
+/// The roster's counts and the show-offline word, as `GetNumGuildMembers` (`0x5ca130`) reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuildCounts {
+    /// `[0xc22ab0]`.
+    pub members: u32,
+    /// `[0xc22ab4]`.
+    pub online: u32,
+    /// The show-offline word (`0xc22abc`), which the CVar's callback writes.
     pub show_offline: bool,
-    /// The tabard as emblem style and colour, border style and colour, and background; `-1` is
-    /// undesigned. `None` until the guild query answers.
-    pub tabard: Option<[i32; 5]>,
 }
 
-/// The rank-control popup's staging buffer, kept out of [`GuildState`] so a push mid-edit does not
-/// discard unsaved checkbox clicks: 12340's rank-control staging global (`0xad07a8`) and the
-/// `enabled` halves of the flag table.
+/// One event log row as `GetGuildEventInfo` (`0x5ccd90`) reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuildEventRow {
+    /// 1 invite, 2 join, 3 promote, 4 demote, 5 remove, 6 quit.
+    pub kind: u8,
+    /// The names off the name cache, peeked with no ask; `None` while not cached.
+    pub player1: Option<String>,
+    pub player2: Option<String>,
+    /// The rank a promote or demote reached, 0-based; 0 for the other kinds.
+    pub rank: u8,
+    /// Unix seconds when the event happened: arrival time less its age (`0x5ca6a0`).
+    pub time: u32,
+}
+
+/// The rank-control popup's staging buffer: 12340's control rank (`0xad07a8`) and the `enabled`
+/// halves of the flag table (`0xad07b8`), which only the verbs touch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuildRankEdit {
-    /// The 1-based rank `GuildControlSetRank` last loaded, 0 for none.
+    /// The 1-based rank `GuildControlSetRank` last loaded, 0 for none (12340's -1).
     pub rank: u32,
     /// The seventeen staged checkboxes in [`RANK_RIGHT_BITS`] order, one slot per flag, so the
     /// save leaves every other bit of the live rights alone.
     pub staged: [bool; 17],
 }
 
-/// One guild event log row, its names resolved for display.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuildEventView {
-    /// 1 invite, 2 join, 3 promote, 4 demote, 5 remove, 6 quit.
-    pub kind: u8,
-    /// `None` until the name cache answers.
-    pub player1: Option<String>,
-    pub player2: Option<String>,
-    /// The rank a promote or demote reached, 0-based; 0 for the other kinds.
-    pub rank: u8,
-    /// Unix seconds when the event happened: arrival time less its age (`0x5ca6a0`).
-    pub written_at: u32,
+/// A test's guild, read where no view is lent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GuildState {
+    /// The active player's guild fields; `None` with no player object.
+    pub player: Option<GuildPlayer>,
+    /// `[0xc22ab8]`.
+    pub rank_count: u32,
+    /// The rank table by rank id; zeros past it.
+    pub ranks: Vec<GuildRank>,
+    /// Our guild's record's rank names; `None` until cached.
+    pub rank_names: Option<Vec<String>>,
+    /// The record misses a verb left waiting on the roster callback (`0x5cc990`).
+    pub record_waits: u32,
+    /// The roster, in sorted order.
+    pub members: Vec<GuildMember>,
+    /// The show-offline word (`0xc22abc`).
+    pub show_offline: bool,
+    pub motd: String,
+    pub info_text: String,
+    /// The selected member's guid, 0 for none.
+    pub selected: u64,
+    /// The event log, as the last answer wrote it.
+    pub events: Vec<GuildEventRow>,
+    /// Our guild's tabard fields, as the tabard verbs read the record.
+    pub tabard: Option<[i32; 5]>,
 }
 
-/// Outbound guild intents, drained by the app ([`UiScript::take_guild_requests`]).
+/// The guild sends a verb makes inside its call, applied by the app ([`super::ScriptCall::Guild`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuildRequest {
-    /// `GuildRoster()` (`CMSG_GUILD_ROSTER`). The app throttles it to one per 10 s as the reference
-    /// does; the `GUILD_ROSTER_UPDATE` arg1 path clears the throttle first, so the FrameXML's own
-    /// request is never the one dropped.
+    /// `GuildRoster()` (`0x5cb810` -> `0x5ca9b0`): `CMSG_GUILD_ROSTER` unless the 10 s throttle
+    /// holds.
     Roster,
-    /// `GuildInfo()`, the `/ginfo` query (`CMSG_GUILD_INFO`), answered as a chat line.
+    /// `GuildInfo()` (`0x515c50`): `CMSG_GUILD_INFO`.
     Info,
-    /// `QueryGuildEventLog()` in a guild (`MSG_GUILD_EVENT_LOG_QUERY`).
-    QueryEventLog,
-    /// `GuildInvite(name)` (`CMSG_GUILD_INVITE`).
-    Invite(String),
-    /// `GuildUninvite(name)` (`CMSG_GUILD_REMOVE`).
-    Uninvite(String),
-    /// `GuildPromote(name)`.
-    Promote(String),
-    /// `GuildDemote(name)`.
-    Demote(String),
-    /// `GuildSetLeader(name)`.
-    SetLeader(String),
-    /// `AcceptGuild()`.
+    /// `AcceptGuild()` (`0x51abd0`).
     Accept,
-    /// `DeclineGuild()`.
+    /// `DeclineGuild()` (`0x51ac00`).
     Decline,
-    /// `GuildLeave()`.
+    /// `GuildLeave()` (`0x515b70`).
     Leave,
-    /// `GuildDisband()`.
+    /// `GuildDisband()` (`0x515be0`).
     Disband,
-    /// `GuildSetMOTD(text)`; an empty string clears it.
+    /// `GuildInvite(name)` (`0x522a20`).
+    Invite(String),
+    /// `GuildUninvite(name)` (`0x522af0`).
+    Uninvite(String),
+    /// `GuildPromote(name)` (`0x522bc0`).
+    Promote(String),
+    /// `GuildDemote(name)` (`0x522c90`).
+    Demote(String),
+    /// `GuildSetLeader(name)` (`0x522d60`).
+    SetLeader(String),
+    /// `GuildSetMOTD(text)` (`0x515a90`): the text scrubbed to 129 characters.
     SetMotd(String),
-    /// `SetGuildInfoText(text)`.
+    /// `SetGuildInfoText(text)` (`0x5cb820`): the text scrubbed to 501 characters.
     SetInfoText(String),
-    /// `GuildRosterSetPublicNote(index, note)`: a 1-based display row the app resolves to the name
-    /// the wire takes.
-    SetPublicNote { index: u32, note: String },
-    /// `GuildRosterSetOfficerNote(index, note)`.
-    SetOfficerNote { index: u32, note: String },
-    /// `GuildControlSaveRank(name)` as one `CMSG_GUILD_RANK` for the loaded rank (`0x5cb170`):
-    /// the rank 0-based, the folded rights, the scrubbed name, the withdraw limit times 10000 and
-    /// the six bank tabs' rights and withdrawals.
+    /// `GuildRosterSetPublicNote` / `GuildRosterSetOfficerNote` (`0x5cad00`, `0x5cae20`): the
+    /// 0-based roster row; a stored note unlike `raw` sends the member's name and `scrubbed`.
+    SetNote {
+        index: u32,
+        raw: String,
+        scrubbed: String,
+        officer: bool,
+    },
+    /// `GuildControlSaveRank(name)` as one `CMSG_GUILD_RANK` for the loaded rank (`0x5cb170`): the
+    /// rank 0-based, the folded rights, the scrubbed name, the withdraw limit times 10000 and the
+    /// six bank tabs' rights and withdrawals.
     SaveRank {
         rank_index: u32,
         rights: u32,
@@ -260,85 +279,255 @@ pub enum GuildRequest {
         money_per_day: u32,
         tabs: [(u32, u32); BANK_TABS],
     },
-    /// `GuildControlAddRank(name)`.
+    /// `GuildControlAddRank(name)` (`0x5cb330`), the name scrubbed.
     AddRank(String),
-    /// `GuildControlDelRank()`: no argument and an empty `0x233`; the server deletes the last rank.
+    /// `GuildControlDelRank()` (`0x5cb3f0`): an empty `CMSG_GUILD_DEL_RANK`.
     DelRank,
-    /// `SetGuildRosterSelection(index)`, mirrored so the next push agrees.
-    Select(u32),
-    /// `SetGuildRosterShowOffline(flag)`, mirrored so the next push agrees.
-    SetShowOffline(bool),
-    /// `SortGuildRoster(field)`: `"name"`, `"zone"`, `"level"`, `"class"`, `"rank"`, `"note"` or
-    /// `"online"`, the headers' `sortType`s. Sorting is client-side: the app re-orders its roster
-    /// and pushes it back.
-    Sort(String),
+    /// `QueryGuildEventLog()` (`0x5cc470`): `MSG_GUILD_EVENT_LOG_QUERY`.
+    QueryEventLog,
 }
 
 impl super::UiScript {
-    /// Push the guild snapshot, replacing it. The app fires `GUILD_ROSTER_UPDATE`,
-    /// `PLAYER_GUILD_UPDATE` and `GUILD_MOTD` on the edges.
+    /// A test's guild, read where no view is lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_guild(&mut self, state: GuildState) {
-        set_field!(self, guild, state);
+        self.model_mut().fixture_guild = state;
     }
 
-    /// Push the guild event log, oldest first, replacing it; the app fires
-    /// `GUILD_EVENT_LOG_UPDATE`.
-    pub fn set_guild_event_log(&mut self, rows: Vec<GuildEventView>) {
-        set_field!(self, guild_event_log, rows);
+    /// A test's guild as the verbs left it.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn guild_fixture(&self) -> GuildState {
+        self.model_ref().fixture_guild.clone()
     }
 
-    /// Drain the guild intents queued since the last call.
+    /// The guild sends queued with no view lent to apply them.
     pub fn take_guild_requests(&mut self) -> Vec<GuildRequest> {
-        drain_field!(self, guild_requests)
-    }
-
-    /// Queue an intent from a slash command (`/ginvite`, `/gquit`, `/gpromote`, ...). The
-    /// reference's slash commands are Lua calling the same bindings; benilla parses them in Rust.
-    pub fn queue_guild_request(&mut self, request: GuildRequest) {
-        self.model_mut().guild_requests.push(request);
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Guild(request) => Some(request.clone()),
+            _ => None,
+        })
     }
 }
 
-/// A roster row by 1-based index.
-fn member_at(roster: &[GuildMemberInfo], index: i32) -> Option<&GuildMemberInfo> {
-    usize::try_from(index)
-        .ok()
-        .and_then(|i| i.checked_sub(1))
-        .and_then(|i| roster.get(i))
+/// A guild verb's send, inside the call.
+fn request(lua: &Lua, request: GuildRequest) {
+    super::calls::make(lua, super::ScriptCall::Guild(request));
 }
 
-/// A string return, nil when empty: the bindings push nil for a missing DBC row.
-fn string_or_nil(lua: &Lua, s: &str) -> mlua::Result<Value> {
-    Ok(if s.is_empty() {
-        Value::Nil
-    } else {
-        Value::String(lua.create_string(s)?)
+/// Read through the lent view, else the fixture.
+fn read<R>(
+    lua: &Lua,
+    live: impl FnOnce(&dyn super::LiveState) -> Option<R>,
+    fixture: impl FnOnce(&GuildState) -> R,
+) -> R {
+    let model = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data");
+    read_in(&model, live, fixture)
+}
+
+/// [`read`] for a caller holding the model.
+fn read_in<R>(
+    model: &Model,
+    live: impl FnOnce(&dyn super::LiveState) -> Option<R>,
+    fixture: impl FnOnce(&GuildState) -> R,
+) -> R {
+    match super::read_live(live) {
+        Some(Some(r)) => r,
+        _ => fixture(&model.fixture_guild),
+    }
+}
+
+/// Write through the lent view, else the fixture.
+fn write<R>(
+    lua: &Lua,
+    live: impl FnOnce(&mut dyn super::LiveState) -> Option<R>,
+    fixture: impl FnOnce(&mut GuildState) -> R,
+) -> R {
+    if let Some(Some(r)) = super::write_live(live) {
+        return r;
+    }
+    fixture(&mut crate::script::model_mut_of(lua).fixture_guild)
+}
+
+/// The active player's guild fields; `None` with no player object.
+pub(super) fn player_in(model: &Model) -> Option<GuildPlayer> {
+    read_in(model, |l| l.guild_player(), |f| f.player)
+}
+
+/// The rank table's record `rank`. Deviation: zeros past the ten records, where 12340's reads run
+/// past its array.
+pub(super) fn rank_in(model: &Model, rank: u32) -> GuildRank {
+    read_in(
+        model,
+        |l| l.guild_rank(rank),
+        |f| f.ranks.get(rank as usize).copied().unwrap_or_default(),
+    )
+}
+
+/// The rank count the last roster gave (`[0xc22ab8]`).
+pub(super) fn rank_count_in(model: &Model) -> u32 {
+    read_in(model, |l| l.guild_rank_count(), |f| f.rank_count)
+}
+
+/// Whether our rank holds `bit`: a player in a guild whose rank record has it, as every `Can*`
+/// predicate tests (`0x5cbcf0`-`0x5cc360`, `0x5cbca0`).
+pub(super) fn has_right_in(model: &Model, bit: u32) -> bool {
+    player_in(model)
+        .filter(|p| p.guild_id != 0)
+        .is_some_and(|p| rank_in(model, p.rank).rights & bit != 0)
+}
+
+/// Our rank's bank tab `tab` (0-based): rights and daily withdrawals, 0s with no player or a tab
+/// past six (`0x5a41c0`, `0x5a41f0`, the rank off the descriptor).
+pub(super) fn own_tab_in(model: &Model, tab: u8) -> (u32, u32) {
+    match player_in(model) {
+        Some(p) if usize::from(tab) < BANK_TABS => rank_in(model, p.rank).tabs[usize::from(tab)],
+        _ => (0, 0),
+    }
+}
+
+/// Whether a roster row's name is `name`, case-insensitively, as `UnitIsInMyGuild`'s walk reads
+/// the sorted roster (`0x60c550`).
+pub(super) fn roster_has_name_in(model: &Model, name: &str) -> bool {
+    let count = read_in(
+        model,
+        |l| l.guild_counts().map(|c| c.members),
+        |f| f.members.len() as u32,
+    );
+    (0..count).any(|i| {
+        read_in(
+            model,
+            |l| l.guild_member(i),
+            |f| f.members.get(i as usize).cloned(),
+        )
+        .is_some_and(|m| m.name.eq_ignore_ascii_case(name))
     })
 }
 
-/// Whether the player's own rank holds right `index`, 1-based into [`RANK_RIGHT_BITS`].
-fn has_right(model: &Model, index: usize) -> bool {
-    model.guild.in_guild && model.guild.rights & RANK_RIGHT_BITS[index - 1] != 0
+fn model_ref(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
+    lua.app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data")
 }
 
-/// The rank record the control popup has loaded, `None` for none or past the guild's ranks.
-fn control_rank(model: &Model) -> Option<&GuildRankInfo> {
-    (model.guild_control.rank as usize)
-        .checked_sub(1)
-        .and_then(|i| model.guild.ranks.get(i))
+fn player(lua: &Lua) -> Option<GuildPlayer> {
+    player_in(&model_ref(lua))
 }
 
-/// The mutable rank record the control popup has loaded.
-fn control_rank_mut(model: &mut Model) -> Option<&mut GuildRankInfo> {
-    let rank = model.guild_control.rank as usize;
-    rank.checked_sub(1)
-        .and_then(move |i| model.guild.ranks.get_mut(i))
+fn rank(lua: &Lua, rank: u32) -> GuildRank {
+    rank_in(&model_ref(lua), rank)
+}
+
+fn rank_count(lua: &Lua) -> u32 {
+    rank_count_in(&model_ref(lua))
+}
+
+fn has_right(lua: &Lua, index: usize) -> bool {
+    has_right_in(&model_ref(lua), RANK_RIGHT_BITS[index - 1])
+}
+
+fn counts(lua: &Lua) -> GuildCounts {
+    read(
+        lua,
+        |l| l.guild_counts(),
+        |f| GuildCounts {
+            members: f.members.len() as u32,
+            online: f.members.iter().filter(|m| m.online).count() as u32,
+            show_offline: f.show_offline,
+        },
+    )
+}
+
+/// The roster row at 0-based `index`; `None` past the count.
+fn member(lua: &Lua, index: u32) -> Option<GuildMember> {
+    read(
+        lua,
+        |l| l.guild_member(index),
+        |f| f.members.get(index as usize).cloned(),
+    )
+}
+
+/// Our guild's record in the guild cache (`0x67d930` with the roster callback `0x5cc990`): whether
+/// it is held. A miss leaves the callback, which fires a bare `GUILD_ROSTER_UPDATE` when the record
+/// lands; guild 0 has no record and registers nothing.
+fn record_wait(lua: &Lua) -> bool {
+    write(
+        lua,
+        |l| l.guild_record_wait(),
+        |f| {
+            if f.player.is_none_or(|p| p.guild_id == 0) {
+                return false;
+            }
+            if f.rank_names.is_none() {
+                f.record_waits += 1;
+            }
+            f.rank_names.is_some()
+        },
+    )
+}
+
+/// The held record's rank name. Deviation: `""` past the ten names, where 12340 reads past them.
+fn rank_name(lua: &Lua, rank: u32) -> String {
+    read(
+        lua,
+        |l| l.guild_rank_name(rank),
+        |f| {
+            f.rank_names
+                .as_ref()
+                .and_then(|n| n.get(rank as usize).cloned())
+                .unwrap_or_default()
+        },
+    )
+}
+
+/// The control rank's record, 12340's `[0xad07a8]` index. Deviation: zeros with none loaded, where
+/// 12340 reads the record before the table (`-1`).
+fn control_rank(lua: &Lua) -> Option<(u32, GuildRank)> {
+    let control = model_ref(lua).guild_control.rank;
+    let index = control.checked_sub(1)?;
+    Some((index, rank(lua, index)))
+}
+
+/// Write the control rank's record in place, as the bank-half setters do; nothing with none loaded.
+fn edit_control_rank(lua: &Lua, edit: impl FnOnce(&mut GuildRank)) {
+    let Some((index, mut record)) = control_rank(lua) else {
+        return;
+    };
+    edit(&mut record);
+    write(
+        lua,
+        |l| l.set_guild_rank(index, record).then_some(()),
+        |f| {
+            let i = index as usize;
+            if f.ranks.len() <= i {
+                f.ranks.resize(i + 1, GuildRank::default());
+            }
+            f.ranks[i] = record;
+        },
+    );
+}
+
+/// `(uint32)lua_tonumber(L, 1) - 1`: the 0-based row of a 1-based Lua index; 0 and a negative wrap
+/// past every list.
+fn row(n: i32) -> u32 {
+    (n as u32).wrapping_sub(1)
+}
+
+/// A string return, nil when absent: the bindings push nil for a missing DBC row.
+fn opt_string(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
+    s.map_or(Ok(Value::Nil), |s| lua.create_string(s).map(Value::String))
+}
+
+/// The string scrub (`0x7e1830`): pipes stripped, the buffer's bytes and `max_chars - 1`
+/// characters kept, cut at a line break when asked.
+fn scrub(text: &str, max_chars: usize, size: usize, cut_lines: bool) -> String {
+    super::calendar::scrub(text, max_chars, size, cut_lines)
 }
 
 /// A rank name as the save and add verbs send it: scrubbed into a 16-byte buffer, which strips
 /// pipes, cuts at a line break and keeps fifteen characters (`0x7e1830`).
 fn scrubbed_rank_name(name: &str) -> String {
-    super::calendar::scrub(name, 16, 64, true)
+    scrub(name, 16, 64, true)
 }
 
 /// The newline truncation (`0x7e1640`): a CR, an LF, or a `\n` or `|n` escape ends the text.
@@ -357,6 +546,33 @@ pub fn new_line_cut(bytes: &[u8]) -> usize {
         .unwrap_or(bytes.len())
 }
 
+/// The `guildShowOffline` CVar's callback (`0x512730` -> `0x5ca870`), run inside whichever call
+/// sets it: a moved show-offline word re-sorts a roster with members and fires a bare
+/// `GUILD_ROSTER_UPDATE` in the call (`0x5ca89a`, `0x5ca8a6`).
+pub(super) fn show_offline_callback(lua: &Lua, on: bool) {
+    let fire = write(
+        lua,
+        |l| l.set_guild_show_offline(on),
+        |f| {
+            let moved = f.show_offline != on;
+            f.show_offline = on;
+            moved && !f.members.is_empty()
+        },
+    );
+    if fire {
+        super::tick::fire_event_into(lua, "GUILD_ROSTER_UPDATE", Vec::new());
+    }
+}
+
+/// The empty roster row (`0x5ccc21`): `nil, nil, 0, 0, nil, nil, nil, nil, nil, "", nil`.
+fn empty_row(lua: &Lua) -> mlua::Result<MultiValue> {
+    let mut out = vec![Value::Nil; 11];
+    out[2] = Value::Integer(0);
+    out[3] = Value::Integer(0);
+    out[9] = Value::String(lua.create_string("")?);
+    Ok(MultiValue::from_vec(out))
+}
+
 /// Register the guild globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -367,10 +583,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CanGuildBankRepair",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(binding_abi::flag(has_right(&model, right::WITHDRAW_REPAIR)))
+            Ok(binding_abi::flag(has_right(lua, right::WITHDRAW_REPAIR)))
         })?,
     )?;
     // GetGuildBankMoney() (`0x5a4440`) and GetGuildBankWithdrawMoney() (`0x5a44a0`): the two stored
@@ -388,25 +601,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // IsInGuild() reads the player's own `PLAYER_GUILDID`, so it answers before any roster.
+    // IsInGuild() (`0x60db20`): our descriptor's guild id, so it answers before any roster.
     g.set(
         "IsInGuild",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(binding_abi::flag(model.guild.in_guild))
+            Ok(binding_abi::flag(
+                player(lua).is_some_and(|p| p.guild_id != 0),
+            ))
         })?,
     )?;
 
-    // IsGuildLeader() takes no argument: whether the player is the guild master.
+    // IsGuildLeader() (`0x60db80`): in a guild at rank 0.
     g.set(
         "IsGuildLeader",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(binding_abi::flag(model.guild.is_leader))
+            Ok(binding_abi::flag(
+                player(lua).is_some_and(|p| p.guild_id != 0 && p.rank == 0),
+            ))
         })?,
     )?;
 
@@ -417,9 +628,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGuildInfo",
         lua.create_function(|lua, unit: Option<String>| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
+            let model = model_ref(lua);
             let Some(state) = unit.as_deref().and_then(|u| model.unit(u)) else {
                 return Ok((Value::Nil, Value::Nil, Value::Integer(0)));
             };
@@ -435,70 +644,68 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // ── The roster ───────────────────────────────────────────────────────────────────────────
-    // GetNumGuildMembers([all]) (`0x5ca130`): the online count unless show-offline or `all`
-    // (argument 1 as a boolean, default 0) asks for every member.
+    // GetNumGuildMembers([all]) (`0x5ca130`): every member with the show-offline word or `all`
+    // (argument 1 as a boolean, default 0), else the online count.
     g.set(
         "GetNumGuildMembers",
         lua.create_function(|lua, args: MultiValue| {
             let all = binding_abi::bool_or_default(args.front(), false);
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(if all {
-                model.guild.roster.len()
+            let c = counts(lua);
+            Ok(i64::from(if c.show_offline || all {
+                c.members
             } else {
-                model.guild.num_members
-            } as i64)
+                c.online
+            }))
         })?,
     )?;
 
     // GetGuildRosterInfo(index) → name, rank, rankIndex, level, class, zone, note, officernote,
-    // online, status, classFileName (`0x5cc9c0`): eleven returns. Out of range answers
-    // `nil, nil, 0, 0, nil, nil, nil, nil, nil, "", nil` (`0x5ccc22`).
+    // online, status, classFileName (`0x5cc9c0`). With no player, no guild record (the miss leaves
+    // the roster callback, `0x5cca2e`) or an index past the count, the empty row (`0x5ccc21`).
     g.set(
         "GetGuildRosterInfo",
         lua.create_function(|lua, index: Value| {
             let index = binding_abi::number_arg(lua, index, "Usage: GetGuildRosterInfo(index)")?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let Some(m) = member_at(&model.guild.roster, index) else {
-                let mut out = vec![Value::Nil; 11];
-                out[2] = Value::Integer(0);
-                out[3] = Value::Integer(0);
-                out[9] = Value::String(lua.create_string("")?);
-                return Ok(MultiValue::from_vec(out));
+            if player(lua).is_none() || !record_wait(lua) {
+                return empty_row(lua);
+            }
+            let Some(m) = member(lua, row(index)) else {
+                return empty_row(lua);
+            };
+            let status = if m.status & 0x4 != 0 {
+                global_text(lua, "CHAT_FLAG_DND")
+            } else if m.status & 0x2 != 0 {
+                global_text(lua, "CHAT_FLAG_AFK")
+            } else {
+                String::new()
             };
             Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(&m.name)?),
-                Value::String(lua.create_string(&m.rank)?),
-                Value::Integer(i64::from(m.rank_index)),
+                Value::String(lua.create_string(rank_name(lua, m.rank))?),
+                Value::Integer(i64::from(m.rank)),
                 Value::Integer(i64::from(m.level)),
-                string_or_nil(lua, &m.class)?,
-                string_or_nil(lua, &m.zone)?,
+                opt_string(lua, m.class.as_deref())?,
+                opt_string(lua, m.zone.as_deref())?,
                 Value::String(lua.create_string(&m.note)?),
                 Value::String(lua.create_string(&m.officer_note)?),
                 binding_abi::flag(m.online),
-                Value::String(lua.create_string(&m.status)?),
-                string_or_nil(lua, &m.class_file)?,
+                Value::String(lua.create_string(status)?),
+                opt_string(lua, m.class_file.as_deref())?,
             ]))
         })?,
     )?;
 
     // GetGuildRosterLastOnline(index) → years, months, days, hours (`0x5cabb0`): four nils for an
-    // online member or an index out of range.
+    // online member or an index past the count.
     g.set(
         "GetGuildRosterLastOnline",
         lua.create_function(|lua, index: Value| {
             let index =
                 binding_abi::number_arg(lua, index, "Usage: GetGuildRosterLastOnline(index)")?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let Some(m) = member_at(&model.guild.roster, index).filter(|m| !m.online) else {
+            let Some(m) = member(lua, row(index)).filter(|m| !m.online) else {
                 return Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil));
             };
-            let last = m.last_online;
+            let last = last_online(m.last_online);
             Ok((
                 Value::Integer(i64::from(last.years)),
                 Value::Integer(i64::from(last.months)),
@@ -508,84 +715,106 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetGuildRosterMOTD() / GetGuildInfoText(): the two free-text blocks the roster carries.
+    // GetGuildRosterMOTD() (`0x5ca190`) / GetGuildInfoText() (`0x5ca330`): the stored texts.
     g.set(
         "GetGuildRosterMOTD",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            lua.create_string(&model.guild.motd)
+            let motd = read(lua, |l| l.guild_motd(), |f| f.motd.clone());
+            lua.create_string(motd)
         })?,
     )?;
     g.set(
         "GetGuildInfoText",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            lua.create_string(&model.guild.info_text)
+            let text = read(lua, |l| l.guild_info_text(), |f| f.info_text.clone());
+            lua.create_string(text)
         })?,
     )?;
 
-    // GetGuildRosterSelection() (`0x5cafd0`) / SetGuildRosterSelection(index) (`0x5caf40`):
-    // 1-based, 0 for none; an index past the roster clears it. The setter writes the snapshot and
-    // queues the intent: the same Lua pass reads it back, and the app's state must follow.
+    // GetGuildRosterSelection() (`0x5cafd0`): the stored guid's row, 1-based, 0 for none or a
+    // member no longer listed (`0x5ca950`).
     g.set(
         "GetGuildRosterSelection",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(i64::from(model.guild.selection))
+            let index = read(
+                lua,
+                |l| l.guild_selection(),
+                |f| {
+                    f.members
+                        .iter()
+                        .position(|m| f.selected != 0 && m.guid == f.selected)
+                        .map_or(0, |i| i as u32 + 1)
+                },
+            );
+            Ok(i64::from(index))
         })?,
     )?;
+    // SetGuildRosterSelection(index) (`0x5caf40`): the row's guid, 0 past the count; no event.
     g.set(
         "SetGuildRosterSelection",
         lua.create_function(|lua, index: Value| {
             let index =
                 binding_abi::number_arg(lua, index, "Usage: SetGuildRosterSelection(index)")?;
-            let mut model = crate::script::model_mut_of(lua);
-            let len = model.guild.roster.len();
-            let index = u32::try_from(index)
-                .ok()
-                .filter(|i| (1..=len as u32).contains(i))
-                .unwrap_or(0);
-            model.guild.selection = index;
-            model.guild_requests.push(GuildRequest::Select(index));
+            let index = row(index);
+            write(
+                lua,
+                |l| l.select_guild_member(index).then_some(()),
+                |f| f.selected = f.members.get(index as usize).map_or(0, |m| m.guid),
+            );
             Ok(())
         })?,
     )?;
 
-    // GetGuildRosterShowOffline() (`0x5ca1e0`) / SetGuildRosterShowOffline(flag) (`0x5ca1b0`,
-    // argument 1 as a boolean, default 1): written in place and mirrored, as the selection is.
+    // GetGuildRosterShowOffline() (`0x5ca1e0`): the `guildShowOffline` CVar's integer, not the
+    // word the count reads.
     g.set(
         "GetGuildRosterShowOffline",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(binding_abi::flag(model.guild.show_offline))
+            let on = model_ref(lua)
+                .cvars
+                .get("guildshowoffline")
+                .is_some_and(|s| super::cvars::sstr_to_int(&s.value) != 0);
+            Ok(binding_abi::flag(on))
         })?,
     )?;
+    // SetGuildRosterShowOffline([flag]) (`0x5ca1b0`): the CVar set to argument 1 as a boolean,
+    // default 1, with its callback ([`show_offline_callback`]).
     g.set(
         "SetGuildRosterShowOffline",
         lua.create_function(|lua, args: MultiValue| {
             let on = binding_abi::bool_or_default(args.front(), true);
-            let mut model = crate::script::model_mut_of(lua);
-            model.guild.show_offline = on;
-            model.guild_requests.push(GuildRequest::SetShowOffline(on));
+            let value = if on { "1" } else { "0" };
+            super::cvars::set_callback(lua, "guildShowOffline", value);
+            super::cvars::write_cvar(
+                &mut crate::script::model_mut_of(lua),
+                "guildShowOffline",
+                value.to_string(),
+            );
             Ok(())
         })?,
     )?;
 
-    // SortGuildRoster(field) (`0x5cb000`): the app re-orders and fires `GUILD_ROSTER_UPDATE` on
-    // the drain, without asking the server.
+    // SortGuildRoster(type) (`0x5cb000` -> `0x5ca8b0`): the column promoted on the chain, the
+    // roster sorted, then a bare `GUILD_ROSTER_UPDATE` in the call, members or not (`0x5ca937`).
+    // Case-insensitive; anything else sorts by name.
     g.set(
         "SortGuildRoster",
-        lua.create_function(|lua, field: String| {
-            let mut model = crate::script::model_mut_of(lua);
-            model.guild_requests.push(GuildRequest::Sort(field));
+        lua.create_function(|lua, field: Value| {
+            let field = binding_abi::string_arg(lua, field, "Usage: SortGuildRoster(\"type\")")?;
+            let column = [
+                ("level", 1),
+                ("class", 4),
+                ("group", 5),
+                ("rank", 0),
+                ("zone", 3),
+                ("online", 6),
+                ("note", 7),
+            ]
+            .into_iter()
+            .find(|(name, _)| field.eq_ignore_ascii_case(name))
+            .map_or(2, |(_, column)| column);
+            write(lua, |l| l.sort_guild_roster(column).then_some(()), |_| ());
+            super::tick::fire_event_into(lua, "GUILD_ROSTER_UPDATE", Vec::new());
             Ok(())
         })?,
     )?;
@@ -593,20 +822,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // CloseGuildRoster() (`0x8e5250`): a no-op that sends nothing.
     g.set("CloseGuildRoster", lua.create_function(|_, ()| Ok(()))?)?;
 
-    // The argument-less verbs; the app throttles `GuildRoster()` (`GuildRequest::Roster`).
-    for (global, request) in [
-        ("GuildRoster", GuildRequest::Roster),
-        ("GuildInfo", GuildRequest::Info),
-        ("AcceptGuild", GuildRequest::Accept),
-        ("DeclineGuild", GuildRequest::Decline),
-        ("GuildLeave", GuildRequest::Leave),
-        ("GuildDisband", GuildRequest::Disband),
+    // GuildRoster() (`0x5cb810`), GuildInfo() (`0x515c50`), GuildLeave() (`0x515b70`) and
+    // GuildDisband() (`0x515be0`) send with no gate; AcceptGuild() (`0x51abd0`) and DeclineGuild()
+    // (`0x51ac00`) only with a player object.
+    for (global, req, gated) in [
+        ("GuildRoster", GuildRequest::Roster, false),
+        ("GuildInfo", GuildRequest::Info, false),
+        ("AcceptGuild", GuildRequest::Accept, true),
+        ("DeclineGuild", GuildRequest::Decline, true),
+        ("GuildLeave", GuildRequest::Leave, false),
+        ("GuildDisband", GuildRequest::Disband, false),
     ] {
         g.set(
             global,
             lua.create_function(move |lua, ()| {
-                let mut model = crate::script::model_mut_of(lua);
-                model.guild_requests.push(request.clone());
+                if !gated || player(lua).is_some() {
+                    request(lua, req.clone());
+                }
                 Ok(())
             })?,
         )?;
@@ -633,63 +865,80 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if name.as_bytes().len() > 48 {
                     return Err(mlua::Error::RuntimeError("Name too long".into()));
                 }
-                let name = name.to_string_lossy();
-                crate::script::model_mut_of(lua)
-                    .guild_requests
-                    .push(make(name));
+                request(lua, make(name.to_string_lossy()));
                 Ok(())
             })?,
         )?;
     }
 
-    // GuildSetMOTD(text) / SetGuildInfoText(text) (`0x5cb820`): an empty string is sent, and
-    // clears the text.
-    for (global, make) in [
-        ("GuildSetMOTD", GuildRequest::SetMotd as fn(String) -> _),
-        (
-            "SetGuildInfoText",
-            GuildRequest::SetInfoText as fn(String) -> _,
-        ),
-    ] {
-        g.set(
-            global,
-            lua.create_function(move |lua, text: String| {
-                let mut model = crate::script::model_mut_of(lua);
-                model.guild_requests.push(make(text));
-                Ok(())
-            })?,
-        )?;
-    }
+    // GuildSetMOTD(text) (`0x515a90`): scrubbed to 129 characters with the line cut, then sent;
+    // nothing is stored until `GE_MOTD` or a roster.
+    g.set(
+        "GuildSetMOTD",
+        lua.create_function(|lua, text: Value| {
+            let text = binding_abi::string_arg(lua, text, "Usage: GuildSetMOTD(\"message\")")?;
+            let scrubbed = if text.is_empty() {
+                text
+            } else {
+                scrub(&text, 129, 516, true)
+            };
+            request(lua, GuildRequest::SetMotd(scrubbed));
+            Ok(())
+        })?,
+    )?;
+    // SetGuildInfoText(text) (`0x5cb820`): scrubbed to 501 characters, then sent; nothing stored.
+    g.set(
+        "SetGuildInfoText",
+        lua.create_function(|lua, text: Value| {
+            let text = binding_abi::string_arg(lua, text, "Usage: SetGuildInfoText(text)")?;
+            let scrubbed = if text.is_empty() {
+                text
+            } else {
+                scrub(&text, 501, 2004, false)
+            };
+            request(lua, GuildRequest::SetInfoText(scrubbed));
+            Ok(())
+        })?,
+    )?;
 
-    // GuildRosterSetPublicNote(index, note) (`0x5cad00`) / GuildRosterSetOfficerNote (`0x5cae20`)
-    // take a roster row, which the app resolves to the name the wire carries.
-    for (global, make) in [
+    // GuildRosterSetPublicNote(index, note) (`0x5cad00`) / GuildRosterSetOfficerNote (`0x5cae20`):
+    // the note scrubbed to 32 characters; the app compares the stored note with the raw one and
+    // sends the member's name and the scrubbed note on a difference, storing nothing.
+    for (global, officer, usage) in [
         (
             "GuildRosterSetPublicNote",
-            (|index, note| GuildRequest::SetPublicNote { index, note }) as fn(u32, String) -> _,
+            false,
+            "Usage: GuildRosterSetPublicNote(index, note)",
         ),
         (
             "GuildRosterSetOfficerNote",
-            (|index, note| GuildRequest::SetOfficerNote { index, note }) as fn(u32, String) -> _,
+            true,
+            "Usage: GuildRosterSetOfficerNote(index, note)",
         ),
     ] {
         g.set(
             global,
-            lua.create_function(move |lua, (index, note): (i64, String)| {
-                let Ok(index) = u32::try_from(index) else {
-                    return Ok(());
-                };
-                if index >= 1 {
-                    let mut model = crate::script::model_mut_of(lua);
-                    model.guild_requests.push(make(index, note));
-                }
+            lua.create_function(move |lua, args: MultiValue| {
+                let mut args = args.into_iter();
+                let index = binding_abi::number_arg(lua, args.next().unwrap_or(Value::Nil), usage)?;
+                let note = binding_abi::string_arg(lua, args.next().unwrap_or(Value::Nil), usage)?;
+                let scrubbed = scrub(&note, 32, 128, true);
+                request(
+                    lua,
+                    GuildRequest::SetNote {
+                        index: row(index),
+                        raw: note,
+                        scrubbed,
+                        officer,
+                    },
+                );
                 Ok(())
             })?,
         )?;
     }
 
     // ── The permission predicates ────────────────────────────────────────────────────────────
-    // Nine predicates, each one bit of the player's own rank's rights (`0x5cbcf0`-`0x5cc170`).
+    // Ten predicates, each one bit of our rank's rights in a guild (`0x5cbcf0`-`0x5cc360`).
     for (global, index) in [
         ("CanGuildPromote", right::PROMOTE),
         ("CanGuildDemote", right::DEMOTE),
@@ -700,60 +949,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ("CanViewOfficerNote", right::VIEW_OFFICER_NOTE),
         ("CanEditOfficerNote", right::EDIT_OFFICER_NOTE),
         ("CanEditGuildInfo", right::MODIFY_GUILD_INFO),
+        ("CanEditGuildEvent", right::CREATE_GUILD_EVENT),
     ] {
         g.set(
             global,
-            lua.create_function(move |lua, ()| {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data");
-                Ok(binding_abi::flag(has_right(&model, index)))
-            })?,
+            lua.create_function(move |lua, ()| Ok(binding_abi::flag(has_right(lua, index))))?,
         )?;
     }
 
-    // CanEditGuildEvent() (`0x5cc360`): the rank's calendar right, bit 20; 1 or nil.
-    g.set(
-        "CanEditGuildEvent",
-        lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(binding_abi::flag(
-                model.guild.in_guild
-                    && model.guild.rights & super::calendar::RIGHT_EDIT_GUILD_EVENT != 0,
-            ))
-        })?,
-    )?;
-
     // ── The rank-control popup ───────────────────────────────────────────────────────────────
-    // GuildControlGetNumRanks() (`0x5ca220`): the guild's rank count.
+    // GuildControlGetNumRanks() (`0x5ca220`): the roster's rank count.
     g.set(
         "GuildControlGetNumRanks",
-        lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(model.guild.ranks.len() as i64)
-        })?,
+        lua.create_function(|lua, ()| Ok(i64::from(rank_count(lua))))?,
     )?;
 
-    // GuildControlGetRankName(index) (`0x5ccc90`): 1-based, the dropdown's ID; `""` past the
-    // guild's ranks, and cut at a line break.
+    // GuildControlGetRankName(index) (`0x5ccc90`): with a player and a rank under the count, the
+    // guild record's name (a miss leaves the roster callback, `0x5ccd35`), cut at a line break;
+    // else `""`.
     g.set(
         "GuildControlGetRankName",
         lua.create_function(|lua, index: Value| {
             let index =
                 binding_abi::number_arg(lua, index, "Usage: GuildControlGetRankName(index)")?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let name = usize::try_from(index)
-                .ok()
-                .and_then(|i| i.checked_sub(1))
-                .and_then(|i| model.guild.ranks.get(i))
-                .map(|r| truncate_new_lines(&r.name))
-                .unwrap_or_default();
+            let index = row(index);
+            let name = if player(lua).is_some() && index < rank_count(lua) && record_wait(lua) {
+                truncate_new_lines(&rank_name(lua, index)).to_string()
+            } else {
+                String::new()
+            };
             lua.create_string(name)
         })?,
     )?;
@@ -764,38 +988,33 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GuildControlSetRank",
         lua.create_function(|lua, index: Value| {
             let index = binding_abi::number_arg(lua, index, "Usage: GuildControlSetRank(rank)")?;
-            let mut model = crate::script::model_mut_of(lua);
-            let rank = u32::try_from(index)
+            let loaded = u32::try_from(index)
                 .ok()
                 .filter(|i| (1..=CONTROL_RANKS).contains(i))
                 .unwrap_or(0);
-            model.guild_control.rank = rank;
-            let rights = control_rank(&model).map(|r| r.rights).unwrap_or(0);
+            let rights = loaded.checked_sub(1).map_or(0, |i| rank(lua, i).rights);
             let mut staged = [false; 17];
             for (slot, bit) in staged.iter_mut().zip(RANK_RIGHT_BITS) {
                 *slot = rights & bit != 0;
             }
+            let mut model = crate::script::model_mut_of(lua);
+            model.guild_control.rank = loaded;
             model.guild_control.staged = staged;
             Ok(())
         })?,
     )?;
 
     // GuildControlGetRankFlags() (`0x5cc3e0`): seventeen returns in `RANK_RIGHT_BITS` order, from
-    // the loaded rank's live rights, never the staging buffer, all nil outside a guild.
+    // the loaded rank's live rights, never the staging buffer, each nil outside a guild.
     g.set(
         "GuildControlGetRankFlags",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let rights = control_rank(&model)
-                .filter(|_| model.guild.in_guild)
-                .map(|r| r.rights)
-                .unwrap_or(0);
+            let rights = control_rank(lua).map_or(0, |(_, r)| r.rights);
+            let in_guild = player(lua).is_some_and(|p| p.guild_id != 0);
             Ok(MultiValue::from_vec(
                 RANK_RIGHT_BITS
                     .iter()
-                    .map(|bit| binding_abi::flag(rights & bit != 0))
+                    .map(|bit| binding_abi::flag(in_guild && rights & bit != 0))
                     .collect(),
             ))
         })?,
@@ -813,23 +1032,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 "Usage: GuildControlSetRankFlag(index, enabled)",
             )?;
             let enabled = binding_abi::bool_or_default(args.next().as_ref(), false);
-            let Some(slot) = usize::try_from(index)
-                .ok()
-                .and_then(|i| i.checked_sub(1))
-                .filter(|i| *i < RANK_RIGHT_BITS.len())
-            else {
-                return Ok(());
-            };
-            let mut model = crate::script::model_mut_of(lua);
-            model.guild_control.staged[slot] = enabled;
+            let slot = row(index) as usize;
+            if slot < RANK_RIGHT_BITS.len() {
+                crate::script::model_mut_of(lua).guild_control.staged[slot] = enabled;
+            }
             Ok(())
         })?,
     )?;
 
-    // GuildControlSaveRank(name) (`0x5cb170`): an empty name is a silent no-op; otherwise the
-    // scrubbed name, the staged flags folded over the live rights (`or mask` / `and ~mask`), the
-    // withdraw limit times 10000 and the six bank tabs, as one `CMSG_GUILD_RANK` for the loaded
-    // rank, if it is one of the guild's.
+    // GuildControlSaveRank(name) (`0x5cb170`): an empty name is a silent no-op, and so is a loaded
+    // rank at or past the roster's rank count; otherwise the scrubbed name, the staged flags folded
+    // over the live rights (`or mask` / `and ~mask`), the withdraw limit times 10000 and the six
+    // bank tabs, as one `CMSG_GUILD_RANK`.
     g.set(
         "GuildControlSaveRank",
         lua.create_function(|lua, name: Value| {
@@ -837,28 +1051,31 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if name.is_empty() {
                 return Ok(());
             }
-            let mut model = crate::script::model_mut_of(lua);
-            let edit = model.guild_control.clone();
-            let Some(rank) = control_rank(&model) else {
+            let Some((rank_index, record)) = control_rank(lua) else {
                 return Ok(());
             };
-            let mut rights = rank.rights;
-            for (staged, bit) in edit.staged.iter().zip(RANK_RIGHT_BITS) {
-                if *staged {
+            if rank_index >= rank_count(lua) {
+                return Ok(());
+            }
+            let staged = model_ref(lua).guild_control.staged;
+            let mut rights = record.rights;
+            for (on, bit) in staged.iter().zip(RANK_RIGHT_BITS) {
+                if *on {
                     rights |= bit;
                 } else {
                     rights &= !bit;
                 }
             }
-            let money_per_day = rank.bank_money_per_day.wrapping_mul(10_000);
-            let tabs = std::array::from_fn(|i| rank.tab(i));
-            model.guild_requests.push(GuildRequest::SaveRank {
-                rank_index: edit.rank - 1,
-                rights,
-                name: scrubbed_rank_name(&name),
-                money_per_day,
-                tabs,
-            });
+            request(
+                lua,
+                GuildRequest::SaveRank {
+                    rank_index,
+                    rights,
+                    name: scrubbed_rank_name(&name),
+                    money_per_day: record.money_per_day.wrapping_mul(10_000),
+                    tabs: record.tabs,
+                },
+            );
             Ok(())
         })?,
     )?;
@@ -869,35 +1086,28 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GuildControlAddRank",
         lua.create_function(|lua, name: Value| {
             let name = binding_abi::string_arg(lua, name, "Usage: GuildControlAddRank(name)")?;
-            if name.is_empty() {
-                return Ok(());
-            }
-            let mut model = crate::script::model_mut_of(lua);
-            if model.guild.ranks.len() < MAX_RANKS {
-                model
-                    .guild_requests
-                    .push(GuildRequest::AddRank(scrubbed_rank_name(&name)));
+            if !name.is_empty() && rank_count(lua) < MAX_RANKS {
+                request(lua, GuildRequest::AddRank(scrubbed_rank_name(&name)));
             }
             Ok(())
         })?,
     )?;
 
-    // GuildControlDelRank() (`0x5cb3f0`) reads no argument and sends an empty `0x233`: the server
-    // deletes the last rank. It refuses silently at `MIN_RANKS`, before any packet.
+    // GuildControlDelRank() (`0x5cb3f0`) reads no argument and sends an empty `0x233` above
+    // `MIN_RANKS`: the server deletes the last rank.
     g.set(
         "GuildControlDelRank",
         lua.create_function(|lua, _ignored: MultiValue| {
-            let mut model = crate::script::model_mut_of(lua);
-            if model.guild.ranks.len() > MIN_RANKS {
-                model.guild_requests.push(GuildRequest::DelRank);
+            if rank_count(lua) > MIN_RANKS {
+                request(lua, GuildRequest::DelRank);
             }
             Ok(())
         })?,
     )?;
 
     // ── The loaded rank's bank half ──────────────────────────────────────────────────────────
-    // Five verbs read and write the control rank's record in place, which the next roster
-    // overwrites; the save sends what they left there.
+    // Five verbs read and write the control rank's record in place, which the next roster or
+    // permissions answer overwrites; the save sends what they left there.
 
     // GetGuildBankTabPermissions(tab) → view, deposit, updateText, withdrawals (`0x5cb560`):
     // three flags and a number, zeros past the six tabs.
@@ -905,25 +1115,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetGuildBankTabPermissions",
         lua.create_function(|lua, tab: Value| {
             let tab = binding_abi::number_arg(lua, tab, "Usage: GetGuildBankTabPermissions(tab)")?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let (rights, stacks) = usize::try_from(tab - 1)
-                .ok()
-                .filter(|t| *t < BANK_TABS)
-                .and_then(|t| control_rank(&model).map(|r| r.tab(t)))
-                .unwrap_or_default();
+            let tab = tab.wrapping_sub(1) as u8 as usize;
+            let (rights, stacks) = control_rank(lua)
+                .filter(|_| tab < BANK_TABS)
+                .map_or((0, 0), |(_, r)| r.tabs[tab]);
             Ok((
                 binding_abi::flag(rights & BANK_TAB_RIGHT_BITS[0] != 0),
                 binding_abi::flag(rights & BANK_TAB_RIGHT_BITS[1] != 0),
                 binding_abi::flag(rights & BANK_TAB_RIGHT_BITS[2] != 0),
-                i64::from(stacks),
+                i64::from(stacks as i32),
             ))
         })?,
     )?;
 
     // SetGuildBankTabPermissions(tab, index, enabled) (`0x5cb470`): one of the tab's three rights
-    // by argument 3 as a boolean, default 0.
+    // by argument 3 as a boolean, default 0. Deviation: a tab or index out of range writes
+    // nothing, where 12340 writes past the records.
     g.set(
         "SetGuildBankTabPermissions",
         lua.create_function(|lua, args: MultiValue| {
@@ -932,22 +1139,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let tab = binding_abi::number_arg(lua, args.next().unwrap_or(Value::Nil), USAGE)?;
             let index = binding_abi::number_arg(lua, args.next().unwrap_or(Value::Nil), USAGE)?;
             let enabled = binding_abi::bool_or_default(args.next().as_ref(), false);
-            let (Some(tab), Some(&bit)) = (
-                usize::try_from(tab - 1).ok().filter(|t| *t < BANK_TABS),
-                usize::try_from(index - 1)
-                    .ok()
-                    .and_then(|i| BANK_TAB_RIGHT_BITS.get(i)),
-            ) else {
+            let tab = tab.wrapping_sub(1) as u8 as usize;
+            let Some(&bit) = BANK_TAB_RIGHT_BITS.get(row(index) as usize) else {
                 return Ok(());
             };
-            let mut model = crate::script::model_mut_of(lua);
-            if let Some(rank) = control_rank_mut(&mut model) {
-                let (rights, _) = rank.tab_mut(tab);
-                if enabled {
-                    *rights |= bit;
-                } else {
-                    *rights &= !bit;
-                }
+            if tab < BANK_TABS {
+                edit_control_rank(lua, |r| {
+                    if enabled {
+                        r.tabs[tab].0 |= bit;
+                    } else {
+                        r.tabs[tab].0 &= !bit;
+                    }
+                });
             }
             Ok(())
         })?,
@@ -963,10 +1166,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 amount,
                 "Usage: Script_SetGuildBankWithdrawLimit(amount)",
             )?;
-            let mut model = crate::script::model_mut_of(lua);
-            if let Some(rank) = control_rank_mut(&mut model) {
-                rank.bank_money_per_day = (amount as u32).min(1_000_000_000);
-            }
+            edit_control_rank(lua, |r| {
+                r.money_per_day = (amount as u32).min(1_000_000_000)
+            });
             Ok(())
         })?,
     )?;
@@ -976,43 +1178,34 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGuildBankWithdrawLimit",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let limit = control_rank(&model)
-                .map(|r| r.bank_money_per_day as i32)
-                .unwrap_or(0);
+            let limit = control_rank(lua).map_or(0, |(_, r)| r.money_per_day as i32);
             Ok(i64::from(if limit >= 0 { limit / 10_000 } else { limit }))
         })?,
     )?;
 
     // SetGuildBankTabWithdraw(tab, amount) (`0x5cb760`): a tab's daily withdrawals, capped at
-    // 100000.
+    // 100000. Deviation: a tab past six writes nothing, where 12340 writes past the record.
     g.set(
         "SetGuildBankTabWithdraw",
         lua.create_function(|lua, (tab, amount): (Value, Value)| {
             const USAGE: &str = "Usage: SetGuildBankTabWithdraw(tab, amount)";
             let tab = binding_abi::number_arg(lua, tab, USAGE)?;
             let amount = binding_abi::number_arg(lua, amount, USAGE)?;
-            let Some(tab) = usize::try_from(tab - 1).ok().filter(|t| *t < BANK_TABS) else {
-                return Ok(());
-            };
-            let mut model = crate::script::model_mut_of(lua);
-            if let Some(rank) = control_rank_mut(&mut model) {
-                rank.tab_mut(tab).1 = (amount as u32).min(100_000);
+            let tab = row(tab) as usize;
+            if tab < BANK_TABS {
+                edit_control_rank(lua, |r| r.tabs[tab].1 = (amount as u32).min(100_000));
             }
             Ok(())
         })?,
     )?;
 
     // ── The event log ────────────────────────────────────────────────────────────────────────
-    // QueryGuildEventLog() (`0x5cc470`): the empty ask, sent only from inside a guild.
+    // QueryGuildEventLog() (`0x5cc470`): the empty ask, sent by a player in a guild.
     g.set(
         "QueryGuildEventLog",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            if model.guild.in_guild {
-                model.guild_requests.push(GuildRequest::QueryEventLog);
+            if player(lua).is_some_and(|p| p.guild_id != 0) {
+                request(lua, GuildRequest::QueryEventLog);
             }
             Ok(())
         })?,
@@ -1021,33 +1214,31 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetNumGuildEvents",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(model.guild_event_log.len() as i64)
+            let n = read(lua, |l| l.guild_event_count(), |f| f.events.len() as u32);
+            Ok(i64::from(n))
         })?,
     )?;
     // GetGuildEventInfo(index) (`0x5ccd90`) -> type, player1, player2, rank, year, month, day,
-    // hour; a name not cached is nil, and an index past the log answers nil, nil, nil, nil, 0, 0,
-    // 0, 0. The rank is our guild's rank name while the guild record is cached. Deviation: a rank
-    // past the guild's ranks answers nil, where the reference pushes nothing and shifts the
-    // returns.
+    // hour; a name not cached is nil (peeked, no ask), and an index past the log answers nil, nil,
+    // nil, nil, 0, 0, 0, 0. With a player and a rank under the count, the guild record's rank name
+    // (a miss leaves the roster callback, `0x5ccf44`). Deviation: otherwise nil, where 12340
+    // pushes nothing and shifts the returns.
     g.set(
         "GetGuildEventInfo",
         lua.create_function(|lua, index: Value| {
             let index = binding_abi::number_arg(lua, index, "Usage: GetGuildEventInfo(index)")?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let Some(row) = usize::try_from(index - 1)
-                .ok()
-                .and_then(|i| model.guild_event_log.get(i))
-            else {
+            let index = row(index);
+            let entry = read(
+                lua,
+                |l| l.guild_event(index),
+                |f| f.events.get(index as usize).cloned(),
+            );
+            let Some(entry) = entry else {
                 let mut out = vec![Value::Nil; 4];
                 out.extend(std::iter::repeat_n(Value::Integer(0), 4));
                 return Ok(MultiValue::from_vec(out));
             };
-            let kind = match row.kind {
+            let kind = match entry.kind {
                 1 => "invite",
                 2 => "join",
                 3 => "promote",
@@ -1056,23 +1247,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 6 => "quit",
                 _ => "none",
             };
-            let name = |n: &Option<String>| -> mlua::Result<Value> {
-                n.as_deref()
-                    .map_or(Ok(Value::Nil), |n| lua.create_string(n).map(Value::String))
+            let rank = if player(lua).is_some()
+                && u32::from(entry.rank) < rank_count(lua)
+                && record_wait(lua)
+            {
+                Value::String(lua.create_string(rank_name(lua, u32::from(entry.rank)))?)
+            } else {
+                Value::Nil
             };
-            let rank = model
-                .guild
-                .ranks
-                .get(usize::from(row.rank))
-                .map_or(Ok(Value::Nil), |r| string_or_nil(lua, &r.name))?;
             let mut out = vec![
                 Value::String(lua.create_string(kind)?),
-                name(&row.player1)?,
-                name(&row.player2)?,
+                opt_string(lua, entry.player1.as_deref())?,
+                opt_string(lua, entry.player2.as_deref())?,
                 rank,
             ];
             out.extend(
-                super::guild_bank::age_parts(row.written_at, super::guild_bank::unix_now())
+                super::guild_bank::age_parts(entry.time, super::guild_bank::unix_now())
                     .map(Value::Integer),
             );
             Ok(MultiValue::from_vec(out))
@@ -1085,12 +1275,58 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::script::UiScript;
+
+    /// A guild member at rank `rank` of a guild with `n` ranks, their names cached.
+    fn guild_with_ranks(n: u32) -> UiScript {
+        let mut s = UiScript::new().unwrap();
+        s.set_guild(GuildState {
+            player: Some(GuildPlayer {
+                guild_id: 7,
+                rank: 0,
+            }),
+            rank_count: n,
+            ranks: vec![GuildRank::default(); n as usize],
+            rank_names: Some((0..n).map(|i| format!("Rank{i}")).collect()),
+            ..Default::default()
+        });
+        s
+    }
+
+    fn saves(s: &mut UiScript) -> Vec<GuildRequest> {
+        s.take_guild_requests()
+            .into_iter()
+            .filter(|r| matches!(r, GuildRequest::SaveRank { .. }))
+            .collect()
+    }
+
+    /// A `GUILD_ROSTER_UPDATE` counter.
+    fn watch_roster(s: &UiScript) {
+        s.run(
+            r#"
+            fired = 0
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("GUILD_ROSTER_UPDATE")
+            f:SetScript("OnEvent", function() fired = fired + 1 end)
+            "#,
+        )
+        .unwrap();
+    }
+
+    fn member(guid: u64, name: &str, online: bool) -> GuildMember {
+        GuildMember {
+            guid,
+            name: name.into(),
+            online,
+            ..Default::default()
+        }
+    }
 
     /// Only an unrecognised token raises; `"player"` with no unit behind it, the paper doll's case
     /// at world entry, answers `nil, nil, 0`.
     #[test]
     fn a_recognised_but_unresolved_unit_answers_nils_and_only_an_unknown_token_raises() {
-        let s = crate::script::UiScript::new().unwrap();
+        let s = UiScript::new().unwrap();
         let (name, rank, idx): (Option<String>, Option<String>, i64) = s
             .eval(r#"return GetGuildInfo("player")"#)
             .expect("a recognised token must not raise");
@@ -1103,46 +1339,79 @@ mod tests {
             .is_err());
     }
 
+    /// `IsInGuild` (`0x60db20`) and `IsGuildLeader` (`0x60db80`) read the descriptor: a guild id,
+    /// and rank 0 in one.
+    #[test]
+    fn membership_reads_the_descriptor() {
+        let mut s = UiScript::new().unwrap();
+        assert!(s.eval::<bool>("return IsInGuild() == nil").unwrap());
+        s.set_guild(GuildState {
+            player: Some(GuildPlayer {
+                guild_id: 0,
+                rank: 0,
+            }),
+            ..Default::default()
+        });
+        assert!(
+            s.eval::<bool>("return IsGuildLeader() == nil").unwrap(),
+            "a guildless rank 0 is no leader"
+        );
+        s.set_guild(GuildState {
+            player: Some(GuildPlayer {
+                guild_id: 7,
+                rank: 0,
+            }),
+            ..Default::default()
+        });
+        assert!(s
+            .eval::<bool>("return IsInGuild() == 1 and IsGuildLeader() == 1")
+            .unwrap());
+    }
+
     /// `GetGuildEventInfo` (`0x5ccd90`): the kind's token, the cached names, the rank's name, and
     /// the age as 8760-hour years, 720-hour months, days and hours.
     #[test]
-    fn the_event_log_verbs_read_the_pushed_rows() {
-        let mut s = crate::script::UiScript::new().unwrap();
+    fn the_event_log_verbs_read_the_rows() {
+        let mut s = UiScript::new().unwrap();
         s.run("QueryGuildEventLog()").unwrap();
         assert!(
             s.take_guild_requests().is_empty(),
             "no ask from outside a guild"
         );
-        let rank = |name: &str| GuildRankInfo {
-            name: name.into(),
-            ..Default::default()
-        };
+        let now = super::super::guild_bank::unix_now();
+        // 1 year, 2 months, 3 days and 4 hours ago.
+        let age = ((8760 + 2 * 720 + 3 * 24 + 4) * 3600) as u32;
         s.set_guild(GuildState {
-            in_guild: true,
-            ranks: vec![rank("Guild Master"), rank("Officer"), rank("Member")],
+            player: Some(GuildPlayer {
+                guild_id: 7,
+                rank: 2,
+            }),
+            rank_count: 3,
+            rank_names: Some(vec![
+                "Guild Master".into(),
+                "Officer".into(),
+                "Member".into(),
+            ]),
+            events: vec![
+                GuildEventRow {
+                    kind: 3,
+                    player1: Some("Alice".into()),
+                    player2: Some("Bob".into()),
+                    rank: 1,
+                    time: now - age,
+                },
+                GuildEventRow {
+                    kind: 6,
+                    player1: None,
+                    time: now,
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         });
         s.run("QueryGuildEventLog()").unwrap();
         assert_eq!(s.take_guild_requests(), vec![GuildRequest::QueryEventLog]);
 
-        let now = super::super::guild_bank::unix_now();
-        // 1 year, 2 months, 3 days and 4 hours ago.
-        let age = ((8760 + 2 * 720 + 3 * 24 + 4) * 3600) as u32;
-        s.set_guild_event_log(vec![
-            GuildEventView {
-                kind: 3,
-                player1: Some("Alice".into()),
-                player2: Some("Bob".into()),
-                rank: 1,
-                written_at: now - age,
-            },
-            GuildEventView {
-                kind: 6,
-                player1: None,
-                written_at: now,
-                ..Default::default()
-            },
-        ]);
         assert_eq!(s.eval::<i64>("return GetNumGuildEvents()").unwrap(), 2);
         let row: (String, String, String, String, i64, i64, i64, i64) =
             s.eval("return GetGuildEventInfo(1)").unwrap();
@@ -1180,7 +1449,7 @@ mod tests {
     /// money getters (`0x5a4440`, `0x5a44a0`) answer the stored values.
     #[test]
     fn the_guild_bank_repair_verbs_read_the_rank_and_the_stored_money() {
-        let mut s = crate::script::UiScript::new().unwrap();
+        let mut s = UiScript::new().unwrap();
         assert!(s
             .eval::<bool>("return CanGuildBankRepair() == nil")
             .unwrap());
@@ -1190,6 +1459,15 @@ mod tests {
             0
         );
 
+        let rights = |rights: u32| GuildRank {
+            rights,
+            ..Default::default()
+        };
+        let in_guild = |guild_id, rights_word| GuildState {
+            player: Some(GuildPlayer { guild_id, rank: 1 }),
+            ranks: vec![rights(0), rights(rights_word)],
+            ..Default::default()
+        };
         // Both values read the bank at the call (`0xc1dc20`, `0xc1dc34`).
         let mut bank_v = crate::script::live::TestView {
             guild_bank_money: 12_345_678,
@@ -1197,11 +1475,7 @@ mod tests {
             ..Default::default()
         };
         crate::script::live::lending(&mut bank_v, || {
-            s.set_guild(GuildState {
-                in_guild: true,
-                rights: 0x0004_0003,
-                ..Default::default()
-            });
+            s.set_guild(in_guild(7, 0x0004_0003));
             assert!(s.eval::<bool>("return CanGuildBankRepair() == 1").unwrap());
             assert_eq!(
                 s.eval::<i64>("return GetGuildBankMoney()").unwrap(),
@@ -1213,18 +1487,11 @@ mod tests {
                 "the guild master's unlimited"
             );
 
-            s.set_guild(GuildState {
-                in_guild: true,
-                rights: 0x0000_0003,
-                ..Default::default()
-            });
+            s.set_guild(in_guild(7, 0x0000_0003));
             assert!(s
                 .eval::<bool>("return CanGuildBankRepair() == nil")
                 .unwrap());
-            s.set_guild(GuildState {
-                rights: 0x0004_0000,
-                ..Default::default()
-            });
+            s.set_guild(in_guild(0, 0x0004_0000));
             assert!(
                 s.eval::<bool>("return CanGuildBankRepair() == nil")
                     .unwrap(),
@@ -1241,7 +1508,7 @@ mod tests {
         assert_eq!(RANK_RIGHT_BITS[right::REMOVE - 1], 0x20);
         assert_eq!(RANK_RIGHT_BITS[right::WITHDRAW_REPAIR - 1], 0x4_0000);
         assert_eq!(
-            RANK_RIGHT_BITS[16],
+            RANK_RIGHT_BITS[right::CREATE_GUILD_EVENT - 1],
             super::super::calendar::RIGHT_EDIT_GUILD_EVENT,
             "the last slot is the calendar's right"
         );
@@ -1253,30 +1520,8 @@ mod tests {
         }
     }
 
-    fn guild_with_ranks(n: usize) -> crate::script::UiScript {
-        let mut s = crate::script::UiScript::new().unwrap();
-        s.set_guild(GuildState {
-            in_guild: true,
-            ranks: (0..n)
-                .map(|i| GuildRankInfo {
-                    name: format!("Rank{i}"),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        });
-        s
-    }
-
-    fn saves(s: &mut crate::script::UiScript) -> Vec<GuildRequest> {
-        s.take_guild_requests()
-            .into_iter()
-            .filter(|r| matches!(r, GuildRequest::SaveRank { .. }))
-            .collect()
-    }
-
     /// `0x5cb170` sends any non-empty name, scrubbed to fifteen characters with its pipes gone
-    /// (`0x7e1830`), and refuses no rank loaded or one past the count.
+    /// (`0x7e1830`), and refuses no rank loaded or one at the count.
     #[test]
     fn saving_a_rank_scrubs_the_name_and_refuses_what_the_reference_refuses() {
         let mut s = guild_with_ranks(5);
@@ -1315,21 +1560,23 @@ mod tests {
     /// half as the popup's verbs left it: the gold limit times 10000 and six tab pairs.
     #[test]
     fn saving_a_rank_carries_the_staged_flags_and_the_bank_half() {
-        let mut s = crate::script::UiScript::new().unwrap();
+        let mut s = UiScript::new().unwrap();
         s.set_guild(GuildState {
-            in_guild: true,
+            player: Some(GuildPlayer {
+                guild_id: 7,
+                rank: 0,
+            }),
+            rank_count: 2,
             ranks: vec![
-                GuildRankInfo {
-                    name: "Master".into(),
+                GuildRank {
                     rights: 0x001F_F1FF,
                     ..Default::default()
                 },
-                GuildRankInfo {
-                    name: "Officer".into(),
+                GuildRank {
                     // Listen, Speak, Set MOTD, and a bit outside the seventeen.
                     rights: 0x0000_1003 | 0x0000_0040,
-                    bank_money_per_day: 50_000,
-                    bank_tabs: vec![(0x1, 5); BANK_TABS],
+                    money_per_day: 50_000,
+                    tabs: [(0x1, 5); BANK_TABS],
                 },
             ],
             ..Default::default()
@@ -1359,23 +1606,34 @@ mod tests {
                 tabs,
             }]
         );
+        assert_eq!(
+            s.guild_fixture().ranks[1].money_per_day,
+            25,
+            "the edit stays in the rank table until a roster overwrites it"
+        );
     }
 
     /// `0x5cb700` divides the stored slot by 10000 unless it is negative; `0x5cb560` answers three
     /// flags and the withdrawals, zeros past the tabs.
     #[test]
     fn the_bank_limit_getters_read_the_loaded_rank() {
-        let mut s = crate::script::UiScript::new().unwrap();
+        let mut s = UiScript::new().unwrap();
+        let mut tabs = [(0, 0); BANK_TABS];
+        tabs[0] = (0x5, 7);
         s.set_guild(GuildState {
-            in_guild: true,
+            player: Some(GuildPlayer {
+                guild_id: 7,
+                rank: 0,
+            }),
+            rank_count: 2,
             ranks: vec![
-                GuildRankInfo {
-                    bank_money_per_day: u32::MAX,
+                GuildRank {
+                    money_per_day: u32::MAX,
                     ..Default::default()
                 },
-                GuildRankInfo {
-                    bank_money_per_day: 1_234_567,
-                    bank_tabs: vec![(0x5, 7)],
+                GuildRank {
+                    money_per_day: 1_234_567,
+                    tabs,
                     ..Default::default()
                 },
             ],
@@ -1419,18 +1677,14 @@ mod tests {
             .unwrap());
     }
 
-    /// `0x5ccc90` answers `""` past the ranks and cuts a name at its line break.
+    /// `0x5ccc90` answers `""` at or past the count and cuts a name at its line break.
     #[test]
     fn a_rank_name_past_the_count_is_empty() {
         let mut s = guild_with_ranks(5);
-        s.set_guild(GuildState {
-            in_guild: true,
-            ranks: vec![GuildRankInfo {
-                name: "Master\nof all".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        });
+        let mut g = s.guild_fixture();
+        g.rank_count = 1;
+        g.rank_names = Some(vec!["Master\nof all".into(), "Officer".into()]);
+        s.set_guild(g);
         assert_eq!(
             s.eval::<String>("return GuildControlGetRankName(1)")
                 .unwrap(),
@@ -1439,56 +1693,60 @@ mod tests {
         assert_eq!(
             s.eval::<String>("return GuildControlGetRankName(2)")
                 .unwrap(),
-            ""
+            "",
+            "rank 1 is past a count of 1, though the record names it"
         );
     }
 
-    /// `0x5cc9c0`: eleven returns, the eleventh the class file; out of range the fixed shape;
-    /// `0x5cabb0`: nothing for an online member.
+    /// `0x5cc9c0`: eleven returns, the eleventh the class file; the empty row with no player, no
+    /// record or out of range; `0x5cabb0`: nothing for an online member.
     #[test]
     fn the_roster_row_is_eleven_values_and_an_online_member_has_no_last_online() {
-        let mut s = crate::script::UiScript::new().unwrap();
-        s.set_guild(GuildState {
-            in_guild: true,
-            roster: vec![
-                GuildMemberInfo {
-                    name: "Tigole".into(),
-                    rank: "Guild Master".into(),
-                    level: 80,
-                    class: "Warrior".into(),
-                    class_file: "WARRIOR".into(),
-                    online: true,
-                    ..Default::default()
-                },
-                GuildMemberInfo {
-                    name: "Kaplan".into(),
-                    last_online: LastOnline {
-                        days: 3,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            ],
-            num_members: 1,
-            ..Default::default()
-        });
+        let mut s = guild_with_ranks(1);
+        let mut g = s.guild_fixture();
+        g.rank_names = Some(vec!["Guild Master".into()]);
+        g.members = vec![
+            GuildMember {
+                guid: 1,
+                name: "Tigole".into(),
+                level: 80,
+                class: Some("Warrior".into()),
+                class_file: Some("WARRIOR".into()),
+                online: true,
+                status: 0x2 | 0x4,
+                ..Default::default()
+            },
+            GuildMember {
+                guid: 2,
+                name: "Kaplan".into(),
+                last_online: 3.5,
+                ..Default::default()
+            },
+        ];
+        s.set_guild(g.clone());
+        s.run("CHAT_FLAG_DND = '<DND>'").unwrap();
         assert_eq!(
             s.eval::<i64>("return select('#', GetGuildRosterInfo(1))")
                 .unwrap(),
             11
         );
-        assert_eq!(
-            s.eval::<String>("return select(11, GetGuildRosterInfo(1))")
-                .unwrap(),
-            "WARRIOR"
-        );
         assert!(s
             .eval::<bool>(
-                "local n, r, ri, l, c, z, no, o, on, st, cf = GetGuildRosterInfo(9) \
-                 return n == nil and r == nil and ri == 0 and l == 0 and c == nil and z == nil \
-                 and no == nil and o == nil and on == nil and st == '' and cf == nil"
+                "local n, r, ri, l, c, z, no, o, on, st, cf = GetGuildRosterInfo(1) \
+                 return n == 'Tigole' and r == 'Guild Master' and ri == 0 and l == 80 \
+                 and c == 'Warrior' and on == 1 and st == '<DND>' and cf == 'WARRIOR'"
             )
             .unwrap());
+        let empty = "local n, r, ri, l, c, z, no, o, on, st, cf = GetGuildRosterInfo(%d) \
+             return n == nil and r == nil and ri == 0 and l == 0 and c == nil and z == nil \
+             and no == nil and o == nil and on == nil and st == '' and cf == nil";
+        for index in [0, 3] {
+            assert!(
+                s.eval::<bool>(&empty.replace("%d", &index.to_string()))
+                    .unwrap(),
+                "row {index}"
+            );
+        }
         assert!(s
             .eval::<bool>(
                 "local n, r, ri, l, c, z = GetGuildRosterInfo(2) return c == nil and z == nil"
@@ -1504,12 +1762,159 @@ mod tests {
         );
         assert_eq!(s.eval::<i64>("return GetNumGuildMembers()").unwrap(), 1);
         assert_eq!(s.eval::<i64>("return GetNumGuildMembers(1)").unwrap(), 2);
+        s.run("SetGuildRosterSelection(2)").unwrap();
+        assert_eq!(
+            s.eval::<i64>("return GetGuildRosterSelection()").unwrap(),
+            2
+        );
         s.run("SetGuildRosterSelection(3)").unwrap();
         assert_eq!(
             s.eval::<i64>("return GetGuildRosterSelection()").unwrap(),
             0,
             "an index past the roster clears the selection"
         );
+
+        // No player object: the empty row, the record not asked.
+        g.player = None;
+        s.set_guild(g);
+        assert!(s.eval::<bool>(&empty.replace("%d", "1")).unwrap());
+    }
+
+    /// `0x5cca2e`: each call that misses our guild's record leaves one more roster callback, with
+    /// no de-duplication; guild 0 has no record to wait on.
+    #[test]
+    fn each_record_miss_leaves_its_own_callback() {
+        let mut s = guild_with_ranks(1);
+        let mut g = s.guild_fixture();
+        g.rank_names = None;
+        g.members = vec![member(1, "Tigole", true)];
+        s.set_guild(g.clone());
+        s.run("GetGuildRosterInfo(1) GetGuildRosterInfo(1) GuildControlGetRankName(1)")
+            .unwrap();
+        assert!(s
+            .eval::<bool>("return GetGuildRosterInfo(1) == nil")
+            .unwrap());
+        assert_eq!(s.guild_fixture().record_waits, 4);
+
+        g.player = Some(GuildPlayer {
+            guild_id: 0,
+            rank: 0,
+        });
+        g.record_waits = 0;
+        s.set_guild(g);
+        s.run("GetGuildRosterInfo(1)").unwrap();
+        assert_eq!(s.guild_fixture().record_waits, 0);
+    }
+
+    /// `SortGuildRoster` (`0x5cb000`) raises on a non-string and fires `GUILD_ROSTER_UPDATE` in
+    /// its call, with no members too (`0x5ca937`).
+    #[test]
+    fn sorting_fires_in_the_call_even_with_no_members() {
+        let s = UiScript::new().unwrap();
+        watch_roster(&s);
+        s.run("SortGuildRoster('level')").unwrap();
+        assert_eq!(s.eval::<i64>("return fired").unwrap(), 1);
+        assert!(s.run("SortGuildRoster()").is_err());
+        assert!(s.run("SortGuildRoster(1)").is_ok(), "a number is a string");
+        assert_eq!(s.eval::<i64>("return fired").unwrap(), 2);
+    }
+
+    /// `SetGuildRosterShowOffline` (`0x5ca1b0`) sets the CVar, whose callback moves the word
+    /// (`0x5ca870`): a change with members fires in the call; the getter reads the CVar.
+    #[test]
+    fn show_offline_goes_through_the_cvar_and_its_callback() {
+        let mut s = UiScript::new().unwrap();
+        s.seed_cvars([crate::script::SeededCvar {
+            name: "guildShowOffline".into(),
+            value: "1".into(),
+            default: "1".into(),
+            device_default: None,
+            latched: false,
+            per_account: true,
+            per_character: false,
+        }]);
+        watch_roster(&s);
+        assert!(
+            s.eval::<bool>("return GetGuildRosterShowOffline() == 1")
+                .unwrap(),
+            "the CVar's default, whatever the word"
+        );
+        s.run("SetGuildRosterShowOffline(1)").unwrap();
+        assert!(s.guild_fixture().show_offline);
+        assert_eq!(
+            s.eval::<i64>("return fired").unwrap(),
+            0,
+            "no members: the word moves with no event"
+        );
+        s.set_guild(GuildState {
+            members: vec![member(1, "Tigole", true), member(2, "Kaplan", false)],
+            show_offline: true,
+            ..Default::default()
+        });
+        s.run("SetGuildRosterShowOffline(1)").unwrap();
+        assert_eq!(s.eval::<i64>("return fired").unwrap(), 0, "unchanged");
+        assert_eq!(s.eval::<i64>("return GetNumGuildMembers()").unwrap(), 2);
+        s.run("SetGuildRosterShowOffline(nil)").unwrap();
+        assert_eq!(s.eval::<i64>("return fired").unwrap(), 1);
+        assert!(s
+            .eval::<bool>("return GetGuildRosterShowOffline() == nil")
+            .unwrap());
+        assert_eq!(s.eval::<i64>("return GetNumGuildMembers()").unwrap(), 1);
+        s.run("SetCVar('guildShowOffline', '1')").unwrap();
+        assert_eq!(
+            s.eval::<i64>("return fired").unwrap(),
+            2,
+            "a SetCVar runs the same callback"
+        );
+    }
+
+    /// The text verbs scrub before they send (`0x515a90`, `0x5cb820`, `0x5cad00`); the note verbs
+    /// carry the raw note the app compares and the scrubbed one it sends.
+    #[test]
+    fn the_text_verbs_scrub_what_they_send() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            GuildSetMOTD("Raid|cff at eight\nsecond line")
+            SetGuildInfoText("")
+            GuildRosterSetOfficerNote(2, "al|t" .. string.rep("x", 40))
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.take_guild_requests(),
+            vec![
+                GuildRequest::SetMotd("Raidcff at eight".into()),
+                GuildRequest::SetInfoText(String::new()),
+                GuildRequest::SetNote {
+                    index: 1,
+                    raw: format!("al|t{}", "x".repeat(40)),
+                    scrubbed: format!("alt{}", "x".repeat(28)),
+                    officer: true,
+                },
+            ]
+        );
+        assert!(s.run("GuildSetMOTD()").is_err());
+        assert!(s.run("GuildRosterSetPublicNote(1)").is_err());
+    }
+
+    /// `AcceptGuild` and `DeclineGuild` need a player object (`0x51abd0`, `0x51ac00`); the others
+    /// send with no gate.
+    #[test]
+    fn the_invitation_answers_need_a_player() {
+        let mut s = UiScript::new().unwrap();
+        s.run("AcceptGuild() DeclineGuild() GuildRoster() GuildLeave()")
+            .unwrap();
+        assert_eq!(
+            s.take_guild_requests(),
+            vec![GuildRequest::Roster, GuildRequest::Leave]
+        );
+        s.set_guild(GuildState {
+            player: Some(GuildPlayer::default()),
+            ..Default::default()
+        });
+        s.run("AcceptGuild()").unwrap();
+        assert_eq!(s.take_guild_requests(), vec![GuildRequest::Accept]);
     }
 
     /// `0x5cb330` scrubs the name as the save does and sends only below ten ranks.
@@ -1523,15 +1928,19 @@ mod tests {
             vec![GuildRequest::AddRank("a".repeat(15))]
         );
         let mut full = guild_with_ranks(MAX_RANKS);
-        full.run(r#"GuildControlAddRank("Peon")"#).unwrap();
-        assert!(full.take_guild_requests().is_empty());
+        full.run(r#"GuildControlAddRank("Peon") GuildControlDelRank()"#)
+            .unwrap();
+        assert_eq!(full.take_guild_requests(), vec![GuildRequest::DelRank]);
+        let mut few = guild_with_ranks(MIN_RANKS);
+        few.run("GuildControlDelRank()").unwrap();
+        assert!(few.take_guild_requests().is_empty());
     }
 
     /// `GuildInvite` and its four siblings (`0x522a20`-`0x522d60`): no name posts the needs-target
     /// error, a name over 48 bytes raises, and an empty one is sent.
     #[test]
     fn the_by_name_verbs_send_any_name_up_to_48_bytes() {
-        let mut s = crate::script::UiScript::new().unwrap();
+        let mut s = UiScript::new().unwrap();
         s.run(r#"GuildInvite("Thrall"); GuildSetLeader(""); GuildUninvite()"#)
             .unwrap();
         assert_eq!(
@@ -1551,26 +1960,52 @@ mod tests {
         );
     }
 
-    /// `GuildStatus_Update` passes 0 before it tests the selection.
     #[test]
-    fn member_lookup_is_one_based_and_tolerates_zero() {
-        let roster = vec![
-            GuildMemberInfo {
-                name: "Alice".into(),
-                ..Default::default()
-            },
-            GuildMemberInfo {
-                name: "Bob".into(),
-                ..Default::default()
-            },
-        ];
+    fn last_online_decomposes_largest_unit_first() {
+        // Under an hour: every unit zero.
+        assert_eq!(last_online(0.02), LastOnline::default());
+        assert_eq!(last_online(0.0), LastOnline::default());
+        // Just over an hour.
         assert_eq!(
-            member_at(&roster, 1).map(|m| m.name.as_str()),
-            Some("Alice")
+            last_online(1.0 / 24.0 + 0.001),
+            LastOnline {
+                hours: 1,
+                ..Default::default()
+            }
         );
-        assert_eq!(member_at(&roster, 2).map(|m| m.name.as_str()), Some("Bob"));
-        assert!(member_at(&roster, 0).is_none(), "0 = nothing selected");
-        assert!(member_at(&roster, 3).is_none(), "past the end");
-        assert!(member_at(&roster, -1).is_none(), "negative");
+        // Just under and just over a day.
+        assert_eq!(last_online(0.99).days, 0);
+        assert_eq!(last_online(0.99).hours, 23);
+        assert_eq!(last_online(1.01).days, 1);
+        // Just under and just over a month (30 days).
+        assert_eq!(last_online(29.9).months, 0);
+        assert_eq!(last_online(29.9).days, 29);
+        assert_eq!(
+            last_online(30.0),
+            LastOnline {
+                months: 1,
+                ..Default::default()
+            }
+        );
+        // Just under and just over a year (365 days).
+        assert_eq!(last_online(364.9).years, 0);
+        assert_eq!(last_online(364.9).months, 12, "12 months, not 1 year");
+        assert_eq!(
+            last_online(365.0),
+            LastOnline {
+                years: 1,
+                ..Default::default()
+            }
+        );
+        // The full decomposition: 400.5 days is 1 year, 1 month, 5 days, 12 hours.
+        assert_eq!(
+            last_online(400.5),
+            LastOnline {
+                years: 1,
+                months: 1,
+                days: 5,
+                hours: 12,
+            }
+        );
     }
 }

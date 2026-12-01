@@ -61,6 +61,34 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A dungeon finder verb's send inside the call (`0x5572d0`, `0x554450`, `0x558ed0`).
+    if let ScriptCall::Lfg(request) = call {
+        return with_world(|world| in_call_step(world, |w| crate::ui_lfg::send(w, request)))
+            .is_some();
+    }
+    // A guild verb's send inside the call (`0x5cb810`, `0x522a20`, `0x5cb170`, `0x5cc470`).
+    if let ScriptCall::Guild(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_guild::request::run_request(w, request))
+        })
+        .is_some();
+    }
+    // `FollowUnit`'s arm, its lines and its events inside the call (`0x5224c0`).
+    if let ScriptCall::Follow(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| {
+                crate::ui_follow::follow_unit(w, request.name, request.exact)
+            })
+        })
+        .is_some();
+    }
+    // A calendar send inside the call: the wire command, the mailbox re-query, a name ask or a complaint (`0x5bcb41`).
+    if let ScriptCall::Calendar(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_calendar::run_request(w, request))
+        })
+        .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -184,6 +212,11 @@ pub(crate) fn answer_in_call(
     ask: &benilla_ui::script::HostAsk,
 ) -> Option<benilla_ui::script::HostAnswer> {
     use benilla_ui::script::{HostAnswer, HostAsk};
+    // The mouse walk's Minimap track update, whose tooltip handlers run with no borrow held.
+    if let HostAsk::MinimapTrack(track) = ask {
+        crate::minimap::blips::track_update(lua, *track);
+        return Some(HostAnswer::Done);
+    }
     crate::ui_script::safe_world::with_world(|world| {
         match ask.clone() {
         HostAsk::GuildBank(request) => world
@@ -295,6 +328,8 @@ pub(crate) fn answer_in_call(
             crate::ui_chat::input::send_addon_message(world, send);
             Some(HostAnswer::Done)
         }
+        // Answered above, outside the borrow.
+        HostAsk::MinimapTrack(_) => None,
     }
     })
     .flatten()
@@ -438,7 +473,11 @@ fn apply_one(
             | ScriptCall::Press(_)
             | ScriptCall::Loot(_)
             | ScriptCall::Party(_)
-            | ScriptCall::Social(_) => {}
+            | ScriptCall::Social(_)
+            | ScriptCall::Lfg(_)
+            | ScriptCall::Guild(_)
+            | ScriptCall::Follow(_)
+            | ScriptCall::Calendar(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

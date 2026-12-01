@@ -268,6 +268,7 @@ mod net {
         In(ev): In<SessionEvent>,
         mut tabard: ResMut<TabardOpen>,
         mut cache: ResMut<GuildCache>,
+        mut waits: Option<ResMut<crate::ui_guild::GuildWaits>>,
         me: Query<&ObjectStore, With<SelfPlayer>>,
         mut ui: ResMut<UiEvents>,
     ) {
@@ -282,7 +283,14 @@ mod net {
         };
         let guild = me.single().ok().map(|me| me.0.player_guild_id());
         let Some(key) = *row else {
-            saved(&mut tabard, &mut cache, &mut ui, result, guild);
+            saved(
+                &mut tabard,
+                &mut cache,
+                waits.as_deref_mut(),
+                &mut ui,
+                result,
+                guild,
+            );
             return;
         };
         crate::ui_action::show_in_turn(&mut ui, "ui_tabard", crate::ui_action::UiError::key(key));
@@ -292,8 +300,16 @@ mod net {
                 |In((result, guild)): In<(u32, Option<u32>)>,
                  mut tabard: ResMut<TabardOpen>,
                  mut cache: ResMut<GuildCache>,
+                 mut waits: Option<ResMut<crate::ui_guild::GuildWaits>>,
                  mut ui: ResMut<UiEvents>| {
-                    saved(&mut tabard, &mut cache, &mut ui, result, guild);
+                    saved(
+                        &mut tabard,
+                        &mut cache,
+                        waits.as_deref_mut(),
+                        &mut ui,
+                        result,
+                        guild,
+                    );
                 },
                 (result, guild),
             );
@@ -305,6 +321,7 @@ mod net {
     fn saved(
         tabard: &mut TabardOpen,
         cache: &mut GuildCache,
+        waits: Option<&mut crate::ui_guild::GuildWaits>,
         ui: &mut UiEvents,
         result: u32,
         guild: Option<u32>,
@@ -312,7 +329,7 @@ mod net {
         tabard.save_pending = false;
         if result == 0 {
             if let Some(guild) = guild {
-                cache.evict(guild);
+                cache.evict(guild, waits);
             }
             ui.fire("GUILDTABARD_UPDATE", vec![]);
         } else {

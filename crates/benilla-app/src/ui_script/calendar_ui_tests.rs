@@ -92,7 +92,7 @@ fn calendar() -> Option<UiScript> {
         pvp_faction: 1,
         faction_group: 1,
     }));
-    s.set_calendar_clock(today());
+    s.calendar_minute_tick(today());
     s.set_calendar_names(HashMap::from([
         (
             ME,

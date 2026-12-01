@@ -778,7 +778,7 @@ pub(super) fn reset_position(model: &mut Model, h: FrameHandle) {
 }
 
 /// The name a binding's error gives the tooltip: `GetName`, or `<unnamed>`.
-pub(super) fn display_name(lua: &Lua, h: FrameHandle) -> String {
+pub(in crate::script) fn display_name(lua: &Lua, h: FrameHandle) -> String {
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");

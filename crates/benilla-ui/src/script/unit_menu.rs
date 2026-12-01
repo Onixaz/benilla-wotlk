@@ -445,11 +445,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .is_some_and(|o| u.guild.as_ref().is_some_and(|g| g.name == o));
                 return Ok(flag(same));
             }
-            let listed = model
-                .guild
-                .roster
-                .iter()
-                .any(|m| m.name.eq_ignore_ascii_case(&name));
+            let listed = super::guild::roster_has_name_in(&model, &name);
             Ok(flag(listed))
         })?,
     )?;

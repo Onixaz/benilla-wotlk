@@ -314,7 +314,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                 return true; // still loading; retry next frame
             };
             // Priority 0, the entity lane's, like any creature walking into view.
-            let ready = if benilla_world::doodad_anim::wants_rig(m) {
+            let ready = if benilla_world::doodad_anim::wants_prop_rig(m, prop.role.is_some()) {
                 forms.require_rigged(&prop.handle, 0)
             } else {
                 forms.require_static(&prop.handle, 0)

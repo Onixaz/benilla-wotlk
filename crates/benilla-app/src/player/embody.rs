@@ -49,7 +49,9 @@ pub(super) fn maintain_embodiment(
             // `Player` holds the old body's pose; the controller adopts the new one's first.
             player.reseat = true;
             // The active-mover setter cancels click-to-move and follow on the outgoing mover.
-            follow.stop();
+            if follow.stop() {
+                crate::ui_follow::announce_end(&mut commands);
+            }
             approach.stop();
         }
     }

@@ -200,8 +200,7 @@ fn is_sign_up(e: &DayEvent) -> bool {
 /// A lockout's or reset's difficulty token through `MapDifficulty.dbc`, as `GetText` reads it.
 fn difficulty_name(lua: &Lua, model: &Model, map: u32, difficulty: u32) -> String {
     model
-        .lfg
-        .catalog
+        .lfg_catalog
         .map_difficulty(map as i32, difficulty as i32)
         .map(|d| global_text(lua, &d.difficulty_string))
         .unwrap_or_default()
@@ -219,19 +218,22 @@ fn day_texture(model: &Model, e: &DayEvent) -> String {
             return h.texture.clone();
         }
     } else if e.kind & kind::FETCHED != 0 && e.texture >= 0 {
-        if let Some(d) = model.lfg.catalog.dungeon(e.texture) {
+        if let Some(d) = model.lfg_catalog.dungeon(e.texture) {
             return d.texture.clone();
         }
     }
     String::new()
 }
 
-/// A creator's name for a Lua answer; one not yet cached is asked for and repaints on landing.
+/// A creator's name for a Lua answer, the name cache's record looked up at the call; one not
+/// cached is asked for inside the call and repaints on landing (`0x5b78d0`).
 fn creator_name(lua: &Lua, guid: u64) -> String {
     if let Some(name) = model(lua).calendar.names.get(&guid) {
         return name.name.clone();
     }
-    crate::script::model_mut_of(lua).calendar.name_or_ask(guid)
+    let name = crate::script::model_mut_of(lua).calendar.name_or_ask(guid);
+    super::fire_signals(lua);
+    name
 }
 
 /// The rights the open event's setters test (`0x5bb22c`): an announcement takes the guild
@@ -291,7 +293,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarGetDate",
-        lua.create_function(|lua, ()| Ok(date4(&model(lua).calendar.now)))?,
+        lua.create_function(|lua, ()| Ok(date4(&model(lua).calendar.now())))?,
     )?;
     // CalendarGetMinDate() (`0x5b81f0`): the 24th of November 2004.
     set(
@@ -318,7 +320,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarGetMinHistoryDate",
         lua.create_function(|lua, ()| {
-            let now = model(lua).calendar.now;
+            let now = model(lua).calendar.now();
             let mut d = WowTime {
                 weekday: now.weekday,
                 ..WowTime::date(now.month, now.month_day, now.year)
@@ -331,7 +333,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarGetMaxCreateDate",
-        lua.create_function(|lua, ()| Ok(date4(&max_create_date(&model(lua).calendar.now))))?,
+        lua.create_function(|lua, ()| Ok(date4(&max_create_date(&model(lua).calendar.now()))))?,
     )?;
     // CalendarGetMonth([offset]) (`0x5b99f0`): month, year, days, weekday of the 1st.
     set(
@@ -921,7 +923,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
             let m = model(lua);
             let mut out = Vec::new();
             for &id in m.calendar.textures_for(lua_type) {
-                match m.lfg.catalog.dungeon(id) {
+                match m.lfg_catalog.dungeon(id) {
                     Some(d) => {
                         let difficulty = if lua_type == 1.0 {
                             difficulty_name(lua, &m, d.map_id as u32, d.difficulty as u32)
@@ -1498,7 +1500,8 @@ fn install_editor(lua: &Lua) -> mlua::Result<()> {
                 .get(usize::from(m.account_expansion))
                 .copied()
                 .unwrap_or(80.0);
-            Ok((n(cap), n(cap), n(m.guild.ranks.len() as u32)))
+            // The roster's rank count (`[0xc22ab8]`).
+            Ok((n(cap), n(cap), n(super::super::guild::rank_count_in(&m))))
         })?,
     )?;
     // CalendarEventInvite(name) (`0x5bcf00`), RemoveInvite(index) (`0x5bb0c0`).

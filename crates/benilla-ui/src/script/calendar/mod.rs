@@ -16,7 +16,7 @@ mod tests;
 
 pub(super) use api::install;
 pub use engine::CalendarModel;
-pub(super) use event::scrub;
+pub use event::scrub;
 pub use time::WowTime;
 
 use std::collections::{HashMap, HashSet};
@@ -416,6 +416,21 @@ pub enum CalendarRequest {
     },
     /// The mail info's received-mail notice, with 0 (`0x5c0c8f`): a removal mailed its notice.
     ReceivedMail,
+    /// A name the calendar reads asked for, with the list callback (`0x5b78d0`).
+    AskName(u64),
+}
+
+/// The game's facts the calendar reads at each borrow: the player's (`0x5bbe50`, `0x5bc030`,
+/// `0x5bc240`), the ignore and friend lists (`0x6b52e0`, `0x6b3920`), the complaint status and
+/// ring (`0x5bc9ff`, `0x6b3700`), and the raid roster (`0x549670`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalendarFacts {
+    pub player: Option<CalendarPlayerView>,
+    pub ignored: HashSet<u64>,
+    pub friends: HashSet<u64>,
+    pub complaints_enabled: bool,
+    pub complained: HashSet<u64>,
+    pub raid_members: HashSet<u64>,
 }
 
 /// The guild's event-edit right (`0x5cbca0`): the rank's right bit 20.
@@ -440,18 +455,22 @@ pub(crate) fn with_calendar<R>(
     model: &mut Model,
     f: impl FnOnce(&mut CalendarModel, &Ctx) -> R,
 ) -> R {
+    // The facts the calendar reads off the game, live at the borrow.
+    if let Some(Some(facts)) = super::read_live(|l| l.calendar_facts()) {
+        model.calendar.apply_facts(facts);
+    }
     let filters = filters(model);
+    let can_edit_guild_event = super::guild::has_right_in(model, RIGHT_EDIT_GUILD_EVENT);
     let Model {
         calendar,
-        lfg,
-        guild,
+        lfg_catalog,
         now,
         ..
     } = model;
     let ctx = Ctx {
-        lfg: &lfg.catalog,
+        lfg: lfg_catalog,
         filters,
-        can_edit_guild_event: guild.in_guild && guild.rights & RIGHT_EDIT_GUILD_EVENT != 0,
+        can_edit_guild_event,
         now_secs: *now,
     };
     f(calendar, &ctx)
@@ -492,6 +511,18 @@ pub(crate) fn fire_signals(lua: &mlua::Lua) {
                     lua,
                     "CALENDAR_UPDATE_ERROR",
                     vec![ScriptValue::Str(text)],
+                );
+            }
+            // Each send inside the call or the handler's step, in order with the events.
+            Signal::Send(request) => {
+                super::calls::make(lua, super::ScriptCall::Calendar(request));
+            }
+            Signal::ClearPending => {
+                crate::script::model_mut_of(lua).calendar.action_pending = false;
+                super::tick::fire_event_into(
+                    lua,
+                    "CALENDAR_ACTION_PENDING",
+                    vec![ScriptValue::Bool(false)],
                 );
             }
         }
@@ -584,31 +615,26 @@ impl super::UiScript {
         self.model_mut().calendar.set_region(region);
     }
 
-    /// Push the player's facts; `None` out of world.
+    /// The fixture's player, read where no live view is lent; `None` out of world.
     pub fn set_calendar_player(&mut self, player: Option<CalendarPlayerView>) {
         if self.model_ref().calendar.player != player {
             self.model_mut().calendar.player = player;
         }
     }
 
-    /// Push the game clock; each new minute may fire an event's alarm.
-    pub fn set_calendar_clock(&mut self, now: WowTime) {
-        if self.model_ref().calendar.now == now {
+    /// The game clock's minute tick (`0x76d740`): the event alarms' check for the new minute
+    /// (`0x5b7910`); the date verbs read the clock itself at the call.
+    pub fn calendar_minute_tick(&mut self, now: WowTime) {
+        if self.model_ref().calendar.ticked == now {
             return;
         }
         self.calendar_run(|c, _| c.tick_clock(now));
     }
 
-    /// Push the ignore and friend lists; an ignore change rebuilds the day lists.
-    pub fn set_calendar_social(&mut self, ignored: HashSet<u64>, friends: HashSet<u64>) {
-        // Read first: the feed pushes every frame, and a `&mut` borrow alone moves the count.
-        if self.model_ref().calendar.social_is(&ignored, &friends) {
-            return;
-        }
-        let moved = self.model_mut().calendar.set_social(ignored, friends);
-        if moved {
-            self.calendar_run(|c, ctx| c.ignores_changed(ctx));
-        }
+    /// The game clock the calendar reads where no live view is lent, a test's fixture; a lent view
+    /// reads the game's clock at the step (`0xd37f98`).
+    pub fn set_calendar_feed_clock(&mut self, clock: Option<WowTime>) {
+        self.model_mut().calendar.feed_clock = clock;
     }
 
     /// The friend list's call into the calendar when an ignore is seated or removed (`0x6b724b`,
@@ -619,30 +645,9 @@ impl super::UiScript {
         self.calendar_run(|c, ctx| c.ignores_changed(ctx));
     }
 
-    /// Push the complaint system's state: on or off, and the players already complained about.
-    pub fn set_calendar_complaints(&mut self, enabled: bool, complained: HashSet<u64>) {
-        {
-            let model = self.model_ref();
-            let c = &model.calendar;
-            if c.complaints_enabled == enabled && c.complained == complained {
-                return;
-            }
-        }
-        let mut model = self.model_mut();
-        model.calendar.complaints_enabled = enabled;
-        model.calendar.complained = complained;
-    }
-
     /// A complaint result for an event: the calendar's `COMPLAINT_ADDED` error.
     pub fn calendar_complaint_added(&mut self) {
         self.calendar_run(|c, _| c.error("COMPLAINT_ADDED", None));
-    }
-
-    /// Push the raid roster's guids, the invite list's "party" sort key.
-    pub fn set_calendar_raid_members(&mut self, raid: HashSet<u64>) {
-        if self.model_ref().calendar.raid_members != raid {
-            self.model_mut().calendar.raid_members = raid;
-        }
     }
 
     /// The guids the calendar wants named.
@@ -685,9 +690,12 @@ impl super::UiScript {
         self.calendar_run(|c, _| c.invalidate_player(guid));
     }
 
-    /// Drain the calendar's queued requests, in call order.
+    /// The calendar's sends made with no view lent to apply them, in call order.
     pub fn take_calendar_requests(&mut self) -> Vec<CalendarRequest> {
-        drain_field!(self, calendar.requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Calendar(request) => Some(request.clone()),
+            _ => None,
+        })
     }
 
     /// Take the calendar out of this VM, for the one a `ReloadUI` builds.

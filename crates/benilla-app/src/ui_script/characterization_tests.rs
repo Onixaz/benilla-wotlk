@@ -49,6 +49,13 @@ local VERBS = {
     { "ignore1", function() return GetIgnoreName(1) end },
     { "who", function() return table.concat({ GetNumWhoResults() }, ",") end },
     { "who1", function() return (GetWhoInfo(1)) end },
+    { "gmembers", function() return GetNumGuildMembers() .. "," .. GetNumGuildMembers(1) end },
+    { "gmotd", function() return GetGuildRosterMOTD() end },
+    { "grow1", function() local n, r = GetGuildRosterInfo(1) return tostring(n) .. "/" .. tostring(r) end },
+    { "granks", function() return GuildControlGetNumRanks() end },
+    { "ginvite", function() return CanGuildInvite() end },
+    { "gevents", function() return GetNumGuildEvents() end },
+    { "gevent1", function() local t, a, b = GetGuildEventInfo(1) return t and (t .. "/" .. tostring(a) .. "/" .. tostring(b)) end },
     { "chan1", function() return (select(2, GetChannelName(1))) end },
     { "chann", function() return select("#", GetChannelList()) end },
     { "chanl", function() return table.concat({ GetChannelList() }, ",") end },
@@ -312,6 +319,12 @@ local VERBS = {
     { "petitems", function() return GetNumPetitionItems() end },
     { "clnum", function() return CombatLogGetNumEntries(1) end },
     { "clpass", function() return CombatLogGetNumEntries() end },
+    { "gametime", function() return string.format("%d:%02d", GetGameTime()) end },
+    { "caldate", function() return string.format("%d/%d/%d/%d", CalendarGetDate()) end },
+    { "pingpos", function() return string.format("%.3f,%.3f", Minimap:GetPingPosition()) end },
+    { "mmzoom", function() return Minimap:GetZoom() end },
+    { "mmzoomin", function() return MinimapZoomIn:IsEnabled() end },
+    { "facing", function() return string.format("%.3f", GetPlayerFacing()) end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
             if TaxiNodeName(i) == "Sentinel Hill, Westfall" then return TaxiNodeCost(i) end
@@ -451,6 +464,24 @@ impl Rig {
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
     ) -> Option<Self> {
+        Self::login_full(before, fields, after, None)
+    }
+
+    /// [`Self::login_after`] with every command the client sends from the first frame on.
+    pub fn login_tapped(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+    ) -> Option<(Self, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        Some((Self::login_full(before, fields, Vec::new(), Some(tx))?, rx))
+    }
+
+    fn login_full(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+        after: Vec<SessionEvent>,
+        tap: Option<Sender<crate::net::ClientCommand>>,
+    ) -> Option<Self> {
         benilla_formats::wow_data_or_skip!(None);
         if std::env::var_os(CHILD).is_none() {
             run_in_child();
@@ -496,6 +527,9 @@ impl Rig {
             .init_asset::<benilla_assets::WdtIndex>();
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
+        if let Some(tap) = tap {
+            app.insert_resource(crate::net::NetCommands(tap));
+        }
         let mut rig = Self {
             app,
             tx,
@@ -14868,5 +14902,777 @@ fn a_party_members_object_enables_and_disables_its_slot() {
     assert_eq!(
         pin(&seen, &["PARTY_MEMBER_ENABLE", "PARTY_MEMBER_DISABLE"], &[]),
         vec!["PARTY_MEMBER_DISABLE"]
+    );
+}
+
+/// A time packet in our clock's words.
+fn clock_at(hours: u8, minutes: u8) -> SessionEvent {
+    clock_on(28, hours, minutes)
+}
+
+/// `SMSG_LOGIN_SETTIMESPEED` at `hours:minutes` on the 0-based `day` of December 2026, a Tuesday
+/// the 1st, its packed word carrying the same clock as the wire's.
+fn clock_on(day: u8, hours: u8, minutes: u8) -> SessionEvent {
+    let packed = benilla_ui::script::WowTime {
+        minute: i32::from(minutes),
+        hour: i32::from(hours),
+        weekday: (2 + i32::from(day)) % 7,
+        month_day: i32::from(day),
+        month: 11,
+        year: 26,
+        flags: 0,
+        tz_hours: 0,
+    }
+    .encode();
+    SessionEvent::TimeSpeed {
+        hours,
+        minutes,
+        day_serial: 26 * 372 + 11 * 31 + u32::from(day),
+        timescale: 1.0 / 60.0,
+        packed,
+        zone: 0,
+    }
+}
+
+/// A ping from `guid` a quarter of the view diameter east and an eighth north of our player.
+fn ping_near_us(rig: &Rig, guid: u64) -> SessionEvent {
+    let w = benilla_assets::coords::bevy_to_wow(
+        rig.app.world().resource::<crate::player::Player>().pos,
+    );
+    let d = 2.0 * benilla_ui::widget::minimap_view_radius(3, 3, false);
+    SessionEvent::MinimapPing {
+        guid,
+        x: w[0] + 0.125 * d,
+        y: w[1] - 0.25 * d,
+    }
+}
+
+/// The `MINIMAP_PING` lines: the token, then the verbs.
+fn pings(seen: &[Seen], verbs: &[&str]) -> Vec<String> {
+    seen.iter()
+        .filter(|s| s.event == "MINIMAP_PING")
+        .map(|s| {
+            let token = s.args.split(' ').next().unwrap_or_default();
+            let answers: Vec<String> = verbs
+                .iter()
+                .map(|v| format!("{v}={}", s.verbs.get(*v).map_or("?", String::as_str)))
+                .collect();
+            format!("MINIMAP_PING {token} | {}", answers.join(" "))
+        })
+        .collect()
+}
+
+/// A group member's `MSG_MINIMAP_PING` seats in its handler (`0x6e36d6` -> `0x57eb80`):
+/// `MINIMAP_PING` fires there with the token the group holds at that packet, `party1` behind the
+/// party list and `player` ahead of it, and `GetPingPosition` reads the new point at it.
+#[test]
+fn a_members_ping_fires_in_its_handler_with_the_group_at_that_packet() {
+    for party_first in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        rig.take();
+        let ping = ping_near_us(&rig, 0x50);
+        let order = if party_first {
+            vec![party_with(0x50), ping]
+        } else {
+            vec![ping, party_with(0x50)]
+        };
+        let seen = rig.packets(order, 3);
+        let token = if party_first { "party1" } else { "player" };
+        assert_eq!(
+            pings(&seen, &["pingpos"]),
+            vec![format!("MINIMAP_PING {token} | pingpos=0.250,0.125")],
+            "party first: {party_first}"
+        );
+    }
+}
+
+/// `GetGameTime` reads the clock at the call (`0x608230`): a listener of a ping behind a time set
+/// in the same frame reads the new minute, one ahead of it the old.
+#[test]
+fn the_game_time_reads_the_clock_set_by_the_packet_before() {
+    for clock_first in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        rig.packets(vec![clock_at(6, 0)], 2);
+        rig.take();
+        let ping = ping_near_us(&rig, ME);
+        let order = if clock_first {
+            vec![clock_at(10, 30), ping]
+        } else {
+            vec![ping, clock_at(10, 30)]
+        };
+        let seen = rig.packets(order, 2);
+        let at = if clock_first { "10:30" } else { "6:00" };
+        assert_eq!(
+            pings(&seen, &["gametime"]),
+            vec![format!("MINIMAP_PING player | gametime={at}")],
+            "clock first: {clock_first}"
+        );
+        assert_eq!(rig.live_now().line(&["gametime"]), "NOW | gametime=10:30");
+    }
+}
+
+/// `CalendarGetDate` reads the game clock at the call (`0x5b8160` reads `0xd37fa0`, `0xd37fa8`,
+/// `0xd37fa4`), the object `GetGameTime` reads: a listener of a ping behind a time set on the next
+/// day in the same frame reads the new date, one ahead of it the old.
+#[test]
+fn the_calendar_date_reads_the_clock_set_by_the_packet_before() {
+    for clock_first in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        rig.packets(vec![clock_on(4, 23, 50)], 2);
+        rig.take();
+        let ping = ping_near_us(&rig, ME);
+        let order = if clock_first {
+            vec![clock_on(5, 0, 10), ping]
+        } else {
+            vec![ping, clock_on(5, 0, 10)]
+        };
+        let seen = rig.packets(order, 2);
+        let at = if clock_first {
+            "1/12/6/2026"
+        } else {
+            "7/12/5/2026"
+        };
+        assert_eq!(
+            pings(&seen, &["caldate", "gametime"]),
+            vec![format!(
+                "MINIMAP_PING player | caldate={at} gametime={}",
+                if clock_first { "0:10" } else { "23:50" }
+            )],
+            "clock first: {clock_first}"
+        );
+        assert_eq!(
+            rig.live_now().line(&["caldate"]),
+            "NOW | caldate=1/12/6/2026"
+        );
+    }
+}
+
+/// `SMSG_CALENDAR_SEND_CALENDAR` reads the game clock at the packet (`0x5c29c0`, `0xd37f98`), the
+/// one set before it, even in a calendar no minute tick has reached: an invite to an event ahead
+/// of the clock stays pending.
+#[test]
+fn the_calendar_packet_dates_its_invites_on_the_clock_at_the_packet() {
+    use benilla_protocol::messages::{
+        CalendarEventRow, CalendarInviteRef, CalendarPacket, CalendarSnapshot,
+    };
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    rig.packets(vec![clock_on(4, 12, 0)], 2);
+    // A calendar minted after the time set, as an entry VM is: its last tick is unset.
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .restore_calendar(Box::default());
+    let start = benilla_ui::script::WowTime {
+        hour: 20,
+        minute: 0,
+        ..benilla_ui::script::WowTime::date(11, 20, 26)
+    }
+    .encode();
+    let send = CalendarPacket::SendCalendar(Box::new(CalendarSnapshot {
+        invites: vec![CalendarInviteRef {
+            event_id: 7,
+            invite_id: 70,
+            status: 0,
+            inviter: 0x20,
+            ..Default::default()
+        }],
+        events: vec![CalendarEventRow {
+            event_id: 7,
+            title: "Naxx".into(),
+            start,
+            texture: -1,
+            creator: 0x20,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    rig.packets(vec![SessionEvent::Calendar(send)], 2);
+    let pending: i64 = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval("return CalendarGetNumPendingInvites()")
+    })
+    .expect("a VM")
+    .unwrap();
+    assert_eq!(pending, 1, "the 21st of December is ahead of the 5th");
+}
+
+/// The calendar packet reads the clock at its own step (`0x5c29c0` reads `0xd37f98`), not where
+/// the feed applies it: a time set later in the same batch, and the frame tick after the net
+/// stage, leave its dates alone. An invite to the 6th, sent on the 5th before a set to the 11th,
+/// stays pending.
+#[test]
+fn a_calendar_packet_dates_on_the_clock_at_its_step_not_a_later_set() {
+    use benilla_protocol::messages::{
+        CalendarEventRow, CalendarInviteRef, CalendarPacket, CalendarSnapshot,
+    };
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    rig.packets(vec![clock_on(4, 12, 0)], 2);
+    let start = benilla_ui::script::WowTime {
+        hour: 20,
+        minute: 0,
+        ..benilla_ui::script::WowTime::date(11, 5, 26)
+    }
+    .encode();
+    let send = CalendarPacket::SendCalendar(Box::new(CalendarSnapshot {
+        invites: vec![CalendarInviteRef {
+            event_id: 8,
+            invite_id: 80,
+            status: 0,
+            inviter: 0x20,
+            ..Default::default()
+        }],
+        events: vec![CalendarEventRow {
+            event_id: 8,
+            title: "Ulduar".into(),
+            start,
+            texture: -1,
+            creator: 0x20,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    // One batch: the calendar first, then a time set past its event.
+    rig.packets(vec![SessionEvent::Calendar(send), clock_on(10, 12, 0)], 2);
+    let (pending, day): (i64, i64) = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval("local _, _, d = CalendarGetDate() return CalendarGetNumPendingInvites(), d")
+    })
+    .expect("a VM")
+    .unwrap();
+    assert_eq!(
+        day, 11,
+        "the set after the packet moved the clock to the 11th"
+    );
+    assert_eq!(pending, 1, "the 6th was ahead of the clock at the packet");
+}
+
+/// The minimap's world entry after `PLAYER_ENTERING_WORLD` (`0x5281ae` -> `0x5831d5` ->
+/// `0x7f6730`) copies both zoom CVars into the live indices and fires `MINIMAP_UPDATE_ZOOM`
+/// (`0x7f6974`). The indices are statics (`0xaf4e4c`, `0xaf4e50`, 3 in `.data`) that only
+/// `SetZoom` (`0x7f3b09`) and that entry (`0x7f695f`, `0x7f696f`) write: `PLAYER_ENTERING_WORLD`'s
+/// `GetZoom` reads the index the last entry left, 3 at the first login and the old one after a
+/// `ReloadUI`, and only the zoom event reads the CVar's.
+#[test]
+fn the_world_entry_reloads_the_zoom_and_fires_its_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let entry = |seen: &[Seen]| {
+        pin(
+            seen,
+            &["PLAYER_ENTERING_WORLD", "MINIMAP_UPDATE_ZOOM"],
+            &["mmzoom"],
+        )
+    };
+    assert_eq!(
+        entry(&rig.take()),
+        vec![
+            "PLAYER_ENTERING_WORLD | mmzoom=3",
+            "MINIMAP_UPDATE_ZOOM | mmzoom=3",
+        ]
+    );
+    assert_eq!(rig.live_now().line(&["mmzoomin"]), "NOW | mmzoomin=1");
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
+        .expect("a VM")
+        .unwrap();
+    rig.run(2);
+    rig.take();
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run(r#"SetCVar("minimapZoom", "5") ReloadUI()"#)
+        .unwrap();
+    rig.run(4);
+    assert_eq!(
+        entry(&rig.take()),
+        vec![
+            "PLAYER_ENTERING_WORLD | mmzoom=1",
+            "MINIMAP_UPDATE_ZOOM | mmzoom=5",
+        ],
+        "the reload kept the static SetZoom wrote; the entry copied the CVar in"
+    );
+    assert_eq!(rig.live_now().line(&["mmzoomin"]), "NOW | mmzoomin=0");
+}
+
+/// A console change to `minimapZoom` moves no live index (the CVar registers with no callback,
+/// `0x51dd07`): a far teleport's entry copies it in (`0x7f695f`) and fires `MINIMAP_UPDATE_ZOOM`
+/// once (`0x7f6974`), `GetZoom` reading the old static at `PLAYER_ENTERING_WORLD` and the CVar's
+/// index at the zoom event.
+#[test]
+fn a_worldport_copies_a_console_zoom_change_in_at_its_entry() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"Minimap:SetZoom(1) ConsoleExec("minimapZoom 4")"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.run(2);
+    rig.take();
+    assert_eq!(
+        rig.live_now().line(&["mmzoom"]),
+        "NOW | mmzoom=1",
+        "the console change moved no live index"
+    );
+    rig.packets(
+        vec![SessionEvent::Worldport {
+            map_id: 1,
+            position: [1629.36, -4373.39, 31.2564],
+            orientation: 0.0,
+            needs_ack: true,
+        }],
+        3,
+    );
+    let seen = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYER_ENTERING_WORLD", "MINIMAP_UPDATE_ZOOM"],
+            &["mmzoom"]
+        ),
+        vec![
+            "PLAYER_ENTERING_WORLD | mmzoom=1",
+            "MINIMAP_UPDATE_ZOOM | mmzoom=4",
+        ],
+        "the worldport kept the static SetZoom wrote; the entry copied the CVar in"
+    );
+}
+
+/// One synthetic building whose single interior group (flags 0) floors the player's own column:
+/// the indoor verdict the minimap draw reads, with a `World\` path for its interior tiles' stem.
+fn spawn_building_under_us(rig: &mut Rig) -> Entity {
+    use benilla_assets::{WmoGroupNav, WmoModel};
+    let pos = rig.app.world().resource::<crate::player::Player>().pos;
+    let mut model = WmoModel {
+        wmo_id: 4242,
+        group_collision_tris: vec![vec![
+            [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+            [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+        ]],
+        group_nav: vec![WmoGroupNav {
+            flags: 0,
+            bbox_min: [-10.0, -10.0, 0.0],
+            bbox_max: [10.0, 10.0, 10.0],
+            ref_start: 0,
+            ref_count: 0,
+            area_table_id: 0,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        }],
+        ..Default::default()
+    };
+    let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
+    model.group_collision_bounds = bounds;
+    model.collision_bounds = all;
+    let handle = rig
+        .app
+        .world()
+        .resource::<AssetServer>()
+        .load::<WmoModel>("World/wmo/Charz/CharzInn.wmo");
+    rig.app
+        .world_mut()
+        .resource_mut::<Assets<WmoModel>>()
+        .insert(handle.id(), model)
+        .unwrap();
+    rig.app
+        .world_mut()
+        .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::from_translation(pos),
+            name_set: 0,
+            visible: vec![true],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            flooded: vec![None],
+        })
+        .id()
+}
+
+/// The minimap draw's indoor edge (`0x5821c5` -> `0x7f5ba0`) writes the flag, then fires
+/// `MINIMAP_UPDATE_ZOOM` inside the draw (`0x7f5d53`), with `GetZoom` reading the new index at it
+/// (`0x7f3b40`). The verdict is re-taken only when x, y or the map moved since the last draw
+/// (`0x7f5c0f`-`0x7f5c39`): a building that loads or unloads under a still player fires nothing
+/// until the frame the player moves.
+#[test]
+fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // An outdoor index apart from the indoor one's stock 3.
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
+        .expect("a VM")
+        .unwrap();
+    rig.run(2);
+    rig.take();
+    let zoom = |seen: &[Seen]| pin(seen, &["MINIMAP_UPDATE_ZOOM"], &["mmzoom"]);
+    let step = |rig: &mut Rig, dx: f32| {
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::player::Player>()
+            .pos
+            .x += dx;
+    };
+    let building = spawn_building_under_us(&mut rig);
+    assert!(
+        zoom(&rig.packets(Vec::new(), 2)).is_empty(),
+        "a building under a still player: the verdict holds"
+    );
+    step(&mut rig, 1.0);
+    assert_eq!(
+        zoom(&rig.packets(Vec::new(), 1)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=3"],
+        "the frame we move inside"
+    );
+    assert!(
+        zoom(&rig.packets(Vec::new(), 2)).is_empty(),
+        "the flag holds"
+    );
+    rig.app.world_mut().despawn(building);
+    assert!(
+        zoom(&rig.packets(Vec::new(), 2)).is_empty(),
+        "the building gone under a still player: the verdict holds"
+    );
+    step(&mut rig, -1.0);
+    assert_eq!(
+        zoom(&rig.packets(Vec::new(), 1)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
+        "the frame we move outside"
+    );
+}
+
+/// Directions to `pos` (wow x, y) on our map, given `age` seconds ago by the gossip point's clock
+/// (`0x7f48de` arms `time() + 480`).
+fn give_directions(rig: &mut Rig, pos: [f32; 2], age: f64) {
+    let now = rig
+        .app
+        .world()
+        .resource::<Time<bevy::time::Real>>()
+        .elapsed_secs_f64();
+    let map = rig
+        .app
+        .world()
+        .get_resource::<benilla_world::world_map::CurrentMap>()
+        .map_or(0, |m| m.0);
+    let wire = benilla_protocol::messages::GossipPoi {
+        flags: 99,
+        pos,
+        icon: 6,
+        data: 0,
+        name: "Directions".into(),
+    };
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::poi_marker::PoiMarker>()
+        .set(&wire, map, now - age);
+}
+
+/// Whether the gossip point is still set.
+fn has_directions(rig: &Rig) -> bool {
+    rig.app
+        .world()
+        .resource::<crate::poi_marker::PoiMarker>()
+        .poi
+        .is_some()
+}
+
+/// Our body's step along x, a moved point for the minimap update's verdict (`0x7f5c0f`).
+fn step_x(rig: &mut Rig, dx: f32) {
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .pos
+        .x += dx;
+}
+
+/// The gossip point expires only in the minimap's update, which runs from the Minimap draw
+/// (`0x5821c5` -> `0x7f5ba0`): hidden, the map keeps a point past its 480 s (`0x7f5bb7`). The next
+/// shown draw clears it at the update's head (`0x7f5bdc`-`0x7f5bf0`) and refreshes the world map
+/// (`0x7f5bf6` -> `0x50f490`) before the indoor edge's `MINIMAP_UPDATE_ZOOM` (`0x7f5d53`).
+#[test]
+fn a_hidden_minimap_keeps_the_gossip_point_until_its_next_draw() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("Minimap:SetZoom(1) MinimapCluster:Hide()")
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.run(2);
+    let here = benilla_assets::coords::bevy_to_wow(
+        rig.app.world().resource::<crate::player::Player>().pos,
+    );
+    give_directions(&mut rig, [here[0] + 500.0, here[1]], 481.0);
+    let building = spawn_building_under_us(&mut rig);
+    step_x(&mut rig, 1.0);
+    let hidden = rig.packets(Vec::new(), 4);
+    assert!(
+        pin(&hidden, &["MINIMAP_UPDATE_ZOOM"], &[]).is_empty(),
+        "no draw, no update"
+    );
+    assert!(has_directions(&rig), "hidden past 480 s, the point stays");
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("MinimapCluster:Show()"))
+        .expect("a VM")
+        .unwrap();
+    let shown = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        pin(
+            &shown,
+            &["WORLD_MAP_UPDATE", "MINIMAP_UPDATE_ZOOM"],
+            &["mmzoom"]
+        ),
+        vec![
+            "WORLD_MAP_UPDATE | mmzoom=1",
+            "MINIMAP_UPDATE_ZOOM | mmzoom=3",
+        ],
+        "the expiry's refresh, then the indoor edge"
+    );
+    assert!(!has_directions(&rig));
+    rig.app.world_mut().despawn(building);
+}
+
+/// The update's arrival clear runs after its indoor edge: the zoom event fires in the verdict's
+/// write (`0x7f5d53`), then the update's point strictly inside 10 yd of the gossip point clears it
+/// (`0x7f643e`-`0x7f64f3`) and sets the world map's map again (`0x7f6508`, `0x7f651e` ->
+/// `0x546310`).
+#[test]
+fn a_shown_minimap_clears_an_arrived_point_after_the_zoom_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
+        .expect("a VM")
+        .unwrap();
+    rig.run(2);
+    let here = benilla_assets::coords::bevy_to_wow(
+        rig.app.world().resource::<crate::player::Player>().pos,
+    );
+    give_directions(&mut rig, [here[0], here[1]], 0.0);
+    rig.run(2);
+    assert!(
+        has_directions(&rig),
+        "under a still player the update does not run"
+    );
+    let building = spawn_building_under_us(&mut rig);
+    step_x(&mut rig, 1.0);
+    let seen = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        pin(
+            &seen,
+            &["WORLD_MAP_UPDATE", "MINIMAP_UPDATE_ZOOM"],
+            &["mmzoom"]
+        ),
+        vec![
+            "MINIMAP_UPDATE_ZOOM | mmzoom=3",
+            "WORLD_MAP_UPDATE | mmzoom=3",
+        ],
+        "the indoor edge, then the arrival's refresh"
+    );
+    assert!(!has_directions(&rig));
+    rig.app.world_mut().despawn(building);
+}
+
+/// The draw's point is the camera's followed object (`0x581eb8`-`0x581f2c`): its position is the
+/// held verdict's point (`0x7f5c0f`) and its inside state the query's (`0x581f17` -> `0x7f5c4b`).
+/// A far-sight subject standing in a building flips the minimap indoors while our body stays out,
+/// and the release flips it back.
+#[test]
+fn a_far_sight_subject_indoors_takes_the_minimap_inside() {
+    const FARSIGHT: u16 = benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
+    const EYE: u64 = 0xF130_0000_0000_4242;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
+        .expect("a VM")
+        .unwrap();
+    rig.run(2);
+    let building = spawn_building_under_us(&mut rig);
+    let inside_at = rig.app.world().resource::<crate::player::Player>().pos;
+    // Our body walks out of it: the verdict, re-taken at the moved point, stays outdoors.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .pos
+        .x += 100.0;
+    rig.run(2);
+    rig.take();
+    let zoom = |seen: &[Seen]| pin(seen, &["MINIMAP_UPDATE_ZOOM"], &["mmzoom"]);
+    // The eye, streamed inside the building, and our `PLAYER_FARSIGHT` naming it.
+    let eye = rig
+        .app
+        .world_mut()
+        .spawn(Transform::from_translation(inside_at))
+        .id();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(EYE, eye);
+    #[allow(clippy::cast_possible_truncation)] // the guid's two halves
+    let watch = |lo: u64| self_values(&[(FARSIGHT, lo as u32), (FARSIGHT + 1, (lo >> 32) as u32)]);
+    assert_eq!(
+        zoom(&rig.packets(vec![watch(EYE)], 2)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=3"],
+        "the subject indoors, our body outdoors"
+    );
+    assert_eq!(
+        zoom(&rig.packets(vec![watch(0)], 2)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
+        "the release: the body's point, outdoors"
+    );
+    rig.app.world_mut().despawn(building);
+}
+
+/// The map's turn, the compass's and the ping's, as the rig reads them: the drawn tiles'
+/// rotations, `MinimapCompassTexture`'s corners and `GetPingPosition` after a ping near us.
+fn minimap_turns(rig: &mut Rig) -> (Vec<f32>, String, String) {
+    let ping = ping_near_us(rig, ME);
+    rig.packets(vec![ping], 2);
+    let tiles: Vec<f32> = rig
+        .app
+        .world()
+        .resource::<crate::ui_pass::UiQuads>()
+        .overlays
+        .iter()
+        .filter(|q| q.gamma_texel)
+        .map(|q| q.rotation)
+        .collect();
+    let (compass, ping) = super::live::with_live_world(rig.app.world_mut(), |s| {
+        let c = s.eval::<String>(
+            "local t = { MinimapCompassTexture:GetTexCoord() } \
+             for i = 1, #t do t[i] = string.format('%.3f', t[i]) end \
+             return table.concat(t, ',')",
+        );
+        let p = s.eval::<String>("return string.format('%.3f,%.3f', Minimap:GetPingPosition())");
+        (c, p)
+    })
+    .expect("a VM");
+    (tiles, compass.unwrap(), ping.unwrap())
+}
+
+/// Under `rotateMinimap` the draw turns the map by the facing the layer update stored, the
+/// followed object's (`0x57c6e7` -> `0x57bcc0` -> `0x5820e5`), the value the compass turns by
+/// (`0x5820af`) and the ping verbs read (`0xbeba70`, `0x57f0c9`): a far-sight subject facing away
+/// from our body turns all three as our body facing that way does.
+#[test]
+fn a_far_sight_subject_turns_the_map_the_compass_and_the_ping_alike() {
+    const FARSIGHT: u16 = benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
+    const EYE: u64 = 0xF130_0000_0000_4243;
+    const UNTURNED: &str = "0.000,0.000,0.000,1.000,1.000,0.000,1.000,1.000";
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // The compass shown too: the draw turns it only while it is visible.
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"SetCVar("rotateMinimap", "1") MinimapCompassTexture:Show()"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.run(2);
+    let turn = |rig: &mut Rig, by: f32| {
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::player::Player>()
+            .turn_aim(by);
+    };
+    // Our body itself facing one radian further: what every turn should read.
+    turn(&mut rig, 1.0);
+    rig.run(2);
+    let to = rig.app.world().resource::<crate::player::Player>().facing();
+    let wrapped = to.rem_euclid(std::f32::consts::TAU);
+    let alone = minimap_turns(&mut rig);
+    assert!(!alone.0.is_empty(), "the rig draws outdoor tiles");
+    assert_ne!(alone.1, UNTURNED, "the compass turns with the body");
+    assert!(
+        alone.0.iter().all(|r| (r - wrapped).abs() < 1e-3),
+        "the body's own turn: {alone:?} vs {wrapped}"
+    );
+    // Our body turned back, an eye at its feet facing that way, and `PLAYER_FARSIGHT` naming it.
+    turn(&mut rig, -1.0);
+    let feet = rig.app.world().resource::<crate::player::Player>().pos;
+    let eye = rig
+        .app
+        .world_mut()
+        .spawn(Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(to)))
+        .id();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(EYE, eye);
+    #[allow(clippy::cast_possible_truncation)] // the guid's two halves
+    let watch = self_values(&[(FARSIGHT, EYE as u32), (FARSIGHT + 1, (EYE >> 32) as u32)]);
+    rig.packets(vec![watch], 2);
+    let watched = minimap_turns(&mut rig);
+    assert!(!watched.0.is_empty(), "the rig draws outdoor tiles");
+    assert!(
+        watched.0.iter().all(|r| (r - wrapped).abs() < 1e-3),
+        "the map turns with the subject: {watched:?} vs {wrapped}"
+    );
+    assert_eq!(watched.1, alone.1, "the compass turns with the subject");
+    assert_eq!(watched.2, alone.2, "the ping turns with the subject");
+}
+
+/// A draw with no mask returns at its head before any blip list is touched (`0x581e89`,
+/// `0x581e96`), so the track update keeps testing the last draw's lists (`0x57c720`); with a mask
+/// back, the next draw rebuilds them.
+#[test]
+fn a_draw_with_no_mask_keeps_the_last_blip_lists() {
+    use crate::minimap::blips::MinimapBlipLists;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"Minimap:SetMaskTexture("")"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    let seeded = MinimapBlipLists::one_landmark("Kept");
+    rig.app.world_mut().insert_resource(seeded.clone());
+    rig.run(2);
+    assert_eq!(
+        *rig.app.world().resource::<MinimapBlipLists>(),
+        seeded,
+        "no mask: the draw returns before the lists"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"Minimap:SetMaskTexture("Textures\\MinimapMask")"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.run(2);
+    assert_ne!(
+        *rig.app.world().resource::<MinimapBlipLists>(),
+        seeded,
+        "a mask back: the draw rebuilt the lists"
+    );
+}
+
+/// `GetPlayerFacing` reads the facing of what the camera follows at the call (`0x60a490`): a turn
+/// between frames reads back before any frame runs.
+#[test]
+fn the_player_facing_reads_the_turn_at_the_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let before = rig.live_now().line(&["facing"]);
+    let mut player = rig.app.world_mut().resource_mut::<crate::player::Player>();
+    let to = (player.facing() + 1.0).rem_euclid(std::f32::consts::TAU);
+    player.turn_aim(1.0);
+    assert_eq!(
+        rig.live_now().line(&["facing"]),
+        format!("NOW | facing={to:.3}"),
+        "was {before}"
     );
 }

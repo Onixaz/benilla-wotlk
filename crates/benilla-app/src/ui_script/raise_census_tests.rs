@@ -15,13 +15,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("cvars/mod.rs", "sync_cvars"),
     ("death/mod.rs", "update_corpse_distance"),
     ("hover_log.rs", "record"),
-    ("minimap/blips/mod.rs", "drive_blip_tooltip"),
-    ("minimap/mod.rs", "feed_game_time"),
-    ("minimap/mod.rs", "feed_minimap_compass"),
-    ("minimap/mod.rs", "feed_minimap_inside"),
-    ("minimap/mod.rs", "feed_minimap_mask"),
-    ("minimap/mod.rs", "feed_minimap_player_facing"),
-    ("minimap/ping.rs", "drive_minimap_ping"),
     ("player/camera.rs", "latch_world_mouse"),
     ("player/camera_view.rs", "drain_view_requests"),
     ("probe_shield.rs", "drive_shield"),
@@ -44,14 +37,11 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_arena_team.rs", "drain_arena_teams"),
     ("ui_aura.rs", "drain_aura_cancels"),
     ("ui_battlefield.rs", "drain_battlefield"),
-    ("ui_calendar.rs", "feed_calendar"),
     ("ui_companion.rs", "drain_companions"),
     ("ui_companion.rs", "feed_companion_booth"),
     ("ui_duel.rs", "drain_duel"),
     ("ui_gm_ticket.rs", "drain_gm_ticket"),
     ("ui_gm_ticket.rs", "feed_gm_ticket"),
-    ("ui_guild/feed.rs", "drain_guild"),
-    ("ui_guild/feed.rs", "feed_guild"),
     ("ui_guild_bank/mod.rs", "drain_guild_bank"),
     ("ui_honor.rs", "feed_pvp_name_strings"),
     ("ui_instance.rs", "drain_instance"),
@@ -63,7 +53,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_items/drain.rs", "equip_answer_step"),
     ("ui_items/drain.rs", "move_step"),
     ("ui_items/drain.rs", "send_container_wraps"),
-    ("ui_lfg.rs", "feed_lfg"),
     ("ui_logout.rs", "drain_logout"),
     ("ui_logout.rs", "feed_logout"),
     ("ui_macro/mod.rs", "load_icon_catalog"),
@@ -124,7 +113,7 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 50;
+const RAISE_STEPS: usize = 49;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

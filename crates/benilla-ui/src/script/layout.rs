@@ -712,6 +712,7 @@ impl UiScript {
             texture_size_probe,
             backdrops,
             backdrop_slots,
+            hover_repick,
             ..
         } = model;
         // ── The incremental seed ─────────────────────────────────────────────
@@ -914,6 +915,9 @@ impl UiScript {
                             }
                             resolved.insert(h, r);
                             changed = true;
+                            // A frame's rect application re-runs the mouse walk (`0x48faff` ->
+                            // `0x495871`).
+                            *hover_repick = true;
                         }
                     }
                     // `ClearAllPoints` (`0x48a200`) requests no resize, so the last rect stands.
@@ -924,6 +928,7 @@ impl UiScript {
                     None => {
                         if resolved.remove(&h).is_some() {
                             changed = true;
+                            *hover_repick = true;
                         }
                     }
                 }

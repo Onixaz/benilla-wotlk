@@ -1,12 +1,14 @@
-//! The dungeon finder feed: the five tables pushed once per VM, every `SMSG_LFG_*` handed to the
-//! VM's port of the reference's dungeon-finder engine in wire order, the group edges it reacts to,
-//! and the sends its verbs queue. A packet waits in [`LfgFeed`] until a VM is up, so one landing
-//! between the login and the UI's first frame is applied in order after the VM's game
-//! initialization.
+//! The dungeon finder: 12340's engine (`0x552850`-`0x55d440`) held app-side, as 12340 keeps it
+//! engine-side, so a `/reload` keeps it. Each `SMSG_LFG_*` runs its transition at its handler's
+//! step and plays its events, lines and sounds in 12340's order; the group list, the leaves and
+//! the world entry run their steps where 12340 runs them; the verbs read and write the engine
+//! through the lent view ([`LfgLive`]), and send inside their call. The facts the engine reads
+//! (the class, the group, the map and difficulties, the expansion, the names, reward icons and area
+//! names) are read live at each borrow.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
@@ -16,87 +18,42 @@ use benilla_protocol::messages::{
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::{
     EncounterView, LfgBootView, LfgCatalogView, LfgCompletionRewardView, LfgDungeonRewardView,
-    LfgDungeonView, LfgExpansionView, LfgGroupView, LfgLine, LfgMemberLocksView, LfgName,
-    LfgPartyView, LfgProposalMemberView, LfgProposalView, LfgQueueStatusView, LfgRewardItemView,
-    LfgRoleCheckMemberView, LfgRoleCheckView, LfgUpdateView, LfrGroupView, LfrListView,
-    LfrPlayerView, LfrStatsView, MapDifficultyView, UiScript,
+    LfgDungeonView, LfgExpansionView, LfgGroupView, LfgLine, LfgMemberLocksView, LfgModel, LfgName,
+    LfgPartyView, LfgProposalMemberView, LfgProposalView, LfgQueueStatusView, LfgRequest,
+    LfgRewardItemView, LfgRoleCheckMemberView, LfgRoleCheckView, LfgStep, LfgSteps, LfgUpdateView,
+    LfrGroupView, LfrListView, LfrPlayerView, LfrStatsView, MapDifficultyView, ScriptValue,
+    UiScript,
 };
 
 use crate::char_select::ClientState;
 use crate::chr_classes::ChrClassTable;
 use crate::entities::ItemDisplays;
 use crate::names::NameCache;
-use crate::net::WorldEnterCascadeMessage;
 use crate::net::{ClientCommand, NetCommands, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
 use crate::sound::MessageSounds;
 use crate::ui_action::{FillArg, UiError};
 use crate::ui_party::GroupState;
-use crate::ui_script::{UiFeed, VmMemo};
 
-/// The five tables, absent when the client data failed to load.
-#[derive(Resource, Clone)]
-pub(crate) struct LfgCatalog(pub(crate) Arc<LfgCatalogView>);
-
-/// What waits for the VM, in wire order.
-enum Pending {
-    Packet {
-        packet: LfgPacket,
-        grouped: bool,
-    },
-    JoiningParty,
-    ClearPartyInfo,
-    EnterWorld,
-    /// `VOTE_KICK_REASON_NEEDED` with the member's name (`0x6cc274`).
-    VoteKickReasonNeeded(String),
-}
-
-/// The feed's session state: the waiting work and the group and instance facts the packets read.
+/// The dungeon finder's engine.
 #[derive(Resource, Default)]
-pub(crate) struct LfgFeed {
-    pending: Vec<Pending>,
-    party: LfgPartyView,
-    /// `[0xbd0894]` and the dynamic difficulty, from `SMSG_INSTANCE_DIFFICULTY`.
-    difficulty: (u32, u32),
-}
+pub(crate) struct LfgEngine(pub(crate) LfgModel);
 
-impl LfgFeed {
-    /// `[0xbd1980]` written by `SMSG_CHANGEPLAYER_DIFFICULTY_RESULT` 0 (`0x52c49a`).
-    pub(crate) fn set_dynamic_difficulty(&mut self, dynamic: u32) {
-        self.difficulty.1 = dynamic;
-    }
-}
+/// `[0xbd0894]`, `SMSG_INSTANCE_DIFFICULTY`'s instance difficulty, which `GetInstanceInfo`,
+/// `GetInstanceDifficulty` and `IsInLFGDungeon` read.
+#[derive(Resource, Default)]
+pub(crate) struct InstanceDifficulty(pub(crate) u32);
 
 pub(crate) struct UiLfgPlugin;
 
 impl Plugin for UiLfgPlugin {
     fn build(&self, app: &mut App) {
         use SessionEventKind as K;
-        app.init_resource::<LfgFeed>()
+        app.init_resource::<LfgEngine>()
+            .init_resource::<InstanceDifficulty>()
             .add_systems(Startup, load_lfg_catalog.after(AssetSet::Open))
-            .add_systems(
-                Update,
-                (
-                    // After the world entry's status request (`0x528230`, then `0x528267`).
-                    lfg_enter_world
-                        .in_set(UiFeed)
-                        .after(crate::ui_battlefield::request_status_on_world_enter)
-                        .after(crate::ui_unit::EnterWorldFeed),
-                    // Gated, so a frameless boot VM never takes a packet the in-game VM needs.
-                    // After a map change's cache eviction, which writes the icon catalog's holder.
-                    feed_lfg
-                        .in_set(UiFeed)
-                        .after(lfg_enter_world)
-                        .after(crate::entities::DisplayEvictSet)
-                        .run_if(crate::ui_script::ingame_ui_up),
-                ),
-            )
-            .add_systems(OnExit(ClientState::InWorld), end_session)
+            .add_systems(OnExit(ClientState::InWorld), shutdown_game)
+            .net_handler(K::Connected, initialize_game)
             .net_handler(K::Lfg, on_lfg)
-            .net_handler(K::GroupList, on_group_list)
-            .net_handler(K::GroupUninvited, on_group_left)
-            .net_handler(K::GroupDestroyed, on_group_left)
-            .net_handler(K::PartyCommandResult, on_group_left)
-            .net_handler(K::PartyCommandResult, on_vote_kick_reason)
             .net_handler(K::InstanceDifficulty, on_instance_difficulty);
     }
 }
@@ -113,11 +70,452 @@ fn load_lfg_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
                 cat.map_difficulties.len(),
                 cat.encounters.len()
             );
-            commands.insert_resource(LfgCatalog(Arc::new(cat)));
+            let catalog = benilla_ui::script::LfgTables::new(cat);
+            commands.insert_resource(LfgEngine(LfgModel::with_catalog(catalog)));
         }
         Err(e) => {
             warn!("ui_lfg: the dungeon finder tables failed to load, the window stays empty: {e:#}")
         }
+    }
+}
+
+/// The client's game initialization (`0x405540` -> `0x55d440`), at each world login and never on
+/// a `/reload`: every list and state reset, the choice lists rebuilt for the account's expansion.
+/// 12340 runs it before the login goes out, so its handlers take the whole login burst; here it is
+/// the session's first event's step, ahead of every packet behind it.
+fn initialize_game(In(ev): In<SessionEvent>, mut engine: ResMut<LfgEngine>) {
+    if let SessionEvent::Connected { expansion, .. } = ev {
+        engine.0.initialize_game(expansion);
+    }
+}
+
+/// The game's shutdown at logout (`0x406510` -> `0x55af20`), with no event.
+fn shutdown_game(mut engine: ResMut<LfgEngine>) {
+    engine.0.shutdown_game();
+}
+
+/// The live facts the engine reads at each borrow.
+#[derive(SystemParam)]
+pub(crate) struct LfgSources<'w, 's> {
+    group: Option<Res<'w, GroupState>>,
+    map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    difficulty: Option<Res<'w, InstanceDifficulty>>,
+    expansion: Option<Res<'w, crate::net::AccountExpansion>>,
+    me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    names: Option<Res<'w, NameCache>>,
+    classes: Option<Res<'w, ChrClassTable>>,
+    displays: Option<Res<'w, ItemDisplays>>,
+    areas: Option<Res<'w, crate::area::AreaTableRes>>,
+}
+
+impl LfgSources<'_, '_> {
+    /// Write the facts into `engine`: the class off our descriptor, the group's slot, status byte
+    /// and counts, the map and the two difficulties, the account expansion, and the names, reward
+    /// icons and area names the engine's rows name.
+    pub(crate) fn refresh(&self, engine: &mut LfgModel) {
+        if let Some(class) = self.me.single().ok().and_then(|s| s.0.unit_class()) {
+            engine.class_id = u32::from(class);
+        }
+        if let Some(group) = self.group.as_deref() {
+            engine.party = party_view(group);
+        }
+        let map = self.map.as_deref().map_or(-1, |m| m.0 as i32);
+        let difficulty = self.difficulty.as_deref().map_or(0, |d| d.0);
+        let dynamic = self
+            .group
+            .as_deref()
+            .map_or(0, |g| u32::from(g.difficulties.dynamic));
+        engine.world = (map, difficulty, dynamic);
+        if let Some(expansion) = self.expansion.as_deref() {
+            engine.account_expansion = i32::from(expansion.0);
+        }
+        if let Some(names) = self.names.as_deref() {
+            let table = self.classes.as_deref().map(|c| &c.0);
+            engine.names = engine
+                .wanted_names()
+                .into_iter()
+                .filter_map(|guid| Some((guid, lfg_name(names, table, guid)?)))
+                .collect();
+        }
+        if let Some(displays) = self.displays.as_deref() {
+            engine.display_icons = engine
+                .wanted_displays()
+                .into_iter()
+                .map(|d| (d, displays.icon(d)))
+                .collect();
+        }
+        if let Some(areas) = self.areas.as_deref() {
+            let wanted: Vec<u32> = engine.search.areas().collect();
+            for area in wanted {
+                if let Some(name) = areas.0.name(area) {
+                    engine
+                        .search
+                        .area_names
+                        .entry(area)
+                        .or_insert_with(|| name.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// The group facts the engine reads, off the group state: the party slot, the raid count, the
+/// party and real counts (`[0xbd1998]`), and the list's slot and status byte.
+fn party_view(group: &GroupState) -> LfgPartyView {
+    let raid = group.in_raid();
+    LfgPartyView {
+        in_party: group.in_party(),
+        raid_members: if raid {
+            group.members.len() as u32 + 1
+        } else {
+            0
+        },
+        party_members: group.party_slots().count() as u32,
+        real_members: group.real_party_members,
+        lfg_slot: group.lfg_slot,
+        lfg_flags: group.lfg_flags,
+    }
+}
+
+/// A player's name, class name and class file off the name record, peeked with no ask.
+fn lfg_name(
+    names: &NameCache,
+    classes: Option<&benilla_formats::ChrClasses>,
+    guid: u64,
+) -> Option<LfgName> {
+    let name = names.peek(guid)?.to_string();
+    let class = names
+        .player_traits(guid)
+        .map(|(_, class, _)| u32::from(class));
+    let class_name = class
+        .and_then(|c| classes?.name(c))
+        .unwrap_or_default()
+        .to_string();
+    let class_file = class
+        .and_then(|c| classes?.file(c))
+        .unwrap_or_default()
+        .to_string();
+    Some(LfgName {
+        name,
+        class_name,
+        realm: String::new(),
+        class_file,
+    })
+}
+
+/// What the verbs read and write: the engine, its facts refreshed at the borrow.
+#[derive(SystemParam)]
+pub(crate) struct LfgLive<'w, 's> {
+    engine: Option<ResMut<'w, LfgEngine>>,
+    sources: LfgSources<'w, 's>,
+}
+
+impl LfgLive<'_, '_> {
+    /// The engine with its facts read now.
+    pub(crate) fn engine(&mut self) -> Option<&mut LfgModel> {
+        let engine = &mut self.engine.as_deref_mut()?.0;
+        self.sources.refresh(engine);
+        Some(engine)
+    }
+
+    /// The engine as held, for a borrow to put it back.
+    pub(crate) fn slot(&mut self) -> Option<&mut LfgModel> {
+        Some(&mut self.engine.as_deref_mut()?.0)
+    }
+}
+
+/// Run `f` on the engine with its facts refreshed; `None` with no engine.
+fn with_engine<R>(world: &mut World, f: impl FnOnce(&mut LfgModel) -> R) -> Option<R> {
+    let mut engine = world.remove_resource::<LfgEngine>()?;
+    let out = world
+        .run_system_cached_with(
+            |In(mut engine): In<LfgModel>, sources: LfgSources| {
+                sources.refresh(&mut engine);
+                engine
+            },
+            std::mem::take(&mut engine.0),
+        )
+        .map(|refreshed| {
+            engine.0 = refreshed;
+            f(&mut engine.0)
+        })
+        .ok();
+    world.insert_resource(engine);
+    out
+}
+
+/// Play a transition's steps in order at the caller's step: each event raised with the `World`
+/// lent, each line and sound at the display (`0x5216f0`) before the next step.
+fn play(world: &mut World, steps: LfgSteps) {
+    for step in steps {
+        match step {
+            LfgStep::Event(event, args) => {
+                crate::ui_script::safe_world::raise(world, event, args);
+            }
+            LfgStep::Line(line) => {
+                show(world, vec![line]);
+                // The line's chat add and its event run before the next step (`0x52183c`).
+                crate::ui_script::live::fire_handler_events(world);
+            }
+        }
+    }
+}
+
+/// One dungeon finder send, inside its verb's call.
+pub(crate) fn send(world: &mut World, request: LfgRequest) {
+    debug!("ui_lfg: send {request:?}");
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::Lfg(request));
+    }
+}
+
+/// `SMSG_LFG_*`, `SMSG_UPDATE_LFG_LIST`, `SMSG_LFG_UPDATE_SEARCH` and
+/// `SMSG_OPEN_LFG_DUNGEON_FINDER` (`0x55bdc0`, `0x55b770`, `0x5528d0`): the transition at the
+/// handler's step, the group test read at the packet.
+fn on_lfg(In(ev): In<SessionEvent>, world: &mut World) {
+    let SessionEvent::Lfg(packet) = ev else {
+        return;
+    };
+    debug!("ui_lfg: {}", packet.name());
+    let me = world
+        .get_resource::<SelfGuid>()
+        .and_then(|s| s.0)
+        .unwrap_or(0);
+    let now = world
+        .get_non_send_resource::<UiScript>()
+        .map_or(0.0, |s| s.now());
+    // The list's players asked for their names, each answer the list's callback (`0x5528a0`).
+    if let LfgPacket::UpdateList(list) = &packet {
+        if let (Some(names), Some(net)) = (
+            world.get_resource::<NameCache>(),
+            world.get_resource::<NetCommands>(),
+        ) {
+            for guid in list.players.iter().map(|p| p.guid) {
+                let _ = names.resolve(guid, net);
+            }
+        }
+    }
+    let name_of = |world: &World, guid: u64| {
+        world
+            .get_resource::<NameCache>()
+            .and_then(|n| n.peek(guid).map(str::to_string))
+    };
+    let names: HashMap<u64, Option<String>> = match &packet {
+        LfgPacket::RoleCheck(rc) => rc
+            .members
+            .iter()
+            .map(|m| (m.guid, name_of(world, m.guid)))
+            .collect(),
+        LfgPacket::RoleChosen { guid, .. } => [(*guid, name_of(world, *guid))].into(),
+        LfgPacket::Boot(b) => [(b.target, name_of(world, b.target))].into(),
+        _ => HashMap::new(),
+    };
+    let steps = with_engine(world, |engine| {
+        let grouped = engine.party.grouped();
+        transition(engine, packet, grouped, me, now, &names)
+    });
+    if let Some(steps) = steps {
+        play(world, steps);
+    }
+}
+
+/// `SMSG_INSTANCE_DIFFICULTY` (`0x526bac`): the dynamic difficulty (`0x526bcd`), then the
+/// instance difficulty (`0x526bd2`); no event.
+fn on_instance_difficulty(
+    In(ev): In<SessionEvent>,
+    mut group: ResMut<GroupState>,
+    mut cell: ResMut<InstanceDifficulty>,
+) {
+    if let SessionEvent::InstanceDifficulty {
+        difficulty,
+        dynamic,
+    } = ev
+    {
+        debug!("ui_lfg: instance difficulty {difficulty}, dynamic {dynamic}");
+        group.difficulties.dynamic = dynamic as u8;
+        cell.0 = difficulty;
+    }
+}
+
+/// `SMSG_GROUP_LIST`'s join edge (`0x6d91bc` -> `0x559310`), as its step: the server infos
+/// reset, `CMSG_DF_GET_JOIN_STATUS` sent, then `LFG_UPDATE(true)` (`0x559335`).
+pub(crate) fn joining_party(world: &mut World) {
+    if with_engine(world, |e| e.joining_party()).is_none() {
+        return;
+    }
+    send(world, LfgRequest::GetStatus);
+    crate::ui_script::safe_world::raise(world, "LFG_UPDATE", vec![ScriptValue::Bool(true)]);
+}
+
+/// The party info clear (`0x55b120`) as its step in a leave: the party locks dropped, a running
+/// role check hidden and a held proposal failed.
+pub(crate) fn clear_party_info(world: &mut World) {
+    if let Some(steps) = with_engine(world, |e| e.clear_party_info()) {
+        play(world, steps);
+    }
+}
+
+/// The world entry's dungeon finder part (`0x528267` -> `0x557240`), after the battlefield's: the
+/// proposal latch zeroed, then the join status and the lock info asked.
+pub(crate) fn enter_world(world: &mut World) {
+    if let Some(mut engine) = world.get_resource_mut::<LfgEngine>() {
+        engine.0.last_proposal_id = 0;
+    }
+    send(world, LfgRequest::GetStatus);
+    send(world, LfgRequest::PlayerLockInfo);
+}
+
+/// A player's name answer, named or denied: each callback the raid browser's list registered for
+/// them counts its wait down, firing `UPDATE_LFG_LIST` at zero (`0x5528a0`). The name itself is read
+/// at the verbs' next borrow.
+pub(crate) fn name_landed(world: &mut World, guid: u64) {
+    let fires = world
+        .get_resource_mut::<LfgEngine>()
+        .map_or(0, |mut e| e.0.search.name_answered(guid));
+    for _ in 0..fires {
+        crate::ui_script::safe_world::raise(world, "UPDATE_LFG_LIST", Vec::new());
+    }
+}
+
+/// One server message's transition; its steps come back in 12340's order.
+fn transition(
+    engine: &mut LfgModel,
+    packet: LfgPacket,
+    grouped: bool,
+    me: u64,
+    now: f64,
+    names: &HashMap<u64, Option<String>>,
+) -> LfgSteps {
+    let name_of = |guid: u64| names.get(&guid).cloned().flatten();
+    let lines = |lines: Vec<LfgLine>| lines.into_iter().map(LfgStep::Line).collect();
+    let update_list = || vec![LfgStep::Event("UPDATE_LFG_LIST", Vec::new())];
+    match packet {
+        LfgPacket::UpdatePlayer(u) => engine.update_player(update(u), grouped),
+        LfgPacket::UpdateParty(u) => engine.update_party(update(u), grouped),
+        LfgPacket::UpdateSearch { joined } => {
+            if engine.search.update_search(joined) {
+                update_list()
+            } else {
+                Vec::new()
+            }
+        }
+        LfgPacket::UpdateList(list) => {
+            let names = std::mem::take(&mut engine.names);
+            let fire = engine.search.apply(lfr_list(*list), &names);
+            engine.names = names;
+            if fire {
+                update_list()
+            } else {
+                Vec::new()
+            }
+        }
+        LfgPacket::QueueStatus(s) => engine.queue_status(
+            LfgQueueStatusView {
+                dungeon: s.dungeon,
+                my_wait: s.my_wait,
+                average_wait: s.average_wait,
+                tank_wait: s.tank_wait,
+                healer_wait: s.healer_wait,
+                damage_wait: s.damage_wait,
+                tanks_needed: s.tanks_needed,
+                healers_needed: s.healers_needed,
+                damage_needed: s.damage_needed,
+                queued_secs: s.queued_secs,
+            },
+            now,
+        ),
+        LfgPacket::Disabled => engine.disabled(),
+        LfgPacket::Proposal(p) => engine.proposal_update(LfgProposalView {
+            slot: p.slot,
+            state: p.state,
+            id: p.id,
+            completed_mask: p.completed_mask,
+            silent: p.silent,
+            members: p
+                .members
+                .iter()
+                .map(|m| LfgProposalMemberView {
+                    roles: m.roles,
+                    is_local: m.is_local,
+                    in_dungeon: m.in_dungeon,
+                    same_group: m.same_group,
+                    answered: m.answered,
+                    accepted: m.accepted,
+                })
+                .collect(),
+        }),
+        LfgPacket::RoleCheck(rc) => engine.role_check_update(
+            LfgRoleCheckView {
+                state: rc.state,
+                beginning: rc.beginning,
+                slots: rc.slots,
+                members: rc
+                    .members
+                    .iter()
+                    .map(|m| LfgRoleCheckMemberView {
+                        guid: m.guid,
+                        confirmed: m.confirmed,
+                        roles: m.roles,
+                        level: m.level,
+                    })
+                    .collect(),
+            },
+            me,
+            &name_of,
+        ),
+        LfgPacket::RoleChosen {
+            guid,
+            accepted,
+            roles,
+        } => LfgModel::role_chosen(name_of(guid), accepted, roles),
+        LfgPacket::JoinResult {
+            result,
+            reason,
+            party_locks,
+        } => {
+            debug!("ui_lfg: join result {result}, reason {reason}");
+            engine.join_result(result, reason, party_locks.map(locks))
+        }
+        LfgPacket::Boot(b) => {
+            let target = name_of(b.target);
+            engine.boot_update(
+                LfgBootView {
+                    in_progress: b.in_progress,
+                    did_vote: b.did_vote,
+                    my_vote: b.my_vote,
+                    target: b.target,
+                    total_votes: b.total_votes,
+                    boot_votes: b.boot_votes,
+                    time_left: b.time_left,
+                    votes_needed: b.votes_needed,
+                    reason: b.reason,
+                },
+                target,
+            )
+        }
+        LfgPacket::PlayerInfo { rewards, locks } => engine.player_info_packet(
+            rewards
+                .into_iter()
+                .map(|r| LfgDungeonRewardView {
+                    slot: r.slot,
+                    done: r.done,
+                    base_money: r.base_money,
+                    base_xp: r.base_xp,
+                    variable_money: r.variable_money,
+                    variable_xp: r.variable_xp,
+                    items: items(&r.items),
+                })
+                .collect(),
+            locks,
+        ),
+        LfgPacket::PartyInfo(members) => engine.party_info_packet(locks(members)),
+        LfgPacket::Reward(r) => engine.completion_reward(reward(r)),
+        LfgPacket::TeleportDenied(reason) => {
+            debug!("ui_lfg: teleport denied, reason {reason}");
+            lines(benilla_ui::script::lfg_teleport_denied_lines(reason))
+        }
+        LfgPacket::OfferContinue(slot) => engine.offer_continue(slot),
+        LfgPacket::OpenFromGossip(slot) => benilla_ui::script::open_from_gossip(slot),
     }
 }
 
@@ -201,444 +599,6 @@ fn catalog_of(
                 icon: e.icon,
             })
             .collect(),
-    }
-}
-
-fn on_lfg(In(ev): In<SessionEvent>, mut feed: ResMut<LfgFeed>) {
-    if let SessionEvent::Lfg(packet) = ev {
-        match &packet {
-            LfgPacket::UpdatePlayer(u) | LfgPacket::UpdateParty(u) => debug!(
-                "ui_lfg: {} type {} joined {} queued {} slots {:?}",
-                packet.name(),
-                u.update_type,
-                u.joined,
-                u.queued,
-                u.slots
-            ),
-            LfgPacket::Proposal(p) => debug!(
-                "ui_lfg: {} slot {:#x} state {} id {} answers {:?}",
-                packet.name(),
-                p.slot,
-                p.state,
-                p.id,
-                p.members
-                    .iter()
-                    .map(|m| (m.answered, m.accepted))
-                    .collect::<Vec<_>>()
-            ),
-            _ => debug!("ui_lfg: {}", packet.name()),
-        }
-        let grouped = feed.party.grouped();
-        feed.pending.push(Pending::Packet { packet, grouped });
-    }
-}
-
-/// `SMSG_GROUP_LIST`'s LFG facts, read after the party feed applied the list; its join edge is
-/// `JoiningParty` (`0x6d8870` → `0x559310`).
-fn on_group_list(In(ev): In<SessionEvent>, mut feed: ResMut<LfgFeed>, group: Res<GroupState>) {
-    let SessionEvent::GroupList {
-        group_type,
-        lfg_status,
-        lfg_slot,
-        ..
-    } = ev
-    else {
-        return;
-    };
-    let raid = group_type == 1 && group.in_group;
-    let party_members = group.party_slots().count() as u32;
-    let next = LfgPartyView {
-        in_party: group.in_party(),
-        raid_members: if raid {
-            group.members.len() as u32 + 1
-        } else {
-            0
-        },
-        party_members,
-        real_members: party_members,
-        lfg_slot,
-        lfg_flags: lfg_status,
-    };
-    let was = feed.party;
-    if (!was.grouped() && next.grouped()) || (was.raid_members == 0 && next.raid_members != 0) {
-        feed.pending.push(Pending::JoiningParty);
-    }
-    feed.party = next;
-}
-
-/// The uninvite, the disband and our own leave's ack each end with `ClearPartyInfo`
-/// (`0x6cbe10`, `0x6cbe40`, the command result's leave arm).
-fn on_group_left(In(ev): In<SessionEvent>, mut feed: ResMut<LfgFeed>) {
-    let left = match ev {
-        SessionEvent::GroupUninvited | SessionEvent::GroupDestroyed => true,
-        SessionEvent::PartyCommandResult {
-            operation, result, ..
-        } => operation == 2 && result == 0,
-        _ => false,
-    };
-    if left {
-        feed.party = LfgPartyView::default();
-        feed.pending.push(Pending::ClearPartyInfo);
-    }
-}
-
-/// `SMSG_PARTY_COMMAND_RESULT` result 27: the kick vote asks us for a reason, naming the member.
-fn on_vote_kick_reason(In(ev): In<SessionEvent>, mut feed: ResMut<LfgFeed>) {
-    if let SessionEvent::PartyCommandResult { member, result, .. } = ev {
-        if result == benilla_protocol::messages::party_result::VOTE_KICK_REASON_NEEDED {
-            feed.pending.push(Pending::VoteKickReasonNeeded(member));
-        }
-    }
-}
-
-fn on_instance_difficulty(In(ev): In<SessionEvent>, mut feed: ResMut<LfgFeed>) {
-    if let SessionEvent::InstanceDifficulty {
-        difficulty,
-        dynamic,
-    } = ev
-    {
-        debug!("ui_lfg: instance difficulty {difficulty}, dynamic {dynamic}");
-        feed.difficulty = (difficulty, dynamic);
-    }
-}
-
-/// The world-enter cascade's dungeon finder leg, after the battlefield status: `EnterWorld`
-/// (`0x557240`) resets the proposal latch and asks the queue status and the locks.
-pub(crate) fn lfg_enter_world(
-    mut cascades: MessageReader<WorldEnterCascadeMessage>,
-    mut feed: ResMut<LfgFeed>,
-    commands: Res<NetCommands>,
-) {
-    if cascades.read().next().is_none() {
-        return;
-    }
-    feed.pending.push(Pending::EnterWorld);
-    use benilla_ui::script::LfgRequest as R;
-    let _ = commands.0.send(ClientCommand::Lfg(R::GetStatus));
-    let _ = commands.0.send(ClientCommand::Lfg(R::PlayerLockInfo));
-}
-
-fn end_session(mut feed: ResMut<LfgFeed>) {
-    *feed = LfgFeed::default();
-}
-
-/// What the feed last pushed into this VM.
-#[derive(Default)]
-struct FeedMemory {
-    names_generation: u64,
-    names: HashMap<u64, LfgName>,
-    icons: HashMap<u32, String>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn feed_lfg(
-    mut script: crate::ui_script::InTurn,
-    catalog: Option<Res<LfgCatalog>>,
-    mut feed: ResMut<LfgFeed>,
-    current_map: Option<Res<benilla_world::world_map::CurrentMap>>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    self_guid: Res<SelfGuid>,
-    names: Res<NameCache>,
-    classes: Option<Res<ChrClassTable>>,
-    displays: Option<Res<ItemDisplays>>,
-    commands: Res<NetCommands>,
-    areas: Option<Res<crate::area::AreaTableRes>>,
-    mut memory: Local<VmMemo<FeedMemory>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let (memory, vm_reset) = memory.get_reset(&script);
-    if vm_reset {
-        if let Some(c) = catalog.as_ref() {
-            script.set_lfg_catalog((*c.0).clone());
-        }
-        script.lfg_initialize_game();
-        memory.names_generation = u64::MAX;
-    }
-    if let Some(class) = self_q.single().ok().and_then(|s| s.0.unit_class()) {
-        script.set_lfg_class(u32::from(class));
-    }
-    let map = current_map.map_or(-1, |m| m.0 as i32);
-    script.set_lfg_world(map, feed.difficulty.0, feed.difficulty.1);
-    script.set_lfg_party(feed.party);
-
-    let me = self_guid.0.unwrap_or(0);
-    let name_of = |guid: u64| names.resolve(guid, &commands).map(str::to_string);
-    let mut shown = false;
-    for item in std::mem::take(&mut feed.pending) {
-        // Once one has raised or shown a line, the next applies as a step after its listeners, which read the model as of their raise.
-        if script.has_raised() || shown {
-            if let Some(ui) = script.queue() {
-                ui.world(move |world| apply_pending_step(world, item, me));
-                continue;
-            }
-        }
-        let lines = apply_pending(&mut script, item, me, &name_of);
-        if lines.is_empty() {
-            continue;
-        }
-        match script.queue() {
-            Some(ui) => {
-                ui.world(move |world| show(world, lines));
-                shown = true;
-            }
-            None => debug!("ui_lfg: no event queue, {} lines not shown", lines.len()),
-        }
-    }
-
-    for request in script.take_lfg_requests() {
-        debug!("ui_lfg: send {request:?}");
-        let _ = commands.0.send(ClientCommand::Lfg(request));
-    }
-
-    let wanted = script.lfg_wanted_names();
-    if !wanted.is_empty() && (names.generation() != memory.names_generation || vm_reset) {
-        memory.names_generation = names.generation();
-        let pushed: HashMap<u64, LfgName> = wanted
-            .into_iter()
-            .filter_map(|guid| {
-                let name = names.resolve(guid, &commands)?.to_string();
-                let class = names
-                    .player_traits(guid)
-                    .map(|(_, class, _)| u32::from(class));
-                let table = classes.as_ref().map(|c| &c.0);
-                let class_name = class
-                    .and_then(|c| table?.name(c))
-                    .unwrap_or_default()
-                    .to_string();
-                let class_file = class
-                    .and_then(|c| table?.file(c))
-                    .unwrap_or_default()
-                    .to_string();
-                Some((
-                    guid,
-                    LfgName {
-                        name,
-                        class_name,
-                        realm: String::new(),
-                        class_file,
-                    },
-                ))
-            })
-            .collect();
-        if pushed != memory.names {
-            memory.names = pushed.clone();
-            script.after_raises(move |s| s.set_lfg_names(pushed));
-        }
-    }
-    if let Some(areas) = areas {
-        let wanted = script.lfr_wanted_areas();
-        if !wanted.is_empty() {
-            let named: HashMap<u32, String> = wanted
-                .into_iter()
-                .filter_map(|a| Some((a, areas.0.name(a)?.to_string())))
-                .collect();
-            if !named.is_empty() {
-                script.after_raises(move |s| s.set_lfr_area_names(named));
-            }
-        }
-    }
-    if let Some(displays) = displays {
-        let icons: HashMap<u32, String> = script
-            .lfg_wanted_displays()
-            .into_iter()
-            .map(|d| (d, displays.icon(d)))
-            .collect();
-        if icons != memory.icons {
-            memory.icons = icons.clone();
-            script.after_raises(move |s| s.set_lfg_display_icons(icons));
-        }
-    }
-}
-
-/// One waiting item into the VM; what it shows comes back.
-fn apply_pending(
-    script: &mut UiScript,
-    item: Pending,
-    me: u64,
-    name_of: &dyn Fn(u64) -> Option<String>,
-) -> Vec<LfgLine> {
-    match item {
-        Pending::EnterWorld => {
-            script.lfg_enter_world();
-            Vec::new()
-        }
-        Pending::JoiningParty => {
-            script.lfg_joining_party();
-            Vec::new()
-        }
-        Pending::ClearPartyInfo => {
-            script.lfg_clear_party_info();
-            Vec::new()
-        }
-        Pending::VoteKickReasonNeeded(name) => {
-            script.fire_event(
-                "VOTE_KICK_REASON_NEEDED",
-                vec![benilla_ui::script::ScriptValue::Str(name)],
-            );
-            Vec::new()
-        }
-        Pending::Packet { packet, grouped } => apply(script, packet, grouped, me, name_of),
-    }
-}
-
-/// [`apply_pending`] as a step with the `World` lent: its raises fire in place, and its lines
-/// show once it returns.
-fn apply_pending_step(world: &mut World, item: Pending, me: u64) {
-    let lines = crate::ui_script::live::with_live_world(world, |script| {
-        let name_of = |guid: u64| {
-            crate::ui_script::safe_world::with_world(|w| {
-                let commands = w.get_resource::<NetCommands>()?;
-                let names = w.get_resource::<NameCache>()?;
-                names.resolve(guid, commands).map(str::to_string)
-            })
-            .flatten()
-        };
-        apply_pending(script, item, me, &name_of)
-    })
-    .unwrap_or_default();
-    show(world, lines);
-}
-
-/// One server message into the VM; what it shows comes back.
-fn apply(
-    script: &mut UiScript,
-    packet: LfgPacket,
-    grouped: bool,
-    me: u64,
-    name_of: &dyn Fn(u64) -> Option<String>,
-) -> Vec<LfgLine> {
-    match packet {
-        LfgPacket::UpdatePlayer(u) => script.lfg_update_player(update(u), grouped),
-        LfgPacket::UpdateParty(u) => script.lfg_update_party(update(u), grouped),
-        LfgPacket::UpdateSearch { joined } => {
-            script.lfr_update_search(joined);
-            Vec::new()
-        }
-        LfgPacket::UpdateList(list) => {
-            script.lfr_list(lfr_list(*list));
-            Vec::new()
-        }
-        LfgPacket::QueueStatus(s) => {
-            script.lfg_queue_status(LfgQueueStatusView {
-                dungeon: s.dungeon,
-                my_wait: s.my_wait,
-                average_wait: s.average_wait,
-                tank_wait: s.tank_wait,
-                healer_wait: s.healer_wait,
-                damage_wait: s.damage_wait,
-                tanks_needed: s.tanks_needed,
-                healers_needed: s.healers_needed,
-                damage_needed: s.damage_needed,
-                queued_secs: s.queued_secs,
-            });
-            Vec::new()
-        }
-        LfgPacket::Disabled => script.lfg_disabled(),
-        LfgPacket::Proposal(p) => script.lfg_proposal(LfgProposalView {
-            slot: p.slot,
-            state: p.state,
-            id: p.id,
-            completed_mask: p.completed_mask,
-            silent: p.silent,
-            members: p
-                .members
-                .iter()
-                .map(|m| LfgProposalMemberView {
-                    roles: m.roles,
-                    is_local: m.is_local,
-                    in_dungeon: m.in_dungeon,
-                    same_group: m.same_group,
-                    answered: m.answered,
-                    accepted: m.accepted,
-                })
-                .collect(),
-        }),
-        LfgPacket::RoleCheck(rc) => script.lfg_role_check(
-            LfgRoleCheckView {
-                state: rc.state,
-                beginning: rc.beginning,
-                slots: rc.slots,
-                members: rc
-                    .members
-                    .iter()
-                    .map(|m| LfgRoleCheckMemberView {
-                        guid: m.guid,
-                        confirmed: m.confirmed,
-                        roles: m.roles,
-                        level: m.level,
-                    })
-                    .collect(),
-            },
-            me,
-            name_of,
-        ),
-        LfgPacket::RoleChosen {
-            guid,
-            accepted,
-            roles,
-        } => script.lfg_role_chosen(name_of(guid), accepted, roles),
-        LfgPacket::JoinResult {
-            result,
-            reason,
-            party_locks,
-        } => {
-            debug!("ui_lfg: join result {result}, reason {reason}");
-            script.lfg_join_result(result, reason, party_locks.map(locks))
-        }
-        LfgPacket::Boot(b) => {
-            let target = name_of(b.target);
-            script.lfg_boot(
-                LfgBootView {
-                    in_progress: b.in_progress,
-                    did_vote: b.did_vote,
-                    my_vote: b.my_vote,
-                    target: b.target,
-                    total_votes: b.total_votes,
-                    boot_votes: b.boot_votes,
-                    time_left: b.time_left,
-                    votes_needed: b.votes_needed,
-                    reason: b.reason,
-                },
-                target,
-            )
-        }
-        LfgPacket::PlayerInfo { rewards, locks } => {
-            script.lfg_player_info(
-                rewards
-                    .into_iter()
-                    .map(|r| LfgDungeonRewardView {
-                        slot: r.slot,
-                        done: r.done,
-                        base_money: r.base_money,
-                        base_xp: r.base_xp,
-                        variable_money: r.variable_money,
-                        variable_xp: r.variable_xp,
-                        items: items(&r.items),
-                    })
-                    .collect(),
-                locks,
-            );
-            Vec::new()
-        }
-        LfgPacket::PartyInfo(members) => {
-            script.lfg_party_info(locks(members));
-            Vec::new()
-        }
-        LfgPacket::Reward(r) => script.lfg_completion_reward(reward(r)),
-        LfgPacket::TeleportDenied(reason) => {
-            debug!("ui_lfg: teleport denied, reason {reason}");
-            script.lfg_teleport_denied(reason)
-        }
-        LfgPacket::OfferContinue(slot) => {
-            script.lfg_offer_continue(slot);
-            Vec::new()
-        }
-        LfgPacket::OpenFromGossip(slot) => {
-            script.lfg_open_from_gossip(slot);
-            Vec::new()
-        }
     }
 }
 
@@ -787,62 +747,48 @@ fn show(world: &mut World, lines: Vec<LfgLine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
 
-    /// A waiting item's listener reads the model as of its raise: the next item applies once
-    /// the listener has run, so the vote kick's listener reads the player info the join clears.
+    /// `SMSG_INSTANCE_DIFFICULTY` (`0x526bac`): the dynamic difficulty into the group's cell
+    /// (`[0xbd1980]`), the instance difficulty into its own (`[0xbd0894]`).
     #[test]
-    fn a_vote_kicks_listener_does_not_see_the_next_items_write() {
-        let mut app = App::new();
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        app.insert_resource(NetCommands(tx))
-            .init_resource::<LfgFeed>()
-            .init_resource::<SelfGuid>()
-            .init_resource::<NameCache>()
-            .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<MessageSounds>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
-            .add_systems(Update, feed_lfg);
-        app.insert_non_send_resource(UiScript::new().expect("VM"));
-        // The feed's first run resets a new VM's state.
-        app.update();
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
-        let _ = script.lfg_update_player(
-            benilla_ui::script::LfgUpdateView {
-                update_type: 6,
-                joined: true,
-                comment: "hi".into(),
-                ..Default::default()
-            },
-            false,
-        );
-        script
-            .run(
-                "SEEN = {} local f = CreateFrame('Frame') f:RegisterEvent('VOTE_KICK_REASON_NEEDED')
-                 f:SetScript('OnEvent', function() SEEN[#SEEN + 1] = select(6, GetLFGInfoServer()) end)",
+    fn the_instance_difficulty_writes_both_cells() {
+        let mut world = World::new();
+        world.init_resource::<GroupState>();
+        world.init_resource::<InstanceDifficulty>();
+        world
+            .run_system_once_with(
+                on_instance_difficulty,
+                SessionEvent::InstanceDifficulty {
+                    difficulty: 3,
+                    dynamic: 1,
+                },
             )
             .unwrap();
-        crate::ui_script::raises::fire_raises(app.world_mut());
-        let seen_before: String = app
-            .world()
-            .non_send_resource::<UiScript>()
-            .eval("return (select(6, GetLFGInfoServer()))")
+        assert_eq!(world.resource::<GroupState>().difficulties.dynamic, 1);
+        assert_eq!(world.resource::<InstanceDifficulty>().0, 3);
+    }
+
+    /// The session's first event initializes the engine (`0x55d440`), before any packet behind it.
+    #[test]
+    fn the_connect_initializes_the_engine() {
+        let mut world = World::new();
+        world.init_resource::<LfgEngine>();
+        world.resource_mut::<LfgEngine>().0.last_proposal_id = 7;
+        world
+            .run_system_once_with(
+                initialize_game,
+                SessionEvent::Connected {
+                    self_guid: 1,
+                    name: "Me".into(),
+                    billing_time_rested: 0,
+                    expansion: 2,
+                    tutorial_flags: None,
+                    addon_info: None,
+                },
+            )
             .unwrap();
-        assert_eq!(seen_before, "hi", "the player info holds the comment");
-        app.world_mut().resource_mut::<LfgFeed>().pending = vec![
-            Pending::VoteKickReasonNeeded("Bob".into()),
-            Pending::JoiningParty,
-        ];
-        app.update();
-        crate::ui_script::raises::fire_raises(app.world_mut());
-        let script = app.world().non_send_resource::<UiScript>();
-        let seen: String = script.eval("return table.concat(SEEN, ',')").unwrap();
-        assert_eq!(
-            seen, "hi",
-            "the listener ran before the join cleared the info"
-        );
-        let after: String = script
-            .eval("return (select(6, GetLFGInfoServer()))")
-            .unwrap();
-        assert_eq!(after, "", "the join cleared it after the listener");
+        let engine = &world.resource::<LfgEngine>().0;
+        assert_eq!((engine.last_proposal_id, engine.account_expansion), (0, 2));
     }
 }

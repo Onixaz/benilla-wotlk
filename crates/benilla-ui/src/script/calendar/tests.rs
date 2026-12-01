@@ -46,7 +46,7 @@ fn script() -> UiScript {
         pvp_faction: 1,
         faction_group: 1,
     }));
-    s.set_calendar_clock(today());
+    s.calendar_minute_tick(today());
     s.run(
         r#"
         LOG = {}
@@ -145,7 +145,8 @@ fn a_pending_invite_lands_on_its_day() {
         (title.as_str(), hour, kind.as_str()),
         ("Naxx", 20.0, "PLAYER")
     );
-    // The inviter's name is asked for and its arrival repaints the list.
+    // The inviter's name is asked for inside the call (`0x5c1287`), and its arrival repaints the
+    // list.
     assert!(s.calendar_names_wanted().contains(&FRIEND));
     s.set_calendar_names(HashMap::from([(
         FRIEND,
@@ -158,7 +159,10 @@ fn a_pending_invite_lands_on_its_day() {
     // Opening a fetched event asks the server and holds the action pending.
     s.run("CalendarOpenEvent(0, 28, 1)").unwrap();
     assert_eq!(
-        s.take_calendar_requests(),
+        s.take_calendar_requests()
+            .into_iter()
+            .filter(|r| !matches!(r, CalendarRequest::AskName(_)))
+            .collect::<Vec<_>>(),
         [CalendarRequest::GetEvent { event_id: 7 }]
     );
     let busy: bool = s.eval("return CalendarIsActionPending()").unwrap();
@@ -333,7 +337,7 @@ fn an_accepted_event_alarms_fifteen_minutes_early() {
     snapshot.events[0].start = at(24, 15, 0);
     s.calendar_packet(CalendarWire::SendCalendar(Box::new(snapshot)));
     log(&s);
-    s.set_calendar_clock(WowTime {
+    s.calendar_minute_tick(WowTime {
         minute: 45,
         ..today()
     });
