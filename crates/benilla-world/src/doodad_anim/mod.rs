@@ -164,6 +164,23 @@ pub fn wants_rig(m: &M2Model) -> bool {
         )
 }
 
+/// [`wants_rig`] for a WMO GameObject's prop. `chain` marks a destructible building's state set,
+/// which is driven through Custom0 to Custom2 (`0x70b800`-`0x70b8b0`), so it needs the rig when any
+/// of its sequences poses a bone: the gate and Wintergrasp wall effects rest in Stand and break apart
+/// in Custom0. The sequence clock that [`arms_for_clock`] arms plays it; every such shipped model
+/// fades its batches, so it has one.
+pub fn wants_prop_rig(m: &M2Model, chain: bool) -> bool {
+    wants_rig(m)
+        || (chain
+            && !crate::dev_state::deterministic_run()
+            && chain_poses(&m.skeleton, m.animations.as_ref()))
+}
+
+/// Whether any sequence poses a bone of this skeleton.
+fn chain_poses(skeleton: &ModelSkeleton, animations: Option<&ModelAnimations>) -> bool {
+    !skeleton.joints.is_empty() && animations.is_some_and(|a| a.clips.iter().any(|c| c.poses_bones))
+}
+
 /// Whether [`spawn_anim_host`] would host this model: [`wants_rig`], a bind-posed sound arm, or a
 /// bind-posed model whose batches or emitters read the sequence ([`arms_for_clock`]).
 pub(crate) fn wants_host(m: &M2Model) -> bool {
@@ -973,6 +990,27 @@ mod tests {
             classify(&skeleton(3), Some(&a)),
             DoodadAnimTier::GlobalSeqOnly
         ));
+    }
+
+    /// `ND_WinterOrc_Wall_GateFX.m2`'s shape: Stand rests, so the idle gate stays static, while
+    /// Custom0 moves the pieces.
+    #[test]
+    fn a_building_chain_that_poses_bones_needs_the_rig_though_stand_rests() {
+        let mut stand = clip(0);
+        stand.poses_bones = false;
+        let a = anims(vec![stand.clone(), clip(153)], None, false);
+        assert!(matches!(
+            classify(&skeleton(3), Some(&a)),
+            DoodadAnimTier::Static
+        ));
+        assert!(chain_poses(&skeleton(3), Some(&a)));
+        // No joints to skin, or no clip that poses one: nothing to rig.
+        assert!(!chain_poses(&skeleton(0), Some(&a)));
+        assert!(!chain_poses(
+            &skeleton(3),
+            Some(&anims(vec![stand], None, false))
+        ));
+        assert!(!chain_poses(&skeleton(3), None));
     }
 
     /// `BlastedLandsLightningbolt01.M2`'s chain: two variations of animation id 0, weights 31129

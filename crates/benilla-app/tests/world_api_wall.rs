@@ -213,7 +213,7 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("doodad_anim::UvAnimMaterials", "CLOSE/move-engine"),
     ("doodad_anim::classify", "CLOSE/absorb"),
     ("doodad_anim::sample_mat_anim", "CLOSE/invert"),
-    ("doodad_anim::wants_rig", "CLOSE/move-engine"),
+    ("doodad_anim::wants_prop_rig", "CLOSE/move-engine"),
     ("entity_shade::GroundShade", "CLOSE/absorb"),
     ("ffx_glow::FfxDeathFade", "CLOSE/absorb"),
     ("instance_tint::IDENTITY", "CLOSE/absorb"),
