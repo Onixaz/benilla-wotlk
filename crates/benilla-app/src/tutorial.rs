@@ -10,7 +10,7 @@
 //!
 //! Every site triggers at its own step: a verb inside its call (the VM's trigger), a handler at
 //! its step in its event queue ([`queue_trigger`]), an exclusive step at once ([`trigger_now`]),
-//! and a system without the `World` once its commands apply ([`TutorialAsks`]).
+//! and, until #1612, the sampled sites once their commands apply ([`TutorialAsks`]).
 
 #[cfg(test)]
 use benilla_ui::script::UiScript;
@@ -27,7 +27,8 @@ use crate::ui_script::live::UiEvents;
 /// The popup cue the trigger plays (`0x5308a5`).
 const TUTORIAL_POPUP_SOUND: &str = "TutorialPopup";
 
-/// The internal (0-based) ids of the sites this app produces, named by their published title.
+/// The internal (0-based) ids of the sites this app produces, named by their published title;
+/// the sites not built yet are #1617.
 pub(crate) mod id {
     pub(crate) const QUESTGIVERS: u32 = 0x00;
     pub(crate) const MOVEMENT: u32 = 0x01;
@@ -399,8 +400,8 @@ pub(crate) fn trigger_at_step(world: &mut World, id: u32) {
     crate::ui_script::live::in_turn(world, move |w| trigger_now(w, id));
 }
 
-/// The sites in systems that hold no `World`: each trigger and flag at the system's step, once its
-/// commands apply, ahead of anything a later system raises.
+/// The sampled sites in systems that hold no `World` (#1612): each trigger once the system's
+/// commands apply.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct TutorialAsks<'w, 's> {
     ecs: Commands<'w, 's>,
@@ -411,11 +412,6 @@ impl TutorialAsks<'_, '_> {
     pub(crate) fn trigger(&mut self, id: u32) {
         self.ecs
             .queue(move |world: &mut World| trigger_now(world, id));
-    }
-
-    /// The flag setter (`0x530450`).
-    pub(crate) fn flag(&mut self, id: u32) {
-        self.ecs.queue(move |world: &mut World| flag_now(world, id));
     }
 }
 

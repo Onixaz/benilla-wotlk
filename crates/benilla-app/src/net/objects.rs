@@ -1949,7 +1949,12 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
                 .map_or(0, |s| s.0.unit_flags2()),
         );
     let logs = sc.self_guid.0 != Some(guid) && anim;
-    for _ in 0..merged.deaths {
+    // Looting sits in field order: after health's death (`0x73f330`), ahead of the dead bit's.
+    let loot_at = merged.deaths - u8::from(merged.flag_died);
+    for i in 0..merged.deaths {
+        if merged.looting && i == loot_at {
+            crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::LOOTING);
+        }
         if logs {
             sc.ui
                 .world(move |world| crate::combat_log::unit_dead(world, guid));
@@ -1957,6 +1962,9 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         // Each run then clears the interact target with its guid, ungated (`0x7293bf` -> `0x512e60`): the window on it closes.
         sc.ui
             .world(move |world| crate::ui_session::clear_interact_target(world, guid));
+    }
+    if merged.looting && loot_at == merged.deaths {
+        crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::LOOTING);
     }
     // A unit's entry watch re-reads its creature record and renames the totem slot it holds
     // (`0x72ceb0`, `0x72cf2b`).
@@ -2874,6 +2882,12 @@ fn merge_fields(
             {
                 merged.death.push((e.index, e.old, e.new));
             }
+            // The dynamic flags watch (`0x740570`): bit 0 rising triggers Looting (`0x7405af`),
+            // ahead of the same watch's death (`0x740623`).
+            if e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS) {
+                merged.looting |= !e.old & e.new & 0x1 != 0;
+                merged.flag_died |= !e.old & e.new & 0x20 != 0;
+            }
             // A unit's death: health crossing zero (`0x73f3fa`) or the dead bit set (`0x740623`).
             merged.deaths += u8::from(
                 (e.unit_field(FIELD_UNIT_HEALTH) && (e.old as i32) > 0 && (e.new as i32) < 1)
@@ -3035,6 +3049,10 @@ struct Merged {
     /// How many deaths the update ran (`0x729220`): one per watch that saw it, health and the dead
     /// bit each.
     deaths: u8,
+    /// A unit's `UNIT_DYNAMIC_FLAGS` bit 0 rose: the Looting tutorial (`0x7405af`).
+    looting: bool,
+    /// A unit's `UNIT_DYNAMIC_FLAGS` dead bit rose: the last of [`Merged::deaths`] (`0x740623`).
+    flag_died: bool,
     /// Our own shapeshift form byte, when it moved.
     form: Option<u8>,
     /// Another player's `PLAYER_GUILDID` moved (`0x6e1bb0`).
