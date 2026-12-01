@@ -166,6 +166,16 @@ pub(crate) fn set_npc(world: &mut World, guid: u64) {
     }
 }
 
+/// The UI world leave's gossip part (`0x528ce7` -> `0x58ab20`): the zero set (`0x58ab32` -> `0x58a550`), then the menu emptied in its turn (`0x58ab3a` -> `0x58a7b0`).
+pub(crate) fn leave_world(world: &mut World) {
+    set_npc(world, 0);
+    crate::ui_script::live::in_turn(world, |w| {
+        if let Some(mut g) = w.get_resource_mut::<GossipState>() {
+            g.clear_menu();
+        }
+    });
+}
+
 /// The text draw (`0x58ac30`): a cache miss sets the pending latch and asks with the callback (`0x58ac5e`); a hit clears it (`0x58ac75`) and, with our player and the NPC objects held, draws the greeting by the NPC's gender and a roll, plays its emotes and fires `GOSSIP_SHOW` (`0x58aef6`); a record with no line for that gender closes the gossip (`0x58addd`).
 pub(crate) fn set_text(world: &mut World, text_id: u32) {
     let mut state = bevy::ecs::system::SystemState::<DrawParams>::new(world);

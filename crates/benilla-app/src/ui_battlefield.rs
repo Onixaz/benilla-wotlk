@@ -831,6 +831,9 @@ pub(crate) fn leave_world(world: &mut World) {
     // The loot window's part (`0x528cd8`), ahead of the item text's (`0x528ce2`).
     crate::ui_loot::leave_world(world);
     crate::ui_item_text::leave_world(world);
+    // The gossip's part (`0x528ce7`), then the quest window's (`0x528cec`), ahead of the taxi's.
+    crate::ui_gossip::leave_world(world);
+    crate::ui_quest::leave_world(world);
     crate::ui_taxi::leave_world(world);
     crate::ui_trainer::leave_world(world);
     crate::ui_merchant::leave_world(world);

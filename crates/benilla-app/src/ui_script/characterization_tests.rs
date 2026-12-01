@@ -286,6 +286,7 @@ local VERBS = {
     { "pgold", function() return GetPlayerTradeMoney() end },
     { "lootn", function() return GetNumLootItems() end },
     { "roll0", function() return (select(2, GetLootRollItemInfo(0))) end },
+    { "qgreet", function() return GetGreetingText() end },
     { "roll1", function() return (select(2, GetLootRollItemInfo(1))) end },
     { "roll2", function() return (select(2, GetLootRollItemInfo(2))) end },
     { "rleft1", function() return GetLootRollTimeLeft(1) > 0 end },
@@ -9730,11 +9731,14 @@ fn group_loot_rolls_fire_from_their_handlers_with_the_rolls_read_at_the_call() {
 /// A new map's load closes the loot window inside its world leave and the rolls after it, and a
 /// packet the load gates out closes neither:
 /// - a login verify naming the object manager's map returns ahead of the load (`0x403e37`): the
-///   window, the roll and the quest latch stay, nothing fires;
+///   window, the roll, the gossip, the quest panel and the quest latch stay, nothing fires;
 /// - a port's load leaves the world from its teardown (`0x403ba7`), whose loot part closes the
-///   window and releases it (`0x528cd8` -> `0x588180`) ahead of `PLAYER_LEAVING_WORLD`
-///   (`0x528edc`), then closes every roll after the rebuild (`0x403c03` -> `0x6fafd0`);
-/// - the quest latch zeroes at the next world entry (`0x5281d6` -> `0x58b940`), not at the load.
+///   window and releases it (`0x528cd8` -> `0x588180`), whose gossip part fires `GOSSIP_CLOSED`
+///   (`0x528ce7` -> `0x58ab20`) and whose quest part `QUEST_FINISHED` (`0x528cec` -> `0x58dd30`),
+///   all ahead of `PLAYER_LEAVING_WORLD` (`0x528edc`), then closes every roll after the rebuild
+///   (`0x403c03` -> `0x6fafd0`);
+/// - a panel published during the load, and the quest latch, zero with no event at the next world
+///   entry (`0x5281d6` -> `0x58b940`), not at the load.
 #[test]
 fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
     use benilla_protocol::messages::{LootItem, LootStartRoll};
@@ -9797,18 +9801,67 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
         "LOOT_OPENED",
         "START_LOOT_ROLL",
         "LOOT_CLOSED",
+        "GOSSIP_CLOSED",
+        "QUEST_FINISHED",
         "PLAYER_LEAVING_WORLD",
         "CANCEL_LOOT_ROLL",
     ];
-    const VERBS: &[&str] = &["lootn", "roll0"];
+    const VERBS: &[&str] = &["lootn", "roll0", "gossipopts", "qgreet"];
     assert_eq!(
         pin(&opened, EVENTS, VERBS),
         [
-            "LOOT_OPENED 0 | lootn=1 roll0=nil",
-            "START_LOOT_ROLL 0 60000 | lootn=1 roll0=Charz Gem",
+            "LOOT_OPENED 0 | lootn=1 roll0=nil gossipopts=0 qgreet=",
+            "START_LOOT_ROLL 0 60000 | lootn=1 roll0=Charz Gem gossipopts=0 qgreet=",
         ]
     );
     rx.try_iter().for_each(drop);
+    // A gossip menu with one option and a quest greeting are open on two NPCs out of view.
+    const GOSSIPER: u64 = 0xF130_0000_0000_0C01;
+    const GIVER: u64 = 0xF130_0000_0000_0C02;
+    let open_panels = |rig: &mut Rig, publish: bool| {
+        let world = rig.app.world_mut();
+        {
+            let mut g = world.resource_mut::<crate::ui_gossip::GossipState>();
+            g.npc = Some(GOSSIPER);
+            g.read_menu(benilla_protocol::messages::GossipMenu {
+                npc: GOSSIPER,
+                menu_id: 1,
+                text_id: 0,
+                options: vec![benilla_protocol::messages::GossipOption {
+                    index: 0,
+                    icon: 0,
+                    coded: false,
+                    box_money: 0,
+                    message: "Charz option".into(),
+                    box_text: None,
+                }],
+                quests: Vec::new(),
+            });
+        }
+        world
+            .non_send_resource_mut::<crate::ui_quest::QuestGiver>()
+            .open(
+                GIVER,
+                crate::ui_quest::QuestView::Greeting(benilla_protocol::messages::QuestGiverList {
+                    npc: GIVER,
+                    greeting: "Charz greeting".into(),
+                    ..Default::default()
+                }),
+            );
+        if publish {
+            crate::ui_quest::publish_panel(world);
+        } else {
+            // Published with no `QUEST_GREETING`, so the stock `PLAYER_ENTERING_WORLD` hide (`0x5281a6`, ahead of the quest part) finds no frame shown to close.
+            crate::ui_script::live::with_live_world(world, |s| {
+                s.set_quest(Some(benilla_ui::script::QuestState {
+                    panel: benilla_ui::script::QuestPanel::Greeting,
+                    greeting: "Charz greeting".into(),
+                    ..Default::default()
+                }))
+            });
+        }
+    };
+    open_panels(&mut rig, true);
     {
         let mut quest = rig
             .app
@@ -9841,9 +9894,11 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
     assert_eq!(
         pin(&left, EVENTS, VERBS),
         [
-            "LOOT_CLOSED | lootn=0 roll0=Charz Gem",
-            "PLAYER_LEAVING_WORLD | lootn=0 roll0=Charz Gem",
-            "CANCEL_LOOT_ROLL 0 | lootn=0 roll0=nil",
+            "LOOT_CLOSED | lootn=0 roll0=Charz Gem gossipopts=1 qgreet=Charz greeting",
+            "GOSSIP_CLOSED | lootn=0 roll0=Charz Gem gossipopts=1 qgreet=Charz greeting",
+            "QUEST_FINISHED | lootn=0 roll0=Charz Gem gossipopts=0 qgreet=Charz greeting",
+            "PLAYER_LEAVING_WORLD | lootn=0 roll0=Charz Gem gossipopts=0 qgreet=Charz greeting",
+            "CANCEL_LOOT_ROLL 0 | lootn=0 roll0=nil gossipopts=0 qgreet=Charz greeting",
         ]
     );
     let sent: Vec<_> = rx.try_iter().collect();
@@ -9864,8 +9919,31 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
         "the load passes the roll: {sent:?}"
     );
     assert_eq!(latch(&rig), (1, 7), "the load leaves the quest latch");
-    rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    // A greeting published while the load waits for our create.
+    open_panels(&mut rig, false);
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_quest::QuestGiver>()
+        .chosen_reward = 7;
+    let entered = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
     assert_eq!(latch(&rig), (0, 0), "the world entry zeroes it");
+    assert!(
+        fired(&entered, &["QUEST_FINISHED"]).is_empty(),
+        "the entry zeroes the panel with no event"
+    );
+    let quest = rig
+        .app
+        .world()
+        .non_send_resource::<crate::ui_quest::QuestGiver>();
+    assert!(
+        quest.npc.is_none() && quest.view.is_none(),
+        "the entry zeroes the giver and the panel"
+    );
+    assert_eq!(
+        rig.live_now().line(&["qgreet"]),
+        "NOW | qgreet=",
+        "and its text (`0x58b979` -> `0x58b720`)"
+    );
 }
 
 /// The roll votes act inside their call (`0x588d60`, `0x588dd0` -> `0x6fbc70`), and a roll's Need
