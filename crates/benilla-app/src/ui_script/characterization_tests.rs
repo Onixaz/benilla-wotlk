@@ -16901,3 +16901,35 @@ fn the_game_shutdown_resets_the_mirror_records_past_a_spent_leave() {
         .is_empty());
 }
 
+/// `SMSG_TRANSFER_PENDING`'s controls clear cancels our casts by caster (`0x4014ce` -> `0x5194c0` -> `0x809ac0` -> `0x806390`), the record's caster the unit for a spell (`0x80cdc6`): our own spell's cursor ends as a stop does (`0x8063c8` -> `0x806200`), and our pet's cursor, cast by the pet, stays up.
+#[test]
+fn a_transfer_pending_ends_our_own_cursor_and_keeps_our_pets() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let pending = || SessionEvent::TransferPending {
+        map_id: 1,
+        transport_entry: None,
+        transport_map: None,
+    };
+    raise_cursor(&mut rig);
+    let seen = rig.packets(vec![pending()], 2);
+    assert_eq!(
+        pin(&seen, &CURSOR_STOP[..3], &["targeting"]),
+        [
+            "UNIT_SPELLCAST_FAILED_QUIET player Fireball Rank 1 4 | targeting=1",
+            "ACTIONBAR_UPDATE_STATE | targeting=nil",
+            "CURRENT_SPELL_CAST_CHANGED | targeting=nil",
+        ]
+    );
+    summon_pet(&mut rig);
+    raise_pet_cursor(&mut rig);
+    let seen = rig.packets(vec![pending()], 2);
+    assert!(pin(&seen, &CURSOR_STOP[..1], &[]).is_empty(), "{seen:?}");
+    assert!(rig
+        .app
+        .world()
+        .resource::<crate::spell::SpellTargeting>()
+        .active());
+}
+

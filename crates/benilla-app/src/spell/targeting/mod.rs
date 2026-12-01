@@ -498,6 +498,17 @@ pub(crate) fn stop_targeting_in_world(world: &mut World) {
     crate::ui_script::live::fire_handler_events(world);
 }
 
+/// The cast cancel by our caster (`0x809ac0` -> `0x806390`) over the cursor's record: it matches the record's caster, the item for an item's use and the unit for a spell (`0x80cdc1`-`0x80cdd1`), so only our own spell's cursor ends, as a stop does (`0x8063c1`-`0x8063c8`); the list links new records at its head (`0x8050ac`), so it ends ahead of any older cast.
+pub(crate) fn stop_own_spell_cursor_in_world(world: &mut World) {
+    let own = world
+        .get_resource::<SpellTargeting>()
+        .and_then(|t| t.0.as_ref())
+        .is_some_and(|t| matches!(t.commit, super::cast_send::CastCommit::Spell));
+    if own {
+        stop_targeting_in_world(world);
+    }
+}
+
 /// [`SpellTargeting::picks_self`] as the frame began, which the world pick reads
 /// ([`crate::target`]'s hover): the word the VM's `SpellIsTargeting` answers from, in a declared
 /// order against every cast drain that arms or ends the cursor after the input pass.
