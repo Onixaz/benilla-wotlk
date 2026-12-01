@@ -43,6 +43,8 @@ pub const SURVEY_QUESTIONS: usize = 10;
 pub struct SurveyTables {
     /// `GMSurveyCurrentSurvey`'s survey for the locale, 0 without one.
     pub id: u32,
+    /// Whether `GMSurveySurveys` has that survey's row.
+    pub survey_row: bool,
     /// That survey's question ids, 0 for an empty slot.
     pub questions: [u32; SURVEY_QUESTIONS],
     /// `(question id, text)` per `GMSurveyQuestions` row.
@@ -84,15 +86,13 @@ impl SurveyTables {
     }
 
     /// `0x5ac680`: the answer rows naming question id `index - 1` itself, not the slot's question
-    /// (12340's own reading, kept), once the survey's first question and a question row of that id
-    /// exist.
+    /// (12340's own reading, kept), once the survey's row and a question row of that id exist.
     fn num_answers(&self, index: i32) -> i32 {
         if !(1..=SURVEY_QUESTIONS as i32).contains(&index) {
             return 0;
         }
-        // 0x5ac690-0x5ac6db: the survey row's first question ([rec+4], 0 without the row) must have
-        // a question row.
-        if !self.has_question_row(i64::from(self.questions[0])) {
+        // 0x5ac690-0x5ac6db: the current survey's id must have a GMSurveySurveys row.
+        if !self.survey_row {
             return 0;
         }
         let qid = index - 1;
@@ -400,6 +400,7 @@ mod tests {
         let mut view = TestView::default();
         view.gm.survey = Some(SurveyTables {
             id: 7,
+            survey_row: true,
             questions: [30, 31, 0, 0, 0, 0, 0, 0, 0, 0],
             question_text: vec![
                 (30, "Speed?".into()),
@@ -458,24 +459,16 @@ mod tests {
         });
     }
 
-    /// `0x5ac6bd`-`0x5ac6db`: without a question row for the survey's first question, or without
-    /// the survey's row (its questions read 0), every count is 0.
+    /// `0x5ac6bd`-`0x5ac6db`: without the current survey's `GMSurveySurveys` row every count is
+    /// 0; the survey's own questions need no row of their own.
     #[test]
-    fn the_answer_count_needs_the_surveys_first_question_row() {
+    fn the_answer_count_needs_the_current_surveys_row() {
         let mut s = UiScript::new().unwrap();
         let n = |view: &mut TestView, s: &mut UiScript| -> i32 {
             s.with_live(view, |s| s.eval("return GMSurveyNumAnswers(2)").unwrap())
         };
         let mut view = survey();
-        view.gm
-            .survey
-            .as_mut()
-            .unwrap()
-            .question_text
-            .retain(|(id, _)| *id != 30);
-        assert_eq!(n(&mut view, &mut s), 0, "first question 30 has no row");
-        let mut view = survey();
-        view.gm.survey.as_mut().unwrap().questions = [0; SURVEY_QUESTIONS];
+        view.gm.survey.as_mut().unwrap().survey_row = false;
         assert_eq!(n(&mut view, &mut s), 0, "no survey row");
         let mut view = survey();
         view.gm
@@ -483,8 +476,15 @@ mod tests {
             .as_mut()
             .unwrap()
             .question_text
-            .retain(|(id, _)| *id != 31);
-        assert_eq!(n(&mut view, &mut s), 2, "only the first question is gated");
+            .retain(|(id, _)| *id != 30);
+        assert_eq!(
+            n(&mut view, &mut s),
+            2,
+            "the first question's row is not read"
+        );
+        let mut view = survey();
+        view.gm.survey.as_mut().unwrap().questions = [0; SURVEY_QUESTIONS];
+        assert_eq!(n(&mut view, &mut s), 2, "a row of empty slots still counts");
     }
 
     /// `0x5acd50`: the body runs to the first empty question slot, then the answers reset.

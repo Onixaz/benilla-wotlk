@@ -242,6 +242,7 @@ fn load_gm_survey_dbc(
             info!("gm survey: survey {} loaded", s.id);
             commands.insert_resource(GmSurveyTables(SurveyTables {
                 id: s.id,
+                survey_row: s.survey_row,
                 questions: s.questions,
                 question_text: s.question_text,
                 answers: s.answers,
