@@ -550,11 +550,11 @@ fn scope_entity_art(
 #[component(storage = "SparseSet")]
 pub(crate) struct ModelBound(pub(crate) bevy::camera::primitives::Aabb);
 
-/// A built GameObject's collision-box centre in model space, which [`publish_world_units`]
-/// restates as `WorldUnit::link_anchor`; absent on units and until the model resolves.
+/// A built GameObject's room-link inputs, which [`publish_world_units`] restates as
+/// `WorldUnit::link`; absent on units and until the model resolves.
 #[derive(Component, Clone, Copy)]
 #[component(storage = "SparseSet")]
-pub(crate) struct LinkAnchor(pub(crate) Vec3);
+pub(crate) struct LinkAnchor(pub(crate) benilla_world::world_unit::ObjectLink);
 
 /// What [`publish_world_units`] reads to restate one body.
 type WireBody = (
@@ -622,7 +622,7 @@ fn publish_world_units(
                     |b| b.0,
                 )
             }),
-            link_anchor: link.map(|l| l.0),
+            link: link.map(|l| l.0),
         };
         // Written only on a real change: its readers are change-detected.
         let same = current.is_some_and(|c| {
@@ -631,7 +631,7 @@ fn publish_world_units(
                 && c.scale == want.scale
                 && c.height == want.height
                 && c.bound == want.bound
-                && c.link_anchor == want.link_anchor
+                && c.link == want.link
         });
         if !same {
             commands.entity(entity).insert(want);

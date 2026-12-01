@@ -238,10 +238,13 @@ fn trace_body(
         p.x,
         p.y,
         p.z,
-        claim = match room.map(|r| r.room()) {
+        claim = match room.map(|r| (r.room(), r.also_linked())) {
             None => "absent".to_string(),
-            Some(None) => "outdoors".to_string(),
-            Some(Some(r)) => format!("g{}", r.group),
+            Some((None, _)) => "outdoors".to_string(),
+            // A GameObject's further rooms (`0x7c2d30`) follow its hit room: `g16+15+17`.
+            Some((Some(r), also)) => also
+                .iter()
+                .fold(format!("g{}", r.group), |s, g| format!("{s}+{g}")),
         },
         bound = match bound {
             None => "none".to_string(),
@@ -537,11 +540,11 @@ mod tests {
                         scale: 1.0,
                         height: 2.0,
                         bound: Some(*bound),
-                        link_anchor: None,
+                        link: None,
                     },
                     Visibility::Inherited,
                 ));
-                if let Some(room) = *room {
+                if let Some(room) = room.clone() {
                     e.insert(room);
                 }
                 e.id()
@@ -714,7 +717,7 @@ mod tests {
                     scale: 1.0,
                     height: 2.0,
                     bound: Some(creature_box()),
-                    link_anchor: None,
+                    link: None,
                 },
                 crate::wmo_portal::UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom {
                     instance: inst,

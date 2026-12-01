@@ -10,14 +10,19 @@ use benilla_assets::{WmoGroupNav, WmoModel, WmoPortalRef};
 
 use super::{UnitWmoRoom, WmoPortalInstance, WmoRoom};
 
-/// Whether a body's claimed room is visible this frame. Every seam (no claim, a despawned
-/// placement, a loading model) fails open: a lookup miss must never hide or park a body.
+/// Whether a body's claimed room, or any other room it is linked into (a GameObject's overlaps,
+/// `0x7c2d30`), is visible this frame: the reference submits an object from each group it is
+/// linked into (`0x793270`). Every seam (no claim, a despawned placement, a loading model) fails
+/// open: a lookup miss must never hide or park a body.
 pub fn room_pvs_visible(
     room: Option<&UnitWmoRoom>,
     instances: &Query<&WmoPortalInstance>,
     wmos: &Assets<WmoModel>,
 ) -> bool {
-    let Some(WmoRoom { instance, group }) = room.and_then(|r| r.room()) else {
+    let Some(claim) = room else {
+        return true;
+    };
+    let Some(WmoRoom { instance, group }) = claim.room() else {
         return true;
     };
     let Ok(inst) = instances.get(instance) else {
@@ -26,7 +31,9 @@ pub fn room_pvs_visible(
     let Some(model) = wmos.get(&inst.handle) else {
         return true;
     };
-    room_visible(&inst.visible, &model.group_nav, &model.portal_refs, group)
+    std::iter::once(group)
+        .chain(claim.also_linked().iter().copied())
+        .any(|g| room_visible(&inst.visible, &model.group_nav, &model.portal_refs, g))
 }
 
 /// Is the claimed group, or any group one portal hop from it, in the PVS? The hop is the
