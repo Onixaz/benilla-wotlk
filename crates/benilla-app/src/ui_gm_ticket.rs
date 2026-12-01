@@ -278,8 +278,7 @@ pub(crate) mod net {
             .net_handler(K::GmTicketDeleted, on_answer)
             .net_handler(K::GmResponseDbError, on_answer)
             .net_handler(K::GmResponseReceived, on_answer)
-            .net_handler(K::GmResponseStatusUpdate, on_answer)
-            .net_handler(K::Disconnected, on_session_end);
+            .net_handler(K::GmResponseStatusUpdate, on_answer);
     }
 
     /// `CMSG_GMTICKET_GETTICKET`, the handler's re-ask (`0x5acbf0`).
@@ -402,11 +401,13 @@ pub(crate) mod net {
             }
         }
     }
+}
 
-    /// The ids are the character's, and the next login may be another (`0x5ac160`); a logout ends
-    /// the session as a disconnect.
-    fn on_session_end(In(_): In<SessionEvent>, mut ticket: ResMut<GmTicketState>) {
-        *ticket = GmTicketState::default();
+/// The world entry's ticket step (`0x5282a8` -> `0x5ac160`), after `PLAYER_ENTERING_WORLD`: both
+/// ids zeroed, so the gated verbs refuse until the next `SMSG_GMTICKET_GETTICKET` re-arms them.
+pub(crate) fn enter_world(world: &mut World) {
+    if let Some(mut ticket) = world.get_resource_mut::<GmTicketState>() {
+        ticket.forget_ids();
     }
 }
 

@@ -1952,8 +1952,9 @@ fn feed_units(
                 crate::ui_guild::enter_world(world);
                 crate::ui_calendar::enter_world(world);
             });
-            // The rune table's reset (`0x528294`), ahead of the corpse step.
+            // The rune table's reset (`0x528294`), then the ticket ids' (`0x5282a8`), ahead of the corpse step.
             deferred.queue(crate::ui_rune::enter_world);
+            deferred.queue(crate::ui_gm_ticket::enter_world);
             crate::death::queue_enter_world(&mut deferred);
             memo.entered_world = true;
         }

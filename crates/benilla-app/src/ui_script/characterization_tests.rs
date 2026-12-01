@@ -325,7 +325,7 @@ local VERBS = {
     { "mmzoom", function() return Minimap:GetZoom() end },
     { "mmzoomin", function() return MinimapZoomIn:IsEnabled() end },
     { "facing", function() return string.format("%.3f", GetPlayerFacing()) end },
-    { "kbmotd", function() return (KBSystem_GetMOTD():gsub("%c", "/")) end },
+    { "kbmotd", function() local m = KBSystem_GetMOTD() return m and (m:gsub("%c", "/")) end },
     { "tutreset", function() return CanResetTutorials() end },
     { "tutflag55", function() return IsTutorialFlagged(55) end },
     { "taxicost", function()
@@ -14722,6 +14722,61 @@ fn a_units_lootable_bit_triggers_looting_inside_its_update() {
     );
 }
 
+/// Our own descriptor's tutorial watches trigger inside the update, ahead of the next packet's
+/// events: the resting bit set gives Resting then Hearthstones (`0x6e1115`, `0x6e111c`); the PvP
+/// byte moved with its `0x1` bit set gives PvP (`0x724dcd`, `0x724dd6`); the rest state moved to 1
+/// gives Rested (`0x6da630`). The PvP flag of `UNIT_FIELD_FLAGS` triggers nothing.
+#[test]
+fn our_descriptor_triggers_its_tutorials_inside_the_update() {
+    use benilla_protocol::field::{
+        FIELD_PLAYER_BYTES_2, FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_2, FIELD_UNIT_FLAGS,
+    };
+    let Some(mut rig) = Rig::login_after(
+        vec![SessionEvent::TutorialFlags(vec![0; 32])],
+        // A next-level XP keeps the stock XP bar's rested tick finite (#1619).
+        &[
+            OBJECT_TYPE_PLAYER,
+            (FIELD_PLAYER_BYTES_2, 0x0200_0000),
+            (benilla_protocol::field::FIELD_PLAYER_NEXT_LEVEL_XP, 1000),
+        ],
+    ) else {
+        return;
+    };
+    let events = &[
+        "TUTORIAL_TRIGGER",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    let step = |rig: &mut Rig, pairs: &[(u16, u32)], allow: bool| {
+        let seen = rig.packets(vec![self_values(pairs), control(allow)], 2);
+        log_pin(&seen, events, &[])
+    };
+    assert_eq!(
+        step(&mut rig, &[(FIELD_PLAYER_FLAGS, 0x20)], false),
+        vec![
+            "TUTORIAL_TRIGGER 30",
+            "TUTORIAL_TRIGGER 31",
+            "PLAYER_CONTROL_LOST"
+        ],
+        "resting set"
+    );
+    assert_eq!(
+        step(&mut rig, &[(FIELD_UNIT_FLAGS, 0x1000)], true),
+        vec!["PLAYER_CONTROL_GAINED"],
+        "the unit flag is not the watched byte"
+    );
+    assert_eq!(
+        step(&mut rig, &[(FIELD_UNIT_BYTES_2, 0x0100)], false),
+        vec!["TUTORIAL_TRIGGER 32", "PLAYER_CONTROL_LOST"],
+        "the PvP byte"
+    );
+    assert_eq!(
+        step(&mut rig, &[(FIELD_PLAYER_BYTES_2, 0x0100_0000)], true),
+        vec!["TUTORIAL_TRIGGER 26", "PLAYER_CONTROL_GAINED"],
+        "rest state 1"
+    );
+}
+
 /// Each run of the unit death logs `UNIT_DIED` and then clears the interact target (`0x72929d`,
 /// then `0x7293bf`), so a gossip window open on the creature closes between the two watches' logs.
 #[test]
@@ -15986,7 +16041,8 @@ fn the_player_facing_reads_the_turn_at_the_call() {
 // ── Notices, tutorials and GM tickets (#1286) ─────────────────────────────────────────────────────
 
 /// `SMSG_MOTD` grows the message around each line's chat add (`0x551695`, `0x5516e1`, `0x5516f2`)
-/// and fires its event last (`0x551706`): each line's listener reads the message so far.
+/// and fires its event last (`0x551706`): each line's listener reads the message so far, the first
+/// nil from the freed buffer (`0x95d6d6`, `0x84e356`).
 #[test]
 fn the_motd_lines_read_the_message_built_so_far() {
     let Some(mut rig) = Rig::login(&[]) else {
@@ -16011,7 +16067,7 @@ fn the_motd_lines_read_the_message_built_so_far() {
     assert_eq!(
         lines,
         [
-            "CHAT_MSG_SYSTEM one | kbmotd=",
+            "CHAT_MSG_SYSTEM one | kbmotd=nil",
             "CHAT_MSG_SYSTEM two | kbmotd=one/",
             "KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED  | kbmotd=one/two",
         ]
@@ -16072,6 +16128,43 @@ fn the_ticket_events_fire_in_wire_order() {
         };
         assert_eq!(got, want, "ticket first: {ticket_first}");
     }
+}
+
+/// The world entry zeroes the ticket ids after `PLAYER_ENTERING_WORLD` (`0x5282a8` -> `0x5ac160`):
+/// after a reload `DeleteGMTicket` refuses in its call (`0x5acc69`) until the next
+/// `SMSG_GMTICKET_GETTICKET` re-arms the ticket id (`0x5ad2f9`).
+#[test]
+fn the_world_entry_zeroes_the_ticket_ids() {
+    use crate::net::ClientCommand;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[]) else {
+        return;
+    };
+    let delete = |rig: &mut Rig, rx: &crossbeam_channel::Receiver<ClientCommand>| {
+        rx.try_iter().for_each(drop);
+        super::live::with_live_world(rig.app.world_mut(), |s| s.run("DeleteGMTicket()"))
+            .expect("a VM")
+            .unwrap();
+        rx.try_iter()
+            .filter(|c| matches!(c, ClientCommand::GmTicketDelete))
+            .count()
+    };
+    rig.packets(vec![ticket_answer()], 2);
+    assert_eq!(
+        delete(&mut rig, &rx),
+        1,
+        "a held ticket deletes in the call"
+    );
+    rig.packets(vec![ticket_answer()], 2);
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    rig.take();
+    assert_eq!(delete(&mut rig, &rx), 0, "the entry zeroed the ticket id");
+    rig.packets(vec![ticket_answer()], 2);
+    assert_eq!(delete(&mut rig, &rx), 1, "the next answer re-arms it");
 }
 
 /// The level-up's tutorials trigger in its handler ahead of `PLAYER_LEVEL_UP` (`0x6e35d2`); the
