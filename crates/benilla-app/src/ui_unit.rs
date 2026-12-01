@@ -64,34 +64,34 @@ pub(crate) struct CombatTextEvent {
     pub(crate) args: Vec<ScriptValue>,
 }
 
-/// The local player's destructor on a new world's load (`0x403ba7` -> `0x6e70a8` -> `0x6e5090`),
-/// exclusive, run only while our player's object exists (`0x6e709e`): an active player in combat
-/// regains regen first (`0x6e50c8` -> `0x6e50d2`), then the game UI's world leave runs past its
-/// latch with its `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528c30`), then the unit's destructor
-/// idles the auto-move state with no event (`0x6e71bf` -> `0x734b50`, `0x734c06`). The player-type
-/// skip (`0x6e50ba`) never applies: the standard object manager is built with type 0 (`0x4d778c`).
-///
-/// Deviation: `PLAYER_LEAVING_WORLD` fires with our descriptor present, so `UnitExists("player")`
-/// answers true where the reference's misses, because matching it breaks `UnitExists` for no stock
-/// reader.
-pub(crate) fn destroy_active_player(world: &mut World) {
-    let Some(flags) = world
+/// Our player's object's unit flags (`[esi+0xd0]+0xd4`), `None` with no object.
+fn self_unit_flags(world: &mut World) -> Option<u32> {
+    world
         .query_filtered::<&ObjectStore, With<SelfPlayer>>()
         .iter(world)
         .next()
         .map(|store| store.0.unit_flags())
-    else {
+}
+
+/// The regen leg of the player's destroy and the UI shutdown (`0x6e50c8`/`0x528ff0`): in combat, `SetRegenEnabled(1)` (`0x524600`); `None` with no object.
+pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
+    if self_unit_flags(world)? & UNIT_FLAG_IN_COMBAT == 0 {
+        return Some(());
+    }
+    crate::ui_script::safe_world::lend(world, |script| script.set_regen_enabled(true));
+    // The feed's combat edge reads the raise as made, so the next body's flags fire nothing.
+    world.try_resource_scope(|world, mut feed: Mut<UnitFeedState>| {
+        if let Some(script) = world.get_non_send_resource::<UiScript>() {
+            feed.vm.get(script).in_combat = Some(false);
+        }
+    });
+    Some(())
+}
+
+/// Our player's destroy (`0x6e70a8` -> `0x6e5090`), only with its object (`0x6e709e`): regen in combat (`0x6e50d2`), the world leave (`0x6e50da`), the silent follow idle (`0x734c06`); deviation: `UnitExists("player")` still answers true in its `PLAYER_LEAVING_WORLD`.
+pub(crate) fn destroy_active_player(world: &mut World) {
+    if regain_regen_in_combat(world).is_none() {
         return;
-    };
-    let in_combat = flags & UNIT_FLAG_IN_COMBAT != 0;
-    if in_combat {
-        crate::ui_script::safe_world::lend(world, |script| script.set_regen_enabled(true));
-        // The feed's combat edge reads the raise as made, so the next body's flags fire nothing.
-        world.resource_scope(|world, mut feed: Mut<UnitFeedState>| {
-            if let Some(script) = world.get_non_send_resource::<UiScript>() {
-                feed.vm.get(script).in_combat = Some(false);
-            }
-        });
     }
     crate::ui_script::run_leave_world_sweep(world);
     // The unit's destructor idles an armed follow silently (`0x734c06`): no `AUTOFOLLOW_END`.
@@ -1953,6 +1953,11 @@ fn feed_units(
             // The rune table's reset (`0x528294`), ahead of the corpse step.
             deferred.queue(crate::ui_rune::enter_world);
             crate::death::queue_enter_world(&mut deferred);
+            // The login's held raises that came after our create, behind its world entry (#1444).
+            deferred.queue(|world: &mut World| {
+                crate::ui_instance::fire_held_raises(world, true);
+                crate::ui_script::live::fire_handler_events(world);
+            });
             memo.entered_world = true;
         }
     } else if memo.entered_world {
@@ -4578,8 +4583,7 @@ mod tests {
         );
     }
 
-    /// A world with the latch armed, our player's store carrying `flags`, a follow state and a
-    /// spy on the destructor's events; what [`destroy_active_player`] fired, each call.
+    /// A world with the latch armed, our player's store carrying `flags`, a follow state and a spy on the destructor's events; what [`destroy_active_player`] fired, each call.
     fn destroyer(flags: u32) -> (World, impl Fn(&mut World) -> String) {
         let mut world = World::new();
         world.init_resource::<crate::ui_script::LeavingWorldArmed>();
@@ -4615,9 +4619,7 @@ mod tests {
         (world, destroy)
     }
 
-    /// The destructor leaves the world past the latch, `PLAYER_LEAVING_WORLD` the leave's own last
-    /// step (`0x6e50da` -> `0x528c30`, `0x528edc`), once per world; the unit's destructor after it
-    /// idles an armed follow with no `AUTOFOLLOW_END` (`0x6e71bf` -> `0x734b50`, `0x734c06`).
+    /// The destructor leaves the world past the latch, `PLAYER_LEAVING_WORLD` the leave's own last step (`0x6e50da` -> `0x528c30`, `0x528edc`), once per world; the unit's destructor after it idles an armed follow with no `AUTOFOLLOW_END` (`0x6e71bf` -> `0x734b50`, `0x734c06`).
     #[test]
     fn the_active_players_destroy_leaves_once_per_world_and_ends_the_follow_silently() {
         let stops = "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP";
@@ -4645,8 +4647,7 @@ mod tests {
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
     }
 
-    /// The destroy runs only on our player's object (`0x6e709e`): with none, as at a login verify
-    /// ahead of our create, it leaves nothing and keeps the latch for the object's own departure.
+    /// The destroy runs only on our player's object (`0x6e709e`): with none, as at a login verify ahead of our create, it leaves nothing and keeps the latch for the object's own departure.
     #[test]
     fn a_destroy_with_no_player_object_leaves_nothing() {
         let (mut world, destroy) = destroyer(0);
@@ -4663,9 +4664,7 @@ mod tests {
         );
     }
 
-    /// An active player in combat regains regen ahead of the leave (`0x6e50c8` -> `0x6e50d2`,
-    /// `0x52461f`): `PLAYER_REGEN_ENABLED` first, protected actions allowed, and the feed's edge
-    /// spent so the next body fires no second one; out of combat, none.
+    /// An active player in combat regains regen ahead of the leave (`0x6e50c8` -> `0x6e50d2`, `0x52461f`): `PLAYER_REGEN_ENABLED` first, protected actions allowed, and the feed's edge spent so the next body fires no second one; out of combat, none.
     #[test]
     fn a_destroy_in_combat_enables_regen_ahead_of_the_leave() {
         let stops = "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP";

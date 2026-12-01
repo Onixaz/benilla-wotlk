@@ -30,9 +30,7 @@ fn text_of(line: &LockoutLine, name: Option<&str>) -> Option<String> {
     lockout_text(line, name, &template(line.token))
 }
 
-/// A world in the game's world holding what the handlers and the chat add read, with a VM whose
-/// templates are the shipped ones and whose spy logs each instance event and chat line with the
-/// lock verb's answer at it.
+/// A world in the game's world holding what the handlers and the chat add read, with a VM whose templates are the shipped ones and whose spy logs each instance event and chat line with the lock verb's answer at it.
 fn world() -> World {
     let s = UiScript::new().unwrap();
     for token in [
@@ -63,6 +61,7 @@ fn world() -> World {
     world.insert_resource(crate::ui_chat::ChatLog::default());
     crate::ui_chat::feed::enter_world(&mut world);
     world.init_resource::<InstanceState>();
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
     world
 }
 
@@ -133,8 +132,7 @@ fn the_map_name_takes_its_difficulty_row() {
     assert_eq!(map_name(9999, None), "9999", "the reset lines print the id");
 }
 
-/// Each reset handler adds its line at its step (`0x50ccd0`, `0x50cda0`, `0x50cee0`); reason 3 and
-/// up adds none, where the reference prints a stack buffer.
+/// Each reset handler adds its line at its step (`0x50ccd0`, `0x50cda0`, `0x50cee0`); reason 3 and up adds none, where the reference prints a stack buffer.
 #[test]
 fn reset_lines_and_the_failure_notice() {
     let mut world = world();
@@ -165,9 +163,7 @@ fn reset_lines_and_the_failure_notice() {
     );
 }
 
-/// `SMSG_INSTANCE_SAVE_CREATED` (`0x52bb10`): flag 0 stops the lock clock, its event raised
-/// (`0x52bb54`), before the line is added; flag 1 adds the wrapped line and leaves the clock; flag
-/// 2 has no arm.
+/// `SMSG_INSTANCE_SAVE_CREATED` (`0x52bb10`): flag 0 stops the lock clock, its event raised (`0x52bb54`), before the line is added; flag 1 adds the wrapped line and leaves the clock; flag 2 has no arm.
 #[test]
 fn save_created_stops_the_lock_clock_before_its_line_on_flag_zero_only() {
     let mut world = world();
@@ -227,8 +223,7 @@ fn the_lock_clock_arms_reads_and_stops() {
     assert_eq!(clock.set(warning(0), now), "INSTANCE_LOCK_STOP");
 }
 
-/// The game UI's world leave zeroes the clock, then raises `INSTANCE_LOCK_STOP` (`0x528ea9`,
-/// `0x528ebb`), its listener reading the cleared clock.
+/// The game UI's world leave zeroes the clock, then raises `INSTANCE_LOCK_STOP` (`0x528ea9`, `0x528ebb`), its listener reading the cleared clock.
 #[test]
 fn leaving_the_world_stops_the_lock_clock() {
     let mut world = world();
@@ -428,14 +423,9 @@ fn every_instance_token_resolves_in_the_real_global_strings() {
     }
 }
 
-/// `SMSG_NEW_WORLD` only arms the new map's load on a zero timer (`0x403dcb` -> `0x403b70`), and
-/// the net poll runs every queued packet first (`0x6334f0`), so an `SMSG_UPDATE_LAST_INSTANCE` in
-/// the port's batch latches against the map being left (`0x4fe13e`), and the load's own write
-/// (`0x4d776a`) follows. Porting into a bound 5-man records it; leaving one with a bind elsewhere
-/// leaves the one walked out of. Skips without client data.
+/// `SMSG_NEW_WORLD` only arms the new map's load on a zero timer (`0x403dcb` -> `0x403b70`), and the net poll runs every queued packet first (`0x6334f0`), so an `SMSG_UPDATE_LAST_INSTANCE` in the port's batch latches against the map being left (`0x4fe13e`), and the load's own write (`0x4d776a`) follows. Porting into a bound 5-man records it; leaving one with a bind elsewhere leaves the one walked out of. Skips without client data.
 #[test]
 fn a_last_instance_in_the_ports_batch_latches_against_the_map_before_the_load() {
-    use benilla_world::world_map::CurrentMap;
     let data = benilla_formats::wow_data_or_skip!();
     let world_at = |here: u32| {
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
@@ -445,16 +435,16 @@ fn a_last_instance_in_the_ports_batch_latches_against_the_map_before_the_load() 
         world.insert_resource(benilla_assets::MapCatalogRes(maps));
         world.insert_resource(crate::ui_transfer::MapDifficulties(rows));
         world.init_resource::<InstanceState>();
-        world.insert_resource(CurrentMap(here));
-        // The world entry's first sight records nothing.
-        world.run_system_cached(track_instance_state).unwrap();
+        // The first load latches nothing: there is no map left.
+        load_map(&mut world, here);
+        world.insert_resource(crate::net::LoadedMap(Some(here)));
         world
     };
-    // The batch, then the frame's map write and the load's latch write behind it.
+    // The batch, then the load's latch and its two map writes behind it.
     let port = |world: &mut World, packet: u32, to: u32| {
         net::update_last_instance(world, packet);
-        world.insert_resource(CurrentMap(to));
-        world.run_system_cached(track_instance_state).unwrap();
+        load_map(world, to);
+        world.insert_resource(crate::net::LoadedMap(Some(to)));
         world.resource::<InstanceState>().last_instance
     };
 
@@ -467,47 +457,78 @@ fn a_last_instance_in_the_ports_batch_latches_against_the_map_before_the_load() 
     assert_eq!(port(&mut world, 33, 0), Some(36));
 }
 
-/// While a login's entry load is armed, the welcome, the lock warning and a lockout line are
-/// held, the clock still written at the handler; once the UI is up (the load having zeroed the
-/// clock, `0x52aa0e`) they fire in arrival order, each listener reading the clock as of its step.
+/// While a login's entry load is armed, the welcome, the lock warning and a lockout line are held, the clock still written at the handler; once the UI is up (the load having zeroed the clock, `0x52aa0e`) they fire in arrival order, each listener reading the clock as of its step: the lock replayed from its arrival, five seconds back, not from the replay.
 #[test]
 fn a_login_burst_before_the_ui_fires_in_arrival_order_once_it_loads() {
     let mut world = world();
+    world.insert_resource(crate::net::SelfGuid(Some(7)));
     world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
     net::raid_instance_message(&mut world, message(4, 7_230, Some((true, false))));
     world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
     world.insert_resource(crate::ui_script::PendingEntryUiLoad);
-    net::instance_lock_warning(&mut world, lock(60_500), Instant::now());
+    let arrival = Instant::now() - Duration::from_secs(5);
+    net::instance_lock_warning(&mut world, lock(60_500), arrival);
     net::instance_reset(&mut world, 9999);
     assert!(seen(&world).is_empty(), "nothing reaches a UI not loaded");
     assert_eq!(world.resource::<PreUiRaises>().0.len(), 3);
     assert!(world.resource::<InstanceState>().lock.deadline.is_some());
     world.remove_resource::<crate::ui_script::PendingEntryUiLoad>();
     world.resource_mut::<InstanceState>().reset_at_ui_load();
-    fire_held_raises(&mut world);
-    assert_eq!(
-        seen(&world),
-        [
-            "RAID_INSTANCE_WELCOME::0",
-            "INSTANCE_LOCK_START:nil:60",
-            "CHAT_MSG_SYSTEM:9999 has been reset.:60",
-        ]
+    fire_held_raises(&mut world, false);
+    let seen = seen(&world);
+    assert_eq!(seen[0], "RAID_INSTANCE_WELCOME::0");
+    let start: u32 = seen[1]
+        .strip_prefix("INSTANCE_LOCK_START:nil:")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    assert!(
+        (50..=55).contains(&start),
+        "the 60.5 s clock from its arrival 5 s back: {start}"
     );
+    assert!(seen[2].starts_with("CHAT_MSG_SYSTEM:9999 has been reset.:"));
+    assert_eq!(seen.len(), 3);
     assert!(!world.contains_resource::<PreUiRaises>());
 }
 
-/// With the in-game UI up, the welcome fires at its handler's step and nothing is held; a login
-/// that ends before its UI drops what it held.
+/// The UI's world entry runs inside our create (`0x6e8186` -> `0x528010`): a raise held before our create fires ahead of the entry, one held after it only behind it.
+#[test]
+fn a_raise_held_after_our_create_waits_for_the_world_entry() {
+    let mut world = world();
+    world.insert_resource(crate::net::SelfGuid(Some(7)));
+    world.insert_resource(crate::ui_script::PendingEntryUiLoad);
+    net::instance_reset(&mut world, 1111);
+    world.spawn(crate::net::SelfPlayer);
+    net::instance_reset(&mut world, 2222);
+    world.remove_resource::<crate::ui_script::PendingEntryUiLoad>();
+    fire_held_raises(&mut world, false);
+    let before = seen(&world);
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert!(before[0].starts_with("CHAT_MSG_SYSTEM:1111"));
+    fire_held_raises(&mut world, true);
+    let after = seen(&world);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(after[0].starts_with("CHAT_MSG_SYSTEM:2222"));
+    assert!(!world.contains_resource::<PreUiRaises>());
+}
+
+/// With the in-game UI up, the welcome fires at its handler's step and nothing is held; a login that ends before its UI drops what it held, and outside a login nothing is held at all.
 #[test]
 fn with_the_ui_up_the_welcome_fires_at_its_handler() {
     let mut world = world();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(crate::net::SelfGuid(Some(7)));
     net::raid_instance_message(&mut world, message(4, 7_230, Some((true, false))));
     assert_eq!(seen(&world), ["RAID_INSTANCE_WELCOME::0"]);
     assert!(!world.contains_resource::<PreUiRaises>());
     world.insert_resource(crate::ui_script::PendingEntryUiLoad);
     net::raid_instance_message(&mut world, message(4, 7_230, Some((true, false))));
     drop_held_raises(&mut world);
-    fire_held_raises(&mut world);
+    fire_held_raises(&mut world, false);
+    assert!(seen(&world).is_empty());
+    // At the character screen with no login, a raise has no UI to wait for.
+    world.remove_resource::<crate::ui_script::PendingEntryUiLoad>();
+    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    world.insert_resource(crate::net::SelfGuid(None));
+    net::instance_reset(&mut world, 9999);
+    assert!(!world.contains_resource::<PreUiRaises>());
     assert!(seen(&world).is_empty());
 }

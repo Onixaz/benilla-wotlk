@@ -359,6 +359,11 @@ impl CatalogData {
         self.dungeon_index.get(&id).map(|&i| &self.view.dungeons[i])
     }
 
+    /// The `LFGDungeons.dbc` row's map (`[row+0x1c]`), `None` with no row.
+    pub fn dungeon_map(&self, id: i32) -> Option<i32> {
+        self.dungeon(id).map(|d| d.map_id)
+    }
+
     pub(crate) fn group(&self, id: i32) -> Option<&super::LfgGroupView> {
         self.group_index.get(&id).map(|&i| &self.view.groups[i])
     }

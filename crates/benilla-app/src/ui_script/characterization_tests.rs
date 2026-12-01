@@ -137,6 +137,7 @@ local VERBS = {
     { "party1", function() return (UnitName("party1")) end },
     { "mark", function() return GetRaidTargetIndex("player") end },
     { "saved", function() return GetNumSavedInstances() end },
+    { "inst", function() return (select(2, IsInInstance())) end },
     { "popup", popup },
     { "button2", button2 },
     { "soulstone", function() return HasSoulstone() end },
@@ -467,7 +468,16 @@ impl Rig {
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
     ) -> Option<Self> {
-        Self::login_full(before, fields, after, None)
+        Self::login_full(before, fields, after, None, None)
+    }
+
+    /// [`Self::login_after`] with `pause` slept after the first frame, the one whose drain takes the burst, so the UI loads that much after it.
+    pub fn login_paused(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+        pause: std::time::Duration,
+    ) -> Option<Self> {
+        Self::login_full(before, fields, Vec::new(), None, Some(pause))
     }
 
     /// [`Self::login_after`] with every command the client sends from the first frame on.
@@ -476,7 +486,10 @@ impl Rig {
         fields: &[(u16, u32)],
     ) -> Option<(Self, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        Some((Self::login_full(before, fields, Vec::new(), Some(tx))?, rx))
+        Some((
+            Self::login_full(before, fields, Vec::new(), Some(tx), None)?,
+            rx,
+        ))
     }
 
     fn login_full(
@@ -484,6 +497,7 @@ impl Rig {
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
         tap: Option<Sender<crate::net::ClientCommand>>,
+        pause: Option<std::time::Duration>,
     ) -> Option<Self> {
         benilla_formats::wow_data_or_skip!(None);
         if std::env::var_os(CHILD).is_none() {
@@ -564,8 +578,11 @@ impl Rig {
         for ev in after {
             rig.send(ev);
         }
-        for _ in 0..30 {
+        for frame in 0..30 {
             rig.run(1);
+            if let Some(pause) = pause.filter(|_| frame == 0) {
+                std::thread::sleep(pause);
+            }
             if rig.seen.iter().any(|s| s.event == "PLAYER_LOGIN") {
                 break;
             }
@@ -12888,10 +12905,7 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
     );
 }
 
-/// A logout runs the UI shutdown before the game shutdown (`0x529163` -> `0x528f00`, then
-/// `0x5291a4` -> `0x5dcaf0`): the close stops a waiting repeat with `UPDATE_TRADESKILL_RECAST`
-/// (`0x5da5d1`), then `TRADE_SKILL_CLOSE` (`0x5da5df`), and every listener up to `PLAYER_LOGOUT`
-/// (`0x52902a`) reads the list whole; the reset empties it after.
+/// A logout's game destroy destroys our player first, its world leave and `PLAYER_LEAVING_WORLD` (`0x406601` -> `0x6e50da`), then runs the UI shutdown before the game shutdown (`0x529163` -> `0x528f00`, then `0x5291a4` -> `0x5dcaf0`): the close stops a waiting repeat with `UPDATE_TRADESKILL_RECAST` (`0x5da5d1`), then `TRADE_SKILL_CLOSE` (`0x5da5df`), then `PLAYER_LOGOUT` (`0x52902a`), no `AUTOFOLLOW_END`; each reads the list whole, the reset after.
 #[test]
 fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     use benilla_protocol::field::{FIELD_PLAYER_SKILL_INFO_1_1 as SKILL, FIELD_UNIT_BYTES_0};
@@ -12938,19 +12952,20 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
         s.run(concat!(
             "RegisterCVar('charzTsLogout', '') local f = CreateFrame('Frame') ",
             "for _, e in ipairs({ 'UPDATE_TRADESKILL_RECAST', 'TRADE_SKILL_CLOSE', ",
-            "'MIRROR_TIMER_STOP', 'INSTANCE_LOCK_STOP', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT' }) ",
-            "do f:RegisterEvent(e) end ",
+            "'MIRROR_TIMER_STOP', 'INSTANCE_LOCK_STOP', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT', ",
+            "'AUTOFOLLOW_END' }) do f:RegisterEvent(e) end ",
             "f:SetScript('OnEvent', function(_, e) SetCVar('charzTsLogout', ",
             "GetCVar('charzTsLogout') .. e .. ':' .. GetNumTradeSkills() .. ',') end)",
         ))
     })
     .expect("a VM")
     .unwrap();
+    // An armed follow, which the player's destroy idles silently (`0x734c06`).
     rig.app
         .world_mut()
-        .resource_mut::<NextState<crate::char_select::ClientState>>()
-        .set(crate::char_select::ClientState::CharSelect);
-    rig.run(2);
+        .resource_mut::<crate::player::FollowState>()
+        .start(42);
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
     let order = rig
         .app
         .world()
@@ -12960,11 +12975,11 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     assert_eq!(
         order,
         concat!(
-            "UPDATE_TRADESKILL_RECAST:2,TRADE_SKILL_CLOSE:2,TRADE_SKILL_CLOSE:2,",
             "MIRROR_TIMER_STOP:2,MIRROR_TIMER_STOP:2,MIRROR_TIMER_STOP:2,INSTANCE_LOCK_STOP:2,",
-            "PLAYER_LEAVING_WORLD:2,PLAYER_LOGOUT:2,",
+            "PLAYER_LEAVING_WORLD:2,UPDATE_TRADESKILL_RECAST:2,TRADE_SKILL_CLOSE:2,",
+            "TRADE_SKILL_CLOSE:2,PLAYER_LOGOUT:2,",
         ),
-        "the stock hide's CloseTradeSkill signals again (`0x5da8ef`); the shutdown's close (`0x528f96`) precedes its world leave (`0x52901a` -> `0x528c30`)"
+        "the player's destroy leaves first (`0x6e50da`); the stock hide's CloseTradeSkill signals again (`0x5da8ef`)"
     );
     let list = &rig
         .app
@@ -15922,10 +15937,7 @@ fn breath_start(remaining_ms: u32, scale: i32) -> SessionEvent {
     })
 }
 
-/// `MIRROR_TIMER_START` fires from its handler ahead of the record's write (`0x519c06` before
-/// `0x519c40`), so its listener reads the previous record; `MIRROR_TIMER_STOP` fires ahead of the
-/// clear (`0x519abc` before `0x519ad9`), so its listener reads the timer still running. A restate
-/// and a stop in one frame fire in wire order, each reading the record as of its step.
+/// `MIRROR_TIMER_START` fires from its handler ahead of the record's write (`0x519c06` before `0x519c40`), so its listener reads the previous record; `MIRROR_TIMER_STOP` fires ahead of the clear (`0x519abc` before `0x519ad9`), so its listener reads the timer still running. A restate and a stop in one frame fire in wire order, each reading the record as of its step.
 #[test]
 fn mirror_timer_edges_fire_from_their_handler_around_the_record() {
     let Some(mut rig) = Rig::login(&[]) else {
@@ -15972,9 +15984,7 @@ fn lock_warning(ms: u32) -> SessionEvent {
     }
 }
 
-/// The game UI's world leave on a `/reload` stops every mirror timer first, in record order, each
-/// read before its clear (`0x528cba` -> `0x513ea0`), and the lock clock last, ahead of
-/// `PLAYER_LEAVING_WORLD` (`0x528ebb`, `0x528edc`); the rebuilt UI reads both empty.
+/// The game UI's world leave on a `/reload` stops every mirror timer first, in record order, each read before its clear (`0x528cba` -> `0x513ea0`), and the lock clock last, ahead of `PLAYER_LEAVING_WORLD` (`0x528ebb`, `0x528edc`); the rebuilt UI reads both empty.
 #[test]
 fn a_reload_stops_the_mirror_timers_and_the_lock_clock_ahead_of_leaving_the_world() {
     let Some(mut rig) = Rig::login(&[]) else {
@@ -16040,6 +16050,92 @@ fn a_reload_stops_the_mirror_timers_and_the_lock_clock_ahead_of_leaving_the_worl
     );
 }
 
+/// The load writes the game UI's map inside itself (`0x4d776a` -> `0x519627`), before the rolls close (`0x403c03`): a changed-map login verify loads in its handler (`0x403ea3`), so the welcome behind it in the batch reads the new map in `IsInInstance` (`0x5156a3`), and one behind a same-map verify reads the map loaded.
+#[test]
+fn a_handler_behind_a_login_verify_reads_the_map_it_loaded() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let verify = |map_id| SessionEvent::Worldport {
+        map_id,
+        position: [0.0; 3],
+        orientation: 0.0,
+        needs_ack: false,
+    };
+    let welcome = || SessionEvent::RaidInstanceMessage {
+        message: benilla_protocol::messages::RaidInstanceMessage {
+            message_type: 4,
+            map: 36,
+            difficulty: 0,
+            seconds: 0,
+            welcome: Some((false, false)),
+        },
+    };
+    let inst = |seen: &[Seen]| {
+        pin(seen, &["RAID_INSTANCE_WELCOME"], &["inst"])
+            .into_iter()
+            .map(|l| l.rsplit(" | ").next().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        inst(&rig.packets(vec![verify(0), welcome()], 2)),
+        ["inst=none"],
+        "Eastern Kingdoms"
+    );
+    assert_eq!(
+        inst(&rig.packets(vec![verify(36), welcome()], 2)),
+        ["inst=party"],
+        "Deadmines, written inside the verify's load"
+    );
+    assert_eq!(
+        inst(&rig.packets(vec![verify(36), welcome()], 2)),
+        ["inst=party"],
+        "a same-map verify loads nothing and the map stays"
+    );
+}
+
+/// A quest a player shares, open across a port: the leave's quest part closes it (`0x528cec` -> `0x58dd30` -> `0x58ca70`) from our player's destroy, while the sharer is still an object (`0x58caa5`), so the decline goes to the sharer naming the quest (`0x58cadc`-`0x58cb1f`), and `QUEST_FINISHED` fires ahead of `PLAYER_LEAVING_WORLD`.
+#[test]
+fn a_shared_quest_open_across_a_port_declines_to_the_sharer() {
+    use benilla_protocol::messages::{QuestDetails, QuestShareMsg};
+    const SHARER: u64 = 0x0000_0000_0000_0B01;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![player_create_with(SHARER, &[])], 2);
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_quest::QuestGiver>()
+        .open(
+            SHARER,
+            crate::ui_quest::QuestView::Detail(QuestDetails {
+                npc: SHARER,
+                sharer: SHARER,
+                quest_id: QUEST,
+                title: "Charz".into(),
+                ..Default::default()
+            }),
+        );
+    rx.try_iter().for_each(drop);
+    let seen = rig.packets(vec![new_world()], 3);
+    assert_eq!(
+        fired(&seen, &["QUEST_FINISHED", "PLAYER_LEAVING_WORLD"]),
+        ["QUEST_FINISHED", "PLAYER_LEAVING_WORLD"]
+    );
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            crate::net::ClientCommand::QuestPushResult {
+                sharer: SHARER,
+                quest: QUEST,
+                msg,
+            } if *msg == QuestShareMsg::DECLINE_QUEST
+        )),
+        "the decline goes to the sharer: {sent:?}"
+    );
+}
+
 /// A cross-map `SMSG_NEW_WORLD` to Stormwind.
 fn new_world() -> SessionEvent {
     SessionEvent::Worldport {
@@ -16050,10 +16146,7 @@ fn new_world() -> SessionEvent {
     }
 }
 
-/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs once
-/// the poll has handled every packet queued with it (`0x6334f0`): a line behind the port fires in
-/// its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last
-/// step (`0x528edc`), right behind its lock stop (`0x528ebb`).
+/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs once the poll has handled every packet queued with it (`0x6334f0`): a line behind the port fires in its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last step (`0x528edc`), right behind its lock stop (`0x528ebb`).
 #[test]
 fn a_line_behind_a_port_fires_ahead_of_the_whole_leave() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -16083,9 +16176,7 @@ fn a_line_behind_a_port_fires_ahead_of_the_whole_leave() {
     );
 }
 
-/// Our player's destructor on a port regains regen for an active player in combat before it
-/// leaves (`0x6e50c8` -> `0x6e50d2`, `0x52461f`), lockdown lifted at the event; the next body's
-/// create, out of combat, fires no second edge.
+/// Our player's destructor on a port regains regen for an active player in combat before it leaves (`0x6e50c8` -> `0x6e50d2`, `0x52461f`), lockdown lifted at the event; the next body's create, out of combat, fires no second edge.
 #[test]
 fn a_port_in_combat_enables_regen_ahead_of_the_leave_once() {
     let Some((_rig, seen)) = (|| {
@@ -16127,9 +16218,7 @@ fn chat_tail(seen: &[Seen], text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The lock clock's handler writes, then raises (`0x513b35` before `0x513b4f`); the save's handler
-/// stops the clock, its event raised, before it adds its line (`0x52bb54` before `0x52bbae`). In
-/// both packet orders each listener reads the clock as of its step.
+/// The lock clock's handler writes, then raises (`0x513b35` before `0x513b4f`); the save's handler stops the clock, its event raised, before it adds its line (`0x52bb54` before `0x52bbae`). In both packet orders each listener reads the clock as of its step.
 #[test]
 fn the_lock_clock_and_the_save_fire_in_wire_order_with_the_clock_at_each() {
     let saved = "You are now saved to this instance";
@@ -16179,8 +16268,7 @@ fn the_lock_clock_and_the_save_fire_in_wire_order_with_the_clock_at_each() {
     );
 }
 
-/// The raid welcome fires from its handler (`0x50cc44`) with the map's name and its difficulty's
-/// text, and a countdown line is added at its own packet's step, in wire order.
+/// The raid welcome fires from its handler (`0x50cc44`) with the map's name and its difficulty's text, and a countdown line is added at its own packet's step, in wire order.
 #[test]
 fn the_raid_welcome_and_a_countdown_fire_in_wire_order() {
     let Some(mut rig) = Rig::login(&[]) else {
@@ -16229,11 +16317,7 @@ fn the_raid_welcome_and_a_countdown_fire_in_wire_order() {
     );
 }
 
-/// A login inside a raid: the burst's welcome (`0x50cc44`), lock warning (`0x513b35`, `0x513b4f`)
-/// and countdown line arrive before benilla's in-game UI loads, so they are held and fire once it
-/// is up, in arrival order, each listener reading the clock as of its step (#1444). The line is
-/// added then, and the chat queues it outside the world (`0x509f48`) until its world entry, behind
-/// `PLAYER_LOGIN`.
+/// A login inside a raid: the burst's welcome (`0x50cc44`), lock warning (`0x513b35`, `0x513b4f`) and countdown line arrive before benilla's in-game UI loads, so they are held and fire once it is up, in arrival order, each listener reading the clock as of its step (#1444). The line is added then, and the chat queues it outside the world (`0x509f48`) until its world entry, behind `PLAYER_LOGIN`. The lock replays from its arrival: a UI loaded 3 s after the burst reads 3 s gone, where a replay from the load would read the full clock.
 #[test]
 fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
     let message = |message_type, welcome| SessionEvent::RaidInstanceMessage {
@@ -16245,16 +16329,20 @@ fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
             welcome,
         },
     };
-    let Some(mut rig) = Rig::login_after(
+    const PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
+    let sent = std::time::Instant::now();
+    let Some(mut rig) = Rig::login_paused(
         vec![
             message(4, Some((true, false))),
             lock_warning(90_000),
             message(1, None),
         ],
         &[],
+        PAUSE,
     ) else {
         return;
     };
+    let span = sent.elapsed().as_secs() as u32;
     let seen = rig.take();
     let lines: Vec<String> = seen
         .iter()
@@ -16269,8 +16357,7 @@ fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
         })
         .map(|s| {
             let lock = s.verbs.get("lock").map_or("?", String::as_str);
-            // The clock runs from the packet's arrival through the load: from the start on, only
-            // that it runs, the start's own count checked below.
+            // The clock runs from the packet's arrival through the load: from the start on, only that it runs, the start's own count checked below.
             let lock = if s.event != "RAID_INSTANCE_WELCOME" {
                 if lock.parse::<u32>().is_ok_and(|l| l > 0) {
                     "running"
@@ -16303,8 +16390,8 @@ fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
         .and_then(|s| s.verbs.get("lock")?.parse::<u32>().ok())
         .expect("the start reads the clock");
     assert!(
-        (80..=89).contains(&start),
-        "the 90 s clock from its arrival, less the load: {start}"
+        start <= 89 - PAUSE.as_secs() as u32 && start + span + 1 >= 90,
+        "the 90 s clock from its arrival, less the pause and the load ({span} s in all): {start}"
     );
     let welcome = seen
         .iter()
@@ -16317,9 +16404,7 @@ fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
     );
 }
 
-/// The difficulty change's last step raises `PLAYER_DIFFICULTY_CHANGED`, then its line
-/// (`0x52c5a5` before `0x52c5d7`); a transfer refusal behind it is a system line added at its own
-/// handler (`0x403910`, `0x403acc`), in wire order.
+/// The difficulty change's last step raises `PLAYER_DIFFICULTY_CHANGED`, then its line (`0x52c5a5` before `0x52c5d7`); a transfer refusal behind it is a system line added at its own handler (`0x403910`, `0x403acc`), in wire order.
 #[test]
 fn a_difficulty_change_and_a_transfer_refusal_fire_from_their_handlers_in_wire_order() {
     let Some(mut rig) = Rig::login(&[]) else {

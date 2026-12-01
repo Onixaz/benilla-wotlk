@@ -94,11 +94,37 @@ fn shutdown_game(mut engine: ResMut<LfgEngine>) {
     engine.0.shutdown_game();
 }
 
+/// The load's LFG slot check (`0x403c08` -> `0x52cc30`): with no party member and a held slot whose dungeon is on another map than the UI's (`0x52ccae`), the slot zeroes and `LFG_UPDATE` fires (`0x52ccbd`, `0x52ccc7`).
+pub(crate) fn check_clear_lfg_slot(world: &mut World) {
+    let Some(group) = world.get_resource::<GroupState>() else {
+        return;
+    };
+    if group.lfg_slot == 0 || group.party_slots().any(|m| m.guid != 0) {
+        return;
+    }
+    // No `LFGDungeons.dbc` row keeps the slot (`0x52cca9`).
+    let Some(dungeon_map) = world
+        .get_resource::<LfgEngine>()
+        .and_then(|e| e.0.catalog.dungeon_map((group.lfg_slot & 0xff_ffff) as i32))
+    else {
+        return;
+    };
+    let here = world
+        .get_resource::<crate::ui_instance::InstanceState>()
+        .and_then(crate::ui_instance::InstanceState::ui_map);
+    if here.map(|m| m as i32) == Some(dungeon_map) {
+        return;
+    }
+    world.resource_mut::<GroupState>().lfg_slot = 0;
+    crate::ui_script::safe_world::raise(world, "LFG_UPDATE", Vec::new());
+}
+
 /// The live facts the engine reads at each borrow.
 #[derive(SystemParam)]
 pub(crate) struct LfgSources<'w, 's> {
     group: Option<Res<'w, GroupState>>,
-    map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    /// The game UI's map (`[0xbd088c]`, `0x555696`).
+    instance: Option<Res<'w, crate::ui_instance::InstanceState>>,
     difficulty: Option<Res<'w, InstanceDifficulty>>,
     expansion: Option<Res<'w, crate::net::AccountExpansion>>,
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
@@ -119,7 +145,11 @@ impl LfgSources<'_, '_> {
         if let Some(group) = self.group.as_deref() {
             engine.party = party_view(group);
         }
-        let map = self.map.as_deref().map_or(-1, |m| m.0 as i32);
+        let map = self
+            .instance
+            .as_deref()
+            .and_then(crate::ui_instance::InstanceState::ui_map)
+            .map_or(-1, |m| m as i32);
         let difficulty = self.difficulty.as_deref().map_or(0, |d| d.0);
         let dynamic = self
             .group
@@ -767,6 +797,45 @@ mod tests {
             .unwrap();
         assert_eq!(world.resource::<GroupState>().difficulties.dynamic, 1);
         assert_eq!(world.resource::<InstanceDifficulty>().0, 3);
+    }
+
+    /// The load's slot check (`0x52cc30`): a held slot whose dungeon is on another map than the UI's zeroes with `LFG_UPDATE` (`0x52ccbd`, `0x52ccc7`); one on the UI's map, or with no row (`0x52cca9`), is kept silently.
+    #[test]
+    fn the_load_clears_an_lfg_slot_for_another_map() {
+        let check = |slot: u32, here: u32| {
+            let mut world = World::new();
+            let catalog = benilla_ui::script::LfgTables::new(LfgCatalogView {
+                dungeons: vec![LfgDungeonView {
+                    id: 18,
+                    map_id: 36,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            world.insert_resource(LfgEngine(LfgModel::with_catalog(catalog)));
+            world.init_resource::<GroupState>();
+            world.resource_mut::<GroupState>().lfg_slot = slot;
+            world.init_resource::<crate::ui_instance::InstanceState>();
+            crate::ui_instance::load_map(&mut world, here);
+            let script = benilla_ui::script::UiScript::new().unwrap();
+            script
+                .run("N = 0 local f = CreateFrame('Frame') f:RegisterEvent('LFG_UPDATE') f:SetScript('OnEvent', function() N = N + 1 end)")
+                .unwrap();
+            world.insert_non_send_resource(script);
+            check_clear_lfg_slot(&mut world);
+            let fired = world
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .eval::<i64>("return N")
+                .unwrap();
+            (world.resource::<GroupState>().lfg_slot, fired)
+        };
+        assert_eq!(check(0x0300_0012, 0), (0, 1), "another map");
+        assert_eq!(
+            check(0x0300_0012, 36),
+            (0x0300_0012, 0),
+            "the dungeon's own map"
+        );
+        assert_eq!(check(0x0300_0099, 0), (0x0300_0099, 0), "no row");
     }
 
     /// The session's first event initializes the engine (`0x55d440`), before any packet behind it.

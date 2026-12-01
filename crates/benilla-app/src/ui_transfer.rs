@@ -1,7 +1,4 @@
-//! The transfer packets' client side: `SMSG_TRANSFER_PENDING`'s control clear, the refusal line of
-//! `SMSG_TRANSFER_ABORTED` (12340 `0x403910`, a `TRANSFER_ABORT_*` GlobalString for the reason,
-//! filled with the map's name and shown as `CHAT_MSG_SYSTEM`), and the steps of a dynamic-difficulty
-//! change (`SMSG_CHANGEPLAYER_DIFFICULTY_RESULT`, `0x52c460`), each raised in its handler.
+//! The transfer packets' client side: `SMSG_TRANSFER_PENDING`'s control clear, the refusal line of `SMSG_TRANSFER_ABORTED` (12340 `0x403910`, a `TRANSFER_ABORT_*` GlobalString for the reason, filled with the map's name and shown as `CHAT_MSG_SYSTEM`), and the steps of a dynamic-difficulty change (`SMSG_CHANGEPLAYER_DIFFICULTY_RESULT`, `0x52c460`), each raised in its handler.
 
 use bevy::prelude::*;
 
@@ -48,9 +45,7 @@ fn load_map_difficulties(mut commands: Commands, assets: Option<Res<WorldAssets>
     }
 }
 
-/// `SMSG_TRANSFER_PENDING` clears the client controls first (`0x4014ce` -> `0x5194c0`): the cursor
-/// (`ClearCursor(1, 1)`, `0x5194c4`), its signal raised at once, then our casts (`0x5194cc`) as the
-/// handler's next step. The screen is [`crate::loading_screen`]'s, off the same latch.
+/// `SMSG_TRANSFER_PENDING` clears the client controls first (`0x4014ce` -> `0x5194c0`): the cursor (`ClearCursor(1, 1)`, `0x5194c4`), its signal raised at once, then our casts (`0x5194cc`) as the handler's next step. The screen is [`crate::loading_screen`]'s, off the same latch.
 fn on_transfer_pending(In(ev): In<SessionEvent>, world: &mut World) {
     if !matches!(ev, SessionEvent::TransferPending { .. }) {
         return;
@@ -59,8 +54,7 @@ fn on_transfer_pending(In(ev): In<SessionEvent>, world: &mut World) {
     crate::net::handlers::step(world, cancel_player_spells, ());
 }
 
-/// The control clear's cast cancel (`0x5194cc` -> `0x806200`), its cast-bar end in the handler's
-/// turn.
+/// The control clear's cast cancel (`0x5194cc` -> `0x809ac0`, which cancels through `0x806390` -> `0x806200`), its cast-bar end in the handler's turn.
 fn cancel_player_spells(
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mut cancel: crate::spell::SelfCancel,
@@ -77,7 +71,7 @@ fn on_difficulty_change(
     mut group: ResMut<crate::ui_party::GroupState>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mut screen: ResMut<crate::loading_screen::LoadingScreen>,
-    map: Option<Res<benilla_world::world_map::CurrentMap>>,
+    instance: Option<Res<crate::ui_instance::InstanceState>>,
     difficulties: Res<MapDifficulties>,
     time: Res<Time<Real>>,
 ) {
@@ -90,11 +84,11 @@ fn on_difficulty_change(
             group.difficulties.dynamic = dynamic;
         }
         DifficultyChangeResult::Started(_) => {
-            screen.raise_for_difficulty_change(map.map(|m| m.0), time.elapsed_secs());
+            // The game UI's map (`0x52c573`).
+            let map = instance.as_deref().and_then(|i| i.ui_map());
+            screen.raise_for_difficulty_change(map, time.elapsed_secs());
         }
-        // The screen released (`0x52c58d`), then `PLAYER_DIFFICULTY_CHANGED` (`0x52c5a5`), then
-        // `ERR_PLAYER_DIFFICULTY_CHANGED_S` with `PLAYER_DIFFICULTYn`, one past the stored
-        // difficulty (`0x52c5d7`).
+        // The screen released (`0x52c58d`), then `PLAYER_DIFFICULTY_CHANGED` (`0x52c5a5`), then `ERR_PLAYER_DIFFICULTY_CHANGED_S` with `PLAYER_DIFFICULTYn`, one past the stored difficulty (`0x52c5d7`).
         DifficultyChangeResult::Done => {
             screen.release_difficulty_change();
             ui.fire("PLAYER_DIFFICULTY_CHANGED", Vec::new());
@@ -192,9 +186,7 @@ fn abort_text(
     }
 }
 
-/// The refusal's line, the text's `%s` the map's `Map.dbc` name (`[map+0x14]`, `0x403acc`), read
-/// off the VM's strings at the handler. A map with no row, or text that resolves empty, shows
-/// nothing (`0x40395e`, `0x403ac5`-`0x403aca`).
+/// The refusal's line, the text's `%s` the map's `Map.dbc` name (`[map+0x14]`, `0x403acc`), read off the VM's strings at the handler. A map with no row, or text that resolves empty, shows nothing (`0x40395e`, `0x403ac5`-`0x403aca`).
 fn abort_line(world: &World, map: u32, reason: u8, arg: Option<u8>) -> Option<String> {
     let Some(name) = world
         .get_resource::<benilla_assets::MapCatalogRes>()

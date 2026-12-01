@@ -321,10 +321,7 @@ fn only_a_quit_from_the_world_saves_the_tracked_achievements() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The latch that makes a `/logout` fire `PLAYER_LEAVING_WORLD`, armed by the entry load as the
-/// reference's world-enter cascade arms it, which a fresh login enters from the player's create and
-/// a `/reload` from the UI init. A player-object check would read false there: the logout despawns
-/// our avatar in the drain before `OnExit(InWorld)` runs.
+/// The latch that makes a `/logout` fire `PLAYER_LEAVING_WORLD`, armed by the entry load as the reference's world-enter cascade arms it, and spent by the game destroy's destroy of our player (`0x406601` -> `0x6e50da`).
 #[test]
 fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
     let _l = ENV_LOCK
@@ -346,6 +343,10 @@ fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
         "the entry UI load must arm the latch, or no logout ever fires PLAYER_LEAVING_WORLD"
     );
 
+    world.spawn((
+        crate::net::SelfPlayer,
+        crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
+    ));
     super::end_ui_session(&mut world);
     assert!(
         !world.resource::<super::LeavingWorldArmed>().is_armed(),
@@ -395,75 +396,6 @@ fn the_realm_cvars_are_read_only_to_lua_only_in_the_world() {
 
     super::end_ui_session(&mut world);
     assert_eq!(set(&world, "SetCVar(\"realmList\", \"x\")"), Ok(()));
-
-    drop(world);
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-/// The reference's one guard in the shutdown tail: it tests the active player's GUID pair and with
-/// none jumps past only the `PLAYER_LEAVING_WORLD` fire (`0x528fb7`); a root with the player fires both.
-#[test]
-fn a_shutdown_with_no_player_fires_logout_without_leaving_world() {
-    let _l = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tmp, _c, _h) = hermetic_probe("quitsplit");
-    let mut world = booted_world();
-    super::install_boot_vm(&mut world);
-    let mut script = world
-        .remove_non_send_resource::<benilla_ui::script::UiScript>()
-        .expect("a boot VM, with no character in it");
-
-    script
-        .run(
-            r#"
-            SeenLeaving = 0 SeenLogout = 0
-            local f = CreateFrame("Frame")
-            f:RegisterEvent("PLAYER_LEAVING_WORLD")
-            f:RegisterEvent("PLAYER_LOGOUT")
-            f:SetScript("OnEvent", function()
-                if event == "PLAYER_LEAVING_WORLD" then
-                    SeenLeaving = SeenLeaving + 1
-                else
-                    SeenLogout = SeenLogout + 1
-                end
-            end)
-            "#,
-        )
-        .expect("the probe frame registers");
-
-    super::shutdown_ui_state(&mut script, None);
-    assert_eq!(
-        script.eval::<i64>("return SeenLeaving").unwrap(),
-        0,
-        "a shutdown with no player fired PLAYER_LEAVING_WORLD — the reference's skips it"
-    );
-    assert_eq!(
-        script.eval::<i64>("return SeenLogout").unwrap(),
-        1,
-        "…and it must still fire PLAYER_LOGOUT, which is the whole of the taken side"
-    );
-
-    // With the player, the leave past its latch fires `PLAYER_LEAVING_WORLD` itself (`0x528edc`).
-    world.insert_non_send_resource(script);
-    world
-        .get_resource_or_init::<super::LeavingWorldArmed>()
-        .arm();
-    assert!(super::run_leave_world_sweep(&mut world));
-    let mut script = world
-        .remove_non_send_resource::<benilla_ui::script::UiScript>()
-        .expect("the VM");
-    super::shutdown_ui_state(&mut script, None);
-    assert_eq!(
-        script.eval::<i64>("return SeenLeaving").unwrap(),
-        1,
-        "an in-world root must fire PLAYER_LEAVING_WORLD — the control for the assertion above"
-    );
-    assert_eq!(
-        script.eval::<i64>("return SeenLogout").unwrap(),
-        2,
-        "…and PLAYER_LOGOUT on every root, guarded or not"
-    );
 
     drop(world);
     let _ = std::fs::remove_dir_all(&tmp);

@@ -30,7 +30,6 @@ pub(crate) use objects::tear_down;
 pub(crate) use parked::ParkedObjects;
 mod session;
 mod world;
-#[cfg(test)]
 pub(crate) use session::LoadedMap;
 
 pub(crate) use apply::enter_world_on_self_create;

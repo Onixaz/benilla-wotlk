@@ -327,11 +327,7 @@ fn on_control_flag(
     ));
 }
 
-/// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs
-/// once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch
-/// still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`),
-/// only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map
-/// with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).
+/// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`), only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).
 fn on_worldport(In(ev): In<SessionEvent>, world: &mut World) {
     let SessionEvent::Worldport {
         map_id, needs_ack, ..
@@ -358,9 +354,7 @@ fn on_worldport(In(ev): In<SessionEvent>, world: &mut World) {
     }
 }
 
-/// The map the object manager was built for (`0x403bf9` -> `0x4d77d2`), `None` with no game.
-/// benilla's first load is the login verify's, which stands in for the game's own build at the
-/// character's login (`0x4055dd`).
+/// The map the object manager was built for (`0x403bf9` -> `0x4d77d2`), `None` with no game. benilla's first load is the login verify's, which stands in for the game's own build at the character's login (`0x4055dd`).
 #[derive(Resource, Default)]
 pub(crate) struct LoadedMap(pub(crate) Option<u32>);
 
@@ -369,8 +363,7 @@ fn forget_loaded_map(mut commands: Commands) {
     commands.remove_resource::<LoadedMap>();
 }
 
-/// The load `SMSG_NEW_WORLD` armed and the net poll has not yet run; the last one armed wins, as
-/// the timer's map global does (`0x403dc5`).
+/// The load `SMSG_NEW_WORLD` armed and the net poll has not yet run; the last one armed wins, as the map global its parse writes does (`0xb2f048`, `0x403d17`), the directory's beside it (`0xb2f040`, `0x403dc5`).
 #[derive(Resource, Default)]
 pub(crate) struct NewWorldLoad(Option<SessionEvent>);
 
@@ -384,15 +377,13 @@ pub(crate) fn run_new_world_load(world: &mut World) {
     }
 }
 
-/// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the barber
-/// shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of
-/// our player leaves the UI's world, ahead of the despawns, its rebuild for the new map
-/// (`0x403bf9`), then the close of every roll (`0x403c03`); only the ack waits on the port
-/// (`0x403c9c`).
+/// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the barber shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player leaves the UI's world, ahead of the despawns, its rebuild for the new map (`0x403bf9`), the close of every roll (`0x403c03`), then the LFG slot check (`0x403c08`); only the ack waits on the port (`0x403c9c`).
 fn load_new_world(world: &mut World, ev: SessionEvent) {
     crate::ui_barber::world_left(world);
     crate::ui_unit::destroy_active_player(world);
     if let SessionEvent::Worldport { map_id, .. } = ev {
+        // The rebuild (`0x403bf9` -> `0x4d7750`): the UI's map latched and written, then the object manager's (`0x4d77d2`).
+        crate::ui_instance::load_map(world, map_id);
         world.get_resource_or_init::<LoadedMap>().0 = Some(map_id);
     }
     crate::ui_script::live::fire_handler_events(world);
@@ -401,6 +392,7 @@ fn load_new_world(world: &mut World, ev: SessionEvent) {
     }
     crate::ui_loot_roll::close_all_rolls(world);
     crate::ui_script::live::fire_handler_events(world);
+    crate::ui_lfg::check_clear_lfg_slot(world);
 }
 
 /// The teardown's object side: every streamed object purged, the destination handed on.
@@ -646,6 +638,8 @@ fn logged_out(
     // A logout ends the character's session, so the avatar goes too, unlike a reconnectable
     // disconnect; clearing `SelfGuid` first makes the following teardown total.
     info!("net: logged out — back to character select");
+    // The game's destroy drops the object manager first, destroying our player (`0x6b21b0` -> `0x406601`).
+    commands.queue(crate::ui_unit::destroy_active_player);
     if let Some(guid) = self_guid.0.take() {
         if let Some(e) = index.0.remove(&guid) {
             commands.entity(e).despawn();
@@ -690,6 +684,10 @@ fn disconnected(
     let keep = if character_over { None } else { self_guid.0 };
     if character_over {
         self_guid.0 = None;
+        // The game's destroy drops the object manager first, destroying our player (`0x4daa8e` -> `0x406601`).
+        commands.queue(crate::ui_unit::destroy_active_player);
+        // What the login held for its UI goes with the character (#1444).
+        commands.remove_resource::<crate::ui_instance::PreUiRaises>();
     }
     index.0.retain(|guid, e| {
         if Some(*guid) == keep {
@@ -1110,9 +1108,7 @@ mod worldport_gate_tests {
         }
     }
 
-    /// Both handlers drop a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`), and a
-    /// port arms its load even for the object manager's own map (`0x403dcb`): only the verify
-    /// gates on the map (`0x403e37`, pinned in the barber characterization). Skips without data.
+    /// Both handlers drop a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`), and a port arms its load even for the object manager's own map (`0x403dcb`): only the verify gates on the map (`0x403e37`, pinned in the barber characterization). Skips without data.
     #[test]
     fn a_port_loads_only_a_known_map() {
         let data = benilla_formats::wow_data_or_skip!();
