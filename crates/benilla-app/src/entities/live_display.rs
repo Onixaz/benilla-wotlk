@@ -336,7 +336,7 @@ fn on_force_display_update(
 
 /// Tear a unit's visual down for `attach_entity_visuals` to rebuild from scratch, fade-skipped by
 /// `Reattached`: the rebuild of a display swap and of a clone's look landing.
-pub(super) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
+pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
     commands
         .entity(entity)
         .despawn_related::<Children>()

@@ -75,6 +75,12 @@ pub(super) fn motion(seat: &VehicleSeatRec, entering: bool, distance: f32) -> (f
     (duration, gravity, scale)
 }
 
+/// `0x74ad70`'s distance test: an enter or exit whose end lies more than 150 yd from where it
+/// started (the square against `22500.0`, `0x74addc`) goes straight to seated or to none.
+pub(super) fn skips_motion(from: Vec3, to: Vec3) -> bool {
+    from.distance_squared(to) > 22500.0
+}
+
 /// `0x747d70`: the blend through the motion, eased in, out or both by the seat's bits (`0x20` and
 /// `0x40` entering, `0x80` and `0x100` exiting).
 pub(super) fn blend(seat: &VehicleSeatRec, entering: bool, linear: f32) -> f32 {
@@ -238,6 +244,15 @@ pub(super) fn ride_transits(
             seat_world(seat, facing, vehicle, vehicle_points, &poses, &transforms)
         };
         let Some(to) = to else { continue };
+        // A transition whose end lies too far skips to its last state, no motion run.
+        if skips_motion(from.0, to) && t.end_s.is_none_or(|e| e > t.start_s) {
+            debug!(
+                "vehicle: passenger {entity} {} end {:.0} yd off, skipped at {now:.3} s",
+                if entering { "enter" } else { "exit" },
+                from.0.distance(to),
+            );
+            t.end_s = Some(t.start_s);
+        }
         if t.end_s.is_none() && p.state != 1 {
             let distance = from.0.distance(to);
             let (duration, gravity, scale) = motion(seat, entering, distance);
@@ -339,6 +354,16 @@ mod tests {
 
     /// The length is the distance at the seat's speed within its limits; a missing maximum is
     /// 1.5 s.
+    /// The vendors of a mammoth summoned far from where they spawned board at once, not over a
+    /// 4586 yd arc; a seat within 150 yd keeps its motion.
+    #[test]
+    fn a_far_end_skips_the_motion() {
+        assert!(skips_motion(Vec3::ZERO, Vec3::new(4586.0, 0.0, 0.0)));
+        assert!(skips_motion(Vec3::ZERO, Vec3::new(150.1, 0.0, 0.0)));
+        assert!(!skips_motion(Vec3::ZERO, Vec3::new(150.0, 0.0, 0.0)));
+        assert!(!skips_motion(Vec3::ZERO, Vec3::new(5.66, 0.0, 0.0)));
+    }
+
     #[test]
     fn the_motion_runs_at_the_seat_speed() {
         assert_eq!(motion(&seat(), true, 4.0).0, 2.0);

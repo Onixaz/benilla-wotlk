@@ -63,7 +63,7 @@ pub(crate) mod corpse;
 /// Destructible buildings: the damage-state model and its doodad sets.
 pub(crate) mod destructible;
 mod live_display;
-pub(crate) use live_display::DisplaySwapped;
+pub(crate) use live_display::{rebuild_visual, DisplaySwapped};
 use live_display::{refresh_live_display, tick_scale_ease};
 
 /// Terrain conform: a model flagged `GlobalModelFlags & 3 ∈ {1,3}` tilts to the ground.

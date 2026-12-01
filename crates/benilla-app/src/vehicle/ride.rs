@@ -282,6 +282,7 @@ pub(super) fn ride_seats(
     >,
     mounts: Query<(&GlobalTransform, Option<&BoneAttach>), With<MountBody>>,
     mut poses: Query<&mut RigPose>,
+    seat_anchors: Query<(), With<SeatAnchor>>,
     index: Res<GuidIndex>,
     tables: Res<VehicleTables>,
     creatures: Option<Res<crate::entities::Creatures>>,
@@ -313,6 +314,18 @@ pub(super) fn ride_seats(
             let seat_point = attachment.and_then(|a| points?.points.get(&a).copied());
             Some((p, v, seat, model, *model_tf, j_offset, seat_point))
         });
+        // A seat whose anchor went with the vehicle's model (a display swap tears the model's
+        // children down, the anchor and the rig's joints on it with them): the passenger's own
+        // visual is built again, and seats afresh once both models are up.
+        if ride.is_some_and(|r| !seat_anchors.contains(r.anchor)) {
+            debug!(
+                "vehicle: passenger {entity} lost its seat anchor with its vehicle's model, \
+                 rebuilding its visual"
+            );
+            commands.entity(entity).remove::<(SeatRide, SeatPose)>();
+            crate::entities::rebuild_visual(&mut commands, entity);
+            continue;
+        }
         // Leave a seat the passenger left, or one whose vehicle went.
         if let Some(r) = ride {
             let kept = wanted.is_some_and(|(p, v, ..)| v == r.vehicle && p.seat == r.seat);
@@ -505,6 +518,65 @@ mod tests {
             passenger_anims: [-1, -1, 120, 121, -1, -1],
             ..Default::default()
         }
+    }
+
+    /// A display swap on a carrying vehicle tears its model down with the seat's anchor and the
+    /// passenger rig's joints on it: the passenger rebuilds its own visual and seats again later,
+    /// rather than reseating a rig whose joints are gone (seen live on a Traveler's Tundra Mammoth
+    /// with a passenger aboard).
+    #[test]
+    fn a_seat_anchor_gone_with_the_vehicle_s_model_rebuilds_the_passenger() {
+        use bevy::ecs::system::RunSystemOnce;
+        const MAMMOTH: u64 = 0x40d;
+        let mut w = World::new();
+        let mammoth = w
+            .spawn((
+                Vehicle {
+                    id: 312,
+                    raw_facing: 0.0,
+                },
+                GlobalTransform::default(),
+            ))
+            .id();
+        let mut index = GuidIndex::default();
+        index.0.insert(MAMMOTH, mammoth);
+        w.insert_resource(index);
+        w.init_resource::<VehicleTables>();
+        let anchor = w.spawn(SeatAnchor(Entity::PLACEHOLDER)).id();
+        let rider = w
+            .spawn((
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Player,
+                    display_id: Some(55),
+                    scale: 1.0,
+                },
+                Passenger {
+                    vehicle: MAMMOTH,
+                    seat: 1,
+                    state: SEATED,
+                },
+                SeatRide {
+                    vehicle: mammoth,
+                    seat: 1,
+                    state: SEATED,
+                    anchor,
+                    local: Transform::default(),
+                    loop_bone: None,
+                },
+                GlobalTransform::default(),
+                crate::entities::VisualAttached,
+            ))
+            .id();
+        // A seat merely left reseats the rig and keeps the visual; only a dead anchor rebuilds.
+        w.despawn(anchor);
+        w.run_system_once(ride_seats).unwrap();
+        assert!(w.entity(rider).get::<SeatRide>().is_none());
+        assert!(
+            w.entity(rider)
+                .get::<crate::entities::VisualAttached>()
+                .is_none(),
+            "the rider's visual is built again"
+        );
     }
 
     /// A seated unit's frame is the vehicle's as it moves, and our own carries its seat's tail
