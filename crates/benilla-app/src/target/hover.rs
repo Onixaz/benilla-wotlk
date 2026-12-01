@@ -648,7 +648,8 @@ pub(crate) struct GoGateInputs<'w, 's> {
 }
 
 impl GoGateInputs<'_, '_> {
-    /// The per-type predicate inputs of the GameObject `guid`, whose fields are `store`.
+    /// The use check's inputs beyond the descriptor of the GameObject `guid`, whose fields are
+    /// `store`.
     fn overrides(
         &self,
         store: &ObjectStore,
@@ -661,12 +662,15 @@ impl GoGateInputs<'_, '_> {
             self_guid: self.self_guid.as_deref().and_then(|g| g.0),
             group: self.group.as_deref(),
         };
-        let lock_id = guid
-            .and_then(|g| self.templates.get(g))
-            .map_or(0, |t| t.lock_id);
+        let template = guid.and_then(|g| self.templates.get(g));
         crate::target::cursor_mode::GoOverrides {
             channel_owned: crate::target::cursor_mode::fishing_channel_owned(self_store, guid),
-            trap_open: traps.trap_open(&store.0, lock_id, |g| self.objects.object(g)),
+            trap_open: traps.trap_open(&store.0, template.map_or(0, |t| t.lock_id), |g| {
+                self.objects.object(g)
+            }),
+            creator_refused: crate::target::cursor_mode::creator_only_refuses(
+                template, store, self_store,
+            ),
         }
     }
 }

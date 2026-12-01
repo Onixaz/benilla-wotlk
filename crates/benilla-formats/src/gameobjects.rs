@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use crate::Chain;
 use anyhow::{Context, Result};
-use benilla_dbc::{FieldType, Schema, SchemaField};
+use benilla_dbc::{FieldType, Record, Schema, SchemaField};
 
-use crate::dbc::{parse, str_at, u32_at};
+use crate::dbc::{f32_at, parse, str_at, u32_at};
 
 const GAMEOBJECT_DISPLAY_INFO: &str = "DBFilesClient\\GameObjectDisplayInfo.dbc";
 
@@ -15,12 +15,21 @@ const GAMEOBJECT_DISPLAY_INFO: &str = "DBFilesClient\\GameObjectDisplayInfo.dbc"
 #[derive(Default)]
 pub struct GameObjectCatalog {
     models: HashMap<u32, String>,
+    geo_boxes: HashMap<u32, [[f32; 3]; 2]>,
 }
 
 impl GameObjectCatalog {
     /// Build from `displayId → model path` rows, for tests.
     pub fn from_models(models: HashMap<u32, String>) -> Self {
-        GameObjectCatalog { models }
+        GameObjectCatalog {
+            models,
+            geo_boxes: HashMap::new(),
+        }
+    }
+
+    /// Every display's `GeoBoxMin` and `GeoBoxMax`, in model space.
+    pub fn geo_boxes(&self) -> &HashMap<u32, [[f32; 3]; 2]> {
+        &self.geo_boxes
     }
 
     pub fn model_path(&self, display_id: u32) -> Option<&str> {
@@ -55,6 +64,12 @@ pub(crate) fn gameobject_display_info_schema() -> Schema {
     s
 }
 
+/// `GeoBoxMin[3]` then `GeoBoxMax[3]`, the six slots after the ten sound slots.
+fn geo_box(r: &Record) -> Option<[[f32; 3]; 2]> {
+    let corner = |at: usize| Some([f32_at(r, at)?, f32_at(r, at + 1)?, f32_at(r, at + 2)?]);
+    Some([corner(12)?, corner(15)?])
+}
+
 /// Load GameObjectDisplayInfo.dbc from the patch chain into a [`GameObjectCatalog`].
 pub fn load_gameobject_catalog(chain: &mut Chain) -> Result<GameObjectCatalog> {
     let bytes = chain
@@ -66,12 +81,17 @@ pub fn load_gameobject_catalog(chain: &mut Chain) -> Result<GameObjectCatalog> {
         "GameObjectDisplayInfo",
     )?;
     let mut models = HashMap::with_capacity(rs.records().len());
+    let mut geo_boxes = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
-        if let (Some(id), Some(path)) = (u32_at(r, 0), str_at(&rs, r, 1)) {
+        let Some(id) = u32_at(r, 0) else { continue };
+        if let Some(path) = str_at(&rs, r, 1) {
             models.insert(id, path);
         }
+        if let Some(geo_box) = geo_box(r) {
+            geo_boxes.insert(id, geo_box);
+        }
     }
-    Ok(GameObjectCatalog { models })
+    Ok(GameObjectCatalog { models, geo_boxes })
 }
 
 /// Each display's ten `SoundEntries` slots (columns 2-11): 0 stand, 1 open, 2 loop, 3 close,

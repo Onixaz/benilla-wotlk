@@ -16,7 +16,7 @@
 
 use std::collections::BTreeSet;
 
-use benilla_formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL};
+use benilla_formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL, LOCK_KEY_SPELL};
 use bevy::prelude::*;
 
 use crate::net::ObjectStore;
@@ -56,7 +56,8 @@ pub(crate) struct GoFacts {
 pub(crate) enum LockOutcome {
     /// No `Lock.dbc` row or every slot empty: opens by `CMSG_GAMEOBJ_USE`.
     Unlocked,
-    /// A skill slot satisfied by this known `OPEN_LOCK` spell, cast at the object.
+    /// A skill slot satisfied by this known `OPEN_LOCK` spell, or a spell slot's own spell, cast
+    /// at the object.
     OpenBySpell(u32),
     /// A key slot whose item we carry, by the key's entry; the reference casts the item's ON_USE
     /// spell.
@@ -100,9 +101,11 @@ pub(crate) const GO_FLAG_LOCKED: u32 = 0x2;
 ///   `EffectMiscValue` is the slot's `Index`; a match sets `matched_spell` before the value test,
 ///   then its effect value is compared to the requirement.
 /// - KEY (1): past the Action gate, look for the key item in our bags and keyring.
+/// - SPELL (3): past the Action gate, the slot's `Index` is the opener itself, known or not, when
+///   it has an `OPEN_LOCK` effect (`0x70f160`).
 /// - NONE (0): skipped.
 ///
-/// A SKILL or KEY slot makes the lock real even when the Action gate rejects it (`[ebp-1] = 1`), so
+/// A SKILL, SPELL or KEY slot makes the lock real even when the Action gate rejects it (`[ebp-1] = 1`), so
 /// a door whose only opener is gated out refuses instead of falling through to `CMSG_GAMEOBJ_USE`.
 /// Whether `matched_spell` is set routes the toast (`0xdf` or `0xe0`).
 ///
@@ -184,6 +187,18 @@ pub(crate) fn resolve_lock_detail(
                     if provides >= required {
                         return LockOutcome::OpenBySpell(id);
                     }
+                }
+            }
+            LOCK_KEY_SPELL => {
+                real = true;
+                if !slot.available(go.state, go.flag_locked) {
+                    continue;
+                }
+                let opens = spells
+                    .and_then(|s| s.catalog.get(slot.index))
+                    .is_some_and(|spell| spell.open_lock.is_some());
+                if opens {
+                    return LockOutcome::OpenBySpell(slot.index);
                 }
             }
             LOCK_KEY_ITEM => {
@@ -429,6 +444,68 @@ mod tests {
         // No skill-line catalog, or no store, reads skill 0: refused.
         assert_eq!(resolve(Some(&skilled), None), LockOutcome::Unmet);
         assert_eq!(resolve(None, Some(&lines)), LockOutcome::Unmet);
+    }
+
+    /// A Seaforium charge's lock (1819) names Disarm (1843) in a spell slot, which nobody learns:
+    /// the slot's own spell opens it when it has an `OPEN_LOCK` effect.
+    #[test]
+    fn a_spell_slot_opens_with_its_own_spell_known_or_not() {
+        use benilla_formats::{OpenLock, SpellCatalog, SpellDisplay};
+        let disarm = SpellDisplay {
+            open_lock: Some(OpenLock {
+                lock_type: 0,
+                effect: 0,
+            }),
+            ..Default::default()
+        };
+        let spells = crate::ui_action::Spells {
+            catalog: SpellCatalog::from_displays(
+                [(1843, disarm), (133, SpellDisplay::default())]
+                    .into_iter()
+                    .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        };
+        let mut objs = crate::ui_items::TestObjects::new();
+        let objects = objs.get();
+        let spell_slot = |index, action| LockSlot {
+            key_type: LOCK_KEY_SPELL,
+            index,
+            skill: 0,
+            action,
+        };
+        let resolve = |slots: &[LockSlot], spells| {
+            resolve_lock(
+                slots,
+                &BTreeSet::new(),
+                spells,
+                None,
+                None,
+                &objects,
+                GoFacts {
+                    state: GO_STATE_READY,
+                    flag_locked: false,
+                    level: 0,
+                },
+                &mut None,
+            )
+        };
+        let open = LockOutcome::OpenBySpell(1843);
+        assert_eq!(resolve(&[spell_slot(1843, 0)], Some(&spells)), open);
+        // A lever's lock (1845) has it in slot 1.
+        assert_eq!(
+            resolve(&[LockSlot::default(), spell_slot(1843, 0)], Some(&spells)),
+            open
+        );
+        // No `OPEN_LOCK` effect, no record, a gated-out slot or no catalog: real and shut.
+        for (slots, spells) in [
+            ([spell_slot(133, 0)], Some(&spells)),
+            ([spell_slot(999, 0)], Some(&spells)),
+            ([spell_slot(1843, 1)], Some(&spells)),
+            ([spell_slot(1843, 0)], None),
+        ] {
+            assert_eq!(resolve(&slots, spells), LockOutcome::Unmet);
+        }
     }
 
     /// The lock is marked real (`[ebp-1] = 1`) before the slot's opener test is asked.

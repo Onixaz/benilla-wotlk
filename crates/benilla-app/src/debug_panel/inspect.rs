@@ -367,6 +367,11 @@ pub(super) fn inspect_ui(
                 channel_owned: crate::target::cursor_mode::fishing_channel_owned(
                     self_store, go_guid,
                 ),
+                creator_refused: crate::target::cursor_mode::creator_only_refuses(
+                    go_guid.and_then(|g| go_templates.get(g)),
+                    s,
+                    self_store,
+                ),
                 trap_open: traps.trap_open(&s.0, lock_id, creator),
             };
             let interact = if crate::target::cursor_mode::go_highlightable(s, reaction, overrides) {

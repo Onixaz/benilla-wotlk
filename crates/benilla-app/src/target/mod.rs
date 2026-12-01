@@ -42,6 +42,7 @@ mod scan;
 mod script;
 pub(crate) mod stone;
 pub(crate) mod trap;
+pub(crate) mod use_range;
 pub(crate) use script::ScriptSelect;
 
 /// `Faction.dbc`, our reputation table and the group as one [`SystemParam`], since every reaction

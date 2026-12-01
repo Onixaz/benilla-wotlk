@@ -2,6 +2,7 @@
 //! and a loot close's deselect clears the same [`super::Selection`].
 
 use super::lock::GoLockInputs;
+use super::use_range;
 use super::*;
 
 /// The right-click payload leg of the reference's click router (clean clicks only): over terrain or
@@ -225,6 +226,7 @@ pub(crate) struct Dispatch<'w, 's> {
     // Through `creature_anim::gesture`, the chat path's entry, as the reference's dispatcher does.
     gestures: ResMut<'w, crate::creature_anim::GestureQueue>,
     go_inputs: GoLockInputs<'w, 's>,
+    go_range: use_range::GoUseRange<'w, 's>,
     player_actions: Res<'w, crate::ui_action::PlayerActions>,
     skin: SkinInputs<'w, 's>,
     // The GameObject leg also reads the object's anim state (the Action gate).
@@ -547,6 +549,28 @@ impl Dispatch<'_, '_> {
         Some(a.distance_squared(self.places.get(target).ok()?.translation))
     }
 
+    /// The GameObject's range check ([`use_range::GoUseRange::within`]) from where we stand.
+    fn go_in_use_range(&self, target: Entity, guid: u64) -> bool {
+        let Some((me, ..)) = self.me() else {
+            return false;
+        };
+        let (Ok((store, _)), Ok(at), Ok(from)) = (
+            self.stores.get(target),
+            self.places.get(target),
+            self.places.get(me),
+        ) else {
+            return false;
+        };
+        self.go_range.within(
+            target,
+            Some(guid),
+            store,
+            at,
+            self.self_store(),
+            from.translation,
+        )
+    }
+
     fn melee_reach(&self, target: Entity) -> f32 {
         match (self.stores.get(target).ok(), self.self_store()) {
             (Some((it, _)), Some(me)) => cursor_mode::melee_reach(it, me),
@@ -596,8 +620,7 @@ impl Dispatch<'_, '_> {
                 entity,
                 guid,
                 crate::player::Subject::GameObject,
-                crate::player::RANGE_STOP_FRACTION
-                    * cursor_mode::go_interact_range_sq(go_type).sqrt(),
+                crate::player::RANGE_STOP_FRACTION * use_range::go_interact_distance(go_type),
             );
         if !walked {
             self.feedback
@@ -1149,13 +1172,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                 // Walking, the range arm is the object's own: the PickLock cursor never grays, and
                 // the gray folds the lock in.
                 let in_reach = if walk {
-                    let go_type = dispatch
-                        .stores
-                        .get(entity)
-                        .map_or(-1, |(s, _)| s.0.gameobject_type_id());
-                    dispatch
-                        .dist_sq(entity)
-                        .is_some_and(|d2| d2 <= cursor_mode::go_interact_range_sq(go_type))
+                    dispatch.go_in_use_range(entity, guid)
                 } else {
                     !cursor.unable
                 };
@@ -1471,18 +1488,10 @@ pub(super) fn act_on_arrival(
             }
         }
         ApproachVerb::Use if kind == Some(EntityKind::GameObject) => {
-            let go_type = dispatch
-                .stores
-                .get(entity)
-                .map_or(-1, |(s, _)| s.0.gameobject_type_id());
             // Still out of range, the reference's range arm walks again.
             let walk = dispatch.auto.can_auto_interact();
-            dispatch.use_gameobject(
-                entity,
-                guid,
-                d2 <= cursor_mode::go_interact_range_sq(go_type),
-                walk,
-            );
+            let in_reach = dispatch.go_in_use_range(entity, guid);
+            dispatch.use_gameobject(entity, guid, in_reach, walk);
         }
         // The combat enter, no auto flag (`0x71b1e0`), through the click's select and start.
         ApproachVerb::Attack if unit => {
@@ -1591,14 +1600,25 @@ pub(crate) fn resolve_go_action(
             } else {
                 KeyFact::Unknown
             };
-            let lock_types = inputs.lock_types.as_deref();
+            let slot0_name = if slot0.key_type == benilla_formats::LOCK_KEY_SPELL {
+                inputs
+                    .spells
+                    .as_deref()
+                    .and_then(|s| s.catalog.get(slot0.index))
+                    .map(|s| s.name.as_str())
+            } else {
+                inputs
+                    .lock_types
+                    .as_deref()
+                    .and_then(|lt| lt.0.name(slot0.index))
+            };
             return GoAction::Refuse(route_lock_refusal(
                 &slot0,
                 matched.is_some(),
                 facts.flag_locked,
                 go.map_or(-1, |(s, _)| s.0.gameobject_type_id()),
                 facts.level,
-                lock_types.and_then(|lt| lt.0.name(slot0.index)),
+                slot0_name,
                 key,
             ));
         }
@@ -1638,9 +1658,10 @@ pub(crate) fn resolve_go_action(
 }
 
 /// The client-local toast for an unopenable lock: `GO_FLAG_LOCKED` takes the strategy default
-/// first; otherwise Lock.dbc slot 0 picks `0xde` (key item), `0xdf` (skill unknown), `0xe0` (under
-/// rank: `Skill[0]`, else GO level × 5) or `0xda`. `"UNKNOWN"` is the reference's missing-LockType
-/// fallback. The chest-in-use check (`0xd9`) is not built; `GO_FLAG_IN_USE` already fails the
+/// first; otherwise Lock.dbc slot 0 picks `0xde` (key item), `0xdf` (skill unknown, or a spell
+/// slot by its spell's name, `0x7116c0`), `0xe0` (under rank: `Skill[0]`, else GO level × 5) or
+/// `0xda`. `slot0_name` is the slot's LockType name, or its spell's for a spell slot; `"UNKNOWN"`
+/// is the reference's missing-LockType fallback, and a spell with no record shows nothing. The chest-in-use check (`0xd9`) is not built; `GO_FLAG_IN_USE` already fails the
 /// highlightable gate.
 fn route_lock_refusal(
     slot0: &benilla_formats::LockSlot,
@@ -1648,7 +1669,7 @@ fn route_lock_refusal(
     flag_locked: bool,
     go_type: i32,
     go_level: u32,
-    lock_type_name: Option<&str>,
+    slot0_name: Option<&str>,
     key: KeyFact,
 ) -> Option<crate::ui_action::UiError> {
     use crate::ui_action::{FillArg, UiError};
@@ -1665,7 +1686,7 @@ fn route_lock_refusal(
             KeyFact::Named(name) => Some(UiError::s("ERR_USE_LOCKED_WITH_ITEM_S", name)),
         },
         benilla_formats::LOCK_KEY_SKILL => {
-            let name = lock_type_name.unwrap_or("UNKNOWN").to_string();
+            let name = slot0_name.unwrap_or("UNKNOWN").to_string();
             if opener_known {
                 let required = super::lock::required_skill(slot0, go_level).max(0) as u32;
                 // String-then-Integer, the template's own order.
@@ -1676,6 +1697,9 @@ fn route_lock_refusal(
             } else {
                 Some(UiError::s("ERR_USE_LOCKED_WITH_SPELL_S", name))
             }
+        }
+        benilla_formats::LOCK_KEY_SPELL => {
+            slot0_name.map(|name| UiError::s("ERR_USE_LOCKED_WITH_SPELL_S", name.to_string()))
         }
         _ => Some(UiError::key("ERR_USE_CANT_OPEN")),
     }
@@ -2158,6 +2182,30 @@ mod tests {
         );
         assert!(
             route_lock_refusal(&key_slot, false, false, 0, 0, None, KeyFact::Unknown).is_none()
+        );
+        // A spell slot names its spell (`0x7116c0`); one with no record is silent.
+        let spell_slot = LockSlot {
+            key_type: benilla_formats::LOCK_KEY_SPELL,
+            index: 1843,
+            skill: 0,
+            action: 0,
+        };
+        let e = route_lock_refusal(
+            &spell_slot,
+            false,
+            false,
+            6,
+            0,
+            Some("Disarm"),
+            KeyFact::Unknown,
+        )
+        .unwrap();
+        assert_eq!(
+            (e.key, e.arg_s()),
+            ("ERR_USE_LOCKED_WITH_SPELL_S", Some("Disarm"))
+        );
+        assert!(
+            route_lock_refusal(&spell_slot, false, false, 6, 0, None, KeyFact::Unknown).is_none()
         );
         // GO_FLAG_LOCKED: the strategy default, even on a skill lock: door 0xdc, button 0xdd, else
         // 0xdb.
