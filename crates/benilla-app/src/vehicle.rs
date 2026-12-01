@@ -1164,19 +1164,20 @@ mod tests {
         );
         w.insert_resource(group);
         let mut state: SystemState<VehicleLive> = SystemState::new(&mut w);
-        let live = state.get_mut(&mut w);
-        let mine = live.unit(ME).expect("seated");
-        assert!(mine.controlling);
-        assert_eq!(mine.seat.map(|s| s.skin), Some(1));
-        let far = live.unit(FAR).expect("the party record's seat");
-        assert_eq!((far.state, far.seat.map(|s| s.skin)), (0, Some(0)));
-        // The cart is our root, its one slot ours; with no mover the seat flags stay unread.
-        assert_eq!(live.root(ME), Some(CART));
-        assert_eq!(live.tree(CART).map(|t| t.count), Some(1));
-        assert_eq!(live.input_seat_flags(), None);
-        assert_eq!(live.player_vehicle(), Some(CART));
+        {
+            let live = state.get_mut(&mut w);
+            let mine = live.unit(ME).expect("seated");
+            assert!(mine.controlling);
+            assert_eq!(mine.seat.map(|s| s.skin), Some(1));
+            let far = live.unit(FAR).expect("the party record's seat");
+            assert_eq!((far.state, far.seat.map(|s| s.skin)), (0, Some(0)));
+            // The cart is our root, its one slot ours; with no mover the seat flags stay unread.
+            assert_eq!(live.root(ME), Some(CART));
+            assert_eq!(live.tree(CART).map(|t| t.count), Some(1));
+            assert_eq!(live.input_seat_flags(), None);
+            assert_eq!(live.player_vehicle(), Some(CART));
+        }
         // The cart our mover: our seat's flags answer, and the aim unit is the cart.
-        drop(live);
         w.resource_mut::<MoverGlobal>().0 = CART;
         let live = state.get_mut(&mut w);
         assert_eq!(live.input_seat_flags(), Some(0x2000_0800));
