@@ -885,14 +885,15 @@ pub(crate) fn end_ui_session(world: &mut World) {
 pub(crate) enum ShutdownRoot {
     /// `/reload` (`0x52b03e`): our player stays seated through the shutdown.
     Reload,
-    /// The game's destroy (`0x406641`), at a logout, a disconnect or a quit: the object manager goes first (`0x406601`).
+    /// The game's destroy (`0x406641` -> `0x529163` -> `0x528f00`), at a logout, a disconnect or a quit: the object manager goes ahead of the UI shutdown (`0x406601`).
     GameDestroy,
 }
 
 /// The UI shutdown's steps up to `PLAYER_LOGOUT` (`0x528f00`), on `root`; a UI never loaded runs only the player's destroy.
 fn shutdown_head(world: &mut World, root: ShutdownRoot, ui_loaded: bool) {
-    // The game's destroy drops the object manager first, destroying our player (`0x406601` -> `0x6e5090`).
+    // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x4065fc`, `0x406601` -> `0x6e5090`).
     if root == ShutdownRoot::GameDestroy {
+        crate::spell::targeting::stop_targeting_at_game_destroy(world);
         crate::ui_unit::destroy_active_player(world);
     }
     if !ui_loaded {
@@ -1060,7 +1061,7 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
     let Ok(Some(identity)) = world.run_system_cached(exit_gate) else {
         return;
     };
-    // The game's destroy: our player's destroy, then the UI shutdown (`0x406601`, `0x406641`).
+    // The game's destroy: our player's destroy, then the UI shutdown (`0x406601`, `0x406641` -> `0x529163` -> `0x528f00`).
     shutdown_head(world, ShutdownRoot::GameDestroy, true);
     super::safe_world::lend(world, |script| {
         shutdown_ui_state(script, identity.as_ref());
@@ -1329,7 +1330,7 @@ mod tests {
         );
     }
 
-    /// Every root runs the world leave in 12340's order: the mirror stops (`0x528cba`), the pet's part (`0x528d14`), the lock stop (`0x528ebb`), then `PLAYER_LEAVING_WORLD` (`0x528edc`). The game's destroy (a logout or a quit) destroys our player first (`0x406601` -> `0x6e5090`): regen, the leave, a silent follow idle; then the shutdown's focus clear (`0x528f89`), trade skill close (`0x528f96`) and `PLAYER_LOGOUT` (`0x52902a`), its player legs skipped with no active player (`0x528fb7`). A `/reload` keeps our player: the focus clear, the trade skill close, `AUTOFOLLOW_END` (`0x528fdf`), regen (`0x52900d`), the leave (`0x52901a`), then `PLAYER_LOGOUT`.
+    /// Every root runs the world leave in 12340's order: the mirror stops (`0x528cba`), the pet's part (`0x528d14`), the lock stop (`0x528ebb`), then `PLAYER_LEAVING_WORLD` (`0x528edc`). The game's destroy (a logout or a quit) destroys our player ahead of the UI shutdown (`0x406601` -> `0x6e5090`): regen, the leave, a silent follow idle; then the shutdown's focus clear (`0x528f89`), trade skill close (`0x528f96`) and `PLAYER_LOGOUT` (`0x52902a`), its player legs skipped with no active player (`0x528fb7`). A `/reload` keeps our player: the focus clear, the trade skill close, `AUTOFOLLOW_END` (`0x528fdf`), regen (`0x52900d`), the leave (`0x52901a`), then `PLAYER_LOGOUT`.
     #[test]
     fn every_root_leaves_the_world_in_the_reference_order() {
         use crate::ui_pet::possess::PossessSpell;
@@ -1416,6 +1417,64 @@ mod tests {
                 "PLAYER_FOCUS_CHANGED TRADE_SKILL_CLOSE AUTOFOLLOW_END PLAYER_REGEN_ENABLED \
                  {leave} PLAYER_LOGOUT"
             )
+        );
+    }
+
+    /// The game's destroy stops a held targeting cursor ahead of our player's destroy (`0x4065fc` -> `0x809a60`, then `0x406601`): the quiet cancel's selection update fires before `PLAYER_LEAVING_WORLD`, and an idle cursor fires nothing.
+    #[test]
+    fn the_game_destroy_stops_the_targeting_cursor_ahead_of_the_player() {
+        let spy = concat!(
+            "SEEN = {} local f = CreateFrame('Frame') for _, e in ipairs({'ACTIONBAR_UPDATE_STATE', ",
+            "'CURRENT_SPELL_CAST_CHANGED', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT'}) do f:RegisterEvent(e) end ",
+            "f:SetScript('OnEvent', function(_, e) SEEN[#SEEN + 1] = e end)",
+        );
+        let close = |held: bool| {
+            let mut world = World::new();
+            world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+            world.init_resource::<Messages<WorldLeaveSweepMessage>>();
+            world.init_resource::<AddOnIdentity>();
+            world.init_resource::<LeavingWorldArmed>();
+            world.resource_mut::<LeavingWorldArmed>().arm();
+            world.init_resource::<super::super::live::UiEvents>();
+            world.init_resource::<crate::ui_instance::InstanceState>();
+            world.init_resource::<crate::ui_tradeskill::TradeSkillOpen>();
+            world.insert_resource(crate::net::SelfGuid(Some(7)));
+            world.init_resource::<crate::spell::SpellTargeting>();
+            if held {
+                world.resource_mut::<crate::spell::SpellTargeting>().enter(
+                    2050,
+                    crate::spell::CastCommit::Spell,
+                    0x0002,
+                );
+            }
+            world.spawn((
+                crate::net::SelfPlayer,
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
+            ));
+            let script = UiScript::new().unwrap();
+            script.run(spy).unwrap();
+            world.insert_non_send_resource(script);
+            close_ui_session(&mut world, ShutdownRoot::GameDestroy);
+            let seen = world
+                .non_send_resource::<UiScript>()
+                .eval::<String>("return table.concat(SEEN, ' ')")
+                .unwrap();
+            let active = world.resource::<crate::spell::SpellTargeting>().active();
+            (seen, active)
+        };
+        assert_eq!(
+            close(true),
+            (
+                "ACTIONBAR_UPDATE_STATE CURRENT_SPELL_CAST_CHANGED PLAYER_LEAVING_WORLD PLAYER_LOGOUT"
+                    .to_string(),
+                false
+            ),
+            "the held cursor's cancel runs ahead of the player's destroy"
+        );
+        assert_eq!(
+            close(false),
+            ("PLAYER_LEAVING_WORLD PLAYER_LOGOUT".to_string(), false),
+            "an idle cursor fires nothing"
         );
     }
 

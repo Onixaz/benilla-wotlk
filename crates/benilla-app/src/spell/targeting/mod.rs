@@ -424,6 +424,25 @@ pub(crate) fn cancel_targeting_on_right_press(
     }
 }
 
+/// The game destroy's targeting stop, ahead of the object manager's destroy (`0x4065fc` -> `0x809a60`): a held cursor cancels quietly (`0x809a70` -> `0x806200`), its item released, then the selection update.
+pub(crate) fn stop_targeting_at_game_destroy(world: &mut World) {
+    let Some(mut targeting) = world.get_resource_mut::<SpellTargeting>() else {
+        return;
+    };
+    if !targeting.active() {
+        return;
+    }
+    let item = targeting.cast_item().filter(|&g| g != 0);
+    targeting.clear();
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+        if let Some(item) = item {
+            ui.write(move |script| script.cast_item_cancelled(item));
+        }
+        crate::ui_action::signals::selection(&mut ui);
+    }
+    crate::ui_script::live::fire_handler_events(world);
+}
+
 /// [`SpellTargeting::picks_self`] as the frame began, which the world pick reads
 /// ([`crate::target`]'s hover): the word the VM's `SpellIsTargeting` answers from, in a declared
 /// order against every cast drain that arms or ends the cursor after the input pass.
