@@ -438,6 +438,7 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
         // Left the world before the load ran: nothing to build a UI for.
         world.remove_resource::<PendingEntryUiLoad>();
         unpark_boot_vm(world);
+        crate::ui_instance::drop_held_raises(world);
         return;
     }
     let covering = world
@@ -465,6 +466,8 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     world.remove_resource::<PendingEntryUiLoad>();
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
+    // The instance raises the burst brought before the UI, in arrival order (#1444).
+    crate::ui_instance::fire_held_raises(world);
     // The UI init's world entry with our player seated (`0x52ae7b`-`0x52ae84`): the cascade our
     // create held back, its sends included, and the drain waits for its step.
     if world

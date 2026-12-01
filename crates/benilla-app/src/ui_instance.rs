@@ -412,6 +412,56 @@ fn raid_instance_line(message: &RaidInstanceMessage) -> Option<LockoutLine> {
     })
 }
 
+/// One instance raise a login burst brings before the in-game UI is up, as its handler took it.
+#[derive(Debug)]
+enum HeldRaise {
+    /// `SMSG_RAID_INSTANCE_MESSAGE`: the welcome or a countdown line.
+    Message(RaidInstanceMessage),
+    /// The lock clock's write and its event, with the packet's arrival.
+    Lock(InstanceLockWarning, Instant),
+    /// Any other lockout line.
+    Line(LockoutLine),
+}
+
+/// The instance raises held while no in-game UI is loaded at a login, in arrival order; fired once it loads (#1444), and gone when the UI loads before `CMSG_PLAYER_LOGIN` (`0x4db95a`).
+#[derive(Resource, Default)]
+pub(crate) struct PreUiRaises(Vec<HeldRaise>);
+
+/// Whether a login's in-game UI is still to load: the entry load is armed, or the burst drains
+/// before the `InWorld` edge arms it.
+fn ui_not_loaded(world: &World) -> bool {
+    world.contains_resource::<crate::ui_script::PendingEntryUiLoad>()
+        || world
+            .get_resource::<State<crate::char_select::ClientState>>()
+            .is_some_and(|s| *s.get() != crate::char_select::ClientState::InWorld)
+}
+
+/// Keep `raise` for [`fire_held_raises`].
+fn hold(world: &mut World, raise: HeldRaise) {
+    debug!("ui_instance: held for the in-game UI: {raise:?}");
+    world.get_resource_or_init::<PreUiRaises>().0.push(raise);
+}
+
+/// Fire the held raises in arrival order, each through its handler's step, now the in-game UI is
+/// up; the lock clock is written again, as the UI load zeroed it (`0x52aa0e`).
+pub(crate) fn fire_held_raises(world: &mut World) {
+    let Some(PreUiRaises(held)) = world.remove_resource::<PreUiRaises>() else {
+        return;
+    };
+    for raise in held {
+        match raise {
+            HeldRaise::Message(message) => net::raid_instance_message(world, message),
+            HeldRaise::Lock(warning, at) => net::instance_lock_warning(world, warning, at),
+            HeldRaise::Line(line) => show_line(world, line),
+        }
+    }
+}
+
+/// Drop the held raises: the login ended before its UI loaded.
+pub(crate) fn drop_held_raises(world: &mut World) {
+    world.remove_resource::<PreUiRaises>();
+}
+
 /// Fire `event` into the VM with the `World` lent, at the caller's step (`0x81b530`).
 fn fire(world: &mut World, event: &'static str, args: Vec<ScriptValue>) {
     crate::ui_script::live::with_live_world(world, |script| script.fire_event(event, args));
@@ -436,6 +486,9 @@ fn line_text(world: &World, line: &LockoutLine) -> Option<String> {
 
 /// Add `line` as `CHAT_MSG_SYSTEM` at the handler's step (`0x509dd0`).
 fn show_line(world: &mut World, line: LockoutLine) {
+    if ui_not_loaded(world) {
+        return hold(world, HeldRaise::Line(line));
+    }
     match line_text(world, &line) {
         Some(text) => {
             debug!("ui_instance: {} -> {text:?}", line.token);
@@ -497,6 +550,9 @@ pub(crate) mod net {
     /// `SMSG_RAID_INSTANCE_MESSAGE` (`0x50ca80`): a countdown or expiry line, or the welcome event
     /// (`0x50cc44`), each raised in the handler.
     pub(crate) fn raid_instance_message(world: &mut World, message: RaidInstanceMessage) {
+        if ui_not_loaded(world) {
+            return hold(world, HeldRaise::Message(message));
+        }
         if let Some((locked, extended)) = message.welcome {
             let name = world.get_non_send_resource::<UiScript>().map(|script| {
                 map_name_with_difficulty(
@@ -580,6 +636,9 @@ pub(crate) mod net {
             return;
         };
         let event = state.lock.set(warning, now);
+        if ui_not_loaded(world) {
+            return hold(world, HeldRaise::Lock(warning, now));
+        }
         fire(world, event, Vec::new());
     }
 
@@ -803,14 +862,16 @@ fn encounter_leave_world(
     }
 }
 
-/// Drop the witness at logout, as the next login may be another character. The reference's
-/// globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
+/// Drop the witness and any held raise at logout, as the next login may be another character. The
+/// reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
 fn clear_witness_on_logout(
     mut state: ResMut<InstanceState>,
     mut logged_out: MessageReader<crate::net::LoggedOutMessage>,
+    mut commands: Commands,
 ) {
     if logged_out.read().next().is_some() {
         state.forget_witness();
+        commands.remove_resource::<PreUiRaises>();
     }
 }
 

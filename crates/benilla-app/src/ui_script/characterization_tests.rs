@@ -16195,7 +16195,13 @@ fn the_raid_welcome_and_a_countdown_fire_in_wire_order() {
             welcome,
         },
     };
-    let seen = rig.packets(vec![message(4, Some((true, false))), message(1, None)], 2);
+    let seen = rig.packets(vec![message(4, Some((true, false))), message(1, None)], 1);
+    assert!(
+        !rig.app
+            .world()
+            .contains_resource::<crate::ui_instance::PreUiRaises>(),
+        "with the UI up nothing is held"
+    );
     let events: Vec<String> = seen
         .iter()
         .filter(|s| s.event == "RAID_INSTANCE_WELCOME" || s.event == "CHAT_MSG_SYSTEM")
@@ -16211,6 +16217,94 @@ fn the_raid_welcome_and_a_countdown_fire_in_wire_order() {
         events,
         vec!["RAID_INSTANCE_WELCOME Icecrown", "CHAT_MSG_SYSTEM Your"],
         "{seen:?}"
+    );
+    let welcome = seen
+        .iter()
+        .find(|s| s.event == "RAID_INSTANCE_WELCOME")
+        .expect("the welcome");
+    assert!(
+        welcome.args.ends_with("7230 1 0"),
+        "seconds, locked, extended: {}",
+        welcome.args
+    );
+}
+
+/// A login inside a raid: the burst's welcome (`0x50cc44`), lock warning (`0x513b35`, `0x513b4f`)
+/// and countdown line arrive before benilla's in-game UI loads, so they are held and fire once it
+/// is up, in arrival order, each listener reading the clock as of its step (#1444). The line is
+/// added then, and the chat queues it outside the world (`0x509f48`) until its world entry, behind
+/// `PLAYER_LOGIN`.
+#[test]
+fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
+    let message = |message_type, welcome| SessionEvent::RaidInstanceMessage {
+        message: benilla_protocol::messages::RaidInstanceMessage {
+            message_type,
+            map: 631,
+            difficulty: 1,
+            seconds: 2 * 3_600 + 30,
+            welcome,
+        },
+    };
+    let Some(mut rig) = Rig::login_after(
+        vec![
+            message(4, Some((true, false))),
+            lock_warning(90_000),
+            message(1, None),
+        ],
+        &[],
+    ) else {
+        return;
+    };
+    let seen = rig.take();
+    let lines: Vec<String> = seen
+        .iter()
+        .filter(|s| {
+            [
+                "PLAYER_LOGIN",
+                "RAID_INSTANCE_WELCOME",
+                "INSTANCE_LOCK_START",
+            ]
+            .contains(&s.event.as_str())
+                || (s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with("Your instance lock"))
+        })
+        .map(|s| {
+            let lock = s.verbs.get("lock").map_or("?", String::as_str);
+            // The clock runs from the packet's arrival through the load: from the start on, only
+            // that it runs, the start's own count checked below.
+            let lock = if s.event != "RAID_INSTANCE_WELCOME" {
+                if lock.parse::<u32>().is_ok_and(|l| l > 0) {
+                    "running"
+                } else {
+                    lock
+                }
+            } else {
+                lock
+            };
+            format!(
+                "{} {} | lock={lock}",
+                s.event,
+                s.args.split(' ').next().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "RAID_INSTANCE_WELCOME Icecrown | lock=0",
+            "INSTANCE_LOCK_START  | lock=running",
+            "PLAYER_LOGIN  | lock=running",
+            "CHAT_MSG_SYSTEM Your | lock=running",
+        ],
+        "{seen:?}"
+    );
+    let start = seen
+        .iter()
+        .find(|s| s.event == "INSTANCE_LOCK_START")
+        .and_then(|s| s.verbs.get("lock")?.parse::<u32>().ok())
+        .expect("the start reads the clock");
+    assert!(
+        (80..=89).contains(&start),
+        "the 90 s clock from its arrival, less the load: {start}"
     );
     let welcome = seen
         .iter()

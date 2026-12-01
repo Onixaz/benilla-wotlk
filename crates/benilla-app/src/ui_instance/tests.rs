@@ -466,3 +466,48 @@ fn a_last_instance_in_the_ports_batch_latches_against_the_map_before_the_load() 
     let mut world = world_at(36);
     assert_eq!(port(&mut world, 33, 0), Some(36));
 }
+
+/// While a login's entry load is armed, the welcome, the lock warning and a lockout line are
+/// held, the clock still written at the handler; once the UI is up (the load having zeroed the
+/// clock, `0x52aa0e`) they fire in arrival order, each listener reading the clock as of its step.
+#[test]
+fn a_login_burst_before_the_ui_fires_in_arrival_order_once_it_loads() {
+    let mut world = world();
+    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    net::raid_instance_message(&mut world, message(4, 7_230, Some((true, false))));
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(crate::ui_script::PendingEntryUiLoad);
+    net::instance_lock_warning(&mut world, lock(60_500), Instant::now());
+    net::instance_reset(&mut world, 9999);
+    assert!(seen(&world).is_empty(), "nothing reaches a UI not loaded");
+    assert_eq!(world.resource::<PreUiRaises>().0.len(), 3);
+    assert!(world.resource::<InstanceState>().lock.deadline.is_some());
+    world.remove_resource::<crate::ui_script::PendingEntryUiLoad>();
+    world.resource_mut::<InstanceState>().reset_at_ui_load();
+    fire_held_raises(&mut world);
+    assert_eq!(
+        seen(&world),
+        [
+            "RAID_INSTANCE_WELCOME::0",
+            "INSTANCE_LOCK_START:nil:60",
+            "CHAT_MSG_SYSTEM:9999 has been reset.:60",
+        ]
+    );
+    assert!(!world.contains_resource::<PreUiRaises>());
+}
+
+/// With the in-game UI up, the welcome fires at its handler's step and nothing is held; a login
+/// that ends before its UI drops what it held.
+#[test]
+fn with_the_ui_up_the_welcome_fires_at_its_handler() {
+    let mut world = world();
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    net::raid_instance_message(&mut world, message(4, 7_230, Some((true, false))));
+    assert_eq!(seen(&world), ["RAID_INSTANCE_WELCOME::0"]);
+    assert!(!world.contains_resource::<PreUiRaises>());
+    world.insert_resource(crate::ui_script::PendingEntryUiLoad);
+    net::raid_instance_message(&mut world, message(4, 7_230, Some((true, false))));
+    drop_held_raises(&mut world);
+    fire_held_raises(&mut world);
+    assert!(seen(&world).is_empty());
+}
