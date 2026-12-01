@@ -106,6 +106,9 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
         .set_name(PCALL_CHUNK)
         .call(handler.clone())?;
     lua.set_named_registry_value(REG_HANDLER_PCALL, pcall)?;
+    // The base `pcall`, captured with it, for the error handler's own call.
+    let raw: mlua::Function = lua.globals().get("pcall")?;
+    lua.set_named_registry_value(REG_RAW_PCALL, raw)?;
     // The `OnUpdate` sweep's whole fire in one call: `this` and `arg1` (elapsed, `0x490770`) set
     // and `this`/`event`/`arg1` restored, the handler run under the same message handler through a reused thunk, so a frame's update
     // allocates nothing. The thunk's upvalues are saved around the call, so a nested fire holds.
@@ -134,6 +137,9 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
 
 /// The registry slot of [`protected_call`]'s `xpcall` wrapper.
 const REG_HANDLER_PCALL: &str = "benilla.handler_pcall";
+
+/// The registry slot of the base `pcall`, which [`invoke_error_handler`] calls the handler through.
+const REG_RAW_PCALL: &str = "benilla.raw_pcall";
 
 /// The registry slot of the `OnUpdate` sweep's fire ([`update_fire`]).
 const REG_UPDATE_FIRE: &str = "benilla.update_fire";
@@ -235,18 +241,39 @@ pub(super) fn invoke_error_handler(lua: &Lua, bare: &str) {
         return;
     }
     let initial_depth = depth;
+    let Ok(pcall) = lua.named_registry_value::<mlua::Function>(REG_RAW_PCALL) else {
+        return;
+    };
     let Ok(mut arg) = lua.create_string(bare) else {
         return;
     };
     while depth < super::ERROR_HANDLER_NESTING {
         depth += 1;
         let _ = lua.set_named_registry_value(REG_ERROR_HANDLER_DEPTH, depth);
-        let called = handler.call::<Value>(arg);
-        let Err(e) = called else { break };
-        arg = match lua.create_string(lua_message(&e)) {
-            Ok(s) => s,
+        // Through the base `pcall`, no message handler: a raising handler hands back its bare
+        // error, where `Function::call`'s handler would walk the whole stack and search `_G` for
+        // every frame's name, a cost that grows with each nesting.
+        let next = match pcall.call::<(bool, Value)>((handler.clone(), arg)) {
+            Ok((true, _)) => break,
+            Ok((false, Value::String(s))) => s,
+            // `0x819730` hands on a number as its string and anything else as `"UNKNOWN ERROR"`.
+            Ok((false, v @ (Value::Integer(_) | Value::Number(_)))) => {
+                match lua.coerce_string(v).ok().flatten() {
+                    Some(s) => s,
+                    None => break,
+                }
+            }
+            Ok((false, Value::Error(e))) => match lua.create_string(lua_message(&e)) {
+                Ok(s) => s,
+                Err(_) => break,
+            },
+            Ok((false, _)) => match lua.create_string("UNKNOWN ERROR") {
+                Ok(s) => s,
+                Err(_) => break,
+            },
             Err(_) => break,
         };
+        arg = next;
     }
     let _ = lua.set_named_registry_value(REG_ERROR_HANDLER_DEPTH, initial_depth);
 }
