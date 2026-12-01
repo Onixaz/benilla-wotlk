@@ -275,6 +275,12 @@ pub enum ScriptCall {
     Press(VerbPress),
     /// A loot verb, run by the host inside the call.
     Loot(LootVerb),
+    /// A session verb (`Logout`, `Quit`, `CancelLogout`, `ForceLogout`, `ForceQuit`, `ReloadUI`, `StopCinematic`), run by the host inside the call.
+    Session(super::SessionRequest),
+    /// `GameMovieFinished()`: the movie's stop inside the call (`0x51d590` -> `0x518870`).
+    GameMovieFinished,
+    /// `Screenshot()`: the capture's request stored inside the call (`0x5150e0` -> `0x4a8550`).
+    Screenshot,
 }
 
 /// A loot verb the host runs inside its call, its slots 1-based display rows as Lua passes them.

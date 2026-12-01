@@ -16,7 +16,7 @@
 //! hands it the [`WorldWriter`] over a swap channel, and a logout takes it back, so there is only
 //! ever one writer.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -35,6 +35,14 @@ use super::{CharRequest, ClientCommand, ParkRequest, ParkSender, RealmRequest};
 /// tell a silent server from a dead socket for the runaway watch ([`crate::net::motion`]).
 pub(crate) static INBOUND_PACKETS: AtomicU64 = AtomicU64::new(0);
 static LAST_INBOUND_UNIX_MS: AtomicU64 = AtomicU64::new(0);
+
+/// The world connection's byte counters, `GetNetStats`' bandwidths: each message read counts its
+/// opcode and body (`0x633354`), each send its opcode word and body (`0x632be0`); both wrap as the
+/// reference's 32-bit counters and reset as the connection opens (`0x63208b`, `0x632091`).
+static WORLD_BYTES_IN: AtomicU32 = AtomicU32::new(0);
+static WORLD_BYTES_OUT: AtomicU32 = AtomicU32::new(0);
+/// Whether the outbound opcode trace (tag `out`) is armed.
+static TRACE_OUT: AtomicBool = AtomicBool::new(false);
 
 /// Counts one packet, parsed or skipped: either proves the socket is alive.
 /// One dungeon finder send on the wire.
@@ -150,6 +158,8 @@ pub(crate) struct PingClock {
     pub(crate) last_rtt_ms: Option<u32>,
     /// The latest [`RTT_RING`] round trips (ms), oldest first.
     rtt_ring: std::collections::VecDeque<u32>,
+    /// When the world connection was dialed (`0x632085`); `None` before the first.
+    opened_at: Option<Instant>,
 }
 
 impl PingClock {
@@ -163,7 +173,7 @@ impl PingClock {
     }
 
     /// The filing half of [`Self::record_pong`], apart so a test can give exact milliseconds.
-    fn file_rtt(&mut self, rtt: u32) {
+    pub(crate) fn file_rtt(&mut self, rtt: u32) {
         self.last_rtt_ms = Some(rtt);
         if self.rtt_ring.len() == RTT_RING {
             self.rtt_ring.pop_front();
@@ -183,7 +193,42 @@ impl PingClock {
 
     /// Forgets this connection's measurements.
     pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            opened_at: self.opened_at,
+            ..Self::default()
+        };
+    }
+
+    /// The connection opens (`0x632060`): the stamp, the byte counters and the ring reset.
+    pub(crate) fn open(&mut self) {
+        self.clear();
+        self.opened_at = Some(Instant::now());
+        WORLD_BYTES_IN.store(0, Ordering::Relaxed);
+        WORLD_BYTES_OUT.store(0, Ordering::Relaxed);
+    }
+
+    /// `GetNetStats`' counters (`0x6320d0`); `None` before any connection.
+    pub(crate) fn stats(&self) -> Option<benilla_ui::script::NetStats> {
+        let opened = self.opened_at?;
+        Some(benilla_ui::script::NetStats {
+            bytes_in: WORLD_BYTES_IN.load(Ordering::Relaxed),
+            bytes_out: WORLD_BYTES_OUT.load(Ordering::Relaxed),
+            age_ms: opened.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
+            latency_ms: self.avg_latency_ms().unwrap_or(0),
+        })
+    }
+}
+
+/// A received message's bytes: its 2-byte opcode and its body (`0x633354`).
+fn count_received(_opcode: u16, body_len: usize) {
+    WORLD_BYTES_IN.fetch_add(body_len as u32 + 2, Ordering::Relaxed);
+}
+
+/// A sent message's bytes: its 4-byte opcode word and its body (`0x632be0`), and the outbound trace.
+fn count_sent(opcode: u16, body_len: usize) {
+    WORLD_BYTES_OUT.fetch_add(body_len as u32 + 4, Ordering::Relaxed);
+    if TRACE_OUT.load(Ordering::Relaxed) {
+        trace_out(opcode, body_len);
     }
 }
 
@@ -253,10 +298,10 @@ pub(super) struct NetHandles {
 
 /// Spawns the read thread with its park and cycle loop, and the one long-lived write thread.
 pub(super) fn spawn_net(connect: bool) -> NetHandles {
-    // The outbound opcode trace (tag `out`), armed before any thread can send.
-    if benilla_assets::trace::enabled_for("out") {
-        benilla_protocol::observe_sends(trace_out);
-    }
+    // The byte counters and the outbound opcode trace (tag `out`), armed before any thread can send.
+    TRACE_OUT.store(benilla_assets::trace::enabled_for("out"), Ordering::Relaxed);
+    benilla_protocol::observe_sends(count_sent);
+    benilla_protocol::observe_receives(count_received);
     let (events_tx, events_rx) = crossbeam_channel::unbounded();
     let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
     let (park_tx, park_rx) = crossbeam_channel::unbounded::<ParkRequest>();
@@ -681,6 +726,8 @@ fn world(
             }
             !canceled()
         };
+        // The world connection opens (`0x632060`).
+        ping_clock.lock_recover().open();
         let mut session = match WorldSession::connect_queued(
             &world_addr,
             &req.user,

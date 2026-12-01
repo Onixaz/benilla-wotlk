@@ -1,7 +1,9 @@
 //! Server-started movies. `SMSG_TRIGGER_MOVIE` (`0x526c73`) runs `StartMovie` (`0x5235b0`): a
 //! `Movie.dbc` row with a file for the screen's width becomes the playing movie, and with our
-//! player in the world `PlayMovie` (`0x51d710`) fires `PLAY_MOVIE` with the file's name and the
-//! row's volume. `GameMovieFinished()` stops it (`0x518870`), which sends `CMSG_COMPLETE_MOVIE`.
+//! player held (`0x523624`) `PlayMovie` (`0x51d710`) fires `PLAY_MOVIE` with the file's name and the
+//! row's volume, in the handler's turn; without it nothing fires, then or later, as `PlayMovie` has
+//! no other caller. `GameMovieFinished()` stops it inside the call (`0x518870`), which sends
+//! `CMSG_COMPLETE_MOVIE`.
 //!
 //! The stock `MovieFrame` plays it ([`player`]) and calls `GameMovieFinished()` when it
 //! ends or is skipped; one it cannot start ends at once, so the server still hears the end.
@@ -13,7 +15,7 @@ pub(crate) mod player;
 
 use benilla_formats::MovieCatalog;
 use benilla_protocol::{SessionEvent, SessionEventKind};
-use benilla_ui::script::{ScriptValue, UiScript};
+use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
 use crate::net::{ClientCommand, NetCommands, NetHandlerApp, SelfPlayer};
@@ -23,30 +25,29 @@ use crate::net::{ClientCommand, NetCommands, NetHandlerApp, SelfPlayer};
 pub(crate) struct Movies(pub(crate) MovieCatalog);
 
 /// The playing movie (`[0xbd0800]`-`[0xbd0808]`): the file `PLAY_MOVIE` names and the row's
-/// volume, and whether that event is still owed.
+/// volume.
 #[derive(Resource, Default)]
 pub(crate) struct MoviePlaying {
     movie: Option<(String, u32)>,
-    owed: bool,
 }
 
 impl MoviePlaying {
     /// `StartMovie`: nothing for an id with no row or no file (`0x5235be`-`0x5235e5`).
-    fn start(&mut self, movie_id: u32, catalog: &MovieCatalog, width: u32) {
+    fn start(&mut self, movie_id: u32, catalog: &MovieCatalog, width: u32) -> bool {
         let (Some(volume), Some(file)) =
             (catalog.volume(movie_id), catalog.file_for(movie_id, width))
         else {
             debug!("movie: {movie_id} has no Movie.dbc row or file — not started");
-            return;
+            return false;
         };
         debug!("movie: {movie_id} started ({}, volume {volume})", file.name);
         self.movie = Some((file.name, volume));
-        self.owed = true;
+        true
     }
 
-    /// `StopMovie`: a playing movie ends, `true` when the server is owed its end.
+    /// `StopMovie`'s clear (`0x51888d`-`0x518899`): `true` when a movie was playing, so the server
+    /// is owed its end.
     fn stop(&mut self) -> bool {
-        self.owed = false;
         self.movie.take().is_some()
     }
 }
@@ -59,13 +60,7 @@ impl Plugin for MoviePlugin {
             .init_resource::<MoviePlaying>()
             .net_handler(SessionEventKind::TriggerMovie, on_trigger_movie)
             .net_handler(SessionEventKind::Disconnected, on_session_end)
-            .add_systems(Startup, load_movies.after(benilla_assets::AssetSet::Open))
-            .add_systems(
-                Update,
-                feed_movie
-                    .in_set(crate::ui_script::UiFeed)
-                    .run_if(crate::ui_script::ingame_ui_up),
-            );
+            .add_systems(Startup, load_movies.after(benilla_assets::AssetSet::Open));
     }
 }
 
@@ -92,15 +87,28 @@ fn screen_width(resolution: Option<&str>) -> u32 {
         .unwrap_or(0)
 }
 
+/// `SMSG_TRIGGER_MOVIE` (`0x526c73` -> `0x5235b0`): the start, then `PLAY_MOVIE` with our player
+/// held (`0x523611`-`0x523632` -> `0x51d797`).
 fn on_trigger_movie(
     In(ev): In<SessionEvent>,
     mut playing: ResMut<MoviePlaying>,
     movies: Res<Movies>,
     cvars: Option<Res<crate::cvars::Cvars>>,
+    player: Query<(), With<SelfPlayer>>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
-    if let SessionEvent::TriggerMovie { movie_id } = ev {
-        let resolution = cvars.as_deref().and_then(|c| c.get("gxResolution"));
-        playing.start(movie_id, &movies.0, screen_width(resolution));
+    let SessionEvent::TriggerMovie { movie_id } = ev else {
+        return;
+    };
+    let resolution = cvars.as_deref().and_then(|c| c.get("gxResolution"));
+    if !playing.start(movie_id, &movies.0, screen_width(resolution)) || player.is_empty() {
+        return;
+    }
+    if let Some((name, volume)) = playing.movie.clone() {
+        ui.fire(
+            "PLAY_MOVIE",
+            vec![ScriptValue::Str(name), ScriptValue::Int(i64::from(volume))],
+        );
     }
 }
 
@@ -109,43 +117,16 @@ fn on_session_end(In(_): In<SessionEvent>, mut playing: ResMut<MoviePlaying>) {
     playing.stop();
 }
 
-/// `PLAY_MOVIE` once our player is in the world (`0x523632`), then the stops its handlers ask for.
-fn feed_movie(world: &mut World) {
-    let Some(mut script) = world
-        .get_non_send_resource::<UiScript>()
-        .map(UiScript::share)
-    else {
+/// `StopMovie` (`0x518870`), inside `GameMovieFinished`'s call: a playing movie clears and the
+/// server hears its end (`0x5188c5`); none playing, nothing.
+pub(crate) fn stop_movie(world: &mut World) {
+    let Some(mut playing) = world.get_resource_mut::<MoviePlaying>() else {
         return;
     };
-    let owed = if world.resource::<MoviePlaying>().owed {
-        let in_world = world
-            .query_filtered::<(), With<SelfPlayer>>()
-            .iter(world)
-            .next()
-            .is_some();
-        let mut playing = world.resource_mut::<MoviePlaying>();
-        (playing.owed && in_world).then(|| {
-            playing.owed = false;
-            playing.movie.clone()
-        })
-    } else {
-        None
-    };
-    if let Some(Some((name, volume))) = owed {
-        crate::ui_script::safe_world::lend_to(world, &mut script, |s| {
-            s.fire_event(
-                "PLAY_MOVIE",
-                vec![ScriptValue::Str(name), ScriptValue::Int(i64::from(volume))],
-            )
-        });
-    }
-    for _ in 0..script.take_game_movie_finished_calls() {
-        if world.resource_mut::<MoviePlaying>().stop() {
-            debug!("movie: finished — CMSG_COMPLETE_MOVIE");
-            let _ = world
-                .resource::<NetCommands>()
-                .0
-                .send(ClientCommand::CompleteMovie);
+    if playing.stop() {
+        debug!("movie: finished — CMSG_COMPLETE_MOVIE");
+        if let Some(net) = world.get_resource::<NetCommands>() {
+            let _ = net.0.send(ClientCommand::CompleteMovie);
         }
     }
 }
@@ -163,19 +144,18 @@ mod tests {
         )
     }
 
-    /// `0x5235be`: an unknown id starts nothing; a known one is owed `PLAY_MOVIE` and its stop
-    /// owes the server the end once.
+    /// `0x5235be`: an unknown id starts nothing; a known one plays and its stop owes the server the
+    /// end once.
     #[test]
     fn a_known_movie_starts_and_stops_once() {
         let mut playing = MoviePlaying::default();
-        playing.start(9, &catalog(), 1024);
-        assert!(playing.movie.is_none() && !playing.owed);
-        playing.start(2, &catalog(), 1024);
+        assert!(!playing.start(9, &catalog(), 1024));
+        assert!(playing.movie.is_none());
+        assert!(playing.start(2, &catalog(), 1024));
         assert_eq!(
             playing.movie,
             Some(("Interface\\Cinematics\\WotLK".into(), 120))
         );
-        assert!(playing.owed);
         assert!(playing.stop());
         assert!(!playing.stop(), "a second stop sends nothing (`0x518870`)");
     }

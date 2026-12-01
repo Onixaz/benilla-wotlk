@@ -37,6 +37,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::CharacterLoginFailed, on_login_edge)
         .net_handler(K::CinematicTriggered, on_login_edge)
         .net_handler(K::Connected, on_connected)
+        .net_handler(K::LoggedOut, on_logout_head)
         .net_handler(K::LoggedOut, on_logged_out)
         .net_handler(K::Disconnected, on_disconnected)
         .net_handler(K::KickReason, on_kick_reason)
@@ -558,6 +559,13 @@ fn connected(
         billing_time_rested,
         tutorial_flags,
     });
+}
+
+/// `SMSG_LOGOUT_COMPLETE`'s head, ahead of the game's destroy (`0x6b218e` before `0x6b21b0`).
+fn on_logout_head(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::LoggedOut = ev {
+        crate::ui_logout::logout_complete_head(world);
+    }
 }
 
 /// `SMSG_LOGOUT_COMPLETE`: back to character select.

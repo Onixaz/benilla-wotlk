@@ -8,9 +8,9 @@ use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 use super::{
     auction, backdrop, bind_confirm, calendar, camera_view, char_stats, chat_window, colorselect,
     container, cursor, death, duel, guild, inspect, lfg, macros, mirror_timer, parse_unit_token,
-    party, petition, pvp, quest, quest_log, session, simplehtml, skills, slider, social, stable,
-    trade, unit_menu, weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue,
-    SoundRequest, UnitState, UnitTokenParse,
+    party, petition, pvp, quest, quest_log, simplehtml, skills, slider, social, stable, trade,
+    unit_menu, weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest,
+    UnitState, UnitTokenParse,
 };
 
 // ── The Rust-side model ──
@@ -443,8 +443,6 @@ pub(crate) struct Model {
     /// `SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView` and `FlipCameraYaw` calls;
     /// `cameraView` is visible to Lua while the 24 view-data CVars are hidden (`0x40`).
     pub(crate) camera_view_requests: Vec<camera_view::CameraViewRequest>,
-    /// `Logout`, `Quit`, `CancelLogout`, `ForceQuit` calls; Lua sees the countdown only as events.
-    pub(crate) session_requests: Vec<session::SessionRequest>,
     /// The glue core's slots and request queue; empty in an in-game VM.
     pub(crate) glue: super::glue_core::GlueCore,
     /// The frame each held key's press went to (`m_keydownCapture`, `0x4943c0`), which its release
@@ -963,9 +961,6 @@ pub(crate) struct Model {
     /// `GetMoney()` in copper, from `PLAYER_FIELD_COINAGE`.
     pub(crate) money: u64,
 
-    /// `GetNetStats`'s third return, the average round trip in ms; 0 before any sample.
-    pub(crate) net_latency_ms: u32,
-
     /// `UnitXP("player")` and `UnitXPMax("player")`, from the private `PLAYER_XP` fields.
     pub(crate) player_xp: u32,
     pub(crate) player_next_level_xp: u32,
@@ -1056,10 +1051,6 @@ pub(crate) struct Model {
     pub(crate) addon_sends: Vec<super::addon_message::AddonSend>,
     /// `OpeningCinematic()` calls, one empty `CMSG_OPENING_CINEMATIC` each.
     pub(crate) opening_cinematic_asks: u32,
-    /// `GameMovieFinished()` calls, each a `StopMovie` (`0x51d590`).
-    pub(crate) game_movie_finished_calls: u32,
-    /// `Screenshot()` calls, one capture each.
-    pub(crate) screenshot_asks: u32,
     /// `GetRealmName()`: `""` until pushed, never nil, since addons index tables with it at load.
     pub(crate) realm_name: String,
     /// The local player record, seeded at world entry before addons load, then kept by `"player"`
@@ -1080,9 +1071,6 @@ pub(crate) struct Model {
     /// `ConfirmSummon()` (true) and `CancelSummon()` (false) calls in order, one
     /// `CMSG_SUMMON_RESPONSE` each; the app holds the summoner.
     pub(crate) summon_answers: Vec<bool>,
-    /// `GetFramerate()`, pushed each tick.
-    /// A `Cell`: pushed every frame, read by `GetFramerate()` alone (`ModelCell`).
-    pub(crate) framerate: std::cell::Cell<f64>,
     /// `(shift, ctrl, alt)` for `Is*KeyDown`, pushed before the frame's mouse events.
     pub(crate) modifiers: (bool, bool, bool),
     /// The six modifier keys by side, for `IsLeft*KeyDown`/`IsRight*KeyDown`: the reference's key
@@ -1651,7 +1639,6 @@ impl Model {
             duel_requests: Vec::new(),
             mirror_timers: Default::default(),
             camera_view_requests: Vec::new(),
-            session_requests: Vec::new(),
             glue: Default::default(),
             movie_host: None,
             key_capture: Default::default(),
@@ -1920,8 +1907,6 @@ impl Model {
             chat_sends: Vec::new(),
             addon_sends: Vec::new(),
             opening_cinematic_asks: 0,
-            game_movie_finished_calls: 0,
-            screenshot_asks: 0,
             realm_name: String::new(),
             player_record: super::PlayerRecord::default(),
             #[cfg(any(test, feature = "fixtures"))]
@@ -1931,7 +1916,6 @@ impl Model {
             stuck_casts: 0,
             gm_survey: Default::default(),
             summon_answers: Vec::new(),
-            framerate: std::cell::Cell::new(0.0),
             modifiers: (false, false, false),
             modifier_keys: 0,
             click_button: None,
@@ -1942,7 +1926,6 @@ impl Model {
             autocomplete_contacts: Default::default(),
             unknown_macro_options: Vec::new(),
             money: 0,
-            net_latency_ms: 0,
             player_xp: 0,
             player_next_level_xp: 0,
             combo_points: 0,

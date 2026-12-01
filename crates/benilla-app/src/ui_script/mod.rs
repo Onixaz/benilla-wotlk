@@ -421,13 +421,11 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut setting: ResMut<UiS
 
 /// `/console reloadUI`: the same deferred rebuild `ReloadUI()` and `/reload` queue.
 fn console_reload_ui(world: &mut World, _args: &str) -> Vec<String> {
-    match world.get_non_send_resource_mut::<UiScript>() {
-        Some(mut script) => {
-            script.queue_session_request(benilla_ui::script::SessionRequest::ReloadUi);
-            Vec::new()
-        }
-        None => vec!["reloadUI: no interface to reload".to_string()],
+    if world.get_non_send_resource::<UiScript>().is_none() {
+        return vec!["reloadUI: no interface to reload".to_string()];
     }
+    crate::ui_logout::run_request(world, benilla_ui::script::SessionRequest::ReloadUi);
+    Vec::new()
 }
 
 impl Plugin for UiScriptPlugin {
@@ -523,8 +521,9 @@ impl Plugin for UiScriptPlugin {
                     .after(UiDrain)
                     .before(UiPaint),
             )
-            // In the feed phase, so an `OnUpdate` reads this frame's `GetFramerate()`.
-            .add_systems(Update, feed_framerate.in_set(UiFeed))
+            // Before the tick, so an `OnUpdate` reads this frame's `GetFramerate()`.
+            .init_resource::<FrameTimeRing>()
+            .add_systems(Update, record_frame_time.in_set(UiFeed))
             // The frame's unique signals, after every handler and feed (`0x614760`); a signal queued before the interface is up waits for it.
             .init_non_send_resource::<live::UniqueSignals>()
             .net_handler(
@@ -615,29 +614,13 @@ pub(crate) use lifecycle::{
     seat_from_roster, shutdown_ui_state,
 };
 
-/// `GetFramerate()`'s host half: FPS on `Time<Real>`, smoothed by a one-second pole; how the
-/// reference averages it is untraced.
-fn feed_framerate(
-    mut script: crate::ui_script::InTurn,
-    time: Res<Time<bevy::time::Real>>,
-    mut smoothed: Local<f64>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let dt = time.delta_secs_f64();
-    if dt <= 0.0 {
-        return; // the first frame, or a paused one
-    }
-    let instant = 1.0 / dt;
-    // One-pole IIR with a 1 s time constant, frame-rate independent.
-    let alpha = (dt / 1.0).min(1.0);
-    *smoothed = if *smoothed <= 0.0 {
-        instant
-    } else {
-        *smoothed + alpha * (instant - *smoothed)
-    };
-    script.set_framerate(*smoothed);
+/// The world update's frame-time ring (`0x7831a0`), which `GetFramerate` reads at the call.
+#[derive(Resource, Default)]
+pub(crate) struct FrameTimeRing(pub(crate) benilla_ui::script::FrameTimes);
+
+/// The world update's store of the frame's tick time into the ring (`0x7831ac`-`0x7831cf`).
+fn record_frame_time(time: Res<Time<bevy::time::Real>>, mut ring: ResMut<FrameTimeRing>) {
+    ring.0.push(time.delta_secs());
 }
 
 /// Synthetic player and target snapshots for a server-less UI capture, and its first events once.
@@ -1170,6 +1153,8 @@ mod guild_characterization_tests;
 mod guild_tests;
 #[cfg(test)]
 mod lfg_characterization_tests;
+#[cfg(test)]
+mod session_characterization_tests;
 #[cfg(test)]
 mod vehicle_characterization_tests;
 

@@ -1,6 +1,6 @@
 //! The client-identity and script verbs: build, locale, realm, bind location and framerate, with
-//! `RunScript` and `FrameXML_Debug`. The realm, bind location and framerate read slots the app
-//! pushes.
+//! `RunScript` and `FrameXML_Debug`. The realm and bind location read slots the app pushes; the
+//! framerate reads the world update's frame-time ring through the live view.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -10,6 +10,37 @@ pub(super) const BUILD: &str = "12340";
 pub(super) const BUILD_DATE: &str = "Jun 24 2010";
 /// `GetCodeInterfaceVersion()` (`0x5f4c10`), the TOC number the addon gate compares with.
 pub(super) const INTERFACE_VERSION: f64 = 30300.0;
+
+/// The world update's frame-time ring (`0x7831a0`): each frame's tick time in seconds, 30 slots,
+/// `next` the slot the next frame writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameTimes {
+    pub times: [f32; 30],
+    pub next: usize,
+}
+
+impl FrameTimes {
+    /// Store one frame's tick time and step the index, wrapping at 30 (`0x7831bc`-`0x7831cf`).
+    pub fn push(&mut self, seconds: f32) {
+        self.times[self.next % 30] = seconds;
+        self.next = (self.next + 1) % 30;
+    }
+
+    /// `0x77f440`: the 30 slots summed from `next`, times `0.033333335`; at least a millisecond
+    /// gives its reciprocal, anything less 1000.
+    pub fn framerate(&self) -> f64 {
+        let mut total = 0.0_f64;
+        for i in 0..30 {
+            total += f64::from(self.times[(self.next + i) % 30]);
+        }
+        let average = total * f64::from(0.033_333_335_f32);
+        if average >= f64::from(0.001_f32) {
+            1.0 / average
+        } else {
+            1000.0
+        }
+    }
+}
 
 /// Which build of the 12340 client a VM answers as. The two differ in script: `IsMacClient`, the
 /// `platform` a binding file's rows are kept for, and the Mac build's own verbs
@@ -114,12 +145,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GameMovieFinished()` (`0x51d590`): the movie's stop, which sends `CMSG_COMPLETE_MOVIE` while
-    // one is playing (`0x518870`); returns nothing. Arguments are ignored.
+    // `GameMovieFinished()` (`0x51d590`): the movie's stop inside the call, which sends
+    // `CMSG_COMPLETE_MOVIE` while one is playing (`0x518870`); returns nothing. Arguments are
+    // ignored.
     g.set(
         "GameMovieFinished",
         lua.create_function(|lua, _: MultiValue| {
-            crate::script::model_mut_of(lua).game_movie_finished_calls += 1;
+            super::calls::make(lua, super::ScriptCall::GameMovieFinished);
             Ok(())
         })?,
     )?;
@@ -292,15 +324,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetFramerate()`: frames per second, a smoothed value the app pushes each tick; 0, a number,
-    // before the first push.
+    // `GetFramerate()` (`0x510470`): the frame-time ring's rate at the call (`0x77f440`); with no
+    // view, an empty ring's.
     g.set(
         "GetFramerate",
-        lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(model.framerate.get())
+        lua.create_function(|_, _: MultiValue| {
+            Ok(super::read_live(|l| l.frame_times())
+                .flatten()
+                .unwrap_or_default()
+                .framerate())
         })?,
     )?;
 
@@ -328,9 +360,10 @@ impl super::UiScript {
         drain_field!(self, opening_cinematic_asks)
     }
 
-    /// Drain the `GameMovieFinished()` calls.
+    /// The `GameMovieFinished()` calls made with no host state lent to stop the movie.
     pub fn take_game_movie_finished_calls(&mut self) -> u32 {
-        drain_field!(self, game_movie_finished_calls)
+        self.take_calls_where(|c| matches!(c, super::ScriptCall::GameMovieFinished).then_some(()))
+            .len() as u32
     }
 
     /// A test's or a capture fixture's bind point name, read where no view is lent.
@@ -365,11 +398,6 @@ impl super::UiScript {
             // `GetRealmName()`; the engine write queues the change, so it is saved.
             super::cvars::set_from_engine(&mut model, "realmName", realm.to_string());
         }
-    }
-
-    /// Push the current framerate, from the app's frame clock each tick; this crate has no clock.
-    pub fn set_framerate(&mut self, fps: f64) {
-        self.model_ref().framerate.set(fps);
     }
 }
 
@@ -445,21 +473,26 @@ mod tests {
         );
     }
 
+    /// `0x77f440`: an empty ring answers 1000, a full one the reciprocal of its mean.
     #[test]
-    fn get_framerate_is_a_number_before_the_first_push() {
-        let mut s = UiScript::new().unwrap();
-        assert_eq!(s.eval::<f64>("return GetFramerate()").unwrap(), 0.0);
-        assert_eq!(
-            s.eval::<String>("return format(\"%.1f\", GetFramerate())")
-                .unwrap(),
-            "0.0"
+    fn get_framerate_answers_the_frame_time_ring() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(s.eval::<f64>("return GetFramerate()").unwrap(), 1000.0);
+        let mut ring = super::FrameTimes::default();
+        assert_eq!(ring.framerate(), 1000.0, "an empty ring");
+        for _ in 0..29 {
+            ring.push(0.02);
+        }
+        assert!((ring.framerate() - 51.72).abs() < 0.01, "29 of 30 slots");
+        ring.push(0.02);
+        assert!(
+            (ring.framerate() - 50.0).abs() < 1e-3,
+            "{}",
+            ring.framerate()
         );
-        s.set_framerate(59.94);
-        assert_eq!(
-            s.eval::<String>("return format(\"%.1f\", GetFramerate())")
-                .unwrap(),
-            "59.9"
-        );
+        assert_eq!(ring.next, 0, "the index wraps at 30");
+        ring.times = [0.0005; 30];
+        assert_eq!(ring.framerate(), 1000.0, "under a millisecond reads 1000");
     }
 
     /// A failure is recorded, not raised: the reference runs the chunk under

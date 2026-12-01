@@ -7,27 +7,22 @@ use super::UiScript;
 /// The feeds left: each non-exclusive system in [`super::UiFeed`] (or a set inside it) that holds
 /// the VM, by its system name. Sorted.
 const FEEDS: &[&str] = &[
-    "benilla_app::screenshot::report_captures",
     "benilla_app::tutorial::feed_tutorials",
     "benilla_app::ui_action::feed::feed_actions",
     "benilla_app::ui_focus::feed_focus",
     "benilla_app::ui_gm_ticket::feed_gm_ticket",
     "benilla_app::ui_instance::feed_instance",
     "benilla_app::ui_layout::load_layout",
-    "benilla_app::ui_logout::feed_logout",
     "benilla_app::ui_macro::load_icon_catalog",
     "benilla_app::ui_macro::load_macros",
     "benilla_app::ui_mirror::feed_mirror_timers",
     "benilla_app::ui_models::forget_dead_vm_tiles",
-    "benilla_app::ui_movie::feed_movie",
-    "benilla_app::ui_net::feed_net_stats",
     "benilla_app::ui_notices::feed_notices",
     // The `"pet"` token's per-field fan-out, the units' (#1289).
     "benilla_app::ui_pet::unit::feed_pet_unit",
     // The pet page's stat fan-out under `"pet"`, the units' (#1289).
     "benilla_app::ui_pet_doll::feed_pet_doll",
     "benilla_app::ui_script::demo_unit_feed",
-    "benilla_app::ui_script::feed_framerate",
     "benilla_app::ui_threat::feed_threat",
     "benilla_app::ui_tooltip::drive_mouseover_tooltip",
     "benilla_app::ui_transfer::feed_difficulty_notices",
@@ -56,6 +51,10 @@ const KEPT: &[(&str, &str)] = &[
     (
         "benilla_app::death::update_corpse_distance",
         "12340 tests the corpse distance on every world-frame update (0x4fa040 -> 0x51f5c0) and fires the corpse range events from that test (0x512c40), not from a packet",
+    ),
+    (
+        "benilla_app::screenshot::report_captures",
+        "12340 fires SCREENSHOT_SUCCEEDED and SCREENSHOT_FAILED from the capture's callback, which the paint runs once the frame is captured (0x4a8ab0 -> 0x512e20), not from a packet or a verb; benilla's capture and write finish off the frame, and this exclusive system raises each outcome with the World lent at the first frame that holds it",
     ),
     (
         "benilla_app::ui_char::sync_char_booth",

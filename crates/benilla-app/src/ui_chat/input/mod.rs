@@ -922,13 +922,8 @@ fn chat_arm(
             }
         }
         ParsedChat::ChatTest => chattest_battery(&mut script),
-        // `SlashCmdList["LOGOUT"]` is `Logout()`, the game menu's route: `crate::ui_logout`
-        // sends the request and narrates the answer with the CAMP countdown.
-        ParsedChat::Logout => {
-            script.queue_session_request(benilla_ui::script::SessionRequest::Logout)
-        }
-        // `Quit()`, the game menu Exit button's queue, countdown and confirmation.
-        ParsedChat::Quit => script.queue_session_request(benilla_ui::script::SessionRequest::Quit),
+        // Run with the `World` in [`drain_chat_input`].
+        ParsedChat::Logout | ParsedChat::Quit => {}
         // Deferred to the world, since a command is `fn(&mut World, &str)`; its lines print
         // as system text.
         ParsedChat::Console { line } => {
@@ -1209,6 +1204,14 @@ pub(crate) fn drain_chat_input(world: &mut World) {
                 if let Some(text) = text {
                     system_line(world, text);
                 }
+            }
+            // `SlashCmdList["LOGOUT"]` is `Logout()` and `/quit` `Quit()`, the game menu's verbs,
+            // run in the line's turn (`0x510430`, `0x510450`).
+            ParsedChat::Logout => {
+                crate::ui_logout::run_request(world, benilla_ui::script::SessionRequest::Logout);
+            }
+            ParsedChat::Quit => {
+                crate::ui_logout::run_request(world, benilla_ui::script::SessionRequest::Quit);
             }
             // `StartDuel` resolves its token at the call (`0x60abf0`), with the `World` lent.
             ParsedChat::Duel { name } => {

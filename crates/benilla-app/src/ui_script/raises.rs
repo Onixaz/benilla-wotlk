@@ -39,12 +39,6 @@ impl InTurn<'_> {
             raised: false,
         })
     }
-
-    /// Whether a VM is loaded.
-    #[cfg(test)]
-    pub(crate) fn is_some(&self) -> bool {
-        self.vm.is_some()
-    }
 }
 
 /// The VM's model while a system raises in turn: it derefs to the VM, every event raised through

@@ -307,11 +307,6 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the designer's shown flag and the pane's facing off the model",
     ),
     (
-        "ui_net.rs",
-        "feed_net_stats",
-        "writes the latency field `GetNetStats` reads",
-    ),
-    (
         "ui_layout.rs",
         "load_layout",
         "writes the placed frames' anchors and sizes into the model",
@@ -589,7 +584,7 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
         });
     }
     // A floor that proves the census reads the schedule; it falls as the #1245 parts convert holders.
-    assert!(holders > 100, "the census found only {holders} holders");
+    assert!(holders > 90, "the census found only {holders} holders");
     assert!(
         offenders.is_empty(),
         "these scheduled systems hold the VM and lend nothing:\n{}",

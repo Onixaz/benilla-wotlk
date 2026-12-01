@@ -1,7 +1,7 @@
 //! The stock latency meter (`MainMenuBar.xml:344`): the tinted bar in the main bar's last empty
 //! recess, its 10 s poll and its hover tooltip.
 
-use benilla_ui::script::{QuadContent, UiScript};
+use benilla_ui::script::{LiveState, NetStats, QuadContent, UiScript};
 
 use super::test_ui::load_ui as load_xml;
 
@@ -31,6 +31,44 @@ fn harness(extra: &[&str]) -> UiScript {
     }
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     s
+}
+
+/// A view answering its number as the connection's mean round trip, `GetNetStats`' third return.
+struct Latency(u32);
+
+impl LiveState for Latency {
+    fn unit_flags(&self, _: u64) -> Option<u32> {
+        None
+    }
+
+    fn unit_health(&self, _: u64) -> Option<u32> {
+        None
+    }
+
+    fn active_player(&self) -> Option<u64> {
+        None
+    }
+
+    fn has_control(&self) -> bool {
+        true
+    }
+
+    fn far_sight(&self) -> bool {
+        false
+    }
+
+    fn net_stats(&self) -> Option<NetStats> {
+        Some(NetStats {
+            age_ms: 1000,
+            latency_ms: self.0,
+            ..NetStats::default()
+        })
+    }
+}
+
+/// `f` with the connection's mean round trip at `ms`, read through the view at each call.
+fn at_latency<R>(ms: u32, f: impl FnOnce() -> R) -> R {
+    super::test_live::lending(&mut Latency(ms), f)
 }
 
 /// The meter texture's quad: its draw-order index, its rect and its tint.
@@ -136,21 +174,19 @@ fn the_meter_tints_by_latency_on_the_reference_thresholds() {
         (301, [1.0, 1.0, 0.0, 1.0], "past LOW ⇒ yellow"),
         (601, [1.0, 0.0, 0.0, 1.0], "past MEDIUM ⇒ red"),
     ] {
-        s.set_latency_ms(Some(latency));
-        poll_beat(&mut s);
+        at_latency(latency, || poll_beat(&mut s));
         let (_, _, color) = bar_quad(&mut s);
         assert_eq!(color, Some(want), "{latency} ms: {band}");
     }
 
-    s.set_latency_ms(Some(0));
-    s.tick(1.0);
+    at_latency(0, || s.tick(1.0));
     let (_, _, color) = bar_quad(&mut s);
     assert_eq!(
         color,
         Some([1.0, 0.0, 0.0, 1.0]),
         "still red until the beat"
     );
-    poll_beat(&mut s);
+    at_latency(0, || poll_beat(&mut s));
     let (_, _, color) = bar_quad(&mut s);
     assert_eq!(
         color,
@@ -183,39 +219,12 @@ fn poll_beat(s: &mut UiScript) {
     s.tick(11.0);
 }
 
-/// The app pushes the averaged RTT; both bandwidth returns stay 0, as benilla counts no throughput.
-#[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-fn get_net_stats_reports_the_pushed_latency() {
-    benilla_formats::wow_data_or_skip!();
-    let mut s = harness(&[]);
-    assert_eq!(
-        s.eval::<(f64, f64, f64)>("return GetNetStats()").unwrap(),
-        (0.0, 0.0, 0.0),
-        "nothing measured yet"
-    );
-    s.set_latency_ms(Some(42));
-    assert_eq!(
-        s.eval::<(f64, f64, f64)>("return GetNetStats()").unwrap(),
-        (0.0, 0.0, 42.0)
-    );
-    // A disconnect clears the samples; no sample reads 0, as in the reference.
-    s.set_latency_ms(None);
-    assert_eq!(
-        s.eval::<f64>("local _, _, ms = GetNetStats() return ms")
-            .unwrap(),
-        0.0
-    );
-    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
-}
-
 /// The hover tooltip is `GameTooltip_AddNewbieTip` (`MainMenuBar.xml:400`); each poll rewrites it.
 #[test]
 #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn hovering_the_meter_shows_the_live_latency() {
     benilla_formats::wow_data_or_skip!();
     let mut s = harness(&[r"Interface\FrameXML\UIParent.xml"]);
-    s.set_latency_ms(Some(42));
     // The 1.12 default (`UIOptionsFrame.lua:100`); the options file is not loaded here.
     s.run("SHOW_NEWBIE_TIPS = \"1\"").unwrap();
     s.resolve();
@@ -226,7 +235,7 @@ fn hovering_the_meter_shows_the_live_latency() {
         "the button over the meter takes the mouse"
     );
 
-    s.run("this = MainMenuBarPerformanceBarFrameButton MainMenuBarPerformanceBarFrameButton:GetScript(\"OnEnter\")()")
+    at_latency(42, || s.run("this = MainMenuBarPerformanceBarFrameButton MainMenuBarPerformanceBarFrameButton:GetScript(\"OnEnter\")()"))
         .unwrap();
     assert_eq!(
         s.eval::<String>("return GameTooltipTextLeft1:GetText()")
@@ -258,8 +267,7 @@ fn hovering_the_meter_shows_the_live_latency() {
     );
 
     // Still hovering: the next beat rewrites the plate (`MainMenuBar.xml:388`).
-    s.set_latency_ms(Some(7));
-    poll_beat(&mut s);
+    at_latency(7, || poll_beat(&mut s));
     assert_eq!(
         s.eval::<String>("return GameTooltipTextLeft1:GetText()")
             .unwrap(),
@@ -276,8 +284,7 @@ fn hovering_the_meter_shows_the_live_latency() {
         !s.eval::<bool>("return GameTooltip:IsVisible()").unwrap(),
         "leaving hides the plate"
     );
-    s.set_latency_ms(Some(999));
-    poll_beat(&mut s);
+    at_latency(999, || poll_beat(&mut s));
     assert!(
         !s.eval::<bool>("return GameTooltip:IsVisible()").unwrap(),
         "an unhovered meter never re-opens the tooltip"
