@@ -1671,6 +1671,176 @@ mod loader_tests {
         );
     }
 
+    /// An empty `file=""` is skipped (`0x485f40` checks `file && *file`), so `<Color>` still
+    /// paints its solid fill without warning; non-layer XML textures (`0x815f40` → `0x485f40`)
+    /// warn and paint opaque green when their `file=` fails the probe.
+    #[test]
+    fn xml_empty_file_keeps_color_and_slot_textures_fall_back_to_green() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.set_texture_probe(Box::new(|path: &str| !path.contains("Nope")));
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="EmptyFileHost">
+                    <Size><AbsDimension x="100" y="100"/></Size>
+                    <Anchors><Anchor point="CENTER"/></Anchors>
+                    <Layers><Layer level="ARTWORK">
+                        <Texture name="$parentEmpty" file="">
+                            <Color r="1" g="0" b="0" a="0.5"/>
+                        </Texture>
+                    </Layer></Layers>
+                </Frame>
+                <Button name="BadBtn">
+                    <Size><AbsDimension x="64" y="24"/></Size>
+                    <Anchors><Anchor point="TOPLEFT"/></Anchors>
+                    <NormalTexture name="$parentNorm" file="Interface\NopeBtn"/>
+                </Button>
+                <StatusBar name="BadBar" minValue="0" maxValue="1" defaultValue="1">
+                    <Size><AbsDimension x="100" y="12"/></Size>
+                    <Anchors><Anchor point="TOP"/></Anchors>
+                    <BarTexture file="Interface\NopeBar"/>
+                </StatusBar>
+                <Slider name="BadSlider" minValue="0" maxValue="1" defaultValue="0.5">
+                    <Size><AbsDimension x="100" y="12"/></Size>
+                    <Anchors><Anchor point="BOTTOM"/></Anchors>
+                    <ThumbTexture name="$parentThumb" file="Interface\NopeThumb">
+                        <Size><AbsDimension x="16" y="16"/></Size>
+                    </ThumbTexture>
+                </Slider>
+                <ColorSelect name="BadColor">
+                    <Size><AbsDimension x="64" y="64"/></Size>
+                    <Anchors><Anchor point="RIGHT"/></Anchors>
+                    <ColorWheelThumbTexture name="$parentThumb" file="Interface\NopeColor">
+                        <Size><AbsDimension x="10" y="10"/></Size>
+                    </ColorWheelThumbTexture>
+                </ColorSelect>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        for missing in [
+            "Texture BadBtnNorm: Unable to load texture file Interface\\NopeBtn",
+            "Texture <unnamed>: Unable to load texture file Interface\\NopeBar",
+            "Texture BadSliderThumb: Unable to load texture file Interface\\NopeThumb",
+            "Texture BadColorThumb: Unable to load texture file Interface\\NopeColor",
+        ] {
+            assert!(
+                report.warnings.iter().any(|w| w == missing),
+                "expected warning {missing:?}, got: {:?}",
+                report.warnings
+            );
+        }
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|w| w.contains("EmptyFileHostEmpty")),
+            "empty file= must not warn: {:?}",
+            report.warnings
+        );
+        s.resolve();
+        let painted: Vec<_> = s
+            .extract()
+            .into_iter()
+            .filter_map(|q| match q.content {
+                QuadContent::Texture { path, color, .. } => Some((path, color)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            painted.contains(&(None, Some([1.0, 0.0, 0.0, 0.5]))),
+            "empty file= keeps its <Color> fill: {painted:?}"
+        );
+        let greens = painted
+            .iter()
+            .filter(|&&(ref p, c)| p.is_none() && c == Some([0.0, 1.0, 0.0, 1.0]))
+            .count();
+        assert_eq!(
+            greens, 4,
+            "all four failed slot textures paint opaque green: {painted:?}"
+        );
+    }
+
+    /// A failed `set_texture_file_direct` probe leaves the slot's existing path and desaturation
+    /// untouched (`0x4859e0`).
+    #[test]
+    fn set_texture_file_direct_refusal_preserves_slot_state() {
+        let mut s = UiScript::new().unwrap();
+        s.set_texture_probe(Box::new(|path: &str| !path.contains("Nope")));
+        s.run(
+            r#"
+            f = CreateFrame("Frame", "KeepHost")
+            t = f:CreateTexture("KeepTex", "ARTWORK")
+            t:SetTexture("Interface\\Good")
+            t:SetDesaturated(true)
+        "#,
+        )
+        .unwrap();
+        let lua = s.lua();
+        let t: mlua::Table = lua.globals().get("KeepTex").unwrap();
+        let rh = crate::script::region::region_handle_of(lua, &t).unwrap();
+        let ok = crate::script::region::paint::set_texture_file_direct(
+            lua,
+            rh,
+            "Interface\\Nope",
+            (true, true),
+        );
+        assert!(!ok);
+        assert_eq!(
+            s.eval::<String>("return KeepTex:GetTexture()").unwrap(),
+            "Interface\\Good"
+        );
+        assert_eq!(s.eval::<i64>("return KeepTex:IsDesaturated()").unwrap(), 1);
+    }
+
+    /// Inherited template `<Color>` runs before the child's `alpha=` (`0x4873e0`), while an own
+    /// `<Color>` beats an own `alpha=`, and `<ButtonText>` reads `alpha=` through `0x4873e0`.
+    #[test]
+    fn fontstring_template_color_and_buttontext_alpha_match_xml_order() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        let doc = parse(
+            r#"<Ui>
+                <FontString name="RedLabelTemplate" virtual="true" font="Fonts\FRIZQT__.TTF">
+                    <FontHeight><AbsValue val="12"/></FontHeight>
+                    <Color r="1" g="0" b="0"/>
+                </FontString>
+                <Frame name="FsOrderHost">
+                    <Size><AbsDimension x="200" y="60"/></Size>
+                    <Anchors><Anchor point="CENTER"/></Anchors>
+                    <Layers><Layer level="ARTWORK">
+                        <FontString name="$parentChildAlpha" inherits="RedLabelTemplate" alpha="0.5" text="a"/>
+                        <FontString name="$parentOwnColor" alpha="0.25" text="b">
+                            <Color r="0" g="0" b="1"/>
+                        </FontString>
+                    </Layer></Layers>
+                </Frame>
+                <Button name="AlphaBt">
+                    <Size><AbsDimension x="80" y="20"/></Size>
+                    <Anchors><Anchor point="TOPLEFT"/></Anchors>
+                    <ButtonText name="$parentLabel" alpha="0.4" text="btn"/>
+                </Button>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(
+            s.eval::<(f32, f32, f32, f32)>("return FsOrderHostChildAlpha:GetTextColor()")
+                .unwrap(),
+            (1.0, 0.0, 0.0, 0.5)
+        );
+        assert_eq!(
+            s.eval::<(f32, f32, f32, f32)>("return FsOrderHostOwnColor:GetTextColor()")
+                .unwrap(),
+            (0.0, 0.0, 1.0, 1.0)
+        );
+        assert_eq!(
+            s.eval::<f32>("return AlphaBt:GetFontString():GetAlpha()")
+                .unwrap(),
+            0.4
+        );
+    }
+
     // ── TexCoords and font objects ──────────────────────────────────────────────────────────────
 
     /// The extracted quad carries the UV rect as `[left, right, top, bottom]`.

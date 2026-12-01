@@ -210,7 +210,6 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
 pub(crate) mod layout;
 pub(crate) mod paint;
 pub use paint::rotation_corners;
-pub(crate) use paint::{set_texture_wrap, texture_path_of};
 pub(crate) mod text;
 
 pub(crate) use text::store_text;

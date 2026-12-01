@@ -19,68 +19,29 @@ pub fn rotation_corners(angle: f32, cx: f32, cy: f32) -> TexCoords {
     TexCoords::Corners([ul, ur, lr, ll])
 }
 
-/// The Texture region's file, for the XML load to tell a newly created texture from a kept one.
-pub(crate) fn texture_path_of(lua: &Lua, this: &Table) -> Option<String> {
-    let rh = region_handle_of(lua, this).ok()?;
-    let model = lua
-        .app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data");
-    model.region_data.get(&rh).and_then(|d| d.texture.clone())
-}
-
-/// The XML load's wrap for the file its `SetTexture` just created: the load (`0x485f40`) passes
-/// `horizTile`/`vertTile` and its `<TexCoords>` overhang as the create's per-axis wrap, which the
-/// Lua binding cannot carry.
-pub(crate) fn set_texture_wrap(lua: &Lua, this: &Table, wrap: (bool, bool)) -> mlua::Result<()> {
-    let rh = region_handle_of(lua, this)?;
-    crate::script::model_mut_of(lua)
-        .region_data
-        .entry(rh)
-        .or_default()
-        .wrap = wrap;
-    Ok(())
-}
-
-/// Whether `rh` keeps its alpha in its vertex colour: a Texture's and a FontString's
-/// `SetAlpha`/`GetAlpha` write and read that alpha (`0x48c3e0`, `0x48c4c0`; `0x48d030`,
-/// `0x48cfc0`), the channel `<Color>` and `SetVertexColor` also set. A FontString's `SetAlpha`
-/// keeps it linked to its font object, whose next colour push rewrites the alpha (`0x4872f0`).
-fn alpha_is_vertex_alpha(model: &crate::script::Model, rh: crate::widget::RegionHandle) -> bool {
-    model.arena.region(rh).is_some_and(|r| {
-        matches!(
-            r.kind,
-            crate::widget::RegionKind::Texture | crate::widget::RegionKind::FontString
-        )
-    })
-}
-
-/// A region's alpha, 1 when never set: a Texture's or FontString's vertex alpha, another region's
-/// own.
+/// A region's alpha, 1 when never set: both Texture and FontString keep their alpha in
+/// [`RegionData::vertex_color`] (`0x48c3e0`/`0x48c4c0`, `0x48d030`/`0x48cfc0`), while title
+/// regions expose neither method (`0x49e500` → `0x49ca90`).
 pub(crate) fn region_alpha(model: &crate::script::Model, rh: crate::widget::RegionHandle) -> f32 {
-    let data = model.region_data.get(&rh);
-    if alpha_is_vertex_alpha(model, rh) {
-        data.and_then(|d| d.vertex_color).map_or(1.0, |c| c[3])
-    } else {
-        data.and_then(|d| d.alpha).unwrap_or(1.0)
-    }
+    model
+        .region_data
+        .get(&rh)
+        .and_then(|d| d.vertex_color)
+        .map_or(1.0, |c| c[3])
 }
 
-/// Writes a region's alpha, clamped to 0..1, where [`region_alpha`] reads it: a Texture's vertex
-/// colour keeps its RGB (white when never set). The caller marks the paint.
+/// Writes a region's alpha, clamped to 0..1, into [`RegionData::vertex_color`] keeping its RGB
+/// (white when never set) and leaving a FontString's font-object link intact (`0x48d030`). The
+/// caller marks the paint.
 pub(crate) fn write_region_alpha(
     model: &mut crate::script::Model,
     rh: crate::widget::RegionHandle,
     alpha: f32,
 ) {
     let alpha = alpha.clamp(0.0, 1.0);
-    let vertex = alpha_is_vertex_alpha(model, rh);
     let d = model.region_data.entry(rh).or_default();
-    if vertex {
-        let [r, g, b, _] = d.vertex_color.unwrap_or([1.0; 4]);
-        d.vertex_color = Some([r, g, b, alpha]);
-    } else {
-        d.alpha = Some(alpha);
-    }
+    let [r, g, b, _] = d.vertex_color.unwrap_or([1.0; 4]);
+    d.vertex_color = Some([r, g, b, alpha]);
 }
 
 /// Direct `Region:SetAlpha` on a region handle, shared by the XML loader.
@@ -141,56 +102,66 @@ pub(crate) fn set_region_gradient_direct(
     });
 }
 
-/// Direct `Texture:SetTexture(path)` + XML wrap on a region handle; `false` when the probe
-/// refuses the path, which leaves the slot as it was.
+/// Direct `Texture:SetTexture(path)` + XML wrap on a region handle (`0x4859e0`); `false` when the
+/// probe refuses the path, leaving the slot untouched.
 pub(crate) fn set_texture_file_direct(
     lua: &Lua,
     rh: crate::widget::RegionHandle,
     path: &str,
     xml_wrap: (bool, bool),
 ) -> bool {
-    let (derived, loaded) = {
+    if path.is_empty() {
+        let derived = {
+            let mut model = crate::script::model_mut_of(lua);
+            let data = model.region_data.entry(rh).or_default();
+            data.circular = false;
+            data.portrait_unit = None;
+            data.desaturated = false;
+            let derived =
+                !data.anchors.is_empty() && data.size.is_none_or(|(w, h)| w == 0.0 || h == 0.0);
+            data.texture = None;
+            data.fill = None;
+            derived
+        };
+        if derived {
+            crate::script::model_mut_of(lua).touch_layout_region(rh);
+        }
+        return true;
+    }
+    // Same path returns before creating (`0x4859e0`); a refused probe returns 0 before touching any
+    // slot state or notifying layout.
+    {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model");
+        if model
+            .region_data
+            .get(&rh)
+            .is_some_and(|d| d.texture.as_deref() == Some(path))
+        {
+            return true;
+        }
+        if !model.texture_probe.as_ref().is_none_or(|probe| probe(path)) {
+            return false;
+        }
+    }
+    let derived = {
         let mut model = crate::script::model_mut_of(lua);
         let data = model.region_data.entry(rh).or_default();
         data.circular = false;
         data.portrait_unit = None;
-        let same_path = data.texture.as_deref() == Some(path);
-        if !same_path {
-            data.desaturated = false;
-        }
+        data.desaturated = false;
         let derived =
             !data.anchors.is_empty() && data.size.is_none_or(|(w, h)| w == 0.0 || h == 0.0);
-        let mut loaded = true;
-        if path.is_empty() {
-            data.texture = None;
-            data.fill = None;
-        } else {
-            let before = data.texture.clone();
-            drop(model);
-            let resolvable = {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model");
-                model.texture_probe.as_ref().is_none_or(|probe| probe(path))
-            };
-            let mut model = crate::script::model_mut_of(lua);
-            if resolvable {
-                let data = model.region_data.entry(rh).or_default();
-                let created = before.as_deref() != Some(path);
-                if created {
-                    data.wrap = xml_wrap;
-                }
-                data.texture = Some(path.to_string());
-                data.fill = None;
-            }
-            loaded = resolvable;
-        }
-        (derived, loaded)
+        data.wrap = xml_wrap;
+        data.texture = Some(path.to_string());
+        data.fill = None;
+        derived
     };
     if derived {
         crate::script::model_mut_of(lua).touch_layout_region(rh);
     }
-    loaded
+    true
 }
 
 /// Direct `Texture:SetTexture(r, g, b, a)` solid fill on a region handle.
