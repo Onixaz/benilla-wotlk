@@ -45,7 +45,9 @@ impl UnitMoveModes {
         self.0 & move_flags::ROOT != 0
     }
 
-    /// `MOVEFLAG_HOVER`: the body rests [`crate::player::HOVER_HEIGHT`] above the floor.
+    /// `MOVEFLAG_HOVER`: the body rests above the floor, by [`crate::player::HOVER_HEIGHT`] for
+    /// our own mover and by its `UNIT_FIELD_HOVERHEIGHT` for a unit we do not drive
+    /// (the creature clamp's `hover_y`).
     pub(crate) fn hovering(self) -> bool {
         self.0 & move_flags::HOVER != 0
     }

@@ -173,6 +173,8 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         sc.parked
             .expire_oldest(std::time::Instant::now(), PARK_EXPIRE);
         crate::death::net::note_corpse(guid, kind, &fields, &sc.self_guid, &mut sc.death_net);
+        // A create carries every nonzero field, so its tier is the one the unit's init reads.
+        let init_tier = fields.unit_anim_tier();
         // A live object takes the create's fields alone: its movement block is skipped
         // (`0x4d6c4d`) and pass 2 runs only the field handlers (`0x4d64be`).
         if let Some(&e) = sc.index.0.get(&guid) {
@@ -272,6 +274,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                         s,
                         transport,
                         spline,
+                        Some(init_tier),
                         &mut sc.commands,
                         &mut sc.transforms,
                     );
@@ -331,7 +334,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             seed_attack_target(e, attack_target, &mut sc.commands);
         }
         if let Some(m) = mover.filter(|_| unit && sc.self_guid.0 != Some(guid)) {
-            seed_unit_word(e, m, &mut sc.commands);
+            seed_unit_word(e, m, Some(init_tier), &mut sc.commands);
         }
         // Another player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`), then, a party
         // slot's, its enable (`0x6e82f0`).
@@ -480,11 +483,20 @@ fn mover_placement(orientation: f32, mover: Option<MoverState>) -> Quat {
 
 /// A block replaces a unit's kept word, a creature's as a player's (`0x6f1520` zeroes it, then
 /// merges): a flyer streamed in keeps its `CAN_FLY` and gravity-off bits for the idle pick.
-fn seed_unit_word(e: Entity, mover: MoverState, commands: &mut Commands) {
-    let stated = crate::creature_anim::move_flags::merge_server_authored(0, mover.flags);
-    commands
-        .entity(e)
-        .insert(UnitMoveModes(crate::net::motion::standing_bits(stated)));
+///
+/// `init_tier` is a create's or a revive's anim tier (`UNIT_FIELD_BYTES_1` byte 3): the unit's
+/// init then sets `HOVER` exactly when the tier is 2 and clears it otherwise, whatever the block
+/// said (`0x73fcc0` -> `0x6e9920`). A movement block alone passes `None` and keeps the block's bit.
+/// A later tier write does not touch the bit (`0x7167c0` only stores the tier).
+fn seed_unit_word(e: Entity, mover: MoverState, init_tier: Option<u8>, commands: &mut Commands) {
+    use crate::creature_anim::move_flags::{merge_server_authored, HOVER};
+    let mut word = crate::net::motion::standing_bits(merge_server_authored(0, mover.flags));
+    match init_tier {
+        Some(2) => word |= HOVER,
+        Some(_) => word &= !HOVER,
+        None => {}
+    }
+    commands.entity(e).insert(UnitMoveModes(word));
 }
 
 /// A mover's whole state from a `LIVING` create or a `MOVEMENT` block (`0x6f1520`): its speeds,
@@ -499,6 +511,7 @@ fn apply_mover(
     speeds: MoveSpeeds,
     transport: Option<TransportPose>,
     spline: Option<CreateSpline>,
+    init_tier: Option<u8>,
     commands: &mut Commands,
     transforms: &mut Query<&mut Transform>,
 ) {
@@ -506,7 +519,7 @@ fn apply_mover(
         .entity(e)
         .remove::<RemoteMotion>()
         .insert(UnitSpeeds(speeds));
-    seed_unit_word(e, mover, commands);
+    seed_unit_word(e, mover, init_tier, commands);
     match unit_rider(kind, transport) {
         Some(r) => {
             commands.entity(e).insert(r);
@@ -812,6 +825,8 @@ fn on_object_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             speeds,
             transport,
             spline,
+            // Only a create block runs the unit's init (`0x4d63b0` -> `0x73fcc0`).
+            None,
             &mut sc.commands,
             &mut sc.transforms,
         );
@@ -3728,8 +3743,8 @@ mod tests {
             let player = w.spawn(UnitMoveModes(f::ROOT)).id();
             let mob = w.spawn_empty().id();
             w.run_system_once(move |mut commands: Commands| {
-                seed_unit_word(player, mover, &mut commands);
-                seed_unit_word(mob, mover, &mut commands);
+                seed_unit_word(player, mover, None, &mut commands);
+                seed_unit_word(mob, mover, None, &mut commands);
             })
             .unwrap();
             for e in [player, mob] {
@@ -3753,12 +3768,47 @@ mod tests {
             let mut w = World::new();
             let mob = w.spawn_empty().id();
             w.run_system_once(move |mut commands: Commands| {
-                seed_unit_word(mob, mover, &mut commands);
+                seed_unit_word(mob, mover, None, &mut commands);
             })
             .unwrap();
             let modes = w.entity(mob).get::<UnitMoveModes>().copied();
             let mv = crate::creature_anim::select::unify(None, None, None, false, modes.as_ref());
             assert_eq!(mv.flags, f::LEVITATING | f::CAN_FLY);
+        }
+
+        /// A create's anim tier decides `HOVER` (`0x73fcc0`): tier 2 sets it, any other tier
+        /// clears the block's bit, and a movement block alone keeps the block's bit.
+        #[test]
+        fn a_creates_hover_tier_sets_the_hover_bit() {
+            use crate::creature_anim::move_flags as f;
+            let word = |flags: u32, tier: Option<u8>| {
+                let mover = MoverState {
+                    flags,
+                    pitch: 0.0,
+                    flags2: 0,
+                };
+                let mut w = World::new();
+                let mob = w.spawn_empty().id();
+                w.run_system_once(move |mut commands: Commands| {
+                    seed_unit_word(mob, mover, tier, &mut commands);
+                })
+                .unwrap();
+                w.entity(mob).get::<UnitMoveModes>().copied().unwrap()
+            };
+            assert!(word(0, Some(2)).hovering(), "tier 2 hovers");
+            assert!(
+                !word(f::HOVER, Some(0)).hovering(),
+                "tier 0 clears the block's bit"
+            );
+            assert!(
+                !word(f::HOVER, Some(3)).hovering(),
+                "the fly tier does not hover"
+            );
+            assert!(
+                word(f::HOVER, None).hovering(),
+                "a movement block keeps its bit"
+            );
+            assert!(!word(0, None).hovering());
         }
 
         /// Every one of the twelve 1.12.1-shaped opcodes sets or clears one bit.

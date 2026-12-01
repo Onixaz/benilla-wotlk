@@ -204,6 +204,12 @@ impl ObjectFields {
     pub fn unit_anim_tier(&self) -> u8 {
         (self.get_u32(FIELD_UNIT_BYTES_1).unwrap_or(0) >> 24) as u8
     }
+    /// `UNIT_FIELD_HOVERHEIGHT`: how far above the floor a hovering unit rests (yd). A unit's
+    /// create and every write of the field copy it into the mover (`0x73fcc0`, `0x71ca10`); a
+    /// field never sent reads 0.0, as the zeroed descriptor does.
+    pub fn unit_hover_height(&self) -> f32 {
+        self.get_f32(FIELD_UNIT_HOVERHEIGHT).unwrap_or(0.0)
+    }
     /// `UNIT_FIELD_BYTES_1` byte 2, the visibility flags (AzerothCore `UnitStandFlags`).
     fn unit_vis_flags(&self) -> u8 {
         (self.get_u32(FIELD_UNIT_BYTES_1).unwrap_or(0) >> 16) as u8
