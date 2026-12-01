@@ -17064,3 +17064,31 @@ fn a_dead_battleground_entry_sends_the_release_after_the_events_listeners() {
         .collect();
     assert_eq!(sent, ["played", "repop"]);
 }
+
+/// The world leave unregisters `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT`'s handler (`0x5edb1e`) and only the next world entry registers it again (`0x5282b2` -> `0x5eded0`, `0x5edee5`): an engage between a port's leave and its entry is dropped, one after it lands.
+#[test]
+fn an_engage_between_a_ports_leave_and_its_entry_is_dropped() {
+    use benilla_protocol::messages::EncounterUnitUpdate;
+    const BOSS: u64 = 0xF130_0000_0400_0002;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let engage = || SessionEvent::EncounterUnit {
+        update: EncounterUnitUpdate::Engage {
+            guid: BOSS,
+            priority: 0,
+        },
+    };
+    let engaged = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::ui_instance::EncounterUnits>()
+            .boss(0)
+    };
+    rig.packets(vec![new_world()], 3);
+    rig.packets(vec![engage()], 2);
+    assert_eq!(engaged(&rig), 0, "the leave unregistered the handler");
+    rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    rig.packets(vec![engage()], 2);
+    assert_eq!(engaged(&rig), BOSS, "the entry registered it again");
+}

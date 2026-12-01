@@ -259,6 +259,8 @@ pub(crate) struct EncounterUnits {
     slots: Vec<EncounterSlot>,
     /// `INSTANCE_ENCOUNTER_ENGAGE_UNIT`s owed, fired by the unit feed after it pushes `bossN`.
     signals: u32,
+    /// The packet's handler is registered: from the world entry (`0x5eded0` -> `0x5edee5`) to the world leave (`0x5edb1e`).
+    listening: bool,
 }
 
 impl EncounterUnits {
@@ -505,8 +507,13 @@ pub(crate) mod net {
         }
     }
 
+    /// `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT` (`0x5eddd0`), dropped while its handler is unregistered, between a world leave and the next entry.
     fn on_encounter_unit(In(ev): In<SessionEvent>, mut units: ResMut<EncounterUnits>) {
         if let SessionEvent::EncounterUnit { update } = ev {
+            if !units.listening {
+                debug!("ui_instance: encounter unit {update:?} outside the world — dropped");
+                return;
+            }
             debug!("ui_instance: encounter unit {update:?}");
             units.apply(update);
         }
@@ -802,11 +809,26 @@ pub(crate) fn encounter_leave_world(world: &mut World) {
     }
     crate::ui_script::live::in_turn(world, |w| {
         if let Some(mut units) = w.get_resource_mut::<EncounterUnits>() {
+            // The packet's handler unregistered first (`0x5edb1e`).
+            units.listening = false;
             if !units.slots.is_empty() {
                 units.clear();
             }
         }
     });
+}
+
+/// The UI world entry's encounter part (`0x5282b2` -> `0x5eded0`): outside a `/reload` (`[0xbd0790]`) the packet's handler is registered again (`0x5edee5`).
+pub(crate) fn encounter_enter_world(world: &mut World) {
+    if world
+        .get_resource::<crate::ui_script::ReloadEntry>()
+        .is_some_and(|r| r.0)
+    {
+        return;
+    }
+    if let Some(mut units) = world.get_resource_mut::<EncounterUnits>() {
+        units.listening = true;
+    }
 }
 
 /// Drop the witness at logout, as the next login may be another character. The reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).

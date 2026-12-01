@@ -908,6 +908,8 @@ pub(crate) fn queue_enter_world(commands: &mut Commands) {
         crate::ui_stable::enter_world(world);
         crate::ui_tabard::enter_world(world);
         crate::ui_currency::enter_world(world);
+        // The encounter's part (`0x5282b2`), after the currency's (`0x528299`).
+        crate::ui_instance::encounter_enter_world(world);
         if world.contains_resource::<NetCommands>()
             && world.contains_resource::<StatusRequestOwed>()
         {
