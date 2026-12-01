@@ -870,11 +870,6 @@ pub(crate) struct UsableRun<'w, 's> {
 }
 
 impl UsableRun<'_, '_> {
-    /// Whether the stance bar lists a form, for the cooldown signals (`0x53bac5`).
-    pub(crate) fn lists_forms(&self) -> bool {
-        self.caches.lists_forms()
-    }
-
     /// Run `pass` and fire what it signals into `script`, in order.
     pub(crate) fn fire(&mut self, script: &mut benilla_ui::script::UiScript, pass: Pass) {
         let sets_usable = script.can_use_equipment_sets();

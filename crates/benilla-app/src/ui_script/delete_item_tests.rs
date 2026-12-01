@@ -113,7 +113,7 @@ fn delete_item_confirm_shows_the_real_strings_and_yes_deletes() {
         "Yes hides the popup"
     );
     assert!(s.cursor_item().is_none(), "DeleteCursorItem cleared it");
-    assert_eq!(s.take_container_destroys(), vec![(0, 1, 0)]);
+    assert_eq!(s.waiting_destroys(), vec![(0, 1, 0)]);
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -141,7 +141,7 @@ fn delete_item_confirm_no_clears_without_destroying() {
         "No hides the popup"
     );
     assert!(s.cursor_item().is_none(), "ClearCursor cleared it");
-    assert!(s.take_container_destroys().is_empty(), "No never destroys");
+    assert!(s.waiting_destroys().is_empty(), "No never destroys");
     // `ITEM_LOCK_CHANGED(0, 1)` fires from the pending queue at the next tick, and the backpack's
     // `ContainerFrame_UpdateLockedItem` repaints the one slot.
     s.tick(0.01);
@@ -305,7 +305,7 @@ fn typing_the_confirm_word_enables_okay_and_untyping_it_disables_again() {
         "OKAY hides the popup"
     );
     assert!(s.cursor_item().is_none(), "DeleteCursorItem cleared it");
-    assert_eq!(s.take_container_destroys(), vec![(0, 1, 0)]);
+    assert_eq!(s.waiting_destroys(), vec![(0, 1, 0)]);
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -323,7 +323,7 @@ fn enter_in_the_box_destroys_only_once_okay_is_enabled() {
         "Enter with OKAY disabled is inert — the dialog stays up"
     );
     assert!(s.cursor_item().is_some(), "and the item is still held");
-    assert!(s.take_container_destroys().is_empty());
+    assert!(s.waiting_destroys().is_empty());
 
     s.run(r#"StaticPopup1EditBox:SetText("DELETE")"#).unwrap();
     s.tick(0.0); // the write only marks the box; the drain enables OKAY
@@ -333,7 +333,7 @@ fn enter_in_the_box_destroys_only_once_okay_is_enabled() {
         "Enter with OKAY enabled destroys and hides"
     );
     assert!(s.cursor_item().is_none());
-    assert_eq!(s.take_container_destroys(), vec![(0, 1, 0)]);
+    assert_eq!(s.waiting_destroys(), vec![(0, 1, 0)]);
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -348,7 +348,7 @@ fn no_on_the_typed_confirm_clears_and_leaves_the_box_empty_for_next_time() {
     s.run("StaticPopup_OnClick(StaticPopup1, 2)").unwrap();
     assert!(!s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
     assert!(s.cursor_item().is_none(), "ClearCursor cleared it");
-    assert!(s.take_container_destroys().is_empty(), "No never destroys");
+    assert!(s.waiting_destroys().is_empty(), "No never destroys");
     assert_eq!(
         s.eval::<String>("return StaticPopup1EditBox:GetText()")
             .unwrap(),
@@ -391,7 +391,7 @@ fn escape_in_the_typed_confirms_box_closes_it_and_clears_the_cursor() {
         "the dialog hides"
     );
     assert!(s.cursor_item().is_none(), "and the cursor is cleared");
-    assert!(s.take_container_destroys().is_empty(), "ESC never destroys");
+    assert!(s.waiting_destroys().is_empty(), "ESC never destroys");
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 

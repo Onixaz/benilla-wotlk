@@ -1075,16 +1075,15 @@ pub(crate) mod schedule_tests {
     ///   against `rescatter_clutter`, which touches only the clutter.
     /// - The kit's weapon effects and body procs (#110) add 17: `arm_aura_state_fx`,
     ///   `play_state_done_kits` and `replay_morph_kit` stow the weapons through `SheathRequest`
-    ///   against `drain_death`, `commit_item_cast_on_pick`, `drain_go_openers`,
-    ///   `drain_bind_on_use_confirms` and `drain_trade_skill`: the driver keeps one request per
-    ///   unit, so two in one frame on one unit settle a frame late at worst;
+    ///   against `drain_death`, `commit_item_cast_on_pick`, `drain_go_openers` and
+    ///   `drain_trade_skill`: the driver keeps one request per unit, so two in one frame on one
+    ///   unit settle a frame late at worst;
     ///   `play_body_procs` reads `NetEntity` against `refresh_live_display`, which only swaps a
     ///   display; and `tick_shard_emitters` reads the terrain heightfield against
     ///   `rescatter_clutter`, as `move_missiles` does.
     /// - The missile targeting kit's whole play (#1045) adds 5 and orders 15 away: `spawn_missiles`
     ///   and `move_missiles` stow through `SheathRequest` against `drain_death`,
-    ///   `commit_item_cast_on_pick`, `drain_go_openers` and `drain_bind_on_use_confirms`, as
-    ///   `arm_aura_state_fx` does; the aura node layer and the kit shakes now run after the visuals
+    ///   `commit_item_cast_on_pick` and `drain_go_openers`, as `arm_aura_state_fx` does; the aura node layer and the kit shakes now run after the visuals
     ///   set.
     /// - `record_spells_in_transit` reads a caster's place against `publish_camera_pose` (+1): a
     ///   frame's lag does not move a landing time that matters.
@@ -1831,8 +1830,10 @@ pub(crate) mod schedule_tests {
             offenders.len(),
             offenders.join("\n")
         );
+        // A floor against a census that finds nothing; the holders fall as #1245 moves each into
+        // its call (#1572 took the bag drains' four).
         assert!(
-            own > 40,
+            own > 30,
             "the census found only {own} holders with their own step"
         );
     }

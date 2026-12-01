@@ -1,12 +1,12 @@
-//! The per-frame drains that send the queued Lua container intents as `ClientCommand`s, locking
-//! the items each send touches in [`crate::pending_item_ops::PendingItemOps`].
+//! The bag verbs' sends, each run inside the Lua call that made it ([`run_bag_request`]), and the
+//! item uses, locking the items each send touches in [`crate::pending_item_ops::PendingItemOps`].
 
 use bevy::prelude::*;
 
 use crate::ui_action::signals::SignalSink;
 
 use benilla_protocol::messages::BAG_PLAYER_INVENTORY;
-use benilla_ui::script::{item_lock_args, UiScript, EQUIPMENT_BAG};
+use benilla_ui::script::{item_lock_args, BagRequest, UiScript, EQUIPMENT_BAG};
 
 use crate::items::Items;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
@@ -104,99 +104,106 @@ pub(crate) fn send_auto_equip(
     true
 }
 
-/// Sends the auto-equips `AutoEquipCursorItem` queued through [`send_auto_equip`], which locks the
-/// item before the send, so its slot dims while the equip is in flight.
-pub(super) fn drain_container_autoequips(
-    mut script: crate::ui_script::InTurn,
+/// A bag verb's request inside the Lua call that made it, each at its own step: its raises fire
+/// with the `World` lent before the call goes on, so the line after it, and every listener the
+/// call raises, sees the packet sent and the item locked.
+pub(crate) fn run_bag_request(world: &mut World, request: BagRequest) {
+    use crate::script_calls::in_call_step;
+    fn step<I, M, S>(world: &mut World, system: S, input: I::Inner<'_>)
+    where
+        I: bevy::ecs::system::SystemInput + 'static,
+        S: IntoSystem<I, (), M> + 'static,
+    {
+        in_call_step(world, |w| {
+            crate::script_calls::step_ran(w.run_system_cached_with(system, input));
+        });
+    }
+    match request {
+        BagRequest::Move(mv) => step(world, move_step, (mv, false)),
+        BagRequest::BindAsk(mv) => step(world, move_step, (mv, true)),
+        BagRequest::Destroy { bag, slot, count } => step(world, destroy_step, (bag, slot, count)),
+        BagRequest::AutoEquip { bag, slot, ask } => step(world, auto_equip_step, (bag, slot, ask)),
+        BagRequest::AutoStore(store) => step(world, auto_store_step, store),
+        BagRequest::Repair { bag, slot } => step(world, repair_step, (bag, slot)),
+        BagRequest::RepairWorn(id) => step(world, repair_step, (EQUIPMENT_BAG, id)),
+        BagRequest::Wrap { gift, item } => step(world, wrap_step, (gift, item)),
+        BagRequest::EquipAnswer(answer) => run_equip_answer(world, answer),
+        BagRequest::ConfirmBindOnUse => step(world, bind_on_use_step, ()),
+    }
+}
+
+/// The held item's auto-equip (`0x6dfc40`) through [`send_auto_equip`], which locks the item before
+/// the send (`0x6dfe81`, `0x6dfe89`); `EquipCursorItem`'s asks no bind question (`0x51a51a`).
+fn auto_equip_step(
+    In((bag, slot, ask)): In<(i64, u32, bool)>,
+    mut script: NonSendMut<UiScript>,
     items: Res<Items>,
     objects: Objects,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     commands: Res<NetCommands>,
     mut gate: crate::ui_bind_confirm::BindGate,
 ) {
-    let Some(mut script) = script.turn() else {
+    let Some((bag_index, wire_slot)) = wire_pos(bag, slot) else {
+        debug!("ui_items: autoequip ({bag}, {slot}) out of range — ignored");
         return;
     };
-    // `EquipCursorItem`'s go out with the bind question off (`0x51a51a`).
-    let asked = script.take_container_autoequips();
-    let unasked = script.take_container_autoequips_unasked();
-    let all = asked
-        .into_iter()
-        .map(|at| (at, false))
-        .chain(unasked.into_iter().map(|at| (at, true)));
-    for ((bag, slot), suppress) in all {
-        let Some((bag_index, wire_slot)) = wire_pos(bag, slot) else {
-            debug!("ui_items: autoequip ({bag}, {slot}) out of range — ignored");
-            continue;
-        };
-        let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
-        let guid = self_q
-            .iter()
-            .next()
-            .and_then(|store| slot_guid(&store.0, bag, slot0, &objects));
-        send_auto_equip(
-            &mut script,
-            &mut gate,
-            &objects,
-            &items,
-            &commands,
-            bag_index,
-            wire_slot,
-            guid,
-            suppress,
-        );
-    }
+    let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
+    let guid = self_q
+        .iter()
+        .next()
+        .and_then(|store| slot_guid(&store.0, bag, slot0, &objects));
+    send_auto_equip(
+        &mut script,
+        &mut gate,
+        &objects,
+        &items,
+        &commands,
+        bag_index,
+        wire_slot,
+        guid,
+        !ask,
+    );
 }
 
-/// Sends the auto-stores `PutItemInBag`/`PutItemInBackpack` queued. The destination is a bag, not a
-/// slot: `CMSG_AUTOSTORE_BAG_ITEM` names `(srcbag, srcslot, dstbag)` and the server picks the slot.
-/// A split carry sends `CMSG_SPLIT_ITEM` instead. Takes no pending lock.
-pub(super) fn drain_bag_autostores(
-    mut script: crate::ui_script::InTurn,
-    commands: Res<NetCommands>,
-) {
-    let Some(mut script) = script.turn() else {
+/// `PutItemInBag`'s and `PutItemInBackpack`'s store (`0x5e8d30`). The destination is a bag, not a
+/// slot: `CMSG_AUTOSTORE_BAG_ITEM` names `(srcbag, srcslot, dstbag)` and the server picks the slot
+/// (`0x6dbb59`); a split carry sends `CMSG_SPLIT_ITEM` instead (`0x6dba3b`). Takes no lock.
+fn auto_store_step(In(a): In<benilla_ui::script::BagAutoStore>, commands: Res<NetCommands>) {
+    // A target no container id names goes out as the player slot holding it (`0x6dbb30`).
+    let dst = match a.dst_player_slot {
+        Some(slot) => Some((slot, 0)),
+        None => wire_pos(a.dst_bag, 1),
+    };
+    let (Some((src_bag, src_slot)), Some((dst_bag, _))) = (wire_pos(a.src_bag, a.src_slot), dst)
+    else {
+        debug!("ui_items: bag autostore {a:?} out of range — ignored");
         return;
     };
-    for a in script.take_bag_autostores() {
-        // A target no container id names goes out as the player slot holding it (`0x6dbb30`).
-        let dst = match a.dst_player_slot {
-            Some(slot) => Some((slot, 0)),
-            None => wire_pos(a.dst_bag, 1),
-        };
-        let (Some((src_bag, src_slot)), Some((dst_bag, _))) =
-            (wire_pos(a.src_bag, a.src_slot), dst)
-        else {
-            debug!("ui_items: bag autostore {a:?} out of range — ignored");
-            continue;
-        };
-        match a.count {
-            None => {
-                debug!(
-                    "ui_items: autostore lua {}/{} → bag {} (wire {src_bag}/{src_slot} → {dst_bag})",
-                    a.src_bag, a.src_slot, a.dst_bag
-                );
-                let _ = commands.0.send(ClientCommand::AutoStoreBagItem {
-                    src_bag,
-                    src_slot,
-                    dst_bag,
-                });
-            }
-            Some(n) => {
-                let count = n;
-                debug!(
-                    "ui_items: autostore split lua {}/{} → bag {} × {count} (wire {src_bag}/{src_slot} → {dst_bag})",
-                    a.src_bag, a.src_slot, a.dst_bag
-                );
-                let _ = commands.0.send(ClientCommand::SplitItem {
-                    src_bag,
-                    src_slot,
-                    dst_bag,
-                    // The reference's literal for no destination slot.
-                    dst_slot: 0xFF,
-                    count,
-                });
-            }
+    match a.count {
+        None => {
+            debug!(
+                "ui_items: autostore lua {}/{} → bag {} (wire {src_bag}/{src_slot} → {dst_bag})",
+                a.src_bag, a.src_slot, a.dst_bag
+            );
+            let _ = commands.0.send(ClientCommand::AutoStoreBagItem {
+                src_bag,
+                src_slot,
+                dst_bag,
+            });
+        }
+        Some(count) => {
+            debug!(
+                "ui_items: autostore split lua {}/{} → bag {} × {count} (wire {src_bag}/{src_slot} → {dst_bag})",
+                a.src_bag, a.src_slot, a.dst_bag
+            );
+            let _ = commands.0.send(ClientCommand::SplitItem {
+                src_bag,
+                src_slot,
+                dst_bag,
+                // The reference's literal for no destination slot.
+                dst_slot: 0xFF,
+                count,
+            });
         }
     }
 }
@@ -711,67 +718,46 @@ fn arm_item_loot(world: &mut World, item: u64) {
     }
 }
 
-/// Sends the repair-mode clicks, bag and paper doll, as `CMSG_REPAIR_ITEM`.
-pub(super) fn drain_container_repairs(
-    mut vm: crate::ui_script::InTurn,
+/// A repair-mode click on a bag slot, or on a worn item's 1-based slot under [`EQUIPMENT_BAG`]:
+/// the purse test, then `ITEM_REPAIR` and `CMSG_REPAIR_ITEM` (`0x5d8184`, `0x5d87c0`, `0x5e88cc`,
+/// `0x5e8b4a`).
+fn repair_step(
+    In((bag, slot)): In<(i64, u32)>,
+    mut script: NonSendMut<UiScript>,
     merchant: Option<Res<crate::ui_merchant::MerchantOpen>>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     objects: Objects,
     commands: Res<NetCommands>,
     mut purse: crate::ui_merchant::RepairPurse,
 ) {
-    let vendor = merchant.as_ref().and_then(|m| m.vendor);
-    let Some(mut script) = vm.turn() else {
+    let (Some(vendor), Some(me)) = (
+        merchant.as_ref().and_then(|m| m.vendor),
+        self_q.iter().next(),
+    ) else {
         return;
     };
-    let me = self_q.iter().next();
-    // Repair-mode clicks repair the one item: the purse test first, then `ITEM_REPAIR` as it goes
-    // out.
-    for (bag, slot) in script.take_container_repairs() {
-        let (Some(vendor), Some(me)) = (vendor, me) else {
-            continue;
-        };
-        let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
-        match slot_guid(&me.0, bag, slot0, &objects) {
-            Some(guid) => {
-                if purse.refuses(&mut script, Some(vendor), me, [guid]) {
-                    continue;
-                }
-                debug!("ui_items: repair lua bag {bag} slot {slot} (item {guid:#x})");
-                script.queue_sound_kit("ITEM_REPAIR");
-                let _ = commands.0.send(ClientCommand::RepairItem {
-                    vendor,
-                    item_guid: guid,
-                    guild_bank: false,
-                });
-            }
-            None => debug!("ui_items: repair on empty slot (bag {bag} slot {slot}) — ignored"),
-        }
+    // A worn item is one of the doll's 19 slots.
+    if bag == EQUIPMENT_BAG && !(1..=19).contains(&slot) {
+        debug!("ui_items: repair on worn lua slot {slot}, out of range — ignored");
+        return;
     }
-    // The paper doll's repair clicks, the same arm on a worn item.
-    for id in script.take_inventory_repairs() {
-        let (Some(vendor), Some(me)) = (vendor, me) else {
-            continue;
-        };
-        let item_guid = u8::try_from(id.wrapping_sub(1))
-            .ok()
-            .and_then(|slot0| slot_guid(&me.0, EQUIPMENT_BAG, slot0, &objects));
-        match item_guid {
-            Some(guid) if (1..=19).contains(&id) => {
-                if purse.refuses(&mut script, Some(vendor), me, [guid]) {
-                    continue;
-                }
-                debug!("ui_items: repair worn lua slot {id} (item {guid:#x})");
-                script.queue_sound_kit("ITEM_REPAIR");
-                let _ = commands.0.send(ClientCommand::RepairItem {
-                    vendor,
-                    item_guid: guid,
-                    guild_bank: false,
-                });
-            }
-            _ => debug!("ui_items: repair on worn lua slot {id}, empty or out of range — ignored"),
-        }
+    let item_guid = u8::try_from(slot.wrapping_sub(1))
+        .ok()
+        .and_then(|slot0| slot_guid(&me.0, bag, slot0, &objects));
+    let Some(guid) = item_guid else {
+        debug!("ui_items: repair on empty slot (bag {bag} slot {slot}) — ignored");
+        return;
+    };
+    if purse.refuses(&mut script, Some(vendor), me, [guid]) {
+        return;
     }
+    debug!("ui_items: repair lua bag {bag} slot {slot} (item {guid:#x})");
+    script.queue_sound_kit("ITEM_REPAIR");
+    let _ = commands.0.send(ClientCommand::RepairItem {
+        vendor,
+        item_guid: guid,
+        guild_bank: false,
+    });
 }
 
 /// `ItemClass.dbc`'s Glyph class.
@@ -799,64 +785,45 @@ struct Clicked {
     is_charter: bool,
 }
 
-/// Sends the gift wraps and the moves `PickupContainerItem`/`SplitContainerItem` queued, each move
-/// at a step of its own through [`send_container_move`]; the verb locked their items at its steps.
-pub(super) fn drain_container_moves(world: &mut World) {
-    let _ = world.run_system_cached(send_container_wraps);
-    let (asks, moves) = world
-        .get_non_send_resource_mut::<UiScript>()
-        .map(|mut s| (s.take_container_bind_asks(), s.take_container_moves()))
-        .unwrap_or_default();
-    let asked = asks.into_iter().map(|mv| (mv, true));
-    for step in asked.chain(moves.into_iter().map(|mv| (mv, false))) {
-        let _ = world.run_system_cached_with(move_step, step);
-        crate::ui_script::live::fire_handler_events(world);
-    }
-}
-
-/// The wraps a left-click with an armed paper queued: paper first, then the target. Eligibility is
-/// the server's, refused with an `ERR_CANT_WRAP_*` reason.
-fn send_container_wraps(mut vm: crate::ui_script::InTurn, commands: Res<NetCommands>) {
-    let Some(mut script) = vm.turn() else {
+/// The gift wrap's second click: `CMSG_WRAP_ITEM`, paper first, then the target (`0x6dcfc7`).
+/// Eligibility is the server's, refused with an `ERR_CANT_WRAP_*` reason.
+fn wrap_step(
+    In(((gift_bag, gift_slot), (item_bag, item_slot))): In<((i64, u32), (i64, u32))>,
+    commands: Res<NetCommands>,
+) {
+    let (Some((gift_bag_index, gift_wire_slot)), Some((item_bag_index, item_wire_slot))) =
+        (wire_pos(gift_bag, gift_slot), wire_pos(item_bag, item_slot))
+    else {
+        debug!(
+            "ui_items: WrapItem({gift_bag}/{gift_slot} → {item_bag}/{item_slot}) out of \
+             range — ignored"
+        );
         return;
     };
-    for (gift_bag, gift_slot, item_bag, item_slot) in script.take_container_wraps() {
-        let (Some((gift_bag_index, gift_wire_slot)), Some((item_bag_index, item_wire_slot))) =
-            (wire_pos(gift_bag, gift_slot), wire_pos(item_bag, item_slot))
-        else {
-            debug!(
-                "ui_items: WrapItem({gift_bag}/{gift_slot} → {item_bag}/{item_slot}) out of \
-                 range — ignored"
-            );
-            continue;
-        };
-        debug!(
-            "ui_items: wrap {item_bag}/{item_slot} with the paper at {gift_bag}/{gift_slot} \
-             (wire {gift_bag_index}/{gift_wire_slot} → {item_bag_index}/{item_wire_slot})"
-        );
-        let _ = commands.0.send(ClientCommand::WrapItem {
-            gift_bag: gift_bag_index,
-            gift_slot: gift_wire_slot,
-            item_bag: item_bag_index,
-            item_slot: item_wire_slot,
-        });
-    }
+    debug!(
+        "ui_items: wrap {item_bag}/{item_slot} with the paper at {gift_bag}/{gift_slot} \
+         (wire {gift_bag_index}/{gift_wire_slot} → {item_bag_index}/{item_wire_slot})"
+    );
+    let _ = commands.0.send(ClientCommand::WrapItem {
+        gift_bag: gift_bag_index,
+        gift_slot: gift_wire_slot,
+        item_bag: item_bag_index,
+        item_slot: item_wire_slot,
+    });
 }
 
-/// One move: a swap that asked in its call is filed and its question raised (`0x6dface`,
-/// `0x6dfb3d`), nothing going out; any other is sent.
+/// One move: a swap whose bind question no host answered in its call is filed and its question
+/// raised (`0x6dface`, `0x6dfb3d`), nothing going out; any other is sent through
+/// [`send_container_move`].
 fn move_step(
     In((mv, asked)): In<(benilla_ui::script::ContainerMove, bool)>,
-    mut vm: crate::ui_script::InTurn,
+    mut script: NonSendMut<UiScript>,
     commands: Res<NetCommands>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     objects: Objects,
     items: Res<Items>,
     mut gate: crate::ui_bind_confirm::BindGate,
 ) {
-    let Some(mut script) = vm.turn() else {
-        return;
-    };
     if asked {
         gate.defer_equip(
             &mut script,
@@ -1070,25 +1037,13 @@ pub(crate) fn send_container_move(
     true
 }
 
-/// Sends the destroys `DeleteCursorItem` queued as `CMSG_DESTROYITEM` (count 0 is the whole stack
-/// on both sides), each at a step of its own; the verb locked the item after its clear (`0x52244a`).
-pub(super) fn drain_container_destroys(world: &mut World) {
-    let destroys = world
-        .get_non_send_resource_mut::<UiScript>()
-        .map(|mut s| s.take_container_destroys())
-        .unwrap_or_default();
-    for destroy in destroys {
-        let _ = world.run_system_cached_with(destroy_step, destroy);
-    }
-}
-
-/// One destroy's send.
+/// `DeleteCursorItem`'s `CMSG_DESTROYITEM` (`0x5223cb`), its count the split's as a `u32`
+/// (`0x522414`), 0 the whole stack; the verb clears and locks after it (`0x522429`, `0x52244a`).
 fn destroy_step(In((bag, slot, count)): In<(i64, u32, u32)>, commands: Res<NetCommands>) {
     let Some((bag_index, wire_slot)) = wire_pos(bag, slot) else {
         debug!("ui_items: destroy ({bag}, {slot}) out of range — ignored");
         return;
     };
-    let count = count.min(u32::from(u8::MAX)) as u8;
     debug!("ui_items: destroy lua {bag}/{slot} × {count} (wire {bag_index}/{wire_slot})");
     let _ = commands.0.send(ClientCommand::DestroyItem {
         bag_index,
@@ -1097,16 +1052,13 @@ fn destroy_step(In((bag, slot, count)): In<(i64, u32, u32)>, commands: Res<NetCo
     });
 }
 
-/// The bag clicks as the frame applies them: the repair-mode drain, then the queued
-/// `UseContainerItem` calls through their applier, each as a verb's call applies inside the Lua
-/// call: with the `World` lent and the applier holding it, so a read through the VM's view panics.
+/// The waiting bag clicks and bag requests as a verb's call applies them, in call order: each with
+/// the `World` lent and its applier holding it, so a read through the VM's view panics as it would
+/// in game; for a harness without the whole client's appliers.
 #[cfg(test)]
 fn run_container_clicks(world: &mut World) {
     use benilla_ui::script::ScriptCall;
     use bevy::ecs::system::RunSystemOnce;
-    world.run_system_once(drain_container_repairs).unwrap();
-    // The drain's raises wait on the handler queue once a click has made one, as in a frame.
-    crate::ui_script::live::fire_handler_events(world);
     let Some(mut script) = world
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share)
@@ -1114,21 +1066,24 @@ fn run_container_clicks(world: &mut World) {
         return;
     };
     crate::script_calls::in_call_order(&mut script, |_, call| {
-        let ScriptCall::UseContainerItem { bag, slot } = call else {
-            return;
-        };
         crate::ui_script::safe_world::lend(world, |_| {
-            crate::ui_script::safe_world::with_world(|world| {
-                crate::script_calls::in_call_step(world, |world| {
-                    world.run_system_once_with(
-                        |In((bag, slot)): In<(i64, u32)>,
-                         mut script: NonSendMut<UiScript>,
-                         mut items: ScriptItemUse| {
-                            items.use_container_item(&mut script, bag, slot, None);
-                        },
-                        (bag, slot),
-                    )
-                })
+            crate::ui_script::safe_world::with_world(|world| match call {
+                ScriptCall::UseContainerItem { bag, slot } => {
+                    crate::script_calls::in_call_step(world, |world| {
+                        world
+                            .run_system_once_with(
+                                |In((bag, slot)): In<(i64, u32)>,
+                                 mut script: NonSendMut<UiScript>,
+                                 mut items: ScriptItemUse| {
+                                    items.use_container_item(&mut script, bag, slot, None);
+                                },
+                                (bag, slot),
+                            )
+                            .expect("the use runs");
+                    });
+                }
+                ScriptCall::Bag(request) => run_bag_request(world, request),
+                _ => {}
             })
         });
     });
@@ -1559,8 +1514,6 @@ fn cancel_occupants(
 /// One step of a pending equip's answer (`0x6e01a0`), each ending where the reference raises.
 #[derive(Clone, Copy)]
 pub(super) enum AnswerStep {
-    /// The answers given so far, taken.
-    Take,
     /// The cancel's first or second occupant, read off the record as it stands (`0x6e0227`, `0x6e027b`).
     Occupant(u32, usize),
     /// The accept's re-run of the record's sender with `suppress` set (`0x6e01d4`, `0x6e01fa`, `0x6e021d`).
@@ -1569,35 +1522,25 @@ pub(super) enum AnswerStep {
     Free(u32),
 }
 
-/// What a step hands back: the answers taken, or the occupant to unlock.
-#[derive(Default)]
-pub(super) struct AnswerOut {
-    answers: Vec<benilla_ui::script::PendingEquipAnswer>,
-    unlock: Option<u64>,
-}
-
-/// One [`AnswerStep`] over the record at its index; an unfiled index does nothing, as the reference bounds-checks it and a zeroed record names no item.
+/// One [`AnswerStep`] over the record at its index, answering the cancel's occupant to unlock; an unfiled index does nothing, as the reference bounds-checks it and a zeroed record names no item.
 #[allow(clippy::too_many_arguments)] // the senders' state, one parameter each
 pub(super) fn equip_answer_step(
     In(step): In<AnswerStep>,
-    mut vm: crate::ui_script::InTurn,
+    mut script: NonSendMut<UiScript>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     objects: Objects,
     items: Res<Items>,
     commands: Res<NetCommands>,
     mut gate: crate::ui_bind_confirm::BindGate,
     trade: Option<Res<crate::ui_trade::TradeSession>>,
-) -> AnswerOut {
+) -> Option<u64> {
     use crate::ui_bind_confirm::PendingEquip;
-    let mut out = AnswerOut::default();
-    let Some(mut script) = vm.turn() else {
-        return out;
-    };
+    let mut out = None;
     let store = self_q.iter().next();
     match step {
-        AnswerStep::Take => out.answers = script.take_pending_equip_answers(),
         AnswerStep::Occupant(index, which) => {
-            out.unlock = gate
+            out = gate
                 .equips
                 .get(index)
                 .and_then(|rec| cancel_occupants(store, &objects, &rec).get(which).copied());
@@ -1637,13 +1580,11 @@ pub(super) fn equip_answer_step(
                 }
                 // An item in our trade offer is refused on the re-run too (`0x6dffb8`); the action gate `0x5191c0` after it is #1227.
                 if trade.as_deref().is_some_and(|t| t.offers(bag, slot)) {
-                    if let Some(ui) = script.queue() {
-                        crate::ui_action::show_in_turn(
-                            ui,
-                            "ui_items",
-                            crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM"),
-                        );
-                    }
+                    crate::ui_action::show_in_turn(
+                        &mut ui,
+                        "ui_items",
+                        crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM"),
+                    );
                     return out;
                 }
                 // The lock, its edge and the usable update (`0x6e0136` -> `0x513740`), each at its place ahead of the send (`0x6e016e`).
@@ -1682,67 +1623,45 @@ pub(super) fn equip_answer_step(
     out
 }
 
-/// The answers to `EquipPendingItem`/`CancelPendingEquip` (`0x6e01a0`), each raise fired at its step with the `World` lent: accept re-runs the record's sender with `suppress` set, a slot that changed under the dialog judged afresh; cancel unlocks the first occupant (`0x6e0273`) and then the second (`0x6e02cd`); the record is zeroed after either (`0x6e02e2`). `false` in a world without the senders' state, where the answers wait.
-pub(super) fn run_equip_answers(world: &mut World) -> bool {
-    use crate::script_calls::in_call_step;
-    fn step(world: &mut World, step: AnswerStep) -> Option<AnswerOut> {
+/// The answer to `EquipPendingItem`/`CancelPendingEquip` (`0x6e01a0`), each raise fired at its step with the `World` lent: accept re-runs the record's sender with `suppress` set, a slot that changed under the dialog judged afresh; cancel unlocks the first occupant (`0x6e0273`) and then the second (`0x6e02cd`); the record is zeroed after either (`0x6e02e2`).
+fn run_equip_answer(world: &mut World, answer: benilla_ui::script::PendingEquipAnswer) {
+    use crate::script_calls::{in_call_step, step_ran};
+    fn step(world: &mut World, step: AnswerStep) {
         in_call_step(world, |world| {
-            world.run_system_cached_with(equip_answer_step, step).ok()
-        })
+            step_ran(world.run_system_cached_with(equip_answer_step, step));
+        });
     }
-    let Some(taken) = step(world, AnswerStep::Take) else {
-        return false;
-    };
-    for answer in taken.answers {
-        if answer.accept {
-            step(world, AnswerStep::Accept(answer.index));
-        } else {
-            debug!("ui_items: pending equip {} cancelled", answer.index);
-            for which in 0..2 {
-                in_call_step(world, |world| {
-                    let occupant = world
-                        .run_system_cached_with(
-                            equip_answer_step,
-                            AnswerStep::Occupant(answer.index, which),
-                        )
-                        .ok()
-                        .and_then(|out| out.unlock);
-                    // The unlock (`0x513770`): a locked item's edge, then the usable update either way.
-                    if let Some(guid) = occupant {
-                        super::watch::unlock_item(world, guid);
-                    }
-                });
-            }
+    if answer.accept {
+        step(world, AnswerStep::Accept(answer.index));
+    } else {
+        debug!("ui_items: pending equip {} cancelled", answer.index);
+        for which in 0..2 {
+            in_call_step(world, |world| {
+                let occupant = step_ran(world.run_system_cached_with(
+                    equip_answer_step,
+                    AnswerStep::Occupant(answer.index, which),
+                ))
+                .flatten();
+                // The unlock (`0x513770`): a locked item's edge, then the usable update either way.
+                if let Some(guid) = occupant {
+                    super::watch::unlock_item(world, guid);
+                }
+            });
         }
-        step(world, AnswerStep::Free(answer.index));
     }
-    true
+    step(world, AnswerStep::Free(answer.index));
 }
 
-/// The answers given where no `World` was lent to the verb, run as [`run_equip_answers`] runs them inside one.
-pub(crate) fn drain_bind_confirm_answers(world: &mut World) {
-    let waiting = world
-        .get_non_send_resource::<UiScript>()
-        .is_some_and(UiScript::has_pending_equip_answers);
-    if waiting {
-        run_equip_answers(world);
-    }
-}
-
-/// `ConfirmBindOnUse()`: re-issues the pending use through the cast ladder with `suppress` set.
-/// The pending state is one cell, taken on the first accept, so a doubled accept does nothing.
-pub(super) fn drain_bind_on_use_confirms(
-    mut vm: crate::ui_script::InTurn,
+/// `ConfirmBindOnUse()` (`0x7093f0`): re-issues the pending use through the cast ladder with
+/// `suppress` set (`0x708c20`). The pending state is one cell, taken on the first accept, so a
+/// doubled accept does nothing.
+fn bind_on_use_step(
+    mut script: NonSendMut<UiScript>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
     targeting: crate::spell::cast_target::CastTargeting,
     mut ladder: crate::spell::CastLadder,
     mut gate: crate::ui_bind_confirm::BindGate,
 ) {
-    let Some(mut script) = vm.turn() else {
-        return;
-    };
-    if script.take_bind_on_use_confirms() == 0 {
-        return;
-    }
     let Some(it) = gate.on_use.0.take() else {
         return;
     };
@@ -1758,8 +1677,8 @@ pub(super) fn drain_bind_on_use_confirms(
         &mut gate,
         true,
     );
-    // The use's cast-bar edges, in turn as it returns (`0x80b556`).
-    ladder.press.defer_in_turn(&mut script);
+    // The use's cast-bar edges, fired as it returns (`0x80b556`).
+    ladder.press.defer(&mut ui);
 }
 
 #[cfg(test)]
@@ -1954,9 +1873,7 @@ mod bind_confirm_tests {
             1,
             "filed inside the call"
         );
-        app.world_mut()
-            .run_system_once(drain_container_moves)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         assert!(rx.try_iter().next().is_none(), "nothing goes out");
         assert_eq!(
             app.world()
@@ -1974,9 +1891,7 @@ mod bind_confirm_tests {
             .non_send_resource_mut::<UiScript>()
             .run("EquipPendingItem(0)")
             .unwrap();
-        app.world_mut()
-            .run_system_once(drain_bind_confirm_answers)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         assert!(matches!(
             rx.try_iter().next(),
             Some(ClientCommand::SwapInvItem { .. })
@@ -2024,7 +1939,7 @@ mod bind_confirm_tests {
         assert!(app
             .world_mut()
             .non_send_resource_mut::<UiScript>()
-            .take_pending_equip_answers()
+            .waiting_equip_answers()
             .is_empty());
     }
 
@@ -2234,9 +2149,7 @@ mod bind_confirm_tests {
         })
         .unwrap();
         assert!(held.is_none());
-        app.world_mut()
-            .run_system_once(drain_container_moves)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         assert!(matches!(
             rx.try_iter().next(),
             Some(ClientCommand::SwapInvItem { .. })
@@ -2260,9 +2173,7 @@ mod bind_confirm_tests {
                 .run("PickupContainerItem(0, 1) PickupInventoryItem(16)")
                 .unwrap();
         }
-        app.world_mut()
-            .run_system_once(drain_container_moves)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
         assert!(
             sent.iter().all(|c| !c.starts_with("Swap")) && sent.iter().any(|c| c.contains("871")),
@@ -2284,9 +2195,7 @@ mod bind_confirm_tests {
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
             .item_record_callback(FLURRY_AXE, true, wait);
-        app.world_mut()
-            .run_system_once(drain_container_moves)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
         assert_eq!(sent, ["SwapInvItem { src_slot: 23, dst_slot: 15 }"]);
     }
@@ -2405,9 +2314,7 @@ mod bind_confirm_tests {
         script.run("PickupContainerItem(0, 1)").unwrap();
         script.run("PickupInventoryItem(16)").unwrap();
         app.insert_non_send_resource(script);
-        app.world_mut()
-            .run_system_once(drain_container_moves)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         (app, rx)
     }
 
@@ -2468,9 +2375,7 @@ mod bind_confirm_tests {
             !shown(&mut app, "EQUIP_BIND"),
             "a later cursor change still retires the stale question"
         );
-        app.world_mut()
-            .run_system_once(drain_bind_confirm_answers)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         assert_eq!(
             app.world()
                 .resource::<crate::ui_bind_confirm::PendingEquips>()
@@ -2499,9 +2404,7 @@ mod bind_confirm_tests {
             .non_send_resource_mut::<UiScript>()
             .run("StaticPopup_OnClick(StaticPopup_FindVisible(\"EQUIP_BIND\"), 1)")
             .unwrap();
-        app.world_mut()
-            .run_system_once(drain_bind_confirm_answers)
-            .unwrap();
+        run_container_clicks(app.world_mut());
 
         // Backpack slot 1 is 255/23 and the main hand 255/15, both in the player's own array.
         let sent: Vec<_> = rx.try_iter().collect();
@@ -2548,14 +2451,12 @@ mod bind_confirm_tests {
         assert_eq!(
             app.world_mut()
                 .non_send_resource_mut::<UiScript>()
-                .take_pending_equip_answers()
+                .waiting_equip_answers()
                 .len(),
             2,
             "OnCancel and OnHide both fire"
         );
-        app.world_mut()
-            .run_system_once(drain_bind_confirm_answers)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         assert!(rx.try_iter().next().is_none(), "a cancel never sends");
     }
 
@@ -2658,9 +2559,7 @@ mod bind_confirm_tests {
         script.run("PickupContainerItem(0, 1)").unwrap();
         script.run("AutoEquipCursorItem()").unwrap();
         app.insert_non_send_resource(script);
-        app.world_mut()
-            .run_system_once(drain_container_autoequips)
-            .unwrap();
+        run_container_clicks(app.world_mut());
 
         assert!(
             rx.try_iter().next().is_none(),
@@ -2682,9 +2581,7 @@ mod bind_confirm_tests {
             .non_send_resource_mut::<UiScript>()
             .run("StaticPopup_OnClick(StaticPopup_FindVisible(\"AUTOEQUIP_BIND\"), 1)")
             .unwrap();
-        app.world_mut()
-            .run_system_once(drain_bind_confirm_answers)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
             matches!(
@@ -2736,9 +2633,7 @@ mod bind_confirm_tests {
             s.run("PickupInventoryItem(16)").unwrap();
         }
         let _ = rx.try_iter().count();
-        app.world_mut()
-            .run_system_once(drain_container_moves)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
             .tick(0.01);
@@ -2921,9 +2816,7 @@ mod bind_confirm_tests {
             .non_send_resource_mut::<UiScript>()
             .run("EquipPendingItem(0)")
             .unwrap();
-        app.world_mut()
-            .run_system_once(drain_bind_confirm_answers)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         assert!(matches!(
             rx.try_iter().next(),
             Some(ClientCommand::AutoEquipItem {
@@ -3044,9 +2937,7 @@ mod bind_confirm_tests {
             .non_send_resource_mut::<UiScript>()
             .run("StaticPopup_OnClick(StaticPopup_FindVisible(\"USE_BIND\"), 1)")
             .unwrap();
-        app.world_mut()
-            .run_system_once(drain_bind_on_use_confirms)
-            .unwrap();
+        run_container_clicks(app.world_mut());
         assert!(
             rx.try_iter().count() > 0,
             "the accept re-issues the use rather than sending a confirm packet"

@@ -324,7 +324,7 @@ mod tests {
         // 0x80<<24 | 117.
         assert_eq!(s.take_action_sets(), vec![(4, 0x8000_0000 | 117)]);
         assert!(
-            s.take_container_moves().is_empty(),
+            s.waiting_moves().is_empty(),
             "a bar item action is a reference, not a move"
         );
     }

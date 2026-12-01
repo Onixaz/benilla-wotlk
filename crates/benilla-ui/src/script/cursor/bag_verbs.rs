@@ -99,16 +99,26 @@ pub(super) fn put_item_in_bag(model: &mut crate::script::ModelGuard<'_>, live: u
 
     // Store into the slot's item, a bag or not: `CMSG_AUTOSTORE_BAG_ITEM` (`0x10B`), or `CMSG_SPLIT_ITEM` (`0x10E`) for a split (`0x5e8f45`, `0x5e8f60`). The client picks no slot: the store carries none, the split carries `0xFF`.
     let dst_bag = autostore_container(live);
-    model.bag_autostores.push(crate::script::BagAutoStore {
-        src_bag: held.bag,
-        src_slot: held.slot,
-        dst_bag: dst_bag.unwrap_or(0),
-        dst_player_slot: dst_bag.is_none().then_some((live - 1) as u8),
-        count: held.count,
-    });
+    store(
+        model,
+        crate::script::BagAutoStore {
+            src_bag: held.bag,
+            src_slot: held.slot,
+            dst_bag: dst_bag.unwrap_or(0),
+            dst_player_slot: dst_bag.is_none().then_some((live - 1) as u8),
+            count: held.count,
+        },
+    );
     // The cursor clears with its item still locked until the answer (`0x5e8f69`).
     clear_cursor_with(model, false, true);
     true
+}
+
+/// The store's or the split's send at this step, inside the call (`0x5e8f45`, `0x5e8f60`).
+fn store(model: &mut crate::script::ModelGuard<'_>, store: crate::script::BagAutoStore) {
+    model.call(crate::script::ScriptCall::Bag(
+        crate::script::BagRequest::AutoStore(store),
+    ));
 }
 
 /// A held vendor row bought into Lua container `bag`, the vendor open (`0x5e8f7d`-`0x5e8fae`); a row that no longer resolves buys nothing, where the reference dereferences it unchecked.
@@ -147,13 +157,16 @@ pub(super) fn put_item_in_backpack(model: &mut crate::script::ModelGuard<'_>) ->
         clear_cursor(model);
         return true;
     }
-    model.bag_autostores.push(crate::script::BagAutoStore {
-        src_bag: held.bag,
-        src_slot: held.slot,
-        dst_bag: 0,
-        dst_player_slot: None,
-        count: held.count,
-    });
+    store(
+        model,
+        crate::script::BagAutoStore {
+            src_bag: held.bag,
+            src_slot: held.slot,
+            dst_bag: 0,
+            dst_player_slot: None,
+            count: held.count,
+        },
+    );
     // The cursor clears with its item still locked until the answer (`0x5e8f69`).
     clear_cursor_with(model, false, true);
     true
@@ -319,8 +332,8 @@ mod tests {
         assert!(s.eval::<bool>("return PutItemInBag(68) == nil").unwrap());
         assert!(s.eval::<bool>("return PutItemInBag(20) == nil").unwrap());
         assert!(s.eval::<bool>("return PutItemInBackpack() == nil").unwrap());
-        assert!(s.take_container_moves().is_empty());
-        assert!(s.take_bag_autostores().is_empty());
+        assert!(s.waiting_moves().is_empty());
+        assert!(s.waiting_autostores().is_empty());
     }
 
     /// The nil after the equip is the reference's, so the same click opens the bag.
@@ -334,7 +347,7 @@ mod tests {
         assert!(s.eval::<bool>("return PutItemInBag(68) == nil").unwrap());
         assert!(s.cursor_item().is_none(), "placed, not kept");
         assert_eq!(
-            s.take_container_moves(),
+            s.waiting_moves(),
             vec![ContainerMove {
                 src_bag: 0,
                 src_slot: 1,
@@ -343,7 +356,7 @@ mod tests {
                 count: None,
             }]
         );
-        assert!(s.take_bag_autostores().is_empty(), "an equip, not a store");
+        assert!(s.waiting_autostores().is_empty(), "an equip, not a store");
     }
 
     /// A non-bag on an empty bank bag slot swaps there too (`0x5e8dde`, `0x5e89c0`), for the
@@ -359,7 +372,7 @@ mod tests {
         assert!(s.eval::<bool>("return PutItemInBag(68) == nil").unwrap());
         assert!(s.cursor_item().is_none(), "sent, not kept");
         assert_eq!(
-            s.take_container_moves(),
+            s.waiting_moves(),
             vec![ContainerMove {
                 src_bag: 0,
                 src_slot: 2,
@@ -368,7 +381,7 @@ mod tests {
                 count: None,
             }]
         );
-        assert!(s.take_bag_autostores().is_empty());
+        assert!(s.waiting_autostores().is_empty());
     }
 
     #[test]
@@ -381,7 +394,7 @@ mod tests {
         assert_eq!(s.eval::<i64>("return PutItemInBag(68)").unwrap(), 1);
         assert!(s.cursor_item().is_none());
         assert_eq!(
-            s.take_container_moves(),
+            s.waiting_moves(),
             vec![ContainerMove {
                 src_bag: 0,
                 src_slot: 1,
@@ -401,9 +414,9 @@ mod tests {
 
         assert_eq!(s.eval::<i64>("return PutItemInBag(68)").unwrap(), 1);
         assert!(s.cursor_item().is_none());
-        assert!(s.take_container_moves().is_empty(), "a store, not a swap");
+        assert!(s.waiting_moves().is_empty(), "a store, not a swap");
         assert_eq!(
-            s.take_bag_autostores(),
+            s.waiting_autostores(),
             vec![BagAutoStore {
                 src_bag: 0,
                 src_slot: 2,
@@ -443,7 +456,7 @@ mod tests {
         assert_eq!(s.eval::<i64>("return PutItemInBag(87)").unwrap(), 1);
         assert!(s.cursor_item().is_none());
         assert_eq!(
-            s.take_bag_autostores(),
+            s.waiting_autostores(),
             vec![BagAutoStore {
                 src_bag: 0,
                 src_slot: 2,
@@ -467,9 +480,9 @@ mod tests {
         s.run("PickupContainerItem(1, 1)").unwrap();
 
         assert_eq!(s.eval::<i64>("return PutItemInBackpack()").unwrap(), 1);
-        assert!(s.take_container_moves().is_empty());
+        assert!(s.waiting_moves().is_empty());
         assert_eq!(
-            s.take_bag_autostores(),
+            s.waiting_autostores(),
             vec![BagAutoStore {
                 src_bag: 1,
                 src_slot: 1,
@@ -484,7 +497,7 @@ mod tests {
 
         s.run("PickupContainerItem(0, 1)").unwrap();
         assert_eq!(s.eval::<i64>("return PutItemInBackpack()").unwrap(), 1);
-        assert!(s.cursor_item().is_none() && s.take_bag_autostores().is_empty());
+        assert!(s.cursor_item().is_none() && s.waiting_autostores().is_empty());
         assert!(!s
             .eval::<bool>("local _, _, locked = GetContainerItemInfo(0, 1) return locked")
             .unwrap());
@@ -518,8 +531,8 @@ mod tests {
         assert!(s.eval::<bool>("return PutItemInBag(16) == nil").unwrap());
         assert!(s.eval::<bool>("return PutItemInBag(0) == nil").unwrap());
         assert!(s.cursor_item().is_some(), "untouched");
-        assert!(s.take_container_moves().is_empty());
-        assert!(s.take_bag_autostores().is_empty());
+        assert!(s.waiting_moves().is_empty());
+        assert!(s.waiting_autostores().is_empty());
     }
 
     #[test]
@@ -549,7 +562,7 @@ mod tests {
 
         s.run("PickupBagFromSlot(69)").unwrap();
         assert!(s.cursor_item().is_none(), "dropped, and nothing picked up");
-        assert!(s.take_container_moves().is_empty(), "no place path exists");
+        assert!(s.waiting_moves().is_empty(), "no place path exists");
     }
 
     #[test]

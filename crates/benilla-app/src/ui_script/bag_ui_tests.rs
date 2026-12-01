@@ -411,7 +411,7 @@ fn a_click_place_and_a_drag_each_move_a_bag_item_into_an_empty_slot() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = open_backpack("bag-moves");
-    let _ = s.take_container_moves();
+    let _ = s.waiting_moves();
     let mv = |src_slot, dst_slot| ContainerMove {
         src_bag: 0,
         src_slot,
@@ -425,14 +425,14 @@ fn a_click_place_and_a_drag_each_move_a_bag_item_into_an_empty_slot() {
     assert!(s.cursor_item().is_some(), "the first click picks up");
     click(&mut s, &b5, "LeftButton");
     assert!(s.cursor_item().is_none(), "the second click places");
-    assert_eq!(s.take_container_moves(), vec![mv(1, 5)]);
+    assert_eq!(s.waiting_moves(), vec![mv(1, 5)]);
 
     // The move is the server's to make: the item still sits at slot 1, locked until the answer (`0x6dfc0d`), and a locked item does not pick up (`0x5d8208`).
     click(&mut s, &b1, "LeftButton");
     assert!(s.cursor_item().is_none(), "a locked item stays put");
     drop(s);
     let mut s = open_backpack("bag-moves-drag");
-    let _ = s.take_container_moves();
+    let _ = s.waiting_moves();
     let (b1, b6) = (backpack_button(&s, 1), backpack_button(&s, 6));
     let (x1, y1) = centre_of(&mut s, &b1);
     let (x6, y6) = centre_of(&mut s, &b6);
@@ -445,7 +445,7 @@ fn a_click_place_and_a_drag_each_move_a_bag_item_into_an_empty_slot() {
         "the drag release lands on the slot"
     );
     assert!(s.cursor_item().is_none(), "the drag places");
-    assert_eq!(s.take_container_moves(), vec![mv(1, 6)]);
+    assert_eq!(s.waiting_moves(), vec![mv(1, 6)]);
     let errors = bag_errors(s.take_errors());
     assert!(errors.is_empty(), "bag errors: {errors:#?}");
 }

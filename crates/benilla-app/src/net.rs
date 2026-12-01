@@ -1363,7 +1363,7 @@ pub(crate) enum ClientCommand {
     DestroyItem {
         bag_index: u8,
         slot: u8,
-        count: u8,
+        count: u32,
     },
     /// `CMSG_EMOTE`: an `Emotes.dbc` animation id.
     Emote {
