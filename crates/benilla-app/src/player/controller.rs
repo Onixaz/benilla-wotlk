@@ -618,6 +618,10 @@ pub(super) fn control(
             move_trace::liquid_claim(&format!("{claim:?}"), wow, surface_y);
         }
         let swimming = swim::update_swimming(&mut player, surface_y, time.elapsed_secs());
+        // The swim start (`0x730de8` -> `0x721210`) triggers Swimming at this step.
+        if swimming && !was_swimming {
+            crate::tutorial::swim_start(&mut commands);
+        }
         if let Some(surface) = surface_y {
             move_trace::swim(player.pos.y, surface, swimming, player.collision_height.0);
         }

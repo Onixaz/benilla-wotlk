@@ -388,8 +388,13 @@ pub(crate) fn own_fields_changed(
                     on_death(guid, fields, true, cx);
                 }
             }
-            FIELD_PLAYER_FLAGS if (old ^ new) & PLAYER_FLAGS_GHOST != 0 => {
-                update_ghost_status(fields.player_is_ghost(), cx);
+            // The player-flags watcher (`0x6e0fd0`): the ghost bit's arm (`0x6e10fb`), then the
+            // resting bit's tutorials (`0x6e1100`).
+            FIELD_PLAYER_FLAGS => {
+                if (old ^ new) & PLAYER_FLAGS_GHOST != 0 {
+                    update_ghost_status(fields.player_is_ghost(), cx);
+                }
+                crate::tutorial::player_flags_watch(old, new, cx.ui);
             }
             _ => {}
         }

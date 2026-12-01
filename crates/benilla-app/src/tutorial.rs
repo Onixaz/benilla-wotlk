@@ -10,7 +10,7 @@
 //!
 //! Every site triggers at its own step: a verb inside its call (the VM's trigger), a handler at
 //! its step in its event queue ([`queue_trigger`]), an exclusive step at once ([`trigger_now`]),
-//! and, until #1612, the sampled sites once their commands apply ([`TutorialAsks`]).
+//! and the controller's swim start once its commands apply ([`swim_start`]).
 
 #[cfg(test)]
 use benilla_ui::script::UiScript;
@@ -20,8 +20,7 @@ use bevy::prelude::*;
 use benilla_ui::script::ScriptValue;
 
 use crate::char_select::ClientState;
-use crate::net::{ClientCommand, EnteredWorldMessage, NetCommands, ObjectStore, SelfPlayer};
-use crate::player::Player;
+use crate::net::{ClientCommand, EnteredWorldMessage, NetCommands};
 use crate::ui_script::live::UiEvents;
 
 /// The popup cue the trigger plays (`0x5308a5`).
@@ -199,11 +198,15 @@ impl Tutorials {
         if let Some(bank_a) = self.fire_once.as_mut() {
             set_bank_bit(bank_a, id);
         }
-        // `0x530100`: the first empty slot unless already listed.
+        self.complete(id);
+        true
+    }
+
+    /// `0x530100`: `id + 1` into the first empty slot unless already listed.
+    fn complete(&mut self, id: u32) {
         if !self.completed.contains(&(id + 1)) && self.completed.len() < 60 {
             self.completed.push(id + 1);
         }
-        true
     }
 
     /// `ClearTutorials()` (`0x530510`): every bit of both banks set;
@@ -218,6 +221,18 @@ impl Tutorials {
         }
         if reset {
             self.completed.clear();
+            return;
+        }
+        // 0x530573-0x5305c6: ids 0..59 whose bank B bit is clear, every one without bank B
+        // (0x53057b), join the completed list (0x5305a0-0x5305b9).
+        for id in 0..60 {
+            let flagged = self
+                .acknowledged
+                .as_deref()
+                .is_some_and(|b| bank_bit(b, id) == Some(true));
+            if !flagged {
+                self.complete(id);
+            }
         }
     }
 
@@ -400,83 +415,30 @@ pub(crate) fn trigger_at_step(world: &mut World, id: u32) {
     crate::ui_script::live::in_turn(world, move |w| trigger_now(w, id));
 }
 
-/// The sampled sites in systems that hold no `World` (#1612): each trigger once the system's
-/// commands apply.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct TutorialAsks<'w, 's> {
-    ecs: Commands<'w, 's>,
-}
-
-impl TutorialAsks<'_, '_> {
-    /// The trigger (`0x530840`).
-    pub(crate) fn trigger(&mut self, id: u32) {
-        self.ecs
-            .queue(move |world: &mut World| trigger_now(world, id));
-    }
-}
-
-/// The self descriptor's last-seen fields, for the edge-triggered sites still sampled here: the
-/// resting flag, the PvP flag, the rest state, the mover entering water. 12340 triggers each in
-/// its watcher's turn (#1612).
-#[derive(Default)]
-struct SelfWatch {
-    player_flags: Option<u32>,
-    unit_flags: Option<u32>,
-    rest_state: Option<u8>,
-    swimming: Option<bool>,
-}
-
 const PLAYER_FLAGS_RESTING: u32 = 0x20;
-const UNIT_FLAG_PVP_ATTACKABLE: u32 = 0x1000;
 
-/// A new world session's bring-up resets [`watch_self`]'s memory.
-#[derive(Resource, Default)]
-pub(crate) struct SelfWatchReset(bool);
+/// The player-flags watcher's resting arm (`0x6e1100`): the bit moved and now set triggers Resting
+/// (`0x6e1115`), then Hearthstones (`0x6e111c`), at the handler's step.
+pub(crate) fn player_flags_watch(old: u32, new: u32, ui: &mut UiEvents) {
+    if (old ^ new) & PLAYER_FLAGS_RESTING != 0 && new & PLAYER_FLAGS_RESTING != 0 {
+        queue_trigger(ui, id::RESTING);
+        queue_trigger(ui, id::HEARTHSTONES);
+    }
+}
 
-/// The self descriptor's sampled edge sites (#1612): the resting flag, the PvP flag, the rested
-/// table's one live row, and the mover entering water. Each fires on a change, never on the login
-/// descriptor; the bring-up resets the memory.
-fn watch_self(
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    player: Res<Player>,
-    mut reset: ResMut<SelfWatchReset>,
-    mut watch: Local<SelfWatch>,
-    mut asks: TutorialAsks,
-) {
-    if std::mem::take(&mut reset.0) {
-        *watch = SelfWatch::default();
-    }
-    // The first sight of each field arms silently.
-    if let Ok(store) = self_q.single() {
-        let player_flags = store.0.player_flags();
-        let unit_flags = store.0.unit_flags();
-        let rest_state = store.0.player_rest_state();
-        if let Some(prev) = watch.player_flags {
-            if prev & PLAYER_FLAGS_RESTING == 0 && player_flags & PLAYER_FLAGS_RESTING != 0 {
-                asks.trigger(id::RESTING);
-            }
-        }
-        if let Some(prev) = watch.unit_flags {
-            if prev & UNIT_FLAG_PVP_ATTACKABLE == 0 && unit_flags & UNIT_FLAG_PVP_ATTACKABLE != 0 {
-                asks.trigger(id::PVP_COMBAT);
-            }
-        }
-        if let (Some(prev), Some(new)) = (watch.rest_state, rest_state) {
-            // Only rest state 1 names a tutorial; the other rows carry the sentinel.
-            if new != prev && new == 1 {
-                asks.trigger(id::RESTED);
-            }
-        }
-        watch.player_flags = Some(player_flags);
-        watch.unit_flags = Some(unit_flags);
-        watch.rest_state = rest_state;
-    }
-    if let Some(prev) = watch.swimming {
-        if !prev && player.swimming {
-            asks.trigger(id::SWIMMING);
-        }
-    }
-    watch.swimming = Some(player.swimming);
+/// The rest state watcher's tutorial (`0x6da630`): its row for the new state (`0x6da686`), of which
+/// only state 1 names one; past the rows (`0x6da66d`) and the others none (`0x6da690`).
+pub(crate) fn rest_state_tutorial(state: u8) -> Option<u32> {
+    (state == 1).then_some(id::RESTED)
+}
+
+/// The active mover's swim start (`0x721210`): Swimming (`0x72123a`), at the swim decision's step,
+/// ahead of its usable update (`0x730de8`, `0x730f1e`).
+pub(crate) fn swim_start(commands: &mut Commands) {
+    commands.queue(|world: &mut World| {
+        trigger_now(world, id::SWIMMING);
+        crate::ui_script::live::fire_handler_events(world);
+    });
 }
 
 /// The world-enter bring-up: the banks zeroed, then the bank captured during the login handshake
@@ -484,7 +446,6 @@ fn watch_self(
 fn on_world_enter(
     mut entered: MessageReader<EnteredWorldMessage>,
     mut tutorials: ResMut<Tutorials>,
-    mut reset: ResMut<SelfWatchReset>,
     cvars: Option<Res<crate::cvars::Cvars>>,
 ) {
     for e in entered.read() {
@@ -497,7 +458,6 @@ fn on_world_enter(
         if let Some(bytes) = &e.tutorial_flags {
             tutorials.apply_flags(bytes);
         }
-        reset.0 = true;
     }
 }
 
@@ -518,14 +478,10 @@ impl Plugin for TutorialPlugin {
         net::register(app);
         app.add_observer(on_cvar);
         app.init_resource::<Tutorials>()
-            .init_resource::<SelfWatchReset>()
             .add_systems(
                 Update,
-                (
-                    // The banks stand before the entry's triggers run (`0x52837d`).
-                    on_world_enter.before(crate::ui_unit::EnterWorldFeed),
-                    watch_self.after(on_world_enter),
-                ),
+                // The banks stand before the entry's triggers run (`0x52837d`).
+                on_world_enter.before(crate::ui_unit::EnterWorldFeed),
             )
             .add_systems(OnExit(ClientState::InWorld), on_world_leave);
     }
@@ -620,6 +576,39 @@ mod tests {
         assert_eq!(seen(&w), "42:nil:nil", "past the bank: a no-op");
     }
 
+    /// The swim start's trigger (`0x72123a`) runs once the controller's commands apply: Swimming
+    /// fires as 28.
+    #[test]
+    fn the_swim_start_triggers_swimming_when_its_commands_apply() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut w, _rx) = world_with_vm(id::SWIMMING);
+        w.run_system_once(|mut commands: Commands| swim_start(&mut commands))
+            .unwrap();
+        assert_eq!(seen(&w), "28:nil:nil");
+    }
+
+    /// The resting arm (`0x6e1100`) on the bit moved and set: Resting, then Hearthstones; the rest
+    /// state's rows (`0x6da686`) name Rested for state 1 alone.
+    #[test]
+    fn the_resting_bit_and_the_rest_state_name_their_tutorials() {
+        let (mut w, _rx) = world_with_vm(id::RESTING);
+        w.init_resource::<UiEvents>();
+        for (old, new) in [(0, 0x20), (0x20, 0x20 | 0x10), (0x20, 0), (0x10, 0x30)] {
+            let mut ui = w.resource_mut::<UiEvents>();
+            player_flags_watch(old, new, &mut ui);
+        }
+        crate::ui_script::live::fire_handler_events(&mut w);
+        assert_eq!(
+            seen(&w),
+            "30:nil:nil,31:1:nil",
+            "Resting then Hearthstones, bank A set by the first; later rises shown already"
+        );
+        assert_eq!(rest_state_tutorial(1), Some(id::RESTED));
+        for state in [0, 2, 3, 255] {
+            assert_eq!(rest_state_tutorial(state), None);
+        }
+    }
+
     /// `showTutorials` off (`0x530871`): a trigger shows nothing and flags the tutorial seen, sent
     /// once, so turning the option back on does not replay it.
     #[test]
@@ -667,12 +656,36 @@ mod tests {
         t.clear(false);
         let (a, b) = t.bits();
         assert!(a.unwrap().iter().all(|&x| x == 0xFF) && b.unwrap().iter().all(|&x| x == 0xFF));
-        assert_eq!(t.completed, vec![id::CHATTING + 1], "clear keeps the list");
+        assert_eq!(
+            t.completed,
+            vec![id::CHATTING + 1],
+            "with bank B held and now full, clear adds nothing"
+        );
         t.clear(true);
         let (a, b) = t.bits();
         assert!(a.unwrap().iter().all(|&x| x == 0) && b.unwrap().iter().all(|&x| x == 0));
         assert!(t.completed.is_empty());
         assert_eq!(t.head(id::CHATTING), Head::Fire, "a reset bank fires again");
+    }
+
+    /// `0x53057b`: without bank B (no flags packet yet), clear walks ids 0..59 into the completed
+    /// list after those already in it (`0x5305a0`-`0x5305b9`).
+    #[test]
+    fn clear_without_bank_b_completes_every_id() {
+        let mut t = Tutorials {
+            completed: vec![id::FRIENDS + 1],
+            ..Tutorials::default()
+        };
+        t.clear(false);
+        let mut want = vec![id::FRIENDS + 1];
+        want.extend((1..=60).filter(|&n| n != id::FRIENDS + 1));
+        assert_eq!(t.completed, want);
+        t.clear(false);
+        assert_eq!(
+            t.completed.len(),
+            60,
+            "a second clear finds every id listed"
+        );
     }
 
     /// World enter zeroes present banks and keeps their size; the packet fills both.

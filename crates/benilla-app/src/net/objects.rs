@@ -2156,6 +2156,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         &merged.stat_signals,
         FIELD_UNIT_DYNAMIC_FLAGS..FIELD_UNIT_BYTES_2,
     );
+    // The PvP byte's watch triggers PvP for the active player (`0x724dd6`), ahead of the form
+    // byte's in byte order.
+    if merged.pvp_byte_set {
+        crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::PVP_COMBAT);
+    }
     if let Some(form) = merged.form {
         sc.ui
             .world(move |world| crate::ui_bank::form_entered(world, form));
@@ -2736,11 +2741,16 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             }
             continue;
         }
-        // The facial hair's watch (`0x6df620`), then the bank's on the purchased-slots byte (`0x57ba60` -> `0x57b8b0`).
+        // The facial hair's watch (`0x6df620`), the bank's on the purchased-slots byte (`0x57ba60` -> `0x57b8b0`), then the rest state's tutorial (`0x6da630`).
         if index == benilla_protocol::field::FIELD_PLAYER_BYTES_2 {
             look_watch(sc, old, new, 0, 4);
             if (old >> 16) as u8 != (new >> 16) as u8 {
                 sc.ui.fire("PLAYERBANKBAGSLOTS_CHANGED", Vec::new());
+            }
+            if (old >> 24) as u8 != (new >> 24) as u8 {
+                if let Some(id) = crate::tutorial::rest_state_tutorial((new >> 24) as u8) {
+                    crate::tutorial::queue_trigger(&mut sc.ui, id);
+                }
             }
             continue;
         }
@@ -2893,6 +2903,11 @@ fn merge_fields(
                 (e.unit_field(FIELD_UNIT_HEALTH) && (e.old as i32) > 0 && (e.new as i32) < 1)
                     || (e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS) && !e.old & e.new & 0x20 != 0),
             );
+            // Our PvP byte's watch (`0x728d20` -> `0x724d90`, byte `0x1d1`): moved, with `0x1` set.
+            merged.pvp_byte_set |= own
+                && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_2)
+                && ((e.old ^ e.new) >> 8) & 0xff != 0
+                && (e.new >> 8) & 0x1 != 0;
             // Our form byte's watch (`0x6da130`, byte `0x1d3`).
             if own
                 && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_2)
@@ -3053,6 +3068,8 @@ struct Merged {
     looting: bool,
     /// A unit's `UNIT_DYNAMIC_FLAGS` dead bit rose: the last of [`Merged::deaths`] (`0x740623`).
     flag_died: bool,
+    /// Our own PvP byte (`UNIT_FIELD_BYTES_2` byte 1) moved with its `0x1` bit set (`0x724dcd`).
+    pvp_byte_set: bool,
     /// Our own shapeshift form byte, when it moved.
     form: Option<u8>,
     /// Another player's `PLAYER_GUILDID` moved (`0x6e1bb0`).
