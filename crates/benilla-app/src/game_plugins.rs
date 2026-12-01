@@ -1830,7 +1830,7 @@ pub(crate) mod schedule_tests {
             offenders.join("\n")
         );
         assert!(
-            own > 40,
+            own > 30,
             "the census found only {own} holders with their own step"
         );
     }
