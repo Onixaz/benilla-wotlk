@@ -617,11 +617,7 @@ pub(super) fn control(
             let wow = benilla_assets::coords::bevy_to_wow(player.pos);
             move_trace::liquid_claim(&format!("{claim:?}"), wow, surface_y);
         }
-        let swimming = swim::update_swimming(&mut player, surface_y, time.elapsed_secs());
-        // The swim start (`0x730de8` -> `0x721210`) triggers Swimming at this step.
-        if swimming && !was_swimming {
-            crate::tutorial::swim_start(&mut commands);
-        }
+        let swimming = swim::decide(&mut player, surface_y, now, was_swimming, &mut commands);
         if let Some(surface) = surface_y {
             move_trace::swim(player.pos.y, surface, swimming, player.collision_height.0);
         }
@@ -690,15 +686,7 @@ pub(super) fn control(
             player.swimming = false;
         }
         let swimming = swimming && !breach && !knock_breach;
-        // Our swim status's edge runs the usable update (`0x730f1e`).
-        if swimming != was_swimming {
-            commands.queue(|world: &mut World| {
-                crate::ui_action::usable_cache::step(crate::ui_action::usable_cache::Pass::Full)(
-                    world,
-                );
-                crate::ui_script::live::fire_handler_events(world);
-            });
-        }
+        swim::status_edge(&mut commands, was_swimming, swimming);
         // A knockback ends a flight and takes `CAN_FLY` with it (the knockback launch, `0x6e9ff0`),
         // sending no `CMSG_MOVE_SET_FLY`; the land mover flies it.
         if player.flying && knock_launch.is_some() {
