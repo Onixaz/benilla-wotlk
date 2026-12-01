@@ -94,11 +94,7 @@ fn feed_mirror_timers(world: &mut World, mut seeded: Local<crate::ui_script::VmM
             })
             .flatten()
     };
-    let tutorial = |world: &mut World, id| {
-        if let Some(mut t) = world.get_resource_mut::<Messages<crate::tutorial::TutorialEvent>>() {
-            t.write(crate::tutorial::TutorialEvent::trigger(id));
-        }
-    };
+    let tutorial = crate::tutorial::trigger_at_step;
     let fire = |world: &mut World, script: &mut UiScript, event: &str, args| {
         crate::ui_script::safe_world::lend_to(world, script, |s| s.fire_event(event, args));
     };

@@ -81,8 +81,6 @@ pub(crate) struct Lifecycle<'w> {
     names: Res<'w, crate::names::NameCache>,
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
     ui: ResMut<'w, crate::ui_script::live::UiEvents>,
-    /// The companion adds' tutorials (`0x542751`).
-    tutorials: Option<ResMut<'w, Messages<crate::tutorial::TutorialEvent>>>,
     multicast: ResMut<'w, super::multicast::MultiCastLists>,
     /// The book update's school masks, which the not-interruptible test reads.
     schools: ResMut<'w, crate::ui_cast::InterruptSchools>,
@@ -455,9 +453,8 @@ fn companion_add(l: &mut Lifecycle, (race, class): (u8, u8), spell_id: u32) {
     if let Some(id) =
         crate::ui_companion::add_known(&mut l.companions, spell_id, true, line, &mut cx)
     {
-        if let Some(t) = l.tutorials.as_mut() {
-            t.write(crate::tutorial::TutorialEvent::trigger(id));
-        }
+        // The companion add's tutorial at its step (`0x542751`).
+        crate::tutorial::queue_trigger(&mut l.ui, id);
     }
 }
 

@@ -1138,6 +1138,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(NetCommands(tx));
         app.init_resource::<GuidIndex>();
+        app.insert_resource(crate::tutorial::Tutorials::banked_for_test());
         if let Some(flags) = npc_flags {
             // 147 = `UNIT_NPC_FLAGS` (the descriptor index `unit_npc_flags()` reads).
             let fields = benilla_protocol::ObjectFields::from_pairs(&[(
@@ -1162,11 +1163,11 @@ mod tests {
         (app, sent)
     }
 
-    /// The tutorials the calls triggered, as `TriggerTutorial` queues them (`0x530840`).
+    /// The tutorials the calls triggered inside them, by bank A's bits (`0x530840`, `0x5308c5`).
     fn tutorials(app: &mut App) -> Vec<u32> {
         app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .take_tutorial_triggers()
+            .resource_mut::<crate::tutorial::Tutorials>()
+            .take_shown_for_test()
     }
 
     /// The GameObject uses the calls queued, in call order.

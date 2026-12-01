@@ -8,10 +8,8 @@ use super::UiScript;
 /// the VM, by its system name. Sorted.
 const FEEDS: &[&str] = &[
     "benilla_app::screenshot::report_captures",
-    "benilla_app::tutorial::feed_tutorials",
     "benilla_app::ui_action::feed::feed_actions",
     "benilla_app::ui_focus::feed_focus",
-    "benilla_app::ui_gm_ticket::feed_gm_ticket",
     "benilla_app::ui_instance::feed_instance",
     "benilla_app::ui_layout::load_layout",
     "benilla_app::ui_logout::feed_logout",
@@ -21,7 +19,6 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_models::forget_dead_vm_tiles",
     "benilla_app::ui_movie::feed_movie",
     "benilla_app::ui_net::feed_net_stats",
-    "benilla_app::ui_notices::feed_notices",
     // The `"pet"` token's per-field fan-out, the units' (#1289).
     "benilla_app::ui_pet::unit::feed_pet_unit",
     // The pet page's stat fan-out under `"pet"`, the units' (#1289).

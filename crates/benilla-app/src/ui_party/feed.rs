@@ -731,7 +731,7 @@ pub(crate) struct PartyDrain<'w, 's> {
     active: Option<Res<'w, crate::net::SelfGuid>>,
     self_q: Query<'w, 's, &'static Guid, With<SelfPlayer>>,
     commands: Res<'w, NetCommands>,
-    tutorials: Option<MessageWriter<'w, crate::tutorial::TutorialEvent>>,
+    tutorials: crate::tutorial::TutorialAsks<'w, 's>,
     /// Its refusals and lines, shown at the display (`0x5216f0`) as the call's step returns.
     ui_errors: ResMut<'w, crate::ui_script::live::UiEvents>,
     raid_map: super::net::CurrentRaidMap<'w>,
@@ -901,11 +901,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                 if self_guid.is_none() {
                     continue;
                 }
-                if let Some(t) = tutorials.as_mut() {
-                    t.write(crate::tutorial::TutorialEvent::Acknowledge {
-                        id: crate::tutorial::id::GROUPING,
-                    });
-                }
+                tutorials.flag(crate::tutorial::id::GROUPING);
                 if self_name
                     .as_deref()
                     .is_some_and(|me| me.eq_ignore_ascii_case(&name))

@@ -102,8 +102,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "UpdateInventoryAlertStatus",
         lua.create_function(|lua, ()| {
+            let (changed, tutorials) =
+                recompute_inventory_alerts(&mut crate::script::model_mut_of(lua));
+            for id in tutorials {
+                super::tutorial::trigger(lua, id);
+            }
             let mut model = crate::script::model_mut_of(lua);
-            let changed = recompute_inventory_alerts(&mut model);
             for event in alert_events(changed) {
                 model.raise(event, Vec::new());
             }

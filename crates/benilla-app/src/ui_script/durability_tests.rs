@@ -1,6 +1,7 @@
 //! The durability figure: stock `DurabilityFrame.lua` over the engine's `GetInventoryAlertStatus`,
 //! in the whole production interface (the layer's re-seat in `FrameXMLFixes.xml` included).
 
+use super::test_live::{NoticesExt as _, VerbWritesExt as _};
 use benilla_ui::script::{InvSlotView, InventorySlots, ItemTemplateView, UiScript};
 
 fn harness() -> UiScript {
@@ -75,7 +76,7 @@ fn armor_guy_shows_red_broken_yellow_damaged_and_hides_clean() {
 
     let mut inv: InventorySlots = Default::default();
     inv[16] = slot(25, Some((0, 20)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert!(s.errors().is_empty(), "alert errors: {:?}", s.errors());
     assert_eq!(
         s.eval::<i64>("return GetInventoryAlertStatus(9)").unwrap(),
@@ -97,7 +98,7 @@ fn armor_guy_shows_red_broken_yellow_damaged_and_hides_clean() {
     // Legs at 3 points: damaged is an absolute 1..=5 points left (`0x5e90b2`).
     let mut inv: InventorySlots = Default::default();
     inv[7] = slot(39, Some((3, 25)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert_eq!(
         s.eval::<i64>("return GetInventoryAlertStatus(5)").unwrap(),
         1
@@ -119,14 +120,14 @@ fn armor_guy_shows_red_broken_yellow_damaged_and_hides_clean() {
     // Absolute, not a ratio: 5 of 100 is damaged, 6 of 20 is not.
     let mut inv: InventorySlots = Default::default();
     inv[7] = slot(39, Some((5, 100)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert!(
         shown(&s, "DurabilityFrame"),
         "5 points left is damaged at any max"
     );
     let mut inv: InventorySlots = Default::default();
     inv[7] = slot(39, Some((6, 20)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert!(
         !shown(&s, "DurabilityFrame"),
         "6 points left is never damaged"
@@ -145,7 +146,7 @@ fn flag_bits_and_the_low_ammo_region() {
     let mut v = slot(25, Some((20, 20))).unwrap();
     v.flags = 0x10;
     inv[16] = Some(v);
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert_eq!(
         s.eval::<i64>("return GetInventoryAlertStatus(9)").unwrap(),
         2,
@@ -165,7 +166,7 @@ fn flag_bits_and_the_low_ammo_region() {
     let mut v = slot(25, Some((0, 20))).unwrap();
     v.flags = 0x08;
     inv[16] = Some(v);
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert!(!shown(&s, "DurabilityFrame"), "a wrapped item never alerts");
 
     let mut inv: InventorySlots = Default::default();
@@ -173,7 +174,7 @@ fn flag_bits_and_the_low_ammo_region() {
         v.count = 15;
         v
     });
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert_eq!(
         s.eval::<i64>("return GetInventoryAlertStatus(12)").unwrap(),
         1,
@@ -197,10 +198,10 @@ fn the_recompute_diffs_its_alert_event_and_raises_the_tutorials() {
 
     let mut inv: InventorySlots = Default::default();
     inv[16] = slot(25, Some((0, 20)));
-    s.set_inventory_slots(inv.clone());
+    s.with_writes(|s| s.set_inventory_slots(inv.clone()));
     assert_eq!(alert_events(&s), (1, 1));
     assert_eq!(s.take_tutorial_triggers(), vec![0x24]);
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert_eq!(
         alert_events(&s),
         (1, 2),
@@ -211,7 +212,7 @@ fn the_recompute_diffs_its_alert_event_and_raises_the_tutorials() {
 
     let mut inv: InventorySlots = Default::default();
     inv[7] = slot(39, Some((3, 25)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert_eq!(alert_events(&s), (2, 3));
     assert_eq!(s.take_tutorial_triggers(), vec![0x23]);
 
@@ -219,7 +220,7 @@ fn the_recompute_diffs_its_alert_event_and_raises_the_tutorials() {
     let mut v = slot(25, Some((20, 20))).unwrap();
     v.flags = 0x10;
     inv[16] = Some(v);
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert!(
         s.take_tutorial_triggers().is_empty(),
         "force-red raises none"
@@ -251,7 +252,7 @@ fn off_hand_glyph_follows_what_the_hand_holds() {
 
     let mut inv: InventorySlots = Default::default();
     inv[17] = slot(2362, Some((0, 20)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert!(
         shown(&s, "DurabilityShield") && !shown(&s, "DurabilityOffWeapon"),
         "a shield lights the shield glyph"
@@ -264,7 +265,7 @@ fn off_hand_glyph_follows_what_the_hand_holds() {
     // A changed status, so the event runs `SetAlerts`: the same status re-fires nothing.
     let mut inv: InventorySlots = Default::default();
     inv[17] = slot(2488, Some((3, 16)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     assert!(
         shown(&s, "DurabilityOffWeapon") && !shown(&s, "DurabilityShield"),
         "an off-hand weapon swaps to the off-weapon glyph"
@@ -287,7 +288,7 @@ fn manage_pass_seats_the_frame_inside_the_cluster_edge() {
     // Broken ranged; `OnShow` runs the pass.
     let mut inv: InventorySlots = Default::default();
     inv[18] = slot(2504, Some((0, 20)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     s.resolve();
     let delta: f32 = s
         .eval("return MinimapCluster:GetRight() - DurabilityFrame:GetRight()")
@@ -298,10 +299,10 @@ fn manage_pass_seats_the_frame_inside_the_cluster_edge() {
         "a right-side glyph seats the frame 20 further left"
     );
 
-    s.set_inventory_slots(Default::default());
+    s.with_writes(|s| s.set_inventory_slots(Default::default()));
     let mut inv: InventorySlots = Default::default();
     inv[7] = slot(39, Some((3, 25)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     s.resolve();
     let delta: f32 = s
         .eval("return MinimapCluster:GetRight() - DurabilityFrame:GetRight()")
@@ -339,7 +340,7 @@ fn a_late_side_glyph_refreshes_the_seat_while_the_frame_stays_shown() {
 
     let mut inv: InventorySlots = Default::default();
     inv[16] = slot(25, Some((0, 20)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     s.resolve();
     assert!(
         shown(&s, "DurabilityFrame") && !shown(&s, "DurabilityShield"),
@@ -357,7 +358,7 @@ fn a_late_side_glyph_refreshes_the_seat_while_the_frame_stays_shown() {
     let mut inv: InventorySlots = Default::default();
     inv[16] = slot(25, Some((0, 20)));
     inv[17] = slot(30, Some((3, 35)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     s.resolve();
     assert!(
         shown(&s, "DurabilityShield"),
@@ -390,7 +391,7 @@ fn the_quest_tracker_stacks_below_the_durability_guy() {
 
     let mut inv: InventorySlots = Default::default();
     inv[18] = slot(2504, Some((0, 20)));
-    s.set_inventory_slots(inv);
+    s.with_writes(|s| s.set_inventory_slots(inv));
     s.resolve();
 
     let dur_bottom: f32 = s.eval("return DurabilityFrame:GetBottom()").unwrap();

@@ -15,7 +15,6 @@ const ADDON_ONLY_UNBUILT: &[&str] = &[
     "CursorHasMacro",
     "DeclineName",
     "DownloadSettings",
-    "GMSurveyNumAnswers",
     "GetAllowLowLevelRaid",
     "GetMacroBody",
     "GetMacroItem",

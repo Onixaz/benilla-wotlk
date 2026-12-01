@@ -411,16 +411,7 @@ fn feed_threat(
     };
     crate::ui_script::safe_world::lend_to(world, &mut script, |script| {
         if tutorial && script.threat_warning_enabled() {
-            crate::ui_script::safe_world::with_world(|w| {
-                if let Some(mut t) = w.get_resource_mut::<bevy::ecs::message::Messages<
-                    crate::tutorial::TutorialEvent,
-                >>()
-                {
-                    t.write(crate::tutorial::TutorialEvent::trigger(
-                        crate::tutorial::id::THREAT,
-                    ));
-                }
-            });
+            script.trigger_tutorial(crate::tutorial::id::THREAT);
         }
         for unit in tooltips {
             script.refresh_unit_tooltip(unit);
@@ -443,13 +434,12 @@ mod tests {
     /// it does not.
     #[test]
     fn the_threat_tutorial_reads_the_group_held_at_the_feed() {
-        use bevy::ecs::message::Messages;
         use bevy::ecs::system::RunSystemOnce;
         let tutorials = |grouped: bool| {
             let mut world = World::new();
             world.init_resource::<Threat>();
             world.init_resource::<crate::sound::MessageSounds>();
-            world.init_resource::<Messages<crate::tutorial::TutorialEvent>>();
+            world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
             world.init_resource::<crate::ui_party::GroupState>();
             world.insert_resource(SelfGuid(Some(ME)));
             let me = world
@@ -487,9 +477,9 @@ mod tests {
             world.resource_mut::<Threat>().tutorial = true;
             world.run_system_once(feed_threat).unwrap();
             world
-                .resource_mut::<Messages<crate::tutorial::TutorialEvent>>()
-                .drain()
-                .count()
+                .resource_mut::<crate::tutorial::Tutorials>()
+                .take_shown_for_test()
+                .len()
         };
         assert_eq!(tutorials(true), 1);
         assert_eq!(tutorials(false), 0);

@@ -429,8 +429,6 @@ pub(crate) struct Model {
     pub(crate) chat_records: super::chat_record::ChatRecords,
     /// `ConsoleExec` lines that were not CVar writes.
     pub(crate) console_lines: Vec<String>,
-    /// `ConsoleAddMessage` lines for the console.
-    pub(crate) console_prints: Vec<String>,
     /// `LoggingChat` and `LoggingCombat`'s flags (`0xb759d0`).
     pub(crate) logging_chat: bool,
     pub(crate) logging_combat: bool,
@@ -597,16 +595,6 @@ pub(crate) struct Model {
     pub(crate) battlefield_score_requests: u32,
     /// The battlefield queue mirror: types, list, selection, slots and the sends.
     pub(crate) battlefield: super::battlefield_queue::BattlefieldInfo,
-    /// Acknowledged tutorials, `None` before `SMSG_TUTORIAL_FLAGS`; all `TutorialsEnabled()` reads.
-    pub(crate) tutorial_bank: Option<Vec<u8>>,
-    /// The completed tutorials, in completion order, `id + 1` each.
-    pub(crate) tutorials_completed: Vec<u32>,
-    /// `FlagTutorial(n)` calls, 0-based and in range.
-    pub(crate) tutorial_flag_requests: Vec<u32>,
-    /// `TriggerTutorial(n)` calls, 0-based and in range.
-    pub(crate) tutorial_triggers: Vec<u32>,
-    pub(crate) tutorial_clears: u32,
-    pub(crate) tutorial_resets: u32,
 
     /// The stand-in stance bar, in bar order, and form byte, for a VM with no live view.
     #[cfg(any(test, feature = "fixtures"))]
@@ -795,18 +783,10 @@ pub(crate) struct Model {
     /// The open group-loot rolls, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) loot_rolls: super::loot_roll::LootRollsState,
-    /// `AcceptLevelGrant` (true) and `DeclineLevelGrant` (false) calls.
-    pub(crate) level_grant_answers: Vec<bool>,
-    /// The grant, summon and PvP AFK verbs' sends and refusals, in call order.
-    pub(crate) unit_requests: Vec<super::level_grant::UnitRequest>,
     /// The answered player name records, by guid.
     pub(crate) name_records: std::collections::HashMap<u64, super::name_records::NameRecord>,
     /// Guids `GetPlayerInfoByGUID` asked the name cache for.
     pub(crate) name_asks: Vec<u64>,
-    /// The server's UI clock less the local clock, seconds; 0 until it is read.
-    pub(crate) ui_time_offset: i32,
-    /// The message of the day, `KBSystem_GetMOTD`.
-    pub(crate) kb_motd: String,
 
     #[cfg(any(test, feature = "fixtures"))]
     /// A fixture's inbox, rows 1-based, read where no view is lent.
@@ -1077,14 +1057,6 @@ pub(crate) struct Model {
     /// A test's or a capture fixture's bind point name, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) bind_location: String,
-    /// `GMTicketCategory.dbc` `(id, name)` rows in file order; the ids are wire values.
-    pub(crate) gm_ticket_categories: Vec<(u32, String)>,
-    /// GM ticket calls in call order, so a delete then a get reach the wire in that order.
-    pub(crate) gm_ticket_intents: Vec<super::gm_ticket::GmTicketIntent>,
-    /// `Stuck()` calls, each a cast of spell 7355, the Help window's Auto-Unstuck.
-    pub(crate) stuck_casts: u32,
-    /// The GM survey's tables and the answers given since the last submit.
-    pub(crate) gm_survey: super::gm_ticket::SurveyState,
     /// `ConfirmSummon()` (true) and `CancelSummon()` (false) calls in order, one
     /// `CMSG_SUMMON_RESPONSE` each; the app holds the summoner.
     pub(crate) summon_answers: Vec<bool>,
@@ -1651,7 +1623,6 @@ impl Model {
             taxi_benchmark_requests: Vec::new(),
             temp_enchant_cancels: Vec::new(),
             console_lines: Vec::new(),
-            console_prints: Vec::new(),
             chat_records: Default::default(),
             logging_chat: false,
             logging_combat: false,
@@ -1727,12 +1698,6 @@ impl Model {
             battlefield_board: Default::default(),
             battlefield_score_requests: 0,
             battlefield: Default::default(),
-            tutorial_bank: None,
-            tutorials_completed: Vec::new(),
-            tutorial_flag_requests: Vec::new(),
-            tutorial_triggers: Vec::new(),
-            tutorial_clears: 0,
-            tutorial_resets: 0,
             #[cfg(any(test, feature = "fixtures"))]
             shapeshift_forms: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
@@ -1823,12 +1788,8 @@ impl Model {
             bind_on_use_confirms: 0,
             #[cfg(any(test, feature = "fixtures"))]
             loot_rolls: super::loot_roll::LootRollsState::default(),
-            level_grant_answers: Vec::new(),
-            unit_requests: Vec::new(),
             name_records: Default::default(),
             name_asks: Vec::new(),
-            ui_time_offset: 0,
-            kb_motd: String::new(),
             #[cfg(any(test, feature = "fixtures"))]
             mail: super::mail::MailState::default(),
             mail_mailbox: false,
@@ -1937,10 +1898,6 @@ impl Model {
             player_record: super::PlayerRecord::default(),
             #[cfg(any(test, feature = "fixtures"))]
             bind_location: String::new(),
-            gm_ticket_categories: Vec::new(),
-            gm_ticket_intents: Vec::new(),
-            stuck_casts: 0,
-            gm_survey: Default::default(),
             summon_answers: Vec::new(),
             framerate: std::cell::Cell::new(0.0),
             modifiers: (false, false, false),

@@ -325,6 +325,9 @@ local VERBS = {
     { "mmzoom", function() return Minimap:GetZoom() end },
     { "mmzoomin", function() return MinimapZoomIn:IsEnabled() end },
     { "facing", function() return string.format("%.3f", GetPlayerFacing()) end },
+    { "kbmotd", function() return (KBSystem_GetMOTD():gsub("%c", "/")) end },
+    { "tutreset", function() return CanResetTutorials() end },
+    { "tutflag55", function() return IsTutorialFlagged(55) end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
             if TaxiNodeName(i) == "Sentinel Hill, Westfall" then return TaxiNodeCost(i) end
@@ -15763,4 +15766,186 @@ fn the_player_facing_reads_the_turn_at_the_call() {
         format!("NOW | facing={to:.3}"),
         "was {before}"
     );
+}
+
+// ── Notices, tutorials and GM tickets (#1286) ─────────────────────────────────────────────────────
+
+/// `SMSG_MOTD` grows the message around each line's chat add (`0x551695`, `0x5516e1`, `0x5516f2`)
+/// and fires its event last (`0x551706`): each line's listener reads the message so far.
+#[test]
+fn the_motd_lines_read_the_message_built_so_far() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![SessionEvent::Motd(vec!["one".into(), "two".into()])],
+        2,
+    );
+    let lines: Vec<String> = seen
+        .iter()
+        .filter(|s| {
+            s.event == "KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED"
+                || (s.event == "CHAT_MSG_SYSTEM"
+                    && (s.args.starts_with("one") || s.args.starts_with("two")))
+        })
+        .map(|s| {
+            let first = s.args.split(' ').next().unwrap_or_default();
+            format!("{} {first} | kbmotd={}", s.event, s.verbs["kbmotd"])
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "CHAT_MSG_SYSTEM one | kbmotd=",
+            "CHAT_MSG_SYSTEM two | kbmotd=one/",
+            "KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED  | kbmotd=one/two",
+        ]
+    );
+}
+
+fn ticket_answer() -> SessionEvent {
+    SessionEvent::GmTicket {
+        status: benilla_protocol::messages::GMTICKET_STATUS_HASTEXT,
+        ticket: Some(Box::new(benilla_protocol::messages::GmTicket {
+            id: 5,
+            text: "Stuck".into(),
+            category: 2,
+            ticket_age: 0.5,
+            oldest_ticket_age: 1.0,
+            update_time: 0.01,
+            assigned_to_gm: 0,
+            opened_by_gm: 0,
+        })),
+    }
+}
+
+/// The ticket answers fire from their handler (`0x5ad3e6`) in wire order with the packets around
+/// them: a ticket ahead of a message of the day fires ahead of its line, one behind it behind.
+#[test]
+fn the_ticket_events_fire_in_wire_order() {
+    for ticket_first in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        let motd = SessionEvent::Motd(vec!["hello".into()]);
+        let order = if ticket_first {
+            vec![
+                ticket_answer(),
+                motd,
+                SessionEvent::GmTicketSystemStatus { status: 1 },
+            ]
+        } else {
+            vec![
+                motd,
+                ticket_answer(),
+                SessionEvent::GmTicketSystemStatus { status: 1 },
+            ]
+        };
+        let seen = rig.packets(order, 2);
+        let got: Vec<String> = seen
+            .iter()
+            .filter(|s| {
+                matches!(s.event.as_str(), "UPDATE_TICKET" | "UPDATE_GM_STATUS")
+                    || (s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with("hello"))
+            })
+            .map(|s| s.event.clone())
+            .collect();
+        let want = if ticket_first {
+            ["UPDATE_TICKET", "CHAT_MSG_SYSTEM", "UPDATE_GM_STATUS"]
+        } else {
+            ["CHAT_MSG_SYSTEM", "UPDATE_TICKET", "UPDATE_GM_STATUS"]
+        };
+        assert_eq!(got, want, "ticket first: {ticket_first}");
+    }
+}
+
+/// The level-up's tutorials trigger in its handler ahead of `PLAYER_LEVEL_UP` (`0x6e35d2`); the
+/// stock `TutorialFrame` listens ahead of the observer and flags each in its call (`0x530450`), so
+/// the observer reads the banks as that flag left them.
+#[test]
+fn the_level_up_tutorials_fire_in_the_handler_ahead_of_its_event() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
+    let up = SessionEvent::LevelUp(benilla_protocol::messages::LevelUpInfo {
+        level: 4,
+        health: 10,
+        powers: [0; 7],
+        stats: [0; 5],
+    });
+    let seen = rig.packets(vec![up], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &["TUTORIAL_TRIGGER", "PLAYER_LEVEL_UP"],
+            &["tutreset", "tutflag55"]
+        )
+        .iter()
+        .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" ")
+            + " "
+            + l.rsplit('|').next().unwrap_or_default())
+        .collect::<Vec<_>>(),
+        [
+            "TUTORIAL_TRIGGER 55  tutreset=1 tutflag55=1",
+            "TUTORIAL_TRIGGER 14  tutreset=1 tutflag55=1",
+            "PLAYER_LEVEL_UP 4  tutreset=1 tutflag55=1",
+        ]
+    );
+    // `FlagTutorial(55)` flags it inside its call (`0x530450`): read back at once.
+    let flagged = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>("FlagTutorial(55) return tostring(IsTutorialFlagged(55))")
+    })
+    .expect("a VM")
+    .unwrap();
+    assert_eq!(flagged, "1");
+}
+
+/// `SMSG_PROPOSE_LEVEL_GRANT` with the granter's name cached fires in its handler (`0x51400c`);
+/// with it missing, from the name's answer (`0x513f70`), in wire order with that answer.
+#[test]
+fn the_level_grant_offer_fires_from_the_handler_or_the_names_answer() {
+    let granter = 0x42;
+    let name = || SessionEvent::PlayerName {
+        guid: granter,
+        name: "Brisca".into(),
+        realm: String::new(),
+        race: 1,
+        class: 1,
+        gender: 0,
+        declensions: None,
+    };
+    let offer = || SessionEvent::ProposeLevelGrant { granter };
+    let between = || SessionEvent::Motd(vec!["between".into()]);
+    for cached in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        let order = if cached {
+            vec![name(), offer(), between()]
+        } else {
+            vec![offer(), between(), name()]
+        };
+        let seen = rig.packets(order, 2);
+        let got: Vec<String> = seen
+            .iter()
+            .filter(|s| {
+                s.event == "LEVEL_GRANT_PROPOSED"
+                    || (s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with("between"))
+            })
+            .map(|s| {
+                format!(
+                    "{} {}",
+                    s.event,
+                    s.args.split(' ').next().unwrap_or_default()
+                )
+            })
+            .collect();
+        let want = if cached {
+            ["LEVEL_GRANT_PROPOSED Brisca", "CHAT_MSG_SYSTEM between"]
+        } else {
+            ["CHAT_MSG_SYSTEM between", "LEVEL_GRANT_PROPOSED Brisca"]
+        };
+        assert_eq!(got, want, "name cached first: {cached}");
+    }
 }

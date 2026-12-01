@@ -224,7 +224,6 @@ pub(crate) fn accept_line(
     commands: Res<NetCommands>,
     mut sink: MessageSink,
     tutorial_bank: Option<Res<crate::tutorial::Tutorials>>,
-    mut tutorials: Option<MessageWriter<crate::tutorial::TutorialEvent>>,
     // The accept callback's process-wide count (`0x6df46d`).
     mut accepts: Local<u32>,
 ) {
@@ -244,9 +243,10 @@ pub(crate) fn accept_line(
     let flagged = tutorial_bank
         .as_deref()
         .is_some_and(|t| t.is_flagged(crate::tutorial::id::QUEST_LOG));
+    // Each at the callback's step, in turn with its line (`0x6df448`-`0x6df481`).
     for tutorial in accept_tutorials(t.quest_type, flagged, &mut accepts) {
-        if let Some(t) = tutorials.as_mut() {
-            t.write(crate::tutorial::TutorialEvent::trigger(tutorial));
+        if let Some(queue) = script.queue() {
+            crate::tutorial::queue_trigger(queue, tutorial);
         }
     }
 }
@@ -633,15 +633,11 @@ mod tests {
         }
     }
 
+    /// The tutorials shown since the last look, by bank A's bits in id order.
     fn triggered(app: &mut App) -> Vec<u32> {
         app.world_mut()
-            .resource_mut::<Messages<crate::tutorial::TutorialEvent>>()
-            .drain()
-            .filter_map(|e| match e {
-                crate::tutorial::TutorialEvent::Trigger { id, .. } => Some(id),
-                _ => None,
-            })
-            .collect()
+            .resource_mut::<crate::tutorial::Tutorials>()
+            .take_shown_for_test()
     }
 
     /// 12340 raises the Quest Log tutorial from the accept callback on the fourth accept, never on
@@ -650,7 +646,7 @@ mod tests {
     fn the_quest_log_tutorial_waits_for_the_fourth_accept() {
         use crate::tutorial::id;
         let (mut app, _rx) = app();
-        app.add_message::<crate::tutorial::TutorialEvent>();
+        app.insert_resource(crate::tutorial::Tutorials::banked_for_test());
         let mut group = template(9, "Group Quest", 0);
         group.quest_type = 1;
         {
@@ -666,6 +662,7 @@ mod tests {
             app.world_mut()
                 .run_system_cached_with(accept_line, q)
                 .unwrap();
+            crate::ui_script::raises::fire_raises(app.world_mut());
             app.update();
             seen.push(triggered(&mut app));
         }
@@ -675,7 +672,7 @@ mod tests {
                 vec![],
                 vec![],
                 vec![],
-                vec![id::GROUP_QUEST, id::GROUPS, id::QUEST_LOG]
+                vec![id::QUEST_LOG, id::GROUPS, id::GROUP_QUEST]
             ]
         );
     }

@@ -693,6 +693,10 @@ fn record_callback(sc: &mut Scene, entry: u32, landed: bool, wait: crate::items:
         RecordWait::CombatLog(wait) => sc
             .ui
             .world(move |world| crate::combat_log::record_landed(world, wait)),
+        // Found or not, the line reads the record again (`0x6cfff0`).
+        RecordWait::Inebriation { player, threshold } => sc.ui.world(move |world| {
+            crate::ui_notices::inebriation_record_landed(world, entry, player, threshold);
+        }),
         // A found record queues `MAIL_INBOX_UPDATE` with the frame's unique signals (`0x56d4be`);
         // an auction notice's subject reads its name at the call.
         RecordWait::MailInbox => {
