@@ -16999,3 +16999,29 @@ fn a_battleground_entry_fires_its_event_behind_the_world_entry() {
         "Eastern Kingdoms"
     );
 }
+
+/// The world leave's barber part closes the shop at its step (`0x528da5`), so the stable part's `PET_STABLE_CLOSED` ahead of it (`0x528d5a` -> `0x5a1160`) still reads the shop open, and `BARBER_SHOP_CLOSE` reads it closed.
+#[test]
+fn the_leave_parts_ahead_of_the_barber_read_the_shop_open() {
+    let Some(mut rig) = Rig::login_around(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER],
+        vec![stable_master_create()],
+    ) else {
+        return;
+    };
+    rig.packets(vec![family_answer(300, 1), stable_list()], 3);
+    rig.packets(vec![SessionEvent::EnableBarberShop], 3);
+    record_into_cvar(
+        &mut rig,
+        "charzBarberOpen",
+        &["PET_STABLE_CLOSED", "BARBER_SHOP_CLOSE"],
+        "select('#', GetBarberShopStyleInfo(2))",
+    );
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    let order = recorded(&rig, "charzBarberOpen");
+    assert!(
+        order.starts_with("PET_STABLE_CLOSED@4,") && order.ends_with("BARBER_SHOP_CLOSE@0,"),
+        "{order}"
+    );
+}
