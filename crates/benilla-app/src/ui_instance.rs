@@ -36,7 +36,7 @@ pub(crate) struct InstanceState {
     last_instance: Option<u32>,
     /// When [`Self::last_instance`] was recorded, in seconds (`[0xbd0884]`). Deviation: seconds on a monotonic clock ([`Self::now_secs`]), not `time(0)`, as it cannot run backwards.
     last_instance_at: u64,
-    /// The map the game UI stands on (`[0xbd088c]`), written only by the load's latch (`0x519627`).
+    /// The map the game UI stands on (`[0xbd088c]`), written by the latch (`0x519627`) at the load and at `SMSG_UPDATE_LAST_INSTANCE`.
     ui_map: Option<u32>,
     /// The instance lock clock (`[0xbd0858]`-`[0xbd0860]`).
     lock: LockClock,
@@ -613,6 +613,10 @@ pub(crate) mod net {
         if let Some(mut state) = world.get_resource_mut::<InstanceState>() {
             let now = state.now_secs();
             state.note_last_instance(map, here, resettable, now, LatchWriter::Packet);
+            // Past the same-map return (`0x5195cd`), the UI's map takes the object manager's (`0x519627`).
+            if let Some(here) = here.filter(|&h| h != map) {
+                state.ui_map = Some(here);
+            }
         }
     }
 

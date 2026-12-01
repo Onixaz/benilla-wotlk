@@ -464,3 +464,24 @@ fn with_the_ui_up_the_welcome_fires_at_its_handler() {
     net::raid_instance_message(&mut world, message(4, 7_230, Some((true, false))));
     assert_eq!(seen(&world), ["RAID_INSTANCE_WELCOME::0"]);
 }
+
+/// `SMSG_UPDATE_LAST_INSTANCE` runs the latch against the object manager's map (`0x4fe13e` -> `0x5195c0`), which writes it as the UI's map past the same-map return (`0x5195cd`, `0x519627`); a packet naming the object manager's map writes nothing. Skips without client data.
+#[test]
+fn the_last_instance_packet_writes_the_object_managers_map_as_the_uis() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+    let mut world = World::new();
+    world.insert_resource(benilla_assets::MapCatalogRes(maps));
+    world.init_resource::<InstanceState>();
+    load_map(&mut world, 1);
+    world.insert_resource(crate::net::LoadedMap(Some(36)));
+    net::update_last_instance(&mut world, 36);
+    assert_eq!(
+        world.resource::<InstanceState>().ui_map(),
+        Some(1),
+        "the same map returns"
+    );
+    net::update_last_instance(&mut world, 33);
+    assert_eq!(world.resource::<InstanceState>().ui_map(), Some(36));
+}
