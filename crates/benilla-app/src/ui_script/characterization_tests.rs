@@ -43,6 +43,7 @@ end
 local VERBS = {
     { "taxi", function() return UnitOnTaxi("player") end },
     { "mirror", function() local t, v, _, sc = GetMirrorTimerInfo(2) return t .. "/" .. v .. "/" .. sc end },
+    { "mirror0", function() local t, v, _, sc = GetMirrorTimerInfo(1) return t .. "/" .. v .. "/" .. sc end },
     { "lock", function() return (GetInstanceLockTimeRemaining()) end },
     { "friends", function() return table.concat({ GetNumFriends() }, ",") end },
     { "friend1", function() local n, _, _, _, on = GetFriendInfo(1) return tostring(n) .. "/" .. tostring(on) end },
@@ -16950,6 +16951,39 @@ fn mirror_timer_edges_fire_from_their_handler_around_the_record() {
         ]
     );
     assert_eq!(rig.live_now().line(&["mirror"]), "NOW | mirror=UNKNOWN/0/0");
+}
+
+/// The tutorial fires from the start's handler between the event and the record's write (`0x519c06`, `0x519c20`, `0x519c40`), so its listener reads the previous record: Fatigue (`0x1a`) for type 0, Breath (`0x1c`) for type 1.
+#[test]
+fn the_mirror_timer_tutorials_fire_ahead_of_the_records_write() {
+    let Some(mut rig) = Rig::login_after(
+        vec![SessionEvent::TutorialFlags(vec![0; 32])],
+        &[OBJECT_TYPE_PLAYER],
+    ) else {
+        return;
+    };
+    let fatigue = SessionEvent::MirrorTimerStart(benilla_protocol::messages::MirrorTimerStart {
+        kind: 0,
+        remaining_ms: 50_000,
+        duration_ms: 60_000,
+        scale: -1,
+        paused: false,
+        spell_id: 0,
+    });
+    let seen = rig.packets(vec![fatigue, breath_start(45_000, -1)], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &["MIRROR_TIMER_START", "TUTORIAL_TRIGGER"],
+            &["mirror0", "mirror"]
+        ),
+        vec![
+            "MIRROR_TIMER_START EXHAUSTION 50000 60000 -1 0 Fatigue | mirror0=UNKNOWN/0/0 mirror=UNKNOWN/0/0",
+            "TUTORIAL_TRIGGER 27 | mirror0=UNKNOWN/0/0 mirror=UNKNOWN/0/0",
+            "MIRROR_TIMER_START BREATH 45000 60000 -1 0 Breath | mirror0=EXHAUSTION/50000/-1 mirror=UNKNOWN/0/0",
+            "TUTORIAL_TRIGGER 29 | mirror0=EXHAUSTION/50000/-1 mirror=UNKNOWN/0/0",
+        ]
+    );
 }
 
 fn lock_warning(ms: u32) -> SessionEvent {

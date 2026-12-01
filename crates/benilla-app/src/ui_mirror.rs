@@ -88,7 +88,7 @@ fn fire(world: &mut World, event: &'static str, args: Vec<ScriptValue>) {
     crate::ui_script::live::with_live_world(world, |script| script.fire_event(event, args));
 }
 
-/// `SMSG_START_MIRROR_TIMER` (`0x519a50`): the event with the record's label (`0x519c06`), the tutorial for types 0 and 1 (`0x519c11`-`0x519c20`), then the record (`0x519c40`).
+/// `SMSG_START_MIRROR_TIMER` (`0x519a50`): the event with the record's label (`0x519c06`), the tutorial for types 0 and 1 at once (`0x519c11`-`0x519c20`), then the record (`0x519c40`).
 fn start(world: &mut World, start: MirrorTimerStart, kind: MirrorTimerKind) {
     let index = record(kind);
     let spell = spell_name(world.get_resource::<Spells>(), start.spell_id);
@@ -113,7 +113,7 @@ fn start(world: &mut World, start: MirrorTimerStart, kind: MirrorTimerKind) {
         MirrorTimerKind::FeignDeath => None,
     };
     if let Some(id) = tutorial {
-        crate::tutorial::trigger_at_step(world, id);
+        crate::tutorial::trigger_now(world, id);
     }
     if let Some(mut records) = world.get_resource_mut::<MirrorRecords>() {
         records.0[index] = Some(MirrorRecord {
