@@ -3643,6 +3643,9 @@ pub(super) struct GoTrackSrc<'w> {
     templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     locks: Option<Res<'w, crate::go_templates::Locks>>,
     factions: Option<Res<'w, crate::target::Factions>>,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
 }
 
 /// Arm and reap a GameObject's loot sparkle (`0x711210`): the `"HARDCODED Loot Art"` row at `0x13`
@@ -3719,10 +3722,28 @@ pub(super) fn arm_go_loot_fx(
                         f.gameobject_faction(),
                         me,
                     );
+                    let traps = crate::target::trap::TrapViewer {
+                        locks: track.locks.as_deref().map(|l| &l.0),
+                        me: me.map(|m| &m.0),
+                        self_guid: track.self_guid.as_deref().and_then(|g| g.0),
+                        group: track.group.as_deref(),
+                    };
+                    let lock_id = track
+                        .templates
+                        .as_deref()
+                        .and_then(|t| t.get(guid.0))
+                        .map_or(0, |t| t.lock_id);
+                    // The creator is a player, which this scan's GameObject-keyed query holds too.
+                    let creator = |g| {
+                        let &e = track.index.as_deref()?.0.get(&g)?;
+                        objects.get(e).ok().map(|(_, s, ..)| &s.0)
+                    };
                     crate::target::cursor_mode::go_can_use(
+                        f.gameobject_type_id(),
                         f.gameobject_flags(),
                         f.gameobject_dynamic_flags(),
                         reaction,
+                        traps.trap_open(f, lock_id, creator),
                     )
                 },
                 mask,

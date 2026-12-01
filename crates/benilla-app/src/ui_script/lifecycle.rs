@@ -355,12 +355,10 @@ fn ui_wanted(world: &World) -> bool {
 #[derive(Resource, Default)]
 pub(crate) struct PendingEntryUiLoad;
 
-/// How long the entry load waits for the account data before it loads the local files.
-const ACCOUNT_DATA_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// When the entry load began waiting for the account data.
-#[derive(Resource, Clone, Copy)]
-struct AccountDataWait(std::time::Instant);
+/// The login the entry load owes: `CMSG_PLAYER_LOGIN` for this guid on the poll's next pass
+/// (`0x4db95a`), a frame after the UI init (`0x4db8f5` -> `0x405540`).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoginOwed(pub(crate) u64);
 
 /// The boot VM, parked between the world-entry edge and the deferred load, out of every feed's
 /// reach: each feed takes the VM as an `Option` and returns on `None`.
@@ -399,13 +397,11 @@ fn unpark_boot_vm(world: &mut World) {
 
 /// Run condition for every in-world feed: the in-game UI is up on the VM in the world, since a feed
 /// that fires or drains into a VM with no frames loses what it sends. The reference likewise
-/// processes no world state before its UI is up: world entry runs after the same iteration's
-/// inbound drain (its container entered once per process), socket threads only enqueue (`SMSG_PONG`
-/// the one bypass), and the login request waits for the UI.
+/// processes no world state before its UI is up: the login request waits for the UI
+/// ([`LoginOwed`]), so every packet of the session lands in it.
 ///
-/// Two terms, because the latch trails the wire by a frame: `apply_net_updates` drains `Connected`
-/// and the login burst behind it in one pass, and the `InWorld` transition that arms the latch and
-/// parks the VM runs at the next frame's `StateTransition`; the `InWorld` term covers that frame.
+/// Two terms: the entry load is armed at `OnEnter(InWorld)`, so the frame before that transition
+/// (the character screen's) has neither the latch nor the state.
 pub(crate) fn ingame_ui_up(
     pending: Option<Res<PendingEntryUiLoad>>,
     state: Option<Res<State<crate::char_select::ClientState>>>,
@@ -422,8 +418,10 @@ pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
 }
 
 /// `PreUpdate`, after [`run_pending_reload`] so a reload never interleaves an armed entry load:
-/// run the armed entry load once the cover has presented, at once when there is no cover (a
-/// capture booting straight `InWorld`). Leaving the world first drops the latch unrun, and
+/// run the armed entry load once the cover has presented (`0x4db864`), at once when there is no
+/// cover (a capture booting straight `InWorld`), then owe the login to the next pass. It waits for
+/// no server: the character's account-data slots load when their times arrive, after the login
+/// (`0x6b9050`). Leaving the world first drops the latch unrun, and
 /// [`end_ui_session`] then skips the shutdown writes, so a UI-less VM never overwrites the saved
 /// files.
 pub(crate) fn run_pending_entry_load(world: &mut World) {
@@ -451,33 +449,25 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     {
         return;
     }
-    // The account data first: the loads wait for the server's times and any download.
-    // Deviation: past `ACCOUNT_DATA_WAIT` the UI loads on the local files, where the reference
-    // waits for good and never fires `VARIABLES_LOADED`, so a silent server costs no UI.
-    if !crate::account_data::ready_for_ui(world) {
-        let since =
-            *world.get_resource_or_insert_with(|| AccountDataWait(std::time::Instant::now()));
-        if since.0.elapsed() < ACCOUNT_DATA_WAIT {
-            return;
-        }
-        warn!("ui_script: no account data times from the server — the UI loads the local files");
-    }
-    world.remove_resource::<AccountDataWait>();
     world.remove_resource::<PendingEntryUiLoad>();
+    // The game init with the char-enum record (`0x4db8f5` -> `0x405540`): the character's
+    // account-data scope opens (`0x4055cf`), then the UI init loads the addons onto it. Its slots
+    // wait for the character's times, which only the login brings: their loads run then.
+    let pick = world
+        .get_resource::<crate::char_select::Roster>()
+        .and_then(|r| r.pending_row().map(|row| (row.guid, row.name.clone())));
+    if let Some((guid, name)) = &pick {
+        crate::account_data::open_character_scope(world, *guid, name);
+    }
+    initialize_game(world);
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
-    // The instance raises the burst brought ahead of our create, in arrival order (#1444).
-    crate::ui_instance::fire_held_raises(world, false);
-    // The UI init's world entry with our player seated (`0x52ae7b`-`0x52ae84`): the cascade our
-    // create held back, its sends included, and the drain waits for its step.
-    if world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
-        .iter(world)
-        .next()
-        .is_some()
-    {
-        world.write_message(crate::net::WorldEnterCascadeMessage);
-        crate::net::hold_for_entry(world);
+    // The login on the next pass (`0x4db95a`): every packet of the session then lands in this UI.
+    if let Some((guid, _)) = pick {
+        world.insert_resource(LoginOwed(guid));
+    }
+    if benilla_assets::trace::enabled() {
+        benilla_assets::trace::line("ui", "in-game UI up");
     }
     // Every entry logs the load's cost, whether the cover hid it, and the session every
     // `VmMemo` keys on.
@@ -489,6 +479,39 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
             .get_non_send_resource::<UiScript>()
             .map_or(0, UiScript::session),
     );
+}
+
+/// The game init's UI half ahead of the UI init (`0x4055f6` -> `0x52b550`), at each world entry
+/// and never on a `/reload`: the party's (`0x52b7d8`) and the dungeon finder's (`0x52b85a`) inits,
+/// and the UI's control given back (`0x52b8a0`), so a session that ended without it carries no
+/// loss into the next.
+pub(crate) fn initialize_game(world: &mut World) {
+    crate::ui_party::net::initialize_game(world);
+    crate::ui_lfg::initialize_game(world);
+    if let Some(mut control) = world.get_resource_mut::<crate::net::ControlFlag>() {
+        control.0 = true;
+    }
+}
+
+/// `PreUpdate`, ahead of the entry load: send the login the last frame's load owes
+/// (`0x4db909`-`0x4db95a`), still in the world it was loaded for; leaving the world drops it.
+pub(crate) fn send_owed_login(world: &mut World) {
+    let Some(LoginOwed(guid)) = world.remove_resource::<LoginOwed>() else {
+        return;
+    };
+    let in_world = world
+        .get_resource::<State<crate::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+    if !in_world {
+        return;
+    }
+    info!("ui_script: the in-game UI is up — logging in");
+    if benilla_assets::trace::enabled() {
+        benilla_assets::trace::line("ui", "login owed by the UI load");
+    }
+    if let Some(pick) = world.get_resource::<crate::net::CharPick>() {
+        let _ = pick.0.send(crate::net::CharRequest::Enter(guid));
+    }
 }
 
 /// Seat the VM's screen size, display modes and text measurer for the load, under the current
@@ -531,20 +554,7 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     if !ui_wanted(world) {
         return;
     }
-    // The calendar is the game's (`0xc207e8`-`0xc20f90`): what the login's packets wrote into the
-    // boot VM goes on into the in-game one.
-    let calendar = world
-        .get_non_send_resource_mut::<UiScript>()
-        .map(|mut s| s.take_calendar());
     mint_entry_vm(world);
-    if let (Some(calendar), Some(mut script)) =
-        (calendar, world.get_non_send_resource_mut::<UiScript>())
-    {
-        script.restore_calendar(calendar);
-    }
-    // The account's and the character's `config-cache.wtf` before the UI reads a CVar
-    // (`0x518c80`, in the FrameXML init).
-    crate::account_data::load_config_slots(world);
     // The game CVars' registration (`0x52ab2d` -> `0x51d9b0`), after the guild's game init: it runs
     // `guildShowOffline`'s callback with the CVar's value (`0x768038`, `0x768190` -> `0x512730`).
     crate::ui_guild::show_offline_from_cvar(world);
@@ -618,11 +628,6 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     {
         script.set_unit("player", Some(seat));
     }
-    // The class the tracking restore filters by, from the same char-enum row.
-    let class_id = world
-        .get_resource::<crate::char_select::Roster>()
-        .and_then(|r| r.pending_row().map(|row| row.class))
-        .unwrap_or(0);
     // The addon version gate, read from the persisted base the fold above just made current, so a
     // character-screen "Load out of date AddOns" click counts. A bare test world is check on.
     let version_check = world
@@ -646,9 +651,6 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     let ui_scale = world
         .get_resource::<super::UiScaleCvar>()
         .map_or(1.0, |c| c.0);
-    let tracking = world
-        .get_resource::<crate::unit_auras::TrackingSpell>()
-        .map_or(0, |t| t.0);
     // No sound during the load edge, as in the reference's UI init. Every call into Lua reads the
     // client through the lent `World`.
     silenced_ui_load(&mut script, |script| {
@@ -664,28 +666,12 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
         // The chat cache restores after `VARIABLES_LOADED` and before any chat is routed: its
         // `UPDATE_CHAT_WINDOWS` registers each chat frame for its `CHAT_MSG_*` events
         // (`ChatFrame.lua:1261-1273`).
-        finish_ui_load_with(
-            world,
-            script,
-            identity.as_ref(),
-            // Before `VARIABLES_LOADED`: the minimap's town type restores there (`0x5128d0`);
-            // a tracking spell the session already holds clears it, as its setter did
-            // (`0x57ea41`), where it landed before this UI stood.
-            |script| {
-                script.load_tracked_state(class_id);
-                // `0x5128d0` loads the tracked achievements after the town type (`0x5b3840`).
-                script.load_tracked_achievements();
-                if tracking != 0 {
-                    script.tracking_spell_moved(tracking);
-                }
-            },
-            |world, script| {
-                crate::ui_chat::restore_chat_looks(world, script);
-                // `UIParent` scales last, so the whole load read a bare root (`0x52a980` runs
-                // `0x5240e0` at its end, the chat settings restored and the world not yet entered).
-                super::live::lend_world(world, script, |script| script.set_ui_scale(ui_scale));
-            },
-        );
+        finish_ui_load_with(world, script, identity.as_ref(), |world, script| {
+            crate::ui_chat::restore_chat_looks(world, script);
+            // `UIParent` scales last, so the whole load read a bare root (`0x52a980` runs
+            // `0x5240e0` at its end, the chat settings restored and the world not yet entered).
+            super::live::lend_world(world, script, |script| script.set_ui_scale(ui_scale));
+        });
     });
     // The load's record goes to `Logs\FrameXML.log`, after any `LoadAddOn` block the load ran;
     // nothing reaches chat.
@@ -1090,7 +1076,8 @@ fn exit_gate(
 
 /// The load's ordered tail without the host seams, for tests; production runs
 /// [`finish_ui_load_with`]. The reference's UI init loads every non-LoadOnDemand addon, each firing
-/// `ADDON_LOADED`, reads the flat saved file and fires `VARIABLES_LOADED`, and arms `PLAYER_LOGIN`.
+/// `ADDON_LOADED`, reads the flat saved file, loads the account data (`VARIABLES_LOADED` once both
+/// CVar slots are in; with no account data here, at once), and arms `PLAYER_LOGIN`.
 /// The world-enter cascade fires `PLAYER_LOGIN` if armed, then `PLAYER_ENTERING_WORLD`.
 ///
 /// On a `/reload`, the UI init enters the cascade itself. On a fresh login that call is skipped
@@ -1099,7 +1086,7 @@ fn exit_gate(
 /// runs the login leg too, as the tests have no such edge.
 #[cfg(test)]
 pub(crate) fn finish_ui_load(script: &mut UiScript) {
-    finish_ui_load_with(&mut World::new(), script, None, |_| {}, |_, _| {});
+    finish_ui_load_with(&mut World::new(), script, None, |_, _| {});
     fire_armed_player_login(script);
 }
 
@@ -1113,26 +1100,27 @@ pub(crate) fn fire_armed_player_login(script: &mut UiScript) {
     }
 }
 
-/// [`finish_ui_load`] with its two host seams. `host_settings` runs between the saved-variables
-/// chunk and `VARIABLES_LOADED`, seating host state the stock handlers read there. `between` is the
-/// chat-cache restore's `UPDATE_CHAT_WINDOWS` + `UPDATE_CHAT_COLOR` burst, after `VARIABLES_LOADED`
-/// and before `PLAYER_LOGIN`, where the reference registers its reader. On a fresh login the
-/// reference's cache defers that reader until the server's account data reconciles, after the UI
-/// init has returned. Either way a `VARIABLES_LOADED` handler sees the boot chat colours, not the
-/// file's. The saved variables run with `world` lent to the verbs; `between` gets it to lend itself.
+/// [`finish_ui_load`] with its host seam, in the UI init's order after the addons: the saved
+/// variables (`0x52add5`), the account variables (`0x52ade7`, [`crate::account_data::load_account_variables`]),
+/// whose join fires `VARIABLES_LOADED` once both CVar slots are in, then `between`: the chat
+/// windows' load (`0x52adfb`), whose `UPDATE_CHAT_WINDOWS` + `UPDATE_CHAT_COLOR` burst comes before
+/// `PLAYER_LOGIN`, and the root's scale. On a fresh login the character's slots wait for the
+/// server's times, which the login brings, so `VARIABLES_LOADED` and the chat burst fire at that
+/// packet's step instead, after the UI init has returned. The saved variables run with `world`
+/// lent to the verbs; `between` gets it to lend itself.
 pub(crate) fn finish_ui_load_with(
     world: &mut World,
     script: &mut UiScript,
     identity: Option<&(String, String)>,
-    host_settings: impl FnOnce(&mut UiScript),
     between: impl FnOnce(&mut World, &mut UiScript),
 ) {
     super::live::lend_world(world, script, |script| {
         // Still the load edge, so still bounded: re-armed so the saved variables get the full
         // allowance; the entry edge disarms it after.
         script.set_instruction_budget(addons::LOAD_INSTRUCTION_BUDGET);
-        crate::ui_saved::load_saved_variables(script, identity, host_settings);
+        crate::ui_saved::load_saved_variables(script, identity);
     });
+    crate::account_data::load_account_variables(world, script);
     between(world, script);
     // `0x52a9e6`: the one-shot the world entry fires and clears.
     script.arm_player_login();
@@ -1150,6 +1138,18 @@ pub(crate) fn finish_ui_load_with(
     if let Some(mut summon) = world.get_resource_mut::<crate::ui_summon::SummonState>() {
         summon.reset_at_ui_load();
     }
+}
+
+/// Run `f` with the world's VM taken out of it, then put back: a host step that both reads the
+/// `World` and calls into the VM, lending the `World` itself where Lua runs. `None` with no VM.
+pub(crate) fn with_vm_out<R>(
+    world: &mut World,
+    f: impl FnOnce(&mut World, &mut UiScript) -> R,
+) -> Option<R> {
+    let mut script = world.remove_non_send_resource::<UiScript>()?;
+    let out = f(world, &mut script);
+    world.insert_non_send_resource(script);
+    Some(out)
 }
 
 /// Run the patch chain's `Interface\FrameXML\GlobalStrings.lua`, the first file in the reference's

@@ -499,6 +499,33 @@ impl Rig {
         tap: Option<Sender<crate::net::ClientCommand>>,
         pause: Option<std::time::Duration>,
     ) -> Option<Self> {
+        Self::login_entry_paused(before, fields, after, tap, false, pause)
+    }
+
+    /// The login from Enter World's commit: the world, the UI init behind the cover, then the
+    /// login's burst (`Connected`, the character's account data times, `before`, our create,
+    /// `after`), as 12340 orders them (`0x4db8f5`, then `0x4db95a`). With `row`, the roster carries
+    /// our char-enum row, so the game init opens the character's account-data scope and its loads
+    /// wait for the times; without, the UI reads no row and loads every slot at once.
+    pub fn login_entry(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+        after: Vec<SessionEvent>,
+        tap: Option<Sender<crate::net::ClientCommand>>,
+        row: bool,
+    ) -> Option<Self> {
+        Self::login_entry_paused(before, fields, after, tap, row, None)
+    }
+
+    /// [`Self::login_entry`] with `pause` slept after the burst's first frame.
+    fn login_entry_paused(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+        after: Vec<SessionEvent>,
+        tap: Option<Sender<crate::net::ClientCommand>>,
+        row: bool,
+        pause: Option<std::time::Duration>,
+    ) -> Option<Self> {
         benilla_formats::wow_data_or_skip!(None);
         if std::env::var_os(CHILD).is_none() {
             run_in_child();
@@ -555,6 +582,25 @@ impl Rig {
             tmp,
             _lock: lock,
         };
+        if row {
+            rig.app
+                .world_mut()
+                .resource_mut::<crate::char_select::Roster>()
+                .chars = vec![crate::char_select::test_character(ME, "Probesix")];
+        }
+        rig.app
+            .world_mut()
+            .write_message(crate::char_select::WorldEntryCommitted { guid: ME });
+        for _ in 0..30 {
+            rig.run(1);
+            if crate::ui_script::ingame_ui_up_in(rig.app.world()) {
+                break;
+            }
+        }
+        assert!(
+            crate::ui_script::ingame_ui_up_in(rig.app.world()),
+            "the UI init runs before the login"
+        );
         rig.send(SessionEvent::Connected {
             self_guid: ME,
             name: "Probesix".into(),
@@ -726,6 +772,8 @@ fn quest_template(src_item_id: u32) -> SessionEvent {
     }))
 }
 
+/// The UI loads before the login (`0x4db8f5`, then `0x4db95a`), so the load runs with no active
+/// player and `HasFullControl()` answers nil there (`0x611612`); our create comes in the burst.
 #[test]
 fn login_fires_the_load_events_in_order() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -744,14 +792,61 @@ fn login_fires_the_load_events_in_order() {
             &["control", "dead"]
         ),
         vec![
-            "ADDON_LOADED CharzObserver | control=1 dead=nil",
-            "ADDON_LOADED Blizzard_DebugTools | control=1 dead=nil",
-            "VARIABLES_LOADED | control=1 dead=nil",
+            "ADDON_LOADED CharzObserver | control=nil dead=nil",
+            "ADDON_LOADED Blizzard_DebugTools | control=nil dead=nil",
+            "VARIABLES_LOADED | control=nil dead=nil",
             "ADDON_LOADED Blizzard_CombatLog | control=1 dead=nil",
             "PLAYER_LOGIN | control=1 dead=nil",
             "ADDON_LOADED Blizzard_TimeManager | control=1 dead=nil",
             "ADDON_LOADED Blizzard_CombatText | control=1 dead=nil",
             "PLAYER_ENTERING_WORLD | control=1 dead=nil",
+        ]
+    );
+}
+
+/// A fresh login loads the UI before the login (`0x4db8f5`, then `0x4db95a`): the addons load
+/// with no active player, so `HasFullControl` answers nil (`0x611612`). The character's slots wait
+/// for its times (`0x6b9970` at `0x4055cf`), so `VARIABLES_LOADED` fires at that packet's step
+/// (`0x6b963d` -> `0x518bf0`), still before our create, and the login's achievement list then
+/// raises into the loaded UI with `CanShowAchievementUI()` true (`0x5b3478`, `0x5b3484`).
+/// `Blizzard_DebugTools` loads at the first script error (`BasicControls.xml`'s `_ERRORMESSAGE`):
+/// the rig's bare descriptor has no rest state, so `ExhaustionTick_OnEvent` errors at our create.
+#[test]
+fn a_fresh_login_raises_the_burst_into_a_loaded_ui() {
+    use benilla_protocol::messages::AllAchievementData;
+    let list = SessionEvent::AllAchievementData(AllAchievementData {
+        achievements: Vec::new(),
+        criteria: Vec::new(),
+    });
+    let Some(mut rig) = Rig::login_entry(vec![list], &[OBJECT_TYPE_PLAYER], Vec::new(), None, true)
+    else {
+        return;
+    };
+    let seen = rig.take();
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "VARIABLES_LOADED",
+                "CRITERIA_UPDATE",
+                "RECEIVED_ACHIEVEMENT_LIST",
+                "PLAYER_LOGIN",
+                "PLAYER_ENTERING_WORLD",
+                "ADDON_LOADED"
+            ],
+            &["control", "achcan"]
+        ),
+        vec![
+            "ADDON_LOADED CharzObserver | control=nil achcan=false",
+            "VARIABLES_LOADED | control=nil achcan=false",
+            "CRITERIA_UPDATE | control=nil achcan=true",
+            "RECEIVED_ACHIEVEMENT_LIST | control=nil achcan=true",
+            "ADDON_LOADED Blizzard_DebugTools | control=1 achcan=true",
+            "ADDON_LOADED Blizzard_CombatLog | control=1 achcan=true",
+            "PLAYER_LOGIN | control=1 achcan=true",
+            "ADDON_LOADED Blizzard_TimeManager | control=1 achcan=true",
+            "ADDON_LOADED Blizzard_CombatText | control=1 achcan=true",
+            "PLAYER_ENTERING_WORLD | control=1 achcan=true",
         ]
     );
 }
@@ -9100,7 +9195,10 @@ fn a_reload_reads_the_faction_filter_with_the_player_held() {
 #[test]
 fn achievement_packets_fire_from_their_handlers_with_the_lists_read_at_the_call() {
     use benilla_protocol::messages::{AchievementEarned, AllAchievementData, CriteriaProgress};
-    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+    // The char-enum row opens the character's scope, which keeps `trackedAchievements` across the
+    // reload.
+    let Some(mut rig) = Rig::login_entry(Vec::new(), &[OBJECT_TYPE_PLAYER], Vec::new(), None, true)
+    else {
         return;
     };
     // A listed achievement with points whose own first visible criterion has no timer and needs
@@ -9406,7 +9504,8 @@ fn reputation_handlers_fire_at_their_steps_with_the_list_read_at_the_call() {
 /// `0x5d2bc0`, which writes them at `0x5d2d1f` and `0x5d2d6e`). Up to then a faction read by id
 /// answers the wire standing alone (`0x5d05ea`) and the watched slot names no faction
 /// (`0x5d1285`); the entry's two `UPDATE_FACTION`s (`0x5d2e0f`, `0x5d2e17` -> `0x5d1bfa`) read
-/// the base and the name.
+/// the base and the name. The packet's own `UPDATE_FACTION` (`0x5d2e90`) reaches the UI, loaded
+/// before the login, with the columns still zero.
 #[test]
 fn a_pre_player_faction_store_reads_without_its_columns_until_the_world_entry() {
     use benilla_protocol::field::{FIELD_PLAYER_WATCHED_FACTION_INDEX, FIELD_UNIT_BYTES_0};
@@ -9437,6 +9536,7 @@ fn a_pre_player_faction_store_reads_without_its_columns_until_the_world_entry() 
             &["repn", "repsw", "repwatch"],
         ),
         vec![
+            "UPDATE_FACTION | repn=0 repsw=5100 repwatch=nil",
             "PLAYER_LOGIN | repn=0 repsw=5100 repwatch=nil",
             "PLAYER_ENTERING_WORLD | repn=0 repsw=5100 repwatch=nil",
             "UPDATE_FACTION | repn=3 repsw=9100 repwatch=Stormwind",

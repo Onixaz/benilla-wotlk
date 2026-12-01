@@ -490,9 +490,15 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<ReloadUiPending>()
             .init_resource::<ReloadEntry>()
             // Both are exclusive edges on the VM and must not interleave.
+            // The login goes first: an entry load that ran last frame owes it on this one.
             .add_systems(
                 PreUpdate,
-                (run_pending_reload, lifecycle::run_pending_entry_load).chain(),
+                (
+                    lifecycle::send_owed_login,
+                    run_pending_reload,
+                    lifecycle::run_pending_entry_load,
+                )
+                    .chain(),
             )
             // The UI phases in order after the net drain: the press, the feeds, the tick, its
             // drains, then the paint.
@@ -596,8 +602,8 @@ fn arbitrate_pointer_over_ui(
 mod lifecycle;
 pub(crate) use lifecycle::{
     end_ui_session, fire_armed_player_login, ingame_ui_up, ingame_ui_up_in, run_leave_world_sweep,
-    run_pending_reload, setup_script, strings_vm, AddOnIdentity, LeavingWorldArmed,
-    PendingEntryUiLoad, ReloadEntry, ReloadUiPending, WorldLeaveSweepMessage,
+    run_pending_reload, setup_script, strings_vm, with_vm_out, AddOnIdentity, LeavingWorldArmed,
+    LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending, WorldLeaveSweepMessage,
 };
 // Test-only: other modules' tests consume these, and a plain re-export would warn unused.
 #[cfg(test)]
@@ -605,7 +611,8 @@ pub(crate) use lifecycle::load_ingame_ui_on_world_entry;
 pub(crate) use lifecycle::shutdown_on_exit;
 #[cfg(test)]
 pub(crate) use lifecycle::{
-    finish_ui_load, install_boot_vm, is_emote_token_line, seat_from_roster, shutdown_ui_state,
+    finish_ui_load, initialize_game, install_boot_vm, is_emote_token_line, seat_from_roster,
+    shutdown_ui_state,
 };
 
 /// `GetFramerate()`'s host half: FPS on `Time<Real>`, smoothed by a one-second pole; how the

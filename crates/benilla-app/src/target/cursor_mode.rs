@@ -451,12 +451,14 @@ const GO_TYPE_AUCTIONHOUSE: i32 = 20;
 /// `GAMEOBJECT_TYPE_CAPTURE_POINT` (29): never a cursor, but a tooltip and brighten when its
 /// highlight column `data[19]` is set, GENERIC's rule. No 1.12 data uses it.
 const GO_TYPE_CAPTURE_POINT: i32 = 29;
-/// Input of the one type whose `+0x14` adds a predicate of its own; the caller resolves it, and it
-/// is ignored for every other type.
+/// Inputs of the types whose use check adds a predicate of its own; the caller resolves them, and
+/// each is ignored for every other type.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct GoOverrides {
     /// FISHINGNODE: the local player is channeling at this bobber.
     pub(crate) channel_owned: bool,
+    /// TRAP: [`super::trap::TrapViewer::trap_open`].
+    pub(crate) trap_open: bool,
 }
 
 /// `GAMEOBJECT_TYPE_MEETINGSTONE` (23): the animated type's table with only the use slot replaced
@@ -480,15 +482,7 @@ fn highlightable_flags(
     if type_id == GO_TYPE_FISHINGNODE && !overrides.channel_owned {
         return false;
     }
-    // The faction term: the GameObject's reaction toward us must beat hostile. An unresolved
-    // reaction passes, so a data gap never blanks the world.
-    let ordinary_faction_ok = |r: Option<u8>| r.is_none_or(|r| r > 1);
-    if type_id == GO_TYPE_TRAP {
-        // TRAP inverts it: highlightable only to whoever it is hostile to.
-        if !reaction.is_none_or(|r| r == 1) {
-            return false;
-        }
-    } else if !ordinary_faction_ok(reaction) {
+    if !go_type_admits(type_id, reaction, overrides.trap_open) {
         return false;
     }
     if flags & GO_FLAG_IN_USE_OR_NO_INTERACT != 0 {
@@ -503,17 +497,33 @@ fn highlightable_flags(
 /// `GAMEOBJECT_DYNFLAG` `0x4`, which the use check refuses.
 const GO_DYNFLAG_NO_USE: u32 = 0x4;
 
-/// The shared use check (`0x7112a0`) of an ordinary GameObject type: a reaction toward us above
-/// hostile (an unresolved one passes), not in use or uninteractable, and an interact-condition
-/// object only while activated for us. The trap arm and the creator-only rule are not applied.
-pub(crate) fn go_can_use(flags: u32, dyn_flags: u32, reaction: Option<u8>) -> bool {
-    reaction.is_none_or(|r| r > 1)
+/// The use check's first fork (`0x7112df`): an ordinary type needs a reaction toward us above
+/// hostile; a TRAP needs its own arm open and then a hostile one. An unresolved reaction passes,
+/// so a data gap never blanks the world.
+fn go_type_admits(type_id: i32, reaction: Option<u8>, trap_open: bool) -> bool {
+    if type_id == GO_TYPE_TRAP {
+        trap_open && reaction.is_none_or(|r| r == 1)
+    } else {
+        reaction.is_none_or(|r| r > 1)
+    }
+}
+
+/// The shared use check (`0x7112a0`): [`go_type_admits`], not in use or uninteractable, and an
+/// interact-condition object only while activated for us. The creator-only rule is not applied.
+pub(crate) fn go_can_use(
+    type_id: i32,
+    flags: u32,
+    dyn_flags: u32,
+    reaction: Option<u8>,
+    trap_open: bool,
+) -> bool {
+    go_type_admits(type_id, reaction, trap_open)
         && dyn_flags & GO_DYNFLAG_NO_USE == 0
         && flags & GO_FLAG_IN_USE_OR_NO_INTERACT == 0
         && (flags & GO_FLAG_INTERACT_COND == 0 || dyn_flags & GO_DYNFLAG_ACTIVATE != 0)
 }
 
-/// `GAMEOBJECT_TYPE_TRAP` (6), the one type whose faction term is inverted.
+/// `GAMEOBJECT_TYPE_TRAP` (6), the one type with its own arm and an inverted faction term.
 const GO_TYPE_TRAP: i32 = 6;
 
 /// A GameObject's reaction toward us on the 1/3/4 scale: the reference's chain, the GameObject's
@@ -786,6 +796,7 @@ pub(super) struct CursorInputs<'w, 's> {
         ),
     >,
     self_q: Query<'w, 's, (&'static Transform, &'static ObjectStore), With<SelfPlayer>>,
+    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
     go_inputs: super::lock::GoLockInputs<'w, 's>,
     player_actions: Res<'w, crate::ui_action::PlayerActions>,
     // The skin legs' learned-spell slots.
@@ -860,6 +871,7 @@ pub(super) fn classify(
         player_vehicles,
         auto_dismount,
         auto,
+        self_guid,
     } = inputs;
     let party = super::party_of(group.as_deref());
     let skin_max_range = |spell_id: u32, target: Option<benilla_formats::RangeUnit>| -> f32 {
@@ -887,8 +899,17 @@ pub(super) fn classify(
             Some(self_store),
         );
         let tmpl = hovered_object.guid.and_then(|g| go_inputs.templates.get(g));
+        let traps = super::trap::TrapViewer {
+            locks: go_inputs.locks.as_deref().map(|l| &l.0),
+            me: Some(&self_store.0),
+            self_guid: self_guid.as_deref().and_then(|g| g.0),
+            group: group.as_deref(),
+        };
         let overrides = GoOverrides {
             channel_owned: fishing_channel_owned(Some(self_store), hovered_object.guid),
+            trap_open: traps.trap_open(&store.0, tmpl.map_or(0, |t| t.lock_id), |g| {
+                go_inputs.objects.object(g)
+            }),
         };
         if !go_highlightable(store, reaction, overrides) {
             return None;
@@ -1501,7 +1522,10 @@ mod tests {
             0,
             None,
             Some(1),
-            GoOverrides::default()
+            GoOverrides {
+                trap_open: true,
+                ..GoOverrides::default()
+            }
         ));
         assert!(!mouseover_eligible(
             GO_TYPE_TRAP,
@@ -1509,7 +1533,10 @@ mod tests {
             0,
             None,
             Some(3),
-            GoOverrides::default()
+            GoOverrides {
+                trap_open: true,
+                ..GoOverrides::default()
+            }
         ));
         assert!(mouseover_eligible(
             0,
@@ -1695,6 +1722,33 @@ mod tests {
         )); // quest chest, quest held → usable
     }
 
+    /// The Isle of Conquest banner aura: hostile and lockless, so no gate may take it.
+    #[test]
+    fn a_hostile_trap_needs_its_own_arm_open() {
+        for open in [false, true] {
+            let overrides = GoOverrides {
+                trap_open: open,
+                ..GoOverrides::default()
+            };
+            let hostile = Some(1);
+            assert_eq!(
+                highlightable_flags(GO_TYPE_TRAP, 0, 0, hostile, overrides),
+                open
+            );
+            assert_eq!(
+                mouseover_eligible(GO_TYPE_TRAP, 0, 0, None, hostile, overrides),
+                open
+            );
+            assert_eq!(go_can_use(GO_TYPE_TRAP, 0, 0, hostile, open), open);
+        }
+        // The open arm still asks for a hostile reaction, and the shared flags still apply.
+        assert!(!go_can_use(GO_TYPE_TRAP, 0, 0, Some(3), true));
+        assert!(!go_can_use(GO_TYPE_TRAP, 0x10, 0, Some(1), true));
+        // An ordinary type reads the reaction the other way round and no trap arm.
+        assert!(go_can_use(3, 0, 0, Some(3), false));
+        assert!(!go_can_use(3, 0, 0, Some(1), true));
+    }
+
     #[test]
     fn the_meeting_stone_takes_the_shared_gate() {
         assert!(highlightable_flags(
@@ -1727,6 +1781,7 @@ mod tests {
             None,
             GoOverrides {
                 channel_owned: true,
+                ..GoOverrides::default()
             }
         ));
         assert!(!highlightable_flags(
@@ -1744,6 +1799,7 @@ mod tests {
             None,
             GoOverrides {
                 channel_owned: true,
+                ..GoOverrides::default()
             }
         ));
         assert!(!mouseover_eligible(
@@ -1762,6 +1818,7 @@ mod tests {
             None,
             GoOverrides {
                 channel_owned: true,
+                ..GoOverrides::default()
             }
         ));
         assert!(highlightable_flags(0, 0, 0, None, GoOverrides::default()));

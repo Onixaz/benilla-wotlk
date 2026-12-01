@@ -6,8 +6,7 @@ use benilla_protocol::Character;
 use bevy::prelude::*;
 
 use crate::net::{
-    CharListMessage, CharPick, CharRequest, CharacterLoginFailedMessage, EnteredWorldMessage,
-    LoggedOutMessage,
+    CharListMessage, CharPick, CharRequest, CharacterLoginFailedMessage, LoggedOutMessage,
 };
 
 /// The app's lifecycle: which screen owns the session.
@@ -29,6 +28,14 @@ pub(crate) enum ClientState {
 /// configured there too.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct InWorldGated;
+
+/// Enter World's commit (glue state 10, `0x4d9bd0`): the loading screen goes up and the app enters
+/// the world on the char-enum record, its UI loading behind the cover before the login goes out
+/// (`0x4db8f5`, then `0x4db95a` on the next pass, [`crate::ui_script::LoginOwed`]).
+#[derive(Message, Clone, Copy, Debug)]
+pub(crate) struct WorldEntryCommitted {
+    pub(crate) guid: u64,
+}
 
 /// The selected realm's PvP flag is latched before zone and quest UI reads it.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,6 +62,7 @@ fn publish_world_live(
 impl Plugin for CharSelectPlugin {
     fn build(&self, app: &mut App) {
         app.insert_state(self.start)
+            .add_message::<WorldEntryCommitted>()
             .configure_sets(Update, InWorldGated.run_if(in_state(ClientState::InWorld)))
             .init_resource::<Roster>()
             // Ahead of every world stage, so `WorldLive` and its falling edge are this frame's.
@@ -83,7 +91,7 @@ fn session_edges() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::Sc
         back_on_logout,
         back_on_login_refused,
         apply_roster_policy,
-        enter_on_connected,
+        enter_on_commit,
         back_on_disconnect,
         // Last: it mirrors the pick the frame ended with.
         persist_last_character,
@@ -208,30 +216,39 @@ pub(crate) fn send_pick(roster: &mut Roster, pick: &CharPick, guid: u64) {
 }
 
 /// Drain each [`CharListMessage`] into the roster, then answer it with the pending pick: a
-/// reconnect, or a pick that raced a dying socket, re-answers without the screen.
+/// reconnect, or a pick that raced a dying socket, re-answers without the screen. An entry whose
+/// UI is still loading, or whose login is owed, is left to send its own.
 fn apply_roster_policy(
     mut msgs: MessageReader<CharListMessage>,
     mut roster: ResMut<Roster>,
     pick: Res<CharPick>,
+    entry_load: Option<Res<crate::ui_script::PendingEntryUiLoad>>,
+    login_owed: Option<Res<crate::ui_script::LoginOwed>>,
+    mut commits: MessageReader<WorldEntryCommitted>,
 ) {
+    let entering = entry_load.is_some() || login_owed.is_some() || commits.read().next().is_some();
     for msg in msgs.read() {
         roster.chars = msg.characters.clone();
         roster.realm = msg.realm.clone();
+        if entering {
+            continue;
+        }
         if let Some(guid) = roster.pending_pick {
             send_pick(&mut roster, &pick, guid);
         }
     }
 }
 
-/// `Connected` ([`EnteredWorldMessage`]): the world owns the session.
-fn enter_on_connected(
-    mut msgs: MessageReader<EnteredWorldMessage>,
+/// Enter World's commit ([`WorldEntryCommitted`]): the world owns the session, its UI loading
+/// before the login. The game init selects the first matching `Cfg_Configs` row (`0x405540`).
+fn enter_on_commit(
+    mut msgs: MessageReader<WorldEntryCommitted>,
     mut roster: ResMut<Roster>,
     realms: Res<crate::realm_select::Realms>,
     mut next: ResMut<NextState<ClientState>>,
 ) {
-    if msgs.read().next().is_some() {
-        // Build 12340 `0x405540` selects the first matching Cfg_Configs row on world entry.
+    if let Some(commit) = msgs.read().last() {
+        roster.pending_pick = Some(commit.guid);
         roster.pvp_realm = roster
             .realm_type()
             .is_some_and(|realm_type| realms.pvp_rp(realm_type).0);
@@ -240,7 +257,7 @@ fn enter_on_connected(
 }
 
 /// The session died: back to the login screen, as `GlueParent.lua`'s `DISCONNECTED_FROM_SERVER`
-/// does. Chained after [`enter_on_connected`]: a stream dying during entry drains `Connected` and
+/// does. Chained after [`enter_on_commit`]: a stream dying during entry drains `Connected` and
 /// `Disconnected` in one frame, and the dead session must be the last word.
 fn back_on_disconnect(
     mut msgs: MessageReader<crate::net::DisconnectedMessage>,
@@ -294,8 +311,8 @@ fn debug_logout_smoke(
     state: Res<State<ClientState>>,
     player: Res<crate::player::Player>,
     commands: Res<crate::net::NetCommands>,
-    mut roster: ResMut<Roster>,
-    pick: Res<CharPick>,
+    roster: ResMut<Roster>,
+    mut commits: MessageWriter<WorldEntryCommitted>,
     streamer: Res<benilla_world::terrain_stream::TerrainStreamer>,
     time: Res<Time>,
     mut exit: MessageWriter<AppExit>,
@@ -356,7 +373,8 @@ fn debug_logout_smoke(
                         streamer.residency().1
                     );
                     info!("logout-smoke: re-entering the world as {name}");
-                    send_pick(&mut roster, &pick, guid);
+                    // The glue's Enter World: the UI loads, then the login goes.
+                    commits.write(WorldEntryCommitted { guid });
                     (*phase, *mark) = (4, now);
                 }
                 None => {
@@ -438,6 +456,7 @@ pub(crate) fn add_test_systems(app: &mut App, pick: crossbeam_channel::Sender<Ch
         .init_resource::<Roster>()
         .insert_resource(CharPick(pick.into()))
         .add_message::<CharListMessage>()
+        .add_message::<WorldEntryCommitted>()
         .add_systems(
             Update,
             (apply_roster_policy, persist_last_character).chain(),
@@ -450,8 +469,8 @@ mod tests {
 
     use super::test_character as character;
 
-    /// A socket dying mid-entry (a displacement kick) drains `Connected` and `Disconnected` in one
-    /// frame; the ordering alone makes the disconnect win.
+    /// A socket dying as the entry commits (a displacement kick) drains with Enter World's commit
+    /// in one frame; the ordering alone makes the disconnect win.
     #[test]
     fn a_session_lost_during_entry_beats_the_entry() {
         let mut app = App::new();
@@ -461,15 +480,13 @@ mod tests {
             .insert_resource(crate::realm_select::Realms::us_client())
             .init_resource::<crate::ui_script::PlayerUiHover>()
             .init_resource::<crate::ui_script::UiKeyboardCapture>()
-            .add_message::<EnteredWorldMessage>()
+            .add_message::<WorldEntryCommitted>()
             .add_message::<crate::net::DisconnectedMessage>()
-            .add_systems(Update, (enter_on_connected, back_on_disconnect).chain());
+            .add_systems(Update, (enter_on_commit, back_on_disconnect).chain());
         app.world_mut().resource_mut::<Roster>().pending_pick = Some(7);
 
-        app.world_mut().write_message(EnteredWorldMessage {
-            billing_time_rested: 0,
-            tutorial_flags: None,
-        });
+        app.world_mut()
+            .write_message(WorldEntryCommitted { guid: 7 });
         app.world_mut()
             .write_message(crate::net::DisconnectedMessage {
                 reason: "disconnected: world stream closed: failed to fill whole buffer".into(),
@@ -504,14 +521,12 @@ mod tests {
             .insert_resource(crate::realm_select::Realms::us_client())
             .init_resource::<crate::ui_script::PlayerUiHover>()
             .init_resource::<crate::ui_script::UiKeyboardCapture>()
-            .add_message::<EnteredWorldMessage>()
+            .add_message::<WorldEntryCommitted>()
             .add_message::<crate::net::DisconnectedMessage>()
-            .add_systems(Update, (enter_on_connected, back_on_disconnect).chain());
+            .add_systems(Update, (enter_on_commit, back_on_disconnect).chain());
 
-        app.world_mut().write_message(EnteredWorldMessage {
-            billing_time_rested: 0,
-            tutorial_flags: None,
-        });
+        app.world_mut()
+            .write_message(WorldEntryCommitted { guid: 7 });
         app.world_mut()
             .write_message(crate::net::DisconnectedMessage {
                 reason: "logged out".into(),
@@ -528,8 +543,7 @@ mod tests {
         );
     }
 
-    /// `Connected` is emitted with `CMSG_PLAYER_LOGIN`, and vmangos refuses before touching the
-    /// database, so the refusal lands in the same drain and must be the last word.
+    /// A refusal landing with an entry's commit in one frame is the last word.
     #[test]
     fn a_refused_login_beats_the_entry_it_revokes() {
         let mut app = App::new();
@@ -539,15 +553,13 @@ mod tests {
             .insert_resource(crate::realm_select::Realms::us_client())
             .init_resource::<crate::ui_script::PlayerUiHover>()
             .init_resource::<crate::ui_script::UiKeyboardCapture>()
-            .add_message::<EnteredWorldMessage>()
+            .add_message::<WorldEntryCommitted>()
             .add_message::<CharacterLoginFailedMessage>()
-            .add_systems(Update, (enter_on_connected, back_on_login_refused).chain());
+            .add_systems(Update, (enter_on_commit, back_on_login_refused).chain());
         app.world_mut().resource_mut::<Roster>().pending_pick = Some(7);
 
-        app.world_mut().write_message(EnteredWorldMessage {
-            billing_time_rested: 0,
-            tutorial_flags: None,
-        });
+        app.world_mut()
+            .write_message(WorldEntryCommitted { guid: 7 });
         app.world_mut()
             .write_message(CharacterLoginFailedMessage { result: 0x01 });
         app.update();
@@ -582,7 +594,7 @@ mod tests {
                 .insert_resource(CharPick(tx.into()))
                 .init_resource::<crate::cvars::Cvars>()
                 .add_message::<CharListMessage>()
-                .add_message::<EnteredWorldMessage>()
+                .add_message::<WorldEntryCommitted>()
                 .add_message::<LoggedOutMessage>()
                 .add_message::<CharacterLoginFailedMessage>()
                 .add_message::<crate::net::DisconnectedMessage>()
@@ -615,6 +627,43 @@ mod tests {
         }
     }
 
+    /// A roster that lands while the entry's UI loads, or its login is owed, is not answered with
+    /// the pick: the load sends the login itself, once (`0x4db95a`).
+    #[test]
+    fn a_roster_during_the_entry_load_is_not_answered() {
+        for (loading, owed) in [(true, false), (false, true)] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+                .insert_state(ClientState::InWorld)
+                .insert_resource(Roster::with_pending_pick(vec![character(7, "Seven")], 7))
+                .insert_resource(crate::realm_select::Realms::us_client())
+                .insert_resource(CharPick(tx.into()))
+                .init_resource::<crate::cvars::Cvars>()
+                .add_message::<CharListMessage>()
+                .add_message::<WorldEntryCommitted>()
+                .add_message::<LoggedOutMessage>()
+                .add_message::<CharacterLoginFailedMessage>()
+                .add_message::<crate::net::DisconnectedMessage>()
+                .add_systems(Update, session_edges());
+            if loading {
+                app.insert_resource(crate::ui_script::PendingEntryUiLoad);
+            }
+            if owed {
+                app.insert_resource(crate::ui_script::LoginOwed(7));
+            }
+            app.world_mut().write_message(CharListMessage {
+                characters: vec![character(7, "Seven")],
+                realm: None,
+                cause: benilla_protocol::RosterCause::Park,
+                epoch: 1,
+            });
+            app.update();
+            assert!(rx.try_recv().is_err(), "loading: {loading}, owed: {owed}");
+            assert_eq!(app.world().resource::<Roster>().pending_pick, Some(7));
+        }
+    }
+
     /// The selected realm's DBC flag is sampled on each world entry, including a realm change.
     #[test]
     fn world_entry_latches_the_selected_realm_pvp_flag() {
@@ -623,8 +672,8 @@ mod tests {
             .insert_state(ClientState::CharSelect)
             .init_resource::<Roster>()
             .insert_resource(crate::realm_select::Realms::us_client())
-            .add_message::<EnteredWorldMessage>()
-            .add_systems(Update, enter_on_connected);
+            .add_message::<WorldEntryCommitted>()
+            .add_systems(Update, enter_on_commit);
 
         for (realm_type, expected) in [(0, false), (1, true), (10, true), (77, false)] {
             app.world_mut().resource_mut::<Roster>().realm = Some(benilla_protocol::RealmInfo {
@@ -637,10 +686,8 @@ mod tests {
                 category: 1,
                 id: 1,
             });
-            app.world_mut().write_message(EnteredWorldMessage {
-                billing_time_rested: 0,
-                tutorial_flags: None,
-            });
+            app.world_mut()
+                .write_message(WorldEntryCommitted { guid: 7 });
             app.update();
             assert_eq!(app.world().resource::<Roster>().realm_is_pvp(), expected);
         }

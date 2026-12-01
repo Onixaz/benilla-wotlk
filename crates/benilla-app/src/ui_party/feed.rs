@@ -2563,19 +2563,9 @@ mod tests {
                 "PLAYER_LOGOUT:1,2,Me,group,0"
             ]
         );
-        // The next world entry, this character or another, runs the game init on `Connected`
-        // ahead of any login-burst packet.
-        crate::net::handlers::dispatch(
-            world,
-            vec![benilla_protocol::SessionEvent::Connected {
-                self_guid: ME,
-                name: "Me".into(),
-                billing_time_rested: 0,
-                expansion: 2,
-                tutorial_flags: None,
-                addon_info: None,
-            }],
-        );
+        // The next world entry, this character or another, runs the game init ahead of the UI
+        // init and the login.
+        crate::ui_script::initialize_game(world);
         let group = world.resource::<GroupState>();
         assert!(!group.in_group && group.members.is_empty() && group.party.is_empty());
         assert_eq!(
@@ -2587,8 +2577,7 @@ mod tests {
             "group loot at 2, the init's cells (`0x52d178`)"
         );
 
-        // Logging in grouped: `Connected` and `SMSG_GROUP_LIST` in the same frame keep the group
-        // across the `OnEnter(InWorld)` transition on the next frame.
+        // Logging in grouped: the login's `SMSG_GROUP_LIST`, behind `Connected`, keeps the group.
         crate::net::handlers::dispatch(
             world,
             vec![
