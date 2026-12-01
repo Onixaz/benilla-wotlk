@@ -16491,7 +16491,8 @@ fn the_ticket_events_fire_in_wire_order() {
 
 /// The world entry zeroes the ticket ids after `PLAYER_ENTERING_WORLD` (`0x5282a8` -> `0x5ac160`):
 /// after a reload `DeleteGMTicket` refuses in its call (`0x5acc69`) until the next
-/// `SMSG_GMTICKET_GETTICKET` re-arms the ticket id (`0x5ad2f9`).
+/// `SMSG_GMTICKET_GETTICKET` (arm `0x5ad2f9`) with status 6 (`0x5ad30a`) re-arms the ticket id
+/// (`0x5ad33b`-`0x5ad34c`).
 #[test]
 fn the_world_entry_zeroes_the_ticket_ids() {
     use crate::net::ClientCommand;
