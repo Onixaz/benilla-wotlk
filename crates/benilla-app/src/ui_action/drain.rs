@@ -349,7 +349,7 @@ pub(crate) fn use_action(
                 ladder.press.cursor_stop(stop);
                 return UseOutcome::Done;
             }
-            // `ClickSpell` (`0x80da80`): an active spell re-pressed cancels. The form-match toggle
+            // The spell click (`0x80da80`): an active spell re-pressed cancels. The form-match toggle
             // is `CastSpell`'s alone, not `UseAction`'s.
             let auras = targeting.self_auras.iter().next();
             let store = targeting.self_store.iter().next();

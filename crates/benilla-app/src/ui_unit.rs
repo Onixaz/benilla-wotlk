@@ -73,7 +73,7 @@ fn self_unit_flags(world: &mut World) -> Option<u32> {
         .map(|store| store.0.unit_flags())
 }
 
-/// The regen leg of the player's destroy and the UI shutdown (`0x6e50c8`/`0x528ff0`): in combat, `SetRegenEnabled(1)` (`0x524600`); `None` with no object.
+/// The regen leg of the player's destroy and the UI shutdown (`0x6e50c8`/`0x528ff0`): in combat, regen enabled again (`0x524600`); `None` with no object.
 pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
     if self_unit_flags(world)? & UNIT_FLAG_IN_COMBAT == 0 {
         return Some(());

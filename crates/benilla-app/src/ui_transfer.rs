@@ -45,7 +45,7 @@ fn load_map_difficulties(mut commands: Commands, assets: Option<Res<WorldAssets>
     }
 }
 
-/// `SMSG_TRANSFER_PENDING` clears the client controls first (`0x4014ce` -> `0x5194c0`): the cursor (`ClearCursor(1, 1)`, `0x5194c4`), its signal raised at once, then our casts (`0x5194cc`) as the handler's next step. The screen is [`crate::loading_screen`]'s, off the same latch.
+/// `SMSG_TRANSFER_PENDING` clears the client controls first (`0x4014ce` -> `0x5194c0`): the cursor cleared (`0x5194c4` -> `0x519280`), its signal raised at once, then our casts (`0x5194cc`) as the handler's next step. The screen is [`crate::loading_screen`]'s, off the same latch.
 fn on_transfer_pending(In(ev): In<SessionEvent>, world: &mut World) {
     if !matches!(ev, SessionEvent::TransferPending { .. }) {
         return;
