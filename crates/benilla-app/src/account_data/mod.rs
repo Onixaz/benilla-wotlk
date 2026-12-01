@@ -138,6 +138,10 @@ fn run_due_loads(world: &mut World, due: Vec<usize>) {
             return;
         }
         for slot in due {
+            if slot == store::CHAT {
+                crate::ui_script::with_vm_out(world, crate::ui_chat::restore_chat_looks);
+                continue;
+            }
             let bytes = world
                 .get_resource_mut::<AccountData>()
                 .and_then(|mut d| d.load(slot))
@@ -149,7 +153,6 @@ fn run_due_loads(world: &mut World, due: Vec<usize>) {
                 store::BINDINGS_ACCOUNT | store::BINDINGS_CHARACTER => {
                     crate::bindings::slot_loaded(world, script, slot, &bytes);
                 }
-                store::CHAT => crate::ui_chat::restore_chat_looks(world, script),
                 _ => {}
             });
         }

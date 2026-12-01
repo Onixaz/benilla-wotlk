@@ -211,7 +211,9 @@ impl Plugin for BindingsPlugin {
 /// `GetBindingKey` at load.
 ///
 /// Deviation: the reference loads the sets after the addons (`0x52adec`), so a load-time
-/// `GetBindingKey` answers nil there; here the slots that are ready seat before the files run.
+/// `GetBindingKey` answers nil there; here, when both slots are already ready (such as `/reload`),
+/// they seat before the files run. On a fresh login slot 3 waits for the character's times, and
+/// [`slot_loaded`] activates the live set and fires `UPDATE_BINDINGS` then.
 pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
     use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
     let defaults = crate::ui_script::default_bindings();
@@ -268,6 +270,11 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
     if let Some(mut files) = world.get_resource_mut::<BindingFiles>() {
         files.dirty = 0;
     }
+    // `0x562d60` copies the chosen set into the live set, which fires `UPDATE_BINDINGS` so action
+    // buttons repaint their hotkeys once a deferred slot lands after FrameXML loaded.
+    crate::ui_script::live::lend_world(world, script, |script| {
+        script.fire_event("UPDATE_BINDINGS", vec![]);
+    });
 }
 
 /// Drain the VM's binding requests: `SaveBindings` copies the live table into its set in the VM
@@ -1819,5 +1826,53 @@ mod tests {
             "let a = \"x\\\"y\"; // \"comment\"\nlet c = '\"'; let b = r#\"ToggleBackpack();\"#;",
         );
         assert_eq!(found, ["x\\\"y", "ToggleBackpack();"]);
+    }
+
+    /// `0x564310` -> `0x562d60`: activating the live binding set once both slots are in fires
+    /// `UPDATE_BINDINGS`, so action-bar hotkeys repaint when slot 3 lands after FrameXML loaded.
+    #[test]
+    fn deferred_binding_slots_fire_update_bindings_once_both_land() {
+        use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
+        let mut world = World::new();
+        world.insert_resource(BindingSlotsOwed(0b11));
+        let mut script = UiScript::new().unwrap();
+        script.set_default_bindings(Vec::new());
+        script
+            .run(
+                r#"
+                fired = 0
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("UPDATE_BINDINGS")
+                f:SetScript("OnEvent", function()
+                    fired = fired + 1
+                    seen_key = GetBindingKey("ACTIONBUTTON1")
+                end)
+                "#,
+            )
+            .unwrap();
+
+        slot_loaded(
+            &mut world,
+            &mut script,
+            BINDINGS_ACCOUNT,
+            b"bind Q ACTIONBUTTON1\n",
+        );
+        assert_eq!(
+            script.eval::<i64>("return fired").unwrap(),
+            0,
+            "still waiting on the character slot"
+        );
+
+        slot_loaded(&mut world, &mut script, BINDINGS_CHARACTER, b"");
+        assert_eq!(
+            script.eval::<i64>("return fired").unwrap(),
+            1,
+            "both slots in: UPDATE_BINDINGS fires"
+        );
+        assert_eq!(
+            script.eval::<String>("return seen_key").unwrap(),
+            "Q",
+            "the live set is active when UPDATE_BINDINGS runs"
+        );
     }
 }
