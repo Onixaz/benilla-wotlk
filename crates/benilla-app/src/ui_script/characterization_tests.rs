@@ -16975,3 +16975,27 @@ fn the_world_leave_drops_the_boss_slots_outside_a_reload() {
     );
 }
 
+/// The world entry fires `PLAYER_ENTERING_BATTLEGROUND` behind `PLAYER_ENTERING_WORLD` when the UI's map is a battleground or an arena (`0x5283cf`-`0x528408`, `InstanceType` 3 or 4): Warsong Gulch fires it, Eastern Kingdoms does not.
+#[test]
+fn a_battleground_entry_fires_its_event_behind_the_world_entry() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let port = |map_id| SessionEvent::Worldport {
+        map_id,
+        position: [1000.0, 1000.0, 300.0],
+        orientation: 0.0,
+        needs_ack: true,
+    };
+    let events = &["PLAYER_ENTERING_WORLD", "PLAYER_ENTERING_BATTLEGROUND"];
+    rig.packets(vec![port(489)], 3);
+    let seen = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(fired(&seen, events), events, "Warsong Gulch");
+    rig.packets(vec![port(0)], 3);
+    let seen = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(
+        fired(&seen, events),
+        ["PLAYER_ENTERING_WORLD"],
+        "Eastern Kingdoms"
+    );
+}

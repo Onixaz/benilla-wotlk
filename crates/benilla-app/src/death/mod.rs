@@ -463,6 +463,7 @@ pub(crate) fn enter_world_cascade(
     arena: crate::ui_arena::ArenaInstance,
     time: Res<Time<Real>>,
     spells: Option<Res<Spells>>,
+    instance: crate::ui_instance::InstanceLive,
 ) {
     let created = std::mem::take(&mut init.0);
     let Ok((store, auras)) = self_q.single() else {
@@ -479,6 +480,13 @@ pub(crate) fn enter_world_cascade(
     };
     update_corpse_location(store.0.player_is_ghost(), &mut cx);
     cx.death_net.release = None;
+    // The UI's map a battleground or an arena (`InstanceType` 3 or 4): `PLAYER_ENTERING_BATTLEGROUND` (`0x5283cf`-`0x528408`), queued behind the corpse step's events (`0x528362`).
+    if instance
+        .current_map_record()
+        .is_some_and(|r| matches!(r.instance_type, 3 | 4))
+    {
+        cx.ui.fire("PLAYER_ENTERING_BATTLEGROUND", Vec::new());
+    }
     let health = store.0.unit_health().unwrap_or(0);
     if health == 0 && may_release(&store.0, auras, spells.as_deref()) {
         let _ = net.0.send(ClientCommand::RepopRequest { automatic: true });
