@@ -58,6 +58,7 @@ impl Fixture {
             factions: None,
             reputations: &self.reputations,
             group: &self.group,
+            object: &|_| None,
         }
     }
 }

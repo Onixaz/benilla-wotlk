@@ -635,12 +635,40 @@ fn net_entity_of(
 }
 
 /// What the GameObject gates read beside the object's store: the template cache (GENERIC's
-/// eligibility is its `data[1]`) and the faction catalog.
+/// eligibility is its `data[1]`), the faction catalog and the trap arm's inputs.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct GoGateInputs<'w> {
+pub(crate) struct GoGateInputs<'w, 's> {
     pub(crate) templates: Res<'w, crate::go_templates::GameObjectTemplates>,
     pub(crate) factions: Option<Res<'w, super::ring::Factions>>,
     pub(crate) destructibles: Option<Res<'w, crate::entities::destructible::Destructibles>>,
+    locks: Option<Res<'w, crate::go_templates::Locks>>,
+    objects: crate::net::Objects<'w, 's>,
+    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
+}
+
+impl GoGateInputs<'_, '_> {
+    /// The per-type predicate inputs of the GameObject `guid`, whose fields are `store`.
+    fn overrides(
+        &self,
+        store: &ObjectStore,
+        guid: Option<u64>,
+        self_store: Option<&ObjectStore>,
+    ) -> crate::target::cursor_mode::GoOverrides {
+        let traps = super::trap::TrapViewer {
+            locks: self.locks.as_deref().map(|l| &l.0),
+            me: self_store.map(|s| &s.0),
+            self_guid: self.self_guid.as_deref().and_then(|g| g.0),
+            group: self.group.as_deref(),
+        };
+        let lock_id = guid
+            .and_then(|g| self.templates.get(g))
+            .map_or(0, |t| t.lock_id);
+        crate::target::cursor_mode::GoOverrides {
+            channel_owned: crate::target::cursor_mode::fishing_channel_owned(self_store, guid),
+            trap_open: traps.trap_open(&store.0, lock_id, |g| self.objects.object(g)),
+        }
+    }
 }
 
 pub(super) fn update_hovered_object(
@@ -769,9 +797,7 @@ pub(super) fn update_hovered_object(
                 store.0.gameobject_faction(),
                 self_store,
             ),
-            crate::target::cursor_mode::GoOverrides {
-                channel_owned: crate::target::cursor_mode::fishing_channel_owned(self_store, guid),
-            },
+            go_gate.overrides(store, guid, self_store),
         )
     };
 
@@ -818,11 +844,7 @@ pub(super) fn update_hovered_object(
                         self_store,
                     );
                     let go_guid = guids.get(net).ok().map(|g| g.0);
-                    let overrides = crate::target::cursor_mode::GoOverrides {
-                        channel_owned: crate::target::cursor_mode::fishing_channel_owned(
-                            self_store, go_guid,
-                        ),
-                    };
+                    let overrides = go_gate.overrides(s, go_guid, self_store);
                     u32::from(crate::target::cursor_mode::go_highlightable(
                         s, reaction, overrides,
                     ))
@@ -872,12 +894,7 @@ pub(super) fn update_hovered_object(
             store.0.gameobject_dynamic_flags(),
             tmpl.map(|t| t.mouseover_column(go_gate.destructibles.as_deref())),
             reaction,
-            crate::target::cursor_mode::GoOverrides {
-                channel_owned: crate::target::cursor_mode::fishing_channel_owned(
-                    self_store,
-                    Some(guid.0),
-                ),
-            },
+            go_gate.overrides(store, Some(guid.0), self_store),
         ) {
             if probing {
                 cache.report.say(format!(

@@ -981,6 +981,10 @@ fn emit_minimap(
         );
         blips::emit_vehicle_blips(ctx, &vehicles, &assets.vehicle_icons, &mut quads);
         if let Some(icons) = &assets.object_icons {
+            let object = |g: u64| {
+                let e = *guids.0.get(&g)?;
+                Some(&tracked.get(e).ok()?.3?.into_inner().0)
+            };
             let blip_world = blips::BlipWorld {
                 me: me.map(|(s, _)| s),
                 self_guid,
@@ -994,6 +998,7 @@ fn emit_minimap(
                 factions: factions.as_deref(),
                 reputations: &reputations,
                 group: &group,
+                object: &object,
             };
             let stamp = (residency.generation(), collider_epoch.get());
             indoor_memo.begin();
