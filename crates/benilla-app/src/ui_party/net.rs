@@ -689,6 +689,10 @@ fn list_roster(world: &mut World, mut tail: ListTail) {
             }
             let lines = std::mem::take(&mut tail.raid_lines);
             let mut ui = world.resource_mut::<UiEvents>();
+            // The rebuild's head triggers Raid Groups (`0x574f2c`): its count holds us, never 0 (`0x6d9038`).
+            if let RosterStep::Rebuilt { .. } = tail.roster {
+                crate::tutorial::queue_trigger(&mut ui, crate::tutorial::id::RAID_GROUPS);
+            }
             push_group_lines(&mut *ui, lines);
             if let RosterStep::Rebuilt { .. } = tail.roster {
                 ui.world(move |world| roster_rebuild(world, tail));

@@ -46,7 +46,6 @@ pub(super) fn control(
         MessageReader<crate::net::ClientControlMessage>,
         // A knockback on our mover: latched by `wire_in`, flown below, acked after the launch.
         MessageReader<crate::net::KnockBackMessage>,
-        crate::tutorial::InputHooks,
         // The loot window's move-start close.
         ResMut<crate::ui_loot::LootMoveStart>,
         // `SMSG_STANDSTATE_UPDATE`, applied locally and ungated, with nothing sent back.
@@ -335,7 +334,7 @@ pub(super) fn control(
             move_trace::auto_move("teleport", player.pos, player.pos);
         }
         speed_capsule.13.stop();
-        net.14 .0 = true;
+        net.13 .0 = true;
     }
 
     let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or_zero();
@@ -427,12 +426,6 @@ pub(super) fn control(
             turn_right,
             ..
         } = axes;
-        if fwd_axis != 0 || side_axis != 0 {
-            net.13.moved();
-        }
-        if mouselook {
-            net.13.mouselooked();
-        }
         // The driven unit's own speeds: the reference's input path never reads ours for another
         // mover, so a possessed creature moves and turns at its own.
         let mover_speeds = body.single().ok().and_then(|q| q.7).map(|s| s.0);
@@ -524,7 +517,7 @@ pub(super) fn control(
             &net.0,
             &mut net.3,
             &mut net.10,
-            &mut net.15,
+            &mut net.14,
             &mut speed_capsule.14,
             moving,
             turned,
@@ -678,7 +671,7 @@ pub(super) fn control(
                 crate::ui_follow::announce_end(&mut commands);
             }
             speed_capsule.13.stop();
-            net.14 .0 = true;
+            net.13 .0 = true;
         }
         let knock_launch = knockback.map(|k| {
             let (c, sn, xy) = (k.launch.cos_angle, k.launch.sin_angle, k.launch.xy_speed);
@@ -989,7 +982,7 @@ pub(super) fn control(
                 != 0
                 || jumped)
         {
-            net.14 .0 = true;
+            net.13 .0 = true;
         }
 
         // Stream the movement: a `MSG_MOVE_*` per axis transition, the jump and fall edges and a

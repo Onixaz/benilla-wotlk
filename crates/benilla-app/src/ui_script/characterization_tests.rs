@@ -14886,6 +14886,32 @@ fn a_party_becoming_a_raid_signals_the_roster_from_the_rebuild() {
     );
 }
 
+/// The raid roster's rebuild triggers Raid Groups at its head (`0x574f2c`), ahead of its own
+/// `RAID_ROSTER_UPDATE` (`0x575608`); a later rebuild finds bank A's bit set and is silent.
+#[test]
+fn a_raid_list_triggers_raid_groups_from_the_rebuild() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let mate = 0x50;
+    rig.packets(
+        vec![
+            SessionEvent::TutorialFlags(vec![0; 32]),
+            name_answer(mate, "Mate"),
+            group_list(0, &[("Mate", mate)], ME, 2),
+        ],
+        2,
+    );
+    let events = ["TUTORIAL_TRIGGER", "RAID_ROSTER_UPDATE"];
+    let raid = rig.packets(vec![group_list(1, &[("Mate", mate)], ME, 2)], 2);
+    assert_eq!(
+        pin(&raid, &events, &[]),
+        vec!["TUTORIAL_TRIGGER 46", "RAID_ROSTER_UPDATE"]
+    );
+    let again = rig.packets(vec![group_list(1, &[("Mate", mate)], ME, 2)], 2);
+    assert_eq!(pin(&again, &events, &[]), vec!["RAID_ROSTER_UPDATE"]);
+}
+
 /// `MSG_RAID_TARGET_UPDATE` (`0x5743b0`) fires `RAID_TARGET_UPDATE` from its handler with the board
 /// written (`0x57449b`), and the leave list's roster clear empties it at its step (`0x573007`): in
 /// either packet order, each event reads the board its own step left.

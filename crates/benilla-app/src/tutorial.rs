@@ -1,5 +1,5 @@
 //! The tutorial system behind the stock `TutorialFrame.xml`: two bit banks, the fire-once trigger,
-//! the flag setter, the timers, the popup sound and the trigger sites.
+//! the flag setter, the popup sound and the trigger sites.
 //!
 //! Both banks are filled from the same `SMSG_TUTORIAL_FLAGS` (`0x530920`); until it lands nothing
 //! fires. Bank A (`0xbd1ae0`) is the shown bank: the trigger (`0x530840`) tests it, plays the
@@ -14,7 +14,6 @@
 
 #[cfg(test)]
 use benilla_ui::script::UiScript;
-use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
@@ -33,7 +32,6 @@ pub(crate) mod id {
     pub(crate) const QUESTGIVERS: u32 = 0x00;
     pub(crate) const MOVEMENT: u32 = 0x01;
     pub(crate) const CAMERAS: u32 = 0x02;
-    pub(crate) const TARGETING: u32 = 0x03;
     pub(crate) const LOOTING: u32 = 0x06;
     pub(crate) const BACKPACK: u32 = 0x07;
     pub(crate) const USING_ITEMS: u32 = 0x08;
@@ -98,12 +96,17 @@ pub(crate) fn level_triggers(level: u32) -> impl Iterator<Item = u32> {
         .map(|(_, id)| id)
 }
 
-/// The Targeting popup's delay at its one site.
-pub(crate) const TARGETING_DELAY_MS: u32 = 10_000;
+/// The world entry's tutorials (`0x528010`), in its order: Welcome (`0x52837d`), Movement
+/// (`0x528384`), Cameras (`0x52838b`), then Questgivers (`0x528392`).
+pub(crate) const WORLD_ENTER_TRIGGERS: [u32; 4] =
+    [id::WELCOME, id::MOVEMENT, id::CAMERAS, id::QUESTGIVERS];
 
-/// The Movement popup's silence window, taken as 90 s after world enter with no movement input;
-/// what the stamp holds is untraced.
-const MOVEMENT_SILENCE: Duration = Duration::from_millis(90_000);
+/// The world entry's tutorials at its step, after the release point's reset (`0x528378`).
+pub(crate) fn queue_world_enter(ui: &mut UiEvents) {
+    for id in WORLD_ENTER_TRIGGERS {
+        queue_trigger(ui, id);
+    }
+}
 
 /// A bank bit, byte-wise: the client's `id >> 5` dword indexing on little-endian dwords.
 fn bank_bit(bank: &[u8], id: u32) -> Option<bool> {
@@ -128,15 +131,13 @@ enum Head {
     Flagged(bool),
 }
 
-/// The two banks, the timers and the completed list.
+/// The two banks and the completed list.
 #[derive(Resource, Default)]
 pub(crate) struct Tutorials {
     /// Bank A (`0xbd1ae0`): shown. `None` until the packet lands.
     fire_once: Option<Vec<u8>>,
     /// Bank B (`0xbd1af0`): flagged.
     acknowledged: Option<Vec<u8>>,
-    /// The delayed triggers (`TUTORIALTIMER` nodes): `(id, due)`.
-    timers: Vec<(u32, Instant)>,
     /// `showTutorials` off: a trigger flags its tutorial seen, with no popup (`0x530871`).
     muted: bool,
     /// The completed list (`0xbd19f0`), `id + 1` each in completion order, sixty at most.
@@ -158,11 +159,6 @@ impl Tutorials {
         {
             bank.iter_mut().for_each(|b| *b = 0);
         }
-    }
-
-    /// The teardown: every pending timer flushed.
-    fn world_leave(&mut self) {
-        self.timers.clear();
     }
 
     /// The trigger's head (`0x530840`): no bank A, or its bit set (or past the bank), is nothing
@@ -188,22 +184,9 @@ impl Tutorials {
         }
     }
 
-    /// A delayed trigger: bank A's bit taken now and the publish held until due.
-    fn trigger_later(&mut self, id: u32, delay_ms: u32, now: Instant) {
-        let Some(bank) = self.fire_once.as_mut() else {
-            return;
-        };
-        if bank_bit(bank, id) != Some(false) {
-            return;
-        }
-        set_bank_bit(bank, id);
-        self.timers
-            .push((id, now + Duration::from_millis(u64::from(delay_ms))));
-    }
-
     /// The flag setter (`0x530450`): bank B's bit gates (`0x530478`), both banks set, the completed
     /// list joined (`0x530492`); `true` when `CMSG_TUTORIAL_FLAG` goes out (`0x5304d3`). An absent
-    /// bank B is a no-op here, where the reference dereferences it. The id's timer is cancelled.
+    /// bank B is a no-op here, where the reference dereferences it.
     fn flag(&mut self, id: u32) -> bool {
         let Some(bank_b) = self.acknowledged.as_mut() else {
             return false;
@@ -211,7 +194,6 @@ impl Tutorials {
         if bank_bit(bank_b, id) != Some(false) {
             return false;
         }
-        self.timers.retain(|(t, _)| *t != id);
         set_bank_bit(bank_b, id);
         if let Some(bank_a) = self.fire_once.as_mut() {
             set_bank_bit(bank_a, id);
@@ -223,12 +205,9 @@ impl Tutorials {
         true
     }
 
-    /// `ClearTutorials()` (`0x530510`): every bit of both banks set and the timers flushed;
+    /// `ClearTutorials()` (`0x530510`): every bit of both banks set;
     /// `ResetTutorials()` (`0x530630`): every bit cleared and the completed list emptied.
     fn clear(&mut self, reset: bool) {
-        if !reset {
-            self.timers.clear();
-        }
         let fill = if reset { 0 } else { 0xFF };
         for bank in [&mut self.fire_once, &mut self.acknowledged]
             .into_iter()
@@ -239,20 +218,6 @@ impl Tutorials {
         if reset {
             self.completed.clear();
         }
-    }
-
-    /// The tutorial timer tick: every due node, in arm order.
-    fn due(&mut self, now: Instant) -> Vec<u32> {
-        let mut due = Vec::new();
-        self.timers.retain(|&(id, at)| {
-            if at <= now {
-                due.push(id);
-                false
-            } else {
-                true
-            }
-        });
-        due
     }
 
     /// Bank B's bit (`0x5222b0`); false before the packet lands.
@@ -452,35 +417,11 @@ impl TutorialAsks<'_, '_> {
     pub(crate) fn flag(&mut self, id: u32) {
         self.ecs.queue(move |world: &mut World| flag_now(world, id));
     }
-
-    /// A delayed trigger, held by the tutorial timers.
-    pub(crate) fn trigger_later(&mut self, id: u32, delay_ms: u32) {
-        self.ecs.queue(move |world: &mut World| {
-            if let Some(mut t) = world.get_resource_mut::<Tutorials>() {
-                t.trigger_later(id, delay_ms, Instant::now());
-            }
-        });
-    }
 }
 
-/// The tutorial timers' tick: each due node publishes as an immediate trigger does, its bank A
-/// bit taken when it was armed; with `showTutorials` off it is flagged instead (`0x530871`).
-fn tick_tutorial_timers(world: &mut World) {
-    let due = match world.get_resource_mut::<Tutorials>() {
-        Some(mut t) if !t.timers.is_empty() => t.due(Instant::now()),
-        _ => return,
-    };
-    for id in due {
-        if world.resource::<Tutorials>().muted {
-            flag_now(world, id);
-        } else {
-            publish(world, id);
-        }
-    }
-}
-
-/// The self descriptor's last-seen fields, for the edge-triggered sites: the ghost flag, the
-/// resting flag, the PvP flag, the rest state.
+/// The self descriptor's last-seen fields, for the edge-triggered sites still sampled here: the
+/// resting flag, the PvP flag, the rest state, the mover entering water. 12340 triggers each in
+/// its watcher's turn (#1612).
 #[derive(Default)]
 struct SelfWatch {
     player_flags: Option<u32>,
@@ -489,20 +430,24 @@ struct SelfWatch {
     swimming: Option<bool>,
 }
 
-const PLAYER_FLAGS_GHOST: u32 = 0x10;
 const PLAYER_FLAGS_RESTING: u32 = 0x20;
 const UNIT_FLAG_PVP_ATTACKABLE: u32 = 0x1000;
 
-/// The self descriptor's edge sites: the ghost and resting flags, the PvP flag, the rested table's one live row, and the mover entering water. Each
-/// fires on a change, never on the login descriptor; the bring-up resets the memory.
+/// A new world session's bring-up resets [`watch_self`]'s memory.
+#[derive(Resource, Default)]
+pub(crate) struct SelfWatchReset(bool);
+
+/// The self descriptor's sampled edge sites (#1612): the resting flag, the PvP flag, the rested
+/// table's one live row, and the mover entering water. Each fires on a change, never on the login
+/// descriptor; the bring-up resets the memory.
 fn watch_self(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     player: Res<Player>,
-    mut cascade: ResMut<WorldEnterCascade>,
+    mut reset: ResMut<SelfWatchReset>,
     mut watch: Local<SelfWatch>,
     mut asks: TutorialAsks,
 ) {
-    if std::mem::take(&mut cascade.reset_watch) {
+    if std::mem::take(&mut reset.0) {
         *watch = SelfWatch::default();
     }
     // The first sight of each field arms silently.
@@ -511,11 +456,7 @@ fn watch_self(
         let unit_flags = store.0.unit_flags();
         let rest_state = store.0.player_rest_state();
         if let Some(prev) = watch.player_flags {
-            let rose = |bit: u32| prev & bit == 0 && player_flags & bit != 0;
-            if rose(PLAYER_FLAGS_GHOST) {
-                asks.trigger(id::DEATH);
-            }
-            if rose(PLAYER_FLAGS_RESTING) {
+            if prev & PLAYER_FLAGS_RESTING == 0 && player_flags & PLAYER_FLAGS_RESTING != 0 {
                 asks.trigger(id::RESTING);
             }
         }
@@ -543,11 +484,11 @@ fn watch_self(
 }
 
 /// The world-enter bring-up: the banks zeroed, then the bank captured during the login handshake
-/// applied if there was one.
+/// applied if there was one, ahead of the entry's own triggers ([`queue_world_enter`]).
 fn on_world_enter(
     mut entered: MessageReader<EnteredWorldMessage>,
     mut tutorials: ResMut<Tutorials>,
-    mut cascade: ResMut<WorldEnterCascade>,
+    mut reset: ResMut<SelfWatchReset>,
     cvars: Option<Res<crate::cvars::Cvars>>,
 ) {
     for e in entered.read() {
@@ -560,95 +501,11 @@ fn on_world_enter(
         if let Some(bytes) = &e.tutorial_flags {
             tutorials.apply_flags(bytes);
         }
-        cascade.armed = true;
-        cascade.entered_at = Some(Instant::now());
-        cascade.moved = false;
-        cascade.reset_watch = true;
+        reset.0 = true;
     }
 }
 
-/// The reference enter-world cascade's two unconditional triggers, Welcome then Questgivers, once
-/// per world session when the local player exists; and the Movement popup's silence window.
-#[derive(Resource, Default)]
-pub(crate) struct WorldEnterCascade {
-    armed: bool,
-    entered_at: Option<Instant>,
-    /// A movement input happened this session (the Movement auto-acknowledge site).
-    pub(crate) moved: bool,
-    /// The descriptor watcher's memory is owed a reset (a new world session).
-    reset_watch: bool,
-}
-
-fn run_world_enter_cascade(
-    mut cascade: ResMut<WorldEnterCascade>,
-    self_q: Query<(), With<SelfPlayer>>,
-    mut asks: TutorialAsks,
-) {
-    if cascade.armed && !self_q.is_empty() {
-        cascade.armed = false;
-        asks.trigger(id::WELCOME);
-        asks.trigger(id::QUESTGIVERS);
-    }
-    if let Some(at) = cascade.entered_at {
-        if !cascade.moved && Instant::now().duration_since(at) >= MOVEMENT_SILENCE {
-            cascade.entered_at = None;
-            asks.trigger(id::MOVEMENT);
-        }
-    }
-}
-
-/// The world-input sites, bundled for the controller: a movement input flags Movement and arms
-/// the 10 s Targeting popup; a mouse-look flags Cameras.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct InputHooks<'w, 's> {
-    asks: TutorialAsks<'w, 's>,
-    /// Optional, so a controller test's partial app runs without the tutorial plugin; with no
-    /// banks the asks do nothing.
-    cascade: Option<ResMut<'w, WorldEnterCascade>>,
-}
-
-impl InputHooks<'_, '_> {
-    /// A movement input this frame (`test ecx,0x1030`, taken as the forward and side axes).
-    pub(crate) fn moved(&mut self) {
-        if let Some(c) = self.cascade.as_mut() {
-            c.moved = true;
-        }
-        self.asks.flag(id::MOVEMENT);
-        self.asks.trigger_later(id::TARGETING, TARGETING_DELAY_MS);
-    }
-
-    /// A mouse-look this frame (`[ebp+8] & 3`, the two buttons).
-    pub(crate) fn mouselooked(&mut self) {
-        self.asks.flag(id::CAMERAS);
-    }
-}
-
-/// The group turning raid (Raid Groups, taken as the raid-type edge); the vendor's open triggers
-/// Vendors itself (`0x584537`), the taxi map's Travel (`0x593792`), and the trainer list flags
-/// nothing (`0x596450`).
-#[derive(Default)]
-struct WindowWatch {
-    raid: Option<bool>,
-}
-
-fn watch_windows(
-    group: Res<crate::ui_party::GroupState>,
-    mut watch: Local<WindowWatch>,
-    mut asks: TutorialAsks,
-) {
-    let raid = group.in_group && group.group_type == crate::ui_party::GROUPTYPE_RAID;
-    if raid && watch.raid == Some(false) {
-        asks.trigger(id::RAID_GROUPS);
-    }
-    watch.raid = Some(raid);
-}
-
-fn on_world_leave(
-    mut tutorials: ResMut<Tutorials>,
-    mut cascade: ResMut<WorldEnterCascade>,
-    cvars: Option<ResMut<crate::cvars::Cvars>>,
-) {
-    tutorials.world_leave();
+fn on_world_leave(tutorials: Res<Tutorials>, cvars: Option<ResMut<crate::cvars::Cvars>>) {
     // `0x530300`: the list goes back into `flaggedTutorials`.
     if let Some(mut cvars) = cvars {
         cvars.set(
@@ -656,8 +513,6 @@ fn on_world_leave(
             &benilla_ui::script::encode_tracked(&tutorials.completed),
         );
     }
-    cascade.armed = false;
-    cascade.entered_at = None;
 }
 
 pub(crate) struct TutorialPlugin;
@@ -667,16 +522,13 @@ impl Plugin for TutorialPlugin {
         net::register(app);
         app.add_observer(on_cvar);
         app.init_resource::<Tutorials>()
-            .init_resource::<WorldEnterCascade>()
+            .init_resource::<SelfWatchReset>()
             .add_systems(
                 Update,
                 (
-                    on_world_enter.before(run_world_enter_cascade),
-                    run_world_enter_cascade,
-                    watch_windows,
+                    // The banks stand before the entry's triggers run (`0x52837d`).
+                    on_world_enter.before(crate::ui_unit::EnterWorldFeed),
                     watch_self.after(on_world_enter),
-                    // The timer tick, with the `World` lent to its events.
-                    tick_tutorial_timers.in_set(crate::ui_script::UiDrain),
                 ),
             )
             .add_systems(OnExit(ClientState::InWorld), on_world_leave);
@@ -793,30 +645,6 @@ mod tests {
         assert_eq!(seen(&w), "", "already seen");
     }
 
-    /// The delayed leg holds the id until due; a flag cancels it.
-    #[test]
-    fn a_delayed_trigger_waits_and_a_flag_cancels_it() {
-        let now = Instant::now();
-        let mut t = banked();
-        t.trigger_later(id::TARGETING, TARGETING_DELAY_MS, now);
-        assert!(
-            t.due(now + Duration::from_millis(9_999)).is_empty(),
-            "not yet"
-        );
-        assert_eq!(
-            t.due(now + Duration::from_millis(10_000)),
-            vec![id::TARGETING]
-        );
-
-        let mut t = banked();
-        t.trigger_later(id::TARGETING, TARGETING_DELAY_MS, now);
-        assert!(t.flag(id::TARGETING));
-        assert!(
-            t.due(now + Duration::from_millis(20_000)).is_empty(),
-            "the flag cancelled the timer"
-        );
-    }
-
     /// The flag setter (`0x530450`): bank B gates, both banks set, one send; a second is silent;
     /// absent bank B is a no-op.
     #[test]
@@ -834,27 +662,21 @@ mod tests {
         assert_eq!(t.head(id::CHATTING), Head::Nothing);
     }
 
-    /// Clear sets every bit and flushes the timers; Reset clears every bit and keeps them.
+    /// Clear sets every bit of both banks (`0x53053c`, `0x530565`); Reset clears them and the
+    /// completed list.
     #[test]
     fn clear_and_reset_write_both_banks() {
-        let now = Instant::now();
         let mut t = banked();
-        t.trigger_later(id::TARGETING, TARGETING_DELAY_MS, now);
+        assert!(t.flag(id::CHATTING));
         t.clear(false);
-        assert!(t.timers.is_empty(), "clear flushes the timers");
         let (a, b) = t.bits();
         assert!(a.unwrap().iter().all(|&x| x == 0xFF) && b.unwrap().iter().all(|&x| x == 0xFF));
+        assert_eq!(t.completed, vec![id::CHATTING + 1], "clear keeps the list");
         t.clear(true);
-        t.trigger_later(id::TARGETING, TARGETING_DELAY_MS, now);
-        assert_eq!(
-            t.timers.len(),
-            1,
-            "a cleared bank lets the trigger through again"
-        );
-        t.clear(true);
-        assert_eq!(t.timers.len(), 1, "reset does NOT flush the timers");
         let (a, b) = t.bits();
         assert!(a.unwrap().iter().all(|&x| x == 0) && b.unwrap().iter().all(|&x| x == 0));
+        assert!(t.completed.is_empty());
+        assert_eq!(t.head(id::CHATTING), Head::Fire, "a reset bank fires again");
     }
 
     /// World enter zeroes present banks and keeps their size; the packet fills both.
@@ -915,6 +737,28 @@ mod tests {
         );
         crate::ui_script::raises::fire_raises(&mut w);
         assert_eq!(seen(&w), "58:nil:nil");
+    }
+
+    /// The world entry triggers Welcome, Movement, Cameras, then Questgivers, each at once in its
+    /// turn (`0x52837d`-`0x528393`); no input or timer is involved.
+    #[test]
+    fn the_world_entry_triggers_its_four_tutorials_in_order() {
+        let (mut w, _rx) = world_with_vm(id::WELCOME);
+        w.init_resource::<UiEvents>();
+        queue_world_enter(&mut w.resource_mut::<UiEvents>());
+        crate::ui_script::live::fire_handler_events(&mut w);
+        let ids: Vec<String> = seen(&w)
+            .split(',')
+            .map(|e| e.split(':').next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(ids, ["42", "2", "3", "1"]);
+        queue_world_enter(&mut w.resource_mut::<UiEvents>());
+        crate::ui_script::live::fire_handler_events(&mut w);
+        assert_eq!(
+            seen(&w).split(',').count(),
+            4,
+            "a second entry: bank A holds all four"
+        );
     }
 
     /// The level-up packet's tutorials: every threshold at or below the level, in order.

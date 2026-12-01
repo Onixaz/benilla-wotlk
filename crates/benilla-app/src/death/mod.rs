@@ -428,10 +428,13 @@ pub(crate) fn refresh_active_player(health: u32, ui: &mut UiEvents) {
     }
 }
 
-/// The ghost bit's watcher (`0x6df710`): leaving it drops the release point and fires
-/// `PLAYER_UNGHOST` (`0x6df75c`); either way the corpse location updates.
+/// The ghost bit's watcher (`0x6df710`): entering it triggers the Death tutorial (`0x6df72a`);
+/// leaving it drops the release point and fires `PLAYER_UNGHOST` (`0x6df75c`); either way the
+/// corpse location updates.
 fn update_ghost_status(ghost: bool, cx: &mut DeathCx) {
-    if !ghost {
+    if ghost {
+        crate::tutorial::queue_trigger(cx.ui, crate::tutorial::id::DEATH);
+    } else {
         cx.death_net.release = None;
         cx.ui.fire("PLAYER_UNGHOST", Vec::new());
     }
@@ -451,7 +454,8 @@ pub(crate) fn update_corpse_location(ghost: bool, cx: &mut DeathCx) {
 }
 
 /// The world-enter cascade's death part, after `PLAYER_ENTERING_WORLD` (`0x528010`): the corpse
-/// location, the release point and, dead, the automatic release request (`0x6d2950` with 1);
+/// location, the release point, the entry's tutorials and, dead, the automatic release request
+/// (`0x6d2950` with 1);
 /// then our own create's init refreshes the dead or alive signal (`0x6e818b`).
 pub(crate) fn enter_world_cascade(
     mut init: ResMut<ActivePlayerInit>,
@@ -479,6 +483,8 @@ pub(crate) fn enter_world_cascade(
     };
     update_corpse_location(store.0.player_is_ghost(), &mut cx);
     cx.death_net.release = None;
+    // The entry's four tutorials (`0x52837d`-`0x528393`), ahead of the release request.
+    crate::tutorial::queue_world_enter(cx.ui);
     let health = store.0.unit_health().unwrap_or(0);
     if health == 0 && may_release(&store.0, auras, spells.as_deref()) {
         let _ = net.0.send(ClientCommand::RepopRequest { automatic: true });
@@ -1157,8 +1163,8 @@ mod tests {
 
     /// Health crossing zero is the death (`0x73f330` -> `0x729220`): the timer first, then
     /// `PLAYER_DEAD` with the cursor clear (`0x520fa2`); the release's health 1 is the life
-    /// (`0x73d5bc`); the ghost bit set asks where the corpse is and cleared fires
-    /// `PLAYER_UNGHOST` (`0x6df710`).
+    /// (`0x73d5bc`); the ghost bit set triggers the Death tutorial and asks where the corpse is,
+    /// and cleared fires `PLAYER_UNGHOST` (`0x6df710`).
     #[test]
     fn our_death_fields_fire_from_their_watchers_in_field_order() {
         let mut rig = Rig::new();
@@ -1189,7 +1195,8 @@ mod tests {
                 &ghost,
                 &[(FIELD_UNIT_HEALTH, 0, 1), (FIELD_PLAYER_FLAGS, 0, 0x10)]
             ),
-            ["PLAYER_ALIVE"]
+            ["PLAYER_ALIVE", "<world>"],
+            "the ghost bit's Death tutorial in its watcher's turn (`0x6df72a`)"
         );
         assert!(matches!(
             rig.sent().as_slice(),
@@ -1277,17 +1284,19 @@ mod tests {
             (FIELD_UNIT_HEALTH, 1),
             (FIELD_PLAYER_FLAGS, 0x10),
         ];
+        // The Death tutorial first (`0x6df72a`), then the corpse update (`0x6df764`).
         assert_eq!(
             rig.changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)]),
-            ["CORPSE_OUT_OF_RANGE"]
+            ["<world>", "CORPSE_OUT_OF_RANGE"]
         );
         assert!(!rig.death_net.in_range);
         assert_eq!(rig.sent().len(), 1);
         rig.arena = true;
         rig.death_net.in_range = true;
-        assert!(rig
-            .changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)])
-            .is_empty());
+        assert_eq!(
+            rig.changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)]),
+            ["<world>"]
+        );
         assert!(!rig.death_net.in_range, "the latch drops silently");
         assert!(rig.sent().is_empty(), "no ask inside an arena");
     }
