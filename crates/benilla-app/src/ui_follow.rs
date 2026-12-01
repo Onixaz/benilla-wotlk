@@ -67,14 +67,23 @@ pub(crate) fn announce_end(commands: &mut Commands) {
     });
 }
 
-/// The UI shutdown's cancel on the active player (`0x528f00` -> `0x528fdf`), ahead of the world
-/// leave and `PLAYER_LOGOUT`.
+/// The cancel on the active player: the UI shutdown's (`0x528f00` -> `0x528fdf`), ahead of the world leave and `PLAYER_LOGOUT`.
 pub(crate) fn cancel_at_shutdown(world: &mut World) {
     let ended = world
         .get_resource_mut::<crate::player::FollowState>()
         .is_some_and(|mut f| f.stop());
     if ended {
         crate::ui_script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
+    }
+}
+
+/// The active mover's destructor (`0x734b50`): the auto-move state goes idle with no event (`0x734c06`), so a follow armed across a worldport's teardown ends silently.
+pub(crate) fn clear_at_destroy(world: &mut World) {
+    if let Some(mut follow) = world.get_resource_mut::<crate::player::FollowState>() {
+        follow.stop();
+    }
+    if let Some(mut approach) = world.get_resource_mut::<crate::player::Approach>() {
+        approach.stop();
     }
 }
 

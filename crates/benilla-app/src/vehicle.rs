@@ -1,12 +1,16 @@
-//! Vehicles: a unit's vehicle (the reference's `CVehicle_C`, `0x757fa0`), its seats, and what
+//! Vehicles: a unit's vehicle (the reference's vehicle object, `0x757fa0`), its seats, and what
 //! the interface hears of them.
 //!
 //! A unit gains its vehicle from the create block's `UPDATEFLAG_VEHICLE` (`0x73c260`) or from
 //! `SMSG_PLAYER_VEHICLE_DATA` (`0x716db0`), which takes it away with id 0. Our own player's gain
 //! and loss fire `PLAYER_GAINS_VEHICLE_DATA` (`0x74bbd0`) and `PLAYER_LOSES_VEHICLE_DATA`
-//! (`0x74bc50`); a create-block vehicle is built before the object's post-init (`0x744a50` sets
-//! the gate bit `0x40000`), so only the packet's fires, and world entry fires it again for a
-//! player already holding one (`0x757180`).
+//! (`0x74bc50`) in that handler's turn; a create-block vehicle is built before the object's
+//! post-init (`0x744a50` sets the gate bit `0x40000`), so only the packet's fires, and the UI's
+//! world entry fires it again for a player already holding one (`0x52829e` -> `0x757180`).
+//!
+//! The verbs read the units, their seats and the tables at the call through [`VehicleLive`]; a
+//! verb's request is sent inside its call ([`run_request`]); the mover's events fire from the
+//! mover setter (`control`), a seat's from the passenger's frame update (`passenger`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,7 +30,8 @@ mod transit;
 
 pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
-pub(crate) use passenger::{Passenger, TransitionCue, SEATED};
+pub(crate) use control::{init_active_mover, mover_disabled, set_active_mover, MoverGlobal};
+pub(crate) use passenger::{party_seat_events, Passenger, TransitionCue, SEATED};
 pub(crate) use ride::{SeatPose, VehicleSeatLoop};
 
 use bevy::prelude::*;
@@ -36,15 +41,13 @@ use benilla_formats::{VehicleCatalog, VehicleRec, VehicleSeatRec};
 use benilla_protocol::messages::{opcode, ObjectType};
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::{
-    AimRec, AimUnit, PowerDisplayView, ScriptValue, UiScript, VehicleIndicatorView, VehicleRequest,
-    VehicleSeatView, VehicleUnitView, VehicleView,
+    AimRec, AimUnit, PowerDisplayView, ScriptValue, VehicleIndicatorView, VehicleRead,
+    VehicleRequest, VehicleSeatView, VehicleTree, VehicleUnitView,
 };
 
-use crate::net::{
-    ClientCommand, EnteredWorldMessage, GuidIndex, NetHandlerApp, ObjectStore, SelfGuid,
-    VehicleCommand,
-};
+use crate::net::{ClientCommand, GuidIndex, NetHandlerApp, ObjectStore, SelfGuid, VehicleCommand};
 use crate::transport::TransportRider;
+use crate::ui_script::live::UiEvents;
 
 /// The vehicle tables, and the `SoundEntries` names the seats' enter and exit sounds have;
 /// empty without client data.
@@ -116,14 +119,14 @@ impl VehicleTables {
 }
 
 /// A unit's vehicle: its `Vehicle.dbc` id and the facing its facing limits run from
-/// (`m_rawFacing`, the create block's vehicle orientation, else the unit's facing at creation).
+/// (its raw facing: the create block's vehicle orientation, else the unit's facing at creation).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Vehicle {
     pub(crate) id: u32,
     pub(crate) raw_facing: f32,
 }
 
-/// Our seat's stopped movement (`m_flags & 0x8`), set ahead of a local seat change or dismiss
+/// Our seat's stopped movement (the passenger's flag `0x8`), set ahead of a local seat change or dismiss
 /// (`0x747fa0`): the frame-time it was set, cleared by `SMSG_ON_CANCEL_EXPECTED_RIDE_VEHICLE_AURA`
 /// (`0x747900`), any state change, or 2 s after (`0x74af70`).
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
@@ -134,19 +137,6 @@ pub(crate) struct SeatStop {
 /// How long a seat's stop holds (`0x74af70`).
 pub(crate) const SEAT_STOP_SECS: f64 = 2.0;
 
-/// What the frame owes the VM.
-#[derive(Resource, Default)]
-pub(crate) struct VehicleSignals {
-    /// `(unit, gained)`: our player gained (`Some(indicator)`) or lost (`None`) its vehicle.
-    data: Vec<(u64, Option<u32>)>,
-    /// World entry's slider reset (`0x757180` → `0x74c5a0` with no vehicle): both shows, empty.
-    sliders_hidden: bool,
-    /// Passenger transitions of our player and group members, in order.
-    transitions: Vec<passenger::Transition>,
-    /// A transition touched our own vehicle chain (`VEHICLE_PASSENGERS_CHANGED`).
-    passengers_changed: bool,
-}
-
 pub(crate) struct VehiclePlugin;
 
 impl Plugin for VehiclePlugin {
@@ -154,13 +144,13 @@ impl Plugin for VehiclePlugin {
         app.init_resource::<VehicleTables>()
             .init_resource::<aim::VehicleAim>()
             .init_resource::<SeatStop>()
+            .init_resource::<MoverGlobal>()
             .init_resource::<shot::TrajectoryCasts>()
             .init_resource::<shot::LocalTrajectoryGos>()
             .init_resource::<targeting::TrajectoryTargeting>()
-            .init_resource::<VehicleSignals>()
-            .add_message::<EnteredWorldMessage>()
             // After the object handlers, whose commands spawn the unit this reads.
             .net_handler(SessionEventKind::ObjectCreate, on_object_create)
+            .net_handler(SessionEventKind::Connected, on_login)
             .net_handler(SessionEventKind::PlayerVehicleData, on_player_vehicle_data)
             .net_handler(
                 SessionEventKind::CancelExpectedRideVehicleAura,
@@ -170,29 +160,14 @@ impl Plugin for VehiclePlugin {
             .add_systems(
                 Update,
                 (
-                    on_world_enter.after(benilla_world::schedule::WorldStage::Net),
+                    // The passengers' frame update (`0x74b0b0`), after the frame's packets.
                     (passenger::track_passengers, passenger::advance_transits)
                         .chain()
-                        .after(benilla_world::schedule::WorldStage::Net)
-                        .after(on_world_enter),
-                    feed_vehicle_view
-                        .in_set(crate::ui_unit::UnitFeed)
-                        .after(passenger::advance_transits),
-                    // After the `vehicle` token's guid and snapshot, which the events' handlers
-                    // read: the stock mana bar paints a unit it cannot read as disconnected.
-                    feed_vehicle_signals
-                        .in_set(crate::ui_unit::UnitFeed)
-                        .after(feed_vehicle_view)
-                        .after(crate::ui_unit::ChainUnitFeed)
-                        .after(crate::ui_unit::EnterWorldFeed)
-                        .after(on_world_enter)
-                        .after(passenger::advance_transits),
-                    send_vehicle_requests
-                        .in_set(crate::ui_unit::UnitFeed)
-                        .after(feed_vehicle_signals),
+                        .after(benilla_world::schedule::WorldStage::Net),
+                    // Where the mover's pitch turns each frame (`0x5fab70`), after the seats.
                     drive_vehicle_aim
                         .in_set(crate::ui_unit::UnitFeed)
-                        .after(send_vehicle_requests),
+                        .after(passenger::advance_transits),
                     // After the aim's power is read, and the frame's move, pose and casts.
                     shot::send_trajectory_casts
                         .after(drive_vehicle_aim)
@@ -207,11 +182,6 @@ impl Plugin for VehiclePlugin {
                         .after(passenger::advance_transits)
                         .in_set(benilla_world::schedule::WorldStage::Input)
                         .before(crate::player::ViewSubjectPublish),
-                    // After the passenger events, as the mover's claim follows the seat.
-                    control::on_mover_change
-                        .in_set(crate::ui_unit::UnitFeed)
-                        .after(feed_vehicle_signals)
-                        .before(send_vehicle_requests),
                     // With the entity visuals, after the rigs are built and any mount re-seat.
                     (
                         transit::ride_transits,
@@ -316,8 +286,27 @@ fn on_object_create(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut command
     }
 }
 
+/// A login starts the unit system with no mover (`0x742b1e`).
+fn on_login(In(ev): In<SessionEvent>, mut commands: Commands) {
+    if let SessionEvent::Connected { .. } = ev {
+        commands.queue(control::clear_mover);
+    }
+}
+
+/// `PLAYER_GAINS_VEHICLE_DATA` for our player with the vehicle's indicator (`0x74bbd0`).
+fn gains(ui: &mut UiEvents, guid: u64, indicator: u32) {
+    ui.write(move |s| {
+        s.fire_unit_event(
+            guid,
+            "PLAYER_GAINS_VEHICLE_DATA",
+            vec![ScriptValue::Int(i64::from(indicator))],
+        )
+    });
+}
+
 /// `SMSG_PLAYER_VEHICLE_DATA` (`0x716db0`) on a held unit: a vehicle id gives it a vehicle, or
-/// re-points the one it has (`0x7580f0`, no event); 0 takes it away (`0x74c7b0`).
+/// re-points the one it has (`0x7580f0`, no event); 0 takes it away (`0x74c7b0`). Our player's
+/// gain and loss fire in the handler's turn, once its write applies.
 #[allow(clippy::too_many_arguments)] // a Bevy system's full input set
 fn on_player_vehicle_data(
     In(ev): In<SessionEvent>,
@@ -325,7 +314,7 @@ fn on_player_vehicle_data(
     units: Query<(&ObjectStore, &Transform, Option<&Vehicle>)>,
     self_guid: Res<SelfGuid>,
     tables: Res<VehicleTables>,
-    mut signals: ResMut<VehicleSignals>,
+    mut ui: ResMut<UiEvents>,
     mut commands: Commands,
 ) {
     let SessionEvent::PlayerVehicleData { guid, vehicle_id } = ev else {
@@ -341,30 +330,32 @@ fn on_player_vehicle_data(
         return;
     }
     let ours = self_guid.0 == Some(guid);
-    match (vehicle_id, held) {
-        (0, None) => {}
+    // The write, then our player's event once it applies: `Some(indicator)` a gain, `None` a loss.
+    let signal = match (vehicle_id, held) {
+        (0, None) => None,
         (0, Some(_)) => {
             commands.entity(e).remove::<Vehicle>();
-            if ours {
-                signals.data.push((guid, None));
-            }
+            ours.then_some(None)
         }
         (id, Some(v)) => {
             commands.entity(e).insert(Vehicle { id, ..*v });
+            None
         }
         (id, None) => {
             let raw_facing = tf.rotation.to_euler(EulerRot::YXZ).0;
             commands.entity(e).insert(Vehicle { id, raw_facing });
-            if ours {
-                let indicator = tables.vehicle(id).map_or(0, |v| v.ui_indicator_id);
-                signals.data.push((guid, Some(indicator)));
-            }
+            ours.then(|| Some(tables.vehicle(id).map_or(0, |v| v.ui_indicator_id)))
         }
+    };
+    match signal {
+        Some(Some(indicator)) => gains(&mut ui, guid, indicator),
+        Some(None) => {
+            ui.write(move |s| s.fire_unit_event(guid, "PLAYER_LOSES_VEHICLE_DATA", vec![]))
+        }
+        None => {}
     }
 }
 
-/// World entry (`0x528010` → `0x757180`): the sliders hide, then a player already holding a
-/// vehicle gains it again.
 /// `SMSG_ON_CANCEL_EXPECTED_RIDE_VEHICLE_AURA` (`0x800510`): our seat's stop ends (`0x747900`).
 fn on_cancel_expected_ride(In(ev): In<SessionEvent>, mut stop: ResMut<SeatStop>) {
     if let SessionEvent::CancelExpectedRideVehicleAura = ev {
@@ -372,24 +363,27 @@ fn on_cancel_expected_ride(In(ev): In<SessionEvent>, mut stop: ResMut<SeatStop>)
     }
 }
 
-fn on_world_enter(
-    mut entered: MessageReader<EnteredWorldMessage>,
-    self_guid: Res<SelfGuid>,
-    index: Res<GuidIndex>,
-    vehicles: Query<&Vehicle>,
-    tables: Res<VehicleTables>,
-    mut signals: ResMut<VehicleSignals>,
-) {
-    if entered.read().count() == 0 {
-        return;
+/// The UI's world entry's vehicle step (`0x52829e` -> `0x757180`): the sliders' bare reset
+/// (`0x74c5a0` with no unit), then a player already holding a vehicle with a record gains it
+/// again (`0x74bbd0`).
+pub(crate) fn enter_world(world: &mut World) {
+    control::update_sliders(world, None);
+    let held = (|| {
+        let me = world.get_resource::<SelfGuid>()?.0?;
+        let e = *world.get_resource::<GuidIndex>()?.0.get(&me)?;
+        let v = world.get::<Vehicle>(e)?;
+        let rec = world.get_resource::<VehicleTables>()?.vehicle(v.id)?;
+        Some((me, rec.ui_indicator_id))
+    })();
+    if let Some((me, indicator)) = held {
+        crate::ui_script::safe_world::lend(world, |s| {
+            s.fire_unit_event(
+                me,
+                "PLAYER_GAINS_VEHICLE_DATA",
+                vec![ScriptValue::Int(i64::from(indicator))],
+            )
+        });
     }
-    signals.sliders_hidden = true;
-    let Some(me) = self_guid.0 else { return };
-    let Some(v) = index.0.get(&me).and_then(|&e| vehicles.get(e).ok()) else {
-        return;
-    };
-    let indicator = tables.vehicle(v.id).map_or(0, |r| r.ui_indicator_id);
-    signals.data.push((me, Some(indicator)));
 }
 
 /// The seat facts the verbs read.
@@ -401,7 +395,8 @@ fn seat_view(s: &VehicleSeatRec) -> VehicleSeatView {
     }
 }
 
-/// The units the vehicle walks read: every vehicle and every rider.
+/// The units the vehicle walks read: every vehicle, every rider and every passenger, an exiting one
+/// whose transport has already cleared among them.
 type VehicleUnits<'w, 's> = Query<
     'w,
     's,
@@ -412,203 +407,299 @@ type VehicleUnits<'w, 's> = Query<
         Option<&'static Passenger>,
         Option<&'static Vehicle>,
     ),
-    Or<(With<Vehicle>, With<TransportRider>)>,
+    Or<(With<Vehicle>, With<TransportRider>, With<Passenger>)>,
 >;
 
-/// Push each unit's vehicle facts (`0x613600`): a held passenger's seat on its vehicle and its
-/// state, controlling when the vehicle is its own `UNIT_FIELD_CHARM`; an unheld group member's
-/// seat by the party record's seat id; the seat trees, the mover and the player's seat flags.
-#[allow(clippy::too_many_arguments)] // a Bevy system's full input set
-fn feed_vehicle_view(
-    mut script: crate::ui_script::InTurn,
-    units: VehicleUnits,
-    mover: Query<&crate::net::Guid, With<crate::net::ActiveMover>>,
-    index: Res<GuidIndex>,
-    self_guid: Res<SelfGuid>,
-    group: Option<Res<crate::ui_party::GroupState>>,
-    names: Option<Res<crate::names::NameCache>>,
-    tables: Res<VehicleTables>,
-    aim: (Res<aim::VehicleAim>, Query<&crate::net::RemoteMotion>),
-    spells: Option<Res<crate::ui_action::Spells>>,
-    mut pushed: Local<crate::ui_script::VmMemo<Option<VehicleView>>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let (aim, remote) = aim;
-    let me = self_guid.0.unwrap_or(0);
-    let mut view = VehicleView {
-        mover: mover.single().map_or(0, |g| g.0),
-        ..Default::default()
-    };
-    let vehicle_of = |guid: u64| {
-        index
-            .0
-            .get(&guid)
-            .and_then(|&e| units.get(e).ok())
-            .and_then(|(.., v)| v)
-    };
-    let mut facts = HashMap::new();
-    for (guid, store, rider, p, v) in &units {
-        let guid = guid.0;
-        if let Some(p) = p {
-            let seat = vehicle_of(p.vehicle).and_then(|v| tables.seat(v.id, usize::from(p.seat)));
-            view.units.insert(
-                guid,
-                VehicleUnitView {
-                    state: p.state,
-                    seat: seat.map(seat_view),
-                    controlling: p.state == SEATED && store.0.unit_charm() == Some(p.vehicle),
-                    ..Default::default()
-                },
-            );
-            if guid == me {
-                view.player_vehicle = Some(p.vehicle);
-                // `0x5fb560`: seated, with the vehicle or ourselves the mover.
-                if p.state == SEATED
-                    && view.mover != 0
-                    && (p.vehicle == view.mover || me == view.mover)
-                {
-                    view.input_seat_flags = seat.map(|s| s.flags);
-                }
-            }
-        }
-        // `UnitPowerType`'s vehicle arm: only a record with flag `0x100000` (`0x60f1b8`).
-        if let Some(rec) = v
-            .and_then(|v| tables.vehicle(v.id))
-            .filter(|r| r.flags & 0x0010_0000 != 0)
-        {
-            view.units.entry(guid).or_default().power_displays = rec.power_display_ids;
-        }
-        facts.insert(
-            guid,
-            seats::UnitFacts {
-                transport: rider.map_or(0, |r| r.transport_guid),
-                seat: rider.map_or(-1, |r| r.seat),
-                passenger: p.is_some(),
-                vehicle: v.map(|v| v.id).filter(|&id| tables.vehicle(id).is_some()),
-                is_player: matches!(store.0.object_type(), Some(ObjectType::Player)),
-                name: names
-                    .as_deref()
-                    .and_then(|n| n.peek_unit(guid, Some(store)))
-                    .map(str::to_string),
-            },
-        );
+/// The vehicle state the verbs read at the call (`0x613600`, `0x74c650`, `0x757550`, `0x5fb560`,
+/// `0x5f9d20`), and the launch power `VehicleAimSetNormPower` writes in its call (`0x5f9f37`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct VehicleLive<'w, 's> {
+    units: VehicleUnits<'w, 's>,
+    /// Every held object, the mover's held test.
+    stores: Query<'w, 's, (), With<ObjectStore>>,
+    /// A driven vehicle's reported pitch, the aim unit's when the mover sits in its control seat.
+    remote: Query<'w, 's, &'static crate::net::RemoteMotion>,
+    index: Option<Res<'w, GuidIndex>>,
+    self_guid: Option<Res<'w, SelfGuid>>,
+    mover: Option<Res<'w, MoverGlobal>>,
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    names: Option<Res<'w, crate::names::NameCache>>,
+    tables: Option<Res<'w, VehicleTables>>,
+    aim: Option<ResMut<'w, aim::VehicleAim>>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+}
+
+impl VehicleLive<'_, '_> {
+    /// The held unit `guid` among the vehicles and riders.
+    #[allow(clippy::type_complexity)] // the query's own item
+    fn held(
+        &self,
+        guid: u64,
+    ) -> Option<(
+        &ObjectStore,
+        Option<&TransportRider>,
+        Option<&Passenger>,
+        Option<&Vehicle>,
+    )> {
+        let &e = self.index.as_ref()?.0.get(&guid)?;
+        let (_, store, rider, p, v) = self.units.get(e).ok()?;
+        Some((store, rider, p, v))
     }
-    (view.roots, view.trees) = seats::build(&facts, &tables, view.mover);
-    // The aim verbs' units: the mover at our aim, and `0x5f9d20`'s, the vehicle the mover sits
-    // in a control seat of, at its reported pitch.
-    let aim_unit = |guid: u64, pitch: f32| {
-        let rec = vehicle_of(guid)
-            .and_then(|v| tables.vehicle(v.id))
+
+    fn vehicle_of(&self, guid: u64) -> Option<&Vehicle> {
+        self.held(guid)?.3
+    }
+
+    fn me(&self) -> u64 {
+        self.self_guid.as_ref().and_then(|g| g.0).unwrap_or(0)
+    }
+
+    /// What the seat walk reads of every vehicle and rider.
+    fn facts(&self, tables: &VehicleTables) -> HashMap<u64, seats::UnitFacts> {
+        self.units
+            .iter()
+            .map(|(guid, store, rider, p, v)| {
+                let facts = seats::UnitFacts {
+                    transport: rider.map_or(0, |r| r.transport_guid),
+                    seat: rider.map_or(-1, |r| r.seat),
+                    passenger: p.is_some(),
+                    vehicle: v.map(|v| v.id).filter(|&id| tables.vehicle(id).is_some()),
+                    is_player: matches!(store.0.object_type(), Some(ObjectType::Player)),
+                    name: self
+                        .names
+                        .as_deref()
+                        .and_then(|n| n.peek_unit(guid.0, Some(store)))
+                        .map(str::to_string),
+                };
+                (guid.0, facts)
+            })
+            .collect()
+    }
+
+    /// The aim verbs' unit for `guid` at `pitch`, with its vehicle record's aim columns.
+    fn aim_unit(&self, guid: u64, pitch: f32) -> AimUnit {
+        let rec = self
+            .vehicle_of(guid)
+            .and_then(|v| self.tables.as_ref()?.vehicle(v.id))
             .map(|r| AimRec {
                 flags: r.flags,
                 pitch_min: r.pitch_min,
                 pitch_max: r.pitch_max,
             });
         AimUnit { guid, pitch, rec }
-    };
-    if view.mover != 0 {
-        view.mover_aim = Some(aim_unit(view.mover, aim.pitch));
-        let mover_passenger = index
-            .0
-            .get(&view.mover)
-            .and_then(|&e| units.get(e).ok())
-            .and_then(|(_, _, _, p, _)| p.copied())
-            .filter(|p| p.state == SEATED);
-        let control_vehicle = mover_passenger.filter(|p| {
-            vehicle_of(p.vehicle)
-                .and_then(|v| tables.seat(v.id, usize::from(p.seat)))
-                .is_some_and(|s| s.flags & 0x800 != 0)
-        });
-        view.aim = Some(match control_vehicle {
-            Some(p) => {
-                let pitch = index
-                    .0
-                    .get(&p.vehicle)
-                    .and_then(|&e| remote.get(e).ok())
-                    .map_or(0.0, |r| r.pitch);
-                aim_unit(p.vehicle, pitch)
+    }
+
+    fn pitch(&self) -> f32 {
+        self.aim.as_ref().map_or(0.0, |a| a.pitch)
+    }
+
+    /// `VehicleAimSetNormPower`'s write.
+    pub(crate) fn set_power(&mut self, power: f32) -> bool {
+        match self.aim.as_mut() {
+            Some(aim) => {
+                aim.power = power;
+                true
             }
-            None => aim_unit(view.mover, aim.pitch),
-        });
-    }
-    for (&guid, stats) in group.iter().flat_map(|g| g.stats.iter()) {
-        if index.0.contains_key(&guid) {
-            continue;
+            None => false,
         }
-        let seat = stats
-            .vehicle_seat
-            .filter(|&id| id > 0)
-            .and_then(|id| tables.catalog.seats.get(&id));
-        if let Some(seat) = seat {
-            view.units.insert(
-                guid,
-                VehicleUnitView {
-                    seat: Some(seat_view(seat)),
-                    ..Default::default()
-                },
-            );
-        }
-    }
-    let last = pushed.get(&script);
-    if last.is_none() {
-        script.set_vehicle_indicators(tables.indicators.clone());
-        if let Some(spells) = &spells {
-            let rows = spells.power_displays.iter().map(|row| {
-                (
-                    row.id,
-                    PowerDisplayView {
-                        actual_type: row.actual_type,
-                        tag: row.tag.clone(),
-                        rgb: row.rgb,
-                    },
-                )
-            });
-            script.set_power_displays(Arc::new(rows.collect()));
-        }
-    }
-    if last.as_ref() != Some(&view) {
-        script.set_vehicles(view.clone());
-        *last = Some(view);
     }
 }
 
-/// Send the vehicle verbs' requests. With the player's transport the mover, a request is the
-/// controlled vehicle's own, sent with the mover's pose after stopping our seat (`0x747fa0`): a
-/// seat switch or step (`0x74ca90`, `0x74c8b0`, `0x74c9a0`), or the dismiss, which the seat must
-/// allow (`0x5d46f0`, flag `0x2000000`). Otherwise the plain request.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system's full input set
-fn send_vehicle_requests(
-    mut script: crate::ui_script::InTurn,
+impl VehicleRead for VehicleLive<'_, '_> {
+    fn unit(&self, guid: u64) -> Option<VehicleUnitView> {
+        let tables = self.tables.as_deref()?;
+        let Some((store, rider, p, v)) = self.held(guid) else {
+            // An unheld group member by the party record's seat id.
+            let held = self.index.as_ref().is_some_and(|i| i.0.contains_key(&guid));
+            let seat = self
+                .group
+                .as_ref()
+                .filter(|_| !held)?
+                .stats
+                .get(&guid)?
+                .vehicle_seat
+                .filter(|&id| id > 0)
+                .and_then(|id| tables.catalog.seats.get(&id))?;
+            return Some(VehicleUnitView {
+                seat: Some(seat_view(seat)),
+                ..Default::default()
+            });
+        };
+        // `0x613600`: the seat of the unit's vehicle transport by its seat byte, on a transport
+        // holding a vehicle; the passenger state apart (`0x6134a0`), which an exit keeps after
+        // its transport clears.
+        let seat = rider
+            .filter(|r| passenger::is_vehicle_transport(r.transport_guid) && r.seat >= 0)
+            .and_then(|r| {
+                let v = self.vehicle_of(r.transport_guid)?;
+                tables.seat(v.id, usize::try_from(r.seat).ok()?)
+            });
+        let mut view = (p.is_some() || seat.is_some()).then(|| VehicleUnitView {
+            state: p.map_or(0, |p| p.state),
+            seat: seat.map(seat_view),
+            controlling: p
+                .is_some_and(|p| p.state == SEATED && store.0.unit_charm() == Some(p.vehicle)),
+            ..Default::default()
+        });
+        // `UnitPowerType`'s vehicle arm: only a record with flag `0x100000` (`0x60f1b8`).
+        if let Some(rec) = v
+            .and_then(|v| tables.vehicle(v.id))
+            .filter(|r| r.flags & 0x0010_0000 != 0)
+        {
+            view.get_or_insert_with(Default::default).power_displays = rec.power_display_ids;
+        }
+        view
+    }
+
+    fn root(&self, guid: u64) -> Option<u64> {
+        let facts = self.facts(self.tables.as_deref()?);
+        seats::root_vehicle(&facts, guid, 0)
+    }
+
+    fn tree(&self, root: u64) -> Option<VehicleTree> {
+        let tables = self.tables.as_deref()?;
+        seats::tree(&self.facts(tables), tables, root, self.mover())
+    }
+
+    /// The mover global's guid while the object manager holds it, as every verb resolves it
+    /// first (`0x5fb681`, `0x5fb560`).
+    fn mover(&self) -> u64 {
+        let guid = self.mover.as_ref().map_or(0, |m| m.0);
+        let held = self
+            .index
+            .as_ref()
+            .and_then(|i| i.0.get(&guid))
+            .is_some_and(|&e| self.stores.contains(e));
+        if held {
+            guid
+        } else {
+            0
+        }
+    }
+
+    fn player_vehicle(&self) -> Option<u64> {
+        Some(self.held(self.me())?.2?.vehicle)
+    }
+
+    fn input_seat_flags(&self) -> Option<u32> {
+        let (me, mover) = (self.me(), self.mover());
+        let p = self.held(me)?.2.copied()?;
+        if p.state != SEATED || mover == 0 || (p.vehicle != mover && me != mover) {
+            return None;
+        }
+        let v = self.vehicle_of(p.vehicle)?;
+        Some(self.tables.as_ref()?.seat(v.id, usize::from(p.seat))?.flags)
+    }
+
+    fn aim(&self) -> Option<AimUnit> {
+        let mover = self.mover();
+        if mover == 0 {
+            return None;
+        }
+        // `0x5f9d20`: the vehicle the mover sits seated in a control seat of, at its reported
+        // pitch, else the mover at our aim.
+        let tables = self.tables.as_deref()?;
+        let control = self
+            .held(mover)
+            .and_then(|(_, _, p, _)| p.copied())
+            .filter(|p| p.state == SEATED)
+            .filter(|p| {
+                self.vehicle_of(p.vehicle)
+                    .and_then(|v| tables.seat(v.id, usize::from(p.seat)))
+                    .is_some_and(|s| s.flags & 0x800 != 0)
+            });
+        Some(match control {
+            Some(p) => {
+                let pitch = self
+                    .index
+                    .as_ref()
+                    .and_then(|i| i.0.get(&p.vehicle))
+                    .and_then(|&e| self.remote.get(e).ok())
+                    .map_or(0.0, |r| r.pitch);
+                self.aim_unit(p.vehicle, pitch)
+            }
+            None => self.aim_unit(mover, self.pitch()),
+        })
+    }
+
+    fn mover_aim(&self) -> Option<AimUnit> {
+        let mover = self.mover();
+        (mover != 0).then(|| self.aim_unit(mover, self.pitch()))
+    }
+
+    fn aim_power(&self) -> f32 {
+        self.aim.as_ref().map_or(0.0, |a| a.power)
+    }
+
+    fn indicator(&self, id: u32) -> Option<VehicleIndicatorView> {
+        self.tables.as_ref()?.indicators.get(&id).cloned()
+    }
+
+    fn power_display(&self, id: u32) -> Option<PowerDisplayView> {
+        let row = self.spells.as_ref()?.power_displays.get(id)?;
+        Some(PowerDisplayView {
+            actual_type: row.actual_type,
+            tag: row.tag.clone(),
+            rgb: row.rgb,
+        })
+    }
+}
+
+/// One vehicle verb's request inside its call: its send, its pitch or its key; a pitch's angle
+/// update raised in turn (`0x5fb3f3`).
+pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
+    let Ok(angles) = world.run_system_cached_with(request_step, request) else {
+        return;
+    };
+    if !angles.is_empty() {
+        let mut ui = world.get_resource_or_init::<UiEvents>();
+        for angle in angles {
+            ui.fire("VEHICLE_ANGLE_UPDATE", control::angle_args(angle));
+        }
+    }
+}
+
+/// A request's send. With the player's transport the mover, a request is the controlled
+/// vehicle's own, sent with the mover's pose after stopping our seat (`0x747fa0`): a seat switch
+/// or step (`0x74ca90`, `0x74c8b0`, `0x74c9a0`), or the dismiss, which the seat must allow
+/// (`0x5d46f0`, flag `0x2000000`). Otherwise the plain request.
+#[allow(clippy::type_complexity)] // the mover's facts, one query
+fn request_step(
+    In(request): In<VehicleRequest>,
     net: Option<Res<crate::net::NetCommands>>,
     me: Query<Option<&Passenger>, With<crate::net::SelfPlayer>>,
-    mover: Query<
+    mut units: Query<
         (
-            &crate::net::Guid,
+            &Transform,
             Option<&Vehicle>,
             Option<&aim::MoveFlags2>,
+            Option<&mut crate::net::RemoteMotion>,
         ),
-        With<crate::net::ActiveMover>,
+        With<ObjectStore>,
     >,
+    (index, global): (Res<GuidIndex>, Option<Res<MoverGlobal>>),
     player: Option<Res<crate::player::Player>>,
     tables: Res<VehicleTables>,
     time: Res<Time<Real>>,
     mut stop: ResMut<SeatStop>,
     mut aim: ResMut<aim::VehicleAim>,
-) {
-    let (Some(mut script), Some(net)) = (script.turn(), net) else {
-        return;
+) -> aim::Angles {
+    let mut angles = Vec::new();
+    let Some(net) = net else {
+        return angles;
     };
-    let requests = script.take_vehicle_requests();
-    if requests.is_empty() {
-        return;
-    }
     let net = net.into_inner();
-    let (mover, mover_vehicle, flags2) = mover.single().map_or((0, None, 0), |(g, v, f)| {
-        (g.0, v.copied(), f.map_or(0, |f| f.0))
+    // The mover global's unit as the verbs resolve it (`[0xca1238]`), held or none.
+    let mover_entity = global
+        .map(|g| g.0)
+        .filter(|&g| g != 0)
+        .and_then(|g| Some((g, *index.0.get(&g)?)))
+        .filter(|&(_, e)| units.contains(e));
+    let (mover, mover_vehicle, flags2) = mover_entity.map_or((0, None, 0), |(g, e)| {
+        let (_, v, f, _) = units.get(e).expect("held");
+        (g, v.copied(), f.map_or(0, |f| f.0))
     });
-    let mover_rec = mover_vehicle.and_then(|v| tables.vehicle(v.id)).cloned();
+    let mover_rec = mover_vehicle.and_then(|v| tables.vehicle(v.id));
     let pose = player.as_deref().map(|p| aim::MoverPose {
         guid: mover,
         flags: p.move_flags(),
@@ -632,69 +723,87 @@ fn send_vehicle_requests(
             seat,
         })
     };
-    for r in requests {
-        let cmd = match r {
-            VehicleRequest::Eject(guid) => Some(VehicleCommand::ByGuid {
-                opcode: opcode::CMSG_EJECT_PASSENGER,
-                guid,
-            }),
-            VehicleRequest::SwitchSeat { vehicle, seat } if controlled => {
-                controlled_cmd(Some((vehicle, seat)))
-            }
-            VehicleRequest::SwitchSeat { vehicle, seat } => {
-                Some(VehicleCommand::SwitchSeat { vehicle, seat })
-            }
-            // A zero guid with seat `0xff` or 1 steps back or on (`0x71f0c0`).
-            VehicleRequest::PrevSeat if controlled => controlled_cmd(Some((0, 0xff))),
-            VehicleRequest::NextSeat if controlled => controlled_cmd(Some((0, 1))),
-            VehicleRequest::PrevSeat => Some(VehicleCommand::Empty(
-                opcode::CMSG_REQUEST_VEHICLE_PREV_SEAT,
-            )),
-            VehicleRequest::NextSeat => Some(VehicleCommand::Empty(
-                opcode::CMSG_REQUEST_VEHICLE_NEXT_SEAT,
-            )),
-            VehicleRequest::Exit if controlled => {
-                let our_seat =
-                    seated.and_then(|p| tables.seat(mover_vehicle?.id, usize::from(p.seat)));
-                if our_seat.is_some_and(|s| s.flags & 0x200_0000 != 0) {
-                    controlled_cmd(None)
-                } else {
-                    None
-                }
-            }
-            VehicleRequest::Exit => Some(VehicleCommand::Empty(opcode::CMSG_REQUEST_VEHICLE_EXIT)),
-            // The aim moves only the mover we drive.
-            VehicleRequest::Pitch { unit, pitch } => {
-                if let Some(pose) = pose.as_ref().filter(|_| unit == mover && mover != 0) {
-                    let rec = mover_rec.as_ref();
-                    aim::set_pitch(&mut aim, pose, rec, pitch, net, Some(&mut script));
-                }
-                None
-            }
-            // `0x5fb4b0`: the held aim, else the mover's pitch, plus the step.
-            VehicleRequest::AimChange(delta) => {
-                if let Some(pose) = pose.as_ref().filter(|_| mover != 0) {
-                    let from = aim.held.unwrap_or(aim.pitch);
-                    let rec = mover_rec.as_ref();
-                    aim::set_pitch(&mut aim, pose, rec, from + delta, net, Some(&mut script));
-                }
-                None
-            }
-            VehicleRequest::PitchKey { up, held } => {
-                aim.keys[usize::from(!up)] = held;
-                None
-            }
-        };
-        if let Some(cmd) = cmd {
-            let _ = net.0.send(ClientCommand::Vehicle(cmd));
+    let cmd = match request {
+        VehicleRequest::Eject(guid) => Some(VehicleCommand::ByGuid {
+            opcode: opcode::CMSG_EJECT_PASSENGER,
+            guid,
+        }),
+        VehicleRequest::SwitchSeat { vehicle, seat } if controlled => {
+            controlled_cmd(Some((vehicle, seat)))
         }
+        VehicleRequest::SwitchSeat { vehicle, seat } => {
+            Some(VehicleCommand::SwitchSeat { vehicle, seat })
+        }
+        // A zero guid with seat `0xff` or 1 steps back or on (`0x71f0c0`).
+        VehicleRequest::PrevSeat if controlled => controlled_cmd(Some((0, 0xff))),
+        VehicleRequest::NextSeat if controlled => controlled_cmd(Some((0, 1))),
+        VehicleRequest::PrevSeat => Some(VehicleCommand::Empty(
+            opcode::CMSG_REQUEST_VEHICLE_PREV_SEAT,
+        )),
+        VehicleRequest::NextSeat => Some(VehicleCommand::Empty(
+            opcode::CMSG_REQUEST_VEHICLE_NEXT_SEAT,
+        )),
+        VehicleRequest::Exit if controlled => {
+            let our_seat = seated.and_then(|p| tables.seat(mover_vehicle?.id, usize::from(p.seat)));
+            if our_seat.is_some_and(|s| s.flags & 0x200_0000 != 0) {
+                controlled_cmd(None)
+            } else {
+                None
+            }
+        }
+        VehicleRequest::Exit => Some(VehicleCommand::Empty(opcode::CMSG_REQUEST_VEHICLE_EXIT)),
+        // The mover's pitch, at our aim; or the aim unit's own, the vehicle the mover sits in a
+        // control seat of, which `VehicleAimRequestNormAngle` asks (`0x5fb8c0`).
+        VehicleRequest::Pitch { unit, pitch } => {
+            if let Some(pose) = pose.as_ref().filter(|_| unit == mover && mover != 0) {
+                aim::set_pitch(&mut aim, pose, mover_rec, pitch, net, &mut angles);
+            } else if let Some(e) = index.0.get(&unit).copied().filter(|_| mover != 0) {
+                if let Ok((tf, v, f, motion)) = units.get_mut(e) {
+                    let rec = v.and_then(|v| tables.vehicle(v.id));
+                    let unit_pose = aim::MoverPose {
+                        guid: unit,
+                        flags: motion.as_deref().map_or(0, |m| m.flags),
+                        flags2: f.map_or(0, |f| f.0),
+                        pos: benilla_assets::coords::bevy_to_wow(tf.translation),
+                        orientation: tf
+                            .rotation
+                            .to_euler(EulerRot::YXZ)
+                            .0
+                            .rem_euclid(std::f32::consts::TAU),
+                    };
+                    let set =
+                        aim::set_unit_pitch(&unit_pose, rec, mover_rec, pitch, net, &mut angles);
+                    if let (Some(set), Some(mut motion)) = (set, motion) {
+                        motion.pitch = set;
+                    }
+                }
+            }
+            None
+        }
+        // `0x5fb4b0`: the held aim, else the mover's pitch, plus the step.
+        VehicleRequest::AimChange(delta) => {
+            if let Some(pose) = pose.as_ref().filter(|_| mover != 0) {
+                let from = aim.held.unwrap_or(aim.pitch);
+                aim::set_pitch(&mut aim, pose, mover_rec, from + delta, net, &mut angles);
+            }
+            None
+        }
+        VehicleRequest::PitchKey { up, held } => {
+            aim.keys[usize::from(!up)] = held;
+            None
+        }
+    };
+    if let Some(cmd) = cmd {
+        let _ = net.0.send(ClientCommand::Vehicle(cmd));
     }
+    angles
 }
 
-/// Turn the mover's pitch under its keys or toward its target, at its pitch rate.
+/// Turn the mover's pitch under its keys or toward its target, at its pitch rate; each angle the
+/// turn reports raises once the step's writes apply (`0x5fab70`).
 #[allow(clippy::type_complexity)] // the mover's facts, one query
 fn drive_vehicle_aim(
-    mut script: crate::ui_script::InTurn,
+    mut commands: Commands,
     net: Option<Res<crate::net::NetCommands>>,
     mover: Query<
         (
@@ -725,15 +834,6 @@ fn drive_vehicle_aim(
         r.vehicle_fixed_facing = false;
         std::mem::take(&mut r.aim_pitch_delta)
     });
-    if let Some(power) = script
-        .turn()
-        .as_deref()
-        .map(UiScript::vehicle_aim_norm_power)
-    {
-        if aim.power != power {
-            aim.power = power;
-        }
-    }
     let (Some(net), Some(player)) = (net, player) else {
         return;
     };
@@ -748,6 +848,7 @@ fn drive_vehicle_aim(
         orientation: player.facing().rem_euclid(std::f32::consts::TAU),
     };
     let rec = vehicle.and_then(|v| tables.vehicle(v.id));
+    let mut angles = Vec::new();
     if let Some(rig) = rig.as_deref_mut() {
         let in_motion = seat.is_some_and(|p| matches!(p.state, 2 | 5));
         rig.vehicle_fixed_facing = in_motion || rec.is_some_and(facing::fixed_render_facing);
@@ -775,18 +876,10 @@ fn drive_vehicle_aim(
             camera_pitch: player.mouse_aim_pitch(),
             delta,
         };
-        aim::mouse_aim(
-            &mut aim,
-            &pose,
-            rec,
-            &mouse,
-            &net,
-            script.turn().as_deref_mut(),
-        );
+        aim::mouse_aim(&mut aim, &pose, rec, &mouse, &net, &mut angles);
     }
     if aim.target.is_some() || aim.keys != [false, false] || aim.turning != 0 {
         let rate = speeds.map_or(std::f32::consts::PI, |s| s.0.pitch_rate);
-        let mut script = script;
         aim::drive(
             &mut aim,
             &pose,
@@ -794,68 +887,20 @@ fn drive_vehicle_aim(
             rate,
             time.delta_secs(),
             &net,
-            script.turn().as_deref_mut(),
+            &mut angles,
         );
     }
     if let (Some(_), Some(rig)) = (rec, rig.as_deref_mut()) {
         rig.vehicle_pitch = Some(aim.pitch);
     }
-}
-
-/// Fire what the frame owes, each once per token naming the unit (`0x60bb70`).
-fn feed_vehicle_signals(mut script: crate::ui_script::InTurn, mut signals: ResMut<VehicleSignals>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    if std::mem::take(&mut signals.sliders_hidden) {
-        script.fire_event("VEHICLE_ANGLE_SHOW", vec![]);
-        script.fire_event("VEHICLE_POWER_SHOW", vec![]);
-    }
-    // `0x749650` fires a transition's events bit by bit (`0x748810` for the two enters).
-    for t in std::mem::take(&mut signals.transitions) {
-        let bits = passenger::event_bits(t.from, t.to);
-        let enter = |name: &str, script: &mut UiScript| {
-            script.fire_unit_event(
-                t.unit,
-                name,
-                vec![
-                    ScriptValue::Bool(t.vehicle_ui),
-                    ScriptValue::Str(t.skin.to_string()),
-                    ScriptValue::Str(t.sound.clone()),
-                    ScriptValue::Bool(t.control_seat),
-                    ScriptValue::Int(i64::from(t.indicator)),
-                ],
+    for angle in angles {
+        commands.queue(move |world: &mut World| {
+            crate::ui_script::safe_world::raise(
+                world,
+                "VEHICLE_ANGLE_UPDATE",
+                control::angle_args(angle),
             )
-        };
-        if bits & 1 != 0 {
-            enter("UNIT_ENTERING_VEHICLE", &mut script);
-        }
-        if bits & 2 != 0 {
-            enter("UNIT_ENTERED_VEHICLE", &mut script);
-        }
-        if bits & 4 != 0 {
-            script.fire_unit_event(t.unit, "UNIT_EXITING_VEHICLE", vec![]);
-        }
-        if bits & 8 != 0 {
-            script.fire_unit_event(
-                t.unit,
-                "UNIT_EXITED_VEHICLE",
-                vec![ScriptValue::Str(t.sound.clone())],
-            );
-        }
-    }
-    if std::mem::take(&mut signals.passengers_changed) {
-        script.fire_event("VEHICLE_PASSENGERS_CHANGED", vec![]);
-    }
-    for (guid, gained) in std::mem::take(&mut signals.data) {
-        match gained {
-            Some(indicator) => script.fire_unit_event(
-                guid,
-                "PLAYER_GAINS_VEHICLE_DATA",
-                vec![ScriptValue::Int(i64::from(indicator))],
-            ),
-            None => script.fire_unit_event(guid, "PLAYER_LOSES_VEHICLE_DATA", vec![]),
-        }
+        });
     }
 }
 
@@ -966,9 +1011,34 @@ mod tests {
             catalog: Arc::new(cat),
             ..Default::default()
         });
-        w.init_resource::<VehicleSignals>();
+        w.init_resource::<UiEvents>();
         w.init_resource::<aim::VehicleAim>();
+        w.init_resource::<SeatStop>();
+        w.init_resource::<MoverGlobal>();
+        // A VM whose listener logs every event with its arguments; `"player"` names us.
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        script.set_unit_guids(&benilla_ui::script::UnitGuids {
+            player: ME,
+            ..Default::default()
+        });
+        script
+            .run(
+                "LOG = {} local f = CreateFrame('Frame') f:RegisterAllEvents() \
+                 f:SetScript('OnEvent', function(_, e, ...) \
+                   local t = { e } for i = 1, select('#', ...) do t[#t + 1] = tostring((select(i, ...))) end \
+                   LOG[#LOG + 1] = table.concat(t, ' ') end)",
+            )
+            .unwrap();
+        w.insert_non_send_resource(script);
         (w, me, cart)
+    }
+
+    /// The events the VM heard since the last look, the handlers' queue fired first.
+    fn heard(w: &mut World) -> Vec<String> {
+        crate::ui_script::live::fire_handler_events(w);
+        w.non_send_resource::<benilla_ui::script::UiScript>()
+            .eval::<Vec<String>>("local t = LOG LOG = {} return t")
+            .unwrap()
     }
 
     fn data(w: &mut World, guid: u64, vehicle_id: u32) {
@@ -980,7 +1050,7 @@ mod tests {
     }
 
     /// Our player gains a vehicle with its indicator, a second id re-points it with no event, and
-    /// 0 takes it away; another unit's vehicle fires nothing.
+    /// 0 takes it away, each in the handler's turn; another unit's vehicle fires nothing.
     #[test]
     fn the_packet_gives_and_takes_a_vehicle() {
         let (mut w, me, cart) = world();
@@ -991,52 +1061,97 @@ mod tests {
             (v.raw_facing - 0.75).abs() < 1.0e-6,
             "the unit's facing: {v:?}"
         );
-        assert_eq!(w.resource::<VehicleSignals>().data, [(ME, Some(5))]);
+        assert_eq!(heard(&mut w), ["PLAYER_GAINS_VEHICLE_DATA player 5"]);
 
         data(&mut w, ME, 37);
         assert_eq!(w.entity(me).get::<Vehicle>().unwrap().id, 37);
-        assert_eq!(
-            w.resource::<VehicleSignals>().data.len(),
-            1,
-            "a re-point fires nothing"
-        );
+        assert!(heard(&mut w).is_empty(), "a re-point fires nothing");
 
         data(&mut w, ME, 0);
         assert!(w.entity(me).get::<Vehicle>().is_none());
-        assert_eq!(w.resource::<VehicleSignals>().data[1], (ME, None));
+        assert_eq!(heard(&mut w), ["PLAYER_LOSES_VEHICLE_DATA player"]);
 
         data(&mut w, CART, 36);
         assert!(w.entity(cart).get::<Vehicle>().is_some());
-        assert_eq!(
-            w.resource::<VehicleSignals>().data.len(),
-            2,
-            "not our player"
-        );
+        assert!(heard(&mut w).is_empty(), "not our player");
     }
 
-    /// World entry hides the sliders and re-fires a held vehicle's gain.
+    /// The world entry's step hides the sliders bare and re-fires a held vehicle's gain.
     #[test]
-    fn world_entry_refires_the_gain() {
+    fn world_entry_hides_the_sliders_and_refires_the_gain() {
         let (mut w, me, _) = world();
         w.entity_mut(me).insert(Vehicle {
             id: 36,
             raw_facing: 0.0,
         });
-        w.init_resource::<Messages<EnteredWorldMessage>>();
-        w.write_message(EnteredWorldMessage {
-            billing_time_rested: 0,
-            tutorial_flags: None,
-        });
-        w.run_system_once(on_world_enter).unwrap();
-        let s = w.resource::<VehicleSignals>();
-        assert!(s.sliders_hidden);
-        assert_eq!(s.data, [(ME, Some(5))]);
+        enter_world(&mut w);
+        assert_eq!(
+            heard(&mut w),
+            [
+                "VEHICLE_ANGLE_SHOW",
+                "VEHICLE_POWER_SHOW",
+                "PLAYER_GAINS_VEHICLE_DATA player 5"
+            ]
+        );
+        w.entity_mut(me).remove::<Vehicle>();
+        enter_world(&mut w);
+        assert_eq!(heard(&mut w), ["VEHICLE_ANGLE_SHOW", "VEHICLE_POWER_SHOW"]);
+    }
+
+    /// The setter runs its tail only on a new guid; the init runs it whatever the global held. A
+    /// held mover with an aiming record fires `VEHICLE_UPDATE`, its shows and its angle; none, the
+    /// bare shows alone.
+    #[test]
+    fn the_mover_setter_fires_its_tail_on_a_new_mover() {
+        let (mut w, _, cart) = world();
+        let mut cat = (*w.resource::<VehicleTables>().catalog).clone();
+        cat.vehicles.get_mut(&36).unwrap().flags = 0x400 | 0x40;
+        cat.vehicles.get_mut(&36).unwrap().pitch_max = 1.0;
+        w.resource_mut::<VehicleTables>().catalog = Arc::new(cat);
+        // A creature we possess, which may move.
+        w.entity_mut(cart).insert((
+            Vehicle {
+                id: 36,
+                raw_facing: 0.0,
+            },
+            ObjectStore(
+                ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                    (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x100_0000),
+                ])
+                .into_created(ObjectType::Unit),
+            ),
+        ));
+        w.resource_mut::<aim::VehicleAim>().power = 0.5;
+        set_active_mover(&mut w, CART);
+        assert_eq!(
+            heard(&mut w),
+            [
+                "VEHICLE_UPDATE",
+                "VEHICLE_ANGLE_SHOW 1",
+                "VEHICLE_POWER_SHOW",
+                "VEHICLE_ANGLE_UPDATE 0 0"
+            ]
+        );
+        assert_eq!(
+            w.resource::<aim::VehicleAim>().power,
+            0.5,
+            "the launch power is no mover's"
+        );
+        set_active_mover(&mut w, CART);
+        assert!(heard(&mut w).is_empty(), "the same guid");
+        set_active_mover(&mut w, 0);
+        assert_eq!(heard(&mut w), ["VEHICLE_ANGLE_SHOW", "VEHICLE_POWER_SHOW"]);
+        init_active_mover(&mut w, ME);
+        init_active_mover(&mut w, ME);
+        assert_eq!(heard(&mut w).len(), 6, "the init runs the tail each time");
     }
 
     /// A held passenger reads its seat on the vehicle and controls the vehicle it charms; an
     /// unheld group member reads the party record's seat id.
     #[test]
-    fn the_view_carries_seats_to_the_verbs() {
+    fn the_live_view_reads_seats_at_the_call() {
+        use bevy::ecs::system::SystemState;
         let (mut w, me, cart) = world();
         let mut cat = (*w.resource::<VehicleTables>().catalog).clone();
         cat.vehicles.get_mut(&36).unwrap().seat_ids[0] = 7;
@@ -1056,7 +1171,7 @@ mod tests {
             id: 36,
             raw_facing: 0.0,
         });
-        // `UNIT_FIELD_CHARM` (6-7) on the cart.
+        // `UNIT_FIELD_CHARM` (6-7) on us.
         let charm = ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
             (benilla_protocol::field::FIELD_UNIT_CHARM, CART as u32),
@@ -1092,38 +1207,36 @@ mod tests {
             },
         );
         w.insert_resource(group);
-        let mut script = UiScript::new().unwrap();
-        script.set_unit(
-            "player",
-            Some(benilla_ui::script::UnitState {
-                exists: true,
-                has_object: true,
-                guid: ME,
-                ..Default::default()
-            }),
-        );
-        script.set_unit(
-            "party1",
-            Some(benilla_ui::script::UnitState {
-                exists: true,
-                guid: FAR,
-                ..Default::default()
-            }),
-        );
-        w.insert_non_send_resource(script);
-        w.run_system_once(feed_vehicle_view).unwrap();
-        let script = w.non_send_resource::<UiScript>();
-        let eval = |code: &str| {
-            script
-                .eval::<String>(&format!("return tostring({code})"))
-                .unwrap()
-        };
-        assert_eq!(eval("UnitControllingVehicle('player')"), "true");
-        assert_eq!(eval("UnitVehicleSkin('player')"), "Mechanical");
-        assert_eq!(eval("UnitInVehicleControlSeat('party1')"), "true");
-        assert_eq!(eval("UnitVehicleSkin('party1')"), "Natural");
-        // The cart is our root, its one slot ours; with no mover the seat flags stay unread.
-        assert_eq!(eval("UnitVehicleSeatCount('player')"), "1");
-        assert_eq!(eval("CanSwitchVehicleSeat()"), "false");
+        let mut state: SystemState<VehicleLive> = SystemState::new(&mut w);
+        {
+            let live = state.get_mut(&mut w);
+            let mine = live.unit(ME).expect("seated");
+            assert!(mine.controlling);
+            assert_eq!(mine.seat.map(|s| s.skin), Some(1));
+            let far = live.unit(FAR).expect("the party record's seat");
+            assert_eq!((far.state, far.seat.map(|s| s.skin)), (0, Some(0)));
+            // The cart is our root, its one slot ours; with no mover the seat flags stay unread.
+            assert_eq!(live.root(ME), Some(CART));
+            assert_eq!(live.tree(CART).map(|t| t.count), Some(1));
+            assert_eq!(live.input_seat_flags(), None);
+            assert_eq!(live.player_vehicle(), Some(CART));
+        }
+        // The cart our mover: our seat's flags answer, and the aim unit is the cart.
+        w.resource_mut::<MoverGlobal>().0 = CART;
+        let live = state.get_mut(&mut w);
+        assert_eq!(live.input_seat_flags(), Some(0x2000_0800));
+        assert_eq!(live.aim().map(|a| a.guid), Some(CART));
+        // An exit under way: the transport has cleared, so no seat answers (`0x613600`), but the
+        // passenger state still uses the vehicle (`0x6134a0`).
+        w.entity_mut(me)
+            .remove::<TransportRider>()
+            .insert(Passenger {
+                vehicle: CART,
+                seat: 0,
+                state: 5,
+            });
+        let live = state.get_mut(&mut w);
+        let exiting = live.unit(ME).expect("still a passenger");
+        assert_eq!((exiting.state, exiting.seat), (5, None));
     }
 }

@@ -55,7 +55,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ForcedReactions, on_reputations)
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),
-            clear_forced_reactions,
+            (clear_forced_reactions, forget_loaded_map),
         )
         .net_handler(K::BindPoint, on_player_store)
         .net_handler(K::Proficiency, on_player_store)
@@ -203,15 +203,24 @@ fn on_connected(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
     }
 }
 
-fn on_logged_out(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
-    if let SessionEvent::LoggedOut = ev {
-        logged_out(
-            &mut b.commands,
-            &mut b.index,
-            &mut b.self_guid,
-            &mut e.logged_out,
-        );
+/// `SMSG_LOGOUT_COMPLETE` (`0x6b21b0` -> `0x406510`): the game's destroy runs its head with every object still held, then the bridge drops our player.
+fn on_logged_out(In(ev): In<SessionEvent>, world: &mut World) {
+    if !matches!(ev, SessionEvent::LoggedOut) {
+        return;
     }
+    crate::ui_script::destroy_game_head(world);
+    if let Err(e) = world.run_system_cached(logged_out_edge) {
+        error!("net: the logout's teardown did not run: {e}");
+    }
+}
+
+fn logged_out_edge(mut e: Edges, mut b: Bridge) {
+    logged_out(
+        &mut b.commands,
+        &mut b.index,
+        &mut b.self_guid,
+        &mut e.logged_out,
+    );
 }
 
 /// The bridge's half of the session end; each window's own listener runs after it.
@@ -224,7 +233,26 @@ fn on_kick_reason(In(ev): In<SessionEvent>, mut kick: ResMut<super::KickReason>)
     }
 }
 
-fn on_disconnected(
+/// The connection's end (`0x4daa8e` -> `0x406510`): a character's end runs the game's destroy head with every object still held, then the bridge tears the world down.
+fn on_disconnected(In(ev): In<SessionEvent>, world: &mut World) {
+    let SessionEvent::Disconnected { end, .. } = &ev else {
+        return;
+    };
+    if character_ends(*end) {
+        crate::ui_script::destroy_game_head(world);
+    }
+    if let Err(e) = world.run_system_cached_with(disconnected_edge, ev) {
+        error!("net: the disconnect's teardown did not run: {e}");
+    }
+}
+
+/// Whether a session end ends the character: a logout, a refused login, or a lost link nothing reconnects.
+fn character_ends(end: benilla_protocol::SessionEnd) -> bool {
+    end == benilla_protocol::SessionEnd::LoggedOut
+        || DisconnectedMessage::new(String::new(), end).session_over
+}
+
+fn disconnected_edge(
     In(ev): In<SessionEvent>,
     mut e: Edges,
     mut b: Bridge,
@@ -319,7 +347,79 @@ fn on_control_flag(
     ));
 }
 
-fn on_worldport(
+/// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`), only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).
+fn on_worldport(In(ev): In<SessionEvent>, world: &mut World) {
+    let SessionEvent::Worldport {
+        map_id, needs_ack, ..
+    } = ev
+    else {
+        return;
+    };
+    if world
+        .get_resource::<benilla_assets::MapCatalogRes>()
+        .is_some_and(|c| c.0.directory(map_id).is_none())
+    {
+        warn!("net: worldport to map {map_id}, which has no Map.dbc row: not loaded");
+        return;
+    }
+    if needs_ack {
+        world.get_resource_or_init::<NewWorldLoad>().0 = Some(ev);
+    } else if world
+        .get_resource::<LoadedMap>()
+        .is_some_and(|m| m.0 == Some(map_id))
+    {
+        debug!("net: login verify names map {map_id}, the one loaded: nothing to do");
+    } else {
+        load_new_world(world, ev);
+    }
+}
+
+/// The map the object manager was built for (`0x403bf9` -> `0x4d77d2`), `None` with no game. benilla's first load is the login verify's, which stands in for the game's own build at the character's login (`0x4055dd`).
+#[derive(Resource, Default)]
+pub(crate) struct LoadedMap(pub(crate) Option<u32>);
+
+/// The game's teardown drops the object manager (`0x406601`).
+fn forget_loaded_map(mut commands: Commands) {
+    commands.remove_resource::<LoadedMap>();
+}
+
+/// The load `SMSG_NEW_WORLD` armed and the net poll has not yet run; the last one armed wins, as the map global its parse writes does (`0xb2f048`, `0x403d17`), the directory's beside it (`0xb2f040`, `0x403dc5`).
+#[derive(Resource, Default)]
+pub(crate) struct NewWorldLoad(Option<SessionEvent>);
+
+/// Run the armed load, after the poll's batch.
+pub(crate) fn run_new_world_load(world: &mut World) {
+    if let Some(ev) = world
+        .get_resource_mut::<NewWorldLoad>()
+        .and_then(|mut l| l.0.take())
+    {
+        load_new_world(world, ev);
+    }
+}
+
+/// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the targeting stop (`0x403b9d`), the barber shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player leaves the UI's world, ahead of the despawns, its rebuild for the new map (`0x403bf9`), the close of every roll (`0x403c03`), then the LFG slot check (`0x403c08`); only the ack waits on the port (`0x403c9c`).
+fn load_new_world(world: &mut World, ev: SessionEvent) {
+    crate::spell::targeting::stop_targeting_in_world(world);
+    crate::ui_barber::world_left(world);
+    // The close's `BARBER_SHOP_CLOSE` at its step, ahead of the destroy's regen (`0x403ba2` before `0x403ba7`).
+    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_unit::destroy_active_player(world);
+    if let SessionEvent::Worldport { map_id, .. } = ev {
+        // The rebuild (`0x403bf9` -> `0x4d7750`): the UI's map latched and written, then the object manager's (`0x4d77d2`).
+        crate::ui_instance::load_map(world, map_id);
+        world.get_resource_or_init::<LoadedMap>().0 = Some(map_id);
+    }
+    crate::ui_script::live::fire_handler_events(world);
+    if let Err(e) = world.run_system_cached_with(unload_world, ev) {
+        error!("net: the worldport's load did not run: {e}");
+    }
+    crate::ui_loot_roll::close_all_rolls(world);
+    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_lfg::check_clear_lfg_slot(world);
+}
+
+/// The teardown's object side: every streamed object purged, the destination handed on.
+fn unload_world(
     In(ev): In<SessionEvent>,
     mut e: Edges,
     mut b: Bridge,
@@ -339,15 +439,6 @@ fn on_worldport(
         ) {
             b.commands.queue(|world: &mut World| {
                 crate::ui_script::live::queue_unit_signal(world, 0, "PARTY_MEMBER_DISABLE");
-            });
-        }
-        // A new map's load closes the barber shop (`0x403ba2`), then its object manager teardown
-        // leaves the UI's world (`0x403ba7` -> `0x6e5090` -> `0x528c30`), ahead of the despawns.
-        if needs_ack {
-            b.commands.queue(|world: &mut World| {
-                crate::ui_barber::world_left(world);
-                crate::ui_script::live::fire_handler_events(world);
-                crate::ui_battlefield::leave_world(world);
             });
         }
         worldport(
@@ -568,7 +659,7 @@ fn logged_out(
     logged_out: &mut MessageWriter<LoggedOutMessage>,
 ) {
     // A logout ends the character's session, so the avatar goes too, unlike a reconnectable
-    // disconnect; clearing `SelfGuid` first makes the following teardown total.
+    // disconnect; the game destroy's head has run, so `SelfGuid` and the avatar go now.
     info!("net: logged out — back to character select");
     if let Some(guid) = self_guid.0.take() {
         if let Some(e) = index.0.remove(&guid) {
@@ -599,14 +690,13 @@ fn disconnected(
         kick_reason,
         ..DisconnectedMessage::new(reason.clone(), end)
     };
-    let over = msg.session_over;
     disconnects.write(msg);
     warn!("net: {reason} — tearing down the streamed world");
     // An unfinished far teleport dies with the socket.
     pending_transfer.0 = None;
     status.connected = false;
     // A logout or a refused login ends the character, the link kept: nothing reconnects it.
-    let character_over = over || end == benilla_protocol::SessionEnd::LoggedOut;
+    let character_over = character_ends(end);
     // The RTT ring is not cleared here: the read thread wipes it as it re-enters its cycle loop.
     // Every streamed entity despawns at once, not faded, so none races the reconnect's creates.
     // The self avatar stays as the local puppet for the reconnect to refresh, unless the
@@ -1018,6 +1108,53 @@ mod teardown_tests {
         assert_eq!(guid, Some(7));
         assert!(reason.is_some());
         assert!(avatar);
+    }
+}
+
+#[cfg(test)]
+mod worldport_gate_tests {
+    use super::*;
+
+    fn port(map_id: u32, needs_ack: bool) -> SessionEvent {
+        SessionEvent::Worldport {
+            map_id,
+            position: [0.0; 3],
+            orientation: 0.0,
+            needs_ack,
+        }
+    }
+
+    /// Both handlers drop a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`), and a port arms its load even for the object manager's own map (`0x403dcb`): only the verify gates on the map (`0x403e37`, pinned in the barber characterization). Skips without data.
+    #[test]
+    fn a_port_loads_only_a_known_map() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let mut world = World::new();
+        world.insert_resource(benilla_assets::MapCatalogRes(maps));
+        let armed = |world: &World| {
+            world
+                .get_resource::<NewWorldLoad>()
+                .is_some_and(|l| l.0.is_some())
+        };
+
+        world
+            .run_system_cached_with(on_worldport, port(9999, true))
+            .unwrap();
+        assert!(!armed(&world), "an unknown map arms no load");
+        world
+            .run_system_cached_with(on_worldport, port(9999, false))
+            .unwrap();
+        assert!(world.get_resource::<LoadedMap>().is_none(), "nor loads one");
+
+        world.insert_resource(LoadedMap(Some(1)));
+        world
+            .run_system_cached_with(on_worldport, port(1, true))
+            .unwrap();
+        assert!(
+            armed(&world),
+            "a port to the map we are on still arms its load"
+        );
     }
 }
 

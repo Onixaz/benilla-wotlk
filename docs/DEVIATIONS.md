@@ -394,3 +394,41 @@ means and records the difference here.
   answers 9.
 - **benilla:** clamps the CVar's int at the entry as `SetZoom` clamps a level, unsigned against 5,
   so 9 and -1 both land on 5.
+
+### `CanShowResetInstances`: the last instance's terms read the current map
+
+- **12340:** The predicate (`0x5194e0`) loads the current map's record (`[0xbd088c]`, `0x519514`)
+  and returns nil while it is a dungeon or raid that resets (`0x519528`-`0x519540`). Its later
+  terms are meant for the last instance left (`[0xbd0888]`): it checks that map has a row
+  (`0x519548`-`0x519565`), then reads the type and reset time off the current map's record again
+  (`0x519567`, `0x51957e`), which the first term has just ruled out, so the row never shows; with
+  no current map row the read at `0x519567` goes through a null record.
+- **benilla:** reads the last instance's record for those terms, so the SELF menu offers the reset
+  after leaving a resettable instance, inside the 25 hours (`0x51959e`).
+
+### Instance lines: a reason or flag with no text
+
+- **12340:** `SMSG_INSTANCE_RESET_FAILED` (`0x50cda0`) prints a text for reasons 0-2 only; any other
+  reason skips the print (`0x50ce2b`) and adds the uninitialized stack buffer as a system line
+  (`0x50cea7`). `SMSG_INSTANCE_SAVE_CREATED` (`0x52bb10`) does the same for a flag past 1
+  (`0x52bb61` -> `0x52bb8b`).
+- **benilla:** adds no line for them.
+
+### Mirror timers: a timer type with no bar
+
+- **12340:** `SMSG_START_MIRROR_TIMER` past type 2 fires `MIRROR_TIMER_START` with the token
+  `"UNKNOWN"` (`0x519c06` over `0x513e00`) and keeps no record (`0x519c2b`); the stock
+  `MirrorTimer_Show` then indexes `MirrorTimerColors` with it and errors on the nil colour before
+  its `Show()`, so no bar shows either way. The pause and stop arms fire the same way.
+- **benilla:** drops the edge, firing nothing.
+
+### Targeting cursor: a stop whose caster is gone
+
+- **12340:** The targeting stop (`0x809a60`) cancels the cursor's cast (`0x806200`), which looks
+  the caster up (`0x80633b`) and, finding none, skips the cast's end (`0x806345` -> `0x80636e`).
+  The stop clears the cursor's word only through that end (`0x7fee7c`-`0x7fee85`), so `[0xd3f4e4]`
+  stays set: a pet cursor whose pet has gone stays up, and every later stop finds it again and skips
+  again. It has two exits: a pick's send, finding the caster gone, clears the word
+  (`0x80ad1f`-`0x80ad27`), and a new press re-arms it (`0x80d7f1`).
+- **benilla:** clears the word at the stop all the same, firing no `UNIT_SPELLCAST_FAILED_QUIET`
+  and no selection update; the repeat stop still runs (`0x806375`).

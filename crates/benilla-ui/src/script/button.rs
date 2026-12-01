@@ -99,16 +99,14 @@ fn adopt_label(model: &mut Model, owner: FrameHandle, rh: RegionHandle) {
         super::region::justify_anchor_point(normal_font_justify(model, bs).0)
     };
     super::region::anchor_unanchored_at(model, rh, point);
-    apply_normal_font(model, owner);
+    update_text_state(model, owner);
 }
 
-/// Link the label to the normal font object (the text-state update, `0x96f4a0` →
-/// `SetFontObject 0x485160`), so its `GetFont` answers what it paints; the stock `DropDownList1`
-/// reads it (`UIDropDownMenu.xml:11`). Deviation: a hovered or disabled label still reports the
-/// normal font, since the state fonts are overlaid at paint and a link made here would outlive the
-/// state. `font::repaint` keeps what the label set itself (its severance mask, the font string's
-/// `+0xd4`).
-fn apply_normal_font(model: &mut Model, owner: FrameHandle) {
+/// Link the button's label to the current state's font object (`0x96f4a0` → `0x485160` →
+/// `0x4872f0`): disabled, else highlight while hovered or highlight-locked, else normal.
+/// Re-linking to the same object is a no-op (`0x485160`); an empty slot unlinks and keeps the
+/// last paint.
+pub(super) fn update_text_state(model: &mut Model, owner: FrameHandle) {
     let (rh, name) = {
         let Some(frame) = model.arena.frame(owner) else {
             return;
@@ -119,20 +117,44 @@ fn apply_normal_font(model: &mut Model, owner: FrameHandle) {
         let Some(rh) = bs.text else {
             return;
         };
-        (rh, bs.normal_font.clone())
+        let highlighted = model.mouseover == Some(owner) || bs.locked_highlight;
+        let name = if !bs.enabled() {
+            bs.disabled_font.clone()
+        } else if highlighted {
+            bs.highlight_font.clone()
+        } else {
+            bs.normal_font.clone()
+        };
+        (rh, name)
     };
     // An unregistered name is no error here: the setter accepted it and the loader reports it.
     let fo = name.as_deref().and_then(|n| model.font_object(n).cloned());
-    let d = model.region_data.entry(rh).or_default();
-    match (&name, fo) {
-        (None, _) => d.font_object = None,
-        (Some(_), None) => {}
-        (Some(name), Some(fo)) => {
-            d.font_object = Some(name.clone());
-            super::font::repaint(d, &fo);
+    let changed = {
+        let d = model.region_data.entry(rh).or_default();
+        match (&name, fo) {
+            (None, _) => {
+                let was = d.font_object.is_some();
+                d.font_object = None;
+                was
+            }
+            (Some(_), None) => false,
+            (Some(name), Some(fo)) => {
+                if d.font_object
+                    .as_deref()
+                    .is_some_and(|cur| cur.eq_ignore_ascii_case(name))
+                {
+                    false
+                } else {
+                    d.font_object = Some(name.clone());
+                    super::font::repaint(d, &fo);
+                    true
+                }
+            }
         }
+    };
+    if changed {
+        model.touch_measure(rh);
     }
-    model.touch_measure(rh);
 }
 
 /// Reads one of the three per-state font slots.
@@ -180,6 +202,7 @@ fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
         } else {
             frame.disabled_layers |= bit;
         }
+        update_text_state(&mut model, h);
         // A change runs `OnEnable`/`OnDisable` (`0x9704eb`), unless the frame is still in its XML
         // load (`+0x130`, `0x9704fe`).
         (changed && !model.xml_loading.contains(&h)).then(|| model.frame_id(h))
@@ -197,10 +220,15 @@ fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
 /// the reference's call sites but Lua's: enable, disable, hide, press, release and drag start; the
 /// cursor entering or leaving a button is not one.
 pub(super) fn edge(model: &mut Model, h: FrameHandle, f: impl FnOnce(&mut ButtonState)) {
+    let mut ran = false;
     if let Some(frame) = model.arena.frame_mut(h) {
         if let KindState::Button(bs) = &mut frame.kind_state {
             f(bs);
+            ran = true;
         }
+    }
+    if ran {
+        update_text_state(model, h);
     }
 }
 
@@ -587,9 +615,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     }
 
     // The per-state label fonts, and `<NormalFont>` and kin through the loader. Each takes a font
-    // object, its name or nil, stored by name: the slots point at the shared object (`+0x2b0`,
-    // `+0x2b4`, `+0x2b8`) and extract re-resolves the current state's every frame, so a state
-    // change or a later edit to the object reaches the label.
+    // object, its name or nil, stored by name in the shared slots (`+0x2b0`, `+0x2b4`, `+0x2b8`)
+    // and pushed into the label via `0x96f4a0` on every setter and state transition.
     m.set(
         "SetNormalFontObject",
         lua.create_function(|lua, (this, font): (Table, Value)| {
@@ -597,7 +624,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let owner = frame_handle_of(lua, &this)?;
             with_button(lua, &this, |bs| bs.normal_font = font)?;
             let mut model = crate::script::model_mut_of(lua);
-            apply_normal_font(&mut model, owner);
+            update_text_state(&mut model, owner);
             Ok(())
         })?,
     )?;
@@ -631,14 +658,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetHighlightFontObject",
         lua.create_function(|lua, (this, font): (Table, Value)| {
             let name = super::font::resolve("SetHighlightFontObject", &font)?;
-            with_button(lua, &this, |bs| bs.highlight_font = name)
+            let owner = frame_handle_of(lua, &this)?;
+            with_button(lua, &this, |bs| bs.highlight_font = name)?;
+            let mut model = crate::script::model_mut_of(lua);
+            update_text_state(&mut model, owner);
+            Ok(())
         })?,
     )?;
     m.set(
         "SetDisabledFontObject",
         lua.create_function(|lua, (this, font): (Table, Value)| {
             let name = super::font::resolve("SetDisabledFontObject", &font)?;
-            with_button(lua, &this, |bs| bs.disabled_font = name)
+            let owner = frame_handle_of(lua, &this)?;
+            with_button(lua, &this, |bs| bs.disabled_font = name)?;
+            let mut model = crate::script::model_mut_of(lua);
+            update_text_state(&mut model, owner);
+            Ok(())
         })?,
     )?;
 
@@ -686,17 +721,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // LockHighlight and UnlockHighlight: the highlight shows regardless of hover.
+    // LockHighlight and UnlockHighlight: the highlight shows regardless of hover (`0x962120` →
+    // `0x96f4a0`).
     m.set(
         "LockHighlight",
         lua.create_function(|lua, this: Table| {
-            with_button(lua, &this, |bs| bs.locked_highlight = true)
+            let owner = frame_handle_of(lua, &this)?;
+            with_button(lua, &this, |bs| bs.locked_highlight = true)?;
+            let mut model = crate::script::model_mut_of(lua);
+            update_text_state(&mut model, owner);
+            Ok(())
         })?,
     )?;
     m.set(
         "UnlockHighlight",
         lua.create_function(|lua, this: Table| {
-            with_button(lua, &this, |bs| bs.locked_highlight = false)
+            let owner = frame_handle_of(lua, &this)?;
+            with_button(lua, &this, |bs| bs.locked_highlight = false)?;
+            let mut model = crate::script::model_mut_of(lua);
+            update_text_state(&mut model, owner);
+            Ok(())
         })?,
     )?;
 
@@ -766,7 +810,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let first = lock.into_iter().next();
             let locked = super::binding_abi::bool_or_default(first.as_ref(), false);
-            with_button(lua, &this, |bs| bs.set_button_state(new, locked))
+            let owner = frame_handle_of(lua, &this)?;
+            with_button(lua, &this, |bs| bs.set_button_state(new, locked))?;
+            let mut model = crate::script::model_mut_of(lua);
+            update_text_state(&mut model, owner);
+            Ok(())
         })?,
     )?;
     m.set(

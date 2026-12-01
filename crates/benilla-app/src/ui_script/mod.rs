@@ -601,9 +601,10 @@ fn arbitrate_pointer_over_ui(
 /// The session lifecycle: the VM's birth, identity, death and reload.
 mod lifecycle;
 pub(crate) use lifecycle::{
-    end_ui_session, fire_armed_player_login, ingame_ui_up, ingame_ui_up_in, run_pending_reload,
-    setup_script, strings_vm, with_vm_out, AddOnIdentity, LeaveWorldSweep, LeavingWorldArmed,
-    LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending, WorldLeaveSweepMessage,
+    destroy_game_head, end_ui_session, fire_armed_player_login, ingame_ui_up, ingame_ui_up_in,
+    run_leave_world_sweep, run_pending_reload, setup_script, strings_vm, with_vm_out,
+    AddOnIdentity, LeavingWorldArmed, LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending,
+    WorldLeaveSweepMessage,
 };
 // Test-only: other modules' tests consume these, and a plain re-export would warn unused.
 #[cfg(test)]
@@ -611,8 +612,8 @@ pub(crate) use lifecycle::load_ingame_ui_on_world_entry;
 pub(crate) use lifecycle::shutdown_on_exit;
 #[cfg(test)]
 pub(crate) use lifecycle::{
-    finish_ui_load, initialize_game, install_boot_vm, is_emote_token_line, run_leave_world_sweep,
-    seat_from_roster, shutdown_ui_state,
+    finish_ui_load, initialize_game, install_boot_vm, is_emote_token_line, seat_from_roster,
+    shutdown_ui_state,
 };
 
 /// `GetFramerate()`'s host half: FPS on `Time<Real>`, smoothed by a one-second pole; how the
@@ -1170,6 +1171,8 @@ mod guild_characterization_tests;
 mod guild_tests;
 #[cfg(test)]
 mod lfg_characterization_tests;
+#[cfg(test)]
+mod vehicle_characterization_tests;
 
 /// The GM help window and its ticket toast, over a pushed `GMTicketCategory.dbc` catalog.
 #[cfg(test)]

@@ -82,6 +82,13 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A vehicle verb's send, pitch or key inside the call (`0x5fb660`, `0x6139b0`, `0x5fb3a0`).
+    if let ScriptCall::Vehicle(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::vehicle::run_request(w, request))
+        })
+        .is_some();
+    }
     // A calendar send inside the call: the wire command, the mailbox re-query, a name ask or a complaint (`0x5bcb41`).
     if let ScriptCall::Calendar(request) = call {
         return with_world(|world| {
@@ -477,6 +484,7 @@ fn apply_one(
             | ScriptCall::Lfg(_)
             | ScriptCall::Guild(_)
             | ScriptCall::Follow(_)
+            | ScriptCall::Vehicle(_)
             | ScriptCall::Calendar(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),

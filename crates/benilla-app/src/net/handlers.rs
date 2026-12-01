@@ -148,6 +148,8 @@ pub(crate) fn dispatch_until_entry(
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
+    // The poll's batch is handled: a zero timer a handler armed runs now (`0x6334f0`).
+    super::session::run_new_world_load(world);
 }
 
 /// Whether the drain waits for the UI's world entry; a hold with no in-game UI to run the entry is dropped.
@@ -169,6 +171,7 @@ pub(crate) fn dispatch(world: &mut World, events: Vec<SessionEvent>) {
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
+    super::session::run_new_world_load(world);
 }
 
 #[cfg(test)]

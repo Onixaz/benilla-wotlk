@@ -1,10 +1,11 @@
-//! Vehicles as the interface reads them: each unit's passenger state and the seat it rides, which
-//! the app keeps, and the `Unit*` verbs over them: `UnitInVehicle` (`0x6133d0`),
-//! `UnitUsingVehicle` (`0x6134a0`), `UnitControllingVehicle` (`0x613570`),
+//! Vehicles as the interface reads them: each unit's passenger state and the seat it rides, read
+//! at the call through [`VehicleRead`], and the `Unit*` verbs over them: `UnitInVehicle`
+//! (`0x6133d0`), `UnitUsingVehicle` (`0x6134a0`), `UnitControllingVehicle` (`0x613570`),
 //! `UnitInVehicleControlSeat` (`0x613700`), `UnitHasVehicleUI` (`0x613740`),
 //! `UnitTargetsVehicleInRaidUI` (`0x613780`) and `UnitVehicleSkin` (`0x6137d0`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use mlua::{Lua, Value};
 
@@ -49,39 +50,160 @@ pub struct PowerDisplayView {
     pub rgb: [u8; 3],
 }
 
-/// The vehicle facts the verbs read.
+/// The vehicle state the verbs read at the call: the app's units, their seats and vehicle tables,
+/// the active mover and the launch power, read where 12340's verbs read them.
+pub trait VehicleRead {
+    /// `guid`'s vehicle facts (`0x613600`): a held unit's passenger state and seat, an unheld
+    /// group member's party-record seat, a vehicle's power displays; `None` for none of them.
+    fn unit(&self, guid: u64) -> Option<VehicleUnitView>;
+    /// The top of `guid`'s vehicle chain (`0x74c650` with no stop): a unit riding none is its own
+    /// root when it has a vehicle; `None` for no vehicle.
+    fn root(&self, guid: u64) -> Option<u64>;
+    /// Root `root`'s seats, the count `0x757470` reckons and the walk `0x757550` makes.
+    fn tree(&self, root: u64) -> Option<VehicleTree>;
+    /// The active mover (`[0xca1238]`), 0 for none.
+    fn mover(&self) -> u64;
+    /// The vehicle the player is a passenger of, its transport (`0x60ac87`).
+    fn player_vehicle(&self) -> Option<u64>;
+    /// The player's seat flags while `0x5fb560` reads them: the player seated, and its transport
+    /// or itself the mover.
+    fn input_seat_flags(&self) -> Option<u32>;
+    /// The aim verbs' unit (`0x5f9d20`): the mover, or the vehicle it sits in a control seat of.
+    fn aim(&self) -> Option<AimUnit>;
+    /// The mover's own aim, which `VehicleAimRequestAngle` asks (`0x5fb820`).
+    fn mover_aim(&self) -> Option<AimUnit>;
+    /// The launch power (`[0xc24958]`), which only `VehicleAimSetNormPower` writes.
+    fn aim_power(&self) -> f32;
+    /// A seat indicator's `VehicleUIIndicator.dbc` row.
+    fn indicator(&self, id: u32) -> Option<VehicleIndicatorView>;
+    /// A `PowerDisplay.dbc` row.
+    fn power_display(&self, id: u32) -> Option<PowerDisplayView>;
+}
+
+/// A fixture's vehicle facts, which the VM's own tests set where no view is lent.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VehicleView {
     /// Every unit with vehicle facts, by guid; a guid missing here rides nothing.
     pub units: HashMap<u64, VehicleUnitView>,
-    /// Each held unit's root vehicle (`0x74c650` with no stop): the top of its vehicle chain, or
-    /// itself when it rides none and has a vehicle.
+    /// Each held unit's root vehicle.
     pub roots: HashMap<u64, u64>,
     /// Each root with a vehicle record, and its seats.
     pub trees: HashMap<u64, VehicleTree>,
-    /// The active mover (`s_activeMover`), 0 for none.
     pub mover: u64,
-    /// The vehicle the player is a passenger of, its transport (`GetVehicleUnit`).
     pub player_vehicle: Option<u64>,
-    /// The player's seat flags while `0x5fb560` reads them: the player seated, and its transport
-    /// or itself the mover.
     pub input_seat_flags: Option<u32>,
-    /// The aim verbs' unit (`0x5f9d20`): the mover, or the vehicle it sits in a control seat of.
     pub aim: Option<AimUnit>,
-    /// The mover's own aim, which `VehicleAimRequestAngle` asks.
     pub mover_aim: Option<AimUnit>,
+    pub aim_power: f32,
+    pub indicators: Arc<HashMap<u32, VehicleIndicatorView>>,
+    pub power_displays: Arc<HashMap<u32, PowerDisplayView>>,
 }
 
-impl super::UiScript {
-    /// The `PowerDisplay.dbc` rows by id, once for the VM.
-    pub fn set_power_displays(&mut self, rows: std::sync::Arc<HashMap<u32, PowerDisplayView>>) {
-        self.model_mut().power_displays = rows;
+impl VehicleRead for VehicleView {
+    fn unit(&self, guid: u64) -> Option<VehicleUnitView> {
+        self.units.get(&guid).copied()
     }
 
-    /// Replace the vehicle facts; the app fires the vehicle events itself.
-    pub fn set_vehicles(&mut self, view: VehicleView) {
-        set_field!(self, vehicles, view);
+    fn root(&self, guid: u64) -> Option<u64> {
+        self.roots.get(&guid).copied()
     }
+
+    fn tree(&self, root: u64) -> Option<VehicleTree> {
+        self.trees.get(&root).cloned()
+    }
+
+    fn mover(&self) -> u64 {
+        self.mover
+    }
+
+    fn player_vehicle(&self) -> Option<u64> {
+        self.player_vehicle
+    }
+
+    fn input_seat_flags(&self) -> Option<u32> {
+        self.input_seat_flags
+    }
+
+    fn aim(&self) -> Option<AimUnit> {
+        self.aim
+    }
+
+    fn mover_aim(&self) -> Option<AimUnit> {
+        self.mover_aim
+    }
+
+    fn aim_power(&self) -> f32 {
+        self.aim_power
+    }
+
+    fn indicator(&self, id: u32) -> Option<VehicleIndicatorView> {
+        self.indicators.get(&id).cloned()
+    }
+
+    fn power_display(&self, id: u32) -> Option<PowerDisplayView> {
+        self.power_displays.get(&id).cloned()
+    }
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+impl super::UiScript {
+    /// A fixture's `PowerDisplay.dbc` rows by id.
+    pub fn set_power_displays(&mut self, rows: Arc<HashMap<u32, PowerDisplayView>>) {
+        self.model_mut().vehicles.power_displays = rows;
+    }
+
+    /// A fixture's vehicle facts; its rows and indicators stay.
+    pub fn set_vehicles(&mut self, view: VehicleView) {
+        let mut model = self.model_mut();
+        let (indicators, power_displays) = (
+            model.vehicles.indicators.clone(),
+            model.vehicles.power_displays.clone(),
+        );
+        model.vehicles = VehicleView {
+            indicators,
+            power_displays,
+            ..view
+        };
+    }
+
+    /// A fixture's vehicle facts, as set.
+    pub fn fixture_vehicles(&self) -> VehicleView {
+        self.model_ref().vehicles.clone()
+    }
+}
+
+/// `f` over the vehicle state at the call: the lent view's, else a fixture's.
+pub(super) fn read<R>(model: &super::Model, f: impl FnOnce(&dyn VehicleRead) -> R) -> R {
+    let mut f = Some(f);
+    if let Some(Some(r)) =
+        super::read_live(|l| l.vehicles().map(|v| (f.take().expect("run once"))(v)))
+    {
+        return r;
+    }
+    fixture(model, f.take().expect("not run"))
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+fn fixture<R>(model: &super::Model, f: impl FnOnce(&dyn VehicleRead) -> R) -> R {
+    f(&model.vehicles)
+}
+
+#[cfg(not(any(test, feature = "fixtures")))]
+fn fixture<R>(_: &super::Model, f: impl FnOnce(&dyn VehicleRead) -> R) -> R {
+    f(&VehicleView::default())
+}
+
+/// `f` over the vehicle state at the call, for a verb.
+pub(super) fn read_in<R>(lua: &Lua, f: impl FnOnce(&dyn VehicleRead) -> R) -> R {
+    let model = lua
+        .app_data_ref::<super::ModelCell>()
+        .expect("model app_data");
+    read(&model, f)
+}
+
+/// Make the request a verb asks, inside its call.
+pub(super) fn request(lua: &Lua, request: VehicleRequest) {
+    super::calls::make(lua, super::ScriptCall::Vehicle(request));
 }
 
 /// The unit `token` names and its facts: whether the object manager holds it, its party status
@@ -91,7 +213,7 @@ fn lookup(lua: &Lua, token: Option<&str>) -> Option<(bool, bool, VehicleUnitView
         .app_data_ref::<super::ModelCell>()
         .expect("model app_data");
     let u = model.unit(token?)?;
-    let held = model.vehicles.units.get(&u.guid).copied();
+    let held = read(&model, |v| v.unit(u.guid));
     let facts = held.unwrap_or_default();
     let seated = held.is_some_and(|f| f.state != 0);
     Some((u.has_object || seated, u.in_vehicle, facts))
@@ -184,9 +306,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 /// The macro conditions `vehicleui` (`0x5ef430`) and `unithasvehicleui` (`0x5ef470`): the seat
 /// flag `0x20000000` of the unit's seat, as `UnitHasVehicleUI`.
 pub(super) fn has_vehicle_ui(model: &super::Model, token: &str) -> bool {
-    model
-        .unit(token)
-        .and_then(|u| model.vehicles.units.get(&u.guid))
+    let Some(guid) = model.unit(token).map(|u| u.guid) else {
+        return false;
+    };
+    read(model, |v| v.unit(guid))
         .and_then(|f| f.seat)
         .is_some_and(|s| s.flags & 0x2000_0000 != 0)
 }

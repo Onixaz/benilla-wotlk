@@ -65,9 +65,7 @@ fn menu_in_call(lua: &Lua, verb: PetMenuVerb<'_>) -> bool {
             "PET_DISMISS_START",
             vec![ScriptValue::Int(PET_DISMISS_MS)],
         ),
-        PetMenuOutcome::VehicleExit => crate::script::model_mut_of(lua)
-            .vehicle_requests
-            .push(super::VehicleRequest::Exit),
+        PetMenuOutcome::VehicleExit => super::vehicle::request(lua, super::VehicleRequest::Exit),
         PetMenuOutcome::Refused(key) => crate::script::ui_errors::show_now(lua, key),
     }
     true

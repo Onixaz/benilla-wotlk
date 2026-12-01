@@ -199,6 +199,10 @@ pub(crate) struct LiveView<'w, 's> {
     party: crate::ui_party::live::PartyLive<'w, 's>,
     /// The friend list, the `/who` answer and the name records their verbs read (`0x6b4130`).
     social: crate::ui_social::live::SocialLive<'w>,
+    /// The lockout globals, the lock clock and the current map the instance verbs read.
+    instance: crate::ui_instance::InstanceLive<'w>,
+    /// The mirror-timer records (`0xbd0b80`).
+    mirror: crate::ui_mirror::MirrorLive<'w>,
     /// The name cache the calendar's name reads look up at the call (`0x5b78d0`).
     names: Option<Res<'w, crate::names::NameCache>>,
     /// The dungeon finder's engine and the facts it reads (`0x552850`-`0x55d440`).
@@ -211,6 +215,8 @@ pub(crate) struct LiveView<'w, 's> {
     notices: crate::ui_notices::NoticesLive<'w>,
     /// The tutorial banks and the completed list.
     pub(crate) tutorials: crate::tutorial::TutorialLive<'w>,
+    /// The units' seats and vehicles, the active mover, the aim and the launch power.
+    vehicles: crate::vehicle::VehicleLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -626,6 +632,40 @@ impl LiveState for LiveView<'_, '_> {
 
     fn tutorials_completed(&self) -> Vec<u32> {
         self.tutorials.completed()
+    }
+
+    fn current_map_record(&self) -> Option<benilla_ui::script::MapRecordView> {
+        self.instance.current_map_record()
+    }
+
+    fn map_record(&self, map: i32) -> Option<benilla_ui::script::MapRecordView> {
+        self.instance.map_record(map)
+    }
+
+    fn can_show_reset_instances(&self) -> bool {
+        self.instance.can_show_reset_instances()
+    }
+
+    fn instance_lock(&self) -> benilla_ui::script::InstanceLock {
+        self.instance.lock()
+    }
+
+    fn reset_instances_send(&mut self) {
+        if let Some(net) = self.net.as_ref() {
+            let _ = net.0.send(crate::net::ClientCommand::ResetInstances);
+        }
+    }
+
+    fn instance_lock_response_send(&mut self, accept: bool) {
+        if let Some(net) = self.net.as_ref() {
+            let _ = net
+                .0
+                .send(crate::net::ClientCommand::InstanceLockResponse { accept });
+        }
+    }
+
+    fn mirror_timer(&self, index: usize) -> Option<benilla_ui::script::MirrorTimer> {
+        self.mirror.timer(index)
     }
 
     /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and
@@ -1136,6 +1176,14 @@ impl LiveState for LiveView<'_, '_> {
                 Some(None)
             }
         }
+    }
+
+    fn vehicles(&self) -> Option<&dyn benilla_ui::script::VehicleRead> {
+        Some(&self.vehicles)
+    }
+
+    fn set_vehicle_aim_power(&mut self, power: f32) -> bool {
+        self.vehicles.set_power(power)
     }
 
     fn companion_spells(&self, ty: benilla_ui::script::CompanionType) -> Vec<u32> {
@@ -2019,8 +2067,8 @@ impl LiveState for LiveView<'_, '_> {
             return Default::default();
         };
         benilla_ui::script::SpellTargetingLive {
-            active: t.active(),
-            wants_item: t.wants(crate::spell::targeting::TargetingWants::Item),
+            active: t.script_active(),
+            wants_item: t.script_wants(crate::spell::targeting::TargetingWants::Item),
             arms: t.arms(),
         }
     }
@@ -2034,7 +2082,7 @@ impl LiveState for LiveView<'_, '_> {
         let Some(&entity) = self.index.as_ref().and_then(|i| i.0.get(&guid)) else {
             return false;
         };
-        t.can_target_unit(entity, bind)
+        t.script_can_target_unit(entity, bind)
     }
 
     fn totem(&self, slot: usize) -> Option<benilla_ui::script::TotemView> {

@@ -16,6 +16,7 @@ use crate::net::{
     FieldChanged, FieldEdges, Guid, NetCommands, NetHandlerApp, ObjectStore, Reputations,
     SelfPlayer,
 };
+use crate::player::UNIT_FLAG_IN_COMBAT;
 use crate::target::{ring_reaction, Factions, Selection};
 use crate::ui_script::{gate, UiDrain};
 
@@ -63,38 +64,38 @@ pub(crate) struct CombatTextEvent {
     pub(crate) args: Vec<ScriptValue>,
 }
 
-/// `PLAYER_LEAVING_WORLD` on a cross-map worldport. The reference fires event `0x111` at one site,
-/// gated only by the latch, from the local player's destructor (this system), the shutdown tail
-/// (ours is `shutdown_ui_state`) and the local player's DESTROY or OUT_OF_RANGE; a same-map
-/// teleport destroys nothing.
-///
-/// Deviation: fires with our descriptor present, so `UnitExists("player")` answers true where the
-/// reference's misses, because matching it breaks `UnitExists` for no stock reader.
-pub(crate) fn fire_leaving_world_on_worldport(
-    mut script: crate::ui_script::InTurn,
-    mut sweep: crate::ui_script::LeaveWorldSweep,
-    mut ports: MessageReader<crate::net::WorldportMessage>,
-    follow: Option<ResMut<crate::player::FollowState>>,
-    mut commands: Commands,
-) {
-    // `needs_ack` false is the initial-login map, an arrival; the whole iterator is read so no
-    // message carries over.
-    let leaving = ports.read().filter(|w| w.needs_ack).count() > 0;
-    if !leaving {
+/// Our player's object's unit flags (`[esi+0xd0]+0xd4`), `None` with no object.
+fn self_unit_flags(world: &mut World) -> Option<u32> {
+    world
+        .query_filtered::<&ObjectStore, With<SelfPlayer>>()
+        .iter(world)
+        .next()
+        .map(|store| store.0.unit_flags())
+}
+
+/// The regen leg of the player's destroy and the UI shutdown (`0x6e50c8`/`0x528ff0`): in combat, regen enabled again (`0x524600`); `None` with no object.
+pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
+    if self_unit_flags(world)? & UNIT_FLAG_IN_COMBAT == 0 {
+        return Some(());
+    }
+    crate::ui_script::safe_world::lend(world, |script| script.set_regen_enabled(true));
+    // The feed's combat edge reads the raise as made, so the next body's flags fire nothing.
+    world.try_resource_scope(|world, mut feed: Mut<UnitFeedState>| {
+        if let Some(script) = world.get_non_send_resource::<UiScript>() {
+            feed.vm.get(script).in_combat = Some(false);
+        }
+    });
+    Some(())
+}
+
+/// Our player's destroy (`0x6e70a8` -> `0x6e5090`), only with its object (`0x6e709e`): regen in combat (`0x6e50d2`), the world leave (`0x6e50da`), the silent follow idle (`0x734c06`); deviation: `UnitExists("player")` still answers true in its `PLAYER_LEAVING_WORLD`.
+pub(crate) fn destroy_active_player(world: &mut World) {
+    if regain_regen_in_combat(world).is_none() {
         return;
     }
-    // The world latch keeps this producer and the shutdown tail from both claiming one departure;
-    // spent even with no VM, as the reference clears it, ahead of the fire.
-    if sweep.run() {
-        if let Some(mut script) = script.turn() {
-            script.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
-        }
-    }
-    // The player's disable runs the unit's after its leave-world (`0x6e6020` -> `0x734fd0`): an
-    // armed follow ends there, with its `AUTOFOLLOW_END` (`0x735680`), whatever the latch says.
-    if follow.is_some_and(|mut f| f.stop()) {
-        crate::ui_follow::announce_end(&mut commands);
-    }
+    crate::ui_script::run_leave_world_sweep(world);
+    // The unit's destructor idles an armed follow silently (`0x734c06`): no `AUTOFOLLOW_END`.
+    crate::ui_follow::clear_at_destroy(world);
 }
 
 /// The feed's change-tracking memory: what we last told the VM.
@@ -154,13 +155,9 @@ impl Plugin for UiUnitPlugin {
         .add_message::<crate::net::WorldportMessage>()
         .add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::ui_script::LeavingWorldArmed>()
-        .add_message::<crate::ui_script::WorldLeaveSweepMessage>()
         .add_systems(
             Update,
             (
-                // First, so a worldport's leaving edge precedes the entering edge `feed_units`
-                // raises for the same port.
-                fire_leaving_world_on_worldport,
                 feed_units.in_set(EnterWorldFeed),
                 feed_unit_reach,
                 held::feed_chain_units.in_set(ChainUnitFeed),
@@ -1935,7 +1932,8 @@ fn feed_units(
                 crate::minimap::enter_world(world);
                 crate::ui_chat::enter_world(world);
             });
-            // The quest log's entry (`0x5281db`), the pet step (`0x5281fe`), then the faction list's world entry (`0x528208` -> `0x5d2bc0`): its fold's and its sort's `UPDATE_FACTION` (`0x5d1bfa`) with the player seated, re-showing the XP bar the pre-player `SMSG_INITIALIZE_FACTIONS` fire hid at a 0 maximum.
+            // The quest giver's entry (`0x5281d6`), the quest log's (`0x5281db`), the pet step (`0x5281fe`), then the faction list's world entry (`0x528208` -> `0x5d2bc0`): its fold's and its sort's `UPDATE_FACTION` (`0x5d1bfa`) with the player seated, re-showing the XP bar the pre-player `SMSG_INITIALIZE_FACTIONS` fire hid at a 0 maximum.
+            deferred.queue(crate::ui_quest::enter_world);
             crate::ui_quest_log::rows::queue_enter_world(&mut deferred);
             deferred.queue(|world: &mut World| {
                 crate::ui_pet::possess::world_entry_step(world);
@@ -1952,8 +1950,10 @@ fn feed_units(
                 crate::ui_guild::enter_world(world);
                 crate::ui_calendar::enter_world(world);
             });
-            // The rune table's reset (`0x528294`), then the ticket ids' (`0x5282a8`), ahead of the corpse step.
+            // The rune table's reset (`0x528294`), the vehicle step (`0x52829e`), then the ticket
+            // ids' (`0x5282a8`), ahead of the corpse step.
             deferred.queue(crate::ui_rune::enter_world);
+            deferred.queue(crate::vehicle::enter_world);
             deferred.queue(crate::ui_gm_ticket::enter_world);
             crate::death::queue_enter_world(&mut deferred);
             memo.entered_world = true;
@@ -2099,7 +2099,7 @@ fn feed_units(
     // `PLAYER_REGEN_DISABLED`/`ENABLED` on our in-combat flag's edge (`UNIT_FLAG_IN_COMBAT`
     // `0x00080000`, vmangos `UnitDefines.h:564`); the reference's own trigger is untraced.
     if let Some((store, _)) = self_pair {
-        let in_combat = store.0.unit_flags() & 0x0008_0000 != 0;
+        let in_combat = store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0;
         if memo.in_combat != Some(in_combat) {
             gate.audit("feed_units", "the combat-flag edge");
             let first_sight = memo.in_combat.is_none();
@@ -4581,151 +4581,116 @@ mod tests {
         );
     }
 
-    /// Event `0x111` fires from the local player's destructor, which a same-map teleport never
-    /// reaches, and the initial-login map needs no ack.
-    #[test]
-    fn a_cross_map_worldport_fires_leaving_world_and_the_login_map_does_not() {
-        let mut app = App::new();
-        app.add_message::<crate::net::WorldportMessage>()
-            .init_resource::<crate::ui_script::LeavingWorldArmed>()
-            .add_message::<crate::ui_script::WorldLeaveSweepMessage>()
-            .add_systems(Update, fire_leaving_world_on_worldport);
-        app.insert_non_send_resource(UiScript::new().expect("VM"));
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .run(
-                "Left = 0 \
-                 local f = CreateFrame(\"Frame\") \
-                 f:RegisterEvent(\"PLAYER_LEAVING_WORLD\") \
-                 f:SetScript(\"OnEvent\", function() Left = Left + 1 end)",
-            )
+    /// A world with the latch armed, our player's store carrying `flags`, a follow state and a spy on the destructor's events; what [`destroy_active_player`] fired, each call.
+    fn destroyer(flags: u32) -> (World, impl Fn(&mut World) -> String) {
+        let mut world = World::new();
+        world.init_resource::<crate::ui_script::LeavingWorldArmed>();
+        world.init_resource::<crate::player::FollowState>();
+        world.init_resource::<UnitFeedState>();
+        world
+            .resource_mut::<crate::ui_script::LeavingWorldArmed>()
+            .arm();
+        world.spawn((
+            SelfPlayer,
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS,
+                flags,
+            )])),
+        ));
+        let script = UiScript::new().expect("VM");
+        script
+            .run(concat!(
+                "SEEN = {} local f = CreateFrame('Frame') for _, e in ipairs({ ",
+                "'PLAYER_REGEN_ENABLED', 'MIRROR_TIMER_STOP', 'PLAYER_LEAVING_WORLD', ",
+                "'AUTOFOLLOW_END' }) do f:RegisterEvent(e) end ",
+                "f:SetScript('OnEvent', function(_, e) SEEN[#SEEN + 1] = e end)",
+            ))
             .expect("probe frame");
-        let left = |app: &mut App| -> i64 {
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .eval::<i64>("return Left")
-                .unwrap()
-        };
-        let port = |needs_ack: bool| crate::net::WorldportMessage {
-            map_id: 1,
-            position: [0.0; 3],
-            orientation: 0.0,
-            needs_ack,
-            transport_entry: None,
-        };
-
-        let arm = |app: &mut App| {
-            app.world_mut()
-                .resource_mut::<crate::ui_script::LeavingWorldArmed>()
-                .arm();
-        };
-
-        // A world began: the reference arms the latch from the local player's create.
-        arm(&mut app);
-        app.world_mut().write_message(port(false));
-        app.update();
-        assert_eq!(left(&mut app), 0, "the initial-login map is an arrival");
-
-        app.world_mut().write_message(port(true));
-        app.update();
-        assert_eq!(left(&mut app), 1, "a cross-map port leaves a world");
-
-        app.update();
-        assert_eq!(
-            left(&mut app),
-            1,
-            "once per port, not once per frame after it"
-        );
-
-        // Once per world: the port above spent the latch and no new avatar re-armed it, so a
-        // second departure (a quit on the loading screen) fires nothing, as in the reference.
-        app.world_mut().write_message(port(true));
-        app.update();
-        assert_eq!(
-            left(&mut app),
-            1,
-            "a second departure with the latch spent fired again — the reference latch is per world"
-        );
-
-        // Re-armed, as the new world's create does: the next departure is its own.
-        arm(&mut app);
-        app.world_mut().write_message(port(true));
-        app.update();
-        assert_eq!(left(&mut app), 2, "the next world's departure fires again");
-    }
-
-    /// A cross-map worldport ends an armed follow after `PLAYER_LEAVING_WORLD`, as the player's
-    /// disable runs the unit's after its leave-world (`0x6e6020` -> `0x734fd0`), with the latch
-    /// spent too; the initial-login map leaves the follow alone.
-    #[test]
-    fn a_worldport_ends_an_armed_follow_after_leaving_world() {
-        let mut app = App::new();
-        app.add_message::<crate::net::WorldportMessage>()
-            .init_resource::<crate::ui_script::LeavingWorldArmed>()
-            .init_resource::<crate::player::FollowState>()
-            .add_message::<crate::ui_script::WorldLeaveSweepMessage>()
-            .add_systems(Update, fire_leaving_world_on_worldport);
-        app.insert_non_send_resource(UiScript::new().expect("VM"));
-        app.world_mut()
-            .non_send_resource::<UiScript>()
-            .run(
-                "SEEN = {} \
-                 local f = CreateFrame(\"Frame\") \
-                 f:RegisterEvent(\"PLAYER_LEAVING_WORLD\") \
-                 f:RegisterEvent(\"AUTOFOLLOW_END\") \
-                 f:SetScript(\"OnEvent\", function(_, e) table.insert(SEEN, e) end)",
-            )
-            .expect("probe frame");
-        let seen = |app: &mut App| -> String {
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
+        world.insert_non_send_resource(script);
+        let destroy = |world: &mut World| {
+            destroy_active_player(world);
+            world
+                .non_send_resource::<UiScript>()
                 .eval::<String>("local s = table.concat(SEEN, ','); SEEN = {}; return s")
                 .unwrap()
         };
-        let port = |needs_ack: bool| crate::net::WorldportMessage {
-            map_id: 1,
-            position: [0.0; 3],
-            orientation: 0.0,
-            needs_ack,
-            transport_entry: None,
+        (world, destroy)
+    }
+
+    /// The destructor leaves the world past the latch, `PLAYER_LEAVING_WORLD` the leave's own last step (`0x6e50da` -> `0x528c30`, `0x528edc`), once per world; the unit's destructor after it idles an armed follow with no `AUTOFOLLOW_END` (`0x6e71bf` -> `0x734b50`, `0x734c06`).
+    #[test]
+    fn the_active_players_destroy_leaves_once_per_world_and_ends_the_follow_silently() {
+        let stops = "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP";
+        let (mut world, destroy) = destroyer(0);
+        let follow = |world: &mut World| {
+            world.resource_mut::<crate::player::FollowState>().start(42);
         };
-        let follow = |app: &mut App| {
-            app.world_mut()
-                .resource_mut::<crate::player::FollowState>()
-                .start(42);
-        };
-        let following = |app: &App| {
-            app.world()
+        let following = |world: &World| {
+            world
                 .resource::<crate::player::FollowState>()
                 .guid
                 .is_some()
         };
-
-        app.world_mut()
+        follow(&mut world);
+        assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
+        assert!(!following(&world), "the follow is idle after the destroy");
+        // The latch is spent: a second departure leaves nothing, and the follow still idles.
+        follow(&mut world);
+        assert_eq!(destroy(&mut world), "");
+        assert!(!following(&world));
+        // Re-armed, as the next world's create does: its departure is its own.
+        world
             .resource_mut::<crate::ui_script::LeavingWorldArmed>()
             .arm();
-        follow(&mut app);
-        app.world_mut().write_message(port(false));
-        app.update();
-        assert_eq!(seen(&mut app), "", "the initial-login map is an arrival");
-        assert!(following(&app));
+        assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
+    }
 
-        app.world_mut().write_message(port(true));
-        app.update();
-        assert_eq!(seen(&mut app), "PLAYER_LEAVING_WORLD,AUTOFOLLOW_END");
-        assert!(!following(&app));
+    /// The destroy runs only on our player's object (`0x6e709e`): with none, as at a login verify ahead of our create, it leaves nothing and keeps the latch for the object's own departure.
+    #[test]
+    fn a_destroy_with_no_player_object_leaves_nothing() {
+        let (mut world, destroy) = destroyer(0);
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.despawn(me);
+        assert_eq!(destroy(&mut world), "");
+        world.spawn((SelfPlayer, ObjectStore(Default::default())));
+        assert_eq!(
+            destroy(&mut world),
+            "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,PLAYER_LEAVING_WORLD"
+        );
+    }
 
-        // The latch is spent, but the disable still ends a follow armed since.
-        follow(&mut app);
-        app.world_mut().write_message(port(true));
-        app.update();
-        assert_eq!(seen(&mut app), "AUTOFOLLOW_END");
-        assert!(!following(&app));
-
-        // Nothing armed: no END.
-        app.world_mut().write_message(port(true));
-        app.update();
-        assert_eq!(seen(&mut app), "");
+    /// An active player in combat regains regen ahead of the leave (`0x6e50c8` -> `0x6e50d2`, `0x52461f`): `PLAYER_REGEN_ENABLED` first, protected actions allowed, and the feed's edge spent so the next body fires no second one; out of combat, none.
+    #[test]
+    fn a_destroy_in_combat_enables_regen_ahead_of_the_leave() {
+        let stops = "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP";
+        let (mut world, destroy) = destroyer(UNIT_FLAG_IN_COMBAT);
+        world
+            .non_send_resource_mut::<UiScript>()
+            .set_regen_enabled(false);
+        world
+            .non_send_resource::<UiScript>()
+            .run("SEEN = {}")
+            .unwrap();
+        assert_eq!(
+            destroy(&mut world),
+            format!("PLAYER_REGEN_ENABLED,{stops},PLAYER_LEAVING_WORLD")
+        );
+        assert!(
+            world
+                .non_send_resource::<UiScript>()
+                .eval::<bool>("return InCombatLockdown() == nil")
+                .unwrap(),
+            "protected actions allowed again"
+        );
+        world.resource_scope(|world, mut feed: Mut<UnitFeedState>| {
+            let script = world.non_send_resource::<UiScript>();
+            assert_eq!(feed.vm.get(script).in_combat, Some(false));
+        });
+        let (mut world, destroy) = destroyer(0);
+        assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
     }
 
     /// Every combo packet fires `UNIT_COMBO_POINTS` to the tokens naming its unit, an unchanged

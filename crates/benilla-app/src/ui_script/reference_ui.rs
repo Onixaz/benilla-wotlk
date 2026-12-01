@@ -2000,7 +2000,6 @@ mod tests {
             ("MODIFIER_STATE_CHANGED", R_1),
             ("PET_BAR_HIDE", R_1),
             ("PET_SPELL_POWER_UPDATE", R_1),
-            ("PLAYER_ENTERING_BATTLEGROUND", R_1),
             ("UPDATE_STEALTH", R_1),
             ("WOW_MOUSE_NOT_FOUND", R_1),
             ("BN_BLOCK_LIST_UPDATED", R_2),

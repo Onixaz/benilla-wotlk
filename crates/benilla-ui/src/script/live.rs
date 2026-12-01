@@ -200,6 +200,37 @@ pub trait LiveState {
         Vec::new()
     }
 
+    /// The `Map.dbc` record of the map the game UI stands on (`[0xbd088c]`), which `IsInInstance` (`0x5156a3`) and `GetInstanceInfo` (`0x51a8ca`) read at the call; `None` for no row.
+    fn current_map_record(&self) -> Option<super::MapRecordView> {
+        None
+    }
+
+    /// The `Map.dbc` record of `map`, `CanMapChangeDifficulty`'s argument (`0x517d70`).
+    fn map_record(&self, _map: i32) -> Option<super::MapRecordView> {
+        None
+    }
+
+    /// `CanShowResetInstances`' predicate (`0x5194e0`) over the lockout globals at the call.
+    fn can_show_reset_instances(&self) -> bool {
+        false
+    }
+
+    /// The instance lock clock as read at the call (`0x513b90`).
+    fn instance_lock(&self) -> super::InstanceLock {
+        super::InstanceLock::default()
+    }
+
+    /// Send `CMSG_RESET_INSTANCES`, as `ResetInstances` does inside its call (`0x515630`).
+    fn reset_instances_send(&mut self) {}
+
+    /// Send `CMSG_INSTANCE_LOCK_RESPONSE`, as `RespondInstanceLock` does inside its call (`0x613ed0`).
+    fn instance_lock_response_send(&mut self, _accept: bool) {}
+
+    /// Mirror-timer record `index` (`0xbd0b80`) at the call, its elapsed time read now; `None` for an empty record.
+    fn mirror_timer(&self, _index: usize) -> Option<super::MirrorTimer> {
+        None
+    }
+
     /// Milliseconds left on the release timer (`0xbd0848`), `None` while its no-timer flag
     /// (`0xbd084c`) is set; a UI load zeroes both (`0x52a9f6`).
     fn release_time_left_ms(&self) -> Option<u32> {
@@ -640,6 +671,18 @@ pub trait LiveState {
         _slot: usize,
     ) -> Option<Option<(super::InspectArenaTeamWords, super::ArenaTeamRecordView)>> {
         None
+    }
+
+    /// The vehicle state at the call: the units' seats and vehicles, the active mover, the aim and
+    /// the launch power; `None` where no view holds it.
+    fn vehicles(&self) -> Option<&dyn super::VehicleRead> {
+        None
+    }
+
+    /// `VehicleAimSetNormPower`'s write of the launch power (`0x5f9f37`); false where no view holds
+    /// it.
+    fn set_vehicle_aim_power(&mut self, _power: f32) -> bool {
+        false
     }
 
     /// Companion list `ty`'s spells in order (`0xbe8df4`), as the known-spell adds file them.
@@ -2401,6 +2444,8 @@ pub(crate) struct TestView {
     pub gm: GmTestView,
     /// The notices' and tutorials' answers, and what their verbs wrote.
     pub notices: NoticesTestView,
+    /// The instance and mirror-timer answers, and the instance verbs' sends.
+    pub instance: InstanceTestView,
     /// The combat log the verbs read and write.
     pub combat_log: super::CombatLogStore,
     /// The active player's guid.
@@ -2705,6 +2750,29 @@ pub(crate) struct GmTestView {
     pub stuck: u32,
 }
 
+/// A current map of `InstanceType` `ty`, for the VM's own tests.
+#[cfg(test)]
+pub(crate) fn map_of_type(ty: u32) -> super::MapRecordView {
+    super::MapRecordView {
+        instance_type: ty,
+        ..Default::default()
+    }
+}
+
+/// The instance and mirror-timer answers a VM test sets, and the instance verbs' sends.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct InstanceTestView {
+    pub current_map: Option<super::MapRecordView>,
+    pub maps: std::collections::HashMap<i32, super::MapRecordView>,
+    pub can_reset: bool,
+    pub lock: super::InstanceLock,
+    /// `ResetInstances` sends, then `RespondInstanceLock` answers, in order.
+    pub resets_sent: u32,
+    pub lock_responses: Vec<bool>,
+    pub mirror: [Option<super::MirrorTimer>; 3],
+}
+
 #[cfg(test)]
 impl LiveState for TestView {
     fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
@@ -2820,6 +2888,34 @@ impl LiveState for TestView {
     fn set_minimap_mask(&mut self, path: &str) -> bool {
         self.minimap.masks.push(path.to_string());
         !self.minimap.mask_fails
+    }
+
+    fn current_map_record(&self) -> Option<super::MapRecordView> {
+        self.instance.current_map.clone()
+    }
+
+    fn map_record(&self, map: i32) -> Option<super::MapRecordView> {
+        self.instance.maps.get(&map).cloned()
+    }
+
+    fn can_show_reset_instances(&self) -> bool {
+        self.instance.can_reset
+    }
+
+    fn instance_lock(&self) -> super::InstanceLock {
+        self.instance.lock
+    }
+
+    fn reset_instances_send(&mut self) {
+        self.instance.resets_sent += 1;
+    }
+
+    fn instance_lock_response_send(&mut self, accept: bool) {
+        self.instance.lock_responses.push(accept);
+    }
+
+    fn mirror_timer(&self, index: usize) -> Option<super::MirrorTimer> {
+        self.instance.mirror.get(index).cloned().flatten()
     }
 
     fn channel_slots(&self) -> Vec<Option<super::ChannelSlotInfo>> {

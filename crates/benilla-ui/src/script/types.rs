@@ -401,10 +401,6 @@ impl Gradient {
 pub(crate) struct RegionData {
     /// `Show`/`Hide` and XML `hidden=`: a hidden region emits no quad, whatever its owner's state.
     pub(crate) hidden: bool,
-    /// A title region's `SetAlpha`; `None` is 1. Drawn times the owner frame's alpha, one hop
-    /// only: frame `SetAlpha` cascades to child frames and only invalidates regions. A Texture and
-    /// a FontString keep their alpha in [`Self::vertex_color`] instead (`0x48c3e0`, `0x48d030`).
-    pub(crate) alpha: Option<f32>,
     /// A texture path (`SetTexture("Interface\\...")`).
     pub(crate) texture: Option<String>,
     /// `SetTexture(r, g, b, a)` or an XML `<Color>` with no `file=`, sharing `+0xcc` with
@@ -480,8 +476,8 @@ pub(crate) struct RegionData {
     /// A backdrop slot's sampler wrap, which also keeps it on the backdrop's one-atlas quad path.
     pub(crate) backdrop_tile: Option<bool>,
     /// The font object this FontString inherits (`FONTINSTANCE+0x028`, a FontString's `+0xd0`), a
-    /// live link: its paint is copied below, and
-    /// [`script::font::propagate`](super::font::propagate) repaints on a change.
+    /// live link: its paint is copied below, and [`super::font::propagate_axes`] repaints changed
+    /// axes on an edit (`0x4963f0` → `0x4872f0`).
     pub(crate) font_object: Option<String>,
     /// What this region set for itself, which its font object no longer overwrites.
     pub(crate) font_explicit: FontExplicit,

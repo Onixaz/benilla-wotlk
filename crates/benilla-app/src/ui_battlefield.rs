@@ -825,10 +825,15 @@ fn bank_banker(world: &World) -> Option<u64> {
         .banker
 }
 
-/// The world leave's inspect (`0x528cd3`), item text (`0x528ce2`), taxi (`0x528cf6`), trainer (`0x528cfb`), merchant (`0x528d00`), trade (`0x528d05`), trade skill (`0x528d0f`), pet (`0x528d14`), duel (`0x528d23`), battlefield (`0x528d46`), talent (`0x528d4b`), auction house (`0x528d55`), stable (`0x528d5a`) and interaction close (`0x528dce`) parts, in its order.
+/// The world leave's inspect (`0x528cd3`), loot (`0x528cd8`), item text (`0x528ce2`), taxi (`0x528cf6`), trainer (`0x528cfb`), merchant (`0x528d00`), trade (`0x528d05`), trade skill (`0x528d0f`), pet (`0x528d14`), duel (`0x528d23`), party (`0x528d32`), battlefield (`0x528d46`), talent (`0x528d4b`), auction house (`0x528d55`), stable (`0x528d5a`), barber (`0x528da5`), encounter (`0x528db4`) and interaction close (`0x528dce`) parts, in its order.
 pub(crate) fn leave_world(world: &mut World) {
     crate::ui_inspect::leave_world(world);
+    // The loot window's part (`0x528cd8`), ahead of the item text's (`0x528ce2`).
+    crate::ui_loot::leave_world(world);
     crate::ui_item_text::leave_world(world);
+    // The gossip's part (`0x528ce7`), then the quest window's (`0x528cec`), ahead of the taxi's.
+    crate::ui_gossip::leave_world(world);
+    crate::ui_quest::leave_world(world);
     crate::ui_taxi::leave_world(world);
     crate::ui_trainer::leave_world(world);
     crate::ui_merchant::leave_world(world);
@@ -839,6 +844,13 @@ pub(crate) fn leave_world(world: &mut World) {
     if let Some(mut duel) = world.get_resource_mut::<crate::ui_duel::DuelState>() {
         duel.leave_world();
     }
+    // The party's part (`0x528d32`), ahead of the battlefield's.
+    let held = world
+        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next()
+        .is_some();
+    crate::ui_party::decline_at_leave_world(held, world.get_resource::<crate::net::NetCommands>());
     if let Some(mut queue) = world.get_resource_mut::<BattlefieldQueue>() {
         queue.leave_world();
     }
@@ -850,6 +862,9 @@ pub(crate) fn leave_world(world: &mut World) {
     // The auction house's close (`0x528d55`), ahead of the stable's.
     crate::ui_auction::leave_world(world);
     crate::ui_stable::leave_world(world);
+    // The barber shop's close (`0x528da5`), then the encounter's part (`0x528db4`), ahead of the interaction close.
+    crate::ui_barber::leave_world(world);
+    crate::ui_instance::encounter_leave_world(world);
     // The interaction close zeroes the interact target ahead of its walk (`0x528dce` -> `0x512e89`).
     let held = world
         .get_resource_mut::<crate::ui_session::InteractTarget>()
@@ -893,6 +908,8 @@ pub(crate) fn queue_enter_world(commands: &mut Commands) {
         crate::ui_stable::enter_world(world);
         crate::ui_tabard::enter_world(world);
         crate::ui_currency::enter_world(world);
+        // The encounter's part (`0x5282b2`), after the currency's (`0x528299`).
+        crate::ui_instance::encounter_enter_world(world);
         if world.contains_resource::<NetCommands>()
             && world.contains_resource::<StatusRequestOwed>()
         {

@@ -90,6 +90,62 @@ thread_local! {
     static WRITES: RefCell<VerbWrites> = RefCell::default();
     static MINIMAP: RefCell<MinimapAnswers> = RefCell::default();
     static NOTICES: RefCell<NoticeAnswers> = RefCell::default();
+    static INSTANCE: RefCell<InstanceAnswers> = RefCell::default();
+}
+
+/// The instance and mirror-timer answers a test sets, and the reset sends.
+#[derive(Clone, Debug, Default)]
+struct InstanceAnswers {
+    current_map: Option<benilla_ui::script::MapRecordView>,
+    can_reset: bool,
+    resets_sent: u32,
+    /// Each record and the test clock's ms it was stated at.
+    mirror: [Option<(benilla_ui::script::MirrorTimer, u32)>; 3],
+    /// The test's millisecond clock, which the records' elapsed time reads.
+    clock_ms: u32,
+}
+
+/// Set the instance and mirror-timer answers on a bare VM, as [`View`] answers them while lent.
+pub(crate) trait InstanceAnswersExt {
+    /// The record of the map the game UI stands on.
+    fn set_current_map(&mut self, map: Option<benilla_ui::script::MapRecordView>);
+    /// `CanShowResetInstances`' predicate.
+    fn set_can_show_reset_instances(&mut self, can: bool);
+    /// The `CMSG_RESET_INSTANCES` sent since the last take.
+    fn take_reset_instance_sends(&mut self) -> u32;
+    /// Mirror-timer record `index`, stated now on the test clock.
+    fn set_mirror_timer(&mut self, index: usize, timer: Option<benilla_ui::script::MirrorTimer>);
+    /// Move the test clock the records' elapsed time reads.
+    fn advance_mirror_clock(&mut self, secs: f32);
+}
+
+impl InstanceAnswersExt for UiScript {
+    fn set_current_map(&mut self, map: Option<benilla_ui::script::MapRecordView>) {
+        INSTANCE.with(|i| i.borrow_mut().current_map = map);
+    }
+
+    fn set_can_show_reset_instances(&mut self, can: bool) {
+        INSTANCE.with(|i| i.borrow_mut().can_reset = can);
+    }
+
+    fn take_reset_instance_sends(&mut self) -> u32 {
+        INSTANCE.with(|i| std::mem::take(&mut i.borrow_mut().resets_sent))
+    }
+
+    fn set_mirror_timer(&mut self, index: usize, timer: Option<benilla_ui::script::MirrorTimer>) {
+        INSTANCE.with(|i| {
+            let mut i = i.borrow_mut();
+            let now = i.clock_ms;
+            i.mirror[index] = timer.map(|t| (t, now));
+        });
+    }
+
+    fn advance_mirror_clock(&mut self, secs: f32) {
+        INSTANCE.with(|i| {
+            let mut i = i.borrow_mut();
+            i.clock_ms = i.clock_ms.wrapping_add((secs * 1000.0).round() as u32);
+        });
+    }
 }
 
 /// The minimap and clock answers a test sets.
@@ -404,6 +460,29 @@ impl LiveState for View {
 
     fn tutorials_any_shown(&self) -> bool {
         NOTICES.with(|n| n.borrow().tutorials_shown)
+    }
+
+    fn current_map_record(&self) -> Option<benilla_ui::script::MapRecordView> {
+        INSTANCE.with(|i| i.borrow().current_map.clone())
+    }
+
+    fn can_show_reset_instances(&self) -> bool {
+        INSTANCE.with(|i| i.borrow().can_reset)
+    }
+
+    fn reset_instances_send(&mut self) {
+        INSTANCE.with(|i| i.borrow_mut().resets_sent += 1);
+    }
+
+    fn mirror_timer(&self, index: usize) -> Option<benilla_ui::script::MirrorTimer> {
+        INSTANCE.with(|i| {
+            let i = i.borrow();
+            let (timer, at) = i.mirror.get(index).cloned().flatten()?;
+            Some(benilla_ui::script::MirrorTimer {
+                elapsed_ms: i.clock_ms.wrapping_sub(at),
+                ..timer
+            })
+        })
     }
 
     fn dress_up(&mut self, _pane: benilla_ui::widget::FrameHandle, intent: DressUpIntent) {
