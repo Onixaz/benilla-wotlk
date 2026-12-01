@@ -84,6 +84,15 @@ impl From<SplineCycle> for Cycle {
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct SplineStopped(pub(crate) u32);
 
+/// A unit whose last path flew and ended: it rests at that path's end Z. 12340 never grounds a
+/// unit it does not drive when its path stops (`0x6eae70` returns before the fall test for any
+/// mover but the active one), so a flyer set down above the floor stays there. Deviation: benilla
+/// grounds other idle units (the 1.12 rule in [`ground_clamp_creatures`]); only a flown path's
+/// end is kept. The next path clears it.
+#[derive(Component, Debug, Clone, Copy, Default)]
+#[component(storage = "SparseSet")]
+pub(crate) struct FlightRest;
+
 impl Spline {
     /// Average speed in yd/s (path length over duration); [`crate::creature_anim`] picks Walk or
     /// Run from it.
@@ -486,6 +495,7 @@ pub(in crate::net) fn sample_splines(
         Option<&super::super::Guid>,
         // A deck path's destination; `transport::compose_riders` carries it to the world later.
         Option<&mut crate::transport::TransportRider>,
+        Has<FlightRest>,
     )>,
     mut trace_next: Local<f32>,
     time: Res<Time>,
@@ -497,7 +507,11 @@ pub(in crate::net) fn sample_splines(
     if tick {
         *trace_next = time.elapsed_secs() + SPL_TRACE_SECS;
     }
-    for (entity, mut spline, mut t, swimming, guid, rider) in &mut q {
+    for (entity, mut spline, mut t, swimming, guid, rider, resting) in &mut q {
+        // A new path ends the rest; a flown one sets it again when it ends.
+        if resting {
+            commands.entity(entity).try_remove::<FlightRest>();
+        }
         // Written only on a wrap: `Mut` stays clean for a walker.
         if spline.cycle.is_some() && now.saturating_duration_since(spline.start) >= spline.lap() {
             spline.wrap(now);
@@ -577,6 +591,9 @@ pub(in crate::net) fn sample_splines(
             }
             // try_: a streamed unit can despawn in the same frame, before the commands apply.
             commands.entity(entity).try_remove::<Spline>();
+            if !spline.grounded {
+                commands.entity(entity).try_insert(FlightRest);
+            }
             if !matches!(spline.end_facing, MonsterMoveFacing::None) {
                 commands
                     .entity(entity)
@@ -804,6 +821,7 @@ pub(in crate::net) fn ground_clamp_creatures(
         Has<benilla_world::rig_anim::AnimParked>,
         // `UNIT_FIELD_HOVERHEIGHT`, a hovering unit's clearance.
         Option<&ObjectStore>,
+        Has<FlightRest>,
     )>,
     mut stats: Local<Parallel<ClampStats>>,
     mut inserts: Local<Parallel<Vec<(Entity, GroundClamped)>>>,
@@ -891,6 +909,7 @@ type ClampRow<'a> = (
     bool,
     bool,
     Option<&'a ObjectStore>,
+    bool,
 );
 
 /// What [`clamp_gate`] decides for a row before any probe.
@@ -909,7 +928,8 @@ enum ClampGate {
 /// The cheap half of one unit's clamp: whether its Z is ours to derive, and whether the last
 /// answer still stands.
 fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
-    let (_, net, spline, t, clamped, swimming, modes, embodied, relayed, parked, store) = row;
+    let (_, net, spline, t, clamped, swimming, modes, embodied, relayed, parked, store, resting) =
+        row;
     if !ground_derived(
         net.kind,
         spline.is_some(),
@@ -926,7 +946,9 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
     // A kept word with FLYING or SWIMMING holds its Z: the fall test skips it (`0x6eaba0`).
     use crate::creature_anim::move_flags::{FLYING, SWIMMING};
     let afloat = modes.is_some_and(|m| m.0 & (SWIMMING | FLYING) != 0);
+    // A flown path's end holds its Z until the next path ([`FlightRest`]).
     if spline.is_some_and(|s| !s.grounded || s.deck.is_some() || s.airborne(now).is_some())
+        || (spline.is_none() && *resting)
         || *swimming
         || afloat
     {
@@ -969,7 +991,7 @@ fn clamp_unit(
     row: &mut ClampRow,
     s: &mut ClampStats,
 ) -> Option<(Entity, GroundClamped)> {
-    let (entity, net, spline, t, clamped, _, modes, _, _, _, store) = row;
+    let (entity, net, spline, t, clamped, _, modes, _, _, _, store, _) = row;
     let (entity, net, spline, modes) = (*entity, *net, *spline, *modes);
     let height = hover_height(*store);
     let cost = clamp_cost_enabled();
@@ -1343,7 +1365,7 @@ mod under_floor {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::prelude::*;
 
-    use super::{ground_clamp_creatures, GroundClamped};
+    use super::{ground_clamp_creatures, FlightRest, GroundClamped};
     use crate::net::NetEntity;
     use benilla_world::collision::ColliderEpoch;
 
@@ -1510,6 +1532,25 @@ mod under_floor {
             .remove::<benilla_world::rig_anim::AnimParked>();
         clamp(&mut app);
         assert_eq!(y_of(&app, npc), TERRAIN_Y, "the wake grounds it");
+    }
+
+    /// A unit set down by a flown path above its floor stays at the path's end (`0x6eae70`): the
+    /// Utgarde Keep proto-drake lands at z 193.5 over a path near 190.4, and native draws it
+    /// there. Without the rest it is grounded as before.
+    #[test]
+    fn a_flown_paths_end_is_not_grounded() {
+        let (mut app, npc) = half_arrived_world();
+        app.world_mut().entity_mut(npc).insert(FlightRest);
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), WIRE_Y, "the flown path's end Z holds");
+
+        app.world_mut().entity_mut(npc).remove::<FlightRest>();
+        clamp(&mut app);
+        assert_eq!(
+            y_of(&app, npc),
+            TERRAIN_Y,
+            "an idle unit is grounded as before"
+        );
     }
 
     /// A hovering unit rests its own `UNIT_FIELD_HOVERHEIGHT` over its floor, and climbs to it
