@@ -459,17 +459,16 @@ pub(crate) fn update_corpse_location(ghost: bool, cx: &mut DeathCx) {
 /// then our own create's init refreshes the dead or alive signal (`0x6e818b`).
 pub(crate) fn enter_world_cascade(
     mut init: ResMut<ActivePlayerInit>,
-    self_q: Query<(&ObjectStore, Option<&crate::unit_auras::UnitAuras>), With<SelfPlayer>>,
+    self_q: Query<&ObjectStore, With<SelfPlayer>>,
     mut globals: ResMut<DeathGlobals>,
     mut death_net: ResMut<DeathNet>,
     mut ui: ResMut<UiEvents>,
     net: Res<NetCommands>,
     arena: crate::ui_arena::ArenaInstance,
     time: Res<Time<Real>>,
-    spells: Option<Res<Spells>>,
 ) {
     let created = std::mem::take(&mut init.0);
-    let Ok((store, auras)) = self_q.single() else {
+    let Ok(store) = self_q.single() else {
         return;
     };
     let mut cx = DeathCx {
@@ -485,12 +484,28 @@ pub(crate) fn enter_world_cascade(
     cx.death_net.release = None;
     // The entry's four tutorials (`0x52837d`-`0x528393`), ahead of the release request.
     crate::tutorial::queue_world_enter(cx.ui);
+    // The automatic release request (`0x52841f`), in turn behind the tutorials' flags and events.
+    cx.ui.world(request_release_at_entry);
     let health = store.0.unit_health().unwrap_or(0);
-    if health == 0 && may_release(&store.0, auras, spells.as_deref()) {
-        let _ = net.0.send(ClientCommand::RepopRequest { automatic: true });
-    }
     if created {
         refresh_active_player(health, cx.ui);
+    }
+}
+
+/// The entry's release request (`0x52841f` -> `0x6d2950` with 1): dead, at health 0, and the gate
+/// passing, read at its step.
+fn request_release_at_entry(world: &mut World) {
+    use crate::unit_auras::UnitAuras;
+    let mut q = world.query_filtered::<(&ObjectStore, Option<&UnitAuras>), With<SelfPlayer>>();
+    let Ok((store, auras)) = q.single(world) else {
+        return;
+    };
+    if store.0.unit_health().unwrap_or(0) == 0
+        && may_release(&store.0, auras, world.get_resource::<Spells>())
+    {
+        if let Some(net) = world.get_resource::<NetCommands>() {
+            let _ = net.0.send(ClientCommand::RepopRequest { automatic: true });
+        }
     }
 }
 

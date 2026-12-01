@@ -1461,6 +1461,128 @@ fn logging_in_dead_in_an_arena_fires_player_dead_with_the_arena_up() {
     assert_eq!(rig.now().verbs["popup"], "nil");
 }
 
+/// The world entry's tutorials at their step in the real entry (`0x528010`): after
+/// `PLAYER_ENTERING_WORLD` (`0x5281a6`) and the corpse update (`0x528362` -> `0x524a30`), whose held
+/// range latch fires `CORPSE_OUT_OF_RANGE`, Welcome, Movement, Cameras and Questgivers trigger
+/// (`0x52837d`-`0x528393`); dead, the automatic release request goes out behind them
+/// (`0x52841f`), so the flags the triggers cause (`0x530889`, or the stock frame's) reach the wire
+/// first; our create's
+/// `PLAYER_DEAD` comes last (`0x6e818b`).
+#[test]
+fn the_world_entry_triggers_its_tutorials_between_the_corpse_step_and_the_release() {
+    use crate::net::ClientCommand;
+    use benilla_protocol::field::FIELD_PLAYER_FLAGS;
+    let Some((mut rig, rx)) = Rig::login_tapped(
+        vec![SessionEvent::TutorialFlags(vec![0; 32])],
+        &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_HEALTH, 0)],
+    ) else {
+        return;
+    };
+    let events = &[
+        "PLAYER_ENTERING_WORLD",
+        "CORPSE_IN_RANGE",
+        "CORPSE_OUT_OF_RANGE",
+        "TUTORIAL_TRIGGER",
+        "PLAYER_DEAD",
+    ];
+    let wire = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::TutorialFlag { id } => Some(format!("flag {id}")),
+                ClientCommand::RepopRequest { automatic } => Some(format!("release {automatic}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let reload = |rig: &mut Rig| {
+        rig.app
+            .world()
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .run("ReloadUI()")
+            .unwrap();
+        rig.run(4);
+        rig.take()
+    };
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        vec![
+            "PLAYER_ENTERING_WORLD",
+            "TUTORIAL_TRIGGER 42",
+            "TUTORIAL_TRIGGER 2",
+            "TUTORIAL_TRIGGER 3",
+            "TUTORIAL_TRIGGER 1",
+            "PLAYER_DEAD",
+        ],
+        "the login, dead, the latch clear"
+    );
+    // The stock frame shows Welcome from its `TUTORIAL_TRIGGER` and flags it there, ahead of the release.
+    assert_eq!(wire(&rx), ["flag 41", "release true"]);
+
+    // Tutorials off: the same entry flags each one instead, ahead of the release request.
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("SetCVar('showTutorials', '0')")
+        .unwrap();
+    rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
+    wire(&rx);
+    let seen = reload(&mut rig);
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec!["PLAYER_ENTERING_WORLD"],
+        "a reload, dead, tutorials off"
+    );
+    assert_eq!(
+        wire(&rx),
+        ["flag 41", "flag 1", "flag 2", "flag 0", "release true"]
+    );
+
+    // A ghost beside its corpse holds the range latch into the next entry.
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("SetCVar('showTutorials', '1')")
+        .unwrap();
+    rig.packets(
+        vec![self_values(&[
+            (FIELD_UNIT_HEALTH, 1),
+            (FIELD_PLAYER_FLAGS, GHOST),
+        ])],
+        2,
+    );
+    let latched = rig.packets(
+        vec![SessionEvent::CorpseQuery {
+            found: true,
+            display_map: 0,
+            position: [-8949.95, -132.493, 83.5312],
+            corpse_map: 0,
+            transport: 0,
+        }],
+        3,
+    );
+    assert_eq!(pin(&latched, events, &[]), vec!["CORPSE_IN_RANGE"]);
+    rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
+    wire(&rx);
+    let seen = reload(&mut rig);
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "PLAYER_ENTERING_WORLD",
+            "CORPSE_OUT_OF_RANGE",
+            "TUTORIAL_TRIGGER 42",
+            "TUTORIAL_TRIGGER 2",
+            "TUTORIAL_TRIGGER 3",
+            "TUTORIAL_TRIGGER 1",
+        ],
+        "a reload, a ghost, the latch held"
+    );
+    assert_eq!(
+        wire(&rx),
+        ["flag 41"],
+        "a ghost at health 1 asks no release"
+    );
+}
+
 /// The control update ahead of the flags in one frame: 12340 fires `PLAYER_CONTROL_LOST` inside
 /// the control update's handler (`0x520fe0`), before the flags packet is handled, so `UnitOnTaxi`
 /// (`0x60f350`, bit 20 of the live flags word at `0x60f390`-`0x60f39f`) still answers false there,
