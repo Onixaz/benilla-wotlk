@@ -3,8 +3,6 @@
 //! interact target's watchdog all ask it, so a large object is in range from its sides, however
 //! far its centre is.
 
-use std::collections::HashMap;
-
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use bevy::prelude::*;
 
@@ -37,10 +35,6 @@ pub(crate) fn go_interact_distance(type_id: i32) -> f32 {
         _ => 5.0,
     }
 }
-
-/// `GameObjectDisplayInfo`'s `GeoBoxMin` and `GeoBoxMax` by display id, in model space.
-#[derive(Resource, Default)]
-pub(crate) struct GoGeoBoxes(pub(crate) HashMap<u32, [[f32; 3]; 2]>);
 
 /// Whether `player` is strictly inside `geo_box` scaled by `scale` and grown by `reach` on every
 /// side, in the object's own space (`0x70fc08`-`0x70fcaf`). Both positions are Bevy's.
@@ -76,8 +70,8 @@ fn seat_within(seats: u32, scale: f32, reach: f32, placement: &Transform, player
     })
 }
 
-/// What the range check reads beside the object. Everything but the object lookups is optional,
-/// so a harness without the client tables measures from the object's origin.
+/// What the range check reads beside the object. Everything but the object lookups is optional:
+/// a harness without the `GameObjectDisplayInfo` catalog measures from the object's origin.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct GoUseRange<'w, 's> {
     templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
@@ -89,7 +83,7 @@ pub(crate) struct GoUseRange<'w, 's> {
     known: Option<Res<'w, crate::ui_action::PlayerActions>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
-    boxes: Option<Res<'w, GoGeoBoxes>>,
+    gameobjects: Option<Res<'w, crate::entities::GameObjects>>,
     anims: Query<'w, 's, &'static crate::go_anim::GoAnim>,
     playing: Query<
         'w,
@@ -103,10 +97,6 @@ pub(crate) struct GoUseRange<'w, 's> {
 
 impl GoUseRange<'_, '_> {
     /// Whether the GameObject `entity` is within use range of us at `player`.
-    ///
-    /// Deviation: with no template answered yet, the box is the descriptor display's row; with no
-    /// row, an empty box. The reference falls back in both cases to the loaded model's bounds,
-    /// and refuses while the model is not loaded (`0x70fbca`).
     pub(crate) fn within(
         &self,
         entity: Entity,
@@ -139,13 +129,10 @@ impl GoUseRange<'_, '_> {
         let geo_box = if go_type == GO_TYPE_DOOR {
             self.sequence_box(entity)
         } else {
-            // The template's display (`0x70fb9b`), else the descriptor's (the deviation above).
-            let display = template
-                .map(|t| t.display_id)
-                .or_else(|| store.0.gameobject_displayid().map(|d| d as u32));
-            display
-                .and_then(|d| self.boxes.as_deref()?.0.get(&d).copied())
-                .unwrap_or_default()
+            match self.object_box(template, store) {
+                Some(geo_box) => geo_box,
+                None => return false,
+            }
         };
         let scale = store.0.object_scale_x().unwrap_or(1.0);
         if !in_box(geo_box, scale, reach, placement, player) {
@@ -169,6 +156,26 @@ impl GoUseRange<'_, '_> {
             }
             _ => true,
         }
+    }
+
+    /// The box of any type but a door: the template display's `GameObjectDisplayInfo` row
+    /// (`0x70fb9b`), else the loaded model's header box (`0x70fbe6`); `None`, out of range, while
+    /// the model has not loaded (`0x70fbd7`). Without the catalog, an empty box.
+    fn object_box(
+        &self,
+        template: Option<&crate::go_templates::GoTemplate>,
+        store: &ObjectStore,
+    ) -> Option<[[f32; 3]; 2]> {
+        let Some(gameobjects) = self.gameobjects.as_deref() else {
+            return Some(Default::default());
+        };
+        template
+            .and_then(|t| gameobjects.geo_box(t.display_id))
+            .or_else(|| {
+                let display = store.0.gameobject_displayid()?;
+                let [min, max] = gameobjects.loaded_box(u32::try_from(display).ok()?)?;
+                Some(model_box(min, max))
+            })
     }
 
     /// A door's box: the bounds of the sequence its model is playing (`0x70fb3f`-`0x70fb8c`), so an

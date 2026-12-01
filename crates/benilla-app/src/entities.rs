@@ -429,9 +429,25 @@ pub(crate) struct DisplayRig<'a> {
 
 /// The `GameObjectDisplayInfo` catalog and per-display [`DisplayModel`] cache.
 #[derive(Resource)]
-struct GameObjects {
+pub(crate) struct GameObjects {
     catalog: GameObjectCatalog,
     models: HashMap<u32, DisplayModel>,
+}
+
+impl GameObjects {
+    /// A display's `GameObjectDisplayInfo` `GeoBoxMin` and `GeoBoxMax`, in WoW model axes.
+    pub(crate) fn geo_box(&self, display_id: u32) -> Option<[[f32; 3]; 2]> {
+        self.catalog.geo_boxes().get(&display_id).copied()
+    }
+
+    /// A display's model header box, `[min, max]` in Bevy model space, once its model has loaded
+    /// and its parts are built; `None` before.
+    pub(crate) fn loaded_box(&self, display_id: u32) -> Option<[Vec3; 2]> {
+        self.models
+            .get(&display_id)
+            .filter(|dm| dm.parts.is_some())
+            .map(|dm| dm.bbox_local)
+    }
 }
 
 /// The customization → visible-geoset tables; without them players render every geoset.
@@ -926,9 +942,6 @@ pub(crate) fn setup_entities(
     match load_gameobject_catalog(&mut chain) {
         Ok(catalog) => {
             info!("gameobject catalog: {} display entries", catalog.len());
-            commands.insert_resource(crate::target::use_range::GoGeoBoxes(
-                catalog.geo_boxes().clone(),
-            ));
             commands.insert_resource(GameObjects {
                 catalog,
                 models: HashMap::new(),
