@@ -1953,11 +1953,6 @@ fn feed_units(
             // The rune table's reset (`0x528294`), ahead of the corpse step.
             deferred.queue(crate::ui_rune::enter_world);
             crate::death::queue_enter_world(&mut deferred);
-            // The login's held raises that came after our create, behind its world entry (#1444).
-            deferred.queue(|world: &mut World| {
-                crate::ui_instance::fire_held_raises(world, true);
-                crate::ui_script::live::fire_handler_events(world);
-            });
             memo.entered_world = true;
         }
     } else if memo.entered_world {

@@ -681,8 +681,6 @@ fn disconnected(
         // The game's destroy stops the targeting cursor, then drops the object manager ahead of the UI shutdown, destroying our player (`0x4daa8e` -> `0x406510` (`0x4065fc`, `0x406601`)).
         commands.queue(crate::spell::targeting::stop_targeting_at_game_destroy);
         commands.queue(crate::ui_unit::destroy_active_player);
-        // What the login held for its UI goes with the character (#1444).
-        commands.remove_resource::<crate::ui_instance::PreUiRaises>();
     }
     index.0.retain(|guid, e| {
         if Some(*guid) == keep {

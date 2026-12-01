@@ -436,7 +436,6 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
         // Left the world before the load ran: nothing to build a UI for.
         world.remove_resource::<PendingEntryUiLoad>();
         unpark_boot_vm(world);
-        crate::ui_instance::drop_held_raises(world);
         return;
     }
     let covering = world
@@ -920,8 +919,6 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     // An entry load still armed means no in-game UI was built, and the tail would overwrite the
     // saved files with the boot VM's emptiness.
     let ui_never_loaded = world.remove_resource::<PendingEntryUiLoad>().is_some();
-    // What the login held for a UI that never came dies with it (#1444).
-    crate::ui_instance::drop_held_raises(world);
     let identity = world
         .get_resource::<AddOnIdentity>()
         .and_then(|id| id.0.clone());
@@ -1544,24 +1541,6 @@ mod tests {
             ("PLAYER_LOGOUT".to_string(), true),
             "the game's destroy leaves no active player to the shutdown"
         );
-    }
-
-    /// A disconnect inside the entry load closes the session before any UI loads: what the login held for it is dropped, so nothing fires into the next login (#1444).
-    #[test]
-    fn a_session_closed_before_its_ui_drops_the_held_raises() {
-        let mut world = World::new();
-        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
-        world.init_resource::<Messages<WorldLeaveSweepMessage>>();
-        world.init_resource::<AddOnIdentity>();
-        world.init_resource::<LeavingWorldArmed>();
-        world.init_resource::<crate::ui_instance::InstanceState>();
-        world.insert_resource(crate::net::SelfGuid(Some(7)));
-        world.insert_resource(PendingEntryUiLoad);
-        world.insert_non_send_resource(UiScript::new().unwrap());
-        crate::ui_instance::net::instance_reset(&mut world, 1);
-        assert!(world.contains_resource::<crate::ui_instance::PreUiRaises>());
-        close_ui_session(&mut world, ShutdownRoot::GameDestroy);
-        assert!(!world.contains_resource::<crate::ui_instance::PreUiRaises>());
     }
 
     /// A `ReloadUI()` runs the leave-world sweep (past the armed latch) and then re-enters the

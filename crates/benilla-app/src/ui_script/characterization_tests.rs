@@ -468,16 +468,7 @@ impl Rig {
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
     ) -> Option<Self> {
-        Self::login_full(before, fields, after, None, None)
-    }
-
-    /// [`Self::login_after`] with `pause` slept after the first frame, the one whose drain takes the burst, so the UI loads that much after it.
-    pub fn login_paused(
-        before: Vec<SessionEvent>,
-        fields: &[(u16, u32)],
-        pause: std::time::Duration,
-    ) -> Option<Self> {
-        Self::login_full(before, fields, Vec::new(), None, Some(pause))
+        Self::login_full(before, fields, after, None)
     }
 
     /// [`Self::login_after`] with every command the client sends from the first frame on.
@@ -486,10 +477,7 @@ impl Rig {
         fields: &[(u16, u32)],
     ) -> Option<(Self, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        Some((
-            Self::login_full(before, fields, Vec::new(), Some(tx), None)?,
-            rx,
-        ))
+        Some((Self::login_full(before, fields, Vec::new(), Some(tx))?, rx))
     }
 
     fn login_full(
@@ -497,9 +485,8 @@ impl Rig {
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
         tap: Option<Sender<crate::net::ClientCommand>>,
-        pause: Option<std::time::Duration>,
     ) -> Option<Self> {
-        Self::login_entry_paused(before, fields, after, tap, false, pause)
+        Self::login_entry(before, fields, after, tap, false)
     }
 
     /// The login from Enter World's commit: the world, the UI init behind the cover, then the
@@ -513,18 +500,6 @@ impl Rig {
         after: Vec<SessionEvent>,
         tap: Option<Sender<crate::net::ClientCommand>>,
         row: bool,
-    ) -> Option<Self> {
-        Self::login_entry_paused(before, fields, after, tap, row, None)
-    }
-
-    /// [`Self::login_entry`] with `pause` slept after the burst's first frame.
-    fn login_entry_paused(
-        before: Vec<SessionEvent>,
-        fields: &[(u16, u32)],
-        after: Vec<SessionEvent>,
-        tap: Option<Sender<crate::net::ClientCommand>>,
-        row: bool,
-        pause: Option<std::time::Duration>,
     ) -> Option<Self> {
         benilla_formats::wow_data_or_skip!(None);
         if std::env::var_os(CHILD).is_none() {
@@ -624,11 +599,8 @@ impl Rig {
         for ev in after {
             rig.send(ev);
         }
-        for frame in 0..30 {
+        for _ in 0..30 {
             rig.run(1);
-            if let Some(pause) = pause.filter(|_| frame == 0) {
-                std::thread::sleep(pause);
-            }
             if rig.seen.iter().any(|s| s.event == "PLAYER_LOGIN") {
                 break;
             }
@@ -16397,12 +16369,6 @@ fn the_raid_welcome_and_a_countdown_fire_in_wire_order() {
         },
     };
     let seen = rig.packets(vec![message(4, Some((true, false))), message(1, None)], 1);
-    assert!(
-        !rig.app
-            .world()
-            .contains_resource::<crate::ui_instance::PreUiRaises>(),
-        "with the UI up nothing is held"
-    );
     let events: Vec<String> = seen
         .iter()
         .filter(|s| s.event == "RAID_INSTANCE_WELCOME" || s.event == "CHAT_MSG_SYSTEM")
@@ -16430,9 +16396,9 @@ fn the_raid_welcome_and_a_countdown_fire_in_wire_order() {
     );
 }
 
-/// A login inside a raid: the burst's welcome (`0x50cc44`), lock warning (`0x513b35`, `0x513b4f`) and countdown line arrive before benilla's in-game UI loads, so they are held and fire once it is up, in arrival order, each listener reading the clock as of its step (#1444). The line is added then, and the chat queues it outside the world (`0x509f48`) until its world entry, behind `PLAYER_LOGIN`. The lock replays from its arrival: a UI loaded 3 s after the burst reads 3 s gone, where a replay from the load would read the full clock.
+/// A login inside a raid: the in-game UI is up before the login goes (`0x4db8f5`, then `0x4db95a`), so the burst's welcome (`0x50cc44`), lock warning (clock write `0x513b35`, then fire `0x513b4f`) raise at their handlers in arrival order, and `PLAYER_LOGIN` and `PLAYER_ENTERING_WORLD` fire from our create's world entry (`0x6e8186` -> `0x528010`, `0x528193`, `0x5281a6`), behind or ahead of them by where the create lands. The countdown line ahead of our create queues outside the world (`0x509f48`) until the chat's world entry behind `PLAYER_ENTERING_WORLD` (`0x5281b3`).
 #[test]
-fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
+fn a_login_burst_raises_the_welcome_and_the_lock_into_the_loaded_ui() {
     let message = |message_type, welcome| SessionEvent::RaidInstanceMessage {
         message: benilla_protocol::messages::RaidInstanceMessage {
             message_type,
@@ -16442,69 +16408,52 @@ fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
             welcome,
         },
     };
-    const PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
-    let sent = std::time::Instant::now();
-    let Some(mut rig) = Rig::login_paused(
+    let burst = || {
         vec![
             message(4, Some((true, false))),
             lock_warning(90_000),
             message(1, None),
-        ],
-        &[],
-        PAUSE,
-    ) else {
+        ]
+    };
+    let order = |seen: &[Seen]| -> Vec<String> {
+        seen.iter()
+            .filter(|s| {
+                [
+                    "PLAYER_LOGIN",
+                    "PLAYER_ENTERING_WORLD",
+                    "RAID_INSTANCE_WELCOME",
+                    "INSTANCE_LOCK_START",
+                ]
+                .contains(&s.event.as_str())
+                    || (s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with("Your instance lock"))
+            })
+            .map(|s| {
+                format!(
+                    "{} {} | lock={}",
+                    s.event,
+                    s.args.split(' ').next().unwrap_or_default(),
+                    s.verbs.get("lock").map_or("?", String::as_str),
+                )
+            })
+            .collect()
+    };
+
+    // The burst ahead of our create.
+    let sent = std::time::Instant::now();
+    let Some(mut rig) = Rig::login_after(burst(), &[]) else {
         return;
     };
-    let span = sent.elapsed().as_secs() as u32;
     let seen = rig.take();
-    let lines: Vec<String> = seen
-        .iter()
-        .filter(|s| {
-            [
-                "PLAYER_LOGIN",
-                "RAID_INSTANCE_WELCOME",
-                "INSTANCE_LOCK_START",
-            ]
-            .contains(&s.event.as_str())
-                || (s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with("Your instance lock"))
-        })
-        .map(|s| {
-            let lock = s.verbs.get("lock").map_or("?", String::as_str);
-            // The clock runs from the packet's arrival through the load: from the start on, only that it runs, the start's own count checked below.
-            let lock = if s.event != "RAID_INSTANCE_WELCOME" {
-                if lock.parse::<u32>().is_ok_and(|l| l > 0) {
-                    "running"
-                } else {
-                    lock
-                }
-            } else {
-                lock
-            };
-            format!(
-                "{} {} | lock={lock}",
-                s.event,
-                s.args.split(' ').next().unwrap_or_default(),
-            )
-        })
-        .collect();
     assert_eq!(
-        lines,
+        order(&seen),
         vec![
             "RAID_INSTANCE_WELCOME Icecrown | lock=0",
-            "INSTANCE_LOCK_START  | lock=running",
-            "PLAYER_LOGIN  | lock=running",
-            "CHAT_MSG_SYSTEM Your | lock=running",
+            "INSTANCE_LOCK_START  | lock=89",
+            "PLAYER_LOGIN  | lock=89",
+            "PLAYER_ENTERING_WORLD  | lock=89",
+            "CHAT_MSG_SYSTEM Your | lock=89",
         ],
         "{seen:?}"
-    );
-    let start = seen
-        .iter()
-        .find(|s| s.event == "INSTANCE_LOCK_START")
-        .and_then(|s| s.verbs.get("lock")?.parse::<u32>().ok())
-        .expect("the start reads the clock");
-    assert!(
-        start <= 89 - PAUSE.as_secs() as u32 && start + span + 1 >= 90,
-        "the 90 s clock from its arrival, less the pause and the load ({span} s in all): {start}"
     );
     let welcome = seen
         .iter()
@@ -16514,6 +16463,34 @@ fn a_login_burst_fires_the_welcome_then_the_lock_once_the_ui_loads() {
         welcome.args.ends_with("7230 1 0"),
         "seconds, locked, extended: {}",
         welcome.args
+    );
+    // The clock runs from the packet's arrival: the full span less the time since.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let gone = sent.elapsed().as_secs() as u32;
+    let left: u32 = rig.live_now().verbs["lock"]
+        .parse()
+        .expect("the clock reads");
+    assert!(
+        left <= 90 - 2 && left + gone + 1 >= 90,
+        "the 90 s clock from its arrival, {gone} s gone: {left}"
+    );
+    drop(rig);
+
+    // The same burst behind our create: our create's world entry first.
+    let Some(mut rig) = Rig::login_around(Vec::new(), &[], burst()) else {
+        return;
+    };
+    let seen = rig.take();
+    assert_eq!(
+        order(&seen),
+        vec![
+            "PLAYER_LOGIN  | lock=0",
+            "PLAYER_ENTERING_WORLD  | lock=0",
+            "RAID_INSTANCE_WELCOME Icecrown | lock=0",
+            "INSTANCE_LOCK_START  | lock=89",
+            "CHAT_MSG_SYSTEM Your | lock=89",
+        ],
+        "{seen:?}"
     );
 }
 

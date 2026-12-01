@@ -432,74 +432,6 @@ fn raid_instance_line(message: &RaidInstanceMessage) -> Option<LockoutLine> {
     })
 }
 
-/// One instance raise a login burst brings before the in-game UI is up, as its handler took it.
-#[derive(Debug)]
-enum HeldRaise {
-    /// `SMSG_RAID_INSTANCE_MESSAGE`: the welcome or a countdown line.
-    Message(RaidInstanceMessage),
-    /// The lock clock's write and its event, with the packet's arrival.
-    Lock(InstanceLockWarning, Instant),
-    /// Any other lockout line.
-    Line(LockoutLine),
-}
-
-/// The login's instance raises held for its in-game UI (#1444), in arrival order, each tagged whether it came after our create; gone when the UI loads before `CMSG_PLAYER_LOGIN` (`0x4db95a`).
-#[derive(Resource, Default)]
-pub(crate) struct PreUiRaises(Vec<(HeldRaise, bool)>);
-
-/// Whether no in-game UI is up to take a raise.
-fn ui_not_loaded(world: &World) -> bool {
-    !crate::ui_script::ingame_ui_up_in(world)
-}
-
-/// Keep `raise` for [`fire_held_raises`] while a character's login is underway; outside one there is no UI to come.
-fn hold(world: &mut World, raise: HeldRaise) {
-    if world
-        .get_resource::<crate::net::SelfGuid>()
-        .is_none_or(|g| g.0.is_none())
-    {
-        debug!("ui_instance: no login to hold for: {raise:?}");
-        return;
-    }
-    let after_create = world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
-        .iter(world)
-        .next()
-        .is_some();
-    debug!("ui_instance: held for the in-game UI (after our create: {after_create}): {raise:?}");
-    world
-        .get_resource_or_init::<PreUiRaises>()
-        .0
-        .push((raise, after_create));
-}
-
-/// Fire the held raises of one side of our create in arrival order, each through its handler's step: those before it ahead of the UI's world entry (`0x6e8186` -> `0x528010`), the rest after it; the lock clock is written again, as the UI load zeroed it (`0x52aa0e`).
-pub(crate) fn fire_held_raises(world: &mut World, after_create: bool) {
-    let Some(mut held) = world.get_resource_mut::<PreUiRaises>() else {
-        return;
-    };
-    let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut held.0)
-        .into_iter()
-        .partition(|(_, after)| *after == after_create);
-    if later.is_empty() {
-        world.remove_resource::<PreUiRaises>();
-    } else {
-        held.0 = later;
-    }
-    for (raise, _) in now {
-        match raise {
-            HeldRaise::Message(message) => net::raid_instance_message(world, message),
-            HeldRaise::Lock(warning, at) => net::instance_lock_warning(world, warning, at),
-            HeldRaise::Line(line) => show_line(world, line),
-        }
-    }
-}
-
-/// Drop the held raises: the login ended before its UI loaded.
-pub(crate) fn drop_held_raises(world: &mut World) {
-    world.remove_resource::<PreUiRaises>();
-}
-
 /// Fire `event` into the VM with the `World` lent, at the caller's step (`0x81b530`).
 fn fire(world: &mut World, event: &'static str, args: Vec<ScriptValue>) {
     crate::ui_script::live::with_live_world(world, |script| script.fire_event(event, args));
@@ -523,9 +455,6 @@ fn line_text(world: &World, line: &LockoutLine) -> Option<String> {
 
 /// Add `line` as `CHAT_MSG_SYSTEM` at the handler's step (`0x509dd0`).
 fn show_line(world: &mut World, line: LockoutLine) {
-    if ui_not_loaded(world) {
-        return hold(world, HeldRaise::Line(line));
-    }
     match line_text(world, &line) {
         Some(text) => {
             debug!("ui_instance: {} -> {text:?}", line.token);
@@ -585,9 +514,6 @@ pub(crate) mod net {
 
     /// `SMSG_RAID_INSTANCE_MESSAGE` (`0x50ca80`): a countdown or expiry line, or the welcome event (`0x50cc44`), each raised in the handler.
     pub(crate) fn raid_instance_message(world: &mut World, message: RaidInstanceMessage) {
-        if ui_not_loaded(world) {
-            return hold(world, HeldRaise::Message(message));
-        }
         if let Some((locked, extended)) = message.welcome {
             let name = world.get_non_send_resource::<UiScript>().map(|script| {
                 map_name_with_difficulty(
@@ -669,9 +595,6 @@ pub(crate) mod net {
             return;
         };
         let event = state.lock.set(warning, now);
-        if ui_not_loaded(world) {
-            return hold(world, HeldRaise::Lock(warning, now));
-        }
         fire(world, event, Vec::new());
     }
 
@@ -879,15 +802,13 @@ fn encounter_leave_world(
     }
 }
 
-/// Drop the witness and any held raise at logout, as the next login may be another character. The reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
+/// Drop the witness at logout, as the next login may be another character. The reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
 fn clear_witness_on_logout(
     mut state: ResMut<InstanceState>,
     mut logged_out: MessageReader<crate::net::LoggedOutMessage>,
-    mut commands: Commands,
 ) {
     if logged_out.read().next().is_some() {
         state.forget_witness();
-        commands.remove_resource::<PreUiRaises>();
     }
 }
 
