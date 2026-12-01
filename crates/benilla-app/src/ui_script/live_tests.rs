@@ -256,6 +256,31 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "the glyph arm's direct use as a press, its raises queued in turn; `press_step` fires them          with the `World` lent",
     ),
     (
+        "ui_items/drain.rs",
+        "move_step",
+        "one swap or split, or a swap's bind filing, inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
+    ),
+    (
+        "ui_items/drain.rs",
+        "auto_equip_step",
+        "one held item's auto-equip inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
+    ),
+    (
+        "ui_items/drain.rs",
+        "repair_step",
+        "one repair-mode click's purse test and send inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
+    ),
+    (
+        "ui_items/drain.rs",
+        "equip_answer_step",
+        "one step of a pending equip's answer, its raises queued in turn; `in_call_step` fires them with the `World` lent",
+    ),
+    (
+        "ui_items/drain.rs",
+        "bind_on_use_step",
+        "the bind-on-use accept's re-issued use inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
+    ),
+    (
         "ui_items/mod.rs",
         "run_item_use_rest",
         "the item use's rest past its form leave, a cast edge's step: the bind deferral queues its event on the VM, no call into Lua; its edges fire with the `World` lent",
@@ -589,7 +614,7 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
         });
     }
     // A floor that proves the census reads the schedule; it falls as the #1245 parts convert holders.
-    assert!(holders > 100, "the census found only {holders} holders");
+    assert!(holders > 80, "the census found only {holders} holders");
     assert!(
         offenders.is_empty(),
         "these scheduled systems hold the VM and lend nothing:\n{}",
