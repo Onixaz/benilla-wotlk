@@ -249,3 +249,43 @@ fn the_session_verbs_read_and_set_at_the_call() {
     call(&mut rig, "ReloadUI() return ''");
     assert!(rig.app.world().resource::<super::ReloadUiPending>().0);
 }
+
+/// A new world's load clears the in-game flag at its head (`0x403b82` -> `0x6b1840`): a pending
+/// logout fires `LOGOUT_CANCEL` ahead of the world's leave, and a request before our player's init
+/// sets the flag again sends nothing (`0x6b194b`).
+#[test]
+fn a_new_world_cancels_a_pending_logout_before_its_leave() {
+    let Some((mut rig, rx)) = logged_in() else {
+        return;
+    };
+    call(&mut rig, "Logout() return ''");
+    rig.packets(vec![response(0, false)], 2);
+    sent(&rx);
+    let port = SessionEvent::Worldport {
+        map_id: 1,
+        position: [0.0; 3],
+        orientation: 0.0,
+        needs_ack: true,
+    };
+    let seen = rig.packets(vec![port], 3);
+    let order = lines(&seen);
+    assert_eq!(
+        order.first().map(String::as_str),
+        Some("LOGOUT_CANCEL"),
+        "{order:?}"
+    );
+    assert!(
+        order.iter().any(|l| l == "PLAYER_LEAVING_WORLD"),
+        "{order:?}"
+    );
+    assert_eq!(
+        sent(&rx),
+        ["CMSG_LOGOUT_CANCEL"],
+        "CAMP's hide cancels in its call"
+    );
+    call(&mut rig, "Logout() return ''");
+    assert!(
+        sent(&rx).is_empty(),
+        "out of the game until our player's init"
+    );
+}

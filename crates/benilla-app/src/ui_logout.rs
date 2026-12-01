@@ -29,8 +29,9 @@ const LOGOUT_FAILED_KEY: &str = "ERR_LOGOUT_FAILED";
 /// The session's logout bytes.
 #[derive(Resource, Default)]
 pub(crate) struct LogoutState {
-    /// The in-game flag (`[conn+0x2f54]`): set at our player's init (`0x6e8199`), cleared at the
-    /// logout's completion (`0x6b218e`); a request outside the game does nothing (`0x6b194b`).
+    /// The in-game flag (`[conn+0x2f54]`): set at our player's init (`0x6e8199`), cleared at a new
+    /// world's load (`0x403b82`) and the logout's completion (`0x6b218e`); a request outside the
+    /// game does nothing (`0x6b194b`).
     in_game: bool,
     /// The quit byte (`[conn+0x2f58]`): every request stores it (`0x6b1980`), the completion
     /// closes the process on it (`0x6b21b8`).
@@ -142,7 +143,8 @@ fn mark_in_game(state: &mut LogoutState, ui: &mut UiEvents, in_game: bool) {
     }
 }
 
-/// [`mark_in_game`] from a step over the `World`: our player's init sets it (`0x6e8199`).
+/// [`mark_in_game`] from a step over the `World`: a new world's load clears it (`0x403b82`), our
+/// player's init sets it again (`0x6e8199`).
 pub(crate) fn set_in_game(world: &mut World, in_game: bool) {
     if !world.contains_resource::<LogoutState>() {
         return;

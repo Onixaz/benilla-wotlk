@@ -400,6 +400,9 @@ pub(crate) fn run_new_world_load(world: &mut World) {
 
 /// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the targeting stop (`0x403b9d`), the barber shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player leaves the UI's world, ahead of the despawns, its rebuild for the new map (`0x403bf9`), the close of every roll (`0x403c03`), then the LFG slot check (`0x403c08`); only the ack waits on the port (`0x403c9c`).
 fn load_new_world(world: &mut World, ev: SessionEvent) {
+    // The session's in-game clear, which cancels a logout still pending (`0x403b82` -> `0x6b1840`).
+    crate::ui_logout::set_in_game(world, false);
+    crate::ui_script::live::fire_handler_events(world);
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_barber::world_left(world);
     // The close's `BARBER_SHOP_CLOSE` at its step, ahead of the destroy's regen (`0x403ba2` before `0x403ba7`).
