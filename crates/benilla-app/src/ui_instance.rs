@@ -788,18 +788,21 @@ pub(crate) fn leave_world(world: &mut World) {
     fire(world, "INSTANCE_LOCK_STOP", Vec::new());
 }
 
-/// The encounter's world leave (`0x5edb10`), skipped on a `/reload`: a cross-map worldport and a
-/// logout drop the boss slots.
-fn encounter_leave_world(
-    mut ports: MessageReader<crate::net::WorldportMessage>,
-    mut logged_out: MessageReader<crate::net::LoggedOutMessage>,
-    mut units: ResMut<EncounterUnits>,
-) {
-    let ported = ports.read().filter(|w| w.needs_ack).count() > 0;
-    let out = logged_out.read().count() > 0;
-    if (ported || out) && !units.slots.is_empty() {
-        units.clear();
+/// The game UI's world leave's encounter part (`0x528db4` -> `0x5edb10`): outside a `/reload` (`[0xbd0790]`, `0x5edb17`) the boss slots are dropped with no event (`0x5edb3e`-`0x5edb52`), in the leave's turn.
+pub(crate) fn encounter_leave_world(world: &mut World) {
+    if world
+        .get_resource::<crate::ui_script::ReloadEntry>()
+        .is_some_and(|r| r.0)
+    {
+        return;
     }
+    crate::ui_script::live::in_turn(world, |w| {
+        if let Some(mut units) = w.get_resource_mut::<EncounterUnits>() {
+            if !units.slots.is_empty() {
+                units.clear();
+            }
+        }
+    });
 }
 
 /// Drop the witness at logout, as the next login may be another character. The reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
@@ -821,14 +824,8 @@ impl Plugin for UiInstancePlugin {
             .init_resource::<EncounterUnits>()
             .add_systems(
                 Update,
-                (
-                    // After the drain that writes the logout message.
-                    clear_witness_on_logout.after(crate::net::apply_net_updates),
-                    // Before the feeds that read the slots, so a port's frame pushes no boss.
-                    encounter_leave_world
-                        .after(crate::net::apply_net_updates)
-                        .before(crate::ui_script::UiPress),
-                ),
+                // After the drain that writes the logout message.
+                clear_witness_on_logout.after(crate::net::apply_net_updates),
             );
     }
 }

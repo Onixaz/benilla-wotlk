@@ -1006,6 +1006,8 @@ pub(crate) fn run_pending_reload(world: &mut World) {
     let currency_folds = world
         .get_non_send_resource_mut::<UiScript>()
         .map(|mut s| s.take_currency_folds());
+    // The reload byte, set ahead of the shutdown (`0x52b00c`, before `0x52b03e`).
+    world.get_resource_or_init::<ReloadEntry>().0 = true;
     // A boot VM, never the glue's: the reload builds no glue, and the load replaces this VM at
     // once.
     close_ui_session(world, ShutdownRoot::Reload);
@@ -1037,8 +1039,10 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         .is_some();
     if seated {
         world.write_message(crate::net::WorldEnterCascadeMessage);
-        world.get_resource_or_init::<ReloadEntry>().0 = true;
         crate::net::hold_for_entry(world);
+    } else {
+        // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
+        world.get_resource_or_init::<ReloadEntry>().0 = false;
     }
 }
 

@@ -16933,3 +16933,45 @@ fn a_transfer_pending_ends_our_own_cursor_and_keeps_our_pets() {
         .active());
 }
 
+/// The game UI's world leave drops the encounter's boss slots (`0x528db4` -> `0x5edb10`) ahead of `PLAYER_LEAVING_WORLD` (`0x528edc`), but not on a `/reload` (`[0xbd0790]`, set at `0x52b00c`; `0x5edb17`).
+#[test]
+fn the_world_leave_drops_the_boss_slots_outside_a_reload() {
+    use benilla_protocol::messages::EncounterUnitUpdate;
+    const BOSS: u64 = 0xF130_0000_0400_0001;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            player_create(BOSS),
+            SessionEvent::EncounterUnit {
+                update: EncounterUnitUpdate::Engage {
+                    guid: BOSS,
+                    priority: 0,
+                },
+            },
+        ],
+        3,
+    );
+    let probe = "UnitExists('boss1')";
+    record_into_cvar(&mut rig, "charzBoss", &["PLAYER_LEAVING_WORLD"], probe);
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    assert_eq!(
+        recorded(&rig, "charzBoss"),
+        "PLAYER_LEAVING_WORLD@1,",
+        "the reload"
+    );
+    record_into_cvar(&mut rig, "charzBoss", &["PLAYER_LEAVING_WORLD"], probe);
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert_eq!(
+        recorded(&rig, "charzBoss"),
+        "PLAYER_LEAVING_WORLD@nil,",
+        "the logout"
+    );
+}
+
