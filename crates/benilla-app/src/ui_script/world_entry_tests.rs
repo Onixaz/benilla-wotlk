@@ -822,44 +822,55 @@ fn no_cover_means_the_entry_load_runs_at_once() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The fresh login's load runs the UI init's world entry with our player seated (`0x52a980` ends
-/// by calling the world entry `0x528010` when there is an active player): the world-enter cascade
-/// our create held back, with the drain held for its step. Unseated (our create still to come), the
-/// create runs it instead.
+/// The entry load is the game init with the char-enum record (`0x4db8f5`): it opens the
+/// character's account-data scope and loads the UI, and only the next pass sends the login
+/// (`0x4db95a`), so every packet of the session lands in a loaded UI. Leaving the world first drops
+/// the owed login.
 #[test]
-fn the_entry_load_runs_the_cascade_with_our_player_seated() {
+fn the_entry_load_owes_the_login_to_the_next_pass() {
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tmp, _c, _h) = hermetic_probe("cascade");
-    for seated in [true, false] {
+    let (tmp, _c, _h) = hermetic_probe("login");
+    for stay in [true, false] {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let mut world = booted_world();
         world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
         world.insert_resource(crate::loading_screen::LoadingScreen::default());
-        world.insert_resource(roster_named("Onehunter", 1));
+        world.insert_resource(roster_named("Onehunter", 7));
+        world.insert_resource(crate::net::CharPick(tx.into()));
+        world.init_resource::<crate::account_data::AccountData>();
+        world.init_resource::<crate::account_data::ActiveCharacter>();
         world.insert_resource(super::PendingEntryUiLoad);
-        world.init_resource::<Messages<crate::net::WorldEnterCascadeMessage>>();
-        world.init_resource::<crate::net::EntryHold>();
-        if seated {
-            world.spawn((crate::net::Guid(1), crate::net::SelfPlayer));
-        }
 
+        // The load's own pass sends nothing.
+        super::lifecycle::send_owed_login(&mut world);
         super::lifecycle::run_pending_entry_load(&mut world);
         assert_eq!(
             probe_saw(&world).as_deref(),
             Some("Onehunter"),
             "the load ran"
         );
-        let cascades = world
-            .resource_mut::<Messages<crate::net::WorldEnterCascadeMessage>>()
-            .drain()
-            .count();
-        assert_eq!(cascades, usize::from(seated), "seated: {seated}");
+        assert!(rx.try_recv().is_err(), "no login on the load's own pass");
         assert_eq!(
-            world.resource::<crate::net::EntryHold>().0,
-            seated,
-            "seated: {seated}"
+            world.resource::<crate::account_data::ActiveCharacter>().0,
+            7,
+            "the character's scope opened ahead of the UI"
         );
+        if !stay {
+            world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+        }
+        // The next pass.
+        super::lifecycle::send_owed_login(&mut world);
+        let sent: Vec<_> = rx
+            .try_iter()
+            .map(|r: crate::net::CharRequest| match r {
+                crate::net::CharRequest::Enter(g) => g,
+                _ => 0,
+            })
+            .collect();
+        assert_eq!(sent, if stay { vec![7] } else { vec![] }, "stay: {stay}");
+        assert!(world.get_resource::<super::LoginOwed>().is_none());
         drop(world);
     }
     let _ = std::fs::remove_dir_all(&tmp);

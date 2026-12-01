@@ -204,42 +204,77 @@ impl Plugin for BindingsPlugin {
 }
 
 /// Seed the key sets at the VM's birth, before any interface file runs: the defaults off the
-/// player's chain (`WTF\DefaultBindings.wtf`), the account set from its `bindings-cache.wtf`
-/// (account-data slot 2), and the character's from slot 3, which makes it the active set when it
-/// holds anything (`0x562d60`). The keys are their own table, so a command a later file declares
-/// finds its keys there, and stock `ActionButton_OnLoad` paints its hotkey corner from
+/// player's chain (`WTF\DefaultBindings.wtf`), then the two slots' loads (`0x5643b0`), the
+/// account's `bindings-cache.wtf` (slot 2) and the character's (slot 3), each now or when the
+/// server frees it ([`slot_loaded`]). The keys are their own table, so a command a later file
+/// declares finds its keys there, and stock `ActionButton_OnLoad` paints its hotkey corner from
 /// `GetBindingKey` at load.
+///
+/// Deviation: the reference loads the sets after the addons (`0x52adec`), so a load-time
+/// `GetBindingKey` answers nil there; here, when both slots are already ready (such as `/reload`),
+/// they seat before the files run. On a fresh login slot 3 waits for the character's times, and
+/// [`slot_loaded`] activates the live set and fires `UPDATE_BINDINGS` then.
 pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
     use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
     let defaults = crate::ui_script::default_bindings();
     script.set_default_bindings(defaults);
-    let defaults = script.default_bindings();
-    let read = |slot| {
-        world
-            .get_resource::<crate::account_data::AccountData>()
-            .and_then(|d| d.read(slot))
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default()
-    };
-    let (account, character) = (read(BINDINGS_ACCOUNT), read(BINDINGS_CHARACTER));
+    world.insert_resource(BindingSlotsOwed(0b11));
+    for slot in [BINDINGS_ACCOUNT, BINDINGS_CHARACTER] {
+        let bytes = match world.get_resource_mut::<crate::account_data::AccountData>() {
+            Some(mut data) => data.load(slot),
+            None => Some(Vec::new()),
+        };
+        if let Some(bytes) = bytes {
+            slot_loaded(world, script, slot, &bytes);
+        }
+    }
+}
 
-    let (keys, clicks) = wtf::decode(&account, &defaults);
-    script.seed_binding_set(1, Some(keys));
-    script.seed_modified_click_set(1, Some(clicks));
-    script.load_binding_set(1);
-    if character.is_empty() {
+/// The binding slots the load still waits on (`0xbeadd4`), one bit per slot.
+#[derive(Resource, Default)]
+pub(crate) struct BindingSlotsOwed(u8);
+
+/// One binding slot in (`0x564310`): its keys into its stored set; once both are in, the
+/// character's set goes live when it holds anything, else the account's (`0x562d60`).
+pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]) {
+    use crate::account_data::store::BINDINGS_ACCOUNT;
+    let defaults = script.default_bindings();
+    let text = String::from_utf8_lossy(bytes);
+    let (set, bit) = if slot == BINDINGS_ACCOUNT {
+        (1, 1)
+    } else {
+        (2, 2)
+    };
+    if set == 2 && text.is_empty() {
         script.seed_binding_set(2, None);
         script.seed_modified_click_set(2, None);
     } else {
-        let (keys, clicks) = wtf::decode(&character, &defaults);
-        script.seed_binding_set(2, Some(keys));
-        script.seed_modified_click_set(2, Some(clicks));
+        let (keys, clicks) = wtf::decode(&text, &defaults);
+        script.seed_binding_set(set, Some(keys));
+        script.seed_modified_click_set(set, Some(clicks));
+    }
+    let owed = {
+        let mut owed = world.get_resource_or_init::<BindingSlotsOwed>();
+        owed.0 &= !bit;
+        owed.0
+    };
+    if owed != 0 {
+        return;
+    }
+    if script.character_bindings_exist() {
         script.load_binding_set(2);
         info!("bindings: character-specific set loaded");
+    } else {
+        script.load_binding_set(1);
     }
     if let Some(mut files) = world.get_resource_mut::<BindingFiles>() {
         files.dirty = 0;
     }
+    // `0x562d60` copies the chosen set into the live set, which fires `UPDATE_BINDINGS` so action
+    // buttons repaint their hotkeys once a deferred slot lands after FrameXML loaded.
+    crate::ui_script::live::lend_world(world, script, |script| {
+        script.fire_event("UPDATE_BINDINGS", vec![]);
+    });
 }
 
 /// Drain the VM's binding requests: `SaveBindings` copies the live table into its set in the VM
@@ -1791,5 +1826,53 @@ mod tests {
             "let a = \"x\\\"y\"; // \"comment\"\nlet c = '\"'; let b = r#\"ToggleBackpack();\"#;",
         );
         assert_eq!(found, ["x\\\"y", "ToggleBackpack();"]);
+    }
+
+    /// `0x564310` -> `0x562d60`: activating the live binding set once both slots are in fires
+    /// `UPDATE_BINDINGS`, so action-bar hotkeys repaint when slot 3 lands after FrameXML loaded.
+    #[test]
+    fn deferred_binding_slots_fire_update_bindings_once_both_land() {
+        use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
+        let mut world = World::new();
+        world.insert_resource(BindingSlotsOwed(0b11));
+        let mut script = UiScript::new().unwrap();
+        script.set_default_bindings(Vec::new());
+        script
+            .run(
+                r#"
+                fired = 0
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("UPDATE_BINDINGS")
+                f:SetScript("OnEvent", function()
+                    fired = fired + 1
+                    seen_key = GetBindingKey("ACTIONBUTTON1")
+                end)
+                "#,
+            )
+            .unwrap();
+
+        slot_loaded(
+            &mut world,
+            &mut script,
+            BINDINGS_ACCOUNT,
+            b"bind Q ACTIONBUTTON1\n",
+        );
+        assert_eq!(
+            script.eval::<i64>("return fired").unwrap(),
+            0,
+            "still waiting on the character slot"
+        );
+
+        slot_loaded(&mut world, &mut script, BINDINGS_CHARACTER, b"");
+        assert_eq!(
+            script.eval::<i64>("return fired").unwrap(),
+            1,
+            "both slots in: UPDATE_BINDINGS fires"
+        );
+        assert_eq!(
+            script.eval::<String>("return seen_key").unwrap(),
+            "Q",
+            "the live set is active when UPDATE_BINDINGS runs"
+        );
     }
 }

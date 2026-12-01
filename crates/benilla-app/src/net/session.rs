@@ -177,12 +177,7 @@ fn on_character_list(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
     }
 }
 
-fn on_connected(
-    In(ev): In<SessionEvent>,
-    mut e: Edges,
-    mut b: Bridge,
-    mut control: ResMut<ControlFlag>,
-) {
+fn on_connected(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
     if let SessionEvent::Connected {
         self_guid: guid,
         name,
@@ -193,9 +188,6 @@ fn on_connected(
     } = ev
     {
         e.account_expansion.0 = expansion;
-        // A game start gives the UI control (`0x52b8a0`), so a session that ended without it
-        // carries no loss into the next.
-        control.0 = true;
         connected(
             guid,
             name,
@@ -559,8 +551,8 @@ fn connected(
     names.clear_world_session();
     // Our own name came with the login, so "player" never queries.
     names.insert_player(guid, name, None);
-    // Set before the world-entry UI load reads it, and every login, so a silent server inherits
-    // no earlier answer.
+    // The link's reply, which the park announced before the UI load read it; set again at every
+    // login, so a silent server inherits no earlier answer.
     addon_reply.0 = addon_info;
     entered_world.write(EnteredWorldMessage {
         billing_time_rested,
