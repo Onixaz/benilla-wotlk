@@ -613,7 +613,7 @@ impl Cvars {
         !self.outbox.is_empty()
     }
 
-    fn take_outbox(&mut self) -> Vec<(String, String)> {
+    pub(crate) fn take_outbox(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.outbox)
     }
 

@@ -52,7 +52,6 @@ impl Plugin for UiLfgPlugin {
             .init_resource::<InstanceDifficulty>()
             .add_systems(Startup, load_lfg_catalog.after(AssetSet::Open))
             .add_systems(OnExit(ClientState::InWorld), shutdown_game)
-            .net_handler(K::Connected, initialize_game)
             .net_handler(K::Lfg, on_lfg)
             .net_handler(K::InstanceDifficulty, on_instance_difficulty);
     }
@@ -79,12 +78,14 @@ fn load_lfg_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     }
 }
 
-/// The client's game initialization (`0x405540` -> `0x55d440`), at each world login and never on
-/// a `/reload`: every list and state reset, the choice lists rebuilt for the account's expansion.
-/// 12340 runs it before the login goes out, so its handlers take the whole login burst; here it is
-/// the session's first event's step, ahead of every packet behind it.
-fn initialize_game(In(ev): In<SessionEvent>, mut engine: ResMut<LfgEngine>) {
-    if let SessionEvent::Connected { expansion, .. } = ev {
+/// The client's game initialization (`0x52b85a` -> `0x55d440`), at each world entry ahead of the
+/// UI init and never on a `/reload`: every list and state reset, the choice lists rebuilt for the
+/// account's expansion, which the authentication carried.
+pub(crate) fn initialize_game(world: &mut World) {
+    let expansion = world
+        .get_resource::<crate::net::AccountExpansion>()
+        .map_or(0, |e| e.0);
+    if let Some(mut engine) = world.get_resource_mut::<LfgEngine>() {
         engine.0.initialize_game(expansion);
     }
 }
@@ -769,25 +770,14 @@ mod tests {
         assert_eq!(world.resource::<InstanceDifficulty>().0, 3);
     }
 
-    /// The session's first event initializes the engine (`0x55d440`), before any packet behind it.
+    /// The game init initializes the engine (`0x55d440`) for the authentication's expansion.
     #[test]
-    fn the_connect_initializes_the_engine() {
+    fn the_game_init_initializes_the_engine() {
         let mut world = World::new();
         world.init_resource::<LfgEngine>();
+        world.insert_resource(crate::net::AccountExpansion(2));
         world.resource_mut::<LfgEngine>().0.last_proposal_id = 7;
-        world
-            .run_system_once_with(
-                initialize_game,
-                SessionEvent::Connected {
-                    self_guid: 1,
-                    name: "Me".into(),
-                    billing_time_rested: 0,
-                    expansion: 2,
-                    tutorial_flags: None,
-                    addon_info: None,
-                },
-            )
-            .unwrap();
+        initialize_game(&mut world);
         let engine = &world.resource::<LfgEngine>().0;
         assert_eq!((engine.last_proposal_id, engine.account_expansion), (0, 2));
     }

@@ -409,9 +409,10 @@ fn shortcut_rows(channels: &super::edit::ChannelState) -> Vec<(u32, String)> {
 }
 
 /// Restore the file into a fresh VM, once per character per VM, and fire the loader's two events,
-/// file or no file. Called from the world-entry UI load, not `Update`, for those events:
-/// `UPDATE_CHAT_WINDOWS` registers a window for any `CHAT_MSG_*`, so
-/// it must precede the server's MOTD after `SMSG_LOGIN_VERIFY_WORLD`, and the `UPDATE_CHAT_COLOR`
+/// file or no file. Called from the UI load, or at the step of the character's times when the slot
+/// waited for them (a fresh login, `0x509780` -> `0x6b9050`), not `Update`, for those events:
+/// `UPDATE_CHAT_WINDOWS` registers a window for any `CHAT_MSG_*`, so it must precede the server's
+/// MOTD, which the times packet does, and the `UPDATE_CHAT_COLOR`
 /// burst must precede `PLAYER_LOGIN`: its `WHISPER` row also repaints `ChatTypeInfo["REPLY"]`
 /// (`ChatFrame.lua:1357-1365`), whose `.id` is 0, and `UpdateColorByID(0, …)` recolours every line
 /// printed with no explicit colour, an addon's login `Print` among them.
@@ -429,10 +430,16 @@ pub(crate) fn restore_chat_looks(world: &mut World, script: &mut UiScript) {
     let commands = world.get_resource::<NetCommands>().map(|c| c.0.clone());
     // The DBC seed: every `ChatChannels.dbc` row the client joins by itself (`flags & 1`).
     let seed_mask = auto_rows.iter().fold(0, |m, (_, id)| m | zone_bit(*id));
-    // The slot's bytes, `None` while it waits for the server; an empty file is no file.
-    let text = world
-        .get_resource::<crate::account_data::AccountData>()
-        .and_then(|d| d.read(crate::account_data::store::CHAT))
+    // The slot's load (`0x509780`): its bytes now, an empty file being no file, or owed while the
+    // slot waits for the server, which then runs this again (`account_data::on_times`).
+    let bytes = match world.get_resource_mut::<crate::account_data::AccountData>() {
+        Some(mut data) => match data.load(crate::account_data::store::CHAT) {
+            Some(bytes) => bytes,
+            None => return,
+        },
+        None => Vec::new(),
+    };
+    let text = Some(bytes)
         .filter(|b| !b.is_empty())
         .map(|b| String::from_utf8_lossy(&b).into_owned());
     let mut parsed;
