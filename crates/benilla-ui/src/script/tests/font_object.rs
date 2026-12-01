@@ -1004,8 +1004,8 @@ fn msbt_paints_its_own_face_size_outline_and_fade_over_the_font_object_it_inheri
         .find(|q| matches!(&q.content, QuadContent::Text { text: Some(t), .. } if t == "-64"))
         .expect("MSBT's text quad");
     assert_eq!(
-        q.alpha, 0.5,
-        "the scroll animation's fade is the quad's alpha"
+        q.alpha, 1.0,
+        "the fade is the colour's alpha (`0x48d030`), not the quad's"
     );
     match q.content {
         QuadContent::Text {
@@ -1023,7 +1023,11 @@ fn msbt_paints_its_own_face_size_outline_and_fade_over_the_font_object_it_inheri
             );
             assert_eq!(font_height, Some(18.0), "the profile's master size");
             assert_eq!(outline, Outline::Normal, "its OUTLINE flag");
-            assert_eq!(color, Some([1.0, 1.0, 1.0, 1.0]));
+            assert_eq!(
+                color,
+                Some([1.0, 1.0, 1.0, 0.5]),
+                "the scroll animation's fade"
+            );
             assert!(
                 shadow.is_some(),
                 "MasterFont's <Shadow> is the one axis the string never set, so it inherits"
@@ -1281,4 +1285,78 @@ fn message_lines_step_the_font_height_plus_spacing() {
     assert_eq!(newer.2 - newer.1, 10.0, "one row is the font height");
     assert_eq!(older.1 - newer.2, 4.0, "one spacing between messages");
     assert_eq!(newer.3, 4.0, "wrapped rows draw at the gap");
+}
+
+/// A FontString's alpha is its colour's (`SetAlpha 0x48d030`, `GetAlpha 0x48cfc0`), so the last
+/// write wins over a 4-argument `SetTextColor`, and `SetAlpha` leaves the label linked: the font
+/// object's next colour push (`0x4872f0`) rewrites the alpha too. XML `alpha=` is read after the
+/// font object's colour (`0x4873e0`).
+#[test]
+fn a_fontstring_alpha_is_its_colour_alpha_and_stays_linked() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    load(
+        &s,
+        r#"<Ui>
+             <Font name="GameFontNormal" font="Fonts\FRIZQT__.TTF">
+               <FontHeight><AbsValue val="12"/></FontHeight>
+               <Color r="1" g="0.82" b="0"/>
+             </Font>
+             <Frame name="AlphaLabelHost">
+               <Size><AbsDimension x="200" y="40"/></Size>
+               <Anchors><Anchor point="CENTER"/></Anchors>
+               <Layers><Layer level="ARTWORK">
+                 <FontString name="$parentFaded" inherits="GameFontNormal" alpha="0.5" text="faded">
+                   <Anchors><Anchor point="TOP"/></Anchors>
+                 </FontString>
+                 <FontString name="$parentLinked" inherits="GameFontNormal" text="linked">
+                   <Anchors><Anchor point="BOTTOM"/></Anchors>
+                 </FontString>
+               </Layer></Layers>
+             </Frame>
+           </Ui>"#,
+    );
+    s.resolve();
+    let alpha = |s: &UiScript, text: &str| painted(s, text).2.expect("a colour")[3];
+    let get = |s: &UiScript, lua: &str| s.eval::<f32>(lua).unwrap();
+
+    // `alpha=` survives the font object's colour at load.
+    assert_eq!(get(&s, "return AlphaLabelHostFaded:GetAlpha()"), 0.5);
+    assert_eq!(alpha(&s, "faded"), 0.5);
+    assert_eq!(
+        get(&s, "return select(4, AlphaLabelHostFaded:GetTextColor())"),
+        0.5
+    );
+
+    // The last write wins: no product of `SetAlpha` and the colour's alpha.
+    s.run("AlphaLabelHostFaded:SetTextColor(1, 1, 1, 0.8)")
+        .unwrap();
+    assert_eq!(get(&s, "return AlphaLabelHostFaded:GetAlpha()"), 0.8);
+    assert_eq!(alpha(&s, "faded"), 0.8);
+    s.run("AlphaLabelHostFaded:SetAlpha(0.25)").unwrap();
+    assert_eq!(painted(&s, "faded").2, Some([1.0, 1.0, 1.0, 0.25]));
+
+    // `SetAlpha` keeps the label linked: the object's colour comes through, its alpha included.
+    s.run("AlphaLabelHostLinked:SetAlpha(0.3)").unwrap();
+    assert_eq!(painted(&s, "linked").2, Some([1.0, 0.82, 0.0, 0.3]));
+    s.run("GameFontNormal:SetTextColor(0, 1, 0)").unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "linked").2, Some([0.0, 1.0, 0.0, 1.0]));
+    assert_eq!(get(&s, "return AlphaLabelHostLinked:GetAlpha()"), 1.0);
+    // The severed label keeps its own colour.
+    assert_eq!(painted(&s, "faded").2, Some([1.0, 1.0, 1.0, 0.25]));
+
+    // A button's label on its normal font keeps a `SetAlpha`: that colour is not overlaid per paint.
+    s.run(
+        r#"
+        b = CreateFrame("Button", "AlphaLabelButton")
+        b:SetWidth(80); b:SetHeight(22); b:SetPoint("TOPLEFT", 0, 0)
+        b:SetText("go")
+        b:SetNormalFontObject(GameFontNormal)
+        b:GetFontString():SetAlpha(0.4)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert_eq!(painted(&s, "go").2, Some([0.0, 1.0, 0.0, 0.4]));
 }

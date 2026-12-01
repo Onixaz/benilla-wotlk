@@ -281,6 +281,7 @@ fn extract_one(
             // A Button's non-current state textures emit no quad, and its ButtonText takes
             // the current state's font object (disabled > highlighted > normal).
             let mut state_font: Option<&FontObject> = None;
+            let mut state_font_name: Option<&str> = None;
             let mut pushed_offset: Option<[f32; 2]> = None;
             if let Some(crate::widget::KindState::Button(bs)) = owner_frame.map(|f| &f.kind_state) {
                 let hovered = owner.is_some() && model.mouseover == owner;
@@ -304,6 +305,7 @@ fn extract_one(
                         bs.normal_font.as_ref()
                     };
                     state_font = name.and_then(|n| model.font_object(n));
+                    state_font_name = name.map(String::as_str);
                     // The pushed label's justification offset (`0x96f4a0`).
                     pushed_offset = (bs.button_state() == crate::widget::ButtonVisualState::Pushed)
                         .then_some(bs.pushed_text_offset);
@@ -373,9 +375,10 @@ fn extract_one(
                 if !data.font_explicit.outline {
                     data.outline = fo.outline;
                 }
-                // The mask, not `vertex_color.is_none()`: a label linked to its font object
-                // already carries the normal object's colour.
-                if !data.font_explicit.color {
+                // The mask, not `vertex_color.is_none()`. The linked object's colour is already
+                // the label's, pushed at the link and at each change (`0x4872f0`), and `SetAlpha`
+                // may have rewritten its alpha since (`0x48d030`): only another state's is overlaid.
+                if !data.font_explicit.color && state_font_name != data.font_object.as_deref() {
                     data.vertex_color = fo.color.or(data.vertex_color);
                 }
                 // The object's `justifyH`; a hover or disable swaps it here, as the
