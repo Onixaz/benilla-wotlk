@@ -659,7 +659,7 @@ fn logged_out(
     logged_out: &mut MessageWriter<LoggedOutMessage>,
 ) {
     // A logout ends the character's session, so the avatar goes too, unlike a reconnectable
-    // disconnect; clearing `SelfGuid` first makes the following teardown total.
+    // disconnect; the game destroy's head has run, so `SelfGuid` and the avatar go now.
     info!("net: logged out — back to character select");
     if let Some(guid) = self_guid.0.take() {
         if let Some(e) = index.0.remove(&guid) {
