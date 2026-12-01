@@ -15062,7 +15062,8 @@ fn a_units_lootable_bit_triggers_looting_inside_its_update() {
 /// Our own descriptor's tutorial watches trigger inside the update, ahead of the next packet's
 /// events: the resting bit set gives Resting then Hearthstones (`0x6e1115`, `0x6e111c`); the PvP
 /// byte moved with its `0x1` bit set gives PvP (`0x724dcd`, `0x724dd6`); the rest state moved to 1
-/// gives Rested (`0x6da630`). The PvP flag of `UNIT_FIELD_FLAGS` triggers nothing.
+/// gives `UPDATE_EXHAUSTION`, its line, then Rested (`0x6da63a`, `0x6da67e`, `0x6da693`), still at
+/// `feed_units`' step behind the next packet (#1289). The PvP flag of `UNIT_FIELD_FLAGS` triggers nothing.
 #[test]
 fn our_descriptor_triggers_its_tutorials_inside_the_update() {
     use benilla_protocol::field::{
@@ -15107,10 +15108,31 @@ fn our_descriptor_triggers_its_tutorials_inside_the_update() {
         vec!["TUTORIAL_TRIGGER 32", "PLAYER_CONTROL_LOST"],
         "the PvP byte"
     );
+    let seen = rig.packets(
+        vec![
+            self_values(&[(FIELD_PLAYER_BYTES_2, 0x0100_0000)]),
+            control(true),
+        ],
+        2,
+    );
     assert_eq!(
-        step(&mut rig, &[(FIELD_PLAYER_BYTES_2, 0x0100_0000)], true),
-        vec!["TUTORIAL_TRIGGER 26", "PLAYER_CONTROL_GAINED"],
-        "rest state 1"
+        log_pin(
+            &seen,
+            &[
+                "TUTORIAL_TRIGGER",
+                "PLAYER_CONTROL_GAINED",
+                "UPDATE_EXHAUSTION",
+                "CHAT_MSG_SYSTEM"
+            ],
+            &[]
+        ),
+        vec![
+            "PLAYER_CONTROL_GAINED",
+            "UPDATE_EXHAUSTION",
+            "CHAT_MSG_SYSTEM You feel rested.      0 0  0 1  0",
+            "TUTORIAL_TRIGGER 26"
+        ],
+        "rest state 1: the watcher's event, line and tutorial in its order, at the feed's step (#1289)"
     );
 }
 

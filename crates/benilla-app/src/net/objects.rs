@@ -2749,16 +2749,11 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             }
             continue;
         }
-        // The facial hair's watch (`0x6df620`), the bank's on the purchased-slots byte (`0x57ba60` -> `0x57b8b0`), then the rest state's tutorial (`0x6da630`).
+        // The facial hair's watch (`0x6df620`), then the bank's on the purchased-slots byte (`0x57ba60` -> `0x57b8b0`); the rest state's (`0x6da630`) runs in `feed_units` until #1289.
         if index == benilla_protocol::field::FIELD_PLAYER_BYTES_2 {
             look_watch(sc, old, new, 0, 4);
             if (old >> 16) as u8 != (new >> 16) as u8 {
                 sc.ui.fire("PLAYERBANKBAGSLOTS_CHANGED", Vec::new());
-            }
-            if (old >> 24) as u8 != (new >> 24) as u8 {
-                if let Some(id) = crate::tutorial::rest_state_tutorial((new >> 24) as u8) {
-                    crate::tutorial::queue_trigger(&mut sc.ui, id);
-                }
             }
             continue;
         }

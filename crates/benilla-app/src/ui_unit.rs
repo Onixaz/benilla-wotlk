@@ -1871,6 +1871,13 @@ fn feed_units(
                 let line = rest_state_message(p.0, rest.0)
                     .and_then(|key| crate::ui_action::keyed_line(&script, key));
                 crate::ui_action::show_messages(&mut script, &mut sink, "ui_unit", line);
+                // The rest-state watcher's tutorial after its event and line (`0x6da63a`, `0x6da67e`, `0x6da693`), at this step until #1289 moves the watcher into the handler.
+                if p.0 != rest.0 {
+                    let id = crate::tutorial::rest_state_tutorial(rest.0);
+                    if let (Some(id), Some(ui)) = (id, script.queue()) {
+                        crate::tutorial::queue_trigger(ui, id);
+                    }
+                }
             }
             // The self-only flag events on their own bits' edges; the login create is silent.
             if let Some(p) = prev {
