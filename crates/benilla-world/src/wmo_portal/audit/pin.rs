@@ -8,7 +8,7 @@ use bevy::math::{Mat4, Vec3};
 use super::super::seed::down_ray_claim;
 use super::super::EXTERIOR_LIT;
 use super::{
-    load_subject, Site, BLACKSMITH, DARNASSUS, DEADMINES, EXTERIOR, FARGODEEP, GOLDSHIRE,
+    load_subject, Site, AZJOL, BLACKSMITH, DARNASSUS, DEADMINES, EXTERIOR, FARGODEEP, GOLDSHIRE,
     IRONFORGE, SHADOWFANG, UNDERCITY,
 };
 
@@ -22,6 +22,7 @@ const NAMED_SITES: &[(&str, Site)] = &[
     ("ironforge", IRONFORGE),
     ("shadowfang", SHADOWFANG),
     ("darnassus", DARNASSUS),
+    ("azjol", AZJOL),
 ];
 
 /// `WOW_PIN_SITE=<name>` picks a [`NAMED_SITES`] subject (default [`UNDERCITY`]), and
@@ -230,7 +231,7 @@ fn wmo_group_census() {
             }
         }
         println!(
-            "g{gi:03} flags {:#07x}{} edges {:2}  world x[{:.0},{:.0}] y[{:.0},{:.0}] z[{:.0},{:.0}]  local z[{:.1},{:.1}]  walk {:5} camonly {:4}{}",
+            "g{gi:03} flags {:#07x}{} edges {:2}  world x[{:.0},{:.0}] y[{:.0},{:.0}] z[{:.0},{:.0}]  local z[{:.1},{:.1}]  walk {:5} detail {:4}{}",
             g.flags,
             if g.flags & EXTERIOR != 0 { " EXT" } else { "    " },
             g.ref_count,
@@ -249,7 +250,7 @@ fn wmo_group_census() {
                 .map_or(0, Vec::len),
             subject
                 .model
-                .group_camera_only_tris
+                .group_detail_tris
                 .get(gi)
                 .map_or(0, Vec::len),
             liquid[gi]
@@ -501,6 +502,59 @@ fn wmo_pin_probe() {
                 }
             );
         }
+    }
+}
+
+/// Azjol-Nerub's Brood Pit (`.go xyz 571.72 247.59 223.4 601`) stands over the map's flat ground
+/// plane at z 0, and the pit's rim and floor (z ~10.6) are DETAIL faces. A camera pulled back over
+/// the rim stays in the pit's group g01, and 3.3.5a draws the pit from there: the room search tests
+/// every face before the terrain (`0x7d59b0`, ignore mask 0). The eyes are the reported ones, over
+/// the rim (1.6 yd above it) and over the open pit (its floor ~216 yd down); the control is the
+/// standing head on the rim.
+#[test]
+fn azjol_brood_pit_camera_over_the_rim_stays_in_the_pit() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let site = AZJOL;
+    let subject = load_subject(site.wmo, Some(&site));
+    let placed = subject
+        .placed
+        .as_ref()
+        .expect("the fixture needs a placement");
+    let to_local =
+        |wow: [f32; 3]| bevy_to_wow(placed.local_from_world.transform_point3(wow_to_bevy(wow)));
+    let head_world = [571.72_f32, 247.59, 225.23];
+    assert_eq!(
+        subject.seeds(to_local(head_world)).in_group,
+        Some(1),
+        "the head on the rim stands in the Brood Pit"
+    );
+    let look_bevy = placed
+        .world_from_local
+        .transform_point3(wow_to_bevy(to_local(head_world)));
+    for eye_world in [[581.198_f32, 251.489, 228.164], [584.194, 252.718, 227.288]] {
+        let eye = to_local(eye_world);
+        let terrain = subject.terrain_z(eye);
+        assert!(
+            terrain.is_some_and(|tz| tz < eye[2]),
+            "the map's ground plane lies under {eye_world:?}, so the race is real"
+        );
+        assert_eq!(
+            subject.seeds(eye).in_group,
+            Some(1),
+            "a camera at {eye_world:?} over the rim must stay in the Brood Pit"
+        );
+        let eye_bevy = placed.world_from_local.transform_point3(wow_to_bevy(eye));
+        let clip = Mat4::perspective_rh(crate::view::CAM_FOVY, 16.0 / 9.0, 0.1, 1000.0)
+            * Mat4::look_at_rh(eye_bevy, look_bevy, Vec3::Y);
+        let pvs = crate::wmo_portal::compute_pvs_traced(
+            &subject.model,
+            eye,
+            terrain,
+            &clip,
+            &placed.world_from_local,
+            &mut (),
+        );
+        assert!(pvs.visible[1], "the Brood Pit draws from {eye_world:?}");
     }
 }
 

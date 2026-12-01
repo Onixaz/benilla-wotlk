@@ -7,8 +7,8 @@ use crate::column_grid::ColumnGrid;
 use std::sync::Arc;
 
 use benilla_formats::{
-    accumulate_wmo_group_camera_collision, accumulate_wmo_group_camera_only_collision,
-    accumulate_wmo_group_collision, accumulate_wmo_group_link_faces,
+    accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
+    accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
     accumulate_wmo_group_pick_collision, parse_wmo_lights, parse_wmo_root, wmo_group_doodad_refs,
     wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header, wmo_group_light_refs,
     wmo_group_liquid_mesh, wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh,
@@ -63,13 +63,15 @@ pub struct WmoModel {
     /// The root's MOSB skybox model, drawn while the camera is in a group flagged `0x40000`.
     pub skybox: Option<String>,
     /// Per-group walking-collision faces (non-DETAIL, no orientation filter): the reference's
-    /// walking BSP set (mask `0x84`) that the current-group down-ray casts on.
+    /// walking BSP set (mask `0x84`); the current-group down-ray casts on it and
+    /// [`Self::group_detail_tris`].
     pub group_collision_tris: Vec<Vec<[[f32; 3]; 3]>>,
-    /// Per-group camera-only faces (DETAIL `0x04` set, NOCAMCOLLIDE `0x02` clear). Deviation: the
-    /// down-ray tries them when the walking and portal legs miss and no terrain lies below the eye,
-    /// because the reference reads outside there and blanks the building around a camera sealed in
-    /// an all-DETAIL pocket.
-    pub group_camera_only_tris: Vec<Vec<[[f32; 3]; 3]>>,
+    /// Per-group DETAIL faces (`0x04`), whatever their other bits: with
+    /// [`Self::group_collision_tris`], every face of the group, the set the current-group down-ray
+    /// casts on (the viewer's room search tests every face, `0x7d59b0`).
+    pub group_detail_tris: Vec<Vec<[[f32; 3]; 3]>>,
+    /// Per-group [`ColumnGrid`] over [`Self::group_detail_tris`]; `None` when too few to index.
+    pub group_detail_grids: Vec<Option<ColumnGrid>>,
     /// Per-group AABB of [`Self::group_collision_tris`], from the faces rather than MOGI: an
     /// authored MOGI box can sit above its own floor (Northshire Abbey group 3, by 1.5 yd).
     pub group_collision_bounds: Vec<Option<([f32; 3], [f32; 3])>>,
@@ -467,7 +469,7 @@ struct ParsedWmoGroup {
     blend_idx: Vec<u32>,
     link_interior: Vec<[[f32; 3]; 3]>,
     link_ground: Vec<[[f32; 3]; 3]>,
-    camera_only_tris: Vec<[[f32; 3]; 3]>,
+    detail_tris: Vec<[[f32; 3]; 3]>,
     subs: Vec<RenderSubmesh>,
     doodad_refs: Vec<u16>,
     light_refs: Vec<u16>,
@@ -520,15 +522,15 @@ fn parse_wmo_group(
     );
     let (link_interior, link_ground) = WmoLinkFaces::group_faces(gbytes);
     let (mut dpos, mut didx): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
-    accumulate_wmo_group_camera_only_collision(gbytes, &mut dpos, &mut didx);
-    let mut camera_only_tris = Vec::with_capacity(didx.len() / 3);
+    accumulate_wmo_group_detail_faces(gbytes, &mut dpos, &mut didx);
+    let mut detail_tris = Vec::with_capacity(didx.len() / 3);
     for t in didx.as_chunks::<3>().0 {
         if let (Some(&a), Some(&b), Some(&c)) = (
             dpos.get(t[0] as usize),
             dpos.get(t[1] as usize),
             dpos.get(t[2] as usize),
         ) {
-            camera_only_tris.push([a, b, c]);
+            detail_tris.push([a, b, c]);
         }
     }
     let subs = wmo_group_submeshes(gbytes, root).map_err(to_io)?;
@@ -549,7 +551,7 @@ fn parse_wmo_group(
         blend_idx,
         link_interior,
         link_ground,
-        camera_only_tris,
+        detail_tris,
         subs,
         doodad_refs,
         light_refs,
@@ -646,7 +648,7 @@ impl AssetLoader for WmoModelLoader {
             })
             .collect();
         let mut group_collision_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
-        let mut group_camera_only_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
+        let mut group_detail_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
         let mut link_interior: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
         let mut link_ground: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
         let mut col_pos: Vec<[f32; 3]> = Vec::new();
@@ -694,7 +696,7 @@ impl AssetLoader for WmoModelLoader {
             blend_idx.extend(g.blend_idx.iter().map(|i| i + bbase));
             link_interior[gi] = g.link_interior;
             link_ground[gi] = g.link_ground;
-            group_camera_only_tris[gi] = g.camera_only_tris;
+            group_detail_tris[gi] = g.detail_tris;
             group_doodad_refs[gi] = g.doodad_refs;
             group_light_refs[gi] = g.light_refs;
             group_footprints[gi] = g.footprints;
@@ -773,6 +775,7 @@ impl AssetLoader for WmoModelLoader {
             collision_tri_bounds(&group_collision_tris);
         let group_footprint_bounds = footprint_tri_bounds(&group_footprints);
         let group_collision_grids = collision_tri_grids(&group_collision_tris);
+        let group_detail_grids = collision_tri_grids(&group_detail_tris);
         let group_footprint_grids = footprint_tri_grids(&group_footprints);
         Ok(WmoModel {
             wmo_id: benilla_formats::wmo_root_id(&bytes),
@@ -786,7 +789,8 @@ impl AssetLoader for WmoModelLoader {
             fogs: root.fogs().to_vec(),
             skybox: root.skybox().map(str::to_owned),
             group_collision_tris,
-            group_camera_only_tris,
+            group_detail_tris,
+            group_detail_grids,
             group_collision_bounds,
             group_collision_grids,
             collision_bounds,

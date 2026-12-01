@@ -127,20 +127,15 @@ pub fn accumulate_wmo_group_camera_collision(
     accumulate_wmo_group_faces(group_bytes, MOPY_NOCAMCOLLIDE, 0, positions, indices);
 }
 
-/// Append one WMO group file's camera-only triangles (`DETAIL` set, `NOCAMCOLLIDE` clear): the
-/// camera set minus the walking set, for the down-ray's fallback once the walking leg misses.
-pub fn accumulate_wmo_group_camera_only_collision(
+/// Append one WMO group file's `DETAIL` triangles, whatever their other bits: the faces the
+/// walking gather skips. With the walking set they make every face of the group, the set the
+/// viewer's room search tests (`0x7d59b0` passes `0x7cb0c0` an ignore mask of 0).
+pub fn accumulate_wmo_group_detail_faces(
     group_bytes: &[u8],
     positions: &mut Vec<[f32; 3]>,
     indices: &mut Vec<u32>,
 ) {
-    accumulate_wmo_group_faces(
-        group_bytes,
-        MOPY_NOCAMCOLLIDE,
-        MOPY_DETAIL,
-        positions,
-        indices,
-    );
+    accumulate_wmo_group_faces(group_bytes, 0, MOPY_DETAIL, positions, indices);
 }
 
 /// The face bits the object-link segment query skips: its ignore mask is `0x82` (`0x7c77d0`),
