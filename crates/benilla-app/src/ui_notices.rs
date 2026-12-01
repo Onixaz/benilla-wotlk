@@ -63,9 +63,10 @@ pub(crate) struct LevelGrant {
     refusal_waits: Vec<(u8, u64)>,
 }
 
-/// The message of the day (`0xbea7fc`), its lines joined by `\n`, as `SMSG_MOTD` writes it.
+/// The message of the day (`0xbea7fc`), its lines joined by `\n`, as `SMSG_MOTD` writes it; `None`
+/// while its buffer is unallocated: before any line and after the free (`0x95d6d6`).
 #[derive(Resource, Default)]
-pub(crate) struct KbMotd(String);
+pub(crate) struct KbMotd(Option<String>);
 
 pub(crate) struct NoticesPlugin;
 
@@ -424,15 +425,24 @@ fn on_motd(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
         return;
     };
     debug!("net: message of the day, {} line(s)", lines.len());
-    ui.world(|world| world.resource_mut::<KbMotd>().0.clear());
+    ui.world(|world| world.resource_mut::<KbMotd>().0 = None);
     for (i, line) in lines.into_iter().enumerate() {
         if i > 0 {
-            ui.world(|world| world.resource_mut::<KbMotd>().0.push('\n'));
+            ui.world(|world| motd_append(world, "\n"));
         }
         ui.push_event(motd_line(&line));
-        ui.world(move |world| world.resource_mut::<KbMotd>().0.push_str(&line));
+        ui.world(move |world| motd_append(world, &line));
     }
     ui.fire("KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED", Vec::new());
+}
+
+/// `0x95d870`: an append grows the buffer even for "" (`0x95d892`), so any line allocates it.
+fn motd_append(world: &mut World, text: &str) {
+    world
+        .resource_mut::<KbMotd>()
+        .0
+        .get_or_insert_with(String::new)
+        .push_str(text);
 }
 
 fn motd_line(line: &str) -> ChatEvent {
@@ -621,9 +631,9 @@ impl NoticesLive<'_> {
         self.clock.as_ref().map(|c| c.now())
     }
 
-    /// `0x551fb0` reads `0xbea7fc`.
-    pub(crate) fn motd(&self) -> String {
-        self.motd.as_ref().map(|m| m.0.clone()).unwrap_or_default()
+    /// `0x551fb0` reads `0xbea7fc`'s buffer: `None` while it is unallocated.
+    pub(crate) fn motd(&self) -> Option<String> {
+        self.motd.as_ref().and_then(|m| m.0.clone())
     }
 
     /// `AcceptLevelGrant` (`0x521b00`) sends to the pending granter and forgets it;
@@ -1101,7 +1111,7 @@ mod tests {
         assert_eq!(line.kind, Some(ChatEventKind::System));
         assert_eq!((line.text.as_str(), line.flag.as_str()), ("Hello", "MOTD"));
         let mut w = World::new();
-        w.insert_resource(KbMotd("old".into()));
+        w.insert_resource(KbMotd(Some("old".into())));
         w.init_resource::<UiEvents>();
         w.run_system_once_with(on_motd, SessionEvent::Motd(vec!["a".into(), "b".into()]))
             .unwrap();
@@ -1123,10 +1133,16 @@ mod tests {
             ],
             "freed, line, appended, newline, line, appended, then the event"
         );
-        assert_eq!(
-            w.resource::<KbMotd>().0,
-            "a
-b"
-        );
+        assert_eq!(w.resource::<KbMotd>().0.as_deref(), Some("a\nb"));
+        // 0x551695 frees the buffer; with no line nothing reallocates it, and the verb reads nil.
+        w.run_system_once_with(on_motd, SessionEvent::Motd(Vec::new()))
+            .unwrap();
+        UiEvents::walk_for_test(&mut w);
+        assert_eq!(w.resource::<KbMotd>().0, None);
+        // 0x95d892: a lone empty line still allocates it, so the verb reads "".
+        w.run_system_once_with(on_motd, SessionEvent::Motd(vec![String::new()]))
+            .unwrap();
+        UiEvents::walk_for_test(&mut w);
+        assert_eq!(w.resource::<KbMotd>().0.as_deref(), Some(""));
     }
 }

@@ -545,7 +545,7 @@ impl LiveState for LiveView<'_, '_> {
         self.notices.ui_time_now()
     }
 
-    fn kb_motd(&self) -> String {
+    fn kb_motd(&self) -> Option<String> {
         self.notices.motd()
     }
 

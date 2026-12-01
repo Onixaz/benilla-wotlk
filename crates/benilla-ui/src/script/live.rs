@@ -139,9 +139,10 @@ pub trait LiveState {
         None
     }
 
-    /// The message of the day as `SMSG_MOTD` last set it (`0xbea7fc`).
-    fn kb_motd(&self) -> String {
-        String::new()
+    /// The message of the day as `SMSG_MOTD` last set it (`0xbea7fc`); `None` while its buffer is
+    /// unallocated (before any line, or after a message with none).
+    fn kb_motd(&self) -> Option<String> {
+        None
     }
 
     /// `AcceptLevelGrant` (`0x521b00`): `CMSG_ACCEPT_LEVEL_GRANT` to the pending granter, then
@@ -2673,7 +2674,7 @@ pub(crate) struct MinimapTestView {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct NoticesTestView {
-    pub motd: String,
+    pub motd: Option<String>,
     /// The level grant's answers, accept true, in call order.
     pub grant_answers: Vec<bool>,
     /// The completed list, bank B's set ids, and whether bank A holds a bit.
@@ -2733,7 +2734,7 @@ impl LiveState for TestView {
         self.gm.stuck += 1;
     }
 
-    fn kb_motd(&self) -> String {
+    fn kb_motd(&self) -> Option<String> {
         self.notices.motd.clone()
     }
 
