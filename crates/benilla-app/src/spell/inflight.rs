@@ -170,7 +170,7 @@ pub(crate) fn clear_on_world_leave(mut pending: ResMut<PendingCast>) {
     pending.clear();
 }
 
-/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit runs it or it is on-next-swing (`0x8062a6`-`0x8062fe`), the cast end (`0x806358`), the finish's selection update (`0x8054f0`).
+/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit runs it or it is on-next-swing (`0x8062a6`-`0x8062fe`), the cast end (`0x806358`), the finish's selection update (`0x8054f0`), then the repeat stop both callers ask (`0x8063c5`, `0x80646b` -> `0x806375`).
 pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)], wire_reason: u8) {
     for &(record, unit) in records {
         let entity = world.resource::<GuidIndex>().0.get(&unit).copied();
@@ -215,6 +215,7 @@ pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)]
                 reason: wire_reason,
             });
             ui.cast_edge(crate::ui_cast::CastBarEdge::Selection);
+            ui.cast_edge(crate::ui_cast::CastBarEdge::RecastStop);
         }
     }
 }
@@ -572,8 +573,9 @@ impl SelfCancel<'_, '_> {
                             pending.release_record(&record);
                         }
                         // The cancel ends the cast by its caller's reason, then `STOP` (`0x806200`, `0x806349` -> `0x7fedd0`).
+                        // Esc and the controls clear stop a craft repeat (`0x809aac`, `0x8063c5`); a move's cancel does not (`0x8066d2`).
                         if let Some(caster) = self_guid.0 {
-                            press.cancelled(caster, reason);
+                            press.cancelled(caster, reason, !moved);
                         }
                         // `spell_failed_other`'s self reap, run early so the echo finds it done.
                         if let Some(e) = self_e {
@@ -598,6 +600,10 @@ impl SelfCancel<'_, '_> {
                         // Clearing the slot darkens the checked ring now; a queued strike opened no
                         // cast, so no event ends one.
                         queued_melee.clear_if(spell_id);
+                        // The strike is the pending cast `0x806200` cancels: its repeat stop as the cast's.
+                        if !moved {
+                            press.recast_stop();
+                        }
                     }
                 }
             }
@@ -792,7 +798,8 @@ mod tests {
                         caster: PET,
                         reason: 0x1b
                     },
-                    crate::ui_cast::CastBarEdge::Selection
+                    crate::ui_cast::CastBarEdge::Selection,
+                    crate::ui_cast::CastBarEdge::RecastStop
                 ]
             );
         }
@@ -945,16 +952,21 @@ mod tests {
         /// Apply the `SpellStopCasting()` calls the VM queued, as `crate::script_calls` does.
         fn apply_stops(app: &mut App) {
             app.world_mut()
-                .run_system_once(|mut script: NonSendMut<UiScript>, mut cancel: SelfCancel| {
-                    crate::script_calls::in_call_order(&mut script, |script, call| {
-                        if call == ScriptCall::SpellStopCasting {
-                            cancel.stop_casting();
-                            // The cancel's bar end, fired as the call returns (`0x806200`).
-                            cancel.press.fire(script, &mut Vec::new());
-                        }
-                    });
-                })
+                .run_system_once(
+                    |mut script: NonSendMut<UiScript>,
+                     mut cancel: SelfCancel,
+                     mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                        crate::script_calls::in_call_order(&mut script, |_, call| {
+                            if call == ScriptCall::SpellStopCasting {
+                                cancel.stop_casting();
+                                // The cancel's edges, queued in turn as the call returns (`0x806200`).
+                                cancel.press.defer(&mut ui);
+                            }
+                        });
+                    },
+                )
                 .unwrap();
+            crate::ui_script::live::fire_handler_events(app.world_mut());
         }
 
         #[test]
@@ -1256,6 +1268,7 @@ mod tests {
                     reason: 0x1b,
                 },
                 CastBarEdge::Selection,
+                CastBarEdge::RecastStop,
             ];
             let (edges, log) = cancelled(SCROLL);
             assert_eq!(edges[0], CastBarEdge::CastItemCancelled(SCROLL));

@@ -114,6 +114,8 @@ pub(crate) enum CastBarEdge {
     ItemUseRest(crate::ui_items::ItemUseRest),
     /// A profession opener's open of the crafting list (`0x80d0ab` -> `0x5de120`), at the press's step.
     TradeSkillOpen(u32),
+    /// A cancel's repeat stop, its caller passing it on (`0x806375` -> `0x5d9ff0`): a waiting craft repeat cleared with `UPDATE_TRADESKILL_RECAST`.
+    RecastStop,
 }
 
 impl CastBarEdge {
@@ -132,6 +134,7 @@ impl CastBarEdge {
                 | Self::ItemUnlocked(_)
                 | Self::TradeSkillOpen(_)
                 | Self::CursorStop { .. }
+                | Self::RecastStop
         )
     }
 
@@ -311,11 +314,21 @@ impl PressSignals<'_, '_> {
         }
     }
 
-    /// Our running cast cancelled (`0x806200`) by its caller's `reason`: its end, then the selection update (`0x806366`, `0x8054f0`).
-    pub(crate) fn cancelled(&mut self, caster: u64, reason: u8) {
+    /// Our running cast cancelled (`0x806200`) by its caller's `reason`: its end, then the selection update (`0x806366`, `0x8054f0`), then the repeat stop when the caller asks it (`0x806375`).
+    pub(crate) fn cancelled(&mut self, caster: u64, reason: u8, stop_recast: bool) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::Cancelled { caster, reason });
             edges.0.push(CastBarEdge::Selection);
+            if stop_recast {
+                edges.0.push(CastBarEdge::RecastStop);
+            }
+        }
+    }
+
+    /// A cancel's repeat stop alone (`0x806375`), for a cancelled record with no cast to end.
+    pub(crate) fn recast_stop(&mut self) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::RecastStop);
         }
     }
 
@@ -526,6 +539,7 @@ impl PressSignals<'_, '_> {
                 | CastBarEdge::ItemUnlocked(_)
                 | CastBarEdge::TradeSkillOpen(_)
                 | CastBarEdge::CursorStop { .. }
+                | CastBarEdge::RecastStop
                 | CastBarEdge::PendingBail => {}
                 // Shown in place by `fire`.
                 CastBarEdge::Refused(_) | CastBarEdge::Line(_) => {}
@@ -901,6 +915,12 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         cursor_stop(world, caster, spell_id, cast_count);
         return;
     }
+    if let CastBarEdge::RecastStop = edge {
+        if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+            ui.world(crate::ui_tradeskill::stop_recast);
+        }
+        return;
+    }
     if let CastBarEdge::CastItemCancelled(item) = edge {
         if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
             ui.write(move |script| script.cast_item_cancelled(item));
@@ -1068,6 +1088,7 @@ fn edge_system(
         | CastBarEdge::ItemUnlocked(_)
         | CastBarEdge::TradeSkillOpen(_)
         | CastBarEdge::CursorStop { .. }
+        | CastBarEdge::RecastStop
         | CastBarEdge::PendingBail => {}
         CastBarEdge::Selection => crate::ui_action::signals::selection(&mut ui),
         CastBarEdge::Signal(event) => ui.fire(event, Vec::new()),
@@ -2240,7 +2261,7 @@ mod tests {
             .unwrap();
         app.world_mut()
             .run_system_once(|mut press: PressSignals, mut ui: ResMut<UiEvents>| {
-                press.cancelled(ME, 0x1b);
+                press.cancelled(ME, 0x1b, false);
                 assert_eq!(
                     press.pending(),
                     [

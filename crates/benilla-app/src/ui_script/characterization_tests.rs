@@ -8206,6 +8206,40 @@ fn a_cast_ends_quiet_on_stopcasting_and_by_reason_on_a_failure() {
     );
 }
 
+/// Esc's cancel of our running cast asks the repeat stop (`0x809aac` -> `0x806375` -> `0x5d9ff0`): the end's `FAILED_QUIET` and `STOP` (`0x806358`), the finish's selection update (`0x806366`), then a waiting craft repeat cleared with `UPDATE_TRADESKILL_RECAST` (`0x5da012`).
+#[test]
+fn stopcasting_a_running_cast_stops_a_waiting_craft_repeat() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    const FIREBALL: u32 = 133;
+    let events = &[
+        "UNIT_SPELLCAST_FAILED_QUIET",
+        "UNIT_SPELLCAST_STOP",
+        "CURRENT_SPELL_CAST_CHANGED",
+        "UPDATE_TRADESKILL_RECAST",
+    ];
+    rig.packets(vec![own_start(FIREBALL, 1, 3000)], 2);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_tradeskill::TradeSkillOpen>()
+        .list
+        .set_recast(3275, 2);
+    lua(&mut rig, "SpellStopCasting()");
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "UNIT_SPELLCAST_FAILED_QUIET player Fireball Rank 1 1",
+            "UNIT_SPELLCAST_STOP player Fireball Rank 1 1",
+            "CURRENT_SPELL_CAST_CHANGED",
+            "UPDATE_TRADESKILL_RECAST",
+        ],
+        "{seen:?}"
+    );
+}
+
 /// Pushback keeps the cast's length (`0x726246`, `0x72624c`); a channel update keeps its length (`0x726287`), a zero one ends it (`0x801ead`).
 #[test]
 fn pushback_and_channel_updates_keep_their_lengths_inside_their_events() {
