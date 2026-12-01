@@ -14655,6 +14655,73 @@ fn another_units_death_logs_once_per_watch_inside_its_update() {
     );
 }
 
+/// A unit's dynamic flags watch (`0x740570`) triggers Looting when bit 0 rises (`0x7405af`), in
+/// the update's handler ahead of the next packet's events, on a living unit as on a dead one; in
+/// field order it follows health's death (`0x73f330`) and leads the dead bit's (`0x740623`).
+#[test]
+fn a_units_lootable_bit_triggers_looting_inside_its_update() {
+    const LIVING: u64 = 0x0000_0000_0000_0042;
+    const DYING: u64 = 0x0000_0000_0000_0043;
+    use benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS;
+    let Some(mut rig) = Rig::login_after(
+        vec![SessionEvent::TutorialFlags(vec![0; 32])],
+        &[OBJECT_TYPE_PLAYER],
+    ) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            player_create(LIVING),
+            name_answer(LIVING, "Othar"),
+            player_create(DYING),
+            name_answer(DYING, "Dyer"),
+        ],
+        3,
+    );
+    let values = |guid, pairs: &[(u16, u32)]| SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(pairs),
+    };
+    let events = &["TUTORIAL_TRIGGER", "PLAYER_CONTROL_LOST"];
+    let seen = rig.packets(
+        vec![
+            values(LIVING, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0x1)]),
+            control(false),
+        ],
+        2,
+    );
+    assert_eq!(
+        log_pin(&seen, events, &[]),
+        vec!["TUTORIAL_TRIGGER 7", "PLAYER_CONTROL_LOST"],
+        "a living unit's rise"
+    );
+    // The bit held, then cleared: no rise, nothing.
+    let seen = rig.packets(vec![values(LIVING, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0)])], 2);
+    assert_eq!(log_pin(&seen, events, &[]), Vec::<String>::new());
+    // A fresh bank, and both watches' deaths around the rise.
+    rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
+    let seen = rig.packets(
+        vec![
+            values(
+                DYING,
+                &[(FIELD_UNIT_HEALTH, 0), (FIELD_UNIT_DYNAMIC_FLAGS, 0x21)],
+            ),
+            control(true),
+        ],
+        2,
+    );
+    assert_eq!(
+        log_pin(&seen, &["TUTORIAL_TRIGGER", "PLAYER_CONTROL_GAINED"], &[]),
+        vec![
+            "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Dyer ?",
+            "TUTORIAL_TRIGGER 7",
+            "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Dyer ?",
+            "PLAYER_CONTROL_GAINED",
+        ],
+        "health's death, the rise, then the dead bit's death"
+    );
+}
+
 /// Each run of the unit death logs `UNIT_DIED` and then clears the interact target (`0x72929d`,
 /// then `0x7293bf`), so a gossip window open on the creature closes between the two watches' logs.
 #[test]
@@ -16096,4 +16163,311 @@ fn the_level_grant_offer_fires_from_the_handler_or_the_names_answer() {
         };
         assert_eq!(got, want, "name cached first: {cached}");
     }
+}
+
+/// A neighbouring packet's marker line: the MOTD's chat add at its step (`0x5516e1`).
+fn motd_marker(text: &str) -> SessionEvent {
+    SessionEvent::Motd(vec![text.into()])
+}
+
+/// `CHAT_MSG_SYSTEM` lines as `event text`, the text cut at the first of its trailing arguments.
+fn system_lines(seen: &[Seen]) -> Vec<String> {
+    seen.iter()
+        .filter(|s| s.event == "CHAT_MSG_SYSTEM")
+        .map(|s| {
+            let text = s.args.split("  ").next().unwrap_or_default().trim_end();
+            format!("{} {text}", s.event)
+        })
+        .collect()
+}
+
+/// A global string of the loaded stock UI.
+fn global(rig: &mut Rig, key: &str) -> String {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>(&format!("return {key}")).unwrap()
+    })
+    .expect("a VM")
+}
+
+/// `SMSG_CROSSED_INEBRIATION_THRESHOLD` (`0x6d01b0`) adds its line in its handler, between its
+/// neighbours: with no item at once; with a cached item record at once (`0x6d01f8`); with a missing
+/// one from the record's callback (`0x6cfff0`) at the answer's step. A player not held shows
+/// nothing (`0x6d001f`), and an unnamed one reads `UNKNOWNOBJECT` (`0x72a24d`) while its name is
+/// asked.
+#[test]
+fn the_inebriation_line_adds_in_its_handler_or_its_records_callback() {
+    use benilla_protocol::messages::InebriationThreshold;
+    const OTHER: u64 = 0x0000_0000_0000_0B0B;
+    const UNNAMED: u64 = 0x0000_0000_0000_0B0C;
+    const ALE: u32 = 0x8_4001;
+    const LATE: u32 = 0x8_4002;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let template = |entry: u32, name: &str| SessionEvent::ItemTemplate {
+        entry,
+        info: Some(Box::new(crate::items::test_template(name))),
+    };
+    rig.packets(
+        vec![
+            player_create(OTHER),
+            name_answer(OTHER, "Charzother"),
+            player_create(UNNAMED),
+            template(ALE, "Charz Ale"),
+        ],
+        2,
+    );
+    let drunk = |player: u64, threshold: u32, item: u32| {
+        SessionEvent::InebriationThreshold(InebriationThreshold {
+            player,
+            threshold,
+            item,
+        })
+    };
+    let fill = |format: &str, args: &[&str]| {
+        let args: Vec<_> = args
+            .iter()
+            .map(|a| benilla_ui::strings::Arg::S(a))
+            .collect();
+        format!(
+            "CHAT_MSG_SYSTEM {}",
+            benilla_ui::strings::fill(format, &args)
+        )
+    };
+    let link =
+        |entry: u32, name: &str| format!("|cffffffff|Hitem:{entry}:0:0:0:0:0:0:0:80|h[{name}]|h|r");
+    let other_item2 = global(&mut rig, "DRUNK_MESSAGE_ITEM_OTHER2");
+    let other1 = global(&mut rig, "DRUNK_MESSAGE_OTHER1");
+    let other3 = global(&mut rig, "DRUNK_MESSAGE_ITEM_OTHER3");
+    let unknown = global(&mut rig, "UNKNOWNOBJECT");
+
+    let at_once = rig.packets(
+        vec![
+            motd_marker("before"),
+            drunk(OTHER, 1, ALE),
+            drunk(UNNAMED, 0, 0),
+            drunk(0xDEAD, 0, 0),
+            motd_marker("after"),
+        ],
+        2,
+    );
+    assert_eq!(
+        system_lines(&at_once),
+        vec![
+            "CHAT_MSG_SYSTEM before".to_string(),
+            fill(&other_item2, &["Charzother", &link(ALE, "Charz Ale")]),
+            fill(&other1, &[&unknown]),
+            "CHAT_MSG_SYSTEM after".to_string(),
+        ],
+        "the cached record's line and the unnamed player's at their step; the unheld player's none"
+    );
+
+    let waiting = rig.packets(vec![drunk(OTHER, 2, LATE), motd_marker("waiting")], 2);
+    assert_eq!(
+        system_lines(&waiting),
+        vec!["CHAT_MSG_SYSTEM waiting".to_string()],
+        "a missing record shows nothing yet"
+    );
+    let landed = rig.packets(vec![template(LATE, "Charz Late"), motd_marker("landed")], 2);
+    assert_eq!(
+        system_lines(&landed),
+        vec![
+            fill(&other3, &["Charzother", &link(LATE, "Charz Late")]),
+            "CHAT_MSG_SYSTEM landed".to_string(),
+        ],
+        "the record's callback adds the line at the answer's step"
+    );
+}
+
+/// `SMSG_SERVER_FIRST_ACHIEVEMENT` (`0x50b010`) adds its realm-first line in its handler, in wire
+/// order between its neighbours.
+#[test]
+fn a_realm_first_line_adds_in_its_handler_between_its_neighbours() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let first =
+        SessionEvent::ServerFirstAchievement(benilla_protocol::messages::ServerFirstAchievement {
+            name: "Charzfirst".into(),
+            guid: 0x0B0D,
+            achievement: 457,
+            linked: false,
+        });
+    // The add holds a line on an unnamed player (`0x509f48`), so the earner is named first.
+    rig.packets(vec![name_answer(0x0B0D, "Charzfirst")], 2);
+    let seen = rig.packets(vec![motd_marker("before"), first, motd_marker("after")], 2);
+    let got: Vec<String> = seen
+        .iter()
+        .filter(|s| {
+            s.event == "CHAT_MSG_ACHIEVEMENT"
+                || (s.event == "CHAT_MSG_SYSTEM"
+                    && (s.args.starts_with("before") || s.args.starts_with("after")))
+        })
+        .map(|s| {
+            format!(
+                "{} {}",
+                s.event,
+                s.args.split(' ').next().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "CHAT_MSG_SYSTEM before",
+            "CHAT_MSG_ACHIEVEMENT Charzfirst",
+            "CHAT_MSG_SYSTEM after"
+        ]
+    );
+}
+
+/// The refer-a-friend verbs act inside their calls with the `World` lent. `GrantLevel`
+/// (`0x523160`) sends `CMSG_GRANT_LEVEL` (`0x5231e1`), or shows its refusal with no name
+/// (`0x5231fd`). `SummonFriend` (`0x523260`) refused 9 shows its line in the call when the name
+/// is cached (`0x523341`), else from the name record's callback (`0x523210`, `0x523251`) at the
+/// answer's step, ahead of the next packet's line. `ReportPlayerIsPVPAFK` (`0x6d74b0`) sends
+/// (`0x6d74fc`), then adds its line (`0x6d7559`), before the call returns.
+#[test]
+fn the_refer_a_friend_verbs_send_or_refuse_inside_their_calls() {
+    use crate::net::ClientCommand;
+    use benilla_protocol::field::{
+        FIELD_PLAYER_FIELD_BYTES, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FACTIONTEMPLATE,
+    };
+    const FRIEND: u64 = 0x0000_0000_0000_0C01;
+    const STRANGER: u64 = 0x0000_0000_0000_0C02;
+    const MATE: u64 = 0x0000_0000_0000_0C03;
+    let Some(mut rig) = Rig::login(&[
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_LEVEL, 30),
+        (FIELD_UNIT_FACTIONTEMPLATE, 1),
+        (FIELD_PLAYER_FIELD_BYTES, 5 << 8),
+    ]) else {
+        return;
+    };
+    let (tx, rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let raf = |guid| {
+        player_create_with(
+            guid,
+            &[
+                (FIELD_UNIT_DYNAMIC_FLAGS, 0x40),
+                (FIELD_UNIT_LEVEL, 10),
+                (FIELD_UNIT_FACTIONTEMPLATE, 1),
+            ],
+        )
+    };
+    rig.packets(
+        vec![
+            raf(FRIEND),
+            raf(STRANGER),
+            name_answer(STRANGER, "Charzstranger"),
+            player_create(MATE),
+            party_with(MATE),
+            name_answer(MATE, "Mate"),
+        ],
+        2,
+    );
+    let target = |rig: &mut Rig, guid: u64| {
+        let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&guid];
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.guid = Some(guid);
+        selection.target = Some(entity);
+        rig.run(2);
+        rig.take();
+        rx.try_iter().for_each(drop);
+    };
+    let call = |rig: &mut Rig, chunk: &str| -> Vec<String> {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run(&format!(
+                "Log = {{}} local f = CreateFrame('Frame') \
+                 f:RegisterEvent('UI_ERROR_MESSAGE') f:RegisterEvent('CHAT_MSG_SYSTEM') \
+                 f:SetScript('OnEvent', function(_, e, t) Log[#Log + 1] = e .. ':' .. t end) \
+                 {chunk} Log[#Log + 1] = 'after' f:UnregisterAllEvents()"
+            ))
+            .unwrap();
+            s.eval::<Vec<String>>("return Log").unwrap()
+        })
+        .expect("a VM")
+    };
+    let not_in_group = global(&mut rig, "ERR_TARGET_NOT_IN_GROUP_S");
+    let fill = |format: &str, name: &str| {
+        benilla_ui::strings::fill(format, &[benilla_ui::strings::Arg::S(name)])
+    };
+
+    // GrantLevel: the friend passes, so the packet goes out inside the call and no line shows.
+    target(&mut rig, FRIEND);
+    assert_eq!(call(&mut rig, "GrantLevel('target')"), ["after"]);
+    let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+    assert_eq!(
+        sent,
+        [format!(
+            "{:?}",
+            ClientCommand::GrantLevel { friend: FRIEND }
+        )]
+    );
+    // A player who is no friend refuses inside the call with no name, sending nothing.
+    target(&mut rig, MATE);
+    let refused = global(&mut rig, "ERR_REFER_A_FRIEND_NOT_REFERRED_BY");
+    assert_eq!(
+        call(&mut rig, "GrantLevel('target')"),
+        [format!("UI_ERROR_MESSAGE:{refused}"), "after".to_string()]
+    );
+    assert_eq!(rx.try_iter().count(), 0);
+
+    // SummonFriend, refused 9 with the name cached: its system line inside the call.
+    target(&mut rig, STRANGER);
+    assert_eq!(
+        call(&mut rig, "SummonFriend('target')"),
+        [
+            format!("CHAT_MSG_SYSTEM:{}", fill(&not_in_group, "Charzstranger")),
+            "after".to_string()
+        ]
+    );
+    // With it missing: nothing in the call, then the line at the name answer's step.
+    target(&mut rig, FRIEND);
+    assert_eq!(call(&mut rig, "SummonFriend('target')"), ["after"]);
+    let seen = rig.packets(
+        vec![name_answer(FRIEND, "Charzfriend"), motd_marker("next")],
+        2,
+    );
+    let got: Vec<String> = seen
+        .iter()
+        .filter(|s| {
+            s.event == "CHAT_MSG_SYSTEM"
+                && (s.args.starts_with("Charzfriend") || s.args.starts_with("next"))
+        })
+        .map(|s| {
+            let text = s.args.split("  ").next().unwrap_or_default().trim_end();
+            format!("{}:{text}", s.event)
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            format!("CHAT_MSG_SYSTEM:{}", fill(&not_in_group, "Charzfriend")),
+            "CHAT_MSG_SYSTEM:next".to_string()
+        ],
+        "the record's callback shows the line at the answer, ahead of the next packet's"
+    );
+
+    // ReportPlayerIsPVPAFK: the report, then its line, inside the call.
+    rx.try_iter().for_each(drop);
+    let reported = global(&mut rig, "REPORT_PVP_AFK_SENT");
+    assert_eq!(
+        call(&mut rig, "ReportPlayerIsPVPAFK('party1')"),
+        [
+            format!("CHAT_MSG_SYSTEM:{}", fill(&reported, "Mate")),
+            "after".to_string()
+        ]
+    );
+    let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+    assert_eq!(
+        sent,
+        [format!("{:?}", ClientCommand::ReportPvpAfk { guid: MATE })]
+    );
 }
