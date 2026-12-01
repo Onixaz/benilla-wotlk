@@ -989,12 +989,20 @@ pub(super) struct SplitState {
     pub(super) channeling: bool,
     /// An auto-attack target ([`super::Engaged`]).
     pub(super) attacking: bool,
+    /// A seated passenger whose seat has a ride lower anim
+    /// ([`crate::vehicle::SeatPose::seated_lower`]).
+    pub(super) seated_lower: bool,
 }
 
-/// The torso split test (`0x723e30`). Its vehicle arms are the seat pose's; its jump arm reads a
-/// jump request over a melee clip, which never reaches here (the jump is [`Special`]).
+/// The torso split test (`0x723e30`). Its first test splits every one-shot of a seated passenger
+/// whose seat has a ride lower anim, so a vehicle rider's swing never stands him up in the saddle.
+/// Its vehicle-host arms are the seat pose's; its jump arm reads a jump request over a melee clip,
+/// which never reaches here (the jump is [`Special`]).
 fn split_torso(behavior: u16, s: &SplitState) -> bool {
     use move_flags as f;
+    if s.seated_lower {
+        return true;
+    }
     let casting = s.cast_anim && !s.channeling;
     let upper = is_upper_set(behavior)
         && (s.turn_latch || s.flags & f::SPLIT_MOVE != 0 || s.falling || s.stand_state != 0);
