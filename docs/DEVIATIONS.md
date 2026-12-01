@@ -426,7 +426,9 @@ means and records the difference here.
 
 - **12340:** The targeting stop (`0x809a60`) cancels the cursor's cast (`0x806200`), which looks
   the caster up (`0x80633b`) and, finding none, skips the cast's end (`0x806345` -> `0x80636e`).
-  Only that end clears the cursor's word (`0x7fee7c`-`0x7fee85`), so `[0xd3f4e4]` stays set: a pet
-  cursor whose pet has gone stays up, and every later stop finds it again and skips again.
+  The stop clears the cursor's word only through that end (`0x7fee7c`-`0x7fee85`), so `[0xd3f4e4]`
+  stays set: a pet cursor whose pet has gone stays up, and every later stop finds it again and skips
+  again. It has two exits: a pick's send, finding the caster gone, clears the word
+  (`0x80ad1f`-`0x80ad27`), and a new press re-arms it (`0x80d7f1`).
 - **benilla:** clears the word at the stop all the same, firing no `UNIT_SPELLCAST_FAILED_QUIET`
   and no selection update; the repeat stop still runs (`0x806375`).

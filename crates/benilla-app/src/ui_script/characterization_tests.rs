@@ -8241,7 +8241,7 @@ fn stopcasting_a_running_cast_stops_a_waiting_craft_repeat() {
     );
 }
 
-/// A targeting cursor up at count 4 for Fireball, as a press arms it (`0x80d7f7`).
+/// A targeting cursor up at count 4 for Fireball, as a press arms it (`0x80d7f1`).
 fn raise_cursor(rig: &mut Rig) {
     let world = rig.app.world_mut();
     let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();

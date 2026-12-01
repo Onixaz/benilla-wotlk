@@ -1029,7 +1029,7 @@ fn cursor_stop(world: &mut World, caster: Option<u64>, spell_id: u32, word: u32,
         }
         return;
     };
-    // Deviation: with no caster 12340 skips the end (`0x806345` -> `0x80636e`), leaving the word up for good; ours is gone at the stop (docs/DEVIATIONS.md).
+    // Deviation: with no caster 12340 skips the end (`0x806345` -> `0x80636e`), leaving the word up until a pick's send clears it (`0x80ad1f`-`0x80ad27`) or a press re-arms it (`0x80d7f1`); ours is gone at the stop (docs/DEVIATIONS.md).
     if let Some(guid) = resolved {
         // The end's `STOP` needs the unit's running cast (`0x7fee38`), which a cursor's cast never is.
         ui.write(move |script| {
@@ -1040,7 +1040,7 @@ fn cursor_stop(world: &mut World, caster: Option<u64>, spell_id: u32, word: u32,
                 t.end_stopped();
             }
         });
-        // The finish's next-spell chain (`0x80559a`) cannot fire: a cursor's record is never filed in `PendingCast`. Its count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
+        // The finish's next-spell chain (`0x80551e`-`0x80559a`) is not ported here (#1609); its count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
         if selects {
             crate::ui_action::signals::selection(&mut ui);
         }
