@@ -16874,3 +16874,30 @@ fn the_world_leave_closes_the_barber_on_a_reload_and_a_logout() {
     assert_eq!(recorded(&rig, "charzBarber"), order, "the logout");
 }
 
+/// The game shutdown resets the three mirror records whatever the leave did (`0x406641` -> `0x529160`: `0x529363`-`0x5293e2`): a timer started after a port spent the leave's latch (`0x528c39`) does not outlive the logout.
+#[test]
+fn the_game_shutdown_resets_the_mirror_records_past_a_spent_leave() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![new_world()], 3);
+    rig.packets(vec![breath_start(45_000, -1)], 2);
+    assert!(
+        !rig.app
+            .world()
+            .resource::<crate::ui_mirror::MirrorRecords>()
+            .is_empty(),
+        "the start wrote its record"
+    );
+    let seen = rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert!(
+        fired(&seen, &["MIRROR_TIMER_STOP"]).is_empty(),
+        "the spent leave stops nothing"
+    );
+    assert!(rig
+        .app
+        .world()
+        .resource::<crate::ui_mirror::MirrorRecords>()
+        .is_empty());
+}
+

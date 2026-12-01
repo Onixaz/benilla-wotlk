@@ -22,9 +22,22 @@ struct MirrorRecord {
     started: Instant,
 }
 
-/// The three records (`0xbd0b80`), C-side in 12340, so a `/reload` keeps them up to its world leave, which empties them (`0x528cba` -> `0x513ea0`).
+/// The three records (`0xbd0b80`), C-side in 12340, so a `/reload` keeps them up to its world leave, which empties them (`0x528cba` -> `0x513ea0`); the game shutdown resets them whatever the leave did (`0x529363`-`0x5293e2`).
 #[derive(Resource, Default)]
 pub(crate) struct MirrorRecords([Option<MirrorRecord>; 3]);
+
+impl MirrorRecords {
+    /// Whether every record is empty.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+}
+
+/// The game shutdown's reset of the three records with no event (`0x529160`: `0x529363`-`0x5293e2`), after the UI shutdown (`0x529163`), so no timer outlives a logout or a disconnect whose leave was spent.
+fn shutdown_game(mut records: ResMut<MirrorRecords>) {
+    *records = MirrorRecords::default();
+}
 
 /// The timer's arg1 and `MirrorTimerColors` key, the client's word by wire type (`0x513e00`). Type
 /// 0 is `EXHAUSTION` on the client and `FATIGUE` on the server; the Lua keys on the client's word.
@@ -190,7 +203,10 @@ pub(crate) struct UiMirrorPlugin;
 impl Plugin for UiMirrorPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_resource::<MirrorRecords>();
+        app.init_resource::<MirrorRecords>().add_systems(
+            OnExit(crate::char_select::ClientState::InWorld),
+            shutdown_game.after(crate::ui_script::end_ui_session),
+        );
     }
 }
 
