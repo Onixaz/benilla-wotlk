@@ -224,6 +224,36 @@ fn abort_line(world: &World, map: u32, reason: u8, arg: Option<u8>) -> Option<St
 mod tests {
     use super::*;
 
+    /// A started difficulty change raises the screen over the game UI's map (`0x52c573`), not the object manager's.
+    #[test]
+    fn a_started_difficulty_change_raises_over_the_ui_map() {
+        use bevy::ecs::system::RunSystemOnce;
+        let raise = |ui_map: Option<u32>| {
+            let mut world = World::new();
+            world.init_resource::<crate::ui_party::GroupState>();
+            world.init_resource::<crate::ui_script::live::UiEvents>();
+            world.init_resource::<crate::loading_screen::LoadingScreen>();
+            world.init_resource::<MapDifficulties>();
+            world.init_resource::<Time<Real>>();
+            world.init_resource::<crate::ui_instance::InstanceState>();
+            if let Some(map) = ui_map {
+                crate::ui_instance::load_map(&mut world, map);
+            }
+            world.insert_resource(crate::net::LoadedMap(Some(571)));
+            world
+                .run_system_once_with(
+                    on_difficulty_change,
+                    SessionEvent::DifficultyChangeResult(DifficultyChangeResult::Started(0)),
+                )
+                .unwrap();
+            world
+                .resource::<crate::loading_screen::LoadingScreen>()
+                .map()
+        };
+        assert_eq!(raise(Some(36)), Some(36), "the UI's map");
+        assert_eq!(raise(None), None, "no UI map before its first load");
+    }
+
     fn token(t: &str) -> Option<AbortText> {
         Some(AbortText::Token(t.into()))
     }

@@ -838,6 +838,23 @@ mod tests {
         assert_eq!(check(0x0300_0099, 0), (0x0300_0099, 0), "no row");
     }
 
+    /// `IsInLFGDungeon` compares the group's dungeon with the game UI's map (`0x555696`), not the object manager's; `-1` before the UI's first load.
+    #[test]
+    fn is_in_lfg_dungeon_reads_the_ui_map() {
+        let read = |ui_map: Option<u32>| {
+            let mut world = World::new();
+            world.init_resource::<LfgEngine>();
+            world.init_resource::<crate::ui_instance::InstanceState>();
+            if let Some(map) = ui_map {
+                crate::ui_instance::load_map(&mut world, map);
+            }
+            world.insert_resource(crate::net::LoadedMap(Some(571)));
+            with_engine(&mut world, |engine| engine.world.0)
+        };
+        assert_eq!(read(Some(36)), Some(36), "the UI's map");
+        assert_eq!(read(None), Some(-1), "no UI map before its first load");
+    }
+
     /// The session's first event initializes the engine (`0x55d440`), before any packet behind it.
     #[test]
     fn the_connect_initializes_the_engine() {

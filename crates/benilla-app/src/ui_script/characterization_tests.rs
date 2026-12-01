@@ -12905,7 +12905,7 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
     );
 }
 
-/// A logout's game destroy destroys our player first, its world leave and `PLAYER_LEAVING_WORLD` (`0x406601` -> `0x6e50da`), then runs the UI shutdown before the game shutdown (`0x529163` -> `0x528f00`, then `0x5291a4` -> `0x5dcaf0`): the close stops a waiting repeat with `UPDATE_TRADESKILL_RECAST` (`0x5da5d1`), then `TRADE_SKILL_CLOSE` (`0x5da5df`), then `PLAYER_LOGOUT` (`0x52902a`), no `AUTOFOLLOW_END`; each reads the list whole, the reset after.
+/// A logout's game destroy destroys our player ahead of the UI shutdown, its world leave and `PLAYER_LEAVING_WORLD` (`0x406601` -> `0x6e50da`), then runs the UI shutdown before the game shutdown (`0x529163` -> `0x528f00`, then `0x5291a4` -> `0x5dcaf0`): the close stops a waiting repeat with `UPDATE_TRADESKILL_RECAST` (`0x5da5d1`), then `TRADE_SKILL_CLOSE` (`0x5da5df`), then `PLAYER_LOGOUT` (`0x52902a`), no `AUTOFOLLOW_END`; each reads the list whole, the reset after.
 #[test]
 fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     use benilla_protocol::field::{FIELD_PLAYER_SKILL_INFO_1_1 as SKILL, FIELD_UNIT_BYTES_0};
@@ -16077,20 +16077,33 @@ fn a_handler_behind_a_login_verify_reads_the_map_it_loaded() {
             .map(|l| l.rsplit(" | ").next().unwrap_or_default().to_string())
             .collect::<Vec<_>>()
     };
+    // When the load last wrote the object manager's map: a load writes it even with the same map.
+    let written = |rig: &Rig| {
+        rig.app
+            .world()
+            .get_resource_ref::<crate::net::LoadedMap>()
+            .map(|m| m.last_changed())
+    };
     assert_eq!(
         inst(&rig.packets(vec![verify(0), welcome()], 2)),
         ["inst=none"],
         "Eastern Kingdoms"
     );
+    let before = written(&rig);
+    let seen = rig.packets(vec![verify(36), welcome()], 2);
     assert_eq!(
-        inst(&rig.packets(vec![verify(36), welcome()], 2)),
+        inst(&seen),
         ["inst=party"],
         "Deadmines, written inside the verify's load"
     );
+    let loaded = written(&rig);
+    assert_ne!(loaded, before, "a changed-map verify writes the loaded map");
+    let seen = rig.packets(vec![verify(36), welcome()], 2);
+    assert_eq!(inst(&seen), ["inst=party"], "the map stays");
     assert_eq!(
-        inst(&rig.packets(vec![verify(36), welcome()], 2)),
-        ["inst=party"],
-        "a same-map verify loads nothing and the map stays"
+        written(&rig),
+        loaded,
+        "a same-map verify loads nothing: the loaded map not written"
     );
 }
 

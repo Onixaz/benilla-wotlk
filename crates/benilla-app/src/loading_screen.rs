@@ -288,6 +288,12 @@ impl LoadingScreen {
         self.raise("difficulty change", true, map, now);
     }
 
+    /// The map the art resolves from, for tests.
+    #[cfg(test)]
+    pub(crate) fn map(&self) -> Option<u32> {
+        self.map
+    }
+
     /// Result 9's hide (`0x52c58d`): the hold ends, and the screen clears once the world under the
     /// body is ready, as every clear here does.
     pub(crate) fn release_difficulty_change(&mut self) {
