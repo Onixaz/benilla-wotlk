@@ -51,6 +51,7 @@ impl WorldReader {
         if let Err(e) = self.stream.read_exact(&mut body) {
             return Err(anyhow!("world stream closed: {e}"));
         }
+        super::received(opcode, body_len);
         if opcode == crate::messages::opcode::SMSG_WARDEN_DATA {
             return Ok(crate::Poll::Events {
                 opcode,
