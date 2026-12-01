@@ -435,7 +435,7 @@ pub use glyph::{
     GLYPH_FAILED_INVALID, GLYPH_FAILED_LOCKED, GLYPH_FAILED_UNIQUE, NUM_GLYPH_SOCKETS,
 };
 pub use inspect::{InspectView, UnitReach};
-pub use instance::InstanceLock;
+pub use instance::{InstanceLock, MapRecordView};
 pub use item_scaling::{ScalingDistributionView, ScalingTables, ScalingValuesView};
 pub use item_stats::equip_loc_token;
 pub use item_stats::{

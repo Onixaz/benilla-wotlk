@@ -23,8 +23,9 @@
 //! Cancels: ESC through `UIParent.lua:1490` (`SpellStopTargeting`,
 //! [`ScriptCursor::stop_targeting`]), the right-button down edge
 //! ([`cancel_targeting_on_right_press`]), a new spell's press, which aborts and proceeds (the cast
-//! attempt), and the bar's re-press of the same spell (`UseAction`). A cancel clears the word and
-//! sends nothing; movement never cancels.
+//! attempt), and the bar's re-press of the same spell (`UseAction`). Each is the stop
+//! ([`SpellTargeting::stop`]): the word cleared, nothing sent, the cursor's cast ended quietly and
+//! a craft repeat stopped. Movement never cancels.
 
 mod corpse;
 mod cursor;
@@ -241,10 +242,15 @@ impl TargetingWants {
 /// explicit gate and the ally corpse, never enemy (`0x80`) or enemy corpse (`0x200`).
 const SELF_PICK_BITS: u32 = 0x850e;
 
+/// The unit leg of [`SpellTargeting::can_target_unit`]: `word` binds the unit and no range refusal stands.
+fn unit_in_reach(checks: &BindChecks, spell_id: u32, word: u32, entity: Entity) -> bool {
+    checks.unit_binds(spell_id, word, entity) && checks.range_refusal(spell_id, entity).is_none()
+}
+
 /// The targeting mode, `Some` while the flag_word is nonzero. Entered by the cast-send path
 /// ([`super::cast_target::CastWireTarget::Targeting`]), cleared by a commit or a cancel.
 #[derive(Resource, Default)]
-pub(crate) struct SpellTargeting(Option<Targeting>, u32);
+pub(crate) struct SpellTargeting(Option<Targeting>, u32, Option<(u32, u32)>);
 
 struct Targeting {
     spell_id: u32,
@@ -276,14 +282,45 @@ impl SpellTargeting {
         self.0.as_ref().is_some_and(|t| wants.matches(t.word))
     }
 
+    /// The spell and word the VM's reads of `0xd3f4e4` answer from: the standing cursor's, else a stopped one's while its end signals (`0x7fee2c` before `0x7fee85`).
+    fn script_word(&self) -> Option<(u32, u32)> {
+        self.0.as_ref().map(|t| (t.spell_id, t.word)).or(self.2)
+    }
+
+    /// `SpellIsTargeting`'s test (`0x7fd620`), a stopped cursor's word still standing at its end's signal.
+    pub(crate) fn script_active(&self) -> bool {
+        self.script_word().is_some()
+    }
+
+    /// [`Self::wants`] as the VM reads it, through [`Self::script_word`].
+    pub(crate) fn script_wants(&self, wants: TargetingWants) -> bool {
+        self.script_word()
+            .is_some_and(|(_, word)| wants.matches(word))
+    }
+
+    /// [`Self::can_target_unit`] as the VM reads it, through [`Self::script_word`].
+    pub(crate) fn script_can_target_unit(&self, entity: Entity, checks: &BindChecks) -> bool {
+        self.script_word()
+            .is_some_and(|(spell_id, word)| unit_in_reach(checks, spell_id, word, entity))
+    }
+
+    /// Hold a stopped cursor's spell and word for its end's signal (`0x7fee2c`), the word not yet cleared (`0x7fee85`).
+    pub(crate) fn hold_while_ending(&mut self, spell_id: u32, word: u32) {
+        self.2 = Some((spell_id, word));
+    }
+
+    /// The end clears the stopped cursor's word (`0x7fee7c`-`0x7fee85`).
+    pub(crate) fn end_stopped(&mut self) {
+        self.2 = None;
+    }
+
     /// `SpellCanTargetUnit`'s predicate, its unit leg, with the range flag both callers pass (the
     /// Lua `SpellCanTargetUnit`): the target bind's gates and relation checks, then min² ≤ d² ≤
     /// max², so a unit inside the minimum is out too. There is no line-of-sight test.
     pub(crate) fn can_target_unit(&self, entity: Entity, checks: &BindChecks) -> bool {
-        self.0.as_ref().is_some_and(|t| {
-            checks.unit_binds(t.spell_id, t.word, entity)
-                && checks.range_refusal(t.spell_id, entity).is_none()
-        })
+        self.0
+            .as_ref()
+            .is_some_and(|t| unit_in_reach(checks, t.spell_id, t.word, entity))
     }
 
     /// Whether the world pick takes the local player, the pick flag `0x20` that the reference
@@ -383,6 +420,29 @@ impl SpellTargeting {
         self.0 = None;
     }
 
+    /// The targeting stop (`0x809a60` -> `0x806200`, reason `0x1b`), the word cleared: its edges in order, none for an idle cursor.
+    pub(crate) fn stop(&mut self) -> Vec<crate::ui_cast::CastBarEdge> {
+        use crate::ui_cast::CastBarEdge;
+        let item = self.cast_item().filter(|&g| g != 0);
+        let Some(t) = self.0.take() else {
+            return Vec::new();
+        };
+        let caster = match t.commit {
+            super::cast_send::CastCommit::Pet { caster } => Some(caster),
+            _ => None,
+        };
+        // The trade's enchanting item is released first (`0x806258`); the cursor's cast skips the send (`0x806260`).
+        item.map(CastBarEdge::CastItemCancelled)
+            .into_iter()
+            .chain([CastBarEdge::CursorStop {
+                caster,
+                spell_id: t.spell_id,
+                word: t.word,
+                cast_count: t.count,
+            }])
+            .collect()
+    }
+
     /// The guid of the item whose use raised the cursor, which the cursor's cancel hands on (`0x809a70` -> `0x80624d`).
     pub(crate) fn cast_item(&self) -> Option<u64> {
         match self.0.as_ref()?.commit {
@@ -412,15 +472,40 @@ pub(crate) fn cancel_targeting_on_right_press(
         return;
     }
     debug!("ui_action: targeting cancelled (right-click)");
-    let item = targeting.cast_item().filter(|&g| g != 0);
-    targeting.clear();
-    // The cancel releases the trade's enchanting item first (`0x806258`); then the cursor's cast ends, and its finish runs the selection update (`0x8054f0`).
+    let edges = targeting.stop();
     if let Some(mut ui) = ui {
-        if let Some(item) = item {
-            ui.write(move |script| script.cast_item_cancelled(item));
+        for edge in edges {
+            ui.cast_edge(edge);
         }
-        crate::ui_action::signals::selection(&mut ui);
         ecs.queue(crate::ui_script::live::fire_handler_events);
+    }
+}
+
+/// The targeting stop (`0x809a60`) over the world, its edges fired in turn: the game's destroy ahead of the object manager's (`0x6b21b0`/`0x4daa8e` -> `0x406510` (`0x4065fc`)) and a new world's load (`0x403b9d`), with our player still held.
+pub(crate) fn stop_targeting_in_world(world: &mut World) {
+    let Some(mut targeting) = world.get_resource_mut::<SpellTargeting>() else {
+        return;
+    };
+    let edges = targeting.stop();
+    if edges.is_empty() {
+        return;
+    }
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+        for edge in edges {
+            ui.cast_edge(edge);
+        }
+    }
+    crate::ui_script::live::fire_handler_events(world);
+}
+
+/// The cast cancel by our caster (`0x809ac0` -> `0x806390`) over the cursor's record: it matches the record's caster, the item for an item's use and the unit for a spell (`0x80cdc1`-`0x80cdd1`), so only our own spell's cursor ends, as a stop does (`0x8063c1`-`0x8063c8`); the list links new records at its head (`0x8050ac`), so it ends ahead of any older cast.
+pub(crate) fn stop_own_spell_cursor_in_world(world: &mut World) {
+    let own = world
+        .get_resource::<SpellTargeting>()
+        .and_then(|t| t.0.as_ref())
+        .is_some_and(|t| matches!(t.commit, super::cast_send::CastCommit::Spell));
+    if own {
+        stop_targeting_in_world(world);
     }
 }
 
@@ -547,14 +632,9 @@ impl ScriptCursor<'_, '_> {
     /// The ESC chain's `SpellStopTargeting()`: the targeting stop, word cleared, no packet.
     pub(crate) fn stop_targeting(&mut self) {
         debug!("ui_action: targeting cancelled (ESC chain)");
-        if self.ladder.ground.active() {
-            // The cancel releases the trade's enchanting item first (`0x809a70` -> `0x806258`).
-            let item = self.ladder.ground.cast_item();
-            self.ladder.press.cast_item_cancelled(item);
-            self.ladder.ground.clear();
-            // The cursor's cast ends, and its finish runs the selection update (`0x8054f0`).
-            self.ladder.press.selection();
-        }
+        // The verb's own call of the stop's cancel (`0x809e5b` -> `0x806200`, reason `0x1b`).
+        let stop = self.ladder.ground.stop();
+        self.ladder.press.cursor_stop(stop);
     }
 
     /// `PlaceGlyphInSocket(index)` (`0x5b75a0` → the glyph click, `0x80c3e0`), judged by the VM: a

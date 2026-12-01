@@ -11,11 +11,9 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_action::feed::feed_actions",
     "benilla_app::ui_focus::feed_focus",
     "benilla_app::ui_gm_ticket::feed_gm_ticket",
-    "benilla_app::ui_instance::feed_instance",
     "benilla_app::ui_layout::load_layout",
     "benilla_app::ui_macro::load_icon_catalog",
     "benilla_app::ui_macro::load_macros",
-    "benilla_app::ui_mirror::feed_mirror_timers",
     "benilla_app::ui_models::forget_dead_vm_tiles",
     "benilla_app::ui_notices::feed_notices",
     // The `"pet"` token's per-field fan-out, the units' (#1289).
@@ -25,8 +23,6 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_script::demo_unit_feed",
     "benilla_app::ui_threat::feed_threat",
     "benilla_app::ui_tooltip::drive_mouseover_tooltip",
-    "benilla_app::ui_transfer::feed_difficulty_notices",
-    "benilla_app::ui_transfer::feed_transfer_aborts",
     "benilla_app::ui_unit::feed_combo_points",
     "benilla_app::ui_unit::feed_default_language",
     "benilla_app::ui_unit::feed_farsight_focus",
@@ -37,7 +33,6 @@ const FEEDS: &[&str] = &[
     // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot (#1289).
     "benilla_app::ui_unit::feed_units",
     "benilla_app::ui_unit::fire_combat_text",
-    "benilla_app::ui_unit::fire_leaving_world_on_worldport",
     "benilla_app::ui_unit::fire_unit_combat",
     "benilla_app::ui_unit::held::feed_chain_units",
     "benilla_app::ui_unit::load_exhaustion_rows",

@@ -28,7 +28,6 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ItemPushResult, on_item_push_result)
         .net_handler(K::PlayerName, on_name_answer)
         .net_handler(K::PlayerNameMiss, on_name_answer)
-        .net_handler(K::Worldport, on_leave_world)
         .net_handler(K::Disconnected, on_session_end);
 }
 
@@ -271,21 +270,15 @@ fn on_name_answer(In(ev): In<SessionEvent>, mut loot: ResMut<LootState>, mut ui:
     }
 }
 
-/// Leaving the world (`0x588180` -> `0x523640`): releases any open loot window and fires
-/// `LOOT_CLOSED`.
-fn on_leave_world(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
-    if !matches!(ev, SessionEvent::Worldport { .. }) {
-        return;
-    }
-    ui.world(|world| {
-        super::with_window(world, |loot, step| {
-            let flags = super::CloseFlags {
-                release: true,
-                source_missing: !step.held,
-                ..default()
-            };
-            super::close(loot, step.latch, step.net, flags, step.sink)
-        });
+/// The UI's world leave's loot part (`0x528cd8` -> `0x588180` -> `0x523640`): releases any open loot window and queues `LOOT_CLOSED` in the leave's turn.
+pub(crate) fn leave_world(world: &mut World) {
+    super::with_window(world, |loot, step| {
+        let flags = super::CloseFlags {
+            release: true,
+            source_missing: !step.held,
+            ..default()
+        };
+        super::close(loot, step.latch, step.net, flags, step.sink)
     });
 }
 

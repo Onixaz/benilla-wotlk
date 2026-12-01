@@ -117,6 +117,13 @@ impl QuestGiver {
         std::mem::take(&mut self.messages)
     }
 
+    /// The UI world entry's quest part (`0x58b940`): the giver, the panel and its quest zeroed with no event (`0x58b942`-`0x58b974`), its lists, text and items cleared (`0x58b979`, `0x58b97e`), and the close-on-cancel latch and the chosen reward zeroed.
+    pub(crate) fn enter_world(&mut self) {
+        self.clear();
+        self.close_on_cancel = 0;
+        self.chosen_reward = 0;
+    }
+
     pub(crate) fn clear_session(&mut self) {
         self.clear();
         self.messages.clear();
@@ -224,6 +231,26 @@ mod net;
 pub(crate) mod rewards;
 
 pub(crate) use lines::coin_text;
+
+/// The UI world entry's quest part (`0x5281d6` -> `0x58b940`), on a login and after every load.
+pub(crate) fn enter_world(world: &mut World) {
+    if let Some(mut quest) = world.get_non_send_resource_mut::<QuestGiver>() {
+        quest.enter_world();
+    }
+    // The published panel's text and items go with it (`0x58b979` -> `0x58b720`, `0x58b97e` -> `0x58b7d0`).
+    crate::ui_script::live::with_live_world(world, |script| script.set_quest(None));
+}
+
+/// The UI world leave's quest part (`0x528cec` -> `0x58dd30`): the window's close (`0x58ca70`) on the open quest with a decline owed, in the leave's turn after the parts ahead of it.
+pub(crate) fn leave_world(world: &mut World) {
+    crate::ui_script::live::in_turn(world, |w| {
+        let quest = w
+            .get_non_send_resource::<QuestGiver>()
+            .and_then(view_quest)
+            .unwrap_or(0);
+        giver_finished(w, false, quest, true);
+    });
+}
 
 pub(crate) struct UiQuestPlugin;
 

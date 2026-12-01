@@ -30,6 +30,57 @@ fn text_of(line: &LockoutLine, name: Option<&str>) -> Option<String> {
     lockout_text(line, name, &template(line.token))
 }
 
+/// A world in the game's world holding what the handlers and the chat add read, with a VM whose templates are the shipped ones and whose spy logs each instance event and chat line with the lock verb's answer at it.
+fn world() -> World {
+    let s = UiScript::new().unwrap();
+    for token in [
+        "INSTANCE_RESET_SUCCESS",
+        "INSTANCE_RESET_FAILED",
+        "INSTANCE_SAVED",
+        "RESET_FAILED_NOTIFY",
+    ] {
+        s.lua().globals().set(token, template(token)).unwrap();
+    }
+    s.run(
+        r#"
+        Seen = {}
+        local f = CreateFrame("Frame")
+        for _, e in ipairs({"CHAT_MSG_SYSTEM", "INSTANCE_LOCK_START", "INSTANCE_LOCK_STOP",
+                "RAID_INSTANCE_WELCOME"}) do
+            f:RegisterEvent(e)
+        end
+        f:SetScript("OnEvent", function(_, e, a1)
+            Seen[#Seen + 1] = e .. ":" .. tostring(a1) .. ":" .. GetInstanceLockTimeRemaining()
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut world = World::new();
+    world.insert_non_send_resource(s);
+    let _sent = crate::ui_chat::feed::insert_add_resources(&mut world);
+    world.insert_resource(crate::ui_chat::ChatLog::default());
+    crate::ui_chat::feed::enter_world(&mut world);
+    world.init_resource::<InstanceState>();
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world
+}
+
+/// What the spy saw, taken.
+fn seen(world: &World) -> Vec<String> {
+    world
+        .non_send_resource::<UiScript>()
+        .eval::<Vec<String>>("local t = Seen; Seen = {}; return t")
+        .unwrap()
+}
+
+fn lock(ms: u32) -> InstanceLockWarning {
+    InstanceLockWarning {
+        ms,
+        completed_mask: 1,
+        extending: false,
+    }
+}
+
 fn message(message_type: u32, seconds: i32, welcome: Option<(bool, bool)>) -> RaidInstanceMessage {
     RaidInstanceMessage {
         message_type,
@@ -62,17 +113,12 @@ fn countdown_lines_take_the_truncated_count_and_name_the_difficulty() {
     );
 }
 
+/// The welcome is an event, not a line, and the jump table's other types are silent.
 #[test]
 fn the_welcome_is_an_event_and_other_types_are_silent() {
-    let mut state = InstanceState::default();
-    net::raid_instance_message(&mut state, message(4, 3_600, Some((true, false))));
-    assert!(state.lines.is_empty(), "no line: UIParent.lua words it");
-    assert_eq!(state.welcomes, vec![(631, 1, 3_600, true, false)]);
-    for ty in [0, 6, u32::MAX] {
-        net::raid_instance_message(&mut state, message(ty, 60, None));
+    for ty in [0, 4, 6, u32::MAX] {
+        assert_eq!(raid_instance_line(&message(ty, 60, None)), None, "{ty}");
     }
-    assert!(state.lines.is_empty());
-    assert_eq!(state.welcomes.len(), 1);
 }
 
 #[test]
@@ -86,67 +132,54 @@ fn the_map_name_takes_its_difficulty_row() {
     assert_eq!(map_name(9999, None), "9999", "the reset lines print the id");
 }
 
+/// Each reset handler adds its line at its step (`0x50ccd0`, `0x50cda0`, `0x50cee0`); reason 3 and up adds none, where the reference prints a stack buffer.
 #[test]
 fn reset_lines_and_the_failure_notice() {
-    let mut state = InstanceState::default();
-    net::instance_reset(&mut state, 36);
-    net::instance_reset_failed(&mut state, InstanceResetFailed { reason: 0, map: 36 });
-    // Reason 3 and up: no line, where the reference prints a stack buffer.
-    net::instance_reset_failed(&mut state, InstanceResetFailed { reason: 3, map: 36 });
-    net::reset_failed_notify(&mut state);
-    let texts: Vec<_> = std::mem::take(&mut state.lines)
-        .iter()
-        .map(|l| {
-            let name = matches!(l.map, LineMap::Name(_)).then_some("Deadmines");
-            text_of(l, name).unwrap()
-        })
-        .collect();
+    let mut world = world();
+    net::instance_reset(&mut world, 9999);
+    net::instance_reset_failed(
+        &mut world,
+        InstanceResetFailed {
+            reason: 0,
+            map: 9999,
+        },
+    );
+    net::instance_reset_failed(
+        &mut world,
+        InstanceResetFailed {
+            reason: 3,
+            map: 9999,
+        },
+    );
+    net::reset_failed_notify(&mut world);
     assert_eq!(
-        texts,
+        seen(&world),
         [
-            "Deadmines has been reset.",
-            "Cannot reset Deadmines.  There are players still inside the instance.",
-            "The party leader has attempted to reset the instance you are in.  Please zone out \
-             to allow the instance to reset.",
+            "CHAT_MSG_SYSTEM:9999 has been reset.:0",
+            "CHAT_MSG_SYSTEM:Cannot reset 9999.  There are players still inside the instance.:0",
+            "CHAT_MSG_SYSTEM:The party leader has attempted to reset the instance you are in.  \
+             Please zone out to allow the instance to reset.:0",
         ]
     );
 }
 
+/// `SMSG_INSTANCE_SAVE_CREATED` (`0x52bb10`): flag 0 stops the lock clock, its event raised (`0x52bb54`), before the line is added; flag 1 adds the wrapped line and leaves the clock; flag 2 has no arm.
 #[test]
-fn save_created_stops_the_lock_clock_on_flag_zero_only() {
-    let now = Instant::now();
-    let mut state = InstanceState::default();
-    net::instance_lock_warning(
-        &mut state,
-        InstanceLockWarning {
-            ms: 60_000,
-            completed_mask: 1,
-            extending: false,
-        },
-        now,
-    );
-    net::instance_save_created(&mut state, 1);
-    assert!(
-        state.lock.read(now).running,
-        "the debug arm leaves the clock"
-    );
-    net::instance_save_created(&mut state, 0);
-    assert!(!state.lock.read(now).running);
+fn save_created_stops_the_lock_clock_before_its_line_on_flag_zero_only() {
+    let mut world = world();
+    net::instance_lock_warning(&mut world, lock(60_500), Instant::now());
+    net::instance_save_created(&mut world, 1);
+    net::instance_save_created(&mut world, 0);
+    net::instance_save_created(&mut world, 2);
     assert_eq!(
-        state.lock_events,
-        ["INSTANCE_LOCK_START", "INSTANCE_LOCK_STOP"]
+        seen(&world),
+        [
+            "INSTANCE_LOCK_START:nil:60",
+            "CHAT_MSG_SYSTEM:(Debug-Only Lock Notice) You are now saved to this instance:60",
+            "INSTANCE_LOCK_STOP:nil:0",
+            "CHAT_MSG_SYSTEM:You are now saved to this instance:0",
+        ]
     );
-    let lines = std::mem::take(&mut state.lines);
-    assert_eq!(
-        text_of(&lines[0], None).as_deref(),
-        Some("(Debug-Only Lock Notice) You are now saved to this instance")
-    );
-    assert_eq!(
-        text_of(&lines[1], None).as_deref(),
-        Some("You are now saved to this instance")
-    );
-    net::instance_save_created(&mut state, 2);
-    assert!(state.lines.is_empty(), "flag 2 has no arm");
 }
 
 /// `0x513b20` and `0x513b90`: a positive time arms, the reads truncate to seconds, the deadline
@@ -190,24 +223,15 @@ fn the_lock_clock_arms_reads_and_stops() {
     assert_eq!(clock.set(warning(0), now), "INSTANCE_LOCK_STOP");
 }
 
+/// The game UI's world leave zeroes the clock, then raises `INSTANCE_LOCK_STOP` (`0x528ea9`, `0x528ebb`), its listener reading the cleared clock.
 #[test]
 fn leaving_the_world_stops_the_lock_clock() {
-    let now = Instant::now();
-    let mut state = InstanceState::default();
-    net::instance_lock_warning(
-        &mut state,
-        InstanceLockWarning {
-            ms: 60_000,
-            completed_mask: 0,
-            extending: false,
-        },
-        now,
-    );
-    state.leave_world();
-    assert!(!state.lock.read(now).running);
+    let mut world = world();
+    net::instance_lock_warning(&mut world, lock(60_500), Instant::now());
+    leave_world(&mut world);
     assert_eq!(
-        state.lock_events,
-        ["INSTANCE_LOCK_START", "INSTANCE_LOCK_STOP"]
+        seen(&world),
+        ["INSTANCE_LOCK_START:nil:60", "INSTANCE_LOCK_STOP:nil:0"]
     );
 }
 
@@ -399,37 +423,65 @@ fn every_instance_token_resolves_in_the_real_global_strings() {
     }
 }
 
-/// A welcome's listener reads the model as of its raise: the feed's later lock-clock write lands
-/// once the listener has run.
+/// `SMSG_NEW_WORLD` only arms the new map's load on a zero timer (`0x403dcb` -> `0x403b70`), and the net poll runs every queued packet first (`0x6334f0`), so an `SMSG_UPDATE_LAST_INSTANCE` in the port's batch latches against the map being left (`0x4fe13e`), and the load's own write (`0x4d776a`) follows. Porting into a bound 5-man records it; leaving one with a bind elsewhere leaves the one walked out of. Skips without client data.
 #[test]
-fn a_welcomes_listener_does_not_see_the_feeds_later_lock_write() {
-    use benilla_ui::script::UiScript;
-    let mut app = App::new();
-    app.init_resource::<InstanceState>()
-        .init_resource::<crate::ui_chat::ChatLog>()
-        .init_resource::<Time<Real>>()
-        .init_resource::<crate::ui_script::live::UiEvents>()
-        .add_systems(Update, feed_instance);
-    {
-        let mut state = app.world_mut().resource_mut::<InstanceState>();
-        state.welcomes.push((33, 0, 600, true, false));
-        state.lock.deadline = Some(Instant::now() + std::time::Duration::from_secs(90));
-    }
-    let script = UiScript::new().expect("VM");
-    script
-        .run(
-            "SEEN = {} local f = CreateFrame('Frame') f:RegisterEvent('RAID_INSTANCE_WELCOME')
-             f:SetScript('OnEvent', function() SEEN[#SEEN + 1] = GetInstanceLockTimeRemaining() end)",
-        )
-        .unwrap();
-    app.insert_non_send_resource(script);
-    app.update();
-    crate::ui_script::raises::fire_raises(app.world_mut());
-    let script = app.world().non_send_resource::<UiScript>();
-    let seen: String = script.eval("return table.concat(SEEN, ',')").unwrap();
-    assert_eq!(seen, "0", "the listener ran before the clock was written");
-    let now: u32 = script
-        .eval("return (GetInstanceLockTimeRemaining())")
-        .unwrap();
-    assert!(now > 80, "the clock is written after the listener: {now}");
+fn a_last_instance_in_the_ports_batch_latches_against_the_map_before_the_load() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let world_at = |here: u32| {
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let rows = benilla_formats::load_map_difficulties(&mut chain).expect("MapDifficulty.dbc");
+        let mut world = World::new();
+        world.insert_resource(benilla_assets::MapCatalogRes(maps));
+        world.insert_resource(crate::ui_transfer::MapDifficulties(rows));
+        world.init_resource::<InstanceState>();
+        // The first load latches nothing: there is no map left.
+        load_map(&mut world, here);
+        world.insert_resource(crate::net::LoadedMap(Some(here)));
+        world
+    };
+    // The batch, then the load's latch and its two map writes behind it.
+    let port = |world: &mut World, packet: u32, to: u32| {
+        net::update_last_instance(world, packet);
+        load_map(world, to);
+        world.insert_resource(crate::net::LoadedMap(Some(to)));
+        world.resource::<InstanceState>().last_instance
+    };
+
+    // Into Deadmines from Kalimdor with a bind on it: the packet sees Kalimdor.
+    let mut world = world_at(1);
+    assert_eq!(port(&mut world, 36, 36), Some(36));
+
+    // Out of Deadmines with a bind on Shadowfang Keep: the load latches Deadmines last.
+    let mut world = world_at(36);
+    assert_eq!(port(&mut world, 33, 0), Some(36));
+}
+
+/// With the in-game UI up, the welcome fires at its handler's step (`0x50cc44`).
+#[test]
+fn with_the_ui_up_the_welcome_fires_at_its_handler() {
+    let mut world = world();
+    net::raid_instance_message(&mut world, message(4, 7_230, Some((true, false))));
+    assert_eq!(seen(&world), ["RAID_INSTANCE_WELCOME::0"]);
+}
+
+/// `SMSG_UPDATE_LAST_INSTANCE` runs the latch against the object manager's map (`0x4fe13e` -> `0x5195c0`), which writes it as the UI's map past the same-map return (`0x5195cd`, `0x519627`); a packet naming the object manager's map writes nothing. Skips without client data.
+#[test]
+fn the_last_instance_packet_writes_the_object_managers_map_as_the_uis() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+    let mut world = World::new();
+    world.insert_resource(benilla_assets::MapCatalogRes(maps));
+    world.init_resource::<InstanceState>();
+    load_map(&mut world, 1);
+    world.insert_resource(crate::net::LoadedMap(Some(36)));
+    net::update_last_instance(&mut world, 36);
+    assert_eq!(
+        world.resource::<InstanceState>().ui_map(),
+        Some(1),
+        "the same map returns"
+    );
+    net::update_last_instance(&mut world, 33);
+    assert_eq!(world.resource::<InstanceState>().ui_map(), Some(36));
 }

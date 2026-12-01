@@ -589,7 +589,7 @@ impl super::UiScript {
     }
 
     /// `ClearCursor()` from Rust, which the app calls on a right-click over empty world: both
-    /// reference legs there call `ClearCursor(1, 1)`.
+    /// reference legs there run the cursor clear (`0x519280`).
     pub fn clear_cursor_payload(&mut self) {
         clear_cursor(&mut self.model_mut());
     }

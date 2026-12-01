@@ -7,10 +7,10 @@ use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 
 use super::{
     auction, backdrop, bind_confirm, calendar, camera_view, char_stats, chat_window, colorselect,
-    container, cursor, death, duel, guild, inspect, lfg, macros, mirror_timer, parse_unit_token,
-    party, petition, pvp, quest, quest_log, simplehtml, skills, slider, social, stable, trade,
-    unit_menu, weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest,
-    UnitState, UnitTokenParse,
+    container, cursor, death, duel, guild, inspect, lfg, macros, parse_unit_token, party, petition,
+    pvp, quest, quest_log, simplehtml, skills, slider, social, stable, trade, unit_menu,
+    weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest, UnitState,
+    UnitTokenParse,
 };
 
 // ── The Rust-side model ──
@@ -338,18 +338,6 @@ pub(crate) struct Model {
     pub(crate) clock_floor: Cell<f64>,
     /// The zone caches the four zone-text getters and `GetZonePVPInfo` read.
     pub(crate) zone: super::ZoneTexts,
-    /// The current map's `Map.dbc` `InstanceType`, all `IsInInstance()` reads; `None` for no row.
-    pub(crate) instance_type: Option<u32>,
-    /// `CanShowResetInstances()`, the reference's four-term predicate, app-computed.
-    pub(crate) can_reset_instances: bool,
-    /// `ResetInstances()` calls queued.
-    pub(crate) reset_instance_asks: u32,
-    /// The instance lock clock (`0x513b90`), app-pushed each frame.
-    pub(crate) instance_lock: super::instance::InstanceLock,
-    /// `RespondInstanceLock(accept)` answers queued.
-    pub(crate) instance_lock_responses: Vec<bool>,
-    /// The `Map.dbc` ids whose `Flags` hold `0x100`, the dynamic-difficulty maps.
-    pub(crate) dynamic_difficulty_maps: Vec<i32>,
     /// A test's friends, ignores and last `/who`, read where no view is lent.
     pub(crate) fixture_social: social::SocialState,
     /// A test's guild, read where no view is lent.
@@ -438,8 +426,6 @@ pub(crate) struct Model {
     pub(crate) default_language: Option<String>,
     /// `AcceptDuel`, `CancelDuel` and `StartDuel` calls; Lua sees duels only through events.
     pub(crate) duel_requests: Vec<duel::DuelRequest>,
-    /// The three mirror-timer records (`0xbd0b80`); `None` is an empty one.
-    pub(crate) mirror_timers: [Option<mirror_timer::MirrorTimer>; 3],
     /// `SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView` and `FlipCameraYaw` calls;
     /// `cameraView` is visible to Lua while the 24 view-data CVars are hidden (`0x40`).
     pub(crate) camera_view_requests: Vec<camera_view::CameraViewRequest>,
@@ -494,8 +480,6 @@ pub(crate) struct Model {
 
     /// The CVar table, by lowercased name.
     pub(crate) cvars: HashMap<String, super::cvars::CvarSlot>,
-    /// The current map's `MapName_lang` and dynamic-difficulty bit, `GetInstanceInfo`'s.
-    pub(crate) map_info: Option<(String, bool)>,
     /// Saved CVar values, set before any registration so a CVar starts at its saved value: the
     /// reference's table outlives `ReloadUI`, while ours is per VM.
     pub(crate) cvars_saved_base: HashMap<String, String>,
@@ -1584,12 +1568,6 @@ impl Model {
             clock_live: Cell::new(false),
             clock_floor: Cell::new(0.0),
             zone: Default::default(),
-            instance_type: None,
-            can_reset_instances: false,
-            reset_instance_asks: 0,
-            instance_lock: Default::default(),
-            instance_lock_responses: Vec::new(),
-            dynamic_difficulty_maps: Vec::new(),
             fixture_social: social::SocialState::default(),
             fixture_guild: guild::GuildState::default(),
             guild_control: guild::GuildRankEdit::default(),
@@ -1637,7 +1615,6 @@ impl Model {
             logging_combat: false,
             default_language: None,
             duel_requests: Vec::new(),
-            mirror_timers: Default::default(),
             camera_view_requests: Vec::new(),
             glue: Default::default(),
             movie_host: None,
@@ -1658,7 +1635,6 @@ impl Model {
             sound_output_drivers: None,
             sound_restart: false,
             cvars: HashMap::new(),
-            map_info: None,
             cvars_saved_base: HashMap::new(),
             cvar_changes: Vec::new(),
             cvar_registrations: Vec::new(),

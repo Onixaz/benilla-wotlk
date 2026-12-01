@@ -472,9 +472,8 @@ fn the_roster_seat_names_the_character_the_addons_will_meet() {
     );
 }
 
-/// A lent view whose `"player"` token resolves to `player_guid`: `Some(7)` while our create
-/// precedes the addon walk (#1444), and `None` once the UI loads before `CMSG_PLAYER_LOGIN` as in
-/// 12340.
+/// A lent view whose `"player"` token resolves to `player_guid`: `Some(7)` with our object up, as at
+/// a `/reload`, and `None` at a login's load, which runs before `CMSG_PLAYER_LOGIN` (`0x4db95a`).
 struct LiveView {
     player_guid: Option<u64>,
 }
@@ -522,7 +521,7 @@ impl benilla_ui::script::LiveState for LiveView {
 
 /// `UnitFactionGroup("player")` (`0x60d0a0` → `0x6b1070`) reads the character-select record's race
 /// byte directly, never the unit resolver: it answers at addon load both when our object already
-/// exists (#1444) and when no object exists yet (12340's order), while `UnitExists("player")` and
+/// exists (a `/reload`) and when no object exists yet (a login's load), while `UnitExists("player")` and
 /// `UnitIsPlayer("player")` stay nil until the descriptor snapshot lands (#1402).
 #[test]
 fn the_player_record_answers_faction_group_without_resolving_a_unit() {
