@@ -104,8 +104,7 @@ pub trait LiveState {
         true
     }
 
-    /// The `Map.dbc` record of the map the game UI stands on (`[0xbd088c]`), which `IsInInstance`
-    /// (`0x5156a3`) and `GetInstanceInfo` (`0x51a8ca`) read at the call; `None` for no row.
+    /// The `Map.dbc` record of the map the game UI stands on (`[0xbd088c]`), which `IsInInstance` (`0x5156a3`) and `GetInstanceInfo` (`0x51a8ca`) read at the call; `None` for no row.
     fn current_map_record(&self) -> Option<super::MapRecordView> {
         None
     }
@@ -131,8 +130,7 @@ pub trait LiveState {
     /// Send `CMSG_INSTANCE_LOCK_RESPONSE`, as `RespondInstanceLock` does inside its call (`0x613ed0`).
     fn instance_lock_response_send(&mut self, _accept: bool) {}
 
-    /// Mirror-timer record `index` (`0xbd0b80`) at the call, its elapsed time read now; `None` for
-    /// an empty record.
+    /// Mirror-timer record `index` (`0xbd0b80`) at the call, its elapsed time read now; `None` for an empty record.
     fn mirror_timer(&self, _index: usize) -> Option<super::MirrorTimer> {
         None
     }

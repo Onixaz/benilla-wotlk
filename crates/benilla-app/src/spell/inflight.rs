@@ -464,9 +464,7 @@ impl SelfCancel<'_, '_> {
         self.cancel(CancelBy::Esc);
     }
 
-    /// The client-controls clear's cancel of our casts (`0x5194cc` → `0x806390`): each ends through
-    /// `0x806200` with its send set, as Esc's cast rung does, with no auto-repeat rung and no
-    /// interrupt-flag test.
+    /// The client-controls clear's cancel of our casts (`0x5194cc` -> `0x809ac0` -> `0x806390`): each ends through `0x806200` with its send set, as Esc's cast rung does, with no auto-repeat rung and no interrupt-flag test.
     pub(crate) fn cancel_player_spells(&mut self) {
         self.cancel(CancelBy::Controls);
     }

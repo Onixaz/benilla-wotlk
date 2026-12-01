@@ -570,8 +570,7 @@ fn join_results_pick_their_lines() {
     );
 }
 
-/// A dungeon instance answers its `MapDifficulty` row's cap; the current map has a `Map.dbc` row,
-/// as one without answers zeros before any row is read (`0x51aa26`).
+/// A dungeon instance answers its `MapDifficulty` row's cap; the current map has a `Map.dbc` row, as one without answers zeros before any row is read (`0x51aa26`).
 #[test]
 fn instance_info_reads_its_map_difficulty() {
     let mut s = script(WARRIOR);

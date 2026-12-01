@@ -270,8 +270,7 @@ fn on_name_answer(In(ev): In<SessionEvent>, mut loot: ResMut<LootState>, mut ui:
     }
 }
 
-/// The UI's world leave's loot part (`0x528cd8` -> `0x588180` -> `0x523640`): releases any open
-/// loot window and queues `LOOT_CLOSED` in the leave's turn.
+/// The UI's world leave's loot part (`0x528cd8` -> `0x588180` -> `0x523640`): releases any open loot window and queues `LOOT_CLOSED` in the leave's turn.
 pub(crate) fn leave_world(world: &mut World) {
     super::with_window(world, |loot, step| {
         let flags = super::CloseFlags {

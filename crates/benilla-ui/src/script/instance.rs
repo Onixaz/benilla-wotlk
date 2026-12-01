@@ -1,7 +1,4 @@
-//! The Lua side of instances: `IsInInstance`, `GetInstanceInfo`, the reset and lock-warning verbs,
-//! the difficulty setters and `IsThreatWarningEnabled`, which keys on the map's instance type. The
-//! readers answer off the live view at the call, as 12340's read the game UI's globals; the
-//! lockout lines arrive as `CHAT_MSG_SYSTEM`.
+//! The Lua side of instances: `IsInInstance`, `GetInstanceInfo`, the reset and lock-warning verbs, the difficulty setters and `IsThreatWarningEnabled`, which keys on the map's instance type. The readers answer off the live view at the call, as 12340's read the game UI's globals; the lockout lines arrive as `CHAT_MSG_SYSTEM`.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -32,8 +29,7 @@ pub struct MapRecordView {
     pub dynamic_difficulty: bool,
 }
 
-/// The instance type words at `0xac8074`, five entries; both readers take entry 0 from 5 up
-/// (`0x5156f3`, `0x51a90e`).
+/// The instance type words at `0xac8074`, five entries; both readers take entry 0 from 5 up (`0x5156f3`, `0x51a90e`).
 const INSTANCE_TYPE_WORDS: [&str; 5] = ["none", "party", "raid", "pvp", "arena"];
 
 /// `IsInInstance()`'s and `GetInstanceInfo()`'s type word for a `Map.dbc` `InstanceType`.
@@ -100,8 +96,7 @@ fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
-    // `IsInInstance()` (`0x5156a0`): 1 if the current map's `InstanceType` is nonzero, else nil, then
-    // its type word; no row is nil and "none" (`0x51572b`).
+    // `IsInInstance()` (`0x5156a0`): 1 if the current map's `InstanceType` is nonzero, else nil, then its type word; no row is nil and "none" (`0x51572b`).
     g.set(
         "IsInInstance",
         lua.create_function(|lua, ()| {
@@ -117,8 +112,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `CanShowResetInstances()` (`0x51a880`): 1 or nil off the predicate at the call (`0x5194e0`),
-    // the gate on the SELF menu's reset row.
+    // `CanShowResetInstances()` (`0x51a880`): 1 or nil off the predicate at the call (`0x5194e0`), the gate on the SELF menu's reset row.
     g.set(
         "CanShowResetInstances",
         lua.create_function(|_, ()| {
@@ -139,10 +133,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetInstanceInfo()` (`0x51a8c0`): the current map's name, type word, `SMSG_INSTANCE_DIFFICULTY`'s
-    // difficulty + 1, its `MapDifficulty` row's name and size ("" and 0 with no row), the dynamic
-    // difficulty, and whether the map's difficulty is dynamic; no map row answers nil, "none", 0,
-    // "", 0, 0, nil (`0x51aa26`).
+    // `GetInstanceInfo()` (`0x51a8c0`): the current map's name, type word, `SMSG_INSTANCE_DIFFICULTY`'s difficulty + 1, its `MapDifficulty` row's name and size ("" and 0 with no row), the dynamic difficulty, and whether the map's difficulty is dynamic; no map row answers nil, "none", 0, "", 0, 0, nil (`0x51aa26`).
     g.set(
         "GetInstanceInfo",
         lua.create_function(|lua, ()| {
@@ -184,8 +175,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `ResetInstances()` (`0x515630`): `CMSG_RESET_INSTANCES` inside the call, the
-    // `CONFIRM_RESET_INSTANCES` dialog's Yes.
+    // `ResetInstances()` (`0x515630`): `CMSG_RESET_INSTANCES` inside the call, the `CONFIRM_RESET_INSTANCES` dialog's Yes.
     g.set(
         "ResetInstances",
         lua.create_function(|_, ()| {
@@ -203,8 +193,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `CanMapChangeDifficulty([mapId])` (`0x517d70`): 1 when the map, else the game UI's current
-    // one (`[0xbd088c]`), has `Map.dbc` flag `0x100`, else nil.
+    // `CanMapChangeDifficulty([mapId])` (`0x517d70`): 1 when the map, else the game UI's current one (`[0xbd088c]`), has `Map.dbc` flag `0x100`, else nil.
     g.set(
         "CanMapChangeDifficulty",
         lua.create_function(|lua, map: Value| {
@@ -219,9 +208,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetInstanceLockTimeRemaining()` (`0x516340`): whole seconds left on the clock read at the
-    // call, extending, and the current map's encounter total and completed count at the instance
-    // difficulty (`0x553830`).
+    // `GetInstanceLockTimeRemaining()` (`0x516340`): whole seconds left on the clock read at the call, extending, and the current map's encounter total and completed count at the instance difficulty (`0x553830`).
     g.set(
         "GetInstanceLockTimeRemaining",
         lua.create_function(|lua, ()| {
@@ -276,8 +263,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `RespondInstanceLock(accept)` (`0x613ed0`): the reference's boolean coercion, then
-    // `CMSG_INSTANCE_LOCK_RESPONSE` inside the call.
+    // `RespondInstanceLock(accept)` (`0x613ed0`): the reference's boolean coercion, then `CMSG_INSTANCE_LOCK_RESPONSE` inside the call.
     g.set(
         "RespondInstanceLock",
         lua.create_function(|_, args: MultiValue| {
@@ -383,8 +369,7 @@ mod tests {
         assert!(on(&mut s), "any other value is always");
     }
 
-    /// `0x51a8c0`'s seven returns off the current map at the call; no row answers nil, "none", 0,
-    /// "", 0, 0, nil (`0x51aa26`).
+    /// `0x51a8c0`'s seven returns off the current map at the call; no row answers nil, "none", 0, "", 0, 0, nil (`0x51aa26`).
     #[test]
     fn get_instance_info_reads_the_current_map() {
         let mut s = UiScript::new().unwrap();
@@ -419,8 +404,7 @@ mod tests {
         );
     }
 
-    /// `IsInInstance` (`0x5156a0`): 1 and the type word off the five-entry table, an arena's
-    /// "arena" (`0x5156f3`), "none" from 5 up; no row is nil and "none" (`0x51572b`).
+    /// `IsInInstance` (`0x5156a0`): 1 and the type word off the five-entry table, an arena's "arena" (`0x5156f3`), "none" from 5 up; no row is nil and "none" (`0x51572b`).
     #[test]
     fn is_in_instance_reads_the_type_word_table() {
         let mut s = UiScript::new().unwrap();
@@ -513,8 +497,7 @@ mod tests {
         );
     }
 
-    /// `RespondInstanceLock` coerces as the reference's boolean helper does and sends inside the
-    /// call (`0x613ed0`); `ResetInstances` sends inside its call (`0x515630`).
+    /// `RespondInstanceLock` coerces as the reference's boolean helper does and sends inside the call (`0x613ed0`); `ResetInstances` sends inside its call (`0x515630`).
     #[test]
     fn the_lock_answer_and_the_reset_send_inside_the_call() {
         let mut s = UiScript::new().unwrap();

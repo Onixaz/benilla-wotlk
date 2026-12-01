@@ -6,8 +6,7 @@ use benilla_ui::script::{MapRecordView, UiScript};
 use super::test_live::{InstanceAnswersExt, VerbWritesExt};
 use super::test_ui::load_ui as load_xml;
 
-/// `IsInInstance` returns a pair; it and `CanShowResetInstances` answer 1 or nil, not booleans,
-/// read at the call; `ResetInstances` sends inside its call (`0x515630`).
+/// `IsInInstance` returns a pair; it and `CanShowResetInstances` answer 1 or nil, not booleans, read at the call; `ResetInstances` sends inside its call (`0x515630`).
 #[test]
 fn the_three_bindings_have_the_reference_shapes() {
     let _data = benilla_formats::wow_data_or_skip!();

@@ -1,15 +1,11 @@
-//! The two globals that read the three mirror timers (breath, fatigue, feign death), the client's
-//! table at `0xbd0b80`, which `SMSG_START_MIRROR_TIMER` fills: `GetMirrorTimerInfo` (`0x51cc10`),
-//! which stock `MirrorTimer.lua` polls on `PLAYER_ENTERING_WORLD`, and `GetMirrorTimerProgress`
-//! (`0x517aa0`). Both read the record through the live view at the call.
+//! The two globals that read the three mirror timers (breath, fatigue, feign death), the client's table at `0xbd0b80`, which `SMSG_START_MIRROR_TIMER` fills: `GetMirrorTimerInfo` (`0x51cc10`), which stock `MirrorTimer.lua` polls on `PLAYER_ENTERING_WORLD`, and `GetMirrorTimerProgress` (`0x517aa0`). Both read the record through the live view at the call.
 
 use mlua::{Lua, Value};
 
 /// The tokens by record index, the type-to-token map (`0x513e00`); an empty record is `"UNKNOWN"`.
 pub const MIRROR_TIMER_TOKENS: [&str; 3] = ["EXHAUSTION", "BREATH", "FEIGNDEATH"];
 
-/// One running timer as read at the call, a 0x1c-byte record: value, max value and scale in ms as
-/// the wire sends them, the paused byte, the owning spell's name, and the ms since it was stated.
+/// One running timer as read at the call, a 0x1c-byte record: value, max value and scale in ms as the wire sends them, the paused byte, the owning spell's name, and the ms since it was stated.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MirrorTimer {
     pub value: i32,
@@ -19,8 +15,7 @@ pub struct MirrorTimer {
     /// The owning spell's name when its row exists, which the label read (`0x5199a0`) reads before
     /// `<TOKEN>_LABEL`.
     pub spell_name: Option<String>,
-    /// The millisecond clock at the call (`0x517af9` -> `0x86ae20`) less the record's stamp, wrapping
-    /// as the `u32` clock does.
+    /// The millisecond clock at the call (`0x517af9` -> `0x86ae20`) less the record's stamp, wrapping as the `u32` clock does.
     pub elapsed_ms: u32,
 }
 
@@ -40,8 +35,7 @@ fn record(index: usize) -> Option<MirrorTimer> {
     super::live::read_live(|l| l.mirror_timer(index)).flatten()
 }
 
-/// The label read (`0x5199a0`) for a record of `index`'s type, `None` an empty record's: the spell's
-/// name, else `<TOKEN>_LABEL` off the record's own token, `"UNKNOWN_LABEL"` for an empty one.
+/// The label read (`0x5199a0`) for a record of `index`'s type, `None` an empty record's: the spell's name, else `<TOKEN>_LABEL` off the record's own token, `"UNKNOWN_LABEL"` for an empty one.
 fn label(lua: &Lua, index: Option<usize>, spell_name: Option<&str>) -> String {
     if let Some(name) = spell_name {
         return name.to_string();
@@ -131,8 +125,7 @@ mod tests {
         view
     }
 
-    /// An empty record reads `"UNKNOWN"`, zeros and the `UNKNOWN_LABEL` text (`0x513e00`,
-    /// `0x5199a0`).
+    /// An empty record reads `"UNKNOWN"`, zeros and the `UNKNOWN_LABEL` text (`0x513e00`, `0x5199a0`).
     #[test]
     fn an_empty_record_answers_unknown_and_zeros() {
         let mut s = UiScript::new().unwrap();

@@ -1,13 +1,6 @@
-//! The mirror timers: breath, fatigue and feign-death edges off the wire, kept in the client's
-//! table ([`MirrorRecords`], `0xbd0b80`) and fired as `MIRROR_TIMER_START`, `_PAUSE` and `_STOP`
-//! (`UIParent.lua:134`, `MirrorTimer.lua:72-75`) by the handler at its step, as the reference's
-//! mirror-timer handler (`0x519a50`) does. The stock bars integrate `value + scale * elapsed`
-//! every `OnUpdate`, so a packet every few seconds paints a smooth countdown, and a world entry
-//! reads the table back through `GetMirrorTimerInfo`, which reads [`MirrorLive`] at the call.
+//! The mirror timers: breath, fatigue and feign-death edges off the wire, kept in the client's table ([`MirrorRecords`], `0xbd0b80`) and fired as `MIRROR_TIMER_START`, `_PAUSE` and `_STOP` (`UIParent.lua:134`, `MirrorTimer.lua:72-75`) by the handler at its step, as the reference's mirror-timer handler (`0x519a50`) does. The stock bars integrate `value + scale * elapsed` every `OnUpdate`, so a packet every few seconds paints a smooth countdown, and a world entry reads the table back through `GetMirrorTimerInfo`, which reads [`MirrorLive`] at the call.
 //!
-//! The client computes nothing: the server runs the timers off its own liquid checks and ships a
-//! value and a signed rate, so there is no local underwater predicate to disagree with the drowning
-//! damage that follows.
+//! The client computes nothing: the server runs the timers off its own liquid checks and ships a value and a signed rate, so there is no local underwater predicate to disagree with the drowning damage that follows.
 
 use std::time::Instant;
 
@@ -18,8 +11,7 @@ use benilla_protocol::messages::{MirrorTimerKind, MirrorTimerStart};
 
 use crate::ui_action::Spells;
 
-/// One record as the client keeps it: the wire's value, max value, scale, paused byte and owning
-/// spell, and when it was stated (`0x519c40`-`0x519c82`).
+/// One record as the client keeps it: the wire's value, max value, scale, paused byte and owning spell, and when it was stated (`0x519c40`-`0x519c82`).
 #[derive(Debug, Clone, Copy)]
 struct MirrorRecord {
     value: i32,
@@ -30,8 +22,7 @@ struct MirrorRecord {
     started: Instant,
 }
 
-/// The three records (`0xbd0b80`), C-side in 12340, so a `/reload` keeps them up to its world
-/// leave, which empties them (`0x528cba` -> `0x513ea0`).
+/// The three records (`0xbd0b80`), C-side in 12340, so a `/reload` keeps them up to its world leave, which empties them (`0x528cba` -> `0x513ea0`).
 #[derive(Resource, Default)]
 pub(crate) struct MirrorRecords([Option<MirrorRecord>; 3]);
 
@@ -50,8 +41,7 @@ fn record(kind: MirrorTimerKind) -> usize {
     }
 }
 
-/// What the mirror-timer verbs read at the call: the records and the spell rows their labels name
-/// (`0x5199a0`).
+/// What the mirror-timer verbs read at the call: the records and the spell rows their labels name (`0x5199a0`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct MirrorLive<'w> {
     records: Option<Res<'w, MirrorRecords>>,
@@ -85,8 +75,7 @@ fn fire(world: &mut World, event: &'static str, args: Vec<ScriptValue>) {
     crate::ui_script::live::with_live_world(world, |script| script.fire_event(event, args));
 }
 
-/// `SMSG_START_MIRROR_TIMER` (`0x519a50`): the event with the record's label (`0x519c06`), the
-/// tutorial for types 0 and 1 (`0x519c11`-`0x519c20`), then the record (`0x519c40`).
+/// `SMSG_START_MIRROR_TIMER` (`0x519a50`): the event with the record's label (`0x519c06`), the tutorial for types 0 and 1 (`0x519c11`-`0x519c20`), then the record (`0x519c40`).
 fn start(world: &mut World, start: MirrorTimerStart, kind: MirrorTimerKind) {
     let index = record(kind);
     let spell = spell_name(world.get_resource::<Spells>(), start.spell_id);
@@ -127,8 +116,7 @@ fn start(world: &mut World, start: MirrorTimerStart, kind: MirrorTimerKind) {
     }
 }
 
-/// Fire `MIRROR_TIMER_STOP` for record `index`, then empty it (`0x519abc`, `0x519ad9`; the world
-/// leave's `0x513ea0` per record).
+/// Fire `MIRROR_TIMER_STOP` for record `index`, then empty it (`0x519abc`, `0x519ad9`; the world leave's `0x513ea0` per record).
 fn stop(world: &mut World, index: usize) {
     fire(
         world,
@@ -140,10 +128,7 @@ fn stop(world: &mut World, index: usize) {
     }
 }
 
-/// The game UI's world leave's first leg (`0x528cba` -> `0x513ea0`): each of the three records
-/// signals `MIRROR_TIMER_STOP` and empties, in record order, whether it ran or not. A worldport
-/// leaves once, from our player's destructor (`0x6e70a8` -> `0x6e50da`); only its disable cancels
-/// a second time ahead of the leave (`0x6e60a7`).
+/// The game UI's world leave's first leg (`0x528cba` -> `0x513ea0`): each of the three records signals `MIRROR_TIMER_STOP` and empties, in record order, whether it ran or not. A worldport leaves once, from our player's destructor (`0x6e70a8` -> `0x6e50da`); only its disable cancels a second time ahead of the leave (`0x6e60a7`).
 pub(crate) fn cancel_mirror_timers(world: &mut World) {
     for index in 0..MIRROR_TIMER_TOKENS.len() {
         stop(world, index);
@@ -167,9 +152,7 @@ mod net {
             .net_handler(K::MirrorTimerStop, on_edge);
     }
 
-    /// Deviation: a type with no bar is dropped, because no bar appears either way: the reference
-    /// fires it as `"UNKNOWN"` and keeps no record (`0x519a50`), and `MirrorTimer_Show` errors on
-    /// its nil colour before `Show()`. The server's fourth timer stays off the wire.
+    /// Deviation: a type with no bar is dropped, because no bar appears either way: the reference fires it as `"UNKNOWN"` and keeps no record (`0x519a50`), and `MirrorTimer_Show` errors on its nil colour before `Show()`. The server's fourth timer stays off the wire.
     fn on_edge(In(ev): In<SessionEvent>, world: &mut World) {
         match ev {
             SessionEvent::MirrorTimerStart(start) => {
@@ -177,9 +160,7 @@ mod net {
                     super::start(world, start, kind);
                 }
             }
-            // The stock handler raises on this: it matches `arg1` as the timer name, then tests
-            // `arg1 > 0` (`MirrorTimer.lua:97-99`), the reference's own bug; servers restate with
-            // a start instead. Its fire (`0x519b58`) writes no record.
+            // The stock handler raises on this: it matches `arg1` as the timer name, then tests `arg1 > 0` (`MirrorTimer.lua:97-99`), the reference's own bug; servers restate with a start instead. Its fire (`0x519b58`) writes no record.
             SessionEvent::MirrorTimerPause { kind, paused } => {
                 if let Some(kind) = MirrorTimerKind::from_wire(kind) {
                     debug!("net: mirror timer MIRROR_TIMER_PAUSE {kind:?} {paused}");

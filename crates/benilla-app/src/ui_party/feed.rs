@@ -2630,8 +2630,7 @@ mod tests {
         assert_eq!(group.party.len(), 1);
     }
 
-    /// The world leave's party part (`0x528d32` -> `0x52d1e0` -> `0x6d44d0`): `CMSG_GROUP_DECLINE`
-    /// with our object held, pending invite or not; none without it; the group stays.
+    /// The world leave's party part (`0x528d32` -> `0x52d1e0` -> `0x6d44d0`): `CMSG_GROUP_DECLINE` with our object held, pending invite or not; none without it; the group stays.
     #[test]
     fn the_leave_world_sweep_declines_with_our_object_held() {
         for held in [true, false] {

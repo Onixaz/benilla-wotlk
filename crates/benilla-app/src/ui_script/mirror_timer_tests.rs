@@ -20,8 +20,7 @@ fn record(name: &str) -> usize {
         .expect("a timer token")
 }
 
-/// `MIRROR_TIMER_START` as the handler fires it (the timer name, ms left, ms total, the signed
-/// rate, the paused flag, the caption), then the record it writes (`0x519c06`, `0x519c40`).
+/// `MIRROR_TIMER_START` as the handler fires it (the timer name, ms left, ms total, the signed rate, the paused flag, the caption), then the record it writes (`0x519c06`, `0x519c40`).
 fn start(
     s: &mut UiScript,
     name: &str,
@@ -88,8 +87,7 @@ fn caption(s: &UiScript, frame: &str) -> Option<String> {
         .unwrap()
 }
 
-/// One app tick in order (`tick_script`, then `paint_script`): OnUpdate with the records lent at
-/// the clock moved by `dt`, resolve, draw list.
+/// One app tick in order (`tick_script`, then `paint_script`): OnUpdate with the records lent at the clock moved by `dt`, resolve, draw list.
 fn frame(s: &mut UiScript, dt: f32) -> Vec<ExtractedQuad> {
     s.advance_mirror_clock(dt);
     s.with_writes(|s| s.tick(dt));

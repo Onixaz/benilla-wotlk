@@ -459,8 +459,7 @@ mod net {
     }
 }
 
-/// The new world's load closes every roll after the object manager's rebuild (`0x403c03` ->
-/// `0x6fafd0`); a packet the load gates out closes none.
+/// The new world's load closes every roll after the object manager's rebuild (`0x403c03` -> `0x6fafd0`); a packet the load gates out closes none.
 pub(crate) fn close_all_rolls(world: &mut World) {
     use crate::ui_script::live::UiEvents;
     if !world.contains_resource::<NetCommands>() {

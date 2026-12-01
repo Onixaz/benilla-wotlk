@@ -146,9 +146,7 @@ fn a_followee_gone_ends_the_follow_at_the_tick() {
     );
 }
 
-/// A port's teardown idles an armed follow with no event (`0x6e71bf` -> `0x734b50`, `0x734c06`):
-/// the leave runs, the followee despawns and the next body enters, and `AUTOFOLLOW_END` never
-/// fires; a follow still armed would end at the despawn's tick.
+/// A port's teardown idles an armed follow with no event (`0x6e71bf` -> `0x734b50`, `0x734c06`): the leave runs, the followee despawns and the next body enters, and `AUTOFOLLOW_END` never fires; a follow still armed would end at the despawn's tick.
 #[test]
 fn a_port_idles_an_armed_follow_with_no_end() {
     let Some(mut rig) = followable() else {
