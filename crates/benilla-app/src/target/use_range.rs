@@ -104,8 +104,9 @@ pub(crate) struct GoUseRange<'w, 's> {
 impl GoUseRange<'_, '_> {
     /// Whether the GameObject `entity` is within use range of us at `player`.
     ///
-    /// Deviation: a display with no box row reads an empty box, where the reference falls back
-    /// to the loaded model's bounds.
+    /// Deviation: with no template answered yet, the box is the descriptor display's row; with no
+    /// row, an empty box. The reference falls back in both cases to the loaded model's bounds,
+    /// and refuses while the model is not loaded (`0x70fbca`).
     pub(crate) fn within(
         &self,
         entity: Entity,
@@ -138,7 +139,7 @@ impl GoUseRange<'_, '_> {
         let geo_box = if go_type == GO_TYPE_DOOR {
             self.sequence_box(entity)
         } else {
-            // The template's display (`0x70fb9b`), else the object's own.
+            // The template's display (`0x70fb9b`), else the descriptor's (the deviation above).
             let display = template
                 .map(|t| t.display_id)
                 .or_else(|| store.0.gameobject_displayid().map(|d| d as u32));
@@ -213,16 +214,26 @@ impl GoUseRange<'_, '_> {
         );
         match outcome {
             LockOutcome::OpenBySpell(spell) => Some(spell),
-            LockOutcome::OpenByKey(entry) => self
-                .items
-                .as_deref()?
-                .template_cached(entry)?
-                .use_spell
-                .as_ref()
-                .map(|u| u.spell_id),
+            LockOutcome::OpenByKey(entry) => key_opener(
+                self.items.as_deref()?.template_cached(entry)?,
+                &self.spells.as_deref()?.catalog,
+            ),
             LockOutcome::Unlocked | LockOutcome::Unmet => None,
         }
     }
+}
+
+/// A key's opener (`0x707c60`): its first ON_USE spell with an `OPEN_LOCK` effect. A key without
+/// one names no opener, so the type's distance holds.
+fn key_opener(
+    key: &benilla_protocol::messages::ItemInfo,
+    catalog: &benilla_formats::SpellCatalog,
+) -> Option<u32> {
+    key.spells
+        .iter()
+        .filter(|s| s.trigger == 0)
+        .map(|s| s.spell_id)
+        .find(|&id| catalog.get(id).is_some_and(|s| s.open_lock.is_some()))
 }
 
 #[cfg(test)]
@@ -330,6 +341,57 @@ mod tests {
         // Exactly the reach is out, and no seats is never in reach.
         assert!(!seat_within(1, 1.0, 3.0, &placement, at(0.0, 3.0)));
         assert!(!seat_within(0, 1.0, 3.0, &placement, at(0.0, 0.0)));
+    }
+
+    /// A key's opener is its first ON_USE spell that opens a lock; any other use spell, or an
+    /// equip spell that opens one, names none.
+    #[test]
+    fn a_keys_opener_is_its_on_use_open_lock_spell() {
+        use benilla_formats::{OpenLock, SpellCatalog, SpellDisplay};
+        use benilla_protocol::messages::ItemSpellEntry;
+        let opens = || SpellDisplay {
+            open_lock: Some(OpenLock {
+                lock_type: 0,
+                effect: 0,
+            }),
+            ..Default::default()
+        };
+        let catalog = SpellCatalog::from_displays(
+            [(10, SpellDisplay::default()), (20, opens()), (30, opens())]
+                .into_iter()
+                .collect(),
+        );
+        let entry = |index, spell_id, trigger| ItemSpellEntry {
+            index,
+            spell_id,
+            trigger,
+            charges: 0,
+            cooldown_ms: -1,
+            category: 0,
+            category_cooldown_ms: -1,
+        };
+        let key = |spells| benilla_protocol::messages::ItemInfo {
+            spells,
+            ..crate::items::test_template("Key")
+        };
+        assert_eq!(key_opener(&key(vec![]), &catalog), None);
+        assert_eq!(
+            key_opener(&key(vec![entry(0, 10, 0)]), &catalog),
+            None,
+            "a use spell that opens nothing"
+        );
+        assert_eq!(
+            key_opener(&key(vec![entry(0, 20, 1)]), &catalog),
+            None,
+            "an equip spell"
+        );
+        assert_eq!(
+            key_opener(
+                &key(vec![entry(0, 10, 0), entry(1, 30, 0), entry(2, 20, 0)]),
+                &catalog
+            ),
+            Some(30)
+        );
     }
 
     #[test]
