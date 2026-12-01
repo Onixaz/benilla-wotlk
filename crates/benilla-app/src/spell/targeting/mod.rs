@@ -242,10 +242,15 @@ impl TargetingWants {
 /// explicit gate and the ally corpse, never enemy (`0x80`) or enemy corpse (`0x200`).
 const SELF_PICK_BITS: u32 = 0x850e;
 
+/// The unit leg of [`SpellTargeting::can_target_unit`]: `word` binds the unit and no range refusal stands.
+fn unit_in_reach(checks: &BindChecks, spell_id: u32, word: u32, entity: Entity) -> bool {
+    checks.unit_binds(spell_id, word, entity) && checks.range_refusal(spell_id, entity).is_none()
+}
+
 /// The targeting mode, `Some` while the flag_word is nonzero. Entered by the cast-send path
 /// ([`super::cast_target::CastWireTarget::Targeting`]), cleared by a commit or a cancel.
 #[derive(Resource, Default)]
-pub(crate) struct SpellTargeting(Option<Targeting>, u32);
+pub(crate) struct SpellTargeting(Option<Targeting>, u32, Option<(u32, u32)>);
 
 struct Targeting {
     spell_id: u32,
@@ -277,14 +282,45 @@ impl SpellTargeting {
         self.0.as_ref().is_some_and(|t| wants.matches(t.word))
     }
 
+    /// The spell and word the VM's reads of `0xd3f4e4` answer from: the standing cursor's, else a stopped one's while its end signals (`0x7fee2c` before `0x7fee85`).
+    fn script_word(&self) -> Option<(u32, u32)> {
+        self.0.as_ref().map(|t| (t.spell_id, t.word)).or(self.2)
+    }
+
+    /// `SpellIsTargeting`'s test (`0x7fd620`), a stopped cursor's word still standing at its end's signal.
+    pub(crate) fn script_active(&self) -> bool {
+        self.script_word().is_some()
+    }
+
+    /// [`Self::wants`] as the VM reads it, through [`Self::script_word`].
+    pub(crate) fn script_wants(&self, wants: TargetingWants) -> bool {
+        self.script_word()
+            .is_some_and(|(_, word)| wants.matches(word))
+    }
+
+    /// [`Self::can_target_unit`] as the VM reads it, through [`Self::script_word`].
+    pub(crate) fn script_can_target_unit(&self, entity: Entity, checks: &BindChecks) -> bool {
+        self.script_word()
+            .is_some_and(|(spell_id, word)| unit_in_reach(checks, spell_id, word, entity))
+    }
+
+    /// Hold a stopped cursor's spell and word for its end's signal (`0x7fee2c`), the word not yet cleared (`0x7fee85`).
+    pub(crate) fn hold_while_ending(&mut self, spell_id: u32, word: u32) {
+        self.2 = Some((spell_id, word));
+    }
+
+    /// The end clears the stopped cursor's word (`0x7fee7c`-`0x7fee85`).
+    pub(crate) fn end_stopped(&mut self) {
+        self.2 = None;
+    }
+
     /// `SpellCanTargetUnit`'s predicate, its unit leg, with the range flag both callers pass (the
     /// Lua `SpellCanTargetUnit`): the target bind's gates and relation checks, then min² ≤ d² ≤
     /// max², so a unit inside the minimum is out too. There is no line-of-sight test.
     pub(crate) fn can_target_unit(&self, entity: Entity, checks: &BindChecks) -> bool {
-        self.0.as_ref().is_some_and(|t| {
-            checks.unit_binds(t.spell_id, t.word, entity)
-                && checks.range_refusal(t.spell_id, entity).is_none()
-        })
+        self.0
+            .as_ref()
+            .is_some_and(|t| unit_in_reach(checks, t.spell_id, t.word, entity))
     }
 
     /// Whether the world pick takes the local player, the pick flag `0x20` that the reference
@@ -401,6 +437,7 @@ impl SpellTargeting {
             .chain([CastBarEdge::CursorStop {
                 caster,
                 spell_id: t.spell_id,
+                word: t.word,
                 cast_count: t.count,
             }])
             .collect()

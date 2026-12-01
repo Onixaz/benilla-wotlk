@@ -1721,12 +1721,23 @@ fn a_stopped_cursors_selection_listener_reads_the_press_unsent() {
     );
 }
 
-/// What a targeting stop fires with `spell`'s cursor up at count 5 and a craft repeat waiting: the stop's events, in order, through the first `UNIT_SPELLCAST_SENT`. `call` runs inside an `OnUpdate`; `None` runs the right press instead.
+/// What a targeting stop fires with `spell`'s cursor up at count 5 and a craft repeat waiting: the stop's events, in order, through the first `UNIT_SPELLCAST_SENT`, each with `SpellIsTargeting()` as it ran. `call` runs inside an `OnUpdate`; `None` runs the right press instead.
 fn cursor_stop_order(spell: u32, call: Option<&str>) -> Option<Vec<String>> {
+    cursor_stop_with(spell, crate::spell::CastCommit::Spell, call, |_| {})
+}
+
+/// [`cursor_stop_order`] for a cursor cast by `commit`, the world first set up by `setup`.
+fn cursor_stop_with(
+    spell: u32,
+    commit: crate::spell::CastCommit,
+    call: Option<&str>,
+    setup: impl FnOnce(&mut World),
+) -> Option<Vec<String>> {
     let mut rig = Rig::new(&[Step::Tick])?;
     let world = rig.app.world_mut();
+    setup(world);
     let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
-    targeting.enter(spell, crate::spell::CastCommit::Spell, 0x40);
+    targeting.enter(spell, commit, 0x40);
     targeting.count_at_commit(5);
     world
         .resource_mut::<crate::ui_tradeskill::TradeSkillOpen>()
@@ -1743,7 +1754,7 @@ fn cursor_stop_order(spell: u32, call: Option<&str>) -> Option<Vec<String>> {
         end
         f:SetScript("OnEvent", function(_, e, unit, _, _, count)
             if e == "UNIT_SPELLCAST_FAILED_QUIET" then e = e .. ":" .. unit .. ":" .. count end
-            ORDER[#ORDER + 1] = e
+            ORDER[#ORDER + 1] = e .. "@" .. tostring(SpellIsTargeting())
         end)"#,
     );
     match call {
@@ -1767,22 +1778,24 @@ fn cursor_stop_order(spell: u32, call: Option<&str>) -> Option<Vec<String>> {
             .active(),
         "the stop clears the word"
     );
+    let after: Option<i64> = rig.vm().eval("return SpellIsTargeting()").expect("a read");
+    assert_eq!(after, None, "the VM reads the word cleared after the stop");
     let order: Vec<String> = rig.vm().eval("return ORDER").expect("the order");
     let sent = order
         .iter()
-        .position(|e| e == "UNIT_SPELLCAST_SENT")
+        .position(|e| e.starts_with("UNIT_SPELLCAST_SENT"))
         .map_or(order.len(), |at| at + 1);
     Some(order[..sent].to_vec())
 }
 
-/// Every targeting stop is the cursor's cancel (`0x809a60` -> `0x806200`, reason `0x1b`): the end's `UNIT_SPELLCAST_FAILED_QUIET` to "player" with the record's count (`0x806358` -> `0x7fee0f`), the finish's selection update (`0x806366` -> `0x8055b5`), then the repeat stop (`0x806375` -> `0x5d9ff0`). The ESC verb (`0x809e5b`), the bar's re-press (`0x80db83`), the right press (`0x51fb25`) and another spell's press, whose rungs below run after (`0x80d3ce`).
+/// Every targeting stop is the cursor's cancel (`0x809a60` -> `0x806200`, reason `0x1b`): the end's `UNIT_SPELLCAST_FAILED_QUIET` to "player" with the record's count, the word still up (`0x806358` -> `0x7fee2c`), the word cleared (`0x7fee85`) ahead of the finish's selection update (`0x806366` -> `0x8055b5`), then the repeat stop (`0x806375` -> `0x5d9ff0`). The ESC verb (`0x809e5b`), the bar's re-press (`0x80db83`), the right press (`0x51fb25`) and another spell's press, whose rungs below run after (`0x80d3ce`).
 #[test]
 fn every_targeting_stop_ends_the_cursors_cast_quietly_then_stops_the_repeat() {
     let stop = [
-        "UNIT_SPELLCAST_FAILED_QUIET:player:5",
-        "ACTIONBAR_UPDATE_STATE",
-        "CURRENT_SPELL_CAST_CHANGED",
-        "UPDATE_TRADESKILL_RECAST",
+        "UNIT_SPELLCAST_FAILED_QUIET:player:5@1",
+        "ACTIONBAR_UPDATE_STATE@nil",
+        "CURRENT_SPELL_CAST_CHANGED@nil",
+        "UPDATE_TRADESKILL_RECAST@nil",
     ];
     let Some(esc) = cursor_stop_order(NOVA, Some("SpellStopTargeting()")) else {
         eprintln!("skipped: this build carries no system names");
@@ -1803,7 +1816,51 @@ fn every_targeting_stop_ends_the_cursors_cast_quietly_then_stops_the_repeat() {
     assert_eq!(press[..4], stop, "another spell's press: {press:?}");
     assert_eq!(
         press.last().map(String::as_str),
-        Some("UNIT_SPELLCAST_SENT")
+        Some("UNIT_SPELLCAST_SENT@nil")
+    );
+}
+
+/// A pet cursor's stop runs the finish's selection update only for our pet (`0x805504`, `0x7fe8d0`: our `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON`); another held caster still has its end signalled (`0x806358`). A caster gone skips both (`0x806345` -> `0x80636e`), the word cleared all the same (a 12340 bug fixed, docs/DEVIATIONS.md), and the repeat stop still runs (`0x806375`).
+#[test]
+fn a_pet_cursors_stop_updates_the_selection_for_our_pet_alone() {
+    let pet = crate::spell::CastCommit::Pet { caster: PET };
+    let ours = |world: &mut World| {
+        let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
+        let mut q = world.query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        q.single_mut(world).expect("our player").0.merge(
+            benilla_protocol::ObjectFields::from_pairs(&[(summon, PET as u32), (summon + 1, 0)]),
+        );
+    };
+    let Some(our_pet) = cursor_stop_with(NOVA, pet, Some("SpellStopTargeting()"), ours) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(
+        our_pet,
+        [
+            "UNIT_SPELLCAST_FAILED_QUIET:pet:5@1",
+            "ACTIONBAR_UPDATE_STATE@nil",
+            "CURRENT_SPELL_CAST_CHANGED@nil",
+            "UPDATE_TRADESKILL_RECAST@nil",
+        ],
+        "our pet"
+    );
+    let other = crate::spell::CastCommit::Pet { caster: NEW };
+    assert_eq!(
+        cursor_stop_with(NOVA, other, Some("SpellStopTargeting()"), |_| {}).expect("a rig"),
+        [
+            "UNIT_SPELLCAST_FAILED_QUIET:party1:5@1",
+            "UPDATE_TRADESKILL_RECAST@nil",
+        ],
+        "a held caster not our pet"
+    );
+    let gone = |world: &mut World| {
+        world.resource_mut::<GuidIndex>().0.remove(&PET);
+    };
+    assert_eq!(
+        cursor_stop_with(NOVA, pet, Some("SpellStopTargeting()"), gone).expect("a rig"),
+        ["UPDATE_TRADESKILL_RECAST@nil"],
+        "a caster gone"
     );
 }
 

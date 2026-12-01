@@ -421,3 +421,12 @@ means and records the difference here.
   `MirrorTimer_Show` then indexes `MirrorTimerColors` with it and errors on the nil colour before
   its `Show()`, so no bar shows either way. The pause and stop arms fire the same way.
 - **benilla:** drops the edge, firing nothing.
+
+### Targeting cursor: a stop whose caster is gone
+
+- **12340:** The targeting stop (`0x809a60`) cancels the cursor's cast (`0x806200`), which looks
+  the caster up (`0x80633b`) and, finding none, skips the cast's end (`0x806345` -> `0x80636e`).
+  Only that end clears the cursor's word (`0x7fee7c`-`0x7fee85`), so `[0xd3f4e4]` stays set: a pet
+  cursor whose pet has gone stays up, and every later stop finds it again and skips again.
+- **benilla:** clears the word at the stop all the same, firing no `UNIT_SPELLCAST_FAILED_QUIET`
+  and no selection update; the repeat stop still runs (`0x806375`).

@@ -1935,8 +1935,8 @@ impl LiveState for LiveView<'_, '_> {
             return Default::default();
         };
         benilla_ui::script::SpellTargetingLive {
-            active: t.active(),
-            wants_item: t.wants(crate::spell::targeting::TargetingWants::Item),
+            active: t.script_active(),
+            wants_item: t.script_wants(crate::spell::targeting::TargetingWants::Item),
             arms: t.arms(),
         }
     }
@@ -1950,7 +1950,7 @@ impl LiveState for LiveView<'_, '_> {
         let Some(&entity) = self.index.as_ref().and_then(|i| i.0.get(&guid)) else {
             return false;
         };
-        t.can_target_unit(entity, bind)
+        t.script_can_target_unit(entity, bind)
     }
 
     fn totem(&self, slot: usize) -> Option<benilla_ui::script::TotemView> {
