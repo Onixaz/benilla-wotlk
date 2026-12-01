@@ -12,8 +12,7 @@ pub struct MirrorTimer {
     pub max_value: i32,
     pub scale: i32,
     pub paused: i32,
-    /// The owning spell's name when its row exists, which the label read (`0x5199a0`) reads before
-    /// `<TOKEN>_LABEL`.
+    /// The owning spell's name when its row exists, which the label read (`0x5199a0`) reads before `<TOKEN>_LABEL`.
     pub spell_name: Option<String>,
     /// The millisecond clock at the call (`0x517af9` -> `0x86ae20`) less the record's stamp, wrapping as the `u32` clock does.
     pub elapsed_ms: u32,

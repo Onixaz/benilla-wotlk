@@ -1,8 +1,6 @@
 //! The instance packets the 12340 client handles itself: the lockout lines it composes from `GlobalStrings.lua` and hands to chat as `CHAT_MSG_SYSTEM`, the raid welcome it signals as `RAID_INSTANCE_WELCOME`, the instance lock clock behind the `INSTANCE_LOCK` dialog, the encounter's boss slots behind `bossN`, and the bookkeeping behind `CanShowResetInstances()`. The handlers are exclusive: each line is added and each event raised at its step with the `World` lent, and the verbs read [`InstanceLive`] at the call.
 //!
-//! Deviation: walking out of a resettable instance ourselves also counts as holding a bind
-//! ([`InstanceState::saw_own_dungeon`]), because AzerothCore never sends
-//! `SMSG_UPDATE_INSTANCE_OWNERSHIP`, so the server alone would never offer the reset.
+//! Deviation: walking out of a resettable instance ourselves also counts as holding a bind ([`InstanceState::saw_own_dungeon`]), because AzerothCore never sends `SMSG_UPDATE_INSTANCE_OWNERSHIP`, so the server alone would never offer the reset.
 
 use std::time::{Duration, Instant};
 
@@ -134,8 +132,7 @@ impl LockClock {
     }
 }
 
-/// Which of the last-instance latch's two writers is speaking. The reference does not care;
-/// benilla does, as only the world entry is first-hand evidence of a bind.
+/// Which of the last-instance latch's two writers is speaking: the reference does not care, benilla does, as only the world entry is first-hand evidence of a bind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LatchWriter {
     /// The map-load path: we just walked out of this map.
@@ -186,8 +183,7 @@ impl InstanceState {
         self.owns_saved = owns;
     }
 
-    /// The latch (`0x5195c0`): record `map` as the instance just left when it is resettable and
-    /// not the map we stand on, tested first (`cmp esi,edi; je`).
+    /// The latch (`0x5195c0`): record `map` as the instance just left when it is resettable and not the map we stand on, tested first (`cmp esi,edi; je`).
     pub(crate) fn note_last_instance(
         &mut self,
         map: u32,
