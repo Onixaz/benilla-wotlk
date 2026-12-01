@@ -360,7 +360,7 @@ pub(crate) fn runs_death_anim(seated: bool, flags2: u32) -> bool {
 
 /// Our own descriptor's death fields, as their mirror handlers take them once the whole update has
 /// applied (`0x4d5550`), in field order: health (`0x73f330`), the dynamic dead bit (`0x740570`)
-/// and the ghost bit (`0x6df710`). `edges` are `(index, old, new)`.
+/// and the player flags' ghost (`0x6df710`) and resting (`0x6e1100`) arms. `edges` are `(index, old, new)`.
 pub(crate) fn own_fields_changed(
     guid: u64,
     edges: &[(u16, u32, u32)],
