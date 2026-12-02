@@ -12,15 +12,9 @@ use bevy::prelude::*;
 
 use crate::net::ObjectStore;
 
+use super::select::{FLY_TO_GROUND, TO_FLY, TO_GROUND};
 use super::sheath::AnimData;
 use super::{AnimPlayFlags, EmoteAnim, PlaySeq};
-
-/// ToFly, played leaving the ground tier for the hover or fly tier.
-const TO_FLY: u16 = 458;
-/// ToGround, played leaving the hover or fly tier for the ground.
-const TO_GROUND: u16 = 460;
-/// FlyToGround, whose length times a landing (`0x73c8e0`).
-const FLY_TO_GROUND: u16 = 463;
 
 /// The tier a monster move set, over the descriptor's byte 3 while that byte holds `field`.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +128,10 @@ pub(super) fn apply_spline_tiers(
             p.timed = true;
         }
         if !due(p.start_ms, p.since.elapsed(), on_path, p.duration_ms) {
+            // Path cancelled early (e.g. root or teleport): drop the stale tier change.
+            if !on_path {
+                commands.entity(e).remove::<PendingSplineTier>();
+            }
             continue;
         }
         if let Some(id) = transition(cur, p.tier) {

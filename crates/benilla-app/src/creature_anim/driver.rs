@@ -1399,7 +1399,15 @@ fn drive_unit(
                 }
             }
             if let Some((c, repeat)) = picked {
-                if play_clip(&mut drv.base_lock, &mut tr, &mut player, c, repeat, 1.0) {
+                if play_clip(
+                    &mut drv.base_lock,
+                    &mut tr,
+                    &mut player,
+                    c,
+                    repeat,
+                    1.0,
+                    catalog,
+                ) {
                     apply_direction(&mut player, c, dir, 1.0);
                 }
             }
@@ -1515,6 +1523,7 @@ fn drive_unit(
                         c,
                         bevy::animation::RepeatAnimation::Forever,
                         rate,
+                        catalog,
                     ) {
                         drv.loop_window = Some((c.node, fresh));
                     }
@@ -1538,6 +1547,7 @@ fn drive_unit(
                         c,
                         bevy::animation::RepeatAnimation::Forever,
                         rate,
+                        catalog,
                     );
                     drv.loop_window = Some((c.node, fresh));
                 }

@@ -1041,7 +1041,8 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         if let Some(&e) = sc.index.0.get(&guid) {
             let mut ec = sc.commands.entity(e);
             ec.remove::<crate::creature_anim::PendingSplineTier>();
-            let starts = !rooted && !stop && duration_ms != 0 && path.len() >= 2;
+            // Parabolic (`0x800`) takes precedence over animation (`0x200000`) in `0x73c8e0`.
+            let starts = !rooted && !stop && duration_ms != 0 && path.len() >= 2 && arc.is_none();
             if let Some(a) = animation.filter(|_| starts) {
                 ec.insert(crate::creature_anim::PendingSplineTier::new(
                     a.tier,

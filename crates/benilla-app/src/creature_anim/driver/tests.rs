@@ -4135,6 +4135,94 @@ mod base_anim_lock {
             "…so the Knockdown runs on, finishes, and releases the lock"
         );
     }
+
+    /// `ToFly` (458) and `FlyToGround` (463) set `0x2000000` (`0x737ef0`) and lock base plays
+    /// (`0x7385c0`), so a takeoff's `0 -> FORWARD` edge and a landing's `FORWARD -> 0` edge cannot
+    /// cut the transition clip before it finishes.
+    #[test]
+    fn to_fly_and_fly_to_ground_hold_the_base_across_movement_flag_edges() {
+        let mut app = app();
+        let run_node = AnimationNodeIndex::new(3);
+        let to_fly_node = AnimationNodeIndex::new(4);
+        let fly_to_ground_node = AnimationNodeIndex::new(5);
+        let unit = app
+            .world_mut()
+            .spawn((
+                ModelAnimations {
+                    graph: Handle::default(),
+                    clips: vec![
+                        clip(0, STAND_NODE, true), // Stand
+                        clip(5, 3, true),          // Run
+                        clip(458, 4, false),       // ToFly
+                        clip(463, 5, false),       // FlyToGround
+                    ],
+                    hand_close: [None, None],
+                    playable_animation_lookup: Vec::new(),
+                    animation_lookup: Vec::new(),
+                    global_bones: Vec::new(),
+                    first_seq: None,
+                    pose: Default::default(),
+                },
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+                AnimDriver::default(),
+                MovementState::default(),
+            ))
+            .id();
+        app.update(); // settle: Stand with gait_flags == 0
+
+        // Takeoff: moving spline starts on the same frame `ToFly` is played.
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FORWARD,
+            speed: 7.0,
+            ..Default::default()
+        });
+        oneshot(&mut app, unit, 458);
+        assert_eq!(main_node(&app, unit), Some(to_fly_node));
+
+        // Next frame: the flag edge pushed mode to Gait, but the lock keeps `ToFly` running.
+        app.update();
+        assert_eq!(
+            main_node(&app, unit),
+            Some(to_fly_node),
+            "ToFly must not be cut by the takeoff's 0 -> FORWARD flag edge"
+        );
+
+        // Once `ToFly` finishes, the lock releases and the moving gait takes over.
+        app.world_mut()
+            .entity_mut(unit)
+            .get_mut::<AnimationPlayer>()
+            .unwrap()
+            .stop(to_fly_node);
+        app.update();
+        assert_eq!(main_node(&app, unit), Some(run_node));
+
+        // Landing: `FlyToGround` starts while moving, then the spline ends (`FORWARD -> 0`).
+        oneshot(&mut app, unit, 463);
+        assert_eq!(main_node(&app, unit), Some(fly_to_ground_node));
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(MovementState::default());
+        app.update();
+        app.update();
+        assert_eq!(
+            main_node(&app, unit),
+            Some(fly_to_ground_node),
+            "FlyToGround must not be cut by the landing's FORWARD -> 0 flag edge"
+        );
+
+        // Once `FlyToGround` finishes, the lock releases and Stand takes over.
+        app.world_mut()
+            .entity_mut(unit)
+            .get_mut::<AnimationPlayer>()
+            .unwrap()
+            .stop(fly_to_ground_node);
+        app.update();
+        assert_eq!(
+            main_node(&app, unit),
+            Some(AnimationNodeIndex::new(STAND_NODE as usize))
+        );
+    }
 }
 
 /// The play call's one-shot routing seams run ahead of the clip: the mounted three-way split, and a
