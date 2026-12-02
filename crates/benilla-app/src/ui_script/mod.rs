@@ -521,11 +521,11 @@ impl Plugin for UiScriptPlugin {
                     .after(UiDrain)
                     .before(UiPaint),
             )
-            // After the tick: 12340 runs `OnUpdate` in the layer update (`0x495823`) and stores the
-            // frame time in the world update its render reaches (`0x49582c` -> `0x4fb031` ->
-            // `0x4faadf` -> `0x7831bc`), so `OnUpdate` reads the ring without this frame's time.
+            // After the tick and its drains: 12340 runs that Lua in the layer update (`0x495823`)
+            // and stores the frame time in the world update its render reaches (`0x49582c` ->
+            // `0x4fb031` -> `0x4faadf` -> `0x7831bc`), so the frame's Lua reads the ring without it.
             .init_resource::<FrameTimeRing>()
-            .add_systems(Update, record_frame_time.in_set(UiDrain))
+            .add_systems(Update, record_frame_time.after(UiDrain).before(UiPaint))
             // The frame's unique signals, after every handler and feed (`0x614760`); a signal queued before the interface is up waits for it.
             .init_non_send_resource::<live::UniqueSignals>()
             .net_handler(

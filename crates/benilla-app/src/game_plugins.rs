@@ -1836,7 +1836,7 @@ pub(crate) mod schedule_tests {
     }
 
     /// 12340 stores the frame time in the world update its render reaches (`0x7831bc`), after the
-    /// layer update's `OnUpdate` (`0x495823`): the store follows the tick.
+    /// layer update's Lua (`0x495823`): the store follows the tick and every drain.
     #[test]
     fn the_frame_time_store_follows_the_tick() {
         let mut app = headless_client();
@@ -1854,17 +1854,39 @@ pub(crate) mod schedule_tests {
                 .map(|(k, _)| *k)
                 .unwrap_or_else(|| panic!("{name} is not scheduled"))
         };
-        let (tick, store) = (key("::tick_script"), key("::record_frame_time"));
-        let mut seen = HashSet::new();
-        let mut stack = vec![tick];
-        while let Some(n) = stack.pop() {
-            for (a, b) in &c.dependencies {
-                if *a == n && seen.insert(*b) {
-                    stack.push(*b);
+        let store = key("::record_frame_time");
+        let reaches_store = |from: SystemKey| {
+            let mut seen = HashSet::new();
+            let mut stack = vec![from];
+            while let Some(n) = stack.pop() {
+                for (a, b) in &c.dependencies {
+                    if *a == n && seen.insert(*b) {
+                        stack.push(*b);
+                    }
                 }
             }
-        }
-        assert!(seen.contains(&store), "the store must run after the tick");
+            seen.contains(&store)
+        };
+        assert!(
+            reaches_store(key("::tick_script")),
+            "the store must run after the tick"
+        );
+        let drains: Vec<SystemKey> = c
+            .systems
+            .iter()
+            .filter(|(_, s)| s.sets.iter().any(|set| set == "UiDrain"))
+            .map(|(k, _)| *k)
+            .collect();
+        assert!(!drains.is_empty(), "no system in UiDrain");
+        let unordered: Vec<&str> = drains
+            .iter()
+            .filter(|k| !reaches_store(**k))
+            .map(|k| c.systems[k].name.as_str())
+            .collect();
+        assert!(
+            unordered.is_empty(),
+            "the store must follow every drain: {unordered:?}"
+        );
     }
 
     /// Every raise step and every exclusive system of ours (a Lua runner) sits in a UI phase or
