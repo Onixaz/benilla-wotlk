@@ -307,11 +307,6 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the designer's shown flag and the pane's facing off the model",
     ),
     (
-        "ui_net.rs",
-        "feed_net_stats",
-        "writes the latency field `GetNetStats` reads",
-    ),
-    (
         "ui_layout.rs",
         "load_layout",
         "writes the placed frames' anchors and sizes into the model",

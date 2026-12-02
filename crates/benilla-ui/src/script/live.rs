@@ -1145,6 +1145,16 @@ pub trait LiveState {
         None
     }
 
+    /// The world update's frame-time ring (`0x7831a0`); `None` without a view.
+    fn frame_times(&self) -> Option<super::FrameTimes> {
+        None
+    }
+
+    /// The world connection's counters under its ping lock (`0x6320d0`); `None` without a view.
+    fn net_stats(&self) -> Option<super::NetStats> {
+        None
+    }
+
     /// Whether the book holds Cold Weather Flying (`0x7261b0`); `None` without a view.
     fn knows_cold_weather_flying(&self) -> Option<bool> {
         None

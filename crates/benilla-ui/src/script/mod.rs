@@ -154,7 +154,7 @@ mod glue_realm;
 mod glue_select;
 mod glue_system;
 mod mirror_timer;
-pub use client::ClientOs;
+pub use client::{ClientOs, FrameTimes};
 pub use glue::{VmKind, GLUE_EVENTS};
 pub use glue_addons::GlueAddonList;
 pub use glue_core::{
@@ -172,6 +172,7 @@ pub use glue_realm::{
 pub use glue_select::{GlueCharacter, GlueScenePane, GlueSelectCells};
 pub use glue_system::{GlueBilling, GlueFileReader, ScanDll};
 pub use movieframe::{MovieHost, MovieTick};
+pub use net_stats::NetStats;
 pub use region::rotation_corners;
 mod gm_ticket;
 mod gossip;

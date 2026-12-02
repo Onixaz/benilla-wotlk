@@ -65,7 +65,6 @@ use crate::ui_loot_roll::UiLootRollPlugin;
 use crate::ui_mail::UiMailPlugin;
 use crate::ui_merchant::UiMerchantPlugin;
 use crate::ui_mirror::UiMirrorPlugin;
-use crate::ui_net::UiNetPlugin;
 use crate::ui_party::UiPartyPlugin;
 use crate::ui_pass::PlayerUiPlugin;
 use crate::ui_pet::UiPetPlugin;
@@ -245,7 +244,6 @@ impl PluginGroup for GamePlugins {
             .add(UiPetPlugin)
             .add(ChrClassesPlugin)
             .add(UiPetDollPlugin)
-            .add(UiNetPlugin)
             .add(UiCastPlugin)
             .add(UiMirrorPlugin)
             .add(UiCalendarPlugin)
@@ -1837,6 +1835,60 @@ pub(crate) mod schedule_tests {
         );
     }
 
+    /// 12340 stores the frame time in the world update its render reaches (`0x7831bc`), after the
+    /// layer update's Lua (`0x495823`): the store follows the tick and every drain.
+    #[test]
+    fn the_frame_time_store_follows_the_tick() {
+        let mut app = headless_client();
+        let c = census(&mut app, Update, SyncPoints::Declared);
+        if !type_names_available(&c) {
+            eprintln!(
+                "skipped: this build carries no type names (bevy/debug rides with the dev feature)"
+            );
+            return;
+        }
+        let key = |name: &str| {
+            c.systems
+                .iter()
+                .find(|(_, s)| s.name.ends_with(name))
+                .map(|(k, _)| *k)
+                .unwrap_or_else(|| panic!("{name} is not scheduled"))
+        };
+        let store = key("::record_frame_time");
+        let reaches_store = |from: SystemKey| {
+            let mut seen = HashSet::new();
+            let mut stack = vec![from];
+            while let Some(n) = stack.pop() {
+                for (a, b) in &c.dependencies {
+                    if *a == n && seen.insert(*b) {
+                        stack.push(*b);
+                    }
+                }
+            }
+            seen.contains(&store)
+        };
+        assert!(
+            reaches_store(key("::tick_script")),
+            "the store must run after the tick"
+        );
+        let drains: Vec<SystemKey> = c
+            .systems
+            .iter()
+            .filter(|(_, s)| s.sets.iter().any(|set| set == "UiDrain"))
+            .map(|(k, _)| *k)
+            .collect();
+        assert!(!drains.is_empty(), "no system in UiDrain");
+        let unordered: Vec<&str> = drains
+            .iter()
+            .filter(|k| !reaches_store(**k))
+            .map(|k| c.systems[k].name.as_str())
+            .collect();
+        assert!(
+            unordered.is_empty(),
+            "the store must follow every drain: {unordered:?}"
+        );
+    }
+
     /// Every raise step and every exclusive system of ours (a Lua runner) sits in a UI phase or
     /// between two, ordered against every system of the other phases and every other runner:
     /// what one fires or runs never interleaves with a UI system in an undeclared order. Each
@@ -1960,9 +2012,6 @@ pub(crate) mod schedule_tests {
     enum Because {
         /// The consumed queue is filled only by Lua asking; a frameless VM asks for nothing.
         FilledByVm,
-        /// Filled only by a server reply to a click in the interface, or (noted in the reason)
-        /// another player's act on us, which meets the login burst only by coincidence.
-        PlayerRoundTrip,
         /// The publication is driven by a `VmMemo` diff, so a new VM re-derives and re-fires it.
         MemoLatched,
         /// Documented at the line as intentional.
@@ -1976,10 +2025,6 @@ pub(crate) mod schedule_tests {
          "it takes only the VM's own queued verb asks and the lines typed or probed into it, which exist only once the interface runs"),
         ("bindings.rs", "sync_dispatch", Because::MemoLatched,
          "`seen_generation` is a `VmMemo`: a new VM reads `None`, rebuilds and re-fires UPDATE_BINDINGS"),
-        ("screenshot.rs", "ask_for_captures", Because::FilledByVm,
-         "`pending` holds only the VM's own `Screenshot()` asks, and the take spawns a capture, publishing nothing"),
-        ("screenshot.rs", "report_captures", Because::FilledByVm,
-         "the outcome chain starts with the VM's own `Screenshot()` call"),
         ("ui_duel.rs", "on_requested", Because::Deliberate,
          "runs in the challenge packet's handler turn, as 12340's handler fires `DUEL_REQUESTED` (`0x5cfd8b`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_unit.rs", "target_set_tail", Because::Deliberate,
@@ -1994,8 +2039,6 @@ pub(crate) mod schedule_tests {
          "never scheduled: it ends the cascade or the mode setter inside its caller's step (a handler, the walk, a `SetCVar` call), as 12340 signals `UPDATE_CHAT_WINDOWS` there (`0x507db3`, `0x507df6`, `0x5082ab`)"),
         ("ui_items/watch.rs", "lock_now", Because::FilledByVm,
          "not a system: the lock steps of the item drains here hand it the locks their VM queues filled"),
-        ("ui_logout.rs", "feed_logout", Because::PlayerRoundTrip,
-         "both packets answer the `CMSG_LOGOUT_REQUEST`/cancel the game menu sent"),
         ("ui_macro/mod.rs", "load_macros", Because::MemoLatched,
          "`MacroFiles.loaded` is a `VmMemo`, so a new session re-reads the files and re-fires UPDATE_MACROS; also `InWorldGated`"),
         ("ui_macro/mod.rs", "note_dirty_macros", Because::FilledByVm,

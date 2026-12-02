@@ -34,10 +34,13 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::RealmList, on_login_edge)
         .net_handler(K::CharacterList, on_character_list)
         .net_handler(K::CharActionResult, on_login_edge)
+        .net_handler(K::CharacterLoginFailed, on_login_failed_head)
         .net_handler(K::CharacterLoginFailed, on_login_edge)
         .net_handler(K::CinematicTriggered, on_login_edge)
         .net_handler(K::Connected, on_connected)
+        .net_handler(K::LoggedOut, on_logout_head)
         .net_handler(K::LoggedOut, on_logged_out)
+        .net_handler(K::LoggedOut, on_logout_tail)
         .net_handler(K::Disconnected, on_disconnected)
         .net_handler(K::KickReason, on_kick_reason)
         .net_handler(K::Teleport, on_mover_edge)
@@ -399,6 +402,9 @@ pub(crate) fn run_new_world_load(world: &mut World) {
 
 /// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the targeting stop (`0x403b9d`), the barber shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player leaves the UI's world, ahead of the despawns, its rebuild for the new map (`0x403bf9`), the close of every roll (`0x403c03`), then the LFG slot check (`0x403c08`); only the ack waits on the port (`0x403c9c`).
 fn load_new_world(world: &mut World, ev: SessionEvent) {
+    // The session's in-game clear, which cancels a logout still pending (`0x403b82` -> `0x6b1840`).
+    crate::ui_logout::set_in_game(world, false);
+    crate::ui_script::live::fire_handler_events(world);
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_barber::world_left(world);
     // The close's `BARBER_SHOP_CLOSE` at its step, ahead of the destroy's regen (`0x403ba2` before `0x403ba7`).
@@ -649,6 +655,29 @@ fn connected(
         billing_time_rested,
         tutorial_flags,
     });
+}
+
+/// `SMSG_LOGOUT_COMPLETE`'s head (`0x6b2180`), ahead of the game's destroy: the in-game flag clears
+/// while set (`0x6b2183`-`0x6b218e`, before `0x6b21b0`).
+fn on_logout_head(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::LoggedOut = ev {
+        crate::ui_logout::leave_game_head(world);
+    }
+}
+
+/// `SMSG_LOGOUT_COMPLETE`'s tail, after the game's destroy (`0x6b21bf`, `0x6b21cb`).
+fn on_logout_tail(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::LoggedOut = ev {
+        crate::ui_logout::logout_complete_tail(world);
+    }
+}
+
+/// `SMSG_CHARACTER_LOGIN_FAILED`'s head (`0x6b2070`), ahead of the game's destroy: the in-game
+/// flag clears while set (`0x6b2076`-`0x6b2081`, before `0x6b20a7`).
+fn on_login_failed_head(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::CharacterLoginFailed { .. } = ev {
+        crate::ui_logout::leave_game_head(world);
+    }
 }
 
 /// `SMSG_LOGOUT_COMPLETE`: back to character select.
@@ -923,6 +952,29 @@ fn packet_dropped(opcode: u16, unparseable: bool, dropped: &mut DroppedOpcodes) 
         tally.unparseable += 1;
     } else {
         tally.unknown += 1;
+    }
+}
+
+#[cfg(test)]
+mod logout_order_tests {
+    use crate::net::handlers::NetHandlers;
+    use benilla_protocol::SessionEventKind;
+
+    /// `0x6b2180`: the in-game flag clears (`0x6b218e`), the game's destroy runs (`0x6b21b0`),
+    /// then the pending byte clears (`0x6b21bf`) and a quit closes (`0x6b21cb`).
+    #[test]
+    fn the_logout_completion_runs_head_destroy_then_tail() {
+        let app = crate::game_plugins::schedule_tests::headless_client();
+        let names =
+            app.world().resource::<NetHandlers>().census()[&SessionEventKind::LoggedOut].clone();
+        let at = |name: &str| {
+            names
+                .iter()
+                .position(|n| n.ends_with(&format!("::{name}")))
+                .unwrap_or_else(|| panic!("{name} not among {names:?}"))
+        };
+        assert!(at("on_logout_head") < at("on_logged_out"), "{names:?}");
+        assert!(at("on_logged_out") < at("on_logout_tail"), "{names:?}");
     }
 }
 

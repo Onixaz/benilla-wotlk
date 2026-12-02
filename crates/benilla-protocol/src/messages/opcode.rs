@@ -69,7 +69,7 @@ pub const CMSG_OPENING_CINEMATIC: u16 = 0x00F9;
 pub const SMSG_TRIGGER_CINEMATIC: u16 = 0x00FA;
 /// A server-started movie: one `u32` `Movie.dbc` id (`0x526c7a`).
 pub const SMSG_TRIGGER_MOVIE: u16 = 0x0464; // 1124
-/// The movie ended, from `StopMovie` (`0x518870`); empty body.
+/// The movie ended, from the movie's stop (`0x518870`); empty body.
 pub const CMSG_COMPLETE_MOVIE: u16 = 0x0465; // 1125
 /// A dest-location cast, for a caster this client may not see (`0x810050`).
 pub const SMSG_NOTIFY_DEST_LOC_SPELL_CAST: u16 = 0x048E; // 1166

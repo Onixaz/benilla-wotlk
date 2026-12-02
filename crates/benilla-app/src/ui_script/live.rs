@@ -217,6 +217,10 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) tutorials: crate::tutorial::TutorialLive<'w>,
     /// The units' seats and vehicles, the active mover, the aim and the launch power.
     vehicles: crate::vehicle::VehicleLive<'w, 's>,
+    /// The world connection's counters and round trips, `GetNetStats`' (`0x6320d0`).
+    ping: Option<Res<'w, crate::net::PingShared>>,
+    /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
+    frame_times: Option<Res<'w, super::FrameTimeRing>>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -1940,6 +1944,17 @@ impl LiveState for LiveView<'_, '_> {
 
     fn bonus_bar_offset(&self) -> Option<u8> {
         Some(self.pages.as_deref().map_or(0, |p| p.bonus_offset))
+    }
+
+    fn frame_times(&self) -> Option<benilla_ui::script::FrameTimes> {
+        self.frame_times.as_deref().map(|r| r.0)
+    }
+
+    fn net_stats(&self) -> Option<benilla_ui::script::NetStats> {
+        use benilla_assets::LockRecover;
+        // Under the ping lock, as `0x6320e1` enters it; recovered, so a net thread's panic ends
+        // the connection, not the app.
+        self.ping.as_ref()?.0.lock_recover().stats()
     }
 
     fn knows_cold_weather_flying(&self) -> Option<bool> {
