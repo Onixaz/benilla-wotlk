@@ -343,11 +343,10 @@ fn install_addon_asset_resolvers(world: &mut World, script: &mut UiScript) {
     }));
 }
 
-/// Whether this run wants the player UI: always outside a capture, and in one only when opted in
-/// ([`crate::run_mode::capture_ui_opted_in`]), since capture baselines test the world render.
+/// Whether this run wants the player UI: always outside a capture, never in one, whose shots are
+/// the world render.
 fn ui_wanted(world: &World) -> bool {
     !world.contains_resource::<crate::run_mode::CaptureMode>()
-        || crate::run_mode::capture_ui_opted_in()
 }
 
 /// The world-entry UI load still owed: armed at `OnEnter(InWorld)`, run by

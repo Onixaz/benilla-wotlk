@@ -9,7 +9,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("area.rs", "feed_zone_events"),
     ("bindings.rs", "drain_binding_requests"),
     ("bindings.rs", "sync_dispatch"),
-    ("capture/fixtures.rs", "seed_ui_fixture"),
     ("cinematic.rs", "feed_ui"),
     ("cinematic.rs", "send_opening_cinematic"),
     ("cvars/mod.rs", "sync_cvars"),
@@ -70,7 +69,7 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 39;
+const RAISE_STEPS: usize = 38;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

@@ -1520,18 +1520,6 @@ pub(crate) fn unlock_item_args(world: &mut World, guid: u64) -> Option<Vec<Scrip
         .flatten()
 }
 
-/// A capture fixture's window set where no handler runs, raised at once with the `World` lent.
-pub(crate) fn open_in_world(
-    world: &mut World,
-    source: u64,
-    loot_type: u8,
-    gold: u32,
-    rows: Vec<LootItem>,
-) {
-    set_window(world, source, loot_type, gold, rows, false);
-    crate::ui_script::live::fire_handler_events(world);
-}
-
 /// `CloseLoot(1, 1, 0)` on a movement start (`0x72e653`): no sweep, and an item's loot survives.
 pub(crate) fn close_on_move_start(
     loot: &mut LootState,

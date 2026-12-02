@@ -9,8 +9,8 @@
 
 use bevy::prelude::*;
 
-/// `WOW_CAPTURE=list`: prints the harness scenario names `scripts/visual.sh` reads, before any
-/// window or asset setup; nothing in a player build.
+/// `WOW_CAPTURE=list`: prints the harness scenario names, before any window or asset setup;
+/// nothing in a player build.
 pub(crate) fn print_scenario_names() {
     #[cfg(feature = "dev")]
     crate::capture::print_scenario_names();
@@ -27,15 +27,6 @@ pub(crate) fn print_probe_vars() {
 pub(crate) fn report_recorded_hover_log(_path: &str) {
     #[cfg(feature = "dev")]
     crate::hover_log::report_recorded_file(_path);
-}
-
-/// A capture fixture's stand-in player (`UiScript::set_player_req_state`), which the player build compiles out with the fixtures.
-pub(crate) fn set_fixture_player(
-    _script: &mut benilla_ui::script::UiScript,
-    _state: benilla_ui::script::PlayerReqState,
-) {
-    #[cfg(feature = "dev")]
-    _script.set_player_req_state(_state);
 }
 
 /// A harness's stand-in resolver tables (`UiScript::set_unit_guids`) for a VM with no game behind
@@ -59,7 +50,7 @@ pub(crate) fn set_fixture_player_auras(
 }
 
 /// A fixture's stand-in action slot (`UiScript::set_action`), compiled out of the player build with
-/// the fixtures. These four are live in every test build too, where the dev-dependencies turn the
+/// the fixtures. These are live in every test build too, where the dev-dependencies turn the
 /// fixtures on: the addon harness's tests seat a session through them.
 pub(crate) fn set_fixture_action(
     _script: &mut benilla_ui::script::UiScript,
@@ -87,26 +78,6 @@ pub(crate) fn set_fixture_spellbook(
 ) {
     #[cfg(any(feature = "dev", test))]
     _script.set_spellbook(_state);
-}
-
-/// A fixture's stand-in bonus bar offset (`UiScript::set_bonus_bar_offset`), compiled out of the
-/// player build.
-pub(crate) fn set_fixture_bonus_bar_offset(
-    _script: &mut benilla_ui::script::UiScript,
-    _offset: u8,
-) {
-    #[cfg(any(feature = "dev", test))]
-    _script.set_bonus_bar_offset(_offset);
-}
-
-/// A fixture's stand-in stance bar (`UiScript::set_shapeshift_forms`), compiled out of the player
-/// build.
-pub(crate) fn set_fixture_shapeshift_forms(
-    _script: &mut benilla_ui::script::UiScript,
-    _forms: Vec<benilla_ui::script::ShapeshiftFormView>,
-) {
-    #[cfg(any(feature = "dev", test))]
-    _script.set_shapeshift_forms(_forms);
 }
 
 /// The instruments, debug panel first: `PerfPlugin` needs the egui plugin and context it sets up.
