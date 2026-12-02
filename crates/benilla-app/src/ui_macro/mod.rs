@@ -23,12 +23,18 @@ pub(crate) struct MacroBoundSpells(pub(crate) std::collections::HashMap<u32, Bou
 
 pub(crate) use run::BoundSpell;
 
-/// The icon chooser's list, built once for the process: 12340 keeps it in globals
-/// (`[0xbeaf94]` count, `[0xbeaf98]` paths) that outlive every login and reload.
+/// The icon chooser's list (12340's `[0xbeaf94]` count, `[0xbeaf98]` paths), built on the first ask
+/// and kept for the process.
+///
+/// Deviation: 12340 builds both choosers' lists in each UI init (`0x52adf1` -> `0x566140` ->
+/// `0x565840`) and frees them at the UI shutdown (`0x528f00` -> `0x566530`); here the listing walks
+/// every archive's listfile, ~0.6 s, so it waits for the first `GetNumMacroIcons` and lives on.
+/// The lists are the install's and cannot change between sessions, so no verb tells them apart.
 #[derive(Resource, Default)]
 struct MacroIconList(std::sync::Arc<std::sync::OnceLock<Vec<String>>>);
 
-/// The guild bank tab chooser's `INV_` list, built beside it by the macro icon build (`0x565840`).
+/// The guild bank tab chooser's `INV_` list (`[0xbeafa4]` count, `[0xbeafa8]` paths), built beside
+/// it by the macro icon build (`0x565840`), under the same deviation.
 #[derive(Resource, Default)]
 struct MacroItemIconList(std::sync::Arc<std::sync::OnceLock<Vec<String>>>);
 
@@ -124,9 +130,11 @@ pub(crate) fn load_macros(world: &mut World, script: &mut UiScript) {
     }
 }
 
-/// One macro file in (`0x567c10`): its set replaced and sorted, which fires `UPDATE_MACROS`
-/// (`0x567f88`), every macro's spell bound (`0x567f8d`), and in the world the whole bar signalled,
-/// `ACTIONBAR_SLOT_CHANGED` 0 (`0x567f97`-`0x567fac`, the entered-world byte `0xbd0792`).
+/// One macro file in (`0x567c10`): its set replaced, each macro's spell bound as its body's parse
+/// looks it up (`0x567f2e` -> `0x5663a0` -> `0x5650c0`), then the sort's `UPDATE_MACROS`
+/// (`0x567f88`), and in the world the whole bar signalled, `ACTIONBAR_SLOT_CHANGED` 0
+/// (`0x567f97`-`0x567fac`, the entered-world byte `0xbd0792`). The retry of the unresolved after
+/// the sort (`0x567f8d`) finds nothing more: the book has not moved since the bind.
 pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]) {
     use crate::account_data::store::MACROS_CHARACTER;
     let per_character = slot == MACROS_CHARACTER;
@@ -145,30 +153,28 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
             "account"
         }
     );
-    crate::ui_script::live::lend_world(world, script, |script| {
-        script.load_macro_set(per_character, list)
-    });
+    script.load_macro_set(per_character, list);
     let state = script.macros();
-    let (Some(table), Some(book)) = (
+    if let (Some(table), Some(book)) = (
         world.get_resource::<crate::ui_chat::commands::SlashCommands>(),
         world.get_resource::<crate::ui_spellbook::SpellBook>(),
-    ) else {
-        return;
-    };
-    let bound = bind_all(table, &state, &book.live.book);
-    script.set_macro_bindings(vm_bindings(&bound));
-    world.insert_resource(MacroBoundSpells(bound));
+    ) {
+        let bound = bind_all(table, &state, &book.live.book);
+        script.set_macro_bindings(vm_bindings(&bound));
+        world.insert_resource(MacroBoundSpells(bound));
+    }
     let in_world = world
         .get_resource::<crate::ui_script::LeavingWorldArmed>()
         .is_some_and(crate::ui_script::LeavingWorldArmed::is_armed);
-    if in_world {
-        crate::ui_script::live::lend_world(world, script, |script| {
+    crate::ui_script::live::lend_world(world, script, |script| {
+        script.fire_event("UPDATE_MACROS", vec![]);
+        if in_world {
             script.fire_event(
                 "ACTIONBAR_SLOT_CHANGED",
                 vec![benilla_ui::script::ScriptValue::Int(0)],
-            )
-        });
-    }
+            );
+        }
+    });
 }
 
 /// The macro save (`0x566a30`) at the UI shutdown: both files, if anything moved.

@@ -144,8 +144,10 @@ fn picked_resolution(value: &str) -> Option<ScreenResolution> {
 }
 
 /// The modes and the current entry as the verbs read them at the call (`0x54f430`, `0x54f4a0`,
-/// `0x54f690`): the host's monitor modes then, the current size `gxResolution`'s as the VM holds
-/// it, else the host's size in use; the published ones where no view is lent.
+/// `0x54f690`): the host's monitor modes then, the size in use inserted ([`normalize_modes`]), else
+/// the published list where no view is lent. The current entry is `gxResolution`'s as the VM holds
+/// it, searched in that list as `0x54f4a0` searches, else the size in use's: a pick never reshapes
+/// the list, so an index the dropdown holds across `SetScreenResolution` still names its size.
 pub(crate) fn display_modes(lua: &mlua::Lua) -> (Vec<ScreenMode>, Option<usize>) {
     let picked = {
         let model = lua
@@ -156,13 +158,19 @@ pub(crate) fn display_modes(lua: &mlua::Lua) -> (Vec<ScreenMode>, Option<usize>)
             .get("gxresolution")
             .and_then(|slot| picked_resolution(&slot.value))
     };
-    if let Some((offered, in_use)) = super::live::read_live(|l| l.screen_modes()).flatten() {
-        return normalize_modes(offered, picked.or(in_use));
-    }
-    let model = lua
-        .app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data");
-    (model.screen_modes.clone(), model.current_resolution)
+    let (modes, in_use) = match super::live::read_live(|l| l.screen_modes()).flatten() {
+        Some((offered, in_use)) => normalize_modes(offered, in_use),
+        None => {
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            (model.screen_modes.clone(), model.current_resolution)
+        }
+    };
+    let current = picked
+        .and_then(|p| modes.iter().position(|m| m.size == p))
+        .or(in_use);
+    (modes, current)
 }
 
 /// What `GetVideoCaps` answers, in `OptionsFrame.lua:59`'s order: anisotropic, pixel shaders,
@@ -1126,6 +1134,26 @@ mod tests {
         assert!((0..=super::SHADOW_MODE_MAX).all(super::shadow_mode_runs));
         assert!(!super::shadow_mode_runs(-1) && !super::shadow_mode_runs(6));
         assert_eq!(super::shadow_device_max(), super::SHADOW_MODE_MAX);
+    }
+
+    /// With no view lent the published list answers, and `GetCurrentResolution` still reads the
+    /// `gxResolution` a `SetScreenResolution` just wrote (`0x54f4a0`).
+    #[test]
+    fn the_current_resolution_reads_the_pick_without_a_view() {
+        use super::ScreenResolution;
+        let size = |width, height| ScreenResolution { width, height };
+        let mut s = UiScript::new().unwrap();
+        s.register_cvars([("gxResolution", "")]);
+        s.set_screen_resolutions(
+            vec![size(800, 600), size(1024, 768), size(1920, 1080)],
+            Some(size(1024, 768)),
+        );
+        assert_eq!(s.eval::<f64>("return GetCurrentResolution()").unwrap(), 2.0);
+        assert_eq!(
+            s.eval::<f64>("SetScreenResolution(3) return GetCurrentResolution()")
+                .unwrap(),
+            3.0
+        );
     }
 
     fn script_with_volume() -> UiScript {

@@ -122,7 +122,7 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, bytes: &[u8]
     let frames = parse(&String::from_utf8_lossy(bytes));
     if !frames.is_empty() {
         info!("layout: {} placed frames restored", frames.len());
-        crate::ui_script::live::lend_world(world, script, |script| script.place_frames(frames));
+        script.place_frames(frames);
     }
 }
 

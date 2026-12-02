@@ -1311,14 +1311,19 @@ mod tests {
             .push(mode(2560, 1440));
         let grown = offered(&mut world, &mut script);
         assert!(grown.contains("2560x1440"), "read at the call: {grown}");
-        let current = crate::ui_script::live::lend_world(&mut world, &mut script, |s| {
-            s.eval::<String>(
-                "SetScreenResolution(select('#', GetScreenResolutions())) \
-                 return (select(GetCurrentResolution(), GetScreenResolutions()))",
-            )
-            .unwrap()
-        });
+        // The default window, 1280x720, is no monitor mode: listed as the size in use.
+        let (before, after, current) =
+            crate::ui_script::live::lend_world(&mut world, &mut script, |s| {
+                s.eval::<(i64, i64, String)>(
+                    "local n = select('#', GetScreenResolutions()) \
+                     SetScreenResolution(n) \
+                     return n, select('#', GetScreenResolutions()), \
+                       (select(GetCurrentResolution(), GetScreenResolutions()))",
+                )
+                .unwrap()
+            });
         assert_eq!(current, "2560x1440", "the picked size at once");
+        assert_eq!(before, after, "a pick does not reshape the list: {grown}");
     }
 
     /// Synced is `Fifo`, not `AutoVsync` (`FifoRelaxed`, which tears on a late frame).

@@ -551,3 +551,47 @@ fn an_edit_binds_its_macro_inside_the_call() {
         Some(&BoundSpell::Spell(133))
     );
 }
+
+/// A macro file's load (`0x567c10`): its spells bound as each body parses (`0x567f2e`), then the
+/// sort's `UPDATE_MACROS` (`0x567f88`), and the bar's whole-bar signal only once the world is
+/// entered (`0x567f97`, `0xbd0792`): a fresh login's character file lands before our create.
+#[test]
+fn a_macro_file_binds_then_sorts_and_signals_the_bar_only_in_the_world() {
+    use super::BoundSpell;
+    use crate::account_data::store::{MACROS_ACCOUNT, MACROS_CHARACTER};
+    let mut world = macro_world(MacroState::default());
+    world.init_resource::<crate::ui_script::LeavingWorldArmed>();
+    let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
+    script
+        .run(
+            "Seen = {} local f = CreateFrame('Frame') \
+             f:RegisterEvent('UPDATE_MACROS') f:RegisterEvent('ACTIONBAR_SLOT_CHANGED') \
+             f:SetScript('OnEvent', function(_, e, a) \
+               table.insert(Seen, e .. (a and (':' .. a) or '')) end)",
+        )
+        .unwrap();
+    let seen = |s: &UiScript| s.eval::<String>("return table.concat(Seen, ',')").unwrap();
+
+    let file = b"MACRO 1 \"Fire\" Spell_Fire_Fireball\r\n/cast Fireball\r\nEND\r\n";
+    super::slot_loaded(&mut world, &mut script, MACROS_ACCOUNT, file);
+    assert_eq!(
+        seen(&script),
+        "UPDATE_MACROS",
+        "outside the world: no bar signal"
+    );
+    assert_eq!(
+        world.resource::<super::MacroBoundSpells>().0.get(&1),
+        Some(&BoundSpell::Spell(133)),
+        "bound by the load itself"
+    );
+
+    world
+        .resource_mut::<crate::ui_script::LeavingWorldArmed>()
+        .arm();
+    super::slot_loaded(&mut world, &mut script, MACROS_CHARACTER, b"");
+    assert_eq!(
+        seen(&script),
+        "UPDATE_MACROS,UPDATE_MACROS,ACTIONBAR_SLOT_CHANGED:0",
+        "in the world, the sort then the whole bar"
+    );
+}

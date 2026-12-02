@@ -321,6 +321,7 @@ fn only_a_quit_from_the_world_saves_the_tracked_achievements() {
 /// The latch that makes a `/logout` fire `PLAYER_LEAVING_WORLD`, armed by the entry load as the reference's world-enter cascade arms it, and spent by the game destroy's destroy of our player (`0x406601` -> `0x6e50da`).
 #[test]
 fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
+    use bevy::ecs::system::RunSystemOnce;
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -336,14 +337,21 @@ fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
 
     log_in_as(&mut world, "Onehunter", 1);
     assert!(
-        world.resource::<super::LeavingWorldArmed>().is_armed(),
-        "the entry UI load must arm the latch, or no logout ever fires PLAYER_LEAVING_WORLD"
+        !world.resource::<super::LeavingWorldArmed>().is_armed(),
+        "a fresh login's UI init has no active player, so it skips the world-enter (`0x52ae82`)"
     );
 
     world.spawn((
         crate::net::SelfPlayer,
         crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
     ));
+    world
+        .run_system_once(super::lifecycle::arm_leaving_world_on_self_create)
+        .expect("the create's arm ran");
+    assert!(
+        world.resource::<super::LeavingWorldArmed>().is_armed(),
+        "the player's create arms the latch, or no logout ever fires PLAYER_LEAVING_WORLD"
+    );
     super::end_ui_session(&mut world);
     assert!(
         !world.resource::<super::LeavingWorldArmed>().is_armed(),

@@ -174,15 +174,12 @@ impl super::UiScript {
     }
 
     /// One set's load from its file (`0x567c10`): the set replaced, the save's mark left as it
-    /// stands, then the sort's `UPDATE_MACROS` (`0x567f88` -> `0x566310`). The bindings and the
-    /// bar signal after it are the app's (`0x567f8d`, `0x567fac`).
+    /// stands. The app binds its spells, as each body's parse does (`0x567f2e`), then fires the
+    /// sort's `UPDATE_MACROS` (`0x567f88` -> `0x566310`) and the bar signal (`0x567fac`).
     pub fn load_macro_set(&mut self, per_character: bool, list: Vec<MacroView>) {
-        {
-            let mut model = self.model_mut();
-            *model.macros.list_mut(per_character) = list;
-            model.macros_generation += 1;
-        }
-        self.fire_event("UPDATE_MACROS", vec![]);
+        let mut model = self.model_mut();
+        *model.macros.list_mut(per_character) = list;
+        model.macros_generation += 1;
     }
 
     /// The live table, for the app's save.

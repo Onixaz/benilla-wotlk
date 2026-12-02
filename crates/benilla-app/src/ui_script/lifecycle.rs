@@ -688,12 +688,20 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     script.clear_instruction_budget();
     world.insert_non_send_resource(script);
     world.insert_resource(AddOnIdentity(identity));
-    // Arm the world latch, as the UI init's call into the world-enter cascade does: a reload
-    // creates no entity to re-arm it, so without this a second `/reload` would not fire
-    // `PLAYER_LEAVING_WORLD`. The reference skips this leg on a fresh login (the GUID still 0) and
-    // arms from the player's create instead; both reach the same armed byte.
-    if let Some(mut armed) = world.get_resource_mut::<LeavingWorldArmed>() {
-        armed.arm();
+    // Arm the world latch, as the UI init's call into the world-enter cascade does, only with an
+    // active player (`0x52ae7b`-`0x52ae84`): a reload creates no entity to re-arm it, so without
+    // this a second `/reload` would not fire `PLAYER_LEAVING_WORLD`. A fresh login has no player
+    // yet, and [`arm_leaving_world_on_self_create`] arms it at the player's create, so the
+    // character's slots that land before that create load outside the world.
+    let has_player = world
+        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next()
+        .is_some();
+    if has_player {
+        if let Some(mut armed) = world.get_resource_mut::<LeavingWorldArmed>() {
+            armed.arm();
+        }
     }
 }
 
@@ -816,7 +824,8 @@ impl LeavingWorldArmed {
         std::mem::take(&mut self.0)
     }
 
-    /// Read without taking: the entered-world byte (`0xbd0792`) a macro file's load tests.
+    /// Read without taking: the entered-world byte (`0xbd0792`, set at `0x528027`) a macro file's
+    /// load tests.
     pub(crate) fn is_armed(&self) -> bool {
         self.0
     }
