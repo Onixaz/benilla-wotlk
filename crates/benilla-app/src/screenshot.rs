@@ -219,12 +219,11 @@ fn encode(rgb: &image::RgbImage, format: Format, path: &std::path::Path) -> std:
 /// `SCREENSHOT_SUCCEEDED` or `SCREENSHOT_FAILED`, only with the game UI up (`0x512e23`), else the
 /// outcome drops; always a frame after the capture, so the status cannot be in the picture.
 /// Deviation: 12340 fires it in the capturing frame's paint after that frame's Lua (`0x4a8aaa` ->
-/// `0x4a8ab0`); here it fires at the `UiFeed` of the first frame after the worker's write.
+/// `0x4a8ab0`); here the capture and the file write finish off the frame, on the renderer and a
+/// worker, so it fires at the `UiFeed` of the first frame after the write.
 fn report_captures(world: &mut World) {
     let outcomes: Vec<Outcome> = world.resource::<ScreenshotState>().rx.try_iter().collect();
-    if !crate::ui_script::ingame_ui_up_in(world) {
-        return;
-    }
+    let ui_up = crate::ui_script::ingame_ui_up_in(world);
     for outcome in outcomes {
         let event = match outcome {
             Outcome::Saved(path) => {
@@ -236,6 +235,9 @@ fn report_captures(world: &mut World) {
                 "SCREENSHOT_FAILED"
             }
         };
+        if !ui_up {
+            continue;
+        }
         crate::ui_script::safe_world::raise(world, event, Vec::new());
     }
 }
