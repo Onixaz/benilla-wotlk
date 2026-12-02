@@ -1018,8 +1018,6 @@ pub(crate) struct Model {
     /// Whispered contacts by guid (`0x57ae80`): the name, empty until one is passed, and the time
     /// last used, for autocomplete.
     pub(crate) autocomplete_contacts: std::collections::HashMap<u64, (String, f64)>,
-    /// Condition names `SecureCmdOptionParse` did not know, for `ERR_UNKNOWN_MACRO_OPTION_S`.
-    pub(crate) unknown_macro_options: Vec<String>,
 }
 
 impl Model {
@@ -1818,7 +1816,6 @@ impl Model {
             knows_cold_weather_flying: false,
             equipped_for_macros: Default::default(),
             autocomplete_contacts: Default::default(),
-            unknown_macro_options: Vec::new(),
             money: 0,
             player_xp: 0,
             player_next_level_xp: 0,
