@@ -953,6 +953,18 @@ pub trait LiveState {
         false
     }
 
+    /// `mob`'s threat list at the call, each entry's melee range measured now (`0x7374c0` ->
+    /// `0x4f5f40`); `None` where `mob` is no held unit or holds no list.
+    fn threat_list(&self, _mob: u64) -> Option<super::ThreatList> {
+        None
+    }
+
+    /// The highest threat status `guid` holds on any held unit's list at the call (`0x52a1a0` ->
+    /// `0x519d50`), 0 on none.
+    fn threat_situation(&self, _guid: u64) -> u8 {
+        0
+    }
+
     /// An open-stable aura is on us (`0x5a19c0`).
     fn open_stable_aura(&self) -> bool {
         false
@@ -2448,6 +2460,8 @@ pub(crate) fn arena_teams(slots: [super::ArenaTeamSlotView; 3]) -> TestView {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestView {
+    /// Each held unit's threat list, the threat verbs' answers.
+    pub threat: super::ThreatView,
     /// The minimap and clock answers, and what the minimap verbs wrote.
     pub minimap: MinimapTestView,
     /// The GM ticket tables and what the ticket verbs sent.
@@ -2785,6 +2799,14 @@ pub(crate) struct InstanceTestView {
 
 #[cfg(test)]
 impl LiveState for TestView {
+    fn threat_list(&self, mob: u64) -> Option<super::ThreatList> {
+        self.threat.lists.get(&mob).cloned()
+    }
+
+    fn threat_situation(&self, guid: u64) -> u8 {
+        self.threat.max_level(guid)
+    }
+
     fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
         self.gm.categories.clone()
     }

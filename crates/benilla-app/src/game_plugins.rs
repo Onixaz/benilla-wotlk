@@ -1002,12 +1002,6 @@ pub(crate) mod schedule_tests {
     /// - The zone PvP answer (#689) adds 6: `area::feed_zone_events` reads the character
     ///   `Roster` for the realm's PvP type against its six writers in `char_select` and
     ///   `drive_glue_mgr`, which change it only at character select, where no zone feeds.
-    /// - `ui_threat::feed_threat` (#629) adds 10: against the `Transform` writers
-    ///   `transport::tick_transports`, `reseek_ridden_transport_at_worldport`, `compose_riders`,
-    ///   `ground_deck_riders` and `portrait::booth::face_booth_billboards`, whose poses its melee
-    ///   test reads one frame late at worst, as `ui_unit::feed_unit_reach`'s range test does
-    ///   (`UiFeed` runs before `WorldStage::Input`, so it cannot follow the transport chain); its
-    ///   threat tutorial triggers through the VM inside its own exclusive call.
     /// - The vehicle seats (#632) add 15: `vehicle::ride::ride_seats` re-roots a passenger's rig in
     ///   the entity-visuals chain right after `reseat_mounts`, as a mount re-seat does, and shares
     ///   its unordered `RigPose` readers (the nameplate, overhead mark, combat-text and anim-event

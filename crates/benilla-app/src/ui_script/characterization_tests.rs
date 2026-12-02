@@ -338,6 +338,12 @@ local VERBS = {
     { "petnames", function() return GetNumPetitionNames() end },
     { "pettitle", function() local _, t = GetPetitionInfo() return t end },
     { "petitems", function() return GetNumPetitionItems() end },
+    { "thr", function() return UnitThreatSituation("player") end },
+    { "thrt", function() return UnitThreatSituation("player", "target") end },
+    { "thrd", function()
+        local t, s, p, r, v = UnitDetailedThreatSituation("player", "target")
+        return s and (tostring(t) .. "/" .. s .. "/" .. string.format("%.1f", p) .. "/" .. r .. "/" .. v)
+    end },
     { "clnum", function() return CombatLogGetNumEntries(1) end },
     { "clpass", function() return CombatLogGetNumEntries() end },
     { "gametime", function() return string.format("%d:%02d", GetGameTime()) end },
@@ -14824,6 +14830,108 @@ fn combat_feedback_and_its_text_fire_inside_their_handlers_in_wire_order() {
             "UNIT_COMBAT player WOUND CRITICAL 300 4",
             "PLAYER_CONTROL_GAINED",
         ]
+    );
+}
+
+/// A creature on the line, held, level 80.
+fn mob_create(guid: u64) -> SessionEvent {
+    SessionEvent::ObjectCreate {
+        guid,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&[
+            (2, 0x9),
+            (FIELD_UNIT_HEALTH, 500),
+            (FIELD_UNIT_MAXHEALTH, 500),
+            (FIELD_UNIT_LEVEL, 80),
+        ])
+        .into_created(ObjectType::Unit),
+    }
+}
+
+/// `SMSG_HIGHEST_THREAT_UPDATE` naming us the highest on `mob` at `threat`.
+fn threat_on_us(mob: u64, threat: u32) -> SessionEvent {
+    SessionEvent::ThreatUpdate(benilla_protocol::messages::ThreatUpdate {
+        unit: mob,
+        highest: Some(ME),
+        entries: vec![(ME, threat)],
+    })
+}
+
+/// The threat verbs read the mob's list at the call (`0x613a60`, `0x613b40` -> `0x7374c0`), so a
+/// later packet's handler event reads what the update wrote, in both packet orders; the two
+/// threat signals queue as unique signals (`0x737702`, `0x7419a7` -> `0x6143f0`) and fire after
+/// the frame's packets (`0x614760`), once per token naming each unit. The clear takes our entry
+/// and the list's highest (`0x734b00` -> `0x7345c0`), read at once.
+#[test]
+fn the_threat_verbs_read_the_list_live_and_its_signals_fire_after_the_packets() {
+    const MOB: u64 = 0xF130_0000_0C35_0031;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    {
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.guid = Some(MOB);
+        selection.target = Some(entity);
+    }
+    rig.run(2);
+    rig.take();
+    let events = &[
+        "UNIT_THREAT_SITUATION_UPDATE",
+        "UNIT_THREAT_LIST_UPDATE",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    let verbs = &["thr", "thrt", "thrd"];
+    let seen = rig.packets(vec![control(false), threat_on_us(MOB, 500)], 2);
+    assert_eq!(
+        pin(&seen, events, verbs),
+        vec![
+            "PLAYER_CONTROL_LOST | thr=nil thrt=nil thrd=nil",
+            "UNIT_THREAT_SITUATION_UPDATE player | thr=3 thrt=3 thrd=1/3/100.0/255/500",
+            "UNIT_THREAT_LIST_UPDATE target | thr=3 thrt=3 thrd=1/3/100.0/255/500",
+        ]
+    );
+    let seen = rig.packets(
+        vec![
+            SessionEvent::ThreatClear { unit: MOB },
+            control(true),
+            threat_on_us(MOB, 700),
+            control(false),
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, events, verbs),
+        vec![
+            "PLAYER_CONTROL_GAINED | thr=nil thrt=nil thrd=nil",
+            "PLAYER_CONTROL_LOST | thr=3 thrt=3 thrd=1/3/100.0/255/700",
+            "UNIT_THREAT_SITUATION_UPDATE player | thr=3 thrt=3 thrd=1/3/100.0/255/700",
+            "UNIT_THREAT_LIST_UPDATE target | thr=3 thrt=3 thrd=1/3/100.0/255/700",
+        ]
+    );
+    // The mob leaving the object manager clears its list in its disable (`0x73509e`).
+    let seen = rig.packets(vec![SessionEvent::ObjectsRemoved(vec![MOB])], 2);
+    assert_eq!(
+        pin(&seen, &["UNIT_THREAT_SITUATION_UPDATE"], &["thr"]),
+        vec!["UNIT_THREAT_SITUATION_UPDATE player | thr=nil"]
     );
 }
 

@@ -221,6 +221,8 @@ pub(crate) struct LiveView<'w, 's> {
     ping: Option<Res<'w, crate::net::PingShared>>,
     /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
     frame_times: Option<Res<'w, super::FrameTimeRing>>,
+    /// The held units' threat lists and the bodies their range reads (`0x7374c0`).
+    threat: crate::ui_threat::ThreatLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -1571,6 +1573,14 @@ impl LiveState for LiveView<'_, '_> {
             return true;
         };
         me.unit_charm().is_some() || me.unit_summon().is_some()
+    }
+
+    fn threat_list(&self, mob: u64) -> Option<benilla_ui::script::ThreatList> {
+        self.threat.list(mob)
+    }
+
+    fn threat_situation(&self, guid: u64) -> u8 {
+        self.threat.situation(guid)
     }
 
     fn open_stable_aura(&self) -> bool {

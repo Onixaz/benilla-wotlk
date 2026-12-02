@@ -18,7 +18,6 @@ const FEEDS: &[&str] = &[
     // The pet page's stat fan-out under `"pet"`, the units' (#1289).
     "benilla_app::ui_pet_doll::feed_pet_doll",
     "benilla_app::ui_script::demo_unit_feed",
-    "benilla_app::ui_threat::feed_threat",
     "benilla_app::ui_tooltip::drive_mouseover_tooltip",
     "benilla_app::ui_unit::feed_combo_points",
     "benilla_app::ui_unit::feed_default_language",
