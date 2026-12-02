@@ -179,6 +179,37 @@ fn the_completion_cancels_a_pending_logout_before_the_destroy() {
     );
 }
 
+/// An in-game `SMSG_CHARACTER_LOGIN_FAILED` clears the in-game flag at its head (`0x6b2076`-
+/// `0x6b2081`): a pending logout fires `LOGOUT_CANCEL` and its byte clears (`0x6b18a4`,
+/// `0x6b18ac`), so no stale byte cancels at the next login's player init.
+#[test]
+fn an_in_game_login_refusal_cancels_a_pending_logout() {
+    let Some((mut rig, rx)) = logged_in() else {
+        return;
+    };
+    call(&mut rig, "Logout() return ''");
+    rig.packets(vec![response(0, false)], 2);
+    sent(&rx);
+    let seen = rig.packets(vec![SessionEvent::CharacterLoginFailed { result: 0x01 }], 2);
+    let order = lines(&seen);
+    assert_eq!(
+        order.first().map(String::as_str),
+        Some("LOGOUT_CANCEL"),
+        "{order:?}"
+    );
+    assert_eq!(
+        sent(&rx),
+        ["CMSG_LOGOUT_CANCEL"],
+        "CAMP's hide cancels in its call"
+    );
+    let world = rig.app.world_mut();
+    assert!(!world.resource::<crate::ui_logout::LogoutState>().pending());
+    world.resource_mut::<super::live::UiEvents>().set_aside();
+    crate::ui_logout::set_in_game(world, true);
+    let next = world.resource::<super::live::UiEvents>().names();
+    assert!(!next.contains(&"LOGOUT_CANCEL"), "{next:?}");
+}
+
 /// `SMSG_TRIGGER_MOVIE` with our player held fires `PLAY_MOVIE` in its turn (`0x523632` ->
 /// `0x51d797`), with the file's name and the row's volume; `GameMovieFinished()`'s stop sends
 /// `CMSG_COMPLETE_MOVIE` inside its call (`0x5188c5`), once per movie (`0x518879`).

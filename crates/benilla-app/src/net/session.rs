@@ -34,6 +34,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::RealmList, on_login_edge)
         .net_handler(K::CharacterList, on_character_list)
         .net_handler(K::CharActionResult, on_login_edge)
+        .net_handler(K::CharacterLoginFailed, on_login_failed_head)
         .net_handler(K::CharacterLoginFailed, on_login_edge)
         .net_handler(K::CinematicTriggered, on_login_edge)
         .net_handler(K::Connected, on_connected)
@@ -659,6 +660,14 @@ fn connected(
 fn on_logout_head(In(ev): In<SessionEvent>, world: &mut World) {
     if let SessionEvent::LoggedOut = ev {
         crate::ui_logout::logout_complete_head(world);
+    }
+}
+
+/// `SMSG_CHARACTER_LOGIN_FAILED`'s head (`0x6b2070`), ahead of the game's destroy: the in-game
+/// flag clears while set (`0x6b2076`-`0x6b2081`, before `0x6b20a7`).
+fn on_login_failed_head(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::CharacterLoginFailed { .. } = ev {
+        crate::ui_logout::leave_game_head(world);
     }
 }
 

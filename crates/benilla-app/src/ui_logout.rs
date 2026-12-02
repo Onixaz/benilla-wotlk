@@ -13,7 +13,8 @@
 //! logout, as the completion follows, and otherwise fires `PLAYER_CAMPING` or `PLAYER_QUITING`
 //! from the quit byte (`0x6b08b0`), which the stock dialogs hang off (`UIParent.lua`). A logout
 //! still pending when the session's in-game flag changes is cancelled with `LOGOUT_CANCEL`
-//! (`0x6b1840`): at our player's init and at the completion's head. Quit is a logout that closes
+//! (`0x6b1840`): at our player's init, a new world's load, the completion's head and an in-game
+//! login refusal's head. Quit is a logout that closes
 //! the process on completion (`0x6b21cb`).
 
 use benilla_ui::script::SessionRequest;
@@ -30,8 +31,8 @@ const LOGOUT_FAILED_KEY: &str = "ERR_LOGOUT_FAILED";
 #[derive(Resource, Default)]
 pub(crate) struct LogoutState {
     /// The in-game flag (`[conn+0x2f54]`): set at our player's init (`0x6e8199`), cleared at a new
-    /// world's load (`0x403b82`) and the logout's completion (`0x6b218e`); a request outside the
-    /// game does nothing (`0x6b194b`).
+    /// world's load (`0x403b82`), the logout's completion (`0x6b218e`) and a character login
+    /// refusal (`0x6b2081`); a request outside the game does nothing (`0x6b194b`).
     in_game: bool,
     /// The quit byte (`[conn+0x2f58]`): every request stores it (`0x6b1980`), the completion
     /// closes the process on it (`0x6b21b8`).
@@ -232,10 +233,9 @@ mod net {
     }
 }
 
-/// `SMSG_LOGOUT_COMPLETE`'s head (`0x6b2180`), ahead of the game's destroy: the in-game flag clears
-/// (`0x6b218e`), a pending logout firing `LOGOUT_CANCEL`; then the pending byte clears (`0x6b21bf`)
-/// and the quit byte closes the process (`0x6b21cb`).
-pub(crate) fn logout_complete_head(world: &mut World) {
+/// The in-game flag cleared only while set, as the completion (`0x6b218e`) and a character login
+/// refusal (`0x6b2076`-`0x6b2081`) clear it ahead of the game's destroy.
+pub(crate) fn leave_game_head(world: &mut World) {
     if !world.contains_resource::<LogoutState>() {
         return;
     }
@@ -245,6 +245,16 @@ pub(crate) fn logout_complete_head(world: &mut World) {
             mark_in_game(&mut state, &mut ui, false);
         }
     });
+}
+
+/// `SMSG_LOGOUT_COMPLETE`'s head (`0x6b2180`), ahead of the game's destroy: the in-game flag clears
+/// (`0x6b218e`), a pending logout firing `LOGOUT_CANCEL`; then the pending byte clears (`0x6b21bf`)
+/// and the quit byte closes the process (`0x6b21cb`).
+pub(crate) fn logout_complete_head(world: &mut World) {
+    if !world.contains_resource::<LogoutState>() {
+        return;
+    }
+    leave_game_head(world);
     world.resource_mut::<UiEvents>().world(|world| {
         clear_pending(world);
         if world.resource::<LogoutState>().quitting {
@@ -350,6 +360,30 @@ mod tests {
             .unwrap();
         assert_eq!(state(&world), (true, true, false));
         assert!(world.resource::<UiEvents>().is_empty());
+    }
+
+    /// A character login refusal's head clears the in-game flag only while set (`0x6b2076`-
+    /// `0x6b2081`): a pending logout fires `LOGOUT_CANCEL`; out of the game, nothing, and a
+    /// request then sends nothing (`0x6b194b`).
+    #[test]
+    fn a_login_refusal_leaves_the_game_once() {
+        let (mut world, rx) = world();
+        world.resource_mut::<LogoutState>().in_game = true;
+        run_request(&mut world, SessionRequest::Quit);
+        sent(&rx);
+        leave_game_head(&mut world);
+        // `0x6b18a4` then `0x6b18ac`: the event, then the step that clears the byte.
+        assert_eq!(
+            world.resource::<UiEvents>().names(),
+            ["LOGOUT_CANCEL", "<world>"]
+        );
+        world.resource_mut::<UiEvents>().set_aside();
+        clear_pending(&mut world);
+        assert_eq!(state(&world), (false, true, false));
+        leave_game_head(&mut world);
+        assert!(world.resource::<UiEvents>().is_empty());
+        run_request(&mut world, SessionRequest::Logout);
+        assert!(sent(&rx).is_empty());
     }
 
     /// `ReloadUI` sets the request byte (`0x52230a`) and `ForceQuit` closes (`0x510a00`), each
