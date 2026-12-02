@@ -1,5 +1,5 @@
 //! The capture scenarios: named deterministic viewpoints (camera eye and look in raw WoW coords,
-//! pinned game minute, optional UI fixture) and the golden table. Data only.
+//! pinned game minute, optional lighting-matrix subject) and the golden table. Data only.
 
 /// A named deterministic capture viewpoint: where the camera stands and looks, and the game minute.
 #[derive(Clone, Copy)]
@@ -14,120 +14,24 @@ pub(super) struct Scenario {
     pub(super) look: [f32; 3],
     /// Game minute of day (`0..1440`), pinning the time-of-day lighting.
     pub(super) minute: u32,
-    /// A UI window opened with canned state before the shot.
-    pub(super) ui: Option<UiFixture>,
+    /// The lighting-matrix subject spawned before the shot ([`super::subject`]).
+    pub(super) subject: Option<Subject>,
 }
 
-/// A UI window opened with synthetic state that mirrors what the server sends, so the capture
-/// runs the real feed, VM, extract and render chain.
+/// One cell of the lighting matrix: a creature or GameObject spawned through the live path at
+/// `at` ([`SubjectKind`], the note above [`SUBJECT_SUN`]).
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum UiFixture {
-    /// The player UI with no window opened: the chrome that is there once the UI loads and the
-    /// synthetic unit snapshot lands (`ui_script::demo_unit_feed`). A UI capture all the same, so
-    /// [`ui_opted_in`] reads `ui.is_some()`.
-    Bare,
-    Merchant,
-    Gossip,
-    Quest,
-    /// The bank window fed through a synthetic self-player descriptor: `PLAYER_FIELD_BANK_SLOT`
-    /// guids, a bank bag, the purchased count in `PLAYER_BYTES_2` byte 2, and coinage.
-    Bank,
-    /// The multi-quest greeting panel (`QUEST_GREETING`, `QuestGreetingPanel`): a greeting line
-    /// over `UI-Quest-BulletPoint` title rows.
-    QuestGreeting,
-    /// The quest log fed through a synthetic self-player's `PLAYER_QUEST_LOG` slots.
-    QuestLog,
-    Loot,
-    Bag,
-    /// The cooldown sweep at sixteen phases in one still: each backpack slot's
-    /// `GetContainerItemCooldown` sits at its own fraction of one long cooldown, in reading order
-    /// (slot 1 renders top-left, `ContainerFrame_GenerateFrame` numbering backwards). The VM's
-    /// `GetTime` clock is parked at a large value, so the settle's seconds are ~5e-4 of a phase.
-    Cooldown,
-    /// The cooldown filmstrip with the pet bar's autocast shine beside it: `UI-AutoCastButton.m2`
-    /// is four additive emitters and no batch, sharing the tile atlas, so this asks whether its
-    /// particles stay inside their own cell.
-    CooldownShine,
-    /// The bag window with the GameTooltip forced open over a known slot.
-    Tooltip,
-    /// The world-mouseover tooltip over a seeded unit: the default anchor puts it at the screen's
-    /// bottom-right (`GameTooltip.lua:73-77`), never on the hovered model.
-    TooltipWorld,
-    /// The world-mouseover tooltip over a seeded ranked player: the same anchor, titled "Bob", as 3.3.5a's title is the chosen title, never a PvP rank.
-    TooltipRank,
-    /// The character window fed through a synthetic self player's stat block and equipped item
-    /// guids, with the items in [`crate::items::Items`].
-    Character,
-    /// The world-entry loading screen held up with its `GameTips.dbc` tip: it is otherwise up for a
-    /// second on a path nothing can pause.
-    LoadingTip,
-    /// The shared StaticPopup plate as the group-invite dialog (`PARTY_INVITE`), the one that
-    /// floats over the world rather than another window's art.
-    PartyInvite,
-    /// A V-key nameplate over a synthetic Timber Wolf (entry 69, level 2, faction 32, display 604).
-    /// At the forced 1024×768 window one gx unit is 1280 px, so the 0.1 × 0.025 plate lands at
-    /// 128×32 logical px, the border texture's native size.
-    VPlates,
-    /// The stock world map opened at the Elwynn zone map with alternating explore bits, so the
-    /// exploration overlays and the parchment both show.
-    WorldMap,
-    /// The spellbook over a seeded known-spell set resolved through the real chain (`Spell.dbc`,
-    /// `SkillLineAbility.dbc`, the book feed).
-    SpellBook,
-    /// The macro window over a macro set made through the live `CreateMacro` path, second slot
-    /// selected.
-    Macro,
-    /// The macro window's name and icon popup: the icon grid off `SpellIcon.dbc`, the name box.
-    MacroPopup,
-    /// `ChatFrame1EditBox` opened through the stock `ChatFrame_OpenChat` with a draft, part of it
-    /// selected, over say and yell lines and one long line wrapping with an indented second row.
-    ChatEdit,
-    /// The chat dock revealed, Combat Log selected, the cursor on the General tab; `$WOW_TABHOVER`
-    /// picks an alternate dock state (`fixtures.rs`).
-    ChatTabHover,
-    /// The social pane (`FriendsFrame`) opened through the live toggle. Its `FriendsDropDown` has
-    /// no anchors, as in the reference, and must draw nothing at the screen origin.
-    Social,
-    /// The stock Video options window opened through the live panel path, on its first panel.
-    Options,
-    /// The stock Sound & Voice window. The options fixtures read the CVar registration defaults,
-    /// since a capture loads no config file.
-    OptionsAudio,
-    /// The Video window's Effects panel.
-    OptionsGraphics,
-    /// The Interface window's Social panel, whose rows mix CVars and dropdowns.
-    OptionsChat,
-    /// The colour picker seeded at a known colour, so the wheel and brightness markers, on art this
-    /// client generates, sit somewhere checkable.
-    ColorPicker,
-    /// The Interface window's Camera panel with the Camera Following Style dropdown open:
-    /// `DropDownList1` at the window's effective scale, the stored entry checked.
-    OptionsDropdownList,
-    /// The stock Key Bindings window (`Blizzard_BindingUI`) over the commands and default
-    /// bindings the load read off the install.
-    KeyBindings,
-    /// An overhead name with the river behind it: a named unit 25 yd out in the Elwynn river (the
-    /// `water-noon` camera). Deep water is opaque (`WATER_DEEP_ALPHA` 1.0), so a name sorted before
-    /// the liquid is painted out; it must read at full strength.
-    NameWater,
-    /// The ranked player's overhead name line: a level-60 human holding honor rank 7 (internal;
-    /// the visual rank 3, "Sergeant") at the fixture's dry subject spot, framed close off the
-    /// `vplates` camera's bearing.
-    NameRank,
-    /// One cell of the lighting matrix: a creature or GameObject spawned through the live path at
-    /// `at` ([`SubjectKind`], the note above [`SUBJECT_SUN`]).
-    Subject {
-        kind: SubjectKind,
-        /// Where the subject stands, raw WoW coords: its feet, not its body centre.
-        at: [f32; 3],
-    },
+pub(super) struct Subject {
+    pub(super) kind: SubjectKind,
+    /// Where the subject stands, raw WoW coords: its feet, not its body centre.
+    pub(super) at: [f32; 3],
 }
 
 /// What the lighting matrix puts in frame: both spawn with a streamed entity's component set,
 /// differing only in `EntityKind`.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SubjectKind {
-    /// The Timber Wolf (entry 69, display 604), the `vplates` and `name-water` subject.
+    /// The Timber Wolf (entry 69, display 604).
     Creature,
     /// `World\SkillActivated\Containers\TreasureChest01.mdx` (`GameObjectDisplayInfo` 259) at its
     /// closed rest pose.
@@ -211,7 +115,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         eye: WATER_EYE,
         look: WATER_LOOK,
         minute: 720,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "water-night",
@@ -219,7 +123,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         eye: WATER_EYE,
         look: WATER_LOOK,
         minute: 0,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "felwood-noon",
@@ -227,7 +131,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         eye: FELWOOD_EYE,
         look: FELWOOD_LOOK,
         minute: 720,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "felwood-night",
@@ -235,7 +139,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         eye: FELWOOD_EYE,
         look: FELWOOD_LOOK,
         minute: 0,
-        ui: None,
+        subject: None,
     },
 ];
 
@@ -305,7 +209,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: TRAM_EYE,
         look: TRAM_LOOK,
         minute: 720,
-        ui: None,
+        subject: None,
     },
     // ---- The Tainted Scar, Blasted Lands ----
     // Looking up across the crater, mostly sky. The zone's `LightParams` 36 has cloud density
@@ -316,7 +220,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: SCAR_EYE,
         look: SCAR_LOOK,
         minute: 720,
-        ui: None,
+        subject: None,
     },
     // ---- Wyrmrest Temple, Dragonblight ----
     // A root under MOHD 0x2 and 0x8 (`Wyrmrest.wmo`, flags 0xf): its MOCV is authored near-black
@@ -327,7 +231,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: WYRMREST_EYE,
         look: WYRMREST_LOOK,
         minute: 720,
-        ui: None,
+        subject: None,
     },
     // ---- Out of the baseline sweep ----
     // `chest-shade-{front,rear}` are not reproducible (two runs of one build: MAE 2.721 / 2.649,
@@ -338,7 +242,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: OVERLOOK_EYE,
         look: OVERLOOK_LOOK,
         minute: 720,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "overlook-night",
@@ -346,7 +250,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: OVERLOOK_EYE,
         look: OVERLOOK_LOOK,
         minute: 0,
-        ui: None,
+        subject: None,
     },
     // No `inn-night`: hearth and candles light the room, so the clock barely reaches it (MAE
     // 0.198 against `inn-noon`).
@@ -356,7 +260,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: INN_EYE,
         look: INN_LOOK,
         minute: 720,
-        ui: None,
+        subject: None,
     },
     // At 10:24, not noon: the shadow boundary is the subject, and at noon it slides off the rails.
     Scenario {
@@ -365,7 +269,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: FENCE_EYE,
         look: FENCE_LOOK,
         minute: 624,
-        ui: None,
+        subject: None,
     },
     // The shadow bit is baked and present at every hour; the night frame pins how much of the shade
     // term survives once the ambient and moon palette carry the frame.
@@ -375,7 +279,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: FENCE_EYE,
         look: FENCE_LOOK,
         minute: 0,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "creature-sun-front",
@@ -383,7 +287,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9496.46, 59.54, 58.28],
         look: [-9500.00, 56.00, 57.28],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Creature,
             at: SUBJECT_SUN,
         }),
@@ -394,7 +298,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9503.54, 52.46, 58.28],
         look: [-9500.00, 56.00, 57.28],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Creature,
             at: SUBJECT_SUN,
         }),
@@ -405,7 +309,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9496.46, 47.54, 57.75],
         look: [-9500.00, 44.00, 56.75],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Creature,
             at: SUBJECT_SHADE,
         }),
@@ -416,7 +320,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9503.54, 40.46, 57.75],
         look: [-9500.00, 44.00, 56.75],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Creature,
             at: SUBJECT_SHADE,
         }),
@@ -427,7 +331,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9466.57, 34.73, 59.70],
         look: [-9469.40, 31.90, 58.70],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Creature,
             at: SUBJECT_INDOOR,
         }),
@@ -438,7 +342,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9472.23, 29.07, 59.70],
         look: [-9469.40, 31.90, 58.70],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Creature,
             at: SUBJECT_INDOOR,
         }),
@@ -449,7 +353,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9496.82, 59.18, 57.98],
         look: [-9500.00, 56.00, 56.93],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Chest,
             at: SUBJECT_SUN,
         }),
@@ -460,7 +364,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9503.18, 52.82, 57.98],
         look: [-9500.00, 56.00, 56.93],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Chest,
             at: SUBJECT_SUN,
         }),
@@ -471,7 +375,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9496.82, 47.18, 57.45],
         look: [-9500.00, 44.00, 56.40],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Chest,
             at: SUBJECT_SHADE,
         }),
@@ -482,7 +386,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9503.18, 40.82, 57.45],
         look: [-9500.00, 44.00, 56.40],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Chest,
             at: SUBJECT_SHADE,
         }),
@@ -496,7 +400,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9466.85, 34.45, 59.40],
         look: [-9469.40, 31.90, 58.35],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Chest,
             at: SUBJECT_INDOOR,
         }),
@@ -507,7 +411,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9471.95, 29.35, 59.40],
         look: [-9469.40, 31.90, 58.35],
         minute: 720,
-        ui: Some(UiFixture::Subject {
+        subject: Some(Subject {
             kind: SubjectKind::Chest,
             at: SUBJECT_INDOOR,
         }),
@@ -518,7 +422,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: HOUSE_EYE,
         look: [-9389.1, 71.2, 58.0],
         minute: 720,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "house-south",
@@ -526,7 +430,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: HOUSE_EYE,
         look: [-9489.1, 71.2, 58.0],
         minute: 720,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "house-west",
@@ -534,7 +438,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: HOUSE_EYE,
         look: [-9439.1, 121.2, 58.0],
         minute: 720,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "house-east",
@@ -542,7 +446,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: HOUSE_EYE,
         look: [-9439.1, 21.2, 58.0],
         minute: 720,
-        ui: None,
+        subject: None,
     },
     // At midnight the SIDN night fraction (`grade.x`) is 1.0, so the MOMT 0x10 window glow is live;
     // every other WMO scenario sits before the 20:30 ramp.
@@ -552,7 +456,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: HOUSE_EYE,
         look: [-9389.1, 71.2, 58.0],
         minute: 0,
-        ui: None,
+        subject: None,
     },
     // The inn kitchen: its hearth carries the building's strongest MOCV-alpha bake, α≈100 at the
     // firebox (group-local (-32.9, 1.5, 2), world ≈ (-9461.7, -8.4, 58) per MODF uid 71414 on tile
@@ -564,7 +468,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-9463.3, 4.4, 58.8],
         look: [-9462.1, -5.6, 58.5],
         minute: 720,
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "northshire-dusk",
@@ -572,7 +476,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: GROUND_EYE,
         look: GROUND_LOOK,
         minute: 1170, // 19:30, warm dusk light and fog
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "northshire-sky-noon",
@@ -580,7 +484,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: SKY_EYE,
         look: SKY_LOOK,
         minute: 720, // day sky-dome gradient + fog horizon
-        ui: None,
+        subject: None,
     },
     Scenario {
         name: "northshire-sky-dusk",
@@ -588,7 +492,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: SKY_EYE,
         look: SKY_LOOK,
         minute: 1170, // dusk dome warp + low sun + stars emerging
-        ui: None,
+        subject: None,
     },
     // Straight into the sun at 17:30 (elevation ≈30°, azimuth 45°, clear of the Northshire ridge)
     // with the view lerp at max: the 20-unit sunGlare quad must fade off with no hard edge.
@@ -598,7 +502,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: SKY_EYE,
         look: [-8797.0, 23.0, 264.0], // eye + 300·(elev 30°, az 45°), the sun at 17:30
         minute: 1050,
-        ui: None,
+        subject: None,
     },
     // The moon rising at 22:44 (azimuth 45°, elevation ≈15°): the disc rises edge-first behind the
     // ridge (per-pixel terrain occlusion), and no glare ring shows, the moon dnCurve being zero
@@ -609,7 +513,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: SKY_EYE,
         look: [-8775.0, 45.0, 190.0], // eye + 300·(elev 15°, az 45°), the moon at 22:44
         minute: 1364,
-        ui: None,
+        subject: None,
     },
     // Midnight, moon overhead (azimuth 45°, elevation 55°), dnCurve 1.0, star curve 1.0: the disc
     // and its glare ring at full strength over the star field.
@@ -619,7 +523,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: SKY_EYE,
         look: [-8858.0, -38.0, 358.0], // eye + 300·(elev 55°, az 45°), the moon at 00:00
         minute: 0,
-        ui: None,
+        subject: None,
     },
     // The `.tele Stormwind` spot (vmangos `game_tele`: -8833.38, 628.63, 94.01, o=1.065) at head
     // height into the Trade District: the city-scale perf scene, the whole city WMO resident.
@@ -629,328 +533,9 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: [-8833.38, 628.63, 96.0],
         look: [-8809.1, 672.3, 94.0],
         minute: 720,
-        ui: None,
-    },
-    // The UI window fixtures: each a shipped window with canned state over the noon ground view.
-    Scenario {
-        name: "ui-merchant",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Merchant),
-    },
-    Scenario {
-        name: "ui-gossip",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Gossip),
-    },
-    Scenario {
-        name: "ui-bank",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Bank),
-    },
-    Scenario {
-        name: "ui-quest",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Quest),
-    },
-    Scenario {
-        name: "ui-questgreeting",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::QuestGreeting),
-    },
-    Scenario {
-        name: "ui-questlog",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::QuestLog),
-    },
-    Scenario {
-        name: "ui-loot",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Loot),
-    },
-    Scenario {
-        name: "ui-bag",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Bag),
-    },
-    // Sixteen bag slots, sixteen cooldown phases, one still.
-    Scenario {
-        name: "ui-cooldown",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Cooldown),
-    },
-    // The filmstrip with the autocast shine sharing the atlas: the cell-bleed instrument.
-    Scenario {
-        name: "ui-cooldown-shine",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::CooldownShine),
-    },
-    Scenario {
-        name: "ui-tooltip",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Tooltip),
-    },
-    // The default anchor, screen bottom-right (−13/+70), over a seeded hostile wolf.
-    Scenario {
-        name: "ui-tooltip-world",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::TooltipWorld),
-    },
-    // The same anchor over a ranked player, titled "Bob": the title leg is the chosen title, none here.
-    Scenario {
-        name: "ui-tooltip-rank",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::TooltipRank),
-    },
-    Scenario {
-        name: "ui-char",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Character),
-    },
-    // Player and target frames from `demo_unit_feed`'s synthetic snapshots.
-    Scenario {
-        name: "ui-unitframes",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Bare),
-    },
-    // `demo_unit_feed` seeds a rogue with four points on the wolf for this scenario only; the demo
-    // player is otherwise a warrior, which lights no dot.
-    Scenario {
-        name: "ui-combopoints",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Bare),
-    },
-    Scenario {
-        name: "ui-partyinvite",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::PartyInvite),
-    },
-    // The main action bar, its slots and XP seeded by `demo_unit_feed`. The bar is 1024 wide plus
-    // 128 px end caps, so `lib.rs` gives this scenario a wider, shorter window.
-    Scenario {
-        name: "ui-actionbar",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Bare),
-    },
-    // Framed like the reference screenshot: an eye-height look at a wolf ~8 yd off. Plates are
-    // widgets hung off `WorldFrame`, so they need this scenario's `ui:` fixture; `lib.rs` sizes the
-    // window 1024×768, the 1:1 gx window.
-    Scenario {
-        name: "vplates",
-        map: Some(MAP_AZEROTH),
-        eye: [-8956.5, -137.5, 85.6],
-        look: [-8949.95, -132.49, 84.8],
-        minute: 720,
-        ui: Some(UiFixture::VPlates),
-    },
-    // `lib.rs` gives the map's centred 1024×768 chrome a 1100×800 window.
-    Scenario {
-        name: "ui-worldmap",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::WorldMap),
-    },
-    // A human warrior's book seeded with two off-class spells.
-    Scenario {
-        name: "ui-spellbook",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::SpellBook),
-    },
-    Scenario {
-        name: "ui-macro",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Macro),
-    },
-    Scenario {
-        name: "ui-macro-popup",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::MacroPopup),
-    },
-    Scenario {
-        name: "ui-chatedit",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::ChatEdit),
-    },
-    // The tab plate and its additive highlight over the world, which the UI-over-world composite
-    // decides.
-    Scenario {
-        name: "ui-chat-tabhover",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::ChatTabHover),
-    },
-    Scenario {
-        name: "ui-social",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Social),
-    },
-    // The backdrop is whatever `Map.dbc` and `LoadingScreens.dbc` give this map, so the shot covers
-    // the art chain and the bar as well as the tip.
-    Scenario {
-        name: "loading-tip",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::LoadingTip),
-    },
-    Scenario {
-        name: "ui-options",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::Options),
-    },
-    Scenario {
-        name: "ui-options-audio",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::OptionsAudio),
-    },
-    Scenario {
-        name: "ui-options-graphics",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::OptionsGraphics),
-    },
-    Scenario {
-        name: "ui-options-chat",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::OptionsChat),
-    },
-    Scenario {
-        name: "ui-color-picker",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::ColorPicker),
-    },
-    Scenario {
-        name: "ui-options-dropdown",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::OptionsDropdownList),
-    },
-    Scenario {
-        name: "ui-keybindings",
-        map: Some(MAP_AZEROTH),
-        eye: GROUND_EYE,
-        look: GROUND_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::KeyBindings),
-    },
-    // Same camera as `water-noon`, plus a named unit out in the water.
-    Scenario {
-        name: "name-water",
-        map: Some(MAP_AZEROTH),
-        eye: WATER_EYE,
-        look: WATER_LOOK,
-        minute: 720,
-        ui: Some(UiFixture::NameWater),
-    },
-    // The ranked player's name line at the fixture's subject spot, 5 yd out level with it on the
-    // `vplates` camera's horizontal bearing, so the body and its name line fill the frame.
-    Scenario {
-        name: "name-rank",
-        map: Some(MAP_AZEROTH),
-        eye: [-8953.92, -135.53, 85.5],
-        look: [-8949.95, -132.49, 85.5],
-        minute: 720,
-        ui: Some(UiFixture::NameRank),
+        subject: None,
     },
 ];
-
-/// The `name-close` subject: the `name-water` wolf's name, orbited at any distance. World text is
-/// the only consumer that draws the glyph sheet at other than 1:1, so a glyph-cell sampling defect
-/// shows only in a magnified name.
-///
-/// Knobs, defaults in parentheses: `WOW_NAME_DIST` yd from the name (4), `WOW_NAME_AZ` the eye's
-/// bearing in degrees, 0 = +X (124), `WOW_NAME_EL` its elevation in degrees (8), `WOW_NAME_H` the
-/// name's height above the feet in yd (1.4). The camera looks straight at the name.
-pub(super) const NAME_CLOSE_AT: [f32; 3] = super::fixtures::NAME_WATER_POS;
 
 /// The Deeprun Tram tube (`tram-undersea`). The Subway WMO is the map's global `MODF` at the
 /// origin with identity rotation, so these are also its model-space coords.
@@ -962,89 +547,3 @@ pub(super) const TRAM_LOOK: [f32; 3] = [-2.44, -1400.0, -118.0];
 /// rim hides the dome from a level look; the ridge sits low in the frame as the control.
 pub(super) const SCAR_EYE: [f32; 3] = [-11892.7, -2647.1, 20.0];
 pub(super) const SCAR_LOOK: [f32; 3] = [-11792.7, -2647.1, 66.6];
-
-/// Find a scenario by name across both tables, as `WOW_CAPTURE=` resolution does; every `ui-*`
-/// fixture lives in [`ON_DEMAND`].
-pub(super) fn by_name(name: &str) -> Option<&'static Scenario> {
-    SCENARIOS
-        .iter()
-        .chain(ON_DEMAND.iter())
-        .find(|s| s.name == name)
-}
-
-fn scenario_declares_ui() -> bool {
-    std::env::var("WOW_CAPTURE")
-        .ok()
-        .and_then(|name| by_name(&name))
-        .is_some_and(|s| s.ui.is_some())
-}
-
-/// Whether the player UI is opted into this capture: the scenario declares a `ui:` fixture, or
-/// `WOW_CAPTURE_UI=1` asks for it over a world scene, whose baselines are otherwise UI-free.
-///
-/// Its three consumers must agree, or the capture is plausible and wrong: the UI load
-/// (`ui_script::lifecycle::ui_wanted`), the synthetic `"player"`/`"target"` snapshot
-/// (`ui_script::capture_ui_active`, `demo_unit_feed`) and the window size (`lib.rs`).
-pub(crate) fn ui_opted_in() -> bool {
-    std::env::var("WOW_CAPTURE_UI").as_deref() == Ok("1") || scenario_declares_ui()
-}
-
-#[cfg(test)]
-mod ui_opt_in_tests {
-    use super::*;
-    use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
-
-    /// A window scenario opts the UI in without `WOW_CAPTURE_UI=1`; a world scenario does not.
-    #[test]
-    fn a_ui_scenario_opts_the_ui_in_and_a_world_scenario_does_not() {
-        let _l = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ui = EnvGuard::unset("WOW_CAPTURE_UI");
-
-        let _c = EnvGuard::set("WOW_CAPTURE", "ui-questlog");
-        assert!(
-            ui_opted_in(),
-            "a `ui:` scenario is a UI capture by construction"
-        );
-
-        // A `Bare` fixture opens no window and still opts in.
-        let _c = EnvGuard::set("WOW_CAPTURE", "ui-unitframes");
-        assert!(ui_opted_in(), "…including the fixtureless `Bare` ones");
-
-        // A world scenario's baseline tests the world render and stays UI-free.
-        let world = SCENARIOS
-            .iter()
-            .chain(ON_DEMAND.iter())
-            .find(|s| s.ui.is_none())
-            .expect("the tables have world scenarios");
-        let _c = EnvGuard::set("WOW_CAPTURE", world.name);
-        assert!(
-            !ui_opted_in(),
-            "world scenario {} must stay pristine",
-            world.name
-        );
-
-        // The env var opts a world scene in.
-        let _on = EnvGuard::set("WOW_CAPTURE_UI", "1");
-        assert!(ui_opted_in(), "the env var still opts a world scene in");
-    }
-
-    /// A `ui-*` name without a fixture would be a world capture wearing a UI name.
-    #[test]
-    fn every_ui_named_scenario_declares_a_fixture() {
-        for s in SCENARIOS
-            .iter()
-            .chain(ON_DEMAND.iter())
-            .filter(|s| s.name.starts_with("ui-"))
-        {
-            assert!(
-                s.ui.is_some(),
-                "scenario {} is named ui-* but declares no `ui:` fixture — it would be treated as \
-                 a world capture and photographed with no player UI. If it opens no window, that \
-                 is what `UiFixture::Bare` is for.",
-                s.name
-            );
-        }
-    }
-}

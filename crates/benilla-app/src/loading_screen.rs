@@ -218,8 +218,6 @@ pub(crate) struct LoadingScreen {
     art_cache: HashMap<String, Handle<Image>>,
     /// Which tip the next raise carries, taken by [`crate::game_tip::drive_game_tip`].
     pub(crate) tip_edge: Option<TipEdge>,
-    /// Capture only: the clear is skipped while set ([`Self::hold_for_capture`]).
-    held: bool,
 
     /// `Time::elapsed_secs` at the last raise and at the last wait log line.
     active_since: f32,
@@ -254,17 +252,6 @@ impl LoadingScreen {
     /// Take the pending raise's tip edge; read once, by [`crate::game_tip::drive_game_tip`].
     pub(crate) fn take_tip_edge(&mut self) -> Option<TipEdge> {
         self.tip_edge.take()
-    }
-
-    /// The capture instrument (`WOW_CAPTURE=loading-tip`): raise as the glue→world entry does,
-    /// with art, bar and a `Pick` tip, and never clear. `map` latches the art as a raise's does.
-    pub(crate) fn hold_for_capture(&mut self, map: Option<u32>) {
-        self.active = true;
-        self.blackout = false;
-        self.awaiting_snap = false;
-        self.map = map;
-        self.held = true;
-        self.tip_edge = Some(TipEdge::Pick);
     }
 
     /// Raise the screen for a fresh load, its art latched to `map` for its life (a caller with no
@@ -1079,7 +1066,7 @@ fn drive_loading_screen(
     }
 
     // --- Clear, sustained a few frames. ---
-    if screen.active && !screen.held {
+    if screen.active {
         if progress.is_ready()
             && progress.presentable()
             && !screen.awaiting_snap

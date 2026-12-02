@@ -77,6 +77,14 @@ pub struct SplineArc {
     pub effect_start_ms: u32,
 }
 
+/// A spline's anim tier change (`SPLINEFLAG_ANIMATION` `0x200000`): the unit takes `tier` once the
+/// path passes `effect_start_ms`, at once when it is 0 (`0x6e9780`, `0x6e9c30`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplineAnimation {
+    pub tier: u8,
+    pub effect_start_ms: u32,
+}
+
 /// What a `SPLINEFLAG_CYCLIC` (`0x80000`) path carries past its waypoints.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplineCycle {
@@ -245,6 +253,8 @@ pub enum ServerPacket {
         arc: Option<SplineArc>,
         /// `SPLINEFLAG_ORIENTATION_FIXED` (`0x4000`): the unit keeps its facing along the path.
         facing_fixed: bool,
+        /// `SPLINEFLAG_ANIMATION`: the anim tier the unit takes along the path.
+        animation: Option<SplineAnimation>,
         /// `SPLINEFLAG_CYCLIC`: the path loops.
         cycle: Option<SplineCycle>,
     },

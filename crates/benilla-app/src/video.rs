@@ -32,7 +32,6 @@ pub(crate) fn novsync_env() -> bool {
 pub(crate) fn windowed_env() -> bool {
     std::env::var_os("WOW_WIN").is_some()
         || std::env::var_os("WOW_CAPTURE").is_some()
-        || std::env::var_os("WOW_CAPTURE_UI").is_some()
         || benilla_world::bgwin::background_run()
 }
 
@@ -849,8 +848,7 @@ fn check_window_pinned(
     } else {
         "logical"
     };
-    let capturing =
-        std::env::var_os("WOW_CAPTURE").is_some() || std::env::var_os("WOW_CAPTURE_UI").is_some();
+    let capturing = std::env::var_os("WOW_CAPTURE").is_some();
     if !capturing {
         warn!(
             "window: asked for {}x{} {unit}, got {}x{} — the window manager clamped it to the \

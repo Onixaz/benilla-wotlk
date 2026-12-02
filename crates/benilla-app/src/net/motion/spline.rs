@@ -84,6 +84,15 @@ impl From<SplineCycle> for Cycle {
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct SplineStopped(pub(crate) u32);
 
+/// A unit whose last path flew and ended: it rests at that path's end Z. 12340 never grounds a
+/// unit it does not drive when its path stops (`0x6eae70` returns before the fall test for any
+/// mover but the active one), so a flyer set down above the floor stays there. Deviation: benilla
+/// grounds other idle units (the 1.12 rule in [`ground_clamp_creatures`]); only a flown path's
+/// end is kept. The next path clears it.
+#[derive(Component, Debug, Clone, Copy, Default)]
+#[component(storage = "SparseSet")]
+pub(crate) struct FlightRest;
+
 impl Spline {
     /// Average speed in yd/s (path length over duration); [`crate::creature_anim`] picks Walk or
     /// Run from it.
@@ -486,6 +495,7 @@ pub(in crate::net) fn sample_splines(
         Option<&super::super::Guid>,
         // A deck path's destination; `transport::compose_riders` carries it to the world later.
         Option<&mut crate::transport::TransportRider>,
+        Has<FlightRest>,
     )>,
     mut trace_next: Local<f32>,
     time: Res<Time>,
@@ -497,7 +507,11 @@ pub(in crate::net) fn sample_splines(
     if tick {
         *trace_next = time.elapsed_secs() + SPL_TRACE_SECS;
     }
-    for (entity, mut spline, mut t, swimming, guid, rider) in &mut q {
+    for (entity, mut spline, mut t, swimming, guid, rider, resting) in &mut q {
+        // A new path ends the rest; a flown one sets it again when it ends.
+        if resting {
+            commands.entity(entity).try_remove::<FlightRest>();
+        }
         // Written only on a wrap: `Mut` stays clean for a walker.
         if spline.cycle.is_some() && now.saturating_duration_since(spline.start) >= spline.lap() {
             spline.wrap(now);
@@ -577,6 +591,9 @@ pub(in crate::net) fn sample_splines(
             }
             // try_: a streamed unit can despawn in the same frame, before the commands apply.
             commands.entity(entity).try_remove::<Spline>();
+            if !spline.grounded {
+                commands.entity(entity).try_insert(FlightRest);
+            }
             if !matches!(spline.end_facing, MonsterMoveFacing::None) {
                 commands
                     .entity(entity)
@@ -687,6 +704,18 @@ pub(crate) fn grounded_y(
     y
 }
 
+/// The Y a hovering unit we do not drive rests at: `height` (its `UNIT_FIELD_HOVERHEIGHT`) above
+/// the floor, or above the surface for a water-walker, whether that is above or below the seat.
+/// The reference's hover step moves the body toward it by at most 3.5 yd/s each way, raising a
+/// body the server set on the floor (`0x762980`). Deviation: here it lands at once, as the cast
+/// gate needs one answer per question. A probe miss holds the seat.
+fn hover_y(seat_y: f32, floor: Option<f32>, water_floor: Option<f32>, height: f32) -> f32 {
+    match (floor, water_floor) {
+        (None, None) => seat_y,
+        (f, w) => f.into_iter().chain(w).fold(f32::NEG_INFINITY, f32::max) + height,
+    }
+}
+
 /// Units per parallel batch in [`ground_clamp_creatures`]: a walker's swept step is ~20 µs, so
 /// a few per task keeps the dispatch cost small against the work.
 const CLAMP_BATCH: usize = 4;
@@ -790,6 +819,9 @@ pub(in crate::net) fn ground_clamp_creatures(
         Has<crate::net::RemoteMotion>,
         // A rig out of view: its Z is drawn nowhere, so it walks on the wire's.
         Has<benilla_world::rig_anim::AnimParked>,
+        // `UNIT_FIELD_HOVERHEIGHT`, a hovering unit's clearance.
+        Option<&ObjectStore>,
+        Has<FlightRest>,
     )>,
     mut stats: Local<Parallel<ClampStats>>,
     mut inserts: Local<Parallel<Vec<(Entity, GroundClamped)>>>,
@@ -876,6 +908,8 @@ type ClampRow<'a> = (
     bool,
     bool,
     bool,
+    Option<&'a ObjectStore>,
+    bool,
 );
 
 /// What [`clamp_gate`] decides for a row before any probe.
@@ -894,7 +928,8 @@ enum ClampGate {
 /// The cheap half of one unit's clamp: whether its Z is ours to derive, and whether the last
 /// answer still stands.
 fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
-    let (_, net, spline, t, clamped, swimming, modes, embodied, relayed, parked) = row;
+    let (_, net, spline, t, clamped, swimming, modes, embodied, relayed, parked, store, resting) =
+        row;
     if !ground_derived(
         net.kind,
         spline.is_some(),
@@ -911,7 +946,9 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
     // A kept word with FLYING or SWIMMING holds its Z: the fall test skips it (`0x6eaba0`).
     use crate::creature_anim::move_flags::{FLYING, SWIMMING};
     let afloat = modes.is_some_and(|m| m.0 & (SWIMMING | FLYING) != 0);
+    // A flown path's end holds its Z until the next path ([`FlightRest`]).
     if spline.is_some_and(|s| !s.grounded || s.deck.is_some() || s.airborne(now).is_some())
+        || (spline.is_none() && *resting)
         || *swimming
         || afloat
     {
@@ -927,7 +964,10 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
         let same_question = if legacy {
             c.y_written == t.translation.y
         } else {
-            c.y_written == t.translation.y && c.epoch == epoch && c.modes == granted
+            c.y_written == t.translation.y
+                && c.epoch == epoch
+                && c.modes == granted
+                && c.hover_height == hover_height(*store)
         };
         if (c.hit || !legacy) && c.xz == xz && same_question {
             return ClampGate::Hold;
@@ -951,8 +991,9 @@ fn clamp_unit(
     row: &mut ClampRow,
     s: &mut ClampStats,
 ) -> Option<(Entity, GroundClamped)> {
-    let (entity, net, spline, t, clamped, _, modes, _, _, _) = row;
+    let (entity, net, spline, t, clamped, _, modes, _, _, _, store, _) = row;
     let (entity, net, spline, modes) = (*entity, *net, *spline, *modes);
+    let height = hover_height(*store);
     let cost = clamp_cost_enabled();
     let xz = [t.translation.x, t.translation.z];
     // The granted modes change the ray's answer, so they join the cache gate.
@@ -974,8 +1015,7 @@ fn clamp_unit(
         }
     }
     // Only for a unit not swimming: the reference takes this arm with the swim bit clear.
-    // Deviation: its rate-limited hover climb (7 yd/s) is not reproduced, because the cache gate
-    // needs a pure function; it converges to this answer.
+    // A hoverer rests at its own height ([`hover_y`]).
     let water = granted
         .water_walking()
         .then(|| {
@@ -1011,11 +1051,7 @@ fn clamp_unit(
             Duration::from_secs(1),
             crate::player::mover::Support {
                 rise: crate::player::CREATURE_STEP_UP_HEIGHT,
-                offset: if hover {
-                    crate::player::HOVER_HEIGHT
-                } else {
-                    0.0
-                },
+                offset: if hover { height } else { 0.0 },
                 water,
                 // Per-frame state the memo does not keep; the path's next sample corrects a
                 // miss on a steep face.
@@ -1060,11 +1096,25 @@ fn clamp_unit(
         (y, g.ground.is_some())
     } else {
         let origin = Vec3::new(t.translation.x, seat_y + IDLE_UP_BAND, t.translation.z);
-        let reach = IDLE_UP_BAND + GROUND_CLAMP_DOWN;
+        // A hoverer probes down `2 * hover_height` (`0x75f520`); keep the prior hover's reach
+        // when hover clears so unsetting hover from a tall rest still reaches the floor.
+        let hover_reach = if hover {
+            height.max(0.0) * 2.0
+        } else {
+            clamped
+                .as_deref()
+                .filter(|c| c.modes.hovering())
+                .map_or(0.0, |c| c.hover_height.max(0.0) * 2.0)
+        };
+        let reach = IDLE_UP_BAND + GROUND_CLAMP_DOWN.max(hover_reach);
         // One-sided, as the player mover grounds: a face wound away is no floor.
         let hit = world.ray_body(origin, Dir3::NEG_Y, reach);
         let floor = hit.as_ref().map(|h| origin.y - h.distance);
-        let y = grounded_y(seat_y, floor, water, hover);
+        let y = if hover {
+            hover_y(seat_y, floor, water, height)
+        } else {
+            grounded_y(seat_y, floor, water, false)
+        };
         // The `clmp` trace for one display (`WOW_CLAMP_TRACE=<display id>`): per cast, the
         // seat, the ray origin, the hit and the Z written, in WoW coordinates.
         if benilla_assets::trace::enabled_for("clmp")
@@ -1108,6 +1158,7 @@ fn clamp_unit(
         hit: hit_ground,
         epoch,
         modes: granted,
+        hover_height: height,
         path,
     };
     match clamped.as_deref_mut() {
@@ -1115,6 +1166,16 @@ fn clamp_unit(
         None => return Some((entity, state)),
     }
     None
+}
+
+/// A unit's `UNIT_FIELD_HOVERHEIGHT`, 0.0 with no store or a non-finite field.
+fn hover_height(store: Option<&ObjectStore>) -> f32 {
+    let h = store.map_or(0.0, |s| s.0.unit_hover_height());
+    if h.is_finite() {
+        h
+    } else {
+        0.0
+    }
 }
 
 /// The one display the `clmp` trace follows (`WOW_CLAMP_TRACE=<display id>`); `None` writes
@@ -1201,6 +1262,9 @@ pub(crate) struct GroundClamped {
     epoch: u64,
     /// The granted modes the answer was computed under (HOVER and WATERWALKING change it).
     modes: crate::net::UnitMoveModes,
+    /// The hover height the answer was computed with; a field write moves a hoverer
+    /// (`0x71ca10`).
+    hover_height: f32,
     /// The walker's `(spline id, start)` this continues; a new path re-seats, as the reference
     /// re-bases on every inbound movement packet.
     path: Option<(u32, Instant)>,
@@ -1316,7 +1380,7 @@ mod under_floor {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::prelude::*;
 
-    use super::{ground_clamp_creatures, GroundClamped};
+    use super::{ground_clamp_creatures, FlightRest, GroundClamped};
     use crate::net::NetEntity;
     use benilla_world::collision::ColliderEpoch;
 
@@ -1485,41 +1549,102 @@ mod under_floor {
         assert_eq!(y_of(&app, npc), TERRAIN_Y, "the wake grounds it");
     }
 
-    /// A hovering unit rests a yard over its floor and never climbs: the reference ends at
-    /// `z_before_snap − max(L − 1.0, 0)`.
+    /// A unit set down by a flown path above its floor stays at the path's end (`0x6eae70`): the
+    /// Utgarde Keep proto-drake lands at z 193.5 over a path near 190.4, and native draws it
+    /// there. Without the rest it is grounded as before.
     #[test]
-    fn a_hovering_creature_floats_a_yard_and_never_climbs() {
+    fn a_flown_paths_end_is_not_grounded() {
+        let (mut app, npc) = half_arrived_world();
+        app.world_mut().entity_mut(npc).insert(FlightRest);
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), WIRE_Y, "the flown path's end Z holds");
+
+        app.world_mut().entity_mut(npc).remove::<FlightRest>();
+        clamp(&mut app);
+        assert_eq!(
+            y_of(&app, npc),
+            TERRAIN_Y,
+            "an idle unit is grounded as before"
+        );
+    }
+
+    /// A hovering unit rests its own `UNIT_FIELD_HOVERHEIGHT` over its floor, and climbs to it
+    /// off a seat on the floor too: 12340 moves a hoverer by its hover step toward that height,
+    /// not by the walk snap, which only lowers (`0x762980`).
+    #[test]
+    fn a_hovering_creature_rests_its_hover_height_over_the_floor() {
         let (mut app, npc) = half_arrived_world();
         clamp(&mut app);
         assert_eq!(y_of(&app, npc), TERRAIN_Y, "the plain snap, for reference");
 
-        // The grant alone must re-arm the cast.
-        app.world_mut()
-            .entity_mut(npc)
-            .insert(crate::net::UnitMoveModes(
-                crate::creature_anim::move_flags::HOVER,
-            ));
+        // The grant and the field alone must re-arm the cast. 3.0 is the Utgarde Keep
+        // proto-drake's (24083).
+        let height = 3.0_f32;
+        app.world_mut().entity_mut(npc).insert((
+            crate::net::UnitMoveModes(crate::creature_anim::move_flags::HOVER),
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                height.to_bits(),
+            )])),
+        ));
         clamp(&mut app);
         assert_eq!(
             y_of(&app, npc),
-            TERRAIN_Y + crate::player::HOVER_HEIGHT,
-            "a yard clear of the floor — and the grant alone re-armed the cast"
+            TERRAIN_Y + height,
+            "its own height clear of the floor — and the grant alone re-armed the cast"
         );
 
-        // Seated under a yard over its floor, it stays at its seat.
-        let near = TERRAIN_Y + 0.25;
+        // Seated on its floor, as the server leaves a unit it never hovered, it climbs.
         app.world_mut()
             .entity_mut(npc)
             .get_mut::<Transform>()
             .unwrap()
             .translation
-            .y = near;
+            .y = TERRAIN_Y;
         clamp(&mut app);
         assert_eq!(
             y_of(&app, npc),
-            near,
-            "inside the clearance the reference subtracts nothing — it must not climb"
+            TERRAIN_Y + height,
+            "it climbs off a seat on the floor"
         );
+    }
+
+    /// A hoverer taller than `GROUND_CLAMP_DOWN` (4 yd) probes down `2 * hover_height` (`0x75f520`),
+    /// so it keeps finding the floor on a height update and still drops to the floor when `HOVER`
+    /// is cleared.
+    #[test]
+    fn a_tall_hoverer_keeps_reaching_the_floor_and_drops_when_unset() {
+        let (mut app, npc) = half_arrived_world();
+        let set_height = |app: &mut App, h: f32| {
+            app.world_mut()
+                .entity_mut(npc)
+                .insert(crate::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&[(
+                        benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                        h.to_bits(),
+                    )]),
+                ));
+        };
+        app.world_mut()
+            .entity_mut(npc)
+            .insert(crate::net::UnitMoveModes(
+                crate::creature_anim::move_flags::HOVER,
+            ));
+        set_height(&mut app, 6.0);
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y + 6.0);
+
+        // From 6 yd above the floor (> 4 yd `GROUND_CLAMP_DOWN`), a new height still finds it.
+        set_height(&mut app, 7.0);
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y + 7.0);
+
+        // Clearing HOVER from 7 yd up still reaches the floor and grounds the unit.
+        app.world_mut()
+            .entity_mut(npc)
+            .insert(crate::net::UnitMoveModes(0));
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y);
     }
 
     /// A re-sent identical pose (same seat) is re-grounded, not held at the wire Z.
@@ -1610,6 +1735,38 @@ mod under_floor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hoverer rests at its own `UNIT_FIELD_HOVERHEIGHT` above the floor, raised off a seat
+    /// the server put on the floor (the Utgarde Keep proto-drake, height 3) as well as lowered
+    /// from a high one; a miss holds the seat (`0x762980`).
+    #[test]
+    fn a_hoverer_rests_at_its_own_height_above_the_floor() {
+        assert_eq!(
+            hover_y(100.0, Some(100.0), None, 3.0),
+            103.0,
+            "raised off the floor"
+        );
+        assert_eq!(
+            hover_y(110.0, Some(100.0), None, 3.0),
+            103.0,
+            "lowered from above"
+        );
+        assert_eq!(
+            hover_y(110.0, None, None, 3.0),
+            110.0,
+            "a miss holds the seat"
+        );
+        assert_eq!(
+            hover_y(100.0, Some(98.0), Some(99.0), 1.0),
+            100.0,
+            "over the surface"
+        );
+        assert_eq!(
+            hover_y(100.0, Some(100.0), None, 0.0),
+            100.0,
+            "an unset field"
+        );
+    }
 
     /// The swim stamp is set and cleared as units move, so it is a field the entity is born
     /// with: stamping and clearing leave the unit in the archetype it had.

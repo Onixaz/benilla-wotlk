@@ -40,10 +40,6 @@ const KEPT: &[(&str, &str)] = &[
         "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
     ),
     (
-        "benilla_app::ui_script::demo_unit_feed",
-        "a capture fixture, no client state: the server-less UI capture's stand-in units and their first events, run only under an opted-in UI capture, where no server sends the units 12340's handlers would raise from",
-    ),
-    (
         "benilla_app::ui_tabard::sync_tabard_booth",
         "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
     ),

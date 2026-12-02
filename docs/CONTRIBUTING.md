@@ -151,9 +151,9 @@ out of scope is closed with the reason.
     `WOW_GOD=off` leaves it off.
   - A trace is `WOW_MOVE_TRACE=<file>`, filtered with `WOW_MOVE_TRACE_TAGS` (`"move,snd,in"`) and
     ended by `WOW_PROBE_EXIT_AT=<seconds>`; grep it for the `rly` and `snd` lines.
-  - A capture runs through `scripts/visual.sh`, whose recipe is the header of
-    `crates/benilla-app/src/capture/mod.rs`. Pixel questions go through `benilla-visual crop`,
-    `series` and `hotspot`.
+  - A capture (`WOW_CAPTURE=<scenario>`, one world viewpoint to one PNG) has its recipe in the
+    header of `crates/benilla-app/src/capture/mod.rs`. Pixel questions go through
+    `benilla-visual crop`, `series` and `hotspot`.
 - **The loop.** There are two builds. `cargo dev` builds and runs `dev`, the dev build, and a
   probe, every test and both scripts below build the same, so nothing compiles twice. Its debug
   assertions make it no place to read frame time. `release` is the shipped and measured profile,

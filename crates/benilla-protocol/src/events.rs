@@ -335,6 +335,8 @@ pub enum SessionEvent {
         arc: Option<SplineArc>,
         /// `SPLINEFLAG_ORIENTATION_FIXED`: the unit keeps its facing along the path.
         facing_fixed: bool,
+        /// `SPLINEFLAG_ANIMATION`: the anim tier the unit takes along the path.
+        animation: Option<crate::messages::SplineAnimation>,
         /// `SPLINEFLAG_CYCLIC`: the path loops.
         cycle: Option<crate::messages::SplineCycle>,
     },

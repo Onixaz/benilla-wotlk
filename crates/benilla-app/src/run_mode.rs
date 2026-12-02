@@ -19,18 +19,6 @@ pub(crate) fn scenario_active() -> bool {
     std::env::var("WOW_CAPTURE").is_ok()
 }
 
-/// Is the player UI opted into this capture? Forwards [`crate::capture::ui_opted_in`] for readers
-/// outside the harness; `false` in a player build, which has no capture to opt into.
-#[cfg(feature = "dev")]
-pub(crate) fn capture_ui_opted_in() -> bool {
-    crate::capture::ui_opted_in()
-}
-
-#[cfg(not(feature = "dev"))]
-pub(crate) fn capture_ui_opted_in() -> bool {
-    false
-}
-
 /// Do the credentials come from the environment (`$WOW_USER` and `$WOW_PASS`, both, or
 /// `$WOW_PROBE_AS` naming a `.probe-identity` entry, [`fast_path`])? That means "log in without
 /// typing" and nothing about who is present; [`unattended`] answers that. One credential alone is
