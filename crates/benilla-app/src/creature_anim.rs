@@ -342,6 +342,8 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
     /// `stopAutoAttackOnTargetChange`; a harness without it reads the default, off.
     pub(crate) stop_on_change: Option<Res<'w, crate::target::StopAttackOnTargetChange>>,
+    /// The setter's rest held for its tail; a harness without it runs the rest at the commit.
+    pub(crate) setter_rest: Option<ResMut<'w, crate::target::SetterRestHold>>,
 }
 
 impl AttackSeam<'_, '_> {
@@ -384,6 +386,36 @@ impl AttackSeam<'_, '_> {
             &self.net,
             sink,
         );
+    }
+
+    /// The setter's rest after its `PLAYER_TARGET_CHANGED` (`0x524f59`-`0x524f98`): held for the
+    /// tail while a step holds it ([`crate::target::hold_setter_rest`]), else run now.
+    pub(crate) fn setter_rest(
+        &mut self,
+        rest: crate::target::SetterRest,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) {
+        if let Some(hold) = self.setter_rest.as_deref_mut().filter(|h| h.held) {
+            hold.rest = Some(rest);
+            return;
+        }
+        self.run_setter_rest(rest, sink);
+    }
+
+    /// Run the setter's rest: the auto-repeat cancel (`0x524f76`) or the swing at the new target
+    /// (`0x524f98`).
+    pub(crate) fn run_setter_rest(
+        &mut self,
+        rest: crate::target::SetterRest,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) {
+        match rest {
+            crate::target::SetterRest::CancelAutoRepeat => self.cancel_auto_repeat(sink),
+            // The swing goes out despite the lock, and cancels auto-repeat.
+            crate::target::SetterRest::Swing { guid, engaged } => {
+                self.start(guid, engaged, true, sink)
+            }
+        }
     }
 
     /// StopAttack.

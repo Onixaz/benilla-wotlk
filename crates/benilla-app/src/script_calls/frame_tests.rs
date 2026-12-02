@@ -2080,48 +2080,103 @@ fn a_casts_form_drop_listener_runs_before_the_send() {
     assert_eq!(wire, ["select", "cancel", "cast"]);
 }
 
+/// Shoot, a wand's auto-repeat spell.
+const SHOOT: u32 = 5019;
+
+/// Shoot on the first action slot and repeating, beside Nova.
+fn shoot_repeating(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+    spells.catalog = SpellCatalog::from_displays(HashMap::from([
+        (
+            NOVA,
+            SpellDisplay {
+                name: "Nova".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            SHOOT,
+            SpellDisplay {
+                name: "Shoot".into(),
+                attributes_ex2: 0x20,
+                attributes_ex3: 0x0040_0000,
+                ..Default::default()
+            },
+        ),
+    ]));
+    world
+        .resource_mut::<crate::ui_action::ActionSlots>()
+        .buttons
+        .insert(
+            0,
+            ActionButton {
+                slot: 0,
+                action: SHOOT,
+                kind: ACTION_KIND_SPELL,
+            },
+        );
+    world
+        .resource_mut::<crate::ui_action::PlayerActions>()
+        .spells = [SHOOT, NOVA].into();
+    world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+}
+
+/// With `stopAutoAttackOnTargetChange` on, `TargetUnit`'s setter cancels auto-repeat after its
+/// `PLAYER_TARGET_CHANGED` (`0x524f54`, then `0x524f76`): a listener reads the repeat still on and
+/// its packet goes out ahead of the cancel's, whose `STOP_AUTOREPEAT_SPELL` fires before the call
+/// returns.
+#[test]
+fn target_unit_cancels_the_repeat_after_its_target_changed_listeners() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    shoot_repeating(&mut rig);
+    rig.app
+        .world_mut()
+        .insert_resource(crate::target::StopAttackOnTargetChange(true));
+    rig.lua(TICK_DO);
+    rig.lua(
+        r#"SEEN = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("PLAYER_TARGET_CHANGED")
+        f:RegisterEvent("STOP_AUTOREPEAT_SPELL")
+        f:SetScript("OnEvent", function(_, e)
+            SEEN[#SEEN + 1] = e .. " repeat=" .. (IsAutoRepeatAction(1) and 1 or 0)
+            if e == "PLAYER_TARGET_CHANGED" then SendAddonMessage("p", "x", "WHISPER", "Bob") end
+        end)
+        TICK_DO = function()
+            TargetUnit("party1")
+            SEEN[#SEEN + 1] = "returned"
+            TICK_DO = nil
+        end"#,
+    );
+    rig.sent();
+    rig.frame();
+    let seen: String = rig
+        .vm()
+        .eval("return table.concat(SEEN, ' ')")
+        .expect("the chunk ran");
+    assert_eq!(
+        seen,
+        "PLAYER_TARGET_CHANGED repeat=1 STOP_AUTOREPEAT_SPELL repeat=0 returned"
+    );
+    let wire: Vec<&str> = rig
+        .sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::SetSelection { guid: NEW } => Some("select"),
+            ClientCommand::AddonMessage { .. } => Some("addon"),
+            ClientCommand::CancelAutoRepeat => Some("cancel"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wire, ["select", "addon", "cancel"]);
+}
+
 /// The not-ready refusal over a wand repeat cancels it (`0x8082cc`, `0x8082d3`) before its line (`0x808200`): a `UI_ERROR_MESSAGE` listener reads the repeat over, ahead of the code after the call.
 #[test]
 fn a_ui_error_listener_mid_press_reads_the_state_at_its_step() {
-    const SHOOT: u32 = 5019;
     let mut rig = rig_or_skip!(&[Step::Tick]);
-    {
-        let world = rig.app.world_mut();
-        let mut spells = world.resource_mut::<crate::ui_action::Spells>();
-        spells.catalog = SpellCatalog::from_displays(HashMap::from([
-            (
-                NOVA,
-                SpellDisplay {
-                    name: "Nova".into(),
-                    ..Default::default()
-                },
-            ),
-            (
-                SHOOT,
-                SpellDisplay {
-                    name: "Shoot".into(),
-                    attributes_ex2: 0x20,
-                    attributes_ex3: 0x0040_0000,
-                    ..Default::default()
-                },
-            ),
-        ]));
-        world
-            .resource_mut::<crate::ui_action::ActionSlots>()
-            .buttons
-            .insert(
-                0,
-                ActionButton {
-                    slot: 0,
-                    action: SHOOT,
-                    kind: ACTION_KIND_SPELL,
-                },
-            );
-        world
-            .resource_mut::<crate::ui_action::PlayerActions>()
-            .spells = [SHOOT, NOVA].into();
-        world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
-    }
+    shoot_repeating(&mut rig);
     rig.lua(TICK_DO);
     rig.lua(
         r#"SEEN = {} ERR_SPELL_COOLDOWN = "Spell is not ready yet."

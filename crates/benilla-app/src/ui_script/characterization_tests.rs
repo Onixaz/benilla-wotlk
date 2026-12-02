@@ -15043,6 +15043,71 @@ fn a_round_on_us_signals_its_select_before_its_log_and_the_next_rounds_follow_en
     assert_eq!(lua(&mut rig, ""), Vec::<String>::new());
 }
 
+/// With `stopAutoAttackOnTargetChange` on, the round's select cancels auto-repeat after the
+/// setter's `PLAYER_TARGET_CHANGED` (`0x524f54`, then `0x524f76`): a listener reads the repeat still
+/// on and its packet goes out ahead of the cancel's, all inside the handler.
+#[test]
+fn a_round_on_us_cancels_the_repeat_after_its_select_signals() {
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
+    const SHOOT: u32 = 5019;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::ui_action::Spells>().catalog =
+            SpellCatalog::from_displays(std::collections::HashMap::from([(
+                SHOOT,
+                SpellDisplay {
+                    name: "Shoot".into(),
+                    attributes_ex2: 0x20,
+                    attributes_ex3: 0x0040_0000,
+                    ..Default::default()
+                },
+            )]));
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                ActionButton {
+                    slot: 0,
+                    action: SHOOT,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        world
+            .resource_mut::<crate::ui_action::PlayerActions>()
+            .spells = [SHOOT].into();
+        world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+        world.insert_resource(crate::target::StopAttackOnTargetChange(true));
+    }
+    lua(
+        &mut rig,
+        "local f = CreateFrame('Frame')          f:RegisterEvent('PLAYER_TARGET_CHANGED') f:RegisterEvent('STOP_AUTOREPEAT_SPELL')          f:SetScript('OnEvent', function(_, e)            STABLE_LOG = STABLE_LOG or {}            STABLE_LOG[#STABLE_LOG + 1] = e .. ' ' .. tostring(IsAutoRepeatAction(1))            if e == 'PLAYER_TARGET_CHANGED' then SendAddonMessage('p', 'x', 'WHISPER', 'Bob') end end)",
+    );
+    rx.try_iter().count();
+    // The handler alone, no frame run.
+    crate::net::handlers::dispatch(rig.app.world_mut(), vec![swing_by(MOB, ME, 5)]);
+    assert_eq!(
+        lua(&mut rig, ""),
+        vec!["PLAYER_TARGET_CHANGED 1", "STOP_AUTOREPEAT_SPELL nil"]
+    );
+    let wire: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::SetSelection { guid: MOB } => Some("select"),
+            crate::net::ClientCommand::AddonMessage { .. } => Some("addon"),
+            crate::net::ClientCommand::CancelAutoRepeat => Some("cancel"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wire, ["select", "addon", "cancel"]);
+}
+
 /// `SMSG_PVP_CREDIT` (`0x50b6d0`): a held victim's line, then its `HONOR_GAINED` text
 /// (`0x50b824`, then `0x50b82c` -> `0x74d4f0`); a victim not held shows neither (`0x50b709`).
 #[test]

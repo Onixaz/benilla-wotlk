@@ -81,6 +81,8 @@ pub(crate) use relations::{
 // The attack validator's target half, run in the call that asks, for the player's Attack and the
 // pet bar's; the melee probe's press with nothing selected.
 pub(crate) use scan::{select_round_attacker, AttackNearestRequest, AttackPick};
+// The setter's rest after its tail, held by the steps that run the tail in the call.
+pub(crate) use scan::{hold_setter_rest, run_setter_rest, SetterRest, SetterRestHold};
 // The chat layer's by-name asks (`/target`, `/assist`).
 pub(crate) use by_name::{
     arm_follow, emote_name_match, AssistRequest, FollowArm, Match as NameMatch, PlayerLookup,
@@ -374,6 +376,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<ClickConfig>()
             .init_resource::<AssistAttack>()
             .init_resource::<StopAttackOnTargetChange>()
+            .init_resource::<SetterRestHold>()
             .init_resource::<Hovered>()
             .init_resource::<HoveredObject>()
             .init_resource::<PickOcclusion>()

@@ -233,8 +233,7 @@ fn on_attacker_state(
         if on_us {
             ui.world(move |world| crate::target::select_round_attacker(world, attacker));
         }
-        // Our own round ends the auto-move, the step after the select: the gate (`0x75699a`), then
-        // the clear (`0x7569b6`); an ended follow fires `AUTOFOLLOW_END` next.
+        // Our own round ends the auto-move after the select (`0x75699a`, `0x7569b6`), `AUTOFOLLOW_END` next.
         ui.world(move |world| {
             crate::net::handlers::step(world, end_auto_move_step, attacker);
         });
