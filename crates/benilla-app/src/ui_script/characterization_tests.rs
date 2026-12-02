@@ -14833,6 +14833,134 @@ fn combat_feedback_and_its_text_fire_inside_their_handlers_in_wire_order() {
     );
 }
 
+/// A held creature for the combat pins.
+const MOB: u64 = 0xF130_0000_0C35_0031;
+
+/// The held attacker's clip crossing its `$CAH` impact key, as the anim scanner reports it.
+fn impact_key(rig: &mut Rig, attacker: u64) -> Vec<Seen> {
+    let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&attacker];
+    rig.take();
+    rig.app
+        .world_mut()
+        .write_message(crate::creature_anim::AnimSoundEvent {
+            entity,
+            ident: *b"$CAH",
+            data: 0,
+            anim_id: 0,
+            pos: None,
+        });
+    rig.run(2);
+    rig.take()
+}
+
+/// A held attacker's round waits for its clip's key (`0x756800` caches it at `attacker+0xd70`):
+/// its centre text fires inside the handler with the log (`0x7569c2` -> `0x7512b0`), and its
+/// `UNIT_COMBAT` at the key (`0x756240` -> `0x755e40` -> `0x755a60` -> `0x5133b0`), after the
+/// packets around it. A second round before the key flushes the first in the handler
+/// (`0x756904` -> `0x756180` -> `0x755a60`), its `UNIT_COMBAT` ahead of the new round's text.
+/// Both packet orders: the control packet after the rounds, and between them.
+#[test]
+fn a_held_attackers_round_signals_at_its_key_and_a_superseded_one_in_the_handler() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    lua(&mut rig, "CombatTextSetActiveUnit('player')");
+    let events = &[
+        "UNIT_COMBAT",
+        "COMBAT_TEXT_UPDATE",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    let seen = rig.packets(
+        vec![swing_by(MOB, ME, 5), swing_by(MOB, ME, 6), control(false)],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "COMBAT_TEXT_UPDATE DAMAGE 5",
+            "UNIT_COMBAT player WOUND  5 1",
+            "COMBAT_TEXT_UPDATE DAMAGE 6",
+            "PLAYER_CONTROL_LOST",
+        ]
+    );
+    assert_eq!(
+        pin(&impact_key(&mut rig, MOB), events, &[]),
+        vec!["UNIT_COMBAT player WOUND  6 1"]
+    );
+    let seen = rig.packets(
+        vec![swing_by(MOB, ME, 7), control(true), swing_by(MOB, ME, 8)],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "COMBAT_TEXT_UPDATE DAMAGE 7",
+            "PLAYER_CONTROL_GAINED",
+            "UNIT_COMBAT player WOUND  7 1",
+            "COMBAT_TEXT_UPDATE DAMAGE 8",
+        ]
+    );
+    assert_eq!(
+        pin(&impact_key(&mut rig, MOB), events, &[]),
+        vec!["UNIT_COMBAT player WOUND  8 1"]
+    );
+    // The key consumed the record: a second key signals nothing.
+    assert_eq!(
+        pin(&impact_key(&mut rig, MOB), events, &[]),
+        Vec::<String>::new()
+    );
+}
+
+/// `SMSG_PVP_CREDIT` (`0x50b6d0`): a held victim's line, then its `HONOR_GAINED` text
+/// (`0x50b824`, then `0x50b82c` -> `0x74d4f0`); a victim not held shows neither (`0x50b709`).
+#[test]
+fn a_pvp_credit_sends_its_combat_text_only_behind_its_line() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    let credit = |victim_guid: u64, honor: i32| {
+        SessionEvent::PvpCredit(benilla_protocol::messages::PvpCredit {
+            honor,
+            victim_guid,
+            victim_rank: -1,
+        })
+    };
+    let events = &[
+        "CHAT_MSG_COMBAT_HONOR_GAIN",
+        "COMBAT_TEXT_UPDATE",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    let seen = rig.packets(
+        vec![
+            credit(MOB, 12),
+            control(false),
+            credit(0x0700_0000_0000_0099, 30),
+            control(true),
+        ],
+        2,
+    );
+    // The chat event's text, its empty trailing arguments aside.
+    let pinned: Vec<String> = pin(&seen, events, &[])
+        .into_iter()
+        .map(|l| l.split("  ").next().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        pinned,
+        vec![
+            "CHAT_MSG_COMBAT_HONOR_GAIN Unknown dies, honorable kill (12 Honor Points)",
+            "COMBAT_TEXT_UPDATE HONOR_GAINED 12",
+            "PLAYER_CONTROL_LOST",
+            "PLAYER_CONTROL_GAINED",
+        ]
+    );
+}
+
 /// A creature on the line, held, level 80.
 fn mob_create(guid: u64) -> SessionEvent {
     SessionEvent::ObjectCreate {
@@ -14876,7 +15004,6 @@ fn threat_on_us(mob: u64, threat: u32) -> SessionEvent {
 /// and the list's highest (`0x734b00` -> `0x7345c0`), read at once.
 #[test]
 fn the_threat_verbs_read_the_list_live_and_its_signals_fire_after_the_packets() {
-    const MOB: u64 = 0xF130_0000_0C35_0031;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };

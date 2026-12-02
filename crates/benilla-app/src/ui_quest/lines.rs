@@ -332,10 +332,13 @@ mod tests {
                 COMBATLOG_HONORAWARD = "You have been awarded %d honor points."
                 Seen = {}
                 local f = CreateFrame("Frame")
-                for _, e in ipairs({ "CHAT_MSG_SYSTEM", "CHAT_MSG_MONEY", "CHAT_MSG_COMBAT_HONOR_GAIN", "QUEST_FINISHED" }) do
+                for _, e in ipairs({ "CHAT_MSG_SYSTEM", "CHAT_MSG_MONEY", "CHAT_MSG_COMBAT_HONOR_GAIN", "COMBAT_TEXT_UPDATE", "QUEST_FINISHED" }) do
                     f:RegisterEvent(e)
                 end
-                f:SetScript("OnEvent", function(_, e, a1) Seen[#Seen + 1] = { e, a1 or "" } end)
+                f:SetScript("OnEvent", function(_, e, a1, a2)
+                    if e == "COMBAT_TEXT_UPDATE" then a1 = a1 .. " " .. tostring(a2) end
+                    Seen[#Seen + 1] = { e, a1 or "" }
+                end)
                 "#,
             )
             .unwrap();
@@ -497,9 +500,68 @@ mod tests {
                 "CHAT_MSG_SYSTEM:Kobold Camp Cleanup completed.",
                 "CHAT_MSG_SYSTEM:Experience gained: 450.",
                 "CHAT_MSG_COMBAT_HONOR_GAIN:You have been awarded 15 honor points.",
+                "COMBAT_TEXT_UPDATE:HONOR_GAINED 15",
                 "CHAT_MSG_MONEY:You have gained 1 talent points.",
                 "QUEST_FINISHED:",
             ]
+        );
+    }
+
+    /// The honor's `HONOR_GAINED` text follows its line and is sent even when the line shows
+    /// nothing (`0x6d0f55`, unlike `SMSG_PVP_CREDIT`'s `0x50b6d0`); the arena award's
+    /// `ARENA_POINTS_GAINED` follows its unnamed line (`0x6d1005`), all before the window closes.
+    #[test]
+    fn a_turn_ins_honor_and_arena_texts_fire_in_turn_line_or_no_line() {
+        let (mut app, _rx) = app();
+        {
+            let world = app.world_mut();
+            world
+                .non_send_resource::<UiScript>()
+                .run(r#"COMBATLOG_ARENAPOINTSAWARD = "You have been awarded %d arena points.""#)
+                .unwrap();
+            world
+                .resource_mut::<QuestLog>()
+                .insert_template(template(7, "Kobold Camp Cleanup", 0));
+            world.resource_mut::<QuestLog>().insert_template(template(
+                8,
+                "Kobold Camp Revisited",
+                0,
+            ));
+            let complete = |quest_id| QuestComplete {
+                quest_id,
+                honor: 150,
+                talents: 1,
+                arena_points: 25,
+                ..Default::default()
+            };
+            turn_in(world, complete(7));
+            // No honor line: the text is sent all the same.
+            world
+                .non_send_resource::<UiScript>()
+                .run(r#"COMBATLOG_HONORAWARD = """#)
+                .unwrap();
+            turn_in(world, complete(8));
+        }
+        assert_eq!(
+            seen(&app),
+            [
+                "CHAT_MSG_SYSTEM:Kobold Camp Cleanup completed.",
+                "CHAT_MSG_COMBAT_HONOR_GAIN:You have been awarded 15 honor points.",
+                "COMBAT_TEXT_UPDATE:HONOR_GAINED 15",
+                "CHAT_MSG_MONEY:You have gained 1 talent points.",
+                "COMBAT_TEXT_UPDATE:ARENA_POINTS_GAINED 25",
+                "CHAT_MSG_SYSTEM:Kobold Camp Revisited completed.",
+                "COMBAT_TEXT_UPDATE:HONOR_GAINED 15",
+                "CHAT_MSG_MONEY:You have gained 1 talent points.",
+                "COMBAT_TEXT_UPDATE:ARENA_POINTS_GAINED 25",
+            ]
+        );
+        assert_eq!(
+            app.world()
+                .resource::<crate::ui_chat::ChatWindows>()
+                .line_id,
+            7,
+            "each arena award takes its line id ahead of its text"
         );
     }
 
