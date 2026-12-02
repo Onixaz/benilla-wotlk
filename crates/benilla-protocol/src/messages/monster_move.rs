@@ -5,7 +5,7 @@
 
 use std::io;
 
-use crate::messages::{MonsterMoveFacing, ServerPacket, SplineArc, SplineCycle};
+use crate::messages::{MonsterMoveFacing, ServerPacket, SplineAnimation, SplineArc, SplineCycle};
 use crate::wire::{
     capacity_hint, packed_to_vector3d, read_f32_le, read_i32_le, read_packed_guid, read_u32_le,
     read_u64_le, read_u8, Vector3d,
@@ -101,14 +101,19 @@ pub(super) fn read_monster_move_wotlk(
             run_mode: true,
             arc: None,
             facing_fixed: false,
+            animation: None,
             cycle: None,
         });
     }
     let spline_flags = read_u32_le(r)?;
-    if spline_flags & wotlk_spline::ANIMATION != 0 {
-        let _animation_id = read_u8(r)?;
-        let _effect_start_time = read_u32_le(r)?;
-    }
+    let animation = if spline_flags & wotlk_spline::ANIMATION != 0 {
+        Some(SplineAnimation {
+            tier: read_u8(r)?,
+            effect_start_ms: read_u32_le(r)?,
+        })
+    } else {
+        None
+    };
     let duration_ms = read_u32_le(r)?;
     let arc = if spline_flags & wotlk_spline::PARABOLIC != 0 {
         Some(SplineArc {
@@ -163,6 +168,7 @@ pub(super) fn read_monster_move_wotlk(
         run_mode: spline_flags & wotlk_spline::WALKMODE == 0,
         arc,
         facing_fixed: spline_flags & wotlk_spline::ORIENTATION_FIXED != 0,
+        animation,
         cycle,
     })
 }
@@ -296,6 +302,7 @@ mod tests {
             run_mode,
             arc,
             facing_fixed,
+            animation,
             ..
         } = parse_wotlk(opcode::SMSG_MONSTER_MOVE_TRANSPORT, &b)
         else {
@@ -311,6 +318,13 @@ mod tests {
             Some(SplineArc {
                 vertical_acceleration: 19.29,
                 effect_start_ms: 0
+            })
+        );
+        assert_eq!(
+            animation,
+            Some(SplineAnimation {
+                tier: 3,
+                effect_start_ms: 100
             })
         );
     }

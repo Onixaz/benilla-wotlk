@@ -1033,6 +1033,7 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         run_mode,
         arc,
         facing_fixed,
+        animation,
         cycle,
     } = ev
     {
@@ -1040,6 +1041,21 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         // A rooted unit takes no path and keeps its relay state.
         if let Some(&e) = sc.index.0.get(&guid).filter(|_| !rooted) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
+        }
+        // Every move drops an owed tier change (`0x73c8e0` clears the in-transition flag); a path
+        // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`).
+        if let Some(&e) = sc.index.0.get(&guid) {
+            let mut ec = sc.commands.entity(e);
+            ec.remove::<crate::creature_anim::PendingSplineTier>();
+            // Parabolic (`0x800`) takes precedence over animation (`0x200000`) in `0x73c8e0`.
+            let starts = !rooted && !stop && duration_ms != 0 && path.len() >= 2 && arc.is_none();
+            if let Some(a) = animation.filter(|_| starts) {
+                ec.insert(crate::creature_anim::PendingSplineTier::new(
+                    a.tier,
+                    a.effect_start_ms,
+                    duration_ms,
+                ));
+            }
         }
         monster_move(
             guid,

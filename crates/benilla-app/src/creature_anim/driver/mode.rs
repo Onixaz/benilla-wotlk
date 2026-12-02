@@ -472,7 +472,7 @@ pub(super) fn run(
                         };
                         drv.gait_rate = playback_rate(c, mv.speed, model_scale);
                         let rate = drv.gait_rate;
-                        armed = play_clip(&mut drv.base_lock, tr, player, c, repeat, rate);
+                        armed = play_clip(&mut drv.base_lock, tr, player, c, repeat, rate, catalog);
                         if armed {
                             apply_direction(player, c, dir, rate);
                             drv.gait = Some(target);
