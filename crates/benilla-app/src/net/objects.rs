@@ -1404,7 +1404,7 @@ fn unit_move(
         commands.entity(e).remove::<Spline>();
         if let Ok(mut rm) = remote_motion.get_mut(e) {
             // The chain reads the state before this move applies, as the reference times the
-            // packet off the live `[esi+0x40]`/`[esi+0x150]`.
+            // packet off the live `[esi+0x44]`/`[esi+0x140]`.
             let (flags, queue_empty) = (rm.flags, rm.pending.is_empty());
             let fire_ms = rm.relay.schedule(mv.wire_ms, now_ms, flags, queue_empty);
             let at_arrival = arrival_snap() || rm.fires_at_arrival(fire_ms, now_ms);
