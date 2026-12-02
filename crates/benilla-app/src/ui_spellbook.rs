@@ -61,8 +61,6 @@ pub(crate) struct SpellBook {
     tab_lines: Vec<u32>,
     /// Our race and class, from our object's init on, which the General collapse reads.
     race_class: (u8, u8),
-    /// What the registrar filed since the world entry's clear (`0x53f26e`) and before our object's init clears and refills the book (`0x6e7f9d`): a supercede pair's new rank before our create (`0x542ec6`).
-    before_init: BTreeSet<u32>,
 }
 
 /// What a book update reads besides the book.
@@ -155,42 +153,6 @@ impl SpellBook {
     pub(crate) fn clear_registered(&mut self) {
         self.dispel_types.clear();
         self.steal_mask = 0;
-        self.before_init.clear();
-    }
-
-    /// The book's clear at the world entry (`0x52b7dd` -> `0x53f1f0`, `0x53f26e`): nothing filed before our object's init.
-    pub(crate) fn clear_before_init(&mut self) {
-        self.before_init.clear();
-    }
-
-    /// The removal's find in the book before our object's init: whether it held `spell_id` (`0x53fbe2`).
-    pub(crate) fn remove_before_init(&mut self, spell_id: u32) -> bool {
-        self.before_init.remove(&spell_id)
-    }
-
-    /// The registrar's file before our object's init: with no object it looks up no line, so the spell joins the line-0 tab (`0x542b3a`, `0x542b7c`).
-    pub(crate) fn file_before_init(&mut self, spell_id: u32) {
-        self.before_init.insert(spell_id);
-    }
-
-    /// The book update before our object's init (`0x53ca70`): only what the registrar filed since the world entry's clear, every spell in the line-0 tab (`0x542b3a`); then `LEARNED_SPELL_IN_TAB` with that tab's index (`0x542cdc`-`0x542d16`).
-    pub(crate) fn update_before_init(
-        &mut self,
-        inputs: &BookInputs,
-        learned: &LearnedInTab,
-        schools: &mut crate::ui_cast::InterruptSchools,
-        ui: &mut UiEvents,
-        macros: bool,
-    ) {
-        let known = self.before_init.clone();
-        let filed = BookInputs {
-            known: &known,
-            spells: inputs.spells,
-            summons: inputs.summons,
-            skill_lines: None,
-        };
-        self.update(&filed, schools, ui, macros);
-        self.flash(learned, &filed, ui);
     }
 
     /// An empty book knowing `tracking`, for a test.
