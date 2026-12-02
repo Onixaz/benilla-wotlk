@@ -32,7 +32,7 @@ pub(crate) struct MoviePlaying {
 }
 
 impl MoviePlaying {
-    /// `StartMovie`: nothing for an id with no row or no file (`0x5235be`-`0x5235e5`).
+    /// The movie's start: nothing for an id with no row or no file (`0x5235be`-`0x5235e5`).
     fn start(&mut self, movie_id: u32, catalog: &MovieCatalog, width: u32) -> bool {
         let (Some(volume), Some(file)) =
             (catalog.volume(movie_id), catalog.file_for(movie_id, width))
@@ -79,7 +79,7 @@ fn load_movies(mut commands: Commands, assets: Option<Res<benilla_assets::WorldA
     }
 }
 
-/// The screen width `FindMovieFileDataID` reads from `gxResolution`'s `"%dx%d"` (`0x518765`).
+/// The screen width the movie's file lookup (`0x518700`) reads from `gxResolution`'s `"%dx%d"` (`0x518765`).
 fn screen_width(resolution: Option<&str>) -> u32 {
     resolution
         .and_then(|r| r.split('x').next())
