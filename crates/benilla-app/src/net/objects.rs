@@ -1639,7 +1639,7 @@ fn monster_move(
         }
         // The final facing (moveType 2/3/4) snaps the raw facing and resets the display smoother. A
         // following path overrides it with the tangent each frame, so it sticks only on a stop. A
-        // deck packet's facing is the rider's `local_orientation`.
+        // deck packet's facing is the rider's `local_orientation`. The pathless set is `0x6ee510`.
         if transport.is_none() && !matches!(facing, MonsterMoveFacing::None) {
             let target_pos = |g: u64| {
                 index
@@ -1731,6 +1731,7 @@ fn spline_move_mode(
     };
     // Flight and gravity write the one flags word (`0x740ba0`), which for a unit we do not
     // control is the pose's: the flight start takes only on a unit that may fly (`0x989890`).
+    // The toggle starts or stops flight (`0x6ebe50`).
     if mode == SplineMode::Flying {
         if let Ok(mut rm) = remote.get_mut(e) {
             use crate::creature_anim::move_flags as f;
@@ -1766,7 +1767,7 @@ fn spline_move_mode(
         commands.entity(e).insert(word);
     }
 
-    // Gravity off stops a fall where it is (`0x6eba60`).
+    // Gravity off stops a fall where it is (`0x6ebc20`, `0x6eba60`).
     if mode == SplineMode::DisableGravity && apply {
         if let Ok(mut rm) = remote.get_mut(e) {
             use crate::creature_anim::move_flags;
@@ -3358,14 +3359,23 @@ fn set_speed(
     };
     let s = &mut s.0;
     match kind {
+        // `0x98a550` (forced `0x6edd10`, relayed `0x6eddc0`)
         SpeedKind::Walk => s.walk = speed,
+        // `0x98a0b0` (forced `0x6edb30`, relayed `0x6edbe0`)
         SpeedKind::Run => s.run = speed,
+        // `0x98a300` (forced `0x6edc20`, relayed `0x6edcd0`)
         SpeedKind::RunBack => s.run_back = speed,
+        // `0x98a7a0` (forced `0x6ede00`, relayed `0x6edeb0`)
         SpeedKind::Swim => s.swim = speed,
+        // `0x98a9f0` (forced `0x6edef0`, relayed `0x6edfa0`)
         SpeedKind::SwimBack => s.swim_back = speed,
+        // `0x989c50` (forced `0x6ee1c0`, relayed `0x6ee270`)
         SpeedKind::TurnRate => s.turn_rate = speed,
+        // `0x98ac40` (forced `0x6edfe0`, relayed `0x6ee090`)
         SpeedKind::Flight => s.flight = speed,
+        // `0x98ae90` (forced `0x6ee0d0`, relayed `0x6ee180`)
         SpeedKind::FlightBack => s.flight_back = speed,
+        // `0x989e80` (forced `0x6ee2b0`, relayed `0x6ee360`)
         SpeedKind::PitchRate => s.pitch_rate = speed,
     }
     true
@@ -3789,7 +3799,7 @@ mod tests {
         }
 
         /// `SET_RUN_MODE` clears the walk bit: the pair is inverted against its names
-        /// (`SetRunMode`), folded at the parse.
+        /// (the run-mode setter, `0x98b0e0`), folded at the parse.
         #[test]
         fn the_walk_bit_round_trips_with_the_run_opcodes_sense() {
             use crate::creature_anim::move_flags;

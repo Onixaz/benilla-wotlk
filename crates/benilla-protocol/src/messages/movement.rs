@@ -370,6 +370,7 @@ pub enum RelayVerb {
     Root(bool),
     /// `MSG_MOVE_SET_*_SPEED` and `MSG_MOVE_SET_COLLISION_HGT`: the value rides its own event, and
     /// the active mover takes that value alone, never the pose (`0x7406da`, `0x74072c`).
+    /// It owes no ack (`0x6edb80` for the run speed, `0x6ee7b0` for the height).
     Value,
     /// `MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY`: the second flags word's swim-to-fly
     /// bit, set or cleared on the unit (`0x6ef1f5`-`0x6ef20a`).

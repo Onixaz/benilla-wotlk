@@ -135,7 +135,7 @@ pub(super) fn this_frame(
     }
     // `MOVEFLAG_WALK_MODE` (`0x100`) is a mode, not a motion, so it goes on after the settle's wipe
     // and survives the root and stun suppressions: the reference's input allow-list blocks
-    // translation under a root and permits run/walk.
+    // translation under a root and permits run/walk. The run-mode setter writes it (`0x98b0e0`).
     if player.walking {
         move_flags_now |= move_flags::WALK_MODE;
     }
