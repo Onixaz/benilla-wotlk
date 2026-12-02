@@ -669,10 +669,12 @@ pub fn split_item(src_bag: u8, src_slot: u8, dst_bag: u8, dst_slot: u8, count: u
     body
 }
 
-/// Body of `CMSG_DESTROYITEM` (opcode 273, `Packets/Item.cpp:59-68`): bag, slot, count (0 for the
-/// whole stack), then three bytes the reference sends and the server discards.
-pub fn destroy_item(bag: u8, slot: u8, count: u8) -> Vec<u8> {
-    vec![bag, slot, count, 0, 0, 0]
+/// Body of `CMSG_DESTROYITEM` (opcode 273): bag, slot, then the count as a `u32` (`0x522414`), 0
+/// for the whole stack.
+pub fn destroy_item(bag: u8, slot: u8, count: u32) -> Vec<u8> {
+    let mut body = vec![bag, slot];
+    body.extend_from_slice(&count.to_le_bytes());
+    body
 }
 
 /// Body of `CMSG_SET_AMMO` (opcode `0x268`): the ammo's item entry, not a bag and slot; the
@@ -909,8 +911,9 @@ mod tests {
 
     #[test]
     fn destroy_item_body() {
-        // 273: bag, slot, count, then three ignored trailing bytes (Item.cpp:59-68).
+        // 273: bag, slot, a u32 count; a split past 255 keeps its high byte.
         assert_eq!(destroy_item(255, 23, 0), vec![255, 23, 0, 0, 0, 0]);
+        assert_eq!(destroy_item(255, 23, 300), vec![255, 23, 44, 1, 0, 0]);
     }
 
     fn failure_head(reason: u8) -> Vec<u8> {

@@ -49,12 +49,11 @@ pub(crate) struct SlotIdentityFeed;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ActionRanks;
 
-#[cfg(test)]
-pub(crate) use cast_refusal::take_refusals;
 pub(crate) use cast_refusal::{
-    note_dont_report, refuse_then_end, show_refusal, CastFailShow, CastRefusals, LastFailure,
-    RefusalsSeen, WaitRecord,
+    note_dont_report, refuse_then_end, show_refusal, CastRefusals, LastFailure,
 };
+#[cfg(test)]
+pub(crate) use cast_refusal::{take_refusals, RefusalsSeen};
 #[cfg(test)]
 pub(crate) use errors::take_lines_in_turn;
 pub(crate) use errors::{

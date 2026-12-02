@@ -3,10 +3,10 @@
 //! [`feed`] builds each bag from the player's descriptor (the backpack's `PACK_SLOT` array, the
 //! equipped bags at `INV_SLOT` 19-22 with their own `CONTAINER_FIELD_SLOT` arrays, the keyring at
 //! 86.. with no container object, like the bank), the object index and the template cache, and
-//! fires `BAG_UPDATE(bagID)` per changed bag. [`drain`] sends the Lua intents over [`wire_pos`]:
-//! an equippable item that starts no quest goes out as `CMSG_AUTOEQUIP_ITEM`, anything else
-//! through [`send_item_use`]. A send locks its items in [`PendingItemOps`] until a field watch,
-//! the post-init or a refusal unlocks them ([`watch`]).
+//! fires `BAG_UPDATE(bagID)` per changed bag. [`drain`] sends each bag verb's request inside the
+//! Lua call that made it, over [`wire_pos`]: an equippable item that starts no quest goes out as
+//! `CMSG_AUTOEQUIP_ITEM`, anything else through [`send_item_use`]. A send locks its items in
+//! [`PendingItemOps`] until a field watch, the post-init or a refusal unlocks them ([`watch`]).
 
 use benilla_protocol::messages::ItemInfo;
 use benilla_protocol::messages::{
@@ -23,7 +23,6 @@ use crate::ui_action::signals::SignalSink;
 use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, Objects};
 use crate::pending_item_ops::PendingItemOps;
-use crate::ui_script::UiDrain;
 use crate::ui_unit::UnitFeed;
 
 mod drain;
@@ -35,13 +34,7 @@ pub(crate) use container_live::{BagRead, ContainerLent, ContainerLive};
 pub(crate) mod feed;
 mod net;
 
-#[cfg(test)]
-pub(crate) use drain::drain_bind_confirm_answers;
-pub(crate) use drain::{auto_equip_gate, auto_equip_item, swap_gate};
-use drain::{
-    drain_bag_autostores, drain_container_autoequips, drain_container_destroys,
-    drain_container_moves, drain_container_repairs,
-};
+pub(crate) use drain::{auto_equip_gate, auto_equip_item, run_bag_request, swap_gate};
 // `UseContainerItem` and `UseInventoryItem`, applied in call order by `crate::script_calls`.
 pub(crate) use drain::ScriptItemUse;
 use feed::build_item_tables;
@@ -78,18 +71,6 @@ const BANK_BAG_LIVE: std::ops::RangeInclusive<u32> =
 /// `BAG_FAMILY_KEYS`: what the server routes into the keyring (`Player::_CanStoreItem`) and the
 /// reference's `HasKey` searches for.
 pub(super) const BAG_FAMILY_KEYS: u32 = 9;
-
-/// The bind dialogs' answers run inside the verb that gave them: `EquipPendingItem` and `CancelPendingEquip` (`0x6e01a0`), `ConfirmBindOnUse` (`0x7093f0`); `false` in a world without their state, where they wait for the drains.
-pub(crate) fn run_bind_answers(world: &mut World) -> bool {
-    let equips = drain::run_equip_answers(world);
-    // The use's re-issue is one press, its edges fired as it returns (#1363).
-    let uses = crate::script_calls::in_call_step(world, |world| {
-        world
-            .run_system_cached(drain::drain_bind_on_use_confirms)
-            .is_ok()
-    });
-    equips || uses
-}
 
 /// Lua `(bag, 1-based slot)` to the wire `(bag_index, slot)`, the one mapping every drain shares.
 /// The backpack, the bank's generic slots, the keyring and the doll ([`EQUIPMENT_BAG`]: live id
@@ -1340,26 +1321,8 @@ impl Plugin for UiItemsPlugin {
             )
             .add_systems(
                 Update,
-                (
-                    track_link_level.before(UnitFeed),
-                    // After the input pass, so a repair-mode click goes out the same frame; a
-                    // plain `UseContainerItem` is a script call.
-                    crate::ui_script::raises::then_fire(drain_container_repairs).in_set(UiDrain),
-                    // Pick, place and split: `CMSG_SWAP_INV_ITEM`, `CMSG_SWAP_ITEM` or
-                    // `CMSG_SPLIT_ITEM`.
-                    drain_container_moves.in_set(UiDrain),
-                    // The delete-confirm popup's accept: `CMSG_DESTROYITEM`.
-                    drain_container_destroys.in_set(UiDrain),
-                    // `AutoEquipCursorItem`: `CMSG_AUTOEQUIP_ITEM`.
-                    crate::ui_script::raises::then_fire(drain_container_autoequips).in_set(UiDrain),
-                    crate::ui_script::raises::then_fire(drain_bag_autostores).in_set(UiDrain),
-                    // The soulbind confirmations' answers (`EquipPendingItem`,
-                    // `CancelPendingEquip`, `ConfirmBindOnUse`). A dialog is answered in a later
-                    // frame than it was raised, so no order against the other drains is needed.
-                    drain::drain_bind_confirm_answers.in_set(UiDrain),
-                    crate::ui_script::raises::then_fire(drain::drain_bind_on_use_confirms)
-                        .in_set(UiDrain),
-                ),
+                // The bag verbs send inside their calls (`crate::script_calls`).
+                track_link_level.before(UnitFeed),
             );
     }
 }

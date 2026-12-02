@@ -158,13 +158,15 @@ fn vertex(v: GxVertex) -> GxVsOut {
     // Camera-relative for f32 precision: the recentred vertex plus (cell origin - camera).
     let p_cam = v.position + (cell.origin.xyz - view.world_position);
     let world = v.position + cell.origin.xyz;
-    out.world_position = vec4<f32>(world, 1.0);
     let view_rot = mat3x3<f32>(
         view.view_from_world[0].xyz,
         view.view_from_world[1].xyz,
         view.view_from_world[2].xyz,
     );
-    out.position = view.clip_from_view * vec4<f32>(view_rot * p_cam, 1.0);
+    let view_pos = view_rot * p_cam;
+    // Pack planar eye-Z in world_position.w so the fragment skips a mat4x4 multiply.
+    out.world_position = vec4<f32>(world, -view_pos.z);
+    out.position = view.clip_from_view * vec4<f32>(view_pos, 1.0);
     // Authored MOBA batch order (record x high half, 0 on cells): a later coplanar batch wins
     // reverse-Z GreaterEqual in any draw order, because the draw sort does not keep authored order.
     out.position.z *= 1.0 + f32(recs[v.word & 0xffffu].x >> 16u) * 1.1920929e-7;
@@ -194,37 +196,37 @@ fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
 
 @fragment
 fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
-    // The hard farclip wall: per-pixel planar eye-Z, the same plane as the entity path.
-    let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
+    let eye_z = in.world_position.w;
+    // The hard farclip wall: per-pixel planar eye-Z, compiled out (`GX_FAR_WALL`) for opaque
+    // regions wholly inside farclip so tile GPUs keep hardware hidden-surface removal.
+#ifdef GX_FAR_WALL
     if (wow_light.fog_params.w > 0.0 && eye_z > wow_light.fog_params.w) {
         discard;
     }
-    // The sampler follows the wrap flags; a mixed batch clamps its clamped axis a half texel in.
-    // Every sample runs unconditionally: implicit derivatives need uniform control flow.
+#endif
+    let rec = recs[in.word & 0xffffu];
+    // Explicit gradients computed once in uniform control flow, scaled by render-scale mip_bias,
+    // so only the active wrap mode samples `tex_array` (1× instead of 3×).
+    let lod_scale = exp2(view.mip_bias);
+    let uv_ddx = dpdx(in.uv) * lod_scale;
+    let uv_ddy = dpdy(in.uv) * lod_scale;
     var base = vec4<f32>(1.0);
-    let wrap_x = (in.word & WORD_WRAP_X) != 0u;
-    let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
     if ((in.word & WORD_TEXTURED) != 0u) {
-        let layer = i32(recs[in.word & 0xffffu].x & 0xffffu);
-        let dims = vec2<f32>(textureDimensions(tex_array).xy);
-        let inset = 0.5 / dims;
-        var uv_mixed = in.uv;
-        if (!wrap_x) {
-            uv_mixed.x = clamp(uv_mixed.x, inset.x, 1.0 - inset.x);
-        }
-        if (!wrap_y) {
-            uv_mixed.y = clamp(uv_mixed.y, inset.y, 1.0 - inset.y);
-        }
-        // The render-scale LOD bias: bevy's material path applies it for free, this lane by hand.
-        let c_repeat = textureSampleBias(tex_array, samp_repeat, in.uv, layer, view.mip_bias);
-        let c_clamp = textureSampleBias(tex_array, samp_clamp, in.uv, layer, view.mip_bias);
-        let c_mixed = textureSampleBias(tex_array, samp_repeat, uv_mixed, layer, view.mip_bias);
+        let layer = i32(rec.x & 0xffffu);
+        let wrap_x = (in.word & WORD_WRAP_X) != 0u;
+        let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
         if (wrap_x && wrap_y) {
-            base = c_repeat;
+            base = textureSampleGrad(tex_array, samp_repeat, in.uv, layer, uv_ddx, uv_ddy);
         } else if (!wrap_x && !wrap_y) {
-            base = c_clamp;
+            base = textureSampleGrad(tex_array, samp_clamp, in.uv, layer, uv_ddx, uv_ddy);
         } else {
-            base = c_mixed;
+            let dims = vec2<f32>(textureDimensions(tex_array).xy);
+            let inset = 0.5 / dims;
+            let uv_mixed = vec2<f32>(
+                select(clamp(in.uv.x, inset.x, 1.0 - inset.x), in.uv.x, wrap_x),
+                select(clamp(in.uv.y, inset.y, 1.0 - inset.y), in.uv.y, wrap_y),
+            );
+            base = textureSampleGrad(tex_array, samp_repeat, uv_mixed, layer, uv_ddx, uv_ddy);
         }
     }
 #ifdef GX_CUTOUT
@@ -238,17 +240,12 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let L = -normalize(wow_light.light_sun.xyz);
     // The normal's terms fade toward an authored zero normal, as wow_model.wgsl's `n_w`.
     let n_w = in.normal_w;
-    let n_sh = n_lit * n_w;
     let ndotl = max(dot(n_lit, L), 0.0) * n_w;
     let lit_nl = clamp(
         wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl,
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
-    // Order-2 SH basis terms of the fragment normal, for the doodad lobe and the probe lane.
-    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z)
-        * n_w;
-    let x2y2 = (n_lit.x * n_lit.x - n_lit.y * n_lit.y) * n_w;
     // A colour-less batch takes a constant 1.0, not interpolated white: interpolating a constant
     // attribute gives 1.0±ε, and base × 0.99999994 rounds about half the pixels one byte down.
     let has_vc = (in.word & WORD_HAS_VC) != 0u;
@@ -282,7 +279,6 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         let lit_wmo = select(lit_nl, lit_wmo_interior, interior);
         // SIDN night glow (MOMT 0x10): authored emissive × night fraction, an emission term
         // inside the clamp and never MOCV-multiplied; zero on INT, MOCV-alpha weighted on TRANS.
-        let rec = recs[in.word & 0xffffu];
         let sidn_rgb = vec3<f32>(
             f32(rec.z & 0xffu),
             f32((rec.z >> 8u) & 0xffu),
@@ -319,7 +315,11 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // ---- interior M2 props: wow_model.wgsl's interior-prop branch ----
         // The spawn-folded SH probe (MODD ambient, fixed-axis diffuse, the group's MOLR lobes)
         // over the fragment normal; its soft wrap is the reference's, not a hard max(N·L, 0).
-        let probe = 7u * ((recs[in.word & 0xffffu].w >> 1u) & 0x1fffu);
+        let n_sh = n_lit * n_w;
+        let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z)
+            * n_w;
+        let x2y2 = (n_lit.x * n_lit.x - n_lit.y * n_lit.y) * n_w;
+        let probe = 7u * ((rec.w >> 1u) & 0x1fffu);
         let n1 = vec4<f32>(n_sh, 1.0);
         let lit_prop = clamp(
             vec3<f32>(
@@ -343,6 +343,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // Model2.bls order-2 SH sun lobe at intensity 0.5 Shaded (MCSH), 1.0 Matte, 2.5 Lit.
         // Deviation: the `min(I, 1)` cap, as in wow_model.wgsl, since lifting it takes sun-facing
         // surfaces past 1.0; Matte keeps its own bit so it stays 1.0 if the cap goes.
+        let n_sh = n_lit * n_w;
+        let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z)
+            * n_w;
+        let x2y2 = (n_lit.x * n_lit.x - n_lit.y * n_lit.y) * n_w;
         let shade_t = select(1.0, 0.0, (in.word & WORD_SHADE_LIT) != 0u);
         let intensity = min(
             select(mix(2.5, 0.5, shade_t), 1.0, (in.word & WORD_MATTE) != 0u),
@@ -382,7 +386,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     var pass_amb = vec3<f32>(0.0);
     var trans_w = 1.0;
     var shade_k = 1.0;
-    let unified = recs[in.word & 0xffffu].y;
+    let unified = rec.y;
     if ((in.word & WORD_WMO) != 0u && (unified & 16777216u) != 0u) {
         let mocv = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), in.color, has_vc);
         let amb = vec3<f32>(
@@ -390,7 +394,6 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             f32((unified >> 8u) & 0xffu),
             f32((unified >> 16u) & 0xffu),
         ) / 255.0;
-        let rec = recs[in.word & 0xffffu];
         let sidn_rgb = vec3<f32>(
             f32(rec.z & 0xffu),
             f32((rec.z >> 8u) & 0xffu),
@@ -449,7 +452,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     var fog_color = wow_light.fog_color;
     var fog_span = wow_light.fog_params.xy;
     var fog_rate = wow_light.point_count.z;
-    if ((recs[in.word & 0xffffu].w & 16384u) != 0u) {
+    if ((rec.w & 16384u) != 0u) {
         fog_color = wow_light.wmo_fog_color;
         fog_span = wow_light.wmo_fog_params.xy;
         fog_rate = wow_light.point_count.w;

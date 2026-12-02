@@ -61,8 +61,6 @@ pub enum HostAsk {
     BindSwap(super::ContainerMove),
     /// `AutoEquipCursorItem`'s bind question for the item at `(bag, slot)`: the pending equip is filed (`0x6dfdc8`).
     BindAutoEquip { bag: i64, slot: u32 },
-    /// `EquipPendingItem`, `CancelPendingEquip` and `ConfirmBindOnUse`: the answers given so far run now (`0x6e01a0`, `0x7093f0`).
-    BindAnswers,
     /// The message display's chat arm: `text` through the chat add on `chat_type` (`0x521814` -> `0x509dd0`).
     ChatLine { chat_type: u8, text: String },
     /// Whether the active player's object is held (`0x4d3790` -> `0x4d4db0`): `Done` when it is, `Declined` when not.
@@ -275,12 +273,43 @@ pub enum ScriptCall {
     Press(VerbPress),
     /// A loot verb, run by the host inside the call.
     Loot(LootVerb),
+    /// A bag verb's send, run by the host inside the call at the verb's step.
+    Bag(BagRequest),
     /// A session verb (`Logout`, `Quit`, `CancelLogout`, `ForceLogout`, `ForceQuit`, `ReloadUI`, `StopCinematic`), run by the host inside the call.
     Session(super::SessionRequest),
     /// `GameMovieFinished()`: the movie's stop inside the call (`0x51d590` -> `0x518870`).
     GameMovieFinished,
     /// `Screenshot()`: the capture's request stored inside the call (`0x5150e0` -> `0x4a8550`).
     Screenshot,
+}
+
+/// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the
+/// line after the call, and every listener the call raises, sees it sent and the item locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BagRequest {
+    /// The item swap's send (`0x6df890`: `CMSG_SWAP_INV_ITEM` at `0x6dfb74`, `CMSG_SWAP_ITEM` at
+    /// `0x6dfbbc`), or with a count the split's (`0x6db9d0`: `CMSG_SPLIT_ITEM` at `0x6dba3b`).
+    Move(super::ContainerMove),
+    /// A swap's bind question no host answered in its call: filed and signalled (`0x6dface`, `0x6dfb3d`).
+    BindAsk(super::ContainerMove),
+    /// `DeleteCursorItem`'s `CMSG_DESTROYITEM` (`0x5223cb`), a 0 count the whole stack.
+    Destroy { bag: i64, slot: u32, count: u32 },
+    /// The held item's auto-equip (`0x6dfc40`): the lock (`0x6dfe81`), then `CMSG_AUTOEQUIP_ITEM`
+    /// (`0x6dfe89`); `ask` false for `EquipCursorItem`'s, which skips the bind question (`0x51a51a`).
+    AutoEquip { bag: i64, slot: u32, ask: bool },
+    /// `PutItemInBag`'s and `PutItemInBackpack`'s store (`0x5e8d30`): `CMSG_AUTOSTORE_BAG_ITEM`
+    /// (`0x6dbae0`, at `0x6dbb59`), or a split's `CMSG_SPLIT_ITEM`.
+    AutoStore(super::BagAutoStore),
+    /// A repair-mode click on a bag slot: `ITEM_REPAIR`, then `CMSG_REPAIR_ITEM` (`0x5d8184`, `0x5d87c0`).
+    Repair { bag: i64, slot: u32 },
+    /// A repair-mode click on a worn item's 1-based slot (`0x5e85d0`, `0x5e8a60`: `0x5e88cc`, `0x5e8b4a`).
+    RepairWorn(u32),
+    /// The gift wrap's second click: `CMSG_WRAP_ITEM` (`0x6dcf20`, at `0x6dcfc7`), paper first.
+    Wrap { gift: (i64, u32), item: (i64, u32) },
+    /// `EquipPendingItem` (`0x51a530`) or `CancelPendingEquip` (`0x51a5c0`): the record's answer (`0x6e01a0`).
+    EquipAnswer(super::PendingEquipAnswer),
+    /// `ConfirmBindOnUse()` (`0x510db0`): the pending use re-issued with the question off (`0x7093f0` -> `0x708c20`).
+    ConfirmBindOnUse,
 }
 
 /// A loot verb the host runs inside its call, its slots 1-based display rows as Lua passes them.
@@ -411,6 +440,15 @@ impl UiScript {
         })
     }
 
+    /// Take the bag requests left waiting where no host state was lent, in call order, leaving the
+    /// rest queued.
+    pub fn take_bag_requests(&mut self) -> Vec<BagRequest> {
+        self.take_calls_where(|c| match c {
+            ScriptCall::Bag(request) => Some(*request),
+            _ => None,
+        })
+    }
+
     /// Take the queued calls `pick` answers for, in call order, leaving the rest queued.
     pub(crate) fn take_calls_where<T>(
         &mut self,
@@ -426,6 +464,106 @@ impl UiScript {
             None => true,
         });
         taken
+    }
+}
+
+/// A fixture's reads of the bag requests that wait in the call queue where no host is lent, one
+/// kind at a time, in call order, leaving the rest queued.
+#[cfg(any(test, feature = "fixtures"))]
+impl UiScript {
+    fn waiting_bag<T>(&mut self, mut pick: impl FnMut(&BagRequest) -> Option<T>) -> Vec<T> {
+        self.take_calls_where(|c| match c {
+            ScriptCall::Bag(request) => pick(request),
+            _ => None,
+        })
+    }
+
+    /// The swaps and splits waiting.
+    pub fn waiting_moves(&mut self) -> Vec<super::ContainerMove> {
+        self.waiting_bag(|r| match r {
+            BagRequest::Move(mv) => Some(*mv),
+            _ => None,
+        })
+    }
+
+    /// The swaps whose bind question waits to be filed.
+    pub fn waiting_bind_asks(&mut self) -> Vec<super::ContainerMove> {
+        self.waiting_bag(|r| match r {
+            BagRequest::BindAsk(mv) => Some(*mv),
+            _ => None,
+        })
+    }
+
+    /// The destroys waiting, as `(bag, slot, count)`.
+    pub fn waiting_destroys(&mut self) -> Vec<(i64, u32, u32)> {
+        self.waiting_bag(|r| match *r {
+            BagRequest::Destroy { bag, slot, count } => Some((bag, slot, count)),
+            _ => None,
+        })
+    }
+
+    /// The auto-equips waiting that ask the bind question, as `(bag, slot)`.
+    pub fn waiting_autoequips(&mut self) -> Vec<(i64, u32)> {
+        self.waiting_bag(|r| match *r {
+            BagRequest::AutoEquip {
+                bag,
+                slot,
+                ask: true,
+            } => Some((bag, slot)),
+            _ => None,
+        })
+    }
+
+    /// The auto-equips waiting with the bind question off, as `(bag, slot)`.
+    pub fn waiting_autoequips_unasked(&mut self) -> Vec<(i64, u32)> {
+        self.waiting_bag(|r| match *r {
+            BagRequest::AutoEquip {
+                bag,
+                slot,
+                ask: false,
+            } => Some((bag, slot)),
+            _ => None,
+        })
+    }
+
+    /// The stores waiting.
+    pub fn waiting_autostores(&mut self) -> Vec<super::BagAutoStore> {
+        self.waiting_bag(|r| match r {
+            BagRequest::AutoStore(store) => Some(*store),
+            _ => None,
+        })
+    }
+
+    /// The bag-slot repairs waiting, as `(bag, slot)`.
+    pub fn waiting_repairs(&mut self) -> Vec<(i64, u32)> {
+        self.waiting_bag(|r| match *r {
+            BagRequest::Repair { bag, slot } => Some((bag, slot)),
+            _ => None,
+        })
+    }
+
+    /// The worn-item repairs waiting, as 1-based slot ids.
+    pub fn waiting_worn_repairs(&mut self) -> Vec<u32> {
+        self.waiting_bag(|r| match *r {
+            BagRequest::RepairWorn(id) => Some(id),
+            _ => None,
+        })
+    }
+
+    /// The pending-equip answers waiting.
+    pub fn waiting_equip_answers(&mut self) -> Vec<super::PendingEquipAnswer> {
+        self.waiting_bag(|r| match r {
+            BagRequest::EquipAnswer(answer) => Some(*answer),
+            _ => None,
+        })
+    }
+
+    /// The wraps waiting, as `(giftBag, giftSlot, itemBag, itemSlot)`.
+    pub fn waiting_wraps(&mut self) -> Vec<(i64, u32, i64, u32)> {
+        self.waiting_bag(|r| match *r {
+            BagRequest::Wrap { gift, item } => Some((gift.0, gift.1, item.0, item.1)),
+            _ => None,
+        })
     }
 }
 

@@ -786,7 +786,7 @@ fn drag_across_two_slots_queues_the_same_move_a_click_pickup_would() {
 
     assert!(s.cursor_item().is_none(), "placed onto the empty slot 5");
     assert_eq!(
-        s.take_container_moves(),
+        s.waiting_moves(),
         vec![ContainerMove {
             src_bag: 0,
             src_slot: 1,
@@ -1192,16 +1192,13 @@ fn split_okay_then_a_placement_queues_the_split_move() {
     );
     let held = s.cursor_item().expect("Okay picked up the split carry");
     assert_eq!((held.bag, held.slot, held.count), (0, 1, Some(3)));
-    assert!(
-        s.take_container_moves().is_empty(),
-        "no move yet — only a pickup"
-    );
+    assert!(s.waiting_moves().is_empty(), "no move yet — only a pickup");
 
     let b5 = bag_slot_button(&s, 0, 5);
     click(&mut s, &b5, "LeftButton");
     assert!(s.cursor_item().is_none());
     assert_eq!(
-        s.take_container_moves(),
+        s.waiting_moves(),
         vec![ContainerMove {
             src_bag: 0,
             src_slot: 1,
@@ -1665,7 +1662,7 @@ fn a_key_dropped_on_the_button_files_itself() {
 
     s.run("KeyRingButton:Click()").unwrap();
     assert_eq!(
-        s.take_container_moves(),
+        s.waiting_moves(),
         vec![ContainerMove {
             src_bag: 0,
             src_slot: 3,
@@ -1696,7 +1693,7 @@ fn a_key_dropped_on_the_button_files_itself() {
     // (`ContainerFrame.lua:753`), so nothing prints: a 1.12 bug, kept.
     s.run("KeyRingButton:Click()").unwrap();
     assert!(
-        s.take_container_moves().is_empty(),
+        s.waiting_moves().is_empty(),
         "a full keyring queues no move"
     );
     s.resolve();

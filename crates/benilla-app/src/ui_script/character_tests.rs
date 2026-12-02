@@ -548,7 +548,7 @@ fn model_pane_click_auto_equips_a_held_bag_item() {
     assert!(s.errors().is_empty(), "click errors: {:?}", s.errors());
 
     assert!(!s.eval::<bool>("return CursorHasItem()").unwrap());
-    assert_eq!(s.take_container_autoequips(), vec![(0, 1)]);
+    assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
 }
 
 /// A broken item tints its slot's ring (`UI-Quickslot2`) 0.9,0,0 (`PaperDollFrame.lua`).
