@@ -129,7 +129,7 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) ground: ResMut<'w, super::targeting::SpellTargeting>,
     pub(crate) held_for_pick: ResMut<'w, HeldForPick>,
     /// The cast send's `UNIT_SPELLCAST_SENT`, fired by the caller inside the press (`0x80b556`).
-    pub(crate) press: crate::ui_cast::PressSignals<'w, 's>,
+    pub(crate) press: crate::ui_cast::PressSignals<'w>,
     /// The pet's cooldown list and pending cast, which a cast as the pet reads; its writes are
     /// queued, as the script appliers share the bar.
     pub(crate) pet_bar: Option<Res<'w, crate::ui_pet::PetBar>>,

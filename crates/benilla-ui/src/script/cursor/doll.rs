@@ -35,7 +35,10 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
         if usable && picking {
             model.item_picks.push((EQUIPMENT_BAG, id));
         } else if usable && (1..=19).contains(&id) {
-            model.inventory_repairs.push(id);
+            // The worn item's repair, sent inside the call (`0x5e88cc`).
+            model.call(crate::script::ScriptCall::Bag(
+                crate::script::BagRequest::RepairWorn(id),
+            ));
         }
         return false;
     }
@@ -196,14 +199,15 @@ fn auto_equip_held(model: &mut crate::script::ModelGuard<'_>, suppress: bool) ->
                 SwapGate::Wait(_) | SwapGate::Ask(_) if suppress => SwapGate::Send,
                 gate => gate,
             };
-            let queue = |model: &mut crate::script::Model| {
-                if suppress {
-                    model
-                        .container_autoequips_unasked
-                        .push((item.bag, item.slot));
-                } else {
-                    model.container_autoequips.push((item.bag, item.slot));
-                }
+            // The equip's lock and send inside the call (`0x6dfe81`, `0x6dfe89`).
+            let send = |model: &mut crate::script::ModelGuard<'_>| {
+                model.call(crate::script::ScriptCall::Bag(
+                    crate::script::BagRequest::AutoEquip {
+                        bag: item.bag,
+                        slot: item.slot,
+                        ask: !suppress,
+                    },
+                ));
             };
             match gate {
                 // No item object: nothing moves (`0x6dfd45`).
@@ -231,14 +235,14 @@ fn auto_equip_held(model: &mut crate::script::ModelGuard<'_>, suppress: bool) ->
                             "AUTOEQUIP_BIND_CONFIRM",
                             vec![crate::script::ScriptValue::Int(i64::from(index))],
                         ),
-                        // No host answers in the call: the app's drain files and asks.
-                        _ => queue(model),
+                        // No host answers in the call: the equip waits in the call queue, whose gate files and asks.
+                        _ => send(model),
                     }
                     false
                 }
                 // The equip goes out and the cursor clears, its item still locked until the answer (`0x6dfe81`, `0x6dfebd`); ammunition is set by its id and unlocks (`0x6dfe51`).
                 SwapGate::Send | SwapGate::Ask(_) => {
-                    queue(model);
+                    send(model);
                     super::clear_cursor_with(model, ammo, true);
                     true
                 }
@@ -265,7 +269,10 @@ pub(super) fn use_inventory_item(model: &mut crate::script::ModelGuard<'_>, id: 
             .inv_slot("player", id as usize)
             .is_some_and(|s| s.item_id != 0)
     {
-        model.inventory_repairs.push(id);
+        // Sent inside the call (`0x5e8b4a`).
+        model.call(crate::script::ScriptCall::Bag(
+            crate::script::BagRequest::RepairWorn(id),
+        ));
     }
 }
 
@@ -488,7 +495,7 @@ mod tests {
         assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         assert!(s.cursor_item().is_none());
-        assert!(s.take_container_moves().is_empty());
+        assert!(s.waiting_moves().is_empty());
         assert!(!s.eval::<bool>("return IsInventoryItemLocked(1)").unwrap());
     }
 
@@ -504,7 +511,7 @@ mod tests {
         assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         assert!(s.cursor_item().is_none(), "a plain clear, no hop");
         assert_eq!(
-            s.take_container_moves(),
+            s.waiting_moves(),
             vec![ContainerMove {
                 src_bag: 0,
                 src_slot: 1,
@@ -526,8 +533,8 @@ mod tests {
 
         assert!(s.eval::<bool>("return PickupInventoryItem(2)").unwrap());
         assert!(s.cursor_item().is_none());
-        assert!(s.take_container_moves().is_empty());
-        assert_eq!(s.take_container_autoequips(), vec![(0, 1)]);
+        assert!(s.waiting_moves().is_empty());
+        assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
     }
 
     /// A worn item dropped on a slot it does not fit goes back, with nothing sent.
@@ -539,8 +546,8 @@ mod tests {
 
         assert!(s.eval::<bool>("return PickupInventoryItem(2)").unwrap());
         assert!(s.cursor_item().is_none());
-        assert!(s.take_container_moves().is_empty());
-        assert!(s.take_container_autoequips().is_empty());
+        assert!(s.waiting_moves().is_empty());
+        assert!(s.waiting_autoequips().is_empty());
     }
 
     #[test]
@@ -554,7 +561,7 @@ mod tests {
         assert!(s.eval::<bool>("return PickupInventoryItem(12)").unwrap());
         assert!(s.cursor_item().is_none());
         assert_eq!(
-            s.take_container_moves(),
+            s.waiting_moves(),
             vec![ContainerMove {
                 src_bag: EQUIPMENT_BAG,
                 src_slot: 11,
@@ -580,7 +587,7 @@ mod tests {
         assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         let held = s.cursor_item().expect("kept — can't equip a partial stack");
         assert_eq!(held.count, Some(2));
-        assert!(s.take_container_moves().is_empty());
+        assert!(s.waiting_moves().is_empty());
     }
 
     #[test]
@@ -673,7 +680,7 @@ mod tests {
         assert!(s.eval::<bool>("return PickupInventoryItem(21)").unwrap());
         assert!(s.cursor_item().is_none(), "a plain clear on place");
         assert_eq!(
-            s.take_container_moves(),
+            s.waiting_moves(),
             vec![ContainerMove {
                 src_bag: 0,
                 src_slot: 3,
@@ -722,7 +729,7 @@ mod tests {
 
         assert!(s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
         assert!(s.cursor_item().is_none());
-        assert_eq!(s.take_container_autoequips(), vec![(0, 1)]);
+        assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
     }
 
     /// The auto-equip's bind question returns before the send's clear (`0x6dfe31`), as a record still out does (`0x6dfd99`), whose landing equips the item if it is still the one held (`0x6dbbe0`); no item object moves nothing (`0x6dfd45`).
@@ -743,28 +750,28 @@ mod tests {
         assert!(!s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
         assert!(crate::script::tick::fired::names().is_empty());
         assert!(s.cursor_item().is_some() && locked(&s));
-        assert_eq!(s.take_container_autoequips(), vec![(0, 1)]);
+        assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
 
         let mut s = UiScript::new().unwrap();
         s.set_container(0, Some(one_fitting_bag_item()));
         s.set_swap_gate(0, 1, SwapGate::Refuse);
         s.run("PickupContainerItem(0, 1) AutoEquipCursorItem()")
             .unwrap();
-        assert!(s.cursor_item().is_some() && s.take_container_autoequips().is_empty());
+        assert!(s.cursor_item().is_some() && s.waiting_autoequips().is_empty());
 
         let mut s = UiScript::new().unwrap();
         s.set_container(0, Some(one_fitting_bag_item()));
         s.set_swap_gate(0, 1, SwapGate::Wait(item_id));
         s.run("PickupContainerItem(0, 1) AutoEquipCursorItem()")
             .unwrap();
-        assert!(s.cursor_item().is_some() && s.take_container_autoequips().is_empty());
+        assert!(s.cursor_item().is_some() && s.waiting_autoequips().is_empty());
         // Another record landing equips nothing; the held item's own does.
         s.set_swap_gate(0, 1, SwapGate::Send);
         s.item_record_callback(item_id + 1, true, crate::script::ItemRecordWait::AutoEquip);
         assert!(s.cursor_item().is_some());
         s.item_record_callback(item_id, true, crate::script::ItemRecordWait::AutoEquip);
         assert!(s.cursor_item().is_none() && locked(&s));
-        assert_eq!(s.take_container_autoequips(), vec![(0, 1)]);
+        assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
     }
 
     #[test]
@@ -775,7 +782,7 @@ mod tests {
         s.run("PickupInventoryItem(1)").unwrap();
         assert!(s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
         assert!(s.cursor_item().is_none(), "put back");
-        assert!(s.take_container_autoequips().is_empty());
+        assert!(s.waiting_autoequips().is_empty());
 
         let mut state = one_fitting_bag_item();
         state.slots.get_mut(&1).unwrap().count = 5;
@@ -783,7 +790,7 @@ mod tests {
         s.run("SplitContainerItem(0, 1, 2)").unwrap();
         assert!(!s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
         assert!(s.cursor_item().is_some(), "kept");
-        assert!(s.take_container_autoequips().is_empty());
+        assert!(s.waiting_autoequips().is_empty());
     }
 
     #[test]
@@ -810,7 +817,7 @@ mod tests {
             !s.eval::<bool>("return IsInventoryItemLocked(11)").unwrap(),
             "its slot unlocks"
         );
-        assert!(s.take_container_moves().is_empty(), "never placed");
+        assert!(s.waiting_moves().is_empty(), "never placed");
         assert_eq!(s.take_inventory_uses(), vec![19]);
     }
 
@@ -828,9 +835,9 @@ mod tests {
         assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         s.run("UseInventoryItem(1)").unwrap();
         assert!(s.cursor_item().is_none());
-        assert_eq!(s.take_inventory_repairs(), vec![1, 1, 1]);
+        assert_eq!(s.waiting_worn_repairs(), vec![1, 1, 1]);
         assert!(s.take_inventory_uses().is_empty(), "no item-use intent");
-        assert!(s.take_inventory_repairs().is_empty(), "drained");
+        assert!(s.waiting_worn_repairs().is_empty(), "drained");
     }
 
     #[test]
@@ -846,17 +853,13 @@ mod tests {
 
         s.run("PickupInventoryItem(1)").unwrap();
         assert!(
-            s.take_inventory_repairs().is_empty(),
+            s.waiting_worn_repairs().is_empty(),
             "a locked item does nothing"
         );
         let coins = CursorPayload::Money(CursorMoney { copper: 50 });
         s.model_mut().cursor = Some(coins.clone());
         s.run("PickupInventoryItem(11)").unwrap();
-        assert_eq!(
-            s.take_inventory_repairs(),
-            vec![11],
-            "coins do not block it"
-        );
+        assert_eq!(s.waiting_worn_repairs(), vec![11], "coins do not block it");
         assert_eq!(s.cursor_payload(), Some(coins), "and stay held");
 
         // A held item takes the click first: the ring goes back, nothing repairs.
@@ -866,7 +869,7 @@ mod tests {
         s.model_mut().repair_mode = true;
         s.run("PickupInventoryItem(11)").unwrap();
         assert!(s.cursor_payload().is_none());
-        assert!(s.take_inventory_repairs().is_empty());
+        assert!(s.waiting_worn_repairs().is_empty());
     }
 
     #[test]
@@ -879,8 +882,8 @@ mod tests {
 
         s.run("UseInventoryItem(19)").unwrap();
         assert!(s.cursor_payload().is_none(), "the ring went back");
-        assert!(s.take_container_moves().is_empty(), "never placed");
-        assert_eq!(s.take_inventory_repairs(), vec![19]);
+        assert!(s.waiting_moves().is_empty(), "never placed");
+        assert_eq!(s.waiting_worn_repairs(), vec![19]);
         assert!(s.take_inventory_uses().is_empty(), "no use either");
     }
 
@@ -920,7 +923,7 @@ mod tests {
         assert!(s.eval::<bool>("return EquipCursorItem(1) == nil").unwrap());
         assert!(s.cursor_item().is_none());
         assert_eq!(
-            s.take_container_moves(),
+            s.waiting_moves(),
             vec![ContainerMove {
                 src_bag: 0,
                 src_slot: 1,
@@ -941,16 +944,16 @@ mod tests {
         s.run("PickupContainerItem(0, 1) EquipCursorItem(5)")
             .unwrap();
         assert!(s.cursor_item().is_none());
-        assert!(s.take_container_moves().is_empty() && s.take_container_autoequips().is_empty());
-        assert_eq!(s.take_container_autoequips_unasked(), vec![(0, 1)]);
+        assert!(s.waiting_moves().is_empty() && s.waiting_autoequips().is_empty());
+        assert_eq!(s.waiting_autoequips_unasked(), vec![(0, 1)]);
 
         // The slot's own item, and a worn item on a slot it does not fit, only clear.
         s.run("PickupInventoryItem(1) EquipCursorItem(1)").unwrap();
         assert!(s.cursor_item().is_none());
         s.run("PickupInventoryItem(1) EquipCursorItem(5)").unwrap();
         assert!(s.cursor_item().is_none());
-        assert!(s.take_container_moves().is_empty());
-        assert!(s.take_container_autoequips_unasked().is_empty());
+        assert!(s.waiting_moves().is_empty());
+        assert!(s.waiting_autoequips_unasked().is_empty());
         assert!(s.run("EquipCursorItem('x')").is_err());
     }
 
@@ -1030,6 +1033,6 @@ mod tests {
         assert!(s
             .eval::<bool>("return ASKED[1] == 0 and ASKED[2] == 1 and ASKED[3] == nil")
             .unwrap());
-        assert!(s.cursor_item().is_some() && s.take_container_autoequips().is_empty());
+        assert!(s.cursor_item().is_some() && s.waiting_autoequips().is_empty());
     }
 }

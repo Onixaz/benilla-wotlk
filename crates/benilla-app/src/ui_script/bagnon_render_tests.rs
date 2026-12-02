@@ -621,7 +621,7 @@ fn left_clicking_a_bagnon_slot_picks_the_item_up() {
     let empty = bagnon_button_for_slot(&s, 0, 2);
     click(&mut s, &empty, "LeftButton");
     assert_eq!(
-        s.take_container_moves(),
+        s.waiting_moves(),
         vec![benilla_ui::script::ContainerMove {
             src_bag: 0,
             src_slot: 1,
@@ -680,7 +680,7 @@ fn dragging_a_bagnon_slot_picks_the_item_up() {
         s.errors()
     );
     assert_eq!(
-        s.take_container_moves(),
+        s.waiting_moves(),
         vec![benilla_ui::script::ContainerMove {
             src_bag: 0,
             src_slot: 1,

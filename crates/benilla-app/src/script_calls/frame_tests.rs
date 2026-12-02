@@ -2462,7 +2462,6 @@ fn an_item_opens_lock_listener_sends_before_the_open() {
 /// it sends (`0x6e0136` before `0x6e016e`): the lock's listener's send goes out first.
 #[test]
 fn an_accepted_slotted_equips_lock_listener_sends_before_the_equip() {
-    use bevy::ecs::system::RunSystemOnce;
     let mut rig = rig_or_skip!(&[Step::Tick]);
     rig.water_in_the_backpack();
     let index = rig
@@ -2480,10 +2479,7 @@ fn an_accepted_slotted_equips_lock_listener_sends_before_the_equip() {
         f:SetScript("OnEvent", function() UseAction(1) end)
         EquipPendingItem({index})"#
     ));
-    rig.app
-        .world_mut()
-        .run_system_once(crate::ui_items::drain_bind_confirm_answers)
-        .expect("the answers drain");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
     let sends: Vec<&str> = rig
         .sent()
         .into_iter()
@@ -2875,4 +2871,527 @@ fn a_cast_failures_line_listener_reads_the_cast_still_pending() {
     .unwrap()
     .unwrap();
     assert_eq!(seen, "UI_ERROR_MESSAGE current=1 after=0");
+}
+
+// ── #1572: the bag verbs send inside their calls ────────────────────────────────────────────────
+
+/// A plain helm, a wrapping paper, a bind-on-equip helm, a bind-on-use flask, an equipped bag and
+/// a worn helm, beside the water: what the bag verbs act on.
+const HELM: u32 = 3892;
+const HELM_GUID: u64 = 0x4000_0000_0000_0043;
+const PAPER: u32 = 5042;
+const PAPER_GUID: u64 = 0x4000_0000_0000_0044;
+const BOE: u32 = 871;
+const BOE_GUID: u64 = 0x4000_0000_0000_0045;
+const FLASK: u32 = 13510;
+const FLASK_GUID: u64 = 0x4000_0000_0000_0046;
+const BAG: u32 = 4496;
+const BAG_GUID: u64 = 0x4000_0000_0000_0047;
+const WORN: u32 = 3893;
+const WORN_GUID: u64 = 0x4000_0000_0000_0048;
+const PEBBLE: u32 = 4371;
+const PEBBLE_GUID: u64 = 0x4000_0000_0000_0049;
+/// A vendor who repairs (`UNIT_NPC_FLAG_REPAIR`).
+const VENDOR: u64 = 0xF130_0000_0000_0099;
+
+impl Rig {
+    /// Five waters in backpack slot 1, the helm in 2, the paper in 3, the bind-on-equip helm in
+    /// 4, the bind-on-use flask in 6, a four-slot bag in the first bag slot (live id 20) holding a
+    /// pebble in its first slot, and the worn helm on the head (live id 1); slots 5 and 7 stay
+    /// empty. A repairing vendor stands by, its window closed.
+    fn bags(&mut self) {
+        use benilla_protocol::field::{
+            FIELD_CONTAINER_NUM_SLOTS, FIELD_CONTAINER_SLOT_1, FIELD_ITEM_STACK_COUNT,
+            FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_PLAYER_INV_SLOT_HEAD,
+            FIELD_PLAYER_PACK_SLOT_1, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
+            FIELD_UNIT_NPC_FLAGS,
+        };
+        use benilla_protocol::ItemInfo;
+        let world = self.app.world_mut();
+        let template = |name: &str| crate::items::test_template(name);
+        let items: [(u64, u32, u32, bool, ItemInfo); 8] = [
+            (WATER_GUID, WATER, 5, false, {
+                let mut t = template("Water");
+                t.stackable = 20;
+                t.use_spell = Some(benilla_protocol::messages::ItemUseSpell {
+                    spell_id: DRINK,
+                    cooldown_ms: -1,
+                    category: 59,
+                    category_cooldown_ms: 1000,
+                });
+                t
+            }),
+            (
+                HELM_GUID,
+                HELM,
+                1,
+                false,
+                ItemInfo {
+                    inventory_type: 1,
+                    class: 4,
+                    ..template("Helm")
+                },
+            ),
+            (
+                PAPER_GUID,
+                PAPER,
+                1,
+                false,
+                ItemInfo {
+                    flags: benilla_protocol::messages::ITEM_FLAG_WRAPPER,
+                    ..template("Wrapping Paper")
+                },
+            ),
+            (
+                BOE_GUID,
+                BOE,
+                1,
+                false,
+                ItemInfo {
+                    inventory_type: 1,
+                    class: 4,
+                    bonding: crate::ui_bind_confirm::BIND_WHEN_EQUIPPED,
+                    ..template("Bound Helm")
+                },
+            ),
+            (
+                FLASK_GUID,
+                FLASK,
+                1,
+                false,
+                ItemInfo {
+                    bonding: 3,
+                    use_spell: Some(benilla_protocol::messages::ItemUseSpell {
+                        spell_id: DRINK,
+                        cooldown_ms: -1,
+                        category: 0,
+                        category_cooldown_ms: -1,
+                    }),
+                    ..template("Flask")
+                },
+            ),
+            (
+                BAG_GUID,
+                BAG,
+                1,
+                true,
+                ItemInfo {
+                    inventory_type: 18,
+                    class: 1,
+                    ..template("Bag")
+                },
+            ),
+            (
+                WORN_GUID,
+                WORN,
+                1,
+                false,
+                ItemInfo {
+                    inventory_type: 1,
+                    class: 4,
+                    ..template("Worn Helm")
+                },
+            ),
+            (PEBBLE_GUID, PEBBLE, 1, false, template("Pebble")),
+        ];
+        for (guid, entry, count, container, t) in items {
+            let mut pairs = vec![(FIELD_OBJECT_ENTRY, entry), (FIELD_ITEM_STACK_COUNT, count)];
+            if container {
+                pairs.push((FIELD_CONTAINER_NUM_SLOTS, 4));
+                pairs.push((FIELD_CONTAINER_SLOT_1, PEBBLE_GUID as u32));
+                pairs.push((FIELD_CONTAINER_SLOT_1 + 1, (PEBBLE_GUID >> 32) as u32));
+            }
+            crate::items::test_spawn_item(
+                world,
+                guid,
+                benilla_protocol::ObjectFields::from_pairs(&pairs),
+                container,
+            );
+            world
+                .resource_mut::<crate::items::Items>()
+                .insert_template(entry, Some(t));
+        }
+        let guid_pair = |at: u16, guid: u64| [(at, guid as u32), (at + 1, (guid >> 32) as u32)];
+        let mut pairs = vec![
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, 0x8),
+        ];
+        for (slot, guid) in [
+            (0, WATER_GUID),
+            (1, HELM_GUID),
+            (2, PAPER_GUID),
+            (3, BOE_GUID),
+            (5, FLASK_GUID),
+        ] {
+            pairs.extend(guid_pair(FIELD_PLAYER_PACK_SLOT_1 + 2 * slot, guid));
+        }
+        pairs.extend(guid_pair(FIELD_PLAYER_INV_SLOT_HEAD, WORN_GUID));
+        pairs.extend(guid_pair(FIELD_PLAYER_INV_SLOT_HEAD + 2 * 19, BAG_GUID));
+        let me = world.resource::<GuidIndex>().0[&ME];
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                &pairs,
+            )));
+        let vendor = world
+            .spawn((
+                Guid(VENDOR),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    FIELD_UNIT_NPC_FLAGS,
+                    0x1000,
+                )])),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(VENDOR, vendor);
+        // The UI watches the worn bag (`0xc23540`).
+        world
+            .resource_mut::<crate::ui_items::watch::WatchedBags>()
+            .0[0] = BAG_GUID;
+        // `Sent()`: how many commands are on the wire, read from inside a chunk.
+        let rx = self.rx.clone();
+        let vm = self.app.world().non_send_resource::<UiScript>();
+        let sent = vm
+            .lua()
+            .create_function(move |_, ()| Ok(rx.len()))
+            .expect("a function");
+        vm.lua().globals().set("Sent", sent).expect("the global");
+    }
+
+    /// Run `chunk` as a frame's call into Lua runs it: with the `World` lent, so each verb's call
+    /// applies inside it through the real applier, which holds the `World` while it runs.
+    fn lent(&mut self, chunk: &str) {
+        crate::ui_script::safe_world::lend(self.app.world_mut(), |s| {
+            s.run(chunk).expect("the chunk runs")
+        })
+        .expect("a VM");
+    }
+
+    /// The commands sent since the last read, compared by their debug text.
+    fn sent_text(&self) -> SentText {
+        SentText(format!("{:?}", self.sent()))
+    }
+
+    /// The commands sent since the last read but the name queries an item use's targeting makes
+    /// for the selection.
+    fn sent_but_names(&self) -> Vec<ClientCommand> {
+        self.sent()
+            .into_iter()
+            .filter(|c| !matches!(c, ClientCommand::NameQuery { .. }))
+            .collect()
+    }
+
+    /// A global the chunk set, as a string.
+    fn global(&mut self, name: &str) -> String {
+        self.vm()
+            .eval::<String>(&format!("return tostring({name})"))
+            .expect("the global")
+    }
+}
+
+/// Sent commands as their debug text: `ClientCommand` has no `PartialEq`.
+#[derive(Debug)]
+struct SentText(String);
+
+impl<const N: usize> PartialEq<[ClientCommand; N]> for SentText {
+    fn eq(&self, other: &[ClientCommand; N]) -> bool {
+        self.0 == format!("{other:?}")
+    }
+}
+
+/// The rig with the bag verbs' items, or a skip line.
+macro_rules! bag_rig {
+    () => {{
+        let mut rig = rig_or_skip!(&[Step::Tick]);
+        rig.bags();
+        rig
+    }};
+}
+
+/// A swap is on the wire, and its slot locked, when `PickupContainerItem` returns (`0x5d82af`,
+/// `0x6dfb74`): the line after it reads both.
+#[test]
+fn a_bag_swap_is_sent_and_locked_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        "PickupContainerItem(0, 1) PickupContainerItem(0, 5) \
+         N = Sent() L = select(3, GetContainerItemInfo(0, 1)) C = CursorHasItem()",
+    );
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::SwapInvItem {
+            src_slot: 23,
+            dst_slot: 27
+        }]
+    );
+    assert_eq!(rig.global("N"), "1", "sent before the call returned");
+    assert_eq!(
+        rig.global("L"),
+        "1",
+        "the item stays locked until the answer"
+    );
+    assert_eq!(
+        rig.global("C"),
+        "nil",
+        "the send clears the cursor (`0x6dfc0d`)"
+    );
+}
+
+/// A split is on the wire when the placing click returns (`0x6dba3b`), then the cursor clears
+/// with the item still locked (`0x5d8281`).
+#[test]
+fn a_split_is_sent_inside_the_placing_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        "SplitContainerItem(0, 1, 2) PickupContainerItem(0, 5) \
+         N = Sent() L = select(3, GetContainerItemInfo(0, 1))",
+    );
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::SplitItem {
+            src_bag: 255,
+            src_slot: 23,
+            dst_bag: 255,
+            dst_slot: 27,
+            count: 2
+        }]
+    );
+    assert_eq!((rig.global("N"), rig.global("L")), ("1".into(), "1".into()));
+}
+
+/// `DeleteCursorItem` sends before its clear and its lock (`0x5223cb`, `0x522429`, `0x52244a`),
+/// the count a `u32`.
+#[test]
+fn a_destroy_is_sent_inside_its_call_then_the_item_locks() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        "SplitContainerItem(0, 1, 3) DeleteCursorItem() \
+         N = Sent() L = select(3, GetContainerItemInfo(0, 1)) C = CursorHasItem()",
+    );
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::DestroyItem {
+            bag_index: 255,
+            slot: 23,
+            count: 3
+        }]
+    );
+    assert_eq!(
+        (rig.global("N"), rig.global("L"), rig.global("C")),
+        ("1".into(), "1".into(), "nil".into())
+    );
+}
+
+/// `AutoEquipCursorItem` locks and sends inside the call (`0x6dfe81`, `0x6dfe89`), then clears the
+/// cursor with the item still locked (`0x6dfebd`).
+#[test]
+fn an_auto_equip_is_locked_and_sent_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        "PickupContainerItem(0, 2) AutoEquipCursorItem() \
+         N = Sent() L = select(3, GetContainerItemInfo(0, 2)) C = CursorHasItem()",
+    );
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::AutoEquipItem {
+            bag_index: 255,
+            slot: 24
+        }]
+    );
+    assert_eq!(
+        (rig.global("N"), rig.global("L"), rig.global("C")),
+        ("1".into(), "1".into(), "nil".into())
+    );
+}
+
+/// `EquipCursorItem` on a slot the item does not fit falls to the auto-equip with the bind
+/// question off (`0x51a51a`), sent inside the call.
+#[test]
+fn equip_cursor_item_on_a_misfit_auto_equips_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent("PickupContainerItem(0, 4) EquipCursorItem(256) N = Sent()");
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::AutoEquipItem {
+            bag_index: 255,
+            slot: 26
+        }],
+        "no `AUTOEQUIP_BIND_CONFIRM`: the question is off"
+    );
+    assert_eq!(rig.global("N"), "1");
+}
+
+/// `PutItemInBag` on an equipped bag stores into it inside the call (`0x6dbb59`), the cursor
+/// clearing with the item still locked (`0x5e8f69`).
+#[test]
+fn put_item_in_bag_stores_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        "PickupContainerItem(0, 2) R = PutItemInBag(20) \
+         N = Sent() L = select(3, GetContainerItemInfo(0, 2))",
+    );
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::AutoStoreBagItem {
+            src_bag: 255,
+            src_slot: 24,
+            dst_bag: 19
+        }]
+    );
+    assert_eq!(
+        (rig.global("R"), rig.global("N"), rig.global("L")),
+        ("1".into(), "1".into(), "1".into())
+    );
+}
+
+/// `PutItemInBackpack` stores a bag's item into the backpack inside the call, the server picking
+/// the slot (`0x6dbb59`).
+#[test]
+fn put_item_in_backpack_stores_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        "PickupContainerItem(1, 1) R = PutItemInBackpack() \
+         N = Sent() L = select(3, GetContainerItemInfo(1, 1))",
+    );
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::AutoStoreBagItem {
+            src_bag: 19,
+            src_slot: 0,
+            dst_bag: 255
+        }]
+    );
+    assert_eq!(
+        (rig.global("R"), rig.global("N"), rig.global("L")),
+        ("1".into(), "1".into(), "1".into())
+    );
+}
+
+/// A repair-mode click repairs inside the call (`0x5d8184`, `0x5d87c0`), and a worn one through
+/// the doll's clicks (`0x5e88cc`, `0x5e8b4a`).
+#[test]
+fn a_repair_click_is_sent_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_merchant::MerchantOpen>()
+        .open(VENDOR, Vec::new());
+    for (call, item_guid) in [
+        ("PickupContainerItem(0, 2)", HELM_GUID),
+        ("UseContainerItem(0, 2)", HELM_GUID),
+        ("PickupInventoryItem(1)", WORN_GUID),
+        ("UseInventoryItem(1)", WORN_GUID),
+    ] {
+        rig.lent(&format!("ShowRepairCursor() {call} N = Sent()"));
+        assert_eq!(
+            rig.sent_text(),
+            [ClientCommand::RepairItem {
+                vendor: VENDOR,
+                item_guid,
+                guild_bank: false
+            }],
+            "{call}"
+        );
+        assert_eq!(rig.global("N"), "1", "{call}");
+    }
+}
+
+/// The gift wrap's second click sends inside the call (`0x6dcfc7`), paper first, and the paper
+/// unlocks after the send (`0x6dd028`).
+#[test]
+fn a_gift_wrap_is_sent_inside_its_second_click() {
+    let mut rig = bag_rig!();
+    rig.lent("UseContainerItem(0, 3)");
+    let armed = rig.sent_but_names();
+    assert!(armed.is_empty(), "arming sends nothing: {armed:?}");
+    rig.lent("PickupContainerItem(0, 2) N = Sent() P = select(3, GetContainerItemInfo(0, 3))");
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::WrapItem {
+            gift_bag: 255,
+            gift_slot: 25,
+            item_bag: 255,
+            item_slot: 24
+        }]
+    );
+    assert_eq!(
+        (rig.global("N"), rig.global("P")),
+        ("1".into(), "nil".into())
+    );
+}
+
+/// A bind-on-equip auto-equip asks, and the dialog's accept re-runs it inside the accept's call
+/// (`0x6e01a0`).
+#[test]
+fn an_equip_bind_accept_sends_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        r#"local f = CreateFrame("Frame") f:RegisterEvent("AUTOEQUIP_BIND_CONFIRM")
+        f:SetScript("OnEvent", function(_, _, index) ASKED = index end)
+        PickupContainerItem(0, 4) AutoEquipCursorItem()"#,
+    );
+    assert!(rig.sent().is_empty(), "asked, not sent");
+    assert_ne!(rig.global("ASKED"), "nil", "asked inside the call");
+    rig.lent("EquipPendingItem(ASKED) N = Sent()");
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::AutoEquipItem {
+            bag_index: 255,
+            slot: 26
+        }]
+    );
+    assert_eq!(rig.global("N"), "1");
+}
+
+/// A bind-on-equip swap asks, and the dialog's accept re-runs the swap and clears the cursor
+/// inside the accept's call (`0x6e01a0` -> `0x6dfb74`, `0x6dfc0d`), leaving the item locked.
+#[test]
+fn a_swap_bind_accept_sends_and_clears_cursor_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        r#"local f = CreateFrame("Frame") f:RegisterEvent("EQUIP_BIND_CONFIRM")
+        f:SetScript("OnEvent", function(_, _, index) ASKED = index end)
+        PickupContainerItem(0, 4) PickupInventoryItem(1)"#,
+    );
+    assert!(rig.sent().is_empty(), "asked, not sent");
+    assert_ne!(rig.global("ASKED"), "nil", "asked inside the call");
+    rig.lent(
+        "EquipPendingItem(ASKED) \
+         N = Sent() C = CursorHasItem() L = select(3, GetContainerItemInfo(0, 4))",
+    );
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::SwapInvItem {
+            src_slot: 26,
+            dst_slot: 0
+        }]
+    );
+    assert_eq!(
+        (rig.global("N"), rig.global("C"), rig.global("L")),
+        ("1".into(), "nil".into(), "1".into())
+    );
+}
+
+/// A bind-on-use item asks, and `ConfirmBindOnUse` re-issues the use inside its call (`0x7093f0`).
+#[test]
+fn a_use_bind_accept_uses_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        r#"local f = CreateFrame("Frame") f:RegisterEvent("USE_BIND_CONFIRM")
+        f:SetScript("OnEvent", function() ASKED = 1 end)
+        UseContainerItem(0, 6)"#,
+    );
+    let sent = rig.sent_but_names();
+    assert_eq!(rig.global("ASKED"), "1", "asked inside the call: {sent:?}");
+    assert!(sent.is_empty(), "asked, not used");
+    rig.lent("ConfirmBindOnUse() N = Sent()");
+    assert!(
+        rig.sent().iter().any(|c| matches!(
+            c,
+            ClientCommand::UseItem { item_guid, .. } if *item_guid == FLASK_GUID
+        )),
+        "the use went out"
+    );
+    assert_ne!(rig.global("N"), "0", "inside the call");
 }

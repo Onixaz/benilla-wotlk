@@ -1119,7 +1119,7 @@ fn shipped_bag_frame_drives_end_to_end() {
         "left-click put the item on the cursor"
     );
     assert!(
-        s.take_container_moves().is_empty(),
+        s.waiting_moves().is_empty(),
         "a pickup alone queues no move"
     );
 

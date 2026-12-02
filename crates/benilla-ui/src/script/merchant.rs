@@ -1479,7 +1479,7 @@ mod tests {
             assert!(s
                 .eval::<bool>("local _, _, locked = GetContainerItemInfo(0, 1) return not locked")
                 .unwrap());
-            assert!(s.take_container_moves().is_empty());
+            assert!(s.waiting_moves().is_empty());
         });
     }
 

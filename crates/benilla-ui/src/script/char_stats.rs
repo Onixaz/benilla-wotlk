@@ -470,11 +470,6 @@ impl super::UiScript {
             _ => None,
         })
     }
-
-    /// Drain equipped slots clicked in repair mode, for `CMSG_REPAIR_ITEM`.
-    pub fn take_inventory_repairs(&mut self) -> Vec<u32> {
-        drain_field!(self, inventory_repairs)
-    }
 }
 
 /// The 12 alert statuses off the doll snapshot (`0x5e90d0`): whether any status changed, and each

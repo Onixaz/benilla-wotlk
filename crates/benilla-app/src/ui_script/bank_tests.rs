@@ -481,7 +481,7 @@ fn clicking_item_slot_one_with_an_empty_cursor_queues_the_pickup() {
             "PickupContainerItem(-1, 1) — bank container, slot 1"
         );
         assert!(
-            s.take_container_moves().is_empty(),
+            s.waiting_moves().is_empty(),
             "a bare pickup (nothing to swap into) queues no move yet"
         );
     });
