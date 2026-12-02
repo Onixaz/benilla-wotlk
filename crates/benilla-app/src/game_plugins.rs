@@ -1008,9 +1008,8 @@ pub(crate) mod schedule_tests {
     ///   `transport::tick_transports`, `reseek_ridden_transport_at_worldport`, `compose_riders`,
     ///   `ground_deck_riders` and `portrait::booth::face_booth_billboards`, whose poses its melee
     ///   test reads one frame late at worst, as `ui_unit::feed_unit_reach`'s range test does
-    ///   (`UiFeed` runs before `WorldStage::Input`, so it cannot follow the transport chain); and
-    ///   against the `TutorialEvent` writers `tutorial::watch_self`, `watch_windows`,
-    ///   the status handler's one-shot system and the drain `tutorial::feed_tutorials`: it only appends one fire-once ask.
+    ///   (`UiFeed` runs before `WorldStage::Input`, so it cannot follow the transport chain); its
+    ///   threat tutorial triggers through the VM inside its own exclusive call.
     /// - The vehicle seats (#632) add 15: `vehicle::ride::ride_seats` re-roots a passenger's rig in
     ///   the entity-visuals chain right after `reseat_mounts`, as a mount re-seat does, and shares
     ///   its unordered `RigPose` readers (the nameplate, overhead mark, combat-text and anim-event
@@ -1831,8 +1830,9 @@ pub(crate) mod schedule_tests {
             offenders.len(),
             offenders.join("\n")
         );
+        // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 40,
+            own >= 37,
             "the census found only {own} holders with their own step"
         );
     }
@@ -1988,14 +1988,10 @@ pub(crate) mod schedule_tests {
          "a test's step that raises on both lists, run by `net::handlers::step` alone and never scheduled"),
         ("sound/ui.rs", "feed_drivers", Because::MemoLatched,
          "the device list rides a `VmMemo` seed, glue VM included, which a gate would starve; a `SOUND_DEVICE_UPDATE` taken before the interface is up is the reference's own drop, as the sound device-change handler signals only once the game UI is initialised"),
-        ("tutorial.rs", "drain_tutorials", Because::FilledByVm,
-         "`sends` exist only after Lua acknowledged, cleared or reset a flag, and go to the wire"),
         ("ui_chat.rs", "end_session_chat", Because::Deliberate,
          "the session end in `OnExit(InWorld)`: it empties the chat log and clears the game VM's windows, publishing nothing a VM waits for"),
         ("ui_chat/recruitment.rs", "signal_chat_windows", Because::Deliberate,
          "never scheduled: it ends the cascade or the mode setter inside its caller's step (a handler, the walk, a `SetCVar` call), as 12340 signals `UPDATE_CHAT_WINDOWS` there (`0x507db3`, `0x507df6`, `0x5082ab`)"),
-        ("ui_gm_ticket.rs", "feed_gm_ticket", Because::MemoLatched,
-         "`feed.vm: VmMemo<FedTicket>` counters restart per VM while `state.answers` keeps counting, so the latest answer is re-fired"),
         ("ui_items/watch.rs", "lock_now", Because::FilledByVm,
          "not a system: the lock steps of the item drains here hand it the locks their VM queues filled"),
         ("ui_logout.rs", "feed_logout", Because::PlayerRoundTrip,

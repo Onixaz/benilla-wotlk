@@ -199,7 +199,6 @@ pub(crate) struct CompanionInit<'w> {
     commands: Option<Res<'w, NetCommands>>,
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
     ui: ResMut<'w, UiEvents>,
-    tutorials: Option<ResMut<'w, Messages<crate::tutorial::TutorialEvent>>>,
     /// The book its update rebuilds between the adds and the companion update (`0x6e7fdb`).
     book: ResMut<'w, crate::ui_spellbook::SpellBook>,
     schools: ResMut<'w, crate::ui_cast::InterruptSchools>,
@@ -251,7 +250,6 @@ fn init_add_companion(In((spell_id, race, class)): In<(u32, u8, u8)>, init: Comp
         commands,
         skill_lines,
         mut ui,
-        mut tutorials,
         ..
     } = init;
     let (Some(spells), Some(summons), Some(names), Some(commands)) = (
@@ -273,8 +271,9 @@ fn init_add_companion(In((spell_id, race, class)): In<(u32, u8, u8)>, init: Comp
         ui: &mut ui,
     };
     let tutorial = add_known(&mut lists, spell_id, false, line, &mut cx);
-    if let (Some(id), Some(t)) = (tutorial, tutorials.as_mut()) {
-        t.write(crate::tutorial::TutorialEvent::trigger(id));
+    // The add's tutorial at its step (`0x542751`, `0x54275a`).
+    if let Some(id) = tutorial {
+        crate::tutorial::queue_trigger(&mut ui, id);
     }
 }
 

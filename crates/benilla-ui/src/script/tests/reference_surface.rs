@@ -18,7 +18,6 @@ const BEYOND_REFERENCE: &[&str] = &[
     "PlayerHasSpells",
     "TargetByName",
     "ToggleMouseMove",
-    "TutorialsEnabled",
     "UnitIsCivilian",
     "UnitIsPlusMob",
 ];

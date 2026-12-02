@@ -510,22 +510,26 @@ fn every_help_checkbox_shows_writes_cancels_and_defaults_its_cvar() {
         );
     }
     // `CanResetTutorials` (`0x530700`) greys the button until a tutorial has been seen.
+    use super::test_live::{NoticesExt as _, VerbWritesExt as _};
+    s.set_tutorials_shown(false);
     let _ = s.take_tutorial_resets();
-    s.run(&format!(
-        "{open} InterfaceOptionsHelpPanelResetTutorials:Click()"
-    ))
+    s.with_writes(|s| {
+        s.run(&format!(
+            "{open} InterfaceOptionsHelpPanelResetTutorials:Click()"
+        ))
+    })
     .unwrap();
     assert_eq!(
         s.take_tutorial_resets(),
         0,
         "nothing seen: the button is greyed"
     );
-    let mut bank = vec![0u8; 32];
-    bank[0] = 1;
-    s.set_tutorial_bank(Some(bank));
-    s.run(&format!(
-        "InterfaceOptionsFrameCancel:Click() {open} InterfaceOptionsHelpPanelResetTutorials:Click()"
-    ))
+    s.set_tutorials_shown(true);
+    s.with_writes(|s| {
+        s.run(&format!(
+            "InterfaceOptionsFrameCancel:Click() {open} InterfaceOptionsHelpPanelResetTutorials:Click()"
+        ))
+    })
     .unwrap();
     assert_eq!(
         s.take_tutorial_resets(),

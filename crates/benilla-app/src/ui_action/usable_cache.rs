@@ -1088,7 +1088,7 @@ fn apply_edit(r: &Reads<'_, '_, '_>, caches: &mut UsableCaches, edit: ListEdit) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use benilla_formats::SpellDisplay;
     use benilla_protocol::field::{FIELD_UNIT_AURASTATE, FIELD_UNIT_HEALTH, FIELD_UNIT_POWER1};
@@ -1096,7 +1096,11 @@ mod tests {
     const ME: u64 = 0x10;
 
     /// A world with our player of `fields`, `known` in the book and `rows` in the catalog.
-    fn world(rows: Vec<(u32, SpellDisplay)>, known: &[u32], fields: &[(u16, u32)]) -> World {
+    pub(crate) fn world(
+        rows: Vec<(u32, SpellDisplay)>,
+        known: &[u32],
+        fields: &[(u16, u32)],
+    ) -> World {
         let mut world = World::new();
         let (tx, rx) = crossbeam_channel::unbounded();
         std::mem::forget(rx);

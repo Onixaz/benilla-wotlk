@@ -1,11 +1,10 @@
 //! Small server notices and what they drive: the light override, the server's UI clock, the arena
 //! and refer-a-friend errors, the level grant offer, the inebriation lines, the message of the day,
-//! a GM's whois and rwhois answers, realm-first awards and the one-line [`WorldNotice`]s. The dance
-//! moves and dance-cache answers are read and dropped: nothing built reads them, as `PlayDance` is
-//! not.
+//! a GM's whois and rwhois answers, realm-first awards and the one-line [`WorldNotice`]s. Each
+//! handler fires its events and adds its lines at its step; the verbs read and send through
+//! [`NoticesLive`] inside their calls. The dance moves and dance-cache answers are read and
+//! dropped: nothing built reads them, as `PlayDance` is not.
 
-use crate::ui_chat::ChatSink as _;
-#[cfg(test)]
 use benilla_ui::script::UiScript;
 use std::time::{Duration, Instant};
 
@@ -17,23 +16,19 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
-use crate::items::Items;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands, NetHandlerApp, NetStatus, SelfGuid};
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::{FillArg, UiError};
+use crate::ui_chat::ChatSink as _;
 use crate::ui_chat::{ChatEvent, ChatEventKind};
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::{UiDrain, UiFeed};
 
 /// How often the UI clock is asked for in world (`0x5488f0`: `now + 20000`).
 const UI_TIME_REQUEST_EVERY: Duration = Duration::from_secs(20);
 
 /// How often a timer row redraws (`0x5488f0`: `now + 1000`).
 const UI_TIMER_EVENT_EVERY: Duration = Duration::from_secs(1);
-
-/// Frames an inebriation line waits for its name or item before it is dropped.
-const LINE_MAX_TRIES: u16 = 120;
 
 /// The server's UI clock less the local clock, and when it is asked for next; reset with the
 /// session, as `0x548570` zeroes both at world init.
@@ -59,30 +54,19 @@ fn unix_now() -> i32 {
         .map_or(0, |d| d.as_secs() as i32)
 }
 
-/// The pending refer-a-friend granter (`[CGGameUI::m_pendingLevelGranter]`) and whether
-/// `LEVEL_GRANT_PROPOSED` has gone out for it.
+/// The pending refer-a-friend granter (`0xbd08b8`), and the name records whose callbacks wait to
+/// fire `LEVEL_GRANT_PROPOSED` (`0x513f70`) or show a summon refusal's line (`0x523210`).
 #[derive(Resource, Default)]
-struct LevelGrant {
+pub(crate) struct LevelGrant {
     granter: Option<u64>,
-    announced: bool,
+    proposed_waits: Vec<u64>,
+    refusal_waits: Vec<(u8, u64)>,
 }
 
-/// Inebriation lines waiting for their roller's name or item template.
+/// The message of the day (`0xbea7fc`), its lines joined by `\n`, as `SMSG_MOTD` writes it; `None`
+/// while its buffer is unallocated: before any line and after the free (`0x95d6d6`).
 #[derive(Resource, Default)]
-struct InebriationLines(Vec<(InebriationThreshold, u16)>);
-
-/// The message of the day (`0xbea7fc`), its lines joined by `\n`, bumped by each `SMSG_MOTD`, and
-/// the `KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED` fires owed.
-#[derive(Resource, Default)]
-struct KbMotd {
-    text: String,
-    generation: u64,
-    owed: u32,
-}
-
-/// Realm-first awards waiting for the VM's line templates.
-#[derive(Resource, Default)]
-struct ServerFirsts(Vec<ServerFirstAchievement>);
+pub(crate) struct KbMotd(Option<String>);
 
 pub(crate) struct NoticesPlugin;
 
@@ -91,9 +75,7 @@ impl Plugin for NoticesPlugin {
         use SessionEventKind as K;
         app.init_resource::<UiClock>()
             .init_resource::<LevelGrant>()
-            .init_resource::<InebriationLines>()
             .init_resource::<KbMotd>()
-            .init_resource::<ServerFirsts>()
             .net_handler(K::OverrideLight, on_override_light)
             .net_handler(K::UiTime, on_ui_time)
             .net_handler(K::ArenaError, on_arena_error)
@@ -111,16 +93,10 @@ impl Plugin for NoticesPlugin {
             .net_handler(K::Disconnected, on_session_end)
             .add_systems(
                 Update,
-                (
-                    // A send of the world update, ahead of the UI phases that read the clock.
-                    world_state_ui_timers
-                        .after(benilla_world::schedule::WorldStage::Net)
-                        .before(crate::ui_script::UiPress),
-                    feed_notices
-                        .in_set(UiFeed)
-                        .run_if(crate::ui_script::ingame_ui_up),
-                    crate::ui_script::raises::then_fire(drain_level_grant).in_set(UiDrain),
-                ),
+                // A send of the world update, ahead of the UI phases that read the clock.
+                world_state_ui_timers
+                    .after(benilla_world::schedule::WorldStage::Net)
+                    .before(crate::ui_script::UiPress),
             );
     }
 }
@@ -313,22 +289,104 @@ fn on_notice(In(ev): In<SessionEvent>, world: &mut World) {
     }
 }
 
-/// `SMSG_PROPOSE_LEVEL_GRANT` (`0x513fd0`): an offer while one is pending is ignored.
-fn on_propose_level_grant(In(ev): In<SessionEvent>, mut grant: ResMut<LevelGrant>) {
-    if let SessionEvent::ProposeLevelGrant { granter } = ev {
-        if grant.granter.is_none() {
-            *grant = LevelGrant {
-                granter: Some(granter),
-                announced: false,
-            };
-        }
+/// `SMSG_PROPOSE_LEVEL_GRANT` (`0x513fd0`): an offer while one is pending is ignored
+/// (`0x513fde`); a cached granter's name fires `LEVEL_GRANT_PROPOSED` now, a miss leaves the
+/// callback on its record (`0x513ff8`), and the granter is held after either (`0x51401a`).
+fn on_propose_level_grant(
+    In(ev): In<SessionEvent>,
+    mut grant: ResMut<LevelGrant>,
+    names: Res<NameCache>,
+    net: Res<NetCommands>,
+    mut ui: ResMut<UiEvents>,
+) {
+    let SessionEvent::ProposeLevelGrant { granter } = ev else {
+        return;
+    };
+    if grant.granter.is_some() {
+        return;
+    }
+    let Some(name) = names.resolve(granter, &net).map(str::to_string) else {
+        grant.proposed_waits.push(granter);
+        grant.granter = Some(granter);
+        return;
+    };
+    ui.fire("LEVEL_GRANT_PROPOSED", vec![ScriptValue::Str(name)]);
+    ui.world(move |world| world.resource_mut::<LevelGrant>().granter = Some(granter));
+}
+
+/// `SMSG_CROSSED_INEBRIATION_THRESHOLD` (`0x6d01b0`): with no item the line at once; with one,
+/// at once when its record is cached, else from the record's callback (`0x6d01f8`).
+fn on_inebriation(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
+    if let SessionEvent::InebriationThreshold(p) = ev {
+        ui.world(move |world| inebriation(world, p));
     }
 }
 
-fn on_inebriation(In(ev): In<SessionEvent>, mut lines: ResMut<InebriationLines>) {
-    if let SessionEvent::InebriationThreshold(p) = ev {
-        lines.0.push((p, 0));
+fn inebriation(world: &mut World, p: InebriationThreshold) {
+    let (player, threshold) = (p.player, p.threshold);
+    if p.item == 0 {
+        return inebriation_line_now(world, player, threshold, 0);
     }
+    let cached = {
+        let items = world.resource::<crate::items::Items>();
+        let net = world.resource::<NetCommands>();
+        items.template(p.item, player, net).is_some()
+    };
+    if cached {
+        return inebriation_line_now(world, player, threshold, p.item);
+    }
+    if let Some(mut waits) = world.get_non_send_resource_mut::<crate::items::RecordWaits>() {
+        let wait = crate::items::RecordWait::Inebriation { player, threshold };
+        waits.wait(p.item, wait, false);
+    }
+}
+
+/// The item record's callback (`0x6cfff0`), found or not: the line reads the record again.
+pub(crate) fn inebriation_record_landed(world: &mut World, item: u32, player: u64, threshold: u32) {
+    inebriation_line_now(world, player, threshold, item);
+}
+
+/// The line (`0x6cfff0`): nothing without the player object (`0x6d001f`); with a cached record,
+/// `DRUNK_MESSAGE_ITEM_*` and its link, else `DRUNK_MESSAGE_*`, as a system line added at once.
+fn inebriation_line_now(world: &mut World, player: u64, threshold: u32, item: u32) {
+    let is_player = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|index| index.0.get(&player).copied())
+        .and_then(|e| world.get::<crate::net::ObjectStore>(e))
+        .is_some_and(|o| o.0.object_type() == Some(ObjectType::Player));
+    if !is_player {
+        return;
+    }
+    let is_self = world.resource::<SelfGuid>().0 == Some(player);
+    let link = (item != 0)
+        .then(|| {
+            world
+                .resource::<crate::items::Items>()
+                .template_cached(item)
+        })
+        .flatten()
+        .map(|t| crate::ui_items::item_link(item, &t.name, t.quality));
+    let Some(script) = world.get_non_send_resource::<UiScript>() else {
+        return;
+    };
+    let get = |key: &str| crate::ui_chat::combat::global_string(script, key);
+    let name = unit_name(world, player, &get);
+    let Some(text) = inebriation_line(&get, threshold, is_self, &name, link.as_deref()) else {
+        return;
+    };
+    crate::ui_chat::add_chat_line_now(world, 0, text);
+}
+
+/// A player's unit name (`0x72a000`): its name record, asked on a miss (`0x72a115`), else
+/// `UNKNOWNOBJECT` (`0x72a256`), the static text when that is empty (`0x72a267`).
+fn unit_name(world: &World, guid: u64, get: &dyn Fn(&str) -> Option<String>) -> String {
+    let names = world.resource::<NameCache>();
+    let net = world.resource::<NetCommands>();
+    names
+        .resolve(guid, net)
+        .map(str::to_string)
+        .or_else(|| get("UNKNOWNOBJECT").filter(|t| !t.is_empty()))
+        .unwrap_or_else(|| "Unknown Being".into())
 }
 
 /// `SMSG_LEARNED_DANCE_MOVES` (`0x5758a0`) stores the mask only the unbuilt dance studio reads.
@@ -359,22 +417,32 @@ fn on_dance_cache(In(ev): In<SessionEvent>) {
     }
 }
 
-/// `SMSG_MOTD` (`0x551660`): each line a `CHAT_MSG_SYSTEM` line whose arg6 is `"MOTD"`, the lines
-/// kept for `KBSystem_GetMOTD`, then `KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED`.
-fn on_motd(
-    In(ev): In<SessionEvent>,
-    mut motd: ResMut<KbMotd>,
-    mut chat: ResMut<crate::ui_script::live::UiEvents>,
-) {
-    if let SessionEvent::Motd(lines) = ev {
-        debug!("net: message of the day, {} line(s)", lines.len());
-        for line in &lines {
-            chat.push_event(motd_line(line));
+/// `SMSG_MOTD` (`0x551660`): the stored message freed (`0x551695`), then per line a `\n` after the
+/// first, its `CHAT_MSG_SYSTEM` line flagged `"MOTD"` (`0x5516e1`) and the line appended
+/// (`0x5516f2`), then `KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED` (`0x551706`), each at its step.
+fn on_motd(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
+    let SessionEvent::Motd(lines) = ev else {
+        return;
+    };
+    debug!("net: message of the day, {} line(s)", lines.len());
+    ui.world(|world| world.resource_mut::<KbMotd>().0 = None);
+    for (i, line) in lines.into_iter().enumerate() {
+        if i > 0 {
+            ui.world(|world| motd_append(world, "\n"));
         }
-        motd.text = lines.join("\n");
-        motd.generation += 1;
-        motd.owed += 1;
+        ui.push_event(motd_line(&line));
+        ui.world(move |world| motd_append(world, &line));
     }
+    ui.fire("KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED", Vec::new());
+}
+
+/// `0x95d870`: an append grows the buffer even for "" (`0x95d892`), so any line allocates it.
+fn motd_append(world: &mut World, text: &str) {
+    world
+        .resource_mut::<KbMotd>()
+        .0
+        .get_or_insert_with(String::new)
+        .push_str(text);
 }
 
 fn motd_line(line: &str) -> ChatEvent {
@@ -426,14 +494,26 @@ fn rwhois_lines(answer: &RWhois) -> Vec<String> {
     }
 }
 
-fn on_server_first(In(ev): In<SessionEvent>, mut firsts: ResMut<ServerFirsts>) {
-    if let SessionEvent::ServerFirstAchievement(a) = ev {
-        debug!(
-            "net: server first {} by {:?} (linked {})",
-            a.achievement, a.name, a.linked
-        );
-        firsts.0.push(a);
-    }
+/// `SMSG_SERVER_FIRST_ACHIEVEMENT` (`0x50b010`): its line composed and added at the step.
+fn on_server_first(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
+    let SessionEvent::ServerFirstAchievement(a) = ev else {
+        return;
+    };
+    debug!(
+        "net: server first {} by {:?} (linked {})",
+        a.achievement, a.name, a.linked
+    );
+    ui.world(move |world| {
+        let msg = world
+            .get_non_send_resource::<UiScript>()
+            .and_then(|script| {
+                let get = |key: &str| crate::ui_chat::combat::global_string(script, key);
+                server_first_line(&get, &a)
+            });
+        if let Some(msg) = msg {
+            crate::ui_chat::add_now(world, crate::ui_chat::ChatLine::Wire { msg });
+        }
+    });
 }
 
 /// The realm-first line (`0x50b010`): `PLAYER_SERVER_FIRST_ACHIEVEMENT` with the name twice when
@@ -473,13 +553,9 @@ fn on_session_end(
     In(_): In<SessionEvent>,
     mut clock: ResMut<UiClock>,
     mut grant: ResMut<LevelGrant>,
-    mut lines: ResMut<InebriationLines>,
-    mut firsts: ResMut<ServerFirsts>,
 ) {
     *clock = UiClock::default();
     *grant = LevelGrant::default();
-    lines.0.clear();
-    firsts.0.clear();
 }
 
 /// The world-state UI's two timers in world (`0x5488f0`): `CMSG_WORLD_STATE_UI_TIMER_UPDATE` every
@@ -540,200 +616,99 @@ fn inebriation_line(
     get(&key).map(|t| fill(&t, &args))
 }
 
-/// Push the UI clock offset and the message of the day, announce a pending level grant once its
-/// granter is named, and post the realm-first lines and the inebriation lines whose inputs have
-/// landed.
-#[allow(clippy::too_many_arguments)]
-fn feed_notices(
-    mut script: crate::ui_script::InTurn,
-    clock: Res<UiClock>,
-    mut grant: ResMut<LevelGrant>,
-    mut lines: ResMut<InebriationLines>,
-    (mut motd, mut firsts): (ResMut<KbMotd>, ResMut<ServerFirsts>),
-    names: Res<NameCache>,
-    items: Res<Items>,
-    net: Res<NetCommands>,
-    self_guid: Res<SelfGuid>,
-    objects: crate::net::Objects,
-    mut pushed: Local<crate::ui_script::VmMemo<(Option<i32>, u64)>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let pushed = pushed.get(&script);
-    if pushed.0 != Some(clock.offset) {
-        pushed.0 = Some(clock.offset);
-        script.set_ui_time_offset(clock.offset);
+/// What the notices' verbs read and write at their call.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct NoticesLive<'w> {
+    clock: Option<Res<'w, UiClock>>,
+    motd: Option<Res<'w, KbMotd>>,
+    grant: Option<ResMut<'w, LevelGrant>>,
+    echo: Option<ResMut<'w, crate::console::ConsoleEcho>>,
+}
+
+impl NoticesLive<'_> {
+    /// `0x548700`.
+    pub(crate) fn ui_time_now(&self) -> Option<i32> {
+        self.clock.as_ref().map(|c| c.now())
     }
-    if pushed.1 != motd.generation {
-        pushed.1 = motd.generation;
-        script.set_kb_motd(&motd.text);
+
+    /// `0x551fb0` reads `0xbea7fc`'s buffer: `None` while it is unallocated.
+    pub(crate) fn motd(&self) -> Option<String> {
+        self.motd.as_ref().and_then(|m| m.0.clone())
     }
-    for _ in 0..std::mem::take(&mut motd.owed) {
-        script.fire_event("KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED", Vec::new());
-    }
-    if !firsts.0.is_empty() {
-        let msgs: Vec<_> = {
-            let lua = script.lua();
-            let get = |key: &str| benilla_ui::strings::global(lua, key);
-            std::mem::take(&mut firsts.0)
-                .iter()
-                .filter_map(|a| server_first_line(&get, a))
-                .collect()
+
+    /// `AcceptLevelGrant` (`0x521b00`) sends to the pending granter and forgets it;
+    /// `DeclineLevelGrant` (`0x517d20`) only forgets it.
+    pub(crate) fn answer_level_grant(&mut self, accept: bool, net: Option<&NetCommands>) {
+        let Some(granter) = self.grant.as_mut().and_then(|g| g.granter.take()) else {
+            return;
         };
-        for msg in msgs {
-            script.push_wire(msg);
+        if let (true, Some(net)) = (accept, net) {
+            let _ = net.0.send(ClientCommand::AcceptLevelGrant { granter });
         }
     }
 
-    // `0x513fd0`: the event carries the granter's name, from its query's callback on a miss.
-    if let Some(granter) = grant.granter.filter(|_| !grant.announced) {
-        if let Some(name) = names.resolve(granter, &net) {
-            let name = name.to_string();
-            grant.announced = true;
-            script.fire_event("LEVEL_GRANT_PROPOSED", vec![ScriptValue::Str(name)]);
+    /// A summon refusal's name (`0x523341`): cached, else the line waits on the record's
+    /// callback (`0x523210`).
+    pub(crate) fn refusal_name(
+        &mut self,
+        code: u8,
+        guid: u64,
+        names: Option<&NameCache>,
+        net: Option<&NetCommands>,
+    ) -> Option<String> {
+        let (names, net) = (names?, net?);
+        if let Some(name) = names.resolve(guid, net) {
+            return Some(name.to_string());
         }
+        if let Some(grant) = self.grant.as_mut() {
+            grant.refusal_waits.push((code, guid));
+        }
+        None
     }
 
-    if lines.0.is_empty() {
-        return;
-    }
-    let pending = std::mem::take(&mut lines.0);
-    for (p, tries) in pending {
-        // The line needs the player object; one we do not hold drops it (`0x6cfff0`).
-        let is_player = objects
-            .object(p.player)
-            .is_some_and(|o| o.object_type() == Some(ObjectType::Player));
-        if !is_player {
-            continue;
-        }
-        let is_self = self_guid.0 == Some(p.player);
-        let template = (p.item != 0)
-            .then(|| items.template(p.item, 0, &net).cloned())
-            .flatten();
-        let name = names.resolve(p.player, &net).map(str::to_string);
-        let ready = name.is_some() && (p.item == 0 || template.is_some());
-        if !ready {
-            if tries + 1 < LINE_MAX_TRIES {
-                lines.0.push((p, tries + 1));
-            }
-            continue;
-        }
-        let link = template
-            .as_ref()
-            .map(|t| crate::ui_items::item_link(p.item, &t.name, t.quality));
-        let text = {
-            let lua = script.lua();
-            let get = |key: &str| benilla_ui::strings::global(lua, key);
-            inebriation_line(
-                &get,
-                p.threshold,
-                is_self,
-                name.as_deref().unwrap_or_default(),
-                link.as_deref(),
-            )
-        };
-        if let Some(text) = text {
-            script.push_event(ChatEvent::text_only(ChatEventKind::System, text));
+    /// `ConsoleAddMessage`'s line (`0x512090`), to the log without a console.
+    pub(crate) fn console_print(&mut self, text: String) {
+        match self.echo.as_mut() {
+            Some(echo) => echo.print(text),
+            None => info!("console: {text}"),
         }
     }
 }
 
-/// `AcceptLevelGrant` sends `CMSG_ACCEPT_LEVEL_GRANT` to the pending granter and forgets it
-/// (`0x521b00`); `DeclineLevelGrant` only forgets it (`0x517d20`).
-fn drain_level_grant(
-    mut script: crate::ui_script::InTurn,
-    mut grant: ResMut<LevelGrant>,
-    net: Res<NetCommands>,
-    names: Res<NameCache>,
-    mut waiting: Local<crate::ui_script::VmMemo<Vec<(u8, u64)>>>,
-    mut echo: Option<ResMut<crate::console::ConsoleEcho>>,
-    mut pending: ResMut<crate::spell::PendingCast>,
-) {
-    use benilla_ui::script::UnitRequest as R;
-    let Some(mut script) = script.turn() else {
+/// A name record answered (`named`) or denied: its callbacks here, each once
+/// (`0x513f70`, `0x523210`).
+pub(crate) fn name_landed(world: &mut World, guid: u64, named: bool) {
+    let Some(mut grant) = world.get_resource_mut::<LevelGrant>() else {
         return;
     };
-    // `ConsoleAddMessage`'s lines (`0x512090`).
-    for line in script.take_console_prints() {
-        if let Some(echo) = echo.as_mut() {
-            echo.print(line);
+    let proposed = grant.proposed_waits.iter().filter(|&&g| g == guid).count();
+    grant.proposed_waits.retain(|&g| g != guid);
+    let mut refusals = Vec::new();
+    grant.refusal_waits.retain(|&(code, g)| {
+        if g == guid {
+            refusals.push(code);
         }
-    }
-    let waiting = waiting.get(&script);
-    let mut lines = Vec::new();
-    for request in script.take_unit_requests() {
-        match request {
-            R::GrantLevel(friend) => {
-                let _ = net.0.send(ClientCommand::GrantLevel { friend });
-            }
-            // 9 and 13 show the name, which the name cache may still have to answer (`0x523210`).
-            R::ReferAFriendRefused {
-                code: code @ (9 | 13),
-                guid,
-            } => {
-                let _ = names.resolve(guid, &net);
-                waiting.push((code, guid));
-            }
-            R::ReferAFriendRefused { code, .. } => {
-                lines.extend(refer_a_friend_error(u32::from(code), ""));
-            }
-            R::SummonFriend {
-                guid,
-                spell,
-                restore,
-            } => {
-                if restore.is_some() {
-                    let _ = net.0.send(ClientCommand::SetSelection { guid });
-                }
-                let _ = net.0.send(ClientCommand::CastSpell {
-                    count: pending.take_count(),
-                    spell_id: spell,
-                    target: Some(guid),
-                });
-                if let Some(guid) = restore {
-                    let _ = net.0.send(ClientCommand::SetSelection { guid });
-                }
-            }
-            R::ReportPvpAfk(guid) => {
-                let _ = net.0.send(ClientCommand::ReportPvpAfk { guid });
-                if let Some(name) = names.peek(guid) {
-                    let format = script
-                        .lua()
-                        .globals()
-                        .get::<String>("REPORT_PVP_AFK_SENT")
-                        .ok();
-                    if let Some(format) = format {
-                        use benilla_ui::strings::{fill, Arg};
-                        crate::ui_chat::away::push_system(
-                            &mut script,
-                            fill(&format, &[Arg::S(name)]),
-                        );
-                    }
-                }
-            }
-        }
-    }
-    waiting.retain(|&(code, guid)| {
-        let Some(name) = names.peek(guid) else {
-            return !names.answered_unknown(guid);
-        };
-        lines.extend(refer_a_friend_error(u32::from(code), name));
-        false
+        g != guid
     });
-    // Each refusal at the drain's step, in turn with its raises.
-    if let Some(queue) = script.queue() {
-        for line in lines {
-            queue.line(line);
-        }
+    if !named {
+        return;
     }
-    for accept in script.take_level_grant_answers() {
-        let Some(granter) = grant.granter.take() else {
-            continue;
-        };
-        grant.announced = false;
-        if accept {
-            let _ = net.0.send(ClientCommand::AcceptLevelGrant { granter });
+    let Some(name) = world
+        .get_resource::<NameCache>()
+        .and_then(|n| n.peek(guid))
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let mut ui = world.resource_mut::<UiEvents>();
+    // The offer's callback fires the event with the name (`0x513f70`).
+    for _ in 0..proposed {
+        ui.fire("LEVEL_GRANT_PROPOSED", vec![ScriptValue::Str(name.clone())]);
+    }
+    // The summon refusal's callback shows its line with the name (`0x523251`).
+    for code in refusals {
+        if let Some(line) = refer_a_friend_error(u32::from(code), &name) {
+            ui.line(line);
         }
     }
 }
@@ -1043,7 +1018,9 @@ mod tests {
         );
     }
 
-    /// `0x513fd0` keeps the first offer; the answer sends only an accept, to that granter.
+    /// `0x513fd0` keeps the first offer, its name missing so the record's callback holds the event
+    /// (`0x513f70`); the answers forget it inside their calls and only an accept sends
+    /// (`0x521b00`, `0x517d20`).
     #[test]
     fn the_first_offer_holds_and_only_an_accept_sends() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1052,8 +1029,6 @@ mod tests {
         w.init_resource::<LevelGrant>();
         w.init_resource::<NameCache>();
         w.init_resource::<UiEvents>();
-        w.init_resource::<crate::ui_chat::ChatLog>();
-        w.init_resource::<crate::spell::PendingCast>();
         w.insert_resource(NetCommands(tx));
         for granter in [0x2A, 0x2B] {
             w.run_system_once_with(
@@ -1063,17 +1038,37 @@ mod tests {
             .unwrap();
         }
         assert_eq!(w.resource::<LevelGrant>().granter, Some(0x2A));
-        let script = UiScript::new().unwrap();
-        script
-            .run("DeclineLevelGrant() AcceptLevelGrant()")
-            .unwrap();
-        w.insert_non_send_resource(script);
-        w.run_system_once(drain_level_grant).unwrap();
-        assert!(
-            rx.try_iter().next().is_none(),
-            "declined first, then none pending"
+        assert!(w.resource::<UiEvents>().is_empty(), "no name yet");
+        let asked: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(
+            asked.as_slice(),
+            [ClientCommand::NameQuery { guid: 0x2A }]
+        ));
+        w.resource_mut::<NameCache>()
+            .insert_player(0x2A, "Brisca".into(), None);
+        name_landed(&mut w, 0x2A, true);
+        assert_eq!(
+            w.resource::<UiEvents>().lines(),
+            ["LEVEL_GRANT_PROPOSED Brisca"]
         );
+        let answer = |w: &mut World, accept: bool| {
+            w.run_system_once(move |mut live: NoticesLive, net: Res<NetCommands>| {
+                live.answer_level_grant(accept, Some(&net));
+            })
+            .unwrap();
+        };
+        answer(&mut w, false);
+        assert!(rx.try_iter().next().is_none(), "a decline sends nothing");
         assert_eq!(w.resource::<LevelGrant>().granter, None);
+        answer(&mut w, true);
+        assert!(rx.try_iter().next().is_none(), "none pending, nothing sent");
+        w.resource_mut::<LevelGrant>().granter = Some(0x2A);
+        answer(&mut w, true);
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(
+            sent.as_slice(),
+            [ClientCommand::AcceptLevelGrant { granter: 0x2A }]
+        ));
     }
 
     /// `0x50b010`: the linked form fills the name twice, the plain form once; both keep `$a` for
@@ -1107,15 +1102,16 @@ mod tests {
         assert!(server_first_line(&|_: &str| None, &a).is_none());
     }
 
-    /// `0x551660`: a system line flagged `MOTD`, and the joined message for `KBSystem_GetMOTD`.
+    /// `0x551660`: a system line flagged `MOTD` per line, the message grown line by line around
+    /// them, then the event; `KBSystem_GetMOTD` reads it at each step.
     #[test]
-    fn the_motd_prints_each_line_and_keeps_the_whole() {
+    fn the_motd_prints_each_line_and_grows_the_message_around_them() {
         use bevy::ecs::system::RunSystemOnce;
         let line = motd_line("Hello");
         assert_eq!(line.kind, Some(ChatEventKind::System));
         assert_eq!((line.text.as_str(), line.flag.as_str()), ("Hello", "MOTD"));
         let mut w = World::new();
-        w.init_resource::<KbMotd>();
+        w.insert_resource(KbMotd(Some("old".into())));
         w.init_resource::<UiEvents>();
         w.run_system_once_with(on_motd, SessionEvent::Motd(vec!["a".into(), "b".into()]))
             .unwrap();
@@ -1124,10 +1120,29 @@ mod tests {
             ["a", "b"],
             "each line added in the handler's turn"
         );
-        let motd = w.resource::<KbMotd>();
         assert_eq!(
-            (motd.text.as_str(), motd.generation, motd.owed),
-            ("a\nb", 1, 1)
+            UiEvents::walk_for_test(&mut w),
+            [
+                "<world>",
+                "<chat>",
+                "<world>",
+                "<world>",
+                "<chat>",
+                "<world>",
+                "KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED"
+            ],
+            "freed, line, appended, newline, line, appended, then the event"
         );
+        assert_eq!(w.resource::<KbMotd>().0.as_deref(), Some("a\nb"));
+        // 0x551695 frees the buffer; with no line nothing reallocates it, and the verb reads nil.
+        w.run_system_once_with(on_motd, SessionEvent::Motd(Vec::new()))
+            .unwrap();
+        UiEvents::walk_for_test(&mut w);
+        assert_eq!(w.resource::<KbMotd>().0, None);
+        // 0x95d892: a lone empty line still allocates it, so the verb reads "".
+        w.run_system_once_with(on_motd, SessionEvent::Motd(vec![String::new()]))
+            .unwrap();
+        UiEvents::walk_for_test(&mut w);
+        assert_eq!(w.resource::<KbMotd>().0.as_deref(), Some(""));
     }
 }

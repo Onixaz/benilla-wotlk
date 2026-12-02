@@ -104,6 +104,102 @@ pub trait LiveState {
         true
     }
 
+    /// `GMTicketCategory.dbc`'s `(id, name)` rows in file order (`0x516aa0`); none without the table.
+    fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+
+    /// The GM survey's tables, `None` without them.
+    fn gm_survey_tables(&self) -> Option<&super::SurveyTables> {
+        None
+    }
+
+    /// The GM survey's answers since the last submit (`0xc1e8c4`, `0xc1e8d8`, `0xc1e900`).
+    fn gm_survey_answers(&mut self) -> Option<&mut super::SurveyAnswers> {
+        None
+    }
+
+    /// The survey's body built and its answers forgotten (`0x5acd50`, `0x5ac1f0`).
+    fn gm_survey_submit(&mut self) -> Option<super::SurveySubmission> {
+        None
+    }
+
+    /// A ticket verb's send through its sender's gate (`0x5ac8f0`, `0x5acb50`, `0x5acc60`,
+    /// `0x5acce0`); the text check's refusal key (`0x5ac170`) for the verb to show.
+    fn gm_ticket_send(&mut self, _intent: super::GmTicketIntent) -> Option<&'static str> {
+        None
+    }
+
+    /// `Stuck()`'s cast of the stuck spell (`0x510410`).
+    fn cast_stuck(&mut self) {}
+
+    /// The UI clock, Unix seconds: `time()` plus the server's offset (`0x548700`); `None` where the
+    /// view holds no clock.
+    fn ui_time_now(&self) -> Option<i32> {
+        None
+    }
+
+    /// The message of the day as `SMSG_MOTD` last set it (`0xbea7fc`); `None` while its buffer is
+    /// unallocated (before any line, or after a message with none).
+    fn kb_motd(&self) -> Option<String> {
+        None
+    }
+
+    /// `AcceptLevelGrant` (`0x521b00`): `CMSG_ACCEPT_LEVEL_GRANT` to the pending granter, then
+    /// none pending; `DeclineLevelGrant` (`0x517d20`) only forgets it.
+    fn answer_level_grant(&mut self, _accept: bool) {}
+
+    /// `CMSG_GRANT_LEVEL` to `guid` (`0x5231e1`).
+    fn grant_level_send(&mut self, _guid: u64) {}
+
+    /// `SummonFriend`'s send: the selection sent as `guid` when it is not (`0x5232cd`), the summon
+    /// spell cast at it (`0x5232e1`), and the selection `restore` sent back (`0x5232fb`).
+    fn summon_friend_send(&mut self, _guid: u64, _spell: u32, _restore: Option<u64>) {}
+
+    /// The name a refer-a-friend refusal shows (`0x523341`): cached, or asked with the refusal's
+    /// line left on the record's callbacks (`0x523210`), `None` meanwhile.
+    fn refer_a_friend_name(&mut self, _code: u8, _guid: u64) -> Option<String> {
+        None
+    }
+
+    /// `CMSG_REPORT_PVP_PLAYER_AFK` for `guid` (`0x6d74b0`).
+    fn report_pvp_afk_send(&mut self, _guid: u64) {}
+
+    /// A console line (`0x512090`).
+    fn console_print(&mut self, _text: String) {}
+
+    /// The trigger's head (`0x530840`): with bank A held and the bit clear, under `showTutorials`
+    /// the popup cue plays (`0x5308a5`) and `true` asks for the event; off, the bit is set and the
+    /// tutorial flagged (`0x530889`, `0x53088d`).
+    fn tutorial_trigger(&mut self, _id: u32) -> bool {
+        false
+    }
+
+    /// Bank A's bit set once the trigger's event has fired (`0x5308c5`).
+    fn tutorial_shown(&mut self, _id: u32) {}
+
+    /// The flag setter (`0x530450`): with bank B's bit clear, both banks set, the completed list
+    /// joined and `CMSG_TUTORIAL_FLAG` sent.
+    fn tutorial_flag(&mut self, _id: u32) {}
+
+    /// `ClearTutorials` (`0x530510`) and `ResetTutorials` (`0x530630`).
+    fn tutorials_clear(&mut self, _reset: bool) {}
+
+    /// Bank B's bit (`0x5222b0`); false before the banks.
+    fn tutorial_flagged(&self, _id: u32) -> bool {
+        false
+    }
+
+    /// Any word of bank A set (`0x530700`).
+    fn tutorials_any_shown(&self) -> bool {
+        false
+    }
+
+    /// The completed list (`0xbd19f0`), `id + 1` each in completion order.
+    fn tutorials_completed(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
     /// The `Map.dbc` record of the map the game UI stands on (`[0xbd088c]`), which `IsInInstance` (`0x5156a3`) and `GetInstanceInfo` (`0x51a8ca`) read at the call; `None` for no row.
     fn current_map_record(&self) -> Option<super::MapRecordView> {
         None
@@ -2344,6 +2440,10 @@ pub(crate) fn arena_teams(slots: [super::ArenaTeamSlotView; 3]) -> TestView {
 pub(crate) struct TestView {
     /// The minimap and clock answers, and what the minimap verbs wrote.
     pub minimap: MinimapTestView,
+    /// The GM ticket tables and what the ticket verbs sent.
+    pub gm: GmTestView,
+    /// The notices' and tutorials' answers, and what their verbs wrote.
+    pub notices: NoticesTestView,
     /// The instance and mirror-timer answers, and the instance verbs' sends.
     pub instance: InstanceTestView,
     /// The combat log the verbs read and write.
@@ -2615,6 +2715,41 @@ pub(crate) struct MinimapTestView {
     pub zoom: Option<[u8; 2]>,
 }
 
+/// The notices' and tutorials' answers a VM test sets, and what their verbs wrote.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct NoticesTestView {
+    pub motd: Option<String>,
+    /// The level grant's answers, accept true, in call order.
+    pub grant_answers: Vec<bool>,
+    /// The completed list, bank B's set ids, and whether bank A holds a bit.
+    pub completed: Vec<u32>,
+    pub flagged: Vec<u32>,
+    pub any_shown: bool,
+    /// Whether the trigger's head asks for the event, and the ids it was asked with.
+    pub owed: bool,
+    pub triggered: Vec<u32>,
+    /// The flag setter's ids, the clears (reset true), and bank A's sets after an event.
+    pub flags: Vec<u32>,
+    pub clears: Vec<bool>,
+    pub shown: Vec<u32>,
+}
+
+/// The GM ticket answers a VM test sets, and what its verbs sent.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct GmTestView {
+    pub categories: Vec<(u32, String)>,
+    pub survey: Option<super::SurveyTables>,
+    pub answers: super::SurveyAnswers,
+    /// The sends, in call order.
+    pub sent: Vec<super::GmTicketIntent>,
+    /// The refusal key every send answers.
+    pub refuse: Option<&'static str>,
+    /// `Stuck()` casts.
+    pub stuck: u32,
+}
+
 /// A current map of `InstanceType` `ty`, for the VM's own tests.
 #[cfg(test)]
 pub(crate) fn map_of_type(ty: u32) -> super::MapRecordView {
@@ -2640,6 +2775,70 @@ pub(crate) struct InstanceTestView {
 
 #[cfg(test)]
 impl LiveState for TestView {
+    fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
+        self.gm.categories.clone()
+    }
+
+    fn gm_survey_tables(&self) -> Option<&super::SurveyTables> {
+        self.gm.survey.as_ref()
+    }
+
+    fn gm_survey_answers(&mut self) -> Option<&mut super::SurveyAnswers> {
+        Some(&mut self.gm.answers)
+    }
+
+    fn gm_survey_submit(&mut self) -> Option<super::SurveySubmission> {
+        Some(self.gm.answers.submit(self.gm.survey.as_ref()))
+    }
+
+    fn gm_ticket_send(&mut self, intent: super::GmTicketIntent) -> Option<&'static str> {
+        if self.gm.refuse.is_none() {
+            self.gm.sent.push(intent);
+        }
+        self.gm.refuse
+    }
+
+    fn cast_stuck(&mut self) {
+        self.gm.stuck += 1;
+    }
+
+    fn kb_motd(&self) -> Option<String> {
+        self.notices.motd.clone()
+    }
+
+    fn answer_level_grant(&mut self, accept: bool) {
+        self.notices.grant_answers.push(accept);
+    }
+
+    fn tutorial_trigger(&mut self, id: u32) -> bool {
+        self.notices.triggered.push(id);
+        self.notices.owed
+    }
+
+    fn tutorial_shown(&mut self, id: u32) {
+        self.notices.shown.push(id);
+    }
+
+    fn tutorial_flag(&mut self, id: u32) {
+        self.notices.flags.push(id);
+    }
+
+    fn tutorials_clear(&mut self, reset: bool) {
+        self.notices.clears.push(reset);
+    }
+
+    fn tutorial_flagged(&self, id: u32) -> bool {
+        self.notices.flagged.contains(&id)
+    }
+
+    fn tutorials_any_shown(&self) -> bool {
+        self.notices.any_shown
+    }
+
+    fn tutorials_completed(&self) -> Vec<u32> {
+        self.notices.completed.clone()
+    }
+
     fn game_time(&self) -> Option<(i32, i32)> {
         self.minimap.game_time
     }

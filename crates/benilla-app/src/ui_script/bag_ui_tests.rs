@@ -1,6 +1,7 @@
 //! The stock 3.3.5a bag windows (`ContainerFrame.lua`) and backpack button
 //! (`MainMenuBarBagButtons.lua`) on the production load, over a backpack and one worn bag.
 
+use super::test_live::{NoticesExt as _, VerbWritesExt as _};
 use benilla_ui::script::{
     ContainerMove, ContainerSlot, ContainerState, InvSlotView, InventorySlots, ItemTemplateView,
     QuestLogEntryView, QuestLogState, ScriptValue, UiScript,
@@ -208,7 +209,7 @@ fn three_free_slots_trigger_the_bags_full_soon_tutorial() {
         }),
     );
     let _ = s.take_tutorial_triggers();
-    s.fire_event("BAG_UPDATE", vec![ScriptValue::Int(0)]);
+    s.with_writes(|s| s.fire_event("BAG_UPDATE", vec![ScriptValue::Int(0)]));
     assert_eq!(s.take_tutorial_triggers(), vec![58]);
     let errors = bag_errors(s.take_errors());
     assert!(errors.is_empty(), "bag errors: {errors:#?}");

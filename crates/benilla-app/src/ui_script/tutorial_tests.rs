@@ -2,6 +2,7 @@
 
 use benilla_ui::script::{ScriptValue, UiScript};
 
+use super::test_live::{NoticesExt as _, VerbWritesExt as _};
 use super::test_ui::load_ui as load_xml;
 
 fn session() -> UiScript {
@@ -62,7 +63,8 @@ fn a_trigger_queues_an_alert_whose_click_opens_the_window_and_flags_it() {
         "a second id takes the next button"
     );
 
-    s.run("TutorialFrameAlertButton1:Click()").unwrap();
+    s.with_writes(|s| s.run("TutorialFrameAlertButton1:Click()"))
+        .unwrap();
     assert!(visible(&s, "TutorialFrame"), "the click opens the window");
     assert_eq!(
         s.eval::<String>("return TutorialFrameTitle:GetText()")
@@ -85,7 +87,8 @@ fn a_trigger_queues_an_alert_whose_click_opens_the_window_and_flags_it() {
     assert!(visible(&s, "TutorialFrameAlertButton2"));
 
     // Okay hides it; the checkbox is ticked, so nothing is cleared.
-    s.run("TutorialFrameOkayButton:Click()").unwrap();
+    s.with_writes(|s| s.run("TutorialFrameOkayButton:Click()"))
+        .unwrap();
     assert!(!visible(&s, "TutorialFrame"));
     assert_eq!(s.take_tutorial_clears(), 0);
 }
@@ -98,9 +101,10 @@ fn an_unticked_checkbox_clears_the_tutorials_on_hide() {
     let mut s = session();
     trigger(&mut s, 41);
     trigger(&mut s, 42);
-    s.run("TutorialFrameAlertButton1:Click()").unwrap();
+    s.with_writes(|s| s.run("TutorialFrameAlertButton1:Click()"))
+        .unwrap();
     let _ = s.take_tutorial_flag_requests();
-    s.run("TutorialFrameCheckButton:SetChecked(nil) TutorialFrame:Hide()")
+    s.with_writes(|s| s.run("TutorialFrameCheckButton:SetChecked(nil) TutorialFrame:Hide()"))
         .unwrap();
     assert_eq!(s.take_tutorial_clears(), 1, "ClearTutorials() on hide");
     assert!(
@@ -118,7 +122,7 @@ fn cinematic_stop_opens_the_welcome_window() {
     let mut s = session();
     trigger(&mut s, 42);
     trigger(&mut s, 1);
-    s.fire_event("CINEMATIC_STOP", vec![]);
+    s.with_writes(|s| s.fire_event("CINEMATIC_STOP", vec![]));
     assert!(visible(&s, "TutorialFrame"));
     assert_eq!(
         s.eval::<String>("return TutorialFrameTitle:GetText()")

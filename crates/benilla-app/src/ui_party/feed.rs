@@ -731,7 +731,8 @@ pub(crate) struct PartyDrain<'w, 's> {
     active: Option<Res<'w, crate::net::SelfGuid>>,
     self_q: Query<'w, 's, &'static Guid, With<SelfPlayer>>,
     commands: Res<'w, NetCommands>,
-    tutorials: Option<MessageWriter<'w, crate::tutorial::TutorialEvent>>,
+    /// The Grouping flag `InviteUnit` sets and sends ahead of its refusal (`0x6d430c`).
+    tutorials: crate::tutorial::TutorialLive<'w>,
     /// Its refusals and lines, shown at the display (`0x5216f0`) as the call's step returns.
     ui_errors: ResMut<'w, crate::ui_script::live::UiEvents>,
     raid_map: super::net::CurrentRaidMap<'w>,
@@ -901,11 +902,8 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                 if self_guid.is_none() {
                     continue;
                 }
-                if let Some(t) = tutorials.as_mut() {
-                    t.write(crate::tutorial::TutorialEvent::Acknowledge {
-                        id: crate::tutorial::id::GROUPING,
-                    });
-                }
+                // `0x6d430c` -> `0x530450`: the flag's packet goes out ahead of the invite's.
+                tutorials.flag(crate::tutorial::id::GROUPING, Some(&commands));
                 if self_name
                     .as_deref()
                     .is_some_and(|me| me.eq_ignore_ascii_case(&name))
@@ -2188,6 +2186,57 @@ mod tests {
             .eval::<String>("return table.concat(Lines, '|')")
             .unwrap();
         assert_eq!(shown, "self");
+    }
+
+    /// `InviteUnit` flags the Grouping tutorial before anything else (`0x6d4308` push 0x11,
+    /// `0x6d430c` -> `0x530450`, sent at `0x5304d3`), so `CMSG_TUTORIAL_FLAG` leads
+    /// `CMSG_GROUP_INVITE` on the wire, and leads our own name's refusal too.
+    #[test]
+    fn invite_unit_sends_the_grouping_flag_ahead_of_its_invite() {
+        let mut world = World::new();
+        world.init_resource::<GroupState>();
+        world.init_resource::<NameCache>();
+        world.init_resource::<Selection>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        world.init_resource::<crate::sound::MessageSounds>();
+        world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.spawn((Guid(ME), SelfPlayer));
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(ME, "Me".into(), None);
+        let script = UiScript::new().unwrap();
+        world.insert_non_send_resource(script);
+        crate::ui_script::safe_world::lend(&mut world, |s| s.run("InviteUnit('Carol')").unwrap())
+            .unwrap();
+        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        let want = [
+            ClientCommand::TutorialFlag {
+                id: crate::tutorial::id::GROUPING,
+            },
+            ClientCommand::GroupInvite {
+                name: "Carol".into(),
+                flags: 0,
+            },
+        ]
+        .map(|c| format!("{c:?}"));
+        assert_eq!(sent, want, "the flag's packet leads the invite's");
+
+        // A fresh bank: our own name sends the flag inside the call, then refuses.
+        world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
+        crate::ui_script::safe_world::lend(&mut world, |s| s.run("InviteUnit('me')").unwrap())
+            .unwrap();
+        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        let want = [ClientCommand::TutorialFlag {
+            id: crate::tutorial::id::GROUPING,
+        }]
+        .map(|c| format!("{c:?}"));
+        assert_eq!(sent, want);
+        assert!(world
+            .resource::<crate::tutorial::Tutorials>()
+            .is_flagged(crate::tutorial::id::GROUPING));
     }
 
     /// A player's object, as the object manager holds it.

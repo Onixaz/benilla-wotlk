@@ -108,6 +108,32 @@ pub(super) fn update_swimming(player: &mut Player, surface_y: Option<f32>, now: 
     player.swimming
 }
 
+/// The swim decision (`0x730d10`): the latch, and from `was` dry (`0x730db9`) the active mover's swim
+/// start (`0x730de8` -> `0x721210`), whose Swimming trigger (`0x72123a`) runs once the commands apply.
+pub(super) fn decide(
+    player: &mut Player,
+    surface_y: Option<f32>,
+    now: f32,
+    was: bool,
+    commands: &mut Commands,
+) -> bool {
+    let swimming = update_swimming(player, surface_y, now);
+    if swimming && !was {
+        crate::tutorial::swim_start(commands);
+    }
+    swimming
+}
+
+/// The swim status's edge runs the usable update (`0x730f1e`), behind the swim start's trigger.
+pub(super) fn status_edge(commands: &mut Commands, was: bool, swimming: bool) {
+    if swimming != was {
+        commands.queue(|world: &mut World| {
+            crate::ui_action::usable_cache::step(crate::ui_action::usable_cache::Pass::Full)(world);
+            crate::ui_script::live::fire_handler_events(world);
+        });
+    }
+}
+
 /// A depth-driven stop zeroes the mover pitch, which water walking reads on land: the swim stop is
 /// the pitch's only zeroing writer. A breach keeps its aim, as the mover's jump clears SWIMMING.
 fn stop_pitch(player: &mut Player, was: bool) {
@@ -707,5 +733,43 @@ mod tests {
         let aim = steep.y.atan2(steep.x);
         let eased = pitch2.expect("the cap bit");
         assert!(eased > 0.0 && eased < aim, "between level and the raw aim");
+    }
+
+    /// The swim decision from dry: the swim start's Swimming (`0x72123a`) fires ahead of the status
+    /// edge's usable update (`0x730f1e`); a swimmer's tick starts nothing (`0x730db9`), and a breach
+    /// on the entry frame leaves the trigger without the edge.
+    #[test]
+    fn the_swim_start_triggers_swimming_ahead_of_the_usable_update() {
+        use bevy::ecs::system::RunSystemOnce;
+        let run = |was: bool, breach: bool| -> String {
+            let mut w = crate::ui_action::usable_cache::tests::world(Vec::new(), &[], &[]);
+            w.insert_resource(crate::tutorial::Tutorials::banked_for_test());
+            w.init_resource::<crate::sound::MessageSounds>();
+            let script = benilla_ui::script::UiScript::new().unwrap();
+            script
+                .run(
+                    "SEEN = {} local f = CreateFrame('Frame')                      f:RegisterEvent('TUTORIAL_TRIGGER') f:RegisterEvent('SPELL_UPDATE_USABLE')                      f:SetScript('OnEvent', function(_, e, n)                      SEEN[#SEEN + 1] = e .. (n and (' ' .. n) or '') end)",
+                )
+                .unwrap();
+            w.insert_non_send_resource(script);
+            let deep = swim_enter_depth(HUMAN_MALE) + 1.0;
+            w.run_system_once(move |mut commands: Commands| {
+                let mut player = player_at(0.0);
+                player.swimming = was;
+                let swimming = decide(&mut player, Some(deep), 0.0, was, &mut commands);
+                status_edge(&mut commands, was, swimming && !breach);
+            })
+            .unwrap();
+            w.non_send_resource::<benilla_ui::script::UiScript>()
+                .eval("return table.concat(SEEN, ',')")
+                .unwrap()
+        };
+        assert_eq!(run(false, false), "TUTORIAL_TRIGGER 28,SPELL_UPDATE_USABLE");
+        assert_eq!(run(true, false), "", "already swimming");
+        assert_eq!(
+            run(false, true),
+            "TUTORIAL_TRIGGER 28",
+            "a breach on the entry frame"
+        );
     }
 }

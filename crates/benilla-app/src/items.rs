@@ -494,6 +494,8 @@ pub(crate) enum RecordWait {
     FeedPetLine(u64),
     /// A combat-log entry's item name, by its wait (`0x750210` -> `0x74fe90`).
     CombatLog(u32),
+    /// An inebriation line's item, by drinker and threshold (`0x6d01f8` -> `0x6cfff0`).
+    Inebriation { player: u64, threshold: u32 },
 }
 
 impl RecordWaits {

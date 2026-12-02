@@ -206,8 +206,10 @@ fn quest_call(
         return Ok(());
     };
     {
+        if let Some(id) = out.tutorial {
+            super::tutorial::trigger(lua, id);
+        }
         let mut model = crate::script::model_mut_of(lua);
-        model.tutorial_triggers.extend(out.tutorial);
         if let Some(guid) = out.use_object {
             model
                 .script_calls
@@ -1227,7 +1229,11 @@ mod tests {
             .unwrap()
         });
         assert_eq!(seen, "QUEST_FINISHED:nil|nil");
-        assert_eq!(s.take_tutorial_triggers(), vec![10]);
+        assert_eq!(
+            view.notices.triggered,
+            vec![10],
+            "the tutorial, inside the call"
+        );
         assert!(s
             .take_script_calls()
             .contains(&super::super::ScriptCall::InteractObject(7)));

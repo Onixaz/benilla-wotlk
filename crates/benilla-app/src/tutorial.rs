@@ -1,41 +1,37 @@
 //! The tutorial system behind the stock `TutorialFrame.xml`: two bit banks, the fire-once trigger,
-//! the acknowledge-and-send setter, the timers, the popup sound and the trigger sites.
+//! the flag setter, the popup sound and the trigger sites.
 //!
-//! Both banks are filled from the same `SMSG_TUTORIAL_FLAGS`; until it lands nothing fires. Bank A
-//! is fire-once: [`Tutorials::trigger`] tests and sets it and raises `TUTORIAL_TRIGGER(id + 1)`,
-//! never sending. Bank B is acknowledged: [`Tutorials::acknowledge`] tests it, sets both banks,
-//! cancels the id's timer and sends `CMSG_TUTORIAL_FLAG`. So A ⊇ B, and doing the thing suppresses
-//! its tutorial, account-wide.
+//! Both banks are filled from the same `SMSG_TUTORIAL_FLAGS` (`0x530920`); until it lands nothing
+//! fires. Bank A (`0xbd1ae0`) is the shown bank: the trigger (`0x530840`) tests it, plays the
+//! popup cue, fires `TUTORIAL_TRIGGER(id + 1)` and only then sets the bit; with `showTutorials`
+//! off it sets the bit and flags the tutorial instead. Bank B (`0xbd1af0`) is the flagged bank:
+//! the flag setter (`0x530450`) tests it, sets both banks, joins the completed list and sends
+//! `CMSG_TUTORIAL_FLAG`. So A ⊇ B, and doing the thing suppresses its tutorial, account-wide.
 //!
-//! `TriggerTutorial(id, delayMs)`: with a zero delay the `TutorialPopup` cue plays and the event
-//! fires now; otherwise a timer holds it (the 10 s Targeting popup is the one site). The reference
-//! bounds-checks nothing; an id past the bank is a no-op here.
-//!
-//! The reference has fifty-one trigger sites and seven acknowledge sites; the ones this app can
-//! produce reach here through [`TutorialEvent`] or the self-descriptor edges below.
+//! Every site triggers at its own step: a verb inside its call (the VM's trigger), a handler at
+//! its step in its event queue ([`queue_trigger`]), an exclusive step at once ([`trigger_now`]),
+//! and the controller's swim start once its commands apply ([`swim_start`]).
 
 #[cfg(test)]
 use benilla_ui::script::UiScript;
-use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
 use benilla_ui::script::ScriptValue;
 
 use crate::char_select::ClientState;
-use crate::net::{ClientCommand, EnteredWorldMessage, NetCommands, ObjectStore, SelfPlayer};
-use crate::player::Player;
-use crate::ui_script::{UiDrain, UiFeed};
+use crate::net::{ClientCommand, EnteredWorldMessage, NetCommands};
+use crate::ui_script::live::UiEvents;
 
-/// The popup cue plays on both legs.
+/// The popup cue the trigger plays (`0x5308a5`).
 const TUTORIAL_POPUP_SOUND: &str = "TutorialPopup";
 
-/// The internal (0-based) ids of the sites this app produces, named by their published title.
+/// The internal (0-based) ids of the sites this app produces, named by their published title;
+/// the sites not built yet are #1617.
 pub(crate) mod id {
     pub(crate) const QUESTGIVERS: u32 = 0x00;
     pub(crate) const MOVEMENT: u32 = 0x01;
     pub(crate) const CAMERAS: u32 = 0x02;
-    pub(crate) const TARGETING: u32 = 0x03;
     pub(crate) const LOOTING: u32 = 0x06;
     pub(crate) const BACKPACK: u32 = 0x07;
     pub(crate) const USING_ITEMS: u32 = 0x08;
@@ -100,59 +96,16 @@ pub(crate) fn level_triggers(level: u32) -> impl Iterator<Item = u32> {
         .map(|(_, id)| id)
 }
 
-/// The Targeting popup's delay at its one site.
-pub(crate) const TARGETING_DELAY_MS: u32 = 10_000;
+/// The world entry's tutorials (`0x528010`), in its order: Welcome (`0x52837d`), Movement
+/// (`0x528384`), Cameras (`0x52838b`), then Questgivers (`0x528392`).
+pub(crate) const WORLD_ENTER_TRIGGERS: [u32; 4] =
+    [id::WELCOME, id::MOVEMENT, id::CAMERAS, id::QUESTGIVERS];
 
-/// The Movement popup's silence window, taken as 90 s after world enter with no movement input;
-/// what the stamp holds is untraced.
-const MOVEMENT_SILENCE: Duration = Duration::from_millis(90_000);
-
-/// A site's ask of the tutorial system, written from wherever the reference's site lives.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TutorialEvent {
-    /// `TriggerTutorial(id, delayMs)`: the fire-once leg.
-    Trigger { id: u32, delay_ms: u32 },
-    /// The reference's flag setter, by id: the acknowledge-and-send leg.
-    Acknowledge { id: u32 },
-}
-
-impl TutorialEvent {
-    pub(crate) const fn trigger(id: u32) -> Self {
-        Self::Trigger { id, delay_ms: 0 }
+/// The world entry's tutorials at its step, after the release point's reset (`0x528378`).
+pub(crate) fn queue_world_enter(ui: &mut UiEvents) {
+    for id in WORLD_ENTER_TRIGGERS {
+        queue_trigger(ui, id);
     }
-}
-
-/// `TriggerTutorial(id, 0)` at its caller's step (`0x530840`): the cue and `TUTORIAL_TRIGGER` now.
-pub(crate) fn trigger_at_step(world: &mut World, id: u32) {
-    let Some(mut tutorials) = world.get_resource_mut::<Tutorials>() else {
-        return;
-    };
-    let owed = tutorials.fired.len();
-    tutorials.trigger(id, 0, Instant::now());
-    if !world.contains_resource::<crate::ui_script::live::UiEvents>() {
-        return; // no event queue: the feed fires what is owed
-    }
-    let published: Vec<u32> = world
-        .resource_mut::<Tutorials>()
-        .fired
-        .drain(owed..)
-        .collect();
-    for published in published {
-        if let Some(mut sounds) = world.get_resource_mut::<crate::sound::MessageSounds>() {
-            sounds.push_cue(TUTORIAL_POPUP_SOUND);
-        }
-        let args = vec![ScriptValue::Int(i64::from(published))];
-        let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
-        ui.fire("TUTORIAL_TRIGGER", args);
-    }
-}
-
-/// A send the drains owe the wire.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TutorialSend {
-    Flag(u32),
-    Clear,
-    Reset,
 }
 
 /// A bank bit, byte-wise: the client's `id >> 5` dword indexing on little-endian dwords.
@@ -167,18 +120,24 @@ fn set_bank_bit(bank: &mut [u8], id: u32) {
     }
 }
 
-/// The two banks, the timers, and what the frame owes the VM and the wire.
+/// What the trigger's head (`0x530840`) leaves its caller to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Head {
+    /// No bank, or the bit already set: nothing.
+    Nothing,
+    /// The cue and the event are owed, then bank A's bit.
+    Fire,
+    /// `showTutorials` off: the bit set and the tutorial flagged; `true` when the flag sends.
+    Flagged(bool),
+}
+
+/// The two banks and the completed list.
 #[derive(Resource, Default)]
 pub(crate) struct Tutorials {
-    /// Bank A: fire-once. `None` until the packet lands.
+    /// Bank A (`0xbd1ae0`): shown. `None` until the packet lands.
     fire_once: Option<Vec<u8>>,
-    /// Bank B: acknowledged.
+    /// Bank B (`0xbd1af0`): flagged.
     acknowledged: Option<Vec<u8>>,
-    /// The delayed triggers (`TUTORIALTIMER` nodes): `(id, due)`.
-    timers: Vec<(u32, Instant)>,
-    /// Published ids (`id + 1`) whose event and cue are owed this frame.
-    fired: Vec<u32>,
-    sends: Vec<TutorialSend>,
     /// `showTutorials` off: a trigger flags its tutorial seen, with no popup (`0x530871`).
     muted: bool,
     /// The completed list (`0xbd19f0`), `id + 1` each in completion order, sixty at most.
@@ -186,7 +145,7 @@ pub(crate) struct Tutorials {
 }
 
 impl Tutorials {
-    /// `SMSG_TUTORIAL_FLAGS`: both banks copied from the payload.
+    /// `SMSG_TUTORIAL_FLAGS` (`0x530920`): both banks copied from the payload.
     pub(crate) fn apply_flags(&mut self, bytes: &[u8]) {
         self.fire_once = Some(bytes.to_vec());
         self.acknowledged = Some(bytes.to_vec());
@@ -202,105 +161,115 @@ impl Tutorials {
         }
     }
 
-    /// The teardown: every pending timer flushed.
-    fn world_leave(&mut self) {
-        self.timers.clear();
-    }
-
-    /// `TriggerTutorial(id, delayMs)`.
-    pub(crate) fn trigger(&mut self, id: u32, delay_ms: u32, now: Instant) {
+    /// The trigger's head (`0x530840`): no bank A, or its bit set (or past the bank), is nothing
+    /// (`0x53084a`, `0x53086f`); off, the bit is set and the tutorial flagged (`0x530889`).
+    fn head(&mut self, id: u32) -> Head {
         let Some(bank) = self.fire_once.as_mut() else {
-            return; // no bank yet: silent
+            return Head::Nothing;
         };
-        match bank_bit(bank, id) {
-            Some(false) => set_bank_bit(bank, id),
-            _ => return, // already set, or past the bank (the reference would overrun)
+        if bank_bit(bank, id) != Some(false) {
+            return Head::Nothing;
         }
-        if delay_ms == 0 {
-            self.publish(id);
-        } else {
-            self.timers
-                .push((id, now + Duration::from_millis(u64::from(delay_ms))));
+        if !self.muted {
+            return Head::Fire;
+        }
+        set_bank_bit(bank, id);
+        Head::Flagged(self.flag(id))
+    }
+
+    /// Bank A's bit, set once the trigger's event has fired (`0x5308c5`).
+    fn set_shown(&mut self, id: u32) {
+        if let Some(bank) = self.fire_once.as_mut() {
+            set_bank_bit(bank, id);
         }
     }
 
-    /// The trigger's tail (`0x530871`): with `showTutorials` on the cue and the event are owed;
-    /// off, the tutorial is flagged seen as [`Self::acknowledge`] does, and sent.
-    fn publish(&mut self, id: u32) {
-        if self.muted {
-            self.acknowledge(id);
-        } else {
-            self.fired.push(id + 1);
-        }
-    }
-
-    /// The reference's flag setter, by id: bank B's bit gates, both banks set, the id's timer
-    /// cancelled, the 0-based id sent. The reference dereferences an absent bank B; here it is a
-    /// no-op.
-    pub(crate) fn acknowledge(&mut self, id: u32) {
+    /// The flag setter (`0x530450`): bank B's bit gates (`0x530478`), both banks set, the completed
+    /// list joined (`0x530492`); `true` when `CMSG_TUTORIAL_FLAG` goes out (`0x5304d3`). An absent
+    /// bank B is a no-op here, where the reference dereferences it.
+    fn flag(&mut self, id: u32) -> bool {
         let Some(bank_b) = self.acknowledged.as_mut() else {
-            return;
+            return false;
         };
         if bank_bit(bank_b, id) != Some(false) {
-            return;
+            return false;
         }
-        self.timers.retain(|(t, _)| *t != id);
         set_bank_bit(bank_b, id);
         if let Some(bank_a) = self.fire_once.as_mut() {
             set_bank_bit(bank_a, id);
         }
+        self.complete(id);
+        true
+    }
+
+    /// `0x530100`: `id + 1` into the first empty slot unless already listed.
+    fn complete(&mut self, id: u32) {
         if !self.completed.contains(&(id + 1)) && self.completed.len() < 60 {
             self.completed.push(id + 1);
         }
-        self.sends.push(TutorialSend::Flag(id));
     }
 
-    /// `ClearTutorials()`: the timers flushed, every bit of both banks set, the empty clear sent.
-    fn clear(&mut self) {
-        self.timers.clear();
+    /// `ClearTutorials()` (`0x530510`): every bit of both banks set;
+    /// `ResetTutorials()` (`0x530630`): every bit cleared and the completed list emptied.
+    fn clear(&mut self, reset: bool) {
+        let fill = if reset { 0 } else { 0xFF };
         for bank in [&mut self.fire_once, &mut self.acknowledged]
             .into_iter()
             .flatten()
         {
-            bank.iter_mut().for_each(|b| *b = 0xFF);
+            bank.iter_mut().for_each(|b| *b = fill);
         }
-        self.sends.push(TutorialSend::Clear);
-    }
-
-    /// `ResetTutorials()`: every bit of both banks cleared, the timers kept, the empty reset sent.
-    fn reset(&mut self) {
-        for bank in [&mut self.fire_once, &mut self.acknowledged]
-            .into_iter()
-            .flatten()
-        {
-            bank.iter_mut().for_each(|b| *b = 0);
+        if reset {
+            self.completed.clear();
+            return;
         }
-        self.completed.clear();
-        self.sends.push(TutorialSend::Reset);
-    }
-
-    /// The tutorial timer tick: every due node publishes as an immediate trigger does.
-    fn tick(&mut self, now: Instant) {
-        let mut due = Vec::new();
-        self.timers.retain(|&(id, at)| {
-            if at <= now {
-                due.push(id);
-                false
-            } else {
-                true
+        // 0x530573-0x5305c6: ids 0..59 whose bank B bit is clear, every one without bank B
+        // (0x53057b), join the completed list (0x5305a0-0x5305b9).
+        for id in 0..60 {
+            let flagged = self
+                .acknowledged
+                .as_deref()
+                .is_some_and(|b| bank_bit(b, id) == Some(true));
+            if !flagged {
+                self.complete(id);
             }
-        });
-        for id in due {
-            self.publish(id);
         }
     }
 
-    /// The acknowledged bank's bit (`0x5222b0`); false before the packet lands.
+    /// Bank B's bit (`0x5222b0`); false before the packet lands.
     pub(crate) fn is_flagged(&self, id: u32) -> bool {
         self.acknowledged
             .as_deref()
             .and_then(|b| bank_bit(b, id))
             .unwrap_or(false)
+    }
+
+    /// Any bit of bank A (`0x530700`).
+    fn any_shown(&self) -> bool {
+        self.fire_once
+            .as_deref()
+            .is_some_and(|b| b.iter().any(|&x| x != 0))
+    }
+
+    /// Both banks held and clear, as the flags packet leaves them for a new character.
+    #[cfg(test)]
+    pub(crate) fn banked_for_test() -> Self {
+        let mut t = Self::default();
+        t.apply_flags(&[0u8; 32]);
+        t
+    }
+
+    /// Bank A's set ids in id order, then bank A cleared.
+    #[cfg(test)]
+    pub(crate) fn take_shown_for_test(&mut self) -> Vec<u32> {
+        let Some(bank) = self.fire_once.as_mut() else {
+            return Vec::new();
+        };
+        let ids = (0..bank.len() as u32 * 8)
+            .filter(|&id| bank_bit(bank, id) == Some(true))
+            .collect();
+        bank.iter_mut().for_each(|b| *b = 0);
+        ids
     }
 
     #[cfg(test)]
@@ -309,158 +278,174 @@ impl Tutorials {
     }
 }
 
-/// The self descriptor's last-seen fields, for the edge-triggered sites: the ghost flag, the
-/// resting flag, the PvP flag, the rest state.
-#[derive(Default)]
-struct SelfWatch {
-    player_flags: Option<u32>,
-    unit_flags: Option<u32>,
-    rest_state: Option<u8>,
-    swimming: Option<bool>,
-}
-
-const PLAYER_FLAGS_GHOST: u32 = 0x10;
-const PLAYER_FLAGS_RESTING: u32 = 0x20;
-const UNIT_FLAG_PVP_ATTACKABLE: u32 = 0x1000;
-
-/// Before the script tick: the sites' asks, the descriptor edges, the timers, the cue and the
-/// event, and the acknowledged bank's push to whichever VM is live.
-fn feed_tutorials(
-    mut script: crate::ui_script::InTurn,
-    mut tutorials: ResMut<Tutorials>,
-    mut asks: MessageReader<TutorialEvent>,
-    mut sounds: ResMut<crate::sound::MessageSounds>,
-    mut told: Local<crate::ui_script::VmMemo<Option<Vec<u8>>>>,
-    mut told_completed: Local<crate::ui_script::VmMemo<Vec<u32>>>,
-) {
-    let now = Instant::now();
-    for ask in asks.read() {
-        match *ask {
-            TutorialEvent::Trigger { id, delay_ms } => tutorials.trigger(id, delay_ms, now),
-            TutorialEvent::Acknowledge { id } => tutorials.acknowledge(id),
-        }
-    }
-
-    if sounds.take_bag_full() {
-        tutorials.trigger(id::BAG_FULL, 0, now);
-    }
-
-    tutorials.tick(now);
-
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for published in std::mem::take(&mut tutorials.fired) {
-        sounds.push_cue(TUTORIAL_POPUP_SOUND);
-        script.fire_event(
-            "TUTORIAL_TRIGGER",
-            vec![ScriptValue::Int(i64::from(published))],
-        );
-    }
-    // The bank is owed to every VM: what it has been told is per VM, so a `/reload`'s fresh VM
-    // is told again.
-    // Written after the triggers' listeners, which read the bank as of their raise.
-    let told = told.get(&script);
-    if *told != tutorials.acknowledged {
-        told.clone_from(&tutorials.acknowledged);
-        let bank = tutorials.acknowledged.clone();
-        script.after_raises(move |s| s.set_tutorial_bank(bank));
-    }
-    let told_completed = told_completed.get(&script);
-    if *told_completed != tutorials.completed {
-        told_completed.clone_from(&tutorials.completed);
-        let completed = tutorials.completed.clone();
-        script.after_raises(move |s| s.set_tutorials_completed(completed));
+/// `CMSG_TUTORIAL_FLAG` with the 0-based id (`0x5304be`).
+fn send_flag(net: Option<&NetCommands>, id: u32) {
+    if let Some(net) = net {
+        let _ = net.0.send(ClientCommand::TutorialFlag { id });
     }
 }
 
-/// The self descriptor's edge sites: the ghost and resting flags, the PvP flag, the rested table's one live row, and the mover entering water. Each
-/// fires on a change, never on the login descriptor; the bring-up resets the memory.
-fn watch_self(
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    player: Res<Player>,
-    mut cascade: ResMut<WorldEnterCascade>,
-    mut watch: Local<SelfWatch>,
-    mut asks: MessageWriter<TutorialEvent>,
-) {
-    if std::mem::take(&mut cascade.reset_watch) {
-        *watch = SelfWatch::default();
-    }
-    // The first sight of each field arms silently.
-    if let Ok(store) = self_q.single() {
-        let player_flags = store.0.player_flags();
-        let unit_flags = store.0.unit_flags();
-        let rest_state = store.0.player_rest_state();
-        if let Some(prev) = watch.player_flags {
-            let rose = |bit: u32| prev & bit == 0 && player_flags & bit != 0;
-            if rose(PLAYER_FLAGS_GHOST) {
-                asks.write(TutorialEvent::trigger(id::DEATH));
-            }
-            if rose(PLAYER_FLAGS_RESTING) {
-                asks.write(TutorialEvent::trigger(id::RESTING));
-            }
-        }
-        if let Some(prev) = watch.unit_flags {
-            if prev & UNIT_FLAG_PVP_ATTACKABLE == 0 && unit_flags & UNIT_FLAG_PVP_ATTACKABLE != 0 {
-                asks.write(TutorialEvent::trigger(id::PVP_COMBAT));
-            }
-        }
-        if let (Some(prev), Some(new)) = (watch.rest_state, rest_state) {
-            // Only rest state 1 names a tutorial; the other rows carry the sentinel.
-            if new != prev && new == 1 {
-                asks.write(TutorialEvent::trigger(id::RESTED));
-            }
-        }
-        watch.player_flags = Some(player_flags);
-        watch.unit_flags = Some(unit_flags);
-        watch.rest_state = rest_state;
-    }
-    if let Some(prev) = watch.swimming {
-        if !prev && player.swimming {
-            asks.write(TutorialEvent::trigger(id::SWIMMING));
-        }
-    }
-    watch.swimming = Some(player.swimming);
+/// What the tutorial verbs read and write at their call.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct TutorialLive<'w> {
+    tutorials: Option<ResMut<'w, Tutorials>>,
+    sounds: Option<ResMut<'w, crate::sound::MessageSounds>>,
 }
 
-/// After the script tick: the verbs' writes, then every send.
-fn drain_tutorials(
-    mut script: crate::ui_script::InTurn,
-    mut tutorials: ResMut<Tutorials>,
-    commands: Res<NetCommands>,
-) {
-    if let Some(mut script) = script.turn() {
-        // `TriggerTutorial(n)` calls the client's trigger with no delay (`0x5308f7`).
-        let now = Instant::now();
-        for id in script.take_tutorial_triggers() {
-            tutorials.trigger(id, 0, now);
-        }
-        for id in script.take_tutorial_flag_requests() {
-            tutorials.acknowledge(id);
-        }
-        for _ in 0..script.take_tutorial_clears() {
-            tutorials.clear();
-        }
-        for _ in 0..script.take_tutorial_resets() {
-            tutorials.reset();
-        }
-    }
-    for send in std::mem::take(&mut tutorials.sends) {
-        let command = match send {
-            TutorialSend::Flag(id) => ClientCommand::TutorialFlag { id },
-            TutorialSend::Clear => ClientCommand::TutorialClear,
-            TutorialSend::Reset => ClientCommand::TutorialReset,
+impl TutorialLive<'_> {
+    /// The trigger's head (`0x530840`); the cue plays as the event is owed (`0x5308a5`).
+    pub(crate) fn trigger_head(&mut self, id: u32, net: Option<&NetCommands>) -> bool {
+        let Some(tutorials) = self.tutorials.as_mut() else {
+            return false;
         };
-        let _ = commands.0.send(command);
+        match tutorials.head(id) {
+            Head::Nothing => false,
+            Head::Flagged(sent) => {
+                if sent {
+                    send_flag(net, id);
+                }
+                false
+            }
+            Head::Fire => {
+                if let Some(sounds) = self.sounds.as_mut() {
+                    sounds.push_cue(TUTORIAL_POPUP_SOUND);
+                }
+                true
+            }
+        }
     }
+
+    pub(crate) fn set_shown(&mut self, id: u32) {
+        if let Some(t) = self.tutorials.as_mut() {
+            t.set_shown(id);
+        }
+    }
+
+    /// `FlagTutorial`'s setter (`0x530450`).
+    pub(crate) fn flag(&mut self, id: u32, net: Option<&NetCommands>) {
+        if self.tutorials.as_mut().is_some_and(|t| t.flag(id)) {
+            send_flag(net, id);
+        }
+    }
+
+    /// `ClearTutorials` and `ResetTutorials`, each sending its empty packet (`0x5305f6`,
+    /// `0x5306c4`).
+    pub(crate) fn clear(&mut self, reset: bool, net: Option<&NetCommands>) {
+        if let Some(t) = self.tutorials.as_mut() {
+            t.clear(reset);
+        }
+        if let Some(net) = net {
+            let _ = net.0.send(if reset {
+                ClientCommand::TutorialReset
+            } else {
+                ClientCommand::TutorialClear
+            });
+        }
+    }
+
+    pub(crate) fn flagged(&self, id: u32) -> bool {
+        self.tutorials.as_ref().is_some_and(|t| t.is_flagged(id))
+    }
+
+    pub(crate) fn any_shown(&self) -> bool {
+        self.tutorials.as_ref().is_some_and(|t| t.any_shown())
+    }
+
+    pub(crate) fn completed(&self) -> Vec<u32> {
+        self.tutorials
+            .as_ref()
+            .map(|t| t.completed.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The trigger (`0x530840`) at an exclusive step with no call into Lua running: the head, the cue,
+/// `TUTORIAL_TRIGGER(id + 1)` with the `World` lent (`0x5308b8`), then bank A's bit (`0x5308c5`).
+pub(crate) fn trigger_now(world: &mut World, id: u32) {
+    let owed = {
+        let Some(mut tutorials) = world.get_resource_mut::<Tutorials>() else {
+            return;
+        };
+        match tutorials.head(id) {
+            Head::Nothing => false,
+            Head::Flagged(sent) => {
+                if sent {
+                    send_flag(world.get_resource::<NetCommands>(), id);
+                }
+                false
+            }
+            Head::Fire => true,
+        }
+    };
+    if owed {
+        publish(world, id);
+        if let Some(mut tutorials) = world.get_resource_mut::<Tutorials>() {
+            tutorials.set_shown(id);
+        }
+    }
+}
+
+/// The popup cue (`0x5308a5`) and `TUTORIAL_TRIGGER(id + 1)` (`0x5308b8`), with the `World` lent.
+fn publish(world: &mut World, id: u32) {
+    if let Some(mut sounds) = world.get_resource_mut::<crate::sound::MessageSounds>() {
+        sounds.push_cue(TUTORIAL_POPUP_SOUND);
+    }
+    let args = vec![ScriptValue::Int(i64::from(id) + 1)];
+    crate::ui_script::live::with_live_world(world, |s| s.fire_event("TUTORIAL_TRIGGER", args));
+}
+
+/// The flag setter (`0x530450`) at an exclusive step: no event, so at once.
+pub(crate) fn flag_now(world: &mut World, id: u32) {
+    let sent = world
+        .get_resource_mut::<Tutorials>()
+        .is_some_and(|mut t| t.flag(id));
+    if sent {
+        send_flag(world.get_resource::<NetCommands>(), id);
+    }
+}
+
+/// The trigger at the caller's step in its event queue: a handler's, or a raise turn's.
+pub(crate) fn queue_trigger(ui: &mut UiEvents, id: u32) {
+    ui.world(move |world| trigger_now(world, id));
+}
+
+/// The trigger at its caller's step (`0x530840`): in turn after the events queued so far, or now
+/// with no event queue.
+pub(crate) fn trigger_at_step(world: &mut World, id: u32) {
+    crate::ui_script::live::in_turn(world, move |w| trigger_now(w, id));
+}
+
+const PLAYER_FLAGS_RESTING: u32 = 0x20;
+
+/// The player-flags watcher's resting arm (`0x6e1100`): the bit moved and now set triggers Resting
+/// (`0x6e1115`), then Hearthstones (`0x6e111c`), at the handler's step.
+pub(crate) fn player_flags_watch(old: u32, new: u32, ui: &mut UiEvents) {
+    if (old ^ new) & PLAYER_FLAGS_RESTING != 0 && new & PLAYER_FLAGS_RESTING != 0 {
+        queue_trigger(ui, id::RESTING);
+        queue_trigger(ui, id::HEARTHSTONES);
+    }
+}
+
+/// The rest state watcher's tutorial (`0x6da630`): its row for the new state (`0x6da686`), of which
+/// only state 1 names one; past the rows (`0x6da66d`) and the others none (`0x6da690`).
+pub(crate) fn rest_state_tutorial(state: u8) -> Option<u32> {
+    (state == 1).then_some(id::RESTED)
+}
+
+/// The active mover's swim start (`0x721210`): Swimming (`0x72123a`), at the swim decision's step,
+/// ahead of its usable update (`0x730de8`, `0x730f1e`).
+pub(crate) fn swim_start(commands: &mut Commands) {
+    commands.queue(|world: &mut World| {
+        trigger_now(world, id::SWIMMING);
+        crate::ui_script::live::fire_handler_events(world);
+    });
 }
 
 /// The world-enter bring-up: the banks zeroed, then the bank captured during the login handshake
-/// applied if there was one.
+/// applied if there was one, ahead of the entry's own triggers ([`queue_world_enter`]).
 fn on_world_enter(
     mut entered: MessageReader<EnteredWorldMessage>,
     mut tutorials: ResMut<Tutorials>,
-    mut cascade: ResMut<WorldEnterCascade>,
     cvars: Option<Res<crate::cvars::Cvars>>,
 ) {
     for e in entered.read() {
@@ -473,102 +458,10 @@ fn on_world_enter(
         if let Some(bytes) = &e.tutorial_flags {
             tutorials.apply_flags(bytes);
         }
-        cascade.armed = true;
-        cascade.entered_at = Some(Instant::now());
-        cascade.moved = false;
-        cascade.reset_watch = true;
     }
 }
 
-/// The reference enter-world cascade's two unconditional triggers, Welcome then Questgivers, once
-/// per world session when the local player exists; and the Movement popup's silence window.
-#[derive(Resource, Default)]
-pub(crate) struct WorldEnterCascade {
-    armed: bool,
-    entered_at: Option<Instant>,
-    /// A movement input happened this session (the Movement auto-acknowledge site).
-    pub(crate) moved: bool,
-    /// The descriptor watcher's memory is owed a reset (a new world session).
-    reset_watch: bool,
-}
-
-fn run_world_enter_cascade(
-    mut cascade: ResMut<WorldEnterCascade>,
-    mut tutorials: ResMut<Tutorials>,
-    self_q: Query<(), With<SelfPlayer>>,
-) {
-    let now = Instant::now();
-    if cascade.armed && !self_q.is_empty() {
-        cascade.armed = false;
-        tutorials.trigger(id::WELCOME, 0, now);
-        tutorials.trigger(id::QUESTGIVERS, 0, now);
-    }
-    if let Some(at) = cascade.entered_at {
-        if !cascade.moved && now.duration_since(at) >= MOVEMENT_SILENCE {
-            cascade.entered_at = None;
-            tutorials.trigger(id::MOVEMENT, 0, now);
-        }
-    }
-}
-
-/// The world-input sites, bundled for the controller: a movement input acknowledges Movement and
-/// arms the 10 s Targeting popup; a mouse-look acknowledges Cameras.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct InputHooks<'w> {
-    /// Optional, so a controller test's partial app runs without the tutorial plugin.
-    asks: Option<MessageWriter<'w, TutorialEvent>>,
-    cascade: Option<ResMut<'w, WorldEnterCascade>>,
-}
-
-impl InputHooks<'_> {
-    /// A movement input this frame (`test ecx,0x1030`, taken as the forward and side axes).
-    pub(crate) fn moved(&mut self) {
-        if let Some(c) = self.cascade.as_mut() {
-            c.moved = true;
-        }
-        if let Some(asks) = self.asks.as_mut() {
-            asks.write(TutorialEvent::Acknowledge { id: id::MOVEMENT });
-            asks.write(TutorialEvent::Trigger {
-                id: id::TARGETING,
-                delay_ms: TARGETING_DELAY_MS,
-            });
-        }
-    }
-
-    /// A mouse-look this frame (`[ebp+8] & 3`, the two buttons).
-    pub(crate) fn mouselooked(&mut self) {
-        if let Some(asks) = self.asks.as_mut() {
-            asks.write(TutorialEvent::Acknowledge { id: id::CAMERAS });
-        }
-    }
-}
-
-/// The group turning raid (Raid Groups, taken as the raid-type edge); the vendor's open triggers
-/// Vendors itself (`0x584537`), the taxi map's Travel (`0x593792`), and the trainer list flags
-/// nothing (`0x596450`).
-#[derive(Default)]
-struct WindowWatch {
-    raid: Option<bool>,
-}
-
-fn watch_windows(
-    group: Res<crate::ui_party::GroupState>,
-    mut watch: Local<WindowWatch>,
-    mut asks: MessageWriter<TutorialEvent>,
-) {
-    let raid = group.in_group && group.group_type == crate::ui_party::GROUPTYPE_RAID;
-    if raid && watch.raid == Some(false) {
-        asks.write(TutorialEvent::trigger(id::RAID_GROUPS));
-    }
-    watch.raid = Some(raid);
-}
-
-fn on_world_leave(
-    mut tutorials: ResMut<Tutorials>,
-    mut cascade: ResMut<WorldEnterCascade>,
-    cvars: Option<ResMut<crate::cvars::Cvars>>,
-) {
-    tutorials.world_leave();
+fn on_world_leave(tutorials: Res<Tutorials>, cvars: Option<ResMut<crate::cvars::Cvars>>) {
     // `0x530300`: the list goes back into `flaggedTutorials`.
     if let Some(mut cvars) = cvars {
         cvars.set(
@@ -576,8 +469,6 @@ fn on_world_leave(
             &benilla_ui::script::encode_tracked(&tutorials.completed),
         );
     }
-    cascade.armed = false;
-    cascade.entered_at = None;
 }
 
 pub(crate) struct TutorialPlugin;
@@ -587,24 +478,10 @@ impl Plugin for TutorialPlugin {
         net::register(app);
         app.add_observer(on_cvar);
         app.init_resource::<Tutorials>()
-            .init_resource::<WorldEnterCascade>()
-            .add_message::<TutorialEvent>()
             .add_systems(
                 Update,
-                (
-                    on_world_enter.before(run_world_enter_cascade),
-                    run_world_enter_cascade.before(feed_tutorials),
-                    watch_windows.before(feed_tutorials),
-                    watch_self.after(on_world_enter).before(feed_tutorials),
-                    // Not before the in-game UI exists: `fired` is taken once, with no `VmMemo`
-                    // behind it, so the login's Welcome and Questgivers fired into the boot VM
-                    // during the one frame it is still live in the world would be lost. `fired`
-                    // simply waits for the first frame with an interface.
-                    feed_tutorials
-                        .in_set(UiFeed)
-                        .run_if(crate::ui_script::ingame_ui_up),
-                    crate::ui_script::raises::then_fire(drain_tutorials).in_set(UiDrain),
-                ),
+                // The banks stand before the entry's triggers run (`0x52837d`).
+                on_world_enter.before(crate::ui_unit::EnterWorldFeed),
             )
             .add_systems(OnExit(ClientState::InWorld), on_world_leave);
     }
@@ -647,114 +524,167 @@ mod tests {
         t
     }
 
-    /// No bank: silent. A clear bit: set in A only, the event owed, nothing sent. Twice: once.
+    /// A world with the banks, the wire and a VM logging `TUTORIAL_TRIGGER` with the flagged bit
+    /// of `probe` at each.
+    fn world_with_vm(probe: u32) -> (World, crossbeam_channel::Receiver<ClientCommand>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut w = World::new();
+        w.insert_resource(banked());
+        w.insert_resource(NetCommands(tx));
+        w.init_resource::<crate::sound::MessageSounds>();
+        let script = UiScript::new().unwrap();
+        script
+            .run(&format!(
+                "SEEN = {{}} local f = CreateFrame('Frame') f:RegisterEvent('TUTORIAL_TRIGGER')
+                 f:SetScript('OnEvent', function(_, e, n) SEEN[#SEEN + 1] = n .. ':' .. \
+                 tostring(CanResetTutorials()) .. ':' .. tostring(IsTutorialFlagged({})) end)",
+                probe + 1
+            ))
+            .unwrap();
+        w.insert_non_send_resource(script);
+        (w, rx)
+    }
+
+    fn seen(w: &World) -> String {
+        w.non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap()
+    }
+
+    /// No bank: silent. A clear bit: the event fires before bank A's bit (`0x5308b8`,
+    /// `0x5308c5`), bank B untouched, nothing sent. Twice: once.
     #[test]
-    fn the_trigger_fires_once_per_bank_a_and_never_sends() {
-        let now = Instant::now();
-        let mut t = Tutorials::default();
-        t.trigger(id::WELCOME, 0, now);
-        assert!(t.fired.is_empty(), "no bank yet: silent");
-        let mut t = banked();
-        t.trigger(id::WELCOME, 0, now);
-        t.trigger(id::WELCOME, 0, now);
-        assert_eq!(t.fired, vec![id::WELCOME + 1], "published as id + 1, once");
-        let (a, b) = t.bits();
-        assert_eq!(bank_bit(a.unwrap(), id::WELCOME), Some(true));
+    fn the_trigger_fires_once_then_marks_bank_a_and_never_sends() {
+        let (mut w, rx) = world_with_vm(id::WELCOME);
+        w.remove_resource::<Tutorials>();
+        w.init_resource::<Tutorials>();
+        trigger_now(&mut w, id::WELCOME);
+        assert_eq!(seen(&w), "", "no bank yet: silent");
+        w.insert_resource(banked());
+        trigger_now(&mut w, id::WELCOME);
+        trigger_now(&mut w, id::WELCOME);
         assert_eq!(
-            bank_bit(b.unwrap(), id::WELCOME),
-            Some(false),
-            "bank B untouched"
+            seen(&w),
+            "42:nil:nil",
+            "published as id + 1, once, bank A still clear at the event"
         );
-        assert!(t.sends.is_empty(), "the trigger sends nothing");
-        t.trigger(300, 0, now);
-        assert_eq!(t.fired.len(), 1, "past the bank: a no-op");
+        let (a, b) = w.resource::<Tutorials>().bits();
+        assert_eq!(bank_bit(a.unwrap(), id::WELCOME), Some(true));
+        assert_eq!(bank_bit(b.unwrap(), id::WELCOME), Some(false));
+        assert!(rx.try_iter().next().is_none(), "the trigger sends nothing");
+        trigger_now(&mut w, 300);
+        assert_eq!(seen(&w), "42:nil:nil", "past the bank: a no-op");
+    }
+
+    /// The swim start's trigger (`0x72123a`) runs once the controller's commands apply: Swimming
+    /// fires as 28.
+    #[test]
+    fn the_swim_start_triggers_swimming_when_its_commands_apply() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut w, _rx) = world_with_vm(id::SWIMMING);
+        w.run_system_once(|mut commands: Commands| swim_start(&mut commands))
+            .unwrap();
+        assert_eq!(seen(&w), "28:nil:nil");
+    }
+
+    /// The resting arm (`0x6e1100`) on the bit moved and set: Resting, then Hearthstones; the rest
+    /// state's rows (`0x6da686`) name Rested for state 1 alone.
+    #[test]
+    fn the_resting_bit_and_the_rest_state_name_their_tutorials() {
+        let (mut w, _rx) = world_with_vm(id::RESTING);
+        w.init_resource::<UiEvents>();
+        for (old, new) in [(0, 0x20), (0x20, 0x20 | 0x10), (0x20, 0), (0x10, 0x30)] {
+            let mut ui = w.resource_mut::<UiEvents>();
+            player_flags_watch(old, new, &mut ui);
+        }
+        crate::ui_script::live::fire_handler_events(&mut w);
+        assert_eq!(
+            seen(&w),
+            "30:nil:nil,31:1:nil",
+            "Resting then Hearthstones, bank A set by the first; later rises shown already"
+        );
+        assert_eq!(rest_state_tutorial(1), Some(id::RESTED));
+        for state in [0, 2, 3, 255] {
+            assert_eq!(rest_state_tutorial(state), None);
+        }
     }
 
     /// `showTutorials` off (`0x530871`): a trigger shows nothing and flags the tutorial seen, sent
     /// once, so turning the option back on does not replay it.
     #[test]
     fn a_muted_trigger_flags_its_tutorial_instead_of_showing_it() {
-        let now = Instant::now();
-        let mut t = banked();
-        t.muted = true;
-        t.trigger(id::WELCOME, 0, now);
-        assert!(t.fired.is_empty(), "no popup");
-        assert_eq!(t.sends, vec![TutorialSend::Flag(id::WELCOME)]);
-        let (a, b) = t.bits();
+        let (mut w, rx) = world_with_vm(id::WELCOME);
+        w.resource_mut::<Tutorials>().muted = true;
+        trigger_now(&mut w, id::WELCOME);
+        assert_eq!(seen(&w), "", "no popup");
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(
+            sent.as_slice(),
+            [ClientCommand::TutorialFlag { id: id::WELCOME }]
+        ));
+        let (a, b) = w.resource::<Tutorials>().bits();
         assert_eq!(bank_bit(a.unwrap(), id::WELCOME), Some(true));
         assert_eq!(bank_bit(b.unwrap(), id::WELCOME), Some(true));
-        t.muted = false;
-        t.trigger(id::WELCOME, 0, now);
-        assert!(t.fired.is_empty(), "already seen");
+        w.resource_mut::<Tutorials>().muted = false;
+        trigger_now(&mut w, id::WELCOME);
+        assert_eq!(seen(&w), "", "already seen");
     }
 
-    /// The delayed leg holds the id until due; an acknowledge cancels it.
+    /// The flag setter (`0x530450`): bank B gates, both banks set, one send; a second is silent;
+    /// absent bank B is a no-op.
     #[test]
-    fn a_delayed_trigger_waits_and_an_acknowledge_cancels_it() {
-        let now = Instant::now();
-        let mut t = banked();
-        t.trigger(id::TARGETING, TARGETING_DELAY_MS, now);
-        assert!(t.fired.is_empty());
-        t.tick(now + Duration::from_millis(9_999));
-        assert!(t.fired.is_empty(), "not yet");
-        t.tick(now + Duration::from_millis(10_000));
-        assert_eq!(t.fired, vec![id::TARGETING + 1]);
-
-        let mut t = banked();
-        t.trigger(id::TARGETING, TARGETING_DELAY_MS, now);
-        t.acknowledge(id::TARGETING);
-        t.tick(now + Duration::from_millis(20_000));
-        assert!(t.fired.is_empty(), "the acknowledge cancelled the timer");
-        assert_eq!(t.sends, vec![TutorialSend::Flag(id::TARGETING)]);
-    }
-
-    /// The acknowledge: bank B gates, both banks set, one send; a second is silent; absent bank
-    /// B is a no-op.
-    #[test]
-    fn the_acknowledge_sets_both_banks_and_sends_once() {
+    fn the_flag_sets_both_banks_and_sends_once() {
         let mut t = Tutorials::default();
-        t.acknowledge(id::CHATTING);
-        assert!(t.sends.is_empty(), "no bank: nothing");
+        assert!(!t.flag(id::CHATTING), "no bank: nothing");
         let mut t = banked();
-        t.acknowledge(id::CHATTING);
-        t.acknowledge(id::CHATTING);
-        assert_eq!(t.sends, vec![TutorialSend::Flag(id::CHATTING)]);
+        assert!(t.flag(id::CHATTING));
+        assert!(!t.flag(id::CHATTING));
         let (a, b) = t.bits();
         assert_eq!(bank_bit(a.unwrap(), id::CHATTING), Some(true));
         assert_eq!(bank_bit(b.unwrap(), id::CHATTING), Some(true));
-        // Acknowledged first: the later trigger is silent (A ⊇ B).
-        t.trigger(id::CHATTING, 0, Instant::now());
-        assert!(t.fired.is_empty());
+        assert_eq!(t.completed, vec![id::CHATTING + 1]);
+        // Flagged first: the later trigger is silent (A ⊇ B).
+        assert_eq!(t.head(id::CHATTING), Head::Nothing);
     }
 
-    /// Clear sets every bit and flushes the timers; Reset clears every bit and keeps them.
+    /// Clear sets every bit of both banks (`0x53053c`, `0x530565`); Reset clears them and the
+    /// completed list.
     #[test]
     fn clear_and_reset_write_both_banks() {
-        let now = Instant::now();
         let mut t = banked();
-        t.trigger(id::TARGETING, TARGETING_DELAY_MS, now);
-        t.clear();
-        assert!(t.timers.is_empty(), "clear flushes the timers");
+        assert!(t.flag(id::CHATTING));
+        t.clear(false);
         let (a, b) = t.bits();
         assert!(a.unwrap().iter().all(|&x| x == 0xFF) && b.unwrap().iter().all(|&x| x == 0xFF));
-        t.reset();
-        t.trigger(id::TARGETING, TARGETING_DELAY_MS, now);
         assert_eq!(
-            t.timers.len(),
-            1,
-            "a cleared bank lets the trigger through again"
+            t.completed,
+            vec![id::CHATTING + 1],
+            "with bank B held and now full, clear adds nothing"
         );
-        t.reset();
-        assert_eq!(t.timers.len(), 1, "reset does NOT flush the timers");
+        t.clear(true);
         let (a, b) = t.bits();
         assert!(a.unwrap().iter().all(|&x| x == 0) && b.unwrap().iter().all(|&x| x == 0));
+        assert!(t.completed.is_empty());
+        assert_eq!(t.head(id::CHATTING), Head::Fire, "a reset bank fires again");
+    }
+
+    /// `0x53057b`: without bank B (no flags packet yet), clear walks ids 0..59 into the completed
+    /// list after those already in it (`0x5305a0`-`0x5305b9`).
+    #[test]
+    fn clear_without_bank_b_completes_every_id() {
+        let mut t = Tutorials {
+            completed: vec![id::FRIENDS + 1],
+            ..Tutorials::default()
+        };
+        t.clear(false);
+        let mut want = vec![id::FRIENDS + 1];
+        want.extend((1..=60).filter(|&n| n != id::FRIENDS + 1));
+        assert_eq!(t.completed, want);
+        t.clear(false);
         assert_eq!(
-            t.sends,
-            vec![
-                TutorialSend::Clear,
-                TutorialSend::Reset,
-                TutorialSend::Reset
-            ]
+            t.completed.len(),
+            60,
+            "a second clear finds every id listed"
         );
     }
 
@@ -773,174 +703,70 @@ mod tests {
         assert_eq!(bank_bit(a.unwrap(), 32), None, "past a 4-byte bank");
     }
 
-    /// A bare app around [`feed_tutorials`], the one system that owes the VM the bank.
-    fn feeder() -> App {
-        let mut app = App::new();
-        app.init_resource::<Tutorials>()
-            .init_resource::<crate::items::Items>()
-            .init_resource::<crate::sound::MessageSounds>()
-            .add_message::<TutorialEvent>()
-            .add_systems(Update, feed_tutorials);
-        app
-    }
-
-    fn enabled(app: &mut App) -> bool {
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .eval::<bool>("return TutorialsEnabled() ~= nil")
+    /// The verbs read the banks at the call: a `/reload`'s fresh VM reads the same banks with
+    /// nothing pushed (`0x5307a0`, `0x530700`).
+    #[test]
+    fn a_rebuilt_vm_reads_the_banks_at_the_call() {
+        let (mut w, _rx) = world_with_vm(id::CHATTING);
+        flag_now(&mut w, id::CHATTING);
+        let read = |w: &mut World| {
+            crate::ui_script::live::with_live_world(w, |s| {
+                s.eval::<String>(&format!(
+                    "return tostring(IsTutorialFlagged({})) .. tostring(CanResetTutorials())",
+                    id::CHATTING + 1
+                ))
+                .unwrap()
+            })
             .unwrap()
-    }
-
-    /// A `/reload`'s fresh VM is told the bank again, though no world entry refills it. Untold,
-    /// `TutorialsEnabled()` answers nil, the Show Tutorials row loads off, and ticking it passes
-    /// `UIOptionsFrame.lua:319`'s `~=` guard into `ResetTutorials()`, re-arming every dismissed
-    /// popup account-wide.
-    #[test]
-    fn a_rebuilt_vm_is_told_the_acknowledged_bank_again() {
-        let mut app = feeder();
-        // One unacknowledged bit is all `TutorialsEnabled()` scans for.
-        let mut bank = vec![0xFFu8; 32];
-        bank[0] = 0xFE;
-        app.world_mut()
-            .resource_mut::<Tutorials>()
-            .apply_flags(&bank);
-
-        app.insert_non_send_resource(UiScript::new().expect("VM"));
-        app.update();
-        assert!(
-            enabled(&mut app),
-            "the VM that was live when the bank landed"
-        );
-
-        // `ReloadUI()`: a fresh VM, and nothing touches the app's banks.
-        app.insert_non_send_resource(UiScript::new().expect("VM"));
-        assert!(
-            !enabled(&mut app),
-            "a fresh VM starts knowing no bank — this is the state the row used to load in"
-        );
-        app.update();
-        assert!(enabled(&mut app), "…and must be told it again");
-    }
-
-    /// A trigger's listener reads the bank as of its raise: the feed's later bank write lands
-    /// once the listener has run.
-    #[test]
-    fn a_triggers_listener_does_not_see_the_feeds_later_bank_write() {
-        let mut app = feeder();
-        app.init_resource::<crate::ui_script::live::UiEvents>();
-        {
-            let mut t = app.world_mut().resource_mut::<Tutorials>();
-            t.apply_flags(&[0u8; 32]);
-            t.trigger(id::WELCOME, 0, Instant::now());
-        }
-        let script = UiScript::new().expect("VM");
-        script
-            .run(
-                "SEEN = {} local f = CreateFrame('Frame') f:RegisterEvent('TUTORIAL_TRIGGER')
-                 f:SetScript('OnEvent', function() SEEN[#SEEN + 1] = tostring(TutorialsEnabled()) end)",
-            )
-            .unwrap();
-        app.insert_non_send_resource(script);
-        app.update();
-        crate::ui_script::raises::fire_raises(app.world_mut());
-        let seen: String = app
-            .world()
-            .non_send_resource::<UiScript>()
-            .eval("return table.concat(SEEN, ',')")
-            .unwrap();
-        assert_eq!(seen, "nil", "the listener ran before the bank was told");
-        assert!(enabled(&mut app), "the bank is told after the listener");
-    }
-
-    /// The bag-full line's display raises tutorial `0x39` once; another message raises none.
-    #[test]
-    fn a_displayed_bag_full_line_raises_its_tutorial() {
-        let mut app = feeder();
-        app.world_mut()
-            .resource_mut::<Tutorials>()
-            .apply_flags(&[0u8; 32]);
-        let show = |app: &mut App, key: &str| {
-            let record = benilla_ui::messages::by_key(key).expect("a catalog row");
-            app.world_mut()
-                .resource_mut::<crate::sound::MessageSounds>()
-                .push(record);
-            app.update();
-            let fire_once = app.world().resource::<Tutorials>().fire_once.clone();
-            bank_bit(&fire_once.expect("a bank"), id::BAG_FULL)
         };
-        assert_eq!(show(&mut app, "ERR_INV_FULL"), Some(false));
-        assert_eq!(show(&mut app, "ERR_BAG_FULL"), Some(true));
+        assert_eq!(read(&mut w), "11");
+        w.insert_non_send_resource(UiScript::new().unwrap());
+        assert_eq!(read(&mut w), "11", "a fresh VM reads the same banks");
     }
 
-    /// The push is per-VM, not per-frame: a steady session hands the bank over once.
+    /// The bag-full line's display triggers tutorial `0x39` at its head (`0x52170c`); another
+    /// message triggers none.
     #[test]
-    fn an_unchanged_bank_is_not_re_pushed_every_frame() {
-        let mut app = feeder();
-        app.world_mut()
-            .resource_mut::<Tutorials>()
-            .apply_flags(&[0u8; 32]);
-        app.insert_non_send_resource(UiScript::new().expect("VM"));
-        app.update();
-        // Cleared behind the feed's back, a bank the VM was told stays cleared.
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .set_tutorial_bank(None);
-        app.update();
-        assert!(!enabled(&mut app), "unchanged ⇒ nothing pushed");
-        // A real change is still pushed, on the same VM.
-        app.world_mut()
-            .resource_mut::<Tutorials>()
-            .acknowledge(id::CHATTING);
-        app.update();
-        assert!(enabled(&mut app), "a moved bank reaches the live VM");
-    }
-
-    /// The login's own tutorials wait for an interface, on the real plugin's registration:
-    /// `TUTORIAL_TRIGGER` is fired once, so one published to a frameless VM is gone for the
-    /// session.
-    #[test]
-    fn the_world_enter_tutorials_are_not_fired_into_a_ui_less_vm() {
-        let mut app = App::new();
-        app.add_plugins(TutorialPlugin)
-            .init_resource::<crate::items::Items>()
-            .init_resource::<crate::sound::MessageSounds>()
-            // The other watchers' inputs, so the real plugin can run.
-            .init_resource::<crate::ui_trainer::TrainerOpen>()
-            .init_resource::<crate::ui_merchant::MerchantOpen>()
-            .init_resource::<crate::ui_taxi::TaxiState>()
-            .init_resource::<crate::ui_party::GroupState>()
-            .init_resource::<Player>()
-            .add_message::<EnteredWorldMessage>();
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        app.insert_resource(crate::net::NetCommands(tx));
-
-        // The deferral window: in the world on the wire, the entry load still owed, and a live
-        // boot VM with no frames.
-        app.insert_resource(State::new(crate::char_select::ClientState::InWorld));
-        app.insert_resource(crate::ui_script::PendingEntryUiLoad);
-        app.insert_non_send_resource(UiScript::new().expect("the boot VM"));
-
-        {
-            let mut t = app.world_mut().resource_mut::<Tutorials>();
-            t.apply_flags(&[0u8; 32]);
-            t.trigger(id::WELCOME, 0, Instant::now());
-        }
-
-        app.update();
-        assert_eq!(
-            app.world().resource::<Tutorials>().fired,
-            vec![id::WELCOME + 1],
-            "the window must not publish: there is no frame registered for TUTORIAL_TRIGGER, and \
-             the take is one-way"
+    fn a_displayed_bag_full_line_triggers_its_tutorial() {
+        let (mut w, _rx) = world_with_vm(id::BAG_FULL);
+        w.init_resource::<UiEvents>();
+        w.non_send_resource::<UiScript>()
+            .run("ERR_BAG_FULL = 'That bag is full.' ERR_INV_FULL = 'Inventory is full.'")
+            .unwrap();
+        crate::ui_action::show_line_in_world(
+            &mut w,
+            "test",
+            crate::ui_action::UiError::key("ERR_INV_FULL"),
         );
+        assert_eq!(seen(&w), "");
+        crate::ui_action::show_line_in_world(
+            &mut w,
+            "test",
+            crate::ui_action::UiError::key("ERR_BAG_FULL"),
+        );
+        crate::ui_script::raises::fire_raises(&mut w);
+        assert_eq!(seen(&w), "58:nil:nil");
+    }
 
-        // The interface comes up; the same frame delivers what was waiting.
-        app.world_mut()
-            .remove_resource::<crate::ui_script::PendingEntryUiLoad>();
-        app.update();
-        assert!(
-            app.world().resource::<Tutorials>().fired.is_empty(),
-            "…and once there is an interface, it is published exactly once"
+    /// The world entry triggers Welcome, Movement, Cameras, then Questgivers, each at once in its
+    /// turn (`0x52837d`-`0x528393`); no input or timer is involved.
+    #[test]
+    fn the_world_entry_triggers_its_four_tutorials_in_order() {
+        let (mut w, _rx) = world_with_vm(id::WELCOME);
+        w.init_resource::<UiEvents>();
+        queue_world_enter(&mut w.resource_mut::<UiEvents>());
+        crate::ui_script::live::fire_handler_events(&mut w);
+        let ids: Vec<String> = seen(&w)
+            .split(',')
+            .map(|e| e.split(':').next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(ids, ["42", "2", "3", "1"]);
+        queue_world_enter(&mut w.resource_mut::<UiEvents>());
+        crate::ui_script::live::fire_handler_events(&mut w);
+        assert_eq!(
+            seen(&w).split(',').count(),
+            4,
+            "a second entry: bank A holds all four"
         );
     }
 
