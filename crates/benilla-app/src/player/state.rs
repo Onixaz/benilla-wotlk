@@ -457,6 +457,8 @@ pub(crate) struct Player {
     /// site, since our mover re-derives ground contact every frame and would cancel a jump
     /// committed here.
     pub(super) hover_launch: bool,
+    /// A hover revoke this frame: a fall it starts is far at once (`0x6e994c`).
+    pub(super) hover_drop: bool,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump and the hover launch.
     pub(super) knockback: Vec<PendingKnockback>,

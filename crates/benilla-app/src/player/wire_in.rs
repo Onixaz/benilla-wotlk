@@ -410,10 +410,14 @@ pub(super) fn apply_server_moves(
         }
         // A hover grant jumps you (`Player::hover_launch`): the reference's handler runs the
         // mover's jump on enable and the fall start on disable before it sets the flag, so Levitate
-        // cast while swimming leaves the water. Disable needs nothing: with `hover_offset` at zero
-        // the body falls from rest by itself.
-        else if m.mode == MoveMode::Hover && m.apply {
-            player.hover_launch = true;
+        // cast while swimming leaves the water. Disable needs only the far latch: with
+        // `hover_offset` at zero the body falls from rest by itself.
+        else if m.mode == MoveMode::Hover {
+            if m.apply {
+                player.hover_launch = true;
+            } else {
+                player.hover_drop = true;
+            }
         }
         // A revoke ends a flight in progress before its ack (`0x6ef860` event 48, the flight stop
         // `0x98c240`), with no `CMSG_MOVE_SET_FLY` of its own.

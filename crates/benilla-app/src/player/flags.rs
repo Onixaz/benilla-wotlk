@@ -77,6 +77,8 @@ pub(super) fn this_frame(
         }
         player.airborne_since = None;
         player.fall_far = false;
+        // A swimmer's hover revoke starts no fall (`0x6e9934`), so it latches nothing.
+        player.hover_drop = false;
         landed = false;
     } else {
         // Off the net axis: a pair that nets to zero streams no direction bit, the emitter's STOP.
