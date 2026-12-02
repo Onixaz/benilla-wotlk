@@ -91,14 +91,6 @@ fn on_backdate(In(ev): In<SessionEvent>, mut backdate: ResMut<entries::CombatLog
     }
 }
 
-/// The round's log (`0x7512b0`), registered by the animation layer behind the round's own handler,
-/// as `0x756800` logs last.
-pub(crate) fn on_attacker_state(In(ev): In<SessionEvent>, mut log: Log) {
-    if let SessionEvent::AttackerState(s) = ev {
-        log.swing(&s);
-    }
-}
-
 fn on_spell_damage_log(In(ev): In<SessionEvent>, mut log: Log) {
     if let SessionEvent::SpellDamageLog(s) = ev {
         if benilla_assets::trace::enabled() {

@@ -31,7 +31,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::PlaySpellImpact, on_play_spell_visual)
         .net_handler(K::AttackerState, on_attacker_state)
         // The round's log last, behind the victim's feedback (`0x756800` -> `0x7512b0`).
-        .net_handler(K::AttackerState, crate::combat_log::on_attacker_state)
+        .net_handler(K::AttackerState, on_attacker_state_log)
         .net_handler(K::EnvironmentalDamageLog, on_environmental_damage_log)
         .net_handler(K::AchievementEarned, on_achievement_earned)
         .net_handler(K::TitleEarned, on_title_earned);
@@ -101,6 +101,13 @@ impl SwingFlushes<'_, '_> {
             crate::ui_unit::melee_unit_combat(ui, victim.0, &impact.swing);
         }
         self.impacts.write(impact);
+    }
+}
+
+/// The round's log (`0x7512b0`), behind the round's own handler, as `0x756800` logs last.
+fn on_attacker_state_log(In(ev): In<SessionEvent>, mut log: crate::combat_log::Log) {
+    if let SessionEvent::AttackerState(s) = ev {
+        log.swing(&s);
     }
 }
 

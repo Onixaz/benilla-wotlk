@@ -6,7 +6,7 @@
 //! `0x614760`), the aggro sounds, the threat tutorial and the unit tooltip's rebuild (`0x512ab0`).
 //!
 //! Not built: the overhead `COMBAT_THREAT_*` text (`0x719220`), which needs the name plate's
-//! world-text lines.
+//! world-text lines (#690).
 
 use std::collections::HashMap;
 
@@ -343,8 +343,10 @@ impl Plugin for UiThreatPlugin {
 }
 
 /// A login holds no unit yet, so no list: the logout's disables took them.
-fn on_login(In(_): In<SessionEvent>, mut threat: ResMut<Threat>) {
-    threat.lists.clear();
+fn on_login(In(ev): In<SessionEvent>, mut threat: ResMut<Threat>) {
+    if let SessionEvent::Connected { .. } = ev {
+        threat.lists.clear();
+    }
 }
 
 /// Whether `guid` is a held unit, the object lookup with the unit mask (`0x4d4db0`).
