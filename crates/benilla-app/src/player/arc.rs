@@ -157,7 +157,10 @@ mod tests {
         let mut p = grounded_at(100.0);
         p.hover_drop = true;
         p.advance_airborne_arc(true, false, 0.0, 100.0);
-        assert!(p.fall_far, "the revoke's fall start latches FALLINGFAR on its first frame");
+        assert!(
+            p.fall_far,
+            "the revoke's fall start latches FALLINGFAR on its first frame"
+        );
         assert!(!p.hover_drop, "the revoke is spent");
         // A revoke that leaves the body standing latches nothing on a later step-off.
         let mut p = grounded_at(100.0);
@@ -196,7 +199,10 @@ mod tests {
         assert!(p.fall_far, "a plain step-off latches after 500 ms");
         p.modes.feather_fall = true;
         p.advance_airborne_arc(true, false, 0.7, 100.0);
-        assert!(p.fall_far, "slow fall only skips the latch, it never clears it");
+        assert!(
+            p.fall_far,
+            "slow fall only skips the latch, it never clears it"
+        );
     }
 
     #[test]
