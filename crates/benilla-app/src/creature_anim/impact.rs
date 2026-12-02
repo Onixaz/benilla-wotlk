@@ -195,7 +195,7 @@ pub(super) fn route_swing_impacts(
                                 victim_state: p.swing.victim_state,
                             });
                         }
-                        // `and [esi+0xd80],-3`: a defended hit never flinches or bleeds.
+                        // 0x75650d clears 0x2 in the hit info (attacker+0xba8): a defended hit never flinches or bleeds.
                         p.swing.hit_info &= !0x2;
                     }
                 }
