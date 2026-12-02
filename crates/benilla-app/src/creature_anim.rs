@@ -245,8 +245,8 @@ pub(crate) fn stop_attack_local(
     net: &crate::net::NetCommands,
 ) {
     if !engaged {
-        // The reference's not-attacking and `[+0xc50] == 0` early-out (`[+0xc50]`, a locally
-        // started attack, is not modelled): nothing sent, a queued strike survives.
+        // The reference's callers gate the stop on the swing-sent bit (`[+0xa28]`, unmodelled, #1636):
+        // nothing sent, a queued strike survives.
         return;
     }
     let _ = net.0.send(crate::net::ClientCommand::AttackStop);
@@ -260,7 +260,7 @@ pub(crate) fn stop_attack_local(
 }
 
 /// The local StartAttack, as in the reference: the swing send is skipped while attacking unless a
-/// stop is in flight (`[+0xc54]`, which the target switch passes as `stop_in_flight`); the tail,
+/// stop is in flight (`[unit+0xa2c]`, StopAttack's write at `0x755a26`, passed as `stop_in_flight`); the tail,
 /// melee sheath snap then auto-repeat cancel, always runs, so melee and auto-shot are exclusive.
 /// Callers own the entry checks: no call from a cast press while engaged, the attackability walk
 /// and the world gate.
@@ -342,6 +342,8 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
     /// `stopAutoAttackOnTargetChange`; a harness without it reads the default, off.
     pub(crate) stop_on_change: Option<Res<'w, crate::target::StopAttackOnTargetChange>>,
+    /// The setter's rest held for its tail; a harness without it runs the rest at the commit.
+    pub(crate) setter_rest: Option<ResMut<'w, crate::target::SetterRestHold>>,
 }
 
 impl AttackSeam<'_, '_> {
@@ -384,6 +386,40 @@ impl AttackSeam<'_, '_> {
             &self.net,
             sink,
         );
+    }
+
+    /// The setter's rest: held for the step's tail ([`crate::target::hold_setter_rest`]), else run now at `swing_at`; true when it swung.
+    pub(crate) fn setter_rest(
+        &mut self,
+        rest: crate::target::SetterRest,
+        swing_at: Option<u64>,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) -> bool {
+        if let Some(hold) = self.setter_rest.as_deref_mut().filter(|h| h.held) {
+            debug_assert!(hold.rest.is_none(), "a held step holds one setter rest");
+            hold.rest = Some(rest);
+            return false;
+        }
+        self.run_setter_rest(rest, swing_at, sink)
+    }
+
+    /// The setter's rest: the CVar read now (`0x524f59`), on the auto-repeat cancel (`0x524f76`), off and in melee the combat enter at `swing_at` (`0x524f98`); true when it swung.
+    pub(crate) fn run_setter_rest(
+        &mut self,
+        rest: crate::target::SetterRest,
+        swing_at: Option<u64>,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) -> bool {
+        if self.stops_on_target_change() {
+            self.cancel_auto_repeat(sink);
+            return false;
+        }
+        let Some(guid) = swing_at.filter(|_| rest.melee) else {
+            return false;
+        };
+        // The swing goes out despite the lock, the stop flag unmodelled (#1636), and cancels auto-repeat.
+        self.start(guid, rest.melee, true, sink);
+        true
     }
 
     /// StopAttack.
@@ -556,6 +592,8 @@ pub(crate) struct SwingMessage {
     /// `0x754fd0`'s display verdict: it gates only the floating number (`0x755a60`); animation,
     /// flinch, blood, sounds and timers run regardless.
     pub(crate) displayed: bool,
+    /// The first sub-damage's school mask, the round's `UNIT_COMBAT` school (`0x5133b0`).
+    pub(crate) school: u32,
     /// `PlaySeq` stamp, in packet order.
     pub(crate) seq: u64,
 }
@@ -862,8 +900,11 @@ pub(crate) use gesture::{select_gesture, Gesture, GestureQueue};
 
 /// The Bevy systems that execute the state machine `select` picks.
 mod driver;
+// A monster move's anim tier, applied at its effect start.
+mod spline_tier;
 pub(crate) use driver::oneshot_is_live;
 use driver::{drive_animations, drive_hand_grip};
+pub(crate) use spline_tier::{PendingSplineTier, SplineTier};
 
 /// The model event-keyframe scanner.
 mod events;
@@ -879,7 +920,7 @@ use breath::{classify_breath, fire_breath};
 
 mod impact;
 use impact::route_swing_impacts;
-pub(crate) use impact::{DefenseAnim, PendingImpacts, SwingFlush, SwingImpact, SwingSlowdown};
+pub(crate) use impact::{DefenseAnim, PendingImpacts, SwingImpact, SwingSlowdown};
 
 /// The melee blood spurt.
 mod blood;
@@ -1226,7 +1267,6 @@ impl Plugin for CreatureAnimPlugin {
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
             .add_message::<SwingImpact>()
-            .add_message::<SwingFlush>()
             .add_message::<DefenseAnim>()
             .add_message::<SwingSlowdown>()
             .init_resource::<PendingImpacts>()
@@ -1304,7 +1344,8 @@ impl Plugin for CreatureAnimPlugin {
                     emote_queue::set_emote_queues,
                     emote_queue::drive_emote_queues,
                     // Before the driver, so the flourish lands the frame it arrived.
-                    flourish_to_anim,
+                    // The move's tier and its ToFly/ToGround one-shot, before the driver reads them.
+                    (spline_tier::apply_spline_tiers, flourish_to_anim).chain(),
                     drive_animations,
                     // Right after the driver, which rewrites `AnimDriver::started_anim` each pass.
                     crate::weapon_trail::fire_weapon_trails,

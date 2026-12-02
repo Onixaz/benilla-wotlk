@@ -330,7 +330,7 @@ pub fn move_spline_done(mover: u64, info: &MovementInfo, spline_id: u32) -> Vec<
 }
 
 /// `MSG_MOVE_TELEPORT_ACK` body: the mover's packed guid, the counter, the client time
-/// (`HandleMoveTeleportAck`).
+/// (`HandleMoveTeleportAck`); the reference's status is the time alone (`0x7164b0`).
 pub fn teleport_ack(guid: u64, counter: u32, time_ms: u32) -> Vec<u8> {
     let mut body = packed(guid);
     body.extend_from_slice(&counter.to_le_bytes());

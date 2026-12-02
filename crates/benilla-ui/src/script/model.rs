@@ -363,8 +363,6 @@ pub(crate) struct Model {
     pub(crate) chat_colors_changed: bool,
     /// A trade enchant slot ask: `false` the slot's click, `true` the replace popup's Accept.
     pub(crate) trade_enchant_targets: Vec<bool>,
-    /// The languages this character knows, in `Languages.dbc` row order.
-    pub(crate) known_languages: Vec<String>,
     /// `ChrClasses.dbc`'s rows in record order, which `FillLocalizedClassList` walks.
     pub(crate) class_names: Vec<super::class_list::ClassNames>,
     /// `Languages.dbc`'s `(ID, Name_lang)` rows in file order, whatever the character knows.
@@ -377,8 +375,6 @@ pub(crate) struct Model {
     pub(crate) guild_recruitment_changed: bool,
     /// `DoEmote` calls queued.
     pub(crate) emote_requests: Vec<super::chat_misc::EmoteRequest>,
-    /// `SetTaxiBenchmarkMode` calls queued.
-    pub(crate) taxi_benchmark_requests: Vec<bool>,
     /// `CancelItemTempEnchantment` calls queued, as inventory slots.
     pub(crate) temp_enchant_cancels: Vec<u32>,
     /// The override bindings (`[0xbeadd8]`), filed by frame.
@@ -419,8 +415,6 @@ pub(crate) struct Model {
     /// `LoggingChat` and `LoggingCombat`'s flags (`0xb759d0`).
     pub(crate) logging_chat: bool,
     pub(crate) logging_combat: bool,
-    /// The default chat language; `None` is no player, so `GetDefaultLanguage()` returns nothing.
-    pub(crate) default_language: Option<String>,
     /// `AcceptDuel`, `CancelDuel` and `StartDuel` calls; Lua sees duels only through events.
     pub(crate) duel_requests: Vec<duel::DuelRequest>,
     /// `SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView` and `FlipCameraYaw` calls;
@@ -552,7 +546,7 @@ pub(crate) struct Model {
     pub(crate) companion_intents: Vec<super::companion::CompanionIntent>,
     /// The player's macros, owned here as 1.12 macros have no server side; the app persists them.
     pub(crate) macros: macros::MacroState,
-    /// A script changed the macros: the save and `UPDATE_MACROS` cue.
+    /// A script changed the macros: the UI shutdown owes their save (`0x566a30`).
     pub(crate) macros_dirty: bool,
     /// Bumped by every seed and change, for readers that must not drain `macros_dirty`.
     pub(crate) macros_generation: u64,
@@ -600,8 +594,6 @@ pub(crate) struct Model {
     pub(crate) title_throttle: super::title::TitleThrottle,
     /// What `GetSpellInfo` asks; absent before the app installs it.
     pub(crate) spell_info: Option<std::rc::Rc<dyn super::spell_info::SpellInfoSource>>,
-    /// Each held unit's threat list.
-    pub(crate) threat: super::threat::ThreatView,
     /// A fixture's vehicle state, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) vehicles: super::vehicle::VehicleView,
@@ -733,10 +725,6 @@ pub(crate) struct Model {
     /// The open group-loot rolls, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) loot_rolls: super::loot_roll::LootRollsState,
-    /// The answered player name records, by guid.
-    pub(crate) name_records: std::collections::HashMap<u64, super::name_records::NameRecord>,
-    /// Guids `GetPlayerInfoByGUID` asked the name cache for.
-    pub(crate) name_asks: Vec<u64>,
 
     #[cfg(any(test, feature = "fixtures"))]
     /// A fixture's inbox, rows 1-based, read where no view is lent.
@@ -905,14 +893,6 @@ pub(crate) struct Model {
     pub(crate) player_xp: u32,
     pub(crate) player_next_level_xp: u32,
 
-    /// Our combo points and the unit they sit on (`SMSG_UPDATE_COMBO_POINTS`), ungated: a warrior
-    /// banks them too (Overpower); `GetComboPoints` (`0x611670`) applies the class gate.
-    pub(crate) combo_points: u8,
-    pub(crate) combo_target: u64,
-    /// The pet's, from `SMSG_PET_UPDATE_COMBO_POINTS`.
-    pub(crate) pet_combo_points: u8,
-    pub(crate) pet_combo_target: u64,
-
     /// `PLAYER_BYTES_2` byte 3 (1 rested, 2 normal), defaulting to 2 as every 1.12 character has
     /// it: a 0 has no Exhaustion row, and `GetRestState()`'s nil would raise at the unguarded
     /// `>= 3` of `MainMenuBar.lua:25`. `rest_pool` is in base kill-XP units, and `resting` is
@@ -1010,18 +990,12 @@ pub(crate) struct Model {
     /// The button of the click whose `PreClick`/`OnClick`/`PostClick` is running, which a
     /// button-qualified modified click compares (`[0xb499a8]+0x1234`).
     pub(crate) click_button: Option<String>,
-    /// The player state `SecureCmdOptionParse`'s conditions read beside the unit snapshots.
-    pub(crate) option_state: super::OptionState,
-    /// `flyable`'s Northrend training a test or fixture pushed, with no view lent.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) knows_cold_weather_flying: bool,
-    /// What the macro conditions `equipped` and `worn` read.
-    pub(crate) equipped_for_macros: super::EquippedForMacros,
     /// Whispered contacts by guid (`0x57ae80`): the name, empty until one is passed, and the time
     /// last used, for autocomplete.
     pub(crate) autocomplete_contacts: std::collections::HashMap<u64, (String, f64)>,
-    /// Condition names `SecureCmdOptionParse` did not know, for `ERR_UNKNOWN_MACRO_OPTION_S`.
-    pub(crate) unknown_macro_options: Vec<String>,
+    /// The condition groups `SecureCmdOptionParse` has parsed, by text (`0x5f0ed2`): a group's
+    /// first parse posts its unknown names' lines; the VM's end clears them (`0x566530`).
+    pub(crate) macro_condition_groups: std::collections::HashSet<String>,
 }
 
 impl Model {
@@ -1346,6 +1320,22 @@ impl Model {
     /// other unit's from its snapshot, else, for a unit out of view, the name cache's record or the
     /// roster's; with the realm asked for, a player of another realm's as `Name-Realm`.
     pub(crate) fn unit_name(&self, ask: super::unit::NameAsk<'_>) -> Option<String> {
+        // The lent view's cache, read only where the tables are the view's: a host's own step
+        // holds the `World` and hands its read through [`Self::unit_name_with`].
+        let record = if ask.live {
+            super::read_live(|l| l.name_record(ask.guid)).flatten()
+        } else {
+            None
+        };
+        self.unit_name_with(ask, record)
+    }
+
+    /// [`Self::unit_name`] with the name cache's record for the unit read by the caller.
+    pub(crate) fn unit_name_with(
+        &self,
+        ask: super::unit::NameAsk<'_>,
+        record: Option<super::NameRecord>,
+    ) -> Option<String> {
         let super::unit::NameAsk {
             token,
             guid,
@@ -1353,7 +1343,6 @@ impl Model {
             with_realm,
             live,
         } = ask;
-        let record = self.name_records.get(&guid);
         let snapshot = || {
             self.pushed_unit(token)
                 .filter(|u| u.guid == guid)
@@ -1383,12 +1372,18 @@ impl Model {
         let name: std::borrow::Cow<'_, str> = if ours && !self.player_record.name.is_empty() {
             self.player_record.name.as_str().into()
         } else {
-            match snapshot().or_else(|| record.map(|r| r.name.as_str()).filter(|n| !n.is_empty())) {
+            match snapshot().or_else(|| {
+                record
+                    .as_ref()
+                    .map(|r| r.name.as_str())
+                    .filter(|n| !n.is_empty())
+            }) {
                 Some(name) => name.into(),
                 None => roster()?.into(),
             }
         };
         let realm = record
+            .as_ref()
             .filter(|_| with_realm)
             .map(|r| r.realm.as_str())
             .filter(|r| !r.is_empty());
@@ -1531,7 +1526,6 @@ impl Model {
             chat_colors: super::chat_types::seed(),
             chat_colors_changed: false,
             trade_enchant_targets: Vec::new(),
-            known_languages: Vec::new(),
             class_names: Vec::new(),
             language_table: Vec::new(),
             channel_commands: Vec::new(),
@@ -1552,13 +1546,11 @@ impl Model {
             attribute_changes_allowed: HashSet::new(),
             joystick_enabled: HashSet::new(),
             addon_memory: Vec::new(),
-            taxi_benchmark_requests: Vec::new(),
             temp_enchant_cancels: Vec::new(),
             console_lines: Vec::new(),
             chat_records: Default::default(),
             logging_chat: false,
             logging_combat: false,
-            default_language: None,
             duel_requests: Vec::new(),
             camera_view_requests: Vec::new(),
             glue: Default::default(),
@@ -1640,7 +1632,6 @@ impl Model {
             loot_source: 0,
             title_throttle: Default::default(),
             spell_info: None,
-            threat: Default::default(),
             #[cfg(any(test, feature = "fixtures"))]
             vehicles: Default::default(),
             pet_abandons: 0,
@@ -1704,8 +1695,6 @@ impl Model {
             loot: None,
             #[cfg(any(test, feature = "fixtures"))]
             loot_rolls: super::loot_roll::LootRollsState::default(),
-            name_records: Default::default(),
-            name_asks: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             mail: super::mail::MailState::default(),
             mail_mailbox: false,
@@ -1816,19 +1805,11 @@ impl Model {
             modifiers: (false, false, false),
             modifier_keys: 0,
             click_button: None,
-            option_state: Default::default(),
-            #[cfg(any(test, feature = "fixtures"))]
-            knows_cold_weather_flying: false,
-            equipped_for_macros: Default::default(),
             autocomplete_contacts: Default::default(),
-            unknown_macro_options: Vec::new(),
+            macro_condition_groups: Default::default(),
             money: 0,
             player_xp: 0,
             player_next_level_xp: 0,
-            combo_points: 0,
-            combo_target: 0,
-            pet_combo_points: 0,
-            pet_combo_target: 0,
             rest_state: 2,
             rest_pool: 0,
             resting: false,

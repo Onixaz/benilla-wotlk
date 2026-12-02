@@ -11,18 +11,25 @@ use bevy::prelude::*;
 use super::super::{find_resolved, resolved, AnimDriver};
 use super::select::{self, jump_land_pick, Mode, Special};
 
-/// The base-animation lock, the reference's `[unit+0xd58] & 0xc0000`: while it is held, the unit's
-/// animation play returns at once, so a stun's `Stand(0)` recompute is refused and a `Knockdown`
-/// runs its full 2000 ms. The arm helper sets it on the id actually armed (from a table: 121
-/// `Knockdown`, 192 `LiftOff`, 200 `Land`); the animation-finished callback clears it on completion
-/// or pre-emption, as does a model rebuild. Held as the id, since a second arm would be refused.
+/// The base-animation lock, the reference's `[unit+0xd58] & (0xc0000 | 0x2000000)` (`0x7385c0`):
+/// while it is held, the unit's animation play returns at once, so a stun's `Stand(0)` recompute
+/// is refused while `Knockdown` runs and a takeoff/landing spline's gait change cannot cut
+/// `ToFly`/`FlyToGround`. The arm helper (`0x737ef0`) sets it on the armed clip's `BehaviorID`
+/// (121 `Knockdown`, 192 `LiftOff`, 200 `Land`, and 458..=460 tier transitions); the
+/// animation-finished callback (`0x73bbd0`) clears it on completion or pre-emption, as does a
+/// model rebuild. Held as the armed id, since a second arm would be refused.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BaseAnimLock(Option<u16>);
 
 impl BaseAnimLock {
-    /// The ids whose arm takes the lock.
-    fn locking(id: u16) -> bool {
-        matches!(id, select::KNOCKDOWN | select::LIFT_OFF | select::LAND)
+    /// The ids whose arm takes the lock (`0x737ef0`).
+    fn locking(id: u16, catalog: Option<&AnimDataCatalog>) -> bool {
+        let behavior = select::behavior_of(id, catalog);
+        matches!(
+            behavior,
+            select::KNOCKDOWN | select::LIFT_OFF | select::LAND | select::TO_FLY
+                ..=select::TO_GROUND
+        ) || id == select::FLY_TO_GROUND
     }
 
     /// Whether a play is refused: an unconditional early return, not a priority test.
@@ -31,8 +38,8 @@ impl BaseAnimLock {
     }
 
     /// The setter, run on the id actually armed and only when the arm happened.
-    fn took(&mut self, id: u16) {
-        if Self::locking(id) {
+    fn took(&mut self, id: u16, catalog: Option<&AnimDataCatalog>) {
+        if Self::locking(id, catalog) {
             self.0 = Some(id);
         }
     }
@@ -69,6 +76,7 @@ pub(super) fn play_clip(
     c: &AnimClip,
     repeat: RepeatAnimation,
     rate: f32,
+    catalog: Option<&AnimDataCatalog>,
 ) -> bool {
     // The guard comes first. `arm` stays ungated: the reference reaches it past the guard from the
     // dismount, the sheath family and the weapon attach.
@@ -83,7 +91,7 @@ pub(super) fn play_clip(
         rate,
         Duration::from_secs_f32(c.blend_time.max(0.0)),
     );
-    lock.took(c.anim_id);
+    lock.took(c.anim_id, catalog);
     true
 }
 
@@ -242,7 +250,7 @@ pub(super) fn play(
             *window = None;
             roll_oneshot(anims, c, rng)
         };
-        if play_clip(lock, tr, player, c, repeat, rate) {
+        if play_clip(lock, tr, player, c, repeat, rate, catalog) {
             apply_direction(player, c, dir, rate);
         }
     }

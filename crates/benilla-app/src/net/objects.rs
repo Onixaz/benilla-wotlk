@@ -985,6 +985,9 @@ fn on_object_destroyed(In(ev): In<SessionEvent>, mut sc: Scene) {
             }
         });
         crate::death::net::forget_corpse(guid, &mut sc.death_net);
+        // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`).
+        sc.ui
+            .world(move |world| crate::ui_threat::unit_disabled(world, guid));
         let held = crate::ui_party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
         if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
             sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
@@ -1005,6 +1008,9 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             item_disable_watch(&mut sc, guid);
             sc.ui
                 .world(move |world| crate::ui_item_text::item_disabled(world, guid));
+            // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`).
+            sc.ui
+                .world(move |world| crate::ui_threat::unit_disabled(world, guid));
             let held = crate::ui_party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
             if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
                 sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
@@ -1042,6 +1048,7 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         run_mode,
         arc,
         facing_fixed,
+        animation,
         cycle,
     } = ev
     {
@@ -1049,6 +1056,21 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         // A rooted unit takes no path and keeps its relay state.
         if let Some(&e) = sc.index.0.get(&guid).filter(|_| !rooted) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
+        }
+        // Every move drops an owed tier change (`0x73c8e0` clears the in-transition flag); a path
+        // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`).
+        if let Some(&e) = sc.index.0.get(&guid) {
+            let mut ec = sc.commands.entity(e);
+            ec.remove::<crate::creature_anim::PendingSplineTier>();
+            // Parabolic (`0x800`) takes precedence over animation (`0x200000`) in `0x73c8e0`.
+            let starts = !rooted && !stop && duration_ms != 0 && path.len() >= 2 && arc.is_none();
+            if let Some(a) = animation.filter(|_| starts) {
+                ec.insert(crate::creature_anim::PendingSplineTier::new(
+                    a.tier,
+                    a.effect_start_ms,
+                    duration_ms,
+                ));
+            }
         }
         monster_move(
             guid,
@@ -1419,7 +1441,7 @@ fn unit_move(
         commands.entity(e).remove::<Spline>();
         if let Ok(mut rm) = remote_motion.get_mut(e) {
             // The chain reads the state before this move applies, as the reference times the
-            // packet off the live `[esi+0x40]`/`[esi+0x150]`.
+            // packet off the live `[esi+0x44]`/`[esi+0x140]`.
             let (flags, queue_empty) = (rm.flags, rm.pending.is_empty());
             let fire_ms = rm.relay.schedule(mv.wire_ms, now_ms, flags, queue_empty);
             let at_arrival = arrival_snap() || rm.fires_at_arrival(fire_ms, now_ms);
@@ -1654,7 +1676,7 @@ fn monster_move(
         }
         // The final facing (moveType 2/3/4) snaps the raw facing and resets the display smoother. A
         // following path overrides it with the tangent each frame, so it sticks only on a stop. A
-        // deck packet's facing is the rider's `local_orientation`.
+        // deck packet's facing is the rider's `local_orientation`. The pathless set is `0x6ee510`.
         if transport.is_none() && !matches!(facing, MonsterMoveFacing::None) {
             let target_pos = |g: u64| {
                 index
@@ -1746,6 +1768,7 @@ fn spline_move_mode(
     };
     // Flight and gravity write the one flags word (`0x740ba0`), which for a unit we do not
     // control is the pose's: the flight start takes only on a unit that may fly (`0x989890`).
+    // The toggle starts or stops flight (`0x6ebe50`).
     if mode == SplineMode::Flying {
         if let Ok(mut rm) = remote.get_mut(e) {
             use crate::creature_anim::move_flags as f;
@@ -1786,7 +1809,7 @@ fn spline_move_mode(
         commands.entity(e).remove::<super::motion::FlightRest>();
     }
 
-    // Gravity off stops a fall where it is (`0x6eba60`).
+    // Gravity off stops a fall where it is (`0x6ebc20`, `0x6eba60`).
     if mode == SplineMode::DisableGravity && apply {
         if let Ok(mut rm) = remote.get_mut(e) {
             use crate::creature_anim::move_flags;
@@ -2164,6 +2187,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     if merged.taxi_landed {
         sc.ui.world(crate::ui_chat::zone_update_on_landing);
     }
+    // The flags 2 watch on our player, the comprehend bit moved: the language update (`0x73c66a`).
+    if merged.comprehend_moved {
+        sc.ui.fire("LANGUAGE_LIST_CHANGED", Vec::new());
+    }
     let split = after.partition_point(|&(index, ..)| index < FIELD_PLAYER_FLAGS);
     let (unit, player) = after.split_at(split);
     let split = unit.partition_point(|&(index, ..)| index < FIELD_UNIT_DISPLAYID);
@@ -2267,8 +2294,20 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     own_player_watches(sc, guid, watched);
     if merged.farsight_moved {
         farsight_possess(sc, guid);
-        // The far-sight callback's temporary bar update (`0x6e504a`).
+        // The far-sight callback's temporary bar update (`0x6e504a`), then its event whatever the
+        // subject (`0x6e5056`), then at or below 0 health the active-player refresh (`0x6e5064`).
         sc.ui.world(crate::ui_pet::update_pet_temp_bar_step);
+        sc.ui.fire("PLAYER_FARSIGHT_FOCUS_CHANGED", Vec::new());
+        let health = sc
+            .index
+            .0
+            .get(&guid)
+            .and_then(|&e| sc.stores.get(e).ok())
+            .and_then(|s| s.0.unit_health())
+            .unwrap_or(0);
+        if (health as i32) < 1 {
+            crate::death::refresh_active_player(health, &mut sc.ui);
+        }
     }
     own_death_fields(sc, guid, past_farsight);
     own_player_watches(sc, guid, watched_past_farsight);
@@ -2892,6 +2931,9 @@ fn merge_fields(
             let pair = |f: u16| e.unit_field(f) || e.unit_field(f + 1);
             merged.pet_moved |= own && (pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON));
             merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
+            merged.comprehend_moved |= own
+                && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
+                && (e.old ^ e.new) & crate::ui_unit::player::UNIT_FLAG2_COMPREHEND_LANG != 0;
             if own && e.unit_field(FIELD_UNIT_CRITTER) {
                 merged.critter_moved = true;
                 merged.critter_old.0 = Some(e.old);
@@ -3054,6 +3096,8 @@ struct Merged {
     level_moved: bool,
     /// Our own `UNIT_FIELD_CHARM` or `UNIT_FIELD_SUMMON` moved (`0x6d1970`).
     pet_moved: bool,
+    /// Our own `UNIT_FIELD_FLAGS_2` comprehend bit moved (`0x73c650`).
+    comprehend_moved: bool,
     /// Our own `PLAYER_FARSIGHT` moved (`0x6e4fd0`).
     farsight_moved: bool,
     /// Our own `UNIT_FIELD_CRITTER` moved.
@@ -3378,14 +3422,23 @@ fn set_speed(
     };
     let s = &mut s.0;
     match kind {
+        // `0x98a550` (forced `0x6edd10`, relayed `0x6eddc0`)
         SpeedKind::Walk => s.walk = speed,
+        // `0x98a0b0` (forced `0x6edb30`, relayed `0x6edbe0`)
         SpeedKind::Run => s.run = speed,
+        // `0x98a300` (forced `0x6edc20`, relayed `0x6edcd0`)
         SpeedKind::RunBack => s.run_back = speed,
+        // `0x98a7a0` (forced `0x6ede00`, relayed `0x6edeb0`)
         SpeedKind::Swim => s.swim = speed,
+        // `0x98a9f0` (forced `0x6edef0`, relayed `0x6edfa0`)
         SpeedKind::SwimBack => s.swim_back = speed,
+        // `0x989c50` (forced `0x6ee1c0`, relayed `0x6ee270`)
         SpeedKind::TurnRate => s.turn_rate = speed,
+        // `0x98ac40` (forced `0x6edfe0`, relayed `0x6ee090`)
         SpeedKind::Flight => s.flight = speed,
+        // `0x98ae90` (forced `0x6ee0d0`, relayed `0x6ee180`)
         SpeedKind::FlightBack => s.flight_back = speed,
+        // `0x989e80` (forced `0x6ee2b0`, relayed `0x6ee360`)
         SpeedKind::PitchRate => s.pitch_rate = speed,
     }
     true
@@ -3854,7 +3907,7 @@ mod tests {
         }
 
         /// `SET_RUN_MODE` clears the walk bit: the pair is inverted against its names
-        /// (`SetRunMode`), folded at the parse.
+        /// (the run-mode setter, `0x98b0e0`), folded at the parse.
         #[test]
         fn the_walk_bit_round_trips_with_the_run_opcodes_sense() {
             use crate::creature_anim::move_flags;

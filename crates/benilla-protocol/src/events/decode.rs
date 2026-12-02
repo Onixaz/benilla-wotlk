@@ -1063,6 +1063,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             run_mode,
             arc,
             facing_fixed,
+            animation,
             cycle,
         } => vec![SessionEvent::MonsterMove {
             guid,
@@ -1078,6 +1079,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             run_mode,
             arc,
             facing_fixed,
+            animation,
             cycle,
         }],
         ServerPacket::PlayerMove {
@@ -1456,6 +1458,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             vec![SessionEvent::SpeedChanged { guid, kind, speed }]
         }
         // `MSG_MOVE_SET_*_SPEED` is a speed and a fresh pose: emit both, for the same drain.
+        // Another unit takes the pose, then the speed (`0x6edbe0` for the run speed).
         ServerPacket::MoveSetSpeed {
             guid,
             kind,
@@ -1484,6 +1487,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             },
             SessionEvent::SpeedChanged { guid, kind, speed },
         ],
+        // Another unit takes the pose, then the height (`0x6ee810`).
         ServerPacket::MoveCollisionHeight {
             guid,
             flags,

@@ -739,6 +739,7 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
         victim_state: 2, // dodge, a whiff
         damage: 0,
         displayed: true,
+        school: 1,
         seq: 2,
     });
     app.update();
@@ -810,6 +811,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
         victim_state: 1,
         damage: 21,
         displayed: true,
+        school: 1,
         seq: 1,
     });
     app.world_mut().write_message(EmoteAnim {
@@ -834,6 +836,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
         victim_state: 1,
         damage: 21,
         displayed: true,
+        school: 1,
         seq: 4,
     });
     app.update();
@@ -965,6 +968,7 @@ fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
         victim_state: 1,
         damage: 21,
         displayed: true,
+        school: 1,
         seq: 1,
     });
     app.update();
@@ -999,6 +1003,7 @@ fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
         victim_state: 1,
         damage: 21,
         displayed: true,
+        school: 1,
         seq: 2,
     });
     app.update();
@@ -2000,6 +2005,7 @@ fn a_midair_deferred_park_survives_the_level_and_dies_at_the_landing_play() {
         victim_state: 1,
         damage: 21,
         displayed: true,
+        school: 1,
         seq: 2,
     });
     app.update();
@@ -2122,6 +2128,7 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
             victim_state: 1,
             damage: 7,
             displayed: true,
+            school: 1,
             seq: 0,
         });
         app.update();
@@ -3449,6 +3456,7 @@ fn a_disarmed_attacker_swings_and_stands_unarmed() {
                 victim_state: 1,
                 damage: 7,
                 displayed: true,
+                school: 1,
                 seq,
             });
         }
@@ -3526,6 +3534,7 @@ fn an_off_hand_only_fighter_is_the_case_that_punches_off_hand() {
         victim_state: 1,
         damage: 7,
         displayed: true,
+        school: 1,
         seq: 1,
     });
     app.update();
@@ -3895,6 +3904,7 @@ fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
         victim_state: 1,
         damage: 21,
         displayed: true,
+        school: 1,
         seq: 2,
     });
     app.update();
@@ -4133,6 +4143,94 @@ mod base_anim_lock {
                 .map(bevy::animation::ActiveAnimation::speed),
             Some(1.0),
             "…so the Knockdown runs on, finishes, and releases the lock"
+        );
+    }
+
+    /// `ToFly` (458) and `FlyToGround` (463) set `0x2000000` (`0x737ef0`) and lock base plays
+    /// (`0x7385c0`), so a takeoff's `0 -> FORWARD` edge and a landing's `FORWARD -> 0` edge cannot
+    /// cut the transition clip before it finishes.
+    #[test]
+    fn to_fly_and_fly_to_ground_hold_the_base_across_movement_flag_edges() {
+        let mut app = app();
+        let run_node = AnimationNodeIndex::new(3);
+        let to_fly_node = AnimationNodeIndex::new(4);
+        let fly_to_ground_node = AnimationNodeIndex::new(5);
+        let unit = app
+            .world_mut()
+            .spawn((
+                ModelAnimations {
+                    graph: Handle::default(),
+                    clips: vec![
+                        clip(0, STAND_NODE, true), // Stand
+                        clip(5, 3, true),          // Run
+                        clip(458, 4, false),       // ToFly
+                        clip(463, 5, false),       // FlyToGround
+                    ],
+                    hand_close: [None, None],
+                    playable_animation_lookup: Vec::new(),
+                    animation_lookup: Vec::new(),
+                    global_bones: Vec::new(),
+                    first_seq: None,
+                    pose: Default::default(),
+                },
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+                AnimDriver::default(),
+                MovementState::default(),
+            ))
+            .id();
+        app.update(); // settle: Stand with gait_flags == 0
+
+        // Takeoff: moving spline starts on the same frame `ToFly` is played.
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FORWARD,
+            speed: 7.0,
+            ..Default::default()
+        });
+        oneshot(&mut app, unit, 458);
+        assert_eq!(main_node(&app, unit), Some(to_fly_node));
+
+        // Next frame: the flag edge pushed mode to Gait, but the lock keeps `ToFly` running.
+        app.update();
+        assert_eq!(
+            main_node(&app, unit),
+            Some(to_fly_node),
+            "ToFly must not be cut by the takeoff's 0 -> FORWARD flag edge"
+        );
+
+        // Once `ToFly` finishes, the lock releases and the moving gait takes over.
+        app.world_mut()
+            .entity_mut(unit)
+            .get_mut::<AnimationPlayer>()
+            .unwrap()
+            .stop(to_fly_node);
+        app.update();
+        assert_eq!(main_node(&app, unit), Some(run_node));
+
+        // Landing: `FlyToGround` starts while moving, then the spline ends (`FORWARD -> 0`).
+        oneshot(&mut app, unit, 463);
+        assert_eq!(main_node(&app, unit), Some(fly_to_ground_node));
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(MovementState::default());
+        app.update();
+        app.update();
+        assert_eq!(
+            main_node(&app, unit),
+            Some(fly_to_ground_node),
+            "FlyToGround must not be cut by the landing's FORWARD -> 0 flag edge"
+        );
+
+        // Once `FlyToGround` finishes, the lock releases and Stand takes over.
+        app.world_mut()
+            .entity_mut(unit)
+            .get_mut::<AnimationPlayer>()
+            .unwrap()
+            .stop(fly_to_ground_node);
+        app.update();
+        assert_eq!(
+            main_node(&app, unit),
+            Some(AnimationNodeIndex::new(STAND_NODE as usize))
         );
     }
 }

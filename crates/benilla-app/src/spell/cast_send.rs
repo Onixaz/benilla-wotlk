@@ -1683,7 +1683,9 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
     let Some(held) = rest.hold else {
         return;
     };
-    let picked = world.run_system_cached_with(run_attack_pick, held);
+    let (picked, setter_rest) = crate::target::hold_setter_rest(world, |world| {
+        world.run_system_cached_with(run_attack_pick, held)
+    });
     let picked = match picked {
         Ok(picked) => picked,
         Err(e) => {
@@ -1692,6 +1694,8 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
         }
     };
     crate::ui_unit::target_set_tail(world);
+    // The setter's rest after its tail (`0x524f59`-`0x524f98`), ahead of the attempt's rest.
+    crate::target::run_setter_rest(world, setter_rest);
     if let Some(unit) = picked {
         // The rest goes on at the unit the pick bound into the attempt's guid argument (`0x80d65e`), whatever the setter's listeners select.
         world
@@ -3272,8 +3276,8 @@ mod tests {
         );
     }
 
-    /// The reference's early-out (not attacking and `[+0xc50] == 0`): with no swing running nothing
-    /// is sent and the queued strike survives.
+    /// The reference's callers gate the stop on the swing-sent bit (`[+0xa28]`, #1636): with no swing
+    /// running nothing is sent and the queued strike survives.
     #[test]
     fn an_auto_repeat_press_with_no_swing_running_stops_nothing() {
         let (mut world, rx) = combat_world(false);

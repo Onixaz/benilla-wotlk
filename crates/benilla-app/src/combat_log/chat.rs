@@ -145,7 +145,7 @@ pub(crate) fn faction_change_line(
     delta: i32,
     generic: bool,
     bonus: f32,
-) -> Option<(PendingCombat, Option<crate::ui_unit::CombatTextEvent>)> {
+) -> Option<(PendingCombat, Option<crate::ui_unit::CombatText>)> {
     if delta == 0 {
         return None;
     }
@@ -166,7 +166,7 @@ pub(crate) fn faction_change_line(
             ..Fills::default()
         },
     );
-    let text = (!generic).then(|| crate::ui_unit::CombatTextEvent {
+    let text = (!generic).then(|| crate::ui_unit::CombatText {
         message_type: "FACTION",
         args: vec![
             ScriptValue::Str(name.to_string()),

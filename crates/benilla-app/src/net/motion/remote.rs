@@ -262,8 +262,9 @@ pub(in crate::net) fn apply_move(
     landings: &mut MessageWriter<crate::creature_anim::HardLanding>,
 ) {
     use crate::creature_anim::move_flags::FALLING;
-    // A transport-local pose, re-anchored each frame by `compose_riders`; no tail means off. A
-    // relayed move's transport change animates a vehicle seat's enter or exit (`0x6ef860`).
+    // A transport-local pose and seat (`0x9872c0`), re-anchored each frame by `compose_riders`; no
+    // tail means off. A relayed move's transport change animates a vehicle seat's enter or exit
+    // (`0x6ef860`).
     commands.entity(e).insert(crate::vehicle::TransitionCue);
     match &ev.transport {
         Some(t) => {
@@ -342,7 +343,7 @@ pub(in crate::net) fn drain_pending_moves(
 /// world with our own controller's capsule and step election, as the reference drives every mover
 /// through one controller. A mover with no [`move_flags::INTEGRATED`] bit is not integrated, as in
 /// the reference. The wire has no blocked bit: a mover held by a wall is held by ours. Real time,
-/// the clock the fire-times are on.
+/// the clock the fire-times are on. Each frame walks every mover not on a spline (`0x6f13e0`).
 #[allow(clippy::type_complexity)]
 pub(in crate::net) fn extrapolate_remote_units(
     time: Res<Time<Real>>,
@@ -405,6 +406,7 @@ pub(in crate::net) fn extrapolate_remote_units(
         // per-mover tick both bail on `0x20ff`, so its pose is the last packet's. This also keeps a
         // standing mover from sinking where a WMO floor collider has not attached yet. `modes` is
         // the whole flags word and feeds `Support`; the gate reads only the pose's bits.
+        // `0x6eac40`: a mover steps only while a direction, turn, pitch or fall bit is set.
         let modes = rm.flags | granted.map_or(0, |m| m.0);
         let integrating = rm.flags & move_flags::INTEGRATED != 0 || idle_gate_disabled();
         if integrating && !afloat && !riding && !flat_extrapolation() {
@@ -624,7 +626,7 @@ impl RemoteMotion {
         let orientation = self.orientation + turn * speeds.turn_rate * dt;
 
         // Swimming or flying, the forward axis is pitched: the reference writes
-        // `(cosY cosP, sinY cosP, sinP)`; the strafe axis stays level.
+        // `(cosY cosP, sinY cosP, sinP)`; the strafe axis stays level (`0x987e30`, `0x987ef0`).
         let afloat = self.flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
         let (hp, vp) = if afloat {
             (self.pitch.cos(), self.pitch.sin())
@@ -681,6 +683,7 @@ impl RemoteMotion {
         let base = crate::net::current_speed(&speeds, self.flags);
         let mut pos = self.wow_pos;
         let speed = if len > 1.0e-4 {
+            // `0x9876b0`: the unit direction times the current speed and the step's time.
             let step = base * dt / len; // normalized
             pos[0] += dx * step;
             pos[1] += dy * step;

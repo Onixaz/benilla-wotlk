@@ -669,7 +669,6 @@ fn what_follows_the_script_calls_still_follows_them() {
         "::drop_on_world_click",
         "::target_by_name_requests",
         "::assist_requests",
-        "::auto_acquire_attacker",
         "::drive_flash",
         "::update_ring",
     ] {
@@ -2081,48 +2080,163 @@ fn a_casts_form_drop_listener_runs_before_the_send() {
     assert_eq!(wire, ["select", "cancel", "cast"]);
 }
 
+/// Shoot, a wand's auto-repeat spell.
+const SHOOT: u32 = 5019;
+
+/// Shoot on the first action slot and repeating, beside Nova.
+fn shoot_repeating(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+    spells.catalog = SpellCatalog::from_displays(HashMap::from([
+        (
+            NOVA,
+            SpellDisplay {
+                name: "Nova".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            SHOOT,
+            SpellDisplay {
+                name: "Shoot".into(),
+                attributes_ex2: 0x20,
+                attributes_ex3: 0x0040_0000,
+                ..Default::default()
+            },
+        ),
+    ]));
+    world
+        .resource_mut::<crate::ui_action::ActionSlots>()
+        .buttons
+        .insert(
+            0,
+            ActionButton {
+                slot: 0,
+                action: SHOOT,
+                kind: ACTION_KIND_SPELL,
+            },
+        );
+    world
+        .resource_mut::<crate::ui_action::PlayerActions>()
+        .spells = [SHOOT, NOVA].into();
+    world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+}
+
+/// With `stopAutoAttackOnTargetChange` on, `TargetUnit`'s setter cancels auto-repeat after its
+/// `PLAYER_TARGET_CHANGED` (`0x524f54`, then `0x524f76`): a listener reads the repeat still on and
+/// its packet goes out ahead of the cancel's, whose `STOP_AUTOREPEAT_SPELL` fires before the call
+/// returns.
+#[test]
+fn target_unit_cancels_the_repeat_after_its_target_changed_listeners() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    shoot_repeating(&mut rig);
+    rig.app
+        .world_mut()
+        .insert_resource(crate::target::StopAttackOnTargetChange(true));
+    rig.lua(TICK_DO);
+    rig.lua(
+        r#"SEEN = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("PLAYER_TARGET_CHANGED")
+        f:RegisterEvent("STOP_AUTOREPEAT_SPELL")
+        f:SetScript("OnEvent", function(_, e)
+            SEEN[#SEEN + 1] = e .. " repeat=" .. (IsAutoRepeatAction(1) and 1 or 0)
+            if e == "PLAYER_TARGET_CHANGED" then SendAddonMessage("p", "x", "WHISPER", "Bob") end
+        end)
+        TICK_DO = function()
+            TargetUnit("party1")
+            SEEN[#SEEN + 1] = "returned"
+            TICK_DO = nil
+        end"#,
+    );
+    rig.sent();
+    rig.frame();
+    let seen: String = rig
+        .vm()
+        .eval("return table.concat(SEEN, ' ')")
+        .expect("the chunk ran");
+    assert_eq!(
+        seen,
+        "PLAYER_TARGET_CHANGED repeat=1 STOP_AUTOREPEAT_SPELL repeat=0 returned"
+    );
+    let wire: Vec<&str> = rig
+        .sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::SetSelection { guid: NEW } => Some("select"),
+            ClientCommand::AddonMessage { .. } => Some("addon"),
+            ClientCommand::CancelAutoRepeat => Some("cancel"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wire, ["select", "addon", "cancel"]);
+}
+
+/// In melee with `stopAutoAttackOnTargetChange` off, `TargetUnit("party1")` whose `PLAYER_TARGET_CHANGED` listener runs `listener`: the swings sent, and the selection after.
+fn melee_select_with_listener(listener: &str) -> Option<(Vec<u64>, Option<u64>)> {
+    let Some(mut rig) = Rig::new(&[Step::Tick]) else {
+        eprintln!("skipped: this build carries no system names");
+        return None;
+    };
+    let world = rig.app.world_mut();
+    let me = world.resource::<GuidIndex>().0[&ME];
+    world
+        .entity_mut(me)
+        .insert(crate::creature_anim::Engaged(OLD));
+    rig.lua(TICK_DO);
+    rig.lua(&format!(
+        r#"local f = CreateFrame("Frame")
+        f:RegisterEvent("PLAYER_TARGET_CHANGED")
+        f:SetScript("OnEvent", function()
+            if DONE then return end
+            DONE = true
+            {listener}
+        end)
+        TICK_DO = function() TargetUnit("party1") end"#
+    ));
+    rig.sent();
+    rig.frame();
+    let swings = rig
+        .sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::AttackSwing { guid } => Some(guid),
+            _ => None,
+        })
+        .collect();
+    Some((swings, rig.selected()))
+}
+
+/// The setter's rest swings at the selection it finds after its listeners (`0x524f91`): a listener's re-select ends the swing on its target, none follows at the one the call selected.
+#[test]
+fn a_target_changed_listeners_reselect_keeps_the_swing_on_its_target() {
+    let Some((swings, selected)) = melee_select_with_listener("TargetLastTarget()") else {
+        return;
+    };
+    assert_eq!(selected, Some(OLD));
+    // Both setters swing at `OLD`, as in 12340: the clear's stop leaves the swing bit set (`[+0xa2c]`).
+    assert!(!swings.is_empty(), "the swing moved");
+    assert!(
+        swings.iter().all(|&g| g == OLD),
+        "no swing at party1: {swings:x?}"
+    );
+}
+
+/// A listener's `ClearTarget()` leaves the setter's combat enter no object at the selection (`0x6e4982`): no swing.
+#[test]
+fn a_target_changed_listeners_clear_leaves_no_swing() {
+    let Some((swings, selected)) = melee_select_with_listener("ClearTarget()") else {
+        return;
+    };
+    assert_eq!(selected, None);
+    assert_eq!(swings, Vec::<u64>::new());
+}
+
 /// The not-ready refusal over a wand repeat cancels it (`0x8082cc`, `0x8082d3`) before its line (`0x808200`): a `UI_ERROR_MESSAGE` listener reads the repeat over, ahead of the code after the call.
 #[test]
 fn a_ui_error_listener_mid_press_reads_the_state_at_its_step() {
-    const SHOOT: u32 = 5019;
     let mut rig = rig_or_skip!(&[Step::Tick]);
-    {
-        let world = rig.app.world_mut();
-        let mut spells = world.resource_mut::<crate::ui_action::Spells>();
-        spells.catalog = SpellCatalog::from_displays(HashMap::from([
-            (
-                NOVA,
-                SpellDisplay {
-                    name: "Nova".into(),
-                    ..Default::default()
-                },
-            ),
-            (
-                SHOOT,
-                SpellDisplay {
-                    name: "Shoot".into(),
-                    attributes_ex2: 0x20,
-                    attributes_ex3: 0x0040_0000,
-                    ..Default::default()
-                },
-            ),
-        ]));
-        world
-            .resource_mut::<crate::ui_action::ActionSlots>()
-            .buttons
-            .insert(
-                0,
-                ActionButton {
-                    slot: 0,
-                    action: SHOOT,
-                    kind: ACTION_KIND_SPELL,
-                },
-            );
-        world
-            .resource_mut::<crate::ui_action::PlayerActions>()
-            .spells = [SHOOT, NOVA].into();
-        world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
-    }
+    shoot_repeating(&mut rig);
     rig.lua(TICK_DO);
     rig.lua(
         r#"SEEN = {} ERR_SPELL_COOLDOWN = "Spell is not ready yet."

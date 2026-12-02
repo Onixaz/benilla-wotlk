@@ -1318,6 +1318,14 @@ mod tests {
             ])
             .into_created(ObjectType::Player),
         ));
+        // The active player's guid and its index entry, which the player verbs' lookup reads
+        // (`0x4d3790`, `0x4d4db0`).
+        let guid = world.get::<crate::net::Guid>(me).expect("our guid").0;
+        world.insert_resource(crate::net::SelfGuid(Some(guid)));
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(guid, me);
     }
 
     /// The name on the stock `TargetFrame`, empty while it is hidden.

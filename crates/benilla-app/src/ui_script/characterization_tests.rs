@@ -108,6 +108,11 @@ local VERBS = {
     { "ghost", function() return UnitIsGhost("player") end },
     { "arena", function() return IsActiveBattlefieldArena() end },
     { "mounted", function() return IsMounted() end },
+    { "combo", function() return GetComboPoints("player", "target") end },
+    { "petcombo", function() return GetComboPoints("pet", "target") end },
+    { "nlang", function() return GetNumLanguages() end },
+    { "lang1", function() return GetLanguageByIndex(1) end },
+    { "deflang", function() return GetDefaultLanguage() end },
     { "combat", function() return UnitAffectingCombat("player") end },
     { "lockdown", function() return InCombatLockdown() end },
     { "zone", function() return GetZoneText() end },
@@ -338,6 +343,12 @@ local VERBS = {
     { "petnames", function() return GetNumPetitionNames() end },
     { "pettitle", function() local _, t = GetPetitionInfo() return t end },
     { "petitems", function() return GetNumPetitionItems() end },
+    { "thr", function() return UnitThreatSituation("player") end },
+    { "thrt", function() return UnitThreatSituation("player", "target") end },
+    { "thrd", function()
+        local t, s, p, r, v = UnitDetailedThreatSituation("player", "target")
+        return s and (tostring(t) .. "/" .. s .. "/" .. string.format("%.1f", p) .. "/" .. r .. "/" .. v)
+    end },
     { "clnum", function() return CombatLogGetNumEntries(1) end },
     { "clpass", function() return CombatLogGetNumEntries() end },
     { "gametime", function() return string.format("%d:%02d", GetGameTime()) end },
@@ -1287,15 +1298,17 @@ fn pet_summon_and_dismiss() {
 
 #[test]
 fn mount_and_dismount() {
-    let Some(mut rig) = Rig::login(&[]) else {
+    // `IsMounted` finds our object by the player mask (`0x4d4db0`), so the create carries the type.
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let verbs = &["mounted"];
     let all = |seen: &[Seen]| seen.iter().map(|s| s.line(verbs)).collect::<Vec<_>>();
     let mount = rig.packets(vec![self_values(&[(FIELD_UNIT_MOUNTDISPLAYID, 2404)])], 3);
-    let on = rig.now().line(verbs);
+    // `IsMounted` reads our object at the call (`0x6125c2`), so the read between frames lends the World.
+    let on = rig.live_now().line(verbs);
     let dismount = rig.packets(vec![self_values(&[(FIELD_UNIT_MOUNTDISPLAYID, 0)])], 3);
-    let off = rig.now().line(verbs);
+    let off = rig.live_now().line(verbs);
     // No event fires for either edge; only a later read sees it.
     assert_eq!(
         (all(&mount), on.as_str()),
@@ -14755,6 +14768,498 @@ fn clearing_the_log_cancels_its_name_waits() {
     assert_eq!(
         log_pin(&seen, &["PLAYER_CONTROL_LOST"], &["clnum"]),
         vec!["PLAYER_CONTROL_LOST | clnum=0"]
+    );
+}
+
+// ── Combat feedback, combat text and threat (#1289) ──────────────────────────────────────────────
+
+/// A swing from `attacker` on `victim` for `damage`, physical.
+fn swing_by(attacker: u64, victim: u64, damage: u32) -> SessionEvent {
+    let SessionEvent::AttackerState(mut s) = swing(victim, damage) else {
+        unreachable!()
+    };
+    s.attacker = attacker;
+    SessionEvent::AttackerState(s)
+}
+
+/// A critical Fireball of `caster` on `target` for `damage`, fire school.
+fn fireball_crit(caster: u64, target: u64, damage: u32) -> SessionEvent {
+    SessionEvent::SpellDamageLog(benilla_protocol::messages::SpellDamageLog {
+        target,
+        caster,
+        spell_id: 133,
+        damage,
+        overkill: 0,
+        school: 4,
+        absorbed: 0,
+        resisted: 0,
+        periodic: false,
+        blocked: 0,
+        hit_info: benilla_protocol::messages::spell_hit_info::CRIT,
+    })
+}
+
+/// `UNIT_COMBAT` and `COMBAT_TEXT_UPDATE` fire inside their packet's handler, in wire order with
+/// the other handlers' events. A swing whose attacker is not held plays the victim's round in the
+/// handler (`0x756a01` -> `0x755e40` -> `0x755a60` -> `0x5133b0`), its word the victim state's, its
+/// school the first sub-damage's, then logs it (`0x7512b0`), whose centre text follows. The damage
+/// log logs first (`0x6d3a56` -> `0x751c40`, the centre text inside it), then signals the feedback
+/// (`0x6d3a90` -> `0x513380`).
+#[test]
+fn combat_feedback_and_its_text_fire_inside_their_handlers_in_wire_order() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    lua(&mut rig, "CombatTextSetActiveUnit('player')");
+    let seen = rig.packets(
+        vec![
+            swing_by(KOBOLD, ME, 7),
+            control(false),
+            fireball_crit(KOBOLD, ME, 300),
+            control(true),
+        ],
+        2,
+    );
+    let events = &[
+        "UNIT_COMBAT",
+        "COMBAT_TEXT_UPDATE",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "UNIT_COMBAT player WOUND  7 1",
+            "COMBAT_TEXT_UPDATE DAMAGE 7",
+            "PLAYER_CONTROL_LOST",
+            "COMBAT_TEXT_UPDATE SPELL_DAMAGE_CRIT 300",
+            "UNIT_COMBAT player WOUND CRITICAL 300 4",
+            "PLAYER_CONTROL_GAINED",
+        ]
+    );
+}
+
+/// A held creature for the combat pins.
+const MOB: u64 = 0xF130_0000_0C35_0031;
+
+/// The held attacker's clip crossing its `$CAH` impact key, as the anim scanner reports it.
+fn impact_key(rig: &mut Rig, attacker: u64) -> Vec<Seen> {
+    let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&attacker];
+    rig.take();
+    rig.app
+        .world_mut()
+        .write_message(crate::creature_anim::AnimSoundEvent {
+            entity,
+            ident: *b"$CAH",
+            data: 0,
+            anim_id: 0,
+            pos: None,
+        });
+    rig.run(2);
+    rig.take()
+}
+
+/// A held attacker's round waits for its clip's key (`0x756800` caches it at `attacker+0xb98`):
+/// its centre text fires inside the handler with the log (`0x7569c2` -> `0x7512b0`), and its
+/// `UNIT_COMBAT` at the key (`0x756240` -> `0x755e40` -> `0x755a60` -> `0x5133b0`), after the
+/// packets around it. A second round before the key flushes the first in the handler
+/// (`0x756904` -> `0x756180` -> `0x755a60`), its `UNIT_COMBAT` ahead of the new round's text.
+/// Both packet orders: the control packet after the rounds, and between them.
+#[test]
+fn a_held_attackers_round_signals_at_its_key_and_a_superseded_one_in_the_handler() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    lua(&mut rig, "CombatTextSetActiveUnit('player')");
+    let events = &[
+        "UNIT_COMBAT",
+        "COMBAT_TEXT_UPDATE",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    let seen = rig.packets(
+        vec![swing_by(MOB, ME, 5), swing_by(MOB, ME, 6), control(false)],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "COMBAT_TEXT_UPDATE DAMAGE 5",
+            "UNIT_COMBAT player WOUND  5 1",
+            "COMBAT_TEXT_UPDATE DAMAGE 6",
+            "PLAYER_CONTROL_LOST",
+        ]
+    );
+    assert_eq!(
+        pin(&impact_key(&mut rig, MOB), events, &[]),
+        vec!["UNIT_COMBAT player WOUND  6 1"]
+    );
+    let seen = rig.packets(
+        vec![swing_by(MOB, ME, 7), control(true), swing_by(MOB, ME, 8)],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "COMBAT_TEXT_UPDATE DAMAGE 7",
+            "PLAYER_CONTROL_GAINED",
+            "UNIT_COMBAT player WOUND  7 1",
+            "COMBAT_TEXT_UPDATE DAMAGE 8",
+        ]
+    );
+    assert_eq!(
+        pin(&impact_key(&mut rig, MOB), events, &[]),
+        vec!["UNIT_COMBAT player WOUND  8 1"]
+    );
+    // The key consumed the record: a second key signals nothing.
+    assert_eq!(
+        pin(&impact_key(&mut rig, MOB), events, &[]),
+        Vec::<String>::new()
+    );
+}
+
+/// A held attacker's round on us selects it inside the handler when no target guid is held
+/// (`0x756970`-`0x756990` -> `0x755020` -> `0x524bf0`), its select on the wire before any later
+/// packet runs; with a target guid held, even one the object manager does not hold, nothing changes.
+#[test]
+fn a_round_on_us_selects_its_attacker_inside_the_handler_only_with_no_target_held() {
+    const OTHER: u64 = 0xF130_0000_0C35_0099;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    let selects = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::SetSelection { guid } => Some(guid),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    selects(&rx);
+    let selected = |rig: &Rig| rig.app.world().resource::<crate::target::Selection>().guid;
+    // A guid-only target (`0xbd07b0` set, no object): the round selects nothing.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::target::Selection>()
+        .guid = Some(OTHER);
+    crate::net::handlers::dispatch(rig.app.world_mut(), vec![swing_by(MOB, ME, 5)]);
+    assert_eq!(selected(&rig), Some(OTHER));
+    assert_eq!(selects(&rx), Vec::<u64>::new());
+    // No target: the handler alone selects the attacker, no frame run.
+    {
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.guid = None;
+        selection.target = None;
+    }
+    crate::net::handlers::dispatch(rig.app.world_mut(), vec![swing_by(MOB, ME, 6)]);
+    assert_eq!(selected(&rig), Some(MOB));
+    assert_eq!(selects(&rx), vec![MOB]);
+    // A round on someone else selects nothing.
+    {
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.guid = None;
+        selection.target = None;
+    }
+    crate::net::handlers::dispatch(rig.app.world_mut(), vec![swing_by(MOB, OTHER, 7)]);
+    assert_eq!(selected(&rig), None);
+    assert_eq!(selects(&rx), Vec::<u64>::new());
+}
+
+/// Our own round's steps (`0x756800`): the superseded round's feedback (`0x756904`), then the
+/// auto-move end (`0x75699a`, `AUTOFOLLOW_END`), then the round's log and its centre text on the
+/// cleared-follow path (`0x7569b6`, then `0x7569c2` -> `0x7512b0`). The mob's round on us selected it
+/// first (`0x755020`).
+#[test]
+fn our_own_round_ends_the_follow_between_its_feedback_and_its_log() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    rig.packets(vec![swing_by(MOB, ME, 1)], 2);
+    assert_eq!(
+        rig.app.world().resource::<crate::target::Selection>().guid,
+        Some(MOB)
+    );
+    lua(&mut rig, "CombatTextSetActiveUnit('target')");
+    let events = &["UNIT_COMBAT", "COMBAT_TEXT_UPDATE", "AUTOFOLLOW_END"];
+    rig.packets(vec![swing_by(ME, MOB, 5)], 2);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::FollowState>()
+        .start(MOB);
+    let seen = rig.packets(vec![swing_by(ME, MOB, 6)], 2);
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "UNIT_COMBAT target WOUND  5 1",
+            "AUTOFOLLOW_END",
+            "COMBAT_TEXT_UPDATE DAMAGE 6",
+        ]
+    );
+}
+
+/// The select a round on us makes runs the setter's tail at its step (`0x524f38`-`0x524f54`):
+/// `PLAYER_TARGET_CHANGED` fires inside the handler, ahead of the round's log (`0x756a0d` ->
+/// `0x7512b0`), whose `COMBAT_TEXT_UPDATE` reads the new target, and ahead of the next round's
+/// auto-move end (`0x75699a`); the frame after fires no second change.
+#[test]
+fn a_round_on_us_signals_its_select_before_its_log_and_the_next_rounds_follow_end() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    assert_eq!(
+        rig.app.world().resource::<crate::target::Selection>().guid,
+        None
+    );
+    lua(
+        &mut rig,
+        "CombatTextSetActiveUnit('player')          local f = CreateFrame('Frame')          for _, e in ipairs({ 'PLAYER_TARGET_CHANGED', 'COMBAT_TEXT_UPDATE', 'AUTOFOLLOW_END' }) do            f:RegisterEvent(e) end          f:SetScript('OnEvent', function(_, e)            STABLE_LOG = STABLE_LOG or {}            STABLE_LOG[#STABLE_LOG + 1] = e .. ' ' .. tostring(UnitExists('target')) end)",
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::FollowState>()
+        .start(MOB);
+    // The handlers alone, no frame run.
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![swing_by(MOB, ME, 5), swing_by(ME, MOB, 6)],
+    );
+    assert_eq!(
+        lua(&mut rig, ""),
+        vec![
+            "PLAYER_TARGET_CHANGED 1",
+            "COMBAT_TEXT_UPDATE 1",
+            "AUTOFOLLOW_END 1",
+        ]
+    );
+    rig.run(2);
+    assert_eq!(lua(&mut rig, ""), Vec::<String>::new());
+}
+
+/// With `stopAutoAttackOnTargetChange` on, the round's select cancels auto-repeat after the
+/// setter's `PLAYER_TARGET_CHANGED` (`0x524f54`, then `0x524f76`): a listener reads the repeat still
+/// on and its packet goes out ahead of the cancel's, all inside the handler.
+#[test]
+fn a_round_on_us_cancels_the_repeat_after_its_select_signals() {
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
+    const SHOOT: u32 = 5019;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::ui_action::Spells>().catalog =
+            SpellCatalog::from_displays(std::collections::HashMap::from([(
+                SHOOT,
+                SpellDisplay {
+                    name: "Shoot".into(),
+                    attributes_ex2: 0x20,
+                    attributes_ex3: 0x0040_0000,
+                    ..Default::default()
+                },
+            )]));
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                ActionButton {
+                    slot: 0,
+                    action: SHOOT,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        world
+            .resource_mut::<crate::ui_action::PlayerActions>()
+            .spells = [SHOOT].into();
+        world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+        world.insert_resource(crate::target::StopAttackOnTargetChange(true));
+    }
+    lua(
+        &mut rig,
+        "local f = CreateFrame('Frame')          f:RegisterEvent('PLAYER_TARGET_CHANGED') f:RegisterEvent('STOP_AUTOREPEAT_SPELL')          f:SetScript('OnEvent', function(_, e)            STABLE_LOG = STABLE_LOG or {}            STABLE_LOG[#STABLE_LOG + 1] = e .. ' ' .. tostring(IsAutoRepeatAction(1))            if e == 'PLAYER_TARGET_CHANGED' then SendAddonMessage('p', 'x', 'WHISPER', 'Bob') end end)",
+    );
+    rx.try_iter().count();
+    // The handler alone, no frame run.
+    crate::net::handlers::dispatch(rig.app.world_mut(), vec![swing_by(MOB, ME, 5)]);
+    assert_eq!(
+        lua(&mut rig, ""),
+        vec!["PLAYER_TARGET_CHANGED 1", "STOP_AUTOREPEAT_SPELL nil"]
+    );
+    let wire: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::SetSelection { guid: MOB } => Some("select"),
+            crate::net::ClientCommand::AddonMessage { .. } => Some("addon"),
+            crate::net::ClientCommand::CancelAutoRepeat => Some("cancel"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wire, ["select", "addon", "cancel"]);
+}
+
+/// `SMSG_PVP_CREDIT` (`0x50b6d0`): a held victim's line, then its `HONOR_GAINED` text
+/// (`0x50b824`, then `0x50b82c` -> `0x74d4f0`); a victim not held shows neither (`0x50b709`).
+#[test]
+fn a_pvp_credit_sends_its_combat_text_only_behind_its_line() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    let credit = |victim_guid: u64, honor: i32| {
+        SessionEvent::PvpCredit(benilla_protocol::messages::PvpCredit {
+            honor,
+            victim_guid,
+            victim_rank: -1,
+        })
+    };
+    let events = &[
+        "CHAT_MSG_COMBAT_HONOR_GAIN",
+        "COMBAT_TEXT_UPDATE",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    let seen = rig.packets(
+        vec![
+            credit(MOB, 12),
+            control(false),
+            credit(0x0700_0000_0000_0099, 30),
+            control(true),
+        ],
+        2,
+    );
+    // The chat event's text, its empty trailing arguments aside.
+    let pinned: Vec<String> = pin(&seen, events, &[])
+        .into_iter()
+        .map(|l| l.split("  ").next().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        pinned,
+        vec![
+            "CHAT_MSG_COMBAT_HONOR_GAIN Unknown dies, honorable kill (12 Honor Points)",
+            "COMBAT_TEXT_UPDATE HONOR_GAINED 12",
+            "PLAYER_CONTROL_LOST",
+            "PLAYER_CONTROL_GAINED",
+        ]
+    );
+}
+
+/// A creature on the line, held, level 80.
+fn mob_create(guid: u64) -> SessionEvent {
+    SessionEvent::ObjectCreate {
+        guid,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&[
+            (2, 0x9),
+            (FIELD_UNIT_HEALTH, 500),
+            (FIELD_UNIT_MAXHEALTH, 500),
+            (FIELD_UNIT_LEVEL, 80),
+        ])
+        .into_created(ObjectType::Unit),
+    }
+}
+
+/// `SMSG_HIGHEST_THREAT_UPDATE` naming us the highest on `mob` at `threat`.
+fn threat_on_us(mob: u64, threat: u32) -> SessionEvent {
+    SessionEvent::ThreatUpdate(benilla_protocol::messages::ThreatUpdate {
+        unit: mob,
+        highest: Some(ME),
+        entries: vec![(ME, threat)],
+    })
+}
+
+/// The threat verbs read the mob's list at the call (`0x613a60`, `0x613b40` -> `0x7374c0`), so a
+/// later packet's handler event reads what the update wrote, in both packet orders; the two
+/// threat signals queue as unique signals (`0x737702`, `0x7419a7` -> `0x6143f0`) and fire after
+/// the frame's packets (`0x614760`), once per token naming each unit. The clear takes our entry
+/// and the list's highest (`0x734b00` -> `0x7345c0`), read at once.
+#[test]
+fn the_threat_verbs_read_the_list_live_and_its_signals_fire_after_the_packets() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    {
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.guid = Some(MOB);
+        selection.target = Some(entity);
+    }
+    rig.run(2);
+    rig.take();
+    let events = &[
+        "UNIT_THREAT_SITUATION_UPDATE",
+        "UNIT_THREAT_LIST_UPDATE",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    let verbs = &["thr", "thrt", "thrd"];
+    let seen = rig.packets(vec![control(false), threat_on_us(MOB, 500)], 2);
+    assert_eq!(
+        pin(&seen, events, verbs),
+        vec![
+            "PLAYER_CONTROL_LOST | thr=nil thrt=nil thrd=nil",
+            "UNIT_THREAT_SITUATION_UPDATE player | thr=3 thrt=3 thrd=1/3/100.0/255/500",
+            "UNIT_THREAT_LIST_UPDATE target | thr=3 thrt=3 thrd=1/3/100.0/255/500",
+        ]
+    );
+    let seen = rig.packets(
+        vec![
+            SessionEvent::ThreatClear { unit: MOB },
+            control(true),
+            threat_on_us(MOB, 700),
+            control(false),
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, events, verbs),
+        vec![
+            "PLAYER_CONTROL_GAINED | thr=nil thrt=nil thrd=nil",
+            "PLAYER_CONTROL_LOST | thr=3 thrt=3 thrd=1/3/100.0/255/700",
+            "UNIT_THREAT_SITUATION_UPDATE player | thr=3 thrt=3 thrd=1/3/100.0/255/700",
+            "UNIT_THREAT_LIST_UPDATE target | thr=3 thrt=3 thrd=1/3/100.0/255/700",
+        ]
+    );
+    // The mob leaving the object manager clears its list in its disable (`0x73509e`).
+    let seen = rig.packets(vec![SessionEvent::ObjectsRemoved(vec![MOB])], 2);
+    assert_eq!(
+        pin(&seen, &["UNIT_THREAT_SITUATION_UPDATE"], &["thr"]),
+        vec!["UNIT_THREAT_SITUATION_UPDATE player | thr=nil"]
     );
 }
 

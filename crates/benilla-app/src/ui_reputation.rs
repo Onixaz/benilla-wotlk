@@ -583,12 +583,8 @@ fn add_visible(world: &mut World, list_id: u32) -> bool {
 
 /// The change line's `FACTION` combat text, raised right after the line (`0x50b9f4` ->
 /// `0x74d480`), before the handler's rank line, sort and `UPDATE_FACTION`.
-fn faction_combat_text(world: &mut World, text: crate::ui_unit::CombatTextEvent) {
-    let mut args = Vec::with_capacity(text.args.len() + 1);
-    args.push(benilla_ui::script::ScriptValue::Str(
-        text.message_type.into(),
-    ));
-    args.extend(text.args);
+fn faction_combat_text(world: &mut World, text: crate::ui_unit::CombatText) {
+    let args = text.into_args();
     crate::ui_script::live::with_live_world(world, |s| s.fire_event("COMBAT_TEXT_UPDATE", args));
 }
 

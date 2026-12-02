@@ -360,7 +360,7 @@ pub(crate) fn runs_death_anim(seated: bool, flags2: u32) -> bool {
 
 /// Our own descriptor's death fields, as their mirror handlers take them once the whole update has
 /// applied (`0x4d5550`), in field order: health (`0x73f330`), the dynamic dead bit (`0x740570`)
-/// and the player flags' ghost (`0x6df710`) and resting (`0x6e1100`) arms. `edges` are `(index, old, new)`.
+/// and the player flags' ghost (`0x6df710`), resting (`0x6e1100`) and taxi benchmark (`0x6e11e0`) arms. `edges` are `(index, old, new)`.
 pub(crate) fn own_fields_changed(
     guid: u64,
     edges: &[(u16, u32, u32)],
@@ -388,13 +388,22 @@ pub(crate) fn own_fields_changed(
                     on_death(guid, fields, true, cx);
                 }
             }
-            // The player-flags watcher (`0x6e0fd0`): the ghost bit's arm (`0x6e10fb`), then the
-            // resting bit's tutorials (`0x6e1100`).
+            // The player-flags watcher (`0x6e0fd0`): the ghost bit's arm (`0x6e10fb`), the
+            // resting bit's tutorials (`0x6e1100`), then the taxi benchmark bit's event on either
+            // edge (`0x6e11e0`-`0x6e1207`), `ENABLE_` when it is now set.
             FIELD_PLAYER_FLAGS => {
                 if (old ^ new) & PLAYER_FLAGS_GHOST != 0 {
                     update_ghost_status(fields.player_is_ghost(), cx);
                 }
                 crate::tutorial::player_flags_watch(old, new, cx.ui);
+                if (old ^ new) & PLAYER_FLAGS_TAXI_BENCHMARK != 0 {
+                    let event = if new & PLAYER_FLAGS_TAXI_BENCHMARK != 0 {
+                        "ENABLE_TAXI_BENCHMARK"
+                    } else {
+                        "DISABLE_TAXI_BENCHMARK"
+                    };
+                    cx.ui.fire(event, Vec::new());
+                }
             }
             _ => {}
         }
@@ -405,6 +414,8 @@ pub(crate) fn own_fields_changed(
 const UNIT_DYNFLAG_DEAD: u32 = 0x20;
 /// `PLAYER_FLAGS_GHOST`.
 const PLAYER_FLAGS_GHOST: u32 = 0x10;
+/// `PLAYER_FLAGS` 0x20000, the taxi benchmark mode `CMSG_SET_TAXI_BENCHMARK_MODE` asks for.
+const PLAYER_FLAGS_TAXI_BENCHMARK: u32 = 0x2_0000;
 
 /// Our death (`0x729220`): the player's half derives the release timer and clears the interact target unless the dead bit is set (`0x6dc0f0`), then the death anim refreshes the dead or alive signal (`0x7561e0`).
 fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool, cx: &mut DeathCx) {
@@ -1191,6 +1202,29 @@ mod tests {
         assert_eq!(g.reclaim_at, None, "and the reclaim deadline");
         assert_eq!(active_player_refresh(0), ("PLAYER_DEAD", true));
         assert_eq!(active_player_refresh(1), ("PLAYER_ALIVE", false));
+    }
+
+    /// The taxi benchmark bit fires on either edge in the flags watcher (`0x6e11e0`-`0x6e1207`):
+    /// `ENABLE_` when it is now set, `DISABLE_` when cleared; another bit moving fires neither.
+    #[test]
+    fn the_taxi_benchmark_bit_fires_its_event_on_either_edge() {
+        use benilla_protocol::field::FIELD_PLAYER_FLAGS;
+        let mut rig = Rig::new();
+        let on = [(FIELD_PLAYER_FLAGS, 0x2_0000)];
+        assert_eq!(
+            rig.changed(&on, &[(FIELD_PLAYER_FLAGS, 0, 0x2_0000)]),
+            ["ENABLE_TAXI_BENCHMARK"]
+        );
+        assert_eq!(
+            rig.changed(
+                &[(FIELD_PLAYER_FLAGS, 0)],
+                &[(FIELD_PLAYER_FLAGS, 0x2_0000, 0)]
+            ),
+            ["DISABLE_TAXI_BENCHMARK"]
+        );
+        assert!(rig
+            .changed(&on, &[(FIELD_PLAYER_FLAGS, 0x2_0000, 0x2_0200)])
+            .is_empty());
     }
 
     /// Health crossing zero is the death (`0x73f330` -> `0x729220`): the timer first, then

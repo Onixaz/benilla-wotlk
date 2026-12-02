@@ -201,12 +201,15 @@ pub(crate) fn set_pet_tail(
     }
 }
 
-/// `SetComboPoints(0, 0, 0)` on the setter's empty arm (`0x5d6ab0`): the pet's bank zeroed, which signals as a pet combo packet does (`0x5d34b0`).
+/// The setter's empty arm (`0x5d6ab0`) runs the pet info's combo set (`0x5d34b0`) with zeros: the bank zeroed as a pet combo packet sets it, its signal to the pet info's pet as it stands.
 fn zero_pet_combo(world: &mut World) {
-    if let Some(mut combo) = world.get_resource_mut::<crate::spell::ComboPoints>() {
-        combo.pet = Default::default();
-        combo.pet_epoch += 1;
-    }
+    let pet = world
+        .get_resource::<PetBar>()
+        .map_or(0, crate::spell::combo::pet_info_pet);
+    world.try_resource_scope(|world, mut combo: Mut<crate::spell::ComboPoints>| {
+        let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+        crate::spell::combo::set_pet_combo(&mut combo, Default::default(), pet, &mut ui);
+    });
 }
 
 fn on_mode(

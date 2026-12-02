@@ -127,8 +127,7 @@ fn on_update(In(ev): In<SessionEvent>, world: &mut World) {
 }
 
 /// Run each owed load the packet freed, in turn after the events queued so far, into the in-game
-/// UI that asked for it. The macros and the placed frames read their slot once it is ready
-/// (`ui_macro::load_macros`, `ui_layout::load_layout`).
+/// UI that asked for it: the slot's callback (`0x6b963d`, `0x6b98df`).
 fn run_due_loads(world: &mut World, due: Vec<usize>) {
     if due.is_empty() {
         return;
@@ -153,6 +152,10 @@ fn run_due_loads(world: &mut World, due: Vec<usize>) {
                 store::BINDINGS_ACCOUNT | store::BINDINGS_CHARACTER => {
                     crate::bindings::slot_loaded(world, script, slot, &bytes);
                 }
+                store::MACROS_ACCOUNT | store::MACROS_CHARACTER => {
+                    crate::ui_macro::slot_loaded(world, script, slot, &bytes);
+                }
+                store::LAYOUT => crate::ui_layout::slot_loaded(world, script, &bytes),
                 _ => {}
             });
         }

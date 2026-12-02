@@ -754,7 +754,7 @@ fn disconnected(
 }
 
 /// `MSG_MOVE_TELEPORT_ACK`: only our own is forwarded to the controller, whose ack resumes our
-/// movement.
+/// movement. The pose is deck-local when a transport is named, else the world's (`0x6eca00`).
 fn teleport(
     guid: u64,
     counter: u32,
@@ -847,9 +847,11 @@ fn worldport(
         disabled.push(*guid);
         false
     });
-    // Each object left behind is disabled, which destroys a totem slot its unit holds (`0x73574a`).
+    // Each object left behind is disabled, which clears its unit's threat list (`0x73509e`) and
+    // destroys a totem slot its unit holds (`0x73574a`).
     commands.queue(move |world: &mut World| {
         for guid in disabled {
+            crate::ui_threat::unit_disabled(world, guid);
             crate::ui_totem::unit_disabled(world, guid);
         }
     });

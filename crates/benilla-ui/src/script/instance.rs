@@ -513,6 +513,21 @@ mod tests {
         assert_eq!(view.instance.resets_sent, 2);
     }
 
+    /// `SetTaxiBenchmarkMode([on])` sends inside the call, on by default (`0x517b50`).
+    #[test]
+    fn the_taxi_benchmark_mode_sends_inside_the_call() {
+        let mut s = UiScript::new().unwrap();
+        let mut view = TestView::default();
+        s.with_live(&mut view, |s| {
+            s.run(
+                "SetTaxiBenchmarkMode() SetTaxiBenchmarkMode(false) SetTaxiBenchmarkMode(1) \
+                 SetTaxiBenchmarkMode('0')",
+            )
+            .unwrap()
+        });
+        assert_eq!(view.taxi_benchmark_sends, [true, false, true, false]);
+    }
+
     /// `CanMapChangeDifficulty([map])` (`0x517d70`): the given map, else the current one.
     #[test]
     fn can_map_change_difficulty_reads_the_flag() {

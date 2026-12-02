@@ -121,17 +121,24 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| press_verb(world, verb)).is_some();
     }
     let applied = with_world(|world| {
-        // The setter's tail at the selection write (`0x524f38`-`0x524f54`), ahead of what the call
-        // raises after it: the cast's attack pick selects before the send (`0x80d661`, `0x80b556`).
+        // The setter's tail at the selection write (`0x524f38`-`0x524f54`), then its rest
+        // (`0x524f59`-`0x524f98`), ahead of what the call raises after it: the cast's attack pick
+        // selects before the send (`0x80d661`, `0x80b556`).
         step_then_fire(
             world,
-            |world| world.run_system_cached_with(apply_one, call).ok(),
-            |world, applied| {
+            |world| {
+                crate::target::hold_setter_rest(world, |world| {
+                    world.run_system_cached_with(apply_one, call).ok()
+                })
+            },
+            |world, &(ref applied, rest)| {
                 if applied.is_some() {
                     crate::ui_unit::target_set_tail(world);
                 }
+                crate::target::run_setter_rest(world, rest);
             },
         )
+        .0
     })
     .flatten();
     match applied {

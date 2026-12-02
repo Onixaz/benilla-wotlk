@@ -1,13 +1,43 @@
 //! The stock combo-point dots (`ComboFrame.lua`), which repaint on `UNIT_COMBO_POINTS` for
 //! `PlayerFrame.unit` and on `PLAYER_TARGET_CHANGED`, reading `GetComboPoints(PlayerFrame.unit,
 //! "target")`. The binding holds two gates the Lua does not: rogue or druid only, and the points
-//! count only on the unit they are banked on.
+//! count only on the unit they are banked on; it reads the banks at the call (`0x611670`).
 
-use benilla_ui::script::{PlayerReqState, ScriptValue, UiScript, UnitGuids, UnitState};
+use benilla_ui::script::{
+    ComboBank, ComboBanks, LiveState, PlayerReqState, ScriptValue, UiScript, UnitGuids,
+};
 
 const ME: u64 = 0x0000_0000_0000_0007;
 const MOB_A: u64 = 0xF130_0000_0000_0001;
 const MOB_B: u64 = 0xF130_0000_0000_0002;
+
+/// The banks `GetComboPoints` reads at the call, with our player object held.
+#[derive(Default)]
+struct Banks(ComboBanks);
+
+impl LiveState for Banks {
+    fn unit_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+    fn unit_health(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+    fn active_player(&self) -> Option<u64> {
+        Some(ME)
+    }
+    fn has_control(&self) -> bool {
+        true
+    }
+    fn far_sight(&self) -> bool {
+        false
+    }
+    fn active_player_held(&self) -> bool {
+        true
+    }
+    fn combo_banks(&self) -> Option<ComboBanks> {
+        Some(self.0)
+    }
+}
 
 fn load_combo_frame() -> UiScript {
     let mut s = super::test_ui::stock_ui(1024.0, 768.0);
@@ -23,20 +53,27 @@ fn play_as(s: &mut UiScript, class_id: u32, target: Option<u64>) {
         class_id,
         ..Default::default()
     });
-    s.set_unit(
-        "target",
-        target.map(|guid| UnitState {
-            exists: true,
-            guid,
-            ..Default::default()
-        }),
-    );
+    s.set_unit_guids(&UnitGuids {
+        player: ME,
+        target: target.unwrap_or(0),
+        ..Default::default()
+    });
 }
 
-/// One `SMSG_UPDATE_COMBO_POINTS`: the bank, then the event to `"player"`.
-fn bank(s: &mut UiScript, points: u8, on: u64) {
-    s.set_combo_points(points, on);
-    s.fire_event("UNIT_COMBO_POINTS", vec![ScriptValue::Str("player".into())]);
+/// `event` fired with the banks lent, as a handler's raise reads them.
+fn fire(s: &mut UiScript, v: &mut Banks, event: &str, args: Vec<ScriptValue>) {
+    s.with_live(v, |s| s.fire_event(event, args));
+}
+
+/// One `SMSG_UPDATE_COMBO_POINTS`: the bank, then the event to `"player"` (`0x519780`).
+fn bank(s: &mut UiScript, v: &mut Banks, points: u8, on: u64) {
+    v.0.player = ComboBank { points, target: on };
+    fire(
+        s,
+        v,
+        "UNIT_COMBO_POINTS",
+        vec![ScriptValue::Str("player".into())],
+    );
 }
 
 /// Run 2 s of fades, past the 0.4 + 0.3 + 0.4 s highlight and shine chain (`ComboFrame.lua:3`),
@@ -52,9 +89,11 @@ fn shown(s: &mut UiScript) -> bool {
     s.eval("return ComboFrame:IsShown()").unwrap()
 }
 
-fn points(s: &mut UiScript) -> i64 {
-    s.eval("return GetComboPoints(PlayerFrame.unit, 'target')")
-        .unwrap()
+fn points(s: &mut UiScript, v: &mut Banks) -> i64 {
+    s.with_live(v, |s| {
+        s.eval("return GetComboPoints(PlayerFrame.unit, 'target')")
+    })
+    .unwrap()
 }
 
 fn highlight_alpha(s: &mut UiScript, i: u32) -> f64 {
@@ -67,16 +106,17 @@ fn highlight_alpha(s: &mut UiScript, i: u32) -> f64 {
 fn combo_frame_follows_the_point_count() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
+    let mut v = Banks::default();
     play_as(&mut s, 4, Some(MOB_A)); // rogue
     assert_eq!(
         s.eval::<String>("return PlayerFrame.unit").unwrap(),
         "player"
     );
 
-    bank(&mut s, 0, 0);
+    bank(&mut s, &mut v, 0, 0);
     assert!(!shown(&mut s), "no points ⇒ hidden");
 
-    bank(&mut s, 1, MOB_A);
+    bank(&mut s, &mut v, 1, MOB_A);
     assert!(shown(&mut s), "one point ⇒ shown");
     settle(&mut s);
     let lit = highlight_alpha(&mut s, 1);
@@ -87,7 +127,7 @@ fn combo_frame_follows_the_point_count() {
         "point 2 stays dark at one combo point"
     );
 
-    bank(&mut s, 5, MOB_A);
+    bank(&mut s, &mut v, 5, MOB_A);
     settle(&mut s);
     let all_lit: bool = s
         .eval(
@@ -104,7 +144,7 @@ fn combo_frame_follows_the_point_count() {
     assert!(all_lit, "all five dots lit at five points");
 
     // The server clears the count on spend or expiry; that packet alone takes the dots down.
-    bank(&mut s, 0, 0);
+    bank(&mut s, &mut v, 0, 0);
     assert!(!shown(&mut s), "zero points ⇒ hidden again");
 }
 
@@ -114,12 +154,13 @@ fn combo_frame_follows_the_point_count() {
 fn a_new_point_flashes_its_tinted_shine() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
+    let mut v = Banks::default();
     let tint = |s: &mut UiScript| -> (f32, f32, f32, f32) {
         s.eval("return ComboPoint1Shine:GetVertexColor()").unwrap()
     };
     assert_eq!(tint(&mut s), (1.0, 1.0, 1.0, 0.0), "white, invisible");
     play_as(&mut s, 4, Some(MOB_A));
-    bank(&mut s, 1, MOB_A);
+    bank(&mut s, &mut v, 1, MOB_A);
     let peak: f32 = s
         .eval(
             r#"
@@ -142,14 +183,28 @@ fn a_new_point_flashes_its_tinted_shine() {
 fn another_units_event_is_ignored() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
+    let mut v = Banks::default();
     play_as(&mut s, 4, Some(MOB_A));
-    s.set_combo_points(2, MOB_A);
-    s.fire_event("UNIT_COMBO_POINTS", vec![ScriptValue::Str("pet".into())]);
+    v.0.player = ComboBank {
+        points: 2,
+        target: MOB_A,
+    };
+    fire(
+        &mut s,
+        &mut v,
+        "UNIT_COMBO_POINTS",
+        vec![ScriptValue::Str("pet".into())],
+    );
     assert!(
         !shown(&mut s),
         "the pet's event leaves the player's dots alone"
     );
-    s.fire_event("UNIT_COMBO_POINTS", vec![ScriptValue::Str("player".into())]);
+    fire(
+        &mut s,
+        &mut v,
+        "UNIT_COMBO_POINTS",
+        vec![ScriptValue::Str("player".into())],
+    );
     assert!(shown(&mut s));
 }
 
@@ -158,14 +213,15 @@ fn another_units_event_is_ignored() {
 fn a_repaint_at_the_same_count_does_not_re_flare() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
+    let mut v = Banks::default();
     play_as(&mut s, 4, Some(MOB_A));
-    bank(&mut s, 2, MOB_A);
+    bank(&mut s, &mut v, 2, MOB_A);
     settle(&mut s);
 
     let shine: f64 = s.eval("return ComboPoint2Shine:GetAlpha()").unwrap();
     assert_eq!(shine, 0.0, "the shine fades back out");
 
-    s.fire_event("PLAYER_TARGET_CHANGED", vec![]);
+    fire(&mut s, &mut v, "PLAYER_TARGET_CHANGED", vec![]);
     let fading: bool = s
         .eval("return UIFrameIsFading(ComboPoint1Highlight) ~= nil")
         .unwrap();
@@ -182,13 +238,18 @@ fn a_repaint_at_the_same_count_does_not_re_flare() {
 fn a_warriors_overpower_point_lights_no_dot() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
+    let mut v = Banks::default();
     play_as(&mut s, 1, Some(MOB_A)); // warrior
-    bank(&mut s, 1, MOB_A);
+    bank(&mut s, &mut v, 1, MOB_A);
     assert!(!shown(&mut s), "a warrior's banked point shows no dots");
-    assert_eq!(points(&mut s), 0, "and the binding itself reports zero");
+    assert_eq!(
+        points(&mut s, &mut v),
+        0,
+        "and the binding itself reports zero"
+    );
 
     play_as(&mut s, 11, Some(MOB_A));
-    bank(&mut s, 1, MOB_A);
+    bank(&mut s, &mut v, 1, MOB_A);
     assert!(shown(&mut s), "a druid sees the same banked point");
 }
 
@@ -198,28 +259,29 @@ fn a_warriors_overpower_point_lights_no_dot() {
 fn re_targeting_empties_the_dots_without_the_count_moving() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
+    let mut v = Banks::default();
     play_as(&mut s, 4, Some(MOB_A));
-    bank(&mut s, 3, MOB_A);
+    bank(&mut s, &mut v, 3, MOB_A);
     settle(&mut s);
     assert!(shown(&mut s), "three points on the selected mob ⇒ shown");
 
     play_as(&mut s, 4, Some(MOB_B));
-    s.fire_event("PLAYER_TARGET_CHANGED", vec![]);
+    fire(&mut s, &mut v, "PLAYER_TARGET_CHANGED", vec![]);
     assert!(!shown(&mut s), "points banked elsewhere ⇒ no dots");
     assert_eq!(
-        points(&mut s),
+        points(&mut s, &mut v),
         0,
         "the binding hides them, the bank keeps them"
     );
 
     play_as(&mut s, 4, Some(MOB_A));
-    s.fire_event("PLAYER_TARGET_CHANGED", vec![]);
+    fire(&mut s, &mut v, "PLAYER_TARGET_CHANGED", vec![]);
     settle(&mut s);
     assert!(shown(&mut s), "re-selecting the banked mob refills them");
     assert!(highlight_alpha(&mut s, 3) > 0.99, "all three, not just one");
 
     play_as(&mut s, 4, None);
-    s.fire_event("PLAYER_TARGET_CHANGED", vec![]);
+    fire(&mut s, &mut v, "PLAYER_TARGET_CHANGED", vec![]);
     assert!(!shown(&mut s), "no target ⇒ no dots");
 }
 
@@ -229,13 +291,26 @@ fn re_targeting_empties_the_dots_without_the_count_moving() {
 fn get_combo_points_reads_the_named_unit_and_target() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
+    let mut v = Banks::default();
     play_as(&mut s, 4, Some(MOB_A));
-    s.set_combo_points(4, MOB_A);
+    v.0.player = ComboBank {
+        points: 4,
+        target: MOB_A,
+    };
     assert!(s.eval::<i64>("return GetComboPoints()").is_err(), "usage");
-    assert_eq!(s.eval::<i64>("return GetComboPoints('player')").unwrap(), 4);
-    assert_eq!(s.eval::<i64>("return GetComboPoints('target')").unwrap(), 0);
     assert_eq!(
-        s.eval::<i64>("return GetComboPoints('player', 'player')")
+        s.with_live(&mut v, |s| s.eval::<i64>("return GetComboPoints('player')"))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        s.with_live(&mut v, |s| s.eval::<i64>("return GetComboPoints('target')"))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        s.with_live(&mut v, |s| s
+            .eval::<i64>("return GetComboPoints('player', 'player')"))
             .unwrap(),
         0,
         "points on the target, not on us"

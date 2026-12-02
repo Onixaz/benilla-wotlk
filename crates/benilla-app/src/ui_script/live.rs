@@ -67,6 +67,8 @@ pub(crate) struct LiveView<'w, 's> {
     units: crate::ui_unit::TokenView<'w, 's>,
     /// The minimap's and the game clock's state, and the mask a verb loads in its call.
     minimap: crate::minimap::MinimapLive<'w>,
+    /// The primary window and monitor and the picked size, the video verbs' reads.
+    display: crate::video::DisplayLive<'w, 's>,
     pub(crate) place: Option<ResMut<'w, crate::area::PlayerPlace>>,
     /// The player's cast state, which every loan owns: the pending cast (`0x805f30`), the queued
     /// on-swing strike, the auto-repeating spell (`0x7fe130`) and the ground-targeting cursor.
@@ -221,6 +223,10 @@ pub(crate) struct LiveView<'w, 's> {
     ping: Option<Res<'w, crate::net::PingShared>>,
     /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
     frame_times: Option<Res<'w, super::FrameTimeRing>>,
+    /// The held units' threat lists and the bodies their range reads (`0x7374c0`).
+    threat: crate::ui_threat::ThreatLive<'w, 's>,
+    /// The player-side reads: the combo banks, the languages, the player tests and the asks.
+    player_state: crate::ui_unit::player::PlayerStateLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -329,6 +335,16 @@ impl LiveView<'_, '_> {
     fn player_class(&self, guid: u64) -> Option<(u8, u8)> {
         let fields = &self.stores.get(self.player_entity(guid)?).ok()?.0;
         Some((fields.unit_race()?, fields.unit_class()?))
+    }
+
+    /// Our player object and its auras, `None` without it: the active player's guid looked up with
+    /// the player mask (`0x4d3790`, `0x4d4db0`), so our create's own init finds it (`0x6e8378`).
+    fn player_me(&self) -> Option<crate::ui_unit::player::Me<'_>> {
+        let (entity, store) = self.me()?;
+        Some(crate::ui_unit::player::Me {
+            store,
+            auras: self.auras.get(entity).ok(),
+        })
     }
 
     /// Our player's entity and store.
@@ -665,6 +681,23 @@ impl LiveState for LiveView<'_, '_> {
             let _ = net
                 .0
                 .send(crate::net::ClientCommand::InstanceLockResponse { accept });
+        }
+    }
+
+    fn screen_modes(
+        &self,
+    ) -> Option<(
+        Vec<benilla_ui::script::ScreenMode>,
+        Option<benilla_ui::script::ScreenResolution>,
+    )> {
+        self.display.screen_modes()
+    }
+
+    fn taxi_benchmark_send(&mut self, on: bool) {
+        if let Some(net) = self.net.as_ref() {
+            let _ = net
+                .0
+                .send(crate::net::ClientCommand::SetTaxiBenchmarkMode { on });
         }
     }
 
@@ -1573,6 +1606,14 @@ impl LiveState for LiveView<'_, '_> {
         me.unit_charm().is_some() || me.unit_summon().is_some()
     }
 
+    fn threat_list(&self, mob: u64) -> Option<benilla_ui::script::ThreatList> {
+        self.threat.list(mob)
+    }
+
+    fn threat_situation(&self, guid: u64) -> u8 {
+        self.threat.situation(guid)
+    }
+
     fn open_stable_aura(&self) -> bool {
         self.stable.open_stable_aura()
     }
@@ -1957,13 +1998,71 @@ impl LiveState for LiveView<'_, '_> {
         self.ping.as_ref()?.0.lock_recover().stats()
     }
 
-    fn knows_cold_weather_flying(&self) -> Option<bool> {
-        Some(self.actions.as_deref().is_some_and(|a| {
-            a.spells
-                .contains(&crate::spell::usable::COLD_WEATHER_FLYING)
-        }))
+    fn combo_banks(&self) -> Option<benilla_ui::script::ComboBanks> {
+        let [player, pet] = self.player_state.combo_banks()?;
+        // The pet info's pet (`0x5d3390`): the bar's guid while a bar stands.
+        let pet_guid = self
+            .pet_bar
+            .as_deref()
+            .filter(|b| b.has_bar())
+            .map_or(0, |b| b.spells.pet_guid);
+        Some(benilla_ui::script::ComboBanks {
+            player,
+            pet,
+            pet_guid,
+        })
     }
 
+    fn known_languages(&self) -> Option<Vec<String>> {
+        let me = self.player_me()?;
+        // No spell table (a harness without the install) knows nothing; our object alone gates.
+        let Some(spells) = self.spells.as_deref() else {
+            return Some(Vec::new());
+        };
+        let known = self
+            .actions
+            .as_deref()
+            .map(|a| a.spells.iter().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
+        Some(self.player_state.known_languages(
+            me,
+            known,
+            &spells.catalog,
+            self.skill_lines.as_deref().map(|s| &*s.catalog),
+        ))
+    }
+
+    fn default_language(&self) -> Option<String> {
+        self.player_state.default_language(self.player_me()?)
+    }
+
+    fn player_test(&self, test: benilla_ui::script::PlayerTest) -> Option<bool> {
+        let cold_weather = self.actions.as_deref().is_some_and(|a| {
+            a.spells
+                .contains(&crate::spell::usable::COLD_WEATHER_FLYING)
+        });
+        self.player_state
+            .player_test(test, self.player_me(), self.place.as_deref(), cold_weather)
+    }
+
+    fn equipped_for_macros(&self) -> Option<Vec<benilla_ui::script::EquippedRow>> {
+        use crate::ui_items::ObjectLookup;
+        let me = self.player_me()?;
+        Some(self.player_state.equipped_for_macros(
+            me,
+            |guid| self.object(guid)?.object_entry(),
+            self.items.as_deref(),
+        ))
+    }
+
+    fn name_record(&self, guid: u64) -> Option<benilla_ui::script::NameRecord> {
+        self.names.as_deref()?.player_record(guid)
+    }
+
+    fn ask_player_info(&mut self, guid: u64) {
+        let (names, commands) = (self.names.as_deref(), self.commands.as_deref());
+        self.player_state.ask_player_info(guid, names, commands);
+    }
     fn action_word(&self, slot: u32) -> Option<u32> {
         self.slot_word(slot)
     }
@@ -3517,6 +3616,8 @@ type WorldStep = Box<dyn FnOnce(&mut World) + Send + Sync>;
 /// One queued call into the VM.
 enum UiEvent {
     Fire(&'static str, Vec<ScriptValue>),
+    /// An event fired once for each token naming the unit, the token first (`0x60bb70`), the tokens read as it fires.
+    Unit(u64, &'static str, Vec<ScriptValue>),
     /// The cursor clear a handler runs beside its event (`0x520fab`).
     ClearCursor,
     /// A write to what the VM owns, such as the battlefield list a list packet fills (`0x54e390`).
@@ -3561,6 +3662,12 @@ impl UiEvents {
     /// Fire `event` once the calling handler's changes have applied, before the next handler runs.
     pub(crate) fn fire(&mut self, event: &'static str, args: Vec<ScriptValue>) {
         self.0.push(UiEvent::Fire(event, args));
+    }
+
+    /// Fire `event` once for each token naming `guid`, the token ahead of `args` (`0x60bb70`), in
+    /// turn with the events around it; the tokens are read as it fires.
+    pub(crate) fn unit_signal(&mut self, guid: u64, event: &'static str, args: Vec<ScriptValue>) {
+        self.0.push(UiEvent::Unit(guid, event, args));
     }
 
     /// Clear the cursor in turn with the events around it.
@@ -3690,18 +3797,40 @@ impl UiEvents {
     pub(crate) fn lines(&self) -> Vec<String> {
         self.0
             .iter()
-            .map(|e| match e {
-                UiEvent::Fire(name, args) => std::iter::once(name.to_string())
+            .map(|e| {
+                let (head, args) = match e {
+                    UiEvent::Fire(name, args) => (name.to_string(), args),
+                    UiEvent::Unit(guid, name, args) => (format!("{name}@{guid:#x}"), args),
+                    _ => return "<world>".to_string(),
+                };
+                std::iter::once(head)
                     .chain(args.iter().map(|a| match a {
                         ScriptValue::Int(i) => i.to_string(),
                         ScriptValue::Str(s) => s.clone(),
                         other => format!("{other:?}"),
                     }))
                     .collect::<Vec<_>>()
-                    .join(" "),
-                _ => "<world>".to_string(),
+                    .join(" ")
             })
             .collect()
+    }
+
+    /// Every queued `event`, taken in order with the unit a per-token one names; the rest stays.
+    #[cfg(test)]
+    pub(crate) fn take_fired(&mut self, event: &str) -> Vec<(Option<u64>, Vec<ScriptValue>)> {
+        let mut out = Vec::new();
+        self.0.retain_mut(|e| match e {
+            UiEvent::Fire(name, args) if *name == event => {
+                out.push((None, std::mem::take(args)));
+                false
+            }
+            UiEvent::Unit(guid, name, args) if *name == event => {
+                out.push((Some(*guid), std::mem::take(args)));
+                false
+            }
+            _ => true,
+        });
+        out
     }
 
     /// The fired event names, in order.
@@ -3789,7 +3918,7 @@ impl UiEvents {
 #[cfg(test)]
 fn name_of(event: &UiEvent) -> &'static str {
     match event {
-        UiEvent::Fire(name, _) => name,
+        UiEvent::Fire(name, _) | UiEvent::Unit(_, name, _) => name,
         UiEvent::ClearCursor => "<clear cursor>",
         UiEvent::Write(_) => "<write>",
         UiEvent::SystemLine(key, _) => key,
@@ -3953,6 +4082,7 @@ fn fire_batch(world: &mut World, batch: &mut Vec<UiEvent>) {
         for event in events {
             match event {
                 UiEvent::Fire(event, args) => script.fire_event(event, args),
+                UiEvent::Unit(guid, event, args) => script.fire_unit_event(guid, event, args),
                 UiEvent::ClearCursor => script.clear_cursor_payload(),
                 UiEvent::Write(write) => write(script),
                 // Split out by the caller.

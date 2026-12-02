@@ -2,8 +2,9 @@
 //! predicates, the sided modifiers, the mouse button verbs, the real group's leader, the unit
 //! flags for sanctuary and feign death, the power regen and the resurrect offerer.
 
+use crate::script::live::{lending, TestView};
 use crate::script::{
-    LiveState, OptionState, PartyMemberInfo, PartyState, UiScript, UnitCombatStats, UnitState,
+    LiveState, PartyMemberInfo, PartyState, PlayerTest, UiScript, UnitCombatStats, UnitState,
 };
 
 fn flag(s: &UiScript, chunk: &str) -> bool {
@@ -12,72 +13,89 @@ fn flag(s: &UiScript, chunk: &str) -> bool {
         .is_some()
 }
 
-/// Each predicate reads the state its macro condition reads; `IsOutdoors` is `IsIndoors`'
-/// opposite, and `IsFlyableArea` in Northrend needs the training as `flyable` does.
+/// A view whose held player object holds `on` true and every other test false.
+fn player(on: &[PlayerTest]) -> TestView {
+    TestView {
+        player_tests: Some(on.iter().map(|&t| (t, true)).collect()),
+        player: Some(0x10),
+        ..Default::default()
+    }
+}
+
+/// Each predicate is a test on our player object at the call (`0x6124a0`, `0x612500`,
+/// `0x612610`, `0x612300`, `0x612360`); `IsIndoors` and `IsOutdoors` are both nil without it.
 #[test]
-fn the_player_state_predicates_read_the_condition_state() {
-    let mut s = UiScript::new().unwrap();
-    for name in [
+fn the_player_state_predicates_read_the_live_tests() {
+    let s = UiScript::new().unwrap();
+    let names = [
         "IsSwimming",
         "IsFlying",
         "IsStealthed",
         "IsIndoors",
-        "IsFlyableArea",
-    ] {
-        assert!(!flag(&s, &format!("{name}()")), "{name} off");
-    }
-    assert!(flag(&s, "IsOutdoors()"));
-    s.set_option_state(OptionState {
-        swimming: true,
-        flying: true,
-        stealthed: true,
-        indoors: true,
-        flyable: true,
-        ..Default::default()
+        "IsOutdoors",
+    ];
+    lending(&mut TestView::default(), || {
+        for name in names {
+            assert!(!flag(&s, &format!("{name}()")), "{name} without our player");
+        }
     });
-    for name in [
-        "IsSwimming",
-        "IsFlying",
-        "IsStealthed",
-        "IsIndoors",
-        "IsFlyableArea",
-    ] {
-        assert!(flag(&s, &format!("{name}()")), "{name} on");
-    }
-    assert!(!flag(&s, "IsOutdoors()"));
-    s.set_option_state(OptionState {
-        flyable: true,
-        northrend: true,
-        ..Default::default()
+    lending(&mut player(&[]), || {
+        for name in ["IsSwimming", "IsFlying", "IsStealthed", "IsOutdoors"] {
+            assert!(!flag(&s, &format!("{name}()")), "{name} off");
+        }
+        assert!(flag(&s, "IsIndoors()"));
     });
-    assert!(!flag(&s, "IsFlyableArea()"));
-    s.set_knows_cold_weather_flying(true);
-    assert!(flag(&s, "IsFlyableArea()"));
+    let on = [
+        PlayerTest::Swimming,
+        PlayerTest::FlyingOrVehicle,
+        PlayerTest::Stealthed,
+        PlayerTest::Outdoors,
+    ];
+    lending(&mut player(&on), || {
+        for name in ["IsSwimming", "IsFlying", "IsStealthed", "IsOutdoors"] {
+            assert!(flag(&s, &format!("{name}()")), "{name} on");
+        }
+        assert!(!flag(&s, "IsIndoors()"));
+    });
+}
+
+/// `IsFlyableArea` (`0x612260`): with our player object the zone test and its Northrend leg
+/// (`0x612286`), without it the area's flag alone (`0x6122bd`).
+#[test]
+fn is_flyable_area_falls_back_to_the_area_without_our_player() {
+    let s = UiScript::new().unwrap();
+    let mut held = player(&[PlayerTest::FlyableArea]);
+    lending(&mut held, || {
+        assert!(!flag(&s, "IsFlyableArea()"), "the zone test")
+    });
+    let mut held = player(&[PlayerTest::FlyableZone]);
+    lending(&mut held, || assert!(flag(&s, "IsFlyableArea()")));
+    let mut gone = TestView {
+        player_tests: Some([(PlayerTest::FlyableArea, true)].into_iter().collect()),
+        ..Default::default()
+    };
+    lending(&mut gone, || {
+        assert!(flag(&s, "IsFlyableArea()"), "the area alone")
+    });
 }
 
 /// Seated in a vehicle, `IsFlying` answers for the vehicle; the `flying` macro condition still
-/// reads the player's own word.
+/// reads the player's own word (`0x612522`, `0x5efac9`).
 #[test]
 fn is_flying_follows_the_seated_vehicle_and_the_condition_does_not() {
-    let mut s = UiScript::new().unwrap();
+    let s = UiScript::new().unwrap();
     let condition = |s: &UiScript| {
         s.eval::<Option<String>>("return (SecureCmdOptionParse('[flying] yes; no'))")
             .unwrap()
     };
-    s.set_option_state(OptionState {
-        flying: false,
-        seated_vehicle_flying: Some(true),
-        ..Default::default()
+    lending(&mut player(&[PlayerTest::FlyingOrVehicle]), || {
+        assert!(flag(&s, "IsFlying()"));
+        assert_eq!(condition(&s).as_deref(), Some("no"));
     });
-    assert!(flag(&s, "IsFlying()"));
-    assert_eq!(condition(&s).as_deref(), Some("no"));
-    s.set_option_state(OptionState {
-        flying: true,
-        seated_vehicle_flying: Some(false),
-        ..Default::default()
+    lending(&mut player(&[PlayerTest::Flying]), || {
+        assert!(!flag(&s, "IsFlying()"));
+        assert_eq!(condition(&s).as_deref(), Some("yes"));
     });
-    assert!(!flag(&s, "IsFlying()"));
-    assert_eq!(condition(&s).as_deref(), Some("yes"));
 }
 
 /// Each side is its own bit, and the side-blind verbs read either.

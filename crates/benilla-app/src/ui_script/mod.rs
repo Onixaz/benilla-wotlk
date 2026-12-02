@@ -6,10 +6,9 @@
 
 use bevy::prelude::*;
 
-use benilla_ui::script::{ActionSlot, ScriptValue, UiScript, UnitState};
+use benilla_ui::script::UiScript;
 
 use crate::net::NetHandlerApp;
-use crate::ui_unit::UnitFeed;
 use benilla_world::schedule::WorldStage;
 
 /// The addon folder: discovery, manifests, the enable file and the load walk.
@@ -33,8 +32,6 @@ pub(crate) mod live_tests;
 pub(crate) use input::feed_ui_input;
 #[cfg(test)]
 mod characterization_tests;
-#[cfg(test)]
-mod demo_unit_tests;
 #[cfg(test)]
 mod feed_census_tests;
 #[cfg(test)]
@@ -78,7 +75,7 @@ pub(crate) struct PointerOverUi(pub(crate) bool);
 #[derive(Resource, Default)]
 pub(crate) struct SyntheticPointer(pub(crate) bool);
 
-/// A capture never reads the OS pointer: set for a whole `$WOW_CAPTURE`/`$WOW_CAPTURE_UI` run, so
+/// A capture never reads the OS pointer: set for a whole `$WOW_CAPTURE` run, so
 /// its pixels never depend on where the real cursor rests.
 #[derive(Resource, Default)]
 pub(crate) struct CapturePointerPinned(pub(crate) bool);
@@ -449,8 +446,7 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<PointerOverUi>()
             .init_resource::<SyntheticPointer>()
             .insert_resource(CapturePointerPinned(
-                std::env::var_os("WOW_CAPTURE").is_some()
-                    || std::env::var_os("WOW_CAPTURE_UI").is_some(),
+                std::env::var_os("WOW_CAPTURE").is_some(),
             ))
             .init_resource::<EguiPointerOver>()
             .init_resource::<InspectMode>()
@@ -567,22 +563,7 @@ impl Plugin for UiScriptPlugin {
                     .in_set(UiPress)
                     .after(input::feed_ui_input),
             );
-
-        // A UI capture's synthetic unit snapshots, after the real feed so they win.
-        app.add_systems(
-            Update,
-            demo_unit_feed
-                .in_set(UiFeed)
-                .after(UnitFeed)
-                .run_if(capture_ui_active),
-        );
     }
-}
-
-/// Whether a capture includes the player UI: world baselines stay UI-free unless
-/// [`crate::run_mode::capture_ui_opted_in`], which the UI load and window size also read.
-fn capture_ui_active(capture: Option<Res<crate::run_mode::CaptureMode>>) -> bool {
-    capture.is_some() && crate::run_mode::capture_ui_opted_in()
 }
 
 /// `PointerOverUi = egui dev overlay ∨ player-UI hover`; the dev half is optional.
@@ -624,253 +605,6 @@ pub(crate) struct FrameTimeRing(pub(crate) benilla_ui::script::FrameTimes);
 /// The world update's store of the frame's tick time into the ring (`0x7831ac`-`0x7831cf`).
 fn record_frame_time(time: Res<Time<bevy::time::Real>>, mut ring: ResMut<FrameTimeRing>) {
     ring.0.push(time.delta_secs());
-}
-
-/// Synthetic player and target snapshots for a server-less UI capture, and its first events once.
-fn demo_unit_feed(world: &mut World, mut fired: Local<VmMemo<bool>>) {
-    // A fixture's own self player keeps its guid; else the stand-in's.
-    let player = world
-        .query_filtered::<&crate::net::Guid, With<crate::net::SelfPlayer>>()
-        .iter(world)
-        .next()
-        .map_or(DEMO_PLAYER_GUID, |g| g.0);
-    safe_world::lend(world, |script| demo_units(script, player, &mut fired));
-}
-
-/// The synthetic player's guid where the capture spawns no self player.
-const DEMO_PLAYER_GUID: u64 = 0x51;
-/// The synthetic target's guid: a creature high part; only its distinctness matters.
-const DEMO_TARGET_GUID: u64 = 0xF130_0000_0000_0001;
-/// The guid a tooltip fixture's hovered snapshot carries; only its distinctness matters.
-pub(crate) const DEMO_MOUSEOVER_GUID: u64 = 0xF130_0000_0000_0002;
-
-/// The resolver's stand-in tables for a capture's synthetic units: the World holds no selection
-/// or hover, so the tokens name the snapshots' guids, as `addon_harness` does for its own.
-fn demo_unit_guids(player: u64) -> benilla_ui::script::UnitGuids {
-    benilla_ui::script::UnitGuids {
-        player,
-        target: DEMO_TARGET_GUID,
-        mouseover: DEMO_MOUSEOVER_GUID,
-        held: [
-            (player, DEMO_TARGET_GUID),
-            (DEMO_TARGET_GUID, 0),
-            (DEMO_MOUSEOVER_GUID, 0),
-        ]
-        .into_iter()
-        .collect(),
-        ..Default::default()
-    }
-}
-
-/// [`demo_unit_feed`]'s body on the VM, with the `World` lent.
-fn demo_units(script: &mut UiScript, player: u64, fired: &mut VmMemo<bool>) {
-    // Session-keyed: a fresh VM needs the one-shot events and bar seeds again.
-    let fired = fired.get(script);
-    // Each frame, ahead of any read: the synthetic snapshots below are what the tokens name.
-    crate::dev::set_fixture_units(script, demo_unit_guids(player));
-    // Debug (`WOW_CAPTURE_REHOVER=1`): re-fire the world hover every frame, a flapping raycast.
-    if std::env::var("WOW_CAPTURE_REHOVER").as_deref() == Ok("1") {
-        script.world_tooltip_unit("mouseover");
-    }
-    script.set_unit(
-        "player",
-        Some(UnitState {
-            exists: true,
-            name: Some("Benilla".into()),
-            health: 72,
-            max_health: 100,
-            level: 12,
-            power_type: 0, // mana
-            power: 45,
-            max_power: 80,
-            dead: false,
-            reaction: 0, // own avatar: no reaction to itself
-            // Race/class so the ui-char capture's level line reads "Level 12 Night Elf Warrior".
-            race: Some("Night Elf".into()),
-            race_file: Some("NightElf".into()),
-            class: Some("Warrior".into()),
-            class_file: Some("WARRIOR".into()),
-            sex: 2,
-            is_player: true,
-            player_controlled: true,
-            guid: player,
-            ..Default::default()
-        }),
-    );
-    script.set_unit(
-        "target",
-        Some(UnitState {
-            exists: true,
-            name: Some("Young Wolf".into()),
-            health: 30,
-            max_health: 50,
-            level: 3,
-            // A powerless beast (maxPower 0): exercises the power-bar-hide path in the capture.
-            power_type: 0,
-            power: 0,
-            max_power: 0,
-            dead: false,
-            reaction: 4, // neutral: yellow (UnitReactionColor[4])
-            // A beast: no race/class tokens (UnitRace/UnitClass report the absent shape).
-            race: None,
-            race_file: None,
-            class: None,
-            class_file: None,
-            sex: 0,
-            // The tooltip's level line reads "Level 3 Beast".
-            creature_type_name: Some("Beast".into()),
-            // `GetComboPoints` reports only points banked on the current target's guid.
-            guid: DEMO_TARGET_GUID,
-            ..Default::default()
-        }),
-    );
-    // The combo dots need a rogue and banked points, seeded only for `ui-combopoints`.
-    if std::env::var("WOW_CAPTURE").as_deref() == Ok("ui-combopoints") {
-        crate::dev::set_fixture_player(
-            script,
-            benilla_ui::script::PlayerReqState {
-                level: 12,
-                class_id: 4, // rogue
-                ..Default::default()
-            },
-        );
-        script.set_combo_points(4, DEMO_TARGET_GUID);
-        script.fire_event(
-            "UNIT_COMBO_POINTS",
-            vec![benilla_ui::script::ScriptValue::Str("player".into())],
-        );
-    }
-    if !*fired {
-        // Battle-stance page slots (actions 73..); slot 80 is a consumable stack of 5, since stock
-        // `ActionButton_UpdateCount` shows only a consumable's count (`ActionButton.lua:287`).
-        crate::dev::set_fixture_bonus_bar_offset(script, 1);
-        // A macro on button 4; a capture has no character for `ui_macro::load_macros` to read.
-        script.set_macros(benilla_ui::script::MacroState {
-            account: vec![benilla_ui::script::MacroView {
-                name: "spawn".into(),
-                texture: Some("Interface\\Icons\\Ability_Racial_Cannibalize".into()),
-                body: ".spawn 16032".into(),
-            }],
-            character: Vec::new(),
-        });
-        for (action, icon, kind, id, count) in [
-            (
-                73,
-                "Interface\\Icons\\Ability_SteelMelee",
-                0x00u8,
-                100u32,
-                0u32,
-            ),
-            (74, "Interface\\Icons\\Ability_Rogue_Ambush", 0x00, 101, 0),
-            (
-                75,
-                "Interface\\Icons\\Ability_Warrior_BattleShout",
-                0x00,
-                102,
-                0,
-            ),
-            (
-                76,
-                "Interface\\Icons\\Ability_Racial_Cannibalize",
-                0x40,
-                1,
-                0,
-            ),
-            (80, "Interface\\Icons\\INV_Misc_Food_16", 0x80, 117, 5),
-            (84, "Interface\\Icons\\Spell_Holy_SealOfMight", 0x00, 103, 0),
-            // BottomLeft is actions 61..72, BottomRight 49..60; an empty multibar well hides.
-            (
-                61,
-                "Interface\\Icons\\Spell_Nature_Regenerate",
-                0x00,
-                104,
-                0,
-            ),
-            (62, "Interface\\Icons\\Spell_Shadow_Curse", 0x00, 105, 0),
-            (
-                72,
-                "Interface\\Icons\\Spell_Frost_FrostBolt02",
-                0x00,
-                106,
-                0,
-            ),
-            (49, "Interface\\Icons\\Spell_Fire_FlameBolt", 0x00, 107, 0),
-            (60, "Interface\\Icons\\Spell_Holy_Heal", 0x00, 108, 0),
-        ] {
-            crate::dev::set_fixture_action(
-                script,
-                action,
-                Some(ActionSlot {
-                    texture: Some(icon.into()),
-                    kind,
-                    action: id,
-                    count,
-                    // The seed's only item slot is the food stack, which is consumable.
-                    consumable: kind == 0x80,
-                    stackable: false,
-                    pet_spell: None,
-                }),
-            );
-            // Server-less a slot has no usable state; a live bar's resting state is usable.
-            crate::dev::set_fixture_action_state(
-                script,
-                action,
-                Some(benilla_ui::script::ActionState {
-                    usable: true,
-                    ..Default::default()
-                }),
-            );
-        }
-        // The stance bar: battle active (bonus offset 1), defensive uncastable, berserker cooling.
-        crate::dev::set_fixture_shapeshift_forms(
-            script,
-            vec![
-                benilla_ui::script::ShapeshiftFormView {
-                    spell_id: 2457,
-                    texture: Some("Interface\\Icons\\Ability_Warrior_OffensiveStance".into()),
-                    name: "Battle Stance".into(),
-                    active: true,
-                    castable: true,
-                    cooldown: None,
-                },
-                benilla_ui::script::ShapeshiftFormView {
-                    spell_id: 71,
-                    texture: Some("Interface\\Icons\\Ability_Warrior_DefensiveStance".into()),
-                    name: "Defensive Stance".into(),
-                    active: false,
-                    castable: false,
-                    cooldown: None,
-                },
-                benilla_ui::script::ShapeshiftFormView {
-                    spell_id: 2458,
-                    texture: Some("Interface\\Icons\\Ability_Racial_Avatar".into()),
-                    name: "Berserker Stance".into(),
-                    active: false,
-                    castable: true,
-                    cooldown: Some((900, 1500, true)),
-                },
-            ],
-        );
-        script.fire_event("UPDATE_SHAPESHIFT_FORMS", vec![]);
-        // 70% XP, set before `PLAYER_ENTERING_WORLD` so the bar's first update reads it.
-        script.set_player_xp(4200, 6000);
-        script.fire_event("PLAYER_ENTERING_WORLD", vec![]);
-        // The bottom multibars ship off and a capture has no toggle byte, so raise them as the
-        // Options rows do; `WOW_DEMO_BOTTOM_BARS=0` leaves them down for the stance shelf art,
-        // which `ShapeshiftBar_UpdatePosition` hides under the bottom-left bar.
-        if std::env::var("WOW_DEMO_BOTTOM_BARS").as_deref() != Ok("0") {
-            let _ = script.run(
-                "SHOW_MULTI_ACTIONBAR_1 = 1 SHOW_MULTI_ACTIONBAR_2 = 1 \
-                 if MultiActionBar_Update then MultiActionBar_Update() end",
-            );
-        }
-        script.fire_event("PLAYER_XP_UPDATE", vec![]);
-        for token in ["player", "target"] {
-            script.fire_event("UNIT_HEALTH", vec![ScriptValue::Str(token.into())]);
-        }
-        script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
-        *fired = true;
-    }
 }
 
 /// A test font engine: every character `.0` wide, 12 tall per line, greedily wrapped.
@@ -1156,6 +890,8 @@ mod guild_characterization_tests;
 mod guild_tests;
 #[cfg(test)]
 mod lfg_characterization_tests;
+#[cfg(test)]
+mod player_characterization_tests;
 #[cfg(test)]
 mod session_characterization_tests;
 #[cfg(test)]

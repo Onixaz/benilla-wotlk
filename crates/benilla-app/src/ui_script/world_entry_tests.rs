@@ -108,9 +108,9 @@ fn reload(world: &mut World, state: crate::char_select::ClientState) {
 const ACCOUNT: &str = crate::local_state::TEST_ACCOUNT;
 
 /// One login as the app drives it: the roster carries the pick, the account data opens and hears
-/// the server's times (sync off), the world-entry edge runs, and the placed frames are restored.
+/// the server's times (sync off), and the world-entry edge runs, whose UI init restores the placed
+/// frames.
 fn log_in_as(world: &mut World, name: &str, guid: u64) {
-    use bevy::ecs::system::RunSystemOnce;
     world.insert_resource(roster_named(name, guid));
     {
         let mut data = world.resource_mut::<crate::account_data::AccountData>();
@@ -128,9 +128,6 @@ fn log_in_as(world: &mut World, name: &str, guid: u64) {
         data.on_times(&times, &|_: &crate::account_data::SlotDef| false);
     }
     super::load_ingame_ui_on_world_entry(world);
-    world
-        .run_system_once(crate::ui_layout::load_layout)
-        .expect("the layout loader ran");
 }
 
 /// What the probe addon captured at file scope this session.
@@ -324,6 +321,7 @@ fn only_a_quit_from_the_world_saves_the_tracked_achievements() {
 /// The latch that makes a `/logout` fire `PLAYER_LEAVING_WORLD`, armed by the entry load as the reference's world-enter cascade arms it, and spent by the game destroy's destroy of our player (`0x406601` -> `0x6e50da`).
 #[test]
 fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
+    use bevy::ecs::system::RunSystemOnce;
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -339,14 +337,21 @@ fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
 
     log_in_as(&mut world, "Onehunter", 1);
     assert!(
-        world.resource::<super::LeavingWorldArmed>().is_armed(),
-        "the entry UI load must arm the latch, or no logout ever fires PLAYER_LEAVING_WORLD"
+        !world.resource::<super::LeavingWorldArmed>().is_armed(),
+        "a fresh login's UI init has no active player, so it skips the world-enter (`0x52ae82`)"
     );
 
     world.spawn((
         crate::net::SelfPlayer,
         crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
     ));
+    world
+        .run_system_once(super::lifecycle::arm_leaving_world_on_self_create)
+        .expect("the create's arm ran");
+    assert!(
+        world.resource::<super::LeavingWorldArmed>().is_armed(),
+        "the player's create arms the latch, or no logout ever fires PLAYER_LEAVING_WORLD"
+    );
     super::end_ui_session(&mut world);
     assert!(
         !world.resource::<super::LeavingWorldArmed>().is_armed(),
@@ -1377,20 +1382,19 @@ fn each_character_gets_its_own_layout_cache() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The probe window as FrameXML authors it, the fresh tree a relog meets: not user-placed, with the
-/// authored `movable`/`resizable` pair the cache's apply reads off the live frame.
-fn author_a_window(world: &mut World) {
-    world
-        .get_non_send_resource_mut::<benilla_ui::script::UiScript>()
-        .expect("a VM to author a window in")
-        .run(
-            "local f = CreateFrame(\"Frame\", \"LayoutProbe\") \
-             f:SetWidth(100) f:SetHeight(100) \
-             f:SetPoint(\"BOTTOMLEFT\", 0, 0) \
-             f:SetMovable(true) f:SetResizable(true)",
-        )
-        .expect("author the probe window");
-}
+/// An addon authoring the probe window at file scope, the fresh tree a relog meets: not
+/// user-placed, with the `movable`/`resizable` pair the placed frames' load reads off the live frame.
+const AUTHORED_LUA: &str = "\
+local f = CreateFrame(\"Frame\", \"LayoutProbe\")
+f:SetWidth(100) f:SetHeight(100)
+f:SetPoint(\"BOTTOMLEFT\", 0, 0)
+f:SetMovable(true) f:SetResizable(true)
+";
+
+const AUTHORED_TOC: &str = "\
+## Interface: 30300
+LayoutAuthor.lua
+";
 
 /// The probe window's live geometry, as the player sees it.
 fn window_geometry(world: &World) -> (f32, f32, String, f32, f32) {
@@ -1404,34 +1408,38 @@ fn window_geometry(world: &World) -> (f32, f32, String, f32, f32) {
         .expect("read the probe window back")
 }
 
-/// Place a window, `/reload`, meet the authored tree, and the loader seats the saved geometry back.
-/// [`crate::ui_layout::load_layout`] runs directly: this harness drives edges, not schedules.
+/// Place a window and `/reload`: the rebuilt tree authors it afresh, and the UI init's placed-frames
+/// load (`0x52ade2`) seats the saved geometry back before the reload returns.
 #[test]
 fn a_placed_window_comes_back_after_a_reload() {
-    use bevy::ecs::system::RunSystemOnce;
-
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tmp, _c, _h) = hermetic_probe("layout-roundtrip");
+    let (tmp, _c, _h) = hermetic_addon(
+        "layout-roundtrip",
+        "LayoutAuthor",
+        AUTHORED_TOC,
+        AUTHORED_LUA,
+    );
     let mut world = booted_world();
-    world.init_resource::<crate::ui_layout::LayoutFile>();
 
     log_in_as(&mut world, "Onehunter", 1);
-    place_a_window(&mut world);
+    let authored = window_geometry(&world);
+    // The drag's end state on the authored window: moved, sized, user-placed.
+    world
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .run(
+            "LayoutProbe:SetWidth(413) LayoutProbe:SetHeight(147) LayoutProbe:ClearAllPoints() \
+             LayoutProbe:SetPoint(\"BOTTOMLEFT\", 61, 29) LayoutProbe:SetUserPlaced(true)",
+        )
+        .expect("place the authored window");
     let placed = window_geometry(&world);
-
-    reload(&mut world, crate::char_select::ClientState::InWorld);
-    author_a_window(&mut world);
     assert_ne!(
-        window_geometry(&world),
-        placed,
-        "the rebuilt tree starts on its authored anchors — otherwise this proves nothing"
+        authored, placed,
+        "the placed window differs from the authored one — otherwise this proves nothing"
     );
 
-    world
-        .run_system_once(crate::ui_layout::load_layout)
-        .expect("the layout loader ran");
+    reload(&mut world, crate::char_select::ClientState::InWorld);
     assert_eq!(
         window_geometry(&world),
         placed,

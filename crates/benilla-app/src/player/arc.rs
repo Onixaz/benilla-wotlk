@@ -15,13 +15,14 @@ impl Player {
     /// `launch_y` is the pre-step feet Y, the true takeoff height.
     ///
     /// A new arc (a first airborne frame, or any `jumped`, which the mover raises only when
-    /// grounded) snapshots the fall clock, the launch speed (the fall start's `+0xa0`: the jump
-    /// speed, or exactly 0 for a step-off's zero-speed fall start) and the launch height (`+0x7c`),
+    /// grounded) snapshots the fall clock, the launch speed (the fall start's `+0xb8`: the jump
+    /// speed, or exactly 0 for a step-off's zero-speed fall start) and the launch height (`+0x84`),
     /// and clears the far latch. The height is `launch_y`, not the post-step `pos.y` a tick higher,
     /// which would read a flat jump's descent as a far fall.
     ///
     /// FALLINGFAR splits on the launch speed: a jump latches [`FALL_FAR_DROP`] below its launch, a
-    /// step-off after [`FALL_FAR_TIME`] airborne; only a landing clears it.
+    /// step-off after [`FALL_FAR_TIME`] airborne; only a landing clears it. Slow fall never latches
+    /// it (`0x75cf80`), though it keeps one already latched.
     pub(super) fn advance_airborne_arc(
         &mut self,
         airborne: bool,
@@ -34,7 +35,7 @@ impl Player {
         if new_arc {
             self.airborne_since = Some(now);
             // `launch_vz`, not `vel_y`, which the mover has already moved one `g·dt` down. The
-            // reference writes `+0xa0` once, in the fall start, and the jump tail sends it all arc.
+            // reference writes `+0xb8` once, in the fall start, and the jump tail sends it all arc.
             self.jump_zspeed = if jumped { self.launch_vz } else { 0.0 };
             self.fall_start_y = launch_y;
             self.fall_far = false;
@@ -44,7 +45,13 @@ impl Player {
             self.arc_dirs_set = false;
             self.knock_arc = false;
         }
-        if airborne {
+        // A hover revoke latches FALLINGFAR at once on a body it leaves falling (`0x6e9920`).
+        if self.hover_drop && airborne {
+            self.fall_far = true;
+        }
+        self.hover_drop = false;
+        // The far latch (`0x75cf80`): `SAFE_FALL` or a latched far skips it (`0x75cf83`).
+        if airborne && !self.modes.feather_fall {
             let far = if self.jump_zspeed != 0.0 {
                 self.pos.y <= self.fall_start_y - FALL_FAR_DROP
             } else {
@@ -143,6 +150,59 @@ mod tests {
             "the launch height is the pre-step GROUND, not the risen pos.y"
         );
         assert!(!p.fall_far);
+    }
+
+    #[test]
+    fn a_hover_revoke_that_drops_the_body_is_a_far_fall_at_once() {
+        let mut p = grounded_at(100.0);
+        p.hover_drop = true;
+        p.advance_airborne_arc(true, false, 0.0, 100.0);
+        assert!(
+            p.fall_far,
+            "the revoke's fall start latches FALLINGFAR on its first frame"
+        );
+        assert!(!p.hover_drop, "the revoke is spent");
+        // A revoke that leaves the body standing latches nothing on a later step-off.
+        let mut p = grounded_at(100.0);
+        p.hover_drop = true;
+        p.advance_airborne_arc(false, false, 0.0, 100.0);
+        p.advance_airborne_arc(true, false, 0.1, 100.0);
+        assert!(!p.fall_far, "a later fall is an ordinary step-off");
+        // A revoke mid-fall, even under slow fall, latches it too.
+        let mut p = grounded_at(100.0);
+        p.modes.feather_fall = true;
+        p.advance_airborne_arc(true, false, 0.0, 100.0);
+        p.hover_drop = true;
+        p.advance_airborne_arc(true, false, 0.1, 100.0);
+        assert!(p.fall_far, "a revoke on a falling body latches FALLINGFAR");
+    }
+
+    #[test]
+    fn slow_fall_never_latches_falling_far_but_keeps_a_latched_one() {
+        // A step-off under slow fall, well past the 500 ms latch time.
+        let mut p = grounded_at(100.0);
+        p.modes.feather_fall = true;
+        p.advance_airborne_arc(true, false, 0.0, 100.0);
+        p.pos.y = 90.0;
+        p.advance_airborne_arc(true, false, 2.0, 100.0);
+        assert!(!p.fall_far, "SAFE_FALL skips the far latch");
+        // A jump under slow fall, far below its launch.
+        let mut p = take_off(100.0);
+        p.modes.feather_fall = true;
+        p.pos.y = 80.0;
+        p.advance_airborne_arc(true, false, 2.0, 100.0);
+        assert!(!p.fall_far, "a slow-fall jump never latches either");
+        // Granted mid-fall after the latch: the latch stays until the landing.
+        let mut p = grounded_at(100.0);
+        p.advance_airborne_arc(true, false, 0.0, 100.0);
+        p.advance_airborne_arc(true, false, 0.6, 100.0);
+        assert!(p.fall_far, "a plain step-off latches after 500 ms");
+        p.modes.feather_fall = true;
+        p.advance_airborne_arc(true, false, 0.7, 100.0);
+        assert!(
+            p.fall_far,
+            "slow fall only skips the latch, it never clears it"
+        );
     }
 
     #[test]

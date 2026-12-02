@@ -51,9 +51,10 @@ fn on_time_sync_req(
         .send(ClientCommand::TimeSyncResp { counter, client_ms });
 }
 
-/// `SMSG_MOVE_SET_COLLISION_HGT` on our mover (`0x7307a0`, then `0x6e9600` at the event): the
-/// body's collision height becomes the server's until the model sets it again, and the ack
-/// carries our pose and the height. The depth lines read it through [`Player::collision_height`].
+/// `SMSG_MOVE_SET_COLLISION_HGT` on our mover (`0x7307a0`, then `0x6ee760`, `0x6e9600` at the
+/// event): the body's collision height becomes the server's until the model sets it again, and the
+/// ack carries our pose and the height. The depth lines read it through
+/// [`Player::collision_height`].
 fn on_set_collision_height(
     In(ev): In<SessionEvent>,
     self_guid: Res<SelfGuid>,
@@ -89,7 +90,7 @@ fn on_set_collision_height(
 
 /// `MSG_MOVE_SET_COLLISION_HGT`, no ack: any unit's collision height becomes the server's until its
 /// model sets it again. The active mover takes the height alone (`0x740833`), another unit with the
-/// pose its relay carries (`0x74099f`).
+/// pose its relay carries (`0x74099f`, `0x6ee810`).
 fn on_collision_height_changed(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,

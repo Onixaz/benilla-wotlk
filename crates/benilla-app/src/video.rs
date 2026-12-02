@@ -32,7 +32,6 @@ pub(crate) fn novsync_env() -> bool {
 pub(crate) fn windowed_env() -> bool {
     std::env::var_os("WOW_WIN").is_some()
         || std::env::var_os("WOW_CAPTURE").is_some()
-        || std::env::var_os("WOW_CAPTURE_UI").is_some()
         || benilla_world::bgwin::background_run()
 }
 
@@ -616,11 +615,6 @@ impl Plugin for VideoPlugin {
                     apply_multisample,
                 )
                     .chain(),
-            )
-            // A push the tick may read (`GetScreenResolutions`): the feed phase.
-            .add_systems(
-                Update,
-                publish_display_modes.in_set(crate::ui_script::UiFeed),
             );
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app
@@ -751,63 +745,26 @@ fn current_mode(cfg: &VideoConfig, window: &Window) -> Option<ScreenResolution> 
     .filter(|r| r.width > 0 && r.height > 0)
 }
 
-/// What [`publish_display_modes`] last pushed, and the watches on the inputs it reads.
-#[derive(Default)]
-struct PublishedModes {
-    pushed: Option<(Vec<ScreenMode>, Option<ScreenResolution>)>,
-    window_px: crate::ui_script::gate::Watch,
-    monitor: crate::ui_script::gate::Watch,
+/// What the video verbs read at the call: the primary window and monitor and the picked size
+/// (`0x54f430`, `0x54f4a0`, `0x54f690`). The reference builds its list once and never invalidates
+/// it; here a monitor's modes are read as they stand.
+#[derive(SystemParam)]
+pub(crate) struct DisplayLive<'w, 's> {
+    cfg: Option<Res<'w, VideoConfig>>,
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    monitors: Query<'w, 's, &'static bevy::window::Monitor, With<PrimaryMonitor>>,
 }
 
-/// The host half of `GetScreenResolutions`, `GetCurrentResolution` and `GetRefreshRates`,
-/// recomputed on change; the reference builds its list once and never invalidates it.
-fn publish_display_modes(
-    mut script: crate::ui_script::InTurn,
-    cfg: Res<VideoConfig>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    monitors: Query<(Entity, Ref<bevy::window::Monitor>), With<PrimaryMonitor>>,
-    mut last: Local<crate::ui_script::VmMemo<PublishedModes>>,
-) {
-    use crate::ui_script::gate;
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let Ok(window) = windows.single() else {
-        return;
-    };
-    let monitor = monitors.iter().next();
-    // Keyed by VM: a `ReloadUI` VM has been pushed nothing, so a plain `Local` would skip it.
-    let (memo, vm_reset) = last.get_reset(&script);
-    // The window's physical size, not its change mark, which moves every frame.
-    let px = window.resolution.physical_size();
-    let window_moved = memo
-        .window_px
-        .moved(u64::from(px.x) << 32 | u64::from(px.y));
-    let monitor_moved = memo
-        .monitor
-        .moved(monitor.as_ref().map_or(u64::MAX, |(e, _)| e.to_bits()));
-    let inputs = [
-        ("vm_reset", vm_reset),
-        ("config", cfg.is_changed()),
-        ("window", window_moved),
-        (
-            "monitor",
-            monitor_moved || monitor.as_ref().is_some_and(|(_, m)| m.is_changed()),
-        ),
-    ];
-    gate::trace("publish_display_modes", &inputs);
-    let gate = gate::Gate::new(inputs.iter().any(|&(_, open)| open));
-    if gate.skip() {
-        return;
-    }
-    let fresh = (
-        offered_modes(monitor.as_ref().map(|(_, m)| &**m)),
-        current_mode(&cfg, window),
-    );
-    if memo.pushed.as_ref() != Some(&fresh) {
-        gate.audit("publish_display_modes", "the modes");
-        script.set_screen_modes(fresh.0.clone(), fresh.1);
-        memo.pushed = Some(fresh);
+impl DisplayLive<'_, '_> {
+    /// The offered modes and the size in use ([`offered_modes`], [`current_mode`]); `None` with no
+    /// primary window.
+    pub(crate) fn screen_modes(&self) -> Option<(Vec<ScreenMode>, Option<ScreenResolution>)> {
+        let window = self.windows.single().ok()?;
+        let cfg = self.cfg.as_deref().copied().unwrap_or_default();
+        Some((
+            offered_modes(self.monitors.iter().next()),
+            current_mode(&cfg, window),
+        ))
     }
 }
 
@@ -826,8 +783,9 @@ pub(crate) fn video_caps() -> benilla_ui::script::VideoCaps {
     }
 }
 
-/// [`publish_display_modes`]' push and the device caps for a VM about to load, which the reference
-/// has before the UI initializes: `UpdateMenuBarTop` divides the current entry's sides at load
+/// The device caps for a VM about to load, and the display modes its verbs answer where no view is
+/// lent (a lent view reads them at the call, [`DisplayLive`]), which the reference has before the
+/// UI initializes: `UpdateMenuBarTop` divides the current entry's sides at load
 /// (`UIParent.lua:1171`), and the Resolution panel's `PLAYER_ENTERING_WORLD` arm disables Hardware
 /// Cursor for good on a nil cursor cap (`VideoOptionsPanels.lua:119`). The list is never empty, as
 /// the reference's format setup always leaves one: with no window to size the current entry,
@@ -890,8 +848,7 @@ fn check_window_pinned(
     } else {
         "logical"
     };
-    let capturing =
-        std::env::var_os("WOW_CAPTURE").is_some() || std::env::var_os("WOW_CAPTURE_UI").is_some();
+    let capturing = std::env::var_os("WOW_CAPTURE").is_some();
     if !capturing {
         warn!(
             "window: asked for {}x{} {unit}, got {}x{} — the window manager clamped it to the \
@@ -1306,22 +1263,20 @@ mod tests {
         );
     }
 
-    /// The list rebuilds only when an input moves: a monitor edit that marks nothing is not read
-    /// (the gate holds), and the same edit marked is.
+    /// The video verbs read the monitor and `gxResolution` at the call (`0x54f430`, `0x54f4a0`):
+    /// a mode the monitor gains is listed by the next call, with no frame between, and a
+    /// `SetScreenResolution` is the current entry for the line after it.
     #[test]
-    fn a_quiet_frame_rebuilds_no_display_mode_list() {
+    fn the_video_verbs_read_the_monitor_and_the_cvar_at_the_call() {
         let mode = |w, h| VideoMode {
             physical_size: UVec2::new(w, h),
             bit_depth: 32,
             refresh_rate_millihertz: 60_000,
         };
-        let mut app = App::new();
-        app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap())
-            .insert_resource(VideoConfig::default())
-            .add_systems(Update, publish_display_modes);
-        app.world_mut().spawn((Window::default(), PrimaryWindow));
-        let monitor = app
-            .world_mut()
+        let mut world = World::new();
+        world.insert_resource(VideoConfig::default());
+        world.spawn((Window::default(), PrimaryWindow));
+        let monitor = world
             .spawn((
                 bevy::window::Monitor {
                     name: None,
@@ -1335,28 +1290,38 @@ mod tests {
                 PrimaryMonitor,
             ))
             .id();
-        let offered = |app: &App| {
-            app.world()
-                .non_send_resource::<benilla_ui::script::UiScript>()
-                .eval::<i64>("return select('#', GetScreenResolutions())")
-                .unwrap()
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        script.register_cvars([("gxResolution", "")]);
+        let offered = |world: &mut World, script: &mut benilla_ui::script::UiScript| {
+            crate::ui_script::live::lend_world(world, script, |s| {
+                s.eval::<String>("return table.concat({GetScreenResolutions()}, ' ')")
+                    .unwrap()
+            })
         };
-        app.update();
-        let base = offered(&app);
-        let mut entity = app.world_mut().entity_mut(monitor);
-        let mut m = entity.get_mut::<bevy::window::Monitor>().unwrap();
-        m.bypass_change_detection()
-            .video_modes
-            .push(mode(2560, 1440));
-        app.update();
-        assert_eq!(offered(&app), base, "an unmarked edit is not read");
-        app.world_mut()
+        let base = offered(&mut world, &mut script);
+        assert!(base.contains("1920x1080"), "{base}");
+        world
             .entity_mut(monitor)
             .get_mut::<bevy::window::Monitor>()
             .unwrap()
-            .set_changed();
-        app.update();
-        assert_eq!(offered(&app), base + 1, "a marked edit is");
+            .bypass_change_detection()
+            .video_modes
+            .push(mode(2560, 1440));
+        let grown = offered(&mut world, &mut script);
+        assert!(grown.contains("2560x1440"), "read at the call: {grown}");
+        // The default window, 1280x720, is no monitor mode: listed as the size in use.
+        let (before, after, current) =
+            crate::ui_script::live::lend_world(&mut world, &mut script, |s| {
+                s.eval::<(i64, i64, String)>(
+                    "local n = select('#', GetScreenResolutions()) \
+                     SetScreenResolution(n) \
+                     return n, select('#', GetScreenResolutions()), \
+                       (select(GetCurrentResolution(), GetScreenResolutions()))",
+                )
+                .unwrap()
+            });
+        assert_eq!(current, "2560x1440", "the picked size at once");
+        assert_eq!(before, after, "a pick does not reshape the list: {grown}");
     }
 
     /// Synced is `Fifo`, not `AutoVsync` (`FifoRelaxed`, which tears on a late frame).

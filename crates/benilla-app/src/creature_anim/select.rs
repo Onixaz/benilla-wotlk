@@ -65,6 +65,14 @@ pub(crate) const KNOCKDOWN: u16 = 121;
 pub(crate) const LIFT_OFF: u16 = 192;
 /// See [`KNOCKDOWN`].
 pub(crate) const LAND: u16 = 200;
+/// ToFly (458), ToHover (459), ToGround (460): the tier-transition behavior range that sets
+/// `0x2000000` in `0x737ef0` and locks base plays in `0x7385c0` until `0x73bbd0` clears it.
+pub(crate) const TO_FLY: u16 = 458;
+/// See [`TO_FLY`].
+pub(crate) const TO_GROUND: u16 = 460;
+/// FlyToGround (463), whose `AnimationData` BehaviorID is [`TO_GROUND`] and whose length times a
+/// landing (`0x73c8e0`).
+pub(crate) const FLY_TO_GROUND: u16 = 463;
 
 /// The client's `MOVEMENTFLAGS` bits (cached at `unit+0x9e8`), tested as the binary tests them.
 pub(crate) mod move_flags {

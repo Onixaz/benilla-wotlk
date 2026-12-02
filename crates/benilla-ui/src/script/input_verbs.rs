@@ -173,13 +173,6 @@ fn inert(lua: &Lua, names: &[&str]) -> mlua::Result<()> {
 
 /// Register the binding functions: the three tables' and `TargetNearestFriend`, with 3.3.5a's
 /// vertical four in place of 1.12's `Jump` and `SitOrStand`.
-impl super::UiScript {
-    /// Drain the `SetTaxiBenchmarkMode` calls since the last.
-    pub fn take_taxi_benchmark_requests(&mut self) -> Vec<bool> {
-        drain_field!(self, taxi_benchmark_requests)
-    }
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -459,13 +452,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // SetTaxiBenchmarkMode([on]) (`0x517b50`): on by default; the player flag answers.
+    // SetTaxiBenchmarkMode([on]) (`0x517b50`): `CMSG_SET_TAXI_BENCHMARK_MODE` inside the call, on
+    // by default; the player flag answers, and its watcher fires the events.
     g.set(
         "SetTaxiBenchmarkMode",
-        lua.create_function(|lua, on: Option<Value>| {
-            crate::script::model_mut_of(lua)
-                .taxi_benchmark_requests
-                .push(bool_or_default(on.as_ref(), true));
+        lua.create_function(|_, on: Option<Value>| {
+            let on = bool_or_default(on.as_ref(), true);
+            super::live::write_live(|l| l.taxi_benchmark_send(on));
             Ok(())
         })?,
     )?;

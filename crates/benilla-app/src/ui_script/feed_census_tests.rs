@@ -9,32 +9,15 @@ use super::UiScript;
 const FEEDS: &[&str] = &[
     "benilla_app::ui_action::feed::feed_actions",
     "benilla_app::ui_focus::feed_focus",
-    "benilla_app::ui_layout::load_layout",
-    "benilla_app::ui_macro::load_icon_catalog",
-    "benilla_app::ui_macro::load_macros",
-    "benilla_app::ui_models::forget_dead_vm_tiles",
     // The `"pet"` token's per-field fan-out, the units' (#1289).
     "benilla_app::ui_pet::unit::feed_pet_unit",
     // The pet page's stat fan-out under `"pet"`, the units' (#1289).
     "benilla_app::ui_pet_doll::feed_pet_doll",
-    "benilla_app::ui_script::demo_unit_feed",
-    "benilla_app::ui_threat::feed_threat",
     "benilla_app::ui_tooltip::drive_mouseover_tooltip",
-    "benilla_app::ui_unit::feed_combo_points",
-    "benilla_app::ui_unit::feed_default_language",
-    "benilla_app::ui_unit::feed_farsight_focus",
-    "benilla_app::ui_unit::feed_known_languages",
-    "benilla_app::ui_unit::feed_name_records",
-    "benilla_app::ui_unit::feed_option_state",
     "benilla_app::ui_unit::feed_unit_reach",
     // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot (#1289).
     "benilla_app::ui_unit::feed_units",
-    "benilla_app::ui_unit::fire_combat_text",
-    "benilla_app::ui_unit::fire_unit_combat",
     "benilla_app::ui_unit::held::feed_chain_units",
-    "benilla_app::ui_unit::load_exhaustion_rows",
-    "benilla_app::ui_unit::taxi_benchmark",
-    "benilla_app::video::publish_display_modes",
 ];
 
 /// Systems in [`super::UiFeed`] that hold the VM and stay, each with why: state 12340 does not
