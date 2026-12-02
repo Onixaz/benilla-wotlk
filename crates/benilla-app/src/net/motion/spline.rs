@@ -1096,7 +1096,17 @@ fn clamp_unit(
         (y, g.ground.is_some())
     } else {
         let origin = Vec3::new(t.translation.x, seat_y + IDLE_UP_BAND, t.translation.z);
-        let reach = IDLE_UP_BAND + GROUND_CLAMP_DOWN;
+        // A hoverer probes down `2 * hover_height` (`0x75f520`); keep the prior hover's reach
+        // when hover clears so unsetting hover from a tall rest still reaches the floor.
+        let hover_reach = if hover {
+            height.max(0.0) * 2.0
+        } else {
+            clamped
+                .as_deref()
+                .filter(|c| c.modes.hovering())
+                .map_or(0.0, |c| c.hover_height.max(0.0) * 2.0)
+        };
+        let reach = IDLE_UP_BAND + GROUND_CLAMP_DOWN.max(hover_reach);
         // One-sided, as the player mover grounds: a face wound away is no floor.
         let hit = world.ray_body(origin, Dir3::NEG_Y, reach);
         let floor = hit.as_ref().map(|h| origin.y - h.distance);
@@ -1158,9 +1168,14 @@ fn clamp_unit(
     None
 }
 
-/// A unit's `UNIT_FIELD_HOVERHEIGHT`, 0.0 with no store, as an unset field reads.
+/// A unit's `UNIT_FIELD_HOVERHEIGHT`, 0.0 with no store or a non-finite field.
 fn hover_height(store: Option<&ObjectStore>) -> f32 {
-    store.map_or(0.0, |s| s.0.unit_hover_height())
+    let h = store.map_or(0.0, |s| s.0.unit_hover_height());
+    if h.is_finite() {
+        h
+    } else {
+        0.0
+    }
 }
 
 /// The one display the `clmp` trace follows (`WOW_CLAMP_TRACE=<display id>`); `None` writes
@@ -1592,6 +1607,44 @@ mod under_floor {
             TERRAIN_Y + height,
             "it climbs off a seat on the floor"
         );
+    }
+
+    /// A hoverer taller than `GROUND_CLAMP_DOWN` (4 yd) probes down `2 * hover_height` (`0x75f520`),
+    /// so it keeps finding the floor on a height update and still drops to the floor when `HOVER`
+    /// is cleared.
+    #[test]
+    fn a_tall_hoverer_keeps_reaching_the_floor_and_drops_when_unset() {
+        let (mut app, npc) = half_arrived_world();
+        let set_height = |app: &mut App, h: f32| {
+            app.world_mut()
+                .entity_mut(npc)
+                .insert(crate::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&[(
+                        benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                        h.to_bits(),
+                    )]),
+                ));
+        };
+        app.world_mut()
+            .entity_mut(npc)
+            .insert(crate::net::UnitMoveModes(
+                crate::creature_anim::move_flags::HOVER,
+            ));
+        set_height(&mut app, 6.0);
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y + 6.0);
+
+        // From 6 yd above the floor (> 4 yd `GROUND_CLAMP_DOWN`), a new height still finds it.
+        set_height(&mut app, 7.0);
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y + 7.0);
+
+        // Clearing HOVER from 7 yd up still reaches the floor and grounds the unit.
+        app.world_mut()
+            .entity_mut(npc)
+            .insert(crate::net::UnitMoveModes(0));
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y);
     }
 
     /// A re-sent identical pose (same seat) is re-grounded, not held at the wire Z.

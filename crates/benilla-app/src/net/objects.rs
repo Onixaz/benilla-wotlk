@@ -517,7 +517,7 @@ fn apply_mover(
 ) {
     commands
         .entity(e)
-        .remove::<RemoteMotion>()
+        .remove::<(RemoteMotion, super::motion::FlightRest)>()
         .insert(UnitSpeeds(speeds));
     seed_unit_word(e, mover, init_tier, commands);
     match unit_rider(kind, transport) {
@@ -1779,6 +1779,11 @@ fn spline_move_mode(
         *live = word;
     } else {
         commands.entity(e).insert(word);
+    }
+
+    // Clearing HOVER starts falling (`0x6e9920`), ending a flown path's rest.
+    if mode == SplineMode::Hover && !apply {
+        commands.entity(e).remove::<super::motion::FlightRest>();
     }
 
     // Gravity off stops a fall where it is (`0x6eba60`).
@@ -3835,6 +3840,16 @@ mod tests {
                 m.0,
                 move_flags::WATER_WALKING,
                 "UNSET_HOVER takes back hover and nothing else"
+            );
+
+            // Clearing HOVER also ends a flown path's rest (`0x6e9920`).
+            w.entity_mut(e).insert(crate::net::motion::FlightRest);
+            grant(&mut w, SplineMode::Hover, false);
+            assert!(
+                w.entity(e)
+                    .get::<crate::net::motion::FlightRest>()
+                    .is_none(),
+                "UNSET_HOVER clears FlightRest"
             );
         }
 
