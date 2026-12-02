@@ -502,6 +502,7 @@ fn on_spell_superceded(
                 companion_add(&mut l, me, new_spell_id);
             }
             None => {
+                // The rest of the pair before our object (removal, book update, flash) is #1646.
                 // The pair's registrar runs before the stream check (`0x6e7e53`), so its language case signals too (`0x5420ec`).
                 crate::ui_unit::player::language_learned(
                     &mut *l.ui,
