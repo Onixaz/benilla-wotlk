@@ -1835,6 +1835,38 @@ pub(crate) mod schedule_tests {
         );
     }
 
+    /// 12340 stores the frame time in the world update its render reaches (`0x7831bc`), after the
+    /// layer update's `OnUpdate` (`0x495823`): the store follows the tick.
+    #[test]
+    fn the_frame_time_store_follows_the_tick() {
+        let mut app = headless_client();
+        let c = census(&mut app, Update, SyncPoints::Declared);
+        if !type_names_available(&c) {
+            eprintln!(
+                "skipped: this build carries no type names (bevy/debug rides with the dev feature)"
+            );
+            return;
+        }
+        let key = |name: &str| {
+            c.systems
+                .iter()
+                .find(|(_, s)| s.name.ends_with(name))
+                .map(|(k, _)| *k)
+                .unwrap_or_else(|| panic!("{name} is not scheduled"))
+        };
+        let (tick, store) = (key("::tick_script"), key("::record_frame_time"));
+        let mut seen = HashSet::new();
+        let mut stack = vec![tick];
+        while let Some(n) = stack.pop() {
+            for (a, b) in &c.dependencies {
+                if *a == n && seen.insert(*b) {
+                    stack.push(*b);
+                }
+            }
+        }
+        assert!(seen.contains(&store), "the store must run after the tick");
+    }
+
     /// Every raise step and every exclusive system of ours (a Lua runner) sits in a UI phase or
     /// between two, ordered against every system of the other phases and every other runner:
     /// what one fires or runs never interleaves with a UI system in an undeclared order. Each
