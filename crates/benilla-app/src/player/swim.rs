@@ -63,6 +63,7 @@ pub(super) fn swim_exit_depth(h: f32) -> f32 {
 
 /// The depth (yd) of the top cap a rising swimmer's feet stop at, the floating resolver's top
 /// plane. It equals the enter depth, so a capped swimmer never drops out of the latch.
+/// The swim's sweep against the water takes a volume `0.75·h` tall (`0x75fc4a`).
 fn rest_cap(h: f32) -> f32 {
     swim_enter_depth(h)
 }
@@ -216,6 +217,7 @@ fn settle_to_rest(feet_y: f32, surface_y: f32, h: f32) -> f32 {
 /// real water is `Some(own feet Y)`, a hold for the frame. Both arms of the constraint, the rise
 /// cap and the settle, must read this one source.
 pub(super) fn rest_line(player: &Player, surface_y: Option<f32>) -> Option<f32> {
+    // The swim tests the water only with gravity on (`0x760d0a`).
     (!player.modes.levitating).then(|| surface_y.unwrap_or(player.pos.y))
 }
 
@@ -224,6 +226,7 @@ pub(super) fn rest_line(player: &Player, surface_y: Option<f32>) -> Option<f32> 
 /// stroke left above it settled back ([`settle_to_rest`]). `surface_y` is the waterline where the
 /// frame starts, which caps its climb; `surface_at` resamples it where the stroke lands, since on a
 /// steep river a frame's descent can be the whole hysteresis band.
+/// The reference's swim move (`0x760b40`): solids slide it, the water bounds it from above.
 pub(super) fn swim_step(
     player: &mut Player,
     time: &Time,

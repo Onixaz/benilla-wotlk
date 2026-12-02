@@ -32,7 +32,7 @@ use bevy::prelude::*;
 use core::time::Duration;
 
 /// The facing gate (−1e-5): a face blocks only when `n·dir` is at most this, `n` its authored
-/// normal and `dir` the unit motion.
+/// normal and `dir` the unit motion. The swept clip's test (`0x75c614`, in `0x75c5a0`).
 const FACING_EPS: f32 = f32::from_bits(0xb727_c5ac);
 
 /// avian's `pull_back` floor for a near-zero `n·dir` (its `move_and_slide.rs`).
@@ -41,7 +41,7 @@ const DOT_EPSILON: f32 = 0.005;
 /// The backface band (1/36 yd): the reference's clip drops a face whose every vertex lies more than
 /// this behind the mover's leading plane along the motion, and keeps one with any vertex nearer as
 /// a hit at `t = 0`. Measured on the vertices: a penetration depth would drop a sloped floor just
-/// above the feet, and the body would fall through the world.
+/// above the feet, and the body would fall through the world. The polygon clip's band (`0x75c3a3`).
 const BACKFACE_BAND: f32 = 1.0 / 36.0;
 
 /// One-sided [`MoveAndSlide::cast_move`]: sweeps the axis-aligned `shape` along `movement` to

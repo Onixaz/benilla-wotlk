@@ -15,8 +15,8 @@ impl Player {
     /// `launch_y` is the pre-step feet Y, the true takeoff height.
     ///
     /// A new arc (a first airborne frame, or any `jumped`, which the mover raises only when
-    /// grounded) snapshots the fall clock, the launch speed (the fall start's `+0xa0`: the jump
-    /// speed, or exactly 0 for a step-off's zero-speed fall start) and the launch height (`+0x7c`),
+    /// grounded) snapshots the fall clock, the launch speed (the fall start's `+0xb8`: the jump
+    /// speed, or exactly 0 for a step-off's zero-speed fall start) and the launch height (`+0x84`),
     /// and clears the far latch. The height is `launch_y`, not the post-step `pos.y` a tick higher,
     /// which would read a flat jump's descent as a far fall.
     ///
@@ -34,7 +34,7 @@ impl Player {
         if new_arc {
             self.airborne_since = Some(now);
             // `launch_vz`, not `vel_y`, which the mover has already moved one `g·dt` down. The
-            // reference writes `+0xa0` once, in the fall start, and the jump tail sends it all arc.
+            // reference writes `+0xb8` once, in the fall start, and the jump tail sends it all arc.
             self.jump_zspeed = if jumped { self.launch_vz } else { 0.0 };
             self.fall_start_y = launch_y;
             self.fall_far = false;
