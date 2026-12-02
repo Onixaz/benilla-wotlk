@@ -360,7 +360,7 @@ pub(crate) fn runs_death_anim(seated: bool, flags2: u32) -> bool {
 
 /// Our own descriptor's death fields, as their mirror handlers take them once the whole update has
 /// applied (`0x4d5550`), in field order: health (`0x73f330`), the dynamic dead bit (`0x740570`)
-/// and the ghost bit (`0x6df710`). `edges` are `(index, old, new)`.
+/// and the player flags' ghost (`0x6df710`) and resting (`0x6e1100`) arms. `edges` are `(index, old, new)`.
 pub(crate) fn own_fields_changed(
     guid: u64,
     edges: &[(u16, u32, u32)],
@@ -388,8 +388,13 @@ pub(crate) fn own_fields_changed(
                     on_death(guid, fields, true, cx);
                 }
             }
-            FIELD_PLAYER_FLAGS if (old ^ new) & PLAYER_FLAGS_GHOST != 0 => {
-                update_ghost_status(fields.player_is_ghost(), cx);
+            // The player-flags watcher (`0x6e0fd0`): the ghost bit's arm (`0x6e10fb`), then the
+            // resting bit's tutorials (`0x6e1100`).
+            FIELD_PLAYER_FLAGS => {
+                if (old ^ new) & PLAYER_FLAGS_GHOST != 0 {
+                    update_ghost_status(fields.player_is_ghost(), cx);
+                }
+                crate::tutorial::player_flags_watch(old, new, cx.ui);
             }
             _ => {}
         }
@@ -428,10 +433,13 @@ pub(crate) fn refresh_active_player(health: u32, ui: &mut UiEvents) {
     }
 }
 
-/// The ghost bit's watcher (`0x6df710`): leaving it drops the release point and fires
-/// `PLAYER_UNGHOST` (`0x6df75c`); either way the corpse location updates.
+/// The ghost bit's watcher (`0x6df710`): entering it triggers the Death tutorial (`0x6df72a`);
+/// leaving it drops the release point and fires `PLAYER_UNGHOST` (`0x6df75c`); either way the
+/// corpse location updates.
 fn update_ghost_status(ghost: bool, cx: &mut DeathCx) {
-    if !ghost {
+    if ghost {
+        crate::tutorial::queue_trigger(cx.ui, crate::tutorial::id::DEATH);
+    } else {
         cx.death_net.release = None;
         cx.ui.fire("PLAYER_UNGHOST", Vec::new());
     }
@@ -455,7 +463,8 @@ pub(crate) fn update_corpse_location(ghost: bool, cx: &mut DeathCx) {
 }
 
 /// The world-enter cascade's death part, after `PLAYER_ENTERING_WORLD` (`0x528010`): the corpse
-/// location, the release point and, dead, the automatic release request (`0x6d2950` with 1);
+/// location, the release point, the entry's tutorials and, dead, the automatic release request
+/// (`0x6d2950` with 1);
 /// then our own create's init refreshes the dead or alive signal (`0x6e818b`).
 pub(crate) fn enter_world_cascade(
     mut init: ResMut<ActivePlayerInit>,
@@ -483,6 +492,8 @@ pub(crate) fn enter_world_cascade(
     };
     update_corpse_location(store.0.player_is_ghost(), &mut cx);
     cx.death_net.release = None;
+    // The entry's four tutorials (`0x52837d`-`0x528393`), ahead of the battleground event and the release request.
+    crate::tutorial::queue_world_enter(cx.ui);
     // The UI's map a battleground or an arena (`InstanceType` 3 or 4): `PLAYER_ENTERING_BATTLEGROUND` (`0x5283cf`-`0x528408`), queued behind the corpse step's events (`0x528362`).
     if instance
         .current_map_record()
@@ -1184,8 +1195,8 @@ mod tests {
 
     /// Health crossing zero is the death (`0x73f330` -> `0x729220`): the timer first, then
     /// `PLAYER_DEAD` with the cursor clear (`0x520fa2`); the release's health 1 is the life
-    /// (`0x73d5bc`); the ghost bit set asks where the corpse is and cleared fires
-    /// `PLAYER_UNGHOST` (`0x6df710`).
+    /// (`0x73d5bc`); the ghost bit set triggers the Death tutorial and asks where the corpse is,
+    /// and cleared fires `PLAYER_UNGHOST` (`0x6df710`).
     #[test]
     fn our_death_fields_fire_from_their_watchers_in_field_order() {
         let mut rig = Rig::new();
@@ -1216,8 +1227,8 @@ mod tests {
                 &ghost,
                 &[(FIELD_UNIT_HEALTH, 0, 1), (FIELD_PLAYER_FLAGS, 0, 0x10)]
             ),
-            ["PLAYER_ALIVE", "<world>"],
-            "the corpse ask is a step behind the events (`0x524ae1`)"
+            ["PLAYER_ALIVE", "<world>", "<world>"],
+            "the ghost bit's Death tutorial in its watcher's turn (`0x6df72a`), then the corpse ask a step behind the events (`0x524ae1`)"
         );
         assert!(rig.sent().is_empty(), "nothing goes out ahead of its step");
         assert!(
@@ -1302,18 +1313,20 @@ mod tests {
             (FIELD_UNIT_HEALTH, 1),
             (FIELD_PLAYER_FLAGS, 0x10),
         ];
+        // The Death tutorial first (`0x6df72a`), then the corpse update (`0x6df764`).
         assert_eq!(
             rig.changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)]),
-            ["CORPSE_OUT_OF_RANGE", "<world>"],
-            "the event, then the ask's step (`0x524a72`, `0x524ae1`)"
+            ["<world>", "CORPSE_OUT_OF_RANGE", "<world>"],
+            "the tutorial, the event, then the ask's step (`0x6df72a`, `0x524a72`, `0x524ae1`)"
         );
         assert!(!rig.death_net.in_range);
         assert!(rig.sent().is_empty(), "the ask waits for its step");
         rig.arena = true;
         rig.death_net.in_range = true;
-        assert!(rig
-            .changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)])
-            .is_empty());
+        assert_eq!(
+            rig.changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)]),
+            ["<world>"]
+        );
         assert!(!rig.death_net.in_range, "the latch drops silently");
         assert!(rig.sent().is_empty(), "no ask inside an arena");
     }

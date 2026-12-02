@@ -432,3 +432,13 @@ means and records the difference here.
   (`0x80ad1f`-`0x80ad27`), and a new press re-arms it (`0x80d7f1`).
 - **benilla:** clears the word at the stop all the same, firing no `UNIT_SPELLCAST_FAILED_QUIET`
   and no selection update; the repeat stop still runs (`0x806375`).
+
+### Screenshots: the outcome and a second capture in one second
+
+- **12340:** The capture (`0x4a8570`) answers success when it read the frame's pixels
+  (`0x4a86cd`-`0x4a86d3`, `0x4a8713`-`0x4a8719`), whatever the file write did, so the callback
+  fires `SCREENSHOT_SUCCEEDED` for a write that failed (`0x512e34`). The file is named by the
+  second (`0x4a85d7` -> `0x86d490`), so two captures in one second write the same file and the
+  first is lost.
+- **benilla:** fires `SCREENSHOT_FAILED` when the write fails, and names a second capture in the
+  same second `_2`, a third `_3`.

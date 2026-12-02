@@ -3526,15 +3526,19 @@ fn the_group_and_language_refusals_return_before_the_afk_clear() {
         .expect("lua");
     let (mut world, rx) = send_world(script);
     world.init_resource::<crate::sound::MessageSounds>();
-    world.init_resource::<bevy::prelude::Messages<crate::tutorial::TutorialEvent>>();
+    world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
     world.insert_resource(crate::net::SelfGuid(Some(0x7)));
     world.insert_resource(super::away::AfkMirror(2));
     // We comprehend Darnassian alone, so Orcish is refused.
     comprehend(&mut world, 2);
     let sent = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<(ChatKind, String)> {
         rx.try_iter()
-            .map(|c| match c {
-                ClientCommand::Chat { kind, text, .. } => (kind, String::from_utf8(text).unwrap()),
+            .filter_map(|c| match c {
+                ClientCommand::Chat { kind, text, .. } => {
+                    Some((kind, String::from_utf8(text).unwrap()))
+                }
+                // The chatting tutorial's flag (`0x50d695`), read off the banks.
+                ClientCommand::TutorialFlag { .. } => None,
                 other => panic!("unexpected command {other:?}"),
             })
             .collect()
@@ -3571,12 +3575,10 @@ fn the_group_and_language_refusals_return_before_the_afk_clear() {
     assert_eq!(sent(&rx), vec![], "no refused line reaches the wire");
     system_seen(&world);
     assert!(world.resource::<super::away::AfkMirror>().is_afk());
-    assert_eq!(
-        world
-            .resource_mut::<bevy::prelude::Messages<crate::tutorial::TutorialEvent>>()
-            .drain()
-            .count(),
-        0,
+    assert!(
+        !world
+            .resource::<crate::tutorial::Tutorials>()
+            .is_flagged(crate::tutorial::id::CHATTING),
         "no tutorial"
     );
 
@@ -3643,7 +3645,7 @@ fn a_send_during_the_load_reads_the_calling_vms_strings() {
         .expect("lua");
     let (mut world, rx) = send_world(script);
     world.init_resource::<crate::sound::MessageSounds>();
-    world.init_resource::<bevy::prelude::Messages<crate::tutorial::TutorialEvent>>();
+    world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
     // The load: the chat add queues (`0x528cc9`) and the VM is out of the `World`.
     world.resource_mut::<super::ChatLog>().leave_world();
     let mut vm = world
@@ -3703,22 +3705,28 @@ fn the_send_runs_its_steps_in_order() {
         .expect("lua");
     let (mut world, rx) = send_world(script);
     world.init_resource::<crate::sound::MessageSounds>();
-    world.init_resource::<bevy::prelude::Messages<crate::tutorial::TutorialEvent>>();
+    world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
     world.insert_resource(crate::net::SelfGuid(Some(0x7)));
     lead_a_raid(&mut world, 0x7);
     let sent = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<(ChatKind, String)> {
         rx.try_iter()
-            .map(|c| match c {
-                ClientCommand::Chat { kind, text, .. } => (kind, String::from_utf8(text).unwrap()),
+            .filter_map(|c| match c {
+                ClientCommand::Chat { kind, text, .. } => {
+                    Some((kind, String::from_utf8(text).unwrap()))
+                }
+                // The chatting tutorial's flag (`0x50d695`), read off the banks.
+                ClientCommand::TutorialFlag { .. } => None,
                 other => panic!("unexpected command {other:?}"),
             })
             .collect()
     };
-    let tutorials = |world: &mut bevy::prelude::World| -> usize {
-        world
-            .resource_mut::<bevy::prelude::Messages<crate::tutorial::TutorialEvent>>()
-            .drain()
-            .count()
+    // The chatting tutorial flagged since the last look (`0x50d695`), the banks cleared again.
+    let tutorials = |world: &mut bevy::prelude::World| -> bool {
+        let flagged = world
+            .resource::<crate::tutorial::Tutorials>()
+            .is_flagged(crate::tutorial::id::CHATTING);
+        world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
+        flagged
     };
 
     // The type is looked up before the language, and the leader lanes are no tokens.
@@ -3769,7 +3777,7 @@ fn the_send_runs_its_steps_in_order() {
             (ChatKind::Say, "s".into()),
         ]
     );
-    assert_eq!(tutorials(&mut world), 4, "SAY flags it too");
+    assert!(tutorials(&mut world), "every send flags it, SAY too");
 
     // Dead: the AFK clear runs first, then SAY, YELL and EMOTE show the refusal and send nothing,
     // while the exempt lanes still speak.
@@ -3787,6 +3795,16 @@ fn the_send_runs_its_steps_in_order() {
         SendChatMessage("s", "SAY")
         SendChatMessage("y", "YELL")
         SendChatMessage("e", "EMOTE")
+        "#,
+    )
+    .expect("lua");
+    assert!(
+        !tutorials(&mut world),
+        "a refused line never reaches the tutorial"
+    );
+    run_lent(
+        &mut world,
+        r#"
         SendChatMessage("g", "GUILD")
         SendChatMessage("w", "WHISPER", nil, "Bob")
         "#,
@@ -3810,11 +3828,7 @@ fn the_send_runs_its_steps_in_order() {
         .eval("local s = ErrorSeen ErrorSeen = {} return s")
         .unwrap();
     assert_eq!(errors, vec!["You can't chat when you're dead!"; 3]);
-    assert_eq!(
-        tutorials(&mut world),
-        2,
-        "a refused line never reaches the tutorial"
-    );
+    assert!(tutorials(&mut world), "the exempt lanes speak and flag it");
 }
 
 /// `SendChatMessage`'s empty-line gate inside the call: an empty line, or one whose first byte is

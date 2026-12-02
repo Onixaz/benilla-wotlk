@@ -181,12 +181,8 @@ pub(crate) fn idle_handler(world: &mut World) {
         if let Some(line) = line {
             add_system(world, line);
         }
-        // The logout request with the game menu's arguments (`0x52b2b7`); `crate::ui_logout` owns
-        // the rest.
-        if let Some(mut script) = world.get_non_send_resource_mut::<benilla_ui::script::UiScript>()
-        {
-            script.queue_session_request(benilla_ui::script::SessionRequest::Logout);
-        }
+        // The logout request with the game menu's arguments, in its turn (`0x52b2b7`).
+        crate::ui_logout::character_logout(world, false, false);
     }
     if action.sit {
         // Through the one setter, like the reference (`0x52b31b`): `player::posture` refuses a
@@ -505,7 +501,8 @@ mod tests {
             .init_resource::<LastInput>()
             .init_resource::<crate::player::FollowState>()
             .init_resource::<crate::player::Approach>()
-            .init_resource::<crate::ui_logout::LogoutState>()
+            .insert_resource(crate::ui_logout::LogoutState::in_game())
+            .init_resource::<crate::ui_script::live::UiEvents>()
             .add_message::<crate::player::StandStateRequest>();
         // The chat add the handler's lines go through, in the world.
         let rx = crate::ui_chat::feed::insert_add_resources(app.world_mut());
@@ -579,7 +576,8 @@ mod tests {
         assert!(rx.try_iter().next().is_none());
     }
 
-    /// The logout request is the game menu's Logout: a session request and nothing else.
+    /// The logout request is the game menu's Logout (`0x52b2b7` -> `0x6b1930`), sent in the
+    /// handler's turn, and nothing else.
     #[test]
     fn thirty_minutes_idle_camps_instead_of_marking_afk() {
         let (mut app, rx) = world(1_800_000, &[]);
@@ -600,12 +598,10 @@ mod tests {
             !app.world().resource::<AfkMirror>().is_afk(),
             "the camp leg pointedly does NOT mark AFK"
         );
-        assert!(rx.try_iter().next().is_none(), "and sends no chat packet");
+        let sent = rx.try_iter().collect::<Vec<_>>();
         assert!(
-            app.world_mut()
-                .non_send_resource_mut::<benilla_ui::script::UiScript>()
-                .take_session_requests()
-                == vec![benilla_ui::script::SessionRequest::Logout],
+            matches!(sent.as_slice(), [ClientCommand::Logout]),
+            "CMSG_LOGOUT_REQUEST and no chat packet: {sent:?}"
         );
         assert!(app
             .world_mut()
@@ -615,66 +611,46 @@ mod tests {
             .is_none());
     }
 
-    /// The whole leg, line and request, is skipped while the logout it asked for is pending, and
-    /// arms again once a cancel clears the byte. The pending byte is the real drain's, run after
-    /// the handler as the app orders it and before it as well, so the gate holds whichever frame
-    /// the byte is set in.
+    /// The whole leg, line and request, is skipped while the logout it asked for is pending
+    /// (`0x52b273`), and arms again once a cancel clears the byte. The request sets the byte in
+    /// the handler's own turn (`0x6b1988`), so the next frame's gate sees it.
     #[test]
     fn thirty_minutes_idle_prints_and_asks_once_per_logout() {
-        use benilla_ui::script::{SessionRequest, UiScript};
+        let (mut app, rx) = world(1_800_000, &[]);
+        let requests = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
+            rx.try_iter()
+                .filter(|c| matches!(c, ClientCommand::Logout))
+                .count()
+        };
 
-        for idle_first in [true, false] {
-            let (mut app, rx) = world(1_800_000, &[]);
-            app.init_resource::<crate::ui_script::ReloadUiPending>()
-                .init_resource::<crate::cinematic::Cinematic>()
-                .add_message::<AppExit>()
-                .insert_resource(crate::net::SelfGuid(Some(0x4000_0000_0000_0009)));
-            // One schedule for every frame, so any state a system keeps between frames persists.
-            let mut schedule = Schedule::default();
-            if idle_first {
-                schedule.add_systems((idle_handler, crate::ui_logout::drain_logout).chain());
-            } else {
-                schedule.add_systems((crate::ui_logout::drain_logout, idle_handler).chain());
-            }
-            let mut frame = |app: &mut App| schedule.run(app.world_mut());
-            let requests = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
-                rx.try_iter()
-                    .filter(|c| matches!(c, ClientCommand::Logout))
-                    .count()
-            };
-
-            for _ in 0..60 {
-                frame(&mut app);
-            }
-            assert_eq!(
-                lines(&app).len(),
-                1,
-                "one IDLE_MESSAGE for sixty frames while the request is pending (idle first: \
-                 {idle_first})"
-            );
-            assert_eq!(requests(&rx), 1, "and one CMSG_LOGOUT_REQUEST");
-
-            // The CAMP dialog's cancel: `CancelLogout` clears the byte, and idle continues.
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .queue_session_request(SessionRequest::CancelLogout);
-            app.world_mut()
-                .run_system_once(crate::ui_logout::drain_logout)
-                .unwrap();
-            assert!(!app
-                .world()
-                .resource::<crate::ui_logout::LogoutState>()
-                .pending());
-            for _ in 0..60 {
-                frame(&mut app);
-            }
-            assert_eq!(
-                lines(&app).len(),
-                2,
-                "the leg arms again after the cancel, and again only once"
-            );
-            assert_eq!(requests(&rx), 1, "one more request");
+        for _ in 0..60 {
+            app.world_mut().run_system_once(idle_handler).unwrap();
         }
+        assert_eq!(
+            lines(&app).len(),
+            1,
+            "one IDLE_MESSAGE for sixty frames while the request is pending"
+        );
+        assert_eq!(requests(&rx), 1, "and one CMSG_LOGOUT_REQUEST");
+
+        // The CAMP dialog's cancel: `CancelLogout` clears the byte, and idle continues.
+        crate::ui_logout::run_request(
+            app.world_mut(),
+            benilla_ui::script::SessionRequest::CancelLogout,
+        );
+        assert!(!app
+            .world()
+            .resource::<crate::ui_logout::LogoutState>()
+            .pending());
+        for _ in 0..60 {
+            app.world_mut().run_system_once(idle_handler).unwrap();
+        }
+        assert_eq!(
+            lines(&app).len(),
+            2,
+            "the leg arms again after the cancel, and again only once"
+        );
+        assert_eq!(requests(&rx), 1, "one more request");
     }
 
     /// Through the real system, so the descriptor decode is under test too.

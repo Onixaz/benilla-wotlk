@@ -8,7 +8,7 @@ use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 use super::{
     auction, backdrop, calendar, camera_view, char_stats, chat_window, colorselect, container,
     cursor, death, duel, guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp,
-    quest, quest_log, session, simplehtml, skills, slider, social, stable, trade, unit_menu,
+    quest, quest_log, simplehtml, skills, slider, social, stable, trade, unit_menu,
     weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest, UnitState,
     UnitTokenParse,
 };
@@ -417,8 +417,6 @@ pub(crate) struct Model {
     pub(crate) chat_records: super::chat_record::ChatRecords,
     /// `ConsoleExec` lines that were not CVar writes.
     pub(crate) console_lines: Vec<String>,
-    /// `ConsoleAddMessage` lines for the console.
-    pub(crate) console_prints: Vec<String>,
     /// `LoggingChat` and `LoggingCombat`'s flags (`0xb759d0`).
     pub(crate) logging_chat: bool,
     pub(crate) logging_combat: bool,
@@ -429,8 +427,6 @@ pub(crate) struct Model {
     /// `SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView` and `FlipCameraYaw` calls;
     /// `cameraView` is visible to Lua while the 24 view-data CVars are hidden (`0x40`).
     pub(crate) camera_view_requests: Vec<camera_view::CameraViewRequest>,
-    /// `Logout`, `Quit`, `CancelLogout`, `ForceQuit` calls; Lua sees the countdown only as events.
-    pub(crate) session_requests: Vec<session::SessionRequest>,
     /// The glue core's slots and request queue; empty in an in-game VM.
     pub(crate) glue: super::glue_core::GlueCore,
     /// The frame each held key's press went to (`m_keydownCapture`, `0x4943c0`), which its release
@@ -581,16 +577,6 @@ pub(crate) struct Model {
     pub(crate) battlefield_score_requests: u32,
     /// The battlefield queue mirror: types, list, selection, slots and the sends.
     pub(crate) battlefield: super::battlefield_queue::BattlefieldInfo,
-    /// Acknowledged tutorials, `None` before `SMSG_TUTORIAL_FLAGS`; all `TutorialsEnabled()` reads.
-    pub(crate) tutorial_bank: Option<Vec<u8>>,
-    /// The completed tutorials, in completion order, `id + 1` each.
-    pub(crate) tutorials_completed: Vec<u32>,
-    /// `FlagTutorial(n)` calls, 0-based and in range.
-    pub(crate) tutorial_flag_requests: Vec<u32>,
-    /// `TriggerTutorial(n)` calls, 0-based and in range.
-    pub(crate) tutorial_triggers: Vec<u32>,
-    pub(crate) tutorial_clears: u32,
-    pub(crate) tutorial_resets: u32,
 
     /// The stand-in stance bar, in bar order, and form byte, for a VM with no live view.
     #[cfg(any(test, feature = "fixtures"))]
@@ -748,18 +734,10 @@ pub(crate) struct Model {
     /// The open group-loot rolls, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) loot_rolls: super::loot_roll::LootRollsState,
-    /// `AcceptLevelGrant` (true) and `DeclineLevelGrant` (false) calls.
-    pub(crate) level_grant_answers: Vec<bool>,
-    /// The grant, summon and PvP AFK verbs' sends and refusals, in call order.
-    pub(crate) unit_requests: Vec<super::level_grant::UnitRequest>,
     /// The answered player name records, by guid.
     pub(crate) name_records: std::collections::HashMap<u64, super::name_records::NameRecord>,
     /// Guids `GetPlayerInfoByGUID` asked the name cache for.
     pub(crate) name_asks: Vec<u64>,
-    /// The server's UI clock less the local clock, seconds; 0 until it is read.
-    pub(crate) ui_time_offset: i32,
-    /// The message of the day, `KBSystem_GetMOTD`.
-    pub(crate) kb_motd: String,
 
     #[cfg(any(test, feature = "fixtures"))]
     /// A fixture's inbox, rows 1-based, read where no view is lent.
@@ -924,9 +902,6 @@ pub(crate) struct Model {
     /// `GetMoney()` in copper, from `PLAYER_FIELD_COINAGE`.
     pub(crate) money: u64,
 
-    /// `GetNetStats`'s third return, the average round trip in ms; 0 before any sample.
-    pub(crate) net_latency_ms: u32,
-
     /// `UnitXP("player")` and `UnitXPMax("player")`, from the private `PLAYER_XP` fields.
     pub(crate) player_xp: u32,
     pub(crate) player_next_level_xp: u32,
@@ -1015,10 +990,6 @@ pub(crate) struct Model {
     pub(crate) addon_sends: Vec<super::addon_message::AddonSend>,
     /// `OpeningCinematic()` calls, one empty `CMSG_OPENING_CINEMATIC` each.
     pub(crate) opening_cinematic_asks: u32,
-    /// `GameMovieFinished()` calls, each a `StopMovie` (`0x51d590`).
-    pub(crate) game_movie_finished_calls: u32,
-    /// `Screenshot()` calls, one capture each.
-    pub(crate) screenshot_asks: u32,
     /// `GetRealmName()`: `""` until pushed, never nil, since addons index tables with it at load.
     pub(crate) realm_name: String,
     /// The local player record, seeded at world entry before addons load, then kept by `"player"`
@@ -1028,20 +999,9 @@ pub(crate) struct Model {
     /// A test's or a capture fixture's bind point name, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) bind_location: String,
-    /// `GMTicketCategory.dbc` `(id, name)` rows in file order; the ids are wire values.
-    pub(crate) gm_ticket_categories: Vec<(u32, String)>,
-    /// GM ticket calls in call order, so a delete then a get reach the wire in that order.
-    pub(crate) gm_ticket_intents: Vec<super::gm_ticket::GmTicketIntent>,
-    /// `Stuck()` calls, each a cast of spell 7355, the Help window's Auto-Unstuck.
-    pub(crate) stuck_casts: u32,
-    /// The GM survey's tables and the answers given since the last submit.
-    pub(crate) gm_survey: super::gm_ticket::SurveyState,
     /// `ConfirmSummon()` (true) and `CancelSummon()` (false) calls in order, one
     /// `CMSG_SUMMON_RESPONSE` each; the app holds the summoner.
     pub(crate) summon_answers: Vec<bool>,
-    /// `GetFramerate()`, pushed each tick.
-    /// A `Cell`: pushed every frame, read by `GetFramerate()` alone (`ModelCell`).
-    pub(crate) framerate: std::cell::Cell<f64>,
     /// `(shift, ctrl, alt)` for `Is*KeyDown`, pushed before the frame's mouse events.
     pub(crate) modifiers: (bool, bool, bool),
     /// The six modifier keys by side, for `IsLeft*KeyDown`/`IsRight*KeyDown`: the reference's key
@@ -1596,14 +1556,12 @@ impl Model {
             taxi_benchmark_requests: Vec::new(),
             temp_enchant_cancels: Vec::new(),
             console_lines: Vec::new(),
-            console_prints: Vec::new(),
             chat_records: Default::default(),
             logging_chat: false,
             logging_combat: false,
             default_language: None,
             duel_requests: Vec::new(),
             camera_view_requests: Vec::new(),
-            session_requests: Vec::new(),
             glue: Default::default(),
             movie_host: None,
             key_capture: Default::default(),
@@ -1670,12 +1628,6 @@ impl Model {
             battlefield_board: Default::default(),
             battlefield_score_requests: 0,
             battlefield: Default::default(),
-            tutorial_bank: None,
-            tutorials_completed: Vec::new(),
-            tutorial_flag_requests: Vec::new(),
-            tutorial_triggers: Vec::new(),
-            tutorial_clears: 0,
-            tutorial_resets: 0,
             #[cfg(any(test, feature = "fixtures"))]
             shapeshift_forms: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
@@ -1753,12 +1705,8 @@ impl Model {
             loot: None,
             #[cfg(any(test, feature = "fixtures"))]
             loot_rolls: super::loot_roll::LootRollsState::default(),
-            level_grant_answers: Vec::new(),
-            unit_requests: Vec::new(),
             name_records: Default::default(),
             name_asks: Vec::new(),
-            ui_time_offset: 0,
-            kb_motd: String::new(),
             #[cfg(any(test, feature = "fixtures"))]
             mail: super::mail::MailState::default(),
             mail_mailbox: false,
@@ -1861,18 +1809,11 @@ impl Model {
             chat_sends: Vec::new(),
             addon_sends: Vec::new(),
             opening_cinematic_asks: 0,
-            game_movie_finished_calls: 0,
-            screenshot_asks: 0,
             realm_name: String::new(),
             player_record: super::PlayerRecord::default(),
             #[cfg(any(test, feature = "fixtures"))]
             bind_location: String::new(),
-            gm_ticket_categories: Vec::new(),
-            gm_ticket_intents: Vec::new(),
-            stuck_casts: 0,
-            gm_survey: Default::default(),
             summon_answers: Vec::new(),
-            framerate: std::cell::Cell::new(0.0),
             modifiers: (false, false, false),
             modifier_keys: 0,
             click_button: None,
@@ -1883,7 +1824,6 @@ impl Model {
             autocomplete_contacts: Default::default(),
             unknown_macro_options: Vec::new(),
             money: 0,
-            net_latency_ms: 0,
             player_xp: 0,
             player_next_level_xp: 0,
             combo_points: 0,

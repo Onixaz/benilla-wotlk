@@ -96,7 +96,6 @@ pub(crate) mod taint;
 mod tutorial;
 mod unit_menu;
 pub use chat_record::{ChatComplaint, ChatRecord};
-pub use level_grant::UnitRequest;
 pub use name_records::NameRecord;
 pub use unit_menu::{DifficultyState, ReferAFriendState};
 mod worldmap_arrow;
@@ -155,7 +154,7 @@ mod glue_realm;
 mod glue_select;
 mod glue_system;
 mod mirror_timer;
-pub use client::ClientOs;
+pub use client::{ClientOs, FrameTimes};
 pub use glue::{VmKind, GLUE_EVENTS};
 pub use glue_addons::GlueAddonList;
 pub use glue_core::{
@@ -173,6 +172,7 @@ pub use glue_realm::{
 pub use glue_select::{GlueCharacter, GlueScenePane, GlueSelectCells};
 pub use glue_system::{GlueBilling, GlueFileReader, ScanDll};
 pub use movieframe::{MovieHost, MovieTick};
+pub use net_stats::NetStats;
 pub use region::rotation_corners;
 mod gm_ticket;
 mod gossip;
@@ -380,7 +380,7 @@ pub use death::DeathAction;
 pub use dressup::DressUpIntent;
 pub use duel::DuelRequest;
 pub use follow::FollowRequest;
-pub use gm_ticket::{GmTicketIntent, SurveySubmission, SurveyTables};
+pub use gm_ticket::{GmTicketIntent, SurveyAnswers, SurveySubmission, SurveyTables};
 pub use gossip::{GossipOptionView, GossipQuestRow, GossipRead};
 pub use guild::{
     last_online, GuildCounts, GuildEventRow, GuildMember, GuildPlayer, GuildRank, GuildRankEdit,

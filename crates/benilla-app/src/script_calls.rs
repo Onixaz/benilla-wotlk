@@ -93,6 +93,22 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A session verb's send, set or close inside the call (`0x6b1930`, `0x6b18c0`, `0x510a00`, `0x5222e0`).
+    if let ScriptCall::Session(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_logout::run_request(w, request))
+        })
+        .is_some();
+    }
+    // `GameMovieFinished`'s stop inside the call (`0x51d590` -> `0x518870`).
+    if let ScriptCall::GameMovieFinished = call {
+        return with_world(|world| in_call_step(world, crate::ui_movie::stop_movie)).is_some();
+    }
+    // `Screenshot`'s request stored inside the call (`0x5150e0` -> `0x4a8550`).
+    if let ScriptCall::Screenshot = call {
+        return with_world(|world| in_call_step(world, crate::screenshot::request_capture))
+            .is_some();
+    }
     // A calendar send inside the call: the wire command, the mailbox re-query, a name ask or a complaint (`0x5bcb41`).
     if let ScriptCall::Calendar(request) = call {
         return with_world(|world| {
@@ -487,6 +503,9 @@ fn apply_one(
             | ScriptCall::Guild(_)
             | ScriptCall::Follow(_)
             | ScriptCall::Vehicle(_)
+            | ScriptCall::Session(_)
+            | ScriptCall::GameMovieFinished
+            | ScriptCall::Screenshot
             | ScriptCall::Calendar(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),

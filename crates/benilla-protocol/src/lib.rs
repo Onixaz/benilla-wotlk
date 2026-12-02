@@ -24,8 +24,8 @@ pub use messages::{
 };
 pub use warden::WardenRefused;
 pub use world::{
-    client_uptime_ms, observe_sends, SendObserver, Unparsed, WorldAuthReject, WorldConnectEvent,
-    WorldReader, WorldSession, WorldWriter, WORLD_PORT,
+    client_uptime_ms, observe_receives, observe_sends, ReceiveObserver, SendObserver, Unparsed,
+    WorldAuthReject, WorldConnectEvent, WorldReader, WorldSession, WorldWriter, WORLD_PORT,
 };
 
 use std::net::TcpStream;

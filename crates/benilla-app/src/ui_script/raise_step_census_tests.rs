@@ -55,11 +55,6 @@ const READ_AT_THEIR_STEP: &[(&str, &str, &str)] = &[
         "a cached name shows the line, else the name's callback is filed (0x54b551); the walker reads the two arms as one",
     ),
     (
-        "ui_battlefield.rs",
-        "on_status",
-        "its raises before the tutorial writes are VM writes, and its one event fires last (0x54b1a9)",
-    ),
-    (
         "ui_battlefield_score.rs",
         "on_pvp_log_data",
         "every state write precedes the log's VM write and the rebuild's (0x54d469 before 0x54d495)",

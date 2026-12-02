@@ -100,11 +100,8 @@ fn list_and_open(world: &mut World, unit: u64, current: u32, known: &TaxiMask) {
         }
         if let Some(mut ui) = w.get_resource_mut::<UiEvents>() {
             ui.fire("TAXIMAP_OPENED", vec![]);
-        }
-        if let Some(mut asks) = w.get_resource_mut::<Messages<crate::tutorial::TutorialEvent>>() {
-            asks.write(crate::tutorial::TutorialEvent::trigger(
-                crate::tutorial::id::TRAVEL,
-            ));
+            // The Travel tutorial after the open's event (`0x593792`).
+            crate::tutorial::queue_trigger(&mut ui, crate::tutorial::id::TRAVEL);
         }
         if listed > 1 {
             leave_for_the_flight(w);

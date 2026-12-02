@@ -18,8 +18,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("player/camera.rs", "latch_world_mouse"),
     ("player/camera_view.rs", "drain_view_requests"),
     ("probe_shield.rs", "drive_shield"),
-    ("screenshot.rs", "ask_for_captures"),
-    ("screenshot.rs", "report_captures"),
     ("sound/ui.rs", "drain_restart_request"),
     ("sound/ui.rs", "drain_ui_sounds"),
     ("sound/ui.rs", "feed_drivers"),
@@ -28,8 +26,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("target/click.rs", "world_right_click_payload"),
     ("target/script.rs", "assist_requests"),
     ("target/script.rs", "target_by_name_requests"),
-    ("tutorial.rs", "drain_tutorials"),
-    ("tutorial.rs", "feed_tutorials"),
     ("ui_action/cast_refusal.rs", "show_refusal_now"),
     ("ui_action/equipment_sets.rs", "drain_equipment_sets"),
     ("ui_action/errors.rs", "show_line_now"),
@@ -40,19 +36,13 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_companion.rs", "drain_companions"),
     ("ui_companion.rs", "feed_companion_booth"),
     ("ui_duel.rs", "drain_duel"),
-    ("ui_gm_ticket.rs", "drain_gm_ticket"),
-    ("ui_gm_ticket.rs", "feed_gm_ticket"),
     ("ui_guild_bank/mod.rs", "drain_guild_bank"),
     ("ui_honor.rs", "feed_pvp_name_strings"),
-    ("ui_logout.rs", "drain_logout"),
-    ("ui_logout.rs", "feed_logout"),
     ("ui_macro/mod.rs", "load_icon_catalog"),
     ("ui_macro/mod.rs", "load_macros"),
     ("ui_macro/mod.rs", "note_dirty_macros"),
     ("ui_models/mod.rs", "forget_dead_vm_tiles"),
     ("ui_models/mod.rs", "sync_tiles"),
-    ("ui_notices.rs", "drain_level_grant"),
-    ("ui_notices.rs", "feed_notices"),
     ("ui_pet/menu.rs", "drain_pet_menu"),
     ("ui_pet/unit.rs", "feed_pet_unit"),
     ("ui_pet/unit.rs", "push_pet_token_system"),
@@ -67,7 +57,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_quest_log/progress.rs", "drain_quest_progress_sends"),
     ("ui_script/glue_mgr.rs", "drive_glue_mgr"),
     ("ui_script/glue_scene.rs", "feed_stock_glue_preview"),
-    ("ui_script/mod.rs", "feed_framerate"),
     ("ui_tooltip/mod.rs", "drive_mouseover_tooltip"),
     ("ui_trade/mod.rs", "drain_trade"),
     ("ui_unit.rs", "drain_action_bar_toggles"),
@@ -96,7 +85,7 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 44;
+const RAISE_STEPS: usize = 39;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

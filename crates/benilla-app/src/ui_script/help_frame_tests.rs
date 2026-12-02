@@ -6,6 +6,7 @@ use benilla_ui::script::{
     TextMeasure, UiScript,
 };
 
+use super::test_live::{NoticesExt, VerbWritesExt};
 use super::test_ui::load_ui as load_xml;
 
 /// The window and its dependencies, with the ten `GMTicketCategory.dbc` rows the app pushes.
@@ -128,10 +129,10 @@ fn the_3_3_5a_ticket_toast_follows_the_ticket_and_no_ticket_is_no_arguments() {
 
     // While a ticket is held the toast re-asks every `GMTICKET_CHECK_INTERVAL`, 600 s.
     let _ = s.take_gm_ticket_intents();
-    s.run("TicketStatusFrame_OnUpdate(TicketStatusFrame, 599)")
+    s.with_writes(|s| s.run("TicketStatusFrame_OnUpdate(TicketStatusFrame, 599)"))
         .unwrap();
     assert!(s.take_gm_ticket_intents().is_empty(), "not yet");
-    s.run("TicketStatusFrame_OnUpdate(TicketStatusFrame, 2)")
+    s.with_writes(|s| s.run("TicketStatusFrame_OnUpdate(TicketStatusFrame, 2)"))
         .unwrap();
     assert_eq!(s.take_gm_ticket_intents(), vec![GmTicketIntent::Ask]);
 
@@ -161,7 +162,7 @@ fn the_3_3_5a_ticket_toast_follows_the_ticket_and_no_ticket_is_no_arguments() {
 fn toggling_the_window_opens_it_and_asks_for_the_queue_status() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = setup();
-    s.run("ToggleHelpFrame()").unwrap();
+    s.with_writes(|s| s.run("ToggleHelpFrame()")).unwrap();
     assert!(s.eval::<bool>("return HelpFrame:IsVisible()").unwrap());
     assert_eq!(
         s.take_gm_ticket_intents(),

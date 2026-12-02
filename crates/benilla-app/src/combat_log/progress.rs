@@ -144,14 +144,9 @@ fn exploration_line_xp(xp: u32, player_flags: Option<u32>) -> u32 {
 }
 
 /// `SMSG_LEVELUP_INFO`'s level-gated tutorials, ahead of its event.
-pub(super) fn level_tutorials(
-    level: u32,
-    tutorials: Option<&mut MessageWriter<crate::tutorial::TutorialEvent>>,
-) {
-    if let Some(t) = tutorials {
-        for id in crate::tutorial::level_triggers(level) {
-            t.write(crate::tutorial::TutorialEvent::trigger(id));
-        }
+pub(super) fn level_tutorials(level: u32, ui: &mut crate::ui_script::live::UiEvents) {
+    for id in crate::tutorial::level_triggers(level) {
+        crate::tutorial::queue_trigger(ui, id);
     }
 }
 

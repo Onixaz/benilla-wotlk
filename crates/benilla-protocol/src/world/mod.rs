@@ -42,6 +42,7 @@ pub(super) fn recv_raw(
     stream
         .read_exact(&mut body)
         .map_err(|e| anyhow!("reading world body (opcode {opcode:#x}, {body_len} bytes): {e}"))?;
+    received(opcode, body_len);
     Ok((opcode, body))
 }
 
@@ -88,6 +89,25 @@ static SEND_OBSERVER: OnceLock<SendObserver> = OnceLock::new();
 /// pays one atomic load.
 pub fn observe_sends(observer: SendObserver) {
     let _ = SEND_OBSERVER.set(observer);
+}
+
+/// What [`observe_receives`] takes: called with a received packet's opcode and body length.
+pub type ReceiveObserver = fn(opcode: u16, body_len: usize);
+
+static RECEIVE_OBSERVER: OnceLock<ReceiveObserver> = OnceLock::new();
+
+/// Report every server packet read off a world socket, from `SMSG_AUTH_CHALLENGE` through each
+/// [`WorldReader::poll`], on the reading thread right after its body is read. The first observer
+/// set is kept for the process.
+pub fn observe_receives(observer: ReceiveObserver) {
+    let _ = RECEIVE_OBSERVER.set(observer);
+}
+
+/// One packet read whole, for the [`observe_receives`] observer.
+pub(super) fn received(opcode: u16, body_len: usize) {
+    if let Some(observer) = RECEIVE_OBSERVER.get() {
+        observer(opcode, body_len);
+    }
 }
 
 /// Write one client packet: a 6-byte header, its size counting opcode and body, then the body.

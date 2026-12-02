@@ -568,6 +568,8 @@ pub(crate) mod net {
             ui.world(move |world| crate::ui_social::net::name_landed(world, guid, true));
             // The raid browser list's callback on the record (`0x5528a0`).
             ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
+            // The level grant's and the summon refusal's callbacks on the record (`0x513f70`, `0x523210`).
+            ui.world(move |world| crate::ui_notices::name_landed(world, guid, true));
             // The guild event log's callback on the record (`0x5ca460`).
             ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
             // The calendar's callbacks on the record (`0x5b78d0`, `0x5f1b10`).
@@ -603,6 +605,7 @@ pub(crate) mod net {
                 ui.world(move |world| crate::ui_party::net::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_social::net::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
+                ui.world(move |world| crate::ui_notices::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
                 ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
                 ui.world(move |world| {

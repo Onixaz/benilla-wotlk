@@ -81,11 +81,6 @@ impl super::UiScript {
         drain_field!(self, console_lines)
     }
 
-    /// Drain the `ConsoleAddMessage` lines since the last call.
-    pub fn take_console_prints(&mut self) -> Vec<String> {
-        drain_field!(self, console_prints)
-    }
-
     /// `(chat, combat)`, as `LoggingChat` and `LoggingCombat` last set them.
     pub fn logging_flags(&self) -> (bool, bool) {
         let model = self.model_mut();
@@ -175,7 +170,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let text =
                 super::binding_abi::string_arg(lua, text, "Usage: ConsoleAddMessage(string)")?;
             if !text.is_empty() {
-                crate::script::model_mut_of(lua).console_prints.push(text);
+                super::live::write_live(|l| l.console_print(text));
             }
             Ok(())
         })?,

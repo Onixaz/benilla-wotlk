@@ -275,6 +275,12 @@ pub enum ScriptCall {
     Loot(LootVerb),
     /// A bag verb's send, run by the host inside the call at the verb's step.
     Bag(BagRequest),
+    /// A session verb (`Logout`, `Quit`, `CancelLogout`, `ForceLogout`, `ForceQuit`, `ReloadUI`, `StopCinematic`), run by the host inside the call.
+    Session(super::SessionRequest),
+    /// `GameMovieFinished()`: the movie's stop inside the call (`0x51d590` -> `0x518870`).
+    GameMovieFinished,
+    /// `Screenshot()`: the capture's request stored inside the call (`0x5150e0` -> `0x4a8550`).
+    Screenshot,
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

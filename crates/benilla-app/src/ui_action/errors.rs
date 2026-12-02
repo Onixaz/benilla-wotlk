@@ -281,6 +281,10 @@ pub(super) fn show_one(
     Shown { record, kind, text }: Shown,
 ) {
     debug!("{who}: message ({kind:?}) {text:?}");
+    // The bag-full row (message 11) triggers its tutorial first (`0x52170c`).
+    if record.is_some_and(|r| r.id == 0xb) {
+        script.trigger_tutorial(crate::tutorial::id::BAG_FULL);
+    }
     // The reference sounds a message beside its text, so the sound shares the display's guards.
     if let (Some(record), Some(sounds)) = (record, sounds) {
         sounds.push(record);
@@ -379,6 +383,14 @@ fn show_line_now(
     };
     let shown = ui_error_text(&line, &|key| script.lua().globals().get::<String>(key).ok())
         .map(|t| Shown::keyed(line.key, t));
+    // The bag-full row triggers its tutorial at the display's head, ahead of its event (`0x52170c`).
+    let bag_full = shown
+        .as_ref()
+        .and_then(|s| s.record)
+        .is_some_and(|r| r.id == 0xb);
+    if let Some(queue) = script.queue().filter(|_| bag_full) {
+        crate::tutorial::queue_trigger(queue, crate::tutorial::id::BAG_FULL);
+    }
     show_messages(&mut script, &mut sink, who, shown);
 }
 

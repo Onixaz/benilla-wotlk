@@ -209,8 +209,18 @@ pub(crate) struct LiveView<'w, 's> {
     lfg: crate::ui_lfg::LfgLive<'w, 's>,
     /// The guild state, our guild's record and the event log (`0x5ca380`'s table).
     guild: crate::ui_guild::live::GuildLive<'w, 's>,
+    /// The GM ticket's ids, tables and survey answers.
+    gm: crate::ui_gm_ticket::GmTicketLive<'w>,
+    /// The UI clock, the message of the day, the level grant and the console.
+    notices: crate::ui_notices::NoticesLive<'w>,
+    /// The tutorial banks and the completed list.
+    pub(crate) tutorials: crate::tutorial::TutorialLive<'w>,
     /// The units' seats and vehicles, the active mover, the aim and the launch power.
     vehicles: crate::vehicle::VehicleLive<'w, 's>,
+    /// The world connection's counters and round trips, `GetNetStats`' (`0x6320d0`).
+    ping: Option<Res<'w, crate::net::PingShared>>,
+    /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
+    frame_times: Option<Res<'w, super::FrameTimeRing>>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -510,6 +520,122 @@ impl LiveState for LiveView<'_, '_> {
 
     fn set_minimap_mask(&mut self, path: &str) -> bool {
         self.minimap.set_mask(path)
+    }
+
+    fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
+        self.gm.categories()
+    }
+
+    fn gm_survey_tables(&self) -> Option<&benilla_ui::script::SurveyTables> {
+        self.gm.survey()
+    }
+
+    fn gm_survey_answers(&mut self) -> Option<&mut benilla_ui::script::SurveyAnswers> {
+        self.gm.answers()
+    }
+
+    fn gm_survey_submit(&mut self) -> Option<benilla_ui::script::SurveySubmission> {
+        self.gm.submit()
+    }
+
+    fn gm_ticket_send(
+        &mut self,
+        intent: benilla_ui::script::GmTicketIntent,
+    ) -> Option<&'static str> {
+        self.gm.send(intent, self.net.as_deref()?)
+    }
+
+    fn cast_stuck(&mut self) {
+        if let Some(net) = self.net.as_deref() {
+            crate::ui_gm_ticket::cast_stuck(net, self.cast.pending.as_deref_mut());
+        }
+    }
+
+    fn ui_time_now(&self) -> Option<i32> {
+        self.notices.ui_time_now()
+    }
+
+    fn kb_motd(&self) -> Option<String> {
+        self.notices.motd()
+    }
+
+    fn answer_level_grant(&mut self, accept: bool) {
+        self.notices.answer_level_grant(accept, self.net.as_deref());
+    }
+
+    fn grant_level_send(&mut self, guid: u64) {
+        if let Some(net) = self.net.as_deref() {
+            let _ = net
+                .0
+                .send(crate::net::ClientCommand::GrantLevel { friend: guid });
+        }
+    }
+
+    /// The cast goes out as its packet; the cast entry's own path is #1611.
+    fn summon_friend_send(&mut self, guid: u64, spell: u32, restore: Option<u64>) {
+        use crate::net::ClientCommand as C;
+        let Some(net) = self.net.as_deref() else {
+            return;
+        };
+        if restore.is_some() {
+            let _ = net.0.send(C::SetSelection { guid });
+        }
+        let count = self
+            .cast
+            .pending
+            .as_deref_mut()
+            .map_or(0, |p| p.take_count());
+        let _ = net.0.send(C::CastSpell {
+            count,
+            spell_id: spell,
+            target: Some(guid),
+        });
+        if let Some(guid) = restore {
+            let _ = net.0.send(C::SetSelection { guid });
+        }
+    }
+
+    fn refer_a_friend_name(&mut self, code: u8, guid: u64) -> Option<String> {
+        self.notices
+            .refusal_name(code, guid, self.names.as_deref(), self.net.as_deref())
+    }
+
+    fn report_pvp_afk_send(&mut self, guid: u64) {
+        if let Some(net) = self.net.as_deref() {
+            let _ = net.0.send(crate::net::ClientCommand::ReportPvpAfk { guid });
+        }
+    }
+
+    fn console_print(&mut self, text: String) {
+        self.notices.console_print(text);
+    }
+
+    fn tutorial_trigger(&mut self, id: u32) -> bool {
+        self.tutorials.trigger_head(id, self.net.as_deref())
+    }
+
+    fn tutorial_shown(&mut self, id: u32) {
+        self.tutorials.set_shown(id);
+    }
+
+    fn tutorial_flag(&mut self, id: u32) {
+        self.tutorials.flag(id, self.net.as_deref());
+    }
+
+    fn tutorials_clear(&mut self, reset: bool) {
+        self.tutorials.clear(reset, self.net.as_deref());
+    }
+
+    fn tutorial_flagged(&self, id: u32) -> bool {
+        self.tutorials.flagged(id)
+    }
+
+    fn tutorials_any_shown(&self) -> bool {
+        self.tutorials.any_shown()
+    }
+
+    fn tutorials_completed(&self) -> Vec<u32> {
+        self.tutorials.completed()
     }
 
     fn current_map_record(&self) -> Option<benilla_ui::script::MapRecordView> {
@@ -1818,6 +1944,17 @@ impl LiveState for LiveView<'_, '_> {
 
     fn bonus_bar_offset(&self) -> Option<u8> {
         Some(self.pages.as_deref().map_or(0, |p| p.bonus_offset))
+    }
+
+    fn frame_times(&self) -> Option<benilla_ui::script::FrameTimes> {
+        self.frame_times.as_deref().map(|r| r.0)
+    }
+
+    fn net_stats(&self) -> Option<benilla_ui::script::NetStats> {
+        use benilla_assets::LockRecover;
+        // Under the ping lock, as `0x6320e1` enters it; recovered, so a net thread's panic ends
+        // the connection, not the app.
+        self.ping.as_ref()?.0.lock_recover().stats()
     }
 
     fn knows_cold_weather_flying(&self) -> Option<bool> {

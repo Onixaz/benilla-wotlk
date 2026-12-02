@@ -43,6 +43,7 @@ end
 local VERBS = {
     { "taxi", function() return UnitOnTaxi("player") end },
     { "mirror", function() local t, v, _, sc = GetMirrorTimerInfo(2) return t .. "/" .. v .. "/" .. sc end },
+    { "mirror0", function() local t, v, _, sc = GetMirrorTimerInfo(1) return t .. "/" .. v .. "/" .. sc end },
     { "lock", function() return (GetInstanceLockTimeRemaining()) end },
     { "friends", function() return table.concat({ GetNumFriends() }, ",") end },
     { "friend1", function() local n, _, _, _, on = GetFriendInfo(1) return tostring(n) .. "/" .. tostring(on) end },
@@ -345,6 +346,9 @@ local VERBS = {
     { "mmzoom", function() return Minimap:GetZoom() end },
     { "mmzoomin", function() return MinimapZoomIn:IsEnabled() end },
     { "facing", function() return string.format("%.3f", GetPlayerFacing()) end },
+    { "kbmotd", function() local m = KBSystem_GetMOTD() return m and (m:gsub("%c", "/")) end },
+    { "tutreset", function() return CanResetTutorials() end },
+    { "tutflag55", function() return IsTutorialFlagged(55) end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
             if TaxiNodeName(i) == "Sentinel Hill, Westfall" then return TaxiNodeCost(i) end
@@ -1480,6 +1484,128 @@ fn logging_in_dead_in_an_arena_fires_player_dead_with_the_arena_up() {
         ]
     );
     assert_eq!(rig.now().verbs["popup"], "nil");
+}
+
+/// The world entry's tutorials at their step in the real entry (`0x528010`): after
+/// `PLAYER_ENTERING_WORLD` (`0x5281a6`) and the corpse update (`0x528362` -> `0x524a30`), whose held
+/// range latch fires `CORPSE_OUT_OF_RANGE`, Welcome, Movement, Cameras and Questgivers trigger
+/// (`0x52837d`-`0x528393`); dead, the automatic release request goes out behind them
+/// (`0x52841f`), so the flags the triggers cause (`0x530889`, or the stock frame's) reach the wire
+/// first; our create's
+/// `PLAYER_DEAD` comes last (`0x6e818b`).
+#[test]
+fn the_world_entry_triggers_its_tutorials_between_the_corpse_step_and_the_release() {
+    use crate::net::ClientCommand;
+    use benilla_protocol::field::FIELD_PLAYER_FLAGS;
+    let Some((mut rig, rx)) = Rig::login_tapped(
+        vec![SessionEvent::TutorialFlags(vec![0; 32])],
+        &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_HEALTH, 0)],
+    ) else {
+        return;
+    };
+    let events = &[
+        "PLAYER_ENTERING_WORLD",
+        "CORPSE_IN_RANGE",
+        "CORPSE_OUT_OF_RANGE",
+        "TUTORIAL_TRIGGER",
+        "PLAYER_DEAD",
+    ];
+    let wire = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::TutorialFlag { id } => Some(format!("flag {id}")),
+                ClientCommand::RepopRequest { automatic } => Some(format!("release {automatic}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let reload = |rig: &mut Rig| {
+        rig.app
+            .world()
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .run("ReloadUI()")
+            .unwrap();
+        rig.run(4);
+        rig.take()
+    };
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        vec![
+            "PLAYER_ENTERING_WORLD",
+            "TUTORIAL_TRIGGER 42",
+            "TUTORIAL_TRIGGER 2",
+            "TUTORIAL_TRIGGER 3",
+            "TUTORIAL_TRIGGER 1",
+            "PLAYER_DEAD",
+        ],
+        "the login, dead, the latch clear"
+    );
+    // The stock frame shows Welcome from its `TUTORIAL_TRIGGER` and flags it there, ahead of the release.
+    assert_eq!(wire(&rx), ["flag 41", "release true"]);
+
+    // Tutorials off: the same entry flags each one instead, ahead of the release request.
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("SetCVar('showTutorials', '0')")
+        .unwrap();
+    rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
+    wire(&rx);
+    let seen = reload(&mut rig);
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec!["PLAYER_ENTERING_WORLD"],
+        "a reload, dead, tutorials off"
+    );
+    assert_eq!(
+        wire(&rx),
+        ["flag 41", "flag 1", "flag 2", "flag 0", "release true"]
+    );
+
+    // A ghost beside its corpse holds the range latch into the next entry.
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("SetCVar('showTutorials', '1')")
+        .unwrap();
+    rig.packets(
+        vec![self_values(&[
+            (FIELD_UNIT_HEALTH, 1),
+            (FIELD_PLAYER_FLAGS, GHOST),
+        ])],
+        2,
+    );
+    let latched = rig.packets(
+        vec![SessionEvent::CorpseQuery {
+            found: true,
+            display_map: 0,
+            position: [-8949.95, -132.493, 83.5312],
+            corpse_map: 0,
+            transport: 0,
+        }],
+        3,
+    );
+    assert_eq!(pin(&latched, events, &[]), vec!["CORPSE_IN_RANGE"]);
+    rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
+    wire(&rx);
+    let seen = reload(&mut rig);
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "PLAYER_ENTERING_WORLD",
+            "CORPSE_OUT_OF_RANGE",
+            "TUTORIAL_TRIGGER 42",
+            "TUTORIAL_TRIGGER 2",
+            "TUTORIAL_TRIGGER 3",
+            "TUTORIAL_TRIGGER 1",
+        ],
+        "a reload, a ghost, the latch held"
+    );
+    assert_eq!(
+        wire(&rx),
+        ["flag 41"],
+        "a ghost at health 1 asks no release"
+    );
 }
 
 /// The control update ahead of the flags in one frame: 12340 fires `PLAYER_CONTROL_LOST` inside
@@ -14866,6 +14992,150 @@ fn another_units_death_logs_once_per_watch_inside_its_update() {
     );
 }
 
+/// A unit's dynamic flags watch (`0x740570`) triggers Looting when bit 0 rises (`0x7405af`), in
+/// the update's handler ahead of the next packet's events, on a living unit as on a dead one; in
+/// field order it follows health's death (`0x73f330`) and leads the dead bit's (`0x740623`).
+#[test]
+fn a_units_lootable_bit_triggers_looting_inside_its_update() {
+    const LIVING: u64 = 0x0000_0000_0000_0042;
+    const DYING: u64 = 0x0000_0000_0000_0043;
+    use benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS;
+    let Some(mut rig) = Rig::login_after(
+        vec![SessionEvent::TutorialFlags(vec![0; 32])],
+        &[OBJECT_TYPE_PLAYER],
+    ) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            player_create(LIVING),
+            name_answer(LIVING, "Othar"),
+            player_create(DYING),
+            name_answer(DYING, "Dyer"),
+        ],
+        3,
+    );
+    let values = |guid, pairs: &[(u16, u32)]| SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(pairs),
+    };
+    let events = &["TUTORIAL_TRIGGER", "PLAYER_CONTROL_LOST"];
+    let seen = rig.packets(
+        vec![
+            values(LIVING, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0x1)]),
+            control(false),
+        ],
+        2,
+    );
+    assert_eq!(
+        log_pin(&seen, events, &[]),
+        vec!["TUTORIAL_TRIGGER 7", "PLAYER_CONTROL_LOST"],
+        "a living unit's rise"
+    );
+    // The bit held, then cleared: no rise, nothing.
+    let seen = rig.packets(vec![values(LIVING, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0)])], 2);
+    assert_eq!(log_pin(&seen, events, &[]), Vec::<String>::new());
+    // A fresh bank, and both watches' deaths around the rise.
+    rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
+    let seen = rig.packets(
+        vec![
+            values(
+                DYING,
+                &[(FIELD_UNIT_HEALTH, 0), (FIELD_UNIT_DYNAMIC_FLAGS, 0x21)],
+            ),
+            control(true),
+        ],
+        2,
+    );
+    assert_eq!(
+        log_pin(&seen, &["TUTORIAL_TRIGGER", "PLAYER_CONTROL_GAINED"], &[]),
+        vec![
+            "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Dyer ?",
+            "TUTORIAL_TRIGGER 7",
+            "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Dyer ?",
+            "PLAYER_CONTROL_GAINED",
+        ],
+        "health's death, the rise, then the dead bit's death"
+    );
+}
+
+/// Our own descriptor's tutorial watches trigger inside the update, ahead of the next packet's
+/// events: the resting bit set gives Resting then Hearthstones (`0x6e1115`, `0x6e111c`); the PvP
+/// byte moved with its `0x1` bit set gives PvP (`0x724dcd`, `0x724dd6`); the rest state moved to 1
+/// gives `UPDATE_EXHAUSTION`, its line, then Rested (`0x6da63a`, `0x6da67e`, `0x6da693`), still at
+/// `feed_units`' step behind the next packet (#1289). The PvP flag of `UNIT_FIELD_FLAGS` triggers nothing.
+#[test]
+fn our_descriptor_triggers_its_tutorials_inside_the_update() {
+    use benilla_protocol::field::{
+        FIELD_PLAYER_BYTES_2, FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_2, FIELD_UNIT_FLAGS,
+    };
+    let Some(mut rig) = Rig::login_after(
+        vec![SessionEvent::TutorialFlags(vec![0; 32])],
+        // A next-level XP keeps the stock XP bar's rested tick finite (#1619).
+        &[
+            OBJECT_TYPE_PLAYER,
+            (FIELD_PLAYER_BYTES_2, 0x0200_0000),
+            (benilla_protocol::field::FIELD_PLAYER_NEXT_LEVEL_XP, 1000),
+        ],
+    ) else {
+        return;
+    };
+    let events = &[
+        "TUTORIAL_TRIGGER",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    let step = |rig: &mut Rig, pairs: &[(u16, u32)], allow: bool| {
+        let seen = rig.packets(vec![self_values(pairs), control(allow)], 2);
+        log_pin(&seen, events, &[])
+    };
+    assert_eq!(
+        step(&mut rig, &[(FIELD_PLAYER_FLAGS, 0x20)], false),
+        vec![
+            "TUTORIAL_TRIGGER 30",
+            "TUTORIAL_TRIGGER 31",
+            "PLAYER_CONTROL_LOST"
+        ],
+        "resting set"
+    );
+    assert_eq!(
+        step(&mut rig, &[(FIELD_UNIT_FLAGS, 0x1000)], true),
+        vec!["PLAYER_CONTROL_GAINED"],
+        "the unit flag is not the watched byte"
+    );
+    assert_eq!(
+        step(&mut rig, &[(FIELD_UNIT_BYTES_2, 0x0100)], false),
+        vec!["TUTORIAL_TRIGGER 32", "PLAYER_CONTROL_LOST"],
+        "the PvP byte"
+    );
+    let seen = rig.packets(
+        vec![
+            self_values(&[(FIELD_PLAYER_BYTES_2, 0x0100_0000)]),
+            control(true),
+        ],
+        2,
+    );
+    assert_eq!(
+        log_pin(
+            &seen,
+            &[
+                "TUTORIAL_TRIGGER",
+                "PLAYER_CONTROL_GAINED",
+                "UPDATE_EXHAUSTION",
+                "CHAT_MSG_SYSTEM"
+            ],
+            &[]
+        ),
+        vec![
+            "PLAYER_CONTROL_GAINED",
+            "UPDATE_EXHAUSTION",
+            "CHAT_MSG_SYSTEM You feel rested.      0 0  0 1  0",
+            "TUTORIAL_TRIGGER 26"
+        ],
+        "rest state 1: the watcher's event, line and tutorial in its order, at the feed's step (#1289)"
+    );
+}
+
 /// Each run of the unit death logs `UNIT_DIED` and then clears the interact target (`0x72929d`,
 /// then `0x7293bf`), so a gossip window open on the creature closes between the two watches' logs.
 #[test]
@@ -15217,6 +15487,32 @@ fn a_party_becoming_a_raid_signals_the_roster_from_the_rebuild() {
             "PARTY_MEMBERS_CHANGED | nrm=0",
         ]
     );
+}
+
+/// The raid roster's rebuild triggers Raid Groups at its head (`0x574f2c`), ahead of its own
+/// `RAID_ROSTER_UPDATE` (`0x575608`); a later rebuild finds bank A's bit set and is silent.
+#[test]
+fn a_raid_list_triggers_raid_groups_from_the_rebuild() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let mate = 0x50;
+    rig.packets(
+        vec![
+            SessionEvent::TutorialFlags(vec![0; 32]),
+            name_answer(mate, "Mate"),
+            group_list(0, &[("Mate", mate)], ME, 2),
+        ],
+        2,
+    );
+    let events = ["TUTORIAL_TRIGGER", "RAID_ROSTER_UPDATE"];
+    let raid = rig.packets(vec![group_list(1, &[("Mate", mate)], ME, 2)], 2);
+    assert_eq!(
+        pin(&raid, &events, &[]),
+        vec!["TUTORIAL_TRIGGER 46", "RAID_ROSTER_UPDATE"]
+    );
+    let again = rig.packets(vec![group_list(1, &[("Mate", mate)], ME, 2)], 2);
+    assert_eq!(pin(&again, &events, &[]), vec!["RAID_ROSTER_UPDATE"]);
 }
 
 /// `MSG_RAID_TARGET_UPDATE` (`0x5743b0`) fires `RAID_TARGET_UPDATE` from its handler with the board
@@ -16101,6 +16397,534 @@ fn the_player_facing_reads_the_turn_at_the_call() {
     );
 }
 
+// ── Notices, tutorials and GM tickets (#1286) ─────────────────────────────────────────────────────
+
+/// `SMSG_MOTD` grows the message around each line's chat add (`0x551695`, `0x5516e1`, `0x5516f2`)
+/// and fires its event last (`0x551706`): each line's listener reads the message so far, the first
+/// nil from the freed buffer (`0x95d6d6`, `0x84e356`).
+#[test]
+fn the_motd_lines_read_the_message_built_so_far() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![SessionEvent::Motd(vec!["one".into(), "two".into()])],
+        2,
+    );
+    let lines: Vec<String> = seen
+        .iter()
+        .filter(|s| {
+            s.event == "KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED"
+                || (s.event == "CHAT_MSG_SYSTEM"
+                    && (s.args.starts_with("one") || s.args.starts_with("two")))
+        })
+        .map(|s| {
+            let first = s.args.split(' ').next().unwrap_or_default();
+            format!("{} {first} | kbmotd={}", s.event, s.verbs["kbmotd"])
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "CHAT_MSG_SYSTEM one | kbmotd=nil",
+            "CHAT_MSG_SYSTEM two | kbmotd=one/",
+            "KNOWLEDGE_BASE_SYSTEM_MOTD_UPDATED  | kbmotd=one/two",
+        ]
+    );
+}
+
+fn ticket_answer() -> SessionEvent {
+    SessionEvent::GmTicket {
+        status: benilla_protocol::messages::GMTICKET_STATUS_HASTEXT,
+        ticket: Some(Box::new(benilla_protocol::messages::GmTicket {
+            id: 5,
+            text: "Stuck".into(),
+            category: 2,
+            ticket_age: 0.5,
+            oldest_ticket_age: 1.0,
+            update_time: 0.01,
+            assigned_to_gm: 0,
+            opened_by_gm: 0,
+        })),
+    }
+}
+
+/// The ticket answers fire from their handler (`0x5ad3e6`) in wire order with the packets around
+/// them: a ticket ahead of a message of the day fires ahead of its line, one behind it behind.
+#[test]
+fn the_ticket_events_fire_in_wire_order() {
+    for ticket_first in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        let motd = SessionEvent::Motd(vec!["hello".into()]);
+        let order = if ticket_first {
+            vec![
+                ticket_answer(),
+                motd,
+                SessionEvent::GmTicketSystemStatus { status: 1 },
+            ]
+        } else {
+            vec![
+                motd,
+                ticket_answer(),
+                SessionEvent::GmTicketSystemStatus { status: 1 },
+            ]
+        };
+        let seen = rig.packets(order, 2);
+        let got: Vec<String> = seen
+            .iter()
+            .filter(|s| {
+                matches!(s.event.as_str(), "UPDATE_TICKET" | "UPDATE_GM_STATUS")
+                    || (s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with("hello"))
+            })
+            .map(|s| s.event.clone())
+            .collect();
+        let want = if ticket_first {
+            ["UPDATE_TICKET", "CHAT_MSG_SYSTEM", "UPDATE_GM_STATUS"]
+        } else {
+            ["CHAT_MSG_SYSTEM", "UPDATE_TICKET", "UPDATE_GM_STATUS"]
+        };
+        assert_eq!(got, want, "ticket first: {ticket_first}");
+    }
+}
+
+/// The world entry zeroes the ticket ids after `PLAYER_ENTERING_WORLD` (`0x5282a8` -> `0x5ac160`):
+/// after a reload `DeleteGMTicket` refuses in its call (`0x5acc69`) until the next
+/// `SMSG_GMTICKET_GETTICKET` (arm `0x5ad2f9`) with status 6 (`0x5ad30a`) re-arms the ticket id
+/// (`0x5ad33b`-`0x5ad34c`).
+#[test]
+fn the_world_entry_zeroes_the_ticket_ids() {
+    use crate::net::ClientCommand;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[]) else {
+        return;
+    };
+    let delete = |rig: &mut Rig, rx: &crossbeam_channel::Receiver<ClientCommand>| {
+        rx.try_iter().for_each(drop);
+        super::live::with_live_world(rig.app.world_mut(), |s| s.run("DeleteGMTicket()"))
+            .expect("a VM")
+            .unwrap();
+        rx.try_iter()
+            .filter(|c| matches!(c, ClientCommand::GmTicketDelete))
+            .count()
+    };
+    rig.packets(vec![ticket_answer()], 2);
+    assert_eq!(
+        delete(&mut rig, &rx),
+        1,
+        "a held ticket deletes in the call"
+    );
+    rig.packets(vec![ticket_answer()], 2);
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    rig.take();
+    assert_eq!(delete(&mut rig, &rx), 0, "the entry zeroed the ticket id");
+    rig.packets(vec![ticket_answer()], 2);
+    assert_eq!(delete(&mut rig, &rx), 1, "the next answer re-arms it");
+}
+
+/// The level-up's tutorials trigger in its handler ahead of `PLAYER_LEVEL_UP` (`0x6e35d2`); the
+/// stock `TutorialFrame` listens ahead of the observer and flags each in its call (`0x530450`), so
+/// the observer reads the banks as that flag left them.
+#[test]
+fn the_level_up_tutorials_fire_in_the_handler_ahead_of_its_event() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
+    let up = SessionEvent::LevelUp(benilla_protocol::messages::LevelUpInfo {
+        level: 4,
+        health: 10,
+        powers: [0; 7],
+        stats: [0; 5],
+    });
+    let seen = rig.packets(vec![up], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &["TUTORIAL_TRIGGER", "PLAYER_LEVEL_UP"],
+            &["tutreset", "tutflag55"]
+        )
+        .iter()
+        .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" ")
+            + " "
+            + l.rsplit('|').next().unwrap_or_default())
+        .collect::<Vec<_>>(),
+        [
+            "TUTORIAL_TRIGGER 55  tutreset=1 tutflag55=1",
+            "TUTORIAL_TRIGGER 14  tutreset=1 tutflag55=1",
+            "PLAYER_LEVEL_UP 4  tutreset=1 tutflag55=1",
+        ]
+    );
+    // `FlagTutorial(55)` flags it inside its call (`0x530450`): read back at once.
+    let flagged = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>("FlagTutorial(55) return tostring(IsTutorialFlagged(55))")
+    })
+    .expect("a VM")
+    .unwrap();
+    assert_eq!(flagged, "1");
+}
+
+/// `SMSG_PROPOSE_LEVEL_GRANT` with the granter's name cached fires in its handler (`0x51400c`);
+/// with it missing, from the name's answer (`0x513f70`), in wire order with that answer.
+#[test]
+fn the_level_grant_offer_fires_from_the_handler_or_the_names_answer() {
+    let granter = 0x42;
+    let name = || SessionEvent::PlayerName {
+        guid: granter,
+        name: "Brisca".into(),
+        realm: String::new(),
+        race: 1,
+        class: 1,
+        gender: 0,
+        declensions: None,
+    };
+    let offer = || SessionEvent::ProposeLevelGrant { granter };
+    let between = || SessionEvent::Motd(vec!["between".into()]);
+    for cached in [false, true] {
+        let Some(mut rig) = Rig::login(&[]) else {
+            return;
+        };
+        let order = if cached {
+            vec![name(), offer(), between()]
+        } else {
+            vec![offer(), between(), name()]
+        };
+        let seen = rig.packets(order, 2);
+        let got: Vec<String> = seen
+            .iter()
+            .filter(|s| {
+                s.event == "LEVEL_GRANT_PROPOSED"
+                    || (s.event == "CHAT_MSG_SYSTEM" && s.args.starts_with("between"))
+            })
+            .map(|s| {
+                format!(
+                    "{} {}",
+                    s.event,
+                    s.args.split(' ').next().unwrap_or_default()
+                )
+            })
+            .collect();
+        let want = if cached {
+            ["LEVEL_GRANT_PROPOSED Brisca", "CHAT_MSG_SYSTEM between"]
+        } else {
+            ["CHAT_MSG_SYSTEM between", "LEVEL_GRANT_PROPOSED Brisca"]
+        };
+        assert_eq!(got, want, "name cached first: {cached}");
+    }
+}
+
+/// A neighbouring packet's marker line: the MOTD's chat add at its step (`0x5516e1`).
+fn motd_marker(text: &str) -> SessionEvent {
+    SessionEvent::Motd(vec![text.into()])
+}
+
+/// `CHAT_MSG_SYSTEM` lines as `event text`, the text cut at the first of its trailing arguments.
+fn system_lines(seen: &[Seen]) -> Vec<String> {
+    seen.iter()
+        .filter(|s| s.event == "CHAT_MSG_SYSTEM")
+        .map(|s| {
+            let text = s.args.split("  ").next().unwrap_or_default().trim_end();
+            format!("{} {text}", s.event)
+        })
+        .collect()
+}
+
+/// A global string of the loaded stock UI.
+fn global(rig: &mut Rig, key: &str) -> String {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>(&format!("return {key}")).unwrap()
+    })
+    .expect("a VM")
+}
+
+/// `SMSG_CROSSED_INEBRIATION_THRESHOLD` (`0x6d01b0`) adds its line in its handler, between its
+/// neighbours: with no item at once; with a cached item record at once (`0x6d01f8`); with a missing
+/// one from the record's callback (`0x6cfff0`) at the answer's step. A player not held shows
+/// nothing (`0x6d001f`), and an unnamed one reads `UNKNOWNOBJECT` (`0x72a24d`) while its name is
+/// asked.
+#[test]
+fn the_inebriation_line_adds_in_its_handler_or_its_records_callback() {
+    use benilla_protocol::messages::InebriationThreshold;
+    const OTHER: u64 = 0x0000_0000_0000_0B0B;
+    const UNNAMED: u64 = 0x0000_0000_0000_0B0C;
+    const ALE: u32 = 0x8_4001;
+    const LATE: u32 = 0x8_4002;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let template = |entry: u32, name: &str| SessionEvent::ItemTemplate {
+        entry,
+        info: Some(Box::new(crate::items::test_template(name))),
+    };
+    rig.packets(
+        vec![
+            player_create(OTHER),
+            name_answer(OTHER, "Charzother"),
+            player_create(UNNAMED),
+            template(ALE, "Charz Ale"),
+        ],
+        2,
+    );
+    let drunk = |player: u64, threshold: u32, item: u32| {
+        SessionEvent::InebriationThreshold(InebriationThreshold {
+            player,
+            threshold,
+            item,
+        })
+    };
+    let fill = |format: &str, args: &[&str]| {
+        let args: Vec<_> = args
+            .iter()
+            .map(|a| benilla_ui::strings::Arg::S(a))
+            .collect();
+        format!(
+            "CHAT_MSG_SYSTEM {}",
+            benilla_ui::strings::fill(format, &args)
+        )
+    };
+    let link =
+        |entry: u32, name: &str| format!("|cffffffff|Hitem:{entry}:0:0:0:0:0:0:0:80|h[{name}]|h|r");
+    let other_item2 = global(&mut rig, "DRUNK_MESSAGE_ITEM_OTHER2");
+    let other1 = global(&mut rig, "DRUNK_MESSAGE_OTHER1");
+    let other3 = global(&mut rig, "DRUNK_MESSAGE_ITEM_OTHER3");
+    let unknown = global(&mut rig, "UNKNOWNOBJECT");
+
+    let at_once = rig.packets(
+        vec![
+            motd_marker("before"),
+            drunk(OTHER, 1, ALE),
+            drunk(UNNAMED, 0, 0),
+            drunk(0xDEAD, 0, 0),
+            motd_marker("after"),
+        ],
+        2,
+    );
+    assert_eq!(
+        system_lines(&at_once),
+        vec![
+            "CHAT_MSG_SYSTEM before".to_string(),
+            fill(&other_item2, &["Charzother", &link(ALE, "Charz Ale")]),
+            fill(&other1, &[&unknown]),
+            "CHAT_MSG_SYSTEM after".to_string(),
+        ],
+        "the cached record's line and the unnamed player's at their step; the unheld player's none"
+    );
+
+    let waiting = rig.packets(vec![drunk(OTHER, 2, LATE), motd_marker("waiting")], 2);
+    assert_eq!(
+        system_lines(&waiting),
+        vec!["CHAT_MSG_SYSTEM waiting".to_string()],
+        "a missing record shows nothing yet"
+    );
+    let landed = rig.packets(vec![template(LATE, "Charz Late"), motd_marker("landed")], 2);
+    assert_eq!(
+        system_lines(&landed),
+        vec![
+            fill(&other3, &["Charzother", &link(LATE, "Charz Late")]),
+            "CHAT_MSG_SYSTEM landed".to_string(),
+        ],
+        "the record's callback adds the line at the answer's step"
+    );
+}
+
+/// `SMSG_SERVER_FIRST_ACHIEVEMENT` (`0x50b010`) adds its realm-first line in its handler, in wire
+/// order between its neighbours.
+#[test]
+fn a_realm_first_line_adds_in_its_handler_between_its_neighbours() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let first =
+        SessionEvent::ServerFirstAchievement(benilla_protocol::messages::ServerFirstAchievement {
+            name: "Charzfirst".into(),
+            guid: 0x0B0D,
+            achievement: 457,
+            linked: false,
+        });
+    // The add holds a line on an unnamed player (`0x509f48`), so the earner is named first.
+    rig.packets(vec![name_answer(0x0B0D, "Charzfirst")], 2);
+    let seen = rig.packets(vec![motd_marker("before"), first, motd_marker("after")], 2);
+    let got: Vec<String> = seen
+        .iter()
+        .filter(|s| {
+            s.event == "CHAT_MSG_ACHIEVEMENT"
+                || (s.event == "CHAT_MSG_SYSTEM"
+                    && (s.args.starts_with("before") || s.args.starts_with("after")))
+        })
+        .map(|s| {
+            format!(
+                "{} {}",
+                s.event,
+                s.args.split(' ').next().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "CHAT_MSG_SYSTEM before",
+            "CHAT_MSG_ACHIEVEMENT Charzfirst",
+            "CHAT_MSG_SYSTEM after"
+        ]
+    );
+}
+
+/// The refer-a-friend verbs act inside their calls with the `World` lent. `GrantLevel`
+/// (`0x523160`) sends `CMSG_GRANT_LEVEL` (`0x5231e1`), or shows its refusal with no name
+/// (`0x5231fd`). `SummonFriend` (`0x523260`) refused 9 shows its line in the call when the name
+/// is cached (`0x523341`), else from the name record's callback (`0x523210`, `0x523251`) at the
+/// answer's step, ahead of the next packet's line. `ReportPlayerIsPVPAFK` (`0x6d74b0`) sends
+/// (`0x6d74fc`), then adds its line (`0x6d7559`), before the call returns.
+#[test]
+fn the_refer_a_friend_verbs_send_or_refuse_inside_their_calls() {
+    use crate::net::ClientCommand;
+    use benilla_protocol::field::{
+        FIELD_PLAYER_FIELD_BYTES, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FACTIONTEMPLATE,
+    };
+    const FRIEND: u64 = 0x0000_0000_0000_0C01;
+    const STRANGER: u64 = 0x0000_0000_0000_0C02;
+    const MATE: u64 = 0x0000_0000_0000_0C03;
+    let Some(mut rig) = Rig::login(&[
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_LEVEL, 30),
+        (FIELD_UNIT_FACTIONTEMPLATE, 1),
+        (FIELD_PLAYER_FIELD_BYTES, 5 << 8),
+    ]) else {
+        return;
+    };
+    let (tx, rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let raf = |guid| {
+        player_create_with(
+            guid,
+            &[
+                (FIELD_UNIT_DYNAMIC_FLAGS, 0x40),
+                (FIELD_UNIT_LEVEL, 10),
+                (FIELD_UNIT_FACTIONTEMPLATE, 1),
+            ],
+        )
+    };
+    rig.packets(
+        vec![
+            raf(FRIEND),
+            raf(STRANGER),
+            name_answer(STRANGER, "Charzstranger"),
+            player_create(MATE),
+            party_with(MATE),
+            name_answer(MATE, "Mate"),
+        ],
+        2,
+    );
+    let target = |rig: &mut Rig, guid: u64| {
+        let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&guid];
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.guid = Some(guid);
+        selection.target = Some(entity);
+        rig.run(2);
+        rig.take();
+        rx.try_iter().for_each(drop);
+    };
+    let call = |rig: &mut Rig, chunk: &str| -> Vec<String> {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run(&format!(
+                "Log = {{}} local f = CreateFrame('Frame') \
+                 f:RegisterEvent('UI_ERROR_MESSAGE') f:RegisterEvent('CHAT_MSG_SYSTEM') \
+                 f:SetScript('OnEvent', function(_, e, t) Log[#Log + 1] = e .. ':' .. t end) \
+                 {chunk} Log[#Log + 1] = 'after' f:UnregisterAllEvents()"
+            ))
+            .unwrap();
+            s.eval::<Vec<String>>("return Log").unwrap()
+        })
+        .expect("a VM")
+    };
+    let not_in_group = global(&mut rig, "ERR_TARGET_NOT_IN_GROUP_S");
+    let fill = |format: &str, name: &str| {
+        benilla_ui::strings::fill(format, &[benilla_ui::strings::Arg::S(name)])
+    };
+
+    // GrantLevel: the friend passes, so the packet goes out inside the call and no line shows.
+    target(&mut rig, FRIEND);
+    assert_eq!(call(&mut rig, "GrantLevel('target')"), ["after"]);
+    let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+    assert_eq!(
+        sent,
+        [format!(
+            "{:?}",
+            ClientCommand::GrantLevel { friend: FRIEND }
+        )]
+    );
+    // A player who is no friend refuses inside the call with no name, sending nothing.
+    target(&mut rig, MATE);
+    let refused = global(&mut rig, "ERR_REFER_A_FRIEND_NOT_REFERRED_BY");
+    assert_eq!(
+        call(&mut rig, "GrantLevel('target')"),
+        [format!("UI_ERROR_MESSAGE:{refused}"), "after".to_string()]
+    );
+    assert_eq!(rx.try_iter().count(), 0);
+
+    // SummonFriend, refused 9 with the name cached: its system line inside the call.
+    target(&mut rig, STRANGER);
+    assert_eq!(
+        call(&mut rig, "SummonFriend('target')"),
+        [
+            format!("CHAT_MSG_SYSTEM:{}", fill(&not_in_group, "Charzstranger")),
+            "after".to_string()
+        ]
+    );
+    // With it missing: nothing in the call, then the line at the name answer's step.
+    target(&mut rig, FRIEND);
+    assert_eq!(call(&mut rig, "SummonFriend('target')"), ["after"]);
+    let seen = rig.packets(
+        vec![name_answer(FRIEND, "Charzfriend"), motd_marker("next")],
+        2,
+    );
+    let got: Vec<String> = seen
+        .iter()
+        .filter(|s| {
+            s.event == "CHAT_MSG_SYSTEM"
+                && (s.args.starts_with("Charzfriend") || s.args.starts_with("next"))
+        })
+        .map(|s| {
+            let text = s.args.split("  ").next().unwrap_or_default().trim_end();
+            format!("{}:{text}", s.event)
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            format!("CHAT_MSG_SYSTEM:{}", fill(&not_in_group, "Charzfriend")),
+            "CHAT_MSG_SYSTEM:next".to_string()
+        ],
+        "the record's callback shows the line at the answer, ahead of the next packet's"
+    );
+
+    // ReportPlayerIsPVPAFK: the report, then its line, inside the call.
+    rx.try_iter().for_each(drop);
+    let reported = global(&mut rig, "REPORT_PVP_AFK_SENT");
+    assert_eq!(
+        call(&mut rig, "ReportPlayerIsPVPAFK('party1')"),
+        [
+            format!("CHAT_MSG_SYSTEM:{}", fill(&reported, "Mate")),
+            "after".to_string()
+        ]
+    );
+    let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+    assert_eq!(
+        sent,
+        [format!("{:?}", ClientCommand::ReportPvpAfk { guid: MATE })]
+    );
+}
+
 // ── The world module (#1286): mirror timers, instance lockouts, transfer refusals ────────────────
 
 /// The breath timer's start.
@@ -16150,6 +16974,39 @@ fn mirror_timer_edges_fire_from_their_handler_around_the_record() {
         ]
     );
     assert_eq!(rig.live_now().line(&["mirror"]), "NOW | mirror=UNKNOWN/0/0");
+}
+
+/// The tutorial fires from the start's handler between the event and the record's write (`0x519c06`, `0x519c20`, `0x519c40`), so its listener reads the previous record: Fatigue (`0x1a`) for type 0, Breath (`0x1c`) for type 1.
+#[test]
+fn the_mirror_timer_tutorials_fire_ahead_of_the_records_write() {
+    let Some(mut rig) = Rig::login_after(
+        vec![SessionEvent::TutorialFlags(vec![0; 32])],
+        &[OBJECT_TYPE_PLAYER],
+    ) else {
+        return;
+    };
+    let fatigue = SessionEvent::MirrorTimerStart(benilla_protocol::messages::MirrorTimerStart {
+        kind: 0,
+        remaining_ms: 50_000,
+        duration_ms: 60_000,
+        scale: -1,
+        paused: false,
+        spell_id: 0,
+    });
+    let seen = rig.packets(vec![fatigue, breath_start(45_000, -1)], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &["MIRROR_TIMER_START", "TUTORIAL_TRIGGER"],
+            &["mirror0", "mirror"]
+        ),
+        vec![
+            "MIRROR_TIMER_START EXHAUSTION 50000 60000 -1 0 Fatigue | mirror0=UNKNOWN/0/0 mirror=UNKNOWN/0/0",
+            "TUTORIAL_TRIGGER 27 | mirror0=UNKNOWN/0/0 mirror=UNKNOWN/0/0",
+            "MIRROR_TIMER_START BREATH 45000 60000 -1 0 Breath | mirror0=EXHAUSTION/50000/-1 mirror=UNKNOWN/0/0",
+            "TUTORIAL_TRIGGER 29 | mirror0=EXHAUSTION/50000/-1 mirror=UNKNOWN/0/0",
+        ]
+    );
 }
 
 fn lock_warning(ms: u32) -> SessionEvent {

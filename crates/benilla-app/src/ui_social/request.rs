@@ -27,9 +27,7 @@ pub(crate) fn run_request(world: &mut World, request: SocialRequest) {
         // The Friends tutorial flagged, then the send with the name in 305 bytes and the note in
         // 512 (`0x6b5400`).
         SocialRequest::AddFriend { name, note } => {
-            if let Some(mut tutorials) = world.get_resource_mut::<crate::tutorial::Tutorials>() {
-                tutorials.acknowledge(crate::tutorial::id::FRIENDS);
-            }
+            crate::tutorial::flag_now(world, crate::tutorial::id::FRIENDS);
             send(
                 world,
                 ClientCommand::AddFriend {

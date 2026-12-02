@@ -20,6 +20,11 @@ pub(crate) fn show_now_s(lua: &Lua, key: &'static str, arg: String) {
     show(lua, key, Some(arg));
 }
 
+/// [`show_now`] for a `%d` line, `arg` filling it.
+pub(crate) fn show_now_d(lua: &Lua, key: &'static str, arg: i64) {
+    show_filled(lua, key, &[crate::strings::Arg::D(arg)]);
+}
+
 /// A refusal a helper hands back while it holds the model: its key and any `%s` argument. The
 /// verb releases the model and passes it to [`show_line_now`] at that point.
 pub(crate) type Line = (&'static str, Option<String>);
@@ -40,6 +45,7 @@ impl super::UiScript {
     /// record: an error or info line's sound goes to the app and its event fires now with a
     /// non-empty text; a chat line is added in the caller's turn ([`Self::add_chat_text`]).
     pub fn show_text(&mut self, key: &'static str, text: String) {
+        display_head(self.lua(), key);
         #[cfg(any(test, feature = "fixtures"))]
         crate::script::model_mut_of(self.lua())
             .shown_lines
@@ -114,7 +120,16 @@ impl super::UiScript {
     }
 }
 
+/// The display's head (`0x5216f0`): the bag-full row (message 11) triggers its tutorial first
+/// (`0x52170c`).
+fn display_head(lua: &Lua, key: &'static str) {
+    if crate::messages::by_key(key).is_some_and(|r| r.id == 0xb) {
+        super::tutorial::trigger(lua, 0x39);
+    }
+}
+
 fn show(lua: &Lua, key: &'static str, arg: Option<String>) {
+    display_head(lua, key);
     #[cfg(any(test, feature = "fixtures"))]
     crate::script::model_mut_of(lua)
         .shown_lines
@@ -217,6 +232,7 @@ pub(crate) fn show_now_arg(lua: &Lua, key: &'static str, arg: &super::PetitionAr
 /// [`show_now`] for a line its `args` fill: a red or yellow line fires inside the call, a chat line
 /// is added to the chat log inside it.
 fn show_filled(lua: &Lua, key: &'static str, args: &[crate::strings::Arg<'_>]) {
+    display_head(lua, key);
     // Every row's sound goes first, a chat row's too (`0x52172d`, `0x521765`).
     if crate::messages::by_key(key).is_some() {
         crate::script::model_mut_of(lua).message_sounds.push(key);

@@ -1890,17 +1890,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let ws = |id| wm.world_state(id);
                 (ws(3801) != 0, ws(4354))
             });
-            let offset = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data")
-                .ui_time_offset;
             if !active {
                 return Ok(MultiValue::new());
             }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i32)
-                .wrapping_add(offset);
+            // The UI clock at the call (`0x548700`); with no view lent, the local clock alone.
+            let now = super::live::read_live(|l| l.ui_time_now())
+                .flatten()
+                .unwrap_or_else(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i32)
+                });
             Ok(MultiValue::from_vec(vec![Value::Number(f64::from(
                 end.wrapping_sub(now).max(0),
             ))]))

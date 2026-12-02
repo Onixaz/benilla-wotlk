@@ -89,6 +89,7 @@ thread_local! {
     /// The writes the verbs made inside their calls, in call order.
     static WRITES: RefCell<VerbWrites> = RefCell::default();
     static MINIMAP: RefCell<MinimapAnswers> = RefCell::default();
+    static NOTICES: RefCell<NoticeAnswers> = RefCell::default();
     static INSTANCE: RefCell<InstanceAnswers> = RefCell::default();
 }
 
@@ -183,6 +184,65 @@ impl MinimapAnswersExt for UiScript {
 
     fn set_minimap_ping_point(&mut self, point: (f32, f32)) {
         MINIMAP.with(|m| m.borrow_mut().ping_point = point);
+    }
+}
+
+/// The GM ticket table a test sets, and what the ticket verbs sent.
+#[derive(Default)]
+struct NoticeAnswers {
+    gm_categories: Vec<(u32, String)>,
+    gm_sent: Vec<benilla_ui::script::GmTicketIntent>,
+    tutorial_triggers: Vec<u32>,
+    tutorial_flags: Vec<u32>,
+    tutorial_clears: u32,
+    tutorial_resets: u32,
+    tutorials_shown: bool,
+}
+
+/// Set the GM ticket table on a bare VM and read its verbs' sends, as [`View`] answers them.
+pub(crate) trait NoticesExt {
+    /// `GMTicketCategory.dbc`'s rows.
+    fn set_gm_ticket_categories(&mut self, rows: Vec<(u32, String)>);
+    /// The ticket verbs' sends inside their calls since the last take, oldest first.
+    fn take_gm_ticket_intents(&mut self) -> Vec<benilla_ui::script::GmTicketIntent>;
+    /// The 0-based ids the trigger was reached with inside the calls, oldest first.
+    fn take_tutorial_triggers(&mut self) -> Vec<u32>;
+    /// The 0-based ids the flag setter was reached with, oldest first.
+    fn take_tutorial_flag_requests(&mut self) -> Vec<u32>;
+    /// `ClearTutorials()` and `ResetTutorials()` calls since the last take.
+    fn take_tutorial_clears(&mut self) -> u32;
+    fn take_tutorial_resets(&mut self) -> u32;
+    /// Whether bank A holds a bit, `CanResetTutorials`' read.
+    fn set_tutorials_shown(&mut self, shown: bool);
+}
+
+impl NoticesExt for UiScript {
+    fn set_gm_ticket_categories(&mut self, rows: Vec<(u32, String)>) {
+        NOTICES.with(|n| n.borrow_mut().gm_categories = rows);
+    }
+
+    fn take_gm_ticket_intents(&mut self) -> Vec<benilla_ui::script::GmTicketIntent> {
+        NOTICES.with(|n| std::mem::take(&mut n.borrow_mut().gm_sent))
+    }
+
+    fn take_tutorial_triggers(&mut self) -> Vec<u32> {
+        NOTICES.with(|n| std::mem::take(&mut n.borrow_mut().tutorial_triggers))
+    }
+
+    fn take_tutorial_flag_requests(&mut self) -> Vec<u32> {
+        NOTICES.with(|n| std::mem::take(&mut n.borrow_mut().tutorial_flags))
+    }
+
+    fn take_tutorial_clears(&mut self) -> u32 {
+        NOTICES.with(|n| std::mem::take(&mut n.borrow_mut().tutorial_clears))
+    }
+
+    fn take_tutorial_resets(&mut self) -> u32 {
+        NOTICES.with(|n| std::mem::take(&mut n.borrow_mut().tutorial_resets))
+    }
+
+    fn set_tutorials_shown(&mut self, shown: bool) {
+        NOTICES.with(|n| n.borrow_mut().tutorials_shown = shown);
     }
 }
 
@@ -364,6 +424,42 @@ pub(crate) struct View;
 impl LiveState for View {
     fn unit_flags(&self, _: u64) -> Option<u32> {
         None
+    }
+
+    fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
+        NOTICES.with(|n| n.borrow().gm_categories.clone())
+    }
+
+    fn gm_ticket_send(
+        &mut self,
+        intent: benilla_ui::script::GmTicketIntent,
+    ) -> Option<&'static str> {
+        NOTICES.with(|n| n.borrow_mut().gm_sent.push(intent));
+        None
+    }
+
+    fn tutorial_trigger(&mut self, id: u32) -> bool {
+        NOTICES.with(|n| n.borrow_mut().tutorial_triggers.push(id));
+        false
+    }
+
+    fn tutorial_flag(&mut self, id: u32) {
+        NOTICES.with(|n| n.borrow_mut().tutorial_flags.push(id));
+    }
+
+    fn tutorials_clear(&mut self, reset: bool) {
+        NOTICES.with(|n| {
+            let mut n = n.borrow_mut();
+            if reset {
+                n.tutorial_resets += 1;
+            } else {
+                n.tutorial_clears += 1;
+            }
+        });
+    }
+
+    fn tutorials_any_shown(&self) -> bool {
+        NOTICES.with(|n| n.borrow().tutorials_shown)
     }
 
     fn current_map_record(&self) -> Option<benilla_ui::script::MapRecordView> {

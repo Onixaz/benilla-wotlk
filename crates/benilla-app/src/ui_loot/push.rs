@@ -407,11 +407,17 @@ mod tests {
         let (mut world, _rx) = bench();
         template(&mut world, LINEN, "Linen Cloth", |_| {});
         item_push(&mut world, push(ME));
-        // The line's step, then Backpack (published 8) for every push of ours (`0x523b5c`), then
-        // the sound's step.
+        // The line's step, then Backpack's trigger step for every push of ours (`0x523b5c`), whose
+        // `TUTORIAL_TRIGGER` fires inside it (`0x530840`), then the sound's step.
         assert_eq!(
             fired(&mut world),
-            ["ITEM_PUSH 0 ", "<world>", "TUTORIAL_TRIGGER 8", "<world>"]
+            ["ITEM_PUSH 0 ", "<world>", "<world>", "<world>"]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<crate::tutorial::Tutorials>()
+                .take_shown_for_test(),
+            [crate::tutorial::id::BACKPACK]
         );
         assert_eq!(
             lines(&mut world),
@@ -475,10 +481,17 @@ mod tests {
                 }
                 seat(&mut world, ME, level, class);
                 template(&mut world, p.item_entry, "Thing", edit);
+                let _ = world
+                    .resource_mut::<crate::tutorial::Tutorials>()
+                    .take_shown_for_test();
                 item_push(&mut world, p);
-                fired(&mut world)
+                fired(&mut world);
+                // The tutorials shown by the trigger steps, published as id + 1 (`0x5308aa`).
+                world
+                    .resource_mut::<crate::tutorial::Tutorials>()
+                    .take_shown_for_test()
                     .into_iter()
-                    .filter_map(|e| e.strip_prefix("TUTORIAL_TRIGGER ").map(str::to_string))
+                    .map(|id| (id + 1).to_string())
                     .collect::<Vec<_>>()
             };
         let mine = push(ME);

@@ -1,7 +1,8 @@
 //! Print screen: the capture, the file writer and the "Screen Captured" status, which must never
 //! appear in the shot it announces. The binding runs `TakeScreenshot()` (`WorldFrame.lua:46`),
-//! which hides `ScreenshotStatus` and calls `Screenshot()`; the engine later answers
-//! `SCREENSHOT_SUCCEEDED` or `SCREENSHOT_FAILED`.
+//! which hides `ScreenshotStatus` and calls `Screenshot()`; the verb stores the request inside
+//! its call ([`request_capture`], `0x5150e0` -> `0x4a8550`), and the engine later answers
+//! `SCREENSHOT_SUCCEEDED` or `SCREENSHOT_FAILED` from the capture's callback (`0x512e20`).
 //!
 //! [`ask_for_captures`] holds each ask exactly one frame, so the shot is a whole frame drawn after
 //! the binding's `Hide()`, never one where a second press's fading status still shows.
@@ -88,8 +89,10 @@ struct ScreenshotState {
     /// may not have created the previous file yet.
     last_stamp: String,
     within_second: u32,
-    /// Captures asked for on the previous frame (module doc).
-    pending: u32,
+    /// Whether a capture was asked for this frame, stored by the verb inside its call.
+    asked: bool,
+    /// Whether a capture was asked for on the previous frame (module doc).
+    pending: bool,
 }
 
 impl Default for ScreenshotState {
@@ -100,7 +103,8 @@ impl Default for ScreenshotState {
             rx,
             last_stamp: String::new(),
             within_second: 0,
-            pending: 0,
+            asked: false,
+            pending: false,
         }
     }
 }
@@ -133,21 +137,29 @@ impl ScreenshotState {
     }
 }
 
-/// Captures each `Screenshot()` one frame after the call. Spawn last frame's asks before draining
+/// `Screenshot()`'s store inside its call (`0x4a855c`-`0x4a8567`): one request, which a second
+/// call in the same frame stores again, so the paint captures once (`0x4a8acd`).
+pub(crate) fn request_capture(world: &mut World) {
+    if let Some(mut state) = world.get_resource_mut::<ScreenshotState>() {
+        state.asked = true;
+    }
+}
+
+/// Whether a capture was asked for this frame, for a test.
+#[cfg(test)]
+pub(crate) fn asked(world: &World) -> bool {
+    world.resource::<ScreenshotState>().asked
+}
+
+/// Captures each `Screenshot()` one frame after the call. Spawn last frame's ask before holding
 /// this frame's: that order is the one-frame hold (module doc).
-fn ask_for_captures(
-    mut commands: Commands,
-    mut script: crate::ui_script::InTurn,
-    mut state: ResMut<ScreenshotState>,
-) {
-    for _ in 0..std::mem::take(&mut state.pending) {
+fn ask_for_captures(mut commands: Commands, mut state: ResMut<ScreenshotState>) {
+    if std::mem::take(&mut state.pending) {
         commands
             .spawn(Screenshot::primary_window())
             .observe(write_capture);
     }
-    if let Some(mut script) = script.turn() {
-        state.pending += script.take_screenshot_asks();
-    }
+    state.pending = std::mem::take(&mut state.asked);
 }
 
 /// Names the file and hands the encode and write to a worker, off the frame.
@@ -203,23 +215,30 @@ fn encode(rgb: &image::RgbImage, format: Format, path: &std::path::Path) -> std:
     std::io::Write::flush(&mut out)
 }
 
-/// Fires `SCREENSHOT_SUCCEEDED` or `SCREENSHOT_FAILED` for finished writes, always a frame after
-/// the capture, so the status cannot be in the picture.
-fn report_captures(mut script: crate::ui_script::InTurn, state: Res<ScreenshotState>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    while let Ok(outcome) = state.rx.try_recv() {
-        match outcome {
+/// The capture's callback (`0x512e20`), run for each finished write with the `World` lent:
+/// `SCREENSHOT_SUCCEEDED` or `SCREENSHOT_FAILED`, only with the game UI up (`0x512e23`), else the
+/// outcome drops; always a frame after the capture, so the status cannot be in the picture.
+/// Deviation: 12340 fires it in the capturing frame's paint after that frame's Lua (`0x4a8aaa` ->
+/// `0x4a8ab0`); here the capture and the file write finish off the frame, on the renderer and a
+/// worker, so it fires at the `UiFeed` of the first frame after the write.
+fn report_captures(world: &mut World) {
+    let outcomes: Vec<Outcome> = world.resource::<ScreenshotState>().rx.try_iter().collect();
+    let ui_up = crate::ui_script::ingame_ui_up_in(world);
+    for outcome in outcomes {
+        let event = match outcome {
             Outcome::Saved(path) => {
                 info!("screenshot: wrote {}", path.display());
-                script.fire_event("SCREENSHOT_SUCCEEDED", Vec::new());
+                "SCREENSHOT_SUCCEEDED"
             }
             Outcome::Failed(why) => {
                 warn!("screenshot: FAILED — {why}");
-                script.fire_event("SCREENSHOT_FAILED", Vec::new());
+                "SCREENSHOT_FAILED"
             }
+        };
+        if !ui_up {
+            continue;
         }
+        crate::ui_script::safe_world::raise(world, event, Vec::new());
     }
 }
 
@@ -231,7 +250,7 @@ impl Plugin for ScreenshotPlugin {
             Update,
             (
                 report_captures.in_set(UiFeed),
-                crate::ui_script::raises::then_fire(ask_for_captures)
+                ask_for_captures
                     .in_set(UiDrain)
                     .after(crate::bindings::BindingSet),
             ),
@@ -303,25 +322,90 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// The callback raises each finished write's outcome with the `World` lent, in order
+    /// (`0x512e34`, `0x512e43`).
+    #[test]
+    fn each_outcome_raises_its_event() {
+        let mut world = World::new();
+        world.init_resource::<ScreenshotState>();
+        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script
+            .run(
+                "Heard = {} local f = CreateFrame('Frame') \
+                 f:RegisterEvent('SCREENSHOT_SUCCEEDED') f:RegisterEvent('SCREENSHOT_FAILED') \
+                 f:SetScript('OnEvent', function(_, e) Heard[#Heard + 1] = e end)",
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        let tx = world.resource::<ScreenshotState>().tx.clone();
+        tx.send(Outcome::Saved("a.jpg".into())).unwrap();
+        tx.send(Outcome::Failed("disk full".into())).unwrap();
+        report_captures(&mut world);
+        assert_eq!(
+            world
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .eval::<Vec<String>>("return Heard")
+                .unwrap(),
+            ["SCREENSHOT_SUCCEEDED", "SCREENSHOT_FAILED"]
+        );
+    }
+
+    /// With no game UI up the callback fires nothing (`0x512e23`), and the outcome is spent.
+    #[test]
+    fn no_outcome_fires_without_the_game_ui() {
+        let mut world = World::new();
+        world.init_resource::<ScreenshotState>();
+        world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script
+            .run(
+                "Heard = 0 local f = CreateFrame('Frame')                  f:RegisterEvent('SCREENSHOT_SUCCEEDED')                  f:SetScript('OnEvent', function() Heard = Heard + 1 end)",
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        let tx = world.resource::<ScreenshotState>().tx.clone();
+        tx.send(Outcome::Saved("a.jpg".into())).unwrap();
+        report_captures(&mut world);
+        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        report_captures(&mut world);
+        assert_eq!(
+            world
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .eval::<u32>("return Heard")
+                .unwrap(),
+            0
+        );
+    }
+
     /// An ask made during frame N is spawned on frame N+1.
     #[test]
     fn an_ask_is_held_for_one_frame_before_the_shutter() {
         let mut app = App::new();
         app.init_resource::<ScreenshotState>();
-        // No VM: the asks are pushed by hand.
-        app.add_systems(Update, spawn_pending_only);
+        // No VM: the asks are stored as the call stores them.
+        app.add_systems(Update, ask_for_captures);
 
-        // Frame N: the binding asked.
-        app.world_mut().resource_mut::<ScreenshotState>().pending = 0;
-        app.world_mut().resource_mut::<ScreenshotState>().pending += 1;
-        let staged = app.world().resource::<ScreenshotState>().pending;
-        assert_eq!(staged, 1, "the ask is staged, not yet a capture");
+        // Frame N: the binding asked twice, inside the calls: one request.
+        request_capture(app.world_mut());
+        request_capture(app.world_mut());
+        app.update();
+        assert!(
+            app.world().resource::<ScreenshotState>().pending,
+            "the ask is held, not yet a capture"
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<&Screenshot>()
+                .iter(app.world())
+                .count(),
+            0
+        );
 
         // Frame N+1.
         app.update();
-        assert_eq!(
-            app.world().resource::<ScreenshotState>().pending,
-            0,
+        assert!(
+            !app.world().resource::<ScreenshotState>().pending,
             "the held ask is consumed on the next frame"
         );
         assert_eq!(
@@ -341,15 +425,5 @@ mod tests {
                 .count(),
             1
         );
-    }
-
-    /// The real [`ask_for_captures`] with no VM, as at character select.
-    fn spawn_pending_only(
-        commands: Commands,
-        script: crate::ui_script::InTurn,
-        state: ResMut<ScreenshotState>,
-    ) {
-        assert!(!script.is_some());
-        ask_for_captures(commands, script, state);
     }
 }
