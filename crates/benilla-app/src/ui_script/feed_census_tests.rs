@@ -9,15 +9,10 @@ use super::UiScript;
 const FEEDS: &[&str] = &[
     "benilla_app::ui_action::feed::feed_actions",
     "benilla_app::ui_focus::feed_focus",
-    "benilla_app::ui_layout::load_layout",
-    "benilla_app::ui_macro::load_icon_catalog",
-    "benilla_app::ui_macro::load_macros",
-    "benilla_app::ui_models::forget_dead_vm_tiles",
     // The `"pet"` token's per-field fan-out, the units' (#1289).
     "benilla_app::ui_pet::unit::feed_pet_unit",
     // The pet page's stat fan-out under `"pet"`, the units' (#1289).
     "benilla_app::ui_pet_doll::feed_pet_doll",
-    "benilla_app::ui_script::demo_unit_feed",
     "benilla_app::ui_threat::feed_threat",
     "benilla_app::ui_tooltip::drive_mouseover_tooltip",
     "benilla_app::ui_unit::feed_combo_points",
@@ -32,9 +27,6 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_unit::fire_combat_text",
     "benilla_app::ui_unit::fire_unit_combat",
     "benilla_app::ui_unit::held::feed_chain_units",
-    "benilla_app::ui_unit::load_exhaustion_rows",
-    "benilla_app::ui_unit::taxi_benchmark",
-    "benilla_app::video::publish_display_modes",
 ];
 
 /// Systems in [`super::UiFeed`] that hold the VM and stay, each with why: state 12340 does not
@@ -59,6 +51,10 @@ const KEPT: &[(&str, &str)] = &[
     (
         "benilla_app::ui_pet_doll::sync_pet_booth",
         "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
+    ),
+    (
+        "benilla_app::ui_script::demo_unit_feed",
+        "a capture fixture, no client state: the server-less UI capture's stand-in units and their first events, run only under an opted-in UI capture, where no server sends the units 12340's handlers would raise from",
     ),
     (
         "benilla_app::ui_tabard::sync_tabard_booth",

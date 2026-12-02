@@ -94,12 +94,6 @@ impl super::UiScript {
     pub fn set_equipped_for_macros(&mut self, state: EquippedForMacros) {
         set_field!(self, equipped_for_macros, state);
     }
-
-    /// Drain the condition names `SecureCmdOptionParse` did not know, for the app to post as
-    /// `ERR_UNKNOWN_MACRO_OPTION_S` (`0x5f011a`).
-    pub fn take_unknown_macro_options(&mut self) -> Vec<String> {
-        drain_field!(self, unknown_macro_options)
-    }
 }
 
 /// Trim the reference's way: spaces only.
@@ -331,8 +325,13 @@ fn holds(model: &Model, token: &str, c: &Condition<'_>) -> Option<bool> {
 }
 
 /// One group (`0x5ef5c0`): every condition holds, each negated by `no`, against the group's unit.
-/// `Some(target)` when it passes. An unknown condition name is queued for its message and holds.
-fn group_passes<'a>(model: &mut Model, content: &'a str) -> Option<Option<&'a str>> {
+/// `Some(target)` when it passes. An unknown condition name holds, and goes onto `unknown` for its
+/// line (`0x5f011a`).
+fn group_passes<'a>(
+    model: &mut Model,
+    content: &'a str,
+    unknown: &mut Vec<String>,
+) -> Option<Option<&'a str>> {
     let (target, conditions) = parse_group(content);
     // An empty or absent target is the selection (`0x60b029`).
     let token = target.filter(|t| !t.is_empty()).unwrap_or("target");
@@ -341,7 +340,7 @@ fn group_passes<'a>(model: &mut Model, content: &'a str) -> Option<Option<&'a st
         let truth = match holds(model, &token, c) {
             Some(t) => t,
             None => {
-                model.unknown_macro_options.push(c.name.to_string());
+                unknown.push(c.name.to_string());
                 true
             }
         };
@@ -353,8 +352,12 @@ fn group_passes<'a>(model: &mut Model, content: &'a str) -> Option<Option<&'a st
 }
 
 /// Parse `options` as `0x5f0df0` does: the chosen option's text and its group's target, or
-/// `None` when no option passes.
-pub(crate) fn parse(model: &mut Model, options: &str) -> Option<(String, Option<String>)> {
+/// `None` when no option passes. Each unknown condition name met goes onto `unknown`, in order.
+pub(crate) fn parse(
+    model: &mut Model,
+    options: &str,
+    unknown: &mut Vec<String>,
+) -> Option<(String, Option<String>)> {
     let bytes = options.as_bytes();
     let mut i = 0;
     loop {
@@ -371,7 +374,7 @@ pub(crate) fn parse(model: &mut Model, options: &str) -> Option<(String, Option<
                     .position(|&b| b == b']')
                     .map_or(bytes.len(), |p| open + p);
                 if passed.is_none() {
-                    passed = group_passes(model, trim(&options[open..close]));
+                    passed = group_passes(model, trim(&options[open..close]), unknown);
                 }
                 i = (close + 1).min(bytes.len());
                 text_start = i;
@@ -463,7 +466,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
     // SecureCmdOptionParse("options"): the option text and its target (nil when none), or nothing
-    // when no option passes (`0x564b3f`). A non-string raises (`0x564b00`).
+    // when no option passes (`0x564b3f`). A non-string raises (`0x564b00`). An unknown condition
+    // shows `ERR_UNKNOWN_MACRO_OPTION_S` inside the call (`0x5f011a`), once the parse lets go of
+    // the model.
     lua.globals().set(
         "SecureCmdOptionParse",
         lua.create_function(|lua, options: Value| {
@@ -472,10 +477,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 options,
                 r#"Usage: SecureCmdOptionParse("options")"#,
             )?;
+            let mut unknown = Vec::new();
             let parsed = {
                 let mut model = crate::script::model_mut_of(lua);
-                parse(&mut model, &options)
+                parse(&mut model, &options, &mut unknown)
             };
+            for name in unknown {
+                super::ui_errors::show_now_s(lua, "ERR_UNKNOWN_MACRO_OPTION_S", name);
+            }
             let Some((text, target)) = parsed else {
                 return Ok(MultiValue::new());
             };
@@ -707,9 +716,36 @@ mod tests {
             "names match case-sensitively"
         );
         assert_eq!(
-            s.take_unknown_macro_options(),
-            vec!["bogus".to_string(), "bogus".into(), "Combat".into()]
+            s.take_shown_s(),
+            [
+                ("ERR_UNKNOWN_MACRO_OPTION_S", "bogus".to_string()),
+                ("ERR_UNKNOWN_MACRO_OPTION_S", "bogus".into()),
+                ("ERR_UNKNOWN_MACRO_OPTION_S", "Combat".into()),
+            ],
+            "each shown inside its call"
         );
+    }
+
+    /// The line is a system chat row added inside the call (`0x5f011a` -> `0x5216f0`): its
+    /// `CHAT_MSG_SYSTEM` has run before `SecureCmdOptionParse` returns.
+    #[test]
+    fn an_unknown_condition_adds_its_chat_line_inside_the_call() {
+        let mut s = script();
+        s.run(
+            "ERR_UNKNOWN_MACRO_OPTION_S = 'Unknown macro option: %s' \
+             Seen = nil local f = CreateFrame('Frame') f:RegisterEvent('CHAT_MSG_SYSTEM') \
+             f:SetScript('OnEvent', function(_, _, msg) Seen = msg end)",
+        )
+        .unwrap();
+        let mut view = crate::script::live::TestView::default();
+        let in_call = s.with_live(&mut view, |s| {
+            s.eval::<(String, String)>(
+                "local a = SecureCmdOptionParse('[bogus] A; B') return a, Seen",
+            )
+            .unwrap()
+        });
+        assert_eq!(in_call, ("A".into(), "Unknown macro option: bogus".into()));
+        assert_eq!(view.chat_lines, [(0, "Unknown macro option: bogus".into())]);
     }
 
     #[test]

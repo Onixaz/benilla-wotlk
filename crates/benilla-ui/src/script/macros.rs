@@ -1,6 +1,6 @@
 //! Player macros. The reference keeps them client-side with no opcode (`macros-cache.txt`), and
 //! `CreateMacro` must return the new index at once, so the table lives here: the app seeds it
-//! ([`UiScript::set_macros`]), saves it when [`UiScript::take_macros_dirty`] says, and pushes the
+//! ([`UiScript::load_macro_set`]), saves it when [`UiScript::take_macros_dirty`] says, and pushes the
 //! icon list ([`UiScript::set_macro_icons`]).
 //!
 //! Indices 1..=36 are the account macros and 37..=54 the character macros, each list dense from its
@@ -173,6 +173,15 @@ impl super::UiScript {
         self.fire_event("ACTIONBAR_SLOT_CHANGED", vec![super::ScriptValue::Int(0)]);
     }
 
+    /// One set's load from its file (`0x567c10`): the set replaced, the save's mark left as it
+    /// stands. The app binds its spells, as each body's parse does (`0x567f2e`), then fires the
+    /// sort's `UPDATE_MACROS` (`0x567f88` -> `0x566310`) and the bar signal (`0x567fac`).
+    pub fn load_macro_set(&mut self, per_character: bool, list: Vec<MacroView>) {
+        let mut model = self.model_mut();
+        *model.macros.list_mut(per_character) = list;
+        model.macros_generation += 1;
+    }
+
     /// The live table, for the app's save.
     pub fn macros(&self) -> MacroState {
         self.model_mut().macros.clone()
@@ -183,8 +192,8 @@ impl super::UiScript {
         set_field!(self, macro_bindings, bindings);
     }
 
-    /// Whether a script changed the table since the last call; the app then saves it and fires
-    /// `UPDATE_MACROS`.
+    /// Whether a script changed the table since the last call, which owes the UI shutdown a save
+    /// (`0x566a30`).
     pub fn take_macros_dirty(&mut self) -> bool {
         drain_field!(self, macros_dirty)
     }
@@ -215,6 +224,11 @@ fn rebind(lua: &mlua::Lua, change: MacroChange) {
     if let Some(bindings) = super::write_live(|l| l.macros_changed(&macros, change)).flatten() {
         crate::script::model_mut_of(lua).macro_bindings = bindings;
     }
+}
+
+/// The macro sort's signal (`0x566240`, fired at `0x566310`), inside the verb's call.
+fn update_macros(lua: &mlua::Lua) {
+    super::tick::fire_event_into(lua, "UPDATE_MACROS", Vec::new());
 }
 
 /// The bar's macro update (`0x5aa920`): each slot whose macro `touched` names signals
@@ -466,8 +480,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(i) = made else {
                 return Ok(Value::Nil);
             };
-            // The create sets its body always (`0x568105`).
+            // The create sets its body always (`0x568105`), then sorts, which fires
+            // `UPDATE_MACROS` (`0x566310`), then signals its slots.
             rebind(lua, MacroChange::Parsed(i as u32));
+            update_macros(lua);
             signal_macro_slots(lua, |m| m as usize == i);
             Ok(Value::Integer(i as i64))
         })?,
@@ -496,6 +512,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if parses {
                 rebind(lua, MacroChange::Parsed(i as u32));
             }
+            // The sort's `UPDATE_MACROS`, then the bar's update of its slots (`0x566cd0`).
+            update_macros(lua);
             signal_macro_slots(lua, |m| m as usize == i);
             Ok(Value::Integer(i as i64))
         })?,
@@ -515,6 +533,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     MAX_ACCOUNT_MACROS + MAX_CHARACTER_MACROS
                 };
                 signal_macro_slots(lua, |m| (index..=last).contains(&(m as usize)));
+                // The sort last, after the bar's slots (`0x566d50`).
+                update_macros(lua);
             }
             Ok(deleted)
         })?,

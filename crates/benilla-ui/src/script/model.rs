@@ -377,8 +377,6 @@ pub(crate) struct Model {
     pub(crate) guild_recruitment_changed: bool,
     /// `DoEmote` calls queued.
     pub(crate) emote_requests: Vec<super::chat_misc::EmoteRequest>,
-    /// `SetTaxiBenchmarkMode` calls queued.
-    pub(crate) taxi_benchmark_requests: Vec<bool>,
     /// `CancelItemTempEnchantment` calls queued, as inventory slots.
     pub(crate) temp_enchant_cancels: Vec<u32>,
     /// The override bindings (`[0xbeadd8]`), filed by frame.
@@ -552,7 +550,7 @@ pub(crate) struct Model {
     pub(crate) companion_intents: Vec<super::companion::CompanionIntent>,
     /// The player's macros, owned here as 1.12 macros have no server side; the app persists them.
     pub(crate) macros: macros::MacroState,
-    /// A script changed the macros: the save and `UPDATE_MACROS` cue.
+    /// A script changed the macros: the UI shutdown owes their save (`0x566a30`).
     pub(crate) macros_dirty: bool,
     /// Bumped by every seed and change, for readers that must not drain `macros_dirty`.
     pub(crate) macros_generation: u64,
@@ -1020,8 +1018,6 @@ pub(crate) struct Model {
     /// Whispered contacts by guid (`0x57ae80`): the name, empty until one is passed, and the time
     /// last used, for autocomplete.
     pub(crate) autocomplete_contacts: std::collections::HashMap<u64, (String, f64)>,
-    /// Condition names `SecureCmdOptionParse` did not know, for `ERR_UNKNOWN_MACRO_OPTION_S`.
-    pub(crate) unknown_macro_options: Vec<String>,
 }
 
 impl Model {
@@ -1552,7 +1548,6 @@ impl Model {
             attribute_changes_allowed: HashSet::new(),
             joystick_enabled: HashSet::new(),
             addon_memory: Vec::new(),
-            taxi_benchmark_requests: Vec::new(),
             temp_enchant_cancels: Vec::new(),
             console_lines: Vec::new(),
             chat_records: Default::default(),
@@ -1821,7 +1816,6 @@ impl Model {
             knows_cold_weather_flying: false,
             equipped_for_macros: Default::default(),
             autocomplete_contacts: Default::default(),
-            unknown_macro_options: Vec::new(),
             money: 0,
             player_xp: 0,
             player_next_level_xp: 0,
