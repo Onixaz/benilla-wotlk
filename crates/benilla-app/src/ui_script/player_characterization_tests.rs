@@ -368,6 +368,45 @@ fn a_supercede_before_our_object_signals_and_renames_the_buffer() {
     );
 }
 
+/// Before our object exists the pair still runs whole (`0x6e7e53` -> `0x542eb0`): the removal's
+/// book update (`0x5401b8`), then, with notify set, the registrar's book update and tab flash
+/// (`0x542cbf` -> `0x542cd4`, `0x542d16`), all ahead of our create's own update (`0x6e7fdb`). The
+/// registrar's learn line (`0x54284e`) is queued while the UI is outside the world (`0x509f48`).
+#[test]
+fn a_supercede_before_our_object_updates_the_book_from_the_pair() {
+    let book = SessionEvent::SpellBook {
+        spell_ids: vec![133],
+        cooldowns: Vec::new(),
+    };
+    let supercede = SessionEvent::SpellSuperceded {
+        old_spell_id: 133,
+        new_spell_id: 143,
+    };
+    let Some(mut rig) = Rig::login_after(vec![book, supercede], &[OBJECT_TYPE_PLAYER, HUMAN_ROGUE])
+    else {
+        return;
+    };
+    let seen = rig.take();
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "SPELLS_CHANGED",
+                "LEARNED_SPELL_IN_TAB",
+                "PLAYER_ENTERING_WORLD"
+            ],
+            &[]
+        ),
+        [
+            "SPELLS_CHANGED",
+            "SPELLS_CHANGED",
+            "LEARNED_SPELL_IN_TAB 1",
+            "SPELLS_CHANGED",
+            "PLAYER_ENTERING_WORLD",
+        ]
+    );
+}
+
 /// Our flags 2 watch announces a moved comprehend bit (`0x73c650` -> `0x73c66a`); with no language
 /// spell the known test reads the bit and an aura naming the language (`0x6e0690`-`0x6e0717`).
 #[test]
