@@ -481,11 +481,14 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
 }
 
 /// The game init's UI half ahead of the UI init (`0x4055f6` -> `0x52b550`), at each world entry
-/// and never on a `/reload`: the party's (`0x52b7d8`) and the dungeon finder's (`0x52b85a`) inits,
-/// and the UI's control given back (`0x52b8a0`), so a session that ended without it carries no
-/// loss into the next.
+/// and never on a `/reload`: the party's (`0x52b7d8`), the spellbook's (`0x52b7dd`) and the dungeon
+/// finder's (`0x52b85a`) inits, and the UI's control given back (`0x52b8a0`), so a session that
+/// ended without it carries no loss into the next.
 pub(crate) fn initialize_game(world: &mut World) {
     crate::ui_party::net::initialize_game(world);
+    if let Some(mut book) = world.get_resource_mut::<crate::ui_spellbook::SpellBook>() {
+        book.clear_before_init();
+    }
     crate::ui_lfg::initialize_game(world);
     if let Some(mut control) = world.get_resource_mut::<crate::net::ControlFlag>() {
         control.0 = true;

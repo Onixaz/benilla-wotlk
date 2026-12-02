@@ -5937,9 +5937,9 @@ fn a_supersede_unlearns_the_old_companion_and_learns_the_new() {
             ],
             &["mounts", "critters"]
         ),
-        // The emptied lists sort nothing, so the removal fires no update; the handler's events fire once its changes apply, so each reads both lists moved.
+        // The emptied lists sort nothing, so the removal fires no update; its `COMPANION_UNLEARNED` (`0x54019c`) reads the lists before the registrar's add, which runs as the next step.
         vec![
-            "COMPANION_UNLEARNED | mounts=0 critters=1",
+            "COMPANION_UNLEARNED | mounts=0 critters=0",
             "COMPANION_UPDATE | mounts=0 critters=1",
             "COMPANION_LEARNED | mounts=0 critters=1",
         ]
@@ -8140,8 +8140,9 @@ const FROSTBOLT_1: u32 = 116;
 /// `0x542d16`); a supersede, the swap's removal's update, the learn's, then our player's removal's
 /// (`0x5401b8`, `0x542cd4`, `0x6e7361` -> `0x5401b8`); a
 /// removal (`0x5401b8`); and our level watch, which re-sorts nothing (`0x6d66fd`). Fireball and
-/// Frostbolt sit on two skill lines, so the learn flashes the second tab. A handler's events fire
-/// once its changes apply, so all three of the supersede's read the new rank in the book. A hover of the
+/// Frostbolt sit on two skill lines, so the learn flashes the second tab. The supersede's removal
+/// fires before the registrar files the new rank, so its update reads neither rank; the next two
+/// read the new one. A hover of the
 /// new slot inside the learn's own events shows its whole tooltip: the builder runs at the call.
 #[test]
 fn book_updates_fire_from_their_handlers_in_wire_order() {
@@ -8174,7 +8175,7 @@ fn book_updates_fire_from_their_handlers_in_wire_order() {
             "SPELLS_CHANGED | tabs=1 book1=Fireball book2=nil tip2=nil",
             "SPELLS_CHANGED | tabs=2 book1=Fireball book2=Frostbolt tip2=4:Launches a bolt of frost at the enemy, causing 18 to 20 Frost damage and slowing movement speed by 40% for 5 sec.",
             "LEARNED_SPELL_IN_TAB 2 | tabs=2 book1=Fireball book2=Frostbolt tip2=4:Launches a bolt of frost at the enemy, causing 18 to 20 Frost damage and slowing movement speed by 40% for 5 sec.",
-            "SPELLS_CHANGED | tabs=2 book1=Fireball book2=Frostbolt tip2=4:Launches a bolt of frost at the enemy, causing 18 to 20 Frost damage and slowing movement speed by 40% for 5 sec.",
+            "SPELLS_CHANGED | tabs=1 book1=Frostbolt book2=nil tip2=nil",
             "SPELLS_CHANGED | tabs=2 book1=Fireball book2=Frostbolt tip2=4:Launches a bolt of frost at the enemy, causing 18 to 20 Frost damage and slowing movement speed by 40% for 5 sec.",
             "LEARNED_SPELL_IN_TAB 1 | tabs=2 book1=Fireball book2=Frostbolt tip2=4:Launches a bolt of frost at the enemy, causing 18 to 20 Frost damage and slowing movement speed by 40% for 5 sec.",
             "SPELLS_CHANGED | tabs=2 book1=Fireball book2=Frostbolt tip2=4:Launches a bolt of frost at the enemy, causing 18 to 20 Frost damage and slowing movement speed by 40% for 5 sec.",
