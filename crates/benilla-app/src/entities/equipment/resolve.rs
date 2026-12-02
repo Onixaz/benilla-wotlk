@@ -264,6 +264,7 @@ fn dress_rebuild_key(
     s: &benilla_protocol::messages::ObjectFields,
     net_entity: &NetEntity,
     mirror: Option<&benilla_protocol::messages::MirrorLook>,
+    hides_helm: bool,
 ) -> u64 {
     let mut key = u64::from(net_entity.display_id.unwrap_or(0));
     let mut fold = |v: u64| key = key.wrapping_mul(0x0100_0000_01b3).wrapping_add(v);
@@ -271,7 +272,7 @@ fn dress_rebuild_key(
         for slot in 0..19u8 {
             fold(u64::from(s.player_visible_item_entry(slot).unwrap_or(0)));
         }
-        fold(u64::from(s.player_hides_helm()));
+        fold(u64::from(hides_helm));
     }
     if let Some(m) = mirror {
         for &d in &m.items {
@@ -318,7 +319,10 @@ pub(in crate::entities) fn resolve_equipment(
     // A miss sends the `CMSG_GUILD_QUERY` whose answer paints the tabard.
     guilds: Option<Res<crate::ui_guild::GuildCache>>,
     tabard_design: Option<Res<crate::ui_tabard::TabardDesign>>,
-    barber: Option<Res<crate::ui_barber::BarberBody>>,
+    (barber, local_worn): (
+        Option<Res<crate::ui_barber::BarberBody>>,
+        Option<Res<super::LocalWornDisplay>>,
+    ),
     mut swap_edges: SwapEdges,
 ) {
     // Drained every run, so an edge never lands twice.
@@ -339,7 +343,9 @@ pub(in crate::entities) fn resolve_equipment(
         || creatures.as_ref().is_some_and(|c| c.is_changed())
         || enchants.as_ref().is_some_and(|e| e.is_changed())
         || tabard_design.as_ref().is_some_and(|d| d.is_changed())
-        || barber.as_ref().is_some_and(|b| b.is_changed());
+        || barber.as_ref().is_some_and(|b| b.is_changed())
+        || local_worn.as_ref().is_some_and(|l| l.is_changed());
+    let local_worn = local_worn.as_deref().copied().unwrap_or_default();
     // Our own body in the barber chair: helm, shoulders and a shield off, the cape on.
     let barber = barber.as_deref().filter(|b| b.open);
     let mut glows = glows;
@@ -370,6 +376,17 @@ pub(in crate::entities) fn resolve_equipment(
             .remove(&entity)
             .filter(|e| swaps.is_some() || e.iter().any(|e| matches!(e, SwapEdge::Begin { .. })));
         let s = &store.0;
+        // `PLAYER_FLAGS`' `HIDE_HELM 0x400` and `HIDE_CLOAK 0x800`; our own body dresses as the
+        // verb left it at the call until the bit moves (`0x6e0e49`, `0x6dd10e`).
+        let (hide_helm, hide_cloak) = if is_self {
+            local_worn.hides(
+                s.object_guid().unwrap_or(0),
+                s.player_hides_helm(),
+                s.player_hides_cloak(),
+            )
+        } else {
+            (s.player_hides_helm(), s.player_hides_cloak())
+        };
         // The anim layer's committed sheath state, else the raw byte until the driver runs.
         let committed = driver
             .and_then(|d| d.sheath_state())
@@ -436,9 +453,13 @@ pub(in crate::entities) fn resolve_equipment(
                     .filter(|e| *e != 0)
                     .and_then(|e| templates.held(e, &net))
                     .is_some_and(|t| t.display_info_id != 0);
-                sw.toggle_cloak(s.player_hides_cloak(), own_cape, gate);
+                sw.toggle_cloak(hide_cloak, own_cape, gate);
             }
-            sw.rebuild(dress_rebuild_key(s, net_entity, mirror), gate, has_display);
+            sw.rebuild(
+                dress_rebuild_key(s, net_entity, mirror, hide_helm),
+                gate,
+                has_display,
+            );
             if sw.waiting() {
                 let guid = s.object_guid().unwrap_or(0);
                 // Any answer runs the item's `Item.dbc` row, a denial too (`0x6f8600`).
@@ -459,9 +480,8 @@ pub(in crate::entities) fn resolve_equipment(
         }
         let swaps = swaps.as_deref();
         let swapped = |slot: usize| swaps.and_then(|sw| sw.shown(slot));
-        // `PLAYER_FLAGS`' `HIDE_HELM 0x400` and `HIDE_CLOAK 0x800` are public, so another player's
-        // choice shows here; a hidden piece is display id 0, so its model and its hide masks go.
-        let (hide_helm, hide_cloak) = (s.player_hides_helm(), s.player_hides_cloak());
+        // The hide bits are public, so another player's choice shows here; a hidden piece is
+        // display id 0, so its model and its hide masks go.
         if net_entity.kind == EntityKind::Player {
             let mut eq = Equipment {
                 settled: true,

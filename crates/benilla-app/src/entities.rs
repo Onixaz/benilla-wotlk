@@ -108,7 +108,7 @@ pub(crate) use chain_beam::ChainHops;
 use chain_beam::{simulate_chain_beams, spawn_chain_beams, ChainHopLists, ChainLocations};
 // `equip_slot` is the one InventoryType → slot table; the dressing room places items by it.
 pub(crate) use attach::{equip_slot, BodyPartsDesc};
-pub(crate) use equipment::{BoneAttach, Equipment};
+pub(crate) use equipment::{BoneAttach, Equipment, LocalWornDisplay};
 pub(crate) use equipment::{ItemDisplays, FALLBACK_ITEM_ICON};
 // For the `WOW_DRESS_CENSUS` instrument: what a body wears against what it resolved.
 pub(crate) use equipment::{attach_id, DressKey, HeldAttached, ATTACH_SLOT_NAMES};
@@ -689,6 +689,7 @@ impl Plugin for EntitiesPlugin {
                 .before(benilla_world::schedule::WorldStage::Input),
         )
         .init_resource::<SkinComposites>()
+        .init_resource::<LocalWornDisplay>()
         .init_resource::<attach::MergedFormsCache>()
         // The 16 bone-pile bodies, keyed by (race, sex): a skeleton has no display row.
         .init_resource::<corpse::BonesModels>()

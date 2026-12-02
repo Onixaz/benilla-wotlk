@@ -362,6 +362,20 @@ fn the_player_verbs_send_inside_their_call() {
             "bars 5"
         ]
     );
+    // Our model re-dressed at each call, whatever the send (`0x6e0e49`, `0x6dd10e`): the last
+    // asks win, against the bits clear.
+    let worn = *rig
+        .app
+        .world()
+        .resource::<crate::entities::LocalWornDisplay>();
+    assert_eq!(
+        (worn.guid, worn.helm, worn.cloak),
+        (
+            super::characterization_tests::ME,
+            Some((false, false)),
+            Some((false, false))
+        )
+    );
     // Our helm hidden on the wire: the hide sends nothing, the show sends, and the getter keeps
     // the server's bit.
     rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0x400)])], 2);

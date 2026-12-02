@@ -73,6 +73,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(());
                 };
                 let show = super::binding_abi::bool_or_default(args.front(), true);
+                // Our model re-dressed at the call, before and whatever the send (`0x6e0e49`,
+                // `0x6dd10e`, `0x6e0f3d`, `0x6dd1d1`).
+                super::write_live(|l| l.dress_worn(bit == HIDE_CLOAK, show));
                 if show == (flags & bit != 0) {
                     send(lua, wire(show));
                 }

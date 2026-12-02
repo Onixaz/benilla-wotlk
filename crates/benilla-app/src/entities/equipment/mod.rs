@@ -21,6 +21,31 @@ mod swap;
 mod wait;
 pub(super) use wait::warn_unsettled_equipment;
 
+/// Our body's helm and cloak as `ShowHelm`/`ShowCloak` dressed it at the call, ahead of the
+/// server's `PLAYER_FLAGS` answer (`0x6e0e49`, `0x6dd10e`, `0x6e0f3d`, `0x6dd1d1`): per slot, the
+/// state asked for and the hide bit it was asked against, which holds while that bit does.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LocalWornDisplay {
+    /// The player the verb dressed, so another character's body never reads it.
+    pub(crate) guid: u64,
+    pub(crate) helm: Option<(bool, bool)>,
+    pub(crate) cloak: Option<(bool, bool)>,
+}
+
+impl LocalWornDisplay {
+    /// The `(helm, cloak)` hide bits the player `guid` dresses by, given its descriptor's.
+    pub(crate) fn hides(&self, guid: u64, helm: bool, cloak: bool) -> (bool, bool) {
+        if guid != self.guid {
+            return (helm, cloak);
+        }
+        let one = |slot: Option<(bool, bool)>, hidden: bool| match slot {
+            Some((show, at)) if at == hidden => !show,
+            _ => hidden,
+        };
+        (one(self.helm, helm), one(self.cloak, cloak))
+    }
+}
+
 /// The held-item descriptor slots, in vmangos `WeaponAttackType` order: mainhand, offhand, ranged.
 const HELD_SLOTS: usize = 3;
 
@@ -713,6 +738,38 @@ mod held_weapon_tests {
             point(sword(&[3]), held(drawn), EffectAttach::Point(0x16), &body()),
             Some(SPELL_HAND),
             "any other index is the body's own point"
+        );
+    }
+}
+
+#[cfg(test)]
+mod worn_display_tests {
+    use super::LocalWornDisplay;
+
+    /// Our body dresses as the verb left it while the bit it was asked against holds, the server's
+    /// answer moving the bit hands the slot back to it, and another player never reads it.
+    #[test]
+    fn the_local_worn_choice_holds_while_its_bit_does() {
+        let worn = LocalWornDisplay {
+            guid: 7,
+            helm: Some((false, false)),
+            cloak: Some((true, true)),
+        };
+        assert_eq!(
+            worn.hides(7, false, true),
+            (true, false),
+            "the asks, at the call"
+        );
+        assert_eq!(
+            worn.hides(7, true, false),
+            (true, false),
+            "the answers moved both bits"
+        );
+        assert_eq!(worn.hides(8, false, true), (false, true), "another player");
+        assert_eq!(
+            LocalWornDisplay::default().hides(7, true, false),
+            (true, false),
+            "no ask"
         );
     }
 }

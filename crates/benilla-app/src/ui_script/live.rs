@@ -266,6 +266,8 @@ pub(crate) struct MainState<'w> {
     pub(crate) chat: Option<ResMut<'w, crate::ui_chat::ChatWindows>>,
     /// The combat log file `LoggingCombat` opens inside its call (`0x4fbcb1`).
     pub(crate) combat_log_file: Option<ResMut<'w, crate::ui_chat::logging::CombatLogFile>>,
+    /// Our body's helm and cloak as `ShowHelm` and `ShowCloak` dress it in their call.
+    pub(crate) worn: Option<ResMut<'w, crate::entities::LocalWornDisplay>>,
 }
 
 mod actions;
@@ -732,6 +734,33 @@ impl LiveState for LiveView<'_, '_> {
             });
         }
         true
+    }
+
+    /// Kept against our `PLAYER_FLAGS` bit at the call, which the server's answer moves.
+    fn dress_worn(&mut self, cloak: bool, show: bool) {
+        let Some((guid, flags)) = self
+            .self_guid
+            .as_ref()
+            .and_then(|g| g.0)
+            .and_then(|g| Some((g, LiveState::player_flags(self, g)?)))
+        else {
+            return;
+        };
+        let Some(worn) = self.lent.worn.as_mut() else {
+            return;
+        };
+        if worn.guid != guid {
+            **worn = crate::entities::LocalWornDisplay {
+                guid,
+                ..Default::default()
+            };
+        }
+        let (bit, slot) = if cloak {
+            (0x800, &mut worn.cloak)
+        } else {
+            (0x400, &mut worn.helm)
+        };
+        *slot = Some((show, flags & bit != 0));
     }
 
     fn mirror_timer(&self, index: usize) -> Option<benilla_ui::script::MirrorTimer> {
