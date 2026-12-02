@@ -158,7 +158,7 @@ pub(crate) struct PingClock {
     pub(crate) last_rtt_ms: Option<u32>,
     /// The latest [`RTT_RING`] round trips (ms), oldest first.
     rtt_ring: std::collections::VecDeque<u32>,
-    /// When the world connection was dialed (`0x632085`); `None` before the first.
+    /// When the world connection's connect completed (stored at `0x632085`); `None` before the first.
     opened_at: Option<Instant>,
 }
 
@@ -716,7 +716,12 @@ fn world(
         // would close the dialog while this thread held its place and entered the world anyway.
         let mut on_queue = |event: benilla_protocol::WorldConnectEvent| {
             match event {
-                benilla_protocol::WorldConnectEvent::Connected => stage(LoginStage::WorldConnected),
+                benilla_protocol::WorldConnectEvent::Connected => {
+                    // The connect completes (`0x468530`, stamped at `0x46851e`): the connection's
+                    // connected callback (`0x632060`) takes that stamp and resets the counters.
+                    ping_clock.lock_recover().open();
+                    stage(LoginStage::WorldConnected);
+                }
                 benilla_protocol::WorldConnectEvent::Queued(position) => {
                     let _ = events_tx.send(SessionEvent::LoginQueued {
                         position,
@@ -726,8 +731,6 @@ fn world(
             }
             !canceled()
         };
-        // The world connection opens (`0x632060`).
-        ping_clock.lock_recover().open();
         let mut session = match WorldSession::connect_queued(
             &world_addr,
             &req.user,

@@ -232,6 +232,11 @@ fn a_failed_world_dial_keeps_the_logon_for_the_next_realm() {
             other => panic!("expected the dial to fail, got {other:?}"),
         }
     }
+    // `GetNetStats`' stamp is the connect's completion (`0x46851e` -> `0x632085`), not the dial.
+    assert!(
+        cycles.clock.lock().unwrap().stats().is_none(),
+        "a dial that never connects opens no connection"
+    );
     cycles.realm.send(RealmRequest::Refresh).unwrap();
     assert!(!next_list(&cycles.events).1, "the link answers the query");
     assert_eq!(realmd.lists(), 2);
@@ -241,6 +246,10 @@ fn a_failed_world_dial_keeps_the_logon_for_the_next_realm() {
         SessionEvent::CharacterList { .. }
     ));
     assert_eq!(realmd.logons(), 1, "one logon throughout");
+    assert!(
+        cycles.clock.lock().unwrap().stats().is_some(),
+        "the connected world link is stamped"
+    );
 }
 
 /// With no logon a realm list query fails at once (`REALM_LIST_FAILED`); the dial and the close
