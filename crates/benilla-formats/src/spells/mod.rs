@@ -414,6 +414,12 @@ impl SpellCatalog {
             .find_map(|i| self.fizzle_sounds[i])
     }
 
+    /// The catalog with `declared` as its spell-to-language pairs, for tests.
+    pub fn with_declared_languages(mut self, declared: HashMap<u32, u32>) -> Self {
+        Self::tables_mut(&mut self).declared_language = declared;
+        self
+    }
+
     /// The catalog with `icons` as its `SpellIcon.dbc` rows, for tests.
     pub fn with_icons(mut self, icons: HashMap<u32, String>) -> Self {
         Self::tables_mut(&mut self).icons = icons;

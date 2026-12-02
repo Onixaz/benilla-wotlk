@@ -36,6 +36,8 @@ pub(crate) trait UnitWorld {
     fn group(&self) -> Option<&GroupState>;
     fn encounter(&self) -> Option<&EncounterUnits>;
     fn arena(&self) -> Option<&ArenaOpponents>;
+    /// The name cache's player record, read with no callback (`0x60a360`'s cache leg).
+    fn name_record(&self, guid: u64) -> Option<benilla_ui::script::NameRecord>;
 }
 
 /// A held unit's descriptor, the object lookup with the unit type mask (`0x4d4db0`, mask 8); our
@@ -305,6 +307,7 @@ pub(crate) struct TokenView<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     me: Query<'w, 's, (Entity, &'static Guid, Option<&'static Passenger>), With<SelfPlayer>>,
     active: Option<Res<'w, SelfGuid>>,
+    names: Option<Res<'w, crate::names::NameCache>>,
 }
 
 impl<'w, 's> TokenView<'w, 's> {
@@ -368,6 +371,10 @@ impl UnitWorld for LiveUnits<'_, '_, '_> {
     fn arena(&self) -> Option<&ArenaOpponents> {
         self.view.arena.as_deref()
     }
+
+    fn name_record(&self, guid: u64) -> Option<benilla_ui::script::NameRecord> {
+        self.view.names.as_deref()?.player_record(guid)
+    }
 }
 
 /// The VM's part of a token: the focus `[0xbd07d0]` and the name lookup (`0x60a630`); the default reads neither.
@@ -386,7 +393,8 @@ impl<'a> VmUnits<'a> {
     /// The VM's name lookup over the host's own bases and rows, read off `w`.
     fn unit_by_name<'t>(self, token: &'t str, w: &impl UnitWorld) -> Option<(u64, Hops<'t>)> {
         let bases = |b: UnitBase| base(w, b).unwrap_or(0);
-        self.0?.unit_by_name(token, &bases, counts(w))
+        let records = |g: u64| w.name_record(g);
+        self.0?.unit_by_name(token, &bases, counts(w), &records)
     }
 }
 
@@ -419,6 +427,7 @@ pub(crate) struct UnitTokens<'w, 's> {
     pub(crate) stores: Query<'w, 's, &'static ObjectStore>,
     me: Query<'w, 's, (Entity, &'static Guid, Option<&'static Passenger>), With<SelfPlayer>>,
     active: Option<Res<'w, SelfGuid>>,
+    names: Option<Res<'w, crate::names::NameCache>>,
 }
 
 /// [`UnitTokens`] with the selection it is asked against.
@@ -471,6 +480,10 @@ impl UnitWorld for WithSelection<'_, '_, '_> {
 
     fn arena(&self) -> Option<&ArenaOpponents> {
         self.tokens.arena.as_deref()
+    }
+
+    fn name_record(&self, guid: u64) -> Option<benilla_ui::script::NameRecord> {
+        self.tokens.names.as_deref()?.player_record(guid)
     }
 }
 

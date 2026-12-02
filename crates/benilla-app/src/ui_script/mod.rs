@@ -634,6 +634,15 @@ fn demo_unit_feed(world: &mut World, mut fired: Local<VmMemo<bool>>) {
         .iter(world)
         .next()
         .map_or(DEMO_PLAYER_GUID, |g| g.0);
+    // The `ui-combopoints` capture's banked points, which `GetComboPoints` reads at the call.
+    if std::env::var("WOW_CAPTURE").as_deref() == Ok("ui-combopoints") {
+        if let Some(mut combo) = world.get_resource_mut::<crate::spell::ComboPoints>() {
+            combo.player = crate::spell::combo::Banked {
+                target: DEMO_TARGET_GUID,
+                points: 4,
+            };
+        }
+    }
     safe_world::lend(world, |script| demo_units(script, player, &mut fired));
 }
 
@@ -734,7 +743,6 @@ fn demo_units(script: &mut UiScript, player: u64, fired: &mut VmMemo<bool>) {
                 ..Default::default()
             },
         );
-        script.set_combo_points(4, DEMO_TARGET_GUID);
         script.fire_event(
             "UNIT_COMBO_POINTS",
             vec![benilla_ui::script::ScriptValue::Str("player".into())],
@@ -1156,6 +1164,8 @@ mod guild_characterization_tests;
 mod guild_tests;
 #[cfg(test)]
 mod lfg_characterization_tests;
+#[cfg(test)]
+mod player_characterization_tests;
 #[cfg(test)]
 mod session_characterization_tests;
 #[cfg(test)]

@@ -21,6 +21,7 @@ use crate::target::{ring_reaction, Factions, Selection};
 use crate::ui_script::{gate, UiDrain};
 
 mod held;
+pub(crate) mod player;
 pub(crate) mod tokens;
 
 pub(crate) use tokens::{TokenView, UnitTokens, UnitVm, VmUnits};
@@ -143,6 +144,7 @@ impl Plugin for UiUnitPlugin {
         )
         .init_resource::<UnitFeedState>()
         .init_resource::<RestStates>()
+        .init_resource::<player::PlayerInfoAsks>()
         // A UI-only harness has no sound or net stack, and a missing resource or message is a
         // system-validation panic; declaring twice is idempotent.
         .init_resource::<crate::sound::MessageSounds>()
@@ -155,14 +157,10 @@ impl Plugin for UiUnitPlugin {
                 feed_units.in_set(EnterWorldFeed),
                 feed_unit_reach,
                 held::feed_chain_units.in_set(ChainUnitFeed),
-                feed_farsight_focus,
             )
                 .chain()
                 .in_set(UnitFeed),
         )
-        // After the unit snapshots, which its handlers read.
-        .add_systems(Update, feed_combo_points.in_set(UnitFeed).after(feed_units))
-        .add_systems(Update, feed_name_records.in_set(UnitFeed))
         .add_systems(
             Update,
             crate::ui_script::raises::then_fire(drain_pvp_toggles).in_set(UiDrain),
@@ -183,9 +181,6 @@ impl Plugin for UiUnitPlugin {
             Update,
             crate::ui_script::raises::then_fire(drain_action_bar_toggles).in_set(UiDrain),
         )
-        .add_systems(Update, feed_default_language.in_set(UnitFeed))
-        .add_systems(Update, feed_known_languages.in_set(UnitFeed))
-        .add_systems(Update, feed_option_state.in_set(UnitFeed))
         // Ahead of the first VM, which [`seed_exhaustion_for_vm`] hands the rows at its birth.
         .add_systems(
             Startup,
@@ -222,9 +217,10 @@ fn load_languages(mut commands: Commands, assets: Option<Res<benilla_assets::Wor
     }
 }
 
-/// The languages this character knows, in `Languages.dbc` order: one a known spell declares
-/// (`Effect_1 == 39`, spell to language, never the reverse) whose skill line is present in
-/// `PLAYER_SKILL_INFO`, whatever its value. Two spells on one language both count here; the
+/// The `Languages.dbc` rows our player knows, in row order, as the known test reads each
+/// (`0x6e0640`): a known spell declaring the language (`Effect_1 == 39`) whose skill line, for our
+/// race and class, is present in `PLAYER_SKILL_INFO` whatever its value (`0x6e0775`-`0x6e07c3`);
+/// with no such spell, `comprehends` (`0x6e0690`). Two spells on one language both count here; the
 /// reference keeps the later learn, invisible on shipped data.
 pub(crate) fn known_languages(
     known: impl IntoIterator<Item = u32>,
@@ -232,6 +228,7 @@ pub(crate) fn known_languages(
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     (race, class): (u8, u8),
     has_skill_line: impl Fn(u32) -> bool,
+    comprehends: impl Fn(u32) -> bool,
     languages: &benilla_formats::Languages,
 ) -> Vec<String> {
     let mut declared: std::collections::HashMap<u32, Vec<u32>> = Default::default();
@@ -242,65 +239,16 @@ pub(crate) fn known_languages(
     }
     languages
         .names(0)
-        .filter(|(id, _)| {
-            declared.get(id).is_some_and(|spells| {
-                spells.iter().any(|&spell| {
-                    skill_lines
-                        .and_then(|sl| sl.spell_to_line(spell, race, class))
-                        .is_some_and(&has_skill_line)
-                })
-            })
+        .filter(|&(id, _)| match declared.get(&id) {
+            Some(spells) => spells.iter().any(|&spell| {
+                skill_lines
+                    .and_then(|sl| sl.spell_to_line(spell, race, class))
+                    .is_some_and(&has_skill_line)
+            }),
+            None => comprehends(id),
         })
         .map(|(_, name)| name.to_string())
         .collect()
-}
-
-fn feed_known_languages(
-    mut script: crate::ui_script::InTurn,
-    actions: Option<Res<crate::ui_action::PlayerActions>>,
-    spells: Option<Res<crate::ui_action::Spells>>,
-    skill_lines: Option<Res<crate::ui_spellbook::SkillLines>>,
-    languages: Option<Res<LanguagesRes>>,
-    self_q: Query<Ref<ObjectStore>, With<SelfPlayer>>,
-    mut pushed: Local<crate::ui_script::VmMemo<Option<Vec<String>>>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let (Some(actions), Some(spells), Some(languages)) = (actions, spells, languages) else {
-        return;
-    };
-    let pushed = pushed.get(&script);
-    let store = self_q.iter().next();
-    // With no input moved since this VM's push, a rebuild could only reproduce the memo.
-    let inputs_moved = store.as_ref().is_some_and(|s| s.is_changed())
-        || actions.is_changed()
-        || spells.is_changed()
-        || languages.is_changed()
-        || skill_lines.as_ref().is_some_and(|l| l.is_changed());
-    if pushed.is_some() && !inputs_moved {
-        return;
-    }
-    let store: Option<&ObjectStore> = store.as_deref();
-    let has_skill_line = |line: u32| {
-        store.is_some_and(|s| {
-            (0..benilla_protocol::messages::PLAYER_SKILL_SLOTS)
-                .filter_map(|i| s.0.player_skill(i))
-                .any(|slot| u32::from(slot.skill_id) == line)
-        })
-    };
-    let names = known_languages(
-        actions.spells.iter().copied(),
-        &spells.catalog,
-        skill_lines.as_deref().map(|s| &*s.catalog),
-        crate::spell::race_class(store),
-        has_skill_line,
-        &languages.0,
-    );
-    if pushed.as_ref() != Some(&names) {
-        script.set_known_languages(names.clone());
-        *pushed = Some(names);
-    }
 }
 
 fn load_default_languages(
@@ -323,24 +271,8 @@ fn load_default_languages(
     }
 }
 
-/// Seed a new VM's default language from the roster row, before the avatar exists: the load burst
-/// reads it, and so does `ChatFrame.lua:1276` at a `PLAYER_ENTERING_WORLD` that [`feed_units`]
-/// fires unordered against [`feed_default_language`].
-pub(crate) fn seed_default_language(world: &mut World, script: &mut UiScript) {
-    let (Some(langs), Some(roster)) = (
-        world.get_resource::<DefaultLanguagesRes>(),
-        world.get_resource::<crate::char_select::Roster>(),
-    ) else {
-        return;
-    };
-    let Some(row) = roster.pending_row() else {
-        return;
-    };
-    script.set_default_language(langs.0.name(u32::from(row.race), 0).map(str::to_string));
-}
-
 /// Seed a new VM with `Languages.dbc`, the static table `SendChatMessage` resolves its language
-/// name against; locale column 0, as [`feed_default_language`] reads.
+/// name against; locale column 0, as `GetDefaultLanguage` reads (`0x50095a`).
 pub(crate) fn seed_language_table(world: &World, script: &mut UiScript) {
     let Some(langs) = world.get_resource::<LanguagesRes>() else {
         return;
@@ -352,31 +284,6 @@ pub(crate) fn seed_language_table(world: &World, script: &mut UiScript) {
             .map(|(id, name)| (id, name.to_string()))
             .collect(),
     );
-}
-
-/// Push `GetDefaultLanguage()`'s string on a change of race; `None` is the reference's zero value.
-/// Locale column 0: only enUS is populated in the 1.12 data.
-fn feed_default_language(
-    mut script: crate::ui_script::InTurn,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    langs: Option<Res<DefaultLanguagesRes>>,
-    mut pushed: Local<crate::ui_script::VmMemo<Option<Option<String>>>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let pushed = pushed.get(&script);
-    let name = self_q
-        .iter()
-        .next()
-        .and_then(|store| store.0.unit_race())
-        .zip(langs.as_ref())
-        .and_then(|(race, langs)| langs.0.name(u32::from(race), 0))
-        .map(str::to_string);
-    if pushed.as_ref() != Some(&name) {
-        script.set_default_language(name.clone());
-        *pushed = Some(name);
-    }
 }
 
 /// `Exhaustion.dbc`'s rows as `(id, name, factor)`, which the XP line reads (`[0xad3838]`); empty
@@ -516,36 +423,6 @@ pub(crate) fn melee_unit_combat(
     );
 }
 
-/// Mirror the name cache's changed players into the VM, every answered one into a new VM, and
-/// send `GetPlayerInfoByGUID`'s asks.
-fn feed_name_records(
-    mut script: crate::ui_script::InTurn,
-    names: Res<crate::names::NameCache>,
-    commands: Res<crate::net::NetCommands>,
-    mut fed: Local<crate::ui_script::VmMemo<bool>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let (wiped, changed) = names.take_player_changes();
-    if wiped {
-        script.clear_name_records();
-    }
-    let seeded = fed.get(&script);
-    let guids = if *seeded {
-        changed
-    } else {
-        *seeded = true;
-        names.player_guids()
-    };
-    for guid in guids {
-        script.set_name_record(guid, names.player_record(guid));
-    }
-    for guid in script.take_name_asks() {
-        let _ = names.resolve(guid, &commands);
-    }
-}
-
 /// The race id to `UnitRace`'s display name and `raceFile` token (`"Scourge"`, `"NightElf"`); the
 /// display name is also what `$R`/`$r` expand to.
 pub(crate) fn race_names(race: u8) -> Option<(&'static str, &'static str)> {
@@ -677,27 +554,6 @@ fn dist_sq(q: Vec3, p: Vec3) -> f64 {
     let dy = f64::from(q.y) - f64::from(p.y);
     let dz = f64::from(q.z) - f64::from(p.z);
     (dz * dz + dx * dx) + dy * dy
-}
-
-/// `PLAYER_FARSIGHT_FOCUS_CHANGED`: the `PLAYER_FARSIGHT` field callback fires it on every change,
-/// whether or not the new guid resolves, so this diffs the field, never the pose.
-fn feed_farsight_focus(
-    mut script: crate::ui_script::InTurn,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    mut focus: Local<crate::ui_script::VmMemo<Option<u64>>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let Some(store) = self_q.iter().next() else {
-        return;
-    };
-    let anchor = store.0.player_farsight();
-    let focus = focus.get(&script);
-    if *focus != anchor {
-        *focus = anchor;
-        script.fire_event("PLAYER_FARSIGHT_FOCUS_CHANGED", vec![]);
-    }
 }
 
 /// Feed the unit reach map: per held unit a token can name, its squared distance and whether it
@@ -2104,46 +1960,6 @@ fn feed_units(
     }
 }
 
-/// The combo banks into the VM, then `UNIT_COMBO_POINTS` once per packet, changed or not, to every
-/// token naming the bank's unit: ours and the pet's (`0x5d34b0`), each through the unit-signal send
-/// (`0x60bf10`); the pet's packet then fires `PET_BAR_UPDATE_USABLE` (`0x5d3507`). A fresh VM takes
-/// the banks silently.
-fn feed_combo_points(
-    mut script: crate::ui_script::InTurn,
-    combo: Option<Res<crate::spell::ComboPoints>>,
-    self_guid: Option<Res<crate::net::SelfGuid>>,
-    pet_bar: Option<Res<crate::ui_pet::PetBar>>,
-    mut memo: Local<crate::ui_script::VmMemo<Option<(u64, u64)>>>,
-) {
-    let (Some(mut script), Some(combo)) = (script.turn(), combo) else {
-        return;
-    };
-    let memo = memo.get(&script);
-    let epochs = (combo.player_epoch, combo.pet_epoch);
-    if *memo == Some(epochs) {
-        return;
-    }
-    let fire = memo.map(|(player, pet)| (player != epochs.0, pet != epochs.1));
-    *memo = Some(epochs);
-    script.set_combo_points(combo.player.points, combo.player.target);
-    script.set_pet_combo_points(combo.pet.points, combo.pet.target);
-    let Some((player_moved, pet_moved)) = fire else {
-        return;
-    };
-    if player_moved {
-        if let Some(me) = self_guid.and_then(|g| g.0) {
-            script.fire_unit_event(me, "UNIT_COMBO_POINTS", vec![]);
-        }
-    }
-    if pet_moved {
-        let pet = pet_bar.as_deref().map(|b| b.spells.pet_guid);
-        if let Some(pet) = pet {
-            script.fire_unit_event(pet, "UNIT_COMBO_POINTS", vec![]);
-        }
-        script.fire_event("PET_BAR_UPDATE_USABLE", vec![]);
-    }
-}
-
 /// `SMSG_POWER_UPDATE` (`0x7236c0`): the unit's predicted power, which `UnitPower` reads until the
 /// field moves ([`benilla_protocol::ObjectFields::set_predicted_power`]); ours or our pet's moving
 /// runs the power-only usable update. The reference signals
@@ -2224,80 +2040,6 @@ pub(crate) fn add_unit_feed(app: &mut App) {
         );
 }
 
-/// The Northrend continent, where flying also takes Cold Weather Flying (`0x7261b0`).
-const NORTHREND: u32 = 571;
-/// Rebuild what `equipped` and `worn` read, when the self descriptor or a template answer moved.
-#[derive(bevy::ecs::system::SystemParam)]
-struct EquippedFeed<'w, 's> {
-    changed: Query<'w, 's, (), (With<SelfPlayer>, Changed<ObjectStore>)>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
-    stores: Query<'w, 's, &'static ObjectStore>,
-    items: Option<Res<'w, crate::items::Items>>,
-    classes: Option<Res<'w, crate::ui_items::ItemClasses>>,
-    sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
-    epoch: Local<'s, Option<u64>>,
-}
-
-impl EquippedFeed<'_, '_> {
-    fn push(&mut self, script: &mut UiScript, store: &ObjectStore) {
-        let Some(items) = self.items.as_deref() else {
-            return;
-        };
-        let epoch = items.template_epoch();
-        if self.changed.is_empty() && *self.epoch == Some(epoch) {
-            return;
-        }
-        *self.epoch = Some(epoch);
-        let type_names = (0..29)
-            .map(|i| {
-                let token = benilla_ui::script::equip_loc_token(i);
-                let text = if token.is_empty() {
-                    None
-                } else {
-                    // A global's read, no chunk run.
-                    script
-                        .lua()
-                        .globals()
-                        .get::<Option<String>>(token)
-                        .ok()
-                        .flatten()
-                };
-                [
-                    token.to_lowercase(),
-                    text.unwrap_or_default().to_lowercase(),
-                ]
-            })
-            .collect();
-        let rows = (0u8..19)
-            .filter_map(|slot| {
-                let guid = store.0.player_inv_slot(slot)?;
-                let entity = *self.index.as_deref()?.0.get(&guid)?;
-                let entry = self.stores.get(entity).ok()?.0.object_entry()?;
-                let t = items.template_cached(entry)?;
-                let class = self.classes.as_deref().and_then(|c| c.0.name(t.class));
-                let sub = self.sub_classes.as_deref();
-                let names = [
-                    class,
-                    sub.and_then(|s| s.0.name(t.class, t.subclass)),
-                    sub.and_then(|s| s.0.display_name(t.class, t.subclass)),
-                ]
-                .into_iter()
-                .flatten()
-                .map(str::to_lowercase)
-                .collect();
-                Some(benilla_ui::script::EquippedRow {
-                    inventory_type: t.inventory_type,
-                    names,
-                })
-            })
-            .collect();
-        script.set_equipped_for_macros(benilla_ui::script::EquippedForMacros {
-            type_names,
-            items: rows,
-        });
-    }
-}
-
 /// The vehicle the player sits in, whose flying bit `IsFlying` reads in place of the player's.
 #[derive(bevy::ecs::system::SystemParam)]
 struct SeatedVehicle<'w, 's> {
@@ -2339,43 +2081,6 @@ impl SeatedVehicle<'_, '_> {
             }
         }))
     }
-}
-
-/// The player state `SecureCmdOptionParse`'s conditions read, pushed each frame.
-fn feed_option_state(
-    mut script: crate::ui_script::InTurn,
-    player: Option<Res<crate::player::Player>>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    place: Option<Res<crate::area::PlayerPlace>>,
-    map: Option<Res<benilla_world::world_map::CurrentMap>>,
-    mut equipped: EquippedFeed,
-    vehicle: SeatedVehicle,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    if let Some(store) = self_q.iter().next() {
-        equipped.push(&mut script, store);
-    }
-    let state = benilla_ui::script::OptionState {
-        flyable: place.as_deref().is_some_and(|p| p.flyable_area),
-        northrend: map.is_some_and(|m| m.0 == NORTHREND),
-        flying: player.as_deref().is_some_and(|p| p.flying),
-        seated_vehicle_flying: vehicle.flying(player.as_deref()),
-        indoors: place.as_deref().is_some_and(|p| p.indoors),
-        stealthed: self_q
-            .iter()
-            .next()
-            .is_some_and(|s| s.0.unit_is_stealthed()),
-        swimming: player
-            .as_deref()
-            .is_some_and(|p| p.move_flags() & crate::creature_anim::move_flags::SWIMMING != 0),
-        mounted: self_q
-            .iter()
-            .next()
-            .is_some_and(|s| s.0.unit_mount_display_id() != 0),
-    };
-    script.set_option_state(state);
 }
 
 #[cfg(test)]
@@ -3527,66 +3232,6 @@ mod tests {
         );
     }
 
-    /// Far sight fires on every change of the field.
-    #[test]
-    fn the_far_sight_edge_fires_on_every_change() {
-        use bevy::prelude::*;
-        const FIELD_PLAYER_FARSIGHT: u16 = benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
-        let mut app = App::new();
-        app.add_systems(Update, feed_farsight_focus);
-        let script = UiScript::new().unwrap();
-        script
-            .run(
-                r#"
-                SEEN = {}
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("PLAYER_FARSIGHT_FOCUS_CHANGED")
-                f:SetScript("OnEvent", function() table.insert(SEEN, event) end)
-            "#,
-            )
-            .unwrap();
-        app.insert_non_send_resource(script);
-        let me = app
-            .world_mut()
-            .spawn((
-                SelfPlayer,
-                Guid(0x77),
-                ObjectStore(benilla_protocol::ObjectFields::default()),
-            ))
-            .id();
-        let seen = |app: &mut App| -> Vec<String> {
-            app.update();
-            let mut s = app.world_mut().non_send_resource_mut::<UiScript>();
-            s.resolve();
-            let out = s.eval::<Vec<String>>("return SEEN").unwrap();
-            s.run("SEEN = {}").unwrap();
-            out
-        };
-        assert_eq!(seen(&mut app), Vec::<String>::new(), "no far sight: quiet");
-
-        let set_farsight = |app: &mut App, guid: u64| {
-            app.world_mut().entity_mut(me).insert(ObjectStore(
-                benilla_protocol::ObjectFields::from_pairs(&[
-                    (FIELD_PLAYER_FARSIGHT, guid as u32),
-                    (FIELD_PLAYER_FARSIGHT + 1, (guid >> 32) as u32),
-                ]),
-            ));
-        };
-        set_farsight(&mut app, 0xf130_0000_0000_0042);
-        assert_eq!(
-            seen(&mut app),
-            vec!["PLAYER_FARSIGHT_FOCUS_CHANGED".to_string()],
-            "set — whether or not the guid resolves"
-        );
-        assert_eq!(seen(&mut app), Vec::<String>::new());
-        set_farsight(&mut app, 0);
-        assert_eq!(
-            seen(&mut app),
-            vec!["PLAYER_FARSIGHT_FOCUS_CHANGED".to_string()],
-            "cleared — the other leg"
-        );
-    }
-
     #[test]
     fn the_tapped_bit_fires_unit_faction_and_the_by_player_bit_fires_nothing() {
         let fired = |prev: UnitState, cur: UnitState| -> Vec<String> {
@@ -4679,103 +4324,5 @@ mod tests {
         });
         let (mut world, destroy) = destroyer(0);
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
-    }
-
-    /// Every combo packet fires `UNIT_COMBO_POINTS` to the tokens naming its unit, an unchanged
-    /// bank too, and the pet's adds `PET_BAR_UPDATE_USABLE`; a fresh VM takes the banks silently
-    /// (`0x5d34b0`).
-    #[test]
-    fn each_combo_packet_fires_unit_combo_points_to_its_unit() {
-        const ME: u64 = 0x7;
-        const PET: u64 = 0xF140_0000_0000_0001;
-        const MOB: u64 = 0xF130_0000_0000_0009;
-        let mut world = World::new();
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::spell::ComboPoints>();
-        let mut bar = crate::ui_pet::PetBar::default();
-        bar.spells.pet_guid = PET;
-        world.insert_resource(bar);
-        let mut s = UiScript::new().unwrap();
-        s.set_unit_guids(&benilla_ui::script::UnitGuids {
-            player: ME,
-            pet: PET,
-            ..Default::default()
-        });
-        s.run(
-            r#"
-            SEEN = {}
-            local f = CreateFrame("Frame")
-            f:RegisterEvent("UNIT_COMBO_POINTS")
-            f:RegisterEvent("PET_BAR_UPDATE_USABLE")
-            f:SetScript("OnEvent", function(self, event, unit) table.insert(SEEN, event .. ":" .. tostring(unit)) end)
-        "#,
-        )
-        .unwrap();
-        world.insert_non_send_resource(s);
-        // One registered system, so its memo outlives each run as the app's does.
-        let feed = world.register_system(feed_combo_points);
-        let bank = |world: &mut World, pet: bool, points: u8| {
-            let mut c = world.resource_mut::<crate::spell::ComboPoints>();
-            let banked = crate::spell::combo::Banked {
-                target: MOB,
-                points,
-            };
-            if pet {
-                c.pet = banked;
-                c.pet_epoch += 1;
-            } else {
-                c.player = banked;
-                c.player_epoch += 1;
-            }
-        };
-        let seen = |world: &mut World| -> Vec<String> {
-            world.run_system(feed).unwrap();
-            let s = world.non_send_resource_mut::<UiScript>();
-            let out = s.eval::<Vec<String>>("return SEEN").unwrap();
-            s.run("SEEN = {}").unwrap();
-            out
-        };
-
-        bank(&mut world, false, 2);
-        assert!(
-            seen(&mut world).is_empty(),
-            "a fresh VM takes the bank silently"
-        );
-        let points = |world: &mut World, unit: &str| -> i64 {
-            world
-                .non_send_resource_mut::<UiScript>()
-                .eval(&format!("return GetComboPoints('{unit}', 'target')"))
-                .unwrap()
-        };
-        world
-            .non_send_resource_mut::<UiScript>()
-            .set_player_req_state(benilla_ui::script::PlayerReqState {
-                class_id: 4,
-                ..Default::default()
-            });
-        world.non_send_resource_mut::<UiScript>().set_unit(
-            "target",
-            Some(UnitState {
-                exists: true,
-                guid: MOB,
-                ..Default::default()
-            }),
-        );
-        assert_eq!(points(&mut world, "player"), 2);
-
-        bank(&mut world, false, 2);
-        assert_eq!(
-            seen(&mut world),
-            ["UNIT_COMBO_POINTS:player"],
-            "unchanged still fires"
-        );
-        assert!(seen(&mut world).is_empty(), "no packet, no event");
-
-        bank(&mut world, true, 1);
-        assert_eq!(
-            seen(&mut world),
-            ["UNIT_COMBO_POINTS:pet", "PET_BAR_UPDATE_USABLE:nil"]
-        );
-        assert_eq!(points(&mut world, "pet"), 1);
     }
 }

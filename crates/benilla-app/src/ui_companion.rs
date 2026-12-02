@@ -180,7 +180,7 @@ fn tutorial_of(kind: CompanionKind) -> u32 {
     }
 }
 
-/// The known-spell buffer the active player's init replays (`0xc9eb3c`): `SMSG_INITIAL_SPELLS` sets it (`0x6df0c0`), a learn, removal or supersede before our object exists edits it (`0x6e7de0`, `0x6e7888`, `0x6e7ef4`), and leaving the world empties it (`0x4065c3`).
+/// The known-spell buffer the active player's init replays (`0xc9eb3c`): `SMSG_INITIAL_SPELLS` sets it (`0x6df0c0`), a learn, removal or supersede before our object exists edits it (`0x6e7de0`, `0x6e7888`, `0x6e7ed1` rename, `0x6e7f36` append), and leaving the world empties it (`0x4065c3`).
 #[derive(Resource, Default)]
 pub(crate) struct KnownSpellBuffer(pub(crate) Vec<u32>);
 
@@ -232,8 +232,12 @@ pub(crate) fn active_player_init(In((race, class, form)): In<(u8, u8, u8)>, init
     });
 }
 
-/// One buffered spell's add without a line (`0x6e7fc5` -> `0x6e7b00`): its companion arm, then a recipe's line and whole rebuild, whose update fires before the next add.
+/// One buffered spell's add without a line (`0x6e7fc5` -> `0x6e7b00`): the registrar's language case, its companion arm, then a recipe's line and whole rebuild, whose update fires before the next add.
 fn init_add(world: &mut World, spell_id: u32, race: u8, class: u8) {
+    world.resource_scope(|world, mut ui: Mut<UiEvents>| {
+        let spells = world.get_resource::<crate::ui_action::Spells>();
+        crate::ui_unit::player::language_learned(&mut *ui, spells, spell_id);
+    });
     if let Err(e) = world.run_system_cached_with(init_add_companion, (spell_id, race, class)) {
         warn!("companions: the init's add of {spell_id} did not run: {e}");
     }

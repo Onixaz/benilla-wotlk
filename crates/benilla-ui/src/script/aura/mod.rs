@@ -474,16 +474,18 @@ impl super::UiScript {
 
     /// The name lookup alone (`0x60a630`), for the host's resolver, which reads every other part
     /// of a token live and hands its own read of the bases and rows (`bases`, `counts`): the guid
-    /// a group member's or pet's name in `token` names, and the hops after it.
+    /// a group member's or pet's name in `token` names, and the hops after it; `records` is its own
+    /// read of the name cache.
     pub fn unit_by_name<'t>(
         &self,
         token: &'t str,
         bases: super::HostBases<'_>,
         counts: super::UnitCounts,
+        records: &dyn Fn(u64) -> Option<super::NameRecord>,
     ) -> Option<(u64, super::Hops<'t>)> {
         let model = self.model_ref();
         let tokens = super::unit::Tokens::host(bases, counts, model.focus);
-        tokens.by_name(token, |ask| model.unit_name(ask))
+        tokens.by_name(token, |ask| model.unit_name_with(ask, records(ask.guid)))
     }
 
     /// Every token naming `guid` at the call, for a per-token unit event (`0x60bb70`).

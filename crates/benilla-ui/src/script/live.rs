@@ -1178,10 +1178,44 @@ pub trait LiveState {
         None
     }
 
-    /// Whether the book holds Cold Weather Flying (`0x7261b0`); `None` without a view.
-    fn knows_cold_weather_flying(&self) -> Option<bool> {
+    /// Our combo bank, the pet info's and its pet, as `GetComboPoints` reads them at the call
+    /// (`0x513920`, `0x5d3520`); `None` without a view.
+    fn combo_banks(&self) -> Option<super::ComboBanks> {
         None
     }
+
+    /// The `Languages.dbc` rows our player knows, by name in row order: `GetNumLanguages` walks the
+    /// rows (`0x500791`) through the known test (`0x6e0640`); `None` without our player object, and
+    /// empty from a view that holds no player state.
+    fn known_languages(&self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+
+    /// Our race's base language's `Languages.dbc` name (`0x500934` -> `0x6d5e70`); `None` without
+    /// our player object or a row.
+    fn default_language(&self) -> Option<String> {
+        None
+    }
+
+    /// One state test on our player object at the call; `None` without it (`0x4d4db0`).
+    fn player_test(&self, _test: super::PlayerTest) -> Option<bool> {
+        None
+    }
+
+    /// Our equipped items as `equipped`/`worn` finds them (`0x5efe81`); `None` without our player
+    /// object.
+    fn equipped_for_macros(&self) -> Option<Vec<super::EquippedRow>> {
+        None
+    }
+
+    /// The name cache's player record, read with no callback, which asks nothing (`0x61403c`).
+    fn name_record(&self, _guid: u64) -> Option<super::NameRecord> {
+        None
+    }
+
+    /// `GetPlayerInfoByGUID`'s record read with its callback (`0x614032`): a miss sends the name
+    /// query inside the call, and the answer signals the guid's tokens (`0x608370`).
+    fn ask_player_info(&mut self, _guid: u64) {}
 
     /// The slot write (`0x5aae80`, `0x5aaa90` for 0): the word stored, the slot's usable bytes
     /// recomputed and the slot sent (`0x5aa390`); `Some(false)` while the bar is locked
@@ -2649,6 +2683,15 @@ pub(crate) struct TestView {
     pub achievements: super::AchievementBook,
     pub player_names: std::collections::HashMap<u64, String>,
     pub name_asks: Vec<u64>,
+    /// The player-side reads: the combo banks, the known and default languages, the player tests
+    /// (`None`: no player object), the equipped rows, the name records and the info asks made.
+    pub combo_banks: Option<super::ComboBanks>,
+    pub known_languages: Option<Vec<String>>,
+    pub default_language: Option<String>,
+    pub player_tests: Option<std::collections::HashMap<super::PlayerTest, bool>>,
+    pub equipped: Option<Vec<super::EquippedRow>>,
+    pub name_records: std::collections::HashMap<u64, super::NameRecord>,
+    pub player_info_asks: Vec<u64>,
     pub inspect_achievement_queries: Vec<u64>,
     /// Each held player's PvP faction index; a guid absent here is no held player.
     pub player_factions: std::collections::HashMap<u64, i32>,
@@ -3040,6 +3083,40 @@ impl LiveState for TestView {
 
     fn query_inspect_achievements(&mut self, guid: u64) {
         self.inspect_achievement_queries.push(guid);
+    }
+
+    fn combo_banks(&self) -> Option<super::ComboBanks> {
+        self.combo_banks
+    }
+
+    fn known_languages(&self) -> Option<Vec<String>> {
+        self.known_languages.clone()
+    }
+
+    fn default_language(&self) -> Option<String> {
+        self.default_language.clone()
+    }
+
+    fn player_test(&self, test: super::PlayerTest) -> Option<bool> {
+        Some(
+            self.player_tests
+                .as_ref()?
+                .get(&test)
+                .copied()
+                .unwrap_or(false),
+        )
+    }
+
+    fn equipped_for_macros(&self) -> Option<Vec<super::EquippedRow>> {
+        self.equipped.clone()
+    }
+
+    fn name_record(&self, guid: u64) -> Option<super::NameRecord> {
+        self.name_records.get(&guid).cloned()
+    }
+
+    fn ask_player_info(&mut self, guid: u64) {
+        self.player_info_asks.push(guid);
     }
 
     fn char_title_count(&self) -> usize {
