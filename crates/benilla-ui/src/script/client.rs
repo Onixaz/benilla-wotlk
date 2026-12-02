@@ -361,6 +361,7 @@ impl super::UiScript {
     }
 
     /// The `GameMovieFinished()` calls made with no host state lent to stop the movie.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_game_movie_finished_calls(&mut self) -> u32 {
         self.take_calls_where(|c| matches!(c, super::ScriptCall::GameMovieFinished).then_some(()))
             .len() as u32

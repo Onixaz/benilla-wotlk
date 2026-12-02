@@ -19,6 +19,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 impl super::UiScript {
     /// `Screenshot()` calls made with no host state lent to store them, each one capture.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_screenshot_asks(&mut self) -> u32 {
         self.take_calls_where(|c| matches!(c, super::ScriptCall::Screenshot).then_some(()))
             .len() as u32
