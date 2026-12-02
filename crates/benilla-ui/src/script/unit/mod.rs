@@ -183,6 +183,8 @@ pub struct UnitState {
     /// `GetGuildInfo(unit)`, from descriptor fields 191-192 and the guild-name cache; `None`
     /// when guildless or not yet streamed.
     pub guild: Option<super::guild::UnitGuild>,
+    /// A player's `PLAYER_GUILDID`, 0 for none, which `UnitIsInMyGuild` compares (`0x60c5e1`).
+    pub guild_id: u32,
     /// The creature template's subname ("Stable Master"), the tooltip's second line.
     pub subtitle: Option<String>,
     /// The word ("Beast") from `CreatureType.dbc` for the type the reference's resolver returns for

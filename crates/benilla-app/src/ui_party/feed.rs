@@ -634,18 +634,23 @@ pub(crate) fn member_unit_state(
             ..Default::default()
         },
     };
-    s.is_player = true;
     // A party member is always a same-faction friendly player: the popup's `UnitCanCooperate`
     // gate reads the reaction, which neither leg resolves for a party token.
-    s.group_roles = m.roles;
     s.reaction = 5;
     s.faction_group = own_group;
-    // The roster status byte overlays both legs, but for `is_connected`, which is the record leg's.
+    overlay_roster(&mut s, m);
+    s
+}
+
+/// The roster record's legs over a member's state: a player, its roles, and the status byte's
+/// bits but for `is_connected`, which is the record leg's.
+pub(crate) fn overlay_roster(s: &mut UnitState, m: &GroupMemberEntry) {
+    s.is_player = true;
+    s.group_roles = m.roles;
     s.is_pvp_ffa = m.status & member_status::PVP_FFA != 0;
     s.pvp = s.pvp || m.status & member_status::PVP != 0;
     s.ghost = s.ghost || m.status & member_status::GHOST != 0;
     s.dead = s.dead || m.status & member_status::DEAD != 0;
-    s
 }
 
 /// The `"target"` snapshot of a group member or pet selected by guid alone: the getters read the

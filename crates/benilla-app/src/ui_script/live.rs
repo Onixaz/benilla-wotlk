@@ -484,6 +484,10 @@ impl LiveState for LiveView<'_, '_> {
         self.unit_live.name(guid)
     }
 
+    fn unit_guild(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitGuild>> {
+        self.unit_live.guild(guid)
+    }
+
     fn unit_reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
         self.unit_live.reach(guid)
     }

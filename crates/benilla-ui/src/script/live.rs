@@ -58,6 +58,13 @@ pub trait LiveState {
         None
     }
 
+    /// The guild `GetGuildInfo` reads of the held player `guid` (`0x5eaaf0`), asking the cache on a
+    /// miss (`0x5eab7a`): `Some(None)` for none or a query in flight, `None` where the view holds
+    /// no units.
+    fn unit_guild(&self, _guid: u64) -> Option<Option<super::UnitGuild>> {
+        None
+    }
+
     /// The reach of the held unit `guid` at the call, which the range verbs measure (`0x51b240`, `0x612f10`):
     /// `Some(None)` with no such unit or no player object, `None` where the view holds no units.
     fn unit_reach(&self, _guid: u64) -> Option<Option<super::UnitReach>> {

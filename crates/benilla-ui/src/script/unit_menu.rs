@@ -438,14 +438,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, name: Value| {
             let name = string_arg(lua, name, "Usage: UnitIsInMyGuild(\"name\")")?;
             let model = model_of(lua);
-            let ours = model
-                .unit("player")
-                .and_then(|u| u.guild.as_ref().map(|g| g.name.clone()));
+            let ours = model.unit("player").map_or(0, |u| u.guild_id);
+            // Both objects held: their guild ids compared, no record read (`0x60c5e1`-`0x60c5f8`).
             if let Some(u) = model.unit(&name).filter(|u| u.exists) {
-                let same = ours
-                    .as_deref()
-                    .is_some_and(|o| u.guild.as_ref().is_some_and(|g| g.name == o));
-                return Ok(flag(same));
+                return Ok(flag(u.guild_id != 0 && u.guild_id == ours));
             }
             let listed = super::guild::roster_has_name_in(&model, &name);
             Ok(flag(listed))

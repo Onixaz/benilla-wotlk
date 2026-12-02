@@ -632,7 +632,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(state) = unit.as_deref().and_then(|u| model.unit(u)) else {
                 return Ok((Value::Nil, Value::Nil, Value::Integer(0)));
             };
-            let Some(guild) = state.guild.as_ref() else {
+            // The object's guild record, asked for on a miss (`0x5eab7a`); a fixture's push.
+            let guild = match super::read_live(|l| l.unit_guild(state.guid)).flatten() {
+                Some(live) => live,
+                None => state.guild.clone(),
+            };
+            let Some(guild) = guild.as_ref() else {
                 return Ok((Value::Nil, Value::Nil, Value::Integer(0)));
             };
             Ok((

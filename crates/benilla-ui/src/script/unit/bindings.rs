@@ -255,7 +255,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 return Ok((name, Value::Nil));
             }
-            let name = with_unit(lua, &token, None, |u| Some(u.name.clone()))?;
+            let name = with_unit(lua, &token, None, |u| Some((u.guid, u.name.clone())))?;
+            // A held unit's name through the name cache, asked for on a miss (`0x60e824`); the
+            // other getters read with no ask.
+            let name = name.map(|(guid, name)| {
+                crate::script::read_live(|l| l.unit_name(guid))
+                    .flatten()
+                    .flatten()
+                    .or(name)
+            });
             let name = match name {
                 None => Value::Nil,
                 Some(Some(n)) => Value::String(lua.create_string(&n)?),

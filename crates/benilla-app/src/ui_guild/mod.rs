@@ -523,6 +523,17 @@ pub(crate) fn unit_guild(
     })
 }
 
+/// [`unit_guild`] read with no ask, as a getter that is not `GetGuildInfo` reads it.
+pub(crate) fn unit_guild_cached(fields: &ObjectFields, guild: &GuildCache) -> Option<UnitGuild> {
+    let rank_index = fields.player_guild_rank();
+    let identity = guild.identity(fields.player_guild_id())?;
+    Some(UnitGuild {
+        name: identity.name.clone(),
+        rank_name: identity.rank_name(rank_index).to_string(),
+        rank_index,
+    })
+}
+
 /// A unit's guild name alone: the overhead name stack's guild line (`"\n<%s>"`), shown under
 /// `UnitNamePlayerGuild`'s mask bit `0x10` and read. [`unit_guild`] without its clones:
 /// [`crate::nameplates::drive_nameplates`] reads it per frame.

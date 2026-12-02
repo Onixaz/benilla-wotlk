@@ -634,6 +634,11 @@ pub(crate) fn snapshot(
         group_leader: store.0.player_is_group_leader(),
         // The raw dword `PLAYER_FLAGS_CHANGED` fires on; 0 on a creature, as in the reference.
         player_flags: store.0.player_flags(),
+        guild_id: if matches!(store.0.object_type(), Some(ObjectType::Player)) {
+            store.0.player_guild_id()
+        } else {
+            0
+        },
         // `IsUnitOnQuest`'s scan and the `UNIT_QUEST_LOG_CHANGED` watch's window, players only.
         quest_ids: store.0.player_quest_ids(),
         quest_log_stamp: if matches!(store.0.object_type(), Some(ObjectType::Player)) {
@@ -999,7 +1004,13 @@ fn npc_state(
             .object_entry()
             .filter(|e| *e != 0)
             .zip(items)
-            .and_then(|(e, i)| i.template(e, 0, held.commands))
+            .and_then(|(e, i)| {
+                if held.ask {
+                    i.template(e, 0, held.commands)
+                } else {
+                    i.template_cached(e)
+                }
+            })
             .map_or_else(String::new, |t| t.name.clone())
     };
     UnitState {
@@ -1072,6 +1083,7 @@ fn target_tail_writes(
         types: tail.tables.types(&tail.names),
         loot_lists: tail.tables.loot_lists(),
         arena: tail.instance.active(),
+        ask: true,
     };
     let entity = tail
         .selection
@@ -1264,6 +1276,7 @@ fn feed_units(
         types,
         loot_lists: tables.loot_lists(),
         arena: interact.instance.active(),
+        ask: true,
     };
     let target = held.target(&stores.all, &guild, selection.target, selection.guid);
 
