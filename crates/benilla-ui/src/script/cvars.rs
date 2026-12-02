@@ -96,6 +96,75 @@ pub struct ScreenMode {
     pub refresh_rates: Vec<u32>,
 }
 
+/// The dropdown's modes sorted by [`ScreenResolution::sort_key`] and deduplicated (a duplicate's
+/// rates merge), with `current`'s 0-based entry. `current` is inserted when the list lacks it (a
+/// window sized by hand): `CT_Viewport.lua:201` reads `arg[GetCurrentResolution()]` and silently
+/// falls back to 4:3 on a miss.
+pub(crate) fn normalize_modes(
+    mut offered: Vec<ScreenMode>,
+    current: Option<ScreenResolution>,
+) -> (Vec<ScreenMode>, Option<usize>) {
+    offered.sort_by_key(|m| m.size.sort_key());
+    let mut merged: Vec<ScreenMode> = Vec::with_capacity(offered.len());
+    for m in offered {
+        match merged.last_mut() {
+            Some(last) if last.size == m.size => last.refresh_rates.extend(m.refresh_rates),
+            _ => merged.push(m),
+        }
+    }
+    for m in &mut merged {
+        m.refresh_rates.sort_unstable();
+        m.refresh_rates.dedup();
+    }
+    let current = current.map(|c| {
+        merged.iter().position(|m| m.size == c).unwrap_or_else(|| {
+            let at = merged.partition_point(|m| m.size.sort_key() < c.sort_key());
+            merged.insert(
+                at,
+                ScreenMode {
+                    size: c,
+                    refresh_rates: Vec::new(),
+                },
+            );
+            at
+        })
+    });
+    (merged, current)
+}
+
+/// A `gxResolution` value as a size: `"WxH"`, both sides positive; benilla's unpicked `""` and
+/// anything else is none.
+fn picked_resolution(value: &str) -> Option<ScreenResolution> {
+    let (w, h) = value.split_once(['x', 'X'])?;
+    let size = ScreenResolution {
+        width: w.trim().parse().ok()?,
+        height: h.trim().parse().ok()?,
+    };
+    (size.width > 0 && size.height > 0).then_some(size)
+}
+
+/// The modes and the current entry as the verbs read them at the call (`0x54f430`, `0x54f4a0`,
+/// `0x54f690`): the host's monitor modes then, the current size `gxResolution`'s as the VM holds
+/// it, else the host's size in use; the published ones where no view is lent.
+pub(crate) fn display_modes(lua: &mlua::Lua) -> (Vec<ScreenMode>, Option<usize>) {
+    let picked = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        model
+            .cvars
+            .get("gxresolution")
+            .and_then(|slot| picked_resolution(&slot.value))
+    };
+    if let Some((offered, in_use)) = super::live::read_live(|l| l.screen_modes()).flatten() {
+        return normalize_modes(offered, picked.or(in_use));
+    }
+    let model = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data");
+    (model.screen_modes.clone(), model.current_resolution)
+}
+
 /// What `GetVideoCaps` answers, in `OptionsFrame.lua:59`'s order: anisotropic, pixel shaders,
 /// vertex shaders, trilinear, triple buffering, max anisotropy, hardware cursor. The host pushes
 /// what wgpu and this client's presentation path really offer.
@@ -276,40 +345,14 @@ impl super::UiScript {
         self.set_screen_modes(modes, current);
     }
 
-    /// Publish the dropdown's modes and the client's current size, sorted by
-    /// [`ScreenResolution::sort_key`] and deduplicated (a duplicate's rates merge). `current` is
-    /// inserted when the list lacks it (a window sized by hand): `CT_Viewport.lua:201` reads
-    /// `arg[GetCurrentResolution()]` and silently falls back to 4:3 on a miss.
+    /// Publish the dropdown's modes and the client's current size, the verbs' answer where no live
+    /// view is lent ([`display_modes`]): normalized as [`normalize_modes`] does.
     pub fn set_screen_modes(
         &mut self,
-        mut offered: Vec<ScreenMode>,
+        offered: Vec<ScreenMode>,
         current: Option<ScreenResolution>,
     ) {
-        offered.sort_by_key(|m| m.size.sort_key());
-        let mut merged: Vec<ScreenMode> = Vec::with_capacity(offered.len());
-        for m in offered {
-            match merged.last_mut() {
-                Some(last) if last.size == m.size => last.refresh_rates.extend(m.refresh_rates),
-                _ => merged.push(m),
-            }
-        }
-        for m in &mut merged {
-            m.refresh_rates.sort_unstable();
-            m.refresh_rates.dedup();
-        }
-        let current = current.map(|c| {
-            merged.iter().position(|m| m.size == c).unwrap_or_else(|| {
-                let at = merged.partition_point(|m| m.size.sort_key() < c.sort_key());
-                merged.insert(
-                    at,
-                    ScreenMode {
-                        size: c,
-                        refresh_rates: Vec::new(),
-                    },
-                );
-                at
-            })
-        });
+        let (merged, current) = normalize_modes(offered, current);
         let mut model = self.model_mut();
         model.screen_modes = merged;
         model.current_resolution = current;
@@ -902,11 +945,8 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetScreenResolutions",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
             let mut out = mlua::MultiValue::new();
-            for m in &model.screen_modes {
+            for m in display_modes(lua).0 {
                 out.push_back(Value::String(lua.create_string(m.size.to_string())?));
             }
             Ok(out)
@@ -914,16 +954,11 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
     )?;
     // ── GetCurrentResolution ─────────────────────────────────────────────────────────────────
     // The 1-based index of `gxResolution` in that list (`0x54f4a0`), and 1.0 on any miss, never
-    // nil or 0, so a 1 does not prove a match. The host publishes the entry; for benilla's
-    // unpicked "" it is the size in use (`set_screen_modes`).
+    // nil or 0, so a 1 does not prove a match. `gxResolution` is read at the call; for benilla's
+    // unpicked "" the entry is the size in use ([`display_modes`]).
     lua.globals().set(
         "GetCurrentResolution",
-        lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(model.current_resolution.map_or(1.0, |i| (i + 1) as f64))
-        })?,
+        lua.create_function(|lua, ()| Ok(display_modes(lua).1.map_or(1.0, |i| (i + 1) as f64)))?,
     )?;
     // ── SetScreenResolution ──────────────────────────────────────────────────────────────────
     // 1-based (`0x54f570`): anything `lua_isnumber` refuses selects the first entry, and a size
@@ -936,18 +971,19 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
         "SetScreenResolution",
         lua.create_function(|lua, id: Value| {
             let n = lua.coerce_number(id).ok().flatten().map_or(1.0, f64::trunc);
-            let mut model = crate::script::model_mut_of(lua);
-            if model.screen_modes.is_empty() {
+            let modes = display_modes(lua).0;
+            if modes.is_empty() {
                 return Ok(());
             }
-            let last = model.screen_modes.len() - 1;
-            let r = model.screen_modes[if n < 1.0 {
+            let last = modes.len() - 1;
+            let r = modes[if n < 1.0 {
                 0
             } else {
                 (n as usize - 1).min(last)
             }]
             .size;
             let want = r.to_string();
+            let mut model = crate::script::model_mut_of(lua);
             if model
                 .cvars
                 .get("gxresolution")
@@ -972,12 +1008,10 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
                 Some(v) => lua.coerce_number(v.clone()).ok().flatten(),
                 None => None,
             };
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
+            let modes = display_modes(lua).0;
             let idx = n.map_or(0, |v| (v.trunc() as i64 - 1).max(0) as usize);
             let mut out = mlua::MultiValue::new();
-            if let Some(m) = model.screen_modes.get(idx) {
+            if let Some(m) = modes.get(idx) {
                 for rate in &m.refresh_rates {
                     out.push_back(Value::Number(f64::from(*rate)));
                 }

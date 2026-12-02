@@ -37,12 +37,10 @@ fn a_saved_macro_table_round_trips_through_the_account_data() {
     let mut world = bevy::prelude::World::new();
     world.insert_resource(crate::cvars::Cvars::default());
     world.insert_resource(data);
-    world.insert_resource(super::MacroFiles {
-        dirty: true,
-        ..Default::default()
-    });
     let mut script = UiScript::new().unwrap();
     script.set_macros(state.clone());
+    // An edit owes the save: a rename to the same name, which binds nothing.
+    script.run("EditMacro(1, 'Ambush')").unwrap();
     world.insert_non_send_resource(script);
     super::save_to_account_data(&mut world);
 

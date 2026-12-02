@@ -377,8 +377,6 @@ pub(crate) struct Model {
     pub(crate) guild_recruitment_changed: bool,
     /// `DoEmote` calls queued.
     pub(crate) emote_requests: Vec<super::chat_misc::EmoteRequest>,
-    /// `SetTaxiBenchmarkMode` calls queued.
-    pub(crate) taxi_benchmark_requests: Vec<bool>,
     /// `CancelItemTempEnchantment` calls queued, as inventory slots.
     pub(crate) temp_enchant_cancels: Vec<u32>,
     /// The override bindings (`[0xbeadd8]`), filed by frame.
@@ -552,7 +550,7 @@ pub(crate) struct Model {
     pub(crate) companion_intents: Vec<super::companion::CompanionIntent>,
     /// The player's macros, owned here as 1.12 macros have no server side; the app persists them.
     pub(crate) macros: macros::MacroState,
-    /// A script changed the macros: the save and `UPDATE_MACROS` cue.
+    /// A script changed the macros: the UI shutdown owes their save (`0x566a30`).
     pub(crate) macros_dirty: bool,
     /// Bumped by every seed and change, for readers that must not drain `macros_dirty`.
     pub(crate) macros_generation: u64,
@@ -1552,7 +1550,6 @@ impl Model {
             attribute_changes_allowed: HashSet::new(),
             joystick_enabled: HashSet::new(),
             addon_memory: Vec::new(),
-            taxi_benchmark_requests: Vec::new(),
             temp_enchant_cancels: Vec::new(),
             console_lines: Vec::new(),
             chat_records: Default::default(),

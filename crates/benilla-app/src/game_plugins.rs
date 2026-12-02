@@ -1714,7 +1714,6 @@ pub(crate) mod schedule_tests {
         ("::ui_models::sync_tiles", "a feed in the drain phase: the model tiles' state, which no later drain writes"),
         ("::ui_quest::read_trivial_tracking", "a feed in the drain phase: the trivial-quest CVar, which no later drain writes"),
         ("::ui_world_map::feed_world_map", "a feed in the drain phase: the map's zone, which no later drain writes"),
-        ("::ui_macro::note_dirty_macros", "a feed in the drain phase: the macro file's dirty mark, which no later drain writes"),
         ("::ui_script::glue_mgr::drive_glue_mgr", "the glue screen's driver: no in-world drain runs beside it"),
     ];
 
@@ -2038,10 +2037,6 @@ pub(crate) mod schedule_tests {
          "never scheduled: it ends the cascade or the mode setter inside its caller's step (a handler, the walk, a `SetCVar` call), as 12340 signals `UPDATE_CHAT_WINDOWS` there (`0x507db3`, `0x507df6`, `0x5082ab`)"),
         ("ui_items/watch.rs", "lock_now", Because::FilledByVm,
          "not a system: the lock steps of the item drains here hand it the locks their VM queues filled"),
-        ("ui_macro/mod.rs", "load_macros", Because::MemoLatched,
-         "`MacroFiles.loaded` is a `VmMemo`, so a new session re-reads the files and re-fires UPDATE_MACROS; also `InWorldGated`"),
-        ("ui_macro/mod.rs", "note_dirty_macros", Because::FilledByVm,
-         "`take_macros_dirty` is raised only by the macro window's Lua"),
         ("ui_quest_log/progress.rs", "announce_notices", Because::Deliberate,
          "runs in the progress packet's handler turn, as 12340's handler shows its line (`0x6d82e9`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_script/extract/mod.rs", "paint_extract", Because::Deliberate,
