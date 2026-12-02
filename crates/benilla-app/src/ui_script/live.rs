@@ -67,6 +67,8 @@ pub(crate) struct LiveView<'w, 's> {
     units: crate::ui_unit::TokenView<'w, 's>,
     /// The minimap's and the game clock's state, and the mask a verb loads in its call.
     minimap: crate::minimap::MinimapLive<'w>,
+    /// The primary window and monitor and the picked size, the video verbs' reads.
+    display: crate::video::DisplayLive<'w, 's>,
     pub(crate) place: Option<ResMut<'w, crate::area::PlayerPlace>>,
     /// The player's cast state, which every loan owns: the pending cast (`0x805f30`), the queued
     /// on-swing strike, the auto-repeating spell (`0x7fe130`) and the ground-targeting cursor.
@@ -677,6 +679,23 @@ impl LiveState for LiveView<'_, '_> {
             let _ = net
                 .0
                 .send(crate::net::ClientCommand::InstanceLockResponse { accept });
+        }
+    }
+
+    fn screen_modes(
+        &self,
+    ) -> Option<(
+        Vec<benilla_ui::script::ScreenMode>,
+        Option<benilla_ui::script::ScreenResolution>,
+    )> {
+        self.display.screen_modes()
+    }
+
+    fn taxi_benchmark_send(&mut self, on: bool) {
+        if let Some(net) = self.net.as_ref() {
+            let _ = net
+                .0
+                .send(crate::net::ClientCommand::SetTaxiBenchmarkMode { on });
         }
     }
 

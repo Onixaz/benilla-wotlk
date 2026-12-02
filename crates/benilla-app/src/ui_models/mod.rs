@@ -445,19 +445,9 @@ impl Plugin for UiModelsPlugin {
         app.init_resource::<UiModelTiles>()
             .init_non_send_resource::<TileState>()
             .add_systems(Startup, setup_tiles)
-            // Ahead of the extract, which publishes the tile requests (`paint_script`).
-            .add_systems(
-                Update,
-                forget_dead_vm_tiles.in_set(crate::ui_script::UiFeed),
-            )
-            // After the extract publishes this frame's requests, before the pose and palette
-            // passes read the roots in PostUpdate.
-            .add_systems(
-                Update,
-                sync_tiles
-                    .in_set(crate::ui_script::UiDrain)
-                    .after(forget_dead_vm_tiles),
-            )
+            // Ahead of the paint, which publishes the tile requests (`paint_script`), and before
+            // the pose and palette passes read the roots in PostUpdate.
+            .add_systems(Update, sync_tiles.in_set(crate::ui_script::UiDrain))
             // The composite, in the minimap fill's lane: after packing, before the mesh rebuild.
             .add_systems(Update, compose_tiles.in_set(UiQuadAppend).after(sync_tiles))
             .add_systems(Update, reap_tile_variants)
@@ -610,26 +600,10 @@ struct TileRender<'w> {
     anim_mirrors: ResMut<'w, MatAnimMirrors>,
 }
 
-/// The VM edge ([`TileState::adopt_vm`]), ordered ahead of the extract: clearing the bridge in
-/// [`sync_tiles`] would drop the new VM's first requests, and the memoized extract never re-sends
-/// an unchanged one.
-fn forget_dead_vm_tiles(
-    mut commands: Commands,
-    mut script: crate::ui_script::InTurn,
-    mut state: NonSendMut<TileState>,
-    mut bridge: ResMut<UiModelTiles>,
-    mut table: ResMut<MatAnimTable>,
-) {
-    state.adopt_vm(
-        script.turn().as_deref(),
-        &mut bridge,
-        &mut commands,
-        &mut table,
-    );
-}
-
-/// The per-frame pass: feed the engine the facts it asked for, keep one tile per visible pane,
-/// pack the atlas, place every tile at its cell and its play head, and aim the camera.
+/// The per-frame pass: forget a dead VM's tiles ([`TileState::adopt_vm`]), feed the engine the
+/// facts it asked for, keep one tile per visible pane, pack the atlas, place every tile at its cell
+/// and its play head, and aim the camera. The VM edge runs here, ahead of the paint that publishes
+/// a new VM's first requests, which the memoized extract never re-sends.
 #[allow(clippy::type_complexity)] // a Bevy system's full input set
 fn sync_tiles(
     mut commands: Commands,
@@ -685,9 +659,16 @@ fn sync_tiles(
     >,
     mut emitters: Query<&mut ParticleEmitter>,
 ) {
+    let turn = script.turn();
+    state.adopt_vm(
+        turn.as_deref(),
+        &mut bridge,
+        &mut commands,
+        &mut render.table,
+    );
     state.frame += 1;
     let frame = state.frame;
-    let Some(mut script) = script.turn() else {
+    let Some(mut script) = turn else {
         // No VM: the edge retired the tiles; composite nothing and leave no camera live.
         bridge.cells.clear();
         set_camera_active(&mut cams, false);

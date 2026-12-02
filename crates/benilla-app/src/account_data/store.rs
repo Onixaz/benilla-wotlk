@@ -304,6 +304,7 @@ impl AccountData {
 
     /// Whether the slot's file may be read: live, and not waiting on the server (the load at
     /// `0x6b9050` defers until then).
+    #[cfg(test)]
     pub(crate) fn ready(&self, slot: usize) -> bool {
         self.slots[slot].active && !self.slots[slot].downloading
     }
@@ -315,6 +316,7 @@ impl AccountData {
     }
 
     /// The slot's file, once ready; empty when there is none.
+    #[cfg(test)]
     pub(crate) fn read(&self, slot: usize) -> Option<Vec<u8>> {
         if !self.ready(slot) {
             return None;

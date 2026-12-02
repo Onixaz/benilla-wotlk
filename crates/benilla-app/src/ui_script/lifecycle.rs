@@ -223,6 +223,9 @@ fn new_vm<E: std::fmt::Display>(
     script.set_live_clock(true);
     seed_class_names(world, &mut script);
     seed_paperdoll_item_frame(world, &mut script);
+    // The process's static tables: the rest states and the icon choosers' lists.
+    crate::ui_unit::seed_exhaustion_for_vm(world, &mut script);
+    crate::ui_macro::seat_icon_sources(world, &mut script);
     // The holiday and map tables the calendar reads, and the client's region.
     if let Some(catalog) = world.get_resource::<crate::ui_calendar::CalendarCatalog>() {
         script.set_calendar_catalog((*catalog.view).clone());
@@ -683,12 +686,20 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     script.clear_instruction_budget();
     world.insert_non_send_resource(script);
     world.insert_resource(AddOnIdentity(identity));
-    // Arm the world latch, as the UI init's call into the world-enter cascade does: a reload
-    // creates no entity to re-arm it, so without this a second `/reload` would not fire
-    // `PLAYER_LEAVING_WORLD`. The reference skips this leg on a fresh login (the GUID still 0) and
-    // arms from the player's create instead; both reach the same armed byte.
-    if let Some(mut armed) = world.get_resource_mut::<LeavingWorldArmed>() {
-        armed.arm();
+    // Arm the world latch, as the UI init's call into the world-enter cascade does, only with an
+    // active player (`0x52ae7b`-`0x52ae84`): a reload creates no entity to re-arm it, so without
+    // this a second `/reload` would not fire `PLAYER_LEAVING_WORLD`. A fresh login has no player
+    // yet, and [`arm_leaving_world_on_self_create`] arms it at the player's create, so the
+    // character's slots that land before that create load outside the world.
+    let has_player = world
+        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next()
+        .is_some();
+    if has_player {
+        if let Some(mut armed) = world.get_resource_mut::<LeavingWorldArmed>() {
+            armed.arm();
+        }
     }
 }
 
@@ -811,8 +822,8 @@ impl LeavingWorldArmed {
         std::mem::take(&mut self.0)
     }
 
-    /// Read without taking, for tests.
-    #[cfg(test)]
+    /// Read without taking: the entered-world byte (`0xbd0792`, set at `0x528027`) a macro file's
+    /// load tests.
     pub(crate) fn is_armed(&self) -> bool {
         self.0
     }
@@ -1105,12 +1116,13 @@ pub(crate) fn fire_armed_player_login(script: &mut UiScript) {
 }
 
 /// [`finish_ui_load`] with its host seam, in the UI init's order after the addons: the saved
-/// variables (`0x52add5`), the account variables (`0x52ade7`, [`crate::account_data::load_account_variables`]),
-/// whose join fires `VARIABLES_LOADED` once both CVar slots are in, then `between`: the chat
+/// variables (`0x52add5`), the placed frames (`0x52ade2`), the account variables (`0x52ade7`,
+/// [`crate::account_data::load_account_variables`]), whose join fires `VARIABLES_LOADED` once both
+/// CVar slots are in, the macros (`0x52adf6`), then `between`: the chat
 /// windows' load (`0x52adfb`), whose `UPDATE_CHAT_WINDOWS` + `UPDATE_CHAT_COLOR` burst comes before
 /// `PLAYER_LOGIN`, and the root's scale. On a fresh login the character's slots wait for the
-/// server's times, which the login brings, so `VARIABLES_LOADED` and the chat burst fire at that
-/// packet's step instead, after the UI init has returned. The saved variables run with `world`
+/// server's times, which the login brings, so `VARIABLES_LOADED`, the character's macros, the
+/// placed frames and the chat burst load at that packet's step instead, after the UI init has returned. The saved variables run with `world`
 /// lent to the verbs; `between` gets it to lend itself.
 pub(crate) fn finish_ui_load_with(
     world: &mut World,
@@ -1124,7 +1136,11 @@ pub(crate) fn finish_ui_load_with(
         script.set_instruction_budget(addons::LOAD_INSTRUCTION_BUDGET);
         crate::ui_saved::load_saved_variables(script, identity);
     });
+    // The placed frames (`0x52ade2`), the account variables, then the macros (`0x52adf6`): each
+    // slot now, or owed to the packet that frees it.
+    crate::ui_layout::load_placed_frames(world, script);
     crate::account_data::load_account_variables(world, script);
+    crate::ui_macro::load_macros(world, script);
     between(world, script);
     // `0x52a9e6`: the one-shot the world entry fires and clears.
     script.arm_player_login();

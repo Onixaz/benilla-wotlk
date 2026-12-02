@@ -764,6 +764,26 @@ mod tests {
         );
     }
 
+    /// The line is a system chat row added inside the call (`0x5f011a` -> `0x5216f0`): its
+    /// `CHAT_MSG_SYSTEM` has run before `SecureCmdOptionParse` returns.
+    #[test]
+    fn an_unknown_condition_adds_its_chat_line_inside_the_call() {
+        let mut s = script();
+        s.run(
+            "ERR_UNKNOWN_MACRO_OPTION_S = 'Unknown macro option: %s'              Seen = nil local f = CreateFrame('Frame') f:RegisterEvent('CHAT_MSG_SYSTEM')              f:SetScript('OnEvent', function(_, _, msg) Seen = msg end)",
+        )
+        .unwrap();
+        let mut view = crate::script::live::TestView::default();
+        let in_call = s.with_live(&mut view, |s| {
+            s.eval::<(String, String)>(
+                "local a = SecureCmdOptionParse('[bogus] A; B') return a, Seen",
+            )
+            .unwrap()
+        });
+        assert_eq!(in_call, ("A".into(), "Unknown macro option: bogus".into()));
+        assert_eq!(view.chat_lines, [(0, "Unknown macro option: bogus".into())]);
+    }
+
     #[test]
     fn modifier_and_button_and_bars() {
         let mut s = script();

@@ -18,8 +18,9 @@
 //!
 //! The reader (`0x5183a0`) matches each line's prefix in any case, starts a block at `Frame:` with
 //! level -1, anchor `TOPLEFT` and zero offsets and size, and ignores the version and any other
-//! line. The file is read after the UI loads and written at its shutdown, on logout, quit,
-//! disconnect and `/reload`, and at no other time.
+//! line. The file is read in the UI init after the saved variables (`0x52ade2`), or when the
+//! server frees its slot, and written at the UI shutdown, on logout, quit, disconnect and
+//! `/reload`, and at no other time.
 
 use bevy::prelude::*;
 
@@ -100,23 +101,25 @@ pub(crate) fn parse(text: &str) -> Vec<PlacedFrame> {
     out
 }
 
-/// Seat the saved geometry into the VM once, when the slot has heard from the server. It runs
-/// after the UI tree is built and the load-time `UIParent_ManageFramePositions()` pass has run,
-/// which skips user-placed frames on every later pass (`UIParent.lua:1692`).
-pub(crate) fn load_layout(
-    script: Option<NonSendMut<UiScript>>,
-    data: Res<crate::account_data::AccountData>,
-    mut file: ResMut<LayoutFile>,
-) {
-    let Some(mut script) = script else { return };
-    if *file.restored.get(&script) {
+/// The placed frames' load in the UI init (`0x6b9050` with `0x5183a0`, at `0x52ade2`): now, or
+/// when the server frees the slot ([`slot_loaded`]).
+pub(crate) fn load_placed_frames(world: &mut World, script: &mut UiScript) {
+    let Some(bytes) = world
+        .get_resource_mut::<crate::account_data::AccountData>()
+        .and_then(|mut data| data.load(crate::account_data::store::LAYOUT))
+    else {
         return;
-    }
-    let Some(bytes) = data.read(crate::account_data::store::LAYOUT) else {
-        return; // waiting for the server's times
     };
-    *file.restored.get(&script) = true;
-    let frames = parse(&String::from_utf8_lossy(&bytes));
+    slot_loaded(world, script, &bytes);
+}
+
+/// The file in (`0x5183a0`): each named frame placed, which marks the VM as owing the shutdown its
+/// write.
+pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, bytes: &[u8]) {
+    if let Some(mut file) = world.get_resource_mut::<LayoutFile>() {
+        *file.restored.get(script) = true;
+    }
+    let frames = parse(&String::from_utf8_lossy(bytes));
     if !frames.is_empty() {
         info!("layout: {} placed frames restored", frames.len());
         script.place_frames(frames);
@@ -144,18 +147,13 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     );
 }
 
-/// The placed frames' restore; their write is the UI shutdown's ([`save_to_account_data`]).
+/// The placed frames' file state; its load is the UI init's ([`load_placed_frames`]) and its write
+/// the UI shutdown's ([`save_to_account_data`]).
 pub(crate) struct UiLayoutPlugin;
 
 impl Plugin for UiLayoutPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LayoutFile>().add_systems(
-            Update,
-            // In the feed phase, so the tick sees the restore the frame it lands.
-            load_layout
-                .in_set(crate::ui_script::UiFeed)
-                .in_set(crate::char_select::InWorldGated),
-        );
+        app.init_resource::<LayoutFile>();
     }
 }
 

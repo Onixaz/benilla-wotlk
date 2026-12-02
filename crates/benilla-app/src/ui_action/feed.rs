@@ -2,7 +2,6 @@
 
 use super::MessageSink;
 
-#[allow(clippy::type_complexity)] // a Bevy system's full input set
 pub(super) fn feed_actions(mut script: crate::ui_script::InTurn, mut sink: MessageSink) {
     let Some(mut script) = script.turn() else {
         return;
