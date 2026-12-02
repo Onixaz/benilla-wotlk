@@ -206,6 +206,8 @@ fn vertex(in: TerrainVertex) -> TerrainVsOut {
     out.world_position =
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     out.clip_position = position_world_to_clip(out.world_position.xyz);
+    // Pack planar eye-Z in world_position.w so the fragment skips two mat4x4 multiplies.
+    out.world_position.w = -(view.view_from_world * vec4<f32>(out.world_position.xyz, 1.0)).z;
     let world_normal = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);
     out.uv = in.uv;
     out.uv_b = in.uv_b;
@@ -249,13 +251,11 @@ fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
 
 @fragment
 fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
+    let eye_z = in.world_position.w;
     // The far-clip wall: the reference clips the detailed world per pixel at its far plane
     // (`farclip`, about 777 yd). Discard beyond `fog_params.w` (0 disables) on planar eye-Z.
-    if (wow_light.fog_params.w > 0.0) {
-        let clip_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        if (clip_z > wow_light.fog_params.w) {
-            discard;
-        }
+    if (wow_light.fog_params.w > 0.0 && eye_z > wow_light.fog_params.w) {
+        discard;
     }
 
     // Per-chunk array indices baked per vertex, COLOR the 4 layers and UV1.x the alpha; constant
@@ -264,19 +264,12 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let ai = i32(round(in.uv_b.x));
 
     let tiled = in.uv * t.params.x;
-    // `.a` is the `_s` texture's sheen mask, 0 without an `_s`. `view.mip_bias` undoes the coarser
-    // mip a render scale below 1 picks; the alpha and shadow arrays have one mip, so only the
-    // layers take it.
-    // A negative base index names a reflection cube (`-1 - index`). Both are sampled, since the
-    // choice varies per vertex and implicit-derivative sampling must stay in uniform control flow.
-    let layer_bias = view.mip_bias;
-    let flat0 = textureSampleBias(layer_array, splat_samp, tiled, max(li.x, 0), layer_bias);
-    let env0 =
-        textureSampleBias(env_cubes, splat_samp, in.env_dir, max(-li.x - 1, 0), view.mip_bias);
-    let s0 = select(flat0, env0, li.x < 0);
-    let s1 = textureSampleBias(layer_array, splat_samp, tiled, li.y, layer_bias);
-    let s2 = textureSampleBias(layer_array, splat_samp, tiled, li.z, layer_bias);
-    let s3 = textureSampleBias(layer_array, splat_samp, tiled, li.w, layer_bias);
+    // Compute explicit gradients once in uniform control flow, scaled by render-scale mip_bias,
+    // so only non-zero splat layers sample `layer_array`.
+    let lod_scale = exp2(view.mip_bias);
+    let ddx = dpdx(tiled) * lod_scale;
+    let ddy = dpdy(tiled) * lod_scale;
+
     // The alpha and shadow maps (one untiled 64² grid per chunk) share the layers' repeat sampler,
     // so a linear footprint at a chunk edge would wrap to the far edge; a half-texel inset clamps.
     let auv = clamp(in.uv, vec2<f32>(0.5 / 64.0), vec2<f32>(1.0 - 0.5 / 64.0));
@@ -288,6 +281,16 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         a = textureSampleLevel(alpha_array, splat_samp, auv, ai, 0.0);
     }
 
+    // `.a` is the `_s` texture's sheen mask, 0 without an `_s`. A negative base index names a
+    // reflection cube (`-1 - index`); `t.params.z` is uniform per tile so tiles without cubes
+    // skip the cubemap sample completely.
+    var s0 = textureSampleGrad(layer_array, splat_samp, tiled, max(li.x, 0), ddx, ddy);
+    if (t.params.z > 0.5) {
+        let env0 =
+            textureSampleBias(env_cubes, splat_samp, in.env_dir, max(-li.x - 1, 0), view.mip_bias);
+        s0 = select(s0, env0, li.x < 0);
+    }
+
     // The splat. On a big-alpha map the layers are a weighted sum: the base pass scales layer 0 by
     // `1 − saturate(a.r + a.g + a.b)` and each later pass adds its layer times its own weight
     // (`GxBlend_NoAlphaAdd`, `0x7d13f0`). Otherwise each layer lerps over the result so far
@@ -296,9 +299,27 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     var texel: vec4<f32>;
     if (t.params.y > 0.5) {
         let base_w = 1.0 - saturate(a.r + a.g + a.b);
-        texel = s0 * base_w + s1 * a.r + s2 * a.g + s3 * a.b;
+        texel = s0 * base_w;
+        if (a.r > 0.0) {
+            texel += textureSampleGrad(layer_array, splat_samp, tiled, li.y, ddx, ddy) * a.r;
+        }
+        if (a.g > 0.0) {
+            texel += textureSampleGrad(layer_array, splat_samp, tiled, li.z, ddx, ddy) * a.g;
+        }
+        if (a.b > 0.0) {
+            texel += textureSampleGrad(layer_array, splat_samp, tiled, li.w, ddx, ddy) * a.b;
+        }
     } else {
-        texel = mix(mix(mix(s0, s1, a.r), s2, a.g), s3, a.b);
+        texel = s0;
+        if (a.r > 0.0) {
+            texel = mix(texel, textureSampleGrad(layer_array, splat_samp, tiled, li.y, ddx, ddy), a.r);
+        }
+        if (a.g > 0.0) {
+            texel = mix(texel, textureSampleGrad(layer_array, splat_samp, tiled, li.z, ddx, ddy), a.g);
+        }
+        if (a.b > 0.0) {
+            texel = mix(texel, textureSampleGrad(layer_array, splat_samp, tiled, li.w, ddx, ddy), a.b);
+        }
     }
     let color = texel.rgb;
     let specmask = texel.a;
@@ -338,7 +359,6 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // Gamma-space fog on planar eye-Z, as the reference computes `fogcoord`, not radial distance,
     // through its curve ([`fog_curve`]).
     if (wow_light.fog_color.w > 0.5) {
-        let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
         let factor = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
         tuned = mix(wow_light.fog_color.xyz, tuned, factor);
     }
