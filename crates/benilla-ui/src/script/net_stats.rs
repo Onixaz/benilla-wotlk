@@ -56,6 +56,10 @@ mod tests {
             age_ms: 2000,
             latency_ms: 42,
         };
-        assert_eq!(s.returns(), (5.0, 1.0, 42.0));
+        // The age's `0.001` is single precision (`0x632107`), so the KB/s land within an f32 step.
+        let (kb_in, kb_out, latency) = s.returns();
+        assert!((kb_in - 5.0).abs() < 1e-6, "{kb_in}");
+        assert!((kb_out - 1.0).abs() < 1e-6, "{kb_out}");
+        assert_eq!(latency, 42.0);
     }
 }
