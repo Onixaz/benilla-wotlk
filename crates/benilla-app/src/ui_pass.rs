@@ -822,17 +822,21 @@ fn pan_overlays(
     };
     let mut pans: Vec<(usize, SlotPan)> = Vec::new();
     for (i, (now, then)) in overlays.iter().zip(&pools.overlay_base).enumerate() {
-        if now == then {
-            // Back at its base: a slot panned off it comes home.
-            if let Some(slot) = pools.overlay_slot.get(i).copied().flatten() {
-                pans.push((slot as usize, SlotPan::default()));
+        let slot = pools.overlay_slot.get(i).copied().flatten();
+        // Unchanged since the last rebuild, which may itself have panned the slot (translation
+        // only, so no turn): it is measured from its mesh's base like a move, never sent home.
+        let turn = if now == then {
+            if slot.is_none() {
+                continue;
             }
-            continue;
-        }
-        let Some((_, turn)) = now.moved_from(then) else {
-            return false;
+            0.0
+        } else {
+            let Some((_, turn)) = now.moved_from(then) else {
+                return false;
+            };
+            turn
         };
-        let Some(slot) = pools.overlay_slot.get(i).copied().flatten() else {
+        let Some(slot) = slot else {
             return false;
         };
         let Some(base) = pools.slot_base.get(slot as usize).copied().flatten() else {
@@ -844,14 +848,17 @@ fn pan_overlays(
         // Screen y-down, top-left origin to world y-up, centred.
         let d = now.rect.min - base.min;
         let center = base.center();
-        pans.push((
-            slot as usize,
+        // On its mesh's base: the rebuild's own unpanned value, so nothing is rewritten.
+        let pan = if d == Vec2::ZERO && turn == 0.0 {
+            SlotPan::default()
+        } else {
             SlotPan {
                 d: Vec2::new(d.x, -d.y),
                 turn,
                 pivot: Vec2::new(center.x - window.x * 0.5, window.y * 0.5 - center.y),
-            },
-        ));
+            }
+        };
+        pans.push((slot as usize, pan));
     }
     for (slot, pan) in pans {
         if pools.offsets[slot] != pan {
@@ -1894,6 +1901,77 @@ mod tests {
         app.world_mut().resource_mut::<UiQuads>().overlays = vec![red];
         app.update();
         assert!(app.world().resource::<UiMeshCost>().rebuilt);
+    }
+
+    /// A rebuild that pans a lone overlay leaves its mesh where it was written, so a later frame
+    /// that moves only another overlay measures the unchanged one from that mesh: it stays put,
+    /// not back at the mesh (the corpse's minimap icon flickering toward a walking ghost).
+    #[test]
+    fn an_unchanged_overlay_panned_by_a_rebuild_stays_put() {
+        let mut app = rebuild_app();
+        app.world_mut()
+            .resource_mut::<crate::ui_script::UiCostWanted>()
+            .0 = true;
+        let blip = UiQuad {
+            rect: Rect::new(100.0, 100.0, 108.0, 108.0),
+            additive: true, // its own run, apart from the white base quad
+            z_key: 1,
+            ..default()
+        };
+        let other = UiQuad {
+            rect: Rect::new(200.0, 200.0, 220.0, 220.0),
+            desaturated: true, // a run of its own, apart from the blip's
+            z_key: 2,
+            ..default()
+        };
+        let moved = |q: &UiQuad, dx: f32, dy: f32| UiQuad {
+            rect: Rect::from_corners(
+                q.rect.min + Vec2::new(dx, dy),
+                q.rect.max + Vec2::new(dx, dy),
+            ),
+            ..q.clone()
+        };
+        let set = |app: &mut App, overlays: Vec<UiQuad>| {
+            app.world_mut().resource_mut::<UiQuads>().overlays = overlays;
+            app.update();
+        };
+        // The blip's batch: the middle one by paint depth, of the base quad, blip and other.
+        let blip_at = |app: &mut App| -> Vec2 {
+            let mut v: Vec<Vec3> = app
+                .world_mut()
+                .query_filtered::<&Transform, With<UiQuadBatch>>()
+                .iter(app.world())
+                .map(|t| t.translation)
+                .collect();
+            v.sort_by(|a, b| a.z.total_cmp(&b.z));
+            v[1].truncate()
+        };
+        set(&mut app, vec![blip.clone(), other.clone()]);
+        assert_eq!(batches(&mut app), 3);
+        set(&mut app, vec![moved(&blip, 3.0, 2.0), other.clone()]);
+        assert!(!app.world().resource::<UiMeshCost>().rebuilt);
+        assert_eq!(blip_at(&mut app), Vec2::new(3.0, -2.0));
+
+        // A base-lane rebuild pans the blip's slot: its mesh stays where it was written.
+        app.world_mut().resource_mut::<UiQuads>().dirty = true;
+        set(&mut app, vec![moved(&blip, 3.0, 2.0), other.clone()]);
+        assert!(app.world().resource::<UiMeshCost>().rebuilt);
+        assert_eq!(blip_at(&mut app), Vec2::new(3.0, -2.0));
+
+        // Only the other overlay moves.
+        set(
+            &mut app,
+            vec![moved(&blip, 3.0, 2.0), moved(&other, 1.0, 0.0)],
+        );
+        assert!(
+            !app.world().resource::<UiMeshCost>().rebuilt,
+            "a pan, no rebuild"
+        );
+        assert_eq!(
+            blip_at(&mut app),
+            Vec2::new(3.0, -2.0),
+            "the unchanged blip stays where it is drawn"
+        );
     }
 
     /// The player arrow turns one overlay quad alone in its run: its batch spins on the entity's
