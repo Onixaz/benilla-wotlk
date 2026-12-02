@@ -3276,8 +3276,8 @@ mod tests {
         );
     }
 
-    /// The reference's early-out (not attacking and `[+0xc50] == 0`): with no swing running nothing
-    /// is sent and the queued strike survives.
+    /// The reference's callers gate the stop on the swing-sent bit (`[+0xa28]`, #1636): with no swing
+    /// running nothing is sent and the queued strike survives.
     #[test]
     fn an_auto_repeat_press_with_no_swing_running_stops_nothing() {
         let (mut world, rx) = combat_world(false);

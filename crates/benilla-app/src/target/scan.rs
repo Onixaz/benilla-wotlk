@@ -602,6 +602,7 @@ pub(super) fn commit_at(
     }
     let _ = seam.net.0.send(ClientCommand::SetSelection { guid });
     // Run at once, the rest sees this selection; the attack gate is the caller's `new_attackable`.
+    // An unheld caller (world, plate, right click, arrivals) runs it before the feed's `PLAYER_TARGET_CHANGED` (#1289).
     let swing_at = (new_attackable && self_guid != Some(guid)).then_some(guid);
     // `Engaged` stands in for the melee test (`0x5140e0`), its local attack bit unmodelled (#1636).
     let swung = seam.setter_rest(SetterRest { melee: engaged }, swing_at, sink);
@@ -940,7 +941,7 @@ pub(super) fn remember_last_friend(
 /// The ATTACKERSTATEUPDATE self-defence select (`0x755020`), a step of the round's handler: with no
 /// target guid held (`0xbd07b0`) the held attacker is selected through the setter (`0x524bf0`), no
 /// counter-attack, the whole setter inside the step: write and send, the tail and
-/// `PLAYER_TARGET_CHANGED` (`0x524f38`-`0x524f54`), then its rest (`0x524f59`-`0x524f76`).
+/// `PLAYER_TARGET_CHANGED` (`0x524f38`-`0x524f54`), then its rest (`0x524f59`-`0x524f98`).
 pub(crate) fn select_round_attacker(world: &mut World, attacker: u64) {
     use crate::ui_script::live::UiEvents;
     let earlier = world.get_resource_or_init::<UiEvents>().set_aside();

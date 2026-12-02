@@ -245,8 +245,8 @@ pub(crate) fn stop_attack_local(
     net: &crate::net::NetCommands,
 ) {
     if !engaged {
-        // The reference's not-attacking and `[+0xc50] == 0` early-out (`[+0xc50]`, a locally
-        // started attack, is not modelled): nothing sent, a queued strike survives.
+        // The reference's callers gate the stop on the swing-sent bit (`[+0xa28]`, unmodelled, #1636):
+        // nothing sent, a queued strike survives.
         return;
     }
     let _ = net.0.send(crate::net::ClientCommand::AttackStop);

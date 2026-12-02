@@ -2214,7 +2214,7 @@ fn a_target_changed_listeners_reselect_keeps_the_swing_on_its_target() {
         return;
     };
     assert_eq!(selected, Some(OLD));
-    // Both setters swing at `OLD`; the second send stands in for the unmodelled stop flag (#1636).
+    // Both setters swing at `OLD`, as in 12340: the clear's stop leaves the swing bit set (`[+0xa2c]`).
     assert!(!swings.is_empty(), "the swing moved");
     assert!(
         swings.iter().all(|&g| g == OLD),
