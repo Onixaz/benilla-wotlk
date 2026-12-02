@@ -121,25 +121,6 @@ pub(crate) enum CastBarEdge {
 }
 
 impl CastBarEdge {
-    /// An edge that runs with the `World` lent ([`apply_edge`]): a press's rest, the form drop, the bail's kit.
-    fn needs_world(&self) -> bool {
-        matches!(
-            self,
-            Self::SendTail(_)
-                | Self::LadderRest(_)
-                | Self::AttackPick(_)
-                | Self::SendCommit(_)
-                | Self::FormCancel(_)
-                | Self::AuraCancel(_)
-                | Self::ItemUseRest(_)
-                | Self::PendingBail
-                | Self::ItemUnlocked(_)
-                | Self::TradeSkillOpen(_)
-                | Self::CursorStop { .. }
-                | Self::RecastStop
-        )
-    }
-
     /// A press's rest that runs as a step of its own after the listeners before it.
     #[cfg(test)]
     pub(crate) fn is_step(&self) -> bool {
@@ -158,7 +139,7 @@ impl CastBarEdge {
 const PENDING_BAIL_KIT: &str = "igPlayerInviteDecline";
 
 /// A press's signal joins its edges, in order with the send's and the cancel's.
-impl crate::ui_action::signals::SignalSink for PressSignals<'_, '_> {
+impl crate::ui_action::signals::SignalSink for PressSignals<'_> {
     fn signal(&mut self, event: &'static str) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::Signal(event));
@@ -185,7 +166,7 @@ impl crate::ui_action::signals::SignalSink for PressSignals<'_, '_> {
 }
 
 /// A press's refusal joins its edges, in order with its signals.
-impl crate::ui_action::CastRefusals for PressSignals<'_, '_> {
+impl crate::ui_action::CastRefusals for PressSignals<'_> {
     fn refuse(&mut self, fail: crate::ui_action::CastFail) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::Refused(fail));
@@ -264,20 +245,12 @@ impl PressEdges {
 
 /// The edges a press makes (`SENT` `0x80b556`, the cancel's end `0x806200`, a refusal's line `0x808200`), fired in order at its raise step with the `World` lent ([`apply_edge`]); a handler defers them ([`Self::defer`]).
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct PressSignals<'w, 's> {
+pub(crate) struct PressSignals<'w> {
     // `Option`: a ladder runs in harnesses without the cast plugin, which signal nothing.
     edges: Option<ResMut<'w, PressEdges>>,
-    casts: Option<ResMut<'w, UnitCasts>>,
-    spells: Option<Res<'w, Spells>>,
-    sent: Option<SentTarget<'w, 's>>,
-    index: Option<Res<'w, GuidIndex>>,
-    /// A refusal's line and log.
-    refusals: Option<crate::ui_action::CastFailShow<'w, 's>>,
-    /// The refusals shown, for tests that run without the VM.
-    seen: Option<ResMut<'w, crate::ui_action::RefusalsSeen>>,
 }
 
-impl PressSignals<'_, '_> {
+impl PressSignals<'_> {
     /// `CMSG_CAST_SPELL` went out at `target`, or none: `UNIT_SPELLCAST_SENT` (`0x80b556`), then
     /// the start visuals' selection update (`0x80b573`).
     pub(crate) fn sent(&mut self, spell_id: u32, target: Option<u64>) {
@@ -416,15 +389,6 @@ impl PressSignals<'_, '_> {
         }
     }
 
-    /// Hand the edges to the raise queue behind `turn`'s raises, fired at the step after the
-    /// holder's set; a harness with no queue fires them into the turn.
-    pub(crate) fn defer_in_turn(&mut self, turn: &mut crate::ui_script::VmTurn) {
-        match turn.queue() {
-            Some(ui) => self.defer(ui),
-            None => self.fire(turn, &mut ()),
-        }
-    }
-
     /// Hand the edges to the queue and fire it once the calling system's commands apply: a system
     /// without the VM.
     pub(crate) fn flush(&mut self, ecs: &mut Commands) {
@@ -446,115 +410,6 @@ impl PressSignals<'_, '_> {
     #[cfg(test)]
     pub(crate) fn pending(&self) -> &[CastBarEdge] {
         self.edges.as_ref().map_or(&[], |e| &e.0)
-    }
-
-    /// Fire the waiting edges now: `SENT` with the target's name (`0x80b533`), a cancel's end by reason, then `STOP` (`0x7fedd0`, `0x7fee38`).
-    pub(crate) fn fire(
-        &mut self,
-        script: &mut UiScript,
-        records: &mut dyn crate::ui_action::WaitRecord,
-    ) {
-        let mut edges = self.take();
-        // A refusal or a line shows in its place among the rest.
-        while let Some(at) = edges
-            .iter()
-            .position(|e| matches!(e, CastBarEdge::Refused(_) | CastBarEdge::Line(_)))
-        {
-            let rest = edges.split_off(at + 1);
-            let shown = edges.pop();
-            self.fire_edges(script, edges);
-            match shown {
-                Some(CastBarEdge::Refused(fail)) => {
-                    if let Some(seen) = self.seen.as_mut() {
-                        seen.0.push(fail);
-                    }
-                    if let Some(show) = self.refusals.as_mut() {
-                        show.show(Some(script), fail, records);
-                    }
-                }
-                Some(CastBarEdge::Line(line)) => {
-                    crate::ui_action::signals::SignalSink::line(script, line);
-                }
-                _ => unreachable!(),
-            }
-            edges = rest;
-        }
-        self.fire_edges(script, edges);
-    }
-
-    fn fire_edges(&mut self, script: &mut UiScript, edges: Vec<CastBarEdge>) {
-        if let Some(step) = edges.iter().find(|e| e.needs_world()) {
-            if cfg!(debug_assertions) {
-                panic!("ui_cast: {step:?} fired with no `World` lent loses its press's rest");
-            }
-            warn!("ui_cast: {step:?} fired with no `World` lent loses its press's rest");
-        }
-        let (Some(sent), Some(index), Some(casts)) = (
-            self.sent.as_ref(),
-            self.index.as_deref(),
-            self.casts.as_mut(),
-        ) else {
-            return;
-        };
-        let spells = self.spells.as_deref();
-        for edge in edges {
-            match edge {
-                CastBarEdge::Sent { spell_id, target } => {
-                    let args = sent.args(index, spells, spell_id, target);
-                    script.fire_event("UNIT_SPELLCAST_SENT", args);
-                }
-                CastBarEdge::Cancelled { caster, reason } => {
-                    let run = casts.casts.get(&caster).copied();
-                    let Some(run) = run else { continue };
-                    let args = spell_args(spells, run.spell_id, run.cast_count);
-                    script.fire_unit_event(caster, cancel_event(reason), args.clone());
-                    let casts = casts.as_mut();
-                    if casts.casts.get(&caster).is_some_and(|r| {
-                        (r.spell_id, r.cast_count) == (run.spell_id, run.cast_count)
-                    }) {
-                        casts.casts.remove(&caster);
-                        script.fire_unit_event(caster, "UNIT_SPELLCAST_STOP", args);
-                    }
-                }
-                CastBarEdge::Selection => crate::ui_action::signals::selection_now(script),
-                CastBarEdge::Signal(event) => script.fire_event(event, Vec::new()),
-                CastBarEdge::Event(event, args) => script.fire_event(event, args),
-                CastBarEdge::CastItemCancelled(item) => script.cast_item_cancelled(item),
-                // A harness's in-place fire: the usable update's reads are the press's own
-                // writes, so it runs at the step with the `World` ([`apply_edge`]).
-                CastBarEdge::CooldownStart { on_hold } => {
-                    crate::ui_action::signals::cooldown_site_now(
-                        script,
-                        None,
-                        on_hold,
-                        crate::ui_action::signals::Tail::None,
-                    );
-                }
-                // Refused above when no `World` is lent.
-                CastBarEdge::SendTail(_)
-                | CastBarEdge::LadderRest(_)
-                | CastBarEdge::AttackPick(_)
-                | CastBarEdge::SendCommit(_)
-                | CastBarEdge::FormCancel(_)
-                | CastBarEdge::AuraCancel(_)
-                | CastBarEdge::ItemUseRest(_)
-                | CastBarEdge::ItemUnlocked(_)
-                | CastBarEdge::TradeSkillOpen(_)
-                | CastBarEdge::CursorStop { .. }
-                | CastBarEdge::RecastStop
-                | CastBarEdge::PendingBail => {}
-                // Shown in place by `fire`.
-                CastBarEdge::Refused(_) | CastBarEdge::Line(_) => {}
-                // The packet handlers' edges: a press makes none.
-                CastBarEdge::Start { .. }
-                | CastBarEdge::Go { .. }
-                | CastBarEdge::Failed { .. }
-                | CastBarEdge::Delayed { .. }
-                | CastBarEdge::ChannelStart { .. }
-                | CastBarEdge::ChannelUpdate { .. }
-                | CastBarEdge::Resume { .. } => {}
-            }
-        }
     }
 }
 
@@ -2315,23 +2170,6 @@ mod tests {
             .unwrap();
         assert_eq!(after, "FAILED_QUIET=Lesser Heal STOP=nil");
         assert!(!app.world().resource::<UnitCasts>().casting(ME));
-    }
-
-    /// A press's form drop fired into a VM with no `World` lent fails the debug build instead of dropping its send (`0x80324d`, `0x803458`).
-    #[test]
-    #[should_panic(expected = "fired with no `World` lent")]
-    fn a_step_edge_fired_without_the_world_fails_loudly() {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut app = feed_app();
-        app.init_resource::<PressEdges>();
-        app.world_mut()
-            .run_system_once(
-                |mut press: PressSignals, mut script: NonSendMut<UiScript>| {
-                    press.form_cancel(HEAL);
-                    press.fire(&mut script, &mut ());
-                },
-            )
-            .unwrap();
     }
 
     /// Records the signals and the error line the next tests fire, in order.

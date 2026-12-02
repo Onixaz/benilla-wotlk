@@ -541,7 +541,7 @@ pub(crate) fn split_container_item(
     true
 }
 
-/// `DeleteCursorItem()` (`0x522320`), the delete popup's accept: a held item queues its `(bag, slot, count)` destroy, count 0 for the whole stack, the cursor clears with both flags (`0x522429`) and the item locks again until the answer (`0x52244a`); an item whose template is flagged `0x20` is refused with its message, still held (`0x5223b5`). Anything else is a no-op.
+/// `DeleteCursorItem()` (`0x522320`), the delete popup's accept: a held item's `(bag, slot, count)` destroy goes out inside the call (`0x5223cb`), count 0 for the whole stack, then the cursor clears with both flags (`0x522429`) and the item locks again until the answer (`0x52244a`); an item whose template is flagged `0x20` is refused with its message, still held (`0x5223b5`). Anything else is a no-op.
 pub(crate) fn delete_cursor_item(
     model: &mut crate::script::ModelGuard<'_>,
 ) -> Result<(), &'static str> {
@@ -552,9 +552,11 @@ pub(crate) fn delete_cursor_item(
     if super::item_stats::item_record(model, item.item_id).is_some_and(|t| t.flags & 0x20 != 0) {
         return Err("ERR_ITEM_CANT_BE_DESTROYED");
     }
-    model
-        .container_destroys
-        .push((item.bag, item.slot, item.count.unwrap_or(0)));
+    model.call(super::ScriptCall::Bag(super::BagRequest::Destroy {
+        bag: item.bag,
+        slot: item.slot,
+        count: item.count.unwrap_or(0),
+    }));
     clear_cursor(model);
     set_item_lock(model, item.bag, item.slot, true);
     Ok(())
@@ -1083,8 +1085,8 @@ mod tests {
 
         s.run("DeleteCursorItem()").unwrap();
         assert!(s.cursor_item().is_none(), "the payload clears");
-        assert_eq!(s.take_container_destroys(), vec![(0, 1, 0)]);
-        assert!(s.take_container_destroys().is_empty(), "drained");
+        assert_eq!(s.waiting_destroys(), vec![(0, 1, 0)]);
+        assert!(s.waiting_destroys().is_empty(), "drained");
     }
 
     #[test]
@@ -1101,7 +1103,7 @@ mod tests {
             s.cursor_payload().is_some(),
             "non-item payload is untouched"
         );
-        assert!(s.take_container_destroys().is_empty());
+        assert!(s.waiting_destroys().is_empty());
     }
 
     #[test]

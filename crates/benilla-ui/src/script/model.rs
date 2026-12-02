@@ -6,11 +6,10 @@ use crate::layout::{LayoutInput, LayoutSolver, Rect};
 use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 
 use super::{
-    auction, backdrop, bind_confirm, calendar, camera_view, char_stats, chat_window, colorselect,
-    container, cursor, death, duel, guild, inspect, lfg, macros, parse_unit_token, party, petition,
-    pvp, quest, quest_log, simplehtml, skills, slider, social, stable, trade, unit_menu,
-    weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest, UnitState,
-    UnitTokenParse,
+    auction, backdrop, calendar, camera_view, char_stats, chat_window, colorselect, container,
+    cursor, death, duel, guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp,
+    quest, quest_log, simplehtml, skills, slider, social, stable, trade, unit_menu, weapon_enchant,
+    FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest, UnitState, UnitTokenParse,
 };
 
 // ── The Rust-side model ──
@@ -627,40 +626,21 @@ pub(crate) struct Model {
     pub(crate) cursor_standing: u8,
     /// The item lock bit (`item+0x394` bit 0) by `(bag, slot)`, kept here only while no item store is lent.
     pub(crate) item_locks: Vec<(i64, u32)>,
-    /// The world pick under the cursor (`[this+0x350]`): a world click drops no payload on an
-    /// object, only an item on terrain, and anything over nothing.
-    /// Held-item bag moves, sent as `CMSG_SWAP_INV_ITEM` or `CMSG_SPLIT_ITEM`.
-    pub(crate) container_moves: Vec<container::ContainerMove>,
-    /// The swaps that asked `EQUIP_BIND_CONFIRM` in their call (`0x6dfb3d`), for the app to file.
-    pub(crate) container_bind_asks: Vec<container::ContainerMove>,
     /// A fixture's stand-in for the swap gate, by the put-down's `(bag, slot)`.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) swap_gates: HashMap<(i64, u32), container::SwapGate>,
-    /// `(bag, slot)` clicks made in repair mode.
-    pub(crate) container_repairs: Vec<(i64, u32)>,
     /// Picked `(bag, slot)`s; a paper-doll click is `EQUIPMENT_BAG` and its 1-based inventory slot.
     pub(crate) item_picks: Vec<(i64, u32)>,
     /// `BindEnchant()` and `ReplaceEnchant()`, the enchant popups' answers.
     pub(crate) enchant_confirms: Vec<cursor::EnchantConfirm>,
-    /// `DeleteCursorItem`'s `(bag, slot, count)`, 0 for the whole stack, as `CMSG_DESTROYITEM`.
-    pub(crate) container_destroys: Vec<(i64, u32, u32)>,
     /// The wrapping paper a right-click armed (cursor mode 2, no packet). Not a cursor payload: the
     /// reference sets only the cursor mode, so `CursorHasItem()` stays nil.
     pub(crate) pending_wrap: Option<container::PendingWrap>,
-    /// `(giftBag, giftSlot, itemBag, itemSlot)` per completed wrap, in `CMSG_WRAP_ITEM`'s order.
-    pub(crate) container_wraps: Vec<(i64, u32, i64, u32)>,
     /// The cursor mode Lua set; `ResetCursor` returns it to the world's mode.
     pub(crate) ui_cursor: Option<container::UiCursorMode>,
     /// A FrameXML cursor call ran. The mode is a write, not a level: the reference keeps its value
     /// until the world or a hover handler writes it, so a handler-less frame leaves it be.
     pub(crate) ui_cursor_dirty: bool,
-    /// `AutoEquipCursorItem`'s `(bag, slot)` sources, sent as `CMSG_AUTOEQUIP_ITEM`.
-    pub(crate) container_autoequips: Vec<(i64, u32)>,
-    /// `EquipCursorItem`'s auto-equips, which ask no bind question (`0x51a51a`).
-    pub(crate) container_autoequips_unasked: Vec<(i64, u32)>,
-    /// `PutItemInBag` and `PutItemInBackpack` stores, sent as `CMSG_AUTOSTORE_BAG_ITEM`, or
-    /// `CMSG_SPLIT_ITEM` for a split stack.
-    pub(crate) bag_autostores: Vec<container::BagAutoStore>,
 
     /// `RegisterForDrag` buttons per frame, compared case-insensitively. Nothing destroys a frame,
     /// so this, `scripts` and `frame_events` are never pruned; a destroy path must prune all three.
@@ -745,10 +725,6 @@ pub(crate) struct Model {
 
     /// The calendar.
     pub(crate) calendar: calendar::CalendarModel,
-
-    /// `EquipPendingItem`/`CancelPendingEquip` answers in order, and `ConfirmBindOnUse()` calls.
-    pub(crate) pending_equip_answers: Vec<bind_confirm::PendingEquipAnswer>,
-    pub(crate) bind_on_use_confirms: u32,
 
     /// A fixture's open loot, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
@@ -974,8 +950,6 @@ pub(crate) struct Model {
     pub(crate) bank_bag_slots: char_stats::BankBagSlots,
     /// `GetInventoryAlertStatus` in `0xa1ce4c` order; a change fires `UPDATE_INVENTORY_ALERTS`.
     pub(crate) inventory_alerts: [u8; 12],
-    /// Equipped slot ids clicked while the merchant repair cursor is armed.
-    pub(crate) inventory_repairs: Vec<u32>,
     /// Main- and off-hand temporary enchants in `GetWeaponEnchantInfo`'s order, pushed each frame.
     pub(crate) weapon_enchants: [Option<weapon_enchant::WeaponEnchant>; 2],
 
@@ -1679,21 +1653,13 @@ impl Model {
             cursor_grid_shown: false,
             cursor_standing: 0,
             item_locks: Vec::new(),
-            container_moves: Vec::new(),
-            container_bind_asks: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             swap_gates: HashMap::new(),
-            container_repairs: Vec::new(),
             item_picks: Vec::new(),
             enchant_confirms: Vec::new(),
-            container_destroys: Vec::new(),
             pending_wrap: None,
-            container_wraps: Vec::new(),
             ui_cursor: None,
             ui_cursor_dirty: false,
-            container_autoequips: Vec::new(),
-            container_autoequips_unasked: Vec::new(),
-            bag_autostores: Vec::new(),
             drag_registered: HashMap::new(),
             frame_indented_wrap: HashSet::new(),
             minimap_art: HashMap::new(),
@@ -1736,8 +1702,6 @@ impl Model {
             calendar: Default::default(),
             #[cfg(any(test, feature = "fixtures"))]
             loot: None,
-            pending_equip_answers: Vec::new(),
-            bind_on_use_confirms: 0,
             #[cfg(any(test, feature = "fixtures"))]
             loot_rolls: super::loot_roll::LootRollsState::default(),
             name_records: Default::default(),
@@ -1889,7 +1853,6 @@ impl Model {
             paperdoll_item_frame: Vec::new(),
             bank_bag_slots: Default::default(),
             inventory_alerts: [0; 12],
-            inventory_repairs: Vec::new(),
             weapon_enchants: [None; 2],
             tabard_designs: HashMap::new(),
             tabard_preview: None,

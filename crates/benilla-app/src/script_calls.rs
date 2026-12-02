@@ -40,6 +40,10 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         }
         return true;
     }
+    // A bag verb's send, its lock and its raises inside the call (`0x6df890`, `0x6dfc40`, `0x5e8d30`, `0x5223cb`).
+    if let ScriptCall::Bag(request) = call {
+        return with_world(|world| crate::ui_items::run_bag_request(world, request)).is_some();
+    }
     // A loot verb acts and raises inside the call (`0x589140`, `0x589300`, `0x5893a0`, `0x523640`).
     if let ScriptCall::Loot(verb) = call {
         return with_world(|world| in_call_step(world, |w| crate::ui_loot::run_verb(w, verb)))
@@ -255,9 +259,6 @@ pub(crate) fn answer_in_call(
             .ok()
             .flatten()
             .map(HostAnswer::BindIndex),
-        HostAsk::BindAnswers => {
-            crate::ui_items::run_bind_answers(world).then_some(HostAnswer::Done)
-        }
         // The display's chat arm runs the chat add inside the call (`0x52183c` -> `0x509dd0`);
         // what an enclosing turn queued stays its own.
         HostAsk::ChatLine { chat_type, text } => {
@@ -495,6 +496,7 @@ fn apply_one(
             ScriptCall::DestroyTotem(_)
             | ScriptCall::Press(_)
             | ScriptCall::Loot(_)
+            | ScriptCall::Bag(_)
             | ScriptCall::Party(_)
             | ScriptCall::Social(_)
             | ScriptCall::Lfg(_)

@@ -149,7 +149,7 @@ impl WorldWriter {
     }
 
     /// `CMSG_DESTROYITEM`: `count` 0 destroys the whole stack; there is no reply packet.
-    pub fn destroy_item(&mut self, bag: u8, slot: u8, count: u8) -> Result<()> {
+    pub fn destroy_item(&mut self, bag: u8, slot: u8, count: u32) -> Result<()> {
         self.send(
             opcode::CMSG_DESTROYITEM,
             &messages::destroy_item(bag, slot, count),

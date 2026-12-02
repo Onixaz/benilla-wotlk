@@ -221,13 +221,6 @@ pub(crate) fn selection(ui: &mut UiEvents) {
     }
 }
 
-/// The selection update fired into a VM a press holds.
-pub(crate) fn selection_now(script: &mut UiScript) {
-    for event in SELECTION {
-        script.fire_event(event, Vec::new());
-    }
-}
-
 /// `0x53bac0`'s events, `stances` whether the stance bar lists a form (`[0xbe8e28]`).
 pub(crate) fn spellbook_events(stances: bool) -> impl Iterator<Item = &'static str> {
     [
@@ -267,25 +260,6 @@ pub(crate) fn cooldown_site(ui: &mut UiEvents, usable: bool, tail: Tail) {
     }
     if let Some(event) = tail.event() {
         ui.fire(event, Vec::new());
-    }
-}
-
-/// One cooldown site fired into a VM a press holds, `run` the press's usable update.
-pub(crate) fn cooldown_site_now(
-    script: &mut UiScript,
-    run: Option<&mut usable_cache::UsableRun>,
-    usable: bool,
-    tail: Tail,
-) {
-    let stances = run.as_ref().is_some_and(|r| r.lists_forms());
-    for event in spellbook_events(stances) {
-        script.fire_event(event, Vec::new());
-    }
-    if let (true, Some(run)) = (usable, run) {
-        run.fire(script, Pass::Full);
-    }
-    if let Some(event) = tail.event() {
-        script.fire_event(event, Vec::new());
     }
 }
 

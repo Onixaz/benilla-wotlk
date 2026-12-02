@@ -448,7 +448,7 @@ pub(crate) struct SelfCancel<'w, 's> {
     channel: Res<'w, ActiveChannel>,
     auto_repeat: ResMut<'w, AutoRepeatActive>,
     /// The cancel's bar end, fired by the caller inside the press (`0x806200`).
-    pub(crate) press: crate::ui_cast::PressSignals<'w, 's>,
+    pub(crate) press: crate::ui_cast::PressSignals<'w>,
     spells: Option<Res<'w, Spells>>,
     net: Res<'w, NetCommands>,
     self_guid: Res<'w, SelfGuid>,
