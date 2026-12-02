@@ -231,22 +231,17 @@ fn on_attacker_state(
         // A held attacker's round on us selects it, a step after the round's feedback
         // (`0x756970`-`0x756990` -> `0x755020`).
         if on_us {
-            ui.world(move |world| crate::target::target_attacker(world, attacker));
+            ui.world(move |world| crate::target::select_round_attacker(world, attacker));
         }
-        // Our own round ends the auto-move, the step after the select (`0x75699a`).
-        ui.world(move |world| end_auto_move_on_own_round(world, attacker));
+        // Our own round ends the auto-move, the step after the select: the gate (`0x75699a`), then
+        // the clear (`0x7569b6`); an ended follow fires `AUTOFOLLOW_END` next.
+        ui.world(move |world| {
+            crate::net::handlers::step(world, end_auto_move_step, attacker);
+        });
     }
 }
 
-/// Our own round ends the auto-move (`0x75699a`), the swing request does not; an ended follow
-/// fires `AUTOFOLLOW_END` next.
-fn end_auto_move_on_own_round(world: &mut World, attacker: u64) {
-    let ran = world.run_system_cached_with(end_auto_move_step, attacker);
-    if let Err(e) = ran {
-        error!("net: the round's auto-move end did not run: {e}");
-    }
-}
-
+/// Our own round ends the auto-move (`0x75699a`), the swing request does not.
 fn end_auto_move_step(
     In(attacker): In<u64>,
     self_guid: Res<SelfGuid>,

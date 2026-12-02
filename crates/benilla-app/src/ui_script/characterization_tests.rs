@@ -14970,8 +14970,9 @@ fn a_round_on_us_selects_its_attacker_inside_the_handler_only_with_no_target_hel
 }
 
 /// Our own round's steps (`0x756800`): the superseded round's feedback (`0x756904`), then the
-/// auto-move end (`0x75699a`, `AUTOFOLLOW_END`), then the round's log and its centre text
-/// (`0x7569c2` -> `0x7512b0`). The mob's round on us selected it first (`0x755020`).
+/// auto-move end (`0x75699a`, `AUTOFOLLOW_END`), then the round's log and its centre text on the
+/// cleared-follow path (`0x7569b6`, then `0x7569c2` -> `0x7512b0`). The mob's round on us selected it
+/// first (`0x755020`).
 #[test]
 fn our_own_round_ends_the_follow_between_its_feedback_and_its_log() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -15000,6 +15001,46 @@ fn our_own_round_ends_the_follow_between_its_feedback_and_its_log() {
             "COMBAT_TEXT_UPDATE DAMAGE 6",
         ]
     );
+}
+
+/// The select a round on us makes runs the setter's tail at its step (`0x524f38`-`0x524f54`):
+/// `PLAYER_TARGET_CHANGED` fires inside the handler, ahead of the round's log (`0x756a0d` ->
+/// `0x7512b0`), whose `COMBAT_TEXT_UPDATE` reads the new target, and ahead of the next round's
+/// auto-move end (`0x75699a`); the frame after fires no second change.
+#[test]
+fn a_round_on_us_signals_its_select_before_its_log_and_the_next_rounds_follow_end() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    assert_eq!(
+        rig.app.world().resource::<crate::target::Selection>().guid,
+        None
+    );
+    lua(
+        &mut rig,
+        "CombatTextSetActiveUnit('player')          local f = CreateFrame('Frame')          for _, e in ipairs({ 'PLAYER_TARGET_CHANGED', 'COMBAT_TEXT_UPDATE', 'AUTOFOLLOW_END' }) do            f:RegisterEvent(e) end          f:SetScript('OnEvent', function(_, e)            STABLE_LOG = STABLE_LOG or {}            STABLE_LOG[#STABLE_LOG + 1] = e .. ' ' .. tostring(UnitExists('target')) end)",
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::FollowState>()
+        .start(MOB);
+    // The handlers alone, no frame run.
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![swing_by(MOB, ME, 5), swing_by(ME, MOB, 6)],
+    );
+    assert_eq!(
+        lua(&mut rig, ""),
+        vec![
+            "PLAYER_TARGET_CHANGED 1",
+            "COMBAT_TEXT_UPDATE 1",
+            "AUTOFOLLOW_END 1",
+        ]
+    );
+    rig.run(2);
+    assert_eq!(lua(&mut rig, ""), Vec::<String>::new());
 }
 
 /// `SMSG_PVP_CREDIT` (`0x50b6d0`): a held victim's line, then its `HONOR_GAINED` text

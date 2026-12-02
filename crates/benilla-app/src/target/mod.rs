@@ -80,7 +80,7 @@ pub(crate) use relations::{
 };
 // The attack validator's target half, run in the call that asks, for the player's Attack and the
 // pet bar's; the melee probe's press with nothing selected.
-pub(crate) use scan::{target_attacker, AttackNearestRequest, AttackPick};
+pub(crate) use scan::{select_round_attacker, AttackNearestRequest, AttackPick};
 // The chat layer's by-name asks (`/target`, `/assist`).
 pub(crate) use by_name::{
     arm_follow, emote_name_match, AssistRequest, FollowArm, Match as NameMatch, PlayerLookup,

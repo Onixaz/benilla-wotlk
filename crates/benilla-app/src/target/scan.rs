@@ -877,15 +877,27 @@ pub(super) fn remember_last_friend(
 }
 
 /// The ATTACKERSTATEUPDATE self-defence select (`0x755020`), a step of the round's handler: with no
-/// target guid held (`0xbd07b0`) the held attacker is selected through the setter (`0x524bf0`), with
-/// no counter-attack; what the select signals fires next.
-pub(crate) fn target_attacker(world: &mut World, attacker: u64) {
-    if let Err(e) = world.run_system_cached_with(target_attacker_step, attacker) {
-        error!("net: the round's attacker select did not run: {e}");
+/// target guid held (`0xbd07b0`) the held attacker is selected through the setter (`0x524bf0`), no
+/// counter-attack; the setter's tail and `PLAYER_TARGET_CHANGED` (`0x524f38`-`0x524f54`) run before
+/// its auto-repeat cancel (`0x524f59`-`0x524f76`) and the handler's next step.
+pub(crate) fn select_round_attacker(world: &mut World, attacker: u64) {
+    use crate::ui_script::live::UiEvents;
+    let earlier = world.get_resource_or_init::<UiEvents>().set_aside();
+    let ran = world.run_system_cached_with(select_round_attacker_step, attacker);
+    // The commit's raises (the auto-repeat cancel) wait behind the tail.
+    let cancel = world.resource_mut::<UiEvents>().set_aside();
+    if crate::script_calls::step_ran(ran) == Some(true) {
+        crate::ui_unit::target_set_tail(world);
     }
+    // What the tail's listeners queued fires inside the setter, ahead of the cancel.
+    crate::ui_script::live::fire_handler_events(world);
+    let mut ui = world.resource_mut::<UiEvents>();
+    ui.put_back(cancel);
+    ui.put_back(earlier);
 }
 
-fn target_attacker_step(
+/// The select's commit; `true` when the selection moved.
+fn select_round_attacker_step(
     In(guid): In<u64>,
     index: Res<crate::net::GuidIndex>,
     self_guid: Res<crate::net::SelfGuid>,
@@ -893,12 +905,12 @@ fn target_attacker_step(
     mut selection: ResMut<Selection>,
     mut seam: crate::creature_anim::AttackSeam,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
-) {
+) -> bool {
     if selection.guid.is_some() {
-        return;
+        return false;
     }
     let Some(&attacker) = index.0.get(&guid) else {
-        return;
+        return false;
     };
     debug!("auto-target: attacker {guid:#x} (victim = me, no target)");
     // The selection was empty, so no switch law: selection only.
@@ -912,7 +924,8 @@ fn target_attacker_step(
         self_guid.0,
         false,
         &mut *ui,
-    );
+    )
+    .changed
 }
 
 #[cfg(test)]
