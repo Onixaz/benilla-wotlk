@@ -8,7 +8,7 @@ use benilla_ui::script::{
     PET_OF_ANYONE,
 };
 
-use crate::net::{GuidIndex, ObjectStore, SelfGuid};
+use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 use crate::target::{Hovered, HoveredObject, Selection};
 use crate::ui_arena::ArenaOpponents;
 use crate::ui_instance::EncounterUnits;
@@ -246,25 +246,9 @@ pub(crate) struct TokenView<'w, 's> {
     arena: Option<Res<'w, ArenaOpponents>>,
     group: Option<Res<'w, GroupState>>,
     stores: Query<'w, 's, &'static ObjectStore>,
-    seats: Query<'w, 's, &'static Passenger>,
+    me: Query<'w, 's, (Entity, &'static Guid, Option<&'static Passenger>), With<SelfPlayer>>,
     active: Option<Res<'w, SelfGuid>>,
     names: Option<Res<'w, crate::names::NameCache>>,
-}
-
-/// Our player: the active guid (`0x4d3790`) looked up with the player mask (`0x4d4db0`, `0x10`).
-fn active_player(
-    active: Option<&SelfGuid>,
-    index: Option<&GuidIndex>,
-    stores: &Query<&ObjectStore>,
-) -> Option<(Entity, u64)> {
-    let guid = active?.0?;
-    let entity = *index?.0.get(&guid)?;
-    let store = stores.get(entity).ok()?;
-    matches!(
-        store.0.object_type(),
-        Some(benilla_protocol::messages::ObjectType::Player)
-    )
-    .then_some((entity, guid))
 }
 
 impl<'w, 's> TokenView<'w, 's> {
@@ -282,11 +266,7 @@ pub(crate) struct LiveUnits<'a, 'w, 's> {
 
 impl UnitWorld for LiveUnits<'_, '_, '_> {
     fn me(&self) -> Option<(Entity, u64)> {
-        active_player(
-            self.view.active.as_deref(),
-            self.view.index.as_deref(),
-            &self.view.stores,
-        )
+        self.view.me.iter().next().map(|(e, g, _)| (e, g.0))
     }
 
     fn active(&self) -> Option<u64> {
@@ -295,7 +275,7 @@ impl UnitWorld for LiveUnits<'_, '_, '_> {
     }
 
     fn seat(&self) -> Option<Passenger> {
-        self.view.seats.get(self.me()?.0).ok().copied()
+        self.view.me.iter().next().and_then(|(_, _, p)| p.copied())
     }
 
     fn entity(&self, guid: u64) -> Option<Entity> {
@@ -380,7 +360,7 @@ pub(crate) struct UnitTokens<'w, 's> {
     /// The quest window's source (`0x6081b0`), the `"questnpc"` base.
     giver: Option<NonSend<'w, crate::ui_quest::QuestGiver>>,
     pub(crate) stores: Query<'w, 's, &'static ObjectStore>,
-    seats: Query<'w, 's, &'static Passenger>,
+    me: Query<'w, 's, (Entity, &'static Guid, Option<&'static Passenger>), With<SelfPlayer>>,
     active: Option<Res<'w, SelfGuid>>,
     names: Option<Res<'w, crate::names::NameCache>>,
 }
@@ -402,7 +382,11 @@ impl UnitWorld for WithSelection<'_, '_, '_> {
     }
 
     fn seat(&self) -> Option<Passenger> {
-        self.tokens.seats.get(self.me()?.0).ok().copied()
+        self.tokens
+            .me
+            .iter()
+            .next()
+            .and_then(|(_, _, p)| p.copied())
     }
 
     fn entity(&self, guid: u64) -> Option<Entity> {
@@ -440,7 +424,7 @@ impl UnitWorld for WithSelection<'_, '_, '_> {
 
 impl UnitTokens<'_, '_> {
     fn me(&self) -> Option<(Entity, u64)> {
-        active_player(self.active.as_deref(), self.index.as_deref(), &self.stores)
+        self.me.iter().next().map(|(e, g, _)| (e, g.0))
     }
 
     fn pick(&self) -> Option<(Entity, u64)> {
