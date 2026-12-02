@@ -310,29 +310,6 @@ pub(crate) fn text_answered(world: &mut World, text_id: u32, blocks: Option<Vec<
     }
 }
 
-/// A menu as the wire reads it with its greeting already drawn, `GOSSIP_SHOW` fired in turn: the UI fixture's seed.
-pub(crate) fn seed_drawn(world: &mut World, menu: WireMenu, greeting: String) {
-    set_npc(world, menu.npc);
-    let states = crate::world_state::WorldStates::default();
-    if let Some(mut g) = world.get_resource_mut::<GossipState>() {
-        g.clear_menu();
-        g.read_menu(menu);
-        g.pending = false;
-        g.greeting = crate::npc_text::substitute(
-            &greeting,
-            &crate::npc_text::MacroContext {
-                subject: None,
-                states: &states,
-                achievement: None,
-            },
-        );
-    }
-    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
-        ui.fire("GOSSIP_SHOW", vec![]);
-    }
-    crate::ui_script::live::fire_handler_events(world);
-}
-
 /// The gossip globals the verbs read and write at their call.
 #[derive(SystemParam)]
 pub(crate) struct GossipView<'w, 's> {

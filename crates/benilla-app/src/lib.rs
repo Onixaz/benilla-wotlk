@@ -417,50 +417,22 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
         // gamescope, spend the first second in the input state fullscreen is meant to end.
         // Instrumented runs stay windowed (`video::windowed_env`).
         mode: video::boot_window_mode(),
-        // UI-fixture captures size the window to what they photograph: the action bar's 1024 px
-        // plus 128 px end caps get a wide, short window, and vplates pins 1024×768, where one gx
-        // unit is 1280 px and the plate lands at the border texture's native 128×32, diffable
-        // against the BLP.
         resolution: video::at_requested_dpi(
-            // Same opt-in as the UI load (`ui_script::lifecycle::ui_wanted`); the two must agree,
-            // or the right content is captured at the wrong size.
-            if capturing && crate::run_mode::capture_ui_opted_in() {
-                // `$WOW_WIN` overrides here too, for scale-dependent UI bugs.
-                if let Some(win) = video::requested_window_size() {
-                    win
+            // `$WOW_WIN=WxH` (logical px) overrides the size. FFXGlow's blur is pinned in
+            // texels, so thin bright features self-amplify at high resolution; matching the
+            // reference's pixel density (`WOW_WIN=512x288` on a 2× display is 1024×576)
+            // isolates that term.
+            video::requested_window_size()
+                // A run that reads no pixels gets a small window: it is held `AlwaysOnTop`
+                // against the occlusion throttle (`capture::ProbeFocusPlugin`), and small and
+                // cornered keeps it out of the way. Pixel runs keep the full size.
+                .unwrap_or(if benilla_world::bgwin::no_pixel_run() {
+                    UVec2::new(640, 360)
                 } else {
-                    match std::env::var("WOW_CAPTURE").as_deref() {
-                        Ok("ui-actionbar") => UVec2::new(1300, 260),
-                        Ok("vplates") => UVec2::new(1024, 768),
-                        // Short enough for the action bar to overlap the chat edit box.
-                        Ok("ui-chatedit") => UVec2::new(566, 377),
-                        // The map's chrome is a centered 1024×768 block, with margin.
-                        Ok("ui-worldmap") => UVec2::new(1100, 800),
-                        // Margin keeps the 920×724 window's edge tile and close X in frame.
-                        Ok("ui-options") | Ok("ui-options-audio") | Ok("ui-options-graphics") => {
-                            UVec2::new(1200, 900)
-                        }
-                        _ => UVec2::new(640, 700),
-                    }
-                }
-                .into()
-            } else {
-                // `$WOW_WIN=WxH` (logical px) overrides the size. FFXGlow's blur is pinned in
-                // texels, so thin bright features self-amplify at high resolution; matching the
-                // reference's pixel density (`WOW_WIN=512x288` on a 2× display is 1024×576)
-                // isolates that term.
-                video::requested_window_size()
-                    // A run that reads no pixels gets a small window: it is held `AlwaysOnTop`
-                    // against the occlusion throttle (`capture::ProbeFocusPlugin`), and small and
-                    // cornered keeps it out of the way. Pixel runs keep the full size.
-                    .unwrap_or(if benilla_world::bgwin::no_pixel_run() {
-                        UVec2::new(640, 360)
-                    } else {
-                        // The player's `gxResolution`; `bevy_winit` ignores it while fullscreen.
-                        video::boot_windowed_size()
-                    })
-                    .into()
-            },
+                    // The player's `gxResolution`; `bevy_winit` ignores it while fullscreen.
+                    video::boot_windowed_size()
+                })
+                .into(),
         ),
         // `$WOW_NOVSYNC=1` uncaps presentation from boot so a headless FPS-journal run measures
         // frame cost, not the vsync ceiling; otherwise the player's `gxVSync` takes over from

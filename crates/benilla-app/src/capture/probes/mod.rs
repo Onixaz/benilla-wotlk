@@ -85,8 +85,6 @@ type ChunkFailed = Box<dyn FnOnce(&mut bevy::prelude::World, mlua::Error) + Send
 enum ProbeCall {
     /// A chunk, and what its failure does.
     Chunk(String, ChunkFailed),
-    /// A call on the VM.
-    Call(Box<dyn FnOnce(&mut benilla_ui::script::UiScript) + Send + Sync>),
 }
 
 /// The calls into Lua a probe queued this frame, run in order with the `World` lent by
@@ -104,14 +102,6 @@ impl ProbeChunks {
         self.0
             .push(ProbeCall::Chunk(chunk.into(), Box::new(failed)));
     }
-
-    /// Queue `f` on the VM.
-    pub(crate) fn call(
-        &mut self,
-        f: impl FnOnce(&mut benilla_ui::script::UiScript) + Send + Sync + 'static,
-    ) {
-        self.0.push(ProbeCall::Call(Box::new(f)));
-    }
 }
 
 /// Run the queued [`ProbeChunks`] in order, each with the `World` lent; with no VM they drop.
@@ -126,7 +116,6 @@ pub(crate) fn run_probe_chunks(world: &mut bevy::prelude::World) {
                     failed(world, e);
                 }
             }
-            ProbeCall::Call(f) => with_vm(world, |s| s.map(f)).unwrap_or_default(),
         }
     }
 }
