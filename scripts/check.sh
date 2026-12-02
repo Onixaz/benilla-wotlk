@@ -148,6 +148,12 @@ fi
 run doc-links $python scripts/doc-links.py
 # pass-span-lint: a second `pass_span` on a render pass whose span is still open.
 run pass-span-lint $python scripts/pass-span-lint.py
+# census-owners: every census row's owner issue is open; it reads GitHub, so it needs a `gh` login.
+if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    run census-owners scripts/census-owners.sh
+else
+    echo "check: NOTE — no gh login: the census owners are not checked (CI checks them)"
+fi
 
 # ── The data ─────────────────────────────────────────────────────────────────────────────────────
 # The client's own resolver names the install, built beside `benilla` to reuse its dependencies;
