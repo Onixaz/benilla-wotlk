@@ -135,14 +135,15 @@ const REALM_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 /// more than twice (`WorldSocket::_HandlePing`), so this must not shrink.
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Round trips [`PingClock`] keeps: 15. The reference's ring (`conn+0x1a6c`) has 16 slots, but
+/// Round trips [`PingClock`] keeps: 15. The reference's ring (`conn+0x2e54`) has 16 slots, but
 /// `read == write` means empty and the pong handler advances the read index, so at most 15 are
 /// ever averaged.
 const RTT_RING: usize = 15;
 
-/// The connection's ping stats, the reference's per-connection block (`conn+0x1a6c` ring,
-/// `+0x1aac/+0x1ab0` head and tail, `+0x1a64` send stamp, `+0x1a68` expected sequence) under one
-/// lock, as `conn+0x1ac0` guards it for the pong handler and `GetNetStats`.
+/// The connection's ping stats, the reference's per-connection block (`conn+0x2e54` ring,
+/// `+0x2e94/+0x2e98` head and tail, `+0x2e4c` send stamp, `+0x2e50` expected sequence) under one
+/// lock, as `conn+0x2ea8` guards it for the pong handler (`0x6325e5`) and `GetNetStats`
+/// (`0x6320d8`).
 ///
 /// The write thread stamps each `CMSG_PING`; the read thread times the `SMSG_PONG` the instant it
 /// lands, as the reference's receive path hands it to the pong handler inline, since timing it in
@@ -152,7 +153,7 @@ const RTT_RING: usize = 15;
 pub(crate) struct PingClock {
     /// Sequence of the latest ping sent, counting from 1 per connection.
     pub(crate) sequence: u32,
-    /// When that ping went out.
+    /// When that ping went out; before the first, when the connect completed (`0x6320aa`).
     pub(crate) sent_at: Option<Instant>,
     /// The last round trip (ms), sent as the next ping's `lastRtt` as the reference does.
     pub(crate) last_rtt_ms: Option<u32>,
@@ -191,18 +192,23 @@ impl PingClock {
         Some((sum / self.rtt_ring.len() as u64) as u32)
     }
 
-    /// Forgets this connection's measurements.
+    /// Forgets this connection's measurements; the connect and send stamps stay.
     pub(crate) fn clear(&mut self) {
         *self = Self {
             opened_at: self.opened_at,
+            sent_at: self.sent_at,
             ..Self::default()
         };
     }
 
-    /// The connection opens (`0x632060`): the stamp, the byte counters and the ring reset.
+    /// The connection opens (`0x632060`): the connect stamp (`0x632085`), the byte counters
+    /// (`0x63208b`, `0x632091`) and the ring (`0x632097`, `0x63209d`) reset, and the send stamp
+    /// set to now (`0x6320a3`-`0x6320aa`).
     pub(crate) fn open(&mut self) {
         self.clear();
-        self.opened_at = Some(Instant::now());
+        let now = Instant::now();
+        self.opened_at = Some(now);
+        self.sent_at = Some(now);
         WORLD_BYTES_IN.store(0, Ordering::Relaxed);
         WORLD_BYTES_OUT.store(0, Ordering::Relaxed);
     }
@@ -221,15 +227,25 @@ impl PingClock {
 
 /// A received message's bytes: its 2-byte opcode and its body (`0x633354`).
 fn count_received(_opcode: u16, body_len: usize) {
-    WORLD_BYTES_IN.fetch_add(body_len as u32 + 2, Ordering::Relaxed);
+    WORLD_BYTES_IN.fetch_add(received_bytes(body_len), Ordering::Relaxed);
+}
+
+/// What [`count_received`] adds: the message store's size, opcode included (`0x63334b`).
+fn received_bytes(body_len: usize) -> u32 {
+    body_len as u32 + 2
 }
 
 /// A sent message's bytes: its 4-byte opcode word and its body (`0x632be0`), and the outbound trace.
 fn count_sent(opcode: u16, body_len: usize) {
-    WORLD_BYTES_OUT.fetch_add(body_len as u32 + 4, Ordering::Relaxed);
+    WORLD_BYTES_OUT.fetch_add(sent_bytes(body_len), Ordering::Relaxed);
     if TRACE_OUT.load(Ordering::Relaxed) {
         trace_out(opcode, body_len);
     }
+}
+
+/// What [`count_sent`] adds: the store's unread bytes, the opcode word included (`0x632b68`).
+fn sent_bytes(body_len: usize) -> u32 {
+    body_len as u32 + 4
 }
 
 /// Cap on send warnings per connection, so a movement stream during an outage cannot flood the log.
@@ -274,7 +290,7 @@ enum Cycle {
 pub(super) enum WriterSwap {
     /// A world entry's writer. `fresh_link` is the connection's first entry, whose ping block
     /// starts empty; a later entry on the same link keeps it, as the reference's lives on the
-    /// connection (`conn+0x1a6c`).
+    /// connection (`conn+0x2e54`).
     Install {
         writer: WorldWriter,
         fresh_link: bool,
@@ -717,8 +733,8 @@ fn world(
         let mut on_queue = |event: benilla_protocol::WorldConnectEvent| {
             match event {
                 benilla_protocol::WorldConnectEvent::Connected => {
-                    // The connect completes (`0x468530`, stamped at `0x46851e`): the connection's
-                    // connected callback (`0x632060`) takes that stamp and resets the counters.
+                    // The connect completes: stamped at `0x46851e`, the connected callback
+                    // (`0x632060`, called at `0x468530`) takes that stamp and resets the counters.
                     ping_clock.lock_recover().open();
                     stage(LoginStage::WorldConnected);
                 }
@@ -2483,6 +2499,53 @@ mod rtt_tests {
             "the dead socket's echo is dropped"
         );
         assert_eq!(clock.avg_latency_ms(), None);
+    }
+
+    /// The connect's callback stamps the send clock (`0x6320a3`-`0x6320aa`): before any ping, a
+    /// pong for sequence 0 times from the connect; the ring stays empty until one lands.
+    #[test]
+    fn the_open_stamps_the_send_clock() {
+        let mut clock = PingClock::default();
+        clock.file_rtt(80);
+        clock.open();
+        assert!(clock.sent_at.is_some(), "stamped at the connect");
+        assert_eq!(clock.avg_latency_ms(), None, "the ring reset (`0x632097`)");
+        clock.clear();
+        assert!(
+            clock.sent_at.is_some(),
+            "a fresh link's clear keeps the stamp"
+        );
+        assert!(
+            clock.record_pong(0).is_some(),
+            "sequence 0 against the stamp"
+        );
+        assert!(clock.record_pong(1).is_none());
+    }
+
+    /// `GetNetStats`' counters: a receipt adds its opcode and body (`0x633354`), a send its 4-byte
+    /// opcode word and body (`0x632be0`).
+    #[test]
+    fn the_byte_counters_count_opcode_and_body() {
+        assert_eq!(super::received_bytes(0), 2);
+        assert_eq!(super::received_bytes(37), 39);
+        assert_eq!(super::sent_bytes(0), 4);
+        assert_eq!(super::sent_bytes(37), 41);
+    }
+
+    /// The connect zeroes both counters (`0x63208b`, `0x632091`). Other tests' sessions may count
+    /// concurrently, so the check is that the large value is gone.
+    #[test]
+    fn the_open_resets_the_byte_counters() {
+        use std::sync::atomic::Ordering;
+        super::WORLD_BYTES_IN.store(u32::MAX / 2, Ordering::Relaxed);
+        super::WORLD_BYTES_OUT.store(u32::MAX / 2, Ordering::Relaxed);
+        let mut clock = PingClock::default();
+        assert!(clock.stats().is_none(), "no connection yet");
+        clock.open();
+        let stats = clock.stats().expect("open");
+        assert!(stats.bytes_in < u32::MAX / 4, "{}", stats.bytes_in);
+        assert!(stats.bytes_out < u32::MAX / 4, "{}", stats.bytes_out);
+        assert_eq!(stats.latency_ms, 0);
     }
 
     #[test]
