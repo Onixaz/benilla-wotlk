@@ -2559,17 +2559,22 @@ fn threat_situation_reads_the_held_mobs_list() {
             entries: vec![entry(TANK, 4, 255, 20_000), entry(ME, 1, 65, 13_000)],
         },
     );
-    s.set_threat(view);
-    let all = |s: &UiScript, call: &str| {
-        s.eval::<mlua::MultiValue>(&format!("return {call}"))
-            .unwrap()
-            .into_iter()
-            .map(|v| match v {
-                mlua::Value::Number(n) => Some(n),
-                mlua::Value::Integer(n) => Some(n as f64),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+    let mut live = crate::script::live::TestView {
+        threat: view,
+        ..Default::default()
+    };
+    let mut all = |s: &UiScript, call: &str| {
+        crate::script::live::lending(&mut live, || {
+            s.eval::<mlua::MultiValue>(&format!("return {call}"))
+        })
+        .unwrap()
+        .into_iter()
+        .map(|v| match v {
+            mlua::Value::Number(n) => Some(n),
+            mlua::Value::Integer(n) => Some(n as f64),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
     };
     assert_eq!(
         all(&s, r#"UnitThreatSituation("player", "target")"#),

@@ -527,7 +527,7 @@ pub use talent_info::{
     TalentPages, TalentSide,
 };
 pub use taxi::{TaxiAct, TaxiNodeType, TaxiOutcome, TaxiUiNode, TaxiUiState};
-pub use threat::{ThreatEntry, ThreatList, ThreatReading, ThreatView};
+pub use threat::{max_threat_level, ThreatEntry, ThreatList, ThreatReading, ThreatView};
 pub use title::{chosen_title_name, title_row, PlayerTitles, TitleRow};
 pub use tooltip_spell::SpellTooltipView;
 pub use totem::{TotemView, MAX_TOTEM_SLOTS};

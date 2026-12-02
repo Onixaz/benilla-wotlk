@@ -1493,32 +1493,35 @@ fn close_merchant_fires_twice_inside_its_call() {
     assert!(pinned.is_empty(), "{pinned:?}");
 }
 
-/// The unit-event fan-out names `"npc"` by the interact target itself (`0x60bece`): a hit on the open vendor fires `UNIT_COMBAT` for `"npc"` as the vendor's show stored it, and none once `CloseMerchant` clears the target; the aura walk holds the vendor's unit for `UnitAura("npc")`.
+/// The unit-event fan-out names `"npc"` by the interact target itself (`0x60bece`): a hit on the open vendor fires `UNIT_COMBAT` for `"npc"` from the damage log's handler, with the packet's school (`0x6d3840`), as the vendor's show stored it, and none once `CloseMerchant` clears the target; the aura walk holds the vendor's unit for `UnitAura("npc")`.
 #[test]
 fn a_hit_on_the_open_vendor_fires_unit_combat_for_npc() {
-    use crate::ui_unit::UnitCombatFeedback;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let _rx = tap(&mut rig);
     rig.packets(vec![npc_at(NPC, 0x80, NEAR)], 2);
     rig.packets(vec![vendor_list(NPC, vec![vendor_row(11, 1, 3)])], 2);
+    // Our Fireball crits the vendor: the damage log's feedback (`0x6d3840` -> `0x513380`).
     let hit = |rig: &mut Rig| {
-        rig.take();
-        rig.app
-            .world_mut()
-            .resource_mut::<bevy::ecs::message::Messages<UnitCombatFeedback>>()
-            .write(UnitCombatFeedback {
-                guid: NPC,
-                action: "WOUND",
-                flags: "CRITICAL",
-                amount: 7,
-                school: 1,
-            });
-        rig.run(1);
-        pin(&rig.take(), &["UNIT_COMBAT"], &[])
+        let crit = benilla_protocol::SessionEvent::SpellDamageLog(
+            benilla_protocol::messages::SpellDamageLog {
+                target: NPC,
+                caster: super::characterization_tests::ME,
+                spell_id: 133,
+                damage: 7,
+                overkill: 0,
+                school: 4,
+                absorbed: 0,
+                resisted: 0,
+                periodic: false,
+                blocked: 0,
+                hit_info: benilla_protocol::messages::spell_hit_info::CRIT,
+            },
+        );
+        pin(&rig.packets(vec![crit], 1), &["UNIT_COMBAT"], &[])
     };
-    assert_eq!(hit(&mut rig), ["UNIT_COMBAT npc WOUND CRITICAL 7 1"]);
+    assert_eq!(hit(&mut rig), ["UNIT_COMBAT npc WOUND CRITICAL 7 4"]);
     let focus = rig
         .app
         .world()

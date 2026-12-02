@@ -970,6 +970,9 @@ fn on_object_destroyed(In(ev): In<SessionEvent>, mut sc: Scene) {
             }
         });
         crate::death::net::forget_corpse(guid, &mut sc.death_net);
+        // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`).
+        sc.ui
+            .world(move |world| crate::ui_threat::unit_disabled(world, guid));
         let held = crate::ui_party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
         if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
             sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
@@ -990,6 +993,9 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             item_disable_watch(&mut sc, guid);
             sc.ui
                 .world(move |world| crate::ui_item_text::item_disabled(world, guid));
+            // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`).
+            sc.ui
+                .world(move |world| crate::ui_threat::unit_disabled(world, guid));
             let held = crate::ui_party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
             if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
                 sc.signals.unique_signal("PARTY_MEMBER_DISABLE");

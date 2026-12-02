@@ -16,7 +16,6 @@ use super::entries::CombatLogClock;
 use super::Log;
 use crate::combat_text::{CombatTextSpawn, DamageTextGates};
 use crate::net::{Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
-use crate::ui_unit::{CombatTextEvent, UnitCombatFeedback};
 
 const ME: u64 = 0x3ee;
 const MOB: u64 = 0xF130_0000_4500_002A;
@@ -112,9 +111,7 @@ fn rig() -> App {
         .init_resource::<DamageTextGates>()
         .init_resource::<crate::ui_chat::ChatLog>()
         .init_resource::<crate::ui_script::live::UiEvents>()
-        .add_message::<CombatTextSpawn>()
-        .add_message::<UnitCombatFeedback>()
-        .add_message::<CombatTextEvent>();
+        .add_message::<CombatTextSpawn>();
     name_text_unit(&mut app, ME);
     for (guid, store) in [
         (ME, unit(ObjectType::Player, 100)),
@@ -166,11 +163,21 @@ fn events(app: &mut App) -> Vec<CombatLogEvent> {
     entries(app).iter().map(|e| e.event).collect()
 }
 
+/// A queued argument as the static word it carries, for the pins.
+fn word(v: &ScriptValue) -> &'static str {
+    match v {
+        ScriptValue::Str(s) => Box::leak(s.clone().into_boxed_str()),
+        other => panic!("a word, not {other:?}"),
+    }
+}
+
+/// The `COMBAT_TEXT_UPDATE`s queued at their steps, taken.
 fn centre(app: &mut App) -> Vec<(&'static str, Vec<ScriptValue>)> {
     app.world_mut()
-        .resource_mut::<Messages<CombatTextEvent>>()
-        .drain()
-        .map(|e| (e.message_type, e.args))
+        .resource_mut::<crate::ui_script::live::UiEvents>()
+        .take_fired("COMBAT_TEXT_UPDATE")
+        .into_iter()
+        .map(|(_, args)| (word(&args[0]), args[1..].to_vec()))
         .collect()
 }
 
@@ -182,11 +189,23 @@ fn floated(app: &mut App) -> Vec<(String, u8, Option<u32>)> {
         .collect()
 }
 
+/// The `UNIT_COMBAT`s queued at their steps, each for the tokens naming its unit, taken.
 fn feedback(app: &mut App) -> Vec<(u64, &'static str, &'static str, i32)> {
     app.world_mut()
-        .resource_mut::<Messages<UnitCombatFeedback>>()
-        .drain()
-        .map(|f| (f.guid, f.action, f.flags, f.amount))
+        .resource_mut::<crate::ui_script::live::UiEvents>()
+        .take_fired("UNIT_COMBAT")
+        .into_iter()
+        .map(|(guid, args)| {
+            let ScriptValue::Int(amount) = args[2] else {
+                panic!("an amount")
+            };
+            (
+                guid.expect("a unit signal"),
+                word(&args[0]),
+                word(&args[1]),
+                amount as i32,
+            )
+        })
         .collect()
 }
 

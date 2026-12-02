@@ -14,7 +14,7 @@ use benilla_protocol::{guid, EntityKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::creature_anim::{Engaged, SwingMessage};
+use crate::creature_anim::Engaged;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, Guid, GuidIndex, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_assets::{LockRecover, WorldAssets};
@@ -457,22 +457,90 @@ impl TabHistory {
     }
 }
 
-/// What one [`commit`] did; `swung` means it already sent `CMSG_ATTACKSWING`, so a caller must not.
+/// The setter's rest (`0x524f59`-`0x524f98`): only the melee test is read ahead of its event (`0x524efc`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SetterRest {
+    pub(crate) melee: bool,
+}
+
+/// The setter's rest a step's commit holds for the tail its caller runs after the step.
+#[derive(Resource, Default)]
+pub(crate) struct SetterRestHold {
+    pub(crate) held: bool,
+    pub(crate) rest: Option<SetterRest>,
+}
+
+/// Run `step` with the setter's rest held for the caller's tail, then [`run_setter_rest`] (`0x524f38`-`0x524f98`).
+pub(crate) fn hold_setter_rest<R>(
+    world: &mut World,
+    step: impl FnOnce(&mut World) -> R,
+) -> (R, Option<SetterRest>) {
+    let was = world
+        .get_resource_mut::<SetterRestHold>()
+        .map(|mut h| std::mem::replace(&mut h.held, true));
+    let out = step(world);
+    let rest = world
+        .get_resource_mut::<SetterRestHold>()
+        .and_then(|mut h| {
+            h.held = was.unwrap_or(false);
+            h.rest.take()
+        });
+    (out, rest)
+}
+
+/// The held rest after the tail, reading the CVar, the selection (`0xbd07b0`) and the attack gate live; its raises queue behind the listeners'.
+pub(crate) fn run_setter_rest(world: &mut World, rest: Option<SetterRest>) {
+    let Some(rest) = rest else {
+        return;
+    };
+    let ran = world.run_system_cached_with(setter_rest_step, rest);
+    crate::script_calls::step_ran(ran);
+}
+
+/// The relation tables the rest's attack gate reads.
+type GateTables<'w> = (
+    Option<Res<'w, Factions>>,
+    Option<Res<'w, Reputations>>,
+    Option<Res<'w, crate::ui_party::GroupState>>,
+);
+
+/// [`run_setter_rest`]'s step.
+fn setter_rest_step(
+    In(rest): In<SetterRest>,
+    selection: Res<Selection>,
+    self_guid: Option<Res<crate::net::SelfGuid>>,
+    stores: Query<&ObjectStore>,
+    me: Query<&ObjectStore, With<SelfPlayer>>,
+    (factions, reputations, group): GateTables,
+    mut seam: crate::creature_anim::AttackSeam,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    let no_reputations = Reputations::default();
+    let self_guid = self_guid.and_then(|g| g.0);
+    // The combat enter's object at the selection now (`0x6e4982`): none swings at nothing; a refused one stops in 12340 (#1636).
+    let swing_at = selection.guid.filter(|&guid| {
+        self_guid != Some(guid)
+            && selection.target.is_some_and(|entity| {
+                attack_target_valid(
+                    stores.get(entity).ok(),
+                    factions.as_deref(),
+                    reputations.as_deref().unwrap_or(&no_reputations),
+                    super::party_of(group.as_deref()),
+                    me.iter().next(),
+                )
+            })
+    });
+    seam.run_setter_rest(rest, swing_at, &mut *ui);
+}
+
+/// What one [`commit`] did; `swung` means the setter swung at the new target at the commit, so a caller must not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct CommitOutcome {
     pub(super) changed: bool,
     pub(super) swung: bool,
 }
 
-/// Commit a target through `SetSelection`. A switch while attacking is stop, select, re-swing:
-/// StopAttack flags a stop in flight (`[player+0xc54]`), `CMSG_SET_SELECTION` goes out, then unless
-/// the new target is us `Attack` swings past its already-attacking gate, or stops if
-/// `new_attackable` is false.
-///
-/// The latch reduces to `engaged && had_old`: vmangos ends [`Engaged`] when the victim dies, before
-/// a TAB can land, so the old target's own legs change nothing seen. `engaged` is the server's
-/// echo, a round trip behind the reference's local lock, and the reference's second
-/// `CMSG_ATTACKSTOP` for an invalid new target is not sent here.
+/// Commit a target through the setter (`0x524bf0`): StopAttack on a held target, `CMSG_SET_SELECTION`, then its rest ([`SetterRest`]).
 pub(super) fn commit(
     selection: &mut Selection,
     seam: &mut crate::creature_anim::AttackSeam,
@@ -527,23 +595,17 @@ pub(super) fn commit_at(
     }
     selection.target = entity;
     selection.guid = Some(guid);
-    let stop_and_repoint = engaged && had_old;
-    if stop_and_repoint {
+    // The clear's StopAttack needs a held target (`0x5241d4`).
+    if engaged && had_old {
         // The real StopAttack, which also un-queues a next-swing strike.
         seam.stop(engaged);
     }
     let _ = seam.net.0.send(ClientCommand::SetSelection { guid });
-    // The UI target change's tail (`0x524f59`): `stopAutoAttackOnTargetChange` cancels auto-repeat
-    // and leaves the swing stopped; off, the swing moves to the new target.
-    let stop_on_change = seam.stops_on_target_change();
-    if stop_on_change {
-        seam.cancel_auto_repeat(sink);
-    }
-    let swung = stop_and_repoint && !stop_on_change && new_attackable && self_guid != Some(guid);
-    if swung {
-        // The swing goes out despite the lock, and cancels auto-repeat.
-        seam.start(guid, engaged, true, sink);
-    }
+    // Run at once, the rest sees this selection; the attack gate is the caller's `new_attackable`.
+    // An unheld caller (world, plate, right click, arrivals) runs it before the feed's `PLAYER_TARGET_CHANGED` (#1289).
+    let swing_at = (new_attackable && self_guid != Some(guid)).then_some(guid);
+    // `Engaged` stands in for the melee test (`0x5140e0`), its local attack bit unmodelled (#1636).
+    let swung = seam.setter_rest(SetterRest { melee: engaged }, swing_at, sink);
     CommitOutcome {
         changed: true,
         swung,
@@ -876,49 +938,73 @@ pub(super) fn remember_last_friend(
     }
 }
 
-/// The ATTACKERSTATEUPDATE self-defence acquire: when we are the victim and hold no selection,
-/// select the attacker, with no counter-attack.
-pub(super) fn auto_acquire_attacker(
-    mut swings: MessageReader<SwingMessage>,
-    self_player: Query<(Entity, &Guid), With<SelfPlayer>>,
-    guids: Query<&Guid>,
-    // For the selectable test: a `NOT_SELECTABLE` attacker is not acquired.
+/// The ATTACKERSTATEUPDATE self-defence select (`0x755020`), a step of the round's handler: with no
+/// target guid held (`0xbd07b0`) the held attacker is selected through the setter (`0x524bf0`), no
+/// counter-attack, the whole setter inside the step: write and send, the tail and
+/// `PLAYER_TARGET_CHANGED` (`0x524f38`-`0x524f54`), then its rest (`0x524f59`-`0x524f98`).
+pub(crate) fn select_round_attacker(world: &mut World, attacker: u64) {
+    use crate::ui_script::live::UiEvents;
+    let earlier = world.get_resource_or_init::<UiEvents>().set_aside();
+    let (ran, rest) = hold_setter_rest(world, |world| {
+        world.run_system_cached_with(select_round_attacker_step, attacker)
+    });
+    if crate::script_calls::step_ran(ran) == Some(true) {
+        crate::ui_unit::target_set_tail(world);
+    }
+    run_setter_rest(world, rest);
+    // `PLAYER_TARGET_CHANGED` fired in the tail; the commit's and the rest's queued raises fire here, after its listeners.
+    crate::ui_script::live::fire_handler_events(world);
+    world.resource_mut::<UiEvents>().put_back(earlier);
+}
+
+/// The select's commit; `true` when the selection moved.
+fn select_round_attacker_step(
+    In(guid): In<u64>,
+    index: Res<crate::net::GuidIndex>,
+    self_guid: Res<crate::net::SelfGuid>,
     stores: Query<&ObjectStore>,
     mut selection: ResMut<Selection>,
     mut seam: crate::creature_anim::AttackSeam,
-    mut signals: crate::ui_action::signals::QueuedSignals,
-) {
-    for s in swings.read() {
-        if selection.target.is_some() {
-            continue;
-        }
-        let Ok((me, my_guid)) = self_player.single() else {
-            continue;
-        };
-        if s.victim != Some(me) {
-            continue;
-        }
-        let Ok(guid) = guids.get(s.attacker) else {
-            continue;
-        };
-        debug!(
-            "auto-target: attacker {:#x} (victim = me, no target)",
-            guid.0
-        );
-        // The selection was empty, so no switch law: selection only.
-        commit(
-            &mut selection,
-            &mut seam,
-            s.attacker,
-            guid.0,
-            stores.get(s.attacker).ok(),
-            false,
-            Some(my_guid.0),
-            false,
-            &mut signals,
-        );
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
+    (factions, reputations, group): (
+        Option<Res<Factions>>,
+        Res<Reputations>,
+        Option<Res<crate::ui_party::GroupState>>,
+    ),
+) -> bool {
+    if selection.guid.is_some() {
+        return false;
     }
-    signals.flush(&mut seam.ecs);
+    let Some(&attacker) = index.0.get(&guid) else {
+        return false;
+    };
+    debug!("auto-target: attacker {guid:#x} (victim = me, no target)");
+    // The selection was empty, so no stop; in melee the swing moves to the attacker (`0x524f98`),
+    // behind `StartAttack`'s gate as every re-swing.
+    let me = self_guid
+        .0
+        .and_then(|g| index.0.get(&g))
+        .and_then(|&e| stores.get(e).ok());
+    let attackable = attack_target_valid(
+        stores.get(attacker).ok(),
+        factions.as_deref(),
+        &reputations,
+        super::party_of(group.as_deref()),
+        me,
+    );
+    commit(
+        &mut selection,
+        &mut seam,
+        attacker,
+        guid,
+        stores.get(attacker).ok(),
+        !engaged.is_empty(),
+        self_guid.0,
+        attackable,
+        &mut *ui,
+    )
+    .changed
 }
 
 #[cfg(test)]
@@ -1081,11 +1167,11 @@ mod tests {
         assert!(out.changed && !out.swung);
         assert_eq!(drain(&rx), ["stop", "select"]);
 
-        // Engaged first select, no old target: the latch is off, selection only.
+        // Engaged first select, no old target: no stop, the swing moves to it (`0x524f98`), sent with the stop flag unmodelled (#1636).
         *world.resource_mut::<Selection>() = Selection::default();
         let out = go(&mut world, 0xE, true, Some(1), true);
-        assert!(out.changed && !out.swung);
-        assert_eq!(drain(&rx), ["select"]);
+        assert!(out.changed && out.swung);
+        assert_eq!(drain(&rx), ["select", "swing"]);
 
         // A queued strike and auto-repeat: the stop un-queues one, the re-swing ends the other.
         world

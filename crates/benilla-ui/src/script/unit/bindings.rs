@@ -1179,12 +1179,19 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(mlua::MultiValue::new());
             };
             // The mob goes through the resolver only when `lua_isstring` passes (`0x613aae`).
-            let status = if matches!(mob, Value::String(_) | Value::Number(_) | Value::Integer(_)) {
-                resolve(&mob)?
-                    .and_then(|m| model.threat.lists.get(&m))
-                    .map_or(0, |list| list.calculate(guid).1.status)
+            let mob = if matches!(mob, Value::String(_) | Value::Number(_) | Value::Integer(_)) {
+                Some(resolve(&mob)?)
             } else {
-                model.threat.max_level(guid)
+                None
+            };
+            drop(model);
+            // The lists read live at the call: the held mob's (`0x7374c0`), else every list
+            // naming the unit (`0x52a1a0`).
+            let status = match mob {
+                Some(mob) => mob
+                    .and_then(|m| crate::script::read_live(|l| l.threat_list(m)).flatten())
+                    .map_or(0, |list| list.calculate(guid).1.status),
+                None => crate::script::read_live(|l| l.threat_situation(guid)).unwrap_or(0),
             };
             Ok(match status {
                 0 => mlua::MultiValue::new(),
@@ -1212,7 +1219,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     .unwrap_or(0);
             }
             let [guid, mob] = guids;
-            let Some(list) = model.threat.lists.get(&mob) else {
+            drop(model);
+            // The held mob's list read live at the call (`0x613bcc` -> `0x7374c0`).
+            let Some(list) = crate::script::read_live(|l| l.threat_list(mob)).flatten() else {
                 return Ok(mlua::MultiValue::new());
             };
             let r = list.calculate(guid).1;

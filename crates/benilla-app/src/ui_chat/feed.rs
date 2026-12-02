@@ -70,8 +70,14 @@ pub(crate) enum ChatLine {
     XpGain { line: XpLine },
     /// An honor award, its victim's name read in the call (`0x50b7c0`); a non-negative `rank`
     /// becomes a title at the add from the victim's faction template, and a negative one takes the
-    /// no-rank form (`0x50b6d0`).
-    HonorGain { victim: u64, honor: i32, rank: i32 },
+    /// no-rank form (`0x50b6d0`). With `combat_text`, the log's line is followed by its
+    /// `HONOR_GAINED` combat text (`0x50b6d0` -> `0x74d4f0`), sent only with the line.
+    HonorGain {
+        victim: u64,
+        honor: i32,
+        rank: i32,
+        combat_text: bool,
+    },
     /// A text emote (`0x504070`): shown at once when its performer's name is cached (`0x503660`),
     /// else queued on the text emotes' own list (`0x504107`) for their callback (`0x503fb0`).
     /// `target` is the wire's name, empty when untargeted, used as sent.
@@ -407,11 +413,13 @@ pub(crate) trait ChatSink {
     }
 
     /// Add an honor award's line (`SMSG_PVP_CREDIT`); victim 0 is a bonus or objective award.
-    fn push_pvp_credit(&mut self, honor: i32, victim: u64, rank: i32) {
+    /// With `combat_text`, the line's `HONOR_GAINED` combat text follows it (`0x50b6d0`).
+    fn push_pvp_credit(&mut self, honor: i32, victim: u64, rank: i32, combat_text: bool) {
         self.push_line(ChatLine::HonorGain {
             victim,
             honor,
             rank,
+            combat_text,
         });
     }
 
@@ -1493,6 +1501,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             victim,
             honor,
             rank,
+            combat_text,
         } => {
             // `victim == 0` is the award form: no name, no rank title. A victim not in view prints
             // nothing (`0x50b709`); its name is read in the call (`0x50b7c0`), never held.
@@ -1527,6 +1536,17 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                     ChatEventKind::CombatHonorGain,
                     text,
                 )));
+                // The combat text behind the line, only with it (`0x50b6d0` -> `0x74d4f0`).
+                if combat_text {
+                    steps.push(Step::Fire(
+                        "COMBAT_TEXT_UPDATE",
+                        crate::ui_unit::CombatText {
+                            message_type: "HONOR_GAINED",
+                            args: vec![benilla_ui::script::ScriptValue::Int(i64::from(honor))],
+                        }
+                        .into_args(),
+                    ));
+                }
             }
         }
         ChatLine::TextEmote {

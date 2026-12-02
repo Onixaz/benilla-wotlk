@@ -60,8 +60,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_unit.rs", "drain_worn_display_toggles"),
     ("ui_unit.rs", "feed_unit_reach"),
     ("ui_unit.rs", "feed_units"),
-    ("ui_unit.rs", "fire_combat_text"),
-    ("ui_unit.rs", "fire_unit_combat"),
     ("ui_unit.rs", "push_arena_units"),
     ("ui_unit.rs", "push_npc_unit"),
     ("ui_unit/held.rs", "feed_chain_units"),

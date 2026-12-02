@@ -223,6 +223,8 @@ pub(crate) struct LiveView<'w, 's> {
     ping: Option<Res<'w, crate::net::PingShared>>,
     /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
     frame_times: Option<Res<'w, super::FrameTimeRing>>,
+    /// The held units' threat lists and the bodies their range reads (`0x7374c0`).
+    threat: crate::ui_threat::ThreatLive<'w, 's>,
     /// The player-side reads: the combo banks, the languages, the player tests and the asks.
     player_state: crate::ui_unit::player::PlayerStateLive<'w, 's>,
 }
@@ -1602,6 +1604,14 @@ impl LiveState for LiveView<'_, '_> {
             return true;
         };
         me.unit_charm().is_some() || me.unit_summon().is_some()
+    }
+
+    fn threat_list(&self, mob: u64) -> Option<benilla_ui::script::ThreatList> {
+        self.threat.list(mob)
+    }
+
+    fn threat_situation(&self, guid: u64) -> u8 {
+        self.threat.situation(guid)
     }
 
     fn open_stable_aura(&self) -> bool {
@@ -3606,6 +3616,8 @@ type WorldStep = Box<dyn FnOnce(&mut World) + Send + Sync>;
 /// One queued call into the VM.
 enum UiEvent {
     Fire(&'static str, Vec<ScriptValue>),
+    /// An event fired once for each token naming the unit, the token first (`0x60bb70`), the tokens read as it fires.
+    Unit(u64, &'static str, Vec<ScriptValue>),
     /// The cursor clear a handler runs beside its event (`0x520fab`).
     ClearCursor,
     /// A write to what the VM owns, such as the battlefield list a list packet fills (`0x54e390`).
@@ -3650,6 +3662,12 @@ impl UiEvents {
     /// Fire `event` once the calling handler's changes have applied, before the next handler runs.
     pub(crate) fn fire(&mut self, event: &'static str, args: Vec<ScriptValue>) {
         self.0.push(UiEvent::Fire(event, args));
+    }
+
+    /// Fire `event` once for each token naming `guid`, the token ahead of `args` (`0x60bb70`), in
+    /// turn with the events around it; the tokens are read as it fires.
+    pub(crate) fn unit_signal(&mut self, guid: u64, event: &'static str, args: Vec<ScriptValue>) {
+        self.0.push(UiEvent::Unit(guid, event, args));
     }
 
     /// Clear the cursor in turn with the events around it.
@@ -3779,18 +3797,40 @@ impl UiEvents {
     pub(crate) fn lines(&self) -> Vec<String> {
         self.0
             .iter()
-            .map(|e| match e {
-                UiEvent::Fire(name, args) => std::iter::once(name.to_string())
+            .map(|e| {
+                let (head, args) = match e {
+                    UiEvent::Fire(name, args) => (name.to_string(), args),
+                    UiEvent::Unit(guid, name, args) => (format!("{name}@{guid:#x}"), args),
+                    _ => return "<world>".to_string(),
+                };
+                std::iter::once(head)
                     .chain(args.iter().map(|a| match a {
                         ScriptValue::Int(i) => i.to_string(),
                         ScriptValue::Str(s) => s.clone(),
                         other => format!("{other:?}"),
                     }))
                     .collect::<Vec<_>>()
-                    .join(" "),
-                _ => "<world>".to_string(),
+                    .join(" ")
             })
             .collect()
+    }
+
+    /// Every queued `event`, taken in order with the unit a per-token one names; the rest stays.
+    #[cfg(test)]
+    pub(crate) fn take_fired(&mut self, event: &str) -> Vec<(Option<u64>, Vec<ScriptValue>)> {
+        let mut out = Vec::new();
+        self.0.retain_mut(|e| match e {
+            UiEvent::Fire(name, args) if *name == event => {
+                out.push((None, std::mem::take(args)));
+                false
+            }
+            UiEvent::Unit(guid, name, args) if *name == event => {
+                out.push((Some(*guid), std::mem::take(args)));
+                false
+            }
+            _ => true,
+        });
+        out
     }
 
     /// The fired event names, in order.
@@ -3878,7 +3918,7 @@ impl UiEvents {
 #[cfg(test)]
 fn name_of(event: &UiEvent) -> &'static str {
     match event {
-        UiEvent::Fire(name, _) => name,
+        UiEvent::Fire(name, _) | UiEvent::Unit(_, name, _) => name,
         UiEvent::ClearCursor => "<clear cursor>",
         UiEvent::Write(_) => "<write>",
         UiEvent::SystemLine(key, _) => key,
@@ -4042,6 +4082,7 @@ fn fire_batch(world: &mut World, batch: &mut Vec<UiEvent>) {
         for event in events {
             match event {
                 UiEvent::Fire(event, args) => script.fire_event(event, args),
+                UiEvent::Unit(guid, event, args) => script.fire_unit_event(guid, event, args),
                 UiEvent::ClearCursor => script.clear_cursor_payload(),
                 UiEvent::Write(write) => write(script),
                 // Split out by the caller.

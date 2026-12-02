@@ -1002,12 +1002,6 @@ pub(crate) mod schedule_tests {
     /// - The zone PvP answer (#689) adds 6: `area::feed_zone_events` reads the character
     ///   `Roster` for the realm's PvP type against its six writers in `char_select` and
     ///   `drive_glue_mgr`, which change it only at character select, where no zone feeds.
-    /// - `ui_threat::feed_threat` (#629) adds 10: against the `Transform` writers
-    ///   `transport::tick_transports`, `reseek_ridden_transport_at_worldport`, `compose_riders`,
-    ///   `ground_deck_riders` and `portrait::booth::face_booth_billboards`, whose poses its melee
-    ///   test reads one frame late at worst, as `ui_unit::feed_unit_reach`'s range test does
-    ///   (`UiFeed` runs before `WorldStage::Input`, so it cannot follow the transport chain); its
-    ///   threat tutorial triggers through the VM inside its own exclusive call.
     /// - The vehicle seats (#632) add 15: `vehicle::ride::ride_seats` re-roots a passenger's rig in
     ///   the entity-visuals chain right after `reseat_mounts`, as a mount re-seat does, and shares
     ///   its unordered `RigPose` readers (the nameplate, overhead mark, combat-text and anim-event
@@ -2037,6 +2031,8 @@ pub(crate) mod schedule_tests {
          "never scheduled: it ends the cascade or the mode setter inside its caller's step (a handler, the walk, a `SetCVar` call), as 12340 signals `UPDATE_CHAT_WINDOWS` there (`0x507db3`, `0x507df6`, `0x5082ab`)"),
         ("ui_items/watch.rs", "lock_now", Because::FilledByVm,
          "not a system: the lock steps of the item drains here hand it the locks their VM queues filled"),
+        ("ui_quest/lines.rs", "turn_in_lines", Because::Deliberate,
+         "never scheduled: the turn-in's step (`net::handlers::step`) inside the completion handler or its template's answer, whose combat text fires in turn with its lines as 12340's callback raises them (`0x6d0e10`)"),
         ("ui_quest_log/progress.rs", "announce_notices", Because::Deliberate,
          "runs in the progress packet's handler turn, as 12340's handler shows its line (`0x6d82e9`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_script/extract/mod.rs", "paint_extract", Because::Deliberate,
