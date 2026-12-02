@@ -2795,7 +2795,7 @@ mod tests {
     }
 
     /// The registrar's language case follows the book bitmask (`0x54208a`, `0x5420ec`), so a
-    /// language that announces signals before its line (`0x542679`); a hidden one signals alone
+    /// language that announces signals before its line (`0x54284e`); a hidden one signals alone
     /// (`0x54265c`).
     #[test]
     fn a_learned_language_signals_before_its_line() {
