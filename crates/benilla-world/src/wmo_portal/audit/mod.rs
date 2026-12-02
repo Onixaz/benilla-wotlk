@@ -33,6 +33,15 @@ struct Site {
     uid: u32,
 }
 
+/// Azjol-Nerub's upper city (map 601), its one WMO placed in tile 31_30 over a flat ground plane at
+/// z 0; the Brood Pit is group 1.
+const AZJOL: Site = Site {
+    wmo: r"world\wmo\dungeon\azjol_uppercity\azjol_uppercity.wmo",
+    map: "Azjol_Uppercity",
+    tile: (31, 30),
+    uid: 2249282,
+};
+
 /// The Goldshire inn, a building standing on the terrain.
 const GOLDSHIRE: Site = Site {
     wmo: r"World\wmo\Azeroth\Buildings\GoldshireInn\GoldshireInn.wmo",
@@ -183,7 +192,7 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
         })
         .collect();
     let mut group_collision_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
-    let mut group_camera_only_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
+    let mut group_detail_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
     let mut link_interior: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
     let mut link_ground: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
     let mut group_footprints: Vec<Option<benilla_formats::FootprintTris>> =
@@ -227,16 +236,16 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
         let base = walk_pos.len() as u32;
         walk_pos.extend_from_slice(&cp);
         walk_idx.extend(ci.iter().map(|i| i + base));
-        // Leg C's fallback set: the camera-only faces (DETAIL set, NOCAMCOLLIDE clear).
+        // The DETAIL set, the rest of the faces Leg A casts on, as the asset loader stores it.
         let (mut dp, mut di): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
-        benilla_formats::accumulate_wmo_group_camera_only_collision(&gbytes, &mut dp, &mut di);
+        benilla_formats::accumulate_wmo_group_detail_faces(&gbytes, &mut dp, &mut di);
         for t in di.as_chunks::<3>().0 {
             if let (Some(&a), Some(&b), Some(&c)) = (
                 dp.get(t[0] as usize),
                 dp.get(t[1] as usize),
                 dp.get(t[2] as usize),
             ) {
-                group_camera_only_tris[gi].push([a, b, c]);
+                group_detail_tris[gi].push([a, b, c]);
             }
         }
         names[gi] = root
@@ -261,7 +270,8 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
         skybox: root.skybox().map(str::to_owned),
         group_collision_grids: benilla_assets::collision_tri_grids(&group_collision_tris),
         group_collision_tris,
-        group_camera_only_tris,
+        group_detail_grids: benilla_assets::collision_tri_grids(&group_detail_tris),
+        group_detail_tris,
         group_collision_bounds,
         collision_bounds,
         collision: None,
@@ -835,9 +845,9 @@ fn wmo_pvs_audit() {
 }
 
 /// A camera pulled back from the Deadmines zone-in crosses the swirl-portal doorway into the sealed
-/// g35/g39 pocket, floored only with DETAIL faces: camera collision holds the eye there while Legs
-/// A and B find nothing, and the reference blanks the building. Leg C, ours, must name the pocket's
-/// room, and the terrain race must still own the columns above the hilltop lid, ~272 yd up.
+/// g35/g39 pocket, floored only with DETAIL faces, which the walking set lacks. The room search
+/// tests every face (`0x7d59b0`), so the pocket's floor names its room; the terrain race must still
+/// own the columns above the hilltop lid, ~272 yd up.
 #[test]
 fn wmo_camera_void_audit() {
     let _data = benilla_formats::wow_data_or_skip!();
@@ -848,7 +858,7 @@ fn wmo_camera_void_audit() {
     assert_eq!(
         subject.seeds(head).in_group,
         Some(35),
-        "the entrance tunnel must stay Leg A's answer — Leg C never touches a faithful verdict"
+        "the entrance tunnel stands in g35"
     );
     // Eyes on the camera path behind the head, level at 8/12/13.2 yd and on the raised zoom arc,
     // all past the last walking-gather floor.
@@ -866,9 +876,9 @@ fn wmo_camera_void_audit() {
             g == 35 || g == 39,
             "camera-void eye {eye:?} named g{g}, not the entrance pocket (g35/g39)"
         );
-        assert!(s.across.is_none(), "Leg C seeds a single root");
+        assert!(s.across.is_none(), "a floor hit seeds a single root");
     }
-    // Above the hilltop lid the terrain is below the eye, so the race owns the column, not Leg C.
+    // Above the hilltop lid the terrain is the nearest crossing, so the eye is outside.
     assert_eq!(
         subject.seeds([255.4, -137.4, 280.0]).in_group,
         None,
