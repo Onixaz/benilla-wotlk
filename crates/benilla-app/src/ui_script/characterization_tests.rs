@@ -108,6 +108,11 @@ local VERBS = {
     { "ghost", function() return UnitIsGhost("player") end },
     { "arena", function() return IsActiveBattlefieldArena() end },
     { "mounted", function() return IsMounted() end },
+    { "combo", function() return GetComboPoints("player", "target") end },
+    { "petcombo", function() return GetComboPoints("pet", "target") end },
+    { "nlang", function() return GetNumLanguages() end },
+    { "lang1", function() return GetLanguageByIndex(1) end },
+    { "deflang", function() return GetDefaultLanguage() end },
     { "combat", function() return UnitAffectingCombat("player") end },
     { "lockdown", function() return InCombatLockdown() end },
     { "zone", function() return GetZoneText() end },
@@ -1293,9 +1298,10 @@ fn mount_and_dismount() {
     let verbs = &["mounted"];
     let all = |seen: &[Seen]| seen.iter().map(|s| s.line(verbs)).collect::<Vec<_>>();
     let mount = rig.packets(vec![self_values(&[(FIELD_UNIT_MOUNTDISPLAYID, 2404)])], 3);
-    let on = rig.now().line(verbs);
+    // `IsMounted` reads our object at the call (`0x6125c2`), so the read between frames lends the World.
+    let on = rig.live_now().line(verbs);
     let dismount = rig.packets(vec![self_values(&[(FIELD_UNIT_MOUNTDISPLAYID, 0)])], 3);
-    let off = rig.now().line(verbs);
+    let off = rig.live_now().line(verbs);
     // No event fires for either edge; only a later read sees it.
     assert_eq!(
         (all(&mount), on.as_str()),

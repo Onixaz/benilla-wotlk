@@ -2144,6 +2144,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     if merged.taxi_landed {
         sc.ui.world(crate::ui_chat::zone_update_on_landing);
     }
+    // The flags 2 watch on our player, the comprehend bit moved: the language update (`0x73c66a`).
+    if merged.comprehend_moved {
+        sc.ui.fire("LANGUAGE_LIST_CHANGED", Vec::new());
+    }
     let split = after.partition_point(|&(index, ..)| index < FIELD_PLAYER_FLAGS);
     let (unit, player) = after.split_at(split);
     let split = unit.partition_point(|&(index, ..)| index < FIELD_UNIT_DISPLAYID);
@@ -2247,8 +2251,20 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     own_player_watches(sc, guid, watched);
     if merged.farsight_moved {
         farsight_possess(sc, guid);
-        // The far-sight callback's temporary bar update (`0x6e504a`).
+        // The far-sight callback's temporary bar update (`0x6e504a`), then its event whatever the
+        // subject (`0x6e5056`), then at or below 0 health the active-player refresh (`0x6e5064`).
         sc.ui.world(crate::ui_pet::update_pet_temp_bar_step);
+        sc.ui.fire("PLAYER_FARSIGHT_FOCUS_CHANGED", Vec::new());
+        let health = sc
+            .index
+            .0
+            .get(&guid)
+            .and_then(|&e| sc.stores.get(e).ok())
+            .and_then(|s| s.0.unit_health())
+            .unwrap_or(0);
+        if (health as i32) < 1 {
+            crate::death::refresh_active_player(health, &mut sc.ui);
+        }
     }
     own_death_fields(sc, guid, past_farsight);
     own_player_watches(sc, guid, watched_past_farsight);
@@ -2872,6 +2888,9 @@ fn merge_fields(
             let pair = |f: u16| e.unit_field(f) || e.unit_field(f + 1);
             merged.pet_moved |= own && (pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON));
             merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
+            merged.comprehend_moved |= own
+                && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
+                && (e.old ^ e.new) & crate::ui_unit::player::UNIT_FLAG2_COMPREHEND_LANG != 0;
             if own && e.unit_field(FIELD_UNIT_CRITTER) {
                 merged.critter_moved = true;
                 merged.critter_old.0 = Some(e.old);
@@ -3034,6 +3053,8 @@ struct Merged {
     level_moved: bool,
     /// Our own `UNIT_FIELD_CHARM` or `UNIT_FIELD_SUMMON` moved (`0x6d1970`).
     pet_moved: bool,
+    /// Our own `UNIT_FIELD_FLAGS_2` comprehend bit moved (`0x73c650`).
+    comprehend_moved: bool,
     /// Our own `PLAYER_FARSIGHT` moved (`0x6e4fd0`).
     farsight_moved: bool,
     /// Our own `UNIT_FIELD_CRITTER` moved.

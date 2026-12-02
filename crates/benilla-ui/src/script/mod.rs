@@ -393,7 +393,7 @@ pub use guild_bank::{
 };
 pub use input_verbs::{BindingInput, FiredInput, HeldInput};
 pub use item_link::{item_hyperlink, ItemLinkFields};
-pub use macro_options::{EquippedForMacros, EquippedRow, OptionState};
+pub use macro_options::{EquippedRow, PlayerTest};
 pub use mirror_timer::{MirrorTimer, MIRROR_TIMER_TOKENS};
 pub use modelframe::ModelPaneFrame;
 pub use petition::{
@@ -549,8 +549,8 @@ pub use types::{
 pub(crate) use types::{FontExplicit, MeasuredText, RegionData};
 pub use unit::{
     grey_band, level_reads_unknown, parse_unit_token, power_token, split_name, unit_is_grey,
-    unknownobject, Hop, Hops, HostBases, PlayerRecord, SelectionRequest, UnitBase, UnitCounts,
-    UnitGuids, UnitState, UnitTokenParse, PET_OF_ANYONE,
+    unknownobject, ComboBank, ComboBanks, Hop, Hops, HostBases, PlayerRecord, SelectionRequest,
+    UnitBase, UnitCounts, UnitGuids, UnitState, UnitTokenParse, PET_OF_ANYONE,
 };
 pub use vehicle::{
     AimRec, AimUnit, PowerDisplayView, VehicleIndicatorView, VehicleRead, VehicleRequest,

@@ -20,12 +20,6 @@ const FEEDS: &[&str] = &[
     "benilla_app::ui_script::demo_unit_feed",
     "benilla_app::ui_threat::feed_threat",
     "benilla_app::ui_tooltip::drive_mouseover_tooltip",
-    "benilla_app::ui_unit::feed_combo_points",
-    "benilla_app::ui_unit::feed_default_language",
-    "benilla_app::ui_unit::feed_farsight_focus",
-    "benilla_app::ui_unit::feed_known_languages",
-    "benilla_app::ui_unit::feed_name_records",
-    "benilla_app::ui_unit::feed_option_state",
     "benilla_app::ui_unit::feed_unit_reach",
     // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot (#1289).
     "benilla_app::ui_unit::feed_units",

@@ -232,8 +232,12 @@ pub(crate) fn active_player_init(In((race, class, form)): In<(u8, u8, u8)>, init
     });
 }
 
-/// One buffered spell's add without a line (`0x6e7fc5` -> `0x6e7b00`): its companion arm, then a recipe's line and whole rebuild, whose update fires before the next add.
+/// One buffered spell's add without a line (`0x6e7fc5` -> `0x6e7b00`): the registrar's language case, its companion arm, then a recipe's line and whole rebuild, whose update fires before the next add.
 fn init_add(world: &mut World, spell_id: u32, race: u8, class: u8) {
+    world.resource_scope(|world, mut ui: Mut<UiEvents>| {
+        let spells = world.get_resource::<crate::ui_action::Spells>();
+        crate::ui_unit::player::language_learned(&mut ui, spells, spell_id);
+    });
     if let Err(e) = world.run_system_cached_with(init_add_companion, (spell_id, race, class)) {
         warn!("companions: the init's add of {spell_id} did not run: {e}");
     }

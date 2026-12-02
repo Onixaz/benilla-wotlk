@@ -265,6 +265,8 @@ fn on_spell_learned(
         // The registrar's stance and reactive lists (`0x542647`), past which a live learn signals
         // `UPDATE_SHAPESHIFT_FORMS`.
         if learner.is_some() {
+            // The registrar's effect cases come first: a language's signal (`0x5420ec`).
+            crate::ui_unit::player::language_learned(&mut l.ui, l.spells.as_deref(), spell_id);
             use crate::ui_action::usable_cache::{edit_step, ListEdit};
             l.ui.world(edit_step(ListEdit::Learn {
                 spell: spell_id,

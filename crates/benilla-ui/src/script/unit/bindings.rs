@@ -1323,10 +1323,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetComboPoints("unit"[, "target"]) (`0x611670`): the unit names whose bank to read, the
-    // player's or the pet's; any other answers 0. The bank counts only while its unit is the
-    // target argument, the current target when that names nobody (`0x513920`, `0x5d3520`). The
-    // player's also needs a rogue or druid (`0x611712`), so a warrior's dodge point never shows.
+    // GetComboPoints("unit"[, "target"]) (`0x611670`): the unit names whose bank to read, ours or
+    // the pet info's pet's (`0x611733`); any other answers 0. The bank counts only while its unit
+    // is the target argument, the current target when that names nobody (`0x513920`, `0x5d3520`),
+    // both banks read at the call. Ours also needs a rogue or druid when our object is held
+    // (`0x611705`-`0x611718`), so a warrior's dodge point never shows.
     g.set(
         "GetComboPoints",
         lua.create_function(|lua, (unit, target): (Value, Value)| {
@@ -1336,27 +1337,32 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 r#"Usage: GetComboPoints("unit"[, "target"]"#,
             )?;
             let target = crate::script::binding_abi::optional_string(lua, &target);
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let guid_of = |token: &str| model.token_guid(token).unwrap_or(0);
-            let unit = guid_of(&unit);
-            let target = match target.as_deref().map(guid_of).unwrap_or(0) {
-                0 => model.unit("target").map_or(0, |u| u.guid),
-                g => g,
+            let (unit, target, player) = {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                let guid_of = |token: &str| model.token_guid(token).unwrap_or(0);
+                let target = match target.as_deref().map(guid_of).unwrap_or(0) {
+                    0 => guid_of("target"),
+                    g => g,
+                };
+                (guid_of(&unit), target, guid_of("player"))
             };
-            let bank = |points: u8, on: u64| if on == target { points } else { 0 };
-            let player = guid_of("player");
-            let points = if unit != 0 && unit == player {
+            let banks = crate::script::read_live(|l| l.combo_banks())
+                .flatten()
+                .unwrap_or_default();
+            let bank = |b: crate::script::ComboBank| if b.target == target { b.points } else { 0 };
+            let points = if unit == player {
+                let held = crate::script::read_live(|l| l.active_player_held()).unwrap_or(false);
                 let class =
                     crate::script::ReqFields::class_id(&crate::script::item_stats::player_req());
-                if class == CLASS_ROGUE || class == CLASS_DRUID {
-                    bank(model.combo_points, model.combo_target)
+                if !held || class == CLASS_ROGUE || class == CLASS_DRUID {
+                    bank(banks.player)
                 } else {
                     0
                 }
-            } else if unit != 0 && unit == guid_of("pet") {
-                bank(model.pet_combo_points, model.pet_combo_target)
+            } else if unit == banks.pet_guid {
+                bank(banks.pet)
             } else {
                 0
             };

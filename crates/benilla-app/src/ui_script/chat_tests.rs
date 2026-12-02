@@ -134,6 +134,30 @@ fn input_editbox_enter_drains_the_typed_line() {
     assert!(s.take_chat_sends().is_empty(), "drained");
 }
 
+/// Our known languages, which the language verbs read at the call (`0x500760`, `0x500810`).
+struct Known(Vec<String>);
+
+impl benilla_ui::script::LiveState for Known {
+    fn unit_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+    fn unit_health(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+    fn active_player(&self) -> Option<u64> {
+        None
+    }
+    fn has_control(&self) -> bool {
+        true
+    }
+    fn far_sight(&self) -> bool {
+        false
+    }
+    fn known_languages(&self) -> Option<Vec<String>> {
+        Some(self.0.clone())
+    }
+}
+
 /// The language list seeds `editBox.language` with the first known language when it holds none
 /// (`LanguageMenu_LoadLanguages`, `ChatFrame.lua:4351-4369`), a pick from the chat menu's list
 /// replaces it (`:4371-4374`), and `ChatEdit_SendText` passes it on every send (`:3686`).
@@ -142,16 +166,20 @@ fn the_edit_box_speaks_the_language_picked_in_the_chat_menu() {
     benilla_formats::wow_data_or_skip!();
     let mut s = chat_frame();
     s.set_language_table(vec![(2, "Darnassian".into()), (7, "Common".into())]);
-    s.set_known_languages(vec!["Darnassian".into(), "Common".into()]);
-    for line in ["/s before", "/s ishnu", "/y alah"] {
-        if line == "/s ishnu" {
-            s.run("ChatFrame1EditBox.language = GetLanguageByIndex(2)")
-                .unwrap();
+    let mut known = Known(vec!["Darnassian".into(), "Common".into()]);
+    s.with_live(&mut known, |s| {
+        // The learn registrar's signal (`0x5420ec`), which loads the language menu.
+        s.fire_event("LANGUAGE_LIST_CHANGED", Vec::new());
+        for line in ["/s before", "/s ishnu", "/y alah"] {
+            if line == "/s ishnu" {
+                s.run("ChatFrame1EditBox.language = GetLanguageByIndex(2)")
+                    .unwrap();
+            }
+            assert!(s.focus_editbox("ChatFrame1EditBox"));
+            s.char_input(line);
+            assert!(s.key_input("ENTER"));
         }
-        assert!(s.focus_editbox("ChatFrame1EditBox"));
-        s.char_input(line);
-        assert!(s.key_input("ENTER"));
-    }
+    });
     let sends = s.take_chat_sends();
     assert_eq!(
         sends
