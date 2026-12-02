@@ -486,7 +486,7 @@ fn on_spell_superceded(
     {
         // The rank replace runs first, streamed or not (`0x6e7e46`): a bar macro on the old rank follows.
         l.replace_macro_rank(Some(old_spell_id), new_spell_id);
-        // Before our object exists the pair edits the buffer: the old entry renamed, else the new one appended (`0x6e7ef4`); after, the removal then the registrar with notify set run their companion arms (`0x542eba`, `0x542ec6`), each ending in a book update (`0x5401b8`, `0x542cd4`).
+        // Before our object exists the pair edits the buffer: the old entry renamed (`0x6e7ed1`), else the new one appended (`0x6e7f36`); after, the removal then the registrar with notify set run their companion arms (`0x542eba`, `0x542ec6`), each ending in a book update (`0x5401b8`, `0x542cd4`).
         let me = our_store(&l, &stores).map(|me| race_class_of(&me.0));
         match me {
             Some(me) => {

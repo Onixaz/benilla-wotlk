@@ -334,7 +334,7 @@ fn a_superceding_language_signals_once_from_the_pair() {
 
 /// Before our object exists the pair's registrar still runs ahead of the stream check
 /// (`0x6e7e53` -> `0x542ec6`), so the language signals once there; the buffer's old entry is
-/// renamed (`0x6e7ef4`), and our create's init signals again as it replays the new spell
+/// renamed (`0x6e7ed1`), and our create's init signals again as it replays the new spell
 /// (`0x6e7fc5`). The language verb answers nothing at the first (`0x500788`) and reads our object
 /// at the second: the create links it before its init runs (`0x4d7137`).
 #[test]
