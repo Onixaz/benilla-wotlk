@@ -180,7 +180,14 @@ mod net {
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;
         app.net_handler(K::LogoutResponse, on_logout_response)
-            .net_handler(K::LogoutCancelled, on_logout_cancel_ack);
+            .net_handler(K::LogoutCancelled, on_logout_cancel_ack)
+            .net_handler(K::Disconnected, on_disconnect);
+    }
+
+    /// The link's loss (`0x6b12d0`): the pending byte clears with no event (`0x6b12fd`); the quit
+    /// and in-game bytes stay.
+    pub(super) fn on_disconnect(In(_): In<SessionEvent>, mut state: ResMut<LogoutState>) {
+        state.pending = false;
     }
 
     /// `SMSG_LOGOUT_RESPONSE` (`0x6b08b0`): a refusal shows its line (`0x6b08e7`), then clears the
@@ -323,6 +330,26 @@ mod tests {
         assert!(world.resource::<LogoutState>().quitting);
         run_request(&mut world, SessionRequest::ForceLogout);
         assert!(!world.resource::<LogoutState>().quitting);
+    }
+
+    /// The link's loss clears the pending byte with no event (`0x6b12fd`); the quit and in-game
+    /// bytes stay.
+    #[test]
+    fn a_lost_link_clears_the_pending_byte_silently() {
+        let (mut world, _rx) = world();
+        world.resource_mut::<LogoutState>().in_game = true;
+        run_request(&mut world, SessionRequest::Quit);
+        world
+            .run_system_cached_with(
+                net::on_disconnect,
+                benilla_protocol::SessionEvent::Disconnected {
+                    reason: "socket".into(),
+                    end: benilla_protocol::SessionEnd::Lost,
+                },
+            )
+            .unwrap();
+        assert_eq!(state(&world), (true, true, false));
+        assert!(world.resource::<UiEvents>().is_empty());
     }
 
     /// `ReloadUI` sets the request byte (`0x52230a`) and `ForceQuit` closes (`0x510a00`), each

@@ -201,7 +201,7 @@ fn a_movie_plays_in_the_trigger_s_turn() {
 }
 
 /// A movie triggered before our player exists starts silently (`0x52362e`) and fires nothing
-/// once the player arrives: `PlayMovie` has no other caller.
+/// once the player arrives: the movie's play (`0x51d710`) has no other caller.
 #[test]
 fn a_movie_before_our_player_never_plays() {
     let Some((mut rig, _rx)) = Rig::login_tapped(
@@ -248,6 +248,38 @@ fn the_session_verbs_read_and_set_at_the_call() {
     );
     call(&mut rig, "ReloadUI() return ''");
     assert!(rig.app.world().resource::<super::ReloadUiPending>().0);
+}
+
+/// The link's loss clears the pending byte with no event (`0x6b12fd`), so the next login's world
+/// load and player init (`0x403b82`, `0x6e8199` -> `0x6b1840`) find none to cancel and fire no
+/// `LOGOUT_CANCEL`. The request is still unanswered, so no CAMP dialog's hide cancels it.
+#[test]
+fn a_lost_link_drops_a_pending_logout_silently() {
+    let Some((mut rig, rx)) = logged_in() else {
+        return;
+    };
+    call(&mut rig, "Logout() return ''");
+    assert_eq!(sent(&rx), ["CMSG_LOGOUT_REQUEST"]);
+    let lost = rig.packets(
+        vec![SessionEvent::Disconnected {
+            reason: "socket".into(),
+            end: benilla_protocol::SessionEnd::Lost,
+        }],
+        2,
+    );
+    assert!(
+        !lines(&lost).iter().any(|l| l == "LOGOUT_CANCEL"),
+        "{:?}",
+        lines(&lost)
+    );
+    assert!(sent(&rx).is_empty(), "nothing calls the logout off");
+    let world = rig.app.world_mut();
+    assert!(!world.resource::<crate::ui_logout::LogoutState>().pending());
+    world.resource_mut::<super::live::UiEvents>().set_aside();
+    crate::ui_logout::set_in_game(world, false);
+    crate::ui_logout::set_in_game(world, true);
+    let next = world.resource::<super::live::UiEvents>().names();
+    assert!(!next.contains(&"LOGOUT_CANCEL"), "{next:?}");
 }
 
 /// A new world's load clears the in-game flag at its head (`0x403b82` -> `0x6b1840`): a pending
