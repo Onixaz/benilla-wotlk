@@ -238,12 +238,12 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         // (`0x6e818b`).
         if sc.self_guid.0 == Some(guid) {
             sc.player_init.0 = true;
-            // The init's PvP cooldown stamp (`0x6e8378` -> `0x6e81f2`).
-            sc.pvp
-                .enter(fields.player_flags(), std::time::Instant::now());
             // Then the session's in-game set, which cancels a logout still pending (`0x6e8199`).
             sc.ui
                 .world(|world| crate::ui_logout::set_in_game(world, true));
+            // The init's PvP cooldown stamp, after the in-game set (`0x6e8378` -> `0x6e81f2`).
+            sc.pvp
+                .enter(fields.player_flags(), std::time::Instant::now());
         }
         if let Some(m) = mover.filter(|_| sc.self_guid.0 == Some(guid)) {
             sc.self_creates.write(super::SelfCreateMover {
