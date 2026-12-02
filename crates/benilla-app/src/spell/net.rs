@@ -288,7 +288,7 @@ fn on_spell_learned(
         }
         // The add's companion arm, its line and `COMPANION_LEARNED` (`0x5426a5`); before our object exists the spell waits in the buffer its init replays (`0x6e7de0`).
         match me.map(|me| race_class_of(&me.0)) {
-            Some(me) => companion_add(&mut l, Some(me), spell_id),
+            Some(me) => companion_add(&mut l, me, spell_id),
             None => l.known_buffer.0.push(spell_id),
         }
         // A live learn's book update, tab flash and tutorial at its step, then the placement (`0x542cbf`-`0x542d1d`, `0x542de3`).
@@ -425,17 +425,15 @@ fn race_class_of(f: &benilla_protocol::ObjectFields) -> (u8, u8) {
     (f.unit_race().unwrap_or(0), f.unit_class().unwrap_or(0))
 }
 
-/// The companion arm of a live known-spell add (`0x5426a5`); `me` is our race and class while our object is held, which the pool's skill line lookup reads (`0x6e7b00`).
-fn companion_add(l: &mut Lifecycle, me: Option<(u8, u8)>, spell_id: u32) {
+/// The companion arm of a live known-spell add (`0x5426a5`); `(race, class)` are ours, which the pool's skill line lookup reads (`0x6e7b00`).
+fn companion_add(l: &mut Lifecycle, (race, class): (u8, u8), spell_id: u32) {
     let Some(spells) = l.spells.as_deref() else {
         return;
     };
-    // Without our object no player add runs, so no pool line is looked up (`0x6e7bc4`).
-    let line = me.and_then(|(race, class)| {
-        l.skill_lines
-            .as_deref()
-            .and_then(|s| s.catalog.spell_to_line(spell_id, race, class))
-    });
+    let line = l
+        .skill_lines
+        .as_deref()
+        .and_then(|s| s.catalog.spell_to_line(spell_id, race, class));
     // Borrowed only for a companion or a pool spell, so another learn leaves the lists unchanged.
     let companion = spells
         .catalog
@@ -488,14 +486,35 @@ fn on_spell_superceded(
     {
         // The rank replace runs first, streamed or not (`0x6e7e46`): a bar macro on the old rank follows.
         l.replace_macro_rank(Some(old_spell_id), new_spell_id);
-        // The pair runs before the stream check, with or without our object (`0x6e7e53`): the removal with notify set (`0x542eba`), ending in its book update (`0x5401b8`).
+        // Before our object exists the pair edits the buffer: the old entry renamed (`0x6e7ed1`), else the new one appended (`0x6e7f36`); after, the removal then the registrar with notify set run their companion arms (`0x542eba`, `0x542ec6`), each ending in a book update (`0x5401b8`, `0x542cd4`).
         let me = our_store(&l, &stores).map(|me| race_class_of(&me.0));
-        companion_remove(&mut l, old_spell_id);
-        let held = l.actions.spells.remove(&old_spell_id);
-        l.update_book(&LearnedInTab::default(), held);
-        // Then the registrar with notify set (`0x542ec6`): its language case (`0x5420ec`), then its companion arm.
-        crate::ui_unit::player::language_learned(&mut *l.ui, l.spells.as_deref(), new_spell_id);
-        companion_add(&mut l, me, new_spell_id);
+        match me {
+            Some(me) => {
+                companion_remove(&mut l, old_spell_id);
+                let held = l.actions.spells.remove(&old_spell_id);
+                l.update_book(&LearnedInTab::default(), held);
+                // The registrar's language case (`0x542ec6` -> `0x5420ec`).
+                crate::ui_unit::player::language_learned(
+                    &mut *l.ui,
+                    l.spells.as_deref(),
+                    new_spell_id,
+                );
+                companion_add(&mut l, me, new_spell_id);
+            }
+            None => {
+                // The pair's registrar runs before the stream check (`0x6e7e53`), so its language case signals too (`0x5420ec`).
+                crate::ui_unit::player::language_learned(
+                    &mut *l.ui,
+                    l.spells.as_deref(),
+                    new_spell_id,
+                );
+                let buffer = &mut l.known_buffer.0;
+                match buffer.iter_mut().find(|s| **s == old_spell_id) {
+                    Some(s) => *s = new_spell_id,
+                    None => buffer.push(new_spell_id),
+                }
+            }
+        }
         let mut flash = LearnedInTab::default();
         superceded_spell(
             old_spell_id,
@@ -516,33 +535,26 @@ fn on_spell_superceded(
                 l.multicast.refill_due = true;
             }
         }
-        // The removal kept the old rank's stance entry (notify set, `0x542eb7`); the registrar
-        // replaces it in place (`0x54252d`).
-        use crate::ui_action::usable_cache::{edit_step, ListEdit};
-        l.ui.world(edit_step(ListEdit::Learn {
-            spell: new_spell_id,
-            replaces: Some(old_spell_id),
-        }));
-        // The registrar returns before its book update for a hidden spell or a recipe (`0x54265c`, `0x542692`); else its notify leg updates the book (`0x542cbf` -> `0x542cd4`).
-        let hidden_or_recipe = l
-            .spells
-            .as_deref()
-            .and_then(|s| s.catalog.get(new_spell_id))
-            .is_some_and(|d| {
-                d.attributes & (ATTR_DO_NOT_DISPLAY | benilla_formats::SPELL_ATTR_IS_TRADESKILL)
-                    != 0
-            });
-        if !hidden_or_recipe {
-            l.update_book(&flash, true);
-        }
-        if me.is_none() {
-            // Without our object the buffer is edited: the old entry renamed (`0x6e7ed1`), else the new one appended (`0x6e7f36`).
-            let buffer = &mut l.known_buffer.0;
-            match buffer.iter_mut().find(|s| **s == old_spell_id) {
-                Some(s) => *s = new_spell_id,
-                None => buffer.push(new_spell_id),
+        if me.is_some() {
+            // The removal kept the old rank's stance entry (notify set, `0x542eb7`); the registrar
+            // replaces it in place (`0x54252d`).
+            use crate::ui_action::usable_cache::{edit_step, ListEdit};
+            l.ui.world(edit_step(ListEdit::Learn {
+                spell: new_spell_id,
+                replaces: Some(old_spell_id),
+            }));
+            // The registrar returns before its book update for a hidden spell or a recipe (`0x54265c`, `0x542692`).
+            let hidden_or_recipe = l
+                .spells
+                .as_deref()
+                .and_then(|s| s.catalog.get(new_spell_id))
+                .is_some_and(|d| {
+                    d.attributes & (ATTR_DO_NOT_DISPLAY | benilla_formats::SPELL_ATTR_IS_TRADESKILL)
+                        != 0
+                });
+            if !hidden_or_recipe {
+                l.update_book(&flash, true);
             }
-        } else {
             // Then our player's removal (`0x6e7e81`): the list rebuilds (`0x6e72e6`), then the book update (`0x6e7361`; bar and cursor legs #1351).
             l.ui.world(move |w| crate::ui_tradeskill::recipe_removed(w, old_spell_id));
             l.update_book(&LearnedInTab::default(), false);
