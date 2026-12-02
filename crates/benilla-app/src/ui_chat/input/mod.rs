@@ -1762,11 +1762,7 @@ pub(crate) fn send_chat_message(
         return None;
     }
     // Every type that reaches the send flags the chatting tutorial (`0x50d695`).
-    if let Some(mut t) = world.get_resource_mut::<Messages<crate::tutorial::TutorialEvent>>() {
-        t.write(crate::tutorial::TutorialEvent::Acknowledge {
-            id: crate::tutorial::id::CHATTING,
-        });
-    }
+    crate::tutorial::flag_now(world, crate::tutorial::id::CHATTING);
     // The line's passes (`0x50d6ac`-`0x50d7ae`); a bad escape is the verb's error (`0x50d7b1`).
     let Some(text) = send_text::sent_line(world, vm, &text) else {
         return Some(send_text::INVALID_ESCAPE);

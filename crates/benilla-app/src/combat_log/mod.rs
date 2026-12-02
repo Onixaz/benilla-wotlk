@@ -440,13 +440,9 @@ fn on_exploration_xp(
     }
 }
 
-fn on_level_up(
-    In(ev): In<SessionEvent>,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
-    mut tutorials: Option<MessageWriter<crate::tutorial::TutorialEvent>>,
-) {
+fn on_level_up(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_script::live::UiEvents>) {
     if let SessionEvent::LevelUp(lv) = ev {
-        progress::level_tutorials(lv.level, tutorials.as_mut());
+        progress::level_tutorials(lv.level, &mut ui);
         progress::level_up(lv, &mut ui);
     }
 }

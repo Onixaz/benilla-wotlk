@@ -1871,6 +1871,13 @@ fn feed_units(
                 let line = rest_state_message(p.0, rest.0)
                     .and_then(|key| crate::ui_action::keyed_line(&script, key));
                 crate::ui_action::show_messages(&mut script, &mut sink, "ui_unit", line);
+                // The rest-state watcher's tutorial after its event and line (`0x6da63a`, `0x6da67e`, `0x6da693`), at this step until #1289 moves the watcher into the handler.
+                if p.0 != rest.0 {
+                    let id = crate::tutorial::rest_state_tutorial(rest.0);
+                    if let (Some(id), Some(ui)) = (id, script.queue()) {
+                        crate::tutorial::queue_trigger(ui, id);
+                    }
+                }
             }
             // The self-only flag events on their own bits' edges; the login create is silent.
             if let Some(p) = prev {
@@ -1950,10 +1957,11 @@ fn feed_units(
                 crate::ui_guild::enter_world(world);
                 crate::ui_calendar::enter_world(world);
             });
-            // The rune table's reset (`0x528294`), then the vehicle step (`0x52829e`), ahead of
-            // the corpse step.
+            // The rune table's reset (`0x528294`), the vehicle step (`0x52829e`), then the ticket
+            // ids' (`0x5282a8`), ahead of the corpse step.
             deferred.queue(crate::ui_rune::enter_world);
             deferred.queue(crate::vehicle::enter_world);
+            deferred.queue(crate::ui_gm_ticket::enter_world);
             crate::death::queue_enter_world(&mut deferred);
             memo.entered_world = true;
         }

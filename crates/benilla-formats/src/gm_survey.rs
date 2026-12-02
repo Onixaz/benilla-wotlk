@@ -26,6 +26,8 @@ pub const SURVEY_QUESTIONS: usize = 10;
 pub struct GmSurvey {
     /// `GMSurveyCurrentSurvey`'s survey for the locale, 0 without a row.
     pub id: u32,
+    /// Whether `GMSurveySurveys` has that survey's row.
+    pub survey_row: bool,
     /// That survey's ten question ids, 0 for an empty slot; all 0 without a survey row.
     pub questions: [u32; SURVEY_QUESTIONS],
     /// `(question id, text)` for every `GMSurveyQuestions` row.
@@ -100,6 +102,7 @@ pub fn load_gm_survey(chain: &mut Chain) -> Result<GmSurvey> {
         ..GmSurvey::default()
     };
     if let Some(r) = surveys.records().iter().find(|r| u32_at(r, 0) == Some(id)) {
+        survey.survey_row = true;
         for (i, q) in survey.questions.iter_mut().enumerate() {
             *q = u32_at(r, 1 + i).unwrap_or(0);
         }
@@ -131,6 +134,7 @@ mod tests {
         let mut chain = crate::open_chain(&data).expect("open chain");
         let survey = load_gm_survey(&mut chain).expect("GMSurvey tables");
         assert_ne!(survey.id, 0, "enUS has a current survey");
+        assert!(survey.survey_row, "its GMSurveySurveys row exists");
         let first = survey.questions[0];
         assert_ne!(first, 0, "the survey's first slot names a question");
         assert!(survey

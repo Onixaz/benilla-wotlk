@@ -432,11 +432,14 @@ impl super::UiScript {
 
     /// Push the doll snapshot and run the alert recompute with its events.
     pub fn set_inventory_slots(&mut self, slots: InventorySlots) {
-        let changed = {
+        let (changed, tutorials) = {
             let mut model = self.model_mut();
             model.inventory_slots = slots;
             recompute_inventory_alerts(&mut model)
         };
+        for id in tutorials {
+            super::tutorial::trigger(self.lua(), id);
+        }
         for event in alert_events(changed) {
             self.fire_event(event, vec![]);
         }
@@ -444,7 +447,10 @@ impl super::UiScript {
 
     /// The alert recompute over the slots read at the call, `UPDATE_INVENTORY_ALERTS` on a changed status then `UPDATE_INVENTORY_DURABILITY` (`0x5e90d0`).
     pub fn update_inventory_alerts(&mut self) {
-        let changed = recompute_inventory_alerts(&mut self.model_mut());
+        let (changed, tutorials) = recompute_inventory_alerts(&mut self.model_mut());
+        for id in tutorials {
+            super::tutorial::trigger(self.lua(), id);
+        }
         for event in alert_events(changed) {
             self.fire_event(event, vec![]);
         }
@@ -471,9 +477,10 @@ impl super::UiScript {
     }
 }
 
-/// The 12 alert statuses off the doll snapshot (`0x5e90d0`), queuing each region's tutorial;
-/// whether any status changed.
-pub(super) fn recompute_inventory_alerts(model: &mut Model) -> bool {
+/// The 12 alert statuses off the doll snapshot (`0x5e90d0`): whether any status changed, and each
+/// region's tutorial in walk order, for the caller to trigger once it lets go of the model.
+pub(super) fn recompute_inventory_alerts(model: &mut Model) -> (bool, Vec<u32>) {
+    let mut tutorials = Vec::new();
     let mut alerts = [0u8; 12];
     for (i, &slot) in ALERT_SLOTS.iter().enumerate() {
         let view = model.worn_slot(slot);
@@ -481,13 +488,13 @@ pub(super) fn recompute_inventory_alerts(model: &mut Model) -> bool {
             ammo_alert_status(&view)
         } else {
             let (status, tutorial) = alert_status(&view);
-            model.tutorial_triggers.extend(tutorial);
+            tutorials.extend(tutorial);
             status
         };
     }
     let changed = alerts != model.inventory_alerts;
     model.inventory_alerts = alerts;
-    changed
+    (changed, tutorials)
 }
 
 /// The recompute's events (`0x5e90d0`): `UPDATE_INVENTORY_ALERTS` only on a changed status, then

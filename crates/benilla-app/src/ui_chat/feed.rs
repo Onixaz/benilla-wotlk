@@ -368,11 +368,6 @@ pub(crate) trait ChatSink {
     /// Add `line` in turn.
     fn push_line(&mut self, line: ChatLine);
 
-    /// Add a decoded wire line (`SMSG_MESSAGECHAT`).
-    fn push_wire(&mut self, msg: ChatMessage) {
-        self.push_line(ChatLine::Wire { msg });
-    }
-
     /// Add a client-composed event: loot, quest and system lines.
     fn push_event(&mut self, event: ChatEvent) {
         self.push_line(ChatLine::Event(event));

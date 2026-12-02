@@ -98,11 +98,6 @@ pub(crate) fn fill_one_bytes(template: &[u8], arg: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Add one of the four lines as `CHAT_MSG_SYSTEM`, in the caller's turn.
-pub(crate) fn push_system(chat: &mut impl super::ChatSink, line: String) {
-    chat.push_event(ChatEvent::text_only(ChatEventKind::System, line));
-}
-
 /// Add one of the four lines as `CHAT_MSG_SYSTEM` through the chat add, in the caller's turn
 /// (`0x509dd0`).
 pub(crate) fn add_system(world: &mut World, line: String) {

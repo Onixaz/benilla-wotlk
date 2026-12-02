@@ -993,7 +993,6 @@ mod net {
         mut queue: ResMut<BattlefieldQueue>,
         mut positions: ResMut<crate::ui_battlefield_positions::BattlefieldPositions>,
         mut ui: ResMut<UiEvents>,
-        mut tutorials: Option<MessageWriter<crate::tutorial::TutorialEvent>>,
         catalog: Option<Res<crate::world_state_ui::WorldStateUiRes>>,
         maps: Option<Res<benilla_assets::MapCatalogRes>>,
     ) {
@@ -1015,13 +1014,8 @@ mod net {
             positions.clear_players();
             ui.write(UiScript::clear_battlefield_score_columns);
         }
-        let mut tutorial = |id| {
-            if let Some(t) = tutorials.as_mut() {
-                t.write(crate::tutorial::TutorialEvent::trigger(id));
-            }
-        };
         if held && state == 2 {
-            tutorial(crate::tutorial::id::PORT_TO_BATTLEGROUND);
+            crate::tutorial::queue_trigger(&mut ui, crate::tutorial::id::PORT_TO_BATTLEGROUND);
         }
         if held && active {
             let columns = queue
@@ -1032,7 +1026,7 @@ mod net {
             ui.write(move |s| s.activate_battlefield_scores(columns));
         }
         if held && state == 1 {
-            tutorial(crate::tutorial::id::BATTLEGROUND_QUEUE);
+            crate::tutorial::queue_trigger(&mut ui, crate::tutorial::id::BATTLEGROUND_QUEUE);
         }
         ui.fire(
             "UPDATE_BATTLEFIELD_STATUS",

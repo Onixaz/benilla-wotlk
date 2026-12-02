@@ -96,7 +96,6 @@ pub(crate) mod taint;
 mod tutorial;
 mod unit_menu;
 pub use chat_record::{ChatComplaint, ChatRecord};
-pub use level_grant::UnitRequest;
 pub use name_records::NameRecord;
 pub use unit_menu::{DifficultyState, ReferAFriendState};
 mod worldmap_arrow;
@@ -380,7 +379,7 @@ pub use death::DeathAction;
 pub use dressup::DressUpIntent;
 pub use duel::DuelRequest;
 pub use follow::FollowRequest;
-pub use gm_ticket::{GmTicketIntent, SurveySubmission, SurveyTables};
+pub use gm_ticket::{GmTicketIntent, SurveyAnswers, SurveySubmission, SurveyTables};
 pub use gossip::{GossipOptionView, GossipQuestRow, GossipRead};
 pub use guild::{
     last_online, GuildCounts, GuildEventRow, GuildMember, GuildPlayer, GuildRank, GuildRankEdit,

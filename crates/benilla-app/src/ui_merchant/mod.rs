@@ -5,7 +5,6 @@
 
 use benilla_protocol::messages::{buy_result, sell_result, VendorItem};
 use benilla_world::interact::WorldRightPress;
-use bevy::ecs::message::Messages;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -109,11 +108,7 @@ pub(crate) fn set_merchant(world: &mut World, vendor: u64, items: Vec<VendorItem
     if let Some(mut waits) = world.get_non_send_resource_mut::<crate::items::RecordWaits>() {
         waits.cancel(|w| w == crate::items::RecordWait::Merchant);
     }
-    if let Some(mut asks) = world.get_resource_mut::<Messages<crate::tutorial::TutorialEvent>>() {
-        asks.write(crate::tutorial::TutorialEvent::trigger(
-            crate::tutorial::id::VENDORS,
-        ));
-    }
+    crate::tutorial::trigger_at_step(world, crate::tutorial::id::VENDORS);
     crate::ui_session::set_interact_target(world, vendor);
     crate::ui_script::live::in_turn(world, move |w| {
         if let Some(mut m) = w.get_resource_mut::<MerchantOpen>() {
