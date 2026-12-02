@@ -1100,7 +1100,9 @@ impl ViewNode for FfxTransparent2dNode {
 
         let diagnostics = render_context.diagnostic_recorder();
         let color_attachments = [Some(target.get_color_attachment())];
-        let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Store));
+        // Nothing reads the 2D camera's depth buffer after this pass; discarding it avoids a
+        // full-resolution depth writeback to memory on tile GPUs.
+        let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Discard));
 
         render_context.add_command_buffer_generation_task(move |render_device| {
             let mut command_encoder =

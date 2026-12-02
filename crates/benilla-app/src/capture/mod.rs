@@ -365,6 +365,8 @@ struct CaptureCtx {
     /// `$WOW_RESIZE` is applied (once, at first settle).
     resized: bool,
     probe_samples: Vec<f32>,
+    /// Whole-frame GPU samples in ms when `WOW_GPU_MS=1`.
+    probe_gpu_samples: Vec<f32>,
     /// Process CPU seconds at the first sample, the baseline for the probe line's `cpu_ms`.
     probe_cpu_start: Option<f64>,
     /// Wall-clock start of the run ([`capture_deadline`]). A real [`Instant`]: under the frozen
@@ -667,6 +669,7 @@ impl Plugin for CapturePlugin {
                 frozen_clock: true,
                 resized: false,
                 probe_samples: Vec::new(),
+                probe_gpu_samples: Vec::new(),
                 probe_cpu_start: None,
                 started: Instant::now(),
                 deadline: capture_deadline(),
@@ -770,6 +773,8 @@ pub(crate) struct ProbeCensus<'w, 's> {
     particles: Query<'w, 's, &'static benilla_world::particles::ParticleEmitter>,
     parts: Query<'w, 's, &'static ViewVisibility, With<benilla_world::model_render::ModelPart>>,
     entities: Query<'w, 's, ()>,
+    gpu: Option<Res<'w, crate::perf::GpuMsShared>>,
+    wgpu_census: Option<Res<'w, crate::perf::WgpuCensusShared>>,
 }
 
 /// Drive the capture lifecycle: settle, age, screenshot or probe, exit.
@@ -957,6 +962,12 @@ fn drive_capture(
         Phase::Probing(n) => {
             let ms = time.delta_secs() * 1000.0;
             ctx.probe_samples.push(ms);
+            if let Some(gpu) = &census.gpu {
+                let ns = gpu.0.load(std::sync::atomic::Ordering::Relaxed);
+                if ns > 0 {
+                    ctx.probe_gpu_samples.push(ns as f32 / 1.0e6);
+                }
+            }
             // `==`, not `>=`: `AppExit` takes a frame or two to drain, and `>=` would print twice.
             if n + 1 == ctx.probe_frames {
                 let mut v = ctx.probe_samples.clone();
@@ -1000,9 +1011,38 @@ fn drive_capture(
                     .single()
                     .map(|w| format!(" present={:?}", w.present_mode))
                     .unwrap_or_default();
+                let gpu_line = if ctx.probe_gpu_samples.is_empty() {
+                    String::new()
+                } else {
+                    let mut g = ctx.probe_gpu_samples.clone();
+                    g.sort_by(f32::total_cmp);
+                    let gat = |q: f32| g[(((g.len() - 1) as f32) * q).round() as usize];
+                    let wgpu_part = census
+                        .wgpu_census
+                        .as_ref()
+                        .map(|c| {
+                            let ld = |a: &std::sync::atomic::AtomicU64| {
+                                a.load(std::sync::atomic::Ordering::Relaxed)
+                            };
+                            format!(
+                                " draws=o{}/t{}/s{}/ui{}",
+                                ld(&c.0.draws_opaque),
+                                ld(&c.0.draws_transparent),
+                                ld(&c.0.draws_shadow),
+                                ld(&c.0.draws_ui),
+                            )
+                        })
+                        .unwrap_or_default();
+                    format!(
+                        " gpu_p50={:.2} gpu_p99={:.2} gpu_max={:.2}{wgpu_part}",
+                        gat(0.50),
+                        gat(0.99),
+                        g[g.len() - 1]
+                    )
+                };
                 // One greppable line on stdout, clear of log filtering.
                 println!(
-                    "FPS_PROBE scenario={} frames={} mean_ms={mean:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2} fps={:.1} emitters={emitters} active={active} particles={live} submeshes={submeshes} drawn={drawn} entities={entity_count} px={}x{}{world_px}{cpu}{present}",
+                    "FPS_PROBE scenario={} frames={} mean_ms={mean:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2} fps={:.1} emitters={emitters} active={active} particles={live} submeshes={submeshes} drawn={drawn} entities={entity_count} px={}x{}{world_px}{cpu}{present}{gpu_line}",
                     ctx.name,
                     v.len(),
                     at(0.50),

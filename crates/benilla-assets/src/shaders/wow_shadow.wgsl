@@ -130,7 +130,11 @@ fn terrain_term(world: vec3<f32>, baked: f32, cascaded: bool) -> f32 {
         return min(baked, faded_dynamic(c, 0.0, FIVE_TAPS));
     }
     if (!cascaded) {
-        return min(faded_dynamic(c, 0.0, FIVE_TAPS), band_term(world));
+        let d = faded_dynamic(c, 0.0, FIVE_TAPS);
+        if (d <= 0.0) {
+            return 0.0;
+        }
+        return min(d, band_term(world));
     }
     if (dynamic_fade(c) > 0.0) {
         return map_lit(c, 0u, NINE_TAPS);
@@ -152,12 +156,18 @@ fn model_term(world: vec3<f32>, interior: bool, cascaded: bool, cutoff: f32) -> 
         var d = 1.0;
         if (dynamic_fade(c) > 0.0) {
             d = map_lit(c, 0u, FIVE_TAPS);
+            if (d <= 0.0) {
+                return 0.0;
+            }
         }
         return min(d, band_term(world));
     }
     let eye_z = -(view.view_from_world * vec4<f32>(world, 1.0)).z;
     let d = faded_dynamic(c, 0.01, select(FIVE_TAPS, NINE_TAPS, eye_z <= NEAR_TAPS_DEPTH));
     if (bands) {
+        if (d <= 0.0) {
+            return 0.0;
+        }
         return min(d, band_term(world));
     }
     // The plane of `0x7bb670`: at modes 1 and 2 the unit map fades out over the yard above `cutoff`.
@@ -168,7 +178,9 @@ fn model_term(world: vec3<f32>, interior: bool, cascaded: bool, cutoff: f32) -> 
 // edge-on to the shadow sun, by `sat(|1.2 − |N·L||)^4`.
 fn grazing_fade(shadow: f32, world_normal: vec3<f32>) -> f32 {
     let nl = abs(dot(world_normal, lights.directional_lights[0].direction_to_light));
-    let k = pow(saturate(abs(1.2 - nl)), 4.0);
+    let x = saturate(abs(1.2 - nl));
+    let x2 = x * x;
+    let k = x2 * x2;
     return k * (1.0 - shadow) + shadow;
 }
 
