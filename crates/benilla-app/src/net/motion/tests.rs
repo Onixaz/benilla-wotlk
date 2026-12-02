@@ -932,7 +932,11 @@ fn relay_chain_rebases_the_buffer_only_when_idle_and_unqueued() {
         "a non-empty queue defers the re-base"
     );
     // Ascending or descending is mid-motion too (`0xc010ff`), as is falling.
-    for busy in [move_flags::ASCENDING, move_flags::DESCENDING, move_flags::FALLING] {
+    for busy in [
+        move_flags::ASCENDING,
+        move_flags::DESCENDING,
+        move_flags::FALLING,
+    ] {
         let mut b = chain.clone();
         assert_eq!(
             b.schedule(1000, 1000.0, busy, true),
