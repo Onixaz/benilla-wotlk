@@ -201,7 +201,7 @@ pub(crate) fn set_pet_tail(
     }
 }
 
-/// `SetComboPoints(0, 0, 0)` on the setter's empty arm (`0x5d6ab0`): the pet's bank zeroed and set as a pet combo packet sets it (`0x5d34b0`), its signal to the pet info's pet as it stands.
+/// The setter's empty arm (`0x5d6ab0`) runs the pet info's combo set (`0x5d34b0`) with zeros: the bank zeroed as a pet combo packet sets it, its signal to the pet info's pet as it stands.
 fn zero_pet_combo(world: &mut World) {
     let pet = world
         .get_resource::<PetBar>()

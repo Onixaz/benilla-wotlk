@@ -256,7 +256,7 @@ pub(crate) fn signal_unit(
 /// declares a language files it and signals `LANGUAGE_LIST_CHANGED` (`0x4fb537`), whether or not
 /// the list changed.
 pub(crate) fn language_learned(
-    ui: &mut crate::ui_script::live::UiEvents,
+    ui: &mut dyn crate::ui_action::signals::SignalSink,
     spells: Option<&crate::ui_action::Spells>,
     spell_id: u32,
 ) {

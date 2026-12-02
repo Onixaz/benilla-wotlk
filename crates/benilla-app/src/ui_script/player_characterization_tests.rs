@@ -311,6 +311,27 @@ fn a_learned_language_signals_with_the_list_read_at_the_event() {
     );
 }
 
+/// `SMSG_SUPERCEDED_SPELL` runs the registrar on the new spell through the pair (`0x6e7e53` ->
+/// `0x542ec6`); our player's add after it skips the registrar (`0x6e7e92`, `0x6e7b3a`), so a new
+/// rank that declares a language signals once.
+#[test]
+fn a_superceding_language_signals_once_from_the_pair() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER, HUMAN_ROGUE]) else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![SessionEvent::SpellSuperceded {
+            old_spell_id: 133,
+            new_spell_id: LANGUAGE_COMMON,
+        }],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &["LANGUAGE_LIST_CHANGED"], &[]),
+        ["LANGUAGE_LIST_CHANGED"]
+    );
+}
+
 /// Our flags 2 watch announces a moved comprehend bit (`0x73c650` -> `0x73c66a`); with no language
 /// spell the known test reads the bit and an aura naming the language (`0x6e0690`-`0x6e0717`).
 #[test]
