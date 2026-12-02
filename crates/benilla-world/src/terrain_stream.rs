@@ -761,7 +761,7 @@ fn stream_terrain(
                 params: Vec4::new(
                     benilla_formats::TERRAIN_LAYER_TILES,
                     f32::from(u8::from(adt.big_alpha)),
-                    0.0,
+                    f32::from(u8::from(adt.has_env_cubes)),
                     0.0,
                 ),
                 light_buf: shared_light.0.clone(),

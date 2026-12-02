@@ -361,6 +361,7 @@ pub(super) fn cull_cells(
     world.props.retain(|e, _| instances.contains(*e));
     world.visible.clear();
     world.visible_wmos.clear();
+    world.farclip = view.farclip;
     let Some((cam_t, proj, frustum)) = cam_view else {
         return;
     };

@@ -52,6 +52,8 @@ pub struct AdtTile {
     pub shadow_array: Handle<Image>,
     /// `cube_array` of the reflection base layers' cubes (MCLY `0x400`).
     pub env_cubes: Handle<Image>,
+    /// True when at least one chunk on this tile uses a reflection-cube base layer (`MCLY 0x400`).
+    pub has_env_cubes: bool,
     /// M2 doodad placements (raw WoW coords).
     pub doodads: Vec<Doodad>,
     /// WMO building placements (raw WoW coords).
@@ -439,6 +441,7 @@ impl AssetLoader for AdtLoader {
             alpha_array: ctx.add_labeled_asset("alpha_array".to_string(), alpha_array),
             shadow_array: ctx.add_labeled_asset("shadow_array".to_string(), shadow_array),
             env_cubes: ctx.add_labeled_asset("env_cubes".to_string(), env_cubes),
+            has_env_cubes: !cubes.is_empty(),
             doodads: tile.doodads,
             wmos: tile.wmos,
             chunks: tile.chunks,
