@@ -50,6 +50,23 @@ pub struct PlayerRecord {
     pub faction_group: Option<(String, String)>,
 }
 
+/// One combo bank as its owner keeps it: the points and the unit they sit on (the game UI's at
+/// `0xbd084d`/`0xbd08a8`, the pet info's at `0xc234e4`/`0xc234e8`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ComboBank {
+    pub points: u8,
+    pub target: u64,
+}
+
+/// What `GetComboPoints` reads at the call (`0x611670`): our bank, the pet info's bank and the pet
+/// info's pet (`0x611733`), 0 with none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ComboBanks {
+    pub player: ComboBank,
+    pub pet: ComboBank,
+    pub pet_guid: u64,
+}
+
 /// One unit's snapshot, pushed by the app each frame under a token, or under a guid for a unit a
 /// `target` chain ends on, and read by the `Unit*` bindings; plain data, with no mlua handles or
 /// ECS types.
@@ -486,21 +503,6 @@ impl super::UiScript {
         }
         let mut model = self.model_mut();
         model.exhaustion = rows.into_iter().map(|(id, n, f)| (id, (n, f))).collect();
-    }
-
-    /// Push our combo points and the unit they sit on, as the game UI's combo-point update banks
-    /// them. Raw: `GetComboPoints`' class gate is the binding's.
-    pub fn set_combo_points(&mut self, points: u8, target: u64) {
-        let mut model = self.model_mut();
-        model.combo_points = points;
-        model.combo_target = target;
-    }
-
-    /// Push the pet's combo points and their unit (the pet state's combo-point set, `0x5d34b0`).
-    pub fn set_pet_combo_points(&mut self, points: u8, target: u64) {
-        let mut model = self.model_mut();
-        model.pet_combo_points = points;
-        model.pet_combo_target = target;
     }
 
     /// Take the queued [`SelectionRequest`]s out of the call stream, in call order.

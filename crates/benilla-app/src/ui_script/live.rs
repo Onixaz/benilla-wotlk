@@ -223,6 +223,8 @@ pub(crate) struct LiveView<'w, 's> {
     ping: Option<Res<'w, crate::net::PingShared>>,
     /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
     frame_times: Option<Res<'w, super::FrameTimeRing>>,
+    /// The player-side reads: the combo banks, the languages, the player tests and the asks.
+    player_state: crate::ui_unit::player::PlayerStateLive<'w, 's>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -331,6 +333,16 @@ impl LiveView<'_, '_> {
     fn player_class(&self, guid: u64) -> Option<(u8, u8)> {
         let fields = &self.stores.get(self.player_entity(guid)?).ok()?.0;
         Some((fields.unit_race()?, fields.unit_class()?))
+    }
+
+    /// Our player object and its auras, `None` without it: the active player's guid looked up with
+    /// the player mask (`0x4d3790`, `0x4d4db0`), so our create's own init finds it (`0x6e8378`).
+    fn player_me(&self) -> Option<crate::ui_unit::player::Me<'_>> {
+        let (entity, store) = self.me()?;
+        Some(crate::ui_unit::player::Me {
+            store,
+            auras: self.auras.get(entity).ok(),
+        })
     }
 
     /// Our player's entity and store.
@@ -1976,13 +1988,71 @@ impl LiveState for LiveView<'_, '_> {
         self.ping.as_ref()?.0.lock_recover().stats()
     }
 
-    fn knows_cold_weather_flying(&self) -> Option<bool> {
-        Some(self.actions.as_deref().is_some_and(|a| {
-            a.spells
-                .contains(&crate::spell::usable::COLD_WEATHER_FLYING)
-        }))
+    fn combo_banks(&self) -> Option<benilla_ui::script::ComboBanks> {
+        let [player, pet] = self.player_state.combo_banks()?;
+        // The pet info's pet (`0x5d3390`): the bar's guid while a bar stands.
+        let pet_guid = self
+            .pet_bar
+            .as_deref()
+            .filter(|b| b.has_bar())
+            .map_or(0, |b| b.spells.pet_guid);
+        Some(benilla_ui::script::ComboBanks {
+            player,
+            pet,
+            pet_guid,
+        })
     }
 
+    fn known_languages(&self) -> Option<Vec<String>> {
+        let me = self.player_me()?;
+        // No spell table (a harness without the install) knows nothing; our object alone gates.
+        let Some(spells) = self.spells.as_deref() else {
+            return Some(Vec::new());
+        };
+        let known = self
+            .actions
+            .as_deref()
+            .map(|a| a.spells.iter().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
+        Some(self.player_state.known_languages(
+            me,
+            known,
+            &spells.catalog,
+            self.skill_lines.as_deref().map(|s| &*s.catalog),
+        ))
+    }
+
+    fn default_language(&self) -> Option<String> {
+        self.player_state.default_language(self.player_me()?)
+    }
+
+    fn player_test(&self, test: benilla_ui::script::PlayerTest) -> Option<bool> {
+        let cold_weather = self.actions.as_deref().is_some_and(|a| {
+            a.spells
+                .contains(&crate::spell::usable::COLD_WEATHER_FLYING)
+        });
+        self.player_state
+            .player_test(test, self.player_me(), self.place.as_deref(), cold_weather)
+    }
+
+    fn equipped_for_macros(&self) -> Option<Vec<benilla_ui::script::EquippedRow>> {
+        use crate::ui_items::ObjectLookup;
+        let me = self.player_me()?;
+        Some(self.player_state.equipped_for_macros(
+            me,
+            |guid| self.object(guid)?.object_entry(),
+            self.items.as_deref(),
+        ))
+    }
+
+    fn name_record(&self, guid: u64) -> Option<benilla_ui::script::NameRecord> {
+        self.names.as_deref()?.player_record(guid)
+    }
+
+    fn ask_player_info(&mut self, guid: u64) {
+        let (names, commands) = (self.names.as_deref(), self.commands.as_deref());
+        self.player_state.ask_player_info(guid, names, commands);
+    }
     fn action_word(&self, slot: u32) -> Option<u32> {
         self.slot_word(slot)
     }

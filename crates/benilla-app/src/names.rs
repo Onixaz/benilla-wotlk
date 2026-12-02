@@ -10,8 +10,6 @@
 
 use std::collections::HashMap;
 
-use benilla_assets::LockRecover;
-
 use bevy::prelude::*;
 
 use benilla_protocol::guid;
@@ -70,9 +68,6 @@ pub(crate) struct NameCache {
     /// Bumped by every landed answer and the pet-rename eviction, never by an ask: the gated
     /// feeds re-run when it moves.
     generation: u64,
-    /// What moved since the VM's mirror last read, behind a lock so the read takes no write on the
-    /// cache every feed reads: the session wipe, and the player guids.
-    changed_players: std::sync::Mutex<(bool, Vec<u64>)>,
 }
 
 /// One cached creature template head.
@@ -263,22 +258,12 @@ impl NameCache {
         self.player_realms.remove(&guid);
         self.players
             .insert(guid, (!name.is_empty()).then_some(name));
-        self.note_changed(guid);
         self.generation = self.generation.wrapping_add(1);
     }
 
     /// Whether the name cache answered that the server does not know `guid`.
     pub(crate) fn answered_unknown(&self, guid: u64) -> bool {
         self.players.answered_unknown(guid)
-    }
-
-    fn note_changed(&self, guid: u64) {
-        self.changed_players.lock_recover().1.push(guid);
-    }
-
-    /// Whether the session wipe ran and the guids changed, since the last call.
-    pub(crate) fn take_player_changes(&self) -> (bool, Vec<u64>) {
-        std::mem::take(&mut *self.changed_players.lock_recover())
     }
 
     /// The player record by name, without case (`0x4fb580`'s first leg, the cache's reverse
@@ -297,11 +282,6 @@ impl NameCache {
     /// The player name `guid` holds, never asking: a record lookup with no callback (`0x67d7ae`).
     pub(crate) fn cached_player(&self, guid: u64) -> Option<&str> {
         self.players.get(guid).map(String::as_str)
-    }
-
-    /// Every answered player guid.
-    pub(crate) fn player_guids(&self) -> Vec<u64> {
-        self.players.iter().map(|(g, _)| *g).collect()
     }
 
     /// The name record `guid` holds, as the VM mirrors it.
@@ -325,7 +305,6 @@ impl NameCache {
         self.player_traits.clear();
         self.player_realms.clear();
         self.pets.clear();
-        *self.changed_players.lock_recover() = (true, Vec::new());
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -434,7 +413,6 @@ impl NameCache {
         self.players.evict(guid);
         self.player_traits.remove(&guid);
         self.player_realms.remove(&guid);
-        self.note_changed(guid);
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -442,7 +420,6 @@ impl NameCache {
     pub(crate) fn set_player_realm(&mut self, guid: u64, realm: String) {
         if !realm.is_empty() {
             self.player_realms.insert(guid, realm);
-            self.note_changed(guid);
         }
     }
 
@@ -570,6 +547,8 @@ pub(crate) mod net {
             ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
             // The level grant's and the summon refusal's callbacks on the record (`0x513f70`, `0x523210`).
             ui.world(move |world| crate::ui_notices::name_landed(world, guid, true));
+            // `GetPlayerInfoByGUID`'s callback on the record (`0x608370`).
+            ui.world(move |world| crate::ui_unit::player::player_info_landed(world, guid, true));
             // The guild event log's callback on the record (`0x5ca460`).
             ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
             // The calendar's callbacks on the record (`0x5b78d0`, `0x5f1b10`).
@@ -606,6 +585,9 @@ pub(crate) mod net {
                 ui.world(move |world| crate::ui_social::net::name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
                 ui.world(move |world| crate::ui_notices::name_landed(world, guid, named));
+                ui.world(move |world| {
+                    crate::ui_unit::player::player_info_landed(world, guid, named)
+                });
                 ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
                 ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
                 ui.world(move |world| {

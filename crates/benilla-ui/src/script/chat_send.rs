@@ -16,15 +16,6 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-impl super::UiScript {
-    /// Push the name `GetDefaultLanguage()` answers. `None` is the reference's no-player state,
-    /// which returns zero values, not `nil`; the app resolves it per world entry from
-    /// `ChrRaces.BaseLanguage` and `Languages.dbc`.
-    pub fn set_default_language(&mut self, name: Option<String>) {
-        set_field!(self, default_language, name);
-    }
-}
-
 /// One queued `SendChatMessage` line, plain data: this crate holds no wire types.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatSend {
@@ -170,41 +161,25 @@ fn language_id(table: &[(u32, String)], name: &str) -> Option<u32> {
         .map(|&(id, _)| id)
 }
 
-impl super::UiScript {
-    /// The languages this character knows, in `Languages.dbc` row order: a language counts when a
-    /// known spell with `Effect_1 == 39` teaches it and its skill line is in the skill block. A
-    /// change fires `LANGUAGE_LIST_CHANGED` (event 0x102).
-    pub fn set_known_languages(&mut self, names: Vec<String>) {
-        let changed = {
-            let mut model = self.model_mut();
-            if model.known_languages == names {
-                false
-            } else {
-                model.known_languages = names;
-                true
-            }
-        };
-        if changed {
-            self.fire_event("LANGUAGE_LIST_CHANGED", vec![]);
-        }
-    }
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    // GetNumLanguages() (`0x500760`): one number, the known languages (`0x6e0640` over
-    // `Languages.dbc`). 1.12.1 registered it misspelled, `GetNumLaguages`; 12340 has only this.
+    // GetNumLanguages() (`0x500760`): one number, the known languages read at the call; nothing
+    // without our player object (`0x500788`). 1.12.1 registered it misspelled, `GetNumLaguages`;
+    // 12340 has only this.
     lua.globals().set(
         "GetNumLanguages",
-        lua.create_function(|lua, _ignored: MultiValue| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(model.known_languages.len() as i64)
+        lua.create_function(|_, _ignored: MultiValue| {
+            // With no view lent, as in the VM's own tests, the list reads empty.
+            Ok(match super::read_live(|l| l.known_languages()) {
+                Some(Some(known)) => MultiValue::from_vec(vec![Value::Integer(known.len() as i64)]),
+                Some(None) => MultiValue::new(),
+                None => MultiValue::from_vec(vec![Value::Integer(0)]),
+            })
         })?,
     )?;
-    // GetLanguageByIndex(index) (`0x500810`): the `Name_lang` of the index-th known language,
-    // positional, never a row number or a language id; past the end it pushes nothing. The index
-    // is a number or `Usage:` (`0x500829`), truncated (`0x500889`).
+    // GetLanguageByIndex(index) (`0x500810`): the `Name_lang` of the index-th known language read
+    // at the call, positional, never a row number or a language id; past the end, or without our
+    // player object (`0x50085e`), it pushes nothing. The index is a number or `Usage:`
+    // (`0x500829`), truncated (`0x500889`).
     lua.globals().set(
         "GetLanguageByIndex",
         lua.create_function(|lua, index: Value| {
@@ -213,31 +188,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 index,
                 "Usage: GetLanguageByIndex(index)",
             )?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
+            let known = super::read_live(|l| l.known_languages())
+                .flatten()
+                .unwrap_or_default();
             let name = usize::try_from(index)
                 .ok()
                 .and_then(|i| i.checked_sub(1))
-                .and_then(|i| model.known_languages.get(i));
+                .and_then(|i| known.get(i));
             Ok(match name {
                 Some(n) => MultiValue::from_vec(vec![Value::String(lua.create_string(n)?)]),
                 None => MultiValue::new(),
             })
         })?,
     )?;
-    // GetDefaultLanguage(): one string, or zero values, never `nil`, on all four failure edges. It
-    // reads no arguments, so an addon's `GetDefaultLanguage("player")` is ignored.
+    // GetDefaultLanguage() (`0x500910`): our race's base language read at the call, or zero
+    // values, never `nil`, without our player object or a row (`0x500971`). It reads no
+    // arguments, so an addon's `GetDefaultLanguage("player")` is ignored.
     lua.globals().set(
         "GetDefaultLanguage",
         lua.create_function(|lua, _ignored: MultiValue| {
-            let name = {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data");
-                model.default_language.clone()
-            };
-            Ok(match name {
+            Ok(match super::read_live(|l| l.default_language()).flatten() {
                 Some(n) => MultiValue::from_vec(vec![Value::String(lua.create_string(&n)?)]),
                 None => MultiValue::new(),
             })
@@ -451,29 +421,33 @@ mod tests {
     /// The count matters: an addon passes the result straight to `SendChatMessage` as `language`.
     #[test]
     fn get_default_language_is_one_string_or_zero_values() {
-        let mut s = UiScript::new().unwrap();
+        let s = UiScript::new().unwrap();
         assert_eq!(
             s.arity("GetDefaultLanguage()").unwrap(),
             0,
             "no player object → ZERO values, not nil"
         );
-
-        s.set_default_language(Some("Common".into()));
-        assert_eq!(
-            s.arity("GetDefaultLanguage()").unwrap(),
-            1,
-            "one value — not (name, id)"
-        );
-        assert_eq!(
-            s.eval::<String>("return GetDefaultLanguage()").unwrap(),
-            "Common"
-        );
-        // The binding reads no arguments; addons pass `"player"` anyway.
-        assert_eq!(
-            s.eval::<String>(r#"return GetDefaultLanguage("player")"#)
-                .unwrap(),
-            "Common"
-        );
+        let mut view = crate::script::live::TestView {
+            default_language: Some("Common".into()),
+            ..Default::default()
+        };
+        crate::script::live::lending(&mut view, || {
+            assert_eq!(
+                s.arity("GetDefaultLanguage()").unwrap(),
+                1,
+                "one value — not (name, id)"
+            );
+            assert_eq!(
+                s.eval::<String>("return GetDefaultLanguage()").unwrap(),
+                "Common"
+            );
+            // The binding reads no arguments; addons pass `"player"` anyway.
+            assert_eq!(
+                s.eval::<String>(r#"return GetDefaultLanguage("player")"#)
+                    .unwrap(),
+                "Common"
+            );
+        });
     }
 }
 
@@ -481,39 +455,43 @@ mod tests {
 mod language_tests {
     use crate::script::UiScript;
 
+    /// The walk reads the known rows at the call (`0x500760`, `0x500810`), and without our player
+    /// object both push nothing (`0x500788`, `0x50085e`).
     #[test]
     fn the_language_walk_is_positional_over_the_known_rows() {
-        let mut s = UiScript::new().unwrap();
-        assert_eq!(s.eval::<i64>("return GetNumLanguages()").unwrap(), 0);
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<i64>("return GetNumLanguages()").unwrap(),
+            0,
+            "no view: empty"
+        );
+        crate::script::live::lending(&mut crate::script::live::TestView::default(), || {
+            assert_eq!(s.arity("GetNumLanguages()").unwrap(), 0, "no player object");
+        });
         assert_eq!(
             s.arity("GetLanguageByIndex(1)").unwrap(),
             0,
             "past the end pushes nothing, not nil"
         );
-        s.run(
-            "local f = CreateFrame('Frame') f:RegisterEvent('LANGUAGE_LIST_CHANGED') \
-             f:SetScript('OnEvent', function() FIRED = (FIRED or 0) + 1 end)",
-        )
-        .unwrap();
-        s.set_known_languages(vec!["Orcish".into(), "Common".into()]);
-        s.set_known_languages(vec!["Orcish".into(), "Common".into()]);
-        assert_eq!(s.eval::<i64>("return GetNumLanguages()").unwrap(), 2);
-        assert_eq!(
-            s.eval::<String>("return GetLanguageByIndex(2)").unwrap(),
-            "Common"
-        );
-        assert_eq!(
-            s.eval::<String>("return GetLanguageByIndex(1.9)").unwrap(),
-            "Orcish",
-            "truncated (0x500889)"
-        );
+        let mut view = crate::script::live::TestView {
+            known_languages: Some(vec!["Orcish".into(), "Common".into()]),
+            ..Default::default()
+        };
+        crate::script::live::lending(&mut view, || {
+            assert_eq!(s.eval::<i64>("return GetNumLanguages()").unwrap(), 2);
+            assert_eq!(
+                s.eval::<String>("return GetLanguageByIndex(2)").unwrap(),
+                "Common"
+            );
+            assert_eq!(
+                s.eval::<String>("return GetLanguageByIndex(1.9)").unwrap(),
+                "Orcish",
+                "truncated (0x500889)"
+            );
+            assert_eq!(s.arity("GetLanguageByIndex(3)").unwrap(), 0);
+        });
         let err = s.run("GetLanguageByIndex()").unwrap_err().to_string();
         assert!(err.contains("Usage: GetLanguageByIndex(index)"), "{err}");
-        assert_eq!(
-            s.eval::<i64>("return FIRED").unwrap(),
-            1,
-            "the list changing fires once; the same list again is silent"
-        );
     }
 
     /// The escape walk (`0x50d6ff`-`0x50d7ae`): colour runs, links inside them and even pipe runs

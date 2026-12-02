@@ -1,5 +1,5 @@
-//! The VM's read of the player name cache: the answered records `GetPlayerInfoByGUID` and
-//! `UnitIsSameServer` look up, without asking the server.
+//! The VM's read of the player name cache at the call: the records `GetPlayerInfoByGUID` and
+//! `UnitIsSameServer` look up through the live view.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -7,7 +7,7 @@ use super::binding_abi::string_arg;
 use super::model::Model;
 use super::unit_menu::guid_of;
 
-/// `PLAYER_FLAGS` 0x80000: `GetPlayerInfoByGUID` asks the server on a cache miss (`0x613f90`).
+/// `PLAYER_FLAGS` 0x80000: `GetPlayerInfoByGUID` asks the server on a cache miss (`0x614028`).
 const PLAYER_FLAG_ASKS_NAMES: u32 = 0x80000;
 
 /// One name cache record.
@@ -24,25 +24,9 @@ pub struct NameRecord {
     pub gender: u8,
 }
 
-impl super::UiScript {
-    /// Mirror one guid's record, or forget it.
-    pub fn set_name_record(&mut self, guid: u64, record: Option<NameRecord>) {
-        let mut model = self.model_mut();
-        match record {
-            Some(r) => model.name_records.insert(guid, r),
-            None => model.name_records.remove(&guid),
-        };
-    }
-
-    /// The world-session wipe of the name cache.
-    pub fn clear_name_records(&mut self) {
-        self.model_mut().name_records.clear();
-    }
-
-    /// Drain the guids `GetPlayerInfoByGUID` asked the name cache for.
-    pub fn take_name_asks(&mut self) -> Vec<u64> {
-        drain_field!(self, name_asks)
-    }
+/// The record `guid` holds at the call, with no callback (`0x61403c`).
+fn record(guid: u64) -> Option<NameRecord> {
+    super::read_live(|l| l.name_record(guid)).flatten()
 }
 
 /// `UnitIsSameServer`'s verdict (`0x612670`): one unit or guid is one server; otherwise a differing
@@ -56,8 +40,8 @@ fn same_server(model: &Model, first: &str, second: &str) -> bool {
     if a == b {
         return true;
     }
-    let ra = model.name_records.get(&a);
-    let rb = model.name_records.get(&b);
+    let (ra, rb) = (record(a), record(b));
+    let (ra, rb) = (ra.as_ref(), rb.as_ref());
     let names_realm = |r: Option<&NameRecord>| r.is_some_and(|r| !r.realm.is_empty());
     let differ = (ra.is_some() || names_realm(rb))
         && (rb.is_some() || names_realm(ra))
@@ -110,16 +94,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if guid >> 60 != 0 || guid & 0xf07f_ffff_ffff_ffff == 0 {
                 return Ok(MultiValue::new());
             }
-            let mut model = crate::script::model_mut_of(lua);
-            let me = model.unit("player").filter(|u| u.guid == guid).cloned();
-            let Some(r) = model.name_records.get(&guid).cloned() else {
-                let flags = model.unit("player").map_or(0, |u| u.player_flags);
-                if flags & PLAYER_FLAG_ASKS_NAMES != 0 {
-                    model.name_asks.push(guid);
+            // Our player's flag asks with the callback (`0x614032`), else the record is read with
+            // none (`0x61403c`); a miss answers nothing either way (`0x61405f`).
+            let asks = super::read_live(|l| l.active_player().and_then(|me| l.player_flags(me)))
+                .flatten()
+                .is_some_and(|flags| flags & PLAYER_FLAG_ASKS_NAMES != 0);
+            let Some(r) = record(guid) else {
+                if asks {
+                    super::write_live(|l| l.ask_player_info(guid));
                 }
                 return Ok(MultiValue::new());
             };
-            drop(model);
+            let me = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
+                .unit("player")
+                .filter(|u| u.guid == guid)
+                .cloned();
             let text = |s: Option<&str>| -> mlua::Result<Value> {
                 s.map_or(Ok(Value::Nil), |s| lua.create_string(s).map(Value::String))
             };
@@ -171,30 +162,48 @@ mod tests {
         })
     }
 
-    /// `0x613f90`: seven returns from the record; the non-player and missing guids answer none.
+    /// `0x613f90`: seven returns from the record read at the call; the non-player and missing
+    /// guids answer none, and a miss asks only under our player's flag (`0x614028`).
     #[test]
     fn player_info_reads_the_record() {
-        let mut s = UiScript::new().unwrap();
-        s.set_name_record(0x21, bob("Other"));
-        let row: (String, String, String, String, i32, String, String) = s
-            .eval("return GetPlayerInfoByGUID('0x0000000000000021')")
-            .unwrap();
-        assert_eq!(row.0, "Mage");
-        assert_eq!(row.1, "MAGE");
-        assert_eq!(row.2, "Gnome");
-        assert_eq!(row.3, "Gnome");
-        assert_eq!(row.4, 3);
-        assert_eq!(row.5, "Bob");
-        assert_eq!(row.6, "Other");
-        let n: i32 = s
-            .eval("return select('#', GetPlayerInfoByGUID('0x0000000000000022'))")
-            .unwrap();
-        assert_eq!(n, 0, "a miss");
-        let n: i32 = s
-            .eval("return select('#', GetPlayerInfoByGUID('0xF130000000000022'))")
-            .unwrap();
-        assert_eq!(n, 0, "a creature");
-        assert!(s.eval::<()>("GetPlayerInfoByGUID('zz')").is_err());
+        let s = UiScript::new().unwrap();
+        let mut view = crate::script::live::TestView {
+            name_records: [(0x21, bob("Other").unwrap())].into_iter().collect(),
+            ..Default::default()
+        };
+        crate::script::live::lending(&mut view, || {
+            let row: (String, String, String, String, i32, String, String) = s
+                .eval("return GetPlayerInfoByGUID('0x0000000000000021')")
+                .unwrap();
+            assert_eq!(row.0, "Mage");
+            assert_eq!(row.1, "MAGE");
+            assert_eq!(row.2, "Gnome");
+            assert_eq!(row.3, "Gnome");
+            assert_eq!(row.4, 3);
+            assert_eq!(row.5, "Bob");
+            assert_eq!(row.6, "Other");
+            let n: i32 = s
+                .eval("return select('#', GetPlayerInfoByGUID('0x0000000000000022'))")
+                .unwrap();
+            assert_eq!(n, 0, "a miss");
+            let n: i32 = s
+                .eval("return select('#', GetPlayerInfoByGUID('0xF130000000000022'))")
+                .unwrap();
+            assert_eq!(n, 0, "a creature");
+            assert!(s.eval::<()>("GetPlayerInfoByGUID('zz')").is_err());
+        });
+        assert!(view.player_info_asks.is_empty(), "no flag, no ask");
+        let mut flagged = crate::script::live::TestView {
+            player: Some(0x10),
+            units: [(0x10, Default::default())].into_iter().collect(),
+            player_flags: [(0x10, PLAYER_FLAG_ASKS_NAMES)].into_iter().collect(),
+            ..Default::default()
+        };
+        crate::script::live::lending(&mut flagged, || {
+            s.eval::<()>("GetPlayerInfoByGUID('0x0000000000000022')")
+                .unwrap();
+        });
+        assert_eq!(flagged.player_info_asks, [0x22], "asked inside the call");
     }
 
     /// `0x612670`: one name is one server, and with neither record there is nothing to differ.

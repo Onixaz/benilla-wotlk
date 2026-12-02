@@ -486,16 +486,29 @@ fn on_spell_superceded(
     {
         // The rank replace runs first, streamed or not (`0x6e7e46`): a bar macro on the old rank follows.
         l.replace_macro_rank(Some(old_spell_id), new_spell_id);
-        // Before our object exists the pair edits the buffer: the old entry renamed, else the new one appended (`0x6e7ef4`); after, the removal then the registrar with notify set run their companion arms (`0x542eba`, `0x542ec6`), each ending in a book update (`0x5401b8`, `0x542cd4`).
+        // Before our object exists the pair edits the buffer: the old entry renamed (`0x6e7ed1`), else the new one appended (`0x6e7f36`); after, the removal then the registrar with notify set run their companion arms (`0x542eba`, `0x542ec6`), each ending in a book update (`0x5401b8`, `0x542cd4`).
         let me = our_store(&l, &stores).map(|me| race_class_of(&me.0));
         match me {
             Some(me) => {
                 companion_remove(&mut l, old_spell_id);
                 let held = l.actions.spells.remove(&old_spell_id);
                 l.update_book(&LearnedInTab::default(), held);
+                // The registrar's language case (`0x542ec6` -> `0x5420ec`).
+                crate::ui_unit::player::language_learned(
+                    &mut *l.ui,
+                    l.spells.as_deref(),
+                    new_spell_id,
+                );
                 companion_add(&mut l, me, new_spell_id);
             }
             None => {
+                // The rest of the pair before our object (removal, book update, flash) is #1646.
+                // The pair's registrar runs before the stream check (`0x6e7e53`), so its language case signals too (`0x5420ec`).
+                crate::ui_unit::player::language_learned(
+                    &mut *l.ui,
+                    l.spells.as_deref(),
+                    new_spell_id,
+                );
                 let buffer = &mut l.known_buffer.0;
                 match buffer.iter_mut().find(|s| **s == old_spell_id) {
                     Some(s) => *s = new_spell_id,
@@ -1478,6 +1491,8 @@ fn learned_spell(
             }
         }
     }
+    // The registrar's language case right after the book bitmask (`0x54208a`, `0x5420ec`), ahead of its line.
+    crate::ui_unit::player::language_learned(&mut *errors, spells, spell_id);
     let recipe =
         display.is_some_and(|d| d.attributes & benilla_formats::SPELL_ATTR_IS_TRADESKILL != 0);
     if let Some(d) = display {
@@ -2717,7 +2732,9 @@ mod tests {
     impl crate::ui_action::signals::SignalSink for LearnOrder {
         fn signal(&mut self, _: &'static str) {}
 
-        fn fire(&mut self, _: &'static str, _: Vec<benilla_ui::script::ScriptValue>) {}
+        fn fire(&mut self, event: &'static str, _: Vec<benilla_ui::script::ScriptValue>) {
+            self.0.push(event.to_string());
+        }
 
         fn unlock_item(&mut self, _: u64) {}
 
@@ -2776,6 +2793,45 @@ mod tests {
         );
         assert_eq!(bar.buttons[&0].action, 143, "the rank replaced in place");
         assert_eq!(order.0, ["slot 0", "ERR_LEARN_SPELL_S"]);
+    }
+
+    /// The registrar's language case follows the book bitmask (`0x54208a`, `0x5420ec`), so a
+    /// language that announces signals before its line (`0x54284e`); a hidden one signals alone
+    /// (`0x54265c`).
+    #[test]
+    fn a_learned_language_signals_before_its_line() {
+        for (attributes, expect) in [
+            (0, &["LANGUAGE_LIST_CHANGED", "ERR_LEARN_SPELL_S"][..]),
+            (ATTR_DO_NOT_DISPLAY, &["LANGUAGE_LIST_CHANGED"][..]),
+        ] {
+            let mut spells = catalog_with(
+                668,
+                benilla_formats::SpellDisplay {
+                    id: 668,
+                    name: "Language Common".to_string(),
+                    attributes,
+                    ..Default::default()
+                },
+            );
+            spells.catalog = spells
+                .catalog
+                .with_declared_languages([(668, 7)].into_iter().collect());
+            let mut order = LearnOrder::default();
+            learned_spell(
+                668,
+                (
+                    &mut PlayerActions::default(),
+                    &mut crate::ui_action::ActionSlots::default(),
+                ),
+                Some(&spells),
+                &mut order,
+                &mut LearnedInTab::default(),
+                live(),
+                &no_bar(),
+                &Default::default(),
+            );
+            assert_eq!(order.0, expect, "attributes {attributes:#x}");
+        }
     }
 
     /// The registrar (`0x6e7b52` -> `0x542030`) announces a learned recipe (`0x542679`) and skips a

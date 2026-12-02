@@ -8,38 +8,43 @@
 //! are trimmed: `target=X` or `@X` names the unit, anything else is a condition that must hold
 //! (`0x5ef5c0`). A condition (`0x5f0040`) may lead with `no` (negated, the name longer than 2), is
 //! named exactly, case and all, from the table at `0xad14d8`, and takes arguments after `:`, split
-//! on `/` and trimmed. An unknown name posts `ERR_UNKNOWN_MACRO_OPTION_S` and holds.
+//! on `/` and trimmed. An unknown name holds; its group's first parse posts
+//! `ERR_UNKNOWN_MACRO_OPTION_S` for it (`0x5f011a`), as parsed groups are kept by their text
+//! (`0x5f0ed2`, parsed on a miss at `0x5f0f91`) until the macros unload (`0x566530`).
 //!
 //! A boolean condition given an argument holds when its truth equals the argument's number
 //! (`0x5eeb00`): `[combat:0]` is out of combat.
 //!
-//! The state no unit snapshot carries arrives in [`OptionState`] and [`EquippedForMacros`].
+//! Each condition reads its state at the call, where 12340's does: the player tests through
+//! [`PlayerTest`], the equipped items through the live view.
 
 use mlua::{Lua, MultiValue, Value};
 
 use super::Model;
 
-/// The player's state the conditions read that no unit snapshot carries, pushed by the app.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OptionState {
-    /// `swimming`: the player's `MOVEMENTFLAG_SWIMMING` (`[unit+0xa30] & 0x200000`, `0x5efa63`).
-    pub swimming: bool,
-    /// `mounted`: the player's mount display (`[unit+0x9c0]`, `0x5efb23`).
-    pub mounted: bool,
-    /// `flyable` (`0x5eee70`): the area's flying flag, and [`Self::northrend`] takes the training
-    /// as well (`0x7261b0`).
-    pub flyable: bool,
-    /// The player is on the Northrend continent.
-    pub northrend: bool,
-    /// `flying`: the mover's `0x2000000` (`0x5efaa0`).
-    pub flying: bool,
-    /// While the player is seated in a vehicle (passenger state 3), the vehicle's `0x2000000`,
-    /// which `IsFlying` reads instead of the player's (`0x612500`); the macro condition does not.
-    pub seated_vehicle_flying: Option<bool>,
-    /// `indoors`, and `outdoors` its opposite: the object's WMO test (`0x71b7f0`).
-    pub indoors: bool,
-    /// `stealth`: `UNIT_FIELD_BYTES_1` byte 2 bit `0x2` (`0x5efb70`).
-    pub stealthed: bool,
+/// A state test on our player object, each read where 12340's verb or condition reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PlayerTest {
+    /// `[unit+0xa30] & 0x200000` (`0x5efa63`, `0x6124c2`).
+    Swimming,
+    /// A mount copy above 0 and no held dismount, `[unit+0x9c0]` and `[unit+0xa30] & 0x10000000`
+    /// (`0x5efb23`-`0x5efb2c`, `0x6125c2`-`0x6125cb`).
+    Mounted,
+    /// The mover's `0x2000000` (`0x5efac9`).
+    Flying,
+    /// `IsFlying`'s: seated in a vehicle (state 3), the vehicle's word, else ours
+    /// (`0x612522`-`0x61255b`).
+    FlyingOrVehicle,
+    /// The outdoors test (`0x71b7f0`).
+    Outdoors,
+    /// `UNIT_FIELD_BYTES_1` byte 2 bit `0x2` (`0x5efb99`, `0x612638`).
+    Stealthed,
+    /// The flyable-zone test on a player with its Northrend leg (`0x7261b0` with 1): the area's
+    /// flag, and on map 571 our book's Cold Weather Flying; answered with or without our player.
+    FlyableZone,
+    /// The area's flyable flag alone (`0x51a1d0`), which `IsFlyableArea` asks without our player
+    /// object (`0x6122bd`); answered with or without it.
+    FlyableArea,
 }
 
 /// One equipped item as `equipped`/`worn` reads it, names folded to lowercase.
@@ -50,50 +55,31 @@ pub struct EquippedRow {
     pub names: Vec<String>,
 }
 
-/// What `equipped`/`worn` (`0x5efd70`) compares: each slot token's name and localized text,
-/// indexed by inventory type, and the equipped items.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EquippedForMacros {
-    pub type_names: Vec<[String; 2]>,
-    pub items: Vec<EquippedRow>,
-}
-
-impl EquippedForMacros {
-    /// An argument naming a slot (type above 0) matches an item of that slot and nothing else;
-    /// any other matches an item's class or subclass (`0x517740`). No argument never holds.
-    fn matches(&self, args: &[&str]) -> bool {
-        args.iter().any(|arg| {
-            let arg = arg.to_lowercase();
-            match self
-                .type_names
-                .iter()
-                .position(|n| n[0] == arg || n[1] == arg)
-            {
-                Some(slot) if slot > 0 => {
-                    self.items.iter().any(|i| i.inventory_type as usize == slot)
-                }
-                _ => self.items.iter().any(|i| i.names.contains(&arg)),
+/// `equipped`/`worn` (`0x5efd70`): an argument naming a slot token or its text (`0x5efe00`-
+/// `0x5efe45`, type above 0) matches an item of that slot and nothing else; any other matches an
+/// item's class or subclass (`0x517740`). No argument, or no player object, never holds.
+fn equipped_matches(lua: &Lua, items: &[EquippedRow], args: &[&str]) -> bool {
+    let globals = lua.globals();
+    args.iter().any(|arg| {
+        let arg = arg.to_lowercase();
+        let slot = (0..29).find(|&i| {
+            let token = super::equip_loc_token(i);
+            if token.is_empty() {
+                return arg.is_empty();
             }
-        })
-    }
-}
-
-impl super::UiScript {
-    /// Push the player state [`OptionState`] carries.
-    pub fn set_option_state(&mut self, state: OptionState) {
-        set_field!(self, option_state, state);
-    }
-
-    /// Whether the book holds Cold Weather Flying, with no view lent.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn set_knows_cold_weather_flying(&mut self, knows: bool) {
-        set_field!(self, knows_cold_weather_flying, knows);
-    }
-
-    /// Push what `equipped` and `worn` read.
-    pub fn set_equipped_for_macros(&mut self, state: EquippedForMacros) {
-        set_field!(self, equipped_for_macros, state);
-    }
+            // The token's own name, then its text read at the call (`0x5efe2e`).
+            token.to_lowercase() == arg
+                || globals
+                    .get::<Option<String>>(token)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|t| t.to_lowercase() == arg)
+        });
+        match slot {
+            Some(slot) if slot > 0 => items.iter().any(|i| i.inventory_type == slot),
+            _ => items.iter().any(|i| i.names.contains(&arg)),
+        }
+    })
 }
 
 /// Trim the reference's way: spaces only.
@@ -191,8 +177,53 @@ fn button_name(n: i64) -> String {
     }
 }
 
+/// The condition names the table at `0xad14d8` knows; any other parses as row 0 and holds.
+const CONDITION_NAMES: &[&str] = &[
+    "",
+    "combat",
+    "exists",
+    "help",
+    "harm",
+    "dead",
+    "party",
+    "raid",
+    "group",
+    "stance",
+    "form",
+    "pet",
+    "modifier",
+    "mod",
+    "button",
+    "btn",
+    "actionbar",
+    "bar",
+    "bonusbar",
+    "channeling",
+    "cursor",
+    "swimming",
+    "mounted",
+    "spec",
+    "vehicleui",
+    "unithasvehicleui",
+    "flyable",
+    "flying",
+    "indoors",
+    "outdoors",
+    "stealth",
+    "equipped",
+    "worn",
+];
+
+/// A player test at the call; false without our player object, as each condition's lookup fails
+/// to 0 (`0x5ef9a1`, `0x5efa61`, `0x5efac1`, `0x5efb21`, `0x5efb91`).
+fn player_test(test: PlayerTest) -> bool {
+    super::read_live(|l| l.player_test(test))
+        .flatten()
+        .unwrap_or(false)
+}
+
 /// Evaluate one condition against `token`, the group's unit (`target` when it named none).
-fn holds(model: &Model, token: &str, c: &Condition<'_>) -> Option<bool> {
+fn holds(lua: &Lua, model: &Model, token: &str, c: &Condition<'_>) -> Option<bool> {
     let unit = model.unit(token);
     let guid = model.token_guid(token);
     let args = &c.args[..];
@@ -298,8 +329,8 @@ fn holds(model: &Model, token: &str, c: &Condition<'_>) -> Option<bool> {
             }
         }
         "cursor" => boolean(model.cursor.is_some(), args),
-        "swimming" => boolean(model.option_state.swimming, args),
-        "mounted" => boolean(model.option_state.mounted, args),
+        "swimming" => boolean(player_test(PlayerTest::Swimming), args),
+        "mounted" => boolean(player_test(PlayerTest::Mounted), args),
         // The active talent group, 1-based; no argument never holds (`0x5ef2e0`).
         "spec" => any_number(
             i64::from(
@@ -314,36 +345,70 @@ fn holds(model: &Model, token: &str, c: &Condition<'_>) -> Option<bool> {
         // (`0x5ef470`).
         "vehicleui" => super::vehicle::has_vehicle_ui(model, "player"),
         "unithasvehicleui" => super::vehicle::has_vehicle_ui(model, token),
-        "flyable" => boolean(flyable(model), args),
-        "flying" => boolean(model.option_state.flying, args),
-        "indoors" => boolean(model.option_state.indoors, args),
-        "outdoors" => boolean(!model.option_state.indoors, args),
-        "stealth" => boolean(model.option_state.stealthed, args),
-        "equipped" | "worn" => model.equipped_for_macros.matches(args),
+        // The group's unit looked up as a unit (`0x5eee8a`): a held player takes the zone test with
+        // its Northrend leg, any other the area's flag (`0x7261c6`); none, the area (`0x5eeea1`).
+        "flyable" => {
+            let player =
+                guid.is_some_and(|g| super::read_live(|l| l.player_flags(g)).flatten().is_some());
+            let test = if player {
+                PlayerTest::FlyableZone
+            } else {
+                PlayerTest::FlyableArea
+            };
+            boolean(player_test(test), args)
+        }
+        "flying" => boolean(player_test(PlayerTest::Flying), args),
+        // Both false without our player object (`0x5ef9b5`, `0x5efa15`).
+        "indoors" => boolean(outdoors() == Some(false), args),
+        "outdoors" => boolean(outdoors() == Some(true), args),
+        "stealth" => boolean(player_test(PlayerTest::Stealthed), args),
+        "equipped" | "worn" => super::read_live(|l| l.equipped_for_macros())
+            .flatten()
+            .is_some_and(|items| equipped_matches(lua, &items, args)),
         _ => return None,
     })
 }
 
-/// One group (`0x5ef5c0`): every condition holds, each negated by `no`, against the group's unit.
-/// `Some(target)` when it passes. An unknown condition name holds, and goes onto `unknown` for its
-/// line (`0x5f011a`).
-fn group_passes<'a>(
-    model: &mut Model,
-    content: &'a str,
-    unknown: &mut Vec<String>,
-) -> Option<Option<&'a str>> {
+/// The outdoors test on our player object (`0x71b7f0`); `None` without it.
+fn outdoors() -> Option<bool> {
+    super::read_live(|l| l.player_test(PlayerTest::Outdoors)).flatten()
+}
+
+/// `IsFlyableArea` (`0x612260`): with our player object the zone test with its Northrend leg
+/// (`0x612286`), else the area's flag (`0x6122bd`).
+fn flyable_area() -> bool {
+    let held = super::read_live(|l| l.active_player_held()).unwrap_or(false);
+    player_test(if held {
+        PlayerTest::FlyableZone
+    } else {
+        PlayerTest::FlyableArea
+    })
+}
+
+/// One group: the first parse of its text posts each unknown condition's line in its order
+/// (`0x5f0f91` -> `0x5f011a`), then every condition holds, each negated by `no`, against the
+/// group's unit (`0x5ef5c0`). `Some(target)` when it passes; an unknown name holds.
+fn group_passes<'a>(lua: &Lua, content: &'a str) -> Option<Option<&'a str>> {
     let (target, conditions) = parse_group(content);
+    let first = crate::script::model_mut_of(lua)
+        .macro_condition_groups
+        .insert(content.to_string());
+    if first {
+        for c in conditions
+            .iter()
+            .filter(|c| !CONDITION_NAMES.contains(&c.name))
+        {
+            super::ui_errors::show_now_s(lua, "ERR_UNKNOWN_MACRO_OPTION_S", c.name.to_string());
+        }
+    }
     // An empty or absent target is the selection (`0x60b029`).
     let token = target.filter(|t| !t.is_empty()).unwrap_or("target");
     let token: String = token.chars().take(31).collect();
+    let model = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data");
     for c in &conditions {
-        let truth = match holds(model, &token, c) {
-            Some(t) => t,
-            None => {
-                unknown.push(c.name.to_string());
-                true
-            }
-        };
+        let truth = holds(lua, &model, &token, c).unwrap_or(true);
         if truth == c.negated {
             return None;
         }
@@ -352,12 +417,8 @@ fn group_passes<'a>(
 }
 
 /// Parse `options` as `0x5f0df0` does: the chosen option's text and its group's target, or
-/// `None` when no option passes. Each unknown condition name met goes onto `unknown`, in order.
-pub(crate) fn parse(
-    model: &mut Model,
-    options: &str,
-    unknown: &mut Vec<String>,
-) -> Option<(String, Option<String>)> {
+/// `None` when no option passes.
+pub(crate) fn parse(lua: &Lua, options: &str) -> Option<(String, Option<String>)> {
     let bytes = options.as_bytes();
     let mut i = 0;
     loop {
@@ -374,7 +435,7 @@ pub(crate) fn parse(
                     .position(|&b| b == b']')
                     .map_or(bytes.len(), |p| open + p);
                 if passed.is_none() {
-                    passed = group_passes(model, trim(&options[open..close]), unknown);
+                    passed = group_passes(lua, trim(&options[open..close]));
                 }
                 i = (close + 1).min(bytes.len());
                 text_start = i;
@@ -397,78 +458,32 @@ pub(crate) fn parse(
     }
 }
 
-/// The area's flying flag, and in Northrend the training too (`0x7261b0` with its flag set), the
-/// book read at the call.
-fn flyable(model: &Model) -> bool {
-    model.option_state.flyable
-        && (!model.option_state.northrend || knows_cold_weather_flying(model))
-}
-
-/// Whether the book holds Cold Weather Flying: the app's at the call, or the stand-in.
-fn knows_cold_weather_flying(model: &Model) -> bool {
-    match super::live::read_live(|l| l.knows_cold_weather_flying()).flatten() {
-        Some(knows) => knows,
-        None => stand_in_cold_weather(model),
-    }
-}
-
-#[cfg(any(test, feature = "fixtures"))]
-fn stand_in_cold_weather(model: &Model) -> bool {
-    model.knows_cold_weather_flying
-}
-
-#[cfg(not(any(test, feature = "fixtures")))]
-fn stand_in_cold_weather(_: &Model) -> bool {
-    false
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    // `IsMounted()` (`0x6125a0`): the active player's mount, 1 or nil.
-    lua.globals().set(
-        "IsMounted",
-        lua.create_function(|lua, ()| {
-            let mounted = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data")
-                .option_state
-                .mounted;
-            Ok(super::binding_abi::flag(mounted))
-        })?,
-    )?;
-    // The player-state predicates, 1 or nil, each reading the state its macro condition reads:
-    // `IsSwimming` (`0x6124a0`, the mover's `0x200000`), `IsFlying` (`0x612500`, `0x2000000`),
-    // `IsStealthed` (`0x612610`, `UNIT_FIELD_BYTES_1` byte 2 bit `0x2`), `IsIndoors` and
-    // `IsOutdoors` (`0x612300`, `0x612360`, the WMO test), and `IsFlyableArea` (`0x612260`), the
-    // area's flag with Northrend's training, as `flyable` passes it (`0x7261b0` with 1). Seated in
-    // a vehicle, `IsFlying` asks the vehicle's word, where the `flying` condition asks ours.
-    type Pick = fn(&Model) -> bool;
-    let predicates: [(&str, Pick); 6] = [
-        ("IsSwimming", |m| m.option_state.swimming),
-        ("IsFlying", |m| {
-            m.option_state
-                .seated_vehicle_flying
-                .unwrap_or(m.option_state.flying)
-        }),
-        ("IsStealthed", |m| m.option_state.stealthed),
-        ("IsIndoors", |m| m.option_state.indoors),
-        ("IsOutdoors", |m| !m.option_state.indoors),
-        ("IsFlyableArea", flyable),
+    // The player-state predicates, 1 or nil, each a test on our player object at the call, nil
+    // without it: `IsMounted` (`0x6125a0`), `IsSwimming` (`0x6124a0`), `IsFlying` (`0x612500`,
+    // the seated vehicle's word where the `flying` condition asks ours), `IsStealthed`
+    // (`0x612610`), `IsIndoors` and `IsOutdoors` (`0x612300`, `0x612360`), and `IsFlyableArea`
+    // (`0x612260`, which falls back to the area's flag without our player).
+    type Pick = fn() -> bool;
+    let predicates: [(&str, Pick); 7] = [
+        ("IsMounted", || player_test(PlayerTest::Mounted)),
+        ("IsSwimming", || player_test(PlayerTest::Swimming)),
+        ("IsFlying", || player_test(PlayerTest::FlyingOrVehicle)),
+        ("IsStealthed", || player_test(PlayerTest::Stealthed)),
+        ("IsIndoors", || outdoors() == Some(false)),
+        ("IsOutdoors", || outdoors() == Some(true)),
+        ("IsFlyableArea", flyable_area),
     ];
     for (name, pick) in predicates {
         lua.globals().set(
             name,
-            lua.create_function(move |lua, _: mlua::MultiValue| {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data");
-                Ok(super::binding_abi::flag(pick(&model)))
+            lua.create_function(move |_, _: mlua::MultiValue| {
+                Ok(super::binding_abi::flag(pick()))
             })?,
         )?;
     }
     // SecureCmdOptionParse("options"): the option text and its target (nil when none), or nothing
-    // when no option passes (`0x564b3f`). A non-string raises (`0x564b00`). An unknown condition
-    // shows `ERR_UNKNOWN_MACRO_OPTION_S` inside the call (`0x5f011a`), once the parse lets go of
-    // the model.
+    // when no option passes (`0x564b3f`). A non-string raises (`0x564b00`).
     lua.globals().set(
         "SecureCmdOptionParse",
         lua.create_function(|lua, options: Value| {
@@ -477,14 +492,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 options,
                 r#"Usage: SecureCmdOptionParse("options")"#,
             )?;
-            let mut unknown = Vec::new();
-            let parsed = {
-                let mut model = crate::script::model_mut_of(lua);
-                parse(&mut model, &options, &mut unknown)
-            };
-            for name in unknown {
-                super::ui_errors::show_now_s(lua, "ERR_UNKNOWN_MACRO_OPTION_S", name);
-            }
+            let parsed = parse(lua, &options);
             let Some((text, target)) = parsed else {
                 return Ok(MultiValue::new());
             };
@@ -502,7 +510,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod state_condition_tests {
-    use super::{EquippedForMacros, EquippedRow, OptionState};
+    use super::{EquippedRow, PlayerTest};
+    use crate::script::live::{lending, TestView};
     use crate::script::UiScript;
 
     fn verdict(s: &UiScript, options: &str) -> Option<String> {
@@ -510,112 +519,126 @@ mod state_condition_tests {
             .unwrap()
     }
 
-    #[test]
-    fn the_player_state_conditions_read_the_pushed_state() {
-        let mut s = UiScript::new().unwrap();
-        for (cond, on) in [
-            (
-                "flyable",
-                OptionState {
-                    flyable: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                "flying",
-                OptionState {
-                    flying: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                "indoors",
-                OptionState {
-                    indoors: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                "stealth",
-                OptionState {
-                    stealthed: true,
-                    ..Default::default()
-                },
-            ),
-        ] {
-            s.set_option_state(OptionState::default());
-            assert_eq!(
-                verdict(&s, &format!("[{cond}] a; b")).as_deref(),
-                Some("b"),
-                "{cond} off"
-            );
-            assert_eq!(
-                verdict(&s, &format!("[{cond}:0] a; b")).as_deref(),
-                Some("a"),
-                "{cond}:0 off"
-            );
-            s.set_option_state(on);
-            assert_eq!(
-                verdict(&s, &format!("[{cond}] a; b")).as_deref(),
-                Some("a"),
-                "{cond} on"
-            );
-            assert_eq!(
-                verdict(&s, &format!("[no{cond}] a; b")).as_deref(),
-                Some("b"),
-                "no{cond} on"
-            );
-        }
-        s.set_option_state(OptionState::default());
-        assert_eq!(verdict(&s, "[outdoors] a; b").as_deref(), Some("a"));
-        s.set_option_state(OptionState {
-            indoors: true,
+    /// A view whose player object holds `on` true and every other test false.
+    fn player(on: &[PlayerTest]) -> TestView {
+        TestView {
+            player_tests: Some(on.iter().map(|&t| (t, true)).collect()),
             ..Default::default()
+        }
+    }
+
+    /// Each state condition reads its player test at the call (`0x5efa40`, `0x5efaa0`,
+    /// `0x5efb00`, `0x5efb70`), a numeric argument comparing the truth (`0x5eeb00`).
+    #[test]
+    fn the_player_state_conditions_read_the_live_tests() {
+        let s = UiScript::new().unwrap();
+        for (cond, test) in [
+            ("flying", PlayerTest::Flying),
+            ("swimming", PlayerTest::Swimming),
+            ("mounted", PlayerTest::Mounted),
+            ("stealth", PlayerTest::Stealthed),
+        ] {
+            lending(&mut player(&[]), || {
+                assert_eq!(verdict(&s, &format!("[{cond}] a; b")).as_deref(), Some("b"));
+                assert_eq!(
+                    verdict(&s, &format!("[{cond}:0] a; b")).as_deref(),
+                    Some("a")
+                );
+            });
+            lending(&mut player(&[test]), || {
+                assert_eq!(verdict(&s, &format!("[{cond}] a; b")).as_deref(), Some("a"));
+                assert_eq!(
+                    verdict(&s, &format!("[no{cond}] a; b")).as_deref(),
+                    Some("b")
+                );
+            });
+        }
+    }
+
+    /// `indoors` and `outdoors` are each other's opposite with our player object, and both false
+    /// without it (`0x5ef9b5`, `0x5efa15`).
+    #[test]
+    fn indoors_and_outdoors_are_both_false_without_our_player() {
+        let s = UiScript::new().unwrap();
+        lending(&mut player(&[PlayerTest::Outdoors]), || {
+            assert_eq!(verdict(&s, "[outdoors] a; b").as_deref(), Some("a"));
+            assert_eq!(verdict(&s, "[indoors] a; b").as_deref(), Some("b"));
         });
-        assert_eq!(verdict(&s, "[outdoors] a; b").as_deref(), Some("b"));
+        lending(&mut player(&[]), || {
+            assert_eq!(verdict(&s, "[outdoors] a; b").as_deref(), Some("b"));
+            assert_eq!(verdict(&s, "[indoors] a; b").as_deref(), Some("a"));
+        });
+        lending(&mut TestView::default(), || {
+            assert_eq!(verdict(&s, "[outdoors] a; b").as_deref(), Some("b"));
+            assert_eq!(verdict(&s, "[indoors] a; b").as_deref(), Some("b"));
+        });
+    }
+
+    /// `flyable` looks the group's unit up (`0x5eee8a`): a held player takes the zone test with its
+    /// Northrend leg, anyone else, or nobody, the area's flag alone (`0x5eeea1`).
+    #[test]
+    fn flyable_takes_the_zone_test_only_for_a_held_player() {
+        let s = UiScript::new().unwrap();
+        let mut view = TestView {
+            player_tests: Some([(PlayerTest::FlyableArea, true)].into_iter().collect()),
+            ..Default::default()
+        };
+        lending(&mut view, || {
+            assert_eq!(
+                verdict(&s, "[flyable] a; b").as_deref(),
+                Some("a"),
+                "no unit"
+            );
+        });
     }
 
     #[test]
     fn equipped_matches_a_slot_token_or_a_class_or_subclass_name() {
-        let mut s = UiScript::new().unwrap();
-        let mut type_names = vec![[String::new(), String::new()]; 29];
-        type_names[14] = ["invtype_shield".into(), "off hand".into()];
-        s.set_equipped_for_macros(EquippedForMacros {
-            type_names,
-            items: vec![EquippedRow {
+        let s = UiScript::new().unwrap();
+        s.eval::<()>("INVTYPE_SHIELD = 'Off Hand'").unwrap();
+        let mut view = TestView {
+            equipped: Some(vec![EquippedRow {
                 inventory_type: 14,
                 names: vec!["armor".into(), "shields".into()],
-            }],
+            }]),
+            ..Default::default()
+        };
+        lending(&mut view, || {
+            for hit in [
+                "[equipped:Shields] a; b",
+                "[worn:Armor] a; b",
+                "[equipped:INVTYPE_SHIELD] a; b",
+                "[equipped:Off Hand] a; b",
+                "[equipped:Plate/Shields] a; b",
+            ] {
+                assert_eq!(verdict(&s, hit).as_deref(), Some("a"), "{hit}");
+            }
+            assert_eq!(verdict(&s, "[equipped:Plate] a; b").as_deref(), Some("b"));
+            assert_eq!(
+                verdict(&s, "[equipped] a; b").as_deref(),
+                Some("b"),
+                "no argument never holds"
+            );
         });
-        for hit in [
-            "[equipped:Shields] a; b",
-            "[worn:Armor] a; b",
-            "[equipped:INVTYPE_SHIELD] a; b",
-            "[equipped:Off Hand] a; b",
-            "[equipped:Plate/Shields] a; b",
-        ] {
-            assert_eq!(verdict(&s, hit).as_deref(), Some("a"), "{hit}");
-        }
-        assert_eq!(verdict(&s, "[equipped:Plate] a; b").as_deref(), Some("b"));
-        assert_eq!(
-            verdict(&s, "[equipped] a; b").as_deref(),
-            Some("b"),
-            "no argument never holds"
-        );
+        lending(&mut TestView::default(), || {
+            assert_eq!(
+                verdict(&s, "[equipped:Shields] a; b").as_deref(),
+                Some("b"),
+                "no player object never holds (`0x5efd99`)"
+            );
+        });
     }
 
     #[test]
     fn is_mounted_answers_one_or_nil() {
-        let mut s = UiScript::new().unwrap();
+        let s = UiScript::new().unwrap();
         assert!(s
             .eval::<Option<i64>>("return IsMounted()")
             .unwrap()
             .is_none());
-        s.set_option_state(OptionState {
-            mounted: true,
-            ..Default::default()
+        lending(&mut player(&[PlayerTest::Mounted]), || {
+            assert_eq!(s.eval::<i64>("return IsMounted()").unwrap(), 1);
         });
-        assert_eq!(s.eval::<i64>("return IsMounted()").unwrap(), 1);
     }
 }
 
@@ -705,24 +728,39 @@ mod tests {
         assert_eq!(parse(&s, "[stance] A; B"), "A|nil");
     }
 
+    /// An unknown name holds; its group's first parse shows its line inside the call
+    /// (`0x5f0f91` -> `0x5f011a`), and a group parsed before shows nothing (`0x5f0ed2`).
     #[test]
-    fn an_unknown_condition_holds_and_is_reported() {
-        let mut s = script();
+    fn an_unknown_condition_holds_and_its_groups_first_parse_shows_it() {
+        let s = script();
+        let shown = |s: &UiScript| {
+            std::mem::take(&mut crate::script::model_mut_of(s.lua()).shown_lines)
+                .into_iter()
+                .map(|(key, arg)| format!("{key}:{}", arg.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(parse(&s, "[bogus] A; B"), "A|nil");
+        assert_eq!(shown(&s), ["ERR_UNKNOWN_MACRO_OPTION_S:bogus"]);
+        assert_eq!(parse(&s, "[bogus] A; B"), "A|nil");
+        assert!(shown(&s).is_empty(), "the same group text is parsed once");
         assert_eq!(parse(&s, "[nobogus] A; B"), "B|nil");
+        assert_eq!(shown(&s), ["ERR_UNKNOWN_MACRO_OPTION_S:bogus"]);
         assert_eq!(
-            parse(&s, "[Combat] A; B"),
+            parse(&s, "[Combat, zz] A; B"),
             "A|nil",
             "names match case-sensitively"
         );
         assert_eq!(
-            s.take_shown_s(),
+            shown(&s),
             [
-                ("ERR_UNKNOWN_MACRO_OPTION_S", "bogus".to_string()),
-                ("ERR_UNKNOWN_MACRO_OPTION_S", "bogus".into()),
-                ("ERR_UNKNOWN_MACRO_OPTION_S", "Combat".into()),
-            ],
-            "each shown inside its call"
+                "ERR_UNKNOWN_MACRO_OPTION_S:Combat",
+                "ERR_UNKNOWN_MACRO_OPTION_S:zz"
+            ]
+        );
+        assert_eq!(parse(&s, "[][bogus2] A; B"), "A|nil");
+        assert!(
+            shown(&s).is_empty(),
+            "a group after the passing one is not parsed"
         );
     }
 
@@ -732,9 +770,7 @@ mod tests {
     fn an_unknown_condition_adds_its_chat_line_inside_the_call() {
         let mut s = script();
         s.run(
-            "ERR_UNKNOWN_MACRO_OPTION_S = 'Unknown macro option: %s' \
-             Seen = nil local f = CreateFrame('Frame') f:RegisterEvent('CHAT_MSG_SYSTEM') \
-             f:SetScript('OnEvent', function(_, _, msg) Seen = msg end)",
+            "ERR_UNKNOWN_MACRO_OPTION_S = 'Unknown macro option: %s'              Seen = nil local f = CreateFrame('Frame') f:RegisterEvent('CHAT_MSG_SYSTEM')              f:SetScript('OnEvent', function(_, _, msg) Seen = msg end)",
         )
         .unwrap();
         let mut view = crate::script::live::TestView::default();
