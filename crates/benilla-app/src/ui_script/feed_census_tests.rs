@@ -49,7 +49,7 @@ const KEPT: &[(&str, &str)] = &[
     ),
     (
         "benilla_app::screenshot::report_captures",
-        "12340 fires SCREENSHOT_SUCCEEDED and SCREENSHOT_FAILED from the capture's callback, which the paint runs once the frame is captured (0x4a8ab0 -> 0x512e20), not from a packet or a verb; benilla's capture and write finish off the frame, and this exclusive system raises each outcome with the World lent at the first frame that holds it",
+        "12340 fires SCREENSHOT_SUCCEEDED and SCREENSHOT_FAILED from the capture's callback, which the paint runs once the frame is captured (0x4a8ab0 -> 0x512e20), not from a packet or a verb; benilla's capture and write finish off the frame, and this exclusive system raises each outcome with the World lent at the first frame that holds it; so 12340 fires inside the capturing frame's paint, after that frame's Lua (0x4a8aaa -> 0x4a8ab0), where benilla fires at the UiFeed of a later frame, once the worker's write is done",
     ),
     (
         "benilla_app::ui_char::sync_char_booth",

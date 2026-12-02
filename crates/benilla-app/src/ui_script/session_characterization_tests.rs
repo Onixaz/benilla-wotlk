@@ -272,9 +272,8 @@ fn the_session_verbs_read_and_set_at_the_call() {
         "the ring as it stands"
     );
     call(&mut rig, "Screenshot() return ''");
-    assert_eq!(
+    assert!(
         crate::screenshot::asked(rig.app.world()),
-        1,
         "stored in the call"
     );
     call(&mut rig, "ReloadUI() return ''");
