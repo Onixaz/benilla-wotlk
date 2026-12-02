@@ -36,11 +36,11 @@ impl TraceLog {
             model.wmo_id, eye[0], eye[1], eye[2]
         );
         // The terrain leg the WMO hit races: a surface above the eye is off the down segment; one
-        // below it beats any deeper WMO face, and the eye is over open ground.
+        // below it beats any deeper WMO face, and loses to any WMO face between it and the eye.
         text.push_str(&match terrain_z {
             None => "  terrain under: none (off-tile, mid-decode, or an MCNK hole)\n".to_string(),
             Some(z) if z > eye[2] => format!("  terrain under: none (surface z={z:.2} is ABOVE the eye — not on the down segment)\n"),
-            Some(z) => format!("  terrain under: z={z:.2} (beats any WMO face below it ⇒ outside)\n"),
+            Some(z) => format!("  terrain under: z={z:.2} (beats any WMO face below it; a face above it keeps the room)\n"),
         });
         for (gi, g) in model.group_nav.iter().enumerate() {
             text.push_str(&format!(
