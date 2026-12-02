@@ -1,5 +1,5 @@
 //! The melee impact frame. At receive a resolved attacker caches the swing record
-//! (`attacker+0xd70`, one slot, overwritten) and plays its clip; the victim's feedback fires once,
+//! (`attacker+0xb98`, one slot, overwritten) and plays its clip; the victim's feedback fires once,
 //! when the clip crosses a `$AH0`-`$AH3` or `$CAH` key, its `UNIT_COMBAT` at that key (`0x755e40`). `$HIT` is no impact key: it re-fires only
 //! the flinch and rides hit-reaction clips. `$CPP` plays the victim's defense clip and clears
 //! `HitInfo & 0x2` in the record, so no flinch or blood, unless an impact key consumed the record
@@ -48,14 +48,14 @@ pub(crate) struct DefenseAnim {
 #[derive(Message, Clone, Copy)]
 pub(crate) struct SwingSlowdown(pub(crate) Entity);
 
-/// A swing awaiting its clip's keys (`attacker+0xd70`); `defended` latches the one `$CPP`, so a
+/// A swing awaiting its clip's keys (`attacker+0xb98`); `defended` latches the one `$CPP`, so a
 /// variation wrap cannot defend it twice.
 pub(crate) struct PendingSwing {
     pub(crate) swing: SwingMessage,
     defended: bool,
 }
 
-/// Pending swing records, one per attacker (`attacker+0xd70`).
+/// Pending swing records, one per attacker (`attacker+0xb98`).
 #[derive(Resource, Default)]
 pub(crate) struct PendingImpacts(pub(crate) bevy::ecs::entity::EntityHashMap<PendingSwing>);
 

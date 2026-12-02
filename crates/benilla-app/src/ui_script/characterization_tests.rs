@@ -14853,7 +14853,7 @@ fn impact_key(rig: &mut Rig, attacker: u64) -> Vec<Seen> {
     rig.take()
 }
 
-/// A held attacker's round waits for its clip's key (`0x756800` caches it at `attacker+0xd70`):
+/// A held attacker's round waits for its clip's key (`0x756800` caches it at `attacker+0xb98`):
 /// its centre text fires inside the handler with the log (`0x7569c2` -> `0x7512b0`), and its
 /// `UNIT_COMBAT` at the key (`0x756240` -> `0x755e40` -> `0x755a60` -> `0x5133b0`), after the
 /// packets around it. A second round before the key flushes the first in the handler
