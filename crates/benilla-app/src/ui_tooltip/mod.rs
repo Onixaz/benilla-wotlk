@@ -115,7 +115,13 @@ type PlateCalls = Vec<Box<dyn FnOnce(&mut benilla_ui::script::UiScript) + Send +
 /// `"mouseover"` the resolver reads off the pick at the call. Exclusive: the plate's Lua runs with
 /// the `World` lent and no borrow held.
 fn drive_mouseover_tooltip(world: &mut World) {
-    let Ok(calls) = world.run_system_cached(plan_mouseover_tooltip) else {
+    let Some(script) = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .map(benilla_ui::script::UiScript::share)
+    else {
+        return;
+    };
+    let Ok(calls) = world.run_system_cached_with(plan_mouseover_tooltip, script) else {
         return;
     };
     if calls.is_empty() {
@@ -128,9 +134,9 @@ fn drive_mouseover_tooltip(world: &mut World) {
     });
 }
 
-/// What [`drive_mouseover_tooltip`] calls this update, read with no Lua run.
+/// What [`drive_mouseover_tooltip`] calls this update, read off its VM with no Lua run.
 fn plan_mouseover_tooltip(
-    script: Option<NonSend<benilla_ui::script::UiScript>>,
+    In(script): In<benilla_ui::script::UiScript>,
     hovered: Res<Hovered>,
     hovered_go: Res<HoveredObject>,
     stores: Query<&ObjectStore>,
@@ -153,9 +159,7 @@ fn plan_mouseover_tooltip(
     areas: Option<Res<crate::area::AreaTableRes>>,
 ) -> PlateCalls {
     let mut calls: PlateCalls = Vec::new();
-    let Some(script) = script.as_deref() else {
-        return calls;
-    };
+    let script = &script;
     let (last, last_lines, trace) = (&mut memo.last, &mut memo.last_lines, &mut *memo.trace);
     let last = last.get(script);
     let last_lines = last_lines.get(script);

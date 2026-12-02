@@ -191,11 +191,6 @@ fn takes_vm(params: &str) -> bool {
 /// Holders that call no Lua, argued: (file, item, why).
 const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     (
-        "ui_tooltip/mod.rs",
-        "plan_mouseover_tooltip",
-        "reads the VM's strings, CVars and plate state to plan the hover's plate calls, which its exclusive caller runs with the `World` lent",
-    ),
-    (
         "ui_chat/input/mod.rs",
         "chat_arm",
         "reads global strings and writes the model's session asks; its lines are added by the caller with the `World`",
