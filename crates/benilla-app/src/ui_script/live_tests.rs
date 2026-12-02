@@ -332,11 +332,6 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the designer's shown flag and the pane's facing off the model",
     ),
     (
-        "ui_layout.rs",
-        "load_layout",
-        "writes the placed frames' anchors and sizes into the model",
-    ),
-    (
         "ui_quest_share.rs",
         "drain_quest_share",
         "takes the confirms `ConfirmAcceptQuest` queued, a field drain",

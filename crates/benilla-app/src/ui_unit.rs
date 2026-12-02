@@ -163,7 +163,6 @@ impl Plugin for UiUnitPlugin {
         // After the unit snapshots, which its handlers read.
         .add_systems(Update, feed_combo_points.in_set(UnitFeed).after(feed_units))
         .add_systems(Update, feed_name_records.in_set(UnitFeed))
-        .add_systems(Update, taxi_benchmark.in_set(UnitFeed))
         .add_systems(
             Update,
             crate::ui_script::raises::then_fire(drain_pvp_toggles).in_set(UiDrain),
@@ -187,10 +186,12 @@ impl Plugin for UiUnitPlugin {
         .add_systems(Update, feed_default_language.in_set(UnitFeed))
         .add_systems(Update, feed_known_languages.in_set(UnitFeed))
         .add_systems(Update, feed_option_state.in_set(UnitFeed))
-        // `load_exhaustion_rows` pushes into the VM, so it runs per VM; the rest are one-shots.
+        // Ahead of the first VM, which [`seed_exhaustion_for_vm`] hands the rows at its birth.
         .add_systems(
-            Update,
-            load_exhaustion_rows.in_set(crate::ui_script::UiFeed),
+            Startup,
+            load_exhaustion_rows
+                .after(benilla_assets::AssetSet::Open)
+                .before(crate::ui_script::setup_script),
         )
         .add_systems(PostStartup, (load_default_languages, load_languages));
     }
@@ -392,19 +393,15 @@ impl RestStates {
     }
 }
 
-/// Seed each VM's `Exhaustion.dbc` table; a failed load keeps the shipped-table fallback.
+/// `Exhaustion.dbc`, read once for the process as the client's tables are; a failed load leaves
+/// [`RestStates`] empty and every VM on its shipped-table fallback.
 fn load_exhaustion_rows(
-    mut script: crate::ui_script::InTurn,
     assets: Option<Res<benilla_assets::WorldAssets>>,
-    mut seeded: Local<crate::ui_script::VmMemo<bool>>,
     mut rest_states: ResMut<RestStates>,
 ) {
-    let (Some(mut script), Some(assets)) = (script.turn(), assets) else {
+    let Some(assets) = assets else {
         return;
     };
-    if !seeded.claim(&script) {
-        return;
-    }
     let loaded = {
         use benilla_assets::LockRecover;
         let mut chain = assets.chain.lock_recover();
@@ -414,17 +411,27 @@ fn load_exhaustion_rows(
         Ok(rows) => {
             info!("ui_unit: {} Exhaustion.dbc rest states", rows.len());
             rest_states.0 = rows
-                .iter()
-                .map(|r| (r.id as u8, r.name.clone(), r.factor))
+                .into_iter()
+                .map(|r| (r.id as u8, r.name, r.factor))
                 .collect();
-            script.set_exhaustion_rows(
-                rows.into_iter()
-                    .map(|r| (r.id as u8, r.name, f64::from(r.factor)))
-                    .collect(),
-            );
         }
         Err(e) => error!("ui_unit: Exhaustion.dbc failed — shipped-table fallback holds: {e:#}"),
     }
+}
+
+/// Hand a new VM the `Exhaustion.dbc` rows `GetRestState` and `GetXPExhaustion` read (`0x51b8b0`,
+/// `0x51b960`), static for the process.
+pub(crate) fn seed_exhaustion_for_vm(world: &World, script: &mut UiScript) {
+    let Some(rest_states) = world.get_resource::<RestStates>() else {
+        return;
+    };
+    script.set_exhaustion_rows(
+        rest_states
+            .0
+            .iter()
+            .map(|(id, name, factor)| (*id, name.clone(), f64::from(*factor)))
+            .collect(),
+    );
 }
 
 /// The unit-combat signal (`0x5132c0`): with no amount the descriptor is `ABSORB` (`0x20`), `BLOCK`
@@ -507,37 +514,6 @@ pub(crate) fn melee_unit_combat(
         swing.school,
         swing.hit_info,
     );
-}
-
-/// `SetTaxiBenchmarkMode`'s send, and the two events off `PLAYER_FLAGS` 0x20000's edge.
-fn taxi_benchmark(
-    mut script: crate::ui_script::InTurn,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    commands: Res<crate::net::NetCommands>,
-    mut was_on: Local<crate::ui_script::VmMemo<Option<bool>>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let was_on = was_on.get(&script);
-    for on in script.take_taxi_benchmark_requests() {
-        let _ = commands
-            .0
-            .send(crate::net::ClientCommand::SetTaxiBenchmarkMode { on });
-    }
-    let on = self_q
-        .iter()
-        .next()
-        .is_some_and(|s| s.0.player_flags() & 0x20000 != 0);
-    if was_on.is_some_and(|was| was != on) {
-        let event = if on {
-            "ENABLE_TAXI_BENCHMARK"
-        } else {
-            "DISABLE_TAXI_BENCHMARK"
-        };
-        script.fire_event(event, vec![]);
-    }
-    *was_on = Some(on);
 }
 
 /// Mirror the name cache's changed players into the VM, every answered one into a new VM, and

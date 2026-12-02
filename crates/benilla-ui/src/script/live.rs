@@ -226,6 +226,17 @@ pub trait LiveState {
     /// Send `CMSG_INSTANCE_LOCK_RESPONSE`, as `RespondInstanceLock` does inside its call (`0x613ed0`).
     fn instance_lock_response_send(&mut self, _accept: bool) {}
 
+    /// Send `CMSG_SET_TAXI_BENCHMARK_MODE`, as `SetTaxiBenchmarkMode` does inside its call
+    /// (`0x517b50`).
+    fn taxi_benchmark_send(&mut self, _on: bool) {}
+
+    /// The primary monitor's modes and the size in use at the call, which the video verbs read
+    /// (`0x54f430`, `0x54f4a0`, `0x54f690`); `None` with no window, the published ones then
+    /// standing in.
+    fn screen_modes(&self) -> Option<(Vec<super::ScreenMode>, Option<super::ScreenResolution>)> {
+        None
+    }
+
     /// Mirror-timer record `index` (`0xbd0b80`) at the call, its elapsed time read now; `None` for an empty record.
     fn mirror_timer(&self, _index: usize) -> Option<super::MirrorTimer> {
         None
@@ -2470,6 +2481,8 @@ pub(crate) struct TestView {
     pub notices: NoticesTestView,
     /// The instance and mirror-timer answers, and the instance verbs' sends.
     pub instance: InstanceTestView,
+    /// `SetTaxiBenchmarkMode`'s sends, in order.
+    pub taxi_benchmark_sends: Vec<bool>,
     /// The combat log the verbs read and write.
     pub combat_log: super::CombatLogStore,
     /// The active player's guid.
@@ -2944,6 +2957,10 @@ impl LiveState for TestView {
 
     fn instance_lock_response_send(&mut self, accept: bool) {
         self.instance.lock_responses.push(accept);
+    }
+
+    fn taxi_benchmark_send(&mut self, on: bool) {
+        self.taxi_benchmark_sends.push(on);
     }
 
     fn mirror_timer(&self, index: usize) -> Option<super::MirrorTimer> {

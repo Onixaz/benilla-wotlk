@@ -249,18 +249,6 @@ pub(crate) fn keyed_line(script: &UiScript, key: &'static str) -> Option<Shown> 
     (!text.is_empty()).then(|| Shown::keyed(key, text))
 }
 
-/// [`keyed_line`] for a `%s` template, each argument filling the next `%s`.
-pub(crate) fn keyed_line_s(script: &UiScript, key: &'static str, args: &[&str]) -> Option<Shown> {
-    let template = script.lua().globals().get::<String>(key).ok()?;
-    let args: Vec<benilla_ui::strings::Arg<'_>> = args
-        .iter()
-        .copied()
-        .map(benilla_ui::strings::Arg::S)
-        .collect();
-    let text = benilla_ui::strings::fill(&template, &args);
-    (!text.is_empty()).then(|| Shown::keyed(key, text))
-}
-
 /// The one sink for a resolved line: shown on its [`MsgKind`]'s surface, a [`MsgKind::Chat`] line on its row's chat type (26 `CHAT_MSG_SKILL`, else `CHAT_MSG_SYSTEM`), with its row's sound queued for `crate::sound::message`; `who` tags the debug line.
 pub(crate) fn show_messages(
     script: &mut UiScript,
