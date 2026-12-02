@@ -260,7 +260,7 @@ pub(crate) fn stop_attack_local(
 }
 
 /// The local StartAttack, as in the reference: the swing send is skipped while attacking unless a
-/// stop is in flight (`[+0xc54]`, which the target switch passes as `stop_in_flight`); the tail,
+/// stop is in flight (`[unit+0xa2c]`, StopAttack's write at `0x755a26`, passed as `stop_in_flight`); the tail,
 /// melee sheath snap then auto-repeat cancel, always runs, so melee and auto-shot are exclusive.
 /// Callers own the entry checks: no call from a cast press while engaged, the attackability walk
 /// and the world gate.
@@ -388,34 +388,38 @@ impl AttackSeam<'_, '_> {
         );
     }
 
-    /// The setter's rest after its `PLAYER_TARGET_CHANGED` (`0x524f59`-`0x524f98`): held for the
-    /// tail while a step holds it ([`crate::target::hold_setter_rest`]), else run now.
+    /// The setter's rest: held for the step's tail ([`crate::target::hold_setter_rest`]), else run now at `swing_at`; true when it swung.
     pub(crate) fn setter_rest(
         &mut self,
         rest: crate::target::SetterRest,
+        swing_at: Option<u64>,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
-    ) {
+    ) -> bool {
         if let Some(hold) = self.setter_rest.as_deref_mut().filter(|h| h.held) {
+            debug_assert!(hold.rest.is_none(), "a held step holds one setter rest");
             hold.rest = Some(rest);
-            return;
+            return false;
         }
-        self.run_setter_rest(rest, sink);
+        self.run_setter_rest(rest, swing_at, sink)
     }
 
-    /// Run the setter's rest: the auto-repeat cancel (`0x524f76`) or the swing at the new target
-    /// (`0x524f98`).
+    /// The setter's rest: the CVar read now (`0x524f59`), on the auto-repeat cancel (`0x524f76`), off and in melee the combat enter at `swing_at` (`0x524f98`); true when it swung.
     pub(crate) fn run_setter_rest(
         &mut self,
         rest: crate::target::SetterRest,
+        swing_at: Option<u64>,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
-    ) {
-        match rest {
-            crate::target::SetterRest::CancelAutoRepeat => self.cancel_auto_repeat(sink),
-            // The swing goes out despite the lock, and cancels auto-repeat.
-            crate::target::SetterRest::Swing { guid, engaged } => {
-                self.start(guid, engaged, true, sink)
-            }
+    ) -> bool {
+        if self.stops_on_target_change() {
+            self.cancel_auto_repeat(sink);
+            return false;
         }
+        let Some(guid) = swing_at.filter(|_| rest.melee) else {
+            return false;
+        };
+        // The swing goes out despite the lock, the stop flag unmodelled (#1636), and cancels auto-repeat.
+        self.start(guid, rest.melee, true, sink);
+        true
     }
 
     /// StopAttack.

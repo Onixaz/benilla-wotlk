@@ -2172,6 +2172,66 @@ fn target_unit_cancels_the_repeat_after_its_target_changed_listeners() {
     assert_eq!(wire, ["select", "addon", "cancel"]);
 }
 
+/// In melee with `stopAutoAttackOnTargetChange` off, `TargetUnit("party1")` whose `PLAYER_TARGET_CHANGED` listener runs `listener`: the swings sent, and the selection after.
+fn melee_select_with_listener(listener: &str) -> Option<(Vec<u64>, Option<u64>)> {
+    let Some(mut rig) = Rig::new(&[Step::Tick]) else {
+        eprintln!("skipped: this build carries no system names");
+        return None;
+    };
+    let world = rig.app.world_mut();
+    let me = world.resource::<GuidIndex>().0[&ME];
+    world
+        .entity_mut(me)
+        .insert(crate::creature_anim::Engaged(OLD));
+    rig.lua(TICK_DO);
+    rig.lua(&format!(
+        r#"local f = CreateFrame("Frame")
+        f:RegisterEvent("PLAYER_TARGET_CHANGED")
+        f:SetScript("OnEvent", function()
+            if DONE then return end
+            DONE = true
+            {listener}
+        end)
+        TICK_DO = function() TargetUnit("party1") end"#
+    ));
+    rig.sent();
+    rig.frame();
+    let swings = rig
+        .sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::AttackSwing { guid } => Some(guid),
+            _ => None,
+        })
+        .collect();
+    Some((swings, rig.selected()))
+}
+
+/// The setter's rest swings at the selection it finds after its listeners (`0x524f91`): a listener's re-select ends the swing on its target, none follows at the one the call selected.
+#[test]
+fn a_target_changed_listeners_reselect_keeps_the_swing_on_its_target() {
+    let Some((swings, selected)) = melee_select_with_listener("TargetLastTarget()") else {
+        return;
+    };
+    assert_eq!(selected, Some(OLD));
+    // Both setters swing at `OLD`; the second send stands in for the unmodelled stop flag (#1636).
+    assert!(!swings.is_empty(), "the swing moved");
+    assert!(
+        swings.iter().all(|&g| g == OLD),
+        "no swing at party1: {swings:x?}"
+    );
+}
+
+/// A listener's `ClearTarget()` leaves the setter's combat enter no object at the selection (`0x6e4982`): no swing.
+#[test]
+fn a_target_changed_listeners_clear_leaves_no_swing() {
+    let Some((swings, selected)) = melee_select_with_listener("ClearTarget()") else {
+        return;
+    };
+    assert_eq!(selected, None);
+    assert_eq!(swings, Vec::<u64>::new());
+}
+
 /// The not-ready refusal over a wand repeat cancels it (`0x8082cc`, `0x8082d3`) before its line (`0x808200`): a `UI_ERROR_MESSAGE` listener reads the repeat over, ahead of the code after the call.
 #[test]
 fn a_ui_error_listener_mid_press_reads_the_state_at_its_step() {
