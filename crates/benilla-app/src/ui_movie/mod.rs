@@ -1,14 +1,14 @@
-//! Server-started movies. `SMSG_TRIGGER_MOVIE` (`0x526c73`) runs `StartMovie` (`0x5235b0`): a
+//! Server-started movies. `SMSG_TRIGGER_MOVIE` (`0x526c73`) runs the movie's start (`0x5235b0`): a
 //! `Movie.dbc` row with a file for the screen's width becomes the playing movie, and with our
-//! player held (`0x523624`) `PlayMovie` (`0x51d710`) fires `PLAY_MOVIE` with the file's name and the
-//! row's volume, in the handler's turn; without it nothing fires, then or later, as `PlayMovie` has
+//! player held (`0x523624`) the movie's play (`0x51d710`) fires `PLAY_MOVIE` with the file's name and
+//! the row's volume, in the handler's turn; without it nothing fires, then or later, as the play has
 //! no other caller. `GameMovieFinished()` stops it inside the call (`0x518870`), which sends
 //! `CMSG_COMPLETE_MOVIE`.
 //!
 //! The stock `MovieFrame` plays it ([`player`]) and calls `GameMovieFinished()` when it
 //! ends or is skipped; one it cannot start ends at once, so the server still hears the end.
 //!
-//! Deviation: the mouse-mode flag `0x40` that `StartMovie` sets (`0x523604`) and the stop clears
+//! Deviation: the mouse-mode flag `0x40` that the movie's start sets (`0x523604`) and the stop clears
 //! (`0x518870`) is not modelled.
 
 pub(crate) mod player;
@@ -45,8 +45,8 @@ impl MoviePlaying {
         true
     }
 
-    /// `StopMovie`'s clear (`0x51888d`-`0x518899`): `true` when a movie was playing, so the server
-    /// is owed its end.
+    /// The movie's stop clears it (`0x51888d`-`0x518899`): `true` when a movie was playing, so the
+    /// server is owed its end.
     fn stop(&mut self) -> bool {
         self.movie.take().is_some()
     }
@@ -117,7 +117,7 @@ fn on_session_end(In(_): In<SessionEvent>, mut playing: ResMut<MoviePlaying>) {
     playing.stop();
 }
 
-/// `StopMovie` (`0x518870`), inside `GameMovieFinished`'s call: a playing movie clears and the
+/// The movie's stop (`0x518870`), inside `GameMovieFinished`'s call: a playing movie clears and the
 /// server hears its end (`0x5188c5`); none playing, nothing.
 pub(crate) fn stop_movie(world: &mut World) {
     let Some(mut playing) = world.get_resource_mut::<MoviePlaying>() else {

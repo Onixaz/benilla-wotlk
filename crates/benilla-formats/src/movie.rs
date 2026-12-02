@@ -1,7 +1,6 @@
 //! `Movie.dbc` and the three tables that pick its file: `MovieVariation.dbc` (a movie's files),
 //! `MovieFileData.dbc` (each file's resolution) and `FileData.dbc` (each file's name and path).
-//! `StartMovie` (`0x5235b0`) plays a row only when one of its files resolves
-//! (`FindMovieFileDataID`, `0x518700`).
+//! The movie's start (`0x5235b0`) plays a row only when one of its files resolves (`0x518700`).
 
 use std::collections::HashMap;
 
