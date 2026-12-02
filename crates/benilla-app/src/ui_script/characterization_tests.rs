@@ -334,6 +334,7 @@ local VERBS = {
     { "canq", function() return CanSendAuctionQuery() end },
     { "npcname", function() return UnitName("npc") end },
     { "focus", function() return UnitGUID("focus") end },
+    { "tgt", function() return UnitGUID("target") end },
     { "focushp", function() return UnitHealth("focus") end },
     { "tgthp", function() return UnitHealth("target") end },
     { "ttname", function() return (UnitName("targettarget")) end },

@@ -82,10 +82,12 @@ fn clear_focus(world: &mut World, guid: u64) {
     crate::ui_script::safe_world::lend_to(world, &mut script, |s| s.set_focus_guid(0));
 }
 
-/// The target break (`0x524350`) at its caller's step: the target's clear (`0x52437a`), then the
-/// focus's (`0x524413`).
+/// The target break (`0x524350`) at its caller's step: the target's clear (`0x52437a`) with its
+/// tail's `PLAYER_TARGET_CHANGED`, then the focus's (`0x524413`) with `PLAYER_FOCUS_CHANGED`.
 pub(crate) fn break_target(world: &mut World, guid: u64) {
-    if !crate::target::deselect_guid_now(world, guid) {
+    if crate::target::deselect_guid_now(world, guid) {
+        crate::ui_unit::target_set_tail(world);
+    } else {
         world.write_message(DeselectGuid(guid));
     }
     clear_focus(world, guid);
@@ -98,8 +100,8 @@ fn breaks(world: &mut World, guid: u64) -> bool {
         .unwrap_or(true)
 }
 
-/// The unit teardown (`0x734fd0`), the unit leaving the object manager: the gated break's focus
-/// leg at the handler's step; its target leg is the teardown's own deselect.
+/// The unit teardown (`0x734fd0`), the unit leaving the object manager: the gated break
+/// (`0x735164`) at the handler's step, target then focus.
 fn on_unit_left(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_script::live::UiEvents>) {
     let guids = match ev {
         SessionEvent::ObjectDestroyed(guid) => vec![guid],
@@ -109,7 +111,7 @@ fn on_unit_left(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_script::live:
     ui.world(move |world| {
         for guid in guids {
             if breaks(world, guid) {
-                clear_focus(world, guid);
+                break_target(world, guid);
             }
         }
     });

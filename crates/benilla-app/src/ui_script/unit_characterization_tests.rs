@@ -149,74 +149,178 @@ fn the_unit_getters_read_the_object_at_each_event() {
     );
 }
 
-/// `SMSG_BREAK_TARGET` clears the focus inside its handler (`0x526586` -> `0x524350`, the focus at
-/// `0x524413`), so a packet behind it reads no focus and one ahead still reads it; the clear fires
-/// `PLAYER_FOCUS_CHANGED` at its step (`0x51ff20`).
+/// The focus and target pins' events and verbs.
+const BREAK_EVENTS: &[&str] = &[
+    "PLAYER_TARGET_CHANGED",
+    "PLAYER_FOCUS_CHANGED",
+    "UNIT_FLAGS",
+];
+const BREAK_VERBS: &[&str] = &["tgt", "focus"];
+
+/// `packets` behind `focused`'s login, pinned to the break's events, ours only.
+fn break_pins(packets: Vec<SessionEvent>) -> Option<Vec<String>> {
+    let mut rig = focused()?;
+    let seen = rig.packets(packets, 2);
+    Some(ours(pin(&seen, BREAK_EVENTS, BREAK_VERBS)))
+}
+
+/// The target break's events, target first (`0x52437a`) then focus (`0x524413`), as a packet
+/// behind the break reads them.
+fn broken() -> Vec<String> {
+    vec![
+        format!("PLAYER_TARGET_CHANGED | tgt=nil focus=0x{MOB:016X}"),
+        "PLAYER_FOCUS_CHANGED | tgt=nil focus=nil".to_string(),
+        "UNIT_FLAGS player | tgt=nil focus=nil".to_string(),
+    ]
+}
+
+/// The same break behind a packet that reads the world before it.
+fn broken_after() -> Vec<String> {
+    vec![
+        format!("UNIT_FLAGS player | tgt=0x{MOB:016X} focus=0x{MOB:016X}"),
+        format!("PLAYER_TARGET_CHANGED | tgt=nil focus=0x{MOB:016X}"),
+        "PLAYER_FOCUS_CHANGED | tgt=nil focus=nil".to_string(),
+    ]
+}
+
+/// `SMSG_BREAK_TARGET` breaks the target inside its handler (`0x526586` -> `0x524350`): the
+/// target's clear fires `PLAYER_TARGET_CHANGED` (`0x52437a`), then the focus's
+/// `PLAYER_FOCUS_CHANGED` (`0x524413` -> `0x51ff20`), so a packet behind it reads neither and one
+/// ahead reads both.
 #[test]
-fn a_break_target_clears_the_focus_at_its_step_in_both_orders() {
+fn a_break_target_clears_the_target_then_the_focus_at_its_step_in_both_orders() {
+    let flags = || self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]);
+    let Some(lines) = break_pins(vec![SessionEvent::BreakTarget { guid: MOB }, flags()]) else {
+        return;
+    };
+    assert_eq!(lines, broken());
+    let lines = break_pins(vec![flags(), SessionEvent::BreakTarget { guid: MOB }]).unwrap();
+    assert_eq!(lines, broken_after());
+}
+
+/// The unit teardown breaks a departed stranger inside its handler (`0x734fd0` -> `0x735164`),
+/// target then focus, in both orders.
+#[test]
+fn a_unit_teardown_breaks_the_target_then_the_focus_at_its_step_in_both_orders() {
+    let flags = || self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]);
+    let Some(lines) = break_pins(vec![SessionEvent::ObjectDestroyed(MOB), flags()]) else {
+        return;
+    };
+    assert_eq!(lines, broken());
+    let lines = break_pins(vec![flags(), SessionEvent::ObjectDestroyed(MOB)]).unwrap();
+    assert_eq!(lines, broken_after());
+}
+
+/// The focused unit turning unselectable breaks it from its flags watch (`0x73c330` ->
+/// `0x73c5b4`), inside the values update, in both orders.
+#[test]
+fn an_unselectable_unit_breaks_inside_the_values_update_in_both_orders() {
+    let flags = || self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]);
+    let gone = || values(MOB, &[(FIELD_UNIT_FLAGS, NOT_SELECTABLE)]);
+    let Some(lines) = break_pins(vec![gone(), flags()]) else {
+        return;
+    };
+    assert_eq!(lines, broken());
+    let lines = break_pins(vec![flags(), gone()]).unwrap();
+    assert_eq!(lines, broken_after());
+}
+
+/// A party member's pet, held and focused.
+const PARTY_PET: u64 = 0xF140_0000_0000_0099;
+
+/// Logged in grouped with `OTHER`, whose summon is `PARTY_PET`, held and focused.
+fn pet_focused() -> Option<Rig> {
+    let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
+    let mut rig = Rig::login_around(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER],
+        vec![
+            create(
+                OTHER,
+                EntityKind::Player,
+                ObjectType::Player,
+                &[
+                    (2, 0x19),
+                    (summon, PARTY_PET as u32),
+                    (summon + 1, (PARTY_PET >> 32) as u32),
+                ],
+            ),
+            create(PARTY_PET, EntityKind::Unit, ObjectType::Unit, &[(2, 0x9)]),
+        ],
+    )?;
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_party::GroupState>()
+        .apply_list(
+            0,
+            0,
+            vec![benilla_protocol::messages::GroupMemberEntry {
+                name: "Other".into(),
+                guid: OTHER,
+                status: benilla_protocol::messages::member_status::ONLINE,
+                flags: 0,
+                roles: 0,
+            }],
+            super::characterization_tests::ME,
+            None,
+            Some(super::characterization_tests::ME),
+        );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.set_focus_guid(PARTY_PET));
+    rig.run(2);
+    rig.take();
+    Some(rig)
+}
+
+/// A party member's pet is kept by the teardown's group gate (`0x735127`) and cleared by the
+/// pet-change handler when the member's summon moves off it (`0x6d1970`: no object at `0x6d1a0e`,
+/// the focus at `0x6d1a57`); with the summon moved first, the pet is held at the watch and the
+/// teardown, no longer gated, breaks it (`0x735164`).
+#[test]
+fn a_departed_party_pet_clears_the_focus_at_the_step_that_finds_it_gone() {
+    let flags = |f: u32| self_values(&[(FIELD_UNIT_FLAGS, f)]);
+    let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
+    let moved = || values(OTHER, &[(summon, 0), (summon + 1, 0)]);
     let events = &["PLAYER_FOCUS_CHANGED", "UNIT_FLAGS"];
     let verbs = &["focus"];
-    let Some(mut rig) = focused() else {
+    let held = format!("UNIT_FLAGS player | focus=0x{PARTY_PET:016X}");
+    let Some(mut rig) = pet_focused() else {
         return;
     };
     let seen = rig.packets(
         vec![
-            SessionEvent::BreakTarget { guid: MOB },
-            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
+            SessionEvent::ObjectDestroyed(PARTY_PET),
+            flags(IN_COMBAT),
+            moved(),
+            flags(0),
         ],
         2,
     );
     assert_eq!(
         ours(pin(&seen, events, verbs)),
         vec![
-            "PLAYER_FOCUS_CHANGED | focus=nil",
-            "UNIT_FLAGS player | focus=nil",
+            held.clone(),
+            "PLAYER_FOCUS_CHANGED | focus=nil".to_string(),
+            "UNIT_FLAGS player | focus=nil".to_string(),
         ]
     );
     drop(rig);
 
-    let Some(mut rig) = focused() else {
-        return;
-    };
+    let mut rig = pet_focused().unwrap();
     let seen = rig.packets(
         vec![
-            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
-            SessionEvent::BreakTarget { guid: MOB },
+            moved(),
+            flags(IN_COMBAT),
+            SessionEvent::ObjectDestroyed(PARTY_PET),
+            flags(0),
         ],
         2,
     );
     assert_eq!(
         ours(pin(&seen, events, verbs)),
         vec![
-            format!("UNIT_FLAGS player | focus=0x{MOB:016X}"),
+            held,
             "PLAYER_FOCUS_CHANGED | focus=nil".to_string(),
-        ]
-    );
-}
-
-/// The focused unit turning unselectable clears the focus from its flags watch (`0x73c330` ->
-/// `0x73c5b4`), inside the values update, ahead of the next packet's events.
-#[test]
-fn an_unselectable_focus_clears_inside_the_values_update() {
-    let Some(mut rig) = focused() else {
-        return;
-    };
-    let seen = rig.packets(
-        vec![
-            values(MOB, &[(FIELD_UNIT_FLAGS, NOT_SELECTABLE)]),
-            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
-        ],
-        2,
-    );
-    assert_eq!(
-        ours(pin(
-            &seen,
-            &["PLAYER_FOCUS_CHANGED", "UNIT_FLAGS"],
-            &["focus"]
-        )),
-        vec![
-            "PLAYER_FOCUS_CHANGED | focus=nil",
-            "UNIT_FLAGS player | focus=nil",
+            "UNIT_FLAGS player | focus=nil".to_string(),
         ]
     );
 }
