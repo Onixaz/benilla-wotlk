@@ -123,7 +123,7 @@ impl RelayChain {
     }
 
     /// Stores `base + lateness` and returns the max of all 32 slots, the new one included; an
-    /// unfilled slot is zero, as in a fresh movement object.
+    /// unfilled slot is zero, as in a fresh movement object (`0x6e97d0`).
     fn record_lateness(&mut self, lateness_ms: f64) -> f64 {
         self.ring[self.ring_idx] = self.base_ms + lateness_ms;
         self.ring_idx = (self.ring_idx + 1) % LATENESS_WINDOW;
