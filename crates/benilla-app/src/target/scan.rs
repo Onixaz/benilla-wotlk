@@ -14,7 +14,7 @@ use benilla_protocol::{guid, EntityKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::creature_anim::{Engaged, SwingMessage};
+use crate::creature_anim::Engaged;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, Guid, GuidIndex, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_assets::{LockRecover, WorldAssets};
@@ -876,49 +876,43 @@ pub(super) fn remember_last_friend(
     }
 }
 
-/// The ATTACKERSTATEUPDATE self-defence acquire: when we are the victim and hold no selection,
-/// select the attacker, with no counter-attack.
-pub(super) fn auto_acquire_attacker(
-    mut swings: MessageReader<SwingMessage>,
-    self_player: Query<(Entity, &Guid), With<SelfPlayer>>,
-    guids: Query<&Guid>,
-    // For the selectable test: a `NOT_SELECTABLE` attacker is not acquired.
+/// The ATTACKERSTATEUPDATE self-defence select (`0x755020`), a step of the round's handler: with no
+/// target guid held (`0xbd07b0`) the held attacker is selected through the setter (`0x524bf0`), with
+/// no counter-attack; what the select signals fires next.
+pub(crate) fn target_attacker(world: &mut World, attacker: u64) {
+    if let Err(e) = world.run_system_cached_with(target_attacker_step, attacker) {
+        error!("net: the round's attacker select did not run: {e}");
+    }
+}
+
+fn target_attacker_step(
+    In(guid): In<u64>,
+    index: Res<crate::net::GuidIndex>,
+    self_guid: Res<crate::net::SelfGuid>,
     stores: Query<&ObjectStore>,
     mut selection: ResMut<Selection>,
     mut seam: crate::creature_anim::AttackSeam,
-    mut signals: crate::ui_action::signals::QueuedSignals,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
-    for s in swings.read() {
-        if selection.target.is_some() {
-            continue;
-        }
-        let Ok((me, my_guid)) = self_player.single() else {
-            continue;
-        };
-        if s.victim != Some(me) {
-            continue;
-        }
-        let Ok(guid) = guids.get(s.attacker) else {
-            continue;
-        };
-        debug!(
-            "auto-target: attacker {:#x} (victim = me, no target)",
-            guid.0
-        );
-        // The selection was empty, so no switch law: selection only.
-        commit(
-            &mut selection,
-            &mut seam,
-            s.attacker,
-            guid.0,
-            stores.get(s.attacker).ok(),
-            false,
-            Some(my_guid.0),
-            false,
-            &mut signals,
-        );
+    if selection.guid.is_some() {
+        return;
     }
-    signals.flush(&mut seam.ecs);
+    let Some(&attacker) = index.0.get(&guid) else {
+        return;
+    };
+    debug!("auto-target: attacker {guid:#x} (victim = me, no target)");
+    // The selection was empty, so no switch law: selection only.
+    commit(
+        &mut selection,
+        &mut seam,
+        attacker,
+        guid,
+        stores.get(attacker).ok(),
+        false,
+        self_guid.0,
+        false,
+        &mut *ui,
+    );
 }
 
 #[cfg(test)]

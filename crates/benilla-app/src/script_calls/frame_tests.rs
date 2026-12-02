@@ -669,7 +669,6 @@ fn what_follows_the_script_calls_still_follows_them() {
         "::drop_on_world_click",
         "::target_by_name_requests",
         "::assist_requests",
-        "::auto_acquire_attacker",
         "::drive_flash",
         "::update_ring",
     ] {

@@ -209,22 +209,10 @@ fn on_attacker_state(
     stores: Query<&mut crate::net::ObjectStore>,
     mut play_seq: ResMut<PlaySeq>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
-    player: Option<Res<crate::player::Player>>,
-    approach: Option<ResMut<crate::player::Approach>>,
-    follow: Option<ResMut<crate::player::FollowState>>,
-    mut commands: Commands,
 ) {
     if let SessionEvent::AttackerState(s) = ev {
-        // Our own round ends the auto-move, the swing request does not (`0x75699a`).
-        if let (Some(player), Some(mut approach), Some(mut follow)) = (player, approach, follow) {
-            let mover = player.foreign_mover.or(self_guid.0);
-            if index.0.contains_key(&s.attacker)
-                && Some(s.attacker) == mover
-                && approach.end_on_own_round(&mut follow)
-            {
-                crate::ui_follow::announce_end(&mut commands);
-            }
-        }
+        let attacker = s.attacker;
+        let on_us = self_guid.0 == Some(s.victim);
         attacker_state(
             s,
             &index,
@@ -237,6 +225,42 @@ fn on_attacker_state(
             play_seq.next(),
             &mut ui,
         );
+        if !index.0.contains_key(&attacker) {
+            return;
+        }
+        // A held attacker's round on us selects it, a step after the round's feedback
+        // (`0x756970`-`0x756990` -> `0x755020`).
+        if on_us {
+            ui.world(move |world| crate::target::target_attacker(world, attacker));
+        }
+        // Our own round ends the auto-move, the step after the select (`0x75699a`).
+        ui.world(move |world| end_auto_move_on_own_round(world, attacker));
+    }
+}
+
+/// Our own round ends the auto-move (`0x75699a`), the swing request does not; an ended follow
+/// fires `AUTOFOLLOW_END` next.
+fn end_auto_move_on_own_round(world: &mut World, attacker: u64) {
+    let ran = world.run_system_cached_with(end_auto_move_step, attacker);
+    if let Err(e) = ran {
+        error!("net: the round's auto-move end did not run: {e}");
+    }
+}
+
+fn end_auto_move_step(
+    In(attacker): In<u64>,
+    self_guid: Res<SelfGuid>,
+    player: Option<Res<crate::player::Player>>,
+    approach: Option<ResMut<crate::player::Approach>>,
+    follow: Option<ResMut<crate::player::FollowState>>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    let (Some(player), Some(mut approach), Some(mut follow)) = (player, approach, follow) else {
+        return;
+    };
+    let mover = player.foreign_mover.or(self_guid.0);
+    if Some(attacker) == mover && approach.end_on_own_round(&mut follow) {
+        ui.fire("AUTOFOLLOW_END", Vec::new());
     }
 }
 

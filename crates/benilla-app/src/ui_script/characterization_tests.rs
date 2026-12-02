@@ -14914,6 +14914,94 @@ fn a_held_attackers_round_signals_at_its_key_and_a_superseded_one_in_the_handler
     );
 }
 
+/// A held attacker's round on us selects it inside the handler when no target guid is held
+/// (`0x756970`-`0x756990` -> `0x755020` -> `0x524bf0`), its select on the wire before any later
+/// packet runs; with a target guid held, even one the object manager does not hold, nothing changes.
+#[test]
+fn a_round_on_us_selects_its_attacker_inside_the_handler_only_with_no_target_held() {
+    const OTHER: u64 = 0xF130_0000_0C35_0099;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    let selects = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::SetSelection { guid } => Some(guid),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    selects(&rx);
+    let selected = |rig: &Rig| rig.app.world().resource::<crate::target::Selection>().guid;
+    // A guid-only target (`0xbd07b0` set, no object): the round selects nothing.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::target::Selection>()
+        .guid = Some(OTHER);
+    crate::net::handlers::dispatch(rig.app.world_mut(), vec![swing_by(MOB, ME, 5)]);
+    assert_eq!(selected(&rig), Some(OTHER));
+    assert_eq!(selects(&rx), Vec::<u64>::new());
+    // No target: the handler alone selects the attacker, no frame run.
+    {
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.guid = None;
+        selection.target = None;
+    }
+    crate::net::handlers::dispatch(rig.app.world_mut(), vec![swing_by(MOB, ME, 6)]);
+    assert_eq!(selected(&rig), Some(MOB));
+    assert_eq!(selects(&rx), vec![MOB]);
+    // A round on someone else selects nothing.
+    {
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.guid = None;
+        selection.target = None;
+    }
+    crate::net::handlers::dispatch(rig.app.world_mut(), vec![swing_by(MOB, OTHER, 7)]);
+    assert_eq!(selected(&rig), None);
+    assert_eq!(selects(&rx), Vec::<u64>::new());
+}
+
+/// Our own round's steps (`0x756800`): the superseded round's feedback (`0x756904`), then the
+/// auto-move end (`0x75699a`, `AUTOFOLLOW_END`), then the round's log and its centre text
+/// (`0x7569c2` -> `0x7512b0`). The mob's round on us selected it first (`0x755020`).
+#[test]
+fn our_own_round_ends_the_follow_between_its_feedback_and_its_log() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    rig.packets(vec![swing_by(MOB, ME, 1)], 2);
+    assert_eq!(
+        rig.app.world().resource::<crate::target::Selection>().guid,
+        Some(MOB)
+    );
+    lua(&mut rig, "CombatTextSetActiveUnit('target')");
+    let events = &["UNIT_COMBAT", "COMBAT_TEXT_UPDATE", "AUTOFOLLOW_END"];
+    rig.packets(vec![swing_by(ME, MOB, 5)], 2);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::FollowState>()
+        .start(MOB);
+    let seen = rig.packets(vec![swing_by(ME, MOB, 6)], 2);
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "UNIT_COMBAT target WOUND  5 1",
+            "AUTOFOLLOW_END",
+            "COMBAT_TEXT_UPDATE DAMAGE 6",
+        ]
+    );
+}
+
 /// `SMSG_PVP_CREDIT` (`0x50b6d0`): a held victim's line, then its `HONOR_GAINED` text
 /// (`0x50b824`, then `0x50b82c` -> `0x74d4f0`); a victim not held shows neither (`0x50b709`).
 #[test]
