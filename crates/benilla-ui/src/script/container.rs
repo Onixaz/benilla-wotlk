@@ -442,8 +442,11 @@ fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32
         return;
     }
     if let Some(wrap) = model.pending_wrap {
-        // A vanished paper bails, the wrap armed and the paper locked.
-        if !index_slot(model, wrap.bag, wrap.slot).is_some_and(|s| s.item_id != 0) {
+        // A vanished paper or a locked target (including the paper itself) bails, the wrap armed
+        // and the paper locked (`0x6dcf20`).
+        if !index_slot(model, wrap.bag, wrap.slot).is_some_and(|s| s.item_id != 0)
+            || bag_slot_locked(model, bag, slot, &s)
+        {
             return;
         }
         // No eligibility test: the server refuses with an `ERR_CANT_WRAP_*` reason
@@ -1154,8 +1157,10 @@ mod tests {
             !s.eval::<bool>("return CursorHasItem()").unwrap(),
             "the wrap writes no payload, so every stock CursorHasItem() gate stays shut"
         );
-        // A click on an empty slot leaves the wrap armed.
+        // A click on an empty slot or a locked item (such as the paper itself) leaves the wrap
+        // armed (`0x6dcf20`).
         s.eval::<()>("PickupContainerItem(0, 9)").unwrap();
+        s.eval::<()>("PickupContainerItem(0, 1)").unwrap();
         assert_eq!(s.gift_wrap_armed(), Some(PendingWrap { bag: 0, slot: 1 }));
         assert!(s.waiting_wraps().is_empty());
         // A click on a real item spends it: the paper's pair leads, as the wire does.

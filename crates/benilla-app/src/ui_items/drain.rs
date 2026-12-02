@@ -1556,7 +1556,7 @@ pub(super) fn equip_answer_step(
                 dst_bag,
                 dst_slot,
             }) => {
-                send_container_move(
+                if send_container_move(
                     &mut script,
                     &mut gate,
                     &objects,
@@ -1571,7 +1571,14 @@ pub(super) fn equip_answer_step(
                         count: None,
                     },
                     true,
-                );
+                ) {
+                    // The swap clears the cursor after its send (`0x6e021d` -> `0x6dfc0d`),
+                    // leaving the item locked until the server answers.
+                    benilla_ui::script::world_loan::in_turn_or_now(
+                        &mut script,
+                        UiScript::clear_cursor_after_equip,
+                    );
+                }
             }
             Some(PendingEquip::Slot { bag, slot, dst }) => {
                 let (guid, _) = slot_guid_count(store, bag, slot, &objects);

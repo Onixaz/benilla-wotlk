@@ -35,7 +35,7 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
         if usable && picking {
             model.item_picks.push((EQUIPMENT_BAG, id));
         } else if usable && (1..=19).contains(&id) {
-            // The worn item's repair, sent inside the call (`0x5e8b4a`).
+            // The worn item's repair, sent inside the call (`0x5e88cc`).
             model.call(crate::script::ScriptCall::Bag(
                 crate::script::BagRequest::RepairWorn(id),
             ));
@@ -269,7 +269,7 @@ pub(super) fn use_inventory_item(model: &mut crate::script::ModelGuard<'_>, id: 
             .inv_slot("player", id as usize)
             .is_some_and(|s| s.item_id != 0)
     {
-        // Sent inside the call (`0x5e88cc`).
+        // Sent inside the call (`0x5e8b4a`).
         model.call(crate::script::ScriptCall::Bag(
             crate::script::BagRequest::RepairWorn(id),
         ));

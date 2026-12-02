@@ -8,9 +8,8 @@ use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 use super::{
     auction, backdrop, calendar, camera_view, char_stats, chat_window, colorselect, container,
     cursor, death, duel, guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp,
-    quest, quest_log, simplehtml, skills, slider, social, stable, trade, unit_menu,
-    weapon_enchant, FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest, UnitState,
-    UnitTokenParse,
+    quest, quest_log, simplehtml, skills, slider, social, stable, trade, unit_menu, weapon_enchant,
+    FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest, UnitState, UnitTokenParse,
 };
 
 // ── The Rust-side model ──

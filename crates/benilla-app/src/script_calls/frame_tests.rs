@@ -3268,8 +3268,8 @@ fn put_item_in_backpack_stores_inside_its_call() {
     );
 }
 
-/// A repair-mode click repairs inside the call (`0x5d8184`), and a worn one through the doll's
-/// click (`0x5e8b4a`).
+/// A repair-mode click repairs inside the call (`0x5d8184`, `0x5d87c0`), and a worn one through
+/// the doll's clicks (`0x5e88cc`, `0x5e8b4a`).
 #[test]
 fn a_repair_click_is_sent_inside_its_call() {
     let mut rig = bag_rig!();
@@ -3277,26 +3277,24 @@ fn a_repair_click_is_sent_inside_its_call() {
         .world_mut()
         .resource_mut::<crate::ui_merchant::MerchantOpen>()
         .open(VENDOR, Vec::new());
-    rig.lent("ShowRepairCursor() PickupContainerItem(0, 2) N = Sent()");
-    assert_eq!(
-        rig.sent_text(),
-        [ClientCommand::RepairItem {
-            vendor: VENDOR,
-            item_guid: HELM_GUID,
-            guild_bank: false
-        }]
-    );
-    assert_eq!(rig.global("N"), "1");
-    rig.lent("ShowRepairCursor() PickupInventoryItem(1) N = Sent()");
-    assert_eq!(
-        rig.sent_text(),
-        [ClientCommand::RepairItem {
-            vendor: VENDOR,
-            item_guid: WORN_GUID,
-            guild_bank: false
-        }]
-    );
-    assert_eq!(rig.global("N"), "1");
+    for (call, item_guid) in [
+        ("PickupContainerItem(0, 2)", HELM_GUID),
+        ("UseContainerItem(0, 2)", HELM_GUID),
+        ("PickupInventoryItem(1)", WORN_GUID),
+        ("UseInventoryItem(1)", WORN_GUID),
+    ] {
+        rig.lent(&format!("ShowRepairCursor() {call} N = Sent()"));
+        assert_eq!(
+            rig.sent_text(),
+            [ClientCommand::RepairItem {
+                vendor: VENDOR,
+                item_guid,
+                guild_bank: false
+            }],
+            "{call}"
+        );
+        assert_eq!(rig.global("N"), "1", "{call}");
+    }
 }
 
 /// The gift wrap's second click sends inside the call (`0x6dcfc7`), paper first, and the paper
@@ -3344,6 +3342,35 @@ fn an_equip_bind_accept_sends_inside_its_call() {
         }]
     );
     assert_eq!(rig.global("N"), "1");
+}
+
+/// A bind-on-equip swap asks, and the dialog's accept re-runs the swap and clears the cursor
+/// inside the accept's call (`0x6e01a0` -> `0x6dfb74`, `0x6dfc0d`), leaving the item locked.
+#[test]
+fn a_swap_bind_accept_sends_and_clears_cursor_inside_its_call() {
+    let mut rig = bag_rig!();
+    rig.lent(
+        r#"local f = CreateFrame("Frame") f:RegisterEvent("EQUIP_BIND_CONFIRM")
+        f:SetScript("OnEvent", function(_, _, index) ASKED = index end)
+        PickupContainerItem(0, 4) PickupInventoryItem(1)"#,
+    );
+    assert!(rig.sent().is_empty(), "asked, not sent");
+    assert_ne!(rig.global("ASKED"), "nil", "asked inside the call");
+    rig.lent(
+        "EquipPendingItem(ASKED) \
+         N = Sent() C = CursorHasItem() L = select(3, GetContainerItemInfo(0, 4))",
+    );
+    assert_eq!(
+        rig.sent_text(),
+        [ClientCommand::SwapInvItem {
+            src_slot: 26,
+            dst_slot: 0
+        }]
+    );
+    assert_eq!(
+        (rig.global("N"), rig.global("C"), rig.global("L")),
+        ("1".into(), "nil".into(), "1".into())
+    );
 }
 
 /// A bind-on-use item asks, and `ConfirmBindOnUse` re-issues the use inside its call (`0x7093f0`).
