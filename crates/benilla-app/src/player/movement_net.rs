@@ -12,8 +12,8 @@ use crate::net::{ClientCommand, MoveKind};
 
 use super::Player;
 
-/// The `MSG_MOVE_HEARTBEAT` period (s) while moving: the reference arms its send deadline
-/// `[mgr+0x130]` to now + 500 ms.
+/// The `MSG_MOVE_HEARTBEAT` period (s) while moving: each send re-arms the reference's deadline
+/// to now + 500 ms (`0x6e9b70`).
 const HEARTBEAT_INTERVAL: f32 = 0.5;
 /// The flag bits we send, each with its tail where it has one (`FALLING` the jump quad, `SWIMMING`
 /// the pitch, `ON_TRANSPORT` the deck pose). `FALLING_FAR` changes no opcode; it rides the arc's
@@ -89,10 +89,10 @@ pub(super) struct ArcEdges {
 }
 
 /// Streams this frame's movement as the reference does: a `MSG_MOVE_*` per axis transition (its
-/// broadcaster picks the opcode from the flag delta), a `SET_FACING` each frame the facing changes
-/// off the turn axis, and a heartbeat every 500 ms while moving. Airborne, the forward, back and
-/// strafe transitions go silent and their live bits ride the packets that do go out. Sends are
-/// fire-and-forget; updates `player`'s last-sent flags, facing and heartbeat.
+/// broadcaster picks the opcode from the flag delta, `0x6e9870`), a `SET_FACING` each frame the
+/// facing changes off the turn axis, and a heartbeat every 500 ms while moving. Airborne, the
+/// forward, back and strafe transitions go silent and their live bits ride the packets that do go
+/// out. Sends are fire-and-forget; updates `player`'s last-sent flags, facing and heartbeat.
 pub(super) fn stream_self_movement(
     sender: &Sender<ClientCommand>,
     player: &mut Player,
@@ -213,9 +213,9 @@ pub(super) fn stream_self_movement(
     const STRAFE: u32 = move_flags::STRAFE_LEFT | move_flags::STRAFE_RIGHT;
     const TURN: u32 = move_flags::TURN_LEFT | move_flags::TURN_RIGHT;
     // Airborne, the forward, back and strafe transitions are silent: while FALLING the reference's
-    // move start defers a press into an inert latch (`0x20000`/`0x40000`), so the broadcaster sees
-    // no flag delta. It defers nothing with nothing moving, so the standstill air nudge does send,
-    // carrying the re-seeded jump tail.
+    // move start defers a press into a pending bit (`0x988a20`, `0x988b00`), so the broadcaster
+    // sees no flag delta. It defers nothing with nothing moving, so the standstill air nudge does
+    // send, carrying the re-seeded jump tail.
     let falling = wire_flags & move_flags::FALLING != 0;
     // The arc is JUMP at a keyboard take-off and FALL_LAND at the end, with no trailing Stop, as a
     // mid-air release only updated the flags. A jumpless fall opens with nothing: the broadcaster
@@ -238,16 +238,16 @@ pub(super) fn stream_self_movement(
         send_move!(MoveKind::FallLand);
     }
     // `START_SWIM` (0xca) and `STOP_SWIM` (0xcb) go out the frame `SWIMMING` flips, enqueued by the
-    // swim decision; airborne and swimming never overlap, so the arc cannot race. A take-off out of
-    // the water sends no STOP: the fall start clears SWIMMING itself (`0x988370`), and the
-    // decision's stop arm runs only on a swimmer below the leave depth (`0x730e83`).
+    // swim decision (`0x6ee940`); airborne and swimming never overlap, so the arc cannot race. A
+    // take-off out of the water sends no STOP: the fall start clears SWIMMING itself (`0x988370`),
+    // and the decision's stop arm runs only on a swimmer below the leave depth (`0x730e83`).
     if added & move_flags::SWIMMING != 0 {
         send_move!(MoveKind::StartSwim);
     } else if removed & move_flags::SWIMMING != 0 && !jumped {
         send_move!(MoveKind::StopSwim);
     }
     // `SET_WALK_MODE` (0xc3) and `SET_RUN_MODE` (0xc2) go out the frame the bit flips, airborne or
-    // standing still: the reference's `ToggleRun` enqueues its own event, since the broadcaster
+    // standing still: the reference's run toggle enqueues its own event, since the broadcaster
     // gates on the locomotion nibble (0xf) and would drop it.
     if added & move_flags::WALK_MODE != 0 {
         send_move!(MoveKind::SetWalkMode);
@@ -255,7 +255,8 @@ pub(super) fn stream_self_movement(
         send_move!(MoveKind::SetRunMode);
     }
     // The stop arms stay silent while falling even on the nudge frame: a mid-air release is always
-    // deferred, and this keeps one on the other axis from slipping out with the nudge.
+    // deferred (`0x98c8d0`, `0x98bf80`), and this keeps one on the other axis from slipping out
+    // with the nudge.
     if !falling || air_nudged {
         if added & move_flags::FORWARD != 0 {
             send_move!(MoveKind::StartForward);

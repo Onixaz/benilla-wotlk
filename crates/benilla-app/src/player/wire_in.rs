@@ -250,9 +250,9 @@ pub(super) fn apply_server_moves(
             }
             _ => snap_near_teleport(player, &mut cam.yaw, t, time.elapsed_secs()),
         }
-        // The echo is the whole handshake: the reference echoes on its next movement tick and sends
-        // nothing else, and vmangos relocates us only when it lands (`ExecuteTeleportNear`,
-        // `MovementHandler.cpp:237`).
+        // The echo is the whole handshake: the reference echoes on its next movement tick
+        // (`0x6ed686`) and sends nothing else, and vmangos relocates us only when it lands
+        // (`ExecuteTeleportNear`, `MovementHandler.cpp:237`).
         let _ = net_cmds.0.send(ClientCommand::TeleportAck {
             guid: t.guid,
             counter: t.counter,
@@ -277,10 +277,10 @@ pub(super) fn apply_server_moves(
     player.held_modes.extend(mode_msgs.read().copied());
     player.held_speeds.extend(speed_msgs.read().copied());
 
-    // A knockback is only queued here; the mover launches it and acks. The reference enqueues it,
-    // and its frame update applies it and then acks, so the wire carries the post-launch
-    // `MovementInfo`. Two in one frame queue both: the last launch wins, as the reference replaces
-    // the velocity, and each owes its own ack.
+    // A knockback is only queued here; the mover launches it and acks. The reference enqueues it
+    // (`0x6ecc80`), and its frame update applies it and then acks, so the wire carries the
+    // post-launch `MovementInfo`. Two in one frame queue both: the last launch wins, as the
+    // reference replaces the velocity, and each owes its own ack.
     for k in knock_msgs.read() {
         player.knockback.push(super::state::PendingKnockback {
             guid: k.guid,
@@ -296,8 +296,8 @@ pub(super) fn apply_server_moves(
         if let Some((pos, yaw)) = self_pose {
             let first = !player.active;
             player.reseat = false;
-            // A mover change tears down the outgoing mover's state, as the reference's
-            // `SetActiveMover` resets its flags and click-to-move. A login needs none:
+            // A mover change tears down the outgoing mover's state, as the reference's mover
+            // setter halts the mover it takes (`0x6ed7e0` -> `0x6e9980`). A login needs none:
             // `release_on_session_end` already reset the whole resource.
             if !first {
                 player.vel_y = 0.0;
@@ -420,8 +420,8 @@ pub(super) fn apply_server_moves(
         else if m.mode == MoveMode::CanFly && !m.apply && player.flying {
             super::flight::land(player);
         }
-        // Gravity off stops a fall where it is (`0x6eba60`: the fall stop, then the landing); on
-        // again, an unsupported body falls by itself.
+        // Gravity off (`0x98b310` sets the bit) stops a fall where it is (`0x6eba60`: the fall
+        // stop, then the landing); on again, an unsupported body falls by itself.
         else if m.mode == MoveMode::DisableGravity && m.apply {
             player.vel_y = 0.0;
         }
