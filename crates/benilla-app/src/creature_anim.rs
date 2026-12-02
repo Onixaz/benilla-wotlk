@@ -556,6 +556,8 @@ pub(crate) struct SwingMessage {
     /// `0x754fd0`'s display verdict: it gates only the floating number (`0x755a60`); animation,
     /// flinch, blood, sounds and timers run regardless.
     pub(crate) displayed: bool,
+    /// The first sub-damage's school mask, the round's `UNIT_COMBAT` school (`0x5133b0`).
+    pub(crate) school: u32,
     /// `PlaySeq` stamp, in packet order.
     pub(crate) seq: u64,
 }
@@ -879,7 +881,7 @@ use breath::{classify_breath, fire_breath};
 
 mod impact;
 use impact::route_swing_impacts;
-pub(crate) use impact::{DefenseAnim, PendingImpacts, SwingFlush, SwingImpact, SwingSlowdown};
+pub(crate) use impact::{DefenseAnim, PendingImpacts, SwingImpact, SwingSlowdown};
 
 /// The melee blood spurt.
 mod blood;
@@ -1226,7 +1228,6 @@ impl Plugin for CreatureAnimPlugin {
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
             .add_message::<SwingImpact>()
-            .add_message::<SwingFlush>()
             .add_message::<DefenseAnim>()
             .add_message::<SwingSlowdown>()
             .init_resource::<PendingImpacts>()

@@ -14758,6 +14758,75 @@ fn clearing_the_log_cancels_its_name_waits() {
     );
 }
 
+// ── Combat feedback, combat text and threat (#1289) ──────────────────────────────────────────────
+
+/// A swing from `attacker` on `victim` for `damage`, physical.
+fn swing_by(attacker: u64, victim: u64, damage: u32) -> SessionEvent {
+    let SessionEvent::AttackerState(mut s) = swing(victim, damage) else {
+        unreachable!()
+    };
+    s.attacker = attacker;
+    SessionEvent::AttackerState(s)
+}
+
+/// A critical Fireball of `caster` on `target` for `damage`, fire school.
+fn fireball_crit(caster: u64, target: u64, damage: u32) -> SessionEvent {
+    SessionEvent::SpellDamageLog(benilla_protocol::messages::SpellDamageLog {
+        target,
+        caster,
+        spell_id: 133,
+        damage,
+        overkill: 0,
+        school: 4,
+        absorbed: 0,
+        resisted: 0,
+        periodic: false,
+        blocked: 0,
+        hit_info: benilla_protocol::messages::spell_hit_info::CRIT,
+    })
+}
+
+/// `UNIT_COMBAT` and `COMBAT_TEXT_UPDATE` fire inside their packet's handler, in wire order with
+/// the other handlers' events. A swing whose attacker is not held plays the victim's round in the
+/// handler (`0x756a01` -> `0x755e40` -> `0x755a60` -> `0x5133b0`), its word the victim state's, its
+/// school the first sub-damage's, then logs it (`0x7512b0`), whose centre text follows. The damage
+/// log logs first (`0x6d3a56` -> `0x751c40`, the centre text inside it), then signals the feedback
+/// (`0x6d3a90` -> `0x513380`).
+#[test]
+fn combat_feedback_and_its_text_fire_inside_their_handlers_in_wire_order() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    lua(&mut rig, "CombatTextSetActiveUnit('player')");
+    let seen = rig.packets(
+        vec![
+            swing_by(KOBOLD, ME, 7),
+            control(false),
+            fireball_crit(KOBOLD, ME, 300),
+            control(true),
+        ],
+        2,
+    );
+    let events = &[
+        "UNIT_COMBAT",
+        "COMBAT_TEXT_UPDATE",
+        "PLAYER_CONTROL_LOST",
+        "PLAYER_CONTROL_GAINED",
+    ];
+    assert_eq!(
+        pin(&seen, events, &[]),
+        vec![
+            "UNIT_COMBAT player WOUND  7 1",
+            "COMBAT_TEXT_UPDATE DAMAGE 7",
+            "PLAYER_CONTROL_LOST",
+            "COMBAT_TEXT_UPDATE SPELL_DAMAGE_CRIT 300",
+            "UNIT_COMBAT player WOUND CRITICAL 300 4",
+            "PLAYER_CONTROL_GAINED",
+        ]
+    );
+}
+
 /// Our death logs `UNIT_DIED` in the death anim ahead of its dead-or-alive refresh (`0x7561ed`
 /// before `0x756238`), so the entry fires before `PLAYER_DEAD`, inside the update's handler.
 #[test]

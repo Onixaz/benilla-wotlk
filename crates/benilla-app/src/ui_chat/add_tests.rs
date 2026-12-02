@@ -1446,6 +1446,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
             victim: HORDE_VICTIM,
             honor: 12,
             rank: -1,
+            combat_text: false,
         },
     );
     // Non-negative rank -> COMBATLOG_HONORGAIN with Horde side (0) and Alliance female side (1).
@@ -1455,6 +1456,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
             victim: HORDE_VICTIM,
             honor: 137,
             rank: 9,
+            combat_text: false,
         },
     );
     add(
@@ -1463,6 +1465,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
             victim: ALLIANCE_VICTIM,
             honor: 88,
             rank: 9,
+            combat_text: false,
         },
     );
     // Non-negative rank with missing PVP_RANK_0_* still takes COMBATLOG_HONORGAIN with "".
@@ -1472,6 +1475,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
             victim: HORDE_VICTIM,
             honor: 5,
             rank: 0,
+            combat_text: false,
         },
     );
     // Victim not in view -> nothing (`0x50b709`).
@@ -1481,6 +1485,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
             victim: MISSING_VICTIM,
             honor: 50,
             rank: 9,
+            combat_text: false,
         },
     );
     // Zero victim -> COMBATLOG_HONORAWARD.
@@ -1490,6 +1495,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
             victim: 0,
             honor: 42,
             rank: 0,
+            combat_text: false,
         },
     );
 

@@ -38,30 +38,26 @@ pub(crate) struct UnitFeed;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct EnterWorldFeed;
 
-/// One `UNIT_COMBAT` over a unit, the portrait hit indicator's feed: the unit-combat signal
-/// (`0x5132c0`) fires `(token, action, descriptor, amount, school)` once per token naming the guid
-/// (`0x60bb70`), with no self-suppression and no CVar gate. The melee victim event waits for the
-/// impact keyframe.
-#[derive(Message, Clone, Copy)]
-pub(crate) struct UnitCombatFeedback {
-    pub(crate) guid: u64,
-    /// `arg2`, the action word (`WOUND`, `MISS`, `DODGE`, `PARRY`, `BLOCK`, `HEAL`, …).
-    pub(crate) action: &'static str,
-    /// `arg3`, the descriptor: `CRITICAL`/`CRUSHING`/`GLANCING`/`ABSORB`/`BLOCK`/`RESIST`, or `""`.
-    pub(crate) flags: &'static str,
-    /// `arg4`, the amount; 0 for a word alone.
-    pub(crate) amount: i32,
-    /// `arg5`, the school mask.
-    pub(crate) school: u32,
-}
-
-/// One `COMBAT_TEXT_UPDATE` (the combat-text send, `0x74d460`-`0x74d550`): the type word, then the
-/// fire's own `%s`/`%d` arguments. The combat log fires it only for the combat-text unit
-/// (`0x74d430`).
-#[derive(Message, Clone)]
-pub(crate) struct CombatTextEvent {
+/// One `COMBAT_TEXT_UPDATE`'s type word and the send's own `%s`/`%d` arguments (`0x74d460`-`0x74d550`).
+#[derive(Clone)]
+pub(crate) struct CombatText {
     pub(crate) message_type: &'static str,
     pub(crate) args: Vec<ScriptValue>,
+}
+
+impl CombatText {
+    /// `COMBAT_TEXT_UPDATE(messageType, ...)`, fired at the caller's step.
+    pub(crate) fn fire(self, ui: &mut crate::ui_script::live::UiEvents) {
+        ui.fire("COMBAT_TEXT_UPDATE", self.into_args());
+    }
+
+    /// The event's arguments: the type word, then the send's.
+    pub(crate) fn into_args(self) -> Vec<ScriptValue> {
+        let mut args = Vec::with_capacity(self.args.len() + 1);
+        args.push(ScriptValue::Str(self.message_type.to_string()));
+        args.extend(self.args);
+        args
+    }
 }
 
 /// Our player's object's unit flags (`[esi+0xd0]+0xd4`), `None` with no object.
@@ -150,8 +146,6 @@ impl Plugin for UiUnitPlugin {
         // A UI-only harness has no sound or net stack, and a missing resource or message is a
         // system-validation panic; declaring twice is idempotent.
         .init_resource::<crate::sound::MessageSounds>()
-        .add_message::<UnitCombatFeedback>()
-        .add_message::<CombatTextEvent>()
         .add_message::<crate::net::WorldportMessage>()
         .add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::ui_script::LeavingWorldArmed>()
@@ -162,9 +156,6 @@ impl Plugin for UiUnitPlugin {
                 feed_unit_reach,
                 held::feed_chain_units.in_set(ChainUnitFeed),
                 feed_farsight_focus,
-                melee_unit_combat,
-                fire_unit_combat,
-                fire_combat_text,
             )
                 .chain()
                 .in_set(UnitFeed),
@@ -436,108 +427,86 @@ fn load_exhaustion_rows(
     }
 }
 
-/// Melee swing to the `UNIT_COMBAT` action and descriptor (`0x5132c0`).
-fn melee_feedback(hit_info: u32, victim_state: u32, damage: u32) -> (&'static str, &'static str) {
-    use benilla_protocol::messages::hit_info::{
-        BLOCK, CRIT, CRUSHING, FULL_ABSORB, FULL_RESIST, GLANCING,
-    };
-    match victim_state {
-        2 => ("DODGE", ""),
-        3 => ("PARRY", ""),
-        5 => ("BLOCK", ""),
-        6 => ("EVADE", ""),
-        7 => ("IMMUNE", ""),
-        8 => ("DEFLECT", ""),
-        // 0 UNAFFECTED / 1 NORMAL / 4 INTERRUPT: WOUND, descriptor by the amount-sign key.
-        _ => {
-            if damage > 0 {
-                if hit_info & CRIT != 0 {
-                    ("WOUND", "CRITICAL")
-                } else if hit_info & GLANCING != 0 {
-                    ("WOUND", "GLANCING")
-                } else if hit_info & CRUSHING != 0 {
-                    ("WOUND", "CRUSHING")
-                } else {
-                    ("WOUND", "")
-                }
-            } else if hit_info & FULL_ABSORB != 0 {
-                ("WOUND", "ABSORB")
-            } else if hit_info & BLOCK != 0 {
-                ("WOUND", "BLOCK") // a full block the parse did not already make state 5
-            } else if hit_info & FULL_RESIST != 0 {
-                ("WOUND", "RESIST")
-            } else {
-                ("MISS", "")
-            }
+/// The unit-combat signal (`0x5132c0`): with no amount the descriptor is `ABSORB` (`0x20`), `BLOCK`
+/// (`0x2000`) or `RESIST` (`0x80`), else `CRITICAL` (`0x200`), `GLANCING` (`0x10000`) or `CRUSHING`
+/// (`0x20000`); `UNIT_COMBAT` fires once for each token naming the unit (`0x60bb70`), with no CVar
+/// gate, at the caller's step.
+pub(crate) fn signal_unit_combat(
+    ui: &mut crate::ui_script::live::UiEvents,
+    guid: u64,
+    action: &'static str,
+    amount: i32,
+    school: u32,
+    flags: u32,
+) {
+    let descriptor = if amount <= 0 {
+        if flags & 0x20 != 0 {
+            "ABSORB"
+        } else if flags & 0x2000 != 0 {
+            "BLOCK"
+        } else if flags & 0x80 != 0 {
+            "RESIST"
+        } else {
+            ""
         }
-    }
+    } else if flags & 0x200 != 0 {
+        "CRITICAL"
+    } else if flags & 0x10000 != 0 {
+        "GLANCING"
+    } else if flags & 0x20000 != 0 {
+        "CRUSHING"
+    } else {
+        ""
+    };
+    ui.unit_signal(
+        guid,
+        "UNIT_COMBAT",
+        vec![
+            ScriptValue::Str(action.to_string()),
+            ScriptValue::Str(descriptor.to_string()),
+            ScriptValue::Int(i64::from(amount)),
+            ScriptValue::Int(i64::from(school)),
+        ],
+    );
 }
 
-/// The melee `UNIT_COMBAT` producer, on the swing's impact keyframe, `text_only` flushes included;
-/// the center combat text is not here, as the reference fires it at packet parse.
-fn melee_unit_combat(
-    mut impacts: MessageReader<crate::creature_anim::SwingImpact>,
-    guids: Query<&crate::net::Guid>,
-    mut out: MessageWriter<UnitCombatFeedback>,
-) {
-    for crate::creature_anim::SwingImpact { swing: s, .. } in impacts.read() {
-        let Some(victim) = s.victim.and_then(|v| guids.get(v).ok()) else {
-            continue;
-        };
-        let (action, flags) = melee_feedback(s.hit_info, s.victim_state, s.damage);
-        out.write(UnitCombatFeedback {
-            guid: victim.0,
-            action,
-            flags,
-            amount: s.damage as i32,
-            school: 1, // the swing's first sub-damage school, physical for a weapon
-        });
-    }
-}
+/// The victim states' words (`0x5133b0` indexes them by the round's state).
+const VICTIM_STATE_WORDS: [&str; 9] = [
+    "MISS",
+    "WOUND",
+    "DODGE",
+    "PARRY",
+    "INTERRUPT",
+    "BLOCK",
+    "EVADE",
+    "IMMUNE",
+    "DEFLECT",
+];
 
-/// Drain [`CombatTextEvent`] into `COMBAT_TEXT_UPDATE(messageType, data, extra)`.
-fn fire_combat_text(
-    mut script: crate::ui_script::InTurn,
-    mut events: MessageReader<CombatTextEvent>,
+/// A melee round's victim feedback (`0x755a60`), from the impact key (`0x755e40`) or a flush of the
+/// attacker's record (`0x756180`): nothing for an on-next-swing round that did not wound
+/// (`0x755a60`'s first test), else `UNIT_COMBAT` with the victim state's word, the swing's damage,
+/// its first school and its hit info as the flags (`0x5133b0`).
+pub(crate) fn melee_unit_combat(
+    ui: &mut crate::ui_script::live::UiEvents,
+    victim: u64,
+    swing: &crate::creature_anim::SwingMessage,
 ) {
-    let Some(mut script) = script.turn() else {
+    if !swing.displayed {
+        return;
+    }
+    // 12340 stops with a fatal error past the table (`0x5133c0`); a bad state signals nothing.
+    let Some(&word) = VICTIM_STATE_WORDS.get(swing.victim_state as usize) else {
         return;
     };
-    for ev in events.read() {
-        let mut args = Vec::with_capacity(ev.args.len() + 1);
-        args.push(ScriptValue::Str(ev.message_type.to_string()));
-        args.extend(ev.args.iter().cloned());
-        script.fire_event("COMBAT_TEXT_UPDATE", args);
-    }
-}
-
-/// Drain [`UnitCombatFeedback`] into `UNIT_COMBAT`, once per token naming the guid (`0x60bb70`).
-fn fire_unit_combat(
-    mut script: crate::ui_script::InTurn,
-    mut events: MessageReader<UnitCombatFeedback>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for ev in events.read() {
-        let (guid, action, flags, amount, school) =
-            (ev.guid, ev.action, ev.flags, ev.amount, ev.school);
-        // The tokens are read as the event fires: `"npc"` is the interact target's (`0x60bece`).
-        benilla_ui::script::world_loan::in_turn_or_now(&mut script, move |script| {
-            for token in script.unit_tokens(guid) {
-                script.fire_event(
-                    "UNIT_COMBAT",
-                    vec![
-                        ScriptValue::Str(token),
-                        ScriptValue::Str(action.to_string()),
-                        ScriptValue::Str(flags.to_string()),
-                        ScriptValue::Int(i64::from(amount)),
-                        ScriptValue::Int(i64::from(school)),
-                    ],
-                );
-            }
-        });
-    }
+    signal_unit_combat(
+        ui,
+        victim,
+        word,
+        swing.damage as i32,
+        swing.school,
+        swing.hit_info,
+    );
 }
 
 /// `SetTaxiBenchmarkMode`'s send, and the two events off `PLAYER_FLAGS` 0x20000's edge.
@@ -2441,6 +2410,42 @@ mod token_cost_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The round's `UNIT_COMBAT` (`0x5133b0`): the victim state's word, whatever the damage, the
+    /// hit info as the descriptor's flags and the swing's school; an on-next-swing round that did
+    /// not wound signals nothing (`0x755a60`).
+    #[test]
+    fn a_rounds_unit_combat_takes_the_victim_states_word() {
+        use benilla_protocol::messages::hit_info as h;
+        let round = |victim_state: u32, hit_info: u32, damage: u32, displayed: bool| {
+            let swing = crate::creature_anim::SwingMessage {
+                attacker: Entity::PLACEHOLDER,
+                victim: None,
+                hit_info,
+                victim_state,
+                damage,
+                displayed,
+                school: 0x20,
+                seq: 0,
+            };
+            let mut ui = crate::ui_script::live::UiEvents::default();
+            melee_unit_combat(&mut ui, 0x42, &swing);
+            ui.lines()
+        };
+        assert_eq!(
+            round(1, h::CRIT, 9, true),
+            ["UNIT_COMBAT@0x42 WOUND CRITICAL 9 32"]
+        );
+        assert_eq!(
+            round(1, h::FULL_ABSORB, 0, true),
+            ["UNIT_COMBAT@0x42 WOUND ABSORB 0 32"]
+        );
+        assert_eq!(round(0, h::MISS, 0, true), ["UNIT_COMBAT@0x42 MISS  0 32"]);
+        assert_eq!(round(4, 0, 5, true), ["UNIT_COMBAT@0x42 INTERRUPT  5 32"]);
+        assert_eq!(round(8, 0, 0, true), ["UNIT_COMBAT@0x42 DEFLECT  0 32"]);
+        assert!(round(2, 0, 0, false).is_empty(), "a hidden dodge");
+        assert!(round(9, 0, 0, true).is_empty(), "past the table");
+    }
 
     /// Seated (state 3), `IsFlying` reads the vehicle: a creature's granted word, the player's
     /// own mover when we drive it, false for a vehicle not held; standing, or still boarding, no

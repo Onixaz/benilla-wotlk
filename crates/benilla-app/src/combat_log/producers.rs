@@ -19,7 +19,7 @@ use crate::net::{GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
 use crate::target::ring::Factions;
 use crate::ui_action::Spells;
 use crate::ui_party::GroupState;
-use crate::ui_unit::{CombatTextEvent, UnitCombatFeedback};
+use crate::ui_unit::CombatText;
 
 /// `Attributes & 0x180`: the spell is neither displayed nor logged.
 const ATTR_NOT_LOGGED: u32 = 0x180;
@@ -215,14 +215,13 @@ pub(crate) struct LogOut<'w> {
     backdate: Res<'w, super::entries::CombatLogBackdate>,
     gates: Res<'w, DamageTextGates>,
     text: MessageWriter<'w, CombatTextSpawn>,
-    feedback: MessageWriter<'w, UnitCombatFeedback>,
-    center: MessageWriter<'w, CombatTextEvent>,
     pub(crate) chat: ResMut<'w, crate::ui_script::live::UiEvents>,
 }
 
 impl LogOut<'_> {
+    /// The combat-text send (`0x74d460`-`0x74d550`): `COMBAT_TEXT_UPDATE` at this step.
     fn center(&mut self, message_type: &'static str, args: Vec<ScriptValue>) {
-        self.center.write(CombatTextEvent { message_type, args });
+        CombatText { message_type, args }.fire(&mut self.chat);
     }
 }
 
@@ -293,46 +292,16 @@ impl Log<'_, '_> {
         }
     }
 
-    /// The `UNIT_COMBAT` signal (`0x5132c0`): the descriptor by the amount's sign and the flags.
+    /// The `UNIT_COMBAT` signal (`0x5132c0`), at this step.
     fn unit_combat(&mut self, guid: u64, action: &'static str, amount: i32, school: u32, f: u32) {
-        let flags = if amount <= 0 {
-            if f & 0x20 != 0 {
-                "ABSORB"
-            } else if f & 0x2000 != 0 {
-                "BLOCK"
-            } else if f & 0x80 != 0 {
-                "RESIST"
-            } else {
-                ""
-            }
-        } else if f & 0x200 != 0 {
-            "CRITICAL"
-        } else if f & 0x10000 != 0 {
-            "GLANCING"
-        } else if f & 0x20000 != 0 {
-            "CRUSHING"
-        } else {
-            ""
-        };
-        self.out.feedback.write(UnitCombatFeedback {
-            guid,
-            action,
-            flags,
-            amount,
-            school,
-        });
+        crate::ui_unit::signal_unit_combat(&mut self.out.chat, guid, action, amount, school, f);
     }
 
-    /// The spell-miss feedback (`0x513410`): the miss word, no amount, physical school.
+    /// The spell-miss feedback (`0x513410`): the miss word, no amount, physical school, no
+    /// descriptor; a code past 11 signals nothing.
     pub(crate) fn miss_feedback(&mut self, guid: u64, code: u8) {
         if let Some(action) = miss_action(code) {
-            self.out.feedback.write(UnitCombatFeedback {
-                guid,
-                action,
-                flags: "",
-                amount: 0,
-                school: 1,
-            });
+            self.unit_combat(guid, action, 0, 1, 0);
         }
     }
 

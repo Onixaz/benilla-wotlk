@@ -4,8 +4,9 @@
 //! and the floating word or number ([`producers`]). The few chat lines 3.3.5a still prints are
 //! [`chat`]'s.
 //!
-//! The completed swing and the environmental-damage log also drive animation; those handlers
-//! ([`crate::creature_anim::net`]) register after these.
+//! The environmental-damage log also drives animation; that handler
+//! ([`crate::creature_anim::net`]) registers after this one. The completed swing's log runs behind
+//! the round's handler, which registers it (`0x756800` -> `0x7512b0`).
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
@@ -13,7 +14,6 @@ use bevy::prelude::*;
 use crate::combat_text::CombatTextSpawn;
 use crate::net::{GuidIndex, NetHandlerApp, ObjectStore, SelfGuid, ServerSoundMessage};
 use crate::ui_chat::ChatSink as _;
-use crate::ui_unit::CombatTextEvent;
 
 pub(crate) mod chat;
 pub(crate) mod entries;
@@ -53,7 +53,6 @@ impl Plugin for CombatLogPlugin {
             );
         app.net_handler(K::Connected, on_login)
             .net_handler(K::CombatLogBackdate, on_backdate)
-            .net_handler(K::AttackerState, on_attacker_state)
             .net_handler(K::SpellDamageLog, on_spell_damage_log)
             .net_handler(K::PeriodicAuraLog, on_periodic_aura_log)
             .net_handler(K::SpellHealLog, on_spell_heal_log)
@@ -92,7 +91,9 @@ fn on_backdate(In(ev): In<SessionEvent>, mut backdate: ResMut<entries::CombatLog
     }
 }
 
-fn on_attacker_state(In(ev): In<SessionEvent>, mut log: Log) {
+/// The round's log (`0x7512b0`), registered by the animation layer behind the round's own handler,
+/// as `0x756800` logs last.
+pub(crate) fn on_attacker_state(In(ev): In<SessionEvent>, mut log: Log) {
     if let SessionEvent::AttackerState(s) = ev {
         log.swing(&s);
     }
@@ -392,7 +393,6 @@ struct Progress<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     text: MessageWriter<'w, CombatTextSpawn>,
     chat: ResMut<'w, crate::ui_script::live::UiEvents>,
-    center: MessageWriter<'w, CombatTextEvent>,
 }
 
 fn on_xp_gain(
@@ -451,13 +451,8 @@ fn on_level_up(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_script::live::
 /// A dishonorable kill carries negative honor, passed signed.
 fn on_pvp_credit(In(ev): In<SessionEvent>, mut p: Progress) {
     if let SessionEvent::PvpCredit(credit) = ev {
+        // The line, then its `HONOR_GAINED` combat text when it shows (`0x50b6d0`).
         p.chat
-            .push_pvp_credit(credit.honor, credit.victim_guid, credit.victim_rank);
-        p.center.write(CombatTextEvent {
-            message_type: "HONOR_GAINED",
-            args: vec![benilla_ui::script::ScriptValue::Int(i64::from(
-                credit.honor,
-            ))],
-        });
+            .push_pvp_credit(credit.honor, credit.victim_guid, credit.victim_rank, true);
     }
 }

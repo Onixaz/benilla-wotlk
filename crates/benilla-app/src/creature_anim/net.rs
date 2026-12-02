@@ -1,6 +1,6 @@
 //! The animation layer's packet handlers: each resolves a guid and writes one message to play on a
-//! streamed unit. The swing record and the environmental-damage log also feed
-//! [`crate::combat_log`], whose handlers are registered first and so run first.
+//! streamed unit. The environmental-damage log also feeds [`crate::combat_log`], whose handler is
+//! registered first and so runs first; the swing's log runs behind the round (`0x756800`).
 
 use crate::ui_chat::ChatSink as _;
 use benilla_protocol::messages::{AttackSwingError, AttackerState, EnvironmentalDamageLog};
@@ -8,8 +8,8 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use super::{
-    Engaged, EnvDamageTable, KitPush, MountFlourish, PlaySeq, RangedHold, SheathRequest,
-    SwingFlush, SwingImpact, SwingMessage,
+    Engaged, EnvDamageTable, KitPush, MountFlourish, PendingImpacts, PlaySeq, RangedHold,
+    SheathRequest, SwingImpact, SwingMessage,
 };
 use crate::net::{AiReactionMessage, EmoteKind, EmoteMessage, GuidIndex, NetHandlerApp, SelfGuid};
 use crate::swing_refusal::SwingRefusalEdge;
@@ -30,6 +30,8 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::PlaySpellVisual, on_play_spell_visual)
         .net_handler(K::PlaySpellImpact, on_play_spell_visual)
         .net_handler(K::AttackerState, on_attacker_state)
+        // The round's log last, behind the victim's feedback (`0x756800` -> `0x7512b0`).
+        .net_handler(K::AttackerState, crate::combat_log::on_attacker_state)
         .net_handler(K::EnvironmentalDamageLog, on_environmental_damage_log)
         .net_handler(K::AchievementEarned, on_achievement_earned)
         .net_handler(K::TitleEarned, on_title_earned);
@@ -54,7 +56,7 @@ fn on_attack_stop(
     self_guid: Res<SelfGuid>,
     transforms: Query<&Transform>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
-    mut flushes: MessageWriter<SwingFlush>,
+    mut flush: SwingFlushes,
 ) {
     if let SessionEvent::AttackStop {
         attacker,
@@ -73,8 +75,32 @@ fn on_attack_stop(
             &self_guid,
             &transforms,
             &mut ui,
-            &mut flushes,
+            &mut flush,
         );
+    }
+}
+
+/// What a flush of an attacker's round writes (`0x756180`): the record, its text-only impact,
+/// and the victims' guids its feedback signals by.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct SwingFlushes<'w, 's> {
+    pending: ResMut<'w, PendingImpacts>,
+    impacts: MessageWriter<'w, SwingImpact>,
+    guids: Query<'w, 's, &'static crate::net::Guid>,
+}
+
+impl SwingFlushes<'_, '_> {
+    /// The attacker's round flushed (`0x756180`): its victim's feedback (`0x755a60`) signals at
+    /// this step, and its floating text takes the text-only impact.
+    fn flushed(&mut self, flushed: Option<SwingImpact>, ui: &mut crate::ui_script::live::UiEvents) {
+        let Some(impact) = flushed else {
+            return;
+        };
+        // The victim held as a unit (`0x7561b5`).
+        if let Some(victim) = impact.swing.victim.and_then(|v| self.guids.get(v).ok()) {
+            crate::ui_unit::melee_unit_combat(ui, victim.0, &impact.swing);
+        }
+        self.impacts.write(impact);
     }
 }
 
@@ -170,11 +196,12 @@ fn on_attacker_state(
     index: Res<GuidIndex>,
     self_guid: Res<SelfGuid>,
     mut swings: MessageWriter<SwingMessage>,
-    mut impacts: MessageWriter<SwingImpact>,
+    mut flush: SwingFlushes,
     mut sheaths: MessageWriter<SheathRequest>,
     mut edges: MessageWriter<SwingRefusalEdge>,
     stores: Query<&mut crate::net::ObjectStore>,
     mut play_seq: ResMut<PlaySeq>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
     player: Option<Res<crate::player::Player>>,
     approach: Option<ResMut<crate::player::Approach>>,
     follow: Option<ResMut<crate::player::FollowState>>,
@@ -196,11 +223,12 @@ fn on_attacker_state(
             &index,
             &self_guid,
             &mut swings,
-            &mut impacts,
+            &mut flush,
             &mut sheaths,
             &mut edges,
             &stores,
             play_seq.next(),
+            &mut ui,
         );
     }
 }
@@ -281,7 +309,7 @@ fn attack_stop(
     self_guid: &SelfGuid,
     transforms: &Query<&Transform>,
     ui: &mut crate::ui_script::live::UiEvents,
-    flushes: &mut MessageWriter<SwingFlush>,
+    flush: &mut SwingFlushes,
 ) {
     let AttackStop {
         attacker,
@@ -293,8 +321,10 @@ fn attack_stop(
         return;
     };
     commands.entity(e).remove::<Engaged>();
-    // A pending swing flushes as text only; death and stun arrive as this packet.
-    flushes.write(SwingFlush(e));
+    // A pending swing flushes as text only, its feedback signalled here (`0x756770` -> `0x756180`);
+    // death and stun arrive as this packet.
+    let flushed = super::impact::flush_swing(&mut flush.pending, e);
+    flush.flushed(flushed, ui);
     // `0x7567a5`-`0x7567ec`: the bearing from the attacker to the victim.
     let held = (face_victim && victim != 0)
         .then(|| index.0.get(&victim))
@@ -360,11 +390,12 @@ fn attacker_state(
     index: &GuidIndex,
     self_guid: &SelfGuid,
     swings: &mut MessageWriter<SwingMessage>,
-    impacts: &mut MessageWriter<SwingImpact>,
+    flush: &mut SwingFlushes,
     sheaths: &mut MessageWriter<SheathRequest>,
     edges: &mut MessageWriter<SwingRefusalEdge>,
     stores: &Query<&mut crate::net::ObjectStore>,
     seq: u64,
+    ui: &mut crate::ui_script::live::UiEvents,
 ) {
     let victim = index.0.get(&s.victim).copied();
     // Our landed swing clears the refusal latch when we are the attacker and the victim resolves;
@@ -393,6 +424,7 @@ fn attacker_state(
         victim_state: s.victim_state,
         damage: s.damage,
         displayed: s.displayed(),
+        school: s.school_mask,
         seq,
     };
     if let Some(&e) = index.0.get(&s.attacker) {
@@ -404,18 +436,24 @@ fn attacker_state(
             state: 1,
             ceremony: false,
         });
-        swings.write(SwingMessage {
+        let swing = SwingMessage {
             attacker: e,
             ..swing
-        });
+        };
+        // The attacker's last round flushes, then this one waits for its key (`0x756904`).
+        let flushed = super::impact::cache_swing(&mut flush.pending, swing);
+        flush.flushed(flushed, ui);
+        swings.write(swing);
     } else if swing.victim.is_some_and(|v| {
         // The unresolved-attacker leg calls the gated dispatcher, so the lootable gate applies here
         // too.
         !stores.get(v).is_ok_and(|s| s.0.unit_lootable())
     }) {
         // An attacker we cannot resolve cannot swing, so the victim's feedback fires now, in
-        // full. The placeholder attacker resolves nowhere (blood defaults to the front).
-        impacts.write(SwingImpact {
+        // full (`0x756a01` -> `0x755e40`). The placeholder attacker resolves nowhere (blood
+        // defaults to the front).
+        crate::ui_unit::melee_unit_combat(ui, s.victim, &swing);
+        flush.impacts.write(SwingImpact {
             swing,
             text_only: false,
             natural: None,
@@ -688,7 +726,8 @@ mod tests {
         world.init_resource::<GuidIndex>();
         world.init_resource::<SelfGuid>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
-        world.init_resource::<Messages<SwingFlush>>();
+        world.init_resource::<Messages<SwingImpact>>();
+        world.init_resource::<PendingImpacts>();
         world.resource_mut::<SelfGuid>().0 = Some(ME);
         let me = world.spawn(Transform::default()).id();
         let mob = world.spawn(Transform::default()).id();
@@ -736,5 +775,63 @@ mod tests {
             "an unstreamed victim holds nothing"
         );
         assert!(!world.entity(me).contains::<crate::net::FacingHold>());
+    }
+
+    /// `SMSG_ATTACK_STOP` flushes the attacker's waiting round (`0x756770` -> `0x756180`): the
+    /// victim's `UNIT_COMBAT` signals in the handler, ahead of our `PLAYER_LEAVE_COMBAT`
+    /// (`0x756b86`); a second stop has nothing left to flush.
+    #[test]
+    fn an_attack_stop_signals_the_waiting_rounds_feedback_before_leave_combat() {
+        const ME: u64 = 10;
+        const MOB: u64 = 0x42;
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<SelfGuid>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<Messages<SwingImpact>>();
+        world.init_resource::<PendingImpacts>();
+        world.resource_mut::<SelfGuid>().0 = Some(ME);
+        let me = world
+            .spawn((Transform::default(), crate::net::Guid(ME)))
+            .id();
+        let mob = world
+            .spawn((Transform::default(), crate::net::Guid(MOB)))
+            .id();
+        for (g, e) in [(ME, me), (MOB, mob)] {
+            world.resource_mut::<GuidIndex>().0.insert(g, e);
+        }
+        let swing = SwingMessage {
+            attacker: me,
+            victim: Some(mob),
+            hit_info: 0x2,
+            victim_state: 1,
+            damage: 7,
+            displayed: true,
+            school: 1,
+            seq: 1,
+        };
+        assert!(super::super::impact::cache_swing(
+            &mut world.resource_mut::<PendingImpacts>(),
+            swing
+        )
+        .is_none());
+        let stop = SessionEvent::AttackStop {
+            attacker: ME,
+            victim: MOB,
+            face_victim: false,
+        };
+        for _ in 0..2 {
+            world
+                .run_system_once_with(on_attack_stop, stop.clone())
+                .expect("the handler runs as a one-shot system");
+        }
+        assert_eq!(
+            world.resource::<crate::ui_script::live::UiEvents>().lines(),
+            [
+                "UNIT_COMBAT@0x42 WOUND  7 1",
+                "PLAYER_LEAVE_COMBAT",
+                "PLAYER_LEAVE_COMBAT"
+            ]
+        );
     }
 }

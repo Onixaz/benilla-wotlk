@@ -77,8 +77,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_unit.rs", "feed_option_state"),
     ("ui_unit.rs", "feed_unit_reach"),
     ("ui_unit.rs", "feed_units"),
-    ("ui_unit.rs", "fire_combat_text"),
-    ("ui_unit.rs", "fire_unit_combat"),
     ("ui_unit.rs", "load_exhaustion_rows"),
     ("ui_unit.rs", "push_arena_units"),
     ("ui_unit.rs", "push_npc_unit"),
