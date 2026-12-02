@@ -1,8 +1,8 @@
 //! The inspect bindings. `NotifyInspect` sends `CMSG_INSPECT` and sets the inspect target inside
 //! its call (`0x522870`), `ClearInspectPlayer` clears it (`0x5e7890`), and the unit-keyed
 //! `GetInventoryItem*` verbs read the inspected unit at the call when it is the target
-//! (`0x5e7a00`). `CanInspect` and `CheckInteractDistance` read a per-guid distance map
-//! ([`UiScript::set_unit_reach`]) through the token resolver ([`super::UnitGuids`]).
+//! (`0x5e7a00`). `CanInspect`, `CheckInteractDistance` and `UnitInRange` resolve their token and
+//! measure the unit at the call through the lent view (`0x51b240`, `0x612f10`).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -17,13 +17,16 @@ pub const INTERACT_DIST_SQ: [f64; 4] = [900.0, 123.45678, 100.0, 900.0];
 /// The inspect gate's threshold squared, `[0xac8a6c]` (`0x520410`): 30 yards.
 pub const CAN_INSPECT_DIST_SQ: f64 = 900.0;
 
-/// One unit this frame, as the two range verbs read it. An entry exists only for a live unit
-/// object: the reference maps the token to a GUID and answers nil when the object manager has no
-/// such unit, as for a party member out of the area, whose GUID comes from the roster.
+/// One unit at the call, as the range verbs read it. It exists only for a live unit object: the
+/// reference maps the token to a GUID and answers nil when the object manager has no such unit, as
+/// for a party member out of the area, whose GUID comes from the roster.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitReach {
     /// Squared distance from the player.
     pub dist_sq: f64,
+    /// Squared distance from the active mover, a ridden vehicle while seated, which `UnitInRange`
+    /// measures from (`0x612f99`).
+    pub mover_dist_sq: f64,
     /// A player, and not attackable: the inspect gate's legs besides distance (`0x520410`). Only
     /// the inspect verbs read it: `CheckInteractDistance` is a pure distance test, so a creature or
     /// an enemy player still answers it.
@@ -47,12 +50,9 @@ impl super::UiScript {
         self.model_mut().fixture_inspect = view;
     }
 
-    /// Push the squared distance of every live unit a token can name this frame, creature included;
-    /// both range verbs read the same d². A verb resolves its token to a guid through
-    /// [`super::UnitGuids`], so `"party1target"` and `"PLAYER"` read the unit they name, and a guid
-    /// absent from the map answers nil from both, the reference's null-object arms (for
-    /// `CheckInteractDistance`, for `CanInspect`). It changes every frame, so it stays off
-    /// [`super::UnitState`], whose diffs fire `UNIT_*` events.
+    /// A test's reach per guid, read where no view holds units; a guid absent from it answers as
+    /// no unit.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_unit_reach(&mut self, reach: HashMap<u64, UnitReach>) {
         set_field!(self, unit_reach, reach);
     }
@@ -64,7 +64,21 @@ fn resolve(lua: &Lua, token: &str) -> (Option<u64>, Option<UnitReach>) {
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
     let guid = model.resolve_token(token).ok().flatten();
-    (guid, guid.and_then(|g| model.unit_reach.get(&g).copied()))
+    (guid, guid.and_then(|g| unit_reach(&model, g)))
+}
+
+/// The reach of `guid` at the call through the lent view, else a test's.
+fn unit_reach(model: &super::Model, guid: u64) -> Option<UnitReach> {
+    match super::read_live(|l| l.unit_reach(guid)).flatten() {
+        Some(reach) => reach,
+        #[cfg(any(test, feature = "fixtures"))]
+        None => model.unit_reach.get(&guid).copied(),
+        #[cfg(not(any(test, feature = "fixtures")))]
+        None => {
+            let _ = model;
+            None
+        }
+    }
 }
 
 /// The reach of the unit `token` names, through the resolver.
@@ -157,10 +171,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let ours = model.tokens().is_member_or_pet(guid);
-            let near = model
-                .unit_reach
-                .get(&guid)
-                .is_some_and(|r| r.dist_sq <= 1600.0);
+            let near = unit_reach(&model, guid).is_some_and(|r| r.mover_dist_sq <= 1600.0);
             Ok(super::binding_abi::flag(ours && near))
         })?,
     )?;
@@ -213,6 +224,7 @@ mod tests {
     fn reach(dist_sq: f64, inspectable: bool) -> UnitReach {
         UnitReach {
             dist_sq,
+            mover_dist_sq: dist_sq,
             inspectable,
         }
     }

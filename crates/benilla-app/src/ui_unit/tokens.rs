@@ -8,7 +8,7 @@ use benilla_ui::script::{
     PET_OF_ANYONE,
 };
 
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
+use crate::net::{GuidIndex, ObjectStore, SelfGuid};
 use crate::target::{Hovered, HoveredObject, Selection};
 use crate::ui_arena::ArenaOpponents;
 use crate::ui_instance::EncounterUnits;
@@ -234,65 +234,6 @@ pub(crate) fn follow(w: &impl UnitWorld, mut guid: u64, hops: Hops<'_>) -> Optio
     Some(guid)
 }
 
-/// The units a token can name at the call: each base's (the focus and the interact target given),
-/// then each held unit a `target` chain reaches from them.
-pub(crate) struct Walk {
-    /// Every held unit visited, which a token names or a chain passes through.
-    pub(crate) held: Vec<u64>,
-    /// Each held unit's target, the focus and the vehicle, sorted, each once: the units a chain
-    /// can end on, read by guid.
-    pub(crate) ends: Vec<u64>,
-}
-
-/// Walk the bases and their `target` chains (`0x60aaa0`) over the live state.
-pub(crate) fn walk(w: &impl UnitWorld, focus: u64, interact: u64) -> Walk {
-    let mut stack: Vec<u64> = [
-        UnitBase::Player,
-        UnitBase::Pet,
-        UnitBase::Vehicle,
-        UnitBase::Target,
-        UnitBase::Mouseover,
-    ]
-    .into_iter()
-    .filter_map(|b| base(w, b))
-    .chain([focus, interact])
-    .collect();
-    let c = counts(w);
-    let rows = |n: usize| (0..n).filter_map(|r| u32::try_from(r).ok());
-    for row in rows(4) {
-        stack.extend(base(w, UnitBase::Party(row)));
-        stack.extend(base(w, UnitBase::PartyPet(row)));
-    }
-    for row in rows(c.raid) {
-        stack.extend(base(w, UnitBase::Raid(row)));
-        stack.extend(base(w, UnitBase::RaidPet(row)));
-    }
-    for row in rows(crate::ui_arena::ARENA_SLOTS) {
-        stack.extend(base(w, UnitBase::Arena(row)));
-        stack.extend(base(w, UnitBase::ArenaPet(row)));
-    }
-    for row in rows(c.boss) {
-        stack.extend(base(w, UnitBase::Boss(row)));
-    }
-    let mut held = Vec::new();
-    let mut ends = Vec::new();
-    while let Some(guid) = stack.pop() {
-        if guid == 0 || held.contains(&guid) {
-            continue;
-        }
-        if let Some(next) = unit_target(w, guid) {
-            held.push(guid);
-            ends.push(next);
-            stack.push(next);
-        }
-    }
-    ends.extend([focus, base(w, UnitBase::Vehicle).unwrap_or(0)]);
-    ends.retain(|&g| g != 0 && g != benilla_ui::script::focus::NOBODY);
-    ends.sort_unstable();
-    ends.dedup();
-    Walk { held, ends }
-}
-
 /// The resolver's state as the lent view reads it, every part optional: a UI-only harness lacks
 /// their plugins. The target global comes apart ([`Self::at`]): the view lends the selection
 /// itself.
@@ -305,21 +246,31 @@ pub(crate) struct TokenView<'w, 's> {
     arena: Option<Res<'w, ArenaOpponents>>,
     group: Option<Res<'w, GroupState>>,
     stores: Query<'w, 's, &'static ObjectStore>,
-    me: Query<'w, 's, (Entity, &'static Guid, Option<&'static Passenger>), With<SelfPlayer>>,
+    seats: Query<'w, 's, &'static Passenger>,
     active: Option<Res<'w, SelfGuid>>,
     names: Option<Res<'w, crate::names::NameCache>>,
+}
+
+/// Our player: the active guid (`0x4d3790`) looked up with the player mask (`0x4d4db0`, `0x10`).
+fn active_player(
+    active: Option<&SelfGuid>,
+    index: Option<&GuidIndex>,
+    stores: &Query<&ObjectStore>,
+) -> Option<(Entity, u64)> {
+    let guid = active?.0?;
+    let entity = *index?.0.get(&guid)?;
+    let store = stores.get(entity).ok()?;
+    matches!(
+        store.0.object_type(),
+        Some(benilla_protocol::messages::ObjectType::Player)
+    )
+    .then_some((entity, guid))
 }
 
 impl<'w, 's> TokenView<'w, 's> {
     /// The view with the target global `target`.
     pub(crate) fn at(&self, target: Option<u64>) -> LiveUnits<'_, 'w, 's> {
         LiveUnits { view: self, target }
-    }
-
-    /// The units a token can name now, with the VM's `focus`, the selection's `target` and the
-    /// interact target (`0xbd07a8`): the view lends the last two itself.
-    pub(crate) fn walk(&self, focus: u64, target: Option<u64>, interact: u64) -> Walk {
-        walk(&self.at(target), focus, interact)
     }
 }
 
@@ -331,7 +282,11 @@ pub(crate) struct LiveUnits<'a, 'w, 's> {
 
 impl UnitWorld for LiveUnits<'_, '_, '_> {
     fn me(&self) -> Option<(Entity, u64)> {
-        self.view.me.iter().next().map(|(e, g, _)| (e, g.0))
+        active_player(
+            self.view.active.as_deref(),
+            self.view.index.as_deref(),
+            &self.view.stores,
+        )
     }
 
     fn active(&self) -> Option<u64> {
@@ -340,7 +295,7 @@ impl UnitWorld for LiveUnits<'_, '_, '_> {
     }
 
     fn seat(&self) -> Option<Passenger> {
-        self.view.me.iter().next().and_then(|(_, _, p)| p.copied())
+        self.view.seats.get(self.me()?.0).ok().copied()
     }
 
     fn entity(&self, guid: u64) -> Option<Entity> {
@@ -425,7 +380,7 @@ pub(crate) struct UnitTokens<'w, 's> {
     /// The quest window's source (`0x6081b0`), the `"questnpc"` base.
     giver: Option<NonSend<'w, crate::ui_quest::QuestGiver>>,
     pub(crate) stores: Query<'w, 's, &'static ObjectStore>,
-    me: Query<'w, 's, (Entity, &'static Guid, Option<&'static Passenger>), With<SelfPlayer>>,
+    seats: Query<'w, 's, &'static Passenger>,
     active: Option<Res<'w, SelfGuid>>,
     names: Option<Res<'w, crate::names::NameCache>>,
 }
@@ -447,11 +402,7 @@ impl UnitWorld for WithSelection<'_, '_, '_> {
     }
 
     fn seat(&self) -> Option<Passenger> {
-        self.tokens
-            .me
-            .iter()
-            .next()
-            .and_then(|(_, _, p)| p.copied())
+        self.tokens.seats.get(self.me()?.0).ok().copied()
     }
 
     fn entity(&self, guid: u64) -> Option<Entity> {
@@ -489,7 +440,7 @@ impl UnitWorld for WithSelection<'_, '_, '_> {
 
 impl UnitTokens<'_, '_> {
     fn me(&self) -> Option<(Entity, u64)> {
-        self.me.iter().next().map(|(e, g, _)| (e, g.0))
+        active_player(self.active.as_deref(), self.index.as_deref(), &self.stores)
     }
 
     fn pick(&self) -> Option<(Entity, u64)> {

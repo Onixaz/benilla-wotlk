@@ -189,6 +189,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 Some(&sc.seated),
             );
             pet_token_watch(&mut sc, guid, &merged);
+            focus_watches(&mut sc, guid, &merged);
             own_flags_watch(&mut sc, guid, merged);
             return;
         }
@@ -941,6 +942,7 @@ fn on_object_values(In(ev): In<SessionEvent>, mut sc: Scene) {
                     Some(&sc.seated),
                 );
                 pet_token_watch(&mut sc, guid, &merged);
+                focus_watches(&mut sc, guid, &merged);
                 own_flags_watch(&mut sc, guid, merged);
             }
             // A parked object revives with the delta (`0x4d6e80`); an unknown guid drops.
@@ -1844,6 +1846,17 @@ fn pet_signal(e: &FieldChanged) -> Option<PetSignal> {
     }
 }
 
+/// The focus's field watches on any unit: its flags callback's unselectable break (`0x73c5b4`)
+/// and the pet-change handler's departed pet (`0x6d1970`).
+fn focus_watches(sc: &mut Scene, guid: u64, merged: &Merged) {
+    if merged.unselectable_rose {
+        crate::ui_focus::unselectable_watch(&mut sc.ui, guid);
+    }
+    if !merged.pet_edges.is_empty() {
+        crate::ui_focus::pet_watch(&mut sc.ui, guid, merged.pet_edges.clone());
+    }
+}
+
 /// The unit signals of the unit the `"pet"` token names, our charm else our summon, with that token (`0x60bb70`); the fan-out to the other tokens naming it is the units' (#1289). The flags callback's pet arm (`0x73c503`-`0x73c53d`) fires `PET_ATTACK_START`/`STOP` for a unit whose charmer, else summoner, is us (`0x5d30a0`), in field order with the others.
 fn pet_token_watch(sc: &mut Scene, guid: u64, merged: &Merged) {
     if merged.pet_signals.is_empty() {
@@ -2099,8 +2112,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     }
     if merged.pet_moved {
         possess_lookup(sc, guid);
-        // Our charm and summon fields' unit watches, event slots 0 and 2 (`0x614190`): `UNIT_PET` with the `"pet"` token pushed ahead.
-        sc.ui.world(crate::ui_pet::push_pet_token);
+        // Our charm and summon fields' unit watches, event slots 0 and 2 (`0x614190`): `UNIT_PET`, whose `"pet"` resolves at the call.
         sc.ui.fire(
             "UNIT_PET",
             vec![benilla_ui::script::ScriptValue::Str("player".into())],
@@ -2894,6 +2906,11 @@ fn merge_fields(
             };
             let pair = |f: u16| e.unit_field(f) || e.unit_field(f + 1);
             merged.pet_moved |= own && (pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON));
+            if pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON) {
+                merged.pet_edges.push((e.index, e.old, e.new));
+            }
+            merged.unselectable_rose |= e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
+                && (e.old ^ e.new) & e.new & crate::ui_focus::UNIT_FLAG_NOT_SELECTABLE != 0;
             merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
             merged.comprehend_moved |= own
                 && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
@@ -3052,6 +3069,10 @@ type GuidHalves = (Option<u32>, Option<u32>);
 #[derive(Default)]
 struct Merged {
     flags_moved: bool,
+    /// The unit's `UNIT_FLAG_NOT_SELECTABLE` rose (`0x73c5b4`).
+    unselectable_rose: bool,
+    /// The unit's charm and summon halves that moved, `(field, old, new)` (`0x6d1970`).
+    pet_edges: Vec<(u16, u32, u32)>,
     /// Our flags' taxi bit cleared: a landing.
     taxi_landed: bool,
     /// Our own `UNIT_FIELD_DISPLAYID` moved (`0x716860`).

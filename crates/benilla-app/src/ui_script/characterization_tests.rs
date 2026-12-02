@@ -333,6 +333,10 @@ local VERBS = {
     { "aucown", function() local n, t = GetNumAuctionItems("owner") return n .. "/" .. t end },
     { "canq", function() return CanSendAuctionQuery() end },
     { "npcname", function() return UnitName("npc") end },
+    { "focus", function() return UnitGUID("focus") end },
+    { "focushp", function() return UnitHealth("focus") end },
+    { "tgthp", function() return UnitHealth("target") end },
+    { "ttname", function() return (UnitName("targettarget")) end },
     { "buybackn", function() return GetNumBuybackItems() end },
     { "repaircost", function() return GetRepairAllCost() end },
     { "money", function() return GetMoney() end },
@@ -4967,12 +4971,12 @@ fn the_pet_number_handler_signals_its_tokens_and_updates_the_pet_ui() {
         ],
         3,
     );
-    // `UnitName` reads the units' pushed snapshot until #1289; 12340 re-reads the name first (`0x72d01c`), so it answers Fang at both.
+    // The handler re-reads the name first (`0x72d01c`) and `UnitName` reads the object at the call (`0x60c1f0`), so it answers Fang at both.
     assert_eq!(
         pin(&seen, events, &["petui", "petname"]),
         vec![
-            "UNIT_CLASSIFICATION_CHANGED pet | petui=1 petname=Rex",
-            "PET_UI_UPDATE | petui=1 petname=Rex",
+            "UNIT_CLASSIFICATION_CHANGED pet | petui=1 petname=Fang",
+            "PET_UI_UPDATE | petui=1 petname=Fang",
         ]
     );
     assert_eq!(rig.now().line(&["petname"]), "NOW | petname=Fang");
@@ -15906,14 +15910,12 @@ fn a_party_list_signals_from_its_handler_with_the_roster_read_live() {
     let mate = 0x50;
     let join = rig.packets(vec![group_list(0, &[("Mate", mate)], ME, 2)], 3);
     // `IsRaidLeader` is the party leader test (`0x573a68`); `GetLootMethod` has no master looter
-    // to index (`0x52cdf7`). The `party1` token is the units' snapshot (`feed_party_units`, #1289),
-    // pushed after the handler's raises, so the handler's own event reads it unset: in 12340 the
-    // slot is seated (`0x6d8cc9`) before the ready-check leg (`0x6d920f`) and `UnitName` resolves
-    // it at the call (`0x60c1c0`), so `party1=Mate` there once #1289 reads the tokens live.
+    // to index (`0x52cdf7`). The slot is seated (`0x6d8cc9`) before the ready-check leg
+    // (`0x6d920f`) and `UnitName` resolves `party1` at the call (`0x60c1c0`), so it names the mate.
     assert_eq!(
         pin(&join, GROUP_EVENTS, GROUP_VERBS),
         vec![
-            "READY_CHECK_FINISHED true | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=nil",
+            "READY_CHECK_FINISHED true | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=Mate",
             "PARTY_LEADER_CHANGED | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=Mate",
             "PARTY_MEMBERS_CHANGED | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=Mate",
             "PARTY_LOOT_METHOD_CHANGED | npm=1 nrm=0 plead=1 rlead=1 loot=group:nil party1=Mate",

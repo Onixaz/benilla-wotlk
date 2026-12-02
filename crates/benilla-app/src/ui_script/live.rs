@@ -65,6 +65,8 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) selection: Option<ResMut<'w, crate::target::Selection>>,
     /// The unit-token resolver's tables (`0x60abf0`), the target global apart: the selection's.
     units: crate::ui_unit::TokenView<'w, 's>,
+    /// What the `Unit*` getters read of a resolved guid's object at the call (`0x60c1f0`).
+    unit_live: crate::ui_unit::held::UnitLive<'w, 's>,
     /// The minimap's and the game clock's state, and the mask a verb loads in its call.
     minimap: crate::minimap::MinimapLive<'w>,
     /// The primary window and monitor and the picked size, the video verbs' reads.
@@ -474,6 +476,18 @@ impl LiveState for LiveView<'_, '_> {
         self.self_guid.as_ref()?.0
     }
 
+    fn unit_state(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitState>> {
+        self.unit_live.state(guid)
+    }
+
+    fn unit_name(&self, guid: u64) -> Option<Option<String>> {
+        self.unit_live.name(guid)
+    }
+
+    fn unit_reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
+        self.unit_live.reach(guid)
+    }
+
     fn carry_refusal(&self, item_id: u32, count: u32) -> Option<benilla_ui::script::CarryRefusal> {
         use crate::ui_items::ObjectLookup;
         let items = self.items.as_deref()?;
@@ -699,6 +713,21 @@ impl LiveState for LiveView<'_, '_> {
                 .0
                 .send(crate::net::ClientCommand::SetTaxiBenchmarkMode { on });
         }
+    }
+
+    fn verb_send(&mut self, send: benilla_ui::script::VerbSend) -> bool {
+        use crate::net::ClientCommand as C;
+        use benilla_ui::script::VerbSend as V;
+        if let Some(net) = self.net.as_ref() {
+            let _ = net.0.send(match send {
+                V::TogglePvp => C::TogglePvp,
+                V::SetPvp(state) => C::SetPvp { state },
+                V::ShowingHelm(show) => C::ShowingHelm { show },
+                V::ShowingCloak(show) => C::ShowingCloak { show },
+                V::ActionBarToggles(toggles) => C::SetActionBarToggles { toggles },
+            });
+        }
+        true
     }
 
     fn mirror_timer(&self, index: usize) -> Option<benilla_ui::script::MirrorTimer> {
@@ -3664,8 +3693,9 @@ impl UiEvents {
         self.0.push(UiEvent::Fire(event, args));
     }
 
-    /// Fire `event` once for each token naming `guid`, the token ahead of `args` (`0x60bb70`), in
-    /// turn with the events around it; the tokens are read as it fires.
+    /// The unit-signal send (`0x60bf10`): `event` once to each token naming `guid` as it fires, the
+    /// token ahead of `args` (`0x60bb70`), in turn with the events around it; a guid no token names
+    /// fires nothing.
     pub(crate) fn unit_signal(&mut self, guid: u64, event: &'static str, args: Vec<ScriptValue>) {
         self.0.push(UiEvent::Unit(guid, event, args));
     }

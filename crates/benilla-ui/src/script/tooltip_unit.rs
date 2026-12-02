@@ -137,7 +137,10 @@ fn render_unit(lua: &Lua, this: &Table, token: &str) -> mlua::Result<bool> {
     let (unit, player_level) = {
         let model = crate::script::model_mut_of(lua);
         (
-            model.unit(token).cloned().filter(|u| u.exists),
+            model
+                .unit(token)
+                .map(std::borrow::Cow::into_owned)
+                .filter(|u| u.exists),
             crate::script::item_stats::player_level(),
         )
     };
@@ -586,8 +589,8 @@ impl super::UiScript {
 
     /// Whether `GameTooltip` is still the shown plate a world hover put up, with no Lua
     /// `SetOwner`, content `Set*` or `Hide` since.
-    pub fn world_tooltip_up(&mut self) -> bool {
-        let model = self.model_mut();
+    pub fn world_tooltip_up(&self) -> bool {
+        let model = self.model_ref();
         let Some(h) = model.arena.lookup("GameTooltip") else {
             return false;
         };

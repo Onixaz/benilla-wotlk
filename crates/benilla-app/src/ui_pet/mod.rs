@@ -36,7 +36,7 @@ pub(crate) use menu::PET_FLAG_ABANDON;
 pub(crate) use menu::{menu_predicates, run_menu_verb, summon_bars_dismiss, MenuCx};
 pub(crate) use net::{set_pet_tail, tame_failure_line};
 pub(crate) use temp_bar::{temp_slot_icon, update_pet_temp_bar_step};
-pub(crate) use unit::{feed_pet_unit, pet_combat_flag, pet_renamed, push_pet_token};
+pub(crate) use unit::{feed_pet_unit, pet_combat_flag, pet_renamed};
 
 #[cfg(test)]
 mod flush_tests;

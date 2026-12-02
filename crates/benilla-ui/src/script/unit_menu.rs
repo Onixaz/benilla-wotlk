@@ -122,6 +122,7 @@ fn spell_cooling(model: &Model, spell: u32, now: f64) -> bool {
 /// The player's summon-friend check (`0x6d7630`): 0 when the summon may go, else the refusal code.
 pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 {
     let unit = model.unit(token).filter(|u| u.exists);
+    let unit = unit.as_deref();
     let Some(guid) = unit.map(|u| u.guid).filter(|&g| g != 0) else {
         return 8;
     };
@@ -159,6 +160,7 @@ pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 
 /// code.
 pub(super) fn grant_level_refusal(model: &Model, token: &str) -> u8 {
     let unit = model.unit(token).filter(|u| u.exists);
+    let unit = unit.as_deref();
     if unit.is_none_or(|u| u.guid == 0) {
         return 8;
     }
@@ -169,6 +171,7 @@ pub(super) fn grant_level_refusal(model: &Model, token: &str) -> u8 {
         return 1;
     }
     let me = model.unit("player");
+    let me = me.as_deref();
     let mine = me.and_then(|m| m.faction_group.as_deref());
     if let (Some(mine), Some(theirs)) = (mine, unit.faction_group.as_deref()) {
         if mine != theirs {
@@ -437,8 +440,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = model_of(lua);
             let ours = model
                 .unit("player")
-                .and_then(|u| u.guild.as_ref())
-                .map(|g| g.name.clone());
+                .and_then(|u| u.guild.as_ref().map(|g| g.name.clone()));
             if let Some(u) = model.unit(&name).filter(|u| u.exists) {
                 let same = ours
                     .as_deref()

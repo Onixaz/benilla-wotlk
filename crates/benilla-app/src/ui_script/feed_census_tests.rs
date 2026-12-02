@@ -8,16 +8,12 @@ use super::UiScript;
 /// the VM, by its system name. Sorted.
 const FEEDS: &[&str] = &[
     "benilla_app::ui_action::feed::feed_actions",
-    "benilla_app::ui_focus::feed_focus",
     // The `"pet"` token's per-field fan-out, the units' (#1289).
     "benilla_app::ui_pet::unit::feed_pet_unit",
     // The pet page's stat fan-out under `"pet"`, the units' (#1289).
     "benilla_app::ui_pet_doll::feed_pet_doll",
-    "benilla_app::ui_tooltip::drive_mouseover_tooltip",
-    "benilla_app::ui_unit::feed_unit_reach",
     // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot (#1289).
     "benilla_app::ui_unit::feed_units",
-    "benilla_app::ui_unit::held::feed_chain_units",
 ];
 
 /// Systems in [`super::UiFeed`] that hold the VM and stay, each with why: state 12340 does not
@@ -50,6 +46,10 @@ const KEPT: &[(&str, &str)] = &[
     (
         "benilla_app::ui_tabard::sync_tabard_booth",
         "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
+    ),
+    (
+        "benilla_app::ui_tooltip::drive_mouseover_tooltip",
+        "12340's world frame tracks the object under the cursor on every update (0x4fa040 -> 0x4f8190 -> 0x4f5980): a new hovered unit's plate is set (0x51f8bb) ahead of UPDATE_MOUSEOVER_UNIT (0x51f8c6), from the pick, not a packet; this exclusive system runs the plate's Lua with the World lent, and \"mouseover\" resolves off the pick at the call",
     ),
 ];
 

@@ -550,7 +550,7 @@ impl ObjectFields {
     pub fn is_dead_or_ghost(&self) -> bool {
         self.unit_is_dead() || self.player_is_ghost()
     }
-    /// `PLAYER_FLAGS_HIDE_HELM` (`0x400`, `Player.h:325`), set by `CMSG_TOGGLE_HELM`; public.
+    /// `PLAYER_FLAGS_HIDE_HELM` (`0x400`, `Player.h:325`), set by `CMSG_SHOWING_HELM`; public.
     pub fn player_hides_helm(&self) -> bool {
         self.player_flags() & 0x400 != 0
     }

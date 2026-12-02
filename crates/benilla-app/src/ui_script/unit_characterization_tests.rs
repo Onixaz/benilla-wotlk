@@ -1,0 +1,273 @@
+//! Characterization of the unit verbs read live (#1289): each `Unit*` getter resolves its token at
+//! the call and reads that guid's object then (`0x60c1f0`), the focus clears at its handler's step
+//! (`0x524350`, `0x73c5b4`), and the player verbs send inside their call, through whole frames with
+//! the stock UI.
+
+use benilla_protocol::field::{
+    FIELD_PLAYER_FLAGS, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL,
+    FIELD_UNIT_MAXHEALTH, FIELD_UNIT_TARGET,
+};
+use benilla_protocol::messages::ObjectType;
+use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
+
+use super::characterization_tests::{pin, self_values, Rig, OBJECT_TYPE_PLAYER};
+use crate::net::ClientCommand;
+
+/// A held creature, our focus and target.
+const MOB: u64 = 0xF130_0000_0A00_0001;
+/// A held player the creature targets.
+const OTHER: u64 = 0x51;
+
+/// `UNIT_FLAG_NOT_SELECTABLE`.
+const NOT_SELECTABLE: u32 = 0x0200_0000;
+/// `UNIT_FLAG_IN_COMBAT`, a bit whose move fires `UNIT_FLAGS` for us from our flags watch.
+const IN_COMBAT: u32 = 0x0008_0000;
+
+/// A held unit's create in view of our body.
+fn create(
+    guid: u64,
+    kind: EntityKind,
+    object_type: ObjectType,
+    extra: &[(u16, u32)],
+) -> SessionEvent {
+    let mut pairs = vec![
+        (FIELD_UNIT_HEALTH, 500),
+        (FIELD_UNIT_MAXHEALTH, 500),
+        (FIELD_UNIT_LEVEL, 80),
+    ];
+    pairs.extend_from_slice(extra);
+    SessionEvent::ObjectCreate {
+        guid,
+        kind,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&pairs).into_created(object_type),
+    }
+}
+
+/// A held unit's values delta.
+fn values(guid: u64, pairs: &[(u16, u32)]) -> SessionEvent {
+    SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(pairs),
+    }
+}
+
+/// Logged in with `MOB` (targeting `OTHER`) held, selected and focused.
+fn focused() -> Option<Rig> {
+    let mut rig = Rig::login_around(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER],
+        vec![
+            create(OTHER, EntityKind::Player, ObjectType::Player, &[(2, 0x19)]),
+            create(
+                MOB,
+                EntityKind::Unit,
+                ObjectType::Unit,
+                &[
+                    (2, 0x9),
+                    (FIELD_UNIT_TARGET, OTHER as u32),
+                    (FIELD_UNIT_TARGET + 1, (OTHER >> 32) as u32),
+                ],
+            ),
+        ],
+    )?;
+    let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    *rig.app
+        .world_mut()
+        .resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(mob),
+        guid: Some(MOB),
+        ..Default::default()
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| s.set_focus_guid(MOB));
+    rig.run(2);
+    rig.take();
+    Some(rig)
+}
+
+/// Our own `UNIT_FLAGS` lines, the events a packet behind another reads the world at.
+fn ours(lines: Vec<String>) -> Vec<String> {
+    lines
+        .into_iter()
+        .filter(|l| !l.starts_with("UNIT_FLAGS ") || l.starts_with("UNIT_FLAGS player"))
+        .collect()
+}
+
+/// The getters read the object at the call (`0x60c1f0`): a creature's health written by one packet
+/// is what the next packet's event reads, in the same frame, for `"target"` and `"focus"`, and the
+/// chain `"targettarget"` resolves through the creature's target field as it stands then.
+#[test]
+fn the_unit_getters_read_the_object_at_each_event() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let events = &["UNIT_FLAGS"];
+    let verbs = &["tgthp", "focushp", "ttname"];
+    let seen = rig.packets(
+        vec![
+            values(MOB, &[(FIELD_UNIT_HEALTH, 250)]),
+            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
+            values(
+                MOB,
+                &[
+                    (FIELD_UNIT_HEALTH, 100),
+                    (FIELD_UNIT_TARGET, 0),
+                    (FIELD_UNIT_TARGET + 1, 0),
+                ],
+            ),
+            self_values(&[(FIELD_UNIT_FLAGS, 0)]),
+        ],
+        2,
+    );
+    let lines: Vec<String> = pin(&seen, events, verbs)
+        .into_iter()
+        .filter(|l| l.starts_with("UNIT_FLAGS player"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with("UNIT_FLAGS player | tgthp=250 focushp=250 ttname="),
+        "{lines:?}"
+    );
+    assert_ne!(
+        lines[0],
+        "UNIT_FLAGS player | tgthp=250 focushp=250 ttname=nil"
+    );
+    assert_eq!(
+        lines[1],
+        "UNIT_FLAGS player | tgthp=100 focushp=100 ttname=nil"
+    );
+}
+
+/// `SMSG_BREAK_TARGET` clears the focus inside its handler (`0x526586` -> `0x524350`, the focus at
+/// `0x524413`), so a packet behind it reads no focus and one ahead still reads it; the clear fires
+/// `PLAYER_FOCUS_CHANGED` at its step (`0x51ff20`).
+#[test]
+fn a_break_target_clears_the_focus_at_its_step_in_both_orders() {
+    let events = &["PLAYER_FOCUS_CHANGED", "UNIT_FLAGS"];
+    let verbs = &["focus"];
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            SessionEvent::BreakTarget { guid: MOB },
+            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
+        ],
+        2,
+    );
+    assert_eq!(
+        ours(pin(&seen, events, verbs)),
+        vec![
+            "PLAYER_FOCUS_CHANGED | focus=nil",
+            "UNIT_FLAGS player | focus=nil",
+        ]
+    );
+    drop(rig);
+
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
+            SessionEvent::BreakTarget { guid: MOB },
+        ],
+        2,
+    );
+    assert_eq!(
+        ours(pin(&seen, events, verbs)),
+        vec![
+            format!("UNIT_FLAGS player | focus=0x{MOB:016X}"),
+            "PLAYER_FOCUS_CHANGED | focus=nil".to_string(),
+        ]
+    );
+}
+
+/// The focused unit turning unselectable clears the focus from its flags watch (`0x73c330` ->
+/// `0x73c5b4`), inside the values update, ahead of the next packet's events.
+#[test]
+fn an_unselectable_focus_clears_inside_the_values_update() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            values(MOB, &[(FIELD_UNIT_FLAGS, NOT_SELECTABLE)]),
+            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
+        ],
+        2,
+    );
+    assert_eq!(
+        ours(pin(
+            &seen,
+            &["PLAYER_FOCUS_CHANGED", "UNIT_FLAGS"],
+            &["focus"]
+        )),
+        vec![
+            "PLAYER_FOCUS_CHANGED | focus=nil",
+            "UNIT_FLAGS player | focus=nil",
+        ]
+    );
+}
+
+/// `TogglePVP`, `SetPVP`, `ShowHelm`, `ShowCloak` and `SetActionBarToggles` send inside their call
+/// (`0x516840`, `0x5168b0`, `0x6dd0f0`, `0x6dd1b0`, `0x5a8290`), before any frame runs; the helm
+/// and cloak send their state only while our `PLAYER_FLAGS` bit says otherwise (`0x6e0e5c`).
+#[test]
+fn the_player_verbs_send_inside_their_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    while rx.try_recv().is_ok() {}
+    let shape = |c: ClientCommand| match c {
+        ClientCommand::TogglePvp => Some("toggle pvp".to_string()),
+        ClientCommand::SetPvp { state } => Some(format!("set pvp {state}")),
+        ClientCommand::ShowingHelm { show } => Some(format!("helm {show}")),
+        ClientCommand::ShowingCloak { show } => Some(format!("cloak {show}")),
+        ClientCommand::SetActionBarToggles { toggles } => Some(format!("bars {toggles}")),
+        _ => None,
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "TogglePVP() SetPVP(1) ShowHelm(0) ShowCloak(1) ShowCloak('0') \
+             SetActionBarToggles(1, nil, 1)",
+        )
+        .unwrap()
+    })
+    .expect("a VM");
+    let sent: Vec<String> = rx.try_iter().filter_map(shape).collect();
+    assert_eq!(
+        sent,
+        [
+            "toggle pvp",
+            "set pvp 1",
+            "helm false",
+            "cloak false",
+            "bars 5"
+        ]
+    );
+    // Our helm hidden on the wire: the hide sends nothing, the show sends, and the getter keeps
+    // the server's bit.
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0x400)])], 2);
+    while rx.try_recv().is_ok() {}
+    let shown = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Option<i64>>("ShowHelm(0) ShowHelm(1) return ShowingHelm()")
+            .unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(shown, None);
+    let sent: Vec<String> = rx.try_iter().filter_map(shape).collect();
+    assert_eq!(sent, ["helm true"]);
+}

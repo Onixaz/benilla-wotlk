@@ -587,7 +587,7 @@ pub(super) fn member_assignments(flags: u8) -> u8 {
 }
 
 /// One member's merged-view unit snapshot (see [`feed_party_units`]).
-fn member_unit_state(
+pub(crate) fn member_unit_state(
     m: &GroupMemberEntry,
     stats: Option<&PartyMemberStatsInfo>,
     // Their live descriptor while the object manager holds them.
@@ -673,6 +673,22 @@ pub(crate) fn unheld_group_state(
         .find(|(_, r)| r.pet_guid == Some(guid))
         .map(|(&owner, _)| owner)?;
     Some(pets::record_state(group, guid, owner, true))
+}
+
+/// A group pet the object manager does not hold, off its owner's record (`0x60c2a0`): it exists
+/// while the roster still names it, its owner held or listed online.
+pub(crate) fn unheld_pet_state(
+    group: &GroupState,
+    guid: u64,
+    owner_held: impl Fn(u64) -> bool,
+) -> Option<UnitState> {
+    let owner = group
+        .stats
+        .iter()
+        .find(|(_, r)| r.pet_guid == Some(guid))
+        .map(|(&owner, _)| owner)?;
+    let exists = group.roster_names_pet(owner, owner_held(owner));
+    Some(pets::record_state(group, guid, owner, exists))
 }
 
 /// `"party1".."party4"` → the roster entry it names.

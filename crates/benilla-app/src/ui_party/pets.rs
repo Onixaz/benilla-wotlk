@@ -1038,9 +1038,15 @@ pub(in crate::ui_party) mod tests {
             .spawn((
                 crate::net::SelfPlayer,
                 Guid(ME),
-                store(&[(BYTES_0, NIGHT_ELF), (BYTES_2, CAT_FORM << 24)]),
+                store(&[(2, 0x19), (BYTES_0, NIGHT_ELF), (BYTES_2, CAT_FORM << 24)]),
             ))
             .id();
+        // Our player is the active guid's object, looked up with the player mask (`0x4d4db0`).
+        app.insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
         stream(
             &mut app,
             member(1),

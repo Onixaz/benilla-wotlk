@@ -45,16 +45,11 @@ pub(crate) struct ArenaOpponents {
 type PetOf<'a> = &'a dyn Fn(u64) -> Option<u64>;
 
 impl ArenaOpponents {
-    /// Queue the raised events, the tokens' units pushed ahead so each handler reads the slots just written.
+    /// Queue the raised events; each handler reads the slot just written through the resolver at the call (`0x608180`).
     fn flush(&mut self, ui: &mut UiEvents) {
         if self.owed.is_empty() {
             return;
         }
-        ui.world(|world| {
-            if let Err(e) = world.run_system_cached(crate::ui_unit::push_arena_units) {
-                warn!("ui_arena: the arena units were not pushed: {e}");
-            }
-        });
         for (token, what) in self.owed.drain(..) {
             ui.fire(
                 "ARENA_OPPONENT_UPDATE",

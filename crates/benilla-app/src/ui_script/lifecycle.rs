@@ -800,6 +800,9 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
     // The modules' parts, inspect to the interaction close (`0x528cd3`-`0x528dce`).
     crate::ui_battlefield::leave_world(world);
     super::live::fire_handler_events(world);
+    // The focus outside the group cleared (`0x528e44`).
+    crate::ui_focus::leave_world(world);
+    super::live::fire_handler_events(world);
     // The lock clock's stop (`0x528ebb`).
     crate::ui_instance::leave_world(world);
     super::live::fire_handler_events(world);
@@ -1398,7 +1401,13 @@ mod tests {
                 .eval::<String>("return table.concat(SEEN, ' ')")
                 .unwrap()
         };
+        // The leave clears a focus outside the group (`0x528e44` -> `0x528e5a`), between the pet's
+        // part and the lock stop; the shutdown's own clear then finds it gone (`0x51ff20` dedups).
         let leave = concat!(
+            "MIRROR_TIMER_STOP:EXHAUSTION MIRROR_TIMER_STOP:BREATH MIRROR_TIMER_STOP:FEIGNDEATH ",
+            "UPDATE_BONUS_ACTIONBAR PLAYER_FOCUS_CHANGED INSTANCE_LOCK_STOP PLAYER_LEAVING_WORLD",
+        );
+        let leave_unfocused = concat!(
             "MIRROR_TIMER_STOP:EXHAUSTION MIRROR_TIMER_STOP:BREATH MIRROR_TIMER_STOP:FEIGNDEATH ",
             "UPDATE_BONUS_ACTIONBAR INSTANCE_LOCK_STOP PLAYER_LEAVING_WORLD",
         );
@@ -1410,9 +1419,7 @@ mod tests {
         assert!(!run_leave_world_sweep(&mut world), "once per world");
 
         // The quit and the logout: the player's destroy, then the shutdown with no player.
-        let game_destroy = format!(
-            "PLAYER_REGEN_ENABLED {leave} PLAYER_FOCUS_CHANGED TRADE_SKILL_CLOSE PLAYER_LOGOUT"
-        );
+        let game_destroy = format!("PLAYER_REGEN_ENABLED {leave} TRADE_SKILL_CLOSE PLAYER_LOGOUT");
         let mut world = world_at();
         world.write_message(AppExit::Success);
         shutdown_on_exit(&mut world);
@@ -1435,7 +1442,7 @@ mod tests {
             seen(&world),
             format!(
                 "PLAYER_FOCUS_CHANGED TRADE_SKILL_CLOSE AUTOFOLLOW_END PLAYER_REGEN_ENABLED \
-                 {leave} PLAYER_LOGOUT"
+                 {leave_unfocused} PLAYER_LOGOUT"
             )
         );
     }

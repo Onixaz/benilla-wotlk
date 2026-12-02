@@ -26,6 +26,7 @@ fn target_guids() -> UnitGuids {
 fn reach(dist_sq: f64) -> UnitReach {
     UnitReach {
         dist_sq,
+        mover_dist_sq: dist_sq,
         inspectable: true,
     }
 }

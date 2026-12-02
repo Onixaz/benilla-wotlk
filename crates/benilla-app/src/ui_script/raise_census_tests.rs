@@ -41,7 +41,6 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_models/mod.rs", "sync_tiles"),
     ("ui_pet/menu.rs", "drain_pet_menu"),
     ("ui_pet/unit.rs", "feed_pet_unit"),
-    ("ui_pet/unit.rs", "push_pet_token_system"),
     ("ui_pet_doll.rs", "feed_pet_doll"),
     ("ui_pet_doll.rs", "sync_pet_booth"),
     ("ui_quest/lines.rs", "accept_line"),
@@ -53,16 +52,8 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
     ("ui_quest_log/progress.rs", "drain_quest_progress_sends"),
     ("ui_script/glue_mgr.rs", "drive_glue_mgr"),
     ("ui_script/glue_scene.rs", "feed_stock_glue_preview"),
-    ("ui_tooltip/mod.rs", "drive_mouseover_tooltip"),
     ("ui_trade/mod.rs", "drain_trade"),
-    ("ui_unit.rs", "drain_action_bar_toggles"),
-    ("ui_unit.rs", "drain_pvp_toggles"),
-    ("ui_unit.rs", "drain_worn_display_toggles"),
-    ("ui_unit.rs", "feed_unit_reach"),
     ("ui_unit.rs", "feed_units"),
-    ("ui_unit.rs", "push_arena_units"),
-    ("ui_unit.rs", "push_npc_unit"),
-    ("ui_unit/held.rs", "feed_chain_units"),
     ("ui_world_map.rs", "dev_map_jump"),
     ("ui_world_map.rs", "feed_world_map"),
     ("video.rs", "drain_restart_gx"),
@@ -70,7 +61,7 @@ const ON_THE_QUEUE: &[(&str, &str)] = &[
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 39;
+const RAISE_STEPS: usize = 36;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

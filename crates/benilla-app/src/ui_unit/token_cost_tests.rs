@@ -72,7 +72,7 @@ fn cost(app: &mut App, chunk: &str) -> (Option<String>, u32) {
     (out, VIEW_BUILDS.with(std::cell::Cell::get))
 }
 
-/// In a 40-man raid the token costs one view, the verb's own read or group test one more.
+/// In a 40-man raid the token costs one view, each of the verb's own reads and group test one more.
 #[test]
 fn a_token_read_in_a_full_raid_builds_a_few_views() {
     let mut app = raid();
@@ -82,8 +82,9 @@ fn a_token_read_in_a_full_raid_builds_a_few_views() {
     );
     assert_eq!(dead.as_deref(), Some("alive"));
     assert_eq!(builds, 2, "UnitIsDeadOrGhost('raid40') built {builds}");
+    // The token, the group test (`0x612f6f`) and the unit's measure at the call (`0x612f99`).
     let (_, builds) = cost(&mut app, "return UnitInRange('party3') and 'near' or nil");
-    assert_eq!(builds, 2, "UnitInRange('party3') built {builds}");
+    assert_eq!(builds, 3, "UnitInRange('party3') built {builds}");
     let (guid, builds) = cost(&mut app, "return UnitGUID('targettarget')");
     assert_eq!(guid, Some(format!("0x{:016X}", member(2))));
     assert_eq!(builds, 1, "UnitGUID('targettarget') built {builds}");

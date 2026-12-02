@@ -932,8 +932,6 @@ const BOAR: u64 = 0xF130_0000_4600_0002;
 /// The world-hover driver over a bare VM holding `"player"` (us) and `"target"` (the wolf), each
 /// with its guid, as the unit feed pushes them; returns the app, the wolf and the boar.
 fn mouseover_app() -> (App, Entity, Entity) {
-    use benilla_protocol::ObjectFields;
-
     let mut app = App::new();
     let (tx, _rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx))
@@ -947,29 +945,38 @@ fn mouseover_app() -> (App, Entity, Entity) {
         .init_resource::<Items>()
         .init_resource::<PlayerActions>()
         .add_systems(Update, drive_mouseover_tooltip);
-    app.world_mut()
-        .spawn((SelfPlayer, ObjectStore(ObjectFields::default())));
-    let mut unit = || {
-        app.world_mut()
-            .spawn(ObjectStore(ObjectFields::default()))
-            .id()
-    };
-    let (wolf, boar) = (unit(), unit());
-
-    let mut script = UiScript::new().unwrap();
-    for (token, guid) in [("player", ME), ("target", WOLF)] {
-        script.set_unit(
-            token,
-            Some(UnitState {
-                exists: true,
-                has_object: true,
-                guid,
-                ..Default::default()
-            }),
-        );
-    }
-    app.insert_non_send_resource(script);
+    // Us (a player, type mask `0x19`) targeting the wolf; the wolf and the boar are units (`0x9`).
+    let me = spawn_unit(&mut app, ME, 0x19);
+    app.world_mut().entity_mut(me).insert(SelfPlayer);
+    let (wolf, boar) = (
+        spawn_unit(&mut app, WOLF, 0x9),
+        spawn_unit(&mut app, BOAR, 0x9),
+    );
+    app.insert_resource(crate::net::SelfGuid(Some(ME)))
+        .insert_resource(crate::target::Selection {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            ..Default::default()
+        });
+    app.insert_non_send_resource(UiScript::new().unwrap());
     (app, wolf, boar)
+}
+
+/// A held object of type mask `kind` under `guid`, in the object manager's index.
+fn spawn_unit(app: &mut App, guid: u64, kind: u32) -> Entity {
+    use benilla_protocol::ObjectFields;
+    let entity = app
+        .world_mut()
+        .spawn((
+            crate::net::Guid(guid),
+            ObjectStore(ObjectFields::from_pairs(&[(2, kind)])),
+        ))
+        .id();
+    app.world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(guid, entity);
+    entity
 }
 
 /// Set this frame's pick and run the driver.
@@ -989,16 +996,17 @@ fn hover_unit(app: &mut App, entity: Entity, guid: u64) {
     hover(app, pick, HoveredObject::default());
 }
 
+/// `lua` with the `World` lent, as every call into Lua runs: the tokens resolve at the call.
 fn eval(app: &mut App, lua: &str) -> Option<i64> {
-    app.world_mut()
-        .non_send_resource_mut::<UiScript>()
-        .eval::<Option<i64>>(lua)
-        .unwrap()
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.eval::<Option<i64>>(lua).unwrap()
+    })
+    .expect("a VM")
 }
 
-/// The hover pushes `"mouseover"` with the hovered guid, the pair the mouseover publisher writes:
-/// `UnitIsUnit` resolves both tokens through the unit-token resolver and compares guids, so
-/// hovering the target answers 1 and hovering anyone else nil.
+/// `"mouseover"` names the hovered guid, the pair the mouseover publisher writes (`0x60aefa`):
+/// `UnitIsUnit` resolves both tokens at the call and compares guids, so hovering the target
+/// answers 1 and hovering anyone else nil.
 #[test]
 fn the_mouseover_token_carries_the_hovered_guid() {
     let (mut app, wolf, boar) = mouseover_app();
@@ -1050,18 +1058,22 @@ fn the_mouseover_token_names_the_hovered_units_creature_type() {
         },
     );
     app.insert_resource(spells);
-    let druid = app
-        .world_mut()
-        .spawn(ObjectStore(ObjectFields::from_pairs(&[
+    let druid = spawn_unit(&mut app, DRUID, 0x19);
+    app.world_mut()
+        .entity_mut(druid)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[
             (BYTES_0, NIGHT_ELF),
             (BYTES_2, CAT_FORM << 24),
-        ])))
-        .id();
+        ]));
     let creature_type = |app: &mut App| {
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .eval::<Option<String>>(r#"return UnitCreatureType("mouseover")"#)
-            .unwrap()
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<Option<String>>(r#"return UnitCreatureType("mouseover")"#)
+                .unwrap()
+        })
+        .expect("a VM")
     };
 
     hover_unit(&mut app, druid, DRUID);
@@ -1132,11 +1144,11 @@ fn the_mouseover_token_clears_when_no_unit_is_hovered() {
     }
 }
 
-/// The hover's tooltip builder runs Lua (`OnTooltipSetDefaultAnchor`, the unit render), so the
-/// driver, which holds the VM in turn, queues it: it runs at the raise step after the feed with the
-/// `World` lent, not inside the system (a debug build fails a chunk run there).
+/// The hover's tooltip builder runs Lua (`OnTooltipSetDefaultAnchor`, the unit render) inside the
+/// object track's pass (`0x51f8bb`), with the `World` lent: the driver is exclusive and holds no
+/// borrow across it.
 #[test]
-fn the_hover_builds_the_unit_plate_at_the_raise_step() {
+fn the_hover_builds_the_unit_plate_in_its_pass() {
     let (mut app, wolf, _) = mouseover_app();
     app.init_resource::<crate::ui_script::live::UiEvents>();
     app.world_mut()
@@ -1148,13 +1160,13 @@ fn the_hover_builds_the_unit_plate_at_the_raise_step() {
         )
         .unwrap();
     hover_unit(&mut app, wolf, WOLF);
+    assert_eq!(eval(&mut app, "return Anchored"), Some(1));
+    hover_unit(&mut app, wolf, WOLF);
     assert_eq!(
         eval(&mut app, "return Anchored"),
-        Some(0),
-        "nothing ran in the feed"
+        Some(1),
+        "an unchanged hover makes no call"
     );
-    crate::ui_script::live::fire_handler_events(app.world_mut());
-    assert_eq!(eval(&mut app, "return Anchored"), Some(1));
 }
 
 /// A building's health byte fills the bar as `byte / 255` (`0x61bf80`).

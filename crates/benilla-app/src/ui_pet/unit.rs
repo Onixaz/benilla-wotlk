@@ -1,4 +1,4 @@
-//! The `"pet"` unit token: our `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON` (`0x60acc3`), pushed ahead of each `UNIT_PET` ([`push_pet_token`]). Its per-field `UNIT_*` fan-out is the units' (#1289).
+//! The `"pet"` unit token's per-field `UNIT_*` fan-out, the units' (#1289); the token itself, our `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON` (`0x60acc3`), resolves at the call.
 
 use bevy::prelude::*;
 
@@ -40,27 +40,6 @@ fn pet_snapshot(
     // No `ChrClasses.dbc`: the reference reads a class only for TYPEMASK_PLAYER.
     let types = CreatureTypeSources::of_resources(names, spells);
     Some(snapshot(store, pet_guid, name, 0, None, types))
-}
-
-/// Push the `"pet"` token ahead of `UNIT_PET`, whose handlers read it: the setter's step (`0x5d6aca`) and our charm and summon watches' (event slots 0 and 2).
-pub(crate) fn push_pet_token(world: &mut World) {
-    if let Err(e) = world.run_system_cached(push_pet_token_system) {
-        warn!("ui_pet: the pet token was not pushed: {e}");
-    }
-}
-
-fn push_pet_token_system(
-    mut script: crate::ui_script::InTurn,
-    pet: PetUnit,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
-    spells: Option<Res<crate::ui_action::Spells>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let fresh = pet_snapshot(&pet, &names, &commands, spells.as_deref());
-    script.set_unit("pet", fresh);
 }
 
 /// Feed the `"pet"` token's per-field `UNIT_*` events, the units' fan-out (#1289).

@@ -467,7 +467,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, out: MultiValue| {
             let out = bool_or_default(out.front(), false);
             let refusal = write(lua, |model, lfg| {
-                let player = model.unit("player").filter(|u| u.exists).cloned()?;
+                let player = model
+                    .unit("player")
+                    .filter(|u| u.exists)
+                    .map(std::borrow::Cow::into_owned)?;
                 let now = model.now;
                 if !lfg.throttles.teleport.allow(now, 10.0) {
                     return Some(Err(()));
