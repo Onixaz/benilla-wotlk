@@ -44,8 +44,6 @@ pub(crate) struct PlayerStateLive<'w, 's> {
     classes: Option<Res<'w, crate::ui_items::ItemClasses>>,
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
     info_asks: Option<ResMut<'w, PlayerInfoAsks>>,
-    /// Our player object (`0x4d4db0` on the active player).
-    me: Query<'w, 's, Entity, With<crate::net::SelfPlayer>>,
 }
 
 /// Our player as the verbs find it, and the live view's other inputs a read takes.
@@ -55,11 +53,6 @@ pub(crate) struct Me<'a> {
 }
 
 impl PlayerStateLive<'_, '_> {
-    /// Our player object's entity, `None` without it.
-    pub(crate) fn me_entity(&self) -> Option<Entity> {
-        self.me.iter().next()
-    }
-
     /// `[player, pet]` (`0x513920`, `0x5d3520`).
     pub(crate) fn combo_banks(&self) -> Option<[ComboBank; 2]> {
         let c = self.combo.as_deref()?;

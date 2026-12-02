@@ -332,6 +332,42 @@ fn a_superceding_language_signals_once_from_the_pair() {
     );
 }
 
+/// Before our object exists the pair's registrar still runs ahead of the stream check
+/// (`0x6e7e53` -> `0x542ec6`), so the language signals once there; the buffer's old entry is
+/// renamed (`0x6e7ef4`), and our create's init signals again as it replays the new spell
+/// (`0x6e7fc5`). The language verb answers nothing at the first (`0x500788`) and reads our object
+/// at the second: the create links it before its init runs (`0x4d7137`).
+#[test]
+fn a_supercede_before_our_object_signals_and_renames_the_buffer() {
+    let book = SessionEvent::SpellBook {
+        spell_ids: vec![133],
+        cooldowns: Vec::new(),
+    };
+    let supercede = SessionEvent::SpellSuperceded {
+        old_spell_id: 133,
+        new_spell_id: LANGUAGE_COMMON,
+    };
+    let Some(mut rig) = Rig::login_after(vec![book, supercede], &[OBJECT_TYPE_PLAYER, HUMAN_ROGUE])
+    else {
+        return;
+    };
+    let seen = rig.take();
+    assert_eq!(
+        pin(&seen, &["LANGUAGE_LIST_CHANGED"], &["nlang"]),
+        [
+            "LANGUAGE_LIST_CHANGED | nlang=nil",
+            "LANGUAGE_LIST_CHANGED | nlang=0",
+        ]
+    );
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::ui_companion::KnownSpellBuffer>()
+            .0,
+        [LANGUAGE_COMMON]
+    );
+}
+
 /// Our flags 2 watch announces a moved comprehend bit (`0x73c650` -> `0x73c66a`); with no language
 /// spell the known test reads the bit and an aura naming the language (`0x6e0690`-`0x6e0717`).
 #[test]

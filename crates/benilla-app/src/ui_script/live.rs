@@ -333,11 +333,12 @@ impl LiveView<'_, '_> {
         Some((fields.unit_race()?, fields.unit_class()?))
     }
 
-    /// Our player object and its auras, `None` without it (`0x4d4db0` on the active player).
+    /// Our player object and its auras, `None` without it: the active player's guid looked up with
+    /// the player mask (`0x4d3790`, `0x4d4db0`), so our create's own init finds it (`0x6e8378`).
     fn player_me(&self) -> Option<crate::ui_unit::player::Me<'_>> {
-        let entity = self.player_state.me_entity()?;
+        let (entity, store) = self.me()?;
         Some(crate::ui_unit::player::Me {
-            store: self.stores.get(entity).ok()?,
+            store,
             auras: self.auras.get(entity).ok(),
         })
     }

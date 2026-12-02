@@ -1292,7 +1292,8 @@ fn pet_summon_and_dismiss() {
 
 #[test]
 fn mount_and_dismount() {
-    let Some(mut rig) = Rig::login(&[]) else {
+    // `IsMounted` finds our object by the player mask (`0x4d4db0`), so the create carries the type.
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let verbs = &["mounted"];
