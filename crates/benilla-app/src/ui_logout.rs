@@ -14,8 +14,8 @@
 //! from the quit byte (`0x6b08b0`), which the stock dialogs hang off (`UIParent.lua`). A logout
 //! still pending when the session's in-game flag changes is cancelled with `LOGOUT_CANCEL`
 //! (`0x6b1840`): at our player's init, a new world's load, the completion's head and an in-game
-//! login refusal's head. Quit is a logout that closes
-//! the process on completion (`0x6b21cb`).
+//! login refusal's head. Quit is a logout that closes the process on completion, after the game's
+//! destroy (`0x6b21cb`).
 
 use benilla_ui::script::SessionRequest;
 use bevy::prelude::*;
@@ -247,21 +247,17 @@ pub(crate) fn leave_game_head(world: &mut World) {
     });
 }
 
-/// `SMSG_LOGOUT_COMPLETE`'s head (`0x6b2180`), ahead of the game's destroy: the in-game flag clears
-/// (`0x6b218e`), a pending logout firing `LOGOUT_CANCEL`; then the pending byte clears (`0x6b21bf`)
-/// and the quit byte closes the process (`0x6b21cb`).
-pub(crate) fn logout_complete_head(world: &mut World) {
-    if !world.contains_resource::<LogoutState>() {
+/// `SMSG_LOGOUT_COMPLETE`'s tail, after the game's destroy (`0x6b21b0`): the pending byte clears
+/// (`0x6b21bf`) and the quit byte closes the process (`0x6b21b8`-`0x6b21cb`).
+pub(crate) fn logout_complete_tail(world: &mut World) {
+    let Some(mut state) = world.get_resource_mut::<LogoutState>() else {
         return;
+    };
+    state.pending = false;
+    if state.quitting {
+        info!("logout: world session ended — exiting");
+        world.write_message(AppExit::Success);
     }
-    leave_game_head(world);
-    world.resource_mut::<UiEvents>().world(|world| {
-        clear_pending(world);
-        if world.resource::<LogoutState>().quitting {
-            info!("logout: world session ended — exiting");
-            world.write_message(AppExit::Success);
-        }
-    });
 }
 
 #[cfg(test)]
@@ -384,6 +380,33 @@ mod tests {
         assert!(world.resource::<UiEvents>().is_empty());
         run_request(&mut world, SessionRequest::Logout);
         assert!(sent(&rx).is_empty());
+    }
+
+    /// The completion's tail (`0x6b21bf`, `0x6b21cb`): the pending byte clears, and only the quit
+    /// byte closes the process.
+    #[test]
+    fn the_logout_tail_clears_the_byte_and_closes_on_quit() {
+        for quitting in [false, true] {
+            let (mut world, _rx) = world();
+            world.resource_mut::<LogoutState>().in_game = true;
+            run_request(
+                &mut world,
+                if quitting {
+                    SessionRequest::Quit
+                } else {
+                    SessionRequest::Logout
+                },
+            );
+            leave_game_head(&mut world);
+            world.resource_mut::<UiEvents>().set_aside();
+            logout_complete_tail(&mut world);
+            assert!(!world.resource::<LogoutState>().pending);
+            let exits = world
+                .resource_mut::<bevy::ecs::message::Messages<AppExit>>()
+                .drain()
+                .count();
+            assert_eq!(exits, usize::from(quitting), "quit={quitting}");
+        }
     }
 
     /// `ReloadUI` sets the request byte (`0x52230a`) and `ForceQuit` closes (`0x510a00`), each

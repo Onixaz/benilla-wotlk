@@ -40,6 +40,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::Connected, on_connected)
         .net_handler(K::LoggedOut, on_logout_head)
         .net_handler(K::LoggedOut, on_logged_out)
+        .net_handler(K::LoggedOut, on_logout_tail)
         .net_handler(K::Disconnected, on_disconnected)
         .net_handler(K::KickReason, on_kick_reason)
         .net_handler(K::Teleport, on_mover_edge)
@@ -656,10 +657,18 @@ fn connected(
     });
 }
 
-/// `SMSG_LOGOUT_COMPLETE`'s head, ahead of the game's destroy (`0x6b218e` before `0x6b21b0`).
+/// `SMSG_LOGOUT_COMPLETE`'s head (`0x6b2180`), ahead of the game's destroy: the in-game flag clears
+/// while set (`0x6b2183`-`0x6b218e`, before `0x6b21b0`).
 fn on_logout_head(In(ev): In<SessionEvent>, world: &mut World) {
     if let SessionEvent::LoggedOut = ev {
-        crate::ui_logout::logout_complete_head(world);
+        crate::ui_logout::leave_game_head(world);
+    }
+}
+
+/// `SMSG_LOGOUT_COMPLETE`'s tail, after the game's destroy (`0x6b21bf`, `0x6b21cb`).
+fn on_logout_tail(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::LoggedOut = ev {
+        crate::ui_logout::logout_complete_tail(world);
     }
 }
 
@@ -943,6 +952,29 @@ fn packet_dropped(opcode: u16, unparseable: bool, dropped: &mut DroppedOpcodes) 
         tally.unparseable += 1;
     } else {
         tally.unknown += 1;
+    }
+}
+
+#[cfg(test)]
+mod logout_order_tests {
+    use crate::net::handlers::NetHandlers;
+    use benilla_protocol::SessionEventKind;
+
+    /// `0x6b2180`: the in-game flag clears (`0x6b218e`), the game's destroy runs (`0x6b21b0`),
+    /// then the pending byte clears (`0x6b21bf`) and a quit closes (`0x6b21cb`).
+    #[test]
+    fn the_logout_completion_runs_head_destroy_then_tail() {
+        let app = crate::game_plugins::schedule_tests::headless_client();
+        let names =
+            app.world().resource::<NetHandlers>().census()[&SessionEventKind::LoggedOut].clone();
+        let at = |name: &str| {
+            names
+                .iter()
+                .position(|n| n.ends_with(&format!("::{name}")))
+                .unwrap_or_else(|| panic!("{name} not among {names:?}"))
+        };
+        assert!(at("on_logout_head") < at("on_logged_out"), "{names:?}");
+        assert!(at("on_logged_out") < at("on_logout_tail"), "{names:?}");
     }
 }
 
