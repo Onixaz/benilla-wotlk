@@ -153,6 +153,7 @@ pub(super) fn update_attachment(
     }
     if let Some(ride) = player.ride.as_mut() {
         if let Ok((boat, _, _)) = transports.get(ride.entity) {
+            // The deck-local pose through the deck's inverse matrix, as boarding does (`0x4f47b0`).
             ride.local_pos = boat.compute_affine().inverse().transform_point3(feet);
             ride.boat_yaw = boat.rotation.to_euler(EulerRot::YXZ).0;
         }

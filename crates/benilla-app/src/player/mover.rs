@@ -282,6 +282,7 @@ pub(super) fn step(
         let velocity = if held || anchored {
             Vec3::ZERO
         } else {
+            // The fall frame (`0x7618b0`): the frozen horizontal travel plus the arc's drop.
             player.horiz_vel + Vec3::Y * fall_mean_vy
         };
         center = airborne_step(world, capsule, center, velocity, step_time);
@@ -695,9 +696,9 @@ pub(crate) fn grounded_step(
 
 /// One frame of the fall, exactly: the end-of-step vertical speed and the mean speed to move at,
 /// whose `mean · dt` is the closed form `v₀·dt − ½g·dt²`. The reference evaluates its arc in closed
-/// form from the launch every substep (`+0x7c − D(+0x78)`), so it cannot drift with the frame rate,
-/// and nor can this. A step reaching terminal partway is split at `t_c`, since a clamped mean would
-/// under-move it.
+/// form from the launch every substep (`+0x84 − D(+0x80)`, `0x987050`), so it cannot drift with
+/// the frame rate, and nor can this. A step reaching terminal partway is split at `t_c`, since a
+/// clamped mean would under-move it.
 pub(crate) fn fall_step(v0: f32, dt: f32, terminal: f32) -> (f32, f32) {
     let unclamped = v0 - GRAVITY * dt;
     if unclamped >= -terminal {
@@ -705,7 +706,7 @@ pub(crate) fn fall_step(v0: f32, dt: f32, terminal: f32) -> (f32, f32) {
         return (unclamped, 0.5 * (v0 + unclamped));
     }
     if v0 <= -terminal {
-        // At terminal for the whole step: constant velocity.
+        // At terminal for the whole step: constant velocity (`0x986e10` holds it).
         return (-terminal, -terminal);
     }
     // The clamp engages partway: accelerate for `t_c`, then coast the remainder.
@@ -750,6 +751,7 @@ pub(crate) fn airborne_step(
             dt,
             &MoveAndSlideConfig::default(),
             |hit| {
+                // A wall met in the air pushes out horizontally alone (`0x75e9c0`).
                 if let Some(followed) = steep_contact_shear(**hit.normal, *hit.velocity) {
                     *hit.velocity = followed;
                 }
@@ -780,10 +782,10 @@ fn walkable_ride_velocity(n: Vec3, v: Vec3) -> Option<Vec3> {
 }
 
 /// The foot cone's ride: the reference's solid is a box over a cone whose bevels rise
-/// `radius · 1.8494` from the foot, so a low edge meets the skirt and the slide runs the body up
-/// it. The lift is the reference's `1.8494 · cosθ · len`, the closing speed times the slope, and it
-/// sets the vertical rather than adding to it. Whether the body may climb at all is the caller's
-/// certification, since a tall wall's contact sits in the cone band too.
+/// `radius · 1.8494` from the foot (`0x75c8f0`), so a low edge meets the skirt and the slide runs
+/// the body up it. The lift is the reference's `1.8494 · cosθ · len`, the closing speed times the
+/// slope, and it sets the vertical rather than adding to it. Whether the body may climb at all is
+/// the caller's certification, since a tall wall's contact sits in the cone band too.
 fn foot_cone_ride(n: Vec3, v: Vec3) -> Option<Vec3> {
     if !is_steep_face(n.y) {
         return None;
@@ -2571,7 +2573,7 @@ mod tests {
     }
 
     /// The wire's `zspeed` is down-positive: a rising knockback's is negative (stores it in the
-    /// movement block's `+0xa0`, where a jump seeds `0xc0fe93d8` = −7.955547), and the ack echoes
+    /// movement block's `+0xb8`, where a jump seeds `0xc0fe93d8` = −7.955547), and the ack echoes
     /// it.
     #[test]
     fn a_rising_knockback_carries_negative_wire_zspeed_and_positive_lift() {

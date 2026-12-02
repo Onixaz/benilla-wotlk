@@ -203,6 +203,7 @@ pub(super) fn drive_self_ride(
             if stopped.is_some() {
                 commands.entity(entity).remove::<SplineStopped>();
             }
+            // The ride's end acks its id with our status (`0x6eae70`, `0x71f210`).
             let _ = net.0.send(ClientCommand::MoveSplineDone {
                 flags: 0,
                 pos: bevy_to_wow(player.pos),

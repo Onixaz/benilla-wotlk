@@ -708,9 +708,9 @@ pub(super) fn control(
         };
 
         // The ground press through the same core (`0x72eb80`): a still rider plays MountSpecial
-        // (94) locally, then sends `CMSG_MOUNTSPECIAL_ANIM`; a jumper jumps; a turn or deep water
-        // eats it. Airborne, the press falls through and the mover drops it (the airborne arc
-        // stands in).
+        // (94) locally, then sends `CMSG_MOUNTSPECIAL_ANIM`; a jumper queues its jump (`0x6ecc20`);
+        // a turn or deep water eats it. Airborne, the press falls through and the mover drops it
+        // (the airborne arc stands in).
         if want_jump && !swimming && player.airborne_since.is_none() {
             match press {
                 vertical::JumpPress::Jump => {}

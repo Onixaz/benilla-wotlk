@@ -72,7 +72,7 @@ pub(super) const STEP_SLOPE_RATIO: f32 = 1.849_399;
 /// The snap reach's fixed slack (yd), 1/36.
 pub(super) const STEP_SNAP_SLACK: f32 = 0.027_777_8;
 /// The step-up rise ceiling (yd), the reference's `H`: its step-up height returns the movement
-/// block's `+0xb8`, the ratio `max(SCALE_X / CreatureModelScale, 1)`, which is 1.0 for the local
+/// block's `+0xd0`, the ratio `max(SCALE_X / CreatureModelScale, 1)`, which is 1.0 for the local
 /// player.
 pub(crate) const STEP_UP_HEIGHT: f32 = 1.0;
 /// The rise ceiling of a body the reference does not treat as player-controlled, the reference's
@@ -457,11 +457,13 @@ pub(crate) struct Player {
     /// site, since our mover re-derives ground contact every frame and would cancel a jump
     /// committed here.
     pub(super) hover_launch: bool,
+    /// A hover revoke this frame: a fall it starts is far at once (`0x6e994c`).
+    pub(super) hover_drop: bool,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump and the hover launch.
     pub(super) knockback: Vec<PendingKnockback>,
     /// The arc's take-off vertical speed (yd/s, WoW +Z up), the client's fall-start argument
-    /// (`+0xa0`) and the jump tail's `zspeed`: [`JUMP_SPEED`] for a jump, exactly 0 for a step-off.
+    /// (`+0xb8`) and the jump tail's `zspeed`: [`JUMP_SPEED`] for a jump, exactly 0 for a step-off.
     pub(super) jump_zspeed: f32,
     /// The launch vertical speed, recorded before this frame's gravity: [`Self::jump_zspeed`] is
     /// seeded from this, since `vel_y` is already a step down the arc when [`super::arc`] runs.
@@ -479,7 +481,7 @@ pub(crate) struct Player {
     /// The direction bits the current arc launched with: mid-air they are the actual motion, so the
     /// live flags read them instead of the keys; re-seeded by the air nudge, stale while grounded.
     pub(super) airborne_dirs: u32,
-    /// Launch height (Bevy Y), the client's fall-start z snapshot (`+0x7c`): the FALLINGFAR
+    /// Launch height (Bevy Y), the client's fall-start z snapshot (`+0x84`): the FALLINGFAR
     /// distance leg measures descent below it.
     pub(super) fall_start_y: f32,
     /// `MOVEFLAG_FALLINGFAR` latched for this arc ([`FALL_FAR_DROP`], [`FALL_FAR_TIME`]); only
@@ -499,8 +501,8 @@ pub(crate) struct Player {
     /// When flight last started (`Time::elapsed_secs`), the reference's flight-status timestamp:
     /// the landing check waits 2 s past it (`0x73aa59`).
     pub(super) flight_since: f32,
-    /// A flight edge owes `CMSG_MOVE_SET_FLY`, which the move stream sends ahead of this frame's
-    /// vertical command (`0x6ef860` events 45, 46).
+    /// A flight edge owes `CMSG_MOVE_SET_FLY` (queued at `0x6ef230`), which the move stream sends
+    /// ahead of this frame's vertical command (`0x6ef860` events 45, 46).
     pub(super) set_fly_owed: bool,
     /// Our body's collision height, of which every swim depth line is a fraction. The component's
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
@@ -564,9 +566,9 @@ pub(super) struct PlayerRide {
     pub(super) boat_yaw: f32,
 }
 
-/// A knockback aimed at our mover (`SMSG_MOVE_KNOCK_BACK`), latched until the mover flies it. The
-/// ack is owed only if the launch happened and echoes `launch` as its jump tail: vmangos matches
-/// all four floats within 0.01 (`Unit.cpp:7096-7100`).
+/// A knockback aimed at our mover (`SMSG_MOVE_KNOCK_BACK`), queued with its counter and launch
+/// until the mover flies it (`0x6ecc80`). The ack is owed only if the launch happened and echoes
+/// `launch` as its jump tail: vmangos matches all four floats within 0.01 (`Unit.cpp:7096-7100`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PendingKnockback {
     /// Our mover guid, echoed in the ack as a full u64 (it arrives packed).

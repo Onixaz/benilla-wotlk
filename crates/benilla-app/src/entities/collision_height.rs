@@ -1,4 +1,4 @@
-//! The per-unit collision height ([`CollisionHeight`]), the movement object's `+0xb4`, derived
+//! The per-unit collision height ([`CollisionHeight`]), the movement object's `+0xcc`, derived
 //! from the unit's display id and stamped on every streamed entity.
 
 use bevy::prelude::*;
@@ -8,7 +8,7 @@ use crate::net::{NetEntity, ObjectStore};
 use super::model_scale::ModelScale;
 use super::Creatures;
 
-/// A unit's collision height in yards, the movement object's `+0xb4`: the `h` whose fractions
+/// A unit's collision height in yards, the movement object's `+0xcc`: the `h` whose fractions
 /// are the depth lines (swim `0.75·h`, splash `0.4·h`, foam gate `max(2·h, 1.0)`). It is
 /// `CreatureModelData.collisionHeight`, the MD20 collision box's Z extent in model units, times the
 /// native display's model scale and `max(SCALE_X, 1)` (`0x726061`, a player's `0x6cf350`). An NPC
@@ -41,6 +41,7 @@ pub(crate) fn prism_display_id(store: Option<&ObjectStore>, rendered: Option<u32
 /// [`CollisionHeight`]'s one derivation, shared by the first stamp and the live restamp
 /// ([`super::live_display::refresh_live_display`]) so the two cannot disagree.
 /// An unstamped entity (a mount child, which has no descriptor) keeps the model box at scale 1.
+/// The box setter stores the height times the scale (`0x6e9570`).
 pub(crate) fn collision_height_for(
     creatures: Option<&Creatures>,
     display_id: Option<u32>,

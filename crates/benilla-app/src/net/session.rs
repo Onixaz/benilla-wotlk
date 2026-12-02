@@ -754,7 +754,7 @@ fn disconnected(
 }
 
 /// `MSG_MOVE_TELEPORT_ACK`: only our own is forwarded to the controller, whose ack resumes our
-/// movement.
+/// movement. The pose is deck-local when a transport is named, else the world's (`0x6eca00`).
 fn teleport(
     guid: u64,
     counter: u32,
