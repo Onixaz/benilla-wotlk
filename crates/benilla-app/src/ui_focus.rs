@@ -90,7 +90,27 @@ pub(crate) fn break_target(world: &mut World, guid: u64) {
     } else {
         world.write_message(DeselectGuid(guid));
     }
+    forget_last(world, guid);
     clear_focus(world, guid);
+}
+
+/// The break's last-target, last-enemy and last-friend memories forgotten where they name `guid`
+/// (`0x524384`-`0x5243d2`), after the target's clear and before the focus's.
+fn forget_last(world: &mut World, guid: u64) {
+    let forget = |slot: &mut Option<u64>| {
+        if *slot == Some(guid) {
+            *slot = None;
+        }
+    };
+    if let Some(mut s) = world.get_resource_mut::<crate::target::Selection>() {
+        forget(&mut s.last);
+    }
+    if let Some(mut s) = world.get_resource_mut::<crate::target::LastEnemy>() {
+        forget(&mut s.0);
+    }
+    if let Some(mut s) = world.get_resource_mut::<crate::target::LastFriend>() {
+        forget(&mut s.0);
+    }
 }
 
 /// Whether the gated callers break `guid` (`0x735127`, `0x5265be`), read at the step.

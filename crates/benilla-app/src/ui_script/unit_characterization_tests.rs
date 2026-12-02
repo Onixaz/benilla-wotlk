@@ -225,6 +225,24 @@ fn an_unselectable_unit_breaks_inside_the_values_update_in_both_orders() {
     assert_eq!(lines, broken_after());
 }
 
+/// The break forgets the last-target, last-enemy and last-friend memories that name the broken
+/// unit (`0x524384`-`0x5243d2`) and keeps one that names another.
+#[test]
+fn a_break_target_forgets_the_last_target_memories_naming_it() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    world.resource_mut::<crate::target::Selection>().last = Some(MOB);
+    world.resource_mut::<crate::target::LastEnemy>().0 = Some(MOB);
+    world.resource_mut::<crate::target::LastFriend>().0 = Some(OTHER);
+    rig.packets(vec![SessionEvent::BreakTarget { guid: MOB }], 1);
+    let world = rig.app.world();
+    assert_eq!(world.resource::<crate::target::Selection>().last, None);
+    assert_eq!(world.resource::<crate::target::LastEnemy>().0, None);
+    assert_eq!(world.resource::<crate::target::LastFriend>().0, Some(OTHER));
+}
+
 /// A party member's pet, held and focused.
 const PARTY_PET: u64 = 0xF140_0000_0000_0099;
 

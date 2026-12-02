@@ -80,7 +80,9 @@ pub(crate) use relations::{
 };
 // The attack validator's target half, run in the call that asks, for the player's Attack and the
 // pet bar's; the melee probe's press with nothing selected.
-pub(crate) use scan::{select_round_attacker, AttackNearestRequest, AttackPick};
+pub(crate) use scan::{
+    select_round_attacker, AttackNearestRequest, AttackPick, LastEnemy, LastFriend,
+};
 // The setter's rest after its tail, held by the steps that run the tail in the call.
 pub(crate) use scan::{hold_setter_rest, run_setter_rest, SetterRest, SetterRestHold};
 // The chat layer's by-name asks (`/target`, `/assist`).
