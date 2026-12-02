@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use benilla_ui::script::{ComboBank, EquippedRow, PlayerTest, ScriptValue};
+use benilla_ui::script::{ComboBank, EquippedRow, PlayerTest};
 
 use crate::net::ObjectStore;
 
@@ -230,19 +230,7 @@ pub(crate) fn player_info_landed(world: &mut World, guid: u64, named: bool) {
     if held {
         ui.write(move |script| script.refresh_unit_tooltip(guid));
     }
-    signal_unit(&mut ui, guid, "UNIT_NAME_UPDATE", Vec::new());
-}
-
-/// The unit-signal send (`0x60bf10`): `event` once to every token naming `guid` at the send, each
-/// token its first argument (`0x60bf1f`, then `0x60bf32`-`0x60bf4c`); a guid no token names fires
-/// nothing.
-pub(crate) fn signal_unit(
-    ui: &mut crate::ui_script::live::UiEvents,
-    guid: u64,
-    event: &'static str,
-    args: Vec<ScriptValue>,
-) {
-    ui.write(move |script| script.fire_unit_event(guid, event, args));
+    ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
 }
 
 /// The learn registrar's language case (`0x5420de`-`0x5420ec`): a learned spell whose first effect
