@@ -634,14 +634,19 @@ fn world_hover_drive_and_health_watcher() {
                   "plate at the default corner, got " .. tostring(GameTooltip:GetRight()) .. "," .. tostring(GameTooltip:GetBottom()))"#,
     )
     .unwrap();
-    // A health push for the live token re-drives the bar without a rebuild.
-    let mut hurt = wolf();
-    hurt.health = 12;
-    s.set_unit("mouseover", Some(hurt));
+    // The unit's HEALTH watcher re-drives the bar without a rebuild (`0x61bf10`).
+    let guid = wolf().guid;
+    s.unit_health(guid, 12, 50);
     s.run(
-        r#"assert(GameTooltipStatusBar:GetValue() == 12, "the health watcher tracked the push")"#,
+        r#"assert(GameTooltipStatusBar:GetValue() == 12, "the health watcher tracked the field")"#,
     )
     .unwrap();
+    // A token push is no watcher: the bar keeps the field's value.
+    let mut pushed = wolf();
+    pushed.health = 20;
+    s.set_unit("mouseover", Some(pushed));
+    s.run(r#"assert(GameTooltipStatusBar:GetValue() == 12, "a push drives no bar")"#)
+        .unwrap();
     // Hover lost: the fade arms and `"mouseover"` names nobody, yet the fading plate keeps its bar,
     // whose watcher follows the unit's guid, not the token.
     s.world_tooltip_fade();
@@ -657,10 +662,10 @@ fn world_hover_drive_and_health_watcher() {
     "#,
     )
     .unwrap();
-    // The same unit pushed under another token still drives the bar.
-    let mut as_target = wolf();
-    as_target.health = 8;
-    s.set_unit("target", Some(as_target));
+    // The watcher is keyed on the guid, so the fading plate's bar still follows the field; another
+    // unit's moves nothing.
+    s.unit_health(guid, 8, 50);
+    s.unit_health(guid + 1, 3, 50);
     s.run(r#"assert(GameTooltipStatusBar:GetValue() == 8, "the watcher follows the guid")"#)
         .unwrap();
     s.tick(2.0);
@@ -669,11 +674,11 @@ fn world_hover_drive_and_health_watcher() {
     assert!(s.take_errors().is_empty());
 }
 
-/// A feed pushes a hovered unit's health inside a host step that holds the VM in turn: the bar
-/// takes the value at once and its `OnValueChanged` waits for the step's raises, never running Lua
+/// The values handler moves a hovered unit's HEALTH inside a step that holds the VM in turn: the
+/// bar takes the value at once and its `OnValueChanged` waits for the step's raises, never running Lua
 /// inside the step.
 #[test]
-fn a_health_push_in_turn_fires_the_bars_handler_at_the_raise() {
+fn a_health_watch_in_turn_fires_the_bars_handler_at_the_raise() {
     use crate::script::world_loan::{Quiet, Turn};
     let mut s = script();
     s.set_screen_size(800.0, 600.0);
@@ -694,12 +699,10 @@ fn a_health_push_in_turn_fires_the_bars_handler_at_the_raise() {
     .unwrap();
     assert!(s.world_tooltip_unit("mouseover"), "the hover shows");
     s.run("changed = {}").unwrap();
-    let mut hurt = wolf();
-    hurt.health = 12;
     let raised = {
         let mut turn = Turn::begin(s.lua());
         let quiet = Quiet::begin(s.lua());
-        s.set_unit("mouseover", Some(hurt));
+        s.unit_health(wolf().guid, 12, 50);
         drop(quiet);
         turn.take()
     };

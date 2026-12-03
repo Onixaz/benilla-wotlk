@@ -637,3 +637,167 @@ fn the_guild_answer_rebuilds_the_held_guid_no_token_names() {
         }
     }
 }
+
+/// A hovered creature no other token names keeps its plate's bar on its health: the plate's
+/// `UNIT_FIELD_HEALTH` watcher (registered at `0x6212e5`) runs inside the values update
+/// (`0x61bf10`), setting the bar and firing its `OnValueChanged` (FrameXML's
+/// `HealthBar_OnValueChanged`) at the handler's step, with no frame between; a `MAXHEALTH` move
+/// alone runs no watcher.
+#[test]
+fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
+    const WOLF: u64 = 0xF130_0000_0B00_0002;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            WOLF,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9)],
+        )],
+    );
+    rig.run(1);
+    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(wolf),
+        guid: Some(WOLF),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    let bar = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<(Option<String>, f64, f64, Vec<f64>)>(
+                r#"local _, mx = GameTooltipStatusBar:GetMinMaxValues()
+                   local log = BAR_LOG or {} BAR_LOG = {}
+                   return UnitGUID("mouseover"), GameTooltipStatusBar:GetValue(), mx, log"#,
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    assert_eq!(
+        bar(&mut rig),
+        (Some(format!("0x{WOLF:016X}")), 500.0, 500.0, Vec::new()),
+        "the plate holds the wolf"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "BAR_LOG = {} GameTooltipStatusBar:HookScript('OnValueChanged', \
+             function(_, v) BAR_LOG[#BAR_LOG + 1] = v end)",
+        )
+        .unwrap();
+    });
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(WOLF, &[(FIELD_UNIT_HEALTH, 200)])],
+    );
+    let (_, value, max, log) = bar(&mut rig);
+    assert_eq!(
+        (value, max, log),
+        (200.0, 500.0, vec![200.0]),
+        "at the step"
+    );
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(WOLF, &[(FIELD_UNIT_MAXHEALTH, 1000)])],
+    );
+    let (_, value, max, log) = bar(&mut rig);
+    assert_eq!((value, max, log), (200.0, 500.0, Vec::new()), "no watcher");
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(WOLF, &[(FIELD_UNIT_HEALTH, 300)])],
+    );
+    let (_, value, max, log) = bar(&mut rig);
+    assert_eq!(
+        (value, max, log),
+        (300.0, 1000.0, vec![300.0]),
+        "the watcher reads both"
+    );
+}
+
+/// A hovered destructible building's plate carries its health on the bar (`0x626d50`-`0x626d99`),
+/// and the plate's `GAMEOBJECT_BYTES_1` byte-3 watcher runs inside the values update (`0x61bf80`):
+/// the bar moves to `byte / 255` with its `OnValueChanged` at the handler's step; a move of the
+/// other bytes runs no watcher (`0x626d85`).
+#[test]
+fn a_hovered_buildings_health_moves_its_plate_bar_at_the_values_step() {
+    use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
+    const WALL: u64 = 0xF110_0000_0C00_0003;
+    const BUILDING: u32 = 33 << 8;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::ObjectCreate {
+            guid: WALL,
+            kind: EntityKind::GameObject,
+            display_id: None,
+            position: [-8949.0, -132.0, 83.5],
+            orientation: 0.0,
+            scale: 1.0,
+            speeds: None,
+            mover: None,
+            transport_progress: None,
+            transport: None,
+            spline: None,
+            vehicle: None,
+            attack_target: None,
+            spawned: true,
+            fields: ObjectFields::from_pairs(&[
+                (2, 0x21),
+                (FIELD_GAMEOBJECT_BYTES_1, BUILDING | 255 << 24),
+            ])
+            .into_created(ObjectType::GameObject),
+        }],
+    );
+    rig.run(1);
+    let wall = rig.app.world().resource::<crate::net::GuidIndex>().0[&WALL];
+    *rig.app
+        .world_mut()
+        .resource_mut::<crate::target::HoveredObject>() = crate::target::HoveredObject {
+        target: Some(wall),
+        guid: Some(WALL),
+        distance: 10.0,
+    };
+    rig.run(1);
+    let bar = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<(bool, f64, Vec<f64>)>(
+                r#"local log = BAR_LOG or {} BAR_LOG = {}
+                   return GameTooltipStatusBar:IsShown(), GameTooltipStatusBar:GetValue(), log"#,
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    assert_eq!(bar(&mut rig), (true, 1.0, Vec::new()), "the plate's bar");
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "BAR_LOG = {} GameTooltipStatusBar:HookScript('OnValueChanged', \
+             function(_, v) BAR_LOG[#BAR_LOG + 1] = v end)",
+        )
+        .unwrap();
+    });
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(
+            WALL,
+            &[(FIELD_GAMEOBJECT_BYTES_1, BUILDING | 51 << 24)],
+        )],
+    );
+    let (_, value, log) = bar(&mut rig);
+    assert!((value - 0.2).abs() < 1e-6, "at the step: {value}");
+    assert_eq!(log.len(), 1);
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(
+            WALL,
+            &[(FIELD_GAMEOBJECT_BYTES_1, BUILDING | 1 << 16 | 51 << 24)],
+        )],
+    );
+    assert_eq!(bar(&mut rig).2, Vec::<f64>::new(), "no watcher");
+}

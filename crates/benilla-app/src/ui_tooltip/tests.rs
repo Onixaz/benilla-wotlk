@@ -945,6 +945,7 @@ fn mouseover_app() -> (App, Entity, Entity) {
         .init_resource::<Items>()
         .init_resource::<PlayerActions>()
         .init_resource::<MouseoverTrack>()
+        .init_resource::<CorpseNameAsks>()
         .init_resource::<crate::target::MouseoverGuid>()
         .init_resource::<crate::ui_script::live::UiEvents>()
         .add_systems(Update, drive_mouseover_tooltip);
@@ -1366,12 +1367,12 @@ fn a_dropped_track_leaves_a_newer_pick_standing() {
     );
 }
 
-/// The track follows every guid change, a plate built or not (`0x51f82d`): hovering `PAL`, then a
-/// GameObject whose template is in flight, fades `PAL`'s plate (`0x51f807`), so the name callback
-/// no longer rebuilds it (`0x512adb`); back on `PAL` the plate is set and `UPDATE_MOUSEOVER_UNIT`
-/// fires again (`0x51f8bb`, `0x51f8c6`).
+/// A GameObject whose template is in flight still gets its plate at the pick (`0x51f97b` ->
+/// `0x626720`), named "" (`0x70cdf0`) and cleared of `PAL`, so `PAL`'s name callback no longer
+/// rebuilds anything (`0x512acc`); back on `PAL` the plate is set and `UPDATE_MOUSEOVER_UNIT` fires
+/// again (`0x51f8bb`, `0x51f8c6`).
 #[test]
-fn an_uncached_gameobject_moves_the_track() {
+fn an_uncached_gameobject_gets_a_nameless_plate() {
     use benilla_protocol::ObjectFields;
 
     let (mut app, pal) = named_hover_app();
@@ -1388,15 +1389,94 @@ fn an_uncached_gameobject_moves_the_track() {
     };
     hover(&mut app, Hovered::default(), uncached);
     hover(&mut app, Hovered::default(), uncached);
-    unit_name_landed(app.world_mut(), PAL);
-    crate::ui_script::live::fire_handler_events(app.world_mut());
     assert_eq!(
         plates(&mut app),
-        (Some(1), Some(1), Some(1)),
-        "faded: no rebuild"
+        (Some(2), Some(1), Some(1)),
+        "the plate is set once, no template asked of it"
     );
+    assert_eq!(
+        eval(&mut app, "return GameTooltip:NumLines()"),
+        Some(1),
+        "the one line, named by the absent template"
+    );
+    unit_name_landed(app.world_mut(), PAL);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(2), Some(1), Some(1)), "no rebuild");
     hover_unit(&mut app, pal, PAL);
-    assert_eq!(plates(&mut app), (Some(2), Some(2), Some(2)));
+    assert_eq!(plates(&mut app), (Some(3), Some(2), Some(2)));
+}
+
+/// The corpse plate is set at the pick (`0x51f9a7` -> `0x622410`) with its owner's name asked with
+/// the callback; uncached, the plate is held empty, and the record landing builds it from the
+/// callback (`0x61dd20` -> `0x622410`), in white (`0xad2d30`), with no anchor and no frame between.
+/// A refused record runs no build, and a callback runs once per ask.
+#[test]
+fn the_corpse_plate_is_built_by_its_owners_name_callback() {
+    use benilla_protocol::field::FIELD_CORPSE_OWNER;
+    use benilla_protocol::ObjectFields;
+
+    const CORPSE: u64 = 0xF100_0000_0000_0003;
+    const OWNER: u64 = 0x66;
+    let (mut app, _) = named_hover_app();
+    eval(&mut app, r#"CORPSE_TOOLTIP = "Corpse of %s" return 0"#);
+    let corpse = spawn_unit(&mut app, CORPSE, 0x81);
+    app.world_mut()
+        .entity_mut(corpse)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[(
+            FIELD_CORPSE_OWNER,
+            OWNER as u32,
+        )]));
+    let on_corpse = Hovered {
+        corpse: Some(corpse),
+        corpse_guid: Some(CORPSE),
+        distance: 10.0,
+        ..Default::default()
+    };
+    let line = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<(Option<String>, bool, f32)>(
+                r#"local r = GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText()
+                   local _, g = 0, 0
+                   if r then _, g = GameTooltipTextLeft1:GetTextColor() end
+                   return r, GameTooltip:IsShown(), g"#,
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    hover(&mut app, on_corpse, HoveredObject::default());
+    hover(&mut app, on_corpse, HoveredObject::default());
+    assert_eq!(plates(&mut app), (Some(1), Some(0), Some(0)), "set once");
+    assert_eq!(app.world().resource::<CorpseNameAsks>().0, [OWNER]);
+    assert_ne!(line(&mut app).0.as_deref(), Some("Corpse of Mort"));
+    // A refused record tells the callback failure: no build, the ask gone.
+    corpse_name_landed(app.world_mut(), OWNER, false);
+    assert!(app.world().resource::<CorpseNameAsks>().0.is_empty());
+    assert_ne!(line(&mut app).0.as_deref(), Some("Corpse of Mort"));
+    // Hovered again from elsewhere, asked again; the record lands and the callback builds.
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    hover(&mut app, on_corpse, HoveredObject::default());
+    app.world_mut()
+        .resource_mut::<NameCache>()
+        .insert_player(OWNER, "Mort".to_string(), None);
+    corpse_name_landed(app.world_mut(), OWNER, true);
+    let (text, shown, green) = line(&mut app);
+    assert_eq!(text.as_deref(), Some("Corpse of Mort"));
+    assert!(shown, "the callback's build shows the plate");
+    assert_eq!(green, 1.0, "the text colour, white");
+    assert_eq!(plates(&mut app), (Some(2), Some(0), Some(0)), "no anchor");
+    // Its one ask is spent: another landing builds nothing more.
+    eval(
+        &mut app,
+        r#"Cleared = 0
+           GameTooltip:SetScript("OnTooltipCleared", function() Cleared = Cleared + 1 end)
+           return 0"#,
+    );
+    corpse_name_landed(app.world_mut(), OWNER, true);
+    assert_eq!(eval(&mut app, "return Cleared"), Some(0), "no second build");
 }
 
 /// A building's health byte fills the bar as `byte / 255` (`0x61bf80`).

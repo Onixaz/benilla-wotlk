@@ -333,8 +333,8 @@ fn drive_bar(lua: &Lua, h: FrameHandle, fill: Option<(f32, f32)>) {
         };
         (model.frame_id(bar), v)
     };
-    // A feed that pushes the unit holds the VM in turn: the handler fires at its raise step, with
-    // the value this write set.
+    // A handler step's watcher holds the VM in turn: the handler fires at its raise step, with the
+    // value this write set.
     super::world_loan::lua_in_turn_or_now(lua, move |lua| {
         if let Err(e) = super::event::fire_widget_handler(
             lua,
@@ -345,40 +345,6 @@ fn drive_bar(lua: &Lua, h: FrameHandle, fill: Option<(f32, f32)>) {
             crate::script::model_mut_of(lua).record_lua_error(&e);
         }
     });
-}
-
-/// A `set_unit` push of the unit a tooltip shows updates its health bar without rebuilding the
-/// lines, as the reference's HEALTH field watcher does: it is keyed on the unit's guid (it
-/// registers on `+0x368`/`+0x36c`), so a token that stops naming the unit, as `"mouseover"` does
-/// when the hover ends, leaves a fading plate's bar standing.
-pub(super) fn on_unit_push(lua: &Lua, token: &str) {
-    let (unit, hits): (UnitState, Vec<FrameHandle>) = {
-        let model = crate::script::model_mut_of(lua);
-        let Some(unit) = model.pushed_unit(token).filter(|u| u.exists && u.guid != 0) else {
-            return;
-        };
-        // Registered frames only, as `update_bar` writes layout.
-        let hits: Vec<FrameHandle> = model
-            .arena
-            .tooltip_kinds()
-            .iter()
-            .copied()
-            .filter(|&h| {
-                model.frame_to_id.contains_key(&h)
-                    && matches!(
-                        model.arena.frame(h).map(|f| &f.kind_state),
-                        Some(KindState::Tooltip(t)) if t.unit_guid == Some(unit.guid)
-                    )
-            })
-            .collect();
-        if hits.is_empty() {
-            return;
-        }
-        (unit.clone(), hits)
-    };
-    for h in hits {
-        update_bar(lua, h, Some(&unit));
-    }
 }
 
 impl super::UiScript {
@@ -568,6 +534,104 @@ impl super::UiScript {
         };
         drive_bar(&self.lua, h, Some((1.0, health.clamp(0.0, 1.0))));
         true
+    }
+
+    /// The unit `guid`'s `UNIT_FIELD_HEALTH` moved: the watcher every tooltip holding it registered
+    /// (`0x61bf10`) sets the bar to `0..max` (`0x61bf51`) at `health` (`0x61bf6d`), fading ones
+    /// too, with no line rebuild and no dead test.
+    pub fn unit_health(&mut self, guid: u64, health: u32, max: u32) {
+        let hits: Vec<FrameHandle> = {
+            let model = self.model_ref();
+            model
+                .arena
+                .tooltip_kinds()
+                .iter()
+                .copied()
+                .filter(|&h| {
+                    model.frame_to_id.contains_key(&h)
+                        && matches!(
+                            model.arena.frame(h).map(|f| &f.kind_state),
+                            Some(KindState::Tooltip(t)) if t.unit_guid == Some(guid)
+                        )
+                })
+                .collect()
+        };
+        for h in hits {
+            drive_bar(&self.lua, h, Some((max as f32, health as f32)));
+        }
+    }
+
+    /// The corpse plate (`0x622410`): `OnTooltipSetDefaultAnchor` when `anchor` (the track's, not
+    /// the name callback's), the content cleared (`0x62241d`); with no corpse object, hidden
+    /// (`0x622449`); else the corpse held (`0x622458`) and, with its owner's name, `line` added in
+    /// white (`0xad2d30`) and the plate shown (`0x6224d8`, `0x6224df`). `false` with no tooltip.
+    pub fn world_tooltip_corpse(
+        &mut self,
+        corpse: Option<u64>,
+        line: Option<&str>,
+        anchor: bool,
+    ) -> bool {
+        let (h, id) = {
+            let mut model = self.model_mut();
+            let Some(h) = model.arena.lookup("GameTooltip") else {
+                return false;
+            };
+            (h, model.frame_id(h))
+        };
+        if anchor {
+            if let Err(e) = super::event::fire_widget_handler(
+                &self.lua,
+                id,
+                "OnTooltipSetDefaultAnchor",
+                vec![],
+            ) {
+                self.push_error(e);
+            }
+        }
+        let wrapper = match super::object::frame_wrapper(&self.lua, id) {
+            Ok(w) => w,
+            Err(e) => {
+                self.push_error(e);
+                return false;
+            }
+        };
+        {
+            let mut model = crate::script::model_mut_of(&self.lua);
+            clear_content(&mut model, h);
+        }
+        fire_cleared(&self.lua, h);
+        let Some(guid) = corpse else {
+            super::tooltip::hide_tooltip(&self.lua, h);
+            return true;
+        };
+        {
+            let mut model = self.model_mut();
+            if let Some(KindState::Tooltip(t)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+            {
+                t.corpse_guid = Some(guid);
+            }
+        }
+        let Some(line) = line else {
+            return true;
+        };
+        if let Err(e) = append_line(&self.lua, &wrapper, (line.to_string(), WHITE), None, false) {
+            self.push_error(e);
+            return false;
+        }
+        set_world_owned(&self.lua, h);
+        show_or_hide_empty(&self.lua, h);
+        true
+    }
+
+    /// The corpse `GameTooltip` holds (`+0x348`), which its owner's name callback builds again
+    /// (`0x61dd30`); `None` with no tooltip or no corpse on it.
+    pub fn tooltip_corpse_guid(&self) -> Option<u64> {
+        let model = self.model_ref();
+        let h = model.arena.lookup("GameTooltip")?;
+        match &model.arena.frame(h)?.kind_state {
+            KindState::Tooltip(t) => t.corpse_guid,
+            _ => None,
+        }
     }
 
     /// A building's health moved: re-drive the bar of every tooltip whose subject it is, fading

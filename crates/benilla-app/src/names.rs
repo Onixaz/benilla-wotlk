@@ -551,6 +551,8 @@ pub(crate) mod net {
             ui.world(move |world| crate::ui_unit::player::player_info_landed(world, guid, true));
             // The held unit's own callback on the record (`0x728ca0`): its tooltip leg.
             ui.world(move |world| crate::ui_tooltip::unit_name_landed(world, guid));
+            // The corpse plate's callback on the record (`0x61dd20`).
+            ui.world(move |world| crate::ui_tooltip::corpse_name_landed(world, guid, true));
             // The guild event log's callback on the record (`0x5ca460`).
             ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
             // The calendar's callbacks on the record (`0x5b78d0`, `0x5f1b10`).
@@ -593,6 +595,7 @@ pub(crate) mod net {
                 if named {
                     ui.world(move |world| crate::ui_tooltip::unit_name_landed(world, guid));
                 }
+                ui.world(move |world| crate::ui_tooltip::corpse_name_landed(world, guid, named));
                 ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
                 ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
                 ui.world(move |world| {

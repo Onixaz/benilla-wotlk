@@ -394,8 +394,6 @@ impl super::UiScript {
                 }
             }
         }
-        // A push of the unit a tooltip shows re-drives its health bar, without a line rebuild.
-        super::tooltip_unit::on_unit_push(&self.lua, token);
     }
 
     /// Whether `token`'s snapshot is `state` now (`None`: none held): what a feed diffs a push

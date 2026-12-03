@@ -1882,10 +1882,20 @@ fn pet_signal(e: &FieldChanged) -> Option<PetSignal> {
     }
 }
 
-/// The focus's field watches on any unit: its flags callback's tooltip update (`0x73c55f`) and
-/// unselectable break (`0x73c5b4`), in that order, and the pet-change handler's departed pet
-/// (`0x6d1970`).
+/// The tooltip's and the focus's field watches on any object, in field order: a plate's health
+/// watchers (`0x61bf10` on `UNIT_FIELD_HEALTH`, `0x61bf80` on `GAMEOBJECT_BYTES_1`), the flags
+/// callback's tooltip update (`0x73c55f`) and unselectable break (`0x73c5b4`), and the pet-change
+/// handler's departed pet (`0x6d1970`).
 fn focus_watches(sc: &mut Scene, guid: u64, merged: &Merged) {
+    if merged.health_moved || merged.anim_progress_moved {
+        if let Some(store) = sc.index.0.get(&guid).and_then(|&e| sc.stores.get(e).ok()) {
+            if merged.health_moved {
+                crate::ui_tooltip::health_watch(&mut sc.ui, guid, store);
+            } else {
+                crate::ui_tooltip::object_health_watch(&mut sc.ui, guid, store);
+            }
+        }
+    }
     if merged.skinnable_moved {
         crate::ui_tooltip::skinnable_watch(&mut sc.ui, guid);
     }
@@ -2951,6 +2961,12 @@ fn merge_fields(
             }
             merged.unselectable_rose |= e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
                 && (e.old ^ e.new) & e.new & crate::ui_focus::UNIT_FLAG_NOT_SELECTABLE != 0;
+            merged.health_moved |= e.unit_field(FIELD_UNIT_HEALTH);
+            // The watch covers the one byte (`0x626d85`-`0x626d87`).
+            merged.anim_progress_moved |= e.kind
+                == benilla_protocol::messages::ObjectType::GameObject
+                && e.index == benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
+                && (e.old ^ e.new) >> 24 != 0;
             merged.skinnable_moved |= e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
                 && (e.old ^ e.new) & crate::ui_tooltip::UNIT_FLAG_SKINNABLE != 0;
             merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
@@ -3113,6 +3129,10 @@ struct Merged {
     flags_moved: bool,
     /// The unit's `UNIT_FLAG_NOT_SELECTABLE` rose (`0x73c5b4`).
     unselectable_rose: bool,
+    /// The unit's `UNIT_FIELD_HEALTH` moved: a plate's watcher (`0x61bf10`).
+    health_moved: bool,
+    /// A GameObject's `GAMEOBJECT_BYTES_1` byte 3 moved: a plate's watcher (`0x61bf80`).
+    anim_progress_moved: bool,
     /// The unit's `UNIT_FLAG_SKINNABLE` moved (`0x73c545`).
     skinnable_moved: bool,
     /// The unit's charm and summon halves that moved, `(field, old, new)` (`0x6d1970`).
