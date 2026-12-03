@@ -552,6 +552,7 @@ impl super::UiScript {
     }
 
     /// Take the party verbs' requests left waiting where no host state was lent, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_party_requests(&mut self) -> Vec<PartyRequest> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::Party(request) => Some(request.clone()),

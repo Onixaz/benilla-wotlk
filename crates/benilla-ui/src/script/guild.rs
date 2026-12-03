@@ -301,6 +301,7 @@ impl super::UiScript {
     }
 
     /// The guild sends queued with no view lent to apply them.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_guild_requests(&mut self) -> Vec<GuildRequest> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::Guild(request) => Some(request.clone()),

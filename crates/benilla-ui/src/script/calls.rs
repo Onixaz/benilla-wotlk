@@ -420,11 +420,13 @@ pub enum NearestMode {
 
 impl UiScript {
     /// Take every queued call, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_script_calls(&mut self) -> Vec<ScriptCall> {
         drain_field!(self, script_calls)
     }
 
     /// Put calls back at the front of the queue, ahead of any queued since.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn requeue_script_calls(&mut self, calls: Vec<ScriptCall>) {
         let mut model = self.model_mut();
         let later = std::mem::replace(&mut model.script_calls, calls);
@@ -433,6 +435,7 @@ impl UiScript {
 
     /// Take the loot verbs left waiting where no host state was lent, in call order, leaving the
     /// rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_loot_verbs(&mut self) -> Vec<LootVerb> {
         self.take_calls_where(|c| match c {
             ScriptCall::Loot(verb) => Some(*verb),
@@ -442,6 +445,7 @@ impl UiScript {
 
     /// Take the bag requests left waiting where no host state was lent, in call order, leaving the
     /// rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_bag_requests(&mut self) -> Vec<BagRequest> {
         self.take_calls_where(|c| match c {
             ScriptCall::Bag(request) => Some(*request),
@@ -450,6 +454,7 @@ impl UiScript {
     }
 
     /// Take the queued calls `pick` answers for, in call order, leaving the rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn take_calls_where<T>(
         &mut self,
         mut pick: impl FnMut(&ScriptCall) -> Option<T>,

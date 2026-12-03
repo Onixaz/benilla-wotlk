@@ -465,6 +465,7 @@ impl super::UiScript {
 
     /// Take the `UseInventoryItem` calls out of the call stream; the app sends each as
     /// `CMSG_USE_ITEM`, bag 255 and the 0-based slot.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_inventory_uses(&mut self) -> Vec<u32> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::UseInventoryItem(id) => Some(*id),

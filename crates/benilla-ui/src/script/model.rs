@@ -737,7 +737,8 @@ pub(crate) struct Model {
     /// A mailbox is open.
     pub(crate) mail_mailbox: bool,
     #[cfg(any(test, feature = "fixtures"))]
-    /// The packets the mail verbs sent where no view is lent, in call order.
+    /// The packets the mail verbs sent where no view is lent, in call order: a fixture's record.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) mail_sent: Vec<super::mail::MailPacket>,
     /// A mail command awaits its result; most verbs wait it out.
     pub(crate) mail_command_pending: bool,
@@ -976,9 +977,11 @@ pub(crate) struct Model {
     /// The live zoom indices `[outdoor, indoor]` where no lent view holds them (a bare VM): the
     /// statics' stand-in, 3 as in `.data` (`0xaf4e4c`, `0xaf4e50`).
     pub(crate) minimap_zoom: [u8; 2],
-    /// `SendChatMessage` lines, apart from chat-box input, whose drain runs the slash grammar.
+    /// `SendChatMessage` lines a fixture's VM made with no host lent; none in the player build.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) chat_sends: Vec<super::chat_send::ChatSend>,
-    /// `SendAddonMessage` broadcasts: `LANG_ADDON`, four distributions, `prefix` TAB `message`.
+    /// `SendAddonMessage` broadcasts a fixture's VM made with no host lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) addon_sends: Vec<super::addon_message::AddonSend>,
     /// `OpeningCinematic()` calls, one empty `CMSG_OPENING_CINEMATIC` each.
     pub(crate) opening_cinematic_asks: u32,
@@ -1751,6 +1754,7 @@ impl Model {
             mail: super::mail::MailState::default(),
             mail_mailbox: false,
             #[cfg(any(test, feature = "fixtures"))]
+            #[cfg(any(test, feature = "fixtures"))]
             mail_sent: Vec::new(),
             mail_command_pending: false,
             mail_send_pending: false,
@@ -1846,7 +1850,9 @@ impl Model {
             cursor_pos: (0.0, 0.0),
             minimap_facing: 0.0,
             minimap_zoom: [crate::widget::MINIMAP_DEFAULT_ZOOM; 2],
+            #[cfg(any(test, feature = "fixtures"))]
             chat_sends: Vec::new(),
+            #[cfg(any(test, feature = "fixtures"))]
             addon_sends: Vec::new(),
             opening_cinematic_asks: 0,
             realm_name: String::new(),

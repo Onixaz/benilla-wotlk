@@ -15,6 +15,7 @@ pub struct FollowRequest {
 
 impl super::UiScript {
     /// The follow calls queued with no view lent to apply them.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_follow_requests(&mut self) -> Vec<FollowRequest> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::Follow(request) => Some(request.clone()),

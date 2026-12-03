@@ -280,8 +280,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         Err(mlua::Error::RuntimeError(msg.into()))
                     }
                     Some(_) => Ok(()),
-                    // No host lent: the VM's own record, which only its tests read.
+                    // No host lent: a fixture's record; the player build always lends one.
                     None => {
+                        #[cfg(any(test, feature = "fixtures"))]
                         crate::script::model_mut_of(lua).chat_sends.push(send);
                         Ok(())
                     }
@@ -294,6 +295,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 impl super::UiScript {
     /// Drain the lines `SendChatMessage` recorded with no host lent, which only the VM's tests make.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_chat_sends(&mut self) -> Vec<ChatSend> {
         drain_field!(self, chat_sends)
     }

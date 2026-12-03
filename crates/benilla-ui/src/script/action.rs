@@ -164,6 +164,7 @@ impl super::UiScript {
     }
 
     /// Take the `UseAction` presses out of the call stream.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_action_uses(&mut self) -> Vec<ActionUse> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::UseAction(press) => Some(press.clone()),

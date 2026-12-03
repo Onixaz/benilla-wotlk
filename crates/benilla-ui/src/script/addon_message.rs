@@ -130,10 +130,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     target,
                 };
                 // The group gates and the packet run on the host inside the call (`0x500678`,
-                // `0x50071f`); with no host lent the VM records it, which only its tests read.
-                if super::calls::ask_host(lua, &super::HostAsk::AddonSend(send.clone())).is_none() {
+                // `0x50071f`); with no host lent a fixture's VM records it.
+                let sent = super::calls::ask_host(lua, &super::HostAsk::AddonSend(send.clone()));
+                #[cfg(any(test, feature = "fixtures"))]
+                if sent.is_none() {
                     crate::script::model_mut_of(lua).addon_sends.push(send);
                 }
+                #[cfg(not(any(test, feature = "fixtures")))]
+                let _ = (sent, send);
                 Ok(())
             },
         )?,
@@ -143,6 +147,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 impl super::UiScript {
     /// Drain the messages `SendAddonMessage` recorded with no host lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_addon_sends(&mut self) -> Vec<AddonSend> {
         drain_field!(self, addon_sends)
     }
