@@ -133,6 +133,20 @@ impl GuildLive<'_, '_> {
         Some(cache.record_or_wait(guild_id, RecordWait::Roster, waits, net))
     }
 
+    /// Guild `guild_id`'s name for the unit tooltip (`0x62145b`): a miss asks and links the
+    /// tooltip's rebuild (`0x61ddd0`); `None` with no cache.
+    pub(crate) fn tooltip_guild(&mut self, guild_id: u32, tooltip: u32) -> Option<Option<String>> {
+        let (cache, waits, net) = (
+            self.cache.as_deref()?,
+            self.waits.as_deref_mut()?,
+            self.net.as_deref()?,
+        );
+        if !cache.record_or_wait(guild_id, RecordWait::Tooltip(tooltip), waits, net) {
+            return Some(None);
+        }
+        Some(cache.identity(guild_id).map(|i| i.name.clone()))
+    }
+
     pub(crate) fn rank_name(&self, rank: u32) -> Option<String> {
         let guild_id = self.player().map_or(0, |p| p.guild_id);
         Some(self.cache.as_deref()?.rank_name(guild_id, rank).to_string())

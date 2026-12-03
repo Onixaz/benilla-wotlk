@@ -96,6 +96,42 @@ fn call(rig: &mut Rig, chunk: &str) {
         .expect("the chunk runs");
 }
 
+/// The unit tooltip's guild line (`0x62141b`-`0x6214ff`): a player's guild record read under the
+/// name, a miss asking with the tooltip's rebuild linked (`0x62145b`); the record's answer runs it
+/// (`0x61ddd0`), which builds the held unit again with the line.
+#[test]
+fn the_unit_tooltip_builds_again_with_its_guild_when_the_record_lands() {
+    let Some(mut rig) = Rig::login(MEMBER) else {
+        return;
+    };
+    let lines = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<String>(
+                r#"local t = {}
+                   for i = 1, GameTooltip:NumLines() do
+                     t[i] = _G["GameTooltipTextLeft" .. i]:GetText() or "nil"
+                   end
+                   return table.concat(t, "/")"#,
+            )
+        })
+        .expect("a VM")
+        .expect("the chunk runs")
+    };
+    call(
+        &mut rig,
+        r#"GameTooltip:SetOwner(UIParent, "ANCHOR_NONE"); GameTooltip:SetUnit("player")"#,
+    );
+    let before = lines(&mut rig);
+    assert!(!before.contains("Legacy"), "no record yet: {before}");
+    rig.packets(vec![record()], 2);
+    let after = lines(&mut rig);
+    assert_eq!(
+        after.split('/').nth(1),
+        Some("Legacy"),
+        "the guild under the name: {after}"
+    );
+}
+
 /// `SMSG_GUILD_ROSTER` (`0x5cc5d0`) with our record held: one bare `GUILD_ROSTER_UPDATE` in the
 /// handler's step, the verbs reading the roster sorted and scrubbed, offline members counted and
 /// listed by the rank chain with the show-offline word at the CVar's default 1.

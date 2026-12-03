@@ -1,5 +1,5 @@
 //! The engine unit tooltip, in the reference builder's line order: the name (gold, decorated as
-//! `UnitPVPName`'s is; FrameXML recolours it by reaction), the creature subtitle, the level line,
+//! `UnitPVPName`'s is; FrameXML recolours it by reaction), a player's guild, the creature subtitle, the level line,
 //! the faction name, then "PvP", "Skinnable", "Civilian" and "Leader", with health on the
 //! `<name>StatusBar` child. The world mouseover drives it through
 //! [`super::UiScript::world_tooltip_unit`]; unit-frame hovers call `SetUnit` from Lua.
@@ -157,11 +157,29 @@ fn render_unit(lua: &Lua, this: &Table, token: &str) -> mlua::Result<bool> {
     // The name, every miss falling to `UNKNOWNOBJECT` as `UnitName`'s does, then the chosen title
     // with titles on, as `UnitPVPName` (the chosen-title lookup, `0x72a290`), so no CVar gates it.
     // A token with no object never reaches the builder: no plate, and `SetUnit` answers nil.
-    let title = match &u.name {
+    // The name is the name cache's, asked for on a miss (`0x62138e` -> `0x72a000`).
+    let name = crate::script::read_live(|l| l.unit_name(u.guid))
+        .flatten()
+        .flatten()
+        .or_else(|| u.name.clone());
+    let title = match &name {
         Some(name) => super::pvp::pvp_name(lua, &u, name),
         None => unknownobject(lua)?.to_str()?.to_string(),
     };
     append_line(lua, this, (title, GOLD), None, false)?;
+    // A player's guild under the name, white (`0x621468`): the guild cache's record, asked on a
+    // miss with this tooltip's rebuild as the callback (`0x62145b`, `0x61ddd0`).
+    if u.is_player {
+        let id = crate::script::model_mut_of(lua).frame_id(h);
+        let guild = match crate::script::write_live(|l| l.tooltip_unit_guild(u.guid, id)).flatten()
+        {
+            Some(guild) => guild,
+            None => u.guild.as_ref().map(|g| g.name.clone()),
+        };
+        if let Some(guild) = guild {
+            append_line(lua, this, (guild, WHITE), None, false)?;
+        }
+    }
     if let Some(sub) = &u.subtitle {
         append_line(lua, this, (sub.clone(), WHITE), None, false)?;
     }
@@ -421,6 +439,48 @@ impl super::UiScript {
             token.map(|token| (h, model.frame_to_id.get(&h).copied(), world_owned, token))
         };
         let Some((h, Some(id), world_owned, token)) = found else {
+            return;
+        };
+        let wrapper = match super::object::frame_wrapper(&self.lua, id) {
+            Ok(w) => w,
+            Err(e) => {
+                self.push_error(e);
+                return;
+            }
+        };
+        if let Err(e) = render_unit(&self.lua, &wrapper, &token) {
+            self.push_error(e);
+        }
+        if world_owned {
+            set_world_owned(&self.lua, h);
+        }
+    }
+
+    /// The guild record's callback on tooltip `id` (`0x61ddd0`, success only): the unit the tooltip
+    /// holds at the answer, if any, built again (`0x61de0d`); a world hover keeps its ownership.
+    pub fn rebuild_unit_tooltip(&mut self, id: u32) {
+        let found = {
+            let model = self.model_ref();
+            let Some(&h) = model.id_to_frame.get(&id) else {
+                return;
+            };
+            let Some(KindState::Tooltip(t)) = model.arena.frame(h).map(|f| &f.kind_state) else {
+                return;
+            };
+            let Some(guid) = t.unit_guid else {
+                return;
+            };
+            let world_owned = t.world_owned;
+            std::iter::once("mouseover".to_string())
+                .chain(model.tokens().tokens_naming(guid))
+                .find(|token| {
+                    model
+                        .unit(token)
+                        .is_some_and(|u| u.exists && u.guid == guid)
+                })
+                .map(|token| (h, world_owned, token))
+        };
+        let Some((h, world_owned, token)) = found else {
             return;
         };
         let wrapper = match super::object::frame_wrapper(&self.lua, id) {

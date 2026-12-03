@@ -762,6 +762,58 @@ mod tests {
         }
     }
 
+    /// The unit tooltip's builder asks the name cache (`0x62138e` -> `0x72a000`) and, for a
+    /// player, the guild cache with the tooltip's rebuild linked (`0x62145b`, `0x61ddd0`).
+    #[test]
+    fn set_unit_asks_the_name_and_guild_caches() {
+        const STRANGER: u64 = 0x2001;
+        let mut app = app();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.insert_resource(NetCommands(tx))
+            .init_resource::<crate::ui_guild::GuildCache>()
+            .init_resource::<crate::ui_guild::GuildWaits>();
+        let store = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, 0x19),
+            (HEALTH, 321),
+            (MAXHEALTH, 5000),
+            (LEVEL, 60),
+            (benilla_protocol::field::FIELD_PLAYER_GUILDID, 77),
+        ]));
+        let stranger = spawn(&mut app, STRANGER, store);
+        app.insert_resource(Selection {
+            target: Some(stranger),
+            guid: Some(STRANGER),
+            ..Default::default()
+        });
+        app.update();
+        while rx.try_recv().is_ok() {}
+        let shown: Option<i64> = eval(
+            &mut app,
+            r#"local t = CreateFrame("GameTooltip", "TT")
+               t:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")
+               return t:SetUnit("target")"#,
+        );
+        assert_eq!(shown, Some(1));
+        let wire: Vec<String> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::NameQuery { guid } => Some(format!("name {guid:x}")),
+                crate::net::ClientCommand::GuildQuery { guild_id } => {
+                    Some(format!("guild {guild_id}"))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wire, ["name 2001", "guild 77"]);
+        assert_eq!(
+            app.world()
+                .resource::<crate::ui_guild::GuildWaits>()
+                .waiting(77),
+            1,
+            "the tooltip's rebuild waits on the record"
+        );
+    }
+
     /// A getter reads with no side effect: `UnitHealth` (`0x60eb60`) resolves, looks the object up
     /// and reads, so a player whose name and guild no cache holds puts nothing on the wire.
     /// `UnitName` asks the name cache (`0x60e824`) and `GetGuildInfo` the guild cache

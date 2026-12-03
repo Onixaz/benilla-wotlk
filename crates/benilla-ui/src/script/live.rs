@@ -65,6 +65,14 @@ pub trait LiveState {
         None
     }
 
+    /// The guild line the unit tooltip reads of the held player `guid` (`0x62141b`-`0x62145b`):
+    /// the cache's record, asked on a miss with tooltip `tooltip`'s rebuild linked as its callback
+    /// (`0x61ddd0`); `Some(None)` for none or a query in flight, `None` where the view holds no
+    /// units.
+    fn tooltip_unit_guild(&mut self, _guid: u64, _tooltip: u32) -> Option<Option<String>> {
+        None
+    }
+
     /// The reach of the held unit `guid` at the call, which the range verbs measure (`0x51b240`, `0x612f10`):
     /// `Some(None)` with no such unit or no player object, `None` where the view holds no units.
     fn unit_reach(&self, _guid: u64) -> Option<Option<super::UnitReach>> {

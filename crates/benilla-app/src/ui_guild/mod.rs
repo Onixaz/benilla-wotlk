@@ -119,6 +119,9 @@ pub(crate) enum RecordWait {
     /// The guild timestamp watch's callback (`0x6e1b90`): each visible player in the guild runs
     /// its guild change (`0x6e1b40` -> `0x6df7a0`).
     Stamp,
+    /// The unit tooltip's callback (`0x61ddd0`): the tooltip with this frame id builds its unit
+    /// again.
+    Tooltip(u32),
 }
 
 /// The callbacks waiting on guild-cache records, by guild id, in link order.
@@ -657,6 +660,7 @@ pub(crate) mod net {
         for wait in called {
             match wait {
                 RecordWait::Roster => ui.fire("GUILD_ROSTER_UPDATE", Vec::new()),
+                RecordWait::Tooltip(id) => ui.write(move |script| script.rebuild_unit_tooltip(id)),
                 RecordWait::Stamp => {
                     for (_, guid) in players.iter().filter(|(s, _)| {
                         s.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)

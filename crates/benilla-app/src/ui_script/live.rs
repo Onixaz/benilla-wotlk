@@ -490,6 +490,18 @@ impl LiveState for LiveView<'_, '_> {
         self.unit_live.guild(guid)
     }
 
+    /// The player bit of the type mask (`0x621424`), then the guild id (`0x62142d`).
+    fn tooltip_unit_guild(&mut self, guid: u64, tooltip: u32) -> Option<Option<String>> {
+        self.index.as_ref()?;
+        let guild_id = match self.unit(guid) {
+            Some(f) if f.object_type() == Some(benilla_protocol::messages::ObjectType::Player) => {
+                f.player_guild_id()
+            }
+            _ => return Some(None),
+        };
+        self.guild.tooltip_guild(guild_id, tooltip)
+    }
+
     fn unit_reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
         self.unit_live.reach(guid)
     }
