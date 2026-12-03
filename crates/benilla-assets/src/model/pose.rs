@@ -52,21 +52,26 @@ impl<T: Animatable + Clone> PoseTrack<T> {
     #[inline]
     pub fn sample(&self, t: f32) -> Option<T> {
         let times = &self.times;
-        match times.len() {
-            0 => None,
-            1 => Some(self.values[0].clone()),
-            _ => Some(
-                match times.binary_search_by(|pt| pt.partial_cmp(&t).unwrap()) {
-                    Ok(i) => self.values[i].clone(),
-                    Err(0) => self.values[0].clone(),
-                    Err(i) if i >= times.len() => self.values[times.len() - 1].clone(),
-                    Err(i) => {
-                        let s = (t - times[i - 1]) / (times[i] - times[i - 1]);
-                        T::interpolate(&self.values[i - 1], &self.values[i], s)
-                    }
-                },
-            ),
+        let len = times.len();
+        if len == 0 {
+            return None;
         }
+        if len == 1 || t <= times[0] {
+            return Some(self.values[0].clone());
+        }
+        let last = len - 1;
+        if t >= times[last] {
+            return Some(self.values[last].clone());
+        }
+        // `t` is strictly inside `(times[0], times[last])`, so `partition_point` lands in `1..=last`
+        // with `times[i - 1] <= t < times[i]` and no `partial_cmp().unwrap()` branch.
+        let i = times.partition_point(|&pt| pt <= t);
+        let t0 = times[i - 1];
+        if t == t0 {
+            return Some(self.values[i - 1].clone());
+        }
+        let s = (t - t0) / (times[i] - t0);
+        Some(T::interpolate(&self.values[i - 1], &self.values[i], s))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -115,6 +120,9 @@ pub struct PoseSource {
     pub clips: Vec<PoseClip>,
     /// Dense by `AnimationNodeIndex::index()`; `None` for the root/unused slots.
     pub nodes: Vec<Option<PoseNode>>,
+    /// Dense by `AnimationNodeIndex::index()`; `u32::MAX` for non-base/unused slots. Gives
+    /// `playing_seq` an O(1) lookup from base clip node to M2 `seq_index`.
+    pub node_seq: Vec<u32>,
     /// Per bone: the mask-group bits it belongs to (the `add_target_to_mask_group` calls).
     pub bone_masks: Vec<u64>,
     /// Present key bones `(key_bone_id, skeleton_bone)` for `key_bone_id < 35` (`0x756f80`).
@@ -129,6 +137,25 @@ impl PoseSource {
             self.nodes.resize(i + 1, None);
         }
         self.nodes[i] = Some(PoseNode { clip, mask });
+    }
+
+    /// Record `node` as the base clip for M2 `seq_index`.
+    pub fn set_node_seq(&mut self, node: AnimationNodeIndex, seq_index: usize) {
+        let i = node.index();
+        if self.node_seq.len() <= i {
+            self.node_seq.resize(i + 1, u32::MAX);
+        }
+        self.node_seq[i] = seq_index as u32;
+    }
+
+    /// O(1) lookup of M2 `seq_index` for a base clip graph node.
+    #[inline]
+    pub fn seq_for_node(&self, node: AnimationNodeIndex) -> Option<usize> {
+        self.node_seq
+            .get(node.index())
+            .copied()
+            .filter(|&s| s != u32::MAX)
+            .map(|s| s as usize)
     }
 
     /// The [`PoseNode`] for a graph node, if the evaluator knows it.

@@ -374,7 +374,7 @@ fn build_light_data(
 }
 
 /// Render world, in `PrepareResources`: writes the packed light into the shared buffer before any
-/// draw reads it.
+/// draw reads it, skipping unchanged frames.
 fn upload_light(
     queue: Res<RenderQueue>,
     buffer: Option<Res<SharedLightBuffer>>,
@@ -383,6 +383,9 @@ fn upload_light(
     let (Some(buffer), Some(data)) = (buffer, data) else {
         return;
     };
+    if !data.is_changed() && !buffer.is_changed() {
+        return;
+    }
     queue.write_buffer(&buffer.0, 0, bytemuck::bytes_of(&data.0));
 }
 

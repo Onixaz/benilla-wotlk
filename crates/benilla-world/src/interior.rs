@@ -429,11 +429,17 @@ pub fn classify_entity_interior(
                 (anchor, v)
             };
             if due.len() >= PAR_VERDICTS_MIN {
-                use bevy::tasks::{ComputeTaskPool, ParallelSlice};
-                let rayed = due.par_chunk_map(ComputeTaskPool::get(), VERDICT_CHUNK, |_, c| {
-                    c.iter().map(ray).collect::<Vec<_>>()
+                let mut rayed: Vec<_> = due.iter().map(|&item| (item, None)).collect();
+                crate::fanout::for_each_chunk_mut(&mut rayed, VERDICT_CHUNK, |chunk| {
+                    for (item, slot) in chunk.iter_mut() {
+                        *slot = Some(ray(item).1);
+                    }
                 });
-                verdicts.extend(rayed.into_iter().flatten());
+                verdicts.extend(
+                    rayed
+                        .into_iter()
+                        .filter_map(|((anchor, _, _), v)| v.map(|v| (anchor, v))),
+                );
             } else {
                 verdicts.extend(due.iter().map(ray));
             }

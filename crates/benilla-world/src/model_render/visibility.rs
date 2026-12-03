@@ -55,8 +55,27 @@ pub(super) fn apply_model_visibility(
     // `projectedTextures`, and the effect roots that draw their projected batches regardless.
     projected: Res<crate::view::ProjectedTextures>,
     forced_roots: Query<(), With<super::ForcedProjection>>,
-    // Every part is judged every frame, as the reference re-culls its whole scene (`0x79a870`).
-    mut parts: Query<PartRow>,
+    // Active parts (unparked, or parked with dynamic `MatAnim` / `BillboardCard` state) are judged
+    // every frame. Static parked parts (~18k in a city) are already `Visibility::Hidden` and need
+    // re-judging only when camera, farclip, portal PVS, exterior windows, or debug toggles move.
+    mut active_parts: Query<
+        PartRow,
+        Or<(
+            Without<super::park::ParkedMesh>,
+            With<crate::doodad_anim::MatAnim>,
+            With<crate::billboard::BillboardCard>,
+        )>,
+    >,
+    mut parked_static: Query<
+        PartRow,
+        (
+            With<super::park::ParkedMesh>,
+            Without<crate::doodad_anim::MatAnim>,
+            Without<crate::billboard::BillboardCard>,
+        ),
+    >,
+    changed_instances: Query<(), Changed<WmoPortalInstance>>,
+    mut last_static_key: Local<Option<(Option<Vec3>, Option<Vec3>, f32)>>,
     // A building's MLIQ surfaces: a `WmoGroupVis` but no `ModelPart`, so none of the submesh
     // rules. A query here rather than a second writer, so a culled room's water goes with it.
     mut group_only: Query<
@@ -95,61 +114,86 @@ pub(super) fn apply_model_visibility(
         card,
         (batch_sort, parent),
     ): bevy::ecs::query::QueryItem<'_, '_, PartRow>| {
-        let toggled_on =
-            m.kind_visible[kind_index(part.kind)] && m.blend_visible[blend_index(part.blend)];
+        // Cheapest rejections first: when hidden, skip the remaining tests, `MeshTag` updates,
+        // and material twin swaps on the ~20k hidden/parked parts in a city.
+        let hide = |vis: &mut Mut<Visibility>| {
+            if **vis != Visibility::Hidden {
+                **vis = Visibility::Hidden;
+            }
+        };
+
+        if !m.kind_visible[kind_index(part.kind)] || !m.blend_visible[blend_index(part.blend)] {
+            hide(&mut vis);
+            return;
+        }
+        // The animated colour-alpha × transparency-weight factor, into the tag below and the cull
+        // here: the reference skips a batch whose alpha is ≤ 0.
+        let mat_factor = mat_anim.map_or(1.0, |m| m.current);
+        if mat_factor <= 0.0 {
+            hide(&mut vis);
+            return;
+        }
+        // A projected batch draws only under `projectedTextures` or a forcing model
+        // (the world's projected-texture callback, `0x77f500`).
+        let projection_off = !projected.0
+            && batch_sort.is_some_and(|s| s.key.projected)
+            && part.kind != ModelKind::GameObject
+            && !parent.is_some_and(|p| forced_roots.contains(p.parent()));
+        if projection_off {
+            hide(&mut vis);
+            return;
+        }
+        // A billboard card draws only while its model does, by the owner's last-frame verdict.
+        // Entity-lane cards only: a placement's card is `ExteriorScene` and gated below. An
+        // unreadable owner fails open, as that is `face_billboards`' despawn case.
+        if !exterior
+            && card
+                .and_then(crate::billboard::BillboardCard::follows)
+                .is_some_and(|o| matches!(card_owners.get(o), Ok(v) if !v.get()))
+        {
+            hide(&mut vis);
+            return;
+        }
+        // Single lookup for both the WMO portal PVS gate and the interior-fog flag.
+        let inst = group_vis.and_then(|gv| instances.get(gv.instance).ok());
+        if m.portal_cull && group_vis.is_some_and(|gv| inst.is_some_and(|i| !gv.drawn_by(i))) {
+            hide(&mut vis);
+            return;
+        }
         // `farclip` culls doodads and WMOs only: units and GameObjects come range-limited from
-        // the server's visibility stream.
+        // the server's visibility stream. Reuse the cached static placement sphere when present.
         let distance_culled = matches!(part.kind, ModelKind::Doodad | ModelKind::Wmo);
-        let pos = xf.translation();
-        // By the bounding sphere's nearest point, so a straddler stays drawn for the per-pixel
-        // wall to dissolve. No `Aabb` for a frame after spawn: the origin stands in.
-        let in_range = match (distance_culled, cam_pos, cam_fwd) {
-            (false, _, _) | (_, None, _) | (_, _, None) => true,
-            (true, Some(c), Some(fwd)) => {
-                let (center, radius) = match aabb {
+        if let (true, Some(c), Some(fwd)) = (distance_culled, cam_pos, cam_fwd) {
+            let (center, radius) = match fade.and_then(|f| f.sphere) {
+                Some(s) => s,
+                None => match aabb {
                     Some(a) => (
                         xf.transform_point(Vec3::from(a.center)),
                         Vec3::from(a.half_extents).length() * xf.affine().matrix3.x_axis.length(),
                     ),
-                    None => (pos, 0.0),
-                };
-                // The particle draw-set gate reads the same rule, so no emitter outlives its
-                // doodad past the wall.
-                crate::view::within_farclip(view.farclip, c, fwd, center, radius)
+                    None => (xf.translation(), 0.0),
+                },
+            };
+            if !crate::view::within_farclip(view.farclip, c, fwd, center, radius) {
+                hide(&mut vis);
+                return;
             }
-        };
-
+        }
         // The size-levelled distance fade ([`crate::model_fade`]), measured to the placed
         // box's centre.
         let fade_alpha = match (fade, cam_pos) {
             (Some(f), Some(c)) => {
-                doodad_fade_alpha(f.size, xf.transform_point(f.local_center).distance(c))
+                let center = f
+                    .sphere
+                    .map_or_else(|| xf.transform_point(f.local_center), |(p, _)| p);
+                doodad_fade_alpha(f.size, center.distance(c))
             }
             _ => 1.0,
         };
-
-        // A WMO group no portal reaches is hidden; a part with no `WmoGroupVis` never is.
-        let portal_visible = !m.portal_cull
-            || group_vis.is_none_or(|gv| {
-                instances
-                    .get(gv.instance)
-                    .ok()
-                    .is_none_or(|inst| gv.drawn_by(inst))
-            });
-
-        // The same flood picks the fog: the group drawer and the group-doodad drawer push the
-        // interior triple only under the per-group. `None` off-WMO leaves the bit to the entity
-        // classifier.
-        let room_fog = group_vis.map(|gv| {
-            instances
-                .get(gv.instance)
-                .is_ok_and(|inst| gv.interior_fogged_by(inst))
-        });
-
-        // The animated colour-alpha × transparency-weight factor, into the tag below and the cull
-        // here: the reference skips a batch whose alpha is ≤ 0.
-        let mat_factor = mat_anim.map_or(1.0, |m| m.current);
-
+        if fade_alpha <= 0.0 {
+            hide(&mut vis);
+            return;
+        }
         // Inside a WMO, exterior content draws only through a portal window; untagged content
         // (units, GameObjects) and the camera's own building are exempt. A doodad part takes its
         // placement's sphere, so the placement draws whole; anything else its own box.
@@ -160,39 +204,20 @@ pub(super) fn apply_model_visibility(
                 Some((center, radius)) => gate.admits_sphere(center, radius),
                 None => gate.admits(xf, aabb),
             };
-
-        // A billboard card draws only while its model does, by the owner's last-frame verdict.
-        // Entity-lane cards only: a placement's card is `ExteriorScene` and gated above. An
-        // unreadable owner fails open, as that is `face_billboards`' despawn case.
-        let owner_hidden = !exterior
-            && card
-                .and_then(crate::billboard::BillboardCard::follows)
-                .is_some_and(|o| matches!(card_owners.get(o), Ok(v) if !v.get()));
-
-        // A projected batch draws only under `projectedTextures` or a forcing model
-        // (the world's projected-texture callback, `0x77f500`).
-        let projection_off = !projected.0
-            && batch_sort.is_some_and(|s| s.key.projected)
-            && part.kind != ModelKind::GameObject
-            && !parent.is_some_and(|p| forced_roots.contains(p.parent()));
+        if !exterior_ok {
+            hide(&mut vis);
+            return;
+        }
 
         // `Inherited`, not `Visible`, so a hidden parent root still hides its children.
-        let desired = if toggled_on
-            && !projection_off
-            && in_range
-            && fade_alpha > 0.0
-            && mat_factor > 0.0
-            && portal_visible
-            && exterior_ok
-            && !owner_hidden
-        {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != desired {
-            *vis = desired;
+        if *vis != Visibility::Inherited {
+            *vis = Visibility::Inherited;
         }
+
+        // The same flood picks the fog: the group drawer and the group-doodad drawer push the
+        // interior triple only under the per-group. `None` off-WMO leaves the bit to the entity
+        // classifier.
+        let room_fog = group_vis.map(|gv| inst.is_some_and(|i| gv.interior_fogged_by(i)));
 
         // The two tag fields this system owns, in one read-modify-write: the alpha (fade ×
         // material factor) for `DoodadFade` holders and every non-unit `MatAnim`, lit interior
@@ -236,7 +261,18 @@ pub(super) fn apply_model_visibility(
             }
         }
     };
-    parts.par_iter_mut().for_each(judge);
+    active_parts.par_iter_mut().for_each(&judge);
+    let static_key = (cam_pos, cam_fwd, view.farclip);
+    let static_dirty = *last_static_key != Some(static_key)
+        || windows.is_changed()
+        || debug.is_changed()
+        || projected.is_changed()
+        || claim.is_changed()
+        || !changed_instances.is_empty();
+    if static_dirty {
+        *last_static_key = Some(static_key);
+        parked_static.par_iter_mut().for_each(&judge);
+    }
 
     // A building's MLIQ surfaces, gated by the ever-visited latch, not this frame's PVS: a group's
     // liquid draws from its first visit for the rest of the placement's residency. An index past

@@ -180,6 +180,7 @@ mod ui_movie;
 mod ui_notices;
 mod ui_party;
 mod ui_pass;
+mod ui_pass_render;
 mod ui_pet;
 mod ui_pet_book;
 mod ui_pet_doll;

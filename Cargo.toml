@@ -28,7 +28,6 @@ bevy = { version = "0.18.1", default-features = false, features = [
     "ui_api",
     "ui_bevy_render",
     "scene",
-    "picking",
     # Names systems and parameters in ECS diagnostics (else "Enable the debug feature to see the
     # name"), which `benilla-worldview` reports; in every build, so dev and player share Bevy.
     "debug",
@@ -54,6 +53,10 @@ wgpu-hal = { path = "third_party/wgpu-hal" }
 # bevy_ecs 0.18.1, patched so a query walks only the archetypes that hold an entity
 # (`third_party/bevy_ecs/BENILLA.md`).
 bevy_ecs = { path = "third_party/bevy_ecs" }
+# Tick only active animations in `advance_animations` (`third_party/bevy_animation/BENILLA.md`).
+bevy_animation = { path = "third_party/bevy_animation" }
+# Avoid rebuilding a `QueryState<&mut ViewVisibility>` per frame (`third_party/bevy_light/BENILLA.md`).
+bevy_light = { path = "third_party/bevy_light" }
 
 # Two builds. `dev` (`cargo dev`): every run, probe, test and gate builds it, so they share one
 # set of compiled artifacts. `release` is built, never tested: to play (`cargo play`), to ship

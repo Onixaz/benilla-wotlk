@@ -127,11 +127,16 @@ impl MatAnim {
 /// sequence at t = 0 ([`ModelAnimations::idle_seq`]): the reference arms that clip on every M2 at
 /// load, and slot 0 can be another sequence (a GameObject's Spawn).
 pub fn playing_seq(player: &AnimationPlayer, anims: &ModelAnimations) -> Option<(usize, f32)> {
+    let has_index = !anims.pose.node_seq.is_empty();
     player
         .playing_animations()
         .filter_map(|(node, active)| {
-            let clip = anims.clips.iter().find(|c| c.node == *node)?;
-            Some((clip.seq_index, active.seek_time(), active.weight()))
+            let seq_index = if has_index {
+                anims.pose.seq_for_node(*node)?
+            } else {
+                anims.clips.iter().find(|c| c.node == *node)?.seq_index
+            };
+            Some((seq_index, active.seek_time(), active.weight()))
         })
         .max_by(|a, b| a.2.total_cmp(&b.2))
         .map(|(seq, t, _)| (seq, t))
@@ -149,12 +154,13 @@ pub fn sample_mat_anim(time: Res<Time>, hosts: HostClocks, mut q: Query<&mut Mat
     // Each instance reads its host and writes only itself; a sample that lands where it stood
     // leaves the row unmarked, since the Visibility authority re-walks every marked batch. Reading
     // `frozen` through `Mut` marks nothing.
-    let mut rows: Vec<Mut<MatAnim>> = q.iter_mut().filter(|m| !m.frozen).collect();
-    crate::fanout::for_each_chunk_mut(&mut rows, SAMPLE_CHUNK, |chunk| {
-        chunk
-            .iter_mut()
-            .for_each(|m| sample_one(m, &hosts, now, shared));
-    });
+    q.par_iter_mut()
+        .batching_strategy(bevy::ecs::batching::BatchingStrategy::fixed(SAMPLE_CHUNK))
+        .for_each(|mut m| {
+            if !m.frozen {
+                sample_one(&mut m, &hosts, now, shared);
+            }
+        });
 }
 
 /// What a hosted instance reads its sequence from: the host's player, its models, and for a placed
@@ -187,10 +193,10 @@ fn sample_one(m: &mut Mut<MatAnim>, hosts: &HostClocks, now: f32, shared: f64) {
                 .filter(|_| doodad_lane)
                 .and_then(|arm| arm.arm_clock(now))
                 .and_then(|(node, t)| {
-                    a.clips
-                        .iter()
-                        .find(|c| c.node == node)
-                        .map(|c| (c.seq_index, t))
+                    a.pose
+                        .seq_for_node(node)
+                        .or_else(|| a.clips.iter().find(|c| c.node == node).map(|c| c.seq_index))
+                        .map(|seq| (seq, t))
                 });
             armed.or_else(|| p.and_then(|p| playing_seq(p, a)))
         });

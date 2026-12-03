@@ -274,6 +274,7 @@ type ElectedBody = (
 /// ([`ElectedBody`]), whose root nothing else writes. A `ModelPart` or `WmoGroupVis` belongs to
 /// `model_render::visibility`, which folds [`ExteriorGate`] into its own verdict: a write here
 /// would overwrite it every frame.
+#[allow(clippy::type_complexity)]
 fn apply_exterior_cull(
     windows: Res<ExteriorWindows>,
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
@@ -284,6 +285,15 @@ fn apply_exterior_cull(
     mut verdict: ResMut<ExteriorCullVerdict>,
     trace: Option<Res<CullTrace>>,
     mut no_election: Local<Option<bool>>,
+    added_scene: Query<
+        (),
+        (
+            Added<ExteriorScene>,
+            Without<crate::model_render::ModelPart>,
+            Without<crate::world_unit::WorldUnit>,
+        ),
+    >,
+    mut open_cache: Local<Option<(usize, usize, usize, usize)>>,
 ) {
     // `WOW_NO_DRAW_ELECTION=1` disables the frustum and room legs; the window leg stays.
     let no_election =
@@ -309,20 +319,30 @@ fn apply_exterior_cull(
     };
     let (mut tested, mut hidden, mut unbounded) = (0usize, 0usize, 0usize);
     let (mut liquid, mut liquid_hidden) = (0usize, 0usize);
-    for (gt, aabb, mut vis, is_liquid) in &mut scene {
-        tested += 1;
-        unbounded += usize::from(aabb.is_none());
-        let admitted = gate.admits(gt, aabb);
-        hidden += usize::from(!admitted);
-        liquid += usize::from(is_liquid);
-        liquid_hidden += usize::from(is_liquid && !admitted);
-        // `set_if_neq`, never a `&mut Visibility` reborrow: the reborrow alone marks the row
-        // changed, and the visibility propagation re-walks every marked row.
-        vis.set_if_neq(if admitted {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+    let is_open = matches!(gate, ExteriorGate::Open);
+    let scene_len = scene.iter().len();
+    if is_open && added_scene.is_empty() && open_cache.is_some_and(|c| c.0 == scene_len) {
+        let (t, u, l, _) = open_cache.unwrap();
+        tested = t;
+        unbounded = u;
+        liquid = l;
+    } else {
+        for (gt, aabb, mut vis, is_liquid) in &mut scene {
+            tested += 1;
+            unbounded += usize::from(aabb.is_none());
+            let admitted = gate.admits(gt, aabb);
+            hidden += usize::from(!admitted);
+            liquid += usize::from(is_liquid);
+            liquid_hidden += usize::from(is_liquid && !admitted);
+            // `set_if_neq`, never a `&mut Visibility` reborrow: the reborrow alone marks the row
+            // changed, and the visibility propagation re-walks every marked row.
+            vis.set_if_neq(if admitted {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+        *open_cache = is_open.then_some((tested, unbounded, liquid, scene_len));
     }
     // The body leg: one whole-object test per net body.
     let (mut body_n, mut body_hidden) = (0usize, 0usize);

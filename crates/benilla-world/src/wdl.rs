@@ -124,6 +124,7 @@ fn stream_wdl(
     current_map: Option<Res<CurrentMap>>,
     map_catalog: Option<Res<MapCatalogRes>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut settled: Local<Option<(u32, i32, i32, i32)>>,
 ) {
     // All four are absent without client data. `Option`, not `Res`: a missing `Res` fails
     // validation, which panics the client, and a build run from the wrong folder gets here.
@@ -138,6 +139,7 @@ fn stream_wdl(
 
     // Cross-map teleport: reload the new map's `.wdl` and drop the old ring.
     if map_id != streamer.map_id {
+        *settled = None;
         if let Some(dir) = map_catalog.0.directory(map_id) {
             match WdlFile::load(&mut assets.chain.lock_recover(), dir) {
                 Ok(wdl) => {
@@ -160,11 +162,21 @@ fn stream_wdl(
 
     // The detailed streamer's own view focus.
     let center = focus.resolve(camera.single().ok().map(|c| c.translation));
+    let walk_chunks = view.horizon_walk_chunks();
+    let key = (
+        map_id,
+        (center[0] * 0.25).floor() as i32,
+        (center[1] * 0.25).floor() as i32,
+        walk_chunks,
+    );
+    if *settled == Some(key) {
+        return;
+    }
     // The full walk, the camera's own tile included (at a low view distance it is the near
     // horizon); the shader's near plane bounds the band, never the streamed set.
     let desired = streamer
         .wdl
-        .tiles_in_walk(center[0], center[1], view.horizon_walk_chunks());
+        .tiles_in_walk(center[0], center[1], walk_chunks);
 
     let stale: Vec<(u32, u32)> = streamer
         .loaded
@@ -184,6 +196,10 @@ fn stream_wdl(
         .into_iter()
         .filter(|c| !streamer.loaded.contains_key(c))
         .collect();
+    if missing.is_empty() {
+        *settled = Some(key);
+        return;
+    }
     missing.sort_by_key(|&(tx, ty)| tx.abs_diff(own.0).max(ty.abs_diff(own.1)));
     missing.truncate(WDL_LOADS_PER_FRAME);
     for coords in missing {

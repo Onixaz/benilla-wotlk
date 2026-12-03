@@ -540,6 +540,7 @@ impl AssetLoader for M2ModelLoader {
                         pose.set_node(n, pose_idx, 1 << 2);
                         n
                     });
+                    pose.set_node_seq(node, anim.seq_index);
                     clips.push(AnimClip {
                         anim_id: anim.anim_id,
                         seq_index: anim.seq_index,

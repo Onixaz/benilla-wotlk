@@ -696,8 +696,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         group: group_index,
                         binding: buf.binding_location,
                     };
-                    self.state.storage_buffer_length_map.insert(br, size);
-                    changes_sizes_buffer = true;
+                    if self.state.storage_buffer_length_map.insert(br, size) != Some(size) {
+                        changes_sizes_buffer = true;
+                    }
                 }
             }
             if changes_sizes_buffer {
@@ -730,8 +731,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         group: group_index,
                         binding: buf.binding_location,
                     };
-                    self.state.storage_buffer_length_map.insert(br, size);
-                    changes_sizes_buffer = true;
+                    if self.state.storage_buffer_length_map.insert(br, size) != Some(size) {
+                        changes_sizes_buffer = true;
+                    }
                 }
             }
             if changes_sizes_buffer {
@@ -807,8 +809,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         group: group_index,
                         binding: buf.binding_location,
                     };
-                    self.state.storage_buffer_length_map.insert(br, size);
-                    changes_sizes_buffer = true;
+                    if self.state.storage_buffer_length_map.insert(br, size) != Some(size) {
+                        changes_sizes_buffer = true;
+                    }
                 }
             }
             if changes_sizes_buffer {
@@ -982,24 +985,26 @@ impl crate::CommandEncoder for super::CommandEncoder {
         encoder.set_vertex_buffer(buffer_index, Some(&binding.buffer.raw), binding.offset);
 
         let buffer_size = binding.resolve_size();
-        if buffer_size > 0 {
-            self.state.vertex_buffer_size_map.insert(
-                buffer_index,
-                core::num::NonZeroU64::new(buffer_size).unwrap(),
-            );
+        let size_changed = if let Some(nz) = core::num::NonZeroU64::new(buffer_size) {
+            self.state.vertex_buffer_size_map.insert(buffer_index, nz) != Some(nz)
         } else {
-            self.state.vertex_buffer_size_map.remove(&buffer_index);
-        }
+            self.state
+                .vertex_buffer_size_map
+                .remove(&buffer_index)
+                .is_some()
+        };
 
-        if let Some((index, sizes)) = self
-            .state
-            .make_sizes_buffer_update(naga::ShaderStage::Vertex, &mut self.temp.binding_sizes)
-        {
-            encoder.set_vertex_bytes(
-                index as _,
-                (sizes.len() * WORD_SIZE) as u64,
-                sizes.as_ptr().cast(),
-            );
+        if size_changed {
+            if let Some((index, sizes)) = self
+                .state
+                .make_sizes_buffer_update(naga::ShaderStage::Vertex, &mut self.temp.binding_sizes)
+            {
+                encoder.set_vertex_bytes(
+                    index as _,
+                    (sizes.len() * WORD_SIZE) as u64,
+                    sizes.as_ptr().cast(),
+                );
+            }
         }
     }
 
