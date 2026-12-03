@@ -33,10 +33,7 @@ fn with_bar<T>(
     }
 }
 
-/// The value setter's write (`0x961890`): nothing before a range is set (`0x96189c`-`0x96189f`),
-/// the value clamped to the range, a NaN to its top (`0x9618ae`-`0x9618d2`), and an equal value
-/// skipped only once one was set (`0x9618d8`); `Some` when it was stored (the caller fires
-/// `OnValueChanged`).
+/// The value setter's write (`0x961890`): gated on a range, clamped, skipped only when equal to a set value; `Some` when stored.
 fn store_value(sb: &mut StatusBarState, v: f32) -> Option<f32> {
     if !sb.range_set {
         return None;
@@ -343,8 +340,7 @@ pub(crate) fn set_min_max(lua: &Lua, this: &Table, min: f32, max: f32) -> mlua::
     fire_value_changed(lua, this, changed)
 }
 
-/// The setter (`0x961890`): the value clamped to the range (`0x9618ae`-`0x9618d2`), and
-/// `OnValueChanged` when it moved (`0x96192c`).
+/// The setter (`0x961890`): [`store_value`], then `OnValueChanged` when it stored (`0x96192c`).
 fn set_value(lua: &Lua, this: &Table, v: f32) -> mlua::Result<()> {
     let changed = with_bar(lua, this, |sb| store_value(sb, v))?;
     fire_value_changed(lua, this, changed)
@@ -384,9 +380,7 @@ pub(crate) fn engine_set_min_max(lua: &Lua, bar: crate::widget::FrameHandle, min
     }
 }
 
-/// An engine caller's `SetValue` on `bar` (`0x961890`): clamped to the range (`0x9618ae`-
-/// `0x9618d2`) and written at once, its `OnValueChanged` (`0x96192c`) fired right after, or at the
-/// raise while a host step holds the VM in turn.
+/// An engine caller's `SetValue` on `bar` (`0x961890`): [`store_value`] at once, its `OnValueChanged` right after or at the raise.
 pub(crate) fn engine_set_value(lua: &Lua, bar: crate::widget::FrameHandle, v: f32) {
     if let Some(value) = engine_bar(lua, bar, |sb| store_value(sb, v)).flatten() {
         super::world_loan::lua_in_turn_or_now(lua, move |lua| {

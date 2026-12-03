@@ -876,6 +876,8 @@ fn status_bar(
         sb.min = 0.0;
         sb.max = 1.0;
         sb.range_set = true;
+        // The plate's init sets the range, then the value 0 (`0x98f648`, `0x98f661`).
+        sb.value_set = true;
         sb.value = 0.0;
     }
     (bar, fill)

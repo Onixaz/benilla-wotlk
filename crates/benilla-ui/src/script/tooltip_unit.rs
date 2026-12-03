@@ -295,7 +295,7 @@ fn update_bar(lua: &Lua, h: FrameHandle, unit: Option<&UnitState>) {
 
 /// Set the `<name>StatusBar` child through its own setters: `SetMinMaxValues(0, max)` (`0x961800`:
 /// `OnMinMaxChanged` on a new range, then the held value re-applied) and `SetValue(value)`
-/// (`0x961890`: clamped, `OnValueChanged` when it moved). A builder then shows the bar (`0x626de7`);
+/// (`0x961890`: gated on a range, `OnValueChanged` when stored). A builder then shows the bar (`0x626de7`);
 /// a field watcher (`0x61bf10`, `0x61bf80`) leaves it as Lua left it.
 fn drive_bar(lua: &Lua, h: FrameHandle, max: f32, value: f32, show: bool) {
     let bar = {
