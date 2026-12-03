@@ -307,13 +307,13 @@ impl UnitLive<'_, '_> {
             )));
         }
         // A held member reads its object as any unit does (`0x60c1f0`, the assist check
-        // `0x7293d0` included), the roster's roles and status bits laid over it.
+        // `0x7293d0` included), the roster's roles laid over it; its status bits are the object's.
         let mut s = held.state(store, guid);
         if let Some(m) = group.members.iter().find(|m| m.guid == guid) {
             if s.name.is_none() {
                 s.name = Some(m.name.clone());
             }
-            crate::ui_party::overlay_roster(&mut s, m);
+            crate::ui_party::overlay_roles(&mut s, m);
         }
         guild(&mut s);
         Some(Some(s))
@@ -713,6 +713,52 @@ mod tests {
                 "UnitCanAttack({token})"
             );
             assert_eq!(health(&mut app, token), 800, "{token}");
+        }
+    }
+
+    /// A held member's status bits are its object's: the getters reach the roster only when the
+    /// object lookup fails (`UnitIsPVP` `0x60ce96` / `0x60cecc`, `UnitIsPVPFreeForAll` `0x60d03c`
+    /// / `0x60d047`, `UnitIsDead` `0x60f4f4` / `0x60f54b`), so a stale roster byte is not read.
+    #[test]
+    fn a_held_members_status_is_its_objects() {
+        let mut app = app();
+        if let Some(m) = app
+            .world_mut()
+            .resource_mut::<GroupState>()
+            .members
+            .iter_mut()
+            .find(|m| m.guid == A)
+        {
+            m.status = member_status::ONLINE
+                | member_status::PVP
+                | member_status::DEAD
+                | member_status::GHOST;
+        }
+        let a = app.world().resource::<GuidIndex>().0[&A];
+        // Alive, not PvP-flagged, free-for-all flagged (`UNIT_FIELD_BYTES_2` byte 1 bit 2).
+        app.world_mut()
+            .entity_mut(a)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[
+                (OBJECT_TYPE, 0x19),
+                (HEALTH, 800),
+                (MAXHEALTH, 5000),
+                (LEVEL, 60),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_2, 0x4 << 8),
+            ])));
+        app.update();
+        for token in ["party1", "raid1", "targettarget"] {
+            for (verb, answer) in [
+                ("UnitIsPVP", "nil"),
+                ("UnitIsPVPFreeForAll", "1"),
+                ("UnitIsDead", "nil"),
+                ("UnitIsGhost", "nil"),
+                ("UnitIsDeadOrGhost", "nil"),
+            ] {
+                assert!(
+                    holds(&mut app, &format!("{verb}({token:?}) == {answer}")),
+                    "{verb}({token}) is {answer}"
+                );
+            }
         }
     }
 

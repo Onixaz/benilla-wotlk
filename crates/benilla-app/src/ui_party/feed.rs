@@ -599,6 +599,7 @@ pub(crate) fn member_unit_state(
     // The creature type resolves from the live descriptor alone, so an unstreamed member has none.
     types: CreatureTypeSources<'_>,
 ) -> UnitState {
+    let held = store.is_some();
     let mut s = match store {
         Some(store) => {
             crate::ui_unit::snapshot(store, m.guid, Some(m.name.clone()), 0, classes, types)
@@ -638,15 +639,28 @@ pub(crate) fn member_unit_state(
     // gate reads the reaction, which neither leg resolves for a party token.
     s.reaction = 5;
     s.faction_group = own_group;
-    overlay_roster(&mut s, m);
+    // A held member's status bits are its object's; only the no-object leg reads the roster's.
+    if held {
+        overlay_roles(&mut s, m);
+    } else {
+        overlay_roster(&mut s, m);
+    }
     s
+}
+
+/// The roster's legs a held member reads over its object: a player and its roles. The status
+/// getters read the object and reach the roster only when the lookup fails (`UnitIsDead` `0x60f4f4`
+/// / `0x60f54b`, `UnitIsGhost` `0x60f5f6` / `0x60f631`, `UnitIsPVP` `0x60ce96` / `0x60cecc`,
+/// `UnitIsPVPFreeForAll` `0x60d03c` / `0x60d047`).
+pub(crate) fn overlay_roles(s: &mut UnitState, m: &GroupMemberEntry) {
+    s.is_player = true;
+    s.group_roles = m.roles;
 }
 
 /// The roster record's legs over a member's state: a player, its roles, and the status byte's
 /// bits but for `is_connected`, which is the record leg's.
-pub(crate) fn overlay_roster(s: &mut UnitState, m: &GroupMemberEntry) {
-    s.is_player = true;
-    s.group_roles = m.roles;
+fn overlay_roster(s: &mut UnitState, m: &GroupMemberEntry) {
+    overlay_roles(s, m);
     s.is_pvp_ffa = m.status & member_status::PVP_FFA != 0;
     s.pvp = s.pvp || m.status & member_status::PVP != 0;
     s.ghost = s.ghost || m.status & member_status::GHOST != 0;

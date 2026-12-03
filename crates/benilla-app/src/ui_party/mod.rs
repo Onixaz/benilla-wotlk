@@ -18,7 +18,7 @@ pub(crate) mod difficulty;
 mod feed;
 pub(crate) mod live;
 pub(crate) use feed::{
-    feed_party_units, overlay_roster, run_request, unheld_group_state, unheld_pet_state, PartyUnits,
+    feed_party_units, overlay_roles, run_request, unheld_group_state, unheld_pet_state, PartyUnits,
 };
 pub(crate) mod net;
 mod pets;
