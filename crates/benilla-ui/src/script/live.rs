@@ -107,6 +107,12 @@ pub trait LiveState {
         None
     }
 
+    /// The rested billing minutes the login's `SMSG_AUTH_RESPONSE` brought, read at the call
+    /// (`0x511c40`); `None` where the view holds no session.
+    fn billing_time_rested(&self) -> Option<u32> {
+        None
+    }
+
     /// The active player's `PLAYER_FIELD_BYTES` byte 2 at the call: `Some(None)` with no player
     /// object, `None` where the view holds no units.
     fn action_bar_toggles(&self) -> Option<Option<u8>> {

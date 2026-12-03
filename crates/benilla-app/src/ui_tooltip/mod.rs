@@ -137,7 +137,7 @@ pub(crate) fn unit_name_landed(world: &mut World, guid: u64) {
 }
 
 /// The unit-name update (`0x512b00`) a type handler runs: a player's chosen title or its
-/// `PLAYER_BYTES_3` byte 2 moved (`0x6cdd87`, registered at `0x6e4701`, `0x6e4717`).
+/// `PLAYER_BYTES_3` byte 2 moved (`0x6cdd87`, registered at `0x6e46ee`, `0x6e4717`).
 pub(crate) fn unit_name_update(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
     refresh_held(ui, guid);
     ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());

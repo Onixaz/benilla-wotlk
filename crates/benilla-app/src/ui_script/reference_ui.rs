@@ -2087,11 +2087,6 @@ mod tests {
             ),
             ("SYSMSG", "UIErrorsFrame.lua"),
             (
-                "UNIT_MODEL_CHANGED",
-                "four files — the paperdoll model refresh",
-            ),
-            ("UNIT_PORTRAIT_UPDATE", "three files — the portrait refresh"),
-            (
                 "ZONE_UNDER_ATTACK",
                 "ChatFrame.lua — the stock frame formats the line on this event; benilla writes \
                  `SMSG_ZONE_UNDER_ATTACK`'s line straight to the channel windows \

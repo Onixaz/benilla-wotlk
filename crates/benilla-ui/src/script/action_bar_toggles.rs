@@ -18,12 +18,14 @@ const ACTION_BAR_TOGGLE_BITS: u32 = 4;
 
 impl super::UiScript {
     /// Push the server's `PLAYER_FIELD_BYTES` byte 2, the only way this value moves.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_action_bar_toggles(&mut self, toggles: u8) {
         set_field!(self, action_bar_toggles, Some(toggles));
     }
 
     /// The last pushed byte. Lua reads `None` as a zero byte, four `nil`s, as the reference does
     /// with no local player.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn action_bar_toggles(&self) -> Option<u8> {
         self.model_ref().action_bar_toggles
     }
@@ -49,11 +51,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // where no view holds units, a fixture's push.
             let byte = match crate::script::read_live(|l| l.action_bar_toggles()).flatten() {
                 Some(byte) => byte.unwrap_or(0),
+                #[cfg(any(test, feature = "fixtures"))]
                 None => {
                     let model = lua
                         .app_data_ref::<crate::script::ModelCell>()
                         .expect("model app_data");
                     model.action_bar_toggles.unwrap_or(0)
+                }
+                #[cfg(not(any(test, feature = "fixtures")))]
+                None => {
+                    let _ = lua;
+                    0
                 }
             };
             let bit = |i: u32| {

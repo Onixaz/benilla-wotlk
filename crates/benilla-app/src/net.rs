@@ -99,6 +99,7 @@ impl Plugin for NetPlugin {
             .init_resource::<ForcedMoveArrivals>()
             .init_resource::<AddonInfoReply>()
             .init_resource::<AccountExpansion>()
+            .init_resource::<BillingTimeRested>()
             .init_resource::<PendingTransfer>()
             .init_resource::<KickReason>()
             .init_resource::<NetStatus>()
@@ -2801,6 +2802,11 @@ pub(crate) struct AddonInfoReply(pub(crate) Option<Vec<String>>);
 /// `GetAccountExpansionLevel()` in `ReputationFrame_OnLoad` and `LFDFrame.lua` at file scope.
 #[derive(Resource, Default)]
 pub(crate) struct AccountExpansion(pub(crate) u8);
+
+/// The rested billing minutes from `SMSG_AUTH_RESPONSE`, the global `GetBillingTimeRested()` reads
+/// at the call (`0x511c40`).
+#[derive(Resource, Default)]
+pub(crate) struct BillingTimeRested(pub(crate) u32);
 
 /// `SMSG_TRIGGER_CINEMATIC`: a `CinematicSequences.dbc` id; [`crate::cinematic`] plays and acks it.
 #[derive(Message)]

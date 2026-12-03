@@ -426,6 +426,7 @@ impl super::UiScript {
     }
 
     /// The pet's snapshot; `None` without a pet, so `Unit*("pet")` reads the absent shape.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_pet_combat_stats(&mut self, stats: Option<UnitCombatStats>) {
         set_field!(self, pet_combat_stats, stats);
     }
@@ -538,7 +539,13 @@ pub(super) fn player_combat_stats(model: &Model) -> Option<UnitCombatStats> {
 pub(super) fn pet_combat_stats(model: &Model) -> Option<UnitCombatStats> {
     match super::read_live(|l| l.pet_combat_stats()).flatten() {
         Some(live) => live,
+        #[cfg(any(test, feature = "fixtures"))]
         None => model.pet_combat_stats.clone(),
+        #[cfg(not(any(test, feature = "fixtures")))]
+        None => {
+            let _ = model;
+            None
+        }
     }
 }
 

@@ -78,6 +78,7 @@ pub(crate) struct Edges<'w> {
     entered_world: MessageWriter<'w, EnteredWorldMessage>,
     addon_reply: ResMut<'w, super::AddonInfoReply>,
     account_expansion: ResMut<'w, super::AccountExpansion>,
+    billing_time_rested: Option<ResMut<'w, super::BillingTimeRested>>,
     logged_out: MessageWriter<'w, LoggedOutMessage>,
     knockbacks: MessageWriter<'w, KnockBackMessage>,
     login_stages: MessageWriter<'w, LoginStageMessage>,
@@ -191,6 +192,9 @@ fn on_connected(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
     } = ev
     {
         e.account_expansion.0 = expansion;
+        if let Some(billing) = e.billing_time_rested.as_mut() {
+            billing.0 = billing_time_rested;
+        }
         connected(
             guid,
             name,

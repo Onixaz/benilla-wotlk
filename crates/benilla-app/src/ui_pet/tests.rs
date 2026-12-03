@@ -930,10 +930,11 @@ fn a_held_pet_names_its_templates_creature_type() {
         .world_mut()
         .spawn((
             crate::net::Guid(PET),
-            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-                OBJECT_FIELD_ENTRY,
-                IMP,
-            )])),
+            // A unit object, as the unit lookup's mask asks (`0x60c1f0`).
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (2, 0x9),
+                (OBJECT_FIELD_ENTRY, IMP),
+            ])),
         ))
         .id();
     app.world_mut()
@@ -961,6 +962,7 @@ fn summoning(app: &mut bevy::prelude::App, pet: u64) {
         .spawn((
             crate::net::Guid(ME),
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (2, 0x19),
                 (summon, pet as u32),
                 (summon + 1, (pet >> 32) as u32),
             ])),
@@ -1013,6 +1015,7 @@ fn a_renamed_pets_name_is_asked_again() {
     app.insert_resource(NetCommands(tx));
     let store = |stamp: u32| {
         ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (2, 0x9),
             (FIELD_UNIT_PETNUMBER, NUMBER),
             (FIELD_UNIT_PET_NAME_TIMESTAMP, stamp),
         ]))

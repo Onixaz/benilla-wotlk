@@ -1006,7 +1006,7 @@ fn feed_units(
     group: Res<crate::ui_party::GroupState>,
     // The guild-identity cache is lazy: a miss sends `CMSG_GUILD_QUERY`.
     guild: Res<crate::ui_guild::GuildCache>,
-    mut interact: Interactions,
+    interact: Interactions,
     // Rested billing minutes, sent only in `SMSG_AUTH_RESPONSE`; the reference keeps a global.
     // The commands carry the world-enter cascade's death part. The new target's cast re-read rides
     // `PLAYER_TARGET_CHANGED`.
@@ -1392,15 +1392,6 @@ fn feed_units(
                     gate.audit("feed_units", "a unit-token clear");
                 }
             }
-        }
-    }
-
-    // `INSTANCE_ENCOUNTER_ENGAGE_UNIT`, argless, once per slot change (`0x5ed7b0`, `0x5ed870`),
-    // after the `bossN` pushes the boss frames read on it.
-    if let Some(encounter) = interact.encounter.as_mut() {
-        for _ in 0..crate::ui_instance::EncounterUnits::take_signals(encounter) {
-            gate.audit("feed_units", "the encounter-unit signal");
-            script.fire_event("INSTANCE_ENCOUNTER_ENGAGE_UNIT", vec![]);
         }
     }
 

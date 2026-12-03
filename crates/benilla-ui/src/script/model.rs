@@ -449,6 +449,7 @@ pub(crate) struct Model {
 
     /// `PLAYER_FIELD_BYTES` byte 2 (descriptor `+0x102a`), which extra action bars are on. Only
     /// the server moves it, as in the reference: `SetActionBarToggles` leaves it a round trip late.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) action_bar_toggles: Option<u8>,
     /// A test's `CMSG_SET_ACTIONBAR_TOGGLES` payloads where no view has a wire, one per call.
     #[cfg(any(test, feature = "fixtures"))]
@@ -894,26 +895,34 @@ pub(crate) struct Model {
     pub(crate) money: u64,
 
     /// `UnitXP("player")` and `UnitXPMax("player")`, from the private `PLAYER_XP` fields.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) player_xp: u32,
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) player_next_level_xp: u32,
 
     /// `PLAYER_BYTES_2` byte 3 (1 rested, 2 normal), defaulting to 2 as every 1.12 character has
     /// it: a 0 has no Exhaustion row, and `GetRestState()`'s nil would raise at the unguarded
     /// `>= 3` of `MainMenuBar.lua:25`. `rest_pool` is in base kill-XP units, and `resting` is
     /// `PLAYER_FLAGS_RESTING` (0x20).
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) rest_state: u8,
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) rest_pool: u32,
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) resting: bool,
 
     /// `PLAYER_FLAGS` bit 12, `PartialPlayTime()` (`0x51cb30`), an anti-addiction regime's flag.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) partial_play_time: bool,
 
     /// `PLAYER_FLAGS` bit 13, `NoPlayTime()` (`0x51cba0`), the same regime's harsher half.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) no_play_time: bool,
 
     /// `GetBillingTimeRested()` (`0x511c40`) in minutes from `SMSG_AUTH_RESPONSE`, unconverted.
     pub(crate) billing_time_rested: u32,
     /// `PLAYER_FLAGS` bit 25, the server's no-XP flag, `IsXPUserDisabled()` (`0x614140`).
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) xp_user_disabled: bool,
     /// The account's expansion byte from `SMSG_AUTH_RESPONSE`, `GetAccountExpansionLevel()`.
     pub(crate) account_expansion: u8,
@@ -927,6 +936,7 @@ pub(crate) struct Model {
     /// The paper doll's combat stats, `None` until the first push.
     pub(crate) player_combat_stats: Option<char_stats::UnitCombatStats>,
     /// The pet's combat stats, which the reference's pet sheet reads as `UnitStat("pet", …)`.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) pet_combat_stats: Option<char_stats::UnitCombatStats>,
     pub(crate) inventory_slots: char_stats::InventorySlots,
     pub(crate) paperdoll_item_frame: Vec<char_stats::PaperDollSlotInfo>,
@@ -1606,6 +1616,7 @@ impl Model {
             fixture_player_flags: 0,
             #[cfg(any(test, feature = "fixtures"))]
             worn_display_sends: Vec::new(),
+            #[cfg(any(test, feature = "fixtures"))]
             action_bar_toggles: None,
             #[cfg(any(test, feature = "fixtures"))]
             action_bar_toggle_sends: Vec::new(),
@@ -1851,14 +1862,22 @@ impl Model {
             autocomplete_contacts: Default::default(),
             macro_condition_groups: Default::default(),
             money: 0,
+            #[cfg(any(test, feature = "fixtures"))]
             player_xp: 0,
+            #[cfg(any(test, feature = "fixtures"))]
             player_next_level_xp: 0,
+            #[cfg(any(test, feature = "fixtures"))]
             rest_state: 2,
+            #[cfg(any(test, feature = "fixtures"))]
             rest_pool: 0,
+            #[cfg(any(test, feature = "fixtures"))]
             resting: false,
+            #[cfg(any(test, feature = "fixtures"))]
             partial_play_time: false,
+            #[cfg(any(test, feature = "fixtures"))]
             no_play_time: false,
             billing_time_rested: 0,
+            #[cfg(any(test, feature = "fixtures"))]
             xp_user_disabled: false,
             account_expansion: 0,
             in_cinematic: false,
@@ -1872,6 +1891,7 @@ impl Model {
             .into_iter()
             .collect(),
             player_combat_stats: None,
+            #[cfg(any(test, feature = "fixtures"))]
             pet_combat_stats: None,
             inventory_slots: Default::default(),
             paperdoll_item_frame: Vec::new(),

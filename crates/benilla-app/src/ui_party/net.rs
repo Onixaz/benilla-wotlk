@@ -964,13 +964,26 @@ fn on_member_stats(
         if let Some(new) = group.stats.get(&guid) {
             member_stat_signals(&mut ui, guid, &old, new);
         }
-        if let (Some(before), Some(signals)) = (before, signals) {
+        // The pet's model arm (`0x6cf8a8` -> `0x512b50` -> `0x618110`), between the member's aura
+        // arm and its pet's: `UNIT_PORTRAIT_UPDATE` then `UNIT_MODEL_CHANGED`, unique (`0x61814e`, `0x618161`).
+        let pet_model = group.stats.get(&guid).and_then(|new| {
+            let pet = new.pet_guid.unwrap_or(0);
+            (pet != 0 && old.pet_model_id.unwrap_or(0) != new.pet_model_id.unwrap_or(0))
+                .then_some(pet)
+        });
+        if let Some(mut signals) = signals {
             let after = group.aura_blocks(guid);
-            let mut signals = signals;
-            if before.0 != after.0 {
+            if before.as_ref().is_some_and(|before| before.0 != after.0) {
                 signals.unique_unit_signal(guid, "UNIT_AURA");
             }
-            if after.2 != 0 && before.1 != after.1 {
+            if let Some(pet) = pet_model {
+                signals.unique_unit_signal(pet, "UNIT_PORTRAIT_UPDATE");
+                signals.unique_unit_signal(pet, "UNIT_MODEL_CHANGED");
+            }
+            if before
+                .as_ref()
+                .is_some_and(|before| after.2 != 0 && before.1 != after.1)
+            {
                 signals.unique_unit_signal(after.2, "UNIT_AURA");
             }
         }

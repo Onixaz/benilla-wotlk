@@ -435,6 +435,7 @@ impl super::UiScript {
 
     /// Push `PLAYER_XP` and `PLAYER_NEXT_LEVEL_XP`, private fields that `UnitXP` and `UnitXPMax`
     /// answer for `"player"` alone.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_player_xp(&mut self, xp: u32, next_level_xp: u32) {
         let mut model = self.model_mut();
         model.player_xp = xp;
@@ -444,6 +445,7 @@ impl super::UiScript {
     /// Push the rest state (`PLAYER_BYTES_2` byte 3), the rested pool
     /// (`PLAYER_REST_STATE_EXPERIENCE`, raw) and `PLAYER_FLAGS_RESTING` together, so
     /// `GetRestState`, `GetXPExhaustion` and `IsResting` never read a half update.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_rest_state(&mut self, state: u8, pool: u32, resting: bool) {
         let mut model = self.model_mut();
         model.rest_state = state;
@@ -453,6 +455,7 @@ impl super::UiScript {
 
     /// Push `PLAYER_FLAGS` bits 12 (`PartialPlayTime`) and 13 (`NoPlayTime`) together, as
     /// `PlayerFrame.lua:244` tests them in one if/elseif.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_play_time(&mut self, partial: bool, none: bool) {
         let mut model = self.model_mut();
         model.partial_play_time = partial;
@@ -460,6 +463,7 @@ impl super::UiScript {
     }
 
     /// Push `PLAYER_FLAGS` bit 25 (`0x2000000`), the no-XP flag `IsXPUserDisabled()` reads.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_xp_user_disabled(&mut self, disabled: bool) {
         set_field!(self, xp_user_disabled, disabled);
     }

@@ -80,7 +80,13 @@ fn unit_power(
 fn player_xp(model: &crate::script::model::Model) -> (u32, u32) {
     match crate::script::read_live(|l| l.player_xp()).flatten() {
         Some(xp) => xp.unwrap_or_default(),
+        #[cfg(any(test, feature = "fixtures"))]
         None => (model.player_xp, model.player_next_level_xp),
+        #[cfg(not(any(test, feature = "fixtures")))]
+        None => {
+            let _ = model;
+            (0, 0)
+        }
     }
 }
 
@@ -89,17 +95,39 @@ fn player_xp(model: &crate::script::model::Model) -> (u32, u32) {
 fn player_rest(model: &crate::script::model::Model) -> (u8, u32) {
     match crate::script::read_live(|l| l.player_rest()).flatten() {
         Some(rest) => rest.unwrap_or_default(),
+        #[cfg(any(test, feature = "fixtures"))]
         None => (model.rest_state, model.rest_pool),
+        #[cfg(not(any(test, feature = "fixtures")))]
+        None => {
+            let _ = model;
+            (0, 0)
+        }
     }
 }
 
-/// A `PLAYER_FLAGS` bit of our player object read at the call, clear with none; where no view
-/// holds units, `fixture`.
-fn player_flag(bit: u32, fixture: bool) -> bool {
+/// Our player object's `PLAYER_FLAGS` read at the call, `None` with no object; where no view holds
+/// units, a fixture's pushed bits.
+fn player_flags(model: &crate::script::model::Model) -> Option<u32> {
     match crate::script::read_live(|l| l.active_player_flags()).flatten() {
-        Some(flags) => flags.unwrap_or(0) & bit != 0,
-        None => fixture,
+        Some(flags) => flags,
+        #[cfg(any(test, feature = "fixtures"))]
+        None => model.unit("player").filter(|u| u.exists).map(|_| {
+            u32::from(model.resting) * 0x20
+                | u32::from(model.partial_play_time) * 0x1000
+                | u32::from(model.no_play_time) * 0x2000
+                | u32::from(model.xp_user_disabled) * 0x0200_0000
+        }),
+        #[cfg(not(any(test, feature = "fixtures")))]
+        None => {
+            let _ = model;
+            None
+        }
     }
+}
+
+/// A `PLAYER_FLAGS` bit of our player object read at the call, clear with none.
+fn player_flag(bit: u32, model: &crate::script::model::Model) -> bool {
+    player_flags(model).unwrap_or(0) & bit != 0
 }
 
 /// The `"player"` fast path of `UnitName`, `UnitRace`, `UnitClass`, `UnitClassBase`, `UnitSex` and
@@ -1464,7 +1492,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(flag(player_flag(0x20, model.resting)))
+            Ok(flag(player_flag(0x20, &model)))
         })?,
     )?;
     // IsXPUserDisabled() (`0x614140`): `PLAYER_FLAGS` bit 25 as a boolean; nothing without a player.
@@ -1474,13 +1502,13 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            if !model.unit("player").is_some_and(|u| u.exists) {
+            // No player object, no return (`0x614163`); else bit 25 of its `PLAYER_FLAGS`.
+            let Some(flags) = player_flags(&model) else {
                 return Ok(MultiValue::new());
-            }
-            Ok(MultiValue::from_vec(vec![Value::Boolean(player_flag(
-                0x0200_0000,
-                model.xp_user_disabled,
-            ))]))
+            };
+            Ok(MultiValue::from_vec(vec![Value::Boolean(
+                flags & 0x0200_0000 != 0,
+            )]))
         })?,
     )?;
     // PartialPlayTime()/NoPlayTime(): the play-time limit flags, `PLAYER_FLAGS` bits 0x1000
@@ -1491,7 +1519,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(flag(player_flag(0x1000, model.partial_play_time)))
+            Ok(flag(player_flag(0x1000, &model)))
         })?,
     )?;
     g.set(
@@ -1500,7 +1528,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(flag(player_flag(0x2000, model.no_play_time)))
+            Ok(flag(player_flag(0x2000, &model)))
         })?,
     )?;
     // GetBillingTimeRested() (`0x511c40`): always one number, unconverted (`0x511c57`); stock
@@ -1508,10 +1536,16 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBillingTimeRested",
         lua.create_function(|lua, ()| {
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(Value::Number(f64::from(model.billing_time_rested)))
+            let minutes = match crate::script::read_live(|l| l.billing_time_rested()).flatten() {
+                Some(minutes) => minutes,
+                None => {
+                    let model = lua
+                        .app_data_ref::<crate::script::ModelCell>()
+                        .expect("model app_data");
+                    model.billing_time_rested
+                }
+            };
+            Ok(Value::Number(f64::from(minutes)))
         })?,
     )?;
     // GetTimeToWellRested(): always nil; the reference's binding (`0x510b90`) only pushes nil.

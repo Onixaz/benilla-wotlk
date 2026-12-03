@@ -257,7 +257,7 @@ struct EncounterSlot {
 #[derive(Resource, Debug, Default)]
 pub(crate) struct EncounterUnits {
     slots: Vec<EncounterSlot>,
-    /// `INSTANCE_ENCOUNTER_ENGAGE_UNIT`s owed, fired by the unit feed after it pushes `bossN`.
+    /// `INSTANCE_ENCOUNTER_ENGAGE_UNIT`s the update raised, fired by its handler at the step.
     signals: u32,
     /// The packet's handler is registered: from the world entry (`0x5eded0` -> `0x5edee5`) to the world leave (`0x5edb1e`).
     listening: bool,
@@ -274,12 +274,9 @@ impl EncounterUnits {
         self.slots.iter().map(|s| s.guid)
     }
 
-    /// The signals owed, taken; a zero count leaves change detection alone.
-    pub(crate) fn take_signals(this: &mut ResMut<Self>) -> u32 {
-        if this.signals == 0 {
-            return 0;
-        }
-        std::mem::take(&mut this.signals)
+    /// The signals the update raised, taken.
+    fn take_signals(&mut self) -> u32 {
+        std::mem::take(&mut self.signals)
     }
 
     /// One `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT` (`0x5eddd0`). The timers and objectives are kept
@@ -508,7 +505,11 @@ pub(crate) mod net {
     }
 
     /// `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT` (`0x5eddd0`), dropped while its handler is unregistered, between a world leave and the next entry.
-    fn on_encounter_unit(In(ev): In<SessionEvent>, mut units: ResMut<EncounterUnits>) {
+    fn on_encounter_unit(
+        In(ev): In<SessionEvent>,
+        mut units: ResMut<EncounterUnits>,
+        mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    ) {
         if let SessionEvent::EncounterUnit { update } = ev {
             if !units.listening {
                 debug!("ui_instance: encounter unit {update:?} outside the world — dropped");
@@ -516,6 +517,11 @@ pub(crate) mod net {
             }
             debug!("ui_instance: encounter unit {update:?}");
             units.apply(update);
+            // `INSTANCE_ENCOUNTER_ENGAGE_UNIT`, argless, inside the engage, the disengage and the
+            // sort arms (`0x5ed863`, `0x5ed8f6`, `0x5ede9c`).
+            for _ in 0..units.take_signals() {
+                ui.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT", Vec::new());
+            }
         }
     }
 

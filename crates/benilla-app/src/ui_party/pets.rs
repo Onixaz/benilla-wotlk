@@ -678,13 +678,18 @@ pub(in crate::ui_party) mod tests {
             "a row and its party slot name one pet"
         );
 
-        // A raid pet's arrival is announced to the row's token as well as the slot's.
+        // A raid pet's arrival, the stats dispatch's `UNIT_PET` (`0x6cf876`), goes to the row's
+        // token as well as the slot's (`0x60bf10`).
         app.world_mut()
             .resource_mut::<GroupState>()
             .stats
             .get_mut(&member(1))
             .unwrap()
             .pet_guid = Some(pet(9));
+        let mut ui = crate::ui_script::live::UiEvents::default();
+        ui.unit_signal(member(1), "UNIT_PET", Vec::new());
+        app.world_mut().insert_resource(ui);
+        crate::ui_script::live::fire_handler_events(app.world_mut());
         let changed = frame(&mut app);
         assert!(
             changed.contains(&"UNIT_PET:party1".to_string()),

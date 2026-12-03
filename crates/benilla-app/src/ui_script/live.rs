@@ -29,6 +29,7 @@ pub(crate) struct LiveView<'w, 's> {
     inspect: crate::ui_inspect::InspectLive<'w, 's>,
     quest: crate::ui_quest_watch::QuestView<'w, 's>,
     clock: Option<Res<'w, crate::net::ServerWallClock>>,
+    billing_time_rested: Option<Res<'w, crate::net::BillingTimeRested>>,
     world_state_ui: crate::world_state_ui::WorldStateUiLive<'w>,
     item_range: crate::ui_quest_watch::ItemRangeLive<'w, 's>,
     quest_tooltip: crate::ui_quest_log::tooltip::QuestTooltipLive<'w, 's>,
@@ -512,6 +513,10 @@ impl LiveState for LiveView<'_, '_> {
 
     fn active_player_flags(&self) -> Option<Option<u32>> {
         Some(self.active_fields()?.map(|f| f.player_flags()))
+    }
+
+    fn billing_time_rested(&self) -> Option<u32> {
+        self.billing_time_rested.as_ref().map(|b| b.0)
     }
 
     /// Read off our object at the call (`0x5a8790`).
@@ -3751,6 +3756,9 @@ enum UiEvent {
     Fire(&'static str, Vec<ScriptValue>),
     /// An event fired once for each token naming the unit, the token first (`0x60bb70`), the tokens read as it fires.
     Unit(u64, &'static str, Vec<ScriptValue>),
+    /// A unit field's script watch (`0x60c240`, `0x60c280`): [`UiEvent::Unit`] for a unit the
+    /// script events registered (`0x614190`), nothing for any other.
+    Watch(u64, &'static str),
     /// The cursor clear a handler runs beside its event (`0x520fab`).
     ClearCursor,
     /// A write to what the VM owns, such as the battlefield list a list packet fills (`0x54e390`).
@@ -3802,6 +3810,11 @@ impl UiEvents {
     /// fires nothing.
     pub(crate) fn unit_signal(&mut self, guid: u64, event: &'static str, args: Vec<ScriptValue>) {
         self.0.push(UiEvent::Unit(guid, event, args));
+    }
+
+    /// A unit field's script watch firing `event` ([`UiEvent::Watch`]).
+    pub(crate) fn watch_signal(&mut self, guid: u64, event: &'static str) {
+        self.0.push(UiEvent::Watch(guid, event));
     }
 
     /// Clear the cursor in turn with the events around it.
@@ -3935,6 +3948,7 @@ impl UiEvents {
                 let (head, args) = match e {
                     UiEvent::Fire(name, args) => (name.to_string(), args),
                     UiEvent::Unit(guid, name, args) => (format!("{name}@{guid:#x}"), args),
+                    UiEvent::Watch(guid, name) => return format!("{name}@{guid:#x}"),
                     _ => return "<world>".to_string(),
                 };
                 std::iter::once(head)
@@ -3960,6 +3974,10 @@ impl UiEvents {
             }
             UiEvent::Unit(guid, name, args) if *name == event => {
                 out.push((Some(*guid), std::mem::take(args)));
+                false
+            }
+            UiEvent::Watch(guid, name) if *name == event => {
+                out.push((Some(*guid), Vec::new()));
                 false
             }
             _ => true,
@@ -4052,7 +4070,7 @@ impl UiEvents {
 #[cfg(test)]
 fn name_of(event: &UiEvent) -> &'static str {
     match event {
-        UiEvent::Fire(name, _) | UiEvent::Unit(_, name, _) => name,
+        UiEvent::Fire(name, _) | UiEvent::Unit(_, name, _) | UiEvent::Watch(_, name) => name,
         UiEvent::ClearCursor => "<clear cursor>",
         UiEvent::Write(_) => "<write>",
         UiEvent::SystemLine(key, _) => key,
@@ -4217,6 +4235,7 @@ fn fire_batch(world: &mut World, batch: &mut Vec<UiEvent>) {
             match event {
                 UiEvent::Fire(event, args) => script.fire_event(event, args),
                 UiEvent::Unit(guid, event, args) => script.fire_unit_event(guid, event, args),
+                UiEvent::Watch(guid, event) => script.fire_watch_event(guid, event),
                 UiEvent::ClearCursor => script.clear_cursor_payload(),
                 UiEvent::Write(write) => write(script),
                 // Split out by the caller.
