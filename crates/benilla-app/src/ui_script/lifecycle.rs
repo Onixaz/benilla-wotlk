@@ -1049,7 +1049,6 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         .next()
         .is_some();
     if seated {
-        world.write_message(crate::net::WorldEnterCascadeMessage);
         crate::ui_unit::world_entry(world);
     } else {
         // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
@@ -1627,15 +1626,16 @@ mod tests {
     }
 
     /// A `ReloadUI()` runs the leave-world sweep (past the armed latch) and then re-enters the
-    /// world-enter cascade, whose readers re-send the time, mail and battlefield queries, only with the active player set.
+    /// world (`0x52ae84` -> `0x528010`), whose parts re-send the time query (`0x5281db`), only with
+    /// the active player set.
     #[test]
     fn a_reload_sweeps_and_reenters_the_world_enter_cascade_once_the_player_exists() {
-        use crate::net::WorldEnterCascadeMessage;
         let reload = |seated: bool| {
             let mut world = World::new();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            world.insert_resource(crate::net::NetCommands(tx));
             world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
             world.insert_resource(crate::run_mode::CaptureMode);
-            world.init_resource::<Messages<WorldEnterCascadeMessage>>();
             world.init_resource::<Messages<WorldLeaveSweepMessage>>();
             world.init_resource::<LeavingWorldArmed>();
             world.resource_mut::<LeavingWorldArmed>().arm();
@@ -1650,9 +1650,9 @@ mod tests {
                 .resource_mut::<Messages<WorldLeaveSweepMessage>>()
                 .drain()
                 .count();
-            let cascades = world
-                .resource_mut::<Messages<WorldEnterCascadeMessage>>()
-                .drain()
+            let cascades = rx
+                .try_iter()
+                .filter(|c| matches!(c, crate::net::ClientCommand::QueryTime))
                 .count();
             (sweeps, cascades)
         };
@@ -1718,7 +1718,6 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
         world.insert_resource(crate::run_mode::CaptureMode);
-        world.init_resource::<Messages<crate::net::WorldEnterCascadeMessage>>();
         world.init_resource::<Messages<WorldLeaveSweepMessage>>();
         world.init_resource::<LeavingWorldArmed>();
         world.insert_non_send_resource(UiScript::new().unwrap());

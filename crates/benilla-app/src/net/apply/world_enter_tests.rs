@@ -10,7 +10,7 @@ use crossbeam_channel::Receiver;
 
 use crate::net::{
     ClientCommand, EnteredWorldMessage, Guid, GuidIndex, NetCommands, NetStatus, SelfGuid,
-    ServerWallClock, WorldEnterCascadeMessage,
+    ServerWallClock,
 };
 
 const ME: u64 = 0x0000_0000_0000_0042;
@@ -35,15 +35,7 @@ fn app() -> (App, Receiver<ClientCommand>) {
         .init_resource::<crate::ui_pet::possess::WorldEntryPetStep>()
         .init_resource::<crate::ui_script::live::UiEvents>()
         .add_message::<EnteredWorldMessage>()
-        .add_message::<WorldEnterCascadeMessage>()
-        .add_systems(
-            Update,
-            (
-                super::tag_self_player,
-                crate::ui_pet::request_pet_info_on_world_enter,
-            )
-                .chain(),
-        );
+        .add_systems(Update, super::tag_self_player);
     (app, rx)
 }
 
@@ -150,7 +142,7 @@ fn a_create_unseeds_the_played_clock() {
 }
 
 /// A create with no in-game UI up runs the pet step there (`0x5281fe` -> `0x5d6e60`): its clear,
-/// then on a pet out the cascade's ask, once (`0x5d6ed6`); the UI init's entry then skips the step.
+/// then on a pet out its ask inside the create, once (`0x5d6ed6`); the UI init's entry then skips the step.
 #[test]
 fn a_create_before_the_ui_asks_its_pets_bar_once() {
     use benilla_protocol::field::FIELD_UNIT_SUMMON;
@@ -162,7 +154,6 @@ fn a_create_before_the_ui_asks_its_pets_bar_once() {
     log_in(&mut app);
     create_with(&mut app, &[(FIELD_UNIT_SUMMON, 0x2A)]);
     assert!(!app.world().resource::<crate::ui_pet::PetBar>().has_bar());
-    app.update();
     let mut want = the_sends();
     want.push("RequestPetInfo".into());
     assert_eq!(sent(&rx), want);

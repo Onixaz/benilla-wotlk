@@ -12,7 +12,6 @@ use benilla_protocol::messages::PetSpells;
 use crate::net::{GuidIndex, ObjectStore};
 use crate::spell::Cooldowns;
 use crate::ui_script::UiDrain;
-use crate::ui_unit::UnitFeed;
 
 mod bar;
 mod drain;
@@ -79,24 +78,6 @@ impl PetList {
     }
 }
 
-/// The ask of a pet step run inside our create with no in-game UI up (`0x5d6ed6`), sent in the cascade's send order (`0x5281fe` between `0x5281db` and `0x52822b`); with the UI up the entry's step asks in its call.
-pub(crate) fn request_pet_info_on_world_enter(
-    mut cascades: MessageReader<crate::net::WorldEnterCascadeMessage>,
-    commands: Res<crate::net::NetCommands>,
-    step: Option<ResMut<possess::WorldEntryPetStep>>,
-) {
-    if cascades.read().next().is_none() {
-        return;
-    }
-    let Some(mut step) = step else {
-        return;
-    };
-    if step.at_create.take() == Some(true) {
-        debug!("ui_pet: world entry with a pet out, asking its bar");
-        let _ = commands.0.send(crate::net::ClientCommand::RequestPetInfo);
-    }
-}
-
 impl PetBar {
     /// A nonzero list head, which `spells.pet_guid` mirrors (`0x5d3723`-`0x5d3737`), with no alive or control check.
     pub(crate) fn has_bar(&self) -> bool {
@@ -135,7 +116,6 @@ impl Plugin for UiPetPlugin {
             .init_resource::<PetList>()
             .init_resource::<possess::PossessSpell>()
             .init_resource::<possess::WorldEntryPetStep>()
-            .add_message::<crate::net::WorldEnterCascadeMessage>()
             .add_systems(
                 Update,
                 (
@@ -144,11 +124,6 @@ impl Plugin for UiPetPlugin {
                         .after(crate::ui_script::UiPress)
                         .before(crate::ui_script::UiFeed)
                         .before(crate::ui_action::SlotIdentityFeed),
-                    // The ask of a pet step run inside our create with no in-game UI up.
-                    request_pet_info_on_world_enter
-                        .after(crate::net::apply_net_updates)
-                        .before(UnitFeed)
-                        .before(crate::ui_script::UiPress),
                     // The menu verbs a queued script call held back, once the interface is up.
                     crate::ui_script::raises::then_fire(
                         drain_pet_menu.run_if(crate::ui_script::ingame_ui_up),

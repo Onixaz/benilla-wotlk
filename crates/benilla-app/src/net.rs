@@ -137,7 +137,6 @@ impl Plugin for NetPlugin {
             .add_message::<CharActionResultMessage>()
             .add_message::<CharacterLoginFailedMessage>()
             .add_message::<EnteredWorldMessage>()
-            .add_message::<WorldEnterCascadeMessage>()
             .add_message::<CinematicTriggeredMessage>()
             .add_message::<ServerSaidMessage>()
             .add_message::<LoggedOutMessage>()
@@ -415,7 +414,6 @@ pub(crate) fn enter_world_at_create(world: &mut World, guid: u64) {
         let _ = net.0.send(ClientCommand::PlayedTime { show: false });
         let _ = net.0.send(ClientCommand::SetActiveMover { guid });
     }
-    world.write_message(WorldEnterCascadeMessage);
     if crate::ui_script::ingame_ui_up_in(world) {
         crate::ui_unit::world_entry(world);
         return;
@@ -2783,13 +2781,6 @@ pub(crate) struct EnteredWorldMessage {
     /// The tutorial flags, if `SMSG_TUTORIAL_FLAGS` came during the login handshake.
     pub(crate) tutorial_flags: Option<Vec<u8>>,
 }
-
-/// The reference's world-enter cascade ran: our own player's create, at a login and every
-/// cross-map worldport ([`enter_world_at_create`]), or the UI load's tail with the player
-/// seated, at a `/reload`. Its sends wait for this, not [`EnteredWorldMessage`], which fires before
-/// the server has seated the player.
-#[derive(Message)]
-pub(crate) struct WorldEnterCascadeMessage;
 
 /// `SMSG_ADDON_INFO`: the addons the server hid from the Lua index space, or `None` if it did
 /// not answer. A resource, since it must exist before the world-entry UI load runs any addon;
