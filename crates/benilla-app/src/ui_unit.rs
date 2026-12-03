@@ -1979,18 +1979,17 @@ mod tests {
         assert!(!s.pvp && !s.is_pvp_ffa, "the 1.12 bits are not read");
     }
 
-    /// `"mouseover"` resolves through the pick the tooltip publishes: the hovered unit, held as a
-    /// unit (`0x60aefa`), until a nearer GameObject wins it and the resolver rejects the
-    /// GameObject's guid.
+    /// `"mouseover"` resolves through the guid the track publishes: a held unit (`0x60aefa`); a
+    /// published GameObject the resolver rejects, so it names nobody.
     #[test]
-    fn the_mouseover_token_resolves_nobody_behind_a_nearer_gameobject() {
-        use crate::target::{Hovered, HoveredObject};
+    fn the_mouseover_token_resolves_the_published_unit_only() {
+        use crate::target::MouseoverGuid;
         use bevy::ecs::system::RunSystemOnce;
         const WOLF: u64 = 0xF130_0000_4500_0001;
+        const CHEST: u64 = 0xF110_0000_0000_0004;
 
         let mut app = App::new();
         app.init_resource::<crate::ui_party::GroupState>()
-            .init_resource::<HoveredObject>()
             .init_resource::<crate::net::GuidIndex>();
         let wolf = app
             .world_mut()
@@ -1998,16 +1997,15 @@ mod tests {
                 (2, 0x9),
             ])))
             .id();
-        app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
-            .0
-            .insert(WOLF, wolf);
-        app.insert_resource(Hovered {
-            target: Some(wolf),
-            guid: Some(WOLF),
-            distance: 10.0,
-            ..Default::default()
-        });
+        let chest = app
+            .world_mut()
+            .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (2, 0x21),
+            ])))
+            .id();
+        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        index.0.insert(WOLF, wolf);
+        index.0.insert(CHEST, chest);
         let resolve = |app: &mut App| {
             app.world_mut()
                 .run_system_once(|tokens: UnitTokens| {
@@ -2015,14 +2013,11 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(resolve(&mut app), Some((wolf, WOLF)), "the hovered unit");
-        let chest = app.world_mut().spawn_empty().id();
-        app.insert_resource(HoveredObject {
-            target: Some(chest),
-            guid: Some(0xF110_0000_0000_0004),
-            distance: 5.0,
-        });
-        assert_eq!(resolve(&mut app), None, "a nearer GameObject names nobody");
+        assert_eq!(resolve(&mut app), None, "nothing published");
+        app.insert_resource(MouseoverGuid(Some(WOLF)));
+        assert_eq!(resolve(&mut app), Some((wolf, WOLF)), "the published unit");
+        app.insert_resource(MouseoverGuid(Some(CHEST)));
+        assert_eq!(resolve(&mut app), None, "a GameObject names nobody");
     }
 
     /// `partypetN` and `raidpetN` through the one resolver: the pet the member's descriptor names
@@ -2356,7 +2351,7 @@ mod tests {
     mod target_chain_tokens {
         use super::*;
         use crate::net::GuidIndex;
-        use crate::target::{Hovered, HoveredObject};
+        use crate::target::MouseoverGuid;
         use crate::ui_party::{GroupState, GROUPTYPE_RAID};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
         use benilla_protocol::ObjectFields;
@@ -2412,8 +2407,7 @@ mod tests {
         fn app() -> App {
             let mut app = App::new();
             app.init_resource::<GuidIndex>()
-                .init_resource::<GroupState>()
-                .init_resource::<HoveredObject>();
+                .init_resource::<GroupState>();
             let spawn = |app: &mut App, guid: u64, store: ObjectStore| {
                 let e = app.world_mut().spawn((Guid(guid), store)).id();
                 app.world_mut()
@@ -2430,7 +2424,7 @@ mod tests {
             spawn(&mut app, B, fields(PLAYER, 0, A));
             spawn(&mut app, C, fields(PLAYER, 0, GONE));
             let mob = spawn(&mut app, MOB, fields(UNIT, 0, B));
-            let lonely = spawn(&mut app, LONELY, fields(UNIT, 0, 0));
+            spawn(&mut app, LONELY, fields(UNIT, 0, 0));
             spawn(&mut app, MY_PET, fields(UNIT, 0, MOB));
             spawn(&mut app, A_PET, fields(UNIT, 0, B));
             app.world_mut().resource_mut::<GroupState>().apply_list(
@@ -2446,12 +2440,7 @@ mod tests {
                 guid: Some(MOB),
                 ..Default::default()
             });
-            app.insert_resource(Hovered {
-                target: Some(lonely),
-                guid: Some(LONELY),
-                distance: 5.0,
-                ..Default::default()
-            });
+            app.insert_resource(MouseoverGuid(Some(LONELY)));
             let mut bar = crate::ui_pet::PetBar::default();
             bar.spells.pet_guid = MY_PET;
             app.insert_resource(bar);

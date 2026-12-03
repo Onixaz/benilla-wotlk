@@ -945,6 +945,7 @@ fn mouseover_app() -> (App, Entity, Entity) {
         .init_resource::<Items>()
         .init_resource::<PlayerActions>()
         .init_resource::<MouseoverTrack>()
+        .init_resource::<crate::target::MouseoverGuid>()
         .init_resource::<crate::ui_script::live::UiEvents>()
         .add_systems(Update, drive_mouseover_tooltip);
     // Us (a player, type mask `0x19`) targeting the wolf; the wolf and the boar are units (`0x9`).
@@ -1203,6 +1204,34 @@ fn plates(app: &mut App) -> (Option<i64>, Option<i64>, Option<i64>) {
 
 /// A held player named in the cache, so its plate has lines and shows.
 const PAL: u64 = 0x55;
+
+/// `"mouseover"` names what the track published (`0x51f82d`), not the raw pick: between a new
+/// pick and the track's step, a packet's event still reads the old unit; the track publishes the
+/// new one with its plate and `UPDATE_MOUSEOVER_UNIT` (`0x51f8bb`, `0x51f8c6`) in one step.
+#[test]
+fn the_mouseover_token_follows_the_track_not_the_pick() {
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    let guid = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<Option<String>>(r#"return UnitGUID("mouseover")"#)
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    let pal_guid = Some(format!("0x{PAL:016X}"));
+    assert_eq!(guid(&mut app), pal_guid);
+    let other = spawn_unit(&mut app, 0x57, 0x19);
+    *app.world_mut().resource_mut::<Hovered>() = Hovered {
+        target: Some(other),
+        guid: Some(0x57),
+        distance: 10.0,
+        ..Default::default()
+    };
+    assert_eq!(guid(&mut app), pal_guid, "the pick alone publishes nothing");
+    app.update();
+    assert_eq!(guid(&mut app), Some(format!("0x{:016X}", 0x57)));
+}
 
 /// [`mouseover_app`] with `PAL` held and named; returns the app and `PAL`'s entity.
 fn named_hover_app() -> (App, Entity) {

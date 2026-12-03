@@ -45,7 +45,7 @@ const KEPT: &[(&str, &str)] = &[
     ),
     (
         "benilla_app::ui_tooltip::drive_mouseover_tooltip",
-        "12340's world frame tracks the object under the cursor on every update (0x4fa040 -> 0x4f8190 -> 0x4f5980), returning early on an unchanged guid (0x4f599d-0x4f59ad): only a new hovered unit's plate is set (0x51f8bb) ahead of UPDATE_MOUSEOVER_UNIT (0x51f8c6), from the pick, not a packet, and a held plate is rebuilt by its unit's callbacks (0x512ab0), not here; this exclusive system keys on the guid alone, runs the plate's Lua with the World lent, and \"mouseover\" resolves off the pick at the call",
+        "12340's world frame tracks the object under the cursor on every update (0x4fa040 -> 0x4f8190 -> 0x4f5980), returning early on an unchanged guid (0x4f599d-0x4f59ad): only a new hovered unit's plate is set (0x51f8bb) ahead of UPDATE_MOUSEOVER_UNIT (0x51f8c6), from the pick, not a packet, and a held plate is rebuilt by its unit's callbacks (0x512ab0), not here; this exclusive system keys on the guid alone, runs the plate's Lua with the World lent, and it publishes the guid \"mouseover\" resolves (0x51f82d) in the step that sets the plate and fires the event, so no earlier event reads the new unit",
     ),
 ];
 

@@ -185,6 +185,10 @@ fn a_break_drops_the_mouseover_between_the_target_and_the_focus() {
         distance: 10.0,
         ..Default::default()
     };
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::target::MouseoverGuid>()
+        .0 = Some(MOB);
     break_log(&mut rig, BREAK_LOGGER);
     crate::net::handlers::dispatch(
         rig.app.world_mut(),
@@ -196,6 +200,10 @@ fn a_break_drops_the_mouseover_between_the_target_and_the_focus() {
             format!("PLAYER_TARGET_CHANGED mo=0x{MOB:016X}"),
             "PLAYER_FOCUS_CHANGED mo=nil".to_string()
         ]
+    );
+    assert_eq!(
+        rig.app.world().resource::<crate::target::MouseoverGuid>().0,
+        None
     );
     assert_eq!(
         rig.app.world().resource::<crate::target::Hovered>().guid,

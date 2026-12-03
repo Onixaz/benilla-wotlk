@@ -143,15 +143,22 @@ impl Hovered {
         self.target.or(self.corpse)
     }
 
-    /// The unit `"mouseover"` names: the hovered unit, unless a nearer GameObject won the pick. The
-    /// publisher writes whatever won, and the token resolver re-resolves it as a unit, so a
-    /// GameObject, a corpse or nothing names nobody.
+    /// The unit the track publishes as `"mouseover"` ([`MouseoverGuid`]): the hovered unit, unless a
+    /// nearer GameObject won the pick. The publisher writes whatever won, and the token resolver
+    /// re-resolves it as a unit, so a GameObject, a corpse or nothing names nobody.
     pub(crate) fn mouseover(&self, go: &HoveredObject) -> Option<(Entity, u64)> {
         self.target
             .zip(self.guid)
             .filter(|_| !go_is_nearest(self, go))
     }
 }
+
+/// The object the world frame's track last published (`[0xbd07a0]`, written at `0x51f82d`), which
+/// `"mouseover"` resolves: the track writes it in the step that sets the plate and fires
+/// `UPDATE_MOUSEOVER_UNIT` (`0x51f8bb`, `0x51f8c6`), so a packet's event before that step reads
+/// the old unit; the target break drops it (`0x5243d8`).
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MouseoverGuid(pub(crate) Option<u64>);
 
 /// The GameObject under the cursor this frame, by [`hover::update_hovered_object`]: usable, never
 /// selected. It acts only when nearer than the character pick ([`go_is_nearest`]).
@@ -380,6 +387,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<StopAttackOnTargetChange>()
             .init_resource::<SetterRestHold>()
             .init_resource::<Hovered>()
+            .init_resource::<MouseoverGuid>()
             .init_resource::<HoveredObject>()
             .init_resource::<PickOcclusion>()
             .init_resource::<PressPick>()

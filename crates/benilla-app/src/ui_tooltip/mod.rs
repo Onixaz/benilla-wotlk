@@ -12,7 +12,7 @@ use benilla_ui::strings::Arg;
 
 use crate::names::NameCache;
 use crate::net::{NetCommands, ObjectStore, SelfPlayer};
-use crate::target::{go_is_nearest, Hovered, HoveredObject, GO_FLAG_LOCKED};
+use crate::target::{go_is_nearest, Hovered, HoveredObject, MouseoverGuid, GO_FLAG_LOCKED};
 use crate::ui_unit::UnitFeed;
 
 pub(crate) mod spell_view;
@@ -22,6 +22,7 @@ pub struct UiTooltipPlugin;
 impl Plugin for UiTooltipPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MouseoverTrack>()
+            .init_resource::<MouseoverGuid>()
             .add_systems(Update, drive_mouseover_tooltip.in_set(UnitFeed));
     }
 }
@@ -54,6 +55,8 @@ pub(crate) struct MouseoverTrack(crate::ui_script::VmMemo<LastHover>);
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct HoverMemo<'w, 's> {
     last: ResMut<'w, MouseoverTrack>,
+    /// The track's published guid (`[0xbd07a0]`).
+    published: ResMut<'w, MouseoverGuid>,
     /// The hover probe's last trace line, so a stationary probe logs it once.
     trace: Local<'s, String>,
     /// The destructible building whose health a plate's bar shows, with the byte last pushed: its
@@ -65,14 +68,17 @@ pub(crate) struct HoverMemo<'w, 's> {
 /// the track runs with no object (`0x4f5980`), which zeroes `"mouseover"` (`0x51f7eb`) and fades
 /// the plate (`0x51f807`); the next update's pick sets it again, with its `UPDATE_MOUSEOVER_UNIT`.
 pub(crate) fn drop_track(world: &mut World, guid: u64) {
-    let Some(mut hovered) = world.get_resource_mut::<Hovered>() else {
+    let Some(mut published) = world.get_resource_mut::<MouseoverGuid>() else {
         return;
     };
-    if hovered.guid != Some(guid) {
+    if published.0 != Some(guid) {
         return;
     }
-    hovered.target = None;
-    hovered.guid = None;
+    published.0 = None;
+    if let Some(mut hovered) = world.get_resource_mut::<Hovered>() {
+        hovered.target = None;
+        hovered.guid = None;
+    }
     let Some(script) = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .map(benilla_ui::script::UiScript::share)
@@ -175,9 +181,9 @@ fn skill_lock_line(
 type PlateCalls = Vec<Box<dyn FnOnce(&mut benilla_ui::script::UiScript) + Send + Sync>>;
 
 /// The world frame's object track on every update (`0x4fa040` -> `0x4f8190` -> `0x4f5980`): a new
-/// hovered unit's plate is set (`0x51f8bb`) ahead of `UPDATE_MOUSEOVER_UNIT` (`0x51f8c6`), whose
-/// `"mouseover"` the resolver reads off the pick at the call. Exclusive: the plate's Lua runs with
-/// the `World` lent and no borrow held.
+/// hovered unit is published (`0x51f82d`), its plate set (`0x51f8bb`) and `UPDATE_MOUSEOVER_UNIT`
+/// fired (`0x51f8c6`) in one step, so `"mouseover"` names the new unit from here on. Exclusive:
+/// the plate's Lua runs with the `World` lent and no borrow held.
 fn drive_mouseover_tooltip(world: &mut World) {
     let Some(script) = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
@@ -238,12 +244,15 @@ fn plan_mouseover_tooltip(
         }
     }
     let self_store = self_q.iter().next();
-    // The hovered guid, the pair the mouseover publisher writes and the token resolver reads for
-    // `"mouseover"`.
+    // The hovered unit, the guid the track publishes (`0x51f82d`) and `"mouseover"` resolves.
     let unit = hovered
         .mouseover(&hovered_go)
         .filter(|(entity, _)| stores.contains(*entity))
         .map(|(_, guid)| guid);
+    // Published at this step, the plate and its event behind it (`0x51f7eb`, `0x51f82d`).
+    if memo.published.0 != unit {
+        memo.published.0 = unit;
+    }
     // The hovered GameObject, when nothing else was picked or it is nearer. Not gated on
     // highlightability: the publisher sends every object to the builder by kind, so a signpost or
     // an in-use object shows its plate with no interact cursor.

@@ -9,7 +9,7 @@ use benilla_ui::script::{
 };
 
 use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
-use crate::target::{Hovered, HoveredObject, Selection};
+use crate::target::{MouseoverGuid, Selection};
 use crate::ui_arena::ArenaOpponents;
 use crate::ui_instance::EncounterUnits;
 use crate::ui_party::GroupState;
@@ -31,7 +31,7 @@ pub(crate) trait UnitWorld {
     fn store(&self, entity: Entity) -> Option<&ObjectStore>;
     /// The target global `[0xbd07b0]`.
     fn target(&self) -> Option<u64>;
-    /// The object under the cursor `[0xbd07a0]`, the hovered unit a nearer GameObject did not take.
+    /// The object the track published `[0xbd07a0]`, while the object manager holds it.
     fn pick(&self) -> Option<(Entity, u64)>;
     fn group(&self) -> Option<&GroupState>;
     fn encounter(&self) -> Option<&EncounterUnits>;
@@ -240,8 +240,7 @@ pub(crate) fn follow(w: &impl UnitWorld, mut guid: u64, hops: Hops<'_>) -> Optio
 #[derive(SystemParam)]
 pub(crate) struct TokenView<'w, 's> {
     index: Option<Res<'w, GuidIndex>>,
-    hovered: Option<Res<'w, Hovered>>,
-    hovered_go: Option<Res<'w, HoveredObject>>,
+    mouseover: Option<Res<'w, MouseoverGuid>>,
     encounter: Option<Res<'w, EncounterUnits>>,
     arena: Option<Res<'w, ArenaOpponents>>,
     group: Option<Res<'w, GroupState>>,
@@ -291,8 +290,8 @@ impl UnitWorld for LiveUnits<'_, '_, '_> {
     }
 
     fn pick(&self) -> Option<(Entity, u64)> {
-        let go = self.view.hovered_go.as_deref().copied().unwrap_or_default();
-        self.view.hovered.as_ref()?.mouseover(&go)
+        let guid = self.view.mouseover.as_deref()?.0?;
+        Some((self.entity(guid)?, guid))
     }
 
     fn group(&self) -> Option<&GroupState> {
@@ -350,8 +349,7 @@ impl UnitVm<'_> {
 pub(crate) struct UnitTokens<'w, 's> {
     /// `Option`, like those below: a UI-only harness lacks their plugins; a bare `Res` panics.
     index: Option<Res<'w, GuidIndex>>,
-    hovered: Option<Res<'w, Hovered>>,
-    hovered_go: Option<Res<'w, HoveredObject>>,
+    mouseover: Option<Res<'w, MouseoverGuid>>,
     encounter: Option<Res<'w, EncounterUnits>>,
     arena: Option<Res<'w, ArenaOpponents>>,
     group: Res<'w, GroupState>,
@@ -428,8 +426,8 @@ impl UnitTokens<'_, '_> {
     }
 
     fn pick(&self) -> Option<(Entity, u64)> {
-        let go = self.hovered_go.as_deref().copied().unwrap_or_default();
-        self.hovered.as_ref()?.mouseover(&go)
+        let guid = self.mouseover.as_deref()?.0?;
+        self.held(guid)
     }
 
     /// The guid lookup, `pub(crate)` for `TargetLastEnemy`, which starts from a guid.
