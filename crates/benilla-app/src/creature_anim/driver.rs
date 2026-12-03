@@ -162,6 +162,17 @@ fn retire_overlay(drv: &mut AnimDriver, player: &mut AnimationPlayer, total: f32
     });
 }
 
+/// Drops the key bone's primary and secondary at once, with no fade: the live overlay and the
+/// release fade's outgoing node.
+fn unset_key_bone(drv: &mut AnimDriver, player: &mut AnimationPlayer) {
+    if let Some(ov) = drv.overlay.take() {
+        player.stop(ov.node);
+    }
+    if let Some(out) = drv.overlay_fade.take().and_then(|f| f.out) {
+        player.stop(out);
+    }
+}
+
 /// The cross-fade's λ this frame, decaying 1 → 0 over the window.
 fn fade_lambda(f: &OverlayFade) -> f32 {
     select::blend_lambda(if f.total > 0.0 { f.left / f.total } else { 0.0 })
@@ -1011,9 +1022,11 @@ fn drive_unit(
                     active.seek_to(0.0);
                 }
             }
-            // A blended bone-0 arm overwrites bone 0's secondary slot: it evicts a full-body
-            // wound; a masked wound on the key bone decays out on its own.
-            if let Some(wd) = drv.wound.take_if(|wd| !wd.masked) {
+            // A blended bone-0 arm overwrites bone 0's secondary slot, evicting a full-body wound;
+            // a dead or dying play unsets the key bone's primary and secondary (`0x7391f0`,
+            // `0x739312`): the upper overlay, its release fade and a masked wound.
+            unset_key_bone(&mut drv, &mut player);
+            if let Some(wd) = drv.wound.take() {
                 player.stop(wd.node);
             }
             drv.mode = Mode::Gait;

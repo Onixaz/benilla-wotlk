@@ -1933,6 +1933,148 @@ fn a_finished_masked_cast_fades_out_instead_of_snapping() {
     );
 }
 
+/// A moving unit with a masked cast on its torso: the run base, the cast's full-body node, its
+/// masked twin and Death, in that node order. The unit is alive until its health is cleared.
+fn masked_cast_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    let mut handle = |secs: f32| {
+        let mut c = AnimationClip::default();
+        c.set_duration(secs);
+        app.world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(c)
+    };
+    let (run_h, cast_h, death_h) = (handle(1.0), handle(0.3), handle(2.7));
+    let (graph, nodes) = AnimationGraph::from_clips([run_h, cast_h.clone(), cast_h, death_h]);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut run = clip(5, 0, true);
+    run.node = nodes[0];
+    let mut cast = clip(54, 0, false);
+    cast.node = nodes[1];
+    cast.duration = 0.3;
+    cast.blend_time = 0.05;
+    cast.upper_node = Some(nodes[2]);
+    let mut death = clip(1, 0, false);
+    death.node = nodes[3];
+    death.duration = 2.7;
+    let unit = app
+        .world_mut()
+        .spawn((
+            ModelAnimations {
+                graph: graph_handle.clone(),
+                clips: vec![run, cast, death],
+                hand_close: [None, None],
+                playable_animation_lookup: Vec::new(),
+                animation_lookup: Vec::new(),
+                global_bones: Vec::new(),
+                first_seq: None,
+                pose: Default::default(),
+            },
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            MovementState {
+                flags: move_flags::FORWARD,
+                speed: 7.0,
+                ..Default::default()
+            },
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            ])),
+        ))
+        .id();
+    app.update(); // settle: Run
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 54,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    app.update();
+    let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
+    assert!(
+        drv.overlay.is_some_and(|ov| ov.node == nodes[2]),
+        "moving: the cast masks onto the torso"
+    );
+    (unit, nodes)
+}
+
+/// Clears the unit's health: the next pass reads it dead and arms Death.
+fn kill(app: &mut App, unit: Entity) {
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+        ])));
+}
+
+/// A dead or dying play unsets the torso key bone's primary and secondary (`0x7391f0`,
+/// `0x739312`): a unit killed mid-cast, or while the cast fades out, keeps only Death, never the
+/// torso pose over its corpse.
+#[test]
+fn death_unsets_the_torso_overlay_and_its_fade() {
+    for fading in [false, true] {
+        let mut app = app();
+        let (unit, nodes) = masked_cast_unit(&mut app);
+        if fading {
+            // Small frames, so the 150 ms fade is still running when the cast completes.
+            for _ in 0..60 {
+                advance(&mut app, 20);
+                if app
+                    .world()
+                    .entity(unit)
+                    .get::<AnimDriver>()
+                    .unwrap()
+                    .overlay
+                    .is_none()
+                {
+                    break;
+                }
+            }
+            let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
+            assert_eq!(
+                drv.overlay_fade.and_then(|f| f.out),
+                Some(nodes[2]),
+                "the cast retired into the fade slot"
+            );
+        }
+        kill(&mut app, unit);
+        advance(&mut app, 20);
+        let e = app.world().entity(unit);
+        let drv = e.get::<AnimDriver>().unwrap();
+        assert_eq!(drv.gait, Some(1), "fading {fading}: Death is armed");
+        assert!(drv.overlay.is_none(), "fading {fading}: no torso primary");
+        assert!(
+            drv.overlay_fade.is_none(),
+            "fading {fading}: no torso secondary"
+        );
+        let player = e.get::<AnimationPlayer>().unwrap();
+        assert!(
+            player.animation(nodes[2]).is_none(),
+            "fading {fading}: the masked cast no longer drives the corpse"
+        );
+        // Long past Death's end, still nothing on the torso.
+        for _ in 0..10 {
+            advance(&mut app, 500);
+        }
+        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+        assert!(player.animation(nodes[2]).is_none(), "fading {fading}");
+        assert!(
+            player.animation(nodes[3]).is_some(),
+            "fading {fading}: Death holds"
+        );
+    }
+}
+
 /// On a step-off arc no pin swaps the gait mid-air; the cast pin applies at touchdown.
 #[test]
 fn the_step_off_arc_freezes_the_gait_against_live_pins() {
