@@ -131,12 +131,7 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
                     world.run_system_cached_with(apply_one, call).ok()
                 })
             },
-            |world, &(ref applied, rest)| {
-                if applied.is_some() {
-                    crate::ui_unit::target_set_tail(world);
-                }
-                crate::target::run_setter_rest(world, rest);
-            },
+            |world, &(_, rest)| crate::target::setter_tail(world, rest),
         )
         .0
     })

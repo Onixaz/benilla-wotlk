@@ -7,11 +7,7 @@ use super::UiScript;
 /// The feeds left: each non-exclusive system in [`super::UiFeed`] (or a set inside it) that holds
 /// the VM, by its system name, with the issue that deletes it. Sorted. `scripts/census-owners.sh`
 /// fails while an owner is closed.
-const FEEDS: &[(&str, u32)] = &[
-    ("benilla_app::ui_action::feed::feed_actions", 1369),
-    // `PLAYER_TARGET_CHANGED` for the selection writers that run no setter tail.
-    ("benilla_app::ui_unit::feed_units", 1289),
-];
+const FEEDS: &[(&str, u32)] = &[("benilla_app::ui_action::feed::feed_actions", 1369)];
 
 /// Systems in [`super::UiFeed`] that hold the VM and stay, each with why: state 12340 does not
 /// read live, or no state at all. A piece of #1245 moves a feed here only with its reason.

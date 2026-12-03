@@ -192,58 +192,64 @@ impl ScriptSelect<'_, '_> {
     }
 }
 
-/// Drain the chat layer's `/target <name>` asks; an unheld pick's sound goes through the VM's
-/// sound queue, as the Lua path's does.
-pub(super) fn target_by_name_requests(
+/// Drain the chat layer's `/target <name>` asks, each a setter step; an unheld pick's sound goes
+/// through the VM's sound queue, as the Lua path's does.
+pub(crate) fn target_by_name_requests(world: &mut World) {
+    while by_name_step(world, target_by_name_step) {}
+}
+
+/// One `/target <name>` ask: `None` when none is left, else whether an unheld guid was selected.
+fn target_by_name_step(
     mut requests: MessageReader<by_name::TargetByNameRequest>,
     scan_params: ByNameScan,
     mut commit: SelectCommit,
-    mut vm: crate::ui_script::InTurn,
-) {
-    let mut script = vm.turn();
-    for request in requests.read() {
-        let unheld = with_sink(script.as_deref_mut(), |sink| {
-            by_name::target_named(&scan_params, &mut commit, &request.name, false, sink)
-        });
-        if unheld {
-            select_sound(script.as_deref_mut());
-        }
-    }
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) -> Option<bool> {
+    let request = requests.read().next()?;
+    Some(by_name::target_named(
+        &scan_params,
+        &mut commit,
+        &request.name,
+        false,
+        &mut *ui,
+    ))
 }
 
-/// Drain the chat layer's `/assist [name]` asks.
-pub(super) fn assist_requests(
+/// Drain the chat layer's `/assist [name]` asks, each a setter step.
+pub(crate) fn assist_requests(world: &mut World) {
+    while by_name_step(world, assist_step) {}
+}
+
+/// One `/assist [name]` ask: `None` when none is left, else whether an unheld guid was selected.
+fn assist_step(
     mut requests: MessageReader<by_name::AssistRequest>,
     scan_params: ByNameScan,
     mut commit: SelectCommit,
-    mut vm: crate::ui_script::InTurn,
-) {
-    let mut script = vm.turn();
-    for request in requests.read() {
-        let unheld = with_sink(script.as_deref_mut(), |sink| {
-            by_name::assist_named(
-                &scan_params,
-                &mut commit,
-                request.name.as_deref(),
-                "/assist",
-                sink,
-            )
-        });
-        if unheld {
-            select_sound(script.as_deref_mut());
-        }
-    }
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) -> Option<bool> {
+    let request = requests.read().next()?;
+    Some(by_name::assist_named(
+        &scan_params,
+        &mut commit,
+        request.name.as_deref(),
+        "/assist",
+        &mut *ui,
+    ))
 }
 
-/// Run `f` with the held VM as its signal sink, or with none.
-fn with_sink<R>(
-    script: Option<&mut UiScript>,
-    f: impl FnOnce(&mut dyn crate::ui_action::signals::SignalSink) -> R,
-) -> R {
-    match script {
-        Some(script) => f(script),
-        None => f(&mut Vec::new()),
-    }
+/// One by-name ask as a setter step, the unheld branch's sound inside it (`0x524eef`); `false`
+/// when none is left.
+fn by_name_step<M, S>(world: &mut World, step: S) -> bool
+where
+    S: IntoSystem<(), Option<bool>, M> + 'static,
+{
+    super::setter_step(world, |world| {
+        let unheld = crate::script_calls::step_ran(world.run_system_cached(step)).flatten();
+        if unheld == Some(true) {
+            select_sound(world.get_non_send_resource_mut::<UiScript>().as_deref_mut());
+        }
+        unheld.is_some()
+    })
 }
 
 /// The target setter's unheld branch sound (`0x524eef`).

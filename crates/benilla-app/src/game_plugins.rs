@@ -2020,7 +2020,7 @@ pub(crate) mod schedule_tests {
         ("ui_duel.rs", "on_requested", Because::Deliberate,
          "runs in the challenge packet's handler turn, as 12340's handler fires `DUEL_REQUESTED` (`0x5cfd8b`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_unit.rs", "target_set_tail", Because::Deliberate,
-         "the selection setter's tail (`0x524f54`), run inside the script call that moved the selection"),
+         "the selection setter's tail (`0x524f54`), run at the step of every writer that moved the selection"),
         ("net/handler_step_tests.rs", "both", Because::Deliberate,
          "a test's step that raises on both lists, run by `net::handlers::step` alone and never scheduled"),
         ("sound/ui.rs", "feed_drivers", Because::MemoLatched,

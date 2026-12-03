@@ -272,7 +272,7 @@ pub(super) fn member_assignments(flags: u8) -> u8 {
     bits
 }
 
-/// One member's merged-view unit snapshot (see [`feed_party_units`]).
+/// One member's merged-view unit snapshot.
 pub(crate) fn member_unit_state(
     m: &GroupMemberEntry,
     stats: Option<&PartyMemberStatsInfo>,

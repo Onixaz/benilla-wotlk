@@ -24,8 +24,6 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("sound/ui.rs", "play_item_gesture_sounds", 1392),
     ("sound/zone.rs", "lua_music", 1392),
     ("target/click.rs", "world_right_click_payload", 1392),
-    ("target/script.rs", "assist_requests", 1392),
-    ("target/script.rs", "target_by_name_requests", 1392),
     ("ui_action/cast_refusal.rs", "show_refusal_now", 1392),
     ("ui_action/equipment_sets.rs", "drain_equipment_sets", 1392),
     ("ui_action/errors.rs", "show_line_now", 1392),
@@ -55,7 +53,6 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("ui_script/glue_mgr.rs", "drive_glue_mgr", 1392),
     ("ui_script/glue_scene.rs", "feed_stock_glue_preview", 1392),
     ("ui_trade/mod.rs", "drain_trade", 1392),
-    ("ui_unit.rs", "feed_units", 1289),
     ("ui_world_map.rs", "dev_map_jump", 1392),
     ("ui_world_map.rs", "feed_world_map", 1392),
     ("video.rs", "drain_restart_gx", 1392),
@@ -63,7 +60,7 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 35;
+const RAISE_STEPS: usize = 33;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

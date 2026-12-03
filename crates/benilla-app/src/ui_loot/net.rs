@@ -44,8 +44,18 @@ const MOVING_CLOSES_LOOT: u32 = {
 /// (`0x6d560f`), an item we hold locked (`0x6d56af`), one we hold latched (`0x6d56c8`),
 /// targeted, and the window let go and set (`0x5264f0`), the set in turn after the outgoing
 /// window's `LOOT_CLOSED`; a window that opens while we move closes as a movement start does
-/// (`0x6d57b5`).
-fn on_response(
+/// (`0x6d57b5`). The target set is the setter's, its tail at the select's step (`0x524bf0`).
+fn on_response(In(ev): In<SessionEvent>, world: &mut World) {
+    if !matches!(ev, SessionEvent::LootResponse { .. }) {
+        return;
+    }
+    crate::target::setter_step(world, |world| {
+        crate::script_calls::step_ran(world.run_system_cached_with(response_step, ev));
+    });
+}
+
+/// [`on_response`]'s writes.
+fn response_step(
     In(ev): In<SessionEvent>,
     mut select: crate::target::SelectCommit,
     player: Option<Res<crate::player::Player>>,
@@ -1288,7 +1298,9 @@ mod tests {
             .init_resource::<crate::ui_guild::GuildState>()
             .init_resource::<crate::ui_guild::GuildCache>()
             .insert_non_send_resource(s);
-        crate::ui_unit::add_unit_feed(&mut app);
+        app.init_resource::<crate::ui_script::live::UiEvents>()
+            .add_message::<crate::net::FieldChanged>()
+            .add_systems(Update, crate::ui_script::raises::fire_raises);
         app
     }
 
@@ -1339,19 +1351,20 @@ mod tests {
     }
 
     /// The issue's symptom on the stock frames: the Tab target is on `TargetFrame` when the body's
-    /// window opens, and the unit feed then names the body there (`TargetFrame.lua:63`,
-    /// `UnitFrame.lua:25`).
+    /// window opens, and the response's select names the body there inside the handler, through
+    /// the setter's tail (`0x524f54`; `TargetFrame.lua:63`, `UnitFrame.lua:25`).
     #[test]
     fn the_stock_target_frame_names_the_looted_body() {
         benilla_formats::wow_data_or_skip!();
         let mut app = stock_app();
 
         app.update();
+        // The Tab's own setter tail, which seated the selection.
+        crate::ui_unit::target_set_tail(app.world_mut());
         assert_eq!(target_frame_name(&app), "Kobold Vermin", "the Tab target");
 
         app.world_mut().resource_mut::<LootLatch>().0 = Some(CORPSE);
         respond(app.world_mut(), CORPSE, 1);
-        app.update();
         assert_eq!(target_frame_name(&app), "Kobold Worker", "the looted body");
     }
 

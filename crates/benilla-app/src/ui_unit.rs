@@ -25,10 +25,6 @@ pub(crate) use tokens::{TokenView, UnitTokens, UnitVm, VmUnits};
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UnitFeed;
 
-/// The system firing `PLAYER_ENTERING_WORLD`; a feed its stock handlers read runs before it.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct EnterWorldFeed;
-
 /// One `COMBAT_TEXT_UPDATE`'s type word and the send's own `%s`/`%d` arguments (`0x74d460`-`0x74d550`).
 #[derive(Clone)]
 pub(crate) struct CombatText {
@@ -99,7 +95,6 @@ impl Plugin for UiUnitPlugin {
         .add_message::<crate::net::WorldportMessage>()
         .add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::ui_script::LeavingWorldArmed>()
-        .add_systems(Update, feed_units.in_set(EnterWorldFeed).in_set(UnitFeed))
         .net_handler(
             benilla_protocol::SessionEventKind::PowerUpdate,
             on_power_update,
@@ -880,10 +875,11 @@ fn target_tail_writes(
     if let (Some(target), Some(reread)) = (guid, tail.reread.as_mut()) {
         reread.reread(target);
     }
+    let sets_usable = script.can_use_equipment_sets();
     Some(
         tail.usable
             .as_mut()
-            .map(|u| u.run(crate::ui_action::usable_cache::Pass::Full))
+            .map(|u| u.run(sets_usable, crate::ui_action::usable_cache::Pass::Full))
             .unwrap_or_default(),
     )
 }
@@ -966,40 +962,6 @@ pub(crate) fn target_set_tail(world: &mut World) {
     });
 }
 
-/// The units' feed in a test's own schedule, in `set`.
-#[cfg(test)]
-pub(crate) fn feed_units_in(schedule: &mut Schedule, set: impl bevy::ecs::schedule::SystemSet) {
-    schedule.add_systems(feed_units.in_set(set));
-}
-
-/// `PLAYER_TARGET_CHANGED` for a selection a caller moved without the setter's tail: the target's
-/// not-interruptible re-read (`0x524dbc`) and the usable update (`0x524f48`, `0x524316`) ahead of the
-/// event. The tail-running callers record the selection they announced, so this fires nothing for them.
-fn feed_units(
-    mut script: crate::ui_script::InTurn,
-    selection: Res<Selection>,
-    mut target_cast: Option<crate::ui_cast::TargetReread>,
-    mut usable: Option<crate::ui_action::usable_cache::UsableRun>,
-) {
-    if !selection.is_changed() {
-        return;
-    }
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    if selection.guid == script.target_signalled() {
-        return;
-    }
-    script.set_target_signalled(selection.guid);
-    if let (Some(target), Some(reread)) = (selection.guid, target_cast.as_mut()) {
-        reread.reread(target);
-    }
-    if let Some(usable) = usable.as_mut() {
-        usable.fire(&mut script, crate::ui_action::usable_cache::Pass::Full);
-    }
-    script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
-}
-
 /// `SMSG_POWER_UPDATE` (`0x7236c0`): the unit's predicted power, which `UnitPower` reads until the
 /// field moves ([`benilla_protocol::ObjectFields::set_predicted_power`]); ours or our pet's moving
 /// runs the power-only usable update. A copy moved onto the maximum signals the type's event slot
@@ -1071,18 +1033,6 @@ fn on_health_update(
     {
         store.set_changed();
     }
-}
-
-/// The bare unit feed and its raise step, for a test driving the stock unit frames off engine
-/// state.
-#[cfg(test)]
-pub(crate) fn add_unit_feed(app: &mut App) {
-    app.init_resource::<crate::ui_script::live::UiEvents>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_systems(
-            Update,
-            (feed_units, crate::ui_script::raises::fire_raises).chain(),
-        );
 }
 
 /// The vehicle the player sits in, whose flying bit `IsFlying` reads in place of the player's.

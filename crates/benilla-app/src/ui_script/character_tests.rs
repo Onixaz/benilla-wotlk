@@ -376,8 +376,8 @@ fn close_button_draws_above_the_paper_doll_page() {
 
 /// `PaperDollFrame_SetLevel` writes `PLAYER_LEVEL` to `CharacterLevelText` and `HonorLevelText`
 /// (`PaperDollFrame.lua`); `UNIT_LEVEL` repaints it while the page shows (`:42-49`). A nil
-/// race raises in its `format`, and `ui_unit::feed_units` always pushes the player snapshot before
-/// `PLAYER_ENTERING_WORLD`, so the test seats one first.
+/// race raises in its `format`, and our create seats the player before `PLAYER_ENTERING_WORLD`, so
+/// the test seats one first.
 #[test]
 fn level_line_reads_the_snapshot_and_repaints_on_unit_level() {
     let _data = benilla_formats::wow_data_or_skip!();

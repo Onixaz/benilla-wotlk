@@ -145,9 +145,6 @@ enum Step {
     /// The pet bar's feed and its cooldown flush: `GetPetActionCooldown`.
     /// The VM's tick: the `OnUpdate` scripts and the cooldown widgets' update.
     Tick,
-    /// The units' feed: the `"target"` snapshot and `PLAYER_TARGET_CHANGED` for a selection a
-    /// script did not move.
-    UnitFeed,
 }
 
 impl Step {
@@ -159,7 +156,6 @@ impl Step {
             Step::ScriptCalls => "::script_calls::apply_script_calls",
             Step::WorldSelect => "::click::select_on_click",
             Step::Tick => "::extract::tick_script",
-            Step::UnitFeed => "::ui_unit::feed_units",
         }
     }
 
@@ -175,10 +171,6 @@ impl Step {
                 schedule.add_systems(crate::target::click::select_on_click.in_set(self))
             }
             Step::Tick => schedule.add_systems(crate::ui_script::extract::tick_script.in_set(self)),
-            Step::UnitFeed => {
-                crate::ui_unit::feed_units_in(schedule, self);
-                schedule
-            }
         };
     }
 }
@@ -1142,10 +1134,6 @@ fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
             "{press} follows the script calls"
         );
         assert!(
-            g.before(press, Step::UnitFeed.suffix()),
-            "{press} precedes the feed"
-        );
-        assert!(
             g.before(press, Step::Tick.suffix()),
             "{press} precedes the tick"
         );
@@ -1412,7 +1400,7 @@ fn target_unit_then_unit_name_reads_the_new_target_in_one_chunk() {
 /// script's reads the old target, whatever the setter's tail wrote before.
 #[test]
 fn a_target_the_tail_wrote_is_replaced_when_the_selection_moves_back() {
-    let mut rig = rig_or_skip!(&[Step::UnitFeed, Step::Tick]);
+    let mut rig = rig_or_skip!(&[Step::Tick]);
     bob_at_42(&mut rig);
     rig.lua(TICK_DO);
     rig.lua(r#"TICK_DO = function() TargetUnit("party1") end"#);

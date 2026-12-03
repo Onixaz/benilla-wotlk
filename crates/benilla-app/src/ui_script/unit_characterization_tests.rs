@@ -1185,14 +1185,14 @@ fn our_rest_and_xp_watches_fire_in_field_order_reading_the_block() {
                 "UPDATE_EXHAUSTION",
                 "PLAYER_XP_UPDATE",
             ],
-            &["xp", "exh", "resting"]
+            &["pxp", "exh", "resting"]
         ),
         vec![
-            "PLAYER_FLAGS_CHANGED player | xp=1234 exh=600 resting=1",
-            "PLAYER_UPDATE_RESTING | xp=1234 exh=600 resting=1",
-            "UPDATE_EXHAUSTION | xp=1234 exh=600 resting=1",
-            "PLAYER_XP_UPDATE player | xp=1234 exh=600 resting=1",
-            "UPDATE_EXHAUSTION player | xp=1234 exh=600 resting=1",
+            "PLAYER_FLAGS_CHANGED player | pxp=1234 exh=600 resting=1",
+            "PLAYER_UPDATE_RESTING | pxp=1234 exh=600 resting=1",
+            "UPDATE_EXHAUSTION | pxp=1234 exh=600 resting=1",
+            "PLAYER_XP_UPDATE player | pxp=1234 exh=600 resting=1",
+            "UPDATE_EXHAUSTION player | pxp=1234 exh=600 resting=1",
         ]
     );
 }
@@ -1459,5 +1459,244 @@ fn an_encounter_engage_fires_inside_its_handler() {
         .filter(|l| l == "INSTANCE_ENCOUNTER_ENGAGE_UNIT" || l == "UNIT_FLAGS player")
         .collect::<Vec<_>>(),
         vec!["INSTANCE_ENCOUNTER_ENGAGE_UNIT", "UNIT_FLAGS player"]
+    );
+}
+
+/// Our AFK bit and our rest byte in one block (an AFK player entering an inn): the player flags
+/// watcher's signal, then the rest state's `UPDATE_EXHAUSTION` (`0x6e107a`, `0x6da63a`), and the
+/// frames after it return, though the exhaustion tick's offset is `0 / 0` with no next-level XP.
+#[test]
+fn our_afk_and_rest_byte_in_one_block_fire_in_field_order_and_settle() {
+    use benilla_protocol::field::FIELD_PLAYER_BYTES_2;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[
+            (FIELD_PLAYER_BYTES_2, 0x0100_0000),
+            (FIELD_PLAYER_FLAGS, 0x2),
+        ])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYER_FLAGS_CHANGED", "UPDATE_EXHAUSTION"],
+            &["resting"]
+        ),
+        vec![
+            "PLAYER_FLAGS_CHANGED player | resting=nil",
+            "UPDATE_EXHAUSTION | resting=nil",
+        ]
+    );
+}
+
+/// The player block's watches run ahead of the quest log window's: the rest state's
+/// `UPDATE_EXHAUSTION` (`PLAYER_BYTES_2`, `0x6da63a`) before `UNIT_QUEST_LOG_CHANGED` (`0x60c280`).
+#[test]
+fn our_rest_state_watch_runs_ahead_of_the_quest_log_watch() {
+    use benilla_protocol::field::{FIELD_PLAYER_BYTES_2, FIELD_PLAYER_QUEST_LOG_1_1};
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[
+            (FIELD_PLAYER_BYTES_2, 0x0100_0000),
+            (FIELD_PLAYER_QUEST_LOG_1_1, 7),
+        ])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["UPDATE_EXHAUSTION", "UNIT_QUEST_LOG_CHANGED"],
+            &["resting"]
+        ),
+        vec![
+            "UPDATE_EXHAUSTION | resting=nil",
+            "UNIT_QUEST_LOG_CHANGED player | resting=nil",
+        ]
+    );
+}
+
+/// A frame logging `PLAYER_TARGET_CHANGED` with `UnitGUID("target")` at the event, and `UNIT_HEALTH`
+/// with its unit.
+const TARGET_LOGGER: &str = "TARGET_LOG = {} if not TARGET_LOGGER then     TARGET_LOGGER = CreateFrame('Frame')     for _, e in ipairs({'PLAYER_TARGET_CHANGED', 'UNIT_HEALTH'}) do TARGET_LOGGER:RegisterEvent(e) end     TARGET_LOGGER:SetScript('OnEvent', function(_, e, u)     TARGET_LOG[#TARGET_LOG + 1] = e .. ' ' .. tostring(u or UnitGUID('target')) end) end";
+
+/// `UnitGUID`'s string for `guid`.
+fn guid_text(guid: u64) -> String {
+    format!("0x{guid:016X}")
+}
+
+/// What [`TARGET_LOGGER`] saw while `write` ran, the writer alone, with no frame around it.
+fn at_the_write(rig: &mut Rig, write: impl FnOnce(&mut bevy::prelude::World)) -> Vec<String> {
+    break_log(rig, TARGET_LOGGER);
+    write(rig.app.world_mut());
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        let log = s
+            .eval::<Option<Vec<String>>>("local l = TARGET_LOG TARGET_LOG = {} return l")
+            .unwrap();
+        log.unwrap_or_default()
+    })
+    .expect("a VM")
+}
+
+/// `entity`'s pick under the cursor, as the press latched it.
+fn press_on(
+    world: &mut bevy::prelude::World,
+    entity: Option<bevy::prelude::Entity>,
+    guid: Option<u64>,
+) {
+    world.insert_resource(crate::target::PressPick {
+        hovered: crate::target::Hovered {
+            target: entity,
+            guid,
+            distance: 6.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+}
+
+/// The world click's select runs the setter's tail at its write (`0x524bf0` -> `0x524f54`): the
+/// event has fired, reading the new target, when the click's step returns; a click on empty world
+/// deselects through the same tail.
+#[test]
+fn a_world_click_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let log = at_the_write(&mut rig, |world| {
+        press_on(world, Some(other), Some(OTHER));
+        world.write_message(benilla_world::interact::WorldClick);
+        crate::target::click::select_on_click(world);
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
+    let log = at_the_write(&mut rig, |world| {
+        press_on(world, None, None);
+        world.write_message(benilla_world::interact::WorldClick);
+        crate::target::click::select_on_click(world);
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+}
+
+/// A plate's left click selects its unit through the setter, its tail inside the click's step.
+#[test]
+fn a_plate_click_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let log = at_the_write(&mut rig, |world| {
+        world
+            .resource_mut::<crate::vplates::PlateClicks>()
+            .left
+            .push(other);
+        crate::target::click::select_on_plate_click(world);
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
+}
+
+/// A right-click's interact selects first (`0x524bf0`), its tail inside the click's step.
+#[test]
+fn a_right_click_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let log = at_the_write(&mut rig, |world| {
+        press_on(world, Some(other), Some(OTHER));
+        world.write_message(benilla_world::interact::WorldRightClick);
+        crate::target::click::act_on_right_click(world);
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
+}
+
+/// A loot close's queued deselect clears through the targeted clear and its tail (`0x5241b0`,
+/// `0x524321`) inside the drain's step, and the targeted clear at a caller's step fires there.
+#[test]
+fn the_targeted_clears_fire_player_target_changed_inside_their_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let log = at_the_write(&mut rig, |world| {
+        world.write_message(crate::target::DeselectGuid(MOB));
+        crate::target::click::clear_target_requests(world);
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+    // One rig at a time holds the process.
+    drop(rig);
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let log = at_the_write(&mut rig, |world| {
+        assert!(crate::target::deselect_guid_now(world, MOB));
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+}
+
+/// `SMSG_CLEAR_TARGET` clears inside its handler (`0x5241b0`, argument 1): its
+/// `PLAYER_TARGET_CHANGED` precedes the next packet's events, here the focus's `UNIT_HEALTH`.
+#[test]
+fn a_server_clear_target_fires_at_its_handler_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    break_log(&mut rig, TARGET_LOGGER);
+    rig.packets(
+        vec![
+            SessionEvent::ClearTarget { guid: MOB },
+            values(MOB, &[(FIELD_UNIT_HEALTH, 400)]),
+        ],
+        1,
+    );
+    let log = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("return TARGET_LOG").unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil", "UNIT_HEALTH focus"]);
+}
+
+/// A guid-only target the group no longer names is cleared by the ring's roster follow, its tail at
+/// that step.
+#[test]
+fn a_roster_clear_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let log = at_the_write(&mut rig, |world| {
+        *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
+            target: None,
+            guid: Some(0x0777),
+            ..Default::default()
+        };
+        crate::target::ring::update_ring(world);
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+}
+
+/// `/assist` selects the target's target through the setter, its tail inside the ask's step.
+#[test]
+fn an_assist_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let log = at_the_write(&mut rig, |world| {
+        world.write_message(crate::target::AssistRequest { name: None });
+        crate::target::assist_requests(world);
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
     );
 }

@@ -392,7 +392,7 @@ fn the_3_3_5a_xp_bar_shows_below_the_wrath_cap_and_yields_to_the_no_xp_flag() {
         !s.eval::<bool>("return MainMenuExpBar:IsShown()").unwrap(),
         "XP alone leaves it hidden"
     );
-    // The cascade, as `feed_units` fires it.
+    // The world entry's events, as the stock bar hears them.
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
     s.fire_event("UPDATE_FACTION", vec![]);
     s.fire_event("UPDATE_EXHAUSTION", vec![]);
