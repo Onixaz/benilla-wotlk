@@ -1870,6 +1870,16 @@ enum FieldWatch {
     Renamed,
     /// `UNIT_FIELD_PETNUMBER` moved: its field handler (`0x72cff0`, registered on offset `0x114` at `0x741f66`).
     Number,
+    /// Another player's `PLAYER_GUILDID` moved: its guild id watch (`0x6e1bb0`, offset `0xc`, `0x6e4689`).
+    Guild,
+    /// Another player's `PLAYER_GUILDRANK` moved: its guild rank watch (`0x6d1ae0`).
+    GuildRank,
+    /// Another player's `PLAYER_GUILD_TIMESTAMP` moved to this stamp: its timestamp watch (`0x6e1c60`).
+    GuildStamp(u32),
+    /// Another player's visible entry on this field moved: its entry watch (`0x6e1e10`).
+    VisibleEntry(u16),
+    /// Another player's visible slot range, on its first moved field: the inventory script watch (`0x614190` on `+0x21c`).
+    Inventory(u16),
 }
 
 impl FieldWatch {
@@ -1882,7 +1892,14 @@ impl FieldWatch {
         match self {
             Self::Health => FIELD_UNIT_HEALTH,
             Self::ObjectHealth => FIELD_GAMEOBJECT_BYTES_1,
-            Self::Signal(index, _) | Self::Reaction(index) | Self::NameUpdate(index) => index,
+            Self::Signal(index, _)
+            | Self::Reaction(index)
+            | Self::NameUpdate(index)
+            | Self::VisibleEntry(index)
+            | Self::Inventory(index) => index,
+            Self::Guild => benilla_protocol::field::FIELD_PLAYER_GUILDID,
+            Self::GuildRank => benilla_protocol::field::FIELD_PLAYER_GUILDRANK,
+            Self::GuildStamp(_) => benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP,
             Self::Attack(_) | Self::Skinnable | Self::Unselectable => FIELD_UNIT_FLAGS,
             Self::Renamed => FIELD_UNIT_PET_NAME_TIMESTAMP,
             Self::Number => FIELD_UNIT_PETNUMBER,
@@ -2000,7 +2017,17 @@ fn field_watches(
     if !merged.pet_edges.is_empty() && fields.contains(&benilla_protocol::field::FIELD_UNIT_CHARM) {
         crate::ui_focus::pet_watch(&mut sc.ui, guid, merged.pet_edges.clone());
     }
-    run_watches(sc, guid, merged, fields);
+    let mut steps: Vec<u16> = merged
+        .watches
+        .iter()
+        .map(|w| w.field())
+        .filter(|f| fields.contains(f))
+        .collect();
+    steps.sort_unstable();
+    steps.dedup();
+    for field in steps {
+        run_watches(sc, guid, merged, field..=field);
+    }
 }
 
 /// Our own unit's fields in `range`, field by field: each field's type handlers, then its script
@@ -2091,6 +2118,23 @@ fn run_watches(
             FieldWatch::Unselectable => crate::ui_focus::unselectable_watch(&mut sc.ui, guid),
             FieldWatch::Renamed => crate::ui_pet::pet_renamed(guid, ours, &mut sc.ui),
             FieldWatch::Number => pet_number_watch(sc, guid),
+            // The guild change's event, then its unit signal (`0x6e1bd9` -> `0x6df7a0`, `0x6df7d2`).
+            FieldWatch::Guild => {
+                sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
+                crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
+            }
+            // A bare `PLAYER_GUILD_UPDATE` (`0x6d1b02`).
+            FieldWatch::GuildRank => sc.ui.fire("PLAYER_GUILD_UPDATE", Vec::new()),
+            FieldWatch::GuildStamp(stamp) => guild_stamp_watch(sc, guid, stamp),
+            // The trade-skill list's refresh in place (`0x6e1e9c`), the alert recompute (`0x6e1ea4`), the rest ours alone (`0x6e1eb6`).
+            FieldWatch::VisibleEntry(_) => {
+                sc.ui.world(crate::ui_tradeskill::refresh_in_place);
+                sc.ui.world(crate::ui_char::update_inventory_alerts);
+            }
+            // `UNIT_INVENTORY_CHANGED` to every token naming the player (`0x4d567b` -> `0x60c260` -> `0x60bf10`), ungated until #1670.
+            FieldWatch::Inventory(_) => sc.ui.write(move |script| {
+                script.fire_unit_event(guid, "UNIT_INVENTORY_CHANGED", Vec::new())
+            }),
             _ => {}
         }
     }
@@ -2310,40 +2354,14 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
             });
         }
     }
+    // Another player's watches past the NPC flags, field by field: its flags, guild id, rank, title byte, guild timestamp, quest log, visible slots and chosen title (`0x4d5620`-`0x4d56d7`); ours run in index order in [`own_player_watches`].
     if !own {
         field_watches(sc, guid, &merged, FIELD_UNIT_NPC_FLAGS..);
-    }
-    // Another player's guild id watch (`0x6e1bb0` -> `0x6e1bd9` -> `0x6df7a0`): the guild change's
-    // event, then its unit signal (`0x6df7d2`).
-    if merged.guild_moved {
-        sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
-        crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
-    }
-    // Another player's guild rank watch (`0x6d1ae0`), after its guild id's in field order: a bare
-    // `PLAYER_GUILD_UPDATE` (`0x6d1b02`).
-    if merged.guild_rank_moved {
-        sc.ui.fire("PLAYER_GUILD_UPDATE", Vec::new());
-    }
-    // Another player's guild timestamp watch (`0x6e1c60`), after its guild id's (`0x6e1bb0`); ours runs in index order in [`own_player_watches`].
-    if let Some(stamp) = merged.guild_stamp {
-        guild_stamp_watch(sc, guid, stamp);
     }
     // The target's aura state (`0x716810`), and our pet's power, its predicted copy re-seeded
     // (`0x722c50` -> `0x53d1b0`).
     let target = sc.selection.as_deref().and_then(|s| s.guid);
     if sc.self_guid.0 != Some(guid) {
-        // Another player's visible entry watch (`0x6e1e10`): the trade-skill list's refresh in place (`0x6e1e9c`), the alert recompute (`0x6e1ea4`), the rest ours alone (`0x6e1eb6`).
-        for _ in 0..merged.other_visible_entries {
-            sc.ui.world(crate::ui_tradeskill::refresh_in_place);
-            sc.ui.world(crate::ui_char::update_inventory_alerts);
-        }
-        // Then, on the range's first moved word, the unit's inventory watch: `UNIT_INVENTORY_CHANGED`
-        // to every token naming the player (`0x4d567b` -> `0x60c260` -> `0x60bf10`), ungated until #1670.
-        if merged.other_visible_moved {
-            sc.ui.write(move |script| {
-                script.fire_unit_event(guid, "UNIT_INVENTORY_CHANGED", Vec::new())
-            });
-        }
         if merged.aura_state_moved && target == Some(guid) {
             aura_state_watch(sc);
         }
@@ -3337,7 +3355,7 @@ fn merge_fields(
                 if moved & 0x800 != 0 {
                     merged.watches.push(FieldWatch::Attack(e.new & 0x800 != 0));
                 }
-                // Then its tooltip update (`0x73c545`) and its unselectable break (`0x73c5b4`).
+                // Then its tooltip update (`0x73c545`) and its unselectable break (`0x73c5b4`); the `0x8000000` arm's unique `UNIT_AURA` between them (`0x73c567`) is #1676.
                 if moved & crate::ui_tooltip::UNIT_FLAG_SKINNABLE != 0 {
                     merged.watches.push(FieldWatch::Skinnable);
                 }
@@ -3382,15 +3400,6 @@ fn merge_fields(
             if own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2) {
                 merged.aura_vision |= ((e.old ^ e.new) >> 24) as u8;
             }
-            // Another player's visible slot words reach its unit's inventory watch (`0x614190`).
-            merged.other_visible_moved |= !own
-                && e.kind == benilla_protocol::messages::ObjectType::Player
-                && visible_item_field(e.index).is_some();
-            // Another player's visible entries run its entry watch's alert recompute (`0x6e1ea4`).
-            merged.other_visible_entries += u8::from(
-                !own && e.kind == benilla_protocol::messages::ObjectType::Player
-                    && visible_item_field(e.index).is_some_and(|(_, entry)| entry),
-            );
             merged.aura_state_moved |= e.unit_field(benilla_protocol::field::FIELD_UNIT_AURASTATE);
             // A power field moving re-seeds the predicted copy (`0x7234d0` -> `0x722c50`).
             merged.power_moved |=
@@ -3405,13 +3414,14 @@ fn merge_fields(
             if own && e.unit_field(FIELD_PLAYER_FLAGS) {
                 merged.pvp_flags = Some((e.old, e.new));
             }
-            if e.kind == benilla_protocol::messages::ObjectType::Player {
-                merged.guild_moved |=
-                    !own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDID);
-                merged.guild_rank_moved |=
-                    !own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDRANK);
-                if !own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP) {
-                    merged.guild_stamp = Some(e.new);
+            // Another player's guild id, rank and timestamp watches, type handlers on their fields.
+            if !own && e.kind == benilla_protocol::messages::ObjectType::Player {
+                if e.index == benilla_protocol::field::FIELD_PLAYER_GUILDID {
+                    merged.watches.push(FieldWatch::Guild);
+                } else if e.index == benilla_protocol::field::FIELD_PLAYER_GUILDRANK {
+                    merged.watches.push(FieldWatch::GuildRank);
+                } else if e.index == benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP {
+                    merged.watches.push(FieldWatch::GuildStamp(e.new));
                 }
             }
             if own
@@ -3453,6 +3463,22 @@ fn merge_fields(
                         && ((e.old ^ e.new) >> 16) & 0xff != 0))
             {
                 merged.watches.push(FieldWatch::NameUpdate(e.index));
+            }
+            let other_visible = (!own && e.kind == benilla_protocol::messages::ObjectType::Player)
+                .then(|| visible_item_field(e.index))
+                .flatten();
+            // Another player's visible entry watch, a type handler on each entry field.
+            if other_visible.is_some_and(|(_, entry)| entry) {
+                merged.watches.push(FieldWatch::VisibleEntry(e.index));
+            }
+            // Its inventory script watch on the slot range, once on the first moved field.
+            if other_visible.is_some()
+                && !merged
+                    .watches
+                    .iter()
+                    .any(|w| matches!(w, FieldWatch::Inventory(_)))
+            {
+                merged.watches.push(FieldWatch::Inventory(e.index));
             }
             // Then the unit's own script watch, linked after the type handlers; a ranged watch fires once.
             if let Some((start, event)) = player_watch_event(&e)
@@ -3564,16 +3590,6 @@ struct Merged {
     pvp_byte_set: bool,
     /// Our own shapeshift form byte, when it moved.
     form: Option<u8>,
-    /// Another player's `PLAYER_GUILDID` moved (`0x6e1bb0`).
-    guild_moved: bool,
-    /// Another player's `PLAYER_GUILDRANK` moved (`0x6d1ae0`).
-    guild_rank_moved: bool,
-    /// Another player's `PLAYER_GUILD_TIMESTAMP` moved to this stamp (`0x6e1c60`).
-    guild_stamp: Option<u32>,
-    /// How many visible entries of another player moved (`0x6e1e10`).
-    other_visible_entries: u8,
-    /// Another player's visible slot range moved (`0x614190`'s watch on `+0x21c`, `0x98` bytes).
-    other_visible_moved: bool,
     /// Our own unit watches' events, by field (`0x60c240`).
     signals: Vec<(u16, &'static str)>,
     /// The first field of each script watch that fired, so a ranged watch fires once.
