@@ -1,107 +1,95 @@
-//! `ShowHelm`/`ShowingHelm` and `ShowCloak`/`ShowingCloak`, over the `PLAYER_FLAGS` bits
+//! `ShowHelm`/`ShowingHelm` and `ShowCloak`/`ShowingCloak`, over our `PLAYER_FLAGS` bits
 //! `HIDE_HELM` (`0x400`) and `HIDE_CLOAK` (`0x800`), which the server keeps per character, so no
-//! CVar backs them. The wire verbs are bodiless flips (vmangos `HandleShowingHelmOpcode` is a bare
-//! `ToggleFlag`), so a set queues a flip only when it differs from a belief that moves at the call
-//! and is overwritten when the wire bit moves.
+//! CVar backs them. The getters read the bit on our player at the call (`0x51bfd0`, `0x51c040`);
+//! the setters send `CMSG_SHOWING_HELM`/`CMSG_SHOWING_CLOAK` with the state asked for inside the
+//! call, only while the bit says otherwise (`0x6e0e00`, `0x6dd0f0`, `0x6e0ef0`, `0x6dd1b0`).
 
-use mlua::{Lua, Value};
+use mlua::{Lua, MultiValue};
 
-use super::Model;
+use super::VerbSend;
 
-/// A queued flip: one `CMSG_TOGGLE_HELM` or `CMSG_TOGGLE_CLOAK` for the app to send.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WornDisplay {
-    /// The head slot, `PLAYER_FLAGS_HIDE_HELM`.
-    Helm,
-    /// The back slot, `PLAYER_FLAGS_HIDE_CLOAK`.
-    Cloak,
-}
+/// `PLAYER_FLAGS_HIDE_HELM`.
+const HIDE_HELM: u32 = 0x400;
+/// `PLAYER_FLAGS_HIDE_CLOAK`.
+const HIDE_CLOAK: u32 = 0x800;
 
 impl super::UiScript {
-    /// Drain the queued flips, one packet each; two flips of one slot in a frame are two sends.
-    pub fn take_worn_display_toggles(&mut self) -> Vec<WornDisplay> {
-        drain_field!(self, worn_display_toggles)
+    /// A test's `PLAYER_FLAGS` for our player, read where no view is lent.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn set_fixture_player_flags(&mut self, flags: u32) {
+        self.model_mut().fixture_player_flags = flags;
     }
 
-    /// Push the wire truth, only on a `PLAYER_FLAGS` edge: pushed per frame, it would undo an
-    /// optimistic flip before the server answers, and a second click would flip the wrong way.
-    pub fn set_worn_display(&mut self, helm_shown: bool, cloak_shown: bool) {
-        let mut model = self.model_mut();
-        model.helm_shown = helm_shown;
-        model.cloak_shown = cloak_shown;
-    }
-
-    /// What the VM currently believes, `(helm_shown, cloak_shown)`.
-    pub fn worn_display(&self) -> (bool, bool) {
-        let model = self.model_ref();
-        (model.helm_shown, model.cloak_shown)
+    /// A test's helm and cloak sends, made where no view has a wire, taken.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_worn_display_sends(&mut self) -> Vec<VerbSend> {
+        std::mem::take(&mut self.model_mut().worn_display_sends)
     }
 }
 
-/// Numeric, not Lua-truthy: the stock panel passes the string `"0"` for off
-/// (`UIOptionsFrame_Save`), which Lua 5.0 holds truthy. Nil, false, 0 and `"0"` hide.
-fn shown_arg(v: &Value) -> bool {
-    match v {
-        Value::Nil => false,
-        Value::Boolean(b) => *b,
-        Value::Integer(i) => *i != 0,
-        Value::Number(n) => *n != 0.0,
-        // A non-numeric string is never handed to this API; it shows rather than hiding gear.
-        Value::String(s) => s
-            .to_str()
-            .ok()
-            .and_then(|t| t.trim().parse::<f64>().ok())
-            .is_none_or(|n| n != 0.0),
-        _ => true,
+/// Our player's `PLAYER_FLAGS` at the call, the active player looked up with the player mask
+/// (`0x4d3790`, `0x4d4db0`); `None` without our player object.
+fn our_flags(lua: &Lua) -> Option<u32> {
+    match super::read_live(|l| l.active_player().and_then(|g| l.player_flags(g))) {
+        Some(flags) => flags,
+        #[cfg(any(test, feature = "fixtures"))]
+        None => Some(
+            lua.app_data_ref::<super::ModelCell>()
+                .expect("model app_data")
+                .fixture_player_flags,
+        ),
+        #[cfg(not(any(test, feature = "fixtures")))]
+        None => {
+            let _ = lua;
+            None
+        }
     }
 }
 
-/// Ask for a state, and queue the flip only if we are not already in it.
-fn want(model: &mut Model, which: WornDisplay, show: bool) {
-    let held = match which {
-        WornDisplay::Helm => &mut model.helm_shown,
-        WornDisplay::Cloak => &mut model.cloak_shown,
-    };
-    if *held == show {
-        return;
+/// Send `send` inside the call, or keep it for a test where no view has a wire.
+fn send(lua: &Lua, send: VerbSend) {
+    if !super::write_live(|l| l.verb_send(send)).unwrap_or(false) {
+        #[cfg(any(test, feature = "fixtures"))]
+        super::model_mut_of(lua).worn_display_sends.push(send);
     }
-    *held = show; // optimistic: the wire edge overwrites it when the server answers
-    model.worn_display_toggles.push(which);
+    let _ = lua;
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
-    for (name, which) in [
-        ("ShowHelm", WornDisplay::Helm),
-        ("ShowCloak", WornDisplay::Cloak),
+    // The argument through the string-to-bool read with a default of true (`0x51c0dd`), so a
+    // missing one shows and the Options panel's `"0"` hides; the bit gates the send (`0x6e0e5c`).
+    let helm: fn(bool) -> VerbSend = VerbSend::ShowingHelm;
+    let cloak: fn(bool) -> VerbSend = VerbSend::ShowingCloak;
+    for (name, bit, wire) in [
+        ("ShowHelm", HIDE_HELM, helm),
+        ("ShowCloak", HIDE_CLOAK, cloak),
     ] {
         g.set(
             name,
-            lua.create_function(move |lua, v: Value| {
-                let mut model = crate::script::model_mut_of(lua);
-                want(&mut model, which, shown_arg(&v));
+            lua.create_function(move |lua, args: MultiValue| {
+                let Some(flags) = our_flags(lua) else {
+                    return Ok(());
+                };
+                let show = super::binding_abi::bool_or_default(args.front(), true);
+                // Our model re-dressed at the call, before and whatever the send (`0x6e0e49`,
+                // `0x6dd10e`, `0x6e0f3d`, `0x6dd1d1`).
+                super::write_live(|l| l.dress_worn(bit == HIDE_CLOAK, show));
+                if show == (flags & bit != 0) {
+                    send(lua, wire(show));
+                }
                 Ok(())
             })?,
         )?;
     }
 
     // `1` or nil, which the Options row feeds straight into `SetChecked`.
-    for (name, which) in [
-        ("ShowingHelm", WornDisplay::Helm),
-        ("ShowingCloak", WornDisplay::Cloak),
-    ] {
+    for (name, bit) in [("ShowingHelm", HIDE_HELM), ("ShowingCloak", HIDE_CLOAK)] {
         g.set(
             name,
             lua.create_function(move |lua, ()| {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data");
-                let shown = match which {
-                    WornDisplay::Helm => model.helm_shown,
-                    WornDisplay::Cloak => model.cloak_shown,
-                };
-                Ok(shown.then_some(1u32))
+                Ok(our_flags(lua).is_some_and(|f| f & bit == 0).then_some(1u32))
             })?,
         )?;
     }
@@ -110,73 +98,41 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::WornDisplay;
-    use crate::script::UiScript;
+    use crate::script::{UiScript, VerbSend};
 
+    /// The setter reads its argument as the string-to-bool read does, the string `"0"` hiding and a
+    /// missing one showing (`0x51c0dd`), and sends the state asked for only while the bit says
+    /// otherwise (`0x6e0e5c`); the getter reads the bit, which only the server moves.
     #[test]
-    fn the_setter_reads_its_argument_numerically_so_the_string_zero_hides() {
+    fn the_setter_sends_the_state_asked_for_only_while_the_bit_differs() {
         let mut s = UiScript::new().unwrap();
         assert!(
             s.eval::<bool>("return ShowingHelm() == 1").unwrap(),
-            "shown by default"
+            "shown with the bit clear"
         );
+        s.run(r#"ShowHelm("1") ShowHelm() ShowCloak(1)"#).unwrap();
+        assert!(s.take_worn_display_sends().is_empty(), "already shown");
 
-        s.run(r#"ShowHelm("0")"#).unwrap();
-        assert!(s.eval::<bool>("return ShowingHelm() == nil").unwrap());
-        assert_eq!(s.take_worn_display_toggles(), vec![WornDisplay::Helm]);
-
-        s.run(r#"ShowHelm("1")"#).unwrap();
-        assert!(s.eval::<bool>("return ShowingHelm() == 1").unwrap());
-        assert_eq!(s.take_worn_display_toggles(), vec![WornDisplay::Helm]);
-
-        // The other spellings the API is handed elsewhere in 1.12: a bare number and nil.
-        s.run("ShowCloak(0)").unwrap();
-        assert!(s.eval::<bool>("return ShowingCloak() == nil").unwrap());
-        s.run("ShowCloak(1)").unwrap();
-        assert!(s.eval::<bool>("return ShowingCloak() == 1").unwrap());
-        s.run("ShowCloak(nil)").unwrap();
-        assert!(s.eval::<bool>("return ShowingCloak() == nil").unwrap());
+        s.run(r#"ShowHelm("0") ShowCloak(nil)"#).unwrap();
         assert_eq!(
-            s.take_worn_display_toggles(),
-            vec![WornDisplay::Cloak, WornDisplay::Cloak, WornDisplay::Cloak]
+            s.take_worn_display_sends(),
+            [VerbSend::ShowingHelm(false), VerbSend::ShowingCloak(false)]
         );
-    }
-
-    /// The Options window's Defaults button writes every row, so a flip on no difference would
-    /// invert a preference already at its default.
-    #[test]
-    fn asking_for_the_state_we_are_already_in_sends_nothing() {
-        let mut s = UiScript::new().unwrap();
-        s.run("ShowHelm(1) ShowCloak(1)").unwrap();
         assert!(
-            s.take_worn_display_toggles().is_empty(),
-            "both already shown — no packet"
+            s.eval::<bool>("return ShowingHelm() == 1").unwrap(),
+            "the getter waits for the server's bit"
         );
 
-        s.run("ShowHelm(0)").unwrap();
-        assert_eq!(s.take_worn_display_toggles(), vec![WornDisplay::Helm]);
-        s.run("ShowHelm(0)").unwrap();
-        assert!(
-            s.take_worn_display_toggles().is_empty(),
-            "the belief moved at the first call, so the second is a no-op"
-        );
-    }
-
-    #[test]
-    fn the_wire_push_overrides_the_optimistic_belief() {
-        let mut s = UiScript::new().unwrap();
-        s.run("ShowHelm(0)").unwrap();
-        let _ = s.take_worn_display_toggles();
-        assert_eq!(s.worn_display(), (false, true));
-
-        // The server answers otherwise; the descriptor wins and the next ask is computed from it.
-        s.set_worn_display(true, false);
-        assert_eq!(s.worn_display(), (true, false));
-        s.run("ShowHelm(0)").unwrap();
+        s.set_fixture_player_flags(0x400 | 0x800);
+        assert!(s
+            .eval::<bool>("return ShowingHelm() == nil and ShowingCloak() == nil")
+            .unwrap());
+        s.run(r#"ShowHelm(0) ShowCloak("0")"#).unwrap();
+        assert!(s.take_worn_display_sends().is_empty(), "already hidden");
+        s.run("ShowHelm(1) ShowCloak()").unwrap();
         assert_eq!(
-            s.take_worn_display_toggles(),
-            vec![WornDisplay::Helm],
-            "re-asked against the server's value, not the stale belief"
+            s.take_worn_display_sends(),
+            [VerbSend::ShowingHelm(true), VerbSend::ShowingCloak(true)]
         );
     }
 }

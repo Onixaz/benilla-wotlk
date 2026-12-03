@@ -1,5 +1,5 @@
-//! The empty-bodied toggles that ask the server to flip a bit of our own `PLAYER_FLAGS`. There is
-//! no ack, only the next descriptor update, so to reach a given state send only when it differs.
+//! The sends that ask the server to change a bit of our own `PLAYER_FLAGS`. There is no ack, only
+//! the next descriptor update, so to reach a given state send only when it differs.
 
 use anyhow::Result;
 
@@ -20,14 +20,15 @@ impl WorldWriter {
         self.send(opcode::CMSG_TOGGLE_PVP, &[state])
     }
 
-    /// `CMSG_TOGGLE_HELM`: answered by the `PLAYER_FLAGS` `HIDE_HELM` bit, which every client in
-    /// range dresses our body from.
-    pub fn toggle_helm(&mut self) -> Result<()> {
-        self.send(opcode::CMSG_TOGGLE_HELM, &[])
+    /// `CMSG_SHOWING_HELM` with the state asked for, 1 to show and 0 to hide (`0x6e0e9f`,
+    /// `0x6dd169`): answered by the `PLAYER_FLAGS` `HIDE_HELM` bit, which every client in range
+    /// dresses our body from.
+    pub fn showing_helm(&mut self, show: bool) -> Result<()> {
+        self.send(opcode::CMSG_SHOWING_HELM, &[u8::from(show)])
     }
 
-    /// `CMSG_TOGGLE_CLOAK`: the cloak half of [`Self::toggle_helm`].
-    pub fn toggle_cloak(&mut self) -> Result<()> {
-        self.send(opcode::CMSG_TOGGLE_CLOAK, &[])
+    /// `CMSG_SHOWING_CLOAK`: the cloak half of [`Self::showing_helm`].
+    pub fn showing_cloak(&mut self, show: bool) -> Result<()> {
+        self.send(opcode::CMSG_SHOWING_CLOAK, &[u8::from(show)])
     }
 }

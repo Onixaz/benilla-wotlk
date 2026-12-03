@@ -11,6 +11,21 @@ use std::cell::Cell;
 /// The VM's own strings by key, which a read building display text formats through.
 pub type GlobalStrings<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// A player verb's packet, sent inside the verb's call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerbSend {
+    /// `TogglePVP` (`0x516840`): the empty `CMSG_TOGGLE_PVP`.
+    TogglePvp,
+    /// `SetPVP` (`0x5168b0`): `CMSG_TOGGLE_PVP` with its byte.
+    SetPvp(u8),
+    /// `ShowHelm` (`0x6e0e00`, `0x6dd0f0`): `CMSG_SHOWING_HELM` with 1 to show, 0 to hide.
+    ShowingHelm(bool),
+    /// `ShowCloak` (`0x6e0ef0`, `0x6dd1b0`): `CMSG_SHOWING_CLOAK`, as the helm's.
+    ShowingCloak(bool),
+    /// `SetActionBarToggles` (`0x5a8290`): `CMSG_SET_ACTIONBAR_TOGGLES` with its four bits.
+    ActionBarToggles(u8),
+}
+
 /// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.
 pub trait LiveState {
     /// A held unit's flags word (`UNIT_FIELD_FLAGS`); `None` for a guid that is no held unit.
@@ -28,6 +43,39 @@ pub trait LiveState {
     /// A held player's `PLAYER_FLAGS`, whose ghost bit `0x10` `UnitIsGhost` tests after the type
     /// mask's player bit (`0x60f5f8`-`0x60f612`); `None` for a guid that is no held player.
     fn player_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+
+    /// The unit `guid` names as the `Unit*` getters read its object at the call (`0x60c1f0`), else
+    /// its group record: `Some(None)` for nobody, `None` where the view holds no units.
+    fn unit_state(&self, _guid: u64) -> Option<Option<super::UnitState>> {
+        None
+    }
+
+    /// A held unit's name as its object gives it at the call (`0x60a360`): `Some(None)` with no
+    /// such unit or no name yet, `None` where the view holds no units.
+    fn unit_name(&self, _guid: u64) -> Option<Option<String>> {
+        None
+    }
+
+    /// The guild `GetGuildInfo` reads of the held player `guid` (`0x5eaaf0`), asking the cache on a
+    /// miss (`0x5eab7a`): `Some(None)` for none or a query in flight, `None` where the view holds
+    /// no units.
+    fn unit_guild(&self, _guid: u64) -> Option<Option<super::UnitGuild>> {
+        None
+    }
+
+    /// The guild line the unit tooltip reads of the held player `guid` (`0x62141b`-`0x62145b`):
+    /// the cache's record, asked on a miss with tooltip `tooltip`'s rebuild linked as its callback
+    /// (`0x61ddd0`); `Some(None)` for none or a query in flight, `None` where the view holds no
+    /// units.
+    fn tooltip_unit_guild(&mut self, _guid: u64, _tooltip: u32) -> Option<Option<String>> {
+        None
+    }
+
+    /// The reach of the held unit `guid` at the call, which the range verbs measure (`0x51b240`, `0x612f10`):
+    /// `Some(None)` with no such unit or no player object, `None` where the view holds no units.
+    fn unit_reach(&self, _guid: u64) -> Option<Option<super::UnitReach>> {
         None
     }
 
@@ -225,6 +273,16 @@ pub trait LiveState {
 
     /// Send `CMSG_INSTANCE_LOCK_RESPONSE`, as `RespondInstanceLock` does inside its call (`0x613ed0`).
     fn instance_lock_response_send(&mut self, _accept: bool) {}
+
+    /// Send a player verb's packet inside its call, as 12340's verb sends it: `false` where the
+    /// view has no wire, and the verb queues it for a test.
+    fn verb_send(&mut self, _send: super::VerbSend) -> bool {
+        false
+    }
+
+    /// Re-dress our model's helm (or cloak) shown or hidden, as `ShowHelm` and `ShowCloak` do at
+    /// the call ahead of the server's answer (`0x6e0e49`, `0x6dd10e`).
+    fn dress_worn(&mut self, _cloak: bool, _show: bool) {}
 
     /// Send `CMSG_SET_TAXI_BENCHMARK_MODE`, as `SetTaxiBenchmarkMode` does inside its call
     /// (`0x517b50`).

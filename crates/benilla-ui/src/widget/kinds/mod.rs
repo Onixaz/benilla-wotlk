@@ -286,9 +286,12 @@ pub struct TooltipState {
     /// `FadeOut`'s countdown, the seconds left while armed (`+0x3cc`, `+0x3d0`); `SetOwner` and
     /// `Show` disarm it.
     pub fade: Option<f32>,
-    /// The guid of the unit this tooltip shows (`+0x368`/`+0x36c`), whose health watcher drives the
-    /// bar; a `set_unit` push of that unit, under any token, re-drives it.
+    /// The guid of the unit this tooltip shows (`+0x368`/`+0x36c`), whose `UNIT_FIELD_HEALTH`
+    /// watcher (`0x61bf10`, registered at `0x6212e5`) re-drives the bar.
     pub unit_guid: Option<u64>,
+    /// The corpse this tooltip shows (stored at `0x622458`), which its owner's name callback
+    /// (`0x61dd20`) builds again; cleared with the content.
+    pub corpse_guid: Option<u64>,
     /// The guid of the destructible building whose health this tooltip's bar shows, set by the
     /// GameObject plate (`0x626720`); its `GAMEOBJECT_BYTES_1` byte-3 watcher (`0x61bf80`)
     /// re-drives the bar.
@@ -1072,6 +1075,9 @@ pub struct StatusBarState {
     pub max: f32,
     /// `+0x29c & 2`: a range was set, so a repeat of it fires no `OnMinMaxChanged` (`0x96181f`).
     pub range_set: bool,
+    /// `+0x29c & 4`: a value was set, so an equal one is skipped (`0x9618d8`) and a new range
+    /// re-applies it (`0x96185e`).
+    pub value_set: bool,
     /// The current value (`SetValue`/XML `defaultValue`), clamped into `[min, max]`.
     pub value: f32,
     /// VERTICAL fills bottom-up; HORIZONTAL, the default, left to right.

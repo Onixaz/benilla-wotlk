@@ -1493,7 +1493,7 @@ fn close_merchant_fires_twice_inside_its_call() {
     assert!(pinned.is_empty(), "{pinned:?}");
 }
 
-/// The unit-event fan-out names `"npc"` by the interact target itself (`0x60bece`): a hit on the open vendor fires `UNIT_COMBAT` for `"npc"` from the damage log's handler, with the packet's school (`0x6d3840`), as the vendor's show stored it, and none once `CloseMerchant` clears the target; the aura walk holds the vendor's unit for `UnitAura("npc")`.
+/// The unit-event fan-out names `"npc"` by the interact target itself (`0x60bece`): a hit on the open vendor fires `UNIT_COMBAT` for `"npc"` from the damage log's handler, with the packet's school (`0x6d3840`), as the vendor's show stored it, and none once `CloseMerchant` clears the target.
 #[test]
 fn a_hit_on_the_open_vendor_fires_unit_combat_for_npc() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -1522,30 +1522,6 @@ fn a_hit_on_the_open_vendor_fires_unit_combat_for_npc() {
         pin(&rig.packets(vec![crit], 1), &["UNIT_COMBAT"], &[])
     };
     assert_eq!(hit(&mut rig), ["UNIT_COMBAT npc WOUND CRITICAL 7 4"]);
-    let focus = rig
-        .app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .focus_guid();
-    let walked = rig
-        .app
-        .world_mut()
-        .run_system_cached_with(
-            |bevy::prelude::In(focus): bevy::prelude::In<u64>,
-             units: crate::ui_unit::TokenView,
-             selection: bevy::prelude::Res<crate::target::Selection>,
-             interact: bevy::prelude::Res<crate::ui_session::InteractTarget>| {
-                units
-                    .walk(focus, selection.guid, interact.0.unwrap_or(0))
-                    .held
-            },
-            focus,
-        )
-        .unwrap();
-    assert!(
-        walked.contains(&NPC),
-        "the walk holds the interact target's unit"
-    );
     call(&mut rig, "CloseMerchant()");
     assert!(hit(&mut rig).is_empty(), "no interact target, no \"npc\"");
 }

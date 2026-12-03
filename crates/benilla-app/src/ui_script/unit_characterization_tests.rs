@@ -1,0 +1,1030 @@
+//! Characterization of the unit verbs read live (#1289): each `Unit*` getter resolves its token at
+//! the call and reads that guid's object then (`0x60c1f0`), the focus clears at its handler's step
+//! (`0x524350`, `0x73c5b4`), and the player verbs send inside their call, through whole frames with
+//! the stock UI.
+
+use benilla_protocol::field::{
+    FIELD_PLAYER_FLAGS, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH,
+    FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH, FIELD_UNIT_TARGET,
+};
+use benilla_protocol::messages::ObjectType;
+use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
+
+use super::characterization_tests::{pin, self_values, Rig, OBJECT_TYPE_PLAYER};
+use crate::net::ClientCommand;
+
+/// A held creature, our focus and target.
+const MOB: u64 = 0xF130_0000_0A00_0001;
+/// A held player the creature targets.
+const OTHER: u64 = 0x51;
+
+/// `UNIT_FLAG_NOT_SELECTABLE`.
+const NOT_SELECTABLE: u32 = 0x0200_0000;
+/// `UNIT_FLAG_IN_COMBAT`, a bit whose move fires `UNIT_FLAGS` for us from our flags watch.
+const IN_COMBAT: u32 = 0x0008_0000;
+
+/// A held unit's create in view of our body.
+fn create(
+    guid: u64,
+    kind: EntityKind,
+    object_type: ObjectType,
+    extra: &[(u16, u32)],
+) -> SessionEvent {
+    let mut pairs = vec![
+        (FIELD_UNIT_HEALTH, 500),
+        (FIELD_UNIT_MAXHEALTH, 500),
+        (FIELD_UNIT_LEVEL, 80),
+    ];
+    pairs.extend_from_slice(extra);
+    SessionEvent::ObjectCreate {
+        guid,
+        kind,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&pairs).into_created(object_type),
+    }
+}
+
+/// A held unit's values delta.
+fn values(guid: u64, pairs: &[(u16, u32)]) -> SessionEvent {
+    SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(pairs),
+    }
+}
+
+/// Logged in with `MOB` (targeting `OTHER`) held, selected and focused.
+fn focused() -> Option<Rig> {
+    focused_tapped().map(|(rig, _)| rig)
+}
+
+/// [`focused`] with every command the client sends.
+fn focused_tapped() -> Option<(Rig, crossbeam_channel::Receiver<ClientCommand>)> {
+    let (mut rig, rx) = Rig::login_around_tapped(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER],
+        vec![
+            create(OTHER, EntityKind::Player, ObjectType::Player, &[(2, 0x19)]),
+            create(
+                MOB,
+                EntityKind::Unit,
+                ObjectType::Unit,
+                &[
+                    (2, 0x9),
+                    (FIELD_UNIT_TARGET, OTHER as u32),
+                    (FIELD_UNIT_TARGET + 1, (OTHER >> 32) as u32),
+                ],
+            ),
+        ],
+    )?;
+    let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    *rig.app
+        .world_mut()
+        .resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(mob),
+        guid: Some(MOB),
+        ..Default::default()
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| s.set_focus_guid(MOB));
+    rig.run(2);
+    rig.take();
+    Some((rig, rx))
+}
+
+/// Run `lua` with the `World` lent and return `BREAK_LOG`, cleared.
+fn break_log(rig: &mut Rig, lua: &str) -> Vec<String> {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(lua).unwrap();
+        let log = s
+            .eval::<Option<Vec<String>>>("local l = BREAK_LOG BREAK_LOG = {} return l")
+            .unwrap();
+        log.unwrap_or_default()
+    })
+    .expect("a VM")
+}
+
+/// A frame logging `events` as `"<event> mo=<UnitGUID(\"mouseover\")>"`.
+const BREAK_LOGGER: &str = "BREAK_LOG = {} local f = CreateFrame('Frame') \
+    for _, e in ipairs({'STOP_AUTOREPEAT_SPELL', 'PLAYER_TARGET_CHANGED', 'PLAYER_FOCUS_CHANGED'}) do f:RegisterEvent(e) end \
+    f:SetScript('OnEvent', function(_, e) BREAK_LOG[#BREAK_LOG + 1] = e .. ' mo=' .. tostring(UnitGUID('mouseover')) end)";
+
+/// The break on our target runs the auto-repeat cancel with its send first (`0x524358`-`0x52436e`
+/// -> `0x807560`), then the target's clear (`0x52437a`): `STOP_AUTOREPEAT_SPELL` ahead of
+/// `PLAYER_TARGET_CHANGED`, `CMSG_CANCEL_AUTO_REPEAT_SPELL` ahead of `CMSG_SET_SELECTION` 0. A
+/// break of a unit that is not our target leaves the repeat running.
+#[test]
+fn a_break_of_our_target_cancels_the_auto_repeat_first() {
+    let Some((mut rig, rx)) = focused_tapped() else {
+        return;
+    };
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::spell::AutoRepeatActive>()
+        .0 = Some(75);
+    break_log(&mut rig, BREAK_LOGGER);
+    rx.try_iter().count();
+    let wire = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<String> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::CancelAutoRepeat => Some("cancel auto repeat".to_string()),
+                ClientCommand::SetSelection { guid } => Some(format!("selection {guid:#x}")),
+                _ => None,
+            })
+            .collect()
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::BreakTarget { guid: OTHER }],
+    );
+    assert_eq!(break_log(&mut rig, ""), Vec::<String>::new());
+    assert!(wire(&rx).is_empty());
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::spell::AutoRepeatActive>()
+            .0,
+        Some(75)
+    );
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::BreakTarget { guid: MOB }],
+    );
+    assert_eq!(
+        break_log(&mut rig, ""),
+        [
+            "STOP_AUTOREPEAT_SPELL mo=nil",
+            "PLAYER_TARGET_CHANGED mo=nil",
+            "PLAYER_FOCUS_CHANGED mo=nil"
+        ]
+    );
+    assert_eq!(wire(&rx), ["cancel auto repeat", "selection 0x0"]);
+}
+
+/// The break drops the mouseover track where it names the unit (`0x5243d8`-`0x5243f4` ->
+/// `0x4f5980`), after the target's clear and before the focus's: `PLAYER_TARGET_CHANGED` still
+/// reads the hovered unit, `PLAYER_FOCUS_CHANGED` reads none (`0x51f7eb`).
+#[test]
+fn a_break_drops_the_mouseover_between_the_target_and_the_focus() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(mob),
+        guid: Some(MOB),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::target::MouseoverGuid>()
+        .0 = Some(MOB);
+    break_log(&mut rig, BREAK_LOGGER);
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::BreakTarget { guid: MOB }],
+    );
+    assert_eq!(
+        break_log(&mut rig, ""),
+        [
+            format!("PLAYER_TARGET_CHANGED mo=0x{MOB:016X}"),
+            "PLAYER_FOCUS_CHANGED mo=nil".to_string()
+        ]
+    );
+    assert_eq!(
+        rig.app.world().resource::<crate::target::MouseoverGuid>().0,
+        None
+    );
+    assert_eq!(
+        rig.app.world().resource::<crate::target::Hovered>().guid,
+        None
+    );
+}
+
+/// Our own `UNIT_FLAGS` lines, the events a packet behind another reads the world at.
+fn ours(lines: Vec<String>) -> Vec<String> {
+    lines
+        .into_iter()
+        .filter(|l| !l.starts_with("UNIT_FLAGS ") || l.starts_with("UNIT_FLAGS player"))
+        .collect()
+}
+
+/// The getters read the object at the call (`0x60c1f0`): a creature's health written by one packet
+/// is what the next packet's event reads, in the same frame, for `"target"` and `"focus"`, and the
+/// chain `"targettarget"` resolves through the creature's target field as it stands then.
+#[test]
+fn the_unit_getters_read_the_object_at_each_event() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let events = &["UNIT_FLAGS"];
+    let verbs = &["tgthp", "focushp", "ttname"];
+    let seen = rig.packets(
+        vec![
+            values(MOB, &[(FIELD_UNIT_HEALTH, 250)]),
+            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
+            values(
+                MOB,
+                &[
+                    (FIELD_UNIT_HEALTH, 100),
+                    (FIELD_UNIT_TARGET, 0),
+                    (FIELD_UNIT_TARGET + 1, 0),
+                ],
+            ),
+            self_values(&[(FIELD_UNIT_FLAGS, 0)]),
+        ],
+        2,
+    );
+    let lines: Vec<String> = pin(&seen, events, verbs)
+        .into_iter()
+        .filter(|l| l.starts_with("UNIT_FLAGS player"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with("UNIT_FLAGS player | tgthp=250 focushp=250 ttname="),
+        "{lines:?}"
+    );
+    assert_ne!(
+        lines[0],
+        "UNIT_FLAGS player | tgthp=250 focushp=250 ttname=nil"
+    );
+    assert_eq!(
+        lines[1],
+        "UNIT_FLAGS player | tgthp=100 focushp=100 ttname=nil"
+    );
+}
+
+/// The focus and target pins' events and verbs.
+const BREAK_EVENTS: &[&str] = &[
+    "PLAYER_TARGET_CHANGED",
+    "PLAYER_FOCUS_CHANGED",
+    "UNIT_FLAGS",
+];
+const BREAK_VERBS: &[&str] = &["tgt", "focus"];
+
+/// `packets` behind `focused`'s login, pinned to the break's events, ours only.
+fn break_pins(packets: Vec<SessionEvent>) -> Option<Vec<String>> {
+    let mut rig = focused()?;
+    let seen = rig.packets(packets, 2);
+    Some(ours(pin(&seen, BREAK_EVENTS, BREAK_VERBS)))
+}
+
+/// The target break's events, target first (`0x52437a`) then focus (`0x524413`), as a packet
+/// behind the break reads them.
+fn broken() -> Vec<String> {
+    vec![
+        format!("PLAYER_TARGET_CHANGED | tgt=nil focus=0x{MOB:016X}"),
+        "PLAYER_FOCUS_CHANGED | tgt=nil focus=nil".to_string(),
+        "UNIT_FLAGS player | tgt=nil focus=nil".to_string(),
+    ]
+}
+
+/// The same break behind a packet that reads the world before it.
+fn broken_after() -> Vec<String> {
+    vec![
+        format!("UNIT_FLAGS player | tgt=0x{MOB:016X} focus=0x{MOB:016X}"),
+        format!("PLAYER_TARGET_CHANGED | tgt=nil focus=0x{MOB:016X}"),
+        "PLAYER_FOCUS_CHANGED | tgt=nil focus=nil".to_string(),
+    ]
+}
+
+/// `SMSG_BREAK_TARGET` breaks the target inside its handler (`0x526586` -> `0x524350`): the
+/// target's clear fires `PLAYER_TARGET_CHANGED` (`0x52437a`), then the focus's
+/// `PLAYER_FOCUS_CHANGED` (`0x524413` -> `0x51ff20`), so a packet behind it reads neither and one
+/// ahead reads both.
+#[test]
+fn a_break_target_clears_the_target_then_the_focus_at_its_step_in_both_orders() {
+    let flags = || self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]);
+    let Some(lines) = break_pins(vec![SessionEvent::BreakTarget { guid: MOB }, flags()]) else {
+        return;
+    };
+    assert_eq!(lines, broken());
+    let lines = break_pins(vec![flags(), SessionEvent::BreakTarget { guid: MOB }]).unwrap();
+    assert_eq!(lines, broken_after());
+}
+
+/// The unit teardown breaks a departed stranger inside its handler (`0x734fd0` -> `0x735164`),
+/// target then focus, in both orders.
+#[test]
+fn a_unit_teardown_breaks_the_target_then_the_focus_at_its_step_in_both_orders() {
+    let flags = || self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]);
+    let Some(lines) = break_pins(vec![SessionEvent::ObjectDestroyed(MOB), flags()]) else {
+        return;
+    };
+    assert_eq!(lines, broken());
+    let lines = break_pins(vec![flags(), SessionEvent::ObjectDestroyed(MOB)]).unwrap();
+    assert_eq!(lines, broken_after());
+}
+
+/// The focused unit turning unselectable breaks it from its flags watch (`0x73c330` ->
+/// `0x73c5b4`), inside the values update, in both orders.
+#[test]
+fn an_unselectable_unit_breaks_inside_the_values_update_in_both_orders() {
+    let flags = || self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]);
+    let gone = || values(MOB, &[(FIELD_UNIT_FLAGS, NOT_SELECTABLE)]);
+    let Some(lines) = break_pins(vec![gone(), flags()]) else {
+        return;
+    };
+    assert_eq!(lines, broken());
+    let lines = break_pins(vec![flags(), gone()]).unwrap();
+    assert_eq!(lines, broken_after());
+}
+
+/// The break forgets the last-target, last-enemy and last-friend memories that name the broken
+/// unit (`0x524384`-`0x5243d2`) and keeps one that names another.
+#[test]
+fn a_break_target_forgets_the_last_target_memories_naming_it() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    world.resource_mut::<crate::target::Selection>().last = Some(MOB);
+    world.resource_mut::<crate::target::LastEnemy>().0 = Some(MOB);
+    world.resource_mut::<crate::target::LastFriend>().0 = Some(OTHER);
+    rig.packets(vec![SessionEvent::BreakTarget { guid: MOB }], 1);
+    let world = rig.app.world();
+    assert_eq!(world.resource::<crate::target::Selection>().last, None);
+    assert_eq!(world.resource::<crate::target::LastEnemy>().0, None);
+    assert_eq!(world.resource::<crate::target::LastFriend>().0, Some(OTHER));
+}
+
+/// A party member's pet, held and focused.
+const PARTY_PET: u64 = 0xF140_0000_0000_0099;
+
+/// Logged in grouped with `OTHER`, whose summon is `PARTY_PET`, held and focused.
+fn pet_focused() -> Option<Rig> {
+    let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
+    let mut rig = Rig::login_around(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER],
+        vec![
+            create(
+                OTHER,
+                EntityKind::Player,
+                ObjectType::Player,
+                &[
+                    (2, 0x19),
+                    (summon, PARTY_PET as u32),
+                    (summon + 1, (PARTY_PET >> 32) as u32),
+                ],
+            ),
+            create(PARTY_PET, EntityKind::Unit, ObjectType::Unit, &[(2, 0x9)]),
+        ],
+    )?;
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_party::GroupState>()
+        .apply_list(
+            0,
+            0,
+            vec![benilla_protocol::messages::GroupMemberEntry {
+                name: "Other".into(),
+                guid: OTHER,
+                status: benilla_protocol::messages::member_status::ONLINE,
+                flags: 0,
+                roles: 0,
+            }],
+            super::characterization_tests::ME,
+            None,
+            Some(super::characterization_tests::ME),
+        );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.set_focus_guid(PARTY_PET));
+    rig.run(2);
+    rig.take();
+    Some(rig)
+}
+
+/// A party member's pet is kept by the teardown's group gate (`0x735127`) and cleared by the
+/// pet-change handler when the member's summon moves off it (`0x6d1970`: no object at `0x6d1a0e`,
+/// the focus at `0x6d1a57`); with the summon moved first, the pet is held at the watch and the
+/// teardown, no longer gated, breaks it (`0x735164`).
+#[test]
+fn a_departed_party_pet_clears_the_focus_at_the_step_that_finds_it_gone() {
+    let flags = |f: u32| self_values(&[(FIELD_UNIT_FLAGS, f)]);
+    let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
+    let moved = || values(OTHER, &[(summon, 0), (summon + 1, 0)]);
+    let events = &["PLAYER_FOCUS_CHANGED", "UNIT_FLAGS"];
+    let verbs = &["focus"];
+    let held = format!("UNIT_FLAGS player | focus=0x{PARTY_PET:016X}");
+    let Some(mut rig) = pet_focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            SessionEvent::ObjectDestroyed(PARTY_PET),
+            flags(IN_COMBAT),
+            moved(),
+            flags(0),
+        ],
+        2,
+    );
+    assert_eq!(
+        ours(pin(&seen, events, verbs)),
+        vec![
+            held.clone(),
+            "PLAYER_FOCUS_CHANGED | focus=nil".to_string(),
+            "UNIT_FLAGS player | focus=nil".to_string(),
+        ]
+    );
+    drop(rig);
+
+    let mut rig = pet_focused().unwrap();
+    let seen = rig.packets(
+        vec![
+            moved(),
+            flags(IN_COMBAT),
+            SessionEvent::ObjectDestroyed(PARTY_PET),
+            flags(0),
+        ],
+        2,
+    );
+    assert_eq!(
+        ours(pin(&seen, events, verbs)),
+        vec![
+            held,
+            "PLAYER_FOCUS_CHANGED | focus=nil".to_string(),
+            "UNIT_FLAGS player | focus=nil".to_string(),
+        ]
+    );
+}
+
+/// The pet-change handler clears the target and the focus alone (`0x6d1a30`, `0x6d1a57`): unlike
+/// the target break, it leaves the last-target and last-enemy memories naming the departed pet.
+#[test]
+fn a_departed_pet_keeps_the_last_target_memories() {
+    let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
+    let Some(mut rig) = pet_focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    world.resource_mut::<crate::target::Selection>().last = Some(PARTY_PET);
+    world.resource_mut::<crate::target::LastEnemy>().0 = Some(PARTY_PET);
+    rig.packets(
+        vec![
+            SessionEvent::ObjectDestroyed(PARTY_PET),
+            values(OTHER, &[(summon, 0), (summon + 1, 0)]),
+        ],
+        1,
+    );
+    let focus = super::live::with_live_world(rig.app.world_mut(), |s| s.focus_guid());
+    assert_eq!(focus, Some(0), "the focus cleared");
+    let world = rig.app.world();
+    assert_eq!(
+        world.resource::<crate::target::Selection>().last,
+        Some(PARTY_PET)
+    );
+    assert_eq!(
+        world.resource::<crate::target::LastEnemy>().0,
+        Some(PARTY_PET)
+    );
+}
+
+/// `TogglePVP`, `SetPVP`, `ShowHelm`, `ShowCloak` and `SetActionBarToggles` send inside their call
+/// (`0x516840`, `0x5168b0`, `0x6dd0f0`, `0x6dd1b0`, `0x5a8290`), before any frame runs; the helm
+/// and cloak send their state only while our `PLAYER_FLAGS` bit says otherwise (`0x6e0e5c`).
+#[test]
+fn the_player_verbs_send_inside_their_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    while rx.try_recv().is_ok() {}
+    let shape = |c: ClientCommand| match c {
+        ClientCommand::TogglePvp => Some("toggle pvp".to_string()),
+        ClientCommand::SetPvp { state } => Some(format!("set pvp {state}")),
+        ClientCommand::ShowingHelm { show } => Some(format!("helm {show}")),
+        ClientCommand::ShowingCloak { show } => Some(format!("cloak {show}")),
+        ClientCommand::SetActionBarToggles { toggles } => Some(format!("bars {toggles}")),
+        _ => None,
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "TogglePVP() SetPVP(1) ShowHelm(0) ShowCloak(1) ShowCloak('0') \
+             SetActionBarToggles(1, nil, 1)",
+        )
+        .unwrap()
+    })
+    .expect("a VM");
+    let sent: Vec<String> = rx.try_iter().filter_map(shape).collect();
+    assert_eq!(
+        sent,
+        [
+            "toggle pvp",
+            "set pvp 1",
+            "helm false",
+            "cloak false",
+            "bars 5"
+        ]
+    );
+    // Our model re-dressed at each call, whatever the send (`0x6e0e49`, `0x6dd10e`): the last
+    // asks win, against the bits clear.
+    let worn = *rig
+        .app
+        .world()
+        .resource::<crate::entities::LocalWornDisplay>();
+    assert_eq!(
+        (worn.guid, worn.helm, worn.cloak),
+        (
+            super::characterization_tests::ME,
+            Some((false, false)),
+            Some((false, false))
+        )
+    );
+    // Our helm hidden on the wire: the hide sends nothing, the show sends, and the getter keeps
+    // the server's bit.
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0x400)])], 2);
+    while rx.try_recv().is_ok() {}
+    let shown = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Option<i64>>("ShowHelm(0) ShowHelm(1) return ShowingHelm()")
+            .unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(shown, None);
+    let sent: Vec<String> = rx.try_iter().filter_map(shape).collect();
+    assert_eq!(sent, ["helm true"]);
+}
+
+/// The guild record's callback (`0x61ddd0`) builds the tooltip again on the guid it holds
+/// (`0x61de0d`), no token involved: a guilded player's tooltip set through `"target"` gets its
+/// guild line after the target is cleared, while the object is held, and hides once the object is
+/// gone (`0x621206`).
+#[test]
+fn the_guild_answer_rebuilds_the_held_guid_no_token_names() {
+    const GUILD: u32 = 9;
+    let guilded = || {
+        create(
+            OTHER,
+            EntityKind::Player,
+            ObjectType::Player,
+            &[
+                (2, 0x19),
+                (benilla_protocol::field::FIELD_PLAYER_GUILDID, GUILD),
+            ],
+        )
+    };
+    let answer = || {
+        SessionEvent::GuildQueryResponse(benilla_protocol::messages::GuildQueryResponse {
+            guild_id: GUILD,
+            name: "Legacy".into(),
+            ..Default::default()
+        })
+    };
+    let lines = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<String>(
+                r#"local t = { GameTooltip:IsShown() and "shown" or "hidden" }
+                   for i = 1, GameTooltip:NumLines() do
+                     t[#t + 1] = _G["GameTooltipTextLeft" .. i]:GetText() or "nil"
+                   end
+                   return table.concat(t, "/")"#,
+            )
+        })
+        .expect("a VM")
+        .expect("the chunk runs")
+    };
+    for gone in [false, true] {
+        let Some(mut rig) = Rig::login_around(Vec::new(), &[OBJECT_TYPE_PLAYER], vec![guilded()])
+        else {
+            return;
+        };
+        let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+        *rig.app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>() = crate::target::Selection {
+            target: Some(other),
+            guid: Some(OTHER),
+            ..Default::default()
+        };
+        rig.run(2);
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run(
+                r#"GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+                   GameTooltip:SetUnit("target")
+                   ClearTarget()"#,
+            )
+        })
+        .expect("a VM")
+        .expect("the chunk runs");
+        let before = lines(&mut rig);
+        assert!(
+            before.starts_with("shown/") && !before.contains("Legacy"),
+            "no record yet: {before}"
+        );
+        if gone {
+            rig.packets(vec![SessionEvent::ObjectDestroyed(OTHER)], 2);
+        }
+        rig.packets(vec![answer()], 2);
+        let after = lines(&mut rig);
+        if gone {
+            assert!(after.starts_with("hidden"), "no object, hidden: {after}");
+        } else {
+            assert_eq!(
+                after.split('/').nth(2),
+                Some("Legacy"),
+                "built again on the held guid with its guild: {after}"
+            );
+            assert!(after.starts_with("shown/"), "{after}");
+        }
+    }
+}
+
+/// A hovered creature no other token names keeps its plate's bar on its health: the plate's
+/// `UNIT_FIELD_HEALTH` watcher (registered at `0x6212e5`) runs inside the values update
+/// (`0x61bf10`), setting the bar and firing its `OnValueChanged` (FrameXML's
+/// `HealthBar_OnValueChanged`) at the handler's step, with no frame between; a `MAXHEALTH` move
+/// alone runs no watcher.
+#[test]
+fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
+    const WOLF: u64 = 0xF130_0000_0B00_0002;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            WOLF,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9)],
+        )],
+    );
+    rig.run(1);
+    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(wolf),
+        guid: Some(WOLF),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    let bar = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<(Option<String>, f64, f64, Vec<f64>)>(
+                r#"local _, mx = GameTooltipStatusBar:GetMinMaxValues()
+                   local log = BAR_LOG or {} BAR_LOG = {}
+                   return UnitGUID("mouseover"), GameTooltipStatusBar:GetValue(), mx, log"#,
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    assert_eq!(
+        bar(&mut rig),
+        (Some(format!("0x{WOLF:016X}")), 500.0, 500.0, Vec::new()),
+        "the plate holds the wolf"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "BAR_LOG = {} GameTooltipStatusBar:HookScript('OnValueChanged', \
+             function(_, v) BAR_LOG[#BAR_LOG + 1] = v end)",
+        )
+        .unwrap();
+    });
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(WOLF, &[(FIELD_UNIT_HEALTH, 200)])],
+    );
+    let (_, value, max, log) = bar(&mut rig);
+    assert_eq!(
+        (value, max, log),
+        (200.0, 500.0, vec![200.0]),
+        "at the step"
+    );
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(WOLF, &[(FIELD_UNIT_MAXHEALTH, 1000)])],
+    );
+    let (_, value, max, log) = bar(&mut rig);
+    assert_eq!((value, max, log), (200.0, 500.0, Vec::new()), "no watcher");
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(WOLF, &[(FIELD_UNIT_HEALTH, 300)])],
+    );
+    let (_, value, max, log) = bar(&mut rig);
+    assert_eq!(
+        (value, max, log),
+        (300.0, 1000.0, vec![300.0]),
+        "the watcher reads both"
+    );
+}
+
+/// The plate's health watcher sets the bar through its own setters (`0x61bf51` -> `0x961800`,
+/// `0x61bf6d` -> `0x961890`): a new range runs `OnMinMaxChanged` (`0x961859`), a value past the
+/// range clamps (`0x9618ae`-`0x9618d2`), and the watcher shows nothing (`0x61bf10`-`0x61bf77`), so a
+/// bar Lua hid stays hidden.
+#[test]
+fn the_plates_health_watcher_uses_the_bars_own_setters_and_shows_nothing() {
+    const WOLF: u64 = 0xF130_0000_0B00_0004;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            WOLF,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9)],
+        )],
+    );
+    rig.run(1);
+    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(wolf),
+        guid: Some(WOLF),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "BAR_LOG = {}              GameTooltipStatusBar:HookScript('OnValueChanged',                function(_, v) BAR_LOG[#BAR_LOG + 1] = 'value ' .. v end)              GameTooltipStatusBar:HookScript('OnMinMaxChanged',                function(_, lo, hi) BAR_LOG[#BAR_LOG + 1] = 'range ' .. lo .. '-' .. hi end)              GameTooltipStatusBar:Hide()",
+        )
+        .unwrap();
+    });
+    let read = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<(f64, bool, Vec<String>)>(
+                r#"local log = BAR_LOG BAR_LOG = {}
+                   return GameTooltipStatusBar:GetValue(), GameTooltipStatusBar:IsShown(), log"#,
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(
+            WOLF,
+            &[(FIELD_UNIT_MAXHEALTH, 800), (FIELD_UNIT_HEALTH, 300)],
+        )],
+    );
+    assert_eq!(
+        read(&mut rig),
+        (
+            300.0,
+            false,
+            vec!["range 0-800".to_string(), "value 300".to_string()]
+        ),
+        "the range first, then the value; the hidden bar stays hidden"
+    );
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(WOLF, &[(FIELD_UNIT_HEALTH, 900)])],
+    );
+    assert_eq!(
+        read(&mut rig),
+        (800.0, false, vec!["value 800".to_string()]),
+        "clamped to the range, which did not move"
+    );
+}
+
+/// The values walk runs its field handlers up the field index (`0x4d5620`-`0x4d56d7`): on our
+/// hovered pet, the plate's `UNIT_FIELD_HEALTH` watcher (index `0x18`, `0x6212e5`) runs its bar's
+/// `OnValueChanged` (`0x96192c`) before the flags callback (index `0x3b`) fires
+/// `PET_ATTACK_START` (`0x73c503` -> `0x5d30a0`), in one values block.
+#[test]
+fn a_hovered_pets_health_watch_runs_before_its_flags_callback() {
+    use super::characterization_tests::ME;
+    use benilla_protocol::field::{FIELD_UNIT_SUMMON, FIELD_UNIT_SUMMONEDBY};
+    const PET: u64 = 0xF140_0000_0D00_0005;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![
+            create(
+                PET,
+                EntityKind::Unit,
+                ObjectType::Unit,
+                &[
+                    (2, 0x9),
+                    (FIELD_UNIT_SUMMONEDBY, ME as u32),
+                    (FIELD_UNIT_SUMMONEDBY + 1, (ME >> 32) as u32),
+                ],
+            ),
+            self_values(&[
+                (FIELD_UNIT_SUMMON, PET as u32),
+                (FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+            ]),
+        ],
+    );
+    rig.run(1);
+    let pet = rig.app.world().resource::<crate::net::GuidIndex>().0[&PET];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(pet),
+        guid: Some(PET),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    let log = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "ORDER = {}              GameTooltipStatusBar:HookScript('OnValueChanged',                function(_, v) ORDER[#ORDER + 1] = 'bar ' .. v end)              local f = CreateFrame('Frame') f:RegisterEvent('PET_ATTACK_START')              f:SetScript('OnEvent', function(_, e) ORDER[#ORDER + 1] = e end)",
+        )
+        .unwrap();
+        s.eval::<Option<String>>("return UnitGUID('mouseover')")
+            .unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(
+        log,
+        Some(format!("0x{PET:016X}")),
+        "the plate holds the pet"
+    );
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(
+            PET,
+            &[(FIELD_UNIT_FLAGS, 0x800), (FIELD_UNIT_HEALTH, 200)],
+        )],
+    );
+    let order = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("return ORDER").unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(order, ["bar 200", "PET_ATTACK_START"]);
+}
+
+/// A hovered destructible building's plate carries its health on the bar (`0x626d50`-`0x626d99`),
+/// and the plate's `GAMEOBJECT_BYTES_1` byte-3 watcher runs inside the values update (`0x61bf80`):
+/// the bar moves to `byte / 255` with its `OnValueChanged` at the handler's step; a move of the
+/// other bytes runs no watcher (`0x626d85`).
+#[test]
+fn a_hovered_buildings_health_moves_its_plate_bar_at_the_values_step() {
+    use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
+    const WALL: u64 = 0xF110_0000_0C00_0003;
+    const BUILDING: u32 = 33 << 8;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::ObjectCreate {
+            guid: WALL,
+            kind: EntityKind::GameObject,
+            display_id: None,
+            position: [-8949.0, -132.0, 83.5],
+            orientation: 0.0,
+            scale: 1.0,
+            speeds: None,
+            mover: None,
+            transport_progress: None,
+            transport: None,
+            spline: None,
+            vehicle: None,
+            attack_target: None,
+            spawned: true,
+            fields: ObjectFields::from_pairs(&[
+                (2, 0x21),
+                (FIELD_GAMEOBJECT_BYTES_1, BUILDING | 255 << 24),
+            ])
+            .into_created(ObjectType::GameObject),
+        }],
+    );
+    rig.run(1);
+    let wall = rig.app.world().resource::<crate::net::GuidIndex>().0[&WALL];
+    *rig.app
+        .world_mut()
+        .resource_mut::<crate::target::HoveredObject>() = crate::target::HoveredObject {
+        target: Some(wall),
+        guid: Some(WALL),
+        distance: 10.0,
+    };
+    rig.run(1);
+    let bar = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<(bool, f64, Vec<f64>)>(
+                r#"local log = BAR_LOG or {} BAR_LOG = {}
+                   return GameTooltipStatusBar:IsShown(), GameTooltipStatusBar:GetValue(), log"#,
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    assert_eq!(bar(&mut rig), (true, 1.0, Vec::new()), "the plate's bar");
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "BAR_LOG = {} GameTooltipStatusBar:HookScript('OnValueChanged', \
+             function(_, v) BAR_LOG[#BAR_LOG + 1] = v end)",
+        )
+        .unwrap();
+    });
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(
+            WALL,
+            &[(FIELD_GAMEOBJECT_BYTES_1, BUILDING | 51 << 24)],
+        )],
+    );
+    let (_, value, log) = bar(&mut rig);
+    assert!((value - 0.2).abs() < 1e-6, "at the step: {value}");
+    assert_eq!(log.len(), 1);
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(
+            WALL,
+            &[(FIELD_GAMEOBJECT_BYTES_1, BUILDING | 1 << 16 | 51 << 24)],
+        )],
+    );
+    assert_eq!(bar(&mut rig).2, Vec::<f64>::new(), "no watcher");
+}
+
+/// The unit plate sets its bar from the raw `MAXHEALTH` (`0x6212fa`) and sets 0 while
+/// `UNIT_DYNAMIC_FLAGS` has the dead bit `0x20` (`0x62132f`-`0x62133d`), which feign death also
+/// sets: a feigning unit's plate shows an empty bar over its full health.
+#[test]
+fn a_feigning_units_plate_shows_an_empty_bar() {
+    const FEIGN: u64 = 0xF130_0000_0B00_0006;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            FEIGN,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9), (FIELD_UNIT_DYNAMIC_FLAGS, 0x20)],
+        )],
+    );
+    rig.run(1);
+    let unit = rig.app.world().resource::<crate::net::GuidIndex>().0[&FEIGN];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(unit),
+        guid: Some(FEIGN),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    let read = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<(Option<String>, f64, f64, f64)>(
+            r#"local lo, hi = GameTooltipStatusBar:GetMinMaxValues()
+               return UnitGUID("mouseover"), GameTooltipStatusBar:GetValue(), lo, hi"#,
+        )
+        .unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(
+        read,
+        (Some(format!("0x{FEIGN:016X}")), 0.0, 0.0, 500.0),
+        "the dead bit empties the bar; the range is the raw max"
+    );
+}
+
+/// A field's type handlers are linked ahead of its object's own (`0x4d5661`, `0x4d567b`): when one
+/// values block drops a hovered player's health to 0, its health handler's death logs `UNIT_DIED`
+/// (`0x73f330`, logged at `0x72929d`) before the plate's watcher on the same field (`0x61bf10`) runs the
+/// bar's `OnValueChanged`.
+#[test]
+fn a_hovered_units_death_logs_before_its_plate_bar_moves() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    // A named victim: the log holds an entry whose name is not cached (`0x74f720`).
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(OTHER, "Other".into(), None);
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(other),
+        guid: Some(OTHER),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"ORDER = {}
+               GameTooltipStatusBar:HookScript('OnValueChanged',
+                 function(_, v) ORDER[#ORDER + 1] = 'bar ' .. v end)
+               local f = CreateFrame('Frame')
+               f:RegisterEvent('COMBAT_LOG_EVENT_UNFILTERED')
+               f:SetScript('OnEvent', function(_, _, _, sub)
+                 if sub == 'UNIT_DIED' then ORDER[#ORDER + 1] = sub end
+               end)"#,
+        )
+        .unwrap();
+    });
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(OTHER, &[(FIELD_UNIT_HEALTH, 0)])],
+    );
+    let order = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("return ORDER").unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(order, vec!["UNIT_DIED".to_string(), "bar 0".to_string()]);
+}

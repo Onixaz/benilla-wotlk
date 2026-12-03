@@ -407,6 +407,7 @@ pub(super) fn clear_content(model: &mut Model, h: FrameHandle) {
         // Clear drops the subject and unregisters its health watcher.
         t.unit_guid = None;
         t.health_object = None;
+        t.corpse_guid = None;
         t.item_id = 0;
         t.item_guid = 0;
         t.item_link = Default::default();

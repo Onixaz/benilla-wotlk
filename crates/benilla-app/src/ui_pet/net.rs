@@ -179,8 +179,7 @@ pub(crate) fn set_pet_tail(
             let family = u32::from(bar.spells.family);
             ui.world(move |world| crate::ui_talent::update_pet_tabs(world, family));
         }
-        // `UNIT_PET` with the token pushed ahead (`0x5d6aca`).
-        ui.world(super::unit::push_pet_token);
+        // `UNIT_PET` (`0x5d6aca`), whose `"pet"` resolves at the call (`0x60acc3`).
         ui.fire(
             "UNIT_PET",
             vec![benilla_ui::script::ScriptValue::Str("player".into())],
@@ -974,13 +973,7 @@ mod tests {
         // The pet's talent tabs follow its family between the combat tests and `UNIT_PET` (`0x5d6aa0`).
         assert_eq!(
             ui.names(),
-            [
-                "<world>",
-                "<world>",
-                "UNIT_PET",
-                "<world>",
-                "RAISED_AS_GHOUL"
-            ]
+            ["<world>", "UNIT_PET", "<world>", "RAISED_AS_GHOUL"]
         );
         let mut ui = crate::ui_script::live::UiEvents::default();
         let changed = pet_spells(PetSpells::default(), None, &mut bar, &mut list);
@@ -989,7 +982,6 @@ mod tests {
         assert_eq!(
             ui.names(),
             [
-                "<world>",
                 "<world>",
                 "<world>",
                 "UNIT_PET",
@@ -1001,7 +993,7 @@ mod tests {
         let mut ui = crate::ui_script::live::UiEvents::default();
         let changed = pet_spells(a_bar(0x2B), None, &mut bar, &mut list);
         set_pet_tail(changed, &mut bar, &mut possess, None, false, &mut ui);
-        assert_eq!(ui.names(), ["<world>", "<world>", "UNIT_PET", "<world>"]);
+        assert_eq!(ui.names(), ["<world>", "UNIT_PET", "<world>"]);
     }
 
     /// `0x806c30`: the refund, the pet's line (`0x806d60`), the pet's cast end (`0x80584a`), then the finish's release of the record after their listeners (`0x805854` -> `0x8055a2`).

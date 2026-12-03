@@ -932,8 +932,6 @@ const BOAR: u64 = 0xF130_0000_4600_0002;
 /// The world-hover driver over a bare VM holding `"player"` (us) and `"target"` (the wolf), each
 /// with its guid, as the unit feed pushes them; returns the app, the wolf and the boar.
 fn mouseover_app() -> (App, Entity, Entity) {
-    use benilla_protocol::ObjectFields;
-
     let mut app = App::new();
     let (tx, _rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx))
@@ -946,30 +944,43 @@ fn mouseover_app() -> (App, Entity, Entity) {
         .init_resource::<crate::go_templates::GameObjectTemplates>()
         .init_resource::<Items>()
         .init_resource::<PlayerActions>()
+        .init_resource::<MouseoverTrack>()
+        .init_resource::<CorpseNameAsks>()
+        .init_resource::<crate::target::MouseoverGuid>()
+        .init_resource::<crate::ui_script::live::UiEvents>()
         .add_systems(Update, drive_mouseover_tooltip);
-    app.world_mut()
-        .spawn((SelfPlayer, ObjectStore(ObjectFields::default())));
-    let mut unit = || {
-        app.world_mut()
-            .spawn(ObjectStore(ObjectFields::default()))
-            .id()
-    };
-    let (wolf, boar) = (unit(), unit());
-
-    let mut script = UiScript::new().unwrap();
-    for (token, guid) in [("player", ME), ("target", WOLF)] {
-        script.set_unit(
-            token,
-            Some(UnitState {
-                exists: true,
-                has_object: true,
-                guid,
-                ..Default::default()
-            }),
-        );
-    }
-    app.insert_non_send_resource(script);
+    // Us (a player, type mask `0x19`) targeting the wolf; the wolf and the boar are units (`0x9`).
+    let me = spawn_unit(&mut app, ME, 0x19);
+    app.world_mut().entity_mut(me).insert(SelfPlayer);
+    let (wolf, boar) = (
+        spawn_unit(&mut app, WOLF, 0x9),
+        spawn_unit(&mut app, BOAR, 0x9),
+    );
+    app.insert_resource(crate::net::SelfGuid(Some(ME)))
+        .insert_resource(crate::target::Selection {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            ..Default::default()
+        });
+    app.insert_non_send_resource(UiScript::new().unwrap());
     (app, wolf, boar)
+}
+
+/// A held object of type mask `kind` under `guid`, in the object manager's index.
+fn spawn_unit(app: &mut App, guid: u64, kind: u32) -> Entity {
+    use benilla_protocol::ObjectFields;
+    let entity = app
+        .world_mut()
+        .spawn((
+            crate::net::Guid(guid),
+            ObjectStore(ObjectFields::from_pairs(&[(2, kind)])),
+        ))
+        .id();
+    app.world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(guid, entity);
+    entity
 }
 
 /// Set this frame's pick and run the driver.
@@ -989,16 +1000,17 @@ fn hover_unit(app: &mut App, entity: Entity, guid: u64) {
     hover(app, pick, HoveredObject::default());
 }
 
+/// `lua` with the `World` lent, as every call into Lua runs: the tokens resolve at the call.
 fn eval(app: &mut App, lua: &str) -> Option<i64> {
-    app.world_mut()
-        .non_send_resource_mut::<UiScript>()
-        .eval::<Option<i64>>(lua)
-        .unwrap()
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.eval::<Option<i64>>(lua).unwrap()
+    })
+    .expect("a VM")
 }
 
-/// The hover pushes `"mouseover"` with the hovered guid, the pair the mouseover publisher writes:
-/// `UnitIsUnit` resolves both tokens through the unit-token resolver and compares guids, so
-/// hovering the target answers 1 and hovering anyone else nil.
+/// `"mouseover"` names the hovered guid, the pair the mouseover publisher writes (`0x60aefa`):
+/// `UnitIsUnit` resolves both tokens at the call and compares guids, so hovering the target
+/// answers 1 and hovering anyone else nil.
 #[test]
 fn the_mouseover_token_carries_the_hovered_guid() {
     let (mut app, wolf, boar) = mouseover_app();
@@ -1050,18 +1062,22 @@ fn the_mouseover_token_names_the_hovered_units_creature_type() {
         },
     );
     app.insert_resource(spells);
-    let druid = app
-        .world_mut()
-        .spawn(ObjectStore(ObjectFields::from_pairs(&[
+    let druid = spawn_unit(&mut app, DRUID, 0x19);
+    app.world_mut()
+        .entity_mut(druid)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[
             (BYTES_0, NIGHT_ELF),
             (BYTES_2, CAT_FORM << 24),
-        ])))
-        .id();
+        ]));
     let creature_type = |app: &mut App| {
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .eval::<Option<String>>(r#"return UnitCreatureType("mouseover")"#)
-            .unwrap()
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<Option<String>>(r#"return UnitCreatureType("mouseover")"#)
+                .unwrap()
+        })
+        .expect("a VM")
     };
 
     hover_unit(&mut app, druid, DRUID);
@@ -1132,11 +1148,11 @@ fn the_mouseover_token_clears_when_no_unit_is_hovered() {
     }
 }
 
-/// The hover's tooltip builder runs Lua (`OnTooltipSetDefaultAnchor`, the unit render), so the
-/// driver, which holds the VM in turn, queues it: it runs at the raise step after the feed with the
-/// `World` lent, not inside the system (a debug build fails a chunk run there).
+/// The hover's tooltip builder runs Lua (`OnTooltipSetDefaultAnchor`, the unit render) inside the
+/// object track's pass (`0x51f8bb`), with the `World` lent: the driver is exclusive and holds no
+/// borrow across it.
 #[test]
-fn the_hover_builds_the_unit_plate_at_the_raise_step() {
+fn the_hover_builds_the_unit_plate_in_its_pass() {
     let (mut app, wolf, _) = mouseover_app();
     app.init_resource::<crate::ui_script::live::UiEvents>();
     app.world_mut()
@@ -1148,13 +1164,330 @@ fn the_hover_builds_the_unit_plate_at_the_raise_step() {
         )
         .unwrap();
     hover_unit(&mut app, wolf, WOLF);
+    assert_eq!(eval(&mut app, "return Anchored"), Some(1));
+    hover_unit(&mut app, wolf, WOLF);
     assert_eq!(
         eval(&mut app, "return Anchored"),
-        Some(0),
-        "nothing ran in the feed"
+        Some(1),
+        "an unchanged hover makes no call"
+    );
+}
+
+/// The stock world tooltip's hooks counted: `Anchored` per plate set, `Built` per unit build,
+/// `Moused` per `UPDATE_MOUSEOVER_UNIT`.
+fn count_plates(app: &mut App) {
+    app.world_mut()
+        .non_send_resource_mut::<UiScript>()
+        .run(
+            r#"Anchored, Built, Moused = 0, 0, 0
+               UIParent = CreateFrame("Frame", "UIParent") UIParent:SetAllPoints()
+               local t = CreateFrame("GameTooltip", "GameTooltip")
+               t:Hide()
+               t:SetScript("OnTooltipSetDefaultAnchor", function()
+                   Anchored = Anchored + 1
+                   GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+               end)
+               t:SetScript("OnTooltipSetUnit", function() Built = Built + 1 end)
+               local f = CreateFrame("Frame")
+               f:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+               f:SetScript("OnEvent", function() Moused = Moused + 1 end)"#,
+        )
+        .unwrap();
+}
+
+fn plates(app: &mut App) -> (Option<i64>, Option<i64>, Option<i64>) {
+    (
+        eval(app, "return Anchored"),
+        eval(app, "return Built"),
+        eval(app, "return Moused"),
+    )
+}
+
+/// A held player named in the cache, so its plate has lines and shows.
+const PAL: u64 = 0x55;
+
+/// `"mouseover"` names what the track published (`0x51f82d`), not the raw pick: between a new
+/// pick and the track's step, a packet's event still reads the old unit; the track publishes the
+/// new one with its plate and `UPDATE_MOUSEOVER_UNIT` (`0x51f8bb`, `0x51f8c6`) in one step.
+#[test]
+fn the_mouseover_token_follows_the_track_not_the_pick() {
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    let guid = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<Option<String>>(r#"return UnitGUID("mouseover")"#)
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    let pal_guid = Some(format!("0x{PAL:016X}"));
+    assert_eq!(guid(&mut app), pal_guid);
+    let other = spawn_unit(&mut app, 0x57, 0x19);
+    *app.world_mut().resource_mut::<Hovered>() = Hovered {
+        target: Some(other),
+        guid: Some(0x57),
+        distance: 10.0,
+        ..Default::default()
+    };
+    assert_eq!(guid(&mut app), pal_guid, "the pick alone publishes nothing");
+    app.update();
+    assert_eq!(guid(&mut app), Some(format!("0x{:016X}", 0x57)));
+}
+
+/// [`mouseover_app`] with `PAL` held and named; returns the app and `PAL`'s entity.
+fn named_hover_app() -> (App, Entity) {
+    let (mut app, _, _) = mouseover_app();
+    let pal = spawn_unit(&mut app, PAL, 0x19);
+    app.world_mut()
+        .resource_mut::<NameCache>()
+        .insert_player(PAL, "Pal".to_string(), None);
+    count_plates(&mut app);
+    (app, pal)
+}
+
+/// The track returns early on an unchanged guid (`0x4f599d`-`0x4f59ad`): a hovered unit whose
+/// level and flags move under the cursor gets no second plate and no second
+/// `UPDATE_MOUSEOVER_UNIT`; its own name callback rebuilds the plate on its guid (`0x728cd7` ->
+/// `0x512b2a`), with no anchor and no event.
+#[test]
+fn a_held_hover_is_rebuilt_by_its_callbacks_not_the_track() {
+    use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_LEVEL};
+    use benilla_protocol::ObjectFields;
+
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
+    app.world_mut()
+        .entity_mut(pal)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[
+            (FIELD_UNIT_LEVEL, 12),
+            (FIELD_UNIT_FLAGS, 0x0008_0000),
+        ]));
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(
+        plates(&mut app),
+        (Some(1), Some(1), Some(1)),
+        "no track call"
+    );
+    unit_name_landed(app.world_mut(), PAL);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(
+        plates(&mut app),
+        (Some(1), Some(2), Some(1)),
+        "the callback"
+    );
+    // Another unit's callback leaves the plate alone (`0x512acc`).
+    unit_name_landed(app.world_mut(), WOLF);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(1), Some(2), Some(1)));
+}
+
+/// The creature record's callback rebuilds the plate of a held unit of its entry (`0x72ce26`,
+/// `0x72ce5c`), and the flags watch's skinnable leg rebuilds the plate on its guid (`0x73c55f`).
+#[test]
+fn the_creature_and_skinnable_callbacks_rebuild_the_held_plate() {
+    use benilla_protocol::ObjectFields;
+
+    let (mut app, pal) = named_hover_app();
+    app.world_mut()
+        .entity_mut(pal)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[(3, 7)]));
+    hover_unit(&mut app, pal, PAL);
+    creature_landed(app.world_mut(), 8);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)), "other entry");
+    creature_landed(app.world_mut(), 7);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(1), Some(2), Some(1)));
+    skinnable_watch(
+        &mut app
+            .world_mut()
+            .resource_mut::<crate::ui_script::live::UiEvents>(),
+        PAL,
     );
     crate::ui_script::live::fire_handler_events(app.world_mut());
-    assert_eq!(eval(&mut app, "return Anchored"), Some(1));
+    assert_eq!(plates(&mut app), (Some(1), Some(3), Some(1)));
+}
+
+/// The target break's track drop (`0x5243d8`-`0x5243f4`) zeroes `"mouseover"` (`0x51f7eb`) and
+/// fades the plate (`0x51f807`); the next update's pick, now a change, sets the plate again with
+/// its `UPDATE_MOUSEOVER_UNIT`. A drop naming another guid does nothing.
+#[test]
+fn a_dropped_track_sets_the_plate_again_on_the_next_pick() {
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    assert!(app
+        .world()
+        .non_send_resource::<UiScript>()
+        .world_tooltip_up());
+    drop_track(app.world_mut(), BOAR);
+    assert_eq!(
+        eval(&mut app, r#"return UnitExists("mouseover")"#),
+        Some(1),
+        "another guid"
+    );
+    drop_track(app.world_mut(), PAL);
+    assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), None);
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(2), Some(2), Some(2)));
+}
+
+/// The break's track leg compares only the published guid (`0x5243d8`): with `PAL` published and
+/// the pick already on another unit, a break on `PAL` leaves that pick standing, so this update's
+/// track publishes it with its plate and `UPDATE_MOUSEOVER_UNIT`.
+#[test]
+fn a_dropped_track_leaves_a_newer_pick_standing() {
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    let other = spawn_unit(&mut app, 0x57, 0x19);
+    *app.world_mut().resource_mut::<Hovered>() = Hovered {
+        target: Some(other),
+        guid: Some(0x57),
+        distance: 10.0,
+        ..Default::default()
+    };
+    drop_track(app.world_mut(), PAL);
+    assert_eq!(app.world().resource::<Hovered>().guid, Some(0x57));
+    app.update();
+    assert_eq!(
+        plates(&mut app).2,
+        Some(2),
+        "the new pick's event this update"
+    );
+    assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), Some(1));
+    assert_eq!(
+        app.world().resource::<crate::target::MouseoverGuid>().0,
+        Some(0x57)
+    );
+}
+
+/// A GameObject whose template is in flight still gets its plate at the pick (`0x51f97b` ->
+/// `0x626720`), named "" (`0x70cdf0`) and cleared of `PAL`, so `PAL`'s name callback no longer
+/// rebuilds anything (`0x512acc`); back on `PAL` the plate is set and `UPDATE_MOUSEOVER_UNIT` fires
+/// again (`0x51f8bb`, `0x51f8c6`).
+#[test]
+fn an_uncached_gameobject_gets_a_nameless_plate() {
+    use benilla_protocol::ObjectFields;
+
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
+    let chest = app
+        .world_mut()
+        .spawn(ObjectStore(ObjectFields::default()))
+        .id();
+    let uncached = HoveredObject {
+        target: Some(chest),
+        guid: Some(0xF110_0000_0000_0004),
+        distance: 5.0,
+    };
+    hover(&mut app, Hovered::default(), uncached);
+    hover(&mut app, Hovered::default(), uncached);
+    assert_eq!(
+        plates(&mut app),
+        (Some(2), Some(1), Some(1)),
+        "the plate is set once, no template asked of it"
+    );
+    assert_eq!(
+        eval(&mut app, "return GameTooltip:NumLines()"),
+        Some(1),
+        "the one line, named by the absent template"
+    );
+    unit_name_landed(app.world_mut(), PAL);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(2), Some(1), Some(1)), "no rebuild");
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(3), Some(2), Some(2)));
+}
+
+/// The corpse plate is set at the pick (`0x51f9a7` -> `0x622410`) with its owner's name asked with
+/// the callback; uncached, the plate is held empty, and the record landing builds it from the
+/// callback (`0x61dd20` -> `0x622410`), in white (`0xad2d30`), with no anchor and no frame between.
+/// A refused record runs no build, and an ask repeated while the record is pending runs one build.
+#[test]
+fn the_corpse_plate_is_built_by_its_owners_name_callback() {
+    use benilla_protocol::field::FIELD_CORPSE_OWNER;
+    use benilla_protocol::ObjectFields;
+
+    const CORPSE: u64 = 0xF100_0000_0000_0003;
+    const OWNER: u64 = 0x66;
+    let (mut app, _) = named_hover_app();
+    eval(&mut app, r#"CORPSE_TOOLTIP = "Corpse of %s" return 0"#);
+    let corpse = spawn_unit(&mut app, CORPSE, 0x81);
+    app.world_mut()
+        .entity_mut(corpse)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[(
+            FIELD_CORPSE_OWNER,
+            OWNER as u32,
+        )]));
+    let on_corpse = Hovered {
+        corpse: Some(corpse),
+        corpse_guid: Some(CORPSE),
+        distance: 10.0,
+        ..Default::default()
+    };
+    let line = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<(Option<String>, bool, f32)>(
+                r#"local r = GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText()
+                   local _, g = 0, 0
+                   if r then _, g = GameTooltipTextLeft1:GetTextColor() end
+                   return r, GameTooltip:IsShown(), g"#,
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    hover(&mut app, on_corpse, HoveredObject::default());
+    hover(&mut app, on_corpse, HoveredObject::default());
+    assert_eq!(plates(&mut app), (Some(1), Some(0), Some(0)), "set once");
+    assert_eq!(app.world().resource::<CorpseNameAsks>().0, [OWNER]);
+    assert_ne!(line(&mut app).0.as_deref(), Some("Corpse of Mort"));
+    // A refused record tells the callback failure: no build, the ask gone.
+    corpse_name_landed(app.world_mut(), OWNER, false);
+    assert!(app.world().resource::<CorpseNameAsks>().0.is_empty());
+    assert_ne!(line(&mut app).0.as_deref(), Some("Corpse of Mort"));
+    // Hovered again from elsewhere, twice before the record lands: the ask is unique
+    // (`0x62246f`), so the pending record queues its callback once (`0x67d84a`-`0x67d876`).
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    hover(&mut app, on_corpse, HoveredObject::default());
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    hover(&mut app, on_corpse, HoveredObject::default());
+    assert_eq!(
+        app.world().resource::<CorpseNameAsks>().0,
+        [OWNER],
+        "one ask"
+    );
+    app.world_mut()
+        .resource_mut::<NameCache>()
+        .insert_player(OWNER, "Mort".to_string(), None);
+    eval(
+        &mut app,
+        r#"Cleared = 0
+           GameTooltip:SetScript("OnTooltipCleared", function() Cleared = Cleared + 1 end)
+           return 0"#,
+    );
+    // The build's clear finds the held plate empty (`0x61c887`), so only a second build, clearing
+    // the line the first added, would run `OnTooltipCleared`.
+    corpse_name_landed(app.world_mut(), OWNER, true);
+    assert_eq!(eval(&mut app, "return Cleared"), Some(0), "one build");
+    let (text, shown, green) = line(&mut app);
+    assert_eq!(text.as_deref(), Some("Corpse of Mort"));
+    assert!(shown, "the callback's build shows the plate");
+    assert_eq!(green, 1.0, "the text colour, white");
+    assert_eq!(plates(&mut app), (Some(3), Some(0), Some(0)), "no anchor");
+    // Its one ask is spent: another landing builds nothing more.
+    corpse_name_landed(app.world_mut(), OWNER, true);
+    assert_eq!(eval(&mut app, "return Cleared"), Some(0), "no second build");
 }
 
 /// A building's health byte fills the bar as `byte / 255` (`0x61bf80`).
@@ -1163,4 +1496,39 @@ fn a_building_health_byte_fills_the_bar_over_255() {
     assert_eq!(super::health_fraction(255), 1.0);
     assert_eq!(super::health_fraction(0), 0.0);
     assert!((super::health_fraction(51) - 0.2).abs() < 1e-6);
+}
+
+/// `GetUnit` takes its token from `0x60b0b0`, whose last leg is the mouseover track (`0x60b3ec`):
+/// a stranger only `"mouseover"` names answers its name and `"mouseover"`; with the track dropped
+/// and no token naming it, the object's name and nil (`0x61db79`, `0x61db8b`).
+#[test]
+fn get_unit_names_the_mouseover_and_else_the_object() {
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    let get_unit = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<(Option<String>, Option<String>)>("return GameTooltip:GetUnit()")
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    assert_eq!(
+        get_unit(&mut app),
+        (Some("Pal".to_string()), Some("mouseover".to_string()))
+    );
+    drop_track(app.world_mut(), PAL);
+    assert_eq!(get_unit(&mut app), (Some("Pal".to_string()), None));
+
+    // A stranger whose name is not cached yet: the token's name read still succeeds
+    // (`0x60a3cc`-`0x60a3d7`), so the plate answers the object's UNKNOWNOBJECT and `"mouseover"`.
+    let stranger = spawn_unit(&mut app, 0x56, 0x19);
+    hover_unit(&mut app, stranger, 0x56);
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.run(r#"UNKNOWNOBJECT = "Unknown""#).unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(
+        get_unit(&mut app),
+        (Some("Unknown".to_string()), Some("mouseover".to_string()))
+    );
 }

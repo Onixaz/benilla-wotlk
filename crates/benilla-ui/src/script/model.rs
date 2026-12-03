@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -275,8 +276,9 @@ pub(crate) struct Model {
 
     /// Each unit token's state as pushed this frame, keyed by its ASCII fold as the resolver's compares fold (`0x60abf0`): read it only through `unit`, where the fold lives.
     pub(crate) units_by_lower: HashMap<String, UnitState>,
-    /// The snapshot of each unit a `target` chain can end on, by guid: a token whose own push
-    /// names another unit, or that has none, reads its resolved guid's entry here.
+    /// A fixture's snapshot of each unit a `target` chain can end on, by guid, read where no view
+    /// holds units.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) units_by_guid: HashMap<u64, UnitState>,
     /// The selection `PLAYER_TARGET_CHANGED` last announced to this VM
     /// ([`super::UiScript::set_target_signalled`]).
@@ -427,27 +429,29 @@ pub(crate) struct Model {
     pub(crate) key_capture: std::collections::HashMap<String, FrameHandle>,
     /// The app's movie player, which the MovieFrame verbs open and close movies through.
     pub(crate) movie_host: Option<std::rc::Rc<dyn super::movieframe::MovieHost>>,
-    /// `TogglePVP` calls, a count because `CMSG_TOGGLE_PVP` has no body.
+    /// A test's `TogglePVP` calls where no view has a wire, a count as the packet has no body.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) pvp_toggles: u32,
-    /// `SetPVP` calls, each the byte its `CMSG_TOGGLE_PVP` carries.
+    /// A test's `SetPVP` calls, each the byte its `CMSG_TOGGLE_PVP` carries.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) pvp_sets: Vec<u8>,
     /// A test's inspected unit and honor reply, read where no view is lent.
     pub(crate) fixture_inspect: Option<inspect::InspectView>,
     pub(crate) fixture_inspect_honor: Option<pvp::InspectHonorData>,
     /// The arena-team state the VM owns: the roster's sort, offline filter, selection and sends.
     pub(crate) arena_teams: super::arena_team::ArenaTeams,
-    /// `ShowingHelm()`: `PLAYER_FLAGS`' `HIDE_HELM` bit as pushed, set ahead on `ShowHelm` because
-    /// the wire verb is a blind toggle. Starts shown, as a fresh character's flags are 0.
-    pub(crate) helm_shown: bool,
-    /// `ShowingCloak()`, the same for `HIDE_CLOAK`.
-    pub(crate) cloak_shown: bool,
-    /// Flips from `ShowHelm`/`ShowCloak`, one `CMSG_TOGGLE_HELM`/`CMSG_TOGGLE_CLOAK` each.
-    pub(crate) worn_display_toggles: Vec<super::worn_display::WornDisplay>,
+    /// A test's `PLAYER_FLAGS`, read by the worn-display verbs where no view is lent.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(crate) fixture_player_flags: u32,
+    /// A test's `CMSG_SHOWING_HELM`/`CMSG_SHOWING_CLOAK` sends where no view has a wire.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(crate) worn_display_sends: Vec<super::VerbSend>,
 
     /// `PLAYER_FIELD_BYTES` byte 2 (descriptor `+0x102a`), which extra action bars are on. Only
     /// the server moves it, as in the reference: `SetActionBarToggles` leaves it a round trip late.
     pub(crate) action_bar_toggles: Option<u8>,
-    /// One `CMSG_SET_ACTIONBAR_TOGGLES` payload per `SetActionBarToggles` call, ungated.
+    /// A test's `CMSG_SET_ACTIONBAR_TOGGLES` payloads where no view has a wire, one per call.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) action_bar_toggle_sends: Vec<u8>,
 
     /// `PlaySound` and `PlaySoundFile` calls queued.
@@ -938,7 +942,8 @@ pub(crate) struct Model {
     pub(crate) tabard_preview: Option<[i32; 5]>,
     /// The `WorldFrame` type's one-shot record: true once the first is made.
     pub(crate) world_frame_made: bool,
-    /// Per live-unit guid, reach for `CanInspect`/`CheckInteractDistance`; absent: nil.
+    /// A test's reach per guid, read where no view holds units; absent: nil.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) unit_reach: HashMap<u64, super::UnitReach>,
 
     /// The skill list the verbs read where no view lends the game's, a test's rebuild.
@@ -1191,9 +1196,35 @@ impl Model {
     }
 
     /// The state of the unit `token` names, as the `Unit*` getters read it: the token resolved at
-    /// the call, then a snapshot of that guid, the token's own push first. With no game lent, the
-    /// push under the token, else, for a token with a `target` hop, the chain's end.
-    pub(crate) fn unit(&self, token: &str) -> Option<&UnitState> {
+    /// the call (`0x60c1c0`), then that guid's object read at the call through the lent view
+    /// (`0x60c1f0`). Where no view serves units, a fixture's push under the token, else, for a token
+    /// with a `target` hop, the chain's end.
+    pub(crate) fn unit(&self, token: &str) -> Option<Cow<'_, UnitState>> {
+        if let Some(resolved) = self.tokens().resolve_live(token, |ask| self.unit_name(ask)) {
+            let guid = resolved.ok().flatten()?;
+            if let Some(live) = super::read_live(|l| l.unit_state(guid)).flatten() {
+                return live.map(Cow::Owned);
+            }
+            return self.unit_named(token, guid).map(Cow::Borrowed);
+        }
+        self.fixture_unit(token).map(Cow::Borrowed)
+    }
+
+    /// The state of `guid` itself, no token involved: its object read at the call through the lent
+    /// view, else its group record (`0x62109d`, `0x621153`); where no view serves units, a push
+    /// holding the guid.
+    pub(crate) fn unit_of_guid(&self, guid: u64) -> Option<Cow<'_, UnitState>> {
+        if guid == 0 {
+            return None;
+        }
+        if let Some(live) = super::read_live(|l| l.unit_state(guid)).flatten() {
+            return live.map(Cow::Owned);
+        }
+        self.unit_by_guid(guid).map(Cow::Borrowed)
+    }
+
+    /// [`Self::unit`] where no view serves units: a fixture's pushes.
+    fn fixture_unit(&self, token: &str) -> Option<&UnitState> {
         if token.eq_ignore_ascii_case("focus") {
             return self.focus_unit();
         }
@@ -1203,11 +1234,7 @@ impl Model {
         if token.eq_ignore_ascii_case("npc") {
             return self.npc_unit();
         }
-        let resolved = self.tokens().resolve_live(token, |ask| self.unit_name(ask));
-        let Some(resolved) = resolved else {
-            return self.pushed_unit(token).or_else(|| self.chained_unit(token));
-        };
-        self.unit_named(token, resolved.ok().flatten()?)
+        self.pushed_unit(token).or_else(|| self.chained_unit(token))
     }
 
     /// The snapshot of `guid`, which `token` resolved to: the token's own push first.
@@ -1217,15 +1244,18 @@ impl Model {
             .or_else(|| self.unit_by_guid(guid))
     }
 
-    /// Whichever snapshot holds `guid`: the per-guid feed's, else the token push first in token order.
+    /// Whichever snapshot holds `guid`: a fixture's per-guid push, else the token push first in
+    /// token order.
     fn unit_by_guid(&self, guid: u64) -> Option<&UnitState> {
-        self.units_by_guid.get(&guid).or_else(|| {
-            self.units_by_lower
-                .iter()
-                .filter(|(_, u)| u.exists && u.guid == guid)
-                .min_by(|a, b| a.0.cmp(b.0))
-                .map(|(_, u)| u)
-        })
+        #[cfg(any(test, feature = "fixtures"))]
+        if let Some(u) = self.units_by_guid.get(&guid) {
+            return Some(u);
+        }
+        self.units_by_lower
+            .iter()
+            .filter(|(_, u)| u.exists && u.guid == guid)
+            .min_by(|a, b| a.0.cmp(b.0))
+            .map(|(_, u)| u)
     }
 
     /// The `"npc"` unit by the interact target read at the call (`0xbd07a8`), as the getters look its object up; with none held, nil (`0x60af67`).
@@ -1343,10 +1373,17 @@ impl Model {
             with_realm,
             live,
         } = ask;
-        let snapshot = || {
+        // The unit's own name, its object read at the call where a view holds units (`0x60a360`).
+        let snapshot = || -> Option<std::borrow::Cow<'_, str>> {
+            if live {
+                if let Some(name) = super::read_live(|l| l.unit_name(guid)).flatten() {
+                    return name.map(Into::into);
+                }
+            }
             self.pushed_unit(token)
                 .filter(|u| u.guid == guid)
                 .and_then(|u| u.name.as_deref())
+                .map(Into::into)
         };
         let roster = || {
             let name = if live {
@@ -1377,8 +1414,9 @@ impl Model {
                     .as_ref()
                     .map(|r| r.name.as_str())
                     .filter(|n| !n.is_empty())
+                    .map(Into::into)
             }) {
-                Some(name) => name.into(),
+                Some(name) => name,
                 None => roster()?.into(),
             }
         };
@@ -1481,6 +1519,7 @@ impl Model {
             screen: Rect::new(0.0, 0.0, 768.0, 1024.0),
             ui_scale: None,
             units_by_lower: HashMap::new(),
+            #[cfg(any(test, feature = "fixtures"))]
             units_by_guid: HashMap::new(),
             target_signalled: None,
             #[cfg(any(test, feature = "fixtures"))]
@@ -1556,15 +1595,19 @@ impl Model {
             glue: Default::default(),
             movie_host: None,
             key_capture: Default::default(),
+            #[cfg(any(test, feature = "fixtures"))]
             pvp_toggles: 0,
+            #[cfg(any(test, feature = "fixtures"))]
             pvp_sets: Vec::new(),
             fixture_inspect: None,
             fixture_inspect_honor: None,
             arena_teams: Default::default(),
-            helm_shown: true,
-            cloak_shown: true,
-            worn_display_toggles: Vec::new(),
+            #[cfg(any(test, feature = "fixtures"))]
+            fixture_player_flags: 0,
+            #[cfg(any(test, feature = "fixtures"))]
+            worn_display_sends: Vec::new(),
             action_bar_toggles: None,
+            #[cfg(any(test, feature = "fixtures"))]
             action_bar_toggle_sends: Vec::new(),
             sound_queue: Vec::new(),
             music_queue: Vec::new(),
@@ -1838,6 +1881,7 @@ impl Model {
             tabard_designs: HashMap::new(),
             tabard_preview: None,
             world_frame_made: false,
+            #[cfg(any(test, feature = "fixtures"))]
             unit_reach: HashMap::new(),
             chat_input: Vec::new(),
             skill_list: skills::SkillList::default(),

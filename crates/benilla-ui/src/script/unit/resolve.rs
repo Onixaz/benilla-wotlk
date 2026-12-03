@@ -684,6 +684,81 @@ impl<'a> Tokens<'a> {
         self.resolve(token).unwrap_or(None)
     }
 
+    /// The one token naming `guid` (`0x60b0b0`), nobody without our player object (`0x60b0e6`):
+    /// `player`, `vehicle`, `pet`, `partyN` then `partypetN` per slot (`0x60b164`), `raidN` then
+    /// `raidpetN` per row (`0x60b1b0`), `arenaN` or `arenapetN` (`0x60b1ff`), `bossN`
+    /// (`0x60b2f6`), `target` (`0x60b323`), `focus` (`0x60b3b4`), `npc` (`0x60b3d0`), then
+    /// `mouseover` (`0x60b3ec`).
+    pub(crate) fn token_from_guid(&self, guid: u64) -> Option<String> {
+        let tables = self.tables();
+        let t = &tables.t;
+        let player = t.table_base(UnitBase::Player);
+        if guid == 0 || player == 0 {
+            return None;
+        }
+        if player == guid {
+            return Some("player".into());
+        }
+        if t.table_base(UnitBase::Vehicle) == guid {
+            return Some("vehicle".into());
+        }
+        if t.table_base(UnitBase::Pet) == guid {
+            return Some("pet".into());
+        }
+        let counts = tables.counts;
+        let pairs: [(&str, Numbered, &str, Numbered, usize); 2] = [
+            (
+                "party",
+                UnitBase::Party,
+                "partypet",
+                UnitBase::PartyPet,
+                counts.party,
+            ),
+            (
+                "raid",
+                UnitBase::Raid,
+                "raidpet",
+                UnitBase::RaidPet,
+                counts.raid,
+            ),
+        ];
+        for (unit, unit_base, pet, pet_base, count) in pairs {
+            for i in 0..count {
+                if t.table_base(unit_base(row(i))) == guid {
+                    return Some(format!("{unit}{}", i + 1));
+                }
+                if t.table_base(pet_base(row(i))) == guid {
+                    return Some(format!("{pet}{}", i + 1));
+                }
+            }
+        }
+        for i in 0..counts.arena {
+            if t.table_base(UnitBase::Arena(row(i))) == guid {
+                return Some(format!("arena{}", i + 1));
+            }
+            if t.table_base(UnitBase::ArenaPet(row(i))) == guid {
+                return Some(format!("arenapet{}", i + 1));
+            }
+        }
+        if let Some(i) = tables
+            .rows(UnitBase::Boss, counts.boss)
+            .position(|g| g == guid)
+        {
+            return Some(format!("boss{}", i + 1));
+        }
+        if t.table_base(UnitBase::Target) == guid {
+            return Some("target".into());
+        }
+        if self.focus == guid {
+            return Some("focus".into());
+        }
+        let npc = if tables.live { t.npc } else { self.npc_guid() };
+        if npc == guid {
+            return Some("npc".into());
+        }
+        (t.mouseover == guid).then(|| "mouseover".into())
+    }
+
     /// Every token naming `guid`, in the order 12340's unit-event fan-out lists them (`0x60bb70`):
     /// `player`, `vehicle`, `pet`, `partyN`, `partypetN`, `raidN`, `raidpetN`, `arenaN` or
     /// `arenapetN`, `bossN`, `target`, `focus`, `npc`. No hop and no `mouseover`.
@@ -883,6 +958,32 @@ mod tests {
             Tokens::of(&g, MOB).tokens_naming(MOB),
             ["target", "focus", "npc"]
         );
+    }
+
+    /// `GetUnit`'s token (`0x60b0b0`): the first of its walk, `mouseover` last (`0x60b3ec`), and
+    /// nobody without our player (`0x60b0e6`).
+    #[test]
+    fn the_guid_token_is_the_first_of_its_walk_with_the_mouseover_last() {
+        let g = guids();
+        let t = Tokens::of(&g, MOB);
+        assert_eq!(t.token_from_guid(ME).as_deref(), Some("player"));
+        assert_eq!(t.token_from_guid(PET).as_deref(), Some("pet"));
+        assert_eq!(t.token_from_guid(P1).as_deref(), Some("party1"));
+        assert_eq!(t.token_from_guid(P1_PET).as_deref(), Some("partypet1"));
+        assert_eq!(t.token_from_guid(MOB).as_deref(), Some("target"));
+        let stranger = UnitGuids {
+            mouseover: 0x99,
+            ..guids()
+        };
+        let t = Tokens::of(&stranger, 0);
+        assert_eq!(t.token_from_guid(0x99).as_deref(), Some("mouseover"));
+        assert_eq!(t.token_from_guid(0x98), None);
+        assert_eq!(t.token_from_guid(0), None);
+        let alone = UnitGuids {
+            player: 0,
+            ..stranger
+        };
+        assert_eq!(Tokens::of(&alone, 0).token_from_guid(0x99), None);
     }
 
     /// `vehicle` names the seated player's transport, `vehicletarget` hops off it, and the

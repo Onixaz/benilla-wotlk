@@ -28,8 +28,9 @@ impl super::UiScript {
         self.model_ref().action_bar_toggles
     }
 
-    /// Drain the queued `CMSG_SET_ACTIONBAR_TOGGLES` payloads, one per `SetActionBarToggles` call:
-    /// the binding has no did-it-change test and no connection check, so two calls are two packets.
+    /// A test's `CMSG_SET_ACTIONBAR_TOGGLES` payloads, made where no view has a wire, taken: one
+    /// per call, as the binding has no did-it-change test, so two calls are two packets.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_action_bar_toggle_sends(&mut self) -> Vec<u8> {
         drain_field!(self, action_bar_toggle_sends)
     }
@@ -74,8 +75,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     packed |= 1 << i;
                 }
             }
-            let mut model = crate::script::model_mut_of(lua);
-            model.action_bar_toggle_sends.push(packed);
+            // The packet goes out inside the call (`0x5a82cf`).
+            let send = crate::script::VerbSend::ActionBarToggles(packed);
+            if !crate::script::write_live(|l| l.verb_send(send)).unwrap_or(false) {
+                #[cfg(any(test, feature = "fixtures"))]
+                crate::script::model_mut_of(lua)
+                    .action_bar_toggle_sends
+                    .push(packed);
+            }
+            let _ = lua;
             Ok(())
         })?,
     )?;

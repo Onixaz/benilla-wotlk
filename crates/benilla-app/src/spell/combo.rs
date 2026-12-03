@@ -73,7 +73,7 @@ fn on_combo_points(
     };
     // Each set's tail after its bank: the usable update, the signal, and the pet's bar event.
     ui.world(step(Pass::Full));
-    crate::ui_unit::player::signal_unit(&mut ui, unit, "UNIT_COMBO_POINTS", Vec::new());
+    ui.unit_signal(unit, "UNIT_COMBO_POINTS", Vec::new());
     if pet {
         ui.fire("PET_BAR_UPDATE_USABLE", Vec::new());
     }
@@ -100,7 +100,7 @@ pub(crate) fn set_pet_combo(
     use crate::ui_action::usable_cache::{step, Pass};
     combo.pet = bank;
     ui.world(step(Pass::Full));
-    crate::ui_unit::player::signal_unit(ui, pet, "UNIT_COMBO_POINTS", Vec::new());
+    ui.unit_signal(pet, "UNIT_COMBO_POINTS", Vec::new());
     ui.fire("PET_BAR_UPDATE_USABLE", Vec::new());
 }
 

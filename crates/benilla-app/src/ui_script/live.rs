@@ -65,6 +65,8 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) selection: Option<ResMut<'w, crate::target::Selection>>,
     /// The unit-token resolver's tables (`0x60abf0`), the target global apart: the selection's.
     units: crate::ui_unit::TokenView<'w, 's>,
+    /// What the `Unit*` getters read of a resolved guid's object at the call (`0x60c1f0`).
+    unit_live: crate::ui_unit::held::UnitLive<'w, 's>,
     /// The minimap's and the game clock's state, and the mask a verb loads in its call.
     minimap: crate::minimap::MinimapLive<'w>,
     /// The primary window and monitor and the picked size, the video verbs' reads.
@@ -264,6 +266,8 @@ pub(crate) struct MainState<'w> {
     pub(crate) chat: Option<ResMut<'w, crate::ui_chat::ChatWindows>>,
     /// The combat log file `LoggingCombat` opens inside its call (`0x4fbcb1`).
     pub(crate) combat_log_file: Option<ResMut<'w, crate::ui_chat::logging::CombatLogFile>>,
+    /// Our body's helm and cloak as `ShowHelm` and `ShowCloak` dress it in their call.
+    pub(crate) worn: Option<ResMut<'w, crate::entities::LocalWornDisplay>>,
 }
 
 mod actions;
@@ -472,6 +476,34 @@ impl LiveState for LiveView<'_, '_> {
 
     fn active_player(&self) -> Option<u64> {
         self.self_guid.as_ref()?.0
+    }
+
+    fn unit_state(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitState>> {
+        self.unit_live.state(guid)
+    }
+
+    fn unit_name(&self, guid: u64) -> Option<Option<String>> {
+        self.unit_live.name(guid)
+    }
+
+    fn unit_guild(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitGuild>> {
+        self.unit_live.guild(guid)
+    }
+
+    /// The player bit of the type mask (`0x621424`), then the guild id (`0x62142d`).
+    fn tooltip_unit_guild(&mut self, guid: u64, tooltip: u32) -> Option<Option<String>> {
+        self.index.as_ref()?;
+        let guild_id = match self.unit(guid) {
+            Some(f) if f.object_type() == Some(benilla_protocol::messages::ObjectType::Player) => {
+                f.player_guild_id()
+            }
+            _ => return Some(None),
+        };
+        self.guild.tooltip_guild(guild_id, tooltip)
+    }
+
+    fn unit_reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
+        self.unit_live.reach(guid)
     }
 
     fn carry_refusal(&self, item_id: u32, count: u32) -> Option<benilla_ui::script::CarryRefusal> {
@@ -699,6 +731,48 @@ impl LiveState for LiveView<'_, '_> {
                 .0
                 .send(crate::net::ClientCommand::SetTaxiBenchmarkMode { on });
         }
+    }
+
+    fn verb_send(&mut self, send: benilla_ui::script::VerbSend) -> bool {
+        use crate::net::ClientCommand as C;
+        use benilla_ui::script::VerbSend as V;
+        if let Some(net) = self.net.as_ref() {
+            let _ = net.0.send(match send {
+                V::TogglePvp => C::TogglePvp,
+                V::SetPvp(state) => C::SetPvp { state },
+                V::ShowingHelm(show) => C::ShowingHelm { show },
+                V::ShowingCloak(show) => C::ShowingCloak { show },
+                V::ActionBarToggles(toggles) => C::SetActionBarToggles { toggles },
+            });
+        }
+        true
+    }
+
+    /// Kept against our `PLAYER_FLAGS` bit at the call, which the server's answer moves.
+    fn dress_worn(&mut self, cloak: bool, show: bool) {
+        let Some((guid, flags)) = self
+            .self_guid
+            .as_ref()
+            .and_then(|g| g.0)
+            .and_then(|g| Some((g, LiveState::player_flags(self, g)?)))
+        else {
+            return;
+        };
+        let Some(worn) = self.lent.worn.as_mut() else {
+            return;
+        };
+        if worn.guid != guid {
+            **worn = crate::entities::LocalWornDisplay {
+                guid,
+                ..Default::default()
+            };
+        }
+        let (bit, slot) = if cloak {
+            (0x800, &mut worn.cloak)
+        } else {
+            (0x400, &mut worn.helm)
+        };
+        *slot = Some((show, flags & bit != 0));
     }
 
     fn mirror_timer(&self, index: usize) -> Option<benilla_ui::script::MirrorTimer> {
@@ -3664,8 +3738,9 @@ impl UiEvents {
         self.0.push(UiEvent::Fire(event, args));
     }
 
-    /// Fire `event` once for each token naming `guid`, the token ahead of `args` (`0x60bb70`), in
-    /// turn with the events around it; the tokens are read as it fires.
+    /// The unit-signal send (`0x60bf10`): `event` once to each token naming `guid` as it fires, the
+    /// token ahead of `args` (`0x60bb70`), in turn with the events around it; a guid no token names
+    /// fires nothing.
     pub(crate) fn unit_signal(&mut self, guid: u64, event: &'static str, args: Vec<ScriptValue>) {
         self.0.push(UiEvent::Unit(guid, event, args));
     }

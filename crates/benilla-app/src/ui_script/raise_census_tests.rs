@@ -41,7 +41,6 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("ui_models/mod.rs", "sync_tiles", 1392),
     ("ui_pet/menu.rs", "drain_pet_menu", 1392),
     ("ui_pet/unit.rs", "feed_pet_unit", 1289),
-    ("ui_pet/unit.rs", "push_pet_token_system", 1289),
     ("ui_pet_doll.rs", "feed_pet_doll", 1289),
     ("ui_pet_doll.rs", "sync_pet_booth", 1392),
     ("ui_quest/lines.rs", "accept_line", 1392),
@@ -57,16 +56,8 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ),
     ("ui_script/glue_mgr.rs", "drive_glue_mgr", 1392),
     ("ui_script/glue_scene.rs", "feed_stock_glue_preview", 1392),
-    ("ui_tooltip/mod.rs", "drive_mouseover_tooltip", 1289),
     ("ui_trade/mod.rs", "drain_trade", 1392),
-    ("ui_unit.rs", "drain_action_bar_toggles", 1392),
-    ("ui_unit.rs", "drain_pvp_toggles", 1392),
-    ("ui_unit.rs", "drain_worn_display_toggles", 1392),
-    ("ui_unit.rs", "feed_unit_reach", 1289),
     ("ui_unit.rs", "feed_units", 1289),
-    ("ui_unit.rs", "push_arena_units", 1289),
-    ("ui_unit.rs", "push_npc_unit", 1289),
-    ("ui_unit/held.rs", "feed_chain_units", 1289),
     ("ui_world_map.rs", "dev_map_jump", 1392),
     ("ui_world_map.rs", "feed_world_map", 1392),
     ("video.rs", "drain_restart_gx", 1392),
@@ -74,7 +65,7 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 38;
+const RAISE_STEPS: usize = 35;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

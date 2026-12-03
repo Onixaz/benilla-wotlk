@@ -679,6 +679,7 @@ impl Plate {
                 sb.min = 0.0;
                 sb.max = state.max_health;
                 sb.value = state.health.clamp(0.0, state.max_health);
+                (sb.range_set, sb.value_set) = (true, true);
             }
             effects.values.push((bar, state.health));
         }
@@ -793,6 +794,7 @@ impl Plate {
                 sb.min = cast.min;
                 sb.max = cast.max;
                 sb.value = cast.value.clamp(cast.min, cast.max);
+                (sb.range_set, sb.value_set) = (true, true);
             }
             effects.values.push((bar, cast.value));
         }
@@ -873,6 +875,9 @@ fn status_bar(
         sb.bar = Some(fill);
         sb.min = 0.0;
         sb.max = 1.0;
+        sb.range_set = true;
+        // The plate's init sets the range, then the value 0 (`0x98f648`, `0x98f661`).
+        sb.value_set = true;
         sb.value = 0.0;
     }
     (bar, fill)

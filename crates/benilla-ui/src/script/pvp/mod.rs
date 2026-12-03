@@ -75,13 +75,14 @@ pub struct InspectArenaTeamWords {
 }
 
 impl super::UiScript {
-    /// Drain the queued `TogglePVP` calls, one `CMSG_TOGGLE_PVP` each; the packet is empty, so
-    /// two toggles in a frame are two sends.
+    /// A test's `TogglePVP` sends, made where no view has a wire, taken.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pvp_toggles(&mut self) -> u32 {
         drain_field!(self, pvp_toggles)
     }
 
-    /// Drain the queued `SetPVP` calls, the one-byte `CMSG_TOGGLE_PVP` each sends.
+    /// A test's `SetPVP` bytes, made where no view has a wire, taken.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pvp_sets(&mut self) -> Vec<u8> {
         drain_field!(self, pvp_sets)
     }
@@ -90,12 +91,6 @@ impl super::UiScript {
     #[cfg(any(test, feature = "fixtures"))]
     pub fn set_inspect_honor(&mut self, data: Option<InspectHonorData>) {
         self.model_mut().fixture_inspect_honor = data;
-    }
-
-    /// Queue a toggle for `/pvp`, which benilla parses in Rust; the reference's `/pvp` is Lua over
-    /// `TogglePVP`.
-    pub fn queue_pvp_toggle(&mut self) {
-        self.model_mut().pvp_toggles += 1;
     }
 
     /// A rank's localized title for the app's `SMSG_PVP_CREDIT` chat line, `None` if missing or
@@ -183,7 +178,7 @@ fn team_arg(lua: &Lua, v: Value) -> mlua::Result<i64> {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
             .expect("model app_data");
-        return Ok(model.unit("player").map_or(0, team_of));
+        return Ok(model.unit("player").map_or(0, |u| team_of(&u)));
     };
     let token = Some(token.to_str()?.to_owned());
     let model = lua
@@ -196,7 +191,7 @@ fn team_arg(lua: &Lua, v: Value) -> mlua::Result<i64> {
         // `UnitPVPRank`: on this arm nothing else tells a creature, which has a race too, from a
         // player.
         .filter(|u| u.is_player)
-        .map_or(0, team_of))
+        .map_or(0, |u| team_of(&u)))
 }
 
 /// `PVP_RANK_<internal>_<team>`, ungendered: `GetPVPRankInfo`'s global-string lookup of
@@ -299,8 +294,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "TogglePVP",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model.pvp_toggles += 1;
+            if !crate::script::write_live(|l| l.verb_send(crate::script::VerbSend::TogglePvp))
+                .unwrap_or(false)
+            {
+                #[cfg(any(test, feature = "fixtures"))]
+                {
+                    crate::script::model_mut_of(lua).pvp_toggles += 1;
+                }
+            }
+            let _ = lua;
             Ok(())
         })?,
     )?;
@@ -335,7 +337,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some(n) => super::binding_abi::ftol(n) as u8,
                 None => 0,
             };
-            crate::script::model_mut_of(lua).pvp_sets.push(byte);
+            if !crate::script::write_live(|l| l.verb_send(crate::script::VerbSend::SetPvp(byte)))
+                .unwrap_or(false)
+            {
+                #[cfg(any(test, feature = "fixtures"))]
+                crate::script::model_mut_of(lua).pvp_sets.push(byte);
+            }
             Ok(())
         })?,
     )?;
@@ -455,7 +462,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
-                token.as_ref().and_then(|t| model.unit(t)).cloned()
+                token
+                    .as_ref()
+                    .and_then(|t| model.unit(t))
+                    .map(std::borrow::Cow::into_owned)
             };
             let Some(u) = unit else {
                 return Ok(Value::Nil);

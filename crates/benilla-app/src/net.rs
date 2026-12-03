@@ -2574,10 +2574,14 @@ pub(crate) enum ClientCommand {
     SetPvp {
         state: u8,
     },
-    /// `CMSG_TOGGLE_HELM`: nothing changes locally; the answer is `PLAYER_FLAGS`' `HIDE_HELM`.
-    ToggleHelm,
-    /// `CMSG_TOGGLE_CLOAK`, as [`Self::ToggleHelm`].
-    ToggleCloak,
+    /// `CMSG_SHOWING_HELM` with the state asked for; the answer is `PLAYER_FLAGS`' `HIDE_HELM`.
+    ShowingHelm {
+        show: bool,
+    },
+    /// `CMSG_SHOWING_CLOAK`, as [`Self::ShowingHelm`].
+    ShowingCloak {
+        show: bool,
+    },
     // ── Guild ──
     // Members by name; rank 0 is the guild master. A change is answered by a fresh
     // `SMSG_GUILD_ROSTER`, never applied at the send; a refusal by `SMSG_GUILD_COMMAND_RESULT`.

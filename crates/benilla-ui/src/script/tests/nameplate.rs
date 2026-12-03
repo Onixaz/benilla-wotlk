@@ -959,3 +959,21 @@ fn a_ground_target_veto_refuses_the_hit_without_disabling_the_mouse() {
         "and the plate takes it back when the cast is gone"
     );
 }
+
+/// The plate's init sets the cast bar's range and then its value 0 (`0x98f648`, `0x98f661`): a
+/// later `SetValue(0)` is the held value and fires no `OnValueChanged` (`0x9618d8`).
+#[test]
+fn an_idle_cast_bars_first_set_value_of_zero_fires_nothing() {
+    let mut s = vm();
+    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
+    let fired = s
+        .eval::<i64>(
+            r#"local _, bar = WorldFrame:GetChildren():GetChildren()
+            local n = 0
+            bar:SetScript("OnValueChanged", function() n = n + 1 end)
+            bar:SetValue(0)
+            return n"#,
+        )
+        .unwrap();
+    assert_eq!(fired, 0);
+}

@@ -799,6 +799,9 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
     // The modules' parts, inspect to the interaction close (`0x528cd3`-`0x528dce`).
     crate::ui_battlefield::leave_world(world);
     super::live::fire_handler_events(world);
+    // The focus outside the group cleared (`0x528e44`).
+    crate::ui_focus::leave_world(world);
+    super::live::fire_handler_events(world);
     // The lock clock's stop (`0x528ebb`).
     crate::ui_instance::leave_world(world);
     super::live::fire_handler_events(world);
@@ -1397,7 +1400,13 @@ mod tests {
                 .eval::<String>("return table.concat(SEEN, ' ')")
                 .unwrap()
         };
+        // The leave clears a focus outside the group (`0x528e44` -> `0x528e5a`), between the pet's
+        // part and the lock stop; the shutdown's own clear then finds it gone (`0x51ff20` dedups).
         let leave = concat!(
+            "MIRROR_TIMER_STOP:EXHAUSTION MIRROR_TIMER_STOP:BREATH MIRROR_TIMER_STOP:FEIGNDEATH ",
+            "UPDATE_BONUS_ACTIONBAR PLAYER_FOCUS_CHANGED INSTANCE_LOCK_STOP PLAYER_LEAVING_WORLD",
+        );
+        let leave_unfocused = concat!(
             "MIRROR_TIMER_STOP:EXHAUSTION MIRROR_TIMER_STOP:BREATH MIRROR_TIMER_STOP:FEIGNDEATH ",
             "UPDATE_BONUS_ACTIONBAR INSTANCE_LOCK_STOP PLAYER_LEAVING_WORLD",
         );
@@ -1409,9 +1418,7 @@ mod tests {
         assert!(!run_leave_world_sweep(&mut world), "once per world");
 
         // The quit and the logout: the player's destroy, then the shutdown with no player.
-        let game_destroy = format!(
-            "PLAYER_REGEN_ENABLED {leave} PLAYER_FOCUS_CHANGED TRADE_SKILL_CLOSE PLAYER_LOGOUT"
-        );
+        let game_destroy = format!("PLAYER_REGEN_ENABLED {leave} TRADE_SKILL_CLOSE PLAYER_LOGOUT");
         let mut world = world_at();
         world.write_message(AppExit::Success);
         shutdown_on_exit(&mut world);
@@ -1434,9 +1441,63 @@ mod tests {
             seen(&world),
             format!(
                 "PLAYER_FOCUS_CHANGED TRADE_SKILL_CLOSE AUTOFOLLOW_END PLAYER_REGEN_ENABLED \
-                 {leave} PLAYER_LOGOUT"
+                 {leave_unfocused} PLAYER_LOGOUT"
             )
         );
+
+        // The leave's gate passes the active player (`0x52d321`-`0x52d333`) and its summon
+        // (`0x52d33b`-`0x52d376`), so a focus on either is kept (`0x528e4e`).
+        let worldport = |focus: u64| {
+            let mut world = world_at();
+            world.init_resource::<crate::ui_party::GroupState>();
+            let me = world
+                .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+                .single(&world)
+                .unwrap();
+            world.entity_mut(me).insert(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (
+                        benilla_protocol::field::FIELD_UNIT_FLAGS,
+                        crate::player::UNIT_FLAG_IN_COMBAT,
+                    ),
+                    (benilla_protocol::field::FIELD_UNIT_SUMMON, 0x55),
+                ]),
+            ));
+            world.insert_resource(crate::net::GuidIndex([(7, me)].into()));
+            world
+                .non_send_resource_mut::<UiScript>()
+                .set_focus_guid(focus);
+            world
+                .non_send_resource::<UiScript>()
+                .run("SEEN = {}")
+                .unwrap();
+            crate::ui_unit::destroy_active_player(&mut world);
+            let focus = world.non_send_resource::<UiScript>().focus_guid();
+            (seen(&world), focus)
+        };
+        let kept = format!("PLAYER_REGEN_ENABLED {leave_unfocused}");
+        assert_eq!(worldport(7), (kept.clone(), 7), "a focus on us is kept");
+        assert_eq!(worldport(0x55), (kept, 0x55), "a focus on our pet is kept");
+        assert_eq!(
+            worldport(9),
+            (format!("PLAYER_REGEN_ENABLED {leave}"), 0),
+            "a stranger's focus clears"
+        );
+
+        // After the focus leg the leave zeroes the last-friend, last-enemy and last-target
+        // memories whatever they name (`0x528e62`-`0x528e80`), a focus kept or not.
+        let mut world = world_at();
+        world.insert_resource(crate::target::LastFriend(Some(0x21)));
+        world.insert_resource(crate::target::LastEnemy(Some(0x22)));
+        world.insert_resource(crate::target::Selection {
+            last: Some(0x23),
+            ..Default::default()
+        });
+        world.non_send_resource_mut::<UiScript>().set_focus_guid(0);
+        crate::ui_unit::destroy_active_player(&mut world);
+        assert_eq!(world.resource::<crate::target::LastFriend>().0, None);
+        assert_eq!(world.resource::<crate::target::LastEnemy>().0, None);
+        assert_eq!(world.resource::<crate::target::Selection>().last, None);
     }
 
     /// The game's destroy stops a held targeting cursor ahead of our player's destroy (`0x406510`: `0x4065fc` -> `0x809a60`, then `0x406601`): the cancel's `UNIT_SPELLCAST_FAILED_QUIET` to "player" (`0x806358`), the finish's selection update (`0x806366`), the repeat stop (`0x806375`), then `PLAYER_LEAVING_WORLD`; the shutdown's close finds no repeat left (`0x5da5a3`). A logout's `SelfGuid` is gone by then, our object held; an idle cursor fires nothing.

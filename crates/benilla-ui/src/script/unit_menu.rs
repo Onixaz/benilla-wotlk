@@ -122,6 +122,7 @@ fn spell_cooling(model: &Model, spell: u32, now: f64) -> bool {
 /// The player's summon-friend check (`0x6d7630`): 0 when the summon may go, else the refusal code.
 pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 {
     let unit = model.unit(token).filter(|u| u.exists);
+    let unit = unit.as_deref();
     let Some(guid) = unit.map(|u| u.guid).filter(|&g| g != 0) else {
         return 8;
     };
@@ -159,6 +160,7 @@ pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 
 /// code.
 pub(super) fn grant_level_refusal(model: &Model, token: &str) -> u8 {
     let unit = model.unit(token).filter(|u| u.exists);
+    let unit = unit.as_deref();
     if unit.is_none_or(|u| u.guid == 0) {
         return 8;
     }
@@ -169,6 +171,7 @@ pub(super) fn grant_level_refusal(model: &Model, token: &str) -> u8 {
         return 1;
     }
     let me = model.unit("player");
+    let me = me.as_deref();
     let mine = me.and_then(|m| m.faction_group.as_deref());
     if let (Some(mine), Some(theirs)) = (mine, unit.faction_group.as_deref()) {
         if mine != theirs {
@@ -430,20 +433,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // UnitIsInMyGuild (`0x60c550`): a unit in view shares our guild, else the name is on our roster.
+    // Not built: the player name scan, its mode-3 filter and the token's name for the roster (#1659).
     g.set(
         "UnitIsInMyGuild",
         lua.create_function(|lua, name: Value| {
             let name = string_arg(lua, name, "Usage: UnitIsInMyGuild(\"name\")")?;
             let model = model_of(lua);
-            let ours = model
-                .unit("player")
-                .and_then(|u| u.guild.as_ref())
-                .map(|g| g.name.clone());
+            let ours = model.unit("player").map_or(0, |u| u.guild_id);
+            // Both objects held: their guild ids compared, no record read (`0x60c5e1`-`0x60c5f8`).
             if let Some(u) = model.unit(&name).filter(|u| u.exists) {
-                let same = ours
-                    .as_deref()
-                    .is_some_and(|o| u.guild.as_ref().is_some_and(|g| g.name == o));
-                return Ok(flag(same));
+                return Ok(flag(u.guild_id != 0 && u.guild_id == ours));
             }
             let listed = super::guild::roster_has_name_in(&model, &name);
             Ok(flag(listed))

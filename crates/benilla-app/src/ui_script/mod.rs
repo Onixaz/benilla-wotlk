@@ -895,6 +895,8 @@ mod player_characterization_tests;
 #[cfg(test)]
 mod session_characterization_tests;
 #[cfg(test)]
+mod unit_characterization_tests;
+#[cfg(test)]
 mod vehicle_characterization_tests;
 
 /// The GM help window and its ticket toast, over a pushed `GMTicketCategory.dbc` catalog.

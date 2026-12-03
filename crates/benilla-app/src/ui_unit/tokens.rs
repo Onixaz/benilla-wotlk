@@ -9,7 +9,7 @@ use benilla_ui::script::{
 };
 
 use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
-use crate::target::{Hovered, HoveredObject, Selection};
+use crate::target::{MouseoverGuid, Selection};
 use crate::ui_arena::ArenaOpponents;
 use crate::ui_instance::EncounterUnits;
 use crate::ui_party::GroupState;
@@ -31,7 +31,7 @@ pub(crate) trait UnitWorld {
     fn store(&self, entity: Entity) -> Option<&ObjectStore>;
     /// The target global `[0xbd07b0]`.
     fn target(&self) -> Option<u64>;
-    /// The object under the cursor `[0xbd07a0]`, the hovered unit a nearer GameObject did not take.
+    /// The object the track published `[0xbd07a0]`, while the object manager holds it.
     fn pick(&self) -> Option<(Entity, u64)>;
     fn group(&self) -> Option<&GroupState>;
     fn encounter(&self) -> Option<&EncounterUnits>;
@@ -234,73 +234,13 @@ pub(crate) fn follow(w: &impl UnitWorld, mut guid: u64, hops: Hops<'_>) -> Optio
     Some(guid)
 }
 
-/// The units a token can name at the call: each base's (the focus and the interact target given),
-/// then each held unit a `target` chain reaches from them.
-pub(crate) struct Walk {
-    /// Every held unit visited, which a token names or a chain passes through.
-    pub(crate) held: Vec<u64>,
-    /// Each held unit's target, the focus and the vehicle, sorted, each once: the units a chain
-    /// can end on, read by guid.
-    pub(crate) ends: Vec<u64>,
-}
-
-/// Walk the bases and their `target` chains (`0x60aaa0`) over the live state.
-pub(crate) fn walk(w: &impl UnitWorld, focus: u64, interact: u64) -> Walk {
-    let mut stack: Vec<u64> = [
-        UnitBase::Player,
-        UnitBase::Pet,
-        UnitBase::Vehicle,
-        UnitBase::Target,
-        UnitBase::Mouseover,
-    ]
-    .into_iter()
-    .filter_map(|b| base(w, b))
-    .chain([focus, interact])
-    .collect();
-    let c = counts(w);
-    let rows = |n: usize| (0..n).filter_map(|r| u32::try_from(r).ok());
-    for row in rows(4) {
-        stack.extend(base(w, UnitBase::Party(row)));
-        stack.extend(base(w, UnitBase::PartyPet(row)));
-    }
-    for row in rows(c.raid) {
-        stack.extend(base(w, UnitBase::Raid(row)));
-        stack.extend(base(w, UnitBase::RaidPet(row)));
-    }
-    for row in rows(crate::ui_arena::ARENA_SLOTS) {
-        stack.extend(base(w, UnitBase::Arena(row)));
-        stack.extend(base(w, UnitBase::ArenaPet(row)));
-    }
-    for row in rows(c.boss) {
-        stack.extend(base(w, UnitBase::Boss(row)));
-    }
-    let mut held = Vec::new();
-    let mut ends = Vec::new();
-    while let Some(guid) = stack.pop() {
-        if guid == 0 || held.contains(&guid) {
-            continue;
-        }
-        if let Some(next) = unit_target(w, guid) {
-            held.push(guid);
-            ends.push(next);
-            stack.push(next);
-        }
-    }
-    ends.extend([focus, base(w, UnitBase::Vehicle).unwrap_or(0)]);
-    ends.retain(|&g| g != 0 && g != benilla_ui::script::focus::NOBODY);
-    ends.sort_unstable();
-    ends.dedup();
-    Walk { held, ends }
-}
-
 /// The resolver's state as the lent view reads it, every part optional: a UI-only harness lacks
 /// their plugins. The target global comes apart ([`Self::at`]): the view lends the selection
 /// itself.
 #[derive(SystemParam)]
 pub(crate) struct TokenView<'w, 's> {
     index: Option<Res<'w, GuidIndex>>,
-    hovered: Option<Res<'w, Hovered>>,
-    hovered_go: Option<Res<'w, HoveredObject>>,
+    mouseover: Option<Res<'w, MouseoverGuid>>,
     encounter: Option<Res<'w, EncounterUnits>>,
     arena: Option<Res<'w, ArenaOpponents>>,
     group: Option<Res<'w, GroupState>>,
@@ -314,12 +254,6 @@ impl<'w, 's> TokenView<'w, 's> {
     /// The view with the target global `target`.
     pub(crate) fn at(&self, target: Option<u64>) -> LiveUnits<'_, 'w, 's> {
         LiveUnits { view: self, target }
-    }
-
-    /// The units a token can name now, with the VM's `focus`, the selection's `target` and the
-    /// interact target (`0xbd07a8`): the view lends the last two itself.
-    pub(crate) fn walk(&self, focus: u64, target: Option<u64>, interact: u64) -> Walk {
-        walk(&self.at(target), focus, interact)
     }
 }
 
@@ -356,8 +290,8 @@ impl UnitWorld for LiveUnits<'_, '_, '_> {
     }
 
     fn pick(&self) -> Option<(Entity, u64)> {
-        let go = self.view.hovered_go.as_deref().copied().unwrap_or_default();
-        self.view.hovered.as_ref()?.mouseover(&go)
+        let guid = self.view.mouseover.as_deref()?.0?;
+        Some((self.entity(guid)?, guid))
     }
 
     fn group(&self) -> Option<&GroupState> {
@@ -415,8 +349,7 @@ impl UnitVm<'_> {
 pub(crate) struct UnitTokens<'w, 's> {
     /// `Option`, like those below: a UI-only harness lacks their plugins; a bare `Res` panics.
     index: Option<Res<'w, GuidIndex>>,
-    hovered: Option<Res<'w, Hovered>>,
-    hovered_go: Option<Res<'w, HoveredObject>>,
+    mouseover: Option<Res<'w, MouseoverGuid>>,
     encounter: Option<Res<'w, EncounterUnits>>,
     arena: Option<Res<'w, ArenaOpponents>>,
     group: Res<'w, GroupState>,
@@ -493,8 +426,8 @@ impl UnitTokens<'_, '_> {
     }
 
     fn pick(&self) -> Option<(Entity, u64)> {
-        let go = self.hovered_go.as_deref().copied().unwrap_or_default();
-        self.hovered.as_ref()?.mouseover(&go)
+        let guid = self.mouseover.as_deref()?.0?;
+        self.held(guid)
     }
 
     /// The guid lookup, `pub(crate)` for `TargetLastEnemy`, which starts from a guid.

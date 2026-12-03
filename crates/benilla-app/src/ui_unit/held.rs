@@ -1,15 +1,9 @@
-//! The snapshot of a held unit that a token names other than the player, and the per-guid feed of
-//! the units a `target` chain ends on.
-//!
-//! The reference resolves a token to a guid and reads that guid's object, so a unit it holds
-//! answers a `Unit*` getter however the token spelled it. The app pushes a snapshot for each base
-//! token by name ([`UiScript::set_unit`]); a chain such as `party1target` names a unit no base
-//! does, so the VM resolves it to a guid and reads that guid's snapshot, which [`feed_chain_units`]
-//! pushes for the guids a chain can end on now ([`super::tokens::walk`]).
+//! A unit's state as the `Unit*` getters read it at the call: the reference resolves a token to a
+//! guid (`0x60c1c0`) and reads that guid's object (`0x60c1f0`), so a unit it holds answers a getter
+//! however the token spelled it, `party1target` and `focus` alike.
 
 #[cfg(test)]
 use benilla_ui::script::UiScript;
-use std::collections::HashMap;
 
 use bevy::prelude::*;
 
@@ -19,9 +13,9 @@ use benilla_ui::script::UnitState;
 use super::{enrich_unit, faction_group, faction_group_localized, snapshot, unit_reaction};
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, ObjectStore, Reputations, SelfPlayer};
+use crate::net::{NetCommands, ObjectStore, Reputations};
 use crate::target::Factions;
-use crate::ui_script::{gate, VmMemo};
+use benilla_protocol::messages::ObjectType;
 
 /// What a held unit's snapshot reads beside its descriptor.
 pub(super) struct HeldUnits<'a> {
@@ -38,9 +32,22 @@ pub(super) struct HeldUnits<'a> {
     pub(super) loot_lists: Option<&'a crate::ui_loot::LootLists>,
     /// The active battlefield is an arena, which drops the selection colour's PvP flag.
     pub(super) arena: bool,
+    /// Whether a name or item-template miss asks: a getter reads with no side effect, as
+    /// `UnitHealth` (`0x60eb60`) only resolves, looks up and reads.
+    pub(super) ask: bool,
 }
 
 impl HeldUnits<'_> {
+    /// A held unit's cached name, asked for on a miss only where [`Self::ask`] says so.
+    fn name_of(&self, store: &ObjectStore, guid: u64) -> Option<String> {
+        let name = if self.ask {
+            self.names.resolve_unit(guid, Some(store), self.commands)
+        } else {
+            self.names.peek_unit(guid, Some(store))
+        };
+        name.map(str::to_string)
+    }
+
     /// The `"target"` snapshot of the selection `(entity, guid)`: the held unit's, with its guild;
     /// a group member or pet selected by guid alone reads its roster record.
     pub(super) fn target(
@@ -68,14 +75,33 @@ impl HeldUnits<'_> {
         }
     }
 
-    /// The snapshot of the held unit `guid`, whose descriptor is `store`, as a token naming a unit
-    /// other than the player carries it. It has no guild leg, so `GetGuildInfo` on a chain answers
-    /// nothing, where the reference resolves the token and reads the object's guild.
+    /// Our own unit's state: the name buffer's name, our own selection colour and group roles,
+    /// the assist check passing on ourselves, and the side `UnitFactionGroup` reads off our race
+    /// (`0x60d0f4`), so GM mode's template keeps it.
+    pub(super) fn player(&self, store: &ObjectStore, guid: u64) -> UnitState {
+        let name = self.name_of(store, guid);
+        let mut s = snapshot(store, guid, name, 0, self.classes, self.types);
+        s.is_player = true;
+        s.can_assist = true;
+        s.selection_color = crate::target::selection_color(
+            store,
+            self.factions,
+            self.reputations,
+            self.group,
+            Some(store),
+            self.arena,
+        );
+        s.group_roles = self.group.own_roles;
+        let side = super::race_group_mask(store, self.factions);
+        s.faction_group = side.and_then(|(c, m)| c.faction_group_internal_name(m).map(Into::into));
+        s.faction_group_localized = side.and_then(|(c, m)| c.faction_group_name(m).map(Into::into));
+        s
+    }
+
+    /// The state of the held unit `guid`, whose descriptor is `store`, as a token naming a unit
+    /// other than the player reads it; the guild is its caller's leg.
     pub(super) fn state(&self, store: &ObjectStore, guid: u64) -> UnitState {
-        let name = self
-            .names
-            .resolve_unit(guid, Some(store), self.commands)
-            .map(str::to_string);
+        let name = self.name_of(store, guid);
         let reaction = unit_reaction(
             self.factions,
             self.reputations,
@@ -133,127 +159,187 @@ impl HeldUnits<'_> {
     }
 }
 
-/// [`feed_chain_units`]' per-VM memory.
-#[derive(Default)]
-pub(super) struct ChainMemo {
-    names_generation: gate::Watch,
-    /// The guids the last build covered, sorted.
-    ends: Vec<u64>,
-    /// What each was last pushed as.
-    pushed: HashMap<u64, UnitState>,
+/// What a unit's state reads at the call beside its descriptor: the getters resolve the token to a
+/// guid (`0x60c1c0`) and read that guid's object then (`0x60c1f0`), else the group record.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct UnitLive<'w, 's> {
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    stores: Query<'w, 's, &'static ObjectStore>,
+    names: Option<Res<'w, NameCache>>,
+    commands: Option<Res<'w, NetCommands>>,
+    factions: Option<Res<'w, Factions>>,
+    reputations: Option<Res<'w, Reputations>>,
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    tables: super::SnapshotTables<'w>,
+    guild: Option<Res<'w, crate::ui_guild::GuildCache>>,
+    arena: crate::ui_arena::ArenaInstance<'w>,
+    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
+    items: Option<Res<'w, crate::items::Items>>,
+    /// The active player's guid (`0x4d3790`).
+    active: Option<Res<'w, crate::net::SelfGuid>>,
+    transforms: Query<'w, 's, &'static Transform>,
+    /// The active mover `[0xca1238]`, a ridden vehicle while seated.
+    movers: Query<'w, 's, &'static Transform, With<crate::net::ActiveMover>>,
 }
 
-/// Push the snapshot of each held unit a `target` chain can end on, by guid, so `UnitName`,
-/// `UnitHealth` and the other getters answer for `party1target`, `raid3target` and `pettarget`
-/// (then each getter reads the guid's object). The guids are walked from the live state
-/// ([`super::tokens::walk`]). A
-/// guid the object manager does not hold, or holds as anything but a unit, gets no snapshot. The
-/// reference still answers such a guid: `UnitExists` from the roster, `UnitHealth` from the roster
-/// or pet record, and `UnitName` from the pet record or the name cache, else `UNKNOWNOBJECT`; those
-/// legs are not built for a chain's end. A token without a hop reads its own push, not these.
-pub(super) fn feed_chain_units(
-    mut script: crate::ui_script::InTurn,
-    tables: super::SnapshotTables,
-    // The object manager's lookup on its own, not through [`super::UnitTokens`], whose pet-bar read
-    // would order this feed against the pet feed it does not depend on.
-    index: Option<Res<crate::net::GuidIndex>>,
-    stores: Query<&ObjectStore>,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
-    factions: Option<Res<Factions>>,
-    reputations: Res<Reputations>,
-    group: Res<crate::ui_party::GroupState>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    arena: crate::ui_arena::ArenaInstance,
-    changed: Query<(), (Changed<ObjectStore>, Without<crate::items::ItemObject>)>,
-    mut removed: RemovedComponents<Guid>,
-    mut memo: Local<VmMemo<ChainMemo>>,
-    (units, selection, interact): (
-        super::tokens::TokenView,
-        Res<crate::target::Selection>,
-        Option<Res<crate::ui_session::InteractTarget>>,
-    ),
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let (memo, vm_reset) = memo.get_reset(&script);
-    let interact = interact.as_ref().and_then(|t| t.0).unwrap_or(0);
-    let ends = units
-        .walk(script.focus_guid(), selection.guid, interact)
-        .ends;
-
-    // The gate: every input read below, despawns included (invisible to `Changed`), and the
-    // guids themselves, which move with the selection, the hover, the group and every held
-    // unit's target.
-    let names_moved = memo.names_generation.moved(names.generation());
-    let ends_moved = memo.ends != ends;
-    let stores_changed = !changed.is_empty();
-    let stores_removed = !removed.is_empty();
-    let group_changed = group.is_changed();
-    let reps_changed = reputations.is_changed();
-    let factions_changed = factions.as_ref().is_some_and(|r| r.is_changed());
-    let arena_changed = arena.is_changed();
-    removed.clear();
-    let gate = gate::Gate::new(
-        vm_reset
-            || names_moved
-            || ends_moved
-            || stores_changed
-            || stores_removed
-            || group_changed
-            || reps_changed
-            || factions_changed
-            || arena_changed,
-    );
-    if gate.skip() {
-        return;
+impl UnitLive<'_, '_> {
+    /// The object lookup (`0x4d4db0`): `guid`'s held descriptor, whatever its type.
+    fn store(&self, guid: u64) -> Option<&ObjectStore> {
+        let entity = *self.index.as_deref()?.0.get(&guid)?;
+        self.stores.get(entity).ok()
     }
 
-    let held = HeldUnits {
-        names: &names,
-        commands: &commands,
-        factions: factions.as_deref(),
-        reputations: &reputations,
-        group: &group,
-        self_store: self_q.iter().next(),
-        classes: tables.classes(),
-        types: tables.types(&names),
-        loot_lists: tables.loot_lists(),
-        arena: arena.active(),
-    };
-    let built: HashMap<u64, UnitState> = ends
-        .iter()
-        .filter_map(|&guid| {
-            let entity = *index.as_ref()?.0.get(&guid)?;
-            let store = stores.get(entity).ok().filter(|s| s.is_unit())?;
-            Some((guid, held.state(store, guid)))
-        })
-        .collect();
-
-    memo.pushed.retain(|guid, _| {
-        let keep = built.contains_key(guid);
-        if !keep {
-            gate.audit("feed_chain_units", "a chain end's clear");
-            script.set_unit_by_guid(*guid, None);
+    /// A held unit's name (`0x60a360`): the name cache's, a GameObject's or item's template name.
+    pub(crate) fn name(&self, guid: u64) -> Option<Option<String>> {
+        self.index.as_ref()?;
+        let (names, commands) = (self.names.as_deref()?, self.commands.as_deref()?);
+        let Some(store) = (guid != 0).then(|| self.store(guid)).flatten() else {
+            return Some(None);
+        };
+        if store.0.is_unit() {
+            return Some(
+                names
+                    .resolve_unit(guid, Some(store), commands)
+                    .map(str::to_string),
+            );
         }
-        keep
-    });
-    for (guid, state) in built {
-        if memo.pushed.get(&guid) != Some(&state) {
-            gate.audit("feed_chain_units", "a chain end's snapshot");
-            script.set_unit_by_guid(guid, Some(state.clone()));
-            memo.pushed.insert(guid, state);
-        }
+        Some(self.state(guid).flatten().and_then(|s| s.name))
     }
-    memo.ends = ends;
+
+    /// The range verbs' measure of the held unit `guid` (`0x51b240`, `0x612f10`): its squared
+    /// distance from our player and from the active mover, and the inspect gate's legs besides
+    /// distance, a player we cannot attack (`0x520410`).
+    pub(crate) fn reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
+        self.index.as_ref()?;
+        let active = self.active.as_deref().and_then(|a| a.0);
+        let me = active.and_then(|g| Some((g, self.store(g)?)));
+        let pos = |g: u64| -> Option<Vec3> {
+            let entity = *self.index.as_deref()?.0.get(&g)?;
+            self.transforms.get(entity).ok().map(|t| t.translation)
+        };
+        // The unit lookup with the unit mask (`0x60c1f0`), then our player object: the active guid
+        // (`0x51b2c5`) looked up with the player mask (`0x51b2d8`).
+        let Some(((me_guid, me_store), store)) = me.zip(self.store(guid).filter(|s| s.0.is_unit()))
+        else {
+            return Some(None);
+        };
+        let (Some(at), Some(from)) = (pos(guid), pos(me_guid)) else {
+            return Some(None);
+        };
+        let no_reps = Reputations::default();
+        let no_group = crate::ui_party::GroupState::default();
+        let inspectable = benilla_protocol::guid::is_player(guid)
+            && !crate::target::can_attack(
+                Some(store),
+                self.factions.as_deref(),
+                self.reputations.as_deref().unwrap_or(&no_reps),
+                crate::target::party_of(Some(self.group.as_deref().unwrap_or(&no_group))),
+                Some(me_store),
+            );
+        let mover = self.movers.iter().next().map_or(from, |t| t.translation);
+        Some(Some(benilla_ui::script::UnitReach {
+            dist_sq: super::dist_sq(at, from),
+            mover_dist_sq: super::dist_sq(at, mover),
+            inspectable,
+        }))
+    }
+
+    /// The state of the unit `guid` names, read at the call; `None` where the app holds no object
+    /// manager (a UI-only harness), whose fixtures push their units instead.
+    pub(crate) fn state(&self, guid: u64) -> Option<Option<UnitState>> {
+        self.index.as_ref()?;
+        let (names, commands) = (self.names.as_deref()?, self.commands.as_deref()?);
+        let no_reps = Reputations::default();
+        let no_group = crate::ui_party::GroupState::default();
+        let group = self.group.as_deref().unwrap_or(&no_group);
+        let active = self.active.as_deref().and_then(|a| a.0);
+        // Our own object, looked up with the player mask (`0x4d4db0`, mask `0x10`).
+        let self_store = active
+            .and_then(|g| self.store(g))
+            .filter(|s| matches!(s.0.object_type(), Some(ObjectType::Player)));
+        let held = HeldUnits {
+            names,
+            commands,
+            factions: self.factions.as_deref(),
+            reputations: self.reputations.as_deref().unwrap_or(&no_reps),
+            group,
+            self_store,
+            classes: self.tables.classes(),
+            types: self.tables.types(names),
+            loot_lists: self.tables.loot_lists(),
+            arena: self.arena.active(),
+            ask: false,
+        };
+        let own_group = self_store.and_then(|s| faction_group(s, held.factions));
+        let Some(store) = (guid != 0).then(|| self.store(guid)).flatten() else {
+            // No object: the group record, else nothing (`0x60c2a0`).
+            if group.members.iter().any(|m| m.guid == guid) {
+                return Some(crate::ui_party::unheld_group_state(
+                    group,
+                    guid,
+                    own_group,
+                    held.classes,
+                    held.types,
+                ));
+            }
+            return Some(crate::ui_party::unheld_pet_state(group, guid, |owner| {
+                self.store(owner).is_some()
+            }));
+        };
+        // The guild a getter reads is the cache's alone; `GetGuildInfo` asks (`0x5eab7a`).
+        let guild = |s: &mut UnitState| {
+            if let Some(cache) = self.guild.as_deref() {
+                s.guild = crate::ui_guild::unit_guild_cached(&store.0, cache);
+            }
+        };
+        if Some(guid) == active {
+            let mut s = held.player(store, guid);
+            guild(&mut s);
+            return Some(Some(s));
+        }
+        if !store.0.is_unit() {
+            return Some(Some(super::npc_state(
+                &held,
+                store,
+                guid,
+                self.go_templates.as_deref(),
+                self.items.as_deref(),
+            )));
+        }
+        // A held member reads its object as any unit does (`0x60c1f0`, the assist check
+        // `0x7293d0` included), the roster's roles laid over it; its status bits are the object's.
+        let mut s = held.state(store, guid);
+        if let Some(m) = group.members.iter().find(|m| m.guid == guid) {
+            if s.name.is_none() {
+                s.name = Some(m.name.clone());
+            }
+            crate::ui_party::overlay_roles(&mut s, m);
+        }
+        guild(&mut s);
+        Some(Some(s))
+    }
+
+    /// The guild `GetGuildInfo` reads of the held player `guid` (`0x5eaaf0`): the cache's record,
+    /// asked for on a miss with its callback (`0x5eab7a`).
+    pub(crate) fn guild(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitGuild>> {
+        self.index.as_ref()?;
+        let (cache, commands) = (self.guild.as_deref()?, self.commands.as_deref()?);
+        let Some(store) = (guid != 0).then(|| self.store(guid)).flatten() else {
+            return Some(None);
+        };
+        // The type mask's player bit (`0x5eab46`).
+        if !matches!(store.0.object_type(), Some(ObjectType::Player)) {
+            return Some(None);
+        }
+        Some(crate::ui_guild::unit_guild(&store.0, cache, commands))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::names::CreatureRecord;
-    use crate::net::GuidIndex;
+    use crate::net::{Guid, GuidIndex, SelfPlayer};
     use crate::target::Selection;
     use crate::ui_party::{GroupState, GROUPTYPE_RAID};
     use benilla_protocol::messages::{member_status, GroupMemberEntry};
@@ -328,7 +414,7 @@ mod tests {
     /// The world: we target `MOB`, which targets party1 (`A`), who targets `BOSS`, which targets
     /// `GONE`; raid2 (`B`) targets `ADD`, our pet `FOE`, and `C` nobody. `LONER` is held and
     /// targets `EXTRA`. The group is a raid of us, `A`, `B` and `C`, all in our subgroup, so the
-    /// three are also party slots 1 to 3. The aura feed and the chain feed run.
+    /// three are also party slots 1 to 3.
     fn app() -> App {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
@@ -340,8 +426,8 @@ mod tests {
             .init_resource::<NameCache>()
             .init_resource::<GroupState>()
             .insert_resource(NetCommands(tx))
-            .add_plugins(crate::ui_aura::UiAuraPlugin)
-            .add_systems(Update, feed_chain_units);
+            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .add_plugins(crate::ui_aura::UiAuraPlugin);
         app.insert_non_send_resource(UiScript::new().unwrap());
         {
             let mut names = app.world_mut().resource_mut::<NameCache>();
@@ -441,10 +527,10 @@ mod tests {
         eval(app, &format!("return {expr}"))
     }
 
-    /// The getters answer for a chain through the feeds that run in the client: the token resolves
-    /// to a guid at the call, and this feed's snapshot of it answers, so `party1target`,
-    /// `raid2target` and `pettarget` read the unit at the end of the chain and any break in the
-    /// chain reads nobody. No token names `ADD` or `FOE` but a chain.
+    /// The getters answer for a chain: the token resolves to a guid at the call (`0x60c1c0`) and
+    /// the getter reads that guid's object then (`0x60c1f0`), so `party1target`, `raid2target` and
+    /// `pettarget` read the unit at the end of the chain and any break in the chain reads nobody.
+    /// No token names `ADD` or `FOE` but a chain.
     #[test]
     fn the_getters_answer_for_the_unit_a_chain_ends_on() {
         let mut app = app();
@@ -497,43 +583,29 @@ mod tests {
             );
         }
         // A plain token reads the unit its guid names at the call, as 12340's getters look the
-        // resolved guid's object up (`0x60c1f0`): `raid1` and `target` answer through the
-        // snapshot of that guid, and a push under the token that names another unit does not.
+        // resolved guid's object up (`0x60c1f0`): a push under the token is never read.
         assert_eq!(name(&mut app, "raid1").as_deref(), Some("Alia"));
         assert_eq!(name(&mut app, "target").as_deref(), Some("Mob"));
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .set_unit(
-                "target",
-                Some(UnitState {
-                    exists: true,
-                    name: Some("Pushed".into()),
-                    ..Default::default()
-                }),
-            );
-        assert_eq!(name(&mut app, "target").as_deref(), Some("Mob"));
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .set_unit(
-                "target",
-                Some(UnitState {
-                    exists: true,
-                    guid: MOB,
-                    name: Some("Pushed".into()),
-                    ..Default::default()
-                }),
-            );
-        assert_eq!(
-            name(&mut app, "target").as_deref(),
-            Some("Pushed"),
-            "the token's own push of that guid first"
-        );
+        for guid in [0, MOB] {
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .set_unit(
+                    "target",
+                    Some(UnitState {
+                        exists: true,
+                        guid,
+                        name: Some("Pushed".into()),
+                        ..Default::default()
+                    }),
+                );
+            assert_eq!(name(&mut app, "target").as_deref(), Some("Mob"));
+        }
     }
 
-    /// Each input of the feed's gate reaches the getters: a descriptor that moves, a chain that
-    /// gains an end with no descriptor moving, and a unit that leaves the object manager.
+    /// The getters follow the world at the call: a descriptor that moves, a chain that gains an end
+    /// with no descriptor moving, and a unit that leaves the object manager.
     #[test]
-    fn the_feed_follows_the_world() {
+    fn the_getters_follow_the_world() {
         let mut app = app();
         app.update();
         assert_eq!(health(&mut app, "party1target"), 4000);
@@ -560,12 +632,292 @@ mod tests {
         assert_eq!(health(&mut app, "targettarget"), 45);
 
         // `ADD` leaves the object manager, and `raid2target` with it. The chain is still
-        // `raid2`'s target, so the resolver's guid holds; the snapshot is what goes.
+        // `raid2`'s target, so the resolver's guid holds; the object is what goes.
         assert_eq!(name(&mut app, "raid2target").as_deref(), Some("Add"));
         let add = app.world_mut().resource_mut::<GuidIndex>().0.remove(&ADD);
         app.world_mut().despawn(add.unwrap());
         app.update();
         // The name would be the name cache's, which a chain's end does not read yet.
         assert_eq!(health(&mut app, "raid2target"), 0);
+    }
+
+    /// A held group member reads its object through any token as any unit does (`0x60c1f0`): the
+    /// assist check (`0x7293d0`) passes for `target`, `focus` and a chain end as for `raid1`, and
+    /// the roster's roles lie over it.
+    #[test]
+    fn a_held_member_reads_its_object_through_every_token() {
+        let mut app = app();
+        if let Some(m) = app
+            .world_mut()
+            .resource_mut::<GroupState>()
+            .members
+            .iter_mut()
+            .find(|m| m.guid == A)
+        {
+            m.roles = 2;
+        }
+        let a = app.world().resource::<GuidIndex>().0[&A];
+        // Both of us Human, template 1, as the assist check's reaction leg reads it.
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        app.insert_resource(Factions::from_catalog(
+            benilla_formats::load_faction_catalog(&mut chain).expect("dbc"),
+        ));
+        let human = |target: u64, health: u32| {
+            ObjectStore(ObjectFields::from_pairs(&[
+                (OBJECT_TYPE, 0x19),
+                (TARGET, target as u32),
+                (TARGET + 1, (target >> 32) as u32),
+                (HEALTH, health),
+                (MAXHEALTH, 5000),
+                (LEVEL, 60),
+                (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+            ]))
+        };
+        let me = app.world().resource::<GuidIndex>().0[&ME];
+        app.world_mut().entity_mut(me).insert(human(MOB, 900));
+        app.world_mut().entity_mut(a).insert(human(BOSS, 800));
+        app.update();
+        // `targettarget` is `A` through `MOB`; then `A` as target and focus.
+        let tokens = ["raid1", "party1", "targettarget"];
+        for token in tokens {
+            assert!(
+                holds(
+                    &mut app,
+                    &format!(r#"UnitCanAssist("player", {token:?}) == 1"#)
+                ),
+                "UnitCanAssist({token})"
+            );
+        }
+        app.insert_resource(Selection {
+            target: Some(a),
+            guid: Some(A),
+            ..Default::default()
+        });
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.set_focus_guid(A));
+        app.update();
+        for token in ["target", "focus"] {
+            assert_eq!(name(&mut app, token).as_deref(), Some("Alia"), "{token}");
+            assert!(
+                holds(
+                    &mut app,
+                    &format!(r#"UnitCanAssist("player", {token:?}) == 1"#)
+                ),
+                "UnitCanAssist({token})"
+            );
+            assert!(
+                holds(
+                    &mut app,
+                    &format!(r#"UnitCanAttack("player", {token:?}) == nil"#)
+                ),
+                "UnitCanAttack({token})"
+            );
+            assert_eq!(health(&mut app, token), 800, "{token}");
+        }
+    }
+
+    /// A held member's status bits are its object's: the getters reach the roster only when the
+    /// object lookup fails (`UnitIsPVP` `0x60ce96` / `0x60cecc`, `UnitIsPVPFreeForAll` `0x60d03c`
+    /// / `0x60d047`, `UnitIsDead` `0x60f4f4` / `0x60f54b`), so a stale roster byte is not read.
+    #[test]
+    fn a_held_members_status_is_its_objects() {
+        let mut app = app();
+        if let Some(m) = app
+            .world_mut()
+            .resource_mut::<GroupState>()
+            .members
+            .iter_mut()
+            .find(|m| m.guid == A)
+        {
+            m.status = member_status::ONLINE
+                | member_status::PVP
+                | member_status::DEAD
+                | member_status::GHOST;
+        }
+        let a = app.world().resource::<GuidIndex>().0[&A];
+        // Alive, not PvP-flagged, free-for-all flagged (`UNIT_FIELD_BYTES_2` byte 1 bit 2).
+        app.world_mut()
+            .entity_mut(a)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[
+                (OBJECT_TYPE, 0x19),
+                (HEALTH, 800),
+                (MAXHEALTH, 5000),
+                (LEVEL, 60),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_2, 0x4 << 8),
+            ])));
+        app.update();
+        for token in ["party1", "raid1", "targettarget"] {
+            for (verb, answer) in [
+                ("UnitIsPVP", "nil"),
+                ("UnitIsPVPFreeForAll", "1"),
+                ("UnitIsDead", "nil"),
+                ("UnitIsGhost", "nil"),
+                ("UnitIsDeadOrGhost", "nil"),
+            ] {
+                assert!(
+                    holds(&mut app, &format!("{verb}({token:?}) == {answer}")),
+                    "{verb}({token}) is {answer}"
+                );
+            }
+        }
+    }
+
+    /// An unheld member's status bits are its record's, the byte a stats packet moves
+    /// (`UnitIsDead` `0x60f55b`, `UnitIsGhost` `0x60f641`, `UnitIsPVP` `0x60cedc`,
+    /// `UnitIsPVPFreeForAll` `0x60d057`): a roster byte with every bit set is not read.
+    #[test]
+    fn an_unheld_members_status_is_its_records() {
+        use benilla_protocol::messages::PartyMemberStatsInfo;
+        let mut app = app();
+        let c = app.world().resource::<GuidIndex>().0[&C];
+        app.world_mut().despawn(c);
+        app.world_mut().resource_mut::<GuidIndex>().0.remove(&C);
+        let all = member_status::PVP
+            | member_status::PVP_FFA
+            | member_status::DEAD
+            | member_status::GHOST;
+        {
+            let mut group = app.world_mut().resource_mut::<GroupState>();
+            if let Some(m) = group.members.iter_mut().find(|m| m.guid == C) {
+                m.status = member_status::ONLINE | all;
+            }
+            group.apply_stats(
+                C,
+                true,
+                PartyMemberStatsInfo {
+                    status: Some(member_status::ONLINE.into()),
+                    cur_hp: Some(600),
+                    max_hp: Some(5000),
+                    ..Default::default()
+                },
+            );
+        }
+        app.update();
+        let answers = |app: &mut App, answer: &str| {
+            for token in ["party3", "raid3"] {
+                for verb in [
+                    "UnitIsPVP",
+                    "UnitIsPVPFreeForAll",
+                    "UnitIsDead",
+                    "UnitIsGhost",
+                ] {
+                    assert!(
+                        holds(app, &format!("{verb}({token:?}) == {answer}")),
+                        "{verb}({token}) is {answer}"
+                    );
+                }
+            }
+        };
+        answers(&mut app, "nil");
+        // The record's own bits, as the stats packet sets them.
+        app.world_mut().resource_mut::<GroupState>().apply_stats(
+            C,
+            false,
+            PartyMemberStatsInfo {
+                status: Some(u16::from(member_status::ONLINE | all)),
+                ..Default::default()
+            },
+        );
+        app.update();
+        answers(&mut app, "1");
+    }
+
+    /// The unit tooltip's builder asks the name cache (`0x62138e` -> `0x72a000`) and, for a
+    /// player, the guild cache with the tooltip's rebuild linked (`0x62145b`, `0x61ddd0`).
+    #[test]
+    fn set_unit_asks_the_name_and_guild_caches() {
+        const STRANGER: u64 = 0x2001;
+        let mut app = app();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.insert_resource(NetCommands(tx))
+            .init_resource::<crate::ui_guild::GuildCache>()
+            .init_resource::<crate::ui_guild::GuildWaits>();
+        let store = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, 0x19),
+            (HEALTH, 321),
+            (MAXHEALTH, 5000),
+            (LEVEL, 60),
+            (benilla_protocol::field::FIELD_PLAYER_GUILDID, 77),
+        ]));
+        let stranger = spawn(&mut app, STRANGER, store);
+        app.insert_resource(Selection {
+            target: Some(stranger),
+            guid: Some(STRANGER),
+            ..Default::default()
+        });
+        app.update();
+        while rx.try_recv().is_ok() {}
+        let shown: Option<i64> = eval(
+            &mut app,
+            r#"local t = CreateFrame("GameTooltip", "TT")
+               t:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")
+               return t:SetUnit("target")"#,
+        );
+        assert_eq!(shown, Some(1));
+        let wire: Vec<String> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::NameQuery { guid } => Some(format!("name {guid:x}")),
+                crate::net::ClientCommand::GuildQuery { guild_id } => {
+                    Some(format!("guild {guild_id}"))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wire, ["name 2001", "guild 77"]);
+        assert_eq!(
+            app.world()
+                .resource::<crate::ui_guild::GuildWaits>()
+                .waiting(77),
+            1,
+            "the tooltip's rebuild waits on the record"
+        );
+    }
+
+    /// A getter reads with no side effect: `UnitHealth` (`0x60eb60`) resolves, looks the object up
+    /// and reads, so a player whose name and guild no cache holds puts nothing on the wire.
+    /// `UnitName` asks the name cache (`0x60e824`) and `GetGuildInfo` the guild cache
+    /// (`0x5eab7a`), each once.
+    #[test]
+    fn only_the_name_and_guild_verbs_ask() {
+        const STRANGER: u64 = 0x2001;
+        let mut app = app();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.insert_resource(NetCommands(tx))
+            .init_resource::<crate::ui_guild::GuildCache>();
+        let store = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, 0x19),
+            (HEALTH, 321),
+            (MAXHEALTH, 5000),
+            (LEVEL, 60),
+            (benilla_protocol::field::FIELD_PLAYER_GUILDID, 77),
+        ]));
+        let stranger = spawn(&mut app, STRANGER, store);
+        app.insert_resource(Selection {
+            target: Some(stranger),
+            guid: Some(STRANGER),
+            ..Default::default()
+        });
+        app.update();
+        while rx.try_recv().is_ok() {}
+        let wire = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    crate::net::ClientCommand::NameQuery { guid } => Some(format!("name {guid:x}")),
+                    crate::net::ClientCommand::GuildQuery { guild_id } => {
+                        Some(format!("guild {guild_id}"))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(health(&mut app, "target"), 321);
+        assert_eq!(number(&mut app, "UnitLevel", "target"), 60);
+        assert!(holds(&mut app, r#"UnitExists("target") == 1"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("target") == nil"#));
+        assert_eq!(wire(&rx), Vec::<String>::new(), "the getters ask nothing");
+        let _ = name(&mut app, "target");
+        let _: mlua::Value = eval(&mut app, r#"return GetGuildInfo("target")"#);
+        assert_eq!(wire(&rx), ["name 2001", "guild 77"]);
     }
 }

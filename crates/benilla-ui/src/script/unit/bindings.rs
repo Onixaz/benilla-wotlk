@@ -178,7 +178,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             }
             let unit = token.as_deref().and_then(|t| model.unit(t));
-            Ok(flag(crate::script::unit_menu::is_raf_player(&model, unit)))
+            Ok(flag(crate::script::unit_menu::is_raf_player(
+                &model,
+                unit.as_deref(),
+            )))
         })?,
     )?;
 
@@ -252,7 +255,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 return Ok((name, Value::Nil));
             }
-            let name = with_unit(lua, &token, None, |u| Some(u.name.clone()))?;
+            let name = with_unit(lua, &token, None, |u| Some((u.guid, u.name.clone())))?;
+            // A held unit's name through the name cache, asked for on a miss (`0x60e824`); the
+            // other getters read with no ask.
+            let name = name.map(|(guid, name)| {
+                crate::script::read_live(|l| l.unit_name(guid))
+                    .flatten()
+                    .flatten()
+                    .or(name)
+            });
             let name = match name {
                 None => Value::Nil,
                 Some(Some(n)) => Value::String(lua.create_string(&n)?),
@@ -305,7 +316,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             Ok(if u.level == 0 {
                 0
-            } else if level_reads_unknown(u, crate::script::item_stats::player_level()) {
+            } else if level_reads_unknown(&u, crate::script::item_stats::player_level()) {
                 -1
             } else {
                 i64::from(u.level)
@@ -451,10 +462,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
             let player_level = crate::script::item_stats::player_level();
-            Ok(flag(
-                unit.and_then(|u| model.unit(&u))
-                    .is_some_and(|u| super::is_civilian_kill(u, player_level)),
-            ))
+            Ok(flag(unit.and_then(|u| model.unit(&u)).is_some_and(|u| {
+                super::is_civilian_kill(&u, player_level)
+            })))
         })?,
     )?;
     // UnitPlayerControlled(unit): `UNIT_FIELD_FLAGS` bit 0x8, vmangos
@@ -1031,8 +1041,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let held = crate::script::binding_abi::optional_string(lua, &token)
-                .and_then(|t| model.unit(&t).filter(|u| u.exists && u.has_object).cloned());
+            let held = crate::script::binding_abi::optional_string(lua, &token).and_then(|t| {
+                model
+                    .unit(&t)
+                    .filter(|u| u.exists && u.has_object)
+                    .map(std::borrow::Cow::into_owned)
+            });
             Ok(crate::script::binding_abi::flag(
                 held.is_some_and(|u| u.controlling),
             ))

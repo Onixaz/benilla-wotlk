@@ -190,7 +190,6 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 own,
                 Some(&sc.seated),
             );
-            pet_token_watch(&mut sc, guid, &merged);
             own_flags_watch(&mut sc, guid, merged);
             return;
         }
@@ -955,7 +954,6 @@ fn on_object_values(In(ev): In<SessionEvent>, mut sc: Scene) {
                     own,
                     Some(&sc.seated),
                 );
-                pet_token_watch(&mut sc, guid, &merged);
                 own_flags_watch(&mut sc, guid, merged);
             }
             // A parked object revives with the delta (`0x4d6e80`); an unknown guid drops.
@@ -1848,41 +1846,84 @@ fn gameobject_info(
     go_templates.insert(entry, type_id, display_id, name, data);
 }
 
-/// A pet stat field's unit signal.
+/// A field watch on any object, run in the values walk's field order (`0x4d5620`-`0x4d56d7`).
 #[derive(Clone, Copy)]
-enum PetSignal {
+enum FieldWatch {
+    /// `UNIT_FIELD_HEALTH` moved: a plate's watcher (`0x61bf10`).
+    Health,
+    /// A GameObject's `GAMEOBJECT_BYTES_1` byte 3 moved: a plate's watcher (`0x61bf80`).
+    ObjectHealth,
     Happiness,
     Experience,
     /// `UNIT_FIELD_FLAGS` `0x800` moved to set or clear: the flags callback's pet arm (`0x73c503`).
     Attack(bool),
+    /// `UNIT_FLAG_SKINNABLE` moved: the flags callback's tooltip update (`0x73c545`).
+    Skinnable,
+    /// `UNIT_FLAG_NOT_SELECTABLE` rose: the flags callback's unselectable break (`0x73c5b4`).
+    Unselectable,
     /// `UNIT_FIELD_PET_NAME_TIMESTAMP` moved: the name watcher's callback on offset `0x218`.
     Renamed,
     /// `UNIT_FIELD_PETNUMBER` moved: its field handler (`0x72cff0`, registered on offset `0x114` at `0x741f66`).
     Number,
 }
 
+impl FieldWatch {
+    /// The field the watch sits on, its place in the values walk.
+    fn field(self) -> u16 {
+        use benilla_protocol::field::{
+            FIELD_GAMEOBJECT_BYTES_1, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH,
+            FIELD_UNIT_PETEXPERIENCE, FIELD_UNIT_PETNUMBER, FIELD_UNIT_PET_NAME_TIMESTAMP,
+            FIELD_UNIT_POWER1,
+        };
+        match self {
+            Self::Health => FIELD_UNIT_HEALTH,
+            Self::ObjectHealth => FIELD_GAMEOBJECT_BYTES_1,
+            Self::Happiness => FIELD_UNIT_POWER1 + 4,
+            Self::Experience => FIELD_UNIT_PETEXPERIENCE,
+            Self::Attack(_) | Self::Skinnable | Self::Unselectable => FIELD_UNIT_FLAGS,
+            Self::Renamed => FIELD_UNIT_PET_NAME_TIMESTAMP,
+            Self::Number => FIELD_UNIT_PETNUMBER,
+        }
+    }
+}
+
 /// The unit signal a pet stat field raises: the field's index is its event slot (`0x614190`), 23 `UNIT_HAPPINESS` and 71-72 `UNIT_PET_EXPERIENCE`.
-fn pet_signal(e: &FieldChanged) -> Option<PetSignal> {
+fn pet_signal(e: &FieldChanged) -> Option<FieldWatch> {
     use benilla_protocol::field::{
         FIELD_UNIT_PETEXPERIENCE, FIELD_UNIT_PETNEXTLEVELEXP, FIELD_UNIT_PETNUMBER,
         FIELD_UNIT_PET_NAME_TIMESTAMP, FIELD_UNIT_POWER1,
     };
     if e.unit_field(FIELD_UNIT_PETNUMBER) {
-        Some(PetSignal::Number)
+        Some(FieldWatch::Number)
     } else if e.unit_field(FIELD_UNIT_PET_NAME_TIMESTAMP) {
-        Some(PetSignal::Renamed)
+        Some(FieldWatch::Renamed)
     } else if e.unit_field(FIELD_UNIT_POWER1 + 4) {
-        Some(PetSignal::Happiness)
+        Some(FieldWatch::Happiness)
     } else if e.unit_field(FIELD_UNIT_PETEXPERIENCE) || e.unit_field(FIELD_UNIT_PETNEXTLEVELEXP) {
-        Some(PetSignal::Experience)
+        Some(FieldWatch::Experience)
     } else {
         None
     }
 }
 
-/// The unit signals of the unit the `"pet"` token names, our charm else our summon, with that token (`0x60bb70`); the fan-out to the other tokens naming it is the units' (#1289). The flags callback's pet arm (`0x73c503`-`0x73c53d`) fires `PET_ATTACK_START`/`STOP` for a unit whose charmer, else summoner, is us (`0x5d30a0`), in field order with the others.
-fn pet_token_watch(sc: &mut Scene, guid: u64, merged: &Merged) {
-    if merged.pet_signals.is_empty() {
+/// The field watches on any object within `fields`, in the values walk's field order (`0x4d5620`-`0x4d56d7`): the
+/// pet-change handler on the charm and summon halves (`0x6d1970`, registered on the unit's first
+/// four fields at `0x6e4676`), a plate's health watchers (`0x61bf10` on `UNIT_FIELD_HEALTH`,
+/// `0x61bf80` on `GAMEOBJECT_BYTES_1`), then the pet signals and the flags callback's arms in field
+/// order. The pet signals name the unit the `"pet"` token names, our charm else our summon, with
+/// that token (`0x60bb70`); the flags callback's pet arm (`0x73c503`-`0x73c53d`) fires
+/// `PET_ATTACK_START`/`STOP` for a unit whose charmer, else summoner, is us (`0x5d30a0`), ahead of
+/// its tooltip update (`0x73c545`) and unselectable break (`0x73c5b4`).
+fn field_watches(
+    sc: &mut Scene,
+    guid: u64,
+    merged: &Merged,
+    fields: impl std::ops::RangeBounds<u16>,
+) {
+    if !merged.pet_edges.is_empty() && fields.contains(&benilla_protocol::field::FIELD_UNIT_CHARM) {
+        crate::ui_focus::pet_watch(&mut sc.ui, guid, merged.pet_edges.clone());
+    }
+    if !merged.watches.iter().any(|w| fields.contains(&w.field())) {
         return;
     }
     let pet = sc
@@ -1900,16 +1941,30 @@ fn pet_token_watch(sc: &mut Scene, guid: u64, merged: &Merged) {
             sc.self_guid.0.is_some() && crate::ui_pet::pet_combat_flag(s, sc.self_guid.0).is_some()
         });
     use benilla_ui::script::ScriptValue;
-    for &event in &merged.pet_signals {
+    for &event in merged
+        .watches
+        .iter()
+        .filter(|w| fields.contains(&w.field()))
+    {
         match event {
-            PetSignal::Happiness if pet == Some(guid) => sc
+            FieldWatch::Health | FieldWatch::ObjectHealth => {
+                let Some(store) = sc.index.0.get(&guid).and_then(|&e| sc.stores.get(e).ok()) else {
+                    continue;
+                };
+                if matches!(event, FieldWatch::Health) {
+                    crate::ui_tooltip::health_watch(&mut sc.ui, guid, store);
+                } else {
+                    crate::ui_tooltip::object_health_watch(&mut sc.ui, guid, store);
+                }
+            }
+            FieldWatch::Happiness if pet == Some(guid) => sc
                 .ui
                 .fire("UNIT_HAPPINESS", vec![ScriptValue::Str("pet".into())]),
-            PetSignal::Experience if pet == Some(guid) => sc
+            FieldWatch::Experience if pet == Some(guid) => sc
                 .ui
                 .fire("UNIT_PET_EXPERIENCE", vec![ScriptValue::Str("pet".into())]),
             // The signal, then the pet-attacking global (`0x5d30b2` then `0x5d30ba`, `0x5d30c8` then `0x5d30d0`): a handler of the event reads the old value.
-            PetSignal::Attack(on) if ours => {
+            FieldWatch::Attack(on) if ours => {
                 sc.ui.fire(
                     if on {
                         "PET_ATTACK_START"
@@ -1924,8 +1979,10 @@ fn pet_token_watch(sc: &mut Scene, guid: u64, merged: &Merged) {
                     }
                 });
             }
-            PetSignal::Renamed => crate::ui_pet::pet_renamed(guid, ours, &mut sc.ui),
-            PetSignal::Number => pet_number_watch(sc, guid),
+            FieldWatch::Skinnable => crate::ui_tooltip::skinnable_watch(&mut sc.ui, guid),
+            FieldWatch::Unselectable => crate::ui_focus::unselectable_watch(&mut sc.ui, guid),
+            FieldWatch::Renamed => crate::ui_pet::pet_renamed(guid, ours, &mut sc.ui),
+            FieldWatch::Number => pet_number_watch(sc, guid),
             _ => {}
         }
     }
@@ -2003,29 +2060,48 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
                 .map_or(0, |s| s.0.unit_flags2()),
         );
     let logs = sc.self_guid.0 != Some(guid) && anim;
-    // Looting sits in field order: after health's death (`0x73f330`), ahead of the dead bit's.
-    let loot_at = merged.deaths - u8::from(merged.flag_died);
-    for i in 0..merged.deaths {
-        if merged.looting && i == loot_at {
-            crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::LOOTING);
-        }
+    // One death run: the combat log's `UNIT_DIED`, then the interact target cleared with its guid,
+    // ungated (`0x7293bf` -> `0x512e60`): the window on it closes.
+    let death = |sc: &mut Scene| {
         if logs {
             sc.ui
                 .world(move |world| crate::combat_log::unit_dead(world, guid));
         }
-        // Each run then clears the interact target with its guid, ungated (`0x7293bf` -> `0x512e60`): the window on it closes.
         sc.ui
             .world(move |world| crate::ui_session::clear_interact_target(world, guid));
-    }
-    if merged.looting && loot_at == merged.deaths {
-        crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::LOOTING);
-    }
-    // A unit's entry watch re-reads its creature record and renames the totem slot it holds
-    // (`0x72ceb0`, `0x72cf2b`).
+    };
+    // The entry watch (`0x72ceb0`, a type handler on field 3, `0x741d53`) re-reads the creature
+    // record and renames the totem slot the unit holds (`0x72cf2b`), first in field order.
     if merged.unit_entry {
         sc.ui
             .world(move |world| crate::ui_totem::entry_changed(world, guid));
     }
+    use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_FLAGS};
+    field_watches(sc, guid, &merged, ..FIELD_UNIT_HEALTH);
+    // A field's type handlers are linked ahead of its object's own (`0x4d5661`, `0x4d567b`): health's
+    // death (`0x73f330`, `0x741d5e`) before a plate's watcher on the same field.
+    for _ in 0..merged.deaths - u8::from(merged.flag_died) {
+        death(sc);
+    }
+    field_watches(
+        sc,
+        guid,
+        &merged,
+        FIELD_UNIT_HEALTH..FIELD_UNIT_DYNAMIC_FLAGS,
+    );
+    // The dynamic flags watch (`0x740570`): Looting (`0x7405af`) ahead of its death (`0x740623`).
+    if merged.looting {
+        crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::LOOTING);
+    }
+    if merged.flag_died {
+        death(sc);
+    }
+    field_watches(
+        sc,
+        guid,
+        &merged,
+        FIELD_UNIT_DYNAMIC_FLAGS..FIELD_UNIT_NPC_FLAGS,
+    );
     // The NPC-flag watch's quest leg (`0x71a104`-`0x71a133`): the questgiver bit lost on the open window's giver closes it through the giver's close, nothing owed.
     if let Some((old, new)) = merged.npc_flags {
         if old & NPC_FLAG_QUESTGIVER != 0 && new & NPC_FLAG_QUESTGIVER == 0 {
@@ -2086,6 +2162,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
             });
         }
     }
+    field_watches(sc, guid, &merged, FIELD_UNIT_NPC_FLAGS..);
     // Another player's guild id watch (`0x6e1bb0` -> `0x6e1bd9` -> `0x6df7a0`): the guild change's
     // event, then its unit signal (`0x6df7d2`).
     if merged.guild_moved {
@@ -2135,8 +2212,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     }
     if merged.pet_moved {
         possess_lookup(sc, guid);
-        // Our charm and summon fields' unit watches, event slots 0 and 2 (`0x614190`): `UNIT_PET` with the `"pet"` token pushed ahead.
-        sc.ui.world(crate::ui_pet::push_pet_token);
+        // Our charm and summon fields' unit watches, event slots 0 and 2 (`0x614190`): `UNIT_PET`, whose `"pet"` resolves at the call.
         sc.ui.fire(
             "UNIT_PET",
             vec![benilla_ui::script::ScriptValue::Str("player".into())],
@@ -2930,6 +3006,9 @@ fn merge_fields(
             };
             let pair = |f: u16| e.unit_field(f) || e.unit_field(f + 1);
             merged.pet_moved |= own && (pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON));
+            if pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON) {
+                merged.pet_edges.push((e.index, e.old, e.new));
+            }
             merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
             merged.comprehend_moved |= own
                 && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
@@ -2942,16 +3021,32 @@ fn merge_fields(
                 merged.critter_moved = true;
                 merged.critter_old.1 = Some(e.old);
             }
-            if let Some(event) = pet_signal(&e) {
-                merged.pet_signals.push(event);
+            if e.unit_field(FIELD_UNIT_HEALTH) {
+                merged.watches.push(FieldWatch::Health);
             }
-            // The flags callback's changed mask, then the new word's bit (`0x73c503`, `0x73c536`).
-            if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
-                && (e.old ^ e.new) & 0x800 != 0
+            // The watch covers the one byte (`0x626d85`-`0x626d87`).
+            if e.kind == benilla_protocol::messages::ObjectType::GameObject
+                && e.index == benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
+                && (e.old ^ e.new) >> 24 != 0
             {
-                merged
-                    .pet_signals
-                    .push(PetSignal::Attack(e.new & 0x800 != 0));
+                merged.watches.push(FieldWatch::ObjectHealth);
+            }
+            if let Some(event) = pet_signal(&e) {
+                merged.watches.push(event);
+            }
+            if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS) {
+                let moved = e.old ^ e.new;
+                // The flags callback's changed mask, then the new word's bit (`0x73c503`, `0x73c536`).
+                if moved & 0x800 != 0 {
+                    merged.watches.push(FieldWatch::Attack(e.new & 0x800 != 0));
+                }
+                // Then its tooltip update (`0x73c545`) and its unselectable break (`0x73c5b4`).
+                if moved & crate::ui_tooltip::UNIT_FLAG_SKINNABLE != 0 {
+                    merged.watches.push(FieldWatch::Skinnable);
+                }
+                if moved & e.new & crate::ui_focus::UNIT_FLAG_NOT_SELECTABLE != 0 {
+                    merged.watches.push(FieldWatch::Unselectable);
+                }
             }
             if own
                 && (e.unit_field(FIELD_UNIT_HEALTH)
@@ -3088,6 +3183,8 @@ type GuidHalves = (Option<u32>, Option<u32>);
 #[derive(Default)]
 struct Merged {
     flags_moved: bool,
+    /// The unit's charm and summon halves that moved, `(field, old, new)` (`0x6d1970`).
+    pet_edges: Vec<(u16, u32, u32)>,
     /// Our flags' taxi bit cleared: a landing.
     taxi_landed: bool,
     /// Our own `UNIT_FIELD_DISPLAYID` moved (`0x716860`).
@@ -3104,8 +3201,8 @@ struct Merged {
     critter_moved: bool,
     /// Our critter guid's old halves, low then high, where they moved.
     critter_old: GuidHalves,
-    /// The pet frame's unit signals the delta's fields raise, in field order.
-    pet_signals: Vec<PetSignal>,
+    /// The field watches the delta's fields run, in field order (`0x4d5620`-`0x4d56d7`).
+    watches: Vec<FieldWatch>,
     /// Our own death fields' `(index, old, new)`, in field order.
     death: Vec<(u16, u32, u32)>,
     /// Our own quest-log slots' fields' `(index, old, new)`.

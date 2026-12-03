@@ -656,7 +656,10 @@ fn chat_arm(
             crate::ui_follow::follow_from_chat(&mut chat_out.console, name.unwrap_or_default());
         }
         // `SlashCmdList["PVP"]` is `TogglePVP()`, the popup row's intent queue.
-        ParsedChat::Pvp => script.queue_pvp_toggle(),
+        // `/pvp` is `TogglePVP()`, whose empty `CMSG_TOGGLE_PVP` goes out in the call (`0x516840`).
+        ParsedChat::Pvp => {
+            let _ = commands.0.send(ClientCommand::TogglePvp);
+        }
         ParsedChat::Help => {
             // benilla's own summary, for a line that skipped the edit box; a typed `/help`
             // runs the stock `ChatFrame_DisplayHelpText`.

@@ -119,6 +119,9 @@ pub(crate) enum RecordWait {
     /// The guild timestamp watch's callback (`0x6e1b90`): each visible player in the guild runs
     /// its guild change (`0x6e1b40` -> `0x6df7a0`).
     Stamp,
+    /// The unit tooltip's callback (`0x61ddd0`): the tooltip with this frame id builds its unit
+    /// again.
+    Tooltip(u32),
 }
 
 /// The callbacks waiting on guild-cache records, by guild id, in link order.
@@ -523,6 +526,17 @@ pub(crate) fn unit_guild(
     })
 }
 
+/// [`unit_guild`] read with no ask, as a getter that is not `GetGuildInfo` reads it.
+pub(crate) fn unit_guild_cached(fields: &ObjectFields, guild: &GuildCache) -> Option<UnitGuild> {
+    let rank_index = fields.player_guild_rank();
+    let identity = guild.identity(fields.player_guild_id())?;
+    Some(UnitGuild {
+        name: identity.name.clone(),
+        rank_name: identity.rank_name(rank_index).to_string(),
+        rank_index,
+    })
+}
+
 /// A unit's guild name alone: the overhead name stack's guild line (`"\n<%s>"`), shown under
 /// `UnitNamePlayerGuild`'s mask bit `0x10` and read. [`unit_guild`] without its clones:
 /// [`crate::nameplates::drive_nameplates`] reads it per frame.
@@ -646,6 +660,7 @@ pub(crate) mod net {
         for wait in called {
             match wait {
                 RecordWait::Roster => ui.fire("GUILD_ROSTER_UPDATE", Vec::new()),
+                RecordWait::Tooltip(id) => ui.write(move |script| script.rebuild_unit_tooltip(id)),
                 RecordWait::Stamp => {
                     for (_, guid) in players.iter().filter(|(s, _)| {
                         s.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)

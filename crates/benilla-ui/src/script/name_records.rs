@@ -110,7 +110,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .expect("model app_data")
                 .unit("player")
                 .filter(|u| u.guid == guid)
-                .cloned();
+                .map(std::borrow::Cow::into_owned);
             let text = |s: Option<&str>| -> mlua::Result<Value> {
                 s.map_or(Ok(Value::Nil), |s| lua.create_string(s).map(Value::String))
             };

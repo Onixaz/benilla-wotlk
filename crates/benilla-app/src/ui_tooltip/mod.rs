@@ -7,13 +7,13 @@
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
-use benilla_ui::script::{TooltipTint, UnitState};
+use benilla_ui::script::TooltipTint;
 use benilla_ui::strings::Arg;
 
 use crate::names::NameCache;
 use crate::net::{NetCommands, ObjectStore, SelfPlayer};
-use crate::target::{go_is_nearest, Hovered, HoveredObject, GO_FLAG_LOCKED};
-use crate::ui_unit::{enrich_unit, snapshot, unit_reaction, SnapshotTables, UnitFeed};
+use crate::target::{go_is_nearest, Hovered, HoveredObject, MouseoverGuid, GO_FLAG_LOCKED};
+use crate::ui_unit::UnitFeed;
 
 pub(crate) mod spell_view;
 
@@ -21,7 +21,10 @@ pub struct UiTooltipPlugin;
 
 impl Plugin for UiTooltipPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, drive_mouseover_tooltip.in_set(UnitFeed));
+        app.init_resource::<MouseoverTrack>()
+            .init_resource::<MouseoverGuid>()
+            .init_resource::<CorpseNameAsks>()
+            .add_systems(Update, drive_mouseover_tooltip.in_set(UnitFeed));
     }
 }
 
@@ -42,33 +45,209 @@ enum LastHover {
     Corpse(u64),
 }
 
+/// The track moving to `next` (`0x51f7eb`-`0x51f82d`): the old plate fades (`0x51f807`) on any
+/// change, a plate built or not, and the track holds the new object.
+fn track_moves(last: &mut LastHover, next: LastHover, calls: &mut PlateCalls) {
+    if *last != LastHover::None {
+        calls.push(Box::new(|s| s.world_tooltip_fade()));
+    }
+    *last = next;
+}
+
+/// The world frame's object track (`[+0x2c8]`): the object its last update published. An unchanged
+/// pick returns early (`0x4f599d`-`0x4f59ad`), so a plate Lua takes mid-hover stays gone and a held
+/// plate is rebuilt only by its own callbacks; the target break drops it ([`drop_track`]).
+#[derive(Resource, Default)]
+pub(crate) struct MouseoverTrack(crate::ui_script::VmMemo<LastHover>);
+
+/// The owners whose name records the corpse plate asked with its callback (`0x622491`, callback
+/// `0x61dd20`), once each: the ask is unique (`0x62246f`), so a repeat while the record is pending
+/// adds nothing (`0x67d84a`-`0x67d876`) and the callback runs once when it lands or is refused.
+#[derive(Resource, Default)]
+pub(crate) struct CorpseNameAsks(Vec<u64>);
+
+impl CorpseNameAsks {
+    /// The unique ask on `owner`'s record (`0x62246f`): queued once while pending (`0x67d876`).
+    fn ask(&mut self, owner: u64) {
+        if !self.0.contains(&owner) {
+            self.0.push(owner);
+        }
+    }
+}
+
 /// The world-hover driver's memory, one `SystemParam` because the driver is at Bevy's 16-param
 /// ceiling.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct HoverMemo<'s> {
-    /// Which world plate is up. On an unchanged mouseover the reference makes no call, so a plate
-    /// Lua takes mid-hover stays gone.
-    last: Local<'s, crate::ui_script::VmMemo<LastHover>>,
-    /// The line-affecting fields the current unit plate was built from, so a late-arriving name or
-    /// creature-info rebuilds it under the same hover.
-    last_lines: Local<'s, crate::ui_script::VmMemo<Option<UnitState>>>,
+pub(crate) struct HoverMemo<'w, 's> {
+    last: ResMut<'w, MouseoverTrack>,
+    /// The track's published guid (`[0xbd07a0]`).
+    published: ResMut<'w, MouseoverGuid>,
     /// The hover probe's last trace line, so a stationary probe logs it once.
     trace: Local<'s, String>,
-    /// Whether the VM holds a `"mouseover"` unit, so the clear is pushed once.
-    published: Local<'s, crate::ui_script::VmMemo<bool>>,
-    /// The destructible building whose health a plate's bar shows, with the byte last pushed: its
-    /// field watcher (`0x61bf80`) keeps the bar live while the plate holds it, fading included.
-    health_subject: Local<'s, Option<(Entity, u64, u8)>>,
+    /// The corpse plate's pending name asks.
+    corpse_asks: ResMut<'w, CorpseNameAsks>,
 }
 
-fn lines_view(s: &UnitState) -> UnitState {
-    UnitState {
-        health: 0,
-        max_health: 0,
-        power: 0,
-        max_power: 0,
-        ..s.clone()
+/// The target break's track leg (`0x5243d8`-`0x5243f4`): where the published mouseover is `guid`,
+/// the track runs with no object (`0x4f5980`), which zeroes `"mouseover"` (`0x51f7eb`) and fades
+/// the plate (`0x51f807`); the next update's pick sets it again, with its `UPDATE_MOUSEOVER_UNIT`.
+pub(crate) fn drop_track(world: &mut World, guid: u64) {
+    let Some(mut published) = world.get_resource_mut::<MouseoverGuid>() else {
+        return;
+    };
+    if published.0 != Some(guid) {
+        return;
     }
+    published.0 = None;
+    // Only this object's pick: the leg reads `[0xbd07a0]` alone and leaves a newer pick standing.
+    if let Some(mut hovered) = world
+        .get_resource_mut::<Hovered>()
+        .filter(|h| h.guid == Some(guid))
+    {
+        hovered.target = None;
+        hovered.guid = None;
+    }
+    let Some(script) = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .map(benilla_ui::script::UiScript::share)
+    else {
+        return;
+    };
+    if let Some(mut track) = world.get_resource_mut::<MouseoverTrack>() {
+        *track.0.get(&script) = LastHover::None;
+    }
+    crate::ui_script::safe_world::lend(world, |s| s.world_tooltip_fade());
+}
+
+/// A rebuild callback on the unit `guid` (`0x512ab0`): the plate holding it, shown and not fading,
+/// is built again on the guid (`0x512af1`).
+fn refresh_held(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
+    ui.write(move |script| script.refresh_unit_tooltip(guid));
+}
+
+/// A held unit's name callback on a success (`0x728ca3`, unit lookup `0x728cc1`), its unit-name
+/// update's tooltip leg (`0x728cd7` -> `0x512b2a`).
+pub(crate) fn unit_name_landed(world: &mut World, guid: u64) {
+    if held_unit(world, guid).is_some() {
+        let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+        refresh_held(&mut ui, guid);
+    }
+}
+
+/// The creature record's callback on each unit that asked (`0x72cde0`, unit lookup `0x72ce26`),
+/// its unit-name update's tooltip leg (`0x72ce5c` -> `0x512b2a`): the plate's held unit of
+/// `entry`.
+pub(crate) fn creature_landed(world: &mut World, entry: u32) {
+    let Some(guid) = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .and_then(benilla_ui::script::UiScript::unit_tooltip_guid)
+    else {
+        return;
+    };
+    if held_unit(world, guid).and_then(|s| s.0.object_entry()) == Some(entry) {
+        let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+        refresh_held(&mut ui, guid);
+    }
+}
+
+/// The flags callback's tooltip update (`0x73c545`-`0x73c55f`): `UNIT_FLAG_SKINNABLE` moved.
+pub(crate) fn skinnable_watch(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
+    refresh_held(ui, guid);
+}
+
+/// The unit `guid`'s `UNIT_FIELD_HEALTH` moved, at the values handler's step: the watcher a plate
+/// holding it registered (`0x6212e5`) sets its bar from the object (`0x61bf10`).
+pub(crate) fn health_watch(
+    ui: &mut crate::ui_script::live::UiEvents,
+    guid: u64,
+    store: &ObjectStore,
+) {
+    let health = store.0.unit_health().unwrap_or(0);
+    let max = store.0.unit_max_health().unwrap_or(0);
+    ui.write(move |script| script.unit_health(guid, health, max));
+}
+
+/// A destructible building's `GAMEOBJECT_BYTES_1` byte 3 moved, at the values handler's step: the
+/// watcher the plate registered (`0x626d99`) sets its bar to `byte / 255` (`0x61bf80`).
+pub(crate) fn object_health_watch(
+    ui: &mut crate::ui_script::live::UiEvents,
+    guid: u64,
+    store: &ObjectStore,
+) {
+    let health = health_fraction(store.0.gameobject_anim_progress());
+    ui.write(move |script| script.object_health(guid, health));
+}
+
+/// The corpse plate's name callback (`0x61dd20`) on `owner`'s record, queued once (`0x67d876`): on
+/// a success (`0x61dd26`), a tooltip still holding a corpse (`0x61dd30`-`0x61dd40`) builds it again
+/// (`0x61dd4e` -> `0x622410`).
+pub(crate) fn corpse_name_landed(world: &mut World, owner: u64, success: bool) {
+    let asked = {
+        let Some(mut asks) = world.get_resource_mut::<CorpseNameAsks>() else {
+            return;
+        };
+        let before = asks.0.len();
+        asks.0.retain(|&o| o != owner);
+        before != asks.0.len()
+    };
+    if !success || !asked {
+        return;
+    }
+    let Some(corpse) = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .and_then(benilla_ui::script::UiScript::tooltip_corpse_guid)
+    else {
+        return;
+    };
+    let (held, line) = corpse_plate(world, corpse);
+    crate::ui_script::safe_world::lend(world, |s| {
+        s.world_tooltip_corpse(held.then_some(corpse), line.as_deref(), false);
+    });
+}
+
+/// The corpse plate's build off the World (`0x622410`): whether the corpse object is there
+/// (`0x62243b`), and its line once its owner's name is cached, asking with the callback on a miss
+/// (`0x622491`).
+fn corpse_plate(world: &mut World, corpse: u64) -> (bool, Option<String>) {
+    let Some(store) = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&corpse).copied())
+        .and_then(|e| world.get::<ObjectStore>(e))
+    else {
+        return (false, None);
+    };
+    let owner = store.0.corpse_owner();
+    let name = owner.and_then(|owner| {
+        let names = world.get_resource::<NameCache>()?;
+        let commands = world.get_resource::<NetCommands>()?;
+        names.resolve(owner, commands).map(str::to_string)
+    });
+    if let (Some(owner), None) = (owner, &name) {
+        if let Some(mut asks) = world.get_resource_mut::<CorpseNameAsks>() {
+            asks.ask(owner);
+        }
+    }
+    let line = name.and_then(|name| {
+        let script = world.get_non_send_resource::<benilla_ui::script::UiScript>()?;
+        keyed(
+            &|key: &str| benilla_ui::strings::global(script.lua(), key),
+            "CORPSE_TOOLTIP",
+            &[Arg::S(&name)],
+        )
+    });
+    (true, line)
+}
+
+/// `UNIT_FLAG_SKINNABLE`, whose change rebuilds the plate (`0x73c545`).
+pub(crate) const UNIT_FLAG_SKINNABLE: u32 = 0x0400_0000;
+
+/// The unit object `guid`, looked up by the unit mask.
+fn held_unit(world: &World, guid: u64) -> Option<&ObjectStore> {
+    let entity = *world
+        .get_resource::<crate::net::GuidIndex>()?
+        .0
+        .get(&guid)?;
+    world.get::<ObjectStore>(entity).filter(|s| s.0.is_unit())
 }
 
 /// The "Locked" line's colour (`0x6267fa`-`0x626840`): red while locked; opened by a known spell
@@ -109,10 +288,36 @@ fn skill_lock_line(
     }
 }
 
-use benilla_ui::script::world_loan::in_turn_or_now;
+/// The plate's Lua calls a pass makes, run with the `World` lent once the pass returns.
+type PlateCalls = Vec<Box<dyn FnOnce(&mut benilla_ui::script::UiScript) + Send + Sync>>;
 
-fn drive_mouseover_tooltip(
-    mut script: crate::ui_script::InTurn,
+/// The world frame's object track on every update (`0x4fa040` -> `0x4f8190` -> `0x4f5980`): a new
+/// hovered unit is published (`0x51f82d`), its plate set (`0x51f8bb`) and `UPDATE_MOUSEOVER_UNIT`
+/// fired (`0x51f8c6`) in one step, so `"mouseover"` names the new unit from here on. Exclusive:
+/// the plate's Lua runs with the `World` lent and no borrow held.
+fn drive_mouseover_tooltip(world: &mut World) {
+    let Some(script) = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .map(benilla_ui::script::UiScript::share)
+    else {
+        return;
+    };
+    let Ok(calls) = world.run_system_cached_with(plan_mouseover_tooltip, script) else {
+        return;
+    };
+    if calls.is_empty() {
+        return;
+    }
+    crate::ui_script::safe_world::lend(world, |script| {
+        for call in calls {
+            call(script);
+        }
+    });
+}
+
+/// What [`drive_mouseover_tooltip`] calls this update, read off its VM with no Lua run.
+fn plan_mouseover_tooltip(
+    In(script): In<benilla_ui::script::UiScript>,
     hovered: Res<Hovered>,
     hovered_go: Res<HoveredObject>,
     stores: Query<&ObjectStore>,
@@ -121,71 +326,29 @@ fn drive_mouseover_tooltip(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     names: Res<NameCache>,
     commands: Res<NetCommands>,
-    rx: crate::target::ReactionInputs,
     // The lock chain's data, shared with the click router (`target::lock`) so hover and click
     // agree on whether a lock can be opened.
     go_inputs: crate::target::lock::GoLockInputs,
     // The known-spell set the resolver's SKILL arm scans.
     player_actions: Res<crate::ui_action::PlayerActions>,
     mut memo: HoverMemo,
-    // `ChrClasses.dbc` field 16, `UnitHasRelicSlot`'s input, and the form table the creature type
-    // reads.
-    tables: SnapshotTables,
     // The meeting stone's area line.
     areas: Option<Res<crate::area::AreaTableRes>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let (last, last_lines, trace) = (&mut memo.last, &mut memo.last_lines, &mut *memo.trace);
-    let last = last.get(&script);
-    let last_lines = last_lines.get(&script);
-    let published = memo.published.get(&script);
-    // The bar's building moved its health: the field watcher re-drives the bar (`0x61bf80`).
-    let health_subject = &mut *memo.health_subject;
-    if let Some((entity, guid, pushed)) = *health_subject {
-        match stores.get(entity) {
-            Ok(store) if store.0.gameobject_anim_progress() != pushed => {
-                let byte = store.0.gameobject_anim_progress();
-                in_turn_or_now(&mut script, move |s| {
-                    s.object_health(guid, health_fraction(byte))
-                });
-                *health_subject = Some((entity, guid, byte));
-            }
-            Ok(_) => {}
-            Err(_) => *health_subject = None,
-        }
-    }
+) -> PlateCalls {
+    let mut calls: PlateCalls = Vec::new();
+    let script = &script;
+    let (last, trace) = (&mut memo.last.0, &mut *memo.trace);
+    let last = last.get(script);
     let self_store = self_q.iter().next();
-    let chr = tables.classes();
-    let types = tables.types(&names);
-
-    let unit = hovered.mouseover(&hovered_go).and_then(|(entity, guid)| {
-        let store = stores.get(entity).ok()?;
-        let name = names
-            .resolve_unit(guid, Some(store), &commands)
-            .map(str::to_string);
-        let reaction = unit_reaction(
-            rx.factions.as_deref(),
-            &rx.reputations,
-            rx.party(),
-            store,
-            self_store,
-        );
-        // The hovered guid, the pair the mouseover publisher writes and the token resolver reads
-        // for `"mouseover"`, so `UnitIsUnit` can match it.
-        let mut s = snapshot(store, guid, name, reaction, chr, types);
-        enrich_unit(
-            &mut s,
-            guid,
-            &names,
-            store,
-            rx.factions.as_deref(),
-            self_store,
-        );
-        crate::ui_loot::apply_looters(&mut s, guid, tables.loot_lists(), &names);
-        Some((guid, s))
-    });
+    // The hovered unit, the guid the track publishes (`0x51f82d`) and `"mouseover"` resolves.
+    let unit = hovered
+        .mouseover(&hovered_go)
+        .filter(|(entity, _)| stores.contains(*entity))
+        .map(|(_, guid)| guid);
+    // Published at this step, the plate and its event behind it (`0x51f7eb`, `0x51f82d`).
+    if memo.published.0 != unit {
+        memo.published.0 = unit;
+    }
     // The hovered GameObject, when nothing else was picked or it is nearer. Not gated on
     // highlightability: the publisher sends every object to the builder by kind, so a signpost or
     // an in-use object shows its plate with no interact cursor.
@@ -193,30 +356,22 @@ fn drive_mouseover_tooltip(
         (unit.is_none() && hovered.corpse.is_none()) || go_is_nearest(&hovered, &hovered_go)
     });
 
-    if let Some((guid, state)) = unit {
-        // Push first: the builder reads the token. Rebuild on a new target or a late name or
-        // creature answer; health and power stay out of the key, since the watcher drives the bar.
-        let key = lines_view(&state);
-        script.set_unit("mouseover", Some(state));
-        *published = true;
-        if *last != LastHover::Unit(guid) || last_lines.as_ref() != Some(&key) {
-            // The builder runs Lua: at the raise step after the feed, with the `World` lent.
-            in_turn_or_now(&mut script, |s| {
+    if let Some(guid) = unit {
+        // A new unit only (`0x4f599d`-`0x4f59ad`): its plate set (`0x51f8bb`), then
+        // `UPDATE_MOUSEOVER_UNIT` (`0x51f8c6`). A held plate is rebuilt by its unit's callbacks
+        // (`0x512ab0`), never by the track.
+        if *last != LastHover::Unit(guid) {
+            calls.push(Box::new(|s| {
                 s.world_tooltip_unit("mouseover");
-            });
+            }));
             *last = LastHover::Unit(guid);
-            *last_lines = Some(key);
         }
-        return;
+        return calls;
     }
-    // No unit won the pick: the publisher's teardown zeroes the mouseover pair and writes a null,
-    // corpse or GameObject guid, none of which resolves as a unit, so `"mouseover"` names nobody
-    // from this frame. A fading plate keeps its lines and its bar, which follows the unit's guid,
-    // not the token; the null publish fires no event (the sole `UPDATE_MOUSEOVER_UNIT` is the unit
-    // arm's).
-    if std::mem::take(published) {
-        script.set_unit("mouseover", None);
-    }
+    // No unit won the pick: the publisher's teardown writes a null, corpse or GameObject guid,
+    // none of which resolves as a unit, so `"mouseover"` names nobody from this frame. A fading
+    // plate keeps its lines and its bar, which follows the unit's guid, not the token; the null
+    // publish fires no event (the sole `UPDATE_MOUSEOVER_UNIT` is the unit arm's).
     // The corpse plate, "Corpse of <owner>": a name and nothing else, corner-seated. The publisher
     // fires no event for a corpse, so `UnitName("mouseover")` on one stays nil.
     if let Some((entity, guid)) = hovered
@@ -224,40 +379,38 @@ fn drive_mouseover_tooltip(
         .zip(hovered.corpse_guid)
         .filter(|_| go.is_none())
     {
-        let Some(store) = stores.get(entity).ok() else {
-            return;
-        };
+        let store = stores.get(entity).ok();
         // A bone pile with nothing to take publishes no mouseover: no plate, no brighten.
-        if !crate::target::corpse_mouseover_eligible(store) {
-            if !matches!(*last, LastHover::None) {
-                in_turn_or_now(&mut script, |s| s.world_tooltip_fade());
-                *last = LastHover::None;
+        if store.is_some_and(|s| !crate::target::corpse_mouseover_eligible(s)) {
+            if *last != LastHover::None {
+                track_moves(last, LastHover::None, &mut calls);
             }
-            return;
+            return calls;
         }
         if *last == LastHover::Corpse(guid) {
-            return; // already up; a corner plate never re-seats
+            return calls; // already up; a corner plate never re-seats
         }
-        // A corpse carries `CORPSE_FIELD_OWNER`, not a name; the plate waits for the name query.
-        let Some(owner) = store.0.corpse_owner() else {
-            return;
-        };
-        let Some(name) = names.resolve(owner, &commands).map(str::to_string) else {
-            return;
-        };
-        // `CORPSE_TOOLTIP`, the builder's key; no string, no plate.
-        let Some(plate) = keyed(
-            &|key: &str| benilla_ui::strings::global(script.lua(), key),
-            "CORPSE_TOOLTIP",
-            &[Arg::S(&name)],
-        ) else {
-            return;
-        };
-        in_turn_or_now(&mut script, move |s| {
-            s.world_tooltip_gameobject(&plate, &[], false);
+        // The old plate fades on the change (`0x51f807`), then the corpse plate (`0x622410`):
+        // `CORPSE_FIELD_OWNER`'s name from the cache, asked with the callback (`0x61dd20`) on a
+        // miss, which builds the plate when the record lands.
+        track_moves(last, LastHover::Corpse(guid), &mut calls);
+        let owner = store.and_then(|s| s.0.corpse_owner());
+        let name = owner.and_then(|owner| names.resolve(owner, &commands).map(str::to_string));
+        if let (Some(owner), None) = (owner, &name) {
+            memo.corpse_asks.ask(owner);
+        }
+        let line = name.and_then(|name| {
+            keyed(
+                &|key: &str| benilla_ui::strings::global(script.lua(), key),
+                "CORPSE_TOOLTIP",
+                &[Arg::S(&name)],
+            )
         });
-        *last = LastHover::Corpse(guid);
-        return;
+        let held = store.is_some().then_some(guid);
+        calls.push(Box::new(move |s| {
+            s.world_tooltip_corpse(held, line.as_deref(), true);
+        }));
+        return calls;
     }
     if let Some((entity, guid)) = go {
         // The plate follows the cursor iff 12340's GameObject floating-tooltip test (`0x70f630`)
@@ -278,7 +431,7 @@ fn drive_mouseover_tooltip(
                 }
             }
             // A cursor-anchored plate follows the pointer in the tooltip's own layer update.
-            return;
+            return calls;
         }
         if crate::target::hover_probe_armed() {
             info!(
@@ -286,11 +439,9 @@ fn drive_mouseover_tooltip(
                 go_inputs.templates.get(guid).map(|t| t.name.clone()),
             );
         }
-        let Some(template) = go_inputs.templates.get(guid).cloned() else {
-            // Template in flight: ask once, and show it when it lands.
-            go_inputs.templates.request(guid, None, &commands);
-            return;
-        };
+        // With its template in flight the plate still builds (`0x626720`): an empty name
+        // (`0x70cdf0`) and no template lines; the object asked the template at its create.
+        let template = go_inputs.templates.get(guid).cloned();
         // "Locked" iff `GO_FLAG_LOCKED`, then `Lock.dbc` slot 0's line past its gate (`0x62689d`).
         let go_store = stores.get(entity).ok();
         let flags = go_store.map_or(0, |s| s.0.gameobject_flags());
@@ -301,12 +452,13 @@ fn drive_mouseover_tooltip(
         let slots = go_inputs
             .locks
             .as_ref()
-            .filter(|_| template.lock_id != 0)
-            .and_then(|l| l.0.slots(template.lock_id));
+            .zip(template.as_ref().map(|t| t.lock_id).filter(|&id| id != 0))
+            .and_then(|(l, id)| l.0.slots(id));
         let mut lines: Vec<(String, TooltipTint)> = Vec::new();
         // The type's own lines come first (`0x70ba40`): a meeting stone names its area.
         if let Some(name) = template
-            .meeting_stone
+            .as_ref()
+            .and_then(|t| t.meeting_stone)
             .and_then(|s| areas.as_deref()?.0.name(s.area))
         {
             lines.push((name.to_string(), TooltipTint::Title));
@@ -371,7 +523,7 @@ fn drive_mouseover_tooltip(
                 _ => {}
             }
         }
-        let name = template.name.clone();
+        let name = template.map(|t| t.name).unwrap_or_default();
         // A destructible building's plate carries its health, `GAMEOBJECT_BYTES_1` byte 3 over
         // 255, on the bar (`0x626720`).
         let health = go_store
@@ -380,22 +532,21 @@ fn drive_mouseover_tooltip(
                     == crate::entities::destructible::GO_TYPE_DESTRUCTIBLE_BUILDING
             })
             .map(|s| s.0.gameobject_anim_progress());
-        in_turn_or_now(&mut script, move |s| {
+        calls.push(Box::new(move |s| {
             if s.world_tooltip_gameobject(&name, &lines, cursor_seated) {
                 if let Some(byte) = health {
                     s.world_tooltip_object_health(guid, health_fraction(byte));
                 }
             }
-        });
-        *health_subject = health.map(|byte| (entity, guid, byte));
+        }));
         *last = LastHover::Go(guid);
-        return;
+        return calls;
     }
-    if !matches!(*last, LastHover::None) {
+    if *last != LastHover::None {
         // Hover lost: arm the fade.
-        in_turn_or_now(&mut script, |s| s.world_tooltip_fade());
-        *last = LastHover::None;
+        track_moves(last, LastHover::None, &mut calls);
     }
+    calls
 }
 
 /// A building's health byte as the bar's `0..1` fill (`0x61bf80`: `byte * (1 / 255)`).

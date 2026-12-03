@@ -1,7 +1,7 @@
-//! The `Unit*` bindings. The app pushes each token's [`UnitState`] every frame through
-//! [`UiScript::set_unit`], and the units a `target` chain ends on by guid through
-//! [`UiScript::set_unit_by_guid`]; the globals read that plain data, which keeps this crate free of
-//! the ECS. Every predicate answers the number `1` or nil, never a Lua boolean.
+//! The `Unit*` bindings. Each resolves its token to a guid at the call and reads that guid's unit
+//! through the lent view (`0x60c1f0`), plain data with no ECS types, so this crate stays free of the
+//! ECS; with no view holding units, a fixture's pushes ([`UiScript::set_unit`]). Every predicate
+//! answers the number `1` or nil, never a Lua boolean.
 
 use mlua::Lua;
 
@@ -67,9 +67,8 @@ pub struct ComboBanks {
     pub pet_guid: u64,
 }
 
-/// One unit's snapshot, pushed by the app each frame under a token, or under a guid for a unit a
-/// `target` chain ends on, and read by the `Unit*` bindings; plain data, with no mlua handles or
-/// ECS types.
+/// One unit as the `Unit*` bindings read it at the call, built by the lent view from the live
+/// object (or pushed by a fixture); plain data, with no mlua handles or ECS types.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UnitState {
     /// `UnitExists`, true for an out-of-range party member through the roster fallback. The
@@ -184,6 +183,8 @@ pub struct UnitState {
     /// `GetGuildInfo(unit)`, from descriptor fields 191-192 and the guild-name cache; `None`
     /// when guildless or not yet streamed.
     pub guild: Option<super::guild::UnitGuild>,
+    /// A player's `PLAYER_GUILDID`, 0 for none, which `UnitIsInMyGuild` compares (`0x60c5e1`).
+    pub guild_id: u32,
     /// The creature template's subname ("Stable Master"), the tooltip's second line.
     pub subtitle: Option<String>,
     /// The word ("Beast") from `CreatureType.dbc` for the type the reference's resolver returns for
@@ -393,8 +394,6 @@ impl super::UiScript {
                 }
             }
         }
-        // A push of the unit a tooltip shows re-drives its health bar, without a line rebuild.
-        super::tooltip_unit::on_unit_push(&self.lua, token);
     }
 
     /// Whether `token`'s snapshot is `state` now (`None`: none held): what a feed diffs a push
@@ -406,11 +405,10 @@ impl super::UiScript {
             == state
     }
 
-    /// Push, or clear with `None`, the snapshot of a unit a `target` chain can end on, by guid. A
-    /// token with a hop that no push names (`"party1target"`, `"raid3targettarget"`) resolves
-    /// through [`UnitGuids`] to a guid and reads that guid's entry, the reference's order (then
-    /// each getter's object lookup); the guids to cover are [`Self::chain_end_guids`]. A token
-    /// without a hop reads its own push, not this.
+    /// Push, or clear with `None`, a fixture's unit by guid, read where no view holds units: a
+    /// token with a hop that no push names (`"party1target"`) resolves through [`UnitGuids`] to a
+    /// guid and reads that guid's entry; the guids to cover are [`Self::chain_end_guids`].
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_unit_by_guid(&mut self, guid: u64, state: Option<UnitState>) {
         let mut model = self.model_mut();
         match state {
@@ -574,7 +572,7 @@ fn with_unit<T>(
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
     Ok(match token.as_ref().and_then(|t| model.unit(t)) {
-        Some(u) => f(u),
+        Some(u) => f(&u),
         None => default,
     })
 }
@@ -591,6 +589,7 @@ fn pair_reaction(lua: &Lua, a: &str, b: &str) -> Option<u8> {
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
     let (ua, ub) = (model.unit(a)?, model.unit(b)?);
+    let (ua, ub) = (&*ua, &*ub);
     let player = model.player_guid();
     let is_player = |token: &str, u: &UnitState| {
         token.eq_ignore_ascii_case("player") || (player != 0 && u.guid == player)

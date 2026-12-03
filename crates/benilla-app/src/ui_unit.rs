@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use benilla_formats::ChrClasses;
 use benilla_protocol::messages::ObjectType;
-use benilla_ui::script::{power_token, ScriptValue, UiScript, UnitState, WornDisplay};
+use benilla_ui::script::{power_token, ScriptValue, UiScript, UnitState};
 
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
@@ -18,17 +18,13 @@ use crate::net::{
 };
 use crate::player::UNIT_FLAG_IN_COMBAT;
 use crate::target::{ring_reaction, Factions, Selection};
-use crate::ui_script::{gate, UiDrain};
+use crate::ui_script::gate;
 
-mod held;
+pub(crate) mod held;
 pub(crate) mod player;
 pub(crate) mod tokens;
 
 pub(crate) use tokens::{TokenView, UnitTokens, UnitVm, VmUnits};
-
-/// The per-guid snapshots of the tokens that read a unit by guid, `vehicle` among them.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ChainUnitFeed;
 
 /// The unit-feed pass, gated so none of its login one-shots or per-VM memos runs before the in-game
 /// interface exists; the demo override orders itself after it.
@@ -123,9 +119,6 @@ struct UnitFeedMemo {
     in_combat: Option<bool>,
     /// Our last PvP-preference bit; the first descriptor is silent, as the reference diffs bits.
     pvp_desired: Option<bool>,
-    /// `(HIDE_HELM, HIDE_CLOAK)`, pushed on the edge only: the Options setter flips the VM's
-    /// belief ahead of the server, and a per-frame push would snap it back.
-    worn_hidden: Option<(bool, bool)>,
     /// `PLAYER_FIELD_BYTES` byte 2 (`GetActionBarToggles`); no field watch, no event.
     action_bar_toggles: Option<u8>,
 }
@@ -151,20 +144,7 @@ impl Plugin for UiUnitPlugin {
         .add_message::<crate::net::WorldportMessage>()
         .add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::ui_script::LeavingWorldArmed>()
-        .add_systems(
-            Update,
-            (
-                feed_units.in_set(EnterWorldFeed),
-                feed_unit_reach,
-                held::feed_chain_units.in_set(ChainUnitFeed),
-            )
-                .chain()
-                .in_set(UnitFeed),
-        )
-        .add_systems(
-            Update,
-            crate::ui_script::raises::then_fire(drain_pvp_toggles).in_set(UiDrain),
-        )
+        .add_systems(Update, feed_units.in_set(EnterWorldFeed).in_set(UnitFeed))
         .net_handler(
             benilla_protocol::SessionEventKind::PowerUpdate,
             on_power_update,
@@ -172,14 +152,6 @@ impl Plugin for UiUnitPlugin {
         .net_handler(
             benilla_protocol::SessionEventKind::HealthUpdate,
             on_health_update,
-        )
-        .add_systems(
-            Update,
-            crate::ui_script::raises::then_fire(drain_worn_display_toggles).in_set(UiDrain),
-        )
-        .add_systems(
-            Update,
-            crate::ui_script::raises::then_fire(drain_action_bar_toggles).in_set(UiDrain),
         )
         // Ahead of the first VM, which [`seed_exhaustion_for_vm`] hands the rows at its birth.
         .add_systems(
@@ -556,61 +528,6 @@ fn dist_sq(q: Vec3, p: Vec3) -> f64 {
     (dz * dz + dx * dx) + dy * dy
 }
 
-/// Feed the unit reach map: per held unit a token can name, its squared distance and whether it
-/// passes inspect's two other refusals, a non-player and an attackable one (vmangos
-/// `MiscHandler.cpp:945-956`; that the client checks them is inferred, being partly undecoded). The
-/// guids are the units a token can name now ([`tokens::walk`]): the bases and each unit a `target`
-/// chain reaches, and the VM resolves a verb's token to one of them or to a guid with no entry.
-/// Ungated: distances move every frame, and no event keys off the map.
-fn feed_unit_reach(
-    mut script: crate::ui_script::InTurn,
-    tokens: UnitTokens,
-    units: tokens::TokenView,
-    selection: Res<Selection>,
-    interact: Option<Res<crate::ui_session::InteractTarget>>,
-    self_q: Query<(&Transform, &ObjectStore), With<SelfPlayer>>,
-    transforms: Query<&Transform>,
-    factions: Option<Res<Factions>>,
-    reputations: Res<Reputations>,
-    group: Option<Res<crate::ui_party::GroupState>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let mut reach = HashMap::new();
-    if let Some((self_tf, self_store)) = self_q.iter().next() {
-        let interact = interact.as_ref().and_then(|t| t.0).unwrap_or(0);
-        for guid in units
-            .walk(script.focus_guid(), selection.guid, interact)
-            .held
-        {
-            let Some((entity, _)) = tokens.held(guid) else {
-                continue;
-            };
-            let Ok(tf) = transforms.get(entity) else {
-                continue;
-            };
-            let store = tokens.stores.get(entity).ok();
-            let inspectable = benilla_protocol::guid::is_player(guid)
-                && !crate::target::can_attack(
-                    store,
-                    factions.as_deref(),
-                    &reputations,
-                    crate::target::party_of(group.as_deref()),
-                    Some(self_store),
-                );
-            reach.insert(
-                guid,
-                benilla_ui::script::UnitReach {
-                    dist_sq: dist_sq(tf.translation, self_tf.translation),
-                    inspectable,
-                },
-            );
-        }
-    }
-    script.set_unit_reach(reach);
-}
-
 /// [`feed_units`]' stores and change tracking, grouped to stay under Bevy's 16-parameter limit.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct UnitStores<'w, 's> {
@@ -717,6 +634,11 @@ pub(crate) fn snapshot(
         group_leader: store.0.player_is_group_leader(),
         // The raw dword `PLAYER_FLAGS_CHANGED` fires on; 0 on a creature, as in the reference.
         player_flags: store.0.player_flags(),
+        guild_id: if matches!(store.0.object_type(), Some(ObjectType::Player)) {
+            store.0.player_guild_id()
+        } else {
+            0
+        },
         // `IsUnitOnQuest`'s scan and the `UNIT_QUEST_LOG_CHANGED` watch's window, players only.
         quest_ids: store.0.player_quest_ids(),
         quest_log_stamp: if matches!(store.0.object_type(), Some(ObjectType::Player)) {
@@ -834,47 +756,6 @@ pub(crate) fn enrich_unit(
                 .then(|| catalog.faction_name(faction_id).map(str::to_string))
                 .flatten()
         })();
-    }
-}
-
-/// Drain `TogglePVP` into the bare `CMSG_TOGGLE_PVP` and `SetPVP(state)` into its one-byte form,
-/// in that order within a frame.
-fn drain_pvp_toggles(mut script: crate::ui_script::InTurn, commands: Res<NetCommands>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for _ in 0..script.take_pvp_toggles() {
-        let _ = commands.0.send(crate::net::ClientCommand::TogglePvp);
-    }
-    for state in script.take_pvp_sets() {
-        let _ = commands.0.send(crate::net::ClientCommand::SetPvp { state });
-    }
-}
-
-/// Drain the `ShowHelm`/`ShowCloak` flips into `CMSG_TOGGLE_HELM`/`CMSG_TOGGLE_CLOAK`; the VM,
-/// which alone knows what the Options row did, has already decided each is needed.
-fn drain_worn_display_toggles(mut script: crate::ui_script::InTurn, commands: Res<NetCommands>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for which in script.take_worn_display_toggles() {
-        let _ = commands.0.send(match which {
-            WornDisplay::Helm => crate::net::ClientCommand::ToggleHelm,
-            WornDisplay::Cloak => crate::net::ClientCommand::ToggleCloak,
-        });
-    }
-}
-
-/// Drain `SetActionBarToggles` into `CMSG_SET_ACTIONBAR_TOGGLES`, one packet per call: the
-/// reference binding neither checks for a change nor coalesces.
-fn drain_action_bar_toggles(mut script: crate::ui_script::InTurn, commands: Res<NetCommands>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for toggles in script.take_action_bar_toggle_sends() {
-        let _ = commands
-            .0
-            .send(crate::net::ClientCommand::SetActionBarToggles { toggles });
     }
 }
 
@@ -1099,95 +980,6 @@ fn arena_guids(
     }
 }
 
-/// The arena units, pushed just before `ARENA_OPPONENT_UPDATE` so its handler reads the slot (`0x608180`); per-token pushes are #1289.
-pub(crate) fn push_arena_units(
-    mut script: crate::ui_script::InTurn,
-    tables: SnapshotTables,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    index: Option<Res<crate::net::GuidIndex>>,
-    stores: Query<&ObjectStore>,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
-    factions: Option<Res<Factions>>,
-    reputations: Res<Reputations>,
-    group: Res<crate::ui_party::GroupState>,
-    (arena, instance): (
-        Option<Res<crate::ui_arena::ArenaOpponents>>,
-        crate::ui_arena::ArenaInstance,
-    ),
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let held = held::HeldUnits {
-        names: &names,
-        commands: &commands,
-        factions: factions.as_deref(),
-        reputations: &reputations,
-        group: &group,
-        self_store: self_q.iter().next(),
-        classes: tables.classes(),
-        types: tables.types(&names),
-        loot_lists: tables.loot_lists(),
-        arena: instance.active(),
-    };
-    let guids = arena_guids(arena.as_deref(), index.as_deref(), &stores);
-    let tokens = crate::ui_arena::ARENA_TOKENS
-        .into_iter()
-        .chain(crate::ui_arena::ARENA_PET_TOKENS);
-    for (token, &guid) in tokens.zip(&guids) {
-        let state = index
-            .as_ref()
-            .and_then(|i| i.0.get(&guid))
-            .and_then(|&e| stores.get(e).ok())
-            .filter(|_| guid != 0)
-            .map(|store| held.state(store, guid));
-        script.set_unit(token, state);
-    }
-}
-
-/// The `"npc"` unit, pushed as the interact target is stored (`0x51fd26`) so the window's show handler reads the object it names (`0x60af67`); per-token pushes are #1289.
-pub(crate) fn push_npc_unit(
-    In(guid): In<u64>,
-    mut script: crate::ui_script::InTurn,
-    tables: SnapshotTables,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    index: Option<Res<crate::net::GuidIndex>>,
-    stores: Query<&ObjectStore>,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
-    factions: Option<Res<Factions>>,
-    reputations: Res<Reputations>,
-    group: Res<crate::ui_party::GroupState>,
-    instance: crate::ui_arena::ArenaInstance,
-    go_templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let held = held::HeldUnits {
-        names: &names,
-        commands: &commands,
-        factions: factions.as_deref(),
-        reputations: &reputations,
-        group: &group,
-        self_store: self_q.iter().next(),
-        classes: tables.classes(),
-        types: tables.types(&names),
-        loot_lists: tables.loot_lists(),
-        arena: instance.active(),
-    };
-    // An unheld guid leaves the last push: the getters' object lookup misses it either way.
-    if let Some(state) = index
-        .as_ref()
-        .and_then(|i| i.0.get(&guid))
-        .and_then(|&e| stores.get(e).ok())
-        .map(|store| npc_state(&held, store, guid, go_templates.as_deref(), None))
-    {
-        script.set_unit("npc", Some(state));
-    }
-}
-
 /// The `"npc"` and `"questnpc"` snapshot: a unit's as any held unit's; a GameObject or item is no unit to the getters (`UnitExists` asks its targetable slot `0x60c2f8`, which answers 0 for a non-unit, `0x8e5250`) and `UnitName` reads its template's name, `""` until cached (`0x60e838` -> `0x70cdf0`).
 fn npc_state(
     held: &held::HeldUnits,
@@ -1212,7 +1004,13 @@ fn npc_state(
             .object_entry()
             .filter(|e| *e != 0)
             .zip(items)
-            .and_then(|(e, i)| i.template(e, 0, held.commands))
+            .and_then(|(e, i)| {
+                if held.ask {
+                    i.template(e, 0, held.commands)
+                } else {
+                    i.template_cached(e)
+                }
+            })
             .map_or_else(String::new, |t| t.name.clone())
     };
     UnitState {
@@ -1285,6 +1083,7 @@ fn target_tail_writes(
         types: tail.tables.types(&tail.names),
         loot_lists: tail.tables.loot_lists(),
         arena: tail.instance.active(),
+        ask: true,
     };
     let entity = tail
         .selection
@@ -1477,6 +1276,7 @@ fn feed_units(
         types,
         loot_lists: tables.loot_lists(),
         arena: interact.instance.active(),
+        ask: true,
     };
     let target = held.target(&stores.all, &guild, selection.target, selection.guid);
 
@@ -1775,7 +1575,6 @@ fn feed_units(
         memo.in_combat = None;
         memo.pvp_desired = None;
         // Edge-only pushes: a stale memo would skip a new character whose values match it.
-        memo.worn_hidden = None;
         memo.action_bar_toggles = None;
     }
     // The entry's steps are queued for this frame, ahead of the next drain: the packets behind it may run.
@@ -1946,17 +1745,6 @@ fn feed_units(
             );
         }
         memo.pvp_desired = Some(desired);
-    }
-
-    // The hide bits for `ShowingHelm()`/`ShowingCloak()`, on the edge only: the setter flips the
-    // VM's belief on the click, and a stale push before the server answers would undo it.
-    if let Some((store, _)) = self_pair {
-        let hidden = (store.0.player_hides_helm(), store.0.player_hides_cloak());
-        if memo.worn_hidden != Some(hidden) {
-            gate.audit("feed_units", "the worn-display pair");
-            memo.worn_hidden = Some(hidden);
-            script.after_raises(move |s| s.set_worn_display(!hidden.0, !hidden.1));
-        }
     }
 }
 
@@ -2191,18 +1979,17 @@ mod tests {
         assert!(!s.pvp && !s.is_pvp_ffa, "the 1.12 bits are not read");
     }
 
-    /// `"mouseover"` resolves through the pick the tooltip publishes: the hovered unit, held as a
-    /// unit (`0x60aefa`), until a nearer GameObject wins it and the resolver rejects the
-    /// GameObject's guid.
+    /// `"mouseover"` resolves through the guid the track publishes: a held unit (`0x60aefa`); a
+    /// published GameObject the resolver rejects, so it names nobody.
     #[test]
-    fn the_mouseover_token_resolves_nobody_behind_a_nearer_gameobject() {
-        use crate::target::{Hovered, HoveredObject};
+    fn the_mouseover_token_resolves_the_published_unit_only() {
+        use crate::target::MouseoverGuid;
         use bevy::ecs::system::RunSystemOnce;
         const WOLF: u64 = 0xF130_0000_4500_0001;
+        const CHEST: u64 = 0xF110_0000_0000_0004;
 
         let mut app = App::new();
         app.init_resource::<crate::ui_party::GroupState>()
-            .init_resource::<HoveredObject>()
             .init_resource::<crate::net::GuidIndex>();
         let wolf = app
             .world_mut()
@@ -2210,16 +1997,15 @@ mod tests {
                 (2, 0x9),
             ])))
             .id();
-        app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
-            .0
-            .insert(WOLF, wolf);
-        app.insert_resource(Hovered {
-            target: Some(wolf),
-            guid: Some(WOLF),
-            distance: 10.0,
-            ..Default::default()
-        });
+        let chest = app
+            .world_mut()
+            .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (2, 0x21),
+            ])))
+            .id();
+        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        index.0.insert(WOLF, wolf);
+        index.0.insert(CHEST, chest);
         let resolve = |app: &mut App| {
             app.world_mut()
                 .run_system_once(|tokens: UnitTokens| {
@@ -2227,14 +2013,11 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(resolve(&mut app), Some((wolf, WOLF)), "the hovered unit");
-        let chest = app.world_mut().spawn_empty().id();
-        app.insert_resource(HoveredObject {
-            target: Some(chest),
-            guid: Some(0xF110_0000_0000_0004),
-            distance: 5.0,
-        });
-        assert_eq!(resolve(&mut app), None, "a nearer GameObject names nobody");
+        assert_eq!(resolve(&mut app), None, "nothing published");
+        app.insert_resource(MouseoverGuid(Some(WOLF)));
+        assert_eq!(resolve(&mut app), Some((wolf, WOLF)), "the published unit");
+        app.insert_resource(MouseoverGuid(Some(CHEST)));
+        assert_eq!(resolve(&mut app), None, "a GameObject names nobody");
     }
 
     /// `partypetN` and `raidpetN` through the one resolver: the pet the member's descriptor names
@@ -2507,10 +2290,10 @@ mod tests {
             assert_eq!(resolve(&mut app, "partypet1"), None);
         }
 
-        /// A party pet in view gets a distance, so the range verbs answer for it: the feed measures
-        /// the held units the resolver's inputs list, and the VM resolves the token to one of them.
+        /// A party pet in view answers the range verbs: the token resolves to it at the call and the
+        /// verb measures its object then (`0x51b240`).
         #[test]
-        fn the_reach_feed_measures_a_party_pet() {
+        fn the_range_verbs_measure_a_party_pet() {
             let mut app = party(1, true, false);
             let me = app.world().resource::<GuidIndex>().0[&ME];
             app.world_mut()
@@ -2534,27 +2317,27 @@ mod tests {
                     held: HashMap::from([(ME, 0), (pet(1), 0)]),
                     ..Default::default()
                 });
-            app.world_mut().run_system_once(feed_unit_reach).unwrap();
-            let answer = |app: &App, expr: &str| {
-                app.world()
-                    .non_send_resource::<UiScript>()
-                    .eval::<bool>(expr)
-                    .unwrap()
+            app.insert_resource(crate::net::SelfGuid(Some(ME)));
+            let answer = |app: &mut App, expr: &str| {
+                crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+                    s.eval::<bool>(expr).unwrap()
+                })
+                .expect("a VM")
             };
             assert!(answer(
-                &app,
+                &mut app,
                 r#"return CheckInteractDistance("partypet1", 4) ~= nil"#
             ));
             assert!(
                 answer(
-                    &app,
+                    &mut app,
                     r#"return CheckInteractDistance("partypet1", 3) == nil"#
                 ),
                 "15 yards is outside the 10-yard row"
             );
             assert!(
                 answer(
-                    &app,
+                    &mut app,
                     r#"return CheckInteractDistance("partypet2", 4) == nil"#
                 ),
                 "no second member"
@@ -2568,7 +2351,7 @@ mod tests {
     mod target_chain_tokens {
         use super::*;
         use crate::net::GuidIndex;
-        use crate::target::{Hovered, HoveredObject};
+        use crate::target::MouseoverGuid;
         use crate::ui_party::{GroupState, GROUPTYPE_RAID};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
         use benilla_protocol::ObjectFields;
@@ -2624,8 +2407,7 @@ mod tests {
         fn app() -> App {
             let mut app = App::new();
             app.init_resource::<GuidIndex>()
-                .init_resource::<GroupState>()
-                .init_resource::<HoveredObject>();
+                .init_resource::<GroupState>();
             let spawn = |app: &mut App, guid: u64, store: ObjectStore| {
                 let e = app.world_mut().spawn((Guid(guid), store)).id();
                 app.world_mut()
@@ -2636,11 +2418,13 @@ mod tests {
             };
             let me = spawn(&mut app, ME, fields(PLAYER, MY_PET, MOB));
             app.world_mut().entity_mut(me).insert(SelfPlayer);
+            // Our player is the active guid's object (`0x4d3790`, `0x4d4db0`).
+            app.insert_resource(crate::net::SelfGuid(Some(ME)));
             spawn(&mut app, A, fields(PLAYER, A_PET, MOB));
             spawn(&mut app, B, fields(PLAYER, 0, A));
             spawn(&mut app, C, fields(PLAYER, 0, GONE));
             let mob = spawn(&mut app, MOB, fields(UNIT, 0, B));
-            let lonely = spawn(&mut app, LONELY, fields(UNIT, 0, 0));
+            spawn(&mut app, LONELY, fields(UNIT, 0, 0));
             spawn(&mut app, MY_PET, fields(UNIT, 0, MOB));
             spawn(&mut app, A_PET, fields(UNIT, 0, B));
             app.world_mut().resource_mut::<GroupState>().apply_list(
@@ -2656,12 +2440,7 @@ mod tests {
                 guid: Some(MOB),
                 ..Default::default()
             });
-            app.insert_resource(Hovered {
-                target: Some(lonely),
-                guid: Some(LONELY),
-                distance: 5.0,
-                ..Default::default()
-            });
+            app.insert_resource(MouseoverGuid(Some(LONELY)));
             let mut bar = crate::ui_pet::PetBar::default();
             bar.spells.pet_guid = MY_PET;
             app.insert_resource(bar);
@@ -2883,10 +2662,9 @@ mod tests {
         }
     }
 
-    /// The range verbs end to end, with the aura feed that pushes the resolver's inputs and the
-    /// reach feed that measures the units they hold: `CheckInteractDistance` and `CanInspect`
-    /// answer for a `target` chain (the reference's two resolve their token through the one
-    /// unit-token resolver), on the unit the chain names and not on the base.
+    /// The range verbs end to end: `CheckInteractDistance` and `CanInspect` resolve their token at
+    /// the call and measure the unit it names then (`0x51b240`, `0x60c1f0`), so they answer for a
+    /// `target` chain, on the unit the chain names and not on the base.
     #[test]
     fn the_range_verbs_answer_for_a_target_chain() {
         use benilla_protocol::messages::{member_status, GroupMemberEntry, ObjectFields};
@@ -2914,8 +2692,8 @@ mod tests {
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
             .insert_resource(NetCommands(tx))
-            .add_plugins(crate::ui_aura::UiAuraPlugin)
-            .add_systems(Update, feed_unit_reach);
+            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .add_plugins(crate::ui_aura::UiAuraPlugin);
         app.insert_non_send_resource(UiScript::new().unwrap());
 
         // We at the origin, party1 (`A`) 5 yards off with a pet 15 yards off, the mob 20 yards
@@ -3559,11 +3337,11 @@ mod tests {
         );
     }
 
-    /// The player-only refusal rides in the entry, so a boar in interact range is not inspectable.
+    /// A creature target is measured at its real distance, and the player-only refusal holds, so a
+    /// boar in interact range is not inspectable (`0x520410`).
     #[test]
-    fn a_creature_target_enters_the_reach_map_at_its_real_distance() {
+    fn a_creature_target_is_measured_at_its_real_distance() {
         use benilla_protocol::messages::ObjectFields;
-        use bevy::ecs::system::RunSystemOnce;
 
         /// `UNIT_FIELD_FLAGS` bit 1 (NON_ATTACKABLE), which `can_attack` refuses.
         const NON_ATTACKABLE: u32 = 1 << 1;
@@ -3619,11 +3397,11 @@ mod tests {
                     ..Default::default()
                 });
 
-            app.world_mut().run_system_once(feed_unit_reach).unwrap();
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .eval::<bool>(expr)
-                .unwrap()
+            app.insert_resource(crate::net::SelfGuid(Some(ME)));
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+                s.eval::<bool>(expr).unwrap()
+            })
+            .expect("a VM")
         }
 
         assert!(

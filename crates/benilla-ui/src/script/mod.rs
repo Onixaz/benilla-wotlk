@@ -206,7 +206,7 @@ mod level_grant;
 mod lfg;
 pub(crate) mod live;
 pub mod world_loan;
-pub use live::{read_live, write_live, GlobalStrings, LiveState};
+pub use live::{read_live, write_live, GlobalStrings, LiveState, VerbSend};
 mod loot;
 mod loot_roll;
 mod lua51;
@@ -566,7 +566,6 @@ pub use worldmap::{
     WorldMapZoneView,
 };
 pub use worldstate::WorldStateUiView;
-pub use worn_display::WornDisplay;
 pub use zone_text::ZoneTexts;
 
 use mlua::Lua;

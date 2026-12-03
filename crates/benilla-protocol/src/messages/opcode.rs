@@ -994,11 +994,11 @@ pub const CMSG_UNLEARN_SKILL: u16 = 0x0202; // 514
 /// waits out the server's timer.
 pub const CMSG_TOGGLE_PVP: u16 = 0x0253; // 595
 
-/// Toggle `PLAYER_FLAGS_HIDE_HELM`: an empty body and a pure toggle, so send only when the held
-/// flag differs (`CharacterHandler.cpp:753-761`). No ack; the public flag hides it for everyone.
-pub const CMSG_TOGGLE_HELM: u16 = 0x02B9; // 697
-/// [`CMSG_TOGGLE_HELM`] for `PLAYER_FLAGS_HIDE_CLOAK`.
-pub const CMSG_TOGGLE_CLOAK: u16 = 0x02BA; // 698
+/// Ask to show (1) or hide (0) the helm: one byte, sent only while `PLAYER_FLAGS_HIDE_HELM` says
+/// otherwise (`0x6e0e7c`, `0x6dd142`). No ack; the public flag hides it for everyone.
+pub const CMSG_SHOWING_HELM: u16 = 0x02B9; // 697
+/// [`CMSG_SHOWING_HELM`] for `PLAYER_FLAGS_HIDE_CLOAK`.
+pub const CMSG_SHOWING_CLOAK: u16 = 0x02BA; // 698
 
 pub const CMSG_AUTOSTORE_LOOT_ITEM: u16 = 0x0108; // 264
 pub const CMSG_LOOT: u16 = 0x015D; // 349

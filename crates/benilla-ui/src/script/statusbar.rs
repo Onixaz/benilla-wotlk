@@ -33,14 +33,34 @@ fn with_bar<T>(
     }
 }
 
-/// Store the value clamped to the range, `Some` when it changed (the caller fires
-/// `OnValueChanged`); a degenerate range pins to `min`.
+/// The value setter's write (`0x961890`): gated on a range, clamped, skipped only when equal to a set value; `Some` when stored.
 fn store_value(sb: &mut StatusBarState, v: f32) -> Option<f32> {
-    let clamped = v.clamp(sb.min, sb.max.max(sb.min));
-    (clamped != sb.value).then(|| {
-        sb.value = clamped;
-        clamped
-    })
+    if !sb.range_set {
+        return None;
+    }
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    let clamped = if !(v <= sb.max) {
+        sb.max
+    } else if v < sb.min {
+        sb.min
+    } else {
+        v
+    };
+    if sb.value_set && clamped == sb.value {
+        return None;
+    }
+    sb.value = clamped;
+    sb.value_set = true;
+    Some(clamped)
+}
+
+/// A new range re-applies the held value only when one was set (`0x96185e`-`0x96187b`).
+fn reapply_value(sb: &mut StatusBarState) -> Option<f32> {
+    if sb.value_set {
+        store_value(sb, sb.value)
+    } else {
+        None
+    }
 }
 
 /// Get or create the bar texture region, `ARTWORK` by default as in the reference; `layer`
@@ -111,10 +131,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     m.set(
         "SetValue",
-        lua.create_function(|lua, (this, v): (Table, f32)| {
-            let changed = with_bar(lua, &this, |sb| store_value(sb, v))?;
-            fire_value_changed(lua, &this, changed)
-        })?,
+        lua.create_function(|lua, (this, v): (Table, f32)| set_value(lua, &this, v))?,
     )?;
     m.set(
         "GetValue",
@@ -314,13 +331,75 @@ pub(crate) fn set_min_max(lua: &Lua, this: &Table, min: f32, max: f32) -> mlua::
         }
         (sb.min, sb.max) = (min, max);
         sb.range_set = true;
-        Some(store_value(sb, sb.value))
+        Some(reapply_value(sb))
     })?;
     let Some(changed) = moved else {
         return Ok(());
     };
     fire_min_max_changed(lua, this, Some((min, max)))?;
     fire_value_changed(lua, this, changed)
+}
+
+/// The setter (`0x961890`): [`store_value`], then `OnValueChanged` when it stored (`0x96192c`).
+fn set_value(lua: &Lua, this: &Table, v: f32) -> mlua::Result<()> {
+    let changed = with_bar(lua, this, |sb| store_value(sb, v))?;
+    fire_value_changed(lua, this, changed)
+}
+
+/// An engine caller's `SetMinMaxValues` on `bar` (`0x961800`): the write lands at once and each
+/// script it runs, `OnMinMaxChanged` (`0x961859`) then the held value's `OnValueChanged`
+/// (`0x96187b`), fires right after its write, or at the raise while a host step holds the VM in
+/// turn.
+pub(crate) fn engine_set_min_max(lua: &Lua, bar: crate::widget::FrameHandle, min: f32, max: f32) {
+    let min = min.min(max);
+    let moved = engine_bar(lua, bar, |sb| {
+        if sb.range_set && (sb.min, sb.max) == (min, max) {
+            return None;
+        }
+        (sb.min, sb.max) = (min, max);
+        sb.range_set = true;
+        Some(reapply_value(sb))
+    })
+    .flatten();
+    let Some(changed) = moved else { return };
+    let id = crate::script::model_mut_of(lua).frame_id(bar);
+    super::world_loan::lua_in_turn_or_now(lua, move |lua| {
+        if let Err(e) = event::fire_widget_handler(
+            lua,
+            id,
+            "OnMinMaxChanged",
+            vec![Value::Number(f64::from(min)), Value::Number(f64::from(max))],
+        ) {
+            crate::script::model_mut_of(lua).record_lua_error(&e);
+        }
+    });
+    if let Some(value) = changed {
+        super::world_loan::lua_in_turn_or_now(lua, move |lua| {
+            fire_engine_value_changed(lua, bar, value);
+        });
+    }
+}
+
+/// An engine caller's `SetValue` on `bar` (`0x961890`): [`store_value`] at once, its `OnValueChanged` right after or at the raise.
+pub(crate) fn engine_set_value(lua: &Lua, bar: crate::widget::FrameHandle, v: f32) {
+    if let Some(value) = engine_bar(lua, bar, |sb| store_value(sb, v)).flatten() {
+        super::world_loan::lua_in_turn_or_now(lua, move |lua| {
+            fire_engine_value_changed(lua, bar, value);
+        });
+    }
+}
+
+/// Run `f` over `bar`'s StatusBar state, `None` when it is no StatusBar.
+fn engine_bar<T>(
+    lua: &Lua,
+    bar: crate::widget::FrameHandle,
+    f: impl FnOnce(&mut StatusBarState) -> T,
+) -> Option<T> {
+    let mut model = crate::script::model_mut_of(lua);
+    match &mut model.arena.frame_mut(bar)?.kind_state {
+        KindState::StatusBar(sb) => Some(f(sb)),
+        _ => None,
+    }
 }
 
 /// Fire `OnMinMaxChanged(min, max)` when `range` carries a new range: the StatusBar's (slot
