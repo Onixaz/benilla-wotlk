@@ -33,14 +33,37 @@ fn with_bar<T>(
     }
 }
 
-/// Store the value clamped to the range, `Some` when it changed (the caller fires
-/// `OnValueChanged`); a degenerate range pins to `min`.
+/// The value setter's write (`0x961890`): nothing before a range is set (`0x96189c`-`0x96189f`),
+/// the value clamped to the range, a NaN to its top (`0x9618ae`-`0x9618d2`), and an equal value
+/// skipped only once one was set (`0x9618d8`); `Some` when it was stored (the caller fires
+/// `OnValueChanged`).
 fn store_value(sb: &mut StatusBarState, v: f32) -> Option<f32> {
-    let clamped = v.clamp(sb.min, sb.max.max(sb.min));
-    (clamped != sb.value).then(|| {
-        sb.value = clamped;
-        clamped
-    })
+    if !sb.range_set {
+        return None;
+    }
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    let clamped = if !(v <= sb.max) {
+        sb.max
+    } else if v < sb.min {
+        sb.min
+    } else {
+        v
+    };
+    if sb.value_set && clamped == sb.value {
+        return None;
+    }
+    sb.value = clamped;
+    sb.value_set = true;
+    Some(clamped)
+}
+
+/// A new range re-applies the held value only when one was set (`0x96185e`-`0x96187b`).
+fn reapply_value(sb: &mut StatusBarState) -> Option<f32> {
+    if sb.value_set {
+        store_value(sb, sb.value)
+    } else {
+        None
+    }
 }
 
 /// Get or create the bar texture region, `ARTWORK` by default as in the reference; `layer`
@@ -311,7 +334,7 @@ pub(crate) fn set_min_max(lua: &Lua, this: &Table, min: f32, max: f32) -> mlua::
         }
         (sb.min, sb.max) = (min, max);
         sb.range_set = true;
-        Some(store_value(sb, sb.value))
+        Some(reapply_value(sb))
     })?;
     let Some(changed) = moved else {
         return Ok(());
@@ -339,7 +362,7 @@ pub(crate) fn engine_set_min_max(lua: &Lua, bar: crate::widget::FrameHandle, min
         }
         (sb.min, sb.max) = (min, max);
         sb.range_set = true;
-        Some(store_value(sb, sb.value))
+        Some(reapply_value(sb))
     })
     .flatten();
     let Some(changed) = moved else { return };

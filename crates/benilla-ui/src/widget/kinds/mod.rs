@@ -1075,6 +1075,9 @@ pub struct StatusBarState {
     pub max: f32,
     /// `+0x29c & 2`: a range was set, so a repeat of it fires no `OnMinMaxChanged` (`0x96181f`).
     pub range_set: bool,
+    /// `+0x29c & 4`: a value was set, so an equal one is skipped (`0x9618d8`) and a new range
+    /// re-applies it (`0x96185e`).
+    pub value_set: bool,
     /// The current value (`SetValue`/XML `defaultValue`), clamped into `[min, max]`.
     pub value: f32,
     /// VERTICAL fills bottom-up; HORIZONTAL, the default, left to right.

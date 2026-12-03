@@ -265,3 +265,34 @@ fn statusbar_min_max_changes_fire_on_min_max_changed() {
         "range:0-0,range:0-100,value:80,range:0-50,value:50"
     );
 }
+
+/// The value-set flag (`+0x29c & 4`): `SetValue` does nothing before a range is set
+/// (`0x96189c`-`0x96189f`); the first `SetValue` runs `OnValueChanged` even at the held default
+/// (`0x9618d8`); and a new range re-applies the value only once one was set (`0x96185e`).
+#[test]
+fn statusbar_value_set_flag_gates_the_first_value_and_the_reapply() {
+    let s = script();
+    s.run(
+        r#"
+        log = {}
+        b = CreateFrame("StatusBar", "FlagBar")
+        b:SetScript("OnMinMaxChanged", function(self, mn, mx) table.insert(log, "range:" .. mn .. "-" .. mx) end)
+        b:SetScript("OnValueChanged", function(self, v) table.insert(log, "value:" .. v) end)
+        b:SetValue(5)
+        assert(b:GetValue() == 0, "no range, no value")
+        b:SetMinMaxValues(0, 10)
+        b:SetValue(0)
+        b:SetValue(0)
+        b:SetMinMaxValues(0, 20)
+        c = CreateFrame("StatusBar", "FlagBar2")
+        c:SetScript("OnValueChanged", function(self, v) table.insert(log, "c:" .. v) end)
+        c:SetMinMaxValues(5, 10)
+        assert(c:GetValue() == 0, "no value set, none re-applied")
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.eval::<String>("return table.concat(log, ',')").unwrap(),
+        "range:0-10,value:0,range:0-20"
+    );
+}
