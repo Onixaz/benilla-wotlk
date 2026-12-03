@@ -881,6 +881,8 @@ mod friends_tests;
 #[cfg(test)]
 mod follow_characterization_tests;
 #[cfg(test)]
+mod frame_order_characterization_tests;
+#[cfg(test)]
 mod guild_characterization_tests;
 /// The four guild windows, over a Lua stand-in for the guild engine API.
 #[cfg(test)]

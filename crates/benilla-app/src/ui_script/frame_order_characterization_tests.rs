@@ -1,0 +1,262 @@
+//! Characterization of one frame's order (#1368): two kinds of work in the same frame, a key press
+//! and a packet, a binding and an `OnUpdate`, a press's refusal line and a handler's event, and the
+//! packets each sends, read off the `login_full` tap. 12340 runs a frame as input (`0x480410` at
+//! `0x47f12d`), the network poll (`0x47dc20` at `0x47f149`), the posted events (`0x480bd0`), the
+//! idle (`0x47dbc0` at `0x47f15b`) and the paint (`0x47dc50` at `0x47f163`).
+
+use benilla_protocol::field::{FIELD_PLAYER_BYTES_2, FIELD_PLAYER_FIELD_COINAGE};
+use benilla_protocol::SessionEvent;
+use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+use bevy::input::ButtonState;
+use bevy::prelude::*;
+use crossbeam_channel::Receiver;
+
+use super::characterization_tests::{npc_create, pin, self_values, Rig, OBJECT_TYPE_PLAYER};
+use crate::net::ClientCommand;
+
+/// The banker the refusal scenario opens.
+const BANKER: u64 = 0xF130_0000_0200_0001;
+/// Sprint and Evasion: no power cost and no target.
+const SPRINT: u32 = 2983;
+const EVASION: u32 = 5277;
+
+/// The keys the next frame delivers, `true` for a press.
+#[derive(Resource, Default)]
+struct RigKeys(Vec<bool>);
+
+/// Deliver the frame's keys as the OS does, the message and the button plane, after the loading
+/// screen's swallow: the rig streams no terrain, so its cover never drops, where a live login's
+/// does once the world around it is resident.
+fn deliver_keys(
+    mut keys: ResMut<RigKeys>,
+    mut plane: ResMut<ButtonInput<KeyCode>>,
+    mut out: MessageWriter<KeyboardInput>,
+) {
+    for down in keys.0.drain(..) {
+        if down {
+            plane.press(KeyCode::F6);
+        } else {
+            plane.release(KeyCode::F6);
+        }
+        out.write(KeyboardInput {
+            key_code: KeyCode::F6,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state: if down {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+}
+
+/// `F6`, down or up, in the next frame.
+fn key(rig: &mut Rig, down: bool) {
+    if !rig.app.world().contains_resource::<RigKeys>() {
+        rig.app.init_resource::<RigKeys>().add_systems(
+            PreUpdate,
+            deliver_keys.after(crate::loading_screen::input::CoverInput),
+        );
+    }
+    rig.app.world_mut().resource_mut::<RigKeys>().0.push(down);
+}
+
+/// Run `chunk` with the `World` lent, as a script call between frames runs.
+fn lua(rig: &mut Rig, chunk: &str) {
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run(chunk))
+        .expect("a VM")
+        .expect("the chunk runs");
+}
+
+/// A shown keyboard frame whose key down logs `PRESS <key>` into the observer's log and runs `then`.
+fn press_frame(rig: &mut Rig, then: &str) {
+    lua(
+        rig,
+        &format!(
+            r#"local f = CreateFrame("Frame", "CharzKeys", UIParent)
+               f:SetAllPoints(UIParent)
+               f:EnableKeyboard(true)
+               f:SetScript("OnKeyDown", function(_, k)
+                   CHARZ_LOG[#CHARZ_LOG + 1] = "PRESS\t" .. k .. "\t"
+                   {then}
+               end)
+               f:Show()"#
+        ),
+    );
+}
+
+/// Our purchased bank bag slots, `PLAYER_BYTES_2` byte 2.
+fn bank_slots(n: u32) -> SessionEvent {
+    self_values(&[(FIELD_PLAYER_BYTES_2, n << 16)])
+}
+
+/// The casts and the time-sync answers the tap saw, in send order.
+fn sends(rx: &Receiver<ClientCommand>) -> Vec<String> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::CastSpell { spell_id, .. } => Some(format!("cast {spell_id}")),
+            ClientCommand::TimeSyncResp { counter, .. } => Some(format!("time sync {counter}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A key press and a packet's event in one frame.
+#[test]
+fn a_press_and_a_packets_event_in_one_frame() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    press_frame(&mut rig, "");
+    rig.run(1);
+    rig.take();
+    key(&mut rig, true);
+    let seen = rig.packets(vec![bank_slots(1)], 1);
+    key(&mut rig, false);
+    rig.run(1);
+    assert_eq!(
+        pin(&seen, &["PRESS", "PLAYERBANKBAGSLOTS_CHANGED"], &[]),
+        ["PLAYERBANKBAGSLOTS_CHANGED", "PRESS F6"]
+    );
+}
+
+/// A press whose call refuses (`PurchaseSlot` short of the price) and a packet's event in one frame.
+#[test]
+fn a_presss_refusal_line_and_a_handlers_event_in_one_frame() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            npc_create(BANKER, 0x20000),
+            SessionEvent::ShowBank { banker: BANKER },
+            bank_slots(1),
+            self_values(&[(FIELD_PLAYER_FIELD_COINAGE, 0)]),
+        ],
+        2,
+    );
+    press_frame(&mut rig, "PurchaseSlot()");
+    rig.run(1);
+    rig.take();
+    key(&mut rig, true);
+    let seen = rig.packets(vec![bank_slots(2)], 1);
+    key(&mut rig, false);
+    rig.run(1);
+    assert_eq!(
+        pin(
+            &seen,
+            &["PRESS", "UI_ERROR_MESSAGE", "PLAYERBANKBAGSLOTS_CHANGED"],
+            &["bankslots"]
+        ),
+        [
+            "PLAYERBANKBAGSLOTS_CHANGED | bankslots=2",
+            "PRESS F6 | bankslots=?",
+            "UI_ERROR_MESSAGE You can't afford that. | bankslots=2",
+        ]
+    );
+}
+
+/// The tapped client with Sprint and Evasion in the book and `F6` bound to Sprint.
+fn caster() -> Option<(Rig, Receiver<ClientCommand>)> {
+    let (mut rig, rx) = Rig::login_tapped(
+        vec![SessionEvent::SpellBook {
+            spell_ids: vec![SPRINT, EVASION],
+            cooldowns: Vec::new(),
+        }],
+        &[OBJECT_TYPE_PLAYER],
+    )?;
+    lua(&mut rig, r#"SetBindingSpell("F6", "Sprint")"#);
+    rig.run(1);
+    sends(&rx);
+    Some((rig, rx))
+}
+
+/// A binding's cast (a `SPELL` binding casts on the key's release) and an `OnUpdate`'s cast in one
+/// frame, read off the tap.
+#[test]
+fn a_bindings_cast_and_an_on_update_cast_in_one_frame() {
+    let Some((mut rig, rx)) = caster() else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+           f:SetScript("OnUpdate", function()
+               if CHARZ_CAST then CHARZ_CAST = nil CastSpellByName("Evasion") end
+           end)"#,
+    );
+    key(&mut rig, true);
+    rig.run(1);
+    key(&mut rig, false);
+    lua(&mut rig, "CHARZ_CAST = true");
+    rig.run(1);
+    assert_eq!(
+        sends(&rx),
+        [format!("cast {SPRINT}"), format!("cast {EVASION}")],
+        "the binding's cast goes out ahead of the OnUpdate's"
+    );
+}
+
+/// A binding's cast and a handler's send (the time sync's answer) in one frame, read off the tap.
+#[test]
+fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
+    let Some((mut rig, rx)) = caster() else {
+        return;
+    };
+    key(&mut rig, true);
+    rig.run(1);
+    key(&mut rig, false);
+    rig.send(SessionEvent::TimeSyncReq { counter: 7 });
+    rig.run(1);
+    assert_eq!(
+        sends(&rx),
+        ["time sync 7".to_string(), format!("cast {SPRINT}")]
+    );
+}
+
+/// Whether the built `Update` graph declares a path from the system named `…from` to `…to`.
+fn declared_before(from: &str, to: &str) -> Option<bool> {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let c = census(&mut app, Update, SyncPoints::Declared);
+    let one = |suffix: &str| {
+        c.systems
+            .iter()
+            .find(|(_, s)| s.name.ends_with(suffix))
+            .map(|(k, _)| *k)
+    };
+    let (a, b) = (one(from)?, one(to)?);
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![a];
+    while let Some(n) = stack.pop() {
+        for (x, y) in &c.dependencies {
+            if *x == n && seen.insert(*y) {
+                stack.push(*y);
+            }
+        }
+    }
+    Some(seen.contains(&b))
+}
+
+/// The idle work's order: the game clock's tick (the client idle's, `0x40334a`) runs before the
+/// unique signals' send (the UI idle's, `0x52b247`), the same order on every frame of a session.
+#[test]
+fn the_idle_works_order_is_one_fixed_order() {
+    let Some(clock_first) =
+        declared_before("::minimap::tick_game_clock", "::live::flush_unique_signals")
+    else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert!(clock_first);
+    assert_eq!(
+        declared_before(
+            "::live::flush_unique_signals",
+            "::ui_chat::idle::idle_handler"
+        ),
+        Some(true)
+    );
+}
