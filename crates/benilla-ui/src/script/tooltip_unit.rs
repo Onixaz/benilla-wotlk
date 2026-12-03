@@ -280,71 +280,30 @@ fn set_subject(lua: &Lua, h: FrameHandle, guid: Option<u64>) {
     }
 }
 
-/// Drive the `<name>StatusBar` child from a unit snapshot (`None` hides it); FrameXML's
+/// Drive the `<name>StatusBar` child from a unit snapshot and show it; FrameXML's
 /// `HealthBar_OnValueChanged` colours the fill.
 fn update_bar(lua: &Lua, h: FrameHandle, unit: Option<&UnitState>) {
-    drive_bar(
-        lua,
-        h,
-        unit.map(|u| {
-            let max = u.max_health.max(1) as f32;
-            (max, u.health.min(u.max_health.max(1)) as f32)
-        }),
-    );
+    let Some(u) = unit else { return };
+    let max = u.max_health.max(1);
+    drive_bar(lua, h, max as f32, u.health.min(max) as f32, true);
 }
 
-/// Set the `<name>StatusBar` child to `0..max` at `value` and show it, or hide it on `None`, then
-/// fire its `OnValueChanged` when the value moved.
-fn drive_bar(lua: &Lua, h: FrameHandle, fill: Option<(f32, f32)>) {
+/// Set the `<name>StatusBar` child through its own setters: `SetMinMaxValues(0, max)` (`0x961800`:
+/// `OnMinMaxChanged` on a new range, then the held value re-applied) and `SetValue(value)`
+/// (`0x961890`: clamped, `OnValueChanged` when it moved). A builder then shows the bar (`0x626de7`);
+/// a field watcher (`0x61bf10`, `0x61bf80`) leaves it as Lua left it.
+fn drive_bar(lua: &Lua, h: FrameHandle, max: f32, value: f32, show: bool) {
     let bar = {
         let model = crate::script::model_mut_of(lua);
         let name = model.arena.frame(h).and_then(|f| f.name.clone());
         name.and_then(|n| model.arena.lookup(&format!("{n}StatusBar")))
     };
     let Some(bar) = bar else { return };
-    let (changed, shown) = {
-        let mut model = crate::script::model_mut_of(lua);
-        let Some(f) = model.arena.frame_mut(bar) else {
-            return;
-        };
-        match (&mut f.kind_state, fill) {
-            (KindState::StatusBar(sb), Some((max, v))) => {
-                sb.min = 0.0;
-                sb.max = max;
-                let changed = (sb.value - v).abs() > f32::EPSILON;
-                sb.value = v;
-                (changed, true)
-            }
-            _ => (false, false),
-        }
-    };
-    {
-        let mut model = crate::script::model_mut_of(lua);
-        model.arena.set_shown(bar, shown);
+    super::statusbar::engine_set_min_max(lua, bar, 0.0, max);
+    super::statusbar::engine_set_value(lua, bar, value);
+    if show {
+        crate::script::model_mut_of(lua).arena.set_shown(bar, true);
     }
-    if !changed {
-        return;
-    }
-    let (id, value) = {
-        let mut model = crate::script::model_mut_of(lua);
-        let v = match model.arena.frame(bar).map(|f| &f.kind_state) {
-            Some(KindState::StatusBar(sb)) => sb.value,
-            _ => 0.0,
-        };
-        (model.frame_id(bar), v)
-    };
-    // A handler step's watcher holds the VM in turn: the handler fires at its raise step, with the
-    // value this write set.
-    super::world_loan::lua_in_turn_or_now(lua, move |lua| {
-        if let Err(e) = super::event::fire_widget_handler(
-            lua,
-            id,
-            "OnValueChanged",
-            vec![mlua::Value::Number(f64::from(value))],
-        ) {
-            crate::script::model_mut_of(lua).record_lua_error(&e);
-        }
-    });
 }
 
 impl super::UiScript {
@@ -532,7 +491,7 @@ impl super::UiScript {
             }
             h
         };
-        drive_bar(&self.lua, h, Some((1.0, health.clamp(0.0, 1.0))));
+        drive_bar(&self.lua, h, 1.0, health, true);
         true
     }
 
@@ -557,7 +516,7 @@ impl super::UiScript {
                 .collect()
         };
         for h in hits {
-            drive_bar(&self.lua, h, Some((max as f32, health as f32)));
+            drive_bar(&self.lua, h, max as f32, health as f32, false);
         }
     }
 
@@ -654,7 +613,7 @@ impl super::UiScript {
                 .collect()
         };
         for h in hits {
-            drive_bar(&self.lua, h, Some((1.0, health.clamp(0.0, 1.0))));
+            drive_bar(&self.lua, h, 1.0, health, false);
         }
     }
 

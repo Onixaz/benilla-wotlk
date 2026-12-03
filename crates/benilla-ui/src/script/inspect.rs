@@ -5,7 +5,6 @@
 //! measure the unit at the call through the lent view (`0x51b240`, `0x612f10`).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 use mlua::{Lua, Value};
 
@@ -53,7 +52,7 @@ impl super::UiScript {
     /// A test's reach per guid, read where no view holds units; a guid absent from it answers as
     /// no unit.
     #[cfg(any(test, feature = "fixtures"))]
-    pub fn set_unit_reach(&mut self, reach: HashMap<u64, UnitReach>) {
+    pub fn set_unit_reach(&mut self, reach: std::collections::HashMap<u64, UnitReach>) {
         set_field!(self, unit_reach, reach);
     }
 }
