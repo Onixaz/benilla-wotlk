@@ -4,59 +4,64 @@
 
 use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
 
-/// The holders that raise in turn: (file, item). A new one fails; one gone is struck from here.
-const ON_THE_QUEUE: &[(&str, &str)] = &[
-    ("area.rs", "feed_zone_events"),
-    ("bindings.rs", "drain_binding_requests"),
-    ("bindings.rs", "sync_dispatch"),
-    ("cinematic.rs", "feed_ui"),
-    ("cinematic.rs", "send_opening_cinematic"),
-    ("cvars/mod.rs", "sync_cvars"),
-    ("death/mod.rs", "update_corpse_distance"),
-    ("hover_log.rs", "record"),
-    ("player/camera.rs", "latch_world_mouse"),
-    ("player/camera_view.rs", "drain_view_requests"),
-    ("probe_shield.rs", "drive_shield"),
-    ("sound/ui.rs", "drain_restart_request"),
-    ("sound/ui.rs", "drain_ui_sounds"),
-    ("sound/ui.rs", "feed_drivers"),
-    ("sound/ui.rs", "play_item_gesture_sounds"),
-    ("sound/zone.rs", "lua_music"),
-    ("target/click.rs", "world_right_click_payload"),
-    ("target/script.rs", "assist_requests"),
-    ("target/script.rs", "target_by_name_requests"),
-    ("ui_action/cast_refusal.rs", "show_refusal_now"),
-    ("ui_action/equipment_sets.rs", "drain_equipment_sets"),
-    ("ui_action/errors.rs", "show_line_now"),
-    ("ui_action/feed.rs", "feed_actions"),
-    ("ui_arena_team.rs", "drain_arena_teams"),
-    ("ui_aura.rs", "drain_aura_cancels"),
-    ("ui_battlefield.rs", "drain_battlefield"),
-    ("ui_companion.rs", "drain_companions"),
-    ("ui_companion.rs", "feed_companion_booth"),
-    ("ui_duel.rs", "drain_duel"),
-    ("ui_guild_bank/mod.rs", "drain_guild_bank"),
-    ("ui_honor.rs", "feed_pvp_name_strings"),
-    ("ui_models/mod.rs", "sync_tiles"),
-    ("ui_pet/menu.rs", "drain_pet_menu"),
-    ("ui_pet/unit.rs", "feed_pet_unit"),
-    ("ui_pet_doll.rs", "feed_pet_doll"),
-    ("ui_pet_doll.rs", "sync_pet_booth"),
-    ("ui_quest/lines.rs", "accept_line"),
-    ("ui_quest/lines.rs", "turn_in_lines"),
-    ("ui_quest/mod.rs", "read_trivial_tracking"),
-    ("ui_quest_log.rs", "drain_quest_log_abandons"),
-    ("ui_quest_log.rs", "drain_quest_log_pushes"),
-    ("ui_quest_log/progress.rs", "announce_notices"),
-    ("ui_quest_log/progress.rs", "drain_quest_progress_sends"),
-    ("ui_script/glue_mgr.rs", "drive_glue_mgr"),
-    ("ui_script/glue_scene.rs", "feed_stock_glue_preview"),
-    ("ui_trade/mod.rs", "drain_trade"),
-    ("ui_unit.rs", "feed_units"),
-    ("ui_world_map.rs", "dev_map_jump"),
-    ("ui_world_map.rs", "feed_world_map"),
-    ("video.rs", "drain_restart_gx"),
-    ("vplates.rs", "drive_vplates"),
+/// The holders that raise in turn: (file, item, the issue that takes it off the queue). A new one
+/// fails; one gone is struck from here. `scripts/census-owners.sh` fails while an owner is closed.
+const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
+    ("area.rs", "feed_zone_events", 1392),
+    ("bindings.rs", "drain_binding_requests", 1392),
+    ("bindings.rs", "sync_dispatch", 1392),
+    ("cinematic.rs", "feed_ui", 1392),
+    ("cinematic.rs", "send_opening_cinematic", 1392),
+    ("cvars/mod.rs", "sync_cvars", 1392),
+    ("death/mod.rs", "update_corpse_distance", 1392),
+    ("hover_log.rs", "record", 1392),
+    ("player/camera.rs", "latch_world_mouse", 1392),
+    ("player/camera_view.rs", "drain_view_requests", 1392),
+    ("probe_shield.rs", "drive_shield", 1392),
+    ("sound/ui.rs", "drain_restart_request", 1392),
+    ("sound/ui.rs", "drain_ui_sounds", 1392),
+    ("sound/ui.rs", "feed_drivers", 1392),
+    ("sound/ui.rs", "play_item_gesture_sounds", 1392),
+    ("sound/zone.rs", "lua_music", 1392),
+    ("target/click.rs", "world_right_click_payload", 1392),
+    ("target/script.rs", "assist_requests", 1392),
+    ("target/script.rs", "target_by_name_requests", 1392),
+    ("ui_action/cast_refusal.rs", "show_refusal_now", 1392),
+    ("ui_action/equipment_sets.rs", "drain_equipment_sets", 1392),
+    ("ui_action/errors.rs", "show_line_now", 1392),
+    ("ui_action/feed.rs", "feed_actions", 1369),
+    ("ui_arena_team.rs", "drain_arena_teams", 1392),
+    ("ui_aura.rs", "drain_aura_cancels", 1392),
+    ("ui_battlefield.rs", "drain_battlefield", 1392),
+    ("ui_companion.rs", "drain_companions", 1392),
+    ("ui_companion.rs", "feed_companion_booth", 1392),
+    ("ui_duel.rs", "drain_duel", 1392),
+    ("ui_guild_bank/mod.rs", "drain_guild_bank", 1392),
+    ("ui_honor.rs", "feed_pvp_name_strings", 1392),
+    ("ui_models/mod.rs", "sync_tiles", 1392),
+    ("ui_pet/menu.rs", "drain_pet_menu", 1392),
+    ("ui_pet/unit.rs", "feed_pet_unit", 1289),
+    ("ui_pet_doll.rs", "feed_pet_doll", 1289),
+    ("ui_pet_doll.rs", "sync_pet_booth", 1392),
+    ("ui_quest/lines.rs", "accept_line", 1392),
+    ("ui_quest/lines.rs", "turn_in_lines", 1392),
+    ("ui_quest/mod.rs", "read_trivial_tracking", 1392),
+    ("ui_quest_log.rs", "drain_quest_log_abandons", 1392),
+    ("ui_quest_log.rs", "drain_quest_log_pushes", 1392),
+    ("ui_quest_log/progress.rs", "announce_notices", 1392),
+    (
+        "ui_quest_log/progress.rs",
+        "drain_quest_progress_sends",
+        1392,
+    ),
+    ("ui_script/glue_mgr.rs", "drive_glue_mgr", 1392),
+    ("ui_script/glue_scene.rs", "feed_stock_glue_preview", 1392),
+    ("ui_trade/mod.rs", "drain_trade", 1392),
+    ("ui_unit.rs", "feed_units", 1289),
+    ("ui_world_map.rs", "dev_map_jump", 1392),
+    ("ui_world_map.rs", "feed_world_map", 1392),
+    ("video.rs", "drain_restart_gx", 1392),
+    ("vplates.rs", "drive_vplates", 1391),
 ];
 
 /// The raise steps: the five between the UI phases and each `then_fire` chain.
@@ -152,11 +157,17 @@ fn the_raise_queue_only_shrinks() {
     }
     let listed: std::collections::BTreeSet<(String, String)> = ON_THE_QUEUE
         .iter()
-        .map(|&(f, i)| (f.to_string(), i.to_string()))
+        .map(|&(f, i, _)| (f.to_string(), i.to_string()))
         .collect();
     let rows: String = found
         .iter()
-        .map(|(f, i)| format!("    (\"{f}\", \"{i}\"),\n"))
+        .map(|(f, i)| {
+            let owner = ON_THE_QUEUE
+                .iter()
+                .find(|&&(lf, li, _)| lf == f && li == i)
+                .map_or(String::from("<owner issue>"), |&(_, _, o)| o.to_string());
+            format!("    (\"{f}\", \"{i}\", {owner}),\n")
+        })
         .collect();
     let new: Vec<_> = found.difference(&listed).collect();
     assert!(
