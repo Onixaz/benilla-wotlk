@@ -573,6 +573,7 @@ fn room_ray(
         let Some(link) = link_ray(
             &model.link_faces,
             &model.group_nav,
+            super::seed::LinkPortals::of(model),
             probe_local,
             bevy_to_wow(local_from_world.transform_point3(mid_world)),
             up,
