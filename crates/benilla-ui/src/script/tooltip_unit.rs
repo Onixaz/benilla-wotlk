@@ -383,8 +383,8 @@ pub(super) fn on_unit_push(lua: &Lua, token: &str) {
 
 impl super::UiScript {
     /// Show the world-mouseover unit tooltip: fire `OnTooltipSetDefaultAnchor`, render `token`,
-    /// fire `UPDATE_MOUSEOVER_UNIT`. Call on a hover-target change; a re-show mid-fade returns to
-    /// full alpha. `false` when there is no tooltip frame or no such unit.
+    /// fire `UPDATE_MOUSEOVER_UNIT` whether the plate built or not. Call on a hover-target change;
+    /// a re-show mid-fade returns to full alpha. `false` when there is no tooltip frame or no plate.
     pub fn world_tooltip_unit(&mut self, token: &str) -> bool {
         let h = {
             let mut model = self.model_mut();
@@ -416,8 +416,9 @@ impl super::UiScript {
         };
         if shown {
             set_world_owned(&self.lua, h);
-            self.fire_event("UPDATE_MOUSEOVER_UNIT", vec![]);
         }
+        // The event follows every unit pick, the plate built or not (`0x51f8c0`-`0x51f8c6`).
+        self.fire_event("UPDATE_MOUSEOVER_UNIT", vec![]);
         shown
     }
 
@@ -712,8 +713,8 @@ pub(super) fn set_unit_link(
 /// Register the unit content channel into the GameTooltip kind method table.
 pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // GameTooltip:GetUnit() (`0x61dad0`): the held guid's token (`0x61db15` -> `0x60b0b0`) and
-    // its name (`0x61db33`); else the object's name (`0x61db79`, `0x61db8b`) and nil; nothing
-    // with no object.
+    // the token's name (`0x61db33`), which succeeds whenever the token resolves; with no token, the
+    // object's name (`0x61db79`, `0x61db8b`) and nil; nothing with no object.
     m.set(
         "GetUnit",
         lua.create_function(|lua, this: Table| {
@@ -726,43 +727,55 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 else {
                     return Ok(mlua::MultiValue::new());
                 };
-                let token = model.tokens().token_from_guid(guid);
-                let named = token
-                    .as_deref()
-                    .and_then(|t| model.unit(t))
-                    .and_then(|u| u.name.clone());
-                match named {
-                    Some(name) => (Some(name), token),
-                    // The object lookup with the unit mask, its name unknown until cached.
-                    None => match crate::script::read_live(|l| l.unit_flags(guid)) {
-                        Some(held) => (
-                            held.map(|_| {
+                match model.tokens().token_from_guid(guid) {
+                    // `0x60a360`: the object's name, UNKNOWNOBJECT uncached (`0x60a3cc`); with no
+                    // object the name cache's record, asked with no callback (`0x60a3f8`), its
+                    // miss a nil name (`0x60a43c`).
+                    Some(token) => {
+                        let name = match crate::script::read_live(|l| l.unit_flags(guid)) {
+                            Some(Some(_)) => Some(
                                 crate::script::read_live(|l| l.unit_name(guid))
                                     .flatten()
                                     .flatten()
-                                    .unwrap_or_default()
-                            }),
-                            None,
-                        ),
-                        None => (
-                            model
-                                .unit_of_guid(guid)
+                                    .unwrap_or_default(),
+                            ),
+                            Some(None) => crate::script::read_live(|l| l.name_record(guid))
+                                .flatten()
+                                .map(|r| r.name),
+                            None => model
+                                .unit(&token)
                                 .map(|u| u.name.clone().unwrap_or_default()),
-                            None,
-                        ),
+                        };
+                        (name, Some(token))
+                    }
+                    // The object lookup with the unit mask (`0x61db79`).
+                    None => match crate::script::read_live(|l| l.unit_flags(guid)) {
+                        Some(held) => {
+                            let Some(_) = held else {
+                                return Ok(mlua::MultiValue::new());
+                            };
+                            let name = crate::script::read_live(|l| l.unit_name(guid))
+                                .flatten()
+                                .flatten()
+                                .unwrap_or_default();
+                            (Some(name), None)
+                        }
+                        None => {
+                            let Some(u) = model.unit_of_guid(guid) else {
+                                return Ok(mlua::MultiValue::new());
+                            };
+                            (Some(u.name.clone().unwrap_or_default()), None)
+                        }
                     },
                 }
             };
-            let Some(name) = name else {
-                return Ok(mlua::MultiValue::new());
-            };
-            let name = if name.is_empty() {
-                super::unit::unknownobject(lua)?
-            } else {
-                lua.create_string(&name)?
+            let name = match name {
+                Some(n) if n.is_empty() => mlua::Value::String(super::unit::unknownobject(lua)?),
+                Some(n) => mlua::Value::String(lua.create_string(&n)?),
+                None => mlua::Value::Nil,
             };
             Ok(mlua::MultiValue::from_vec(vec![
-                mlua::Value::String(name),
+                name,
                 match token {
                     Some(t) => mlua::Value::String(lua.create_string(&t)?),
                     None => mlua::Value::Nil,

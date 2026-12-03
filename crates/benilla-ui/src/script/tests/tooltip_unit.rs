@@ -559,6 +559,25 @@ fn a_players_level_line_ignores_the_snapshots_creature_type() {
     assert!(s.take_errors().is_empty());
 }
 
+/// The track's unit pick fires `UPDATE_MOUSEOVER_UNIT` whether the plate built or not
+/// (`0x51f8c0`-`0x51f8c6`): a pick the builder cannot render still signals the event.
+#[test]
+fn the_mouseover_event_does_not_wait_on_the_plate() {
+    let mut s = script();
+    s.run(
+        r#"
+        seen = 0
+        local tt = CreateFrame("GameTooltip", "GameTooltip")
+        tt:Hide()
+        tt:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+        tt:SetScript("OnEvent", function() seen = seen + 1 end)
+    "#,
+    )
+    .unwrap();
+    assert!(!s.world_tooltip_unit("mouseover"), "no plate");
+    assert_eq!(s.eval::<i64>("return seen").unwrap(), 1);
+}
+
 /// `world_tooltip_unit` fires the default anchor, renders, then fires `UPDATE_MOUSEOVER_UNIT`.
 #[test]
 fn world_hover_drive_and_health_watcher() {

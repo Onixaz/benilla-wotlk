@@ -1365,4 +1365,17 @@ fn get_unit_names_the_mouseover_and_else_the_object() {
     );
     drop_track(app.world_mut(), PAL);
     assert_eq!(get_unit(&mut app), (Some("Pal".to_string()), None));
+
+    // A stranger whose name is not cached yet: the token's name read still succeeds
+    // (`0x60a3cc`-`0x60a3d7`), so the plate answers the object's UNKNOWNOBJECT and `"mouseover"`.
+    let stranger = spawn_unit(&mut app, 0x56, 0x19);
+    hover_unit(&mut app, stranger, 0x56);
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.run(r#"UNKNOWNOBJECT = "Unknown""#).unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(
+        get_unit(&mut app),
+        (Some("Unknown".to_string()), Some("mouseover".to_string()))
+    );
 }

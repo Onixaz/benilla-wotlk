@@ -433,6 +433,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // UnitIsInMyGuild (`0x60c550`): a unit in view shares our guild, else the name is on our roster.
+    // Not built: the player name scan, its mode-3 filter and the token's name for the roster (#1659).
     g.set(
         "UnitIsInMyGuild",
         lua.create_function(|lua, name: Value| {
