@@ -718,6 +718,145 @@ fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
     );
 }
 
+/// The plate's health watcher sets the bar through its own setters (`0x61bf51` -> `0x961800`,
+/// `0x61bf6d` -> `0x961890`): a new range runs `OnMinMaxChanged` (`0x961859`), a value past the
+/// range clamps (`0x9618ae`-`0x9618d2`), and the watcher shows nothing (`0x61bf10`-`0x61bf77`), so a
+/// bar Lua hid stays hidden.
+#[test]
+fn the_plates_health_watcher_uses_the_bars_own_setters_and_shows_nothing() {
+    const WOLF: u64 = 0xF130_0000_0B00_0004;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            WOLF,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9)],
+        )],
+    );
+    rig.run(1);
+    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(wolf),
+        guid: Some(WOLF),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "BAR_LOG = {}              GameTooltipStatusBar:HookScript('OnValueChanged',                function(_, v) BAR_LOG[#BAR_LOG + 1] = 'value ' .. v end)              GameTooltipStatusBar:HookScript('OnMinMaxChanged',                function(_, lo, hi) BAR_LOG[#BAR_LOG + 1] = 'range ' .. lo .. '-' .. hi end)              GameTooltipStatusBar:Hide()",
+        )
+        .unwrap();
+    });
+    let read = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<(f64, bool, Vec<String>)>(
+                r#"local log = BAR_LOG BAR_LOG = {}
+                   return GameTooltipStatusBar:GetValue(), GameTooltipStatusBar:IsShown(), log"#,
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(
+            WOLF,
+            &[(FIELD_UNIT_MAXHEALTH, 800), (FIELD_UNIT_HEALTH, 300)],
+        )],
+    );
+    assert_eq!(
+        read(&mut rig),
+        (
+            300.0,
+            false,
+            vec!["range 0-800".to_string(), "value 300".to_string()]
+        ),
+        "the range first, then the value; the hidden bar stays hidden"
+    );
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(WOLF, &[(FIELD_UNIT_HEALTH, 900)])],
+    );
+    assert_eq!(
+        read(&mut rig),
+        (800.0, false, vec!["value 800".to_string()]),
+        "clamped to the range, which did not move"
+    );
+}
+
+/// The values walk runs its field handlers up the field index (`0x4d5620`-`0x4d56d7`): on our
+/// hovered pet, the plate's `UNIT_FIELD_HEALTH` watcher (index `0x18`, `0x6212e5`) runs its bar's
+/// `OnValueChanged` (`0x96192c`) before the flags callback (index `0x3b`) fires
+/// `PET_ATTACK_START` (`0x73c503` -> `0x5d30a0`), in one values block.
+#[test]
+fn a_hovered_pets_health_watch_runs_before_its_flags_callback() {
+    use super::characterization_tests::ME;
+    use benilla_protocol::field::{FIELD_UNIT_SUMMON, FIELD_UNIT_SUMMONEDBY};
+    const PET: u64 = 0xF140_0000_0D00_0005;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![
+            create(
+                PET,
+                EntityKind::Unit,
+                ObjectType::Unit,
+                &[
+                    (2, 0x9),
+                    (FIELD_UNIT_SUMMONEDBY, ME as u32),
+                    (FIELD_UNIT_SUMMONEDBY + 1, (ME >> 32) as u32),
+                ],
+            ),
+            self_values(&[
+                (FIELD_UNIT_SUMMON, PET as u32),
+                (FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+            ]),
+        ],
+    );
+    rig.run(1);
+    let pet = rig.app.world().resource::<crate::net::GuidIndex>().0[&PET];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(pet),
+        guid: Some(PET),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    let log = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "ORDER = {}              GameTooltipStatusBar:HookScript('OnValueChanged',                function(_, v) ORDER[#ORDER + 1] = 'bar ' .. v end)              local f = CreateFrame('Frame') f:RegisterEvent('PET_ATTACK_START')              f:SetScript('OnEvent', function(_, e) ORDER[#ORDER + 1] = e end)",
+        )
+        .unwrap();
+        s.eval::<Option<String>>("return UnitGUID('mouseover')")
+            .unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(
+        log,
+        Some(format!("0x{PET:016X}")),
+        "the plate holds the pet"
+    );
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(
+            PET,
+            &[(FIELD_UNIT_FLAGS, 0x800), (FIELD_UNIT_HEALTH, 200)],
+        )],
+    );
+    let order = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("return ORDER").unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(order, ["bar 200", "PET_ATTACK_START"]);
+}
+
 /// A hovered destructible building's plate carries its health on the bar (`0x626d50`-`0x626d99`),
 /// and the plate's `GAMEOBJECT_BYTES_1` byte-3 watcher runs inside the values update (`0x61bf80`):
 /// the bar moves to `byte / 255` with its `OnValueChanged` at the handler's step; a move of the
