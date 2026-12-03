@@ -407,3 +407,87 @@ fn the_player_verbs_send_inside_their_call() {
     let sent: Vec<String> = rx.try_iter().filter_map(shape).collect();
     assert_eq!(sent, ["helm true"]);
 }
+
+/// The guild record's callback (`0x61ddd0`) builds the tooltip again on the guid it holds
+/// (`0x61de0d`), no token involved: a guilded player's tooltip set through `"target"` gets its
+/// guild line after the target is cleared, while the object is held, and hides once the object is
+/// gone (`0x621206`).
+#[test]
+fn the_guild_answer_rebuilds_the_held_guid_no_token_names() {
+    const GUILD: u32 = 9;
+    let guilded = || {
+        create(
+            OTHER,
+            EntityKind::Player,
+            ObjectType::Player,
+            &[
+                (2, 0x19),
+                (benilla_protocol::field::FIELD_PLAYER_GUILDID, GUILD),
+            ],
+        )
+    };
+    let answer = || {
+        SessionEvent::GuildQueryResponse(benilla_protocol::messages::GuildQueryResponse {
+            guild_id: GUILD,
+            name: "Legacy".into(),
+            ..Default::default()
+        })
+    };
+    let lines = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<String>(
+                r#"local t = { GameTooltip:IsShown() and "shown" or "hidden" }
+                   for i = 1, GameTooltip:NumLines() do
+                     t[#t + 1] = _G["GameTooltipTextLeft" .. i]:GetText() or "nil"
+                   end
+                   return table.concat(t, "/")"#,
+            )
+        })
+        .expect("a VM")
+        .expect("the chunk runs")
+    };
+    for gone in [false, true] {
+        let Some(mut rig) = Rig::login_around(Vec::new(), &[OBJECT_TYPE_PLAYER], vec![guilded()])
+        else {
+            return;
+        };
+        let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+        *rig.app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>() = crate::target::Selection {
+            target: Some(other),
+            guid: Some(OTHER),
+            ..Default::default()
+        };
+        rig.run(2);
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run(
+                r#"GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+                   GameTooltip:SetUnit("target")
+                   ClearTarget()"#,
+            )
+        })
+        .expect("a VM")
+        .expect("the chunk runs");
+        let before = lines(&mut rig);
+        assert!(
+            before.starts_with("shown/") && !before.contains("Legacy"),
+            "no record yet: {before}"
+        );
+        if gone {
+            rig.packets(vec![SessionEvent::ObjectDestroyed(OTHER)], 2);
+        }
+        rig.packets(vec![answer()], 2);
+        let after = lines(&mut rig);
+        if gone {
+            assert!(after.starts_with("hidden"), "no object, hidden: {after}");
+        } else {
+            assert_eq!(
+                after.split('/').nth(2),
+                Some("Legacy"),
+                "built again on the held guid with its guild: {after}"
+            );
+            assert!(after.starts_with("shown/"), "{after}");
+        }
+    }
+}

@@ -1210,6 +1210,19 @@ impl Model {
         self.fixture_unit(token).map(Cow::Borrowed)
     }
 
+    /// The state of `guid` itself, no token involved: its object read at the call through the lent
+    /// view, else its group record (`0x62109d`, `0x621153`); where no view serves units, a push
+    /// holding the guid.
+    pub(crate) fn unit_of_guid(&self, guid: u64) -> Option<Cow<'_, UnitState>> {
+        if guid == 0 {
+            return None;
+        }
+        if let Some(live) = super::read_live(|l| l.unit_state(guid)).flatten() {
+            return live.map(Cow::Owned);
+        }
+        self.unit_by_guid(guid).map(Cow::Borrowed)
+    }
+
     /// [`Self::unit`] where no view serves units: a fixture's pushes.
     fn fixture_unit(&self, token: &str) -> Option<&UnitState> {
         if token.eq_ignore_ascii_case("focus") {

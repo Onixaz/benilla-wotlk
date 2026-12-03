@@ -131,19 +131,29 @@ fn level_line(lua: &Lua, u: &UnitState, player_level: u32) -> Option<String> {
     Some(fill(&get(key)?, &args))
 }
 
-/// Render the unit tooltip for `token`'s current snapshot; returns whether the unit existed.
+/// Render the unit tooltip for the unit `token` names at the call; returns whether it existed.
 fn render_unit(lua: &Lua, this: &Table, token: &str) -> mlua::Result<bool> {
+    let unit = crate::script::model_mut_of(lua)
+        .unit(token)
+        .map(std::borrow::Cow::into_owned);
+    render_unit_state(lua, this, unit)
+}
+
+/// Render the unit tooltip for `guid` itself, as the builder's callers that pass the held guid do
+/// (`0x61de0d`, `0x512af1`): its object looked up by guid (`0x62109d`), else its group record.
+fn render_unit_guid(lua: &Lua, this: &Table, guid: u64) -> mlua::Result<bool> {
+    let unit = crate::script::model_mut_of(lua)
+        .unit_of_guid(guid)
+        .map(std::borrow::Cow::into_owned);
+    render_unit_state(lua, this, unit)
+}
+
+/// Build the unit tooltip from `unit`; with no unit, clear and hide (`0x621206`). Not built: the
+/// leg that builds from a cached name or creature record alone (#1657).
+fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::Result<bool> {
     let h = frame_handle_of(lua, this)?;
-    let (unit, player_level) = {
-        let model = crate::script::model_mut_of(lua);
-        (
-            model
-                .unit(token)
-                .map(std::borrow::Cow::into_owned)
-                .filter(|u| u.exists),
-            crate::script::item_stats::player_level(),
-        )
-    };
+    let unit = unit.filter(|u| u.exists);
+    let player_level = crate::script::item_stats::player_level();
     {
         let mut model = crate::script::model_mut_of(lua);
         clear_content(&mut model, h);
@@ -412,7 +422,8 @@ impl super::UiScript {
     }
 
     /// Rebuild a shown `GameTooltip` that holds `guid` and is not fading, as a threat change does
-    /// (`0x512ab0`), through a token naming the unit; a world hover keeps its ownership.
+    /// (`0x512ab0`): the builder on the held guid itself (`0x512af1`); a world hover keeps its
+    /// ownership.
     pub fn refresh_unit_tooltip(&mut self, guid: u64) {
         let found = {
             let model = self.model_ref();
@@ -428,36 +439,18 @@ impl super::UiScript {
             if t.unit_guid != Some(guid) || t.fade.is_some() {
                 return;
             }
-            let world_owned = t.world_owned;
-            let token = std::iter::once("mouseover".to_string())
-                .chain(model.tokens().tokens_naming(guid))
-                .find(|token| {
-                    model
-                        .unit(token)
-                        .is_some_and(|u| u.exists && u.guid == guid)
-                });
-            token.map(|token| (h, model.frame_to_id.get(&h).copied(), world_owned, token))
+            (h, model.frame_to_id.get(&h).copied(), t.world_owned)
         };
-        let Some((h, Some(id), world_owned, token)) = found else {
+        let (h, Some(id), world_owned) = found else {
             return;
         };
-        let wrapper = match super::object::frame_wrapper(&self.lua, id) {
-            Ok(w) => w,
-            Err(e) => {
-                self.push_error(e);
-                return;
-            }
-        };
-        if let Err(e) = render_unit(&self.lua, &wrapper, &token) {
-            self.push_error(e);
-        }
-        if world_owned {
-            set_world_owned(&self.lua, h);
-        }
+        self.build_unit_tooltip(h, id, guid, world_owned);
     }
 
-    /// The guild record's callback on tooltip `id` (`0x61ddd0`, success only): the unit the tooltip
-    /// holds at the answer, if any, built again (`0x61de0d`); a world hover keeps its ownership.
+    /// The guild record's callback on tooltip `id` (`0x61ddd0`, success only): the guid the tooltip
+    /// holds (`0x61dde1`-`0x61ddf2`), none skipping, built again by guid (`0x61de0d`), so a unit no
+    /// token names any more is rebuilt while its object is held, and hidden once it is gone
+    /// (`0x621206`); a world hover keeps its ownership.
     pub fn rebuild_unit_tooltip(&mut self, id: u32) {
         let found = {
             let model = self.model_ref();
@@ -470,19 +463,14 @@ impl super::UiScript {
             let Some(guid) = t.unit_guid else {
                 return;
             };
-            let world_owned = t.world_owned;
-            std::iter::once("mouseover".to_string())
-                .chain(model.tokens().tokens_naming(guid))
-                .find(|token| {
-                    model
-                        .unit(token)
-                        .is_some_and(|u| u.exists && u.guid == guid)
-                })
-                .map(|token| (h, world_owned, token))
+            (h, guid, t.world_owned)
         };
-        let Some((h, world_owned, token)) = found else {
-            return;
-        };
+        let (h, guid, world_owned) = found;
+        self.build_unit_tooltip(h, id, guid, world_owned);
+    }
+
+    /// Run the unit builder on tooltip `h` for `guid`, keeping a world hover's ownership.
+    fn build_unit_tooltip(&mut self, h: FrameHandle, id: u32, guid: u64, world_owned: bool) {
         let wrapper = match super::object::frame_wrapper(&self.lua, id) {
             Ok(w) => w,
             Err(e) => {
@@ -490,7 +478,7 @@ impl super::UiScript {
                 return;
             }
         };
-        if let Err(e) = render_unit(&self.lua, &wrapper, &token) {
+        if let Err(e) = render_unit_guid(&self.lua, &wrapper, guid) {
             self.push_error(e);
         }
         if world_owned {
