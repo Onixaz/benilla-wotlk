@@ -762,6 +762,66 @@ mod tests {
         }
     }
 
+    /// An unheld member's status bits are its record's, the byte a stats packet moves
+    /// (`UnitIsDead` `0x60f55b`, `UnitIsGhost` `0x60f641`, `UnitIsPVP` `0x60cedc`,
+    /// `UnitIsPVPFreeForAll` `0x60d057`): a roster byte with every bit set is not read.
+    #[test]
+    fn an_unheld_members_status_is_its_records() {
+        use benilla_protocol::messages::PartyMemberStatsInfo;
+        let mut app = app();
+        let c = app.world().resource::<GuidIndex>().0[&C];
+        app.world_mut().despawn(c);
+        app.world_mut().resource_mut::<GuidIndex>().0.remove(&C);
+        let all = member_status::PVP
+            | member_status::PVP_FFA
+            | member_status::DEAD
+            | member_status::GHOST;
+        {
+            let mut group = app.world_mut().resource_mut::<GroupState>();
+            if let Some(m) = group.members.iter_mut().find(|m| m.guid == C) {
+                m.status = member_status::ONLINE | all;
+            }
+            group.apply_stats(
+                C,
+                true,
+                PartyMemberStatsInfo {
+                    status: Some(member_status::ONLINE.into()),
+                    cur_hp: Some(600),
+                    max_hp: Some(5000),
+                    ..Default::default()
+                },
+            );
+        }
+        app.update();
+        let answers = |app: &mut App, answer: &str| {
+            for token in ["party3", "raid3"] {
+                for verb in [
+                    "UnitIsPVP",
+                    "UnitIsPVPFreeForAll",
+                    "UnitIsDead",
+                    "UnitIsGhost",
+                ] {
+                    assert!(
+                        holds(app, &format!("{verb}({token:?}) == {answer}")),
+                        "{verb}({token}) is {answer}"
+                    );
+                }
+            }
+        };
+        answers(&mut app, "nil");
+        // The record's own bits, as the stats packet sets them.
+        app.world_mut().resource_mut::<GroupState>().apply_stats(
+            C,
+            false,
+            PartyMemberStatsInfo {
+                status: Some(u16::from(member_status::ONLINE | all)),
+                ..Default::default()
+            },
+        );
+        app.update();
+        answers(&mut app, "1");
+    }
+
     /// The unit tooltip's builder asks the name cache (`0x62138e` -> `0x72a000`) and, for a
     /// player, the guild cache with the tooltip's rebuild linked (`0x62145b`, `0x61ddd0`).
     #[test]
