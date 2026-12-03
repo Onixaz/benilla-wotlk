@@ -280,12 +280,17 @@ fn set_subject(lua: &Lua, h: FrameHandle, guid: Option<u64>) {
     }
 }
 
-/// Drive the `<name>StatusBar` child from a unit snapshot and show it; FrameXML's
-/// `HealthBar_OnValueChanged` colours the fill.
+/// Drive the `<name>StatusBar` child from the unit and show it (`0x621369`): `SetMinMaxValues(0,
+/// MAXHEALTH)` raw (`0x6212fa`), then `SetValue(HEALTH)`, 0 while `UNIT_DYNAMIC_FLAGS` has the
+/// dead bit `0x20` (`0x62132f`-`0x62133d`), both read signed (`fild`).
 fn update_bar(lua: &Lua, h: FrameHandle, unit: Option<&UnitState>) {
     let Some(u) = unit else { return };
-    let max = u.max_health.max(1);
-    drive_bar(lua, h, max as f32, u.health.min(max) as f32, true);
+    let value = if u.dynamic_flags & 0x20 != 0 {
+        0.0
+    } else {
+        u.health as i32 as f32
+    };
+    drive_bar(lua, h, u.max_health as i32 as f32, value, true);
 }
 
 /// Set the `<name>StatusBar` child through its own setters: `SetMinMaxValues(0, max)` (`0x961800`:
@@ -516,7 +521,8 @@ impl super::UiScript {
                 .collect()
         };
         for h in hits {
-            drive_bar(&self.lua, h, max as f32, health as f32, false);
+            // Both read signed (`0x61bf3c`, `0x61bf5c`).
+            drive_bar(&self.lua, h, max as i32 as f32, health as i32 as f32, false);
         }
     }
 

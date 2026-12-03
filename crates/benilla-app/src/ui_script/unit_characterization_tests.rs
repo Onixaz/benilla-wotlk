@@ -4,8 +4,8 @@
 //! the stock UI.
 
 use benilla_protocol::field::{
-    FIELD_PLAYER_FLAGS, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL,
-    FIELD_UNIT_MAXHEALTH, FIELD_UNIT_TARGET,
+    FIELD_PLAYER_FLAGS, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH,
+    FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH, FIELD_UNIT_TARGET,
 };
 use benilla_protocol::messages::ObjectType;
 use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
@@ -939,4 +939,92 @@ fn a_hovered_buildings_health_moves_its_plate_bar_at_the_values_step() {
         )],
     );
     assert_eq!(bar(&mut rig).2, Vec::<f64>::new(), "no watcher");
+}
+
+/// The unit plate sets its bar from the raw `MAXHEALTH` (`0x6212fa`) and sets 0 while
+/// `UNIT_DYNAMIC_FLAGS` has the dead bit `0x20` (`0x62132f`-`0x62133d`), which feign death also
+/// sets: a feigning unit's plate shows an empty bar over its full health.
+#[test]
+fn a_feigning_units_plate_shows_an_empty_bar() {
+    const FEIGN: u64 = 0xF130_0000_0B00_0006;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            FEIGN,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9), (FIELD_UNIT_DYNAMIC_FLAGS, 0x20)],
+        )],
+    );
+    rig.run(1);
+    let unit = rig.app.world().resource::<crate::net::GuidIndex>().0[&FEIGN];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(unit),
+        guid: Some(FEIGN),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    let read = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<(Option<String>, f64, f64, f64)>(
+            r#"local lo, hi = GameTooltipStatusBar:GetMinMaxValues()
+               return UnitGUID("mouseover"), GameTooltipStatusBar:GetValue(), lo, hi"#,
+        )
+        .unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(
+        read,
+        (Some(format!("0x{FEIGN:016X}")), 0.0, 0.0, 500.0),
+        "the dead bit empties the bar; the range is the raw max"
+    );
+}
+
+/// A field's type handlers are linked ahead of its object's own (`0x4d5661`, `0x4d567b`): when one
+/// values block drops a hovered player's health to 0, its health handler's death logs `UNIT_DIED`
+/// (`0x73f330`, logged at `0x72929d`) before the plate's watcher on the same field (`0x61bf10`) runs the
+/// bar's `OnValueChanged`.
+#[test]
+fn a_hovered_units_death_logs_before_its_plate_bar_moves() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    // A named victim: the log holds an entry whose name is not cached (`0x74f720`).
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(OTHER, "Other".into(), None);
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(other),
+        guid: Some(OTHER),
+        distance: 10.0,
+        ..Default::default()
+    };
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"ORDER = {}
+               GameTooltipStatusBar:HookScript('OnValueChanged',
+                 function(_, v) ORDER[#ORDER + 1] = 'bar ' .. v end)
+               local f = CreateFrame('Frame')
+               f:RegisterEvent('COMBAT_LOG_EVENT_UNFILTERED')
+               f:SetScript('OnEvent', function(_, _, _, sub)
+                 if sub == 'UNIT_DIED' then ORDER[#ORDER + 1] = sub end
+               end)"#,
+        )
+        .unwrap();
+    });
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(OTHER, &[(FIELD_UNIT_HEALTH, 0)])],
+    );
+    let order = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("return ORDER").unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(order, vec!["UNIT_DIED".to_string(), "bar 0".to_string()]);
 }
