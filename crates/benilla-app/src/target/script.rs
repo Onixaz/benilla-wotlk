@@ -203,16 +203,18 @@ fn target_by_name_step(
     mut requests: MessageReader<by_name::TargetByNameRequest>,
     scan_params: ByNameScan,
     mut commit: SelectCommit,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut signals: crate::ui_action::signals::QueuedSignals,
 ) -> Option<bool> {
     let request = requests.read().next()?;
-    Some(by_name::target_named(
+    let unheld = by_name::target_named(
         &scan_params,
         &mut commit,
         &request.name,
         false,
-        &mut *ui,
-    ))
+        &mut signals,
+    );
+    signals.flush(&mut commit.seam.ecs);
+    Some(unheld)
 }
 
 /// Drain the chat layer's `/assist [name]` asks, each a setter step.
@@ -225,16 +227,18 @@ fn assist_step(
     mut requests: MessageReader<by_name::AssistRequest>,
     scan_params: ByNameScan,
     mut commit: SelectCommit,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut signals: crate::ui_action::signals::QueuedSignals,
 ) -> Option<bool> {
     let request = requests.read().next()?;
-    Some(by_name::assist_named(
+    let unheld = by_name::assist_named(
         &scan_params,
         &mut commit,
         request.name.as_deref(),
         "/assist",
-        &mut *ui,
-    ))
+        &mut signals,
+    );
+    signals.flush(&mut commit.seam.ecs);
+    Some(unheld)
 }
 
 /// One by-name ask as a setter step, the unheld branch's sound inside it (`0x524eef`); `false`
