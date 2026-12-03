@@ -42,6 +42,19 @@ enum LastHover {
     Go(u64),
     /// A hovered corpse object, keyed on the corpse's guid.
     Corpse(u64),
+    /// The track holds this GameObject (`0x51f82d`) but its plate waits on the template.
+    GoPending(u64),
+    /// The track holds this corpse but its plate waits on its owner's name.
+    CorpsePending(u64),
+}
+
+/// The track moving to `next` (`0x51f7eb`-`0x51f82d`): the old plate fades (`0x51f807`) on any
+/// change, a plate built or not, and the track holds the new object.
+fn track_moves(last: &mut LastHover, next: LastHover, calls: &mut PlateCalls) {
+    if *last != LastHover::None {
+        calls.push(Box::new(|s| s.world_tooltip_fade()));
+    }
+    *last = next;
 }
 
 /// The world frame's object track (`[+0x2c8]`): the object its last update published. An unchanged
@@ -75,7 +88,11 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
         return;
     }
     published.0 = None;
-    if let Some(mut hovered) = world.get_resource_mut::<Hovered>() {
+    // Only this object's pick: the leg reads `[0xbd07a0]` alone and leaves a newer pick standing.
+    if let Some(mut hovered) = world
+        .get_resource_mut::<Hovered>()
+        .filter(|h| h.guid == Some(guid))
+    {
         hovered.target = None;
         hovered.guid = None;
     }
@@ -283,14 +300,11 @@ fn plan_mouseover_tooltip(
         .zip(hovered.corpse_guid)
         .filter(|_| go.is_none())
     {
-        let Some(store) = stores.get(entity).ok() else {
-            return calls;
-        };
+        let store = stores.get(entity).ok();
         // A bone pile with nothing to take publishes no mouseover: no plate, no brighten.
-        if !crate::target::corpse_mouseover_eligible(store) {
-            if !matches!(*last, LastHover::None) {
-                calls.push(Box::new(|s| s.world_tooltip_fade()));
-                *last = LastHover::None;
+        if store.is_some_and(|s| !crate::target::corpse_mouseover_eligible(s)) {
+            if *last != LastHover::None {
+                track_moves(last, LastHover::None, &mut calls);
             }
             return calls;
         }
@@ -298,18 +312,21 @@ fn plan_mouseover_tooltip(
             return calls; // already up; a corner plate never re-seats
         }
         // A corpse carries `CORPSE_FIELD_OWNER`, not a name; the plate waits for the name query.
-        let Some(owner) = store.0.corpse_owner() else {
-            return calls;
-        };
-        let Some(name) = names.resolve(owner, &commands).map(str::to_string) else {
-            return calls;
-        };
-        // `CORPSE_TOOLTIP`, the builder's key; no string, no plate.
-        let Some(plate) = keyed(
-            &|key: &str| benilla_ui::strings::global(script.lua(), key),
-            "CORPSE_TOOLTIP",
-            &[Arg::S(&name)],
-        ) else {
+        // `CORPSE_TOOLTIP` is the builder's key; no string, no plate.
+        let plate = store
+            .and_then(|s| s.0.corpse_owner())
+            .and_then(|owner| names.resolve(owner, &commands).map(str::to_string))
+            .and_then(|name| {
+                keyed(
+                    &|key: &str| benilla_ui::strings::global(script.lua(), key),
+                    "CORPSE_TOOLTIP",
+                    &[Arg::S(&name)],
+                )
+            });
+        let Some(plate) = plate else {
+            if *last != LastHover::CorpsePending(guid) {
+                track_moves(last, LastHover::CorpsePending(guid), &mut calls);
+            }
             return calls;
         };
         calls.push(Box::new(move |s| {
@@ -346,8 +363,11 @@ fn plan_mouseover_tooltip(
             );
         }
         let Some(template) = go_inputs.templates.get(guid).cloned() else {
-            // Template in flight: ask once, and show it when it lands.
+            // Template in flight: ask once, and show it when it lands; the track holds it now.
             go_inputs.templates.request(guid, None, &commands);
+            if *last != LastHover::GoPending(guid) {
+                track_moves(last, LastHover::GoPending(guid), &mut calls);
+            }
             return calls;
         };
         // "Locked" iff `GO_FLAG_LOCKED`, then `Lock.dbc` slot 0's line past its gate (`0x62689d`).
@@ -450,10 +470,9 @@ fn plan_mouseover_tooltip(
         *last = LastHover::Go(guid);
         return calls;
     }
-    if !matches!(*last, LastHover::None) {
+    if *last != LastHover::None {
         // Hover lost: arm the fade.
-        calls.push(Box::new(|s| s.world_tooltip_fade()));
-        *last = LastHover::None;
+        track_moves(last, LastHover::None, &mut calls);
     }
     calls
 }

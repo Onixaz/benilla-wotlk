@@ -1337,6 +1337,68 @@ fn a_dropped_track_sets_the_plate_again_on_the_next_pick() {
     assert_eq!(plates(&mut app), (Some(2), Some(2), Some(2)));
 }
 
+/// The break's track leg compares only the published guid (`0x5243d8`): with `PAL` published and
+/// the pick already on another unit, a break on `PAL` leaves that pick standing, so this update's
+/// track publishes it with its plate and `UPDATE_MOUSEOVER_UNIT`.
+#[test]
+fn a_dropped_track_leaves_a_newer_pick_standing() {
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    let other = spawn_unit(&mut app, 0x57, 0x19);
+    *app.world_mut().resource_mut::<Hovered>() = Hovered {
+        target: Some(other),
+        guid: Some(0x57),
+        distance: 10.0,
+        ..Default::default()
+    };
+    drop_track(app.world_mut(), PAL);
+    assert_eq!(app.world().resource::<Hovered>().guid, Some(0x57));
+    app.update();
+    assert_eq!(
+        plates(&mut app).2,
+        Some(2),
+        "the new pick's event this update"
+    );
+    assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), Some(1));
+    assert_eq!(
+        app.world().resource::<crate::target::MouseoverGuid>().0,
+        Some(0x57)
+    );
+}
+
+/// The track follows every guid change, a plate built or not (`0x51f82d`): hovering `PAL`, then a
+/// GameObject whose template is in flight, fades `PAL`'s plate (`0x51f807`), so the name callback
+/// no longer rebuilds it (`0x512adb`); back on `PAL` the plate is set and `UPDATE_MOUSEOVER_UNIT`
+/// fires again (`0x51f8bb`, `0x51f8c6`).
+#[test]
+fn an_uncached_gameobject_moves_the_track() {
+    use benilla_protocol::ObjectFields;
+
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
+    let chest = app
+        .world_mut()
+        .spawn(ObjectStore(ObjectFields::default()))
+        .id();
+    let uncached = HoveredObject {
+        target: Some(chest),
+        guid: Some(0xF110_0000_0000_0004),
+        distance: 5.0,
+    };
+    hover(&mut app, Hovered::default(), uncached);
+    hover(&mut app, Hovered::default(), uncached);
+    unit_name_landed(app.world_mut(), PAL);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(
+        plates(&mut app),
+        (Some(1), Some(1), Some(1)),
+        "faded: no rebuild"
+    );
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(2), Some(2), Some(2)));
+}
+
 /// A building's health byte fills the bar as `byte / 255` (`0x61bf80`).
 #[test]
 fn a_building_health_byte_fills_the_bar_over_255() {
