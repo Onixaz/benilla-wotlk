@@ -358,11 +358,8 @@ pub(crate) struct Model {
     /// Per chat window from `ChatFrame1`, the tint, alpha and font size its tab menu can change.
     /// One per frame the target's FrameXML builds (`NUM_CHAT_WINDOWS`).
     pub(crate) chat_window_looks: Vec<chat_window::ChatWindowLook>,
-    /// 0-based windows whose look Lua changed, the persist cue.
-    pub(crate) chat_window_changes: HashSet<usize>,
     /// Chat-type colours: 94 fixed and 10 `CHANNELn`, overlaid by `chat-cache.txt`.
     pub(crate) chat_colors: Vec<super::chat_types::ChatTypeColor>,
-    pub(crate) chat_colors_changed: bool,
     /// A trade enchant slot ask: `false` the slot's click, `true` the replace popup's Accept.
     pub(crate) trade_enchant_targets: Vec<bool>,
     /// `ChrClasses.dbc`'s rows in record order, which `FillLocalizedClassList` walks.
@@ -373,8 +370,6 @@ pub(crate) struct Model {
     /// The recruitment auto-join latch, the chat's guild-recruitment mode: 0 `STANDARD`, 1 `AUTO`.
     /// Boots at 1, as the reference writes `AUTO` for an untouched option.
     pub(crate) guild_recruitment_mode: i32,
-    /// The recruitment mode moved: the chat cache's dirty signal.
-    pub(crate) guild_recruitment_changed: bool,
     /// `DoEmote` calls queued.
     pub(crate) emote_requests: Vec<super::chat_misc::EmoteRequest>,
     /// `CancelItemTempEnchantment` calls queued, as inventory slots.
@@ -1572,15 +1567,12 @@ impl Model {
             chat_window_looks: (0..chat_window::ENGINE_CHAT_WINDOW_SLOTS)
                 .map(chat_window::ChatWindowLook::stock)
                 .collect(),
-            chat_window_changes: HashSet::new(),
             chat_colors: super::chat_types::seed(),
-            chat_colors_changed: false,
             trade_enchant_targets: Vec::new(),
             class_names: Vec::new(),
             language_table: Vec::new(),
             channel_commands: Vec::new(),
             guild_recruitment_mode: 1,
-            guild_recruitment_changed: false,
             emote_requests: Vec::new(),
             roll_requests: Vec::new(),
             override_bindings: Default::default(),
