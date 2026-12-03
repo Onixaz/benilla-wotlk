@@ -1,7 +1,8 @@
 # scripts/gates.sh, the land gates, on Linux for every pull request: a red one is seen before
 # anyone builds it. The chain reads no WoW install, so it runs here as it runs anywhere; the engine
 # boot draws to Xvfb through Mesa's software Vulkan. The data-gated tests and the player build
-# (scripts/check.sh) and a live run happen on the maintainer's machine.
+# (scripts/check.sh) and a live run happen on the maintainer's machine. A second job checks the census
+# owners against the issues (scripts/census-owners.sh).
 name: CI
 
 on:
@@ -46,3 +47,24 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: gates
         run: xvfb-run -a scripts/gates.sh
+
+  # The census rows' owner issues (scripts/census-owners.sh): none closed, and none this pull
+  # request closes while it still owns rows.
+  census-owners:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: census owners
+        run: scripts/census-owners.sh --pr "$PR"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}

@@ -603,8 +603,11 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
             }
         });
     }
-    // A floor that proves the census reads the schedule; it falls as the #1245 parts convert holders.
-    assert!(holders > 70, "the census found only {holders} holders");
+    // Proves the census reads the schedule; no count, as each #1245 part converts its own holders.
+    assert!(
+        holders > 0,
+        "the census found no holders: it did not read the schedule"
+    );
     assert!(
         offenders.is_empty(),
         "these scheduled systems hold the VM and lend nothing:\n{}",
@@ -707,10 +710,11 @@ fn every_scheduled_holder_in_turn_has_its_raise_step() {
             );
         });
     }
-    // A sanity floor on the walk, not a ceiling: the holders fall as each #1245 part converts its own.
+    // Proves the walk reads the schedule; no count, as each #1245 part converts its own holders, and
+    // at zero this test goes with the raise queue.
     assert!(
-        holders > 50,
-        "the census found only {holders} holders in turn"
+        holders > 0,
+        "the census found no holders in turn: it did not read the schedule"
     );
     assert!(
         offenders.is_empty(),

@@ -5,19 +5,20 @@
 use super::UiScript;
 
 /// The feeds left: each non-exclusive system in [`super::UiFeed`] (or a set inside it) that holds
-/// the VM, by its system name. Sorted.
-const FEEDS: &[&str] = &[
-    "benilla_app::ui_action::feed::feed_actions",
-    "benilla_app::ui_focus::feed_focus",
-    // The `"pet"` token's per-field fan-out, the units' (#1289).
-    "benilla_app::ui_pet::unit::feed_pet_unit",
-    // The pet page's stat fan-out under `"pet"`, the units' (#1289).
-    "benilla_app::ui_pet_doll::feed_pet_doll",
-    "benilla_app::ui_tooltip::drive_mouseover_tooltip",
-    "benilla_app::ui_unit::feed_unit_reach",
-    // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot (#1289).
-    "benilla_app::ui_unit::feed_units",
-    "benilla_app::ui_unit::held::feed_chain_units",
+/// the VM, by its system name, with the issue that deletes it. Sorted. `scripts/census-owners.sh`
+/// fails while an owner is closed.
+const FEEDS: &[(&str, u32)] = &[
+    ("benilla_app::ui_action::feed::feed_actions", 1369),
+    ("benilla_app::ui_focus::feed_focus", 1289),
+    // The `"pet"` token's per-field fan-out.
+    ("benilla_app::ui_pet::unit::feed_pet_unit", 1289),
+    // The pet page's stat fan-out under `"pet"`.
+    ("benilla_app::ui_pet_doll::feed_pet_doll", 1289),
+    ("benilla_app::ui_tooltip::drive_mouseover_tooltip", 1289),
+    ("benilla_app::ui_unit::feed_unit_reach", 1289),
+    // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot.
+    ("benilla_app::ui_unit::feed_units", 1289),
+    ("benilla_app::ui_unit::held::feed_chain_units", 1289),
 ];
 
 /// Systems in [`super::UiFeed`] that hold the VM and stay, each with why: state 12340 does not
@@ -115,10 +116,11 @@ fn the_remaining_feeds_are_the_listed_ones() {
     let found = scheduled_feeds();
     let added: Vec<_> = found
         .iter()
-        .filter(|f| !FEEDS.contains(&f.as_str()) && !KEPT.iter().any(|(k, _)| k == f))
+        .filter(|f| !FEEDS.iter().any(|(k, _)| k == f) && !KEPT.iter().any(|(k, _)| k == f))
         .collect();
     let gone: Vec<_> = FEEDS
         .iter()
+        .map(|(k, _)| k)
         .chain(KEPT.iter().map(|(k, _)| k))
         .filter(|f| !found.iter().any(|g| g == *f))
         .collect();
@@ -130,7 +132,7 @@ fn the_remaining_feeds_are_the_listed_ones() {
          removed (strike from FEEDS):\n{}",
         added
             .iter()
-            .map(|f| format!("    \"{f}\","))
+            .map(|f| format!("    (\"{f}\", <owner issue>),"))
             .collect::<Vec<_>>()
             .join("\n"),
         gone.iter()
@@ -142,17 +144,18 @@ fn the_remaining_feeds_are_the_listed_ones() {
 
 #[test]
 fn the_feed_list_is_sorted_and_unique() {
-    let mut sorted = FEEDS.to_vec();
+    let feeds: Vec<_> = FEEDS.iter().map(|(k, _)| *k).collect();
+    let mut sorted = feeds.clone();
     sorted.sort();
     sorted.dedup();
-    assert_eq!(sorted, FEEDS);
+    assert_eq!(sorted, feeds);
     let kept: Vec<_> = KEPT.iter().map(|(k, _)| *k).collect();
     let mut sorted = kept.clone();
     sorted.sort();
     sorted.dedup();
     assert_eq!(sorted, kept);
     assert!(
-        kept.iter().all(|k| !FEEDS.contains(k)),
+        kept.iter().all(|k| !feeds.contains(k)),
         "a system is either left to migrate or kept, not both"
     );
 }
