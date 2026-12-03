@@ -518,6 +518,16 @@ impl Rig {
         Some((Self::login_full(before, fields, Vec::new(), Some(tx))?, rx))
     }
 
+    /// [`Self::login_around`] with every command the client sends from the first frame on.
+    pub fn login_around_tapped(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+        after: Vec<SessionEvent>,
+    ) -> Option<(Self, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        Some((Self::login_full(before, fields, after, Some(tx))?, rx))
+    }
+
     fn login_full(
         before: Vec<SessionEvent>,
         fields: &[(u16, u32)],

@@ -635,6 +635,17 @@ impl super::UiScript {
         super::tooltip::hide_tooltip(&self.lua, h);
     }
 
+    /// The guid `GameTooltip` holds (`+0x328`, stored at `0x62125f`), which its rebuild callbacks
+    /// read; `None` with no tooltip or no unit on it.
+    pub fn unit_tooltip_guid(&self) -> Option<u64> {
+        let model = self.model_ref();
+        let h = model.arena.lookup("GameTooltip")?;
+        match &model.arena.frame(h)?.kind_state {
+            KindState::Tooltip(t) => t.unit_guid,
+            _ => None,
+        }
+    }
+
     /// Whether `GameTooltip` is still the shown plate a world hover put up, with no Lua
     /// `SetOwner`, content `Set*` or `Hide` since.
     pub fn world_tooltip_up(&self) -> bool {

@@ -82,16 +82,52 @@ fn clear_focus(world: &mut World, guid: u64) {
     crate::ui_script::safe_world::lend_to(world, &mut script, |s| s.set_focus_guid(0));
 }
 
-/// The target break (`0x524350`) at its caller's step: the target's clear (`0x52437a`) with its
-/// tail's `PLAYER_TARGET_CHANGED`, then the focus's (`0x524413`) with `PLAYER_FOCUS_CHANGED`.
+/// The target break (`0x524350`) at its caller's step: on our target the auto-repeat cancel with
+/// its send (`0x524358`-`0x52436e`), the target's clear (`0x52437a`) with its tail's
+/// `PLAYER_TARGET_CHANGED`, the last-target memories, the mouseover track's drop
+/// (`0x5243d8`-`0x5243f4`), then the focus's clear (`0x524413`) with `PLAYER_FOCUS_CHANGED`. The
+/// direction-target memory's zero (`0x52442b`) waits on its verbs (#1656).
 pub(crate) fn break_target(world: &mut World, guid: u64) {
+    let targeted = world
+        .get_resource::<crate::target::Selection>()
+        .is_some_and(|s| s.guid == Some(guid));
+    if targeted {
+        cancel_auto_repeat(world);
+    }
+    clear_target(world, guid);
+    forget_last(world, guid);
+    crate::ui_tooltip::drop_track(world, guid);
+    clear_focus(world, guid);
+}
+
+/// The UI's targeted clear (`0x5241b0`, argument 1) at the step, with its tail.
+fn clear_target(world: &mut World, guid: u64) {
     if crate::target::deselect_guid_now(world, guid) {
         crate::ui_unit::target_set_tail(world);
     } else {
         world.write_message(DeselectGuid(guid));
     }
-    forget_last(world, guid);
-    clear_focus(world, guid);
+}
+
+/// The auto-repeat cancel with its send (`0x807560`, argument 1), its `STOP_AUTOREPEAT_SPELL`
+/// fired at the step with the `World` lent.
+fn cancel_auto_repeat(world: &mut World) {
+    let fired = world
+        .run_system_cached(|mut seam: crate::creature_anim::AttackSeam| {
+            let mut fired: Vec<&'static str> = Vec::new();
+            seam.cancel_auto_repeat(&mut fired);
+            fired
+        })
+        .unwrap_or_default();
+    if fired.is_empty() {
+        return;
+    }
+    // Never scheduled: it runs inside the break's handler step, whose VM is the in-world one.
+    crate::ui_script::safe_world::lend(world, |s| {
+        for event in fired {
+            crate::ui_action::signals::SignalSink::signal(s, event);
+        }
+    });
 }
 
 /// The break's last-target, last-enemy and last-friend memories forgotten where they name `guid`
@@ -196,8 +232,10 @@ pub(crate) fn pet_watch(
             let old_lo = lo.map_or(new as u32, |e| e.0);
             let old_hi = hi.map_or((new >> 32) as u32, |e| e.0);
             let old = (u64::from(old_hi) << 32) | u64::from(old_lo);
+            // The target clear and the focus clear alone: the last-target memories stay.
             if old != 0 && old != new && gone(world, old) {
-                break_target(world, old);
+                clear_target(world, old);
+                clear_focus(world, old);
             }
         }
     });

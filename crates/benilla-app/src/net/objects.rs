@@ -1882,9 +1882,13 @@ fn pet_signal(e: &FieldChanged) -> Option<PetSignal> {
     }
 }
 
-/// The focus's field watches on any unit: its flags callback's unselectable break (`0x73c5b4`)
-/// and the pet-change handler's departed pet (`0x6d1970`).
+/// The focus's field watches on any unit: its flags callback's tooltip update (`0x73c55f`) and
+/// unselectable break (`0x73c5b4`), in that order, and the pet-change handler's departed pet
+/// (`0x6d1970`).
 fn focus_watches(sc: &mut Scene, guid: u64, merged: &Merged) {
+    if merged.skinnable_moved {
+        crate::ui_tooltip::skinnable_watch(&mut sc.ui, guid);
+    }
     if merged.unselectable_rose {
         crate::ui_focus::unselectable_watch(&mut sc.ui, guid);
     }
@@ -2947,6 +2951,8 @@ fn merge_fields(
             }
             merged.unselectable_rose |= e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
                 && (e.old ^ e.new) & e.new & crate::ui_focus::UNIT_FLAG_NOT_SELECTABLE != 0;
+            merged.skinnable_moved |= e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
+                && (e.old ^ e.new) & crate::ui_tooltip::UNIT_FLAG_SKINNABLE != 0;
             merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
             merged.comprehend_moved |= own
                 && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
@@ -3107,6 +3113,8 @@ struct Merged {
     flags_moved: bool,
     /// The unit's `UNIT_FLAG_NOT_SELECTABLE` rose (`0x73c5b4`).
     unselectable_rose: bool,
+    /// The unit's `UNIT_FLAG_SKINNABLE` moved (`0x73c545`).
+    skinnable_moved: bool,
     /// The unit's charm and summon halves that moved, `(field, old, new)` (`0x6d1970`).
     pet_edges: Vec<(u16, u32, u32)>,
     /// Our flags' taxi bit cleared: a landing.

@@ -65,7 +65,12 @@ fn values(guid: u64, pairs: &[(u16, u32)]) -> SessionEvent {
 
 /// Logged in with `MOB` (targeting `OTHER`) held, selected and focused.
 fn focused() -> Option<Rig> {
-    let mut rig = Rig::login_around(
+    focused_tapped().map(|(rig, _)| rig)
+}
+
+/// [`focused`] with every command the client sends.
+fn focused_tapped() -> Option<(Rig, crossbeam_channel::Receiver<ClientCommand>)> {
+    let (mut rig, rx) = Rig::login_around_tapped(
         Vec::new(),
         &[OBJECT_TYPE_PLAYER],
         vec![
@@ -93,7 +98,109 @@ fn focused() -> Option<Rig> {
     super::live::with_live_world(rig.app.world_mut(), |s| s.set_focus_guid(MOB));
     rig.run(2);
     rig.take();
-    Some(rig)
+    Some((rig, rx))
+}
+
+/// Run `lua` with the `World` lent and return `BREAK_LOG`, cleared.
+fn break_log(rig: &mut Rig, lua: &str) -> Vec<String> {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(lua).unwrap();
+        let log = s
+            .eval::<Option<Vec<String>>>("local l = BREAK_LOG BREAK_LOG = {} return l")
+            .unwrap();
+        log.unwrap_or_default()
+    })
+    .expect("a VM")
+}
+
+/// A frame logging `events` as `"<event> mo=<UnitGUID(\"mouseover\")>"`.
+const BREAK_LOGGER: &str = "BREAK_LOG = {} local f = CreateFrame('Frame') \
+    for _, e in ipairs({'STOP_AUTOREPEAT_SPELL', 'PLAYER_TARGET_CHANGED', 'PLAYER_FOCUS_CHANGED'}) do f:RegisterEvent(e) end \
+    f:SetScript('OnEvent', function(_, e) BREAK_LOG[#BREAK_LOG + 1] = e .. ' mo=' .. tostring(UnitGUID('mouseover')) end)";
+
+/// The break on our target runs the auto-repeat cancel with its send first (`0x524358`-`0x52436e`
+/// -> `0x807560`), then the target's clear (`0x52437a`): `STOP_AUTOREPEAT_SPELL` ahead of
+/// `PLAYER_TARGET_CHANGED`, `CMSG_CANCEL_AUTO_REPEAT_SPELL` ahead of `CMSG_SET_SELECTION` 0. A
+/// break of a unit that is not our target leaves the repeat running.
+#[test]
+fn a_break_of_our_target_cancels_the_auto_repeat_first() {
+    let Some((mut rig, rx)) = focused_tapped() else {
+        return;
+    };
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::spell::AutoRepeatActive>()
+        .0 = Some(75);
+    break_log(&mut rig, BREAK_LOGGER);
+    rx.try_iter().count();
+    let wire = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<String> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::CancelAutoRepeat => Some("cancel auto repeat".to_string()),
+                ClientCommand::SetSelection { guid } => Some(format!("selection {guid:#x}")),
+                _ => None,
+            })
+            .collect()
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::BreakTarget { guid: OTHER }],
+    );
+    assert_eq!(break_log(&mut rig, ""), Vec::<String>::new());
+    assert!(wire(&rx).is_empty());
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::spell::AutoRepeatActive>()
+            .0,
+        Some(75)
+    );
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::BreakTarget { guid: MOB }],
+    );
+    assert_eq!(
+        break_log(&mut rig, ""),
+        [
+            "STOP_AUTOREPEAT_SPELL mo=nil",
+            "PLAYER_TARGET_CHANGED mo=nil",
+            "PLAYER_FOCUS_CHANGED mo=nil"
+        ]
+    );
+    assert_eq!(wire(&rx), ["cancel auto repeat", "selection 0x0"]);
+}
+
+/// The break drops the mouseover track where it names the unit (`0x5243d8`-`0x5243f4` ->
+/// `0x4f5980`), after the target's clear and before the focus's: `PLAYER_TARGET_CHANGED` still
+/// reads the hovered unit, `PLAYER_FOCUS_CHANGED` reads none (`0x51f7eb`).
+#[test]
+fn a_break_drops_the_mouseover_between_the_target_and_the_focus() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+        target: Some(mob),
+        guid: Some(MOB),
+        distance: 10.0,
+        ..Default::default()
+    };
+    break_log(&mut rig, BREAK_LOGGER);
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::BreakTarget { guid: MOB }],
+    );
+    assert_eq!(
+        break_log(&mut rig, ""),
+        [
+            format!("PLAYER_TARGET_CHANGED mo=0x{MOB:016X}"),
+            "PLAYER_FOCUS_CHANGED mo=nil".to_string()
+        ]
+    );
+    assert_eq!(
+        rig.app.world().resource::<crate::target::Hovered>().guid,
+        None
+    );
 }
 
 /// Our own `UNIT_FLAGS` lines, the events a packet behind another reads the world at.
@@ -340,6 +447,37 @@ fn a_departed_party_pet_clears_the_focus_at_the_step_that_finds_it_gone() {
             "PLAYER_FOCUS_CHANGED | focus=nil".to_string(),
             "UNIT_FLAGS player | focus=nil".to_string(),
         ]
+    );
+}
+
+/// The pet-change handler clears the target and the focus alone (`0x6d1a30`, `0x6d1a57`): unlike
+/// the target break, it leaves the last-target and last-enemy memories naming the departed pet.
+#[test]
+fn a_departed_pet_keeps_the_last_target_memories() {
+    let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
+    let Some(mut rig) = pet_focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    world.resource_mut::<crate::target::Selection>().last = Some(PARTY_PET);
+    world.resource_mut::<crate::target::LastEnemy>().0 = Some(PARTY_PET);
+    rig.packets(
+        vec![
+            SessionEvent::ObjectDestroyed(PARTY_PET),
+            values(OTHER, &[(summon, 0), (summon + 1, 0)]),
+        ],
+        1,
+    );
+    let focus = super::live::with_live_world(rig.app.world_mut(), |s| s.focus_guid());
+    assert_eq!(focus, Some(0), "the focus cleared");
+    let world = rig.app.world();
+    assert_eq!(
+        world.resource::<crate::target::Selection>().last,
+        Some(PARTY_PET)
+    );
+    assert_eq!(
+        world.resource::<crate::target::LastEnemy>().0,
+        Some(PARTY_PET)
     );
 }
 

@@ -944,6 +944,8 @@ fn mouseover_app() -> (App, Entity, Entity) {
         .init_resource::<crate::go_templates::GameObjectTemplates>()
         .init_resource::<Items>()
         .init_resource::<PlayerActions>()
+        .init_resource::<MouseoverTrack>()
+        .init_resource::<crate::ui_script::live::UiEvents>()
         .add_systems(Update, drive_mouseover_tooltip);
     // Us (a player, type mask `0x19`) targeting the wolf; the wolf and the boar are units (`0x9`).
     let me = spawn_unit(&mut app, ME, 0x19);
@@ -1167,6 +1169,143 @@ fn the_hover_builds_the_unit_plate_in_its_pass() {
         Some(1),
         "an unchanged hover makes no call"
     );
+}
+
+/// The stock world tooltip's hooks counted: `Anchored` per plate set, `Built` per unit build,
+/// `Moused` per `UPDATE_MOUSEOVER_UNIT`.
+fn count_plates(app: &mut App) {
+    app.world_mut()
+        .non_send_resource_mut::<UiScript>()
+        .run(
+            r#"Anchored, Built, Moused = 0, 0, 0
+               UIParent = CreateFrame("Frame", "UIParent") UIParent:SetAllPoints()
+               local t = CreateFrame("GameTooltip", "GameTooltip")
+               t:Hide()
+               t:SetScript("OnTooltipSetDefaultAnchor", function()
+                   Anchored = Anchored + 1
+                   GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+               end)
+               t:SetScript("OnTooltipSetUnit", function() Built = Built + 1 end)
+               local f = CreateFrame("Frame")
+               f:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+               f:SetScript("OnEvent", function() Moused = Moused + 1 end)"#,
+        )
+        .unwrap();
+}
+
+fn plates(app: &mut App) -> (Option<i64>, Option<i64>, Option<i64>) {
+    (
+        eval(app, "return Anchored"),
+        eval(app, "return Built"),
+        eval(app, "return Moused"),
+    )
+}
+
+/// A held player named in the cache, so its plate has lines and shows.
+const PAL: u64 = 0x55;
+
+/// [`mouseover_app`] with `PAL` held and named; returns the app and `PAL`'s entity.
+fn named_hover_app() -> (App, Entity) {
+    let (mut app, _, _) = mouseover_app();
+    let pal = spawn_unit(&mut app, PAL, 0x19);
+    app.world_mut()
+        .resource_mut::<NameCache>()
+        .insert_player(PAL, "Pal".to_string(), None);
+    count_plates(&mut app);
+    (app, pal)
+}
+
+/// The track returns early on an unchanged guid (`0x4f599d`-`0x4f59ad`): a hovered unit whose
+/// level and flags move under the cursor gets no second plate and no second
+/// `UPDATE_MOUSEOVER_UNIT`; its own name callback rebuilds the plate on its guid (`0x728cd7` ->
+/// `0x512b2a`), with no anchor and no event.
+#[test]
+fn a_held_hover_is_rebuilt_by_its_callbacks_not_the_track() {
+    use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_LEVEL};
+    use benilla_protocol::ObjectFields;
+
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
+    app.world_mut()
+        .entity_mut(pal)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[
+            (FIELD_UNIT_LEVEL, 12),
+            (FIELD_UNIT_FLAGS, 0x0008_0000),
+        ]));
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(
+        plates(&mut app),
+        (Some(1), Some(1), Some(1)),
+        "no track call"
+    );
+    unit_name_landed(app.world_mut(), PAL);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(
+        plates(&mut app),
+        (Some(1), Some(2), Some(1)),
+        "the callback"
+    );
+    // Another unit's callback leaves the plate alone (`0x512acc`).
+    unit_name_landed(app.world_mut(), WOLF);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(1), Some(2), Some(1)));
+}
+
+/// The creature record's callback rebuilds the plate of a held unit of its entry (`0x72ce26`,
+/// `0x72ce5c`), and the flags watch's skinnable leg rebuilds the plate on its guid (`0x73c55f`).
+#[test]
+fn the_creature_and_skinnable_callbacks_rebuild_the_held_plate() {
+    use benilla_protocol::ObjectFields;
+
+    let (mut app, pal) = named_hover_app();
+    app.world_mut()
+        .entity_mut(pal)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[(3, 7)]));
+    hover_unit(&mut app, pal, PAL);
+    creature_landed(app.world_mut(), 8);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)), "other entry");
+    creature_landed(app.world_mut(), 7);
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(1), Some(2), Some(1)));
+    skinnable_watch(
+        &mut app
+            .world_mut()
+            .resource_mut::<crate::ui_script::live::UiEvents>(),
+        PAL,
+    );
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    assert_eq!(plates(&mut app), (Some(1), Some(3), Some(1)));
+}
+
+/// The target break's track drop (`0x5243d8`-`0x5243f4`) zeroes `"mouseover"` (`0x51f7eb`) and
+/// fades the plate (`0x51f807`); the next update's pick, now a change, sets the plate again with
+/// its `UPDATE_MOUSEOVER_UNIT`. A drop naming another guid does nothing.
+#[test]
+fn a_dropped_track_sets_the_plate_again_on_the_next_pick() {
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    assert!(app
+        .world()
+        .non_send_resource::<UiScript>()
+        .world_tooltip_up());
+    drop_track(app.world_mut(), BOAR);
+    assert_eq!(
+        eval(&mut app, r#"return UnitExists("mouseover")"#),
+        Some(1),
+        "another guid"
+    );
+    drop_track(app.world_mut(), PAL);
+    assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), None);
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(2), Some(2), Some(2)));
 }
 
 /// A building's health byte fills the bar as `byte / 255` (`0x61bf80`).
