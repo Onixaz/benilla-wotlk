@@ -6133,8 +6133,9 @@ fn destroy_totem_acts_inside_the_call() {
 
 /// Our attack start and stop fire `PLAYER_ENTER_COMBAT` and `PLAYER_LEAVE_COMBAT` from their
 /// handlers (`0x756897`, `0x756b86`), so a flags update between them fires its `UNIT_FLAGS`
-/// between them, in wire order. `PLAYER_REGEN_DISABLED` still fires from the units' feed after the
-/// frame's packets (#1289).
+/// between them, in wire order. The flags field's type handler runs the active player's regen edge
+/// (`0x73c36f` -> `0x728fc5` -> `0x524600`) ahead of its script watch (`0x4d5661` before
+/// `0x4d567b`), so `PLAYER_REGEN_DISABLED` comes before `UNIT_FLAGS`.
 #[test]
 fn attack_start_and_stop_fire_from_their_handlers_in_wire_order() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
