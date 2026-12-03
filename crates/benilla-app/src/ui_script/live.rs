@@ -280,6 +280,18 @@ impl LiveView<'_, '_> {
         fields.is_unit().then_some(fields)
     }
 
+    /// Our player object's fields (`0x4d3790` then the type-mask lookup): `Some(None)` with none,
+    /// `None` with no object index to read.
+    fn active_fields(&self) -> Option<Option<&benilla_protocol::ObjectFields>> {
+        self.index.as_ref()?;
+        let me = self.self_guid.as_ref().and_then(|g| g.0);
+        Some(
+            me.and_then(|g| self.unit(g)).filter(|f| {
+                f.object_type() == Some(benilla_protocol::messages::ObjectType::Player)
+            }),
+        )
+    }
+
     /// A held player's entity, the object lookup with the player type mask (`0x54c3e7`).
     fn player_entity(&self, guid: u64) -> Option<Entity> {
         let &entity = self.index.as_ref()?.0.get(&guid)?;
@@ -476,6 +488,38 @@ impl LiveState for LiveView<'_, '_> {
 
     fn active_player(&self) -> Option<u64> {
         self.self_guid.as_ref()?.0
+    }
+
+    /// Read off our object at the call (`0x60ea60`, `0x60eae0`).
+    fn player_xp(&self) -> Option<Option<(u32, u32)>> {
+        Some(self.active_fields()?.map(|f| {
+            (
+                f.player_xp().unwrap_or(0),
+                f.player_next_level_xp().unwrap_or(0),
+            )
+        }))
+    }
+
+    /// Read off our object at the call (`0x51b8b0`, `0x51b960`).
+    fn player_rest(&self) -> Option<Option<(u8, u32)>> {
+        Some(self.active_fields()?.map(|f| {
+            (
+                f.player_rest_state().unwrap_or(0),
+                f.player_rest_state_experience().unwrap_or(0),
+            )
+        }))
+    }
+
+    fn active_player_flags(&self) -> Option<Option<u32>> {
+        Some(self.active_fields()?.map(|f| f.player_flags()))
+    }
+
+    /// Read off our object at the call (`0x5a8790`).
+    fn action_bar_toggles(&self) -> Option<Option<u8>> {
+        Some(
+            self.active_fields()?
+                .map(|f| f.player_action_bar_toggles().unwrap_or(0)),
+        )
     }
 
     fn unit_state(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitState>> {
@@ -2960,6 +3004,21 @@ impl LiveState for LiveView<'_, '_> {
             commands,
             self.classes.as_deref().map(|t| &t.0),
         ))
+    }
+
+    /// The `"pet"` token's unit, our charm else our summon (`0x60acc3`-`0x60acd3`), read at the call.
+    fn pet_combat_stats(&self) -> Option<Option<benilla_ui::script::UnitCombatStats>> {
+        let sheet = self.char_sheet.as_ref()?;
+        let Some(me) = self.active_fields()? else {
+            return Some(None);
+        };
+        let owner_class = me.unit_bytes_0().map(|b| ((b >> 8) & 0xff) as u8);
+        let pet = me.unit_pet_guid().filter(|&g| g != 0);
+        let store = pet
+            .and_then(|g| self.index.as_ref()?.0.get(&g).copied())
+            .and_then(|e| self.stores.get(e).ok())
+            .filter(|s| s.0.is_unit());
+        Some(store.map(|s| sheet.pet_combat_stats(s, owner_class)))
     }
 
     fn inventory_slot(&self, slot: usize) -> Option<Option<benilla_ui::script::InvSlotView>> {

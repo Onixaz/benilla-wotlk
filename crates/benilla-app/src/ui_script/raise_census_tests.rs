@@ -40,8 +40,6 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("ui_honor.rs", "feed_pvp_name_strings", 1392),
     ("ui_models/mod.rs", "sync_tiles", 1392),
     ("ui_pet/menu.rs", "drain_pet_menu", 1392),
-    ("ui_pet/unit.rs", "feed_pet_unit", 1289),
-    ("ui_pet_doll.rs", "feed_pet_doll", 1289),
     ("ui_pet_doll.rs", "sync_pet_booth", 1392),
     ("ui_quest/lines.rs", "accept_line", 1392),
     ("ui_quest/lines.rs", "turn_in_lines", 1392),

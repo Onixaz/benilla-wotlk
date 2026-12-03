@@ -516,7 +516,10 @@ fn with_unit_stats<T>(
             player = player_combat_stats(&model);
             player.as_ref()
         }
-        Some("pet") => model.pet_combat_stats.as_ref(),
+        Some("pet") => {
+            player = pet_combat_stats(&model);
+            player.as_ref()
+        }
         _ => None,
     };
     f(pushed.unwrap_or(&absent))
@@ -527,6 +530,15 @@ pub(super) fn player_combat_stats(model: &Model) -> Option<UnitCombatStats> {
     match super::read_live(|l| l.player_combat_stats()) {
         Some(live) => live,
         None => model.player_combat_stats.clone(),
+    }
+}
+
+/// The pet page's figures read off the `"pet"` token's unit at the call; where no view holds
+/// units, a test's pushed figures.
+pub(super) fn pet_combat_stats(model: &Model) -> Option<UnitCombatStats> {
+    match super::read_live(|l| l.pet_combat_stats()).flatten() {
+        Some(live) => live,
+        None => model.pet_combat_stats.clone(),
     }
 }
 

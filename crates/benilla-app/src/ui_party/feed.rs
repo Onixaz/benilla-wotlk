@@ -13,9 +13,7 @@ use bevy::prelude::*;
 
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{
-    ClientCommand, FieldChanged, FieldEdges, Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer,
-};
+use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 use crate::target::Selection;
 use crate::ui_script::gate;
 
@@ -81,7 +79,6 @@ pub(crate) struct PartyUnits<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     changed_stores: Query<'w, 's, (), Changed<ObjectStore>>,
     removed_stores: RemovedComponents<'w, 's, ObjectStore>,
-    edges: MessageReader<'w, 's, FieldChanged>,
     self_q: Query<'w, 's, (Entity, &'static Guid, &'static ObjectStore), With<SelfPlayer>>,
     /// The active player's guid, our raid row's with or without our object (`0x6d9002`).
     active: Option<Res<'w, crate::net::SelfGuid>>,
@@ -111,7 +108,6 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
         stores,
         changed_stores,
         removed_stores,
-        edges,
         self_q,
         active,
         factions,
@@ -127,7 +123,6 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
     let index_changed = index.is_changed();
     let (group, index) = (&**group, &**index);
     let (fed, vm_reset) = fed.get_reset(script);
-    let edges = FieldEdges::collect(edges);
     let chr = tables.classes();
     let types = tables.types(names);
     // The gate also opens on a despawn, which `Changed` misses. Solo, it almost always stays shut.
@@ -237,9 +232,6 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
             gate.audit("feed_party_units", "a party-token snapshot");
             let unit = snap.clone();
             script.after_raises(move |s| s.set_unit(token, unit));
-            if let Some(cur) = &snap {
-                crate::ui_unit::fire_transitions(script, token, fed.units[i].as_ref(), cur, &edges);
-            }
             fed.units[i] = snap;
         }
     }
@@ -252,16 +244,7 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
         let owner = slots.get(i).map_or(0, |m| m.guid);
         let mut now = pets::member_pet(&look, group, owner, look.store(owner), Roster::Party);
         now.paint(&selection_color);
-        pets::feed_token(
-            script,
-            &gate,
-            &edges,
-            &mut fed.pets.party[i],
-            token,
-            Some(PARTY_TOKENS[i]),
-            owner,
-            now,
-        );
+        pets::feed_token(script, &gate, &mut fed.pets.party[i], token, now);
     }
 
     // ── raid1..raid40 ──────────────────────────────────────────────────────
@@ -303,15 +286,6 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
             gate.audit("feed_party_units", "a raid-token snapshot");
             let unit = snap.clone();
             script.after_raises(move |s| s.set_unit(token, unit));
-            if let Some(cur) = &snap {
-                crate::ui_unit::fire_transitions(
-                    script,
-                    token,
-                    fed.raid_units[i].as_ref(),
-                    cur,
-                    &edges,
-                );
-            }
             fed.raid_units[i] = snap;
         }
     }
@@ -332,16 +306,7 @@ pub(crate) fn feed_party_units(script: &mut crate::ui_script::VmTurn, p: &mut Pa
         };
         let mut now = pets::member_pet(&look, group, owner, held, Roster::Raid);
         now.paint(&selection_color);
-        pets::feed_token(
-            script,
-            &gate,
-            &edges,
-            &mut fed.pets.raid[i],
-            token,
-            (!ours).then_some(RAID_TOKENS[i]),
-            owner,
-            now,
-        );
+        pets::feed_token(script, &gate, &mut fed.pets.raid[i], token, now);
     }
 }
 

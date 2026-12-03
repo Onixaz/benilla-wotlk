@@ -1028,3 +1028,211 @@ fn a_hovered_units_death_logs_before_its_plate_bar_moves() {
     .expect("a VM");
     assert_eq!(order, vec!["UNIT_DIED".to_string(), "bar 0".to_string()]);
 }
+
+/// The field watch events' pins and verbs.
+const WATCH_EVENTS: &[&str] = &[
+    "UNIT_HEALTH",
+    "UNIT_LEVEL",
+    "UNIT_FLAGS",
+    "UNIT_FACTION",
+    "UNIT_DYNAMIC_FLAGS",
+];
+const WATCH_VERBS: &[&str] = &["tgthp", "focushp"];
+
+/// One values block on our target and focus runs its script watches in field order
+/// (`0x4d5620`-`0x4d56d7`), each event once per token naming the unit, target then focus
+/// (`0x60bf10`, `0x60bb70`), inside the handler: the next packet's event follows them, in either
+/// order. The dynamic flags watcher's tapped arm (`0x740686`), a type handler, signals
+/// `UNIT_FACTION` ahead of the field's own `UNIT_DYNAMIC_FLAGS` (`0x4d5661`, `0x4d567b`).
+#[test]
+fn a_units_field_watches_fire_per_token_in_field_order_at_the_values_step() {
+    let block = || {
+        values(
+            MOB,
+            &[
+                (FIELD_UNIT_HEALTH, 250),
+                (FIELD_UNIT_LEVEL, 81),
+                (FIELD_UNIT_FLAGS, IN_COMBAT),
+                (FIELD_UNIT_DYNAMIC_FLAGS, 0x4),
+            ],
+        )
+    };
+    let mob_lines = vec![
+        "UNIT_HEALTH target | tgthp=250 focushp=250",
+        "UNIT_HEALTH focus | tgthp=250 focushp=250",
+        "UNIT_LEVEL target | tgthp=250 focushp=250",
+        "UNIT_LEVEL focus | tgthp=250 focushp=250",
+        "UNIT_FLAGS target | tgthp=250 focushp=250",
+        "UNIT_FLAGS focus | tgthp=250 focushp=250",
+        "UNIT_FACTION target | tgthp=250 focushp=250",
+        "UNIT_FACTION focus | tgthp=250 focushp=250",
+        "UNIT_DYNAMIC_FLAGS target | tgthp=250 focushp=250",
+        "UNIT_DYNAMIC_FLAGS focus | tgthp=250 focushp=250",
+    ];
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![block(), self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)])],
+        2,
+    );
+    let mut first = mob_lines.clone();
+    first.push("UNIT_FLAGS player | tgthp=250 focushp=250");
+    assert_eq!(pin(&seen, WATCH_EVENTS, WATCH_VERBS), first);
+
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]), block()],
+        2,
+    );
+    let mut second = vec!["UNIT_FLAGS player | tgthp=500 focushp=500"];
+    second.extend(mob_lines);
+    assert_eq!(pin(&seen, WATCH_EVENTS, WATCH_VERBS), second);
+}
+
+/// A create runs no script watch, and a held unit no token names fires nothing (`0x60bf1f`).
+#[test]
+fn a_create_and_an_unnamed_unit_fire_no_field_watch_event() {
+    const WOLF: u64 = 0xF130_0000_0B00_0003;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            create(WOLF, EntityKind::Unit, ObjectType::Unit, &[(2, 0x9)]),
+            values(WOLF, &[(FIELD_UNIT_HEALTH, 10), (FIELD_UNIT_LEVEL, 2)]),
+        ],
+        2,
+    );
+    assert_eq!(pin(&seen, WATCH_EVENTS, WATCH_VERBS), Vec::<String>::new());
+}
+
+/// Another player's flags watcher signals `PLAYER_FLAGS_CHANGED` for any bit (`0x6e107a`), and its
+/// quest log window's watch `UNIT_QUEST_LOG_CHANGED` once over the window (`0x60c280`), each to the
+/// tokens naming it, in field order.
+#[test]
+fn another_players_flags_and_quest_log_watches_fire_per_token() {
+    use benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    *rig.app
+        .world_mut()
+        .resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(other),
+        guid: Some(OTHER),
+        ..Default::default()
+    };
+    rig.run(2);
+    rig.take();
+    let seen = rig.packets(
+        vec![values(
+            OTHER,
+            &[
+                (FIELD_PLAYER_FLAGS, 0x2),
+                (FIELD_PLAYER_QUEST_LOG_1_1, 7),
+                (FIELD_PLAYER_QUEST_LOG_1_1 + 5, 9),
+            ],
+        )],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYER_FLAGS_CHANGED", "UNIT_QUEST_LOG_CHANGED"],
+            &["tgt"]
+        ),
+        vec![
+            format!("PLAYER_FLAGS_CHANGED target | tgt=0x{OTHER:016X}"),
+            format!("UNIT_QUEST_LOG_CHANGED target | tgt=0x{OTHER:016X}"),
+        ]
+    );
+}
+
+/// Our own player's watches in one values block, in field order (`0x4d5620`-`0x4d56d7`): the
+/// player flags watcher's signal then its resting arm (`0x6e107a`, `0x6e112d`), the rest state's
+/// argless `UPDATE_EXHAUSTION` (`0x6da63a`), the XP watch's and the rested pool's events with
+/// `"player"` (`0x6e5524`, `0x6e54fb` -> `0x6cdde1`), each reading the whole block at the call:
+/// `UnitXP` (`0x60ea60`), `GetXPExhaustion` (`0x51b960`) and `IsResting` (`0x60dd40`).
+#[test]
+fn our_rest_and_xp_watches_fire_in_field_order_reading_the_block() {
+    use benilla_protocol::field::{
+        FIELD_PLAYER_BYTES_2, FIELD_PLAYER_REST_STATE_EXPERIENCE, FIELD_PLAYER_XP,
+    };
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[
+            (FIELD_PLAYER_FLAGS, 0x20),
+            (FIELD_PLAYER_BYTES_2, 0x0100_0000),
+            (FIELD_PLAYER_XP, 1234),
+            (FIELD_PLAYER_REST_STATE_EXPERIENCE, 300),
+        ])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "PLAYER_FLAGS_CHANGED",
+                "PLAYER_UPDATE_RESTING",
+                "UPDATE_EXHAUSTION",
+                "PLAYER_XP_UPDATE",
+            ],
+            &["xp", "exh", "resting"]
+        ),
+        vec![
+            "PLAYER_FLAGS_CHANGED player | xp=1234 exh=600 resting=1",
+            "PLAYER_UPDATE_RESTING | xp=1234 exh=600 resting=1",
+            "UPDATE_EXHAUSTION | xp=1234 exh=600 resting=1",
+            "PLAYER_XP_UPDATE player | xp=1234 exh=600 resting=1",
+            "UPDATE_EXHAUSTION player | xp=1234 exh=600 resting=1",
+        ]
+    );
+}
+
+/// The stats dispatch (`0x6cf740`) after the record's store: an unheld member's health and level
+/// move signal `UNIT_LEVEL` then `UNIT_HEALTH` to the member's token (`0x6cf777`, `0x6cf788`), its
+/// pet guid's move `UNIT_PET` (`0x6cf876`), each reading the record at the call.
+#[test]
+fn an_unheld_members_stats_signal_its_token_from_the_handler() {
+    use benilla_protocol::messages::PartyMemberStatsInfo;
+    const MATE: u64 = 0x77;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let list = super::characterization_tests::group_list(
+        0,
+        &[("Mate", MATE)],
+        super::characterization_tests::ME,
+        2,
+    );
+    let stats = |hp: u32, level: u16, pet: u64| SessionEvent::PartyMemberStats {
+        guid: MATE,
+        full: false,
+        info: Box::new(PartyMemberStatsInfo {
+            cur_hp: Some(hp),
+            level: Some(level),
+            pet_guid: Some(pet),
+            ..Default::default()
+        }),
+    };
+    rig.packets(vec![list, stats(100, 10, 0)], 2);
+    let seen = rig.packets(vec![stats(50, 11, 0xF140_0000_0000_0099)], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &["UNIT_LEVEL", "UNIT_HEALTH", "UNIT_PET"],
+            &["party1"]
+        ),
+        vec![
+            "UNIT_LEVEL party1 | party1=Mate",
+            "UNIT_HEALTH party1 | party1=Mate",
+            "UNIT_PET party1 | party1=Mate",
+        ]
+    );
+}

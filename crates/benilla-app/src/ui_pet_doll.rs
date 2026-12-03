@@ -1,11 +1,8 @@
-//! The pet paper-doll feed: `PetPaperDollFrame`'s combat stats from the character sheet's descriptor-only core under `"pet"` (`PetPaperDollFrame.lua:12-20`, `:73-81`) and its model booth; `PET_UI_CLOSE` fires from [`crate::ui_pet::set_pet_tail`] and `PET_UI_UPDATE` from the pet number's field handler; nothing fires the page's `UNIT_DEFENSE`.
+//! The pet paper-doll: `PetPaperDollFrame`'s combat stats, read at the call off the `"pet"` token's unit through the character sheet's descriptor-only core (`PetPaperDollFrame.lua:12-20`, `:73-81`), and its model booth; the stat events fire from the unit's field watches (`0x614190`), `PET_UI_CLOSE` from [`crate::ui_pet::set_pet_tail`] and `PET_UI_UPDATE` from the pet number's field handler; nothing fires the page's `UNIT_DEFENSE`.
 
 use bevy::prelude::*;
 
-use benilla_ui::script::UnitCombatStats;
-
 use crate::portrait::PetDollBooth;
-use crate::ui_char::{fire_stat_transitions, unit_combat_stats};
 use crate::ui_pet::PetUnit;
 use crate::ui_unit::UnitFeed;
 
@@ -13,8 +10,8 @@ pub(crate) struct UiPetDollPlugin;
 
 impl Plugin for UiPetDollPlugin {
     fn build(&self, app: &mut App) {
-        // In the unit feed, so the page repaints in the pass that pushes the pet's health.
-        app.add_systems(Update, (sync_pet_booth, feed_pet_doll).in_set(UnitFeed));
+        // The booth the page's model frame draws, read each frame as it renders.
+        app.add_systems(Update, sync_pet_booth.in_set(UnitFeed));
     }
 }
 
@@ -35,57 +32,9 @@ fn sync_pet_booth(
     booth.unit = (pet_guid != 0).then(|| pet.entity(pet_guid)).flatten();
 }
 
-/// The pet page's stats pushed under `"pet"` and their `UNIT_*` fan-out, the units' (#1289).
-fn feed_pet_doll(
-    mut script: crate::ui_script::InTurn,
-    pet: PetUnit,
-    mut last: Local<crate::ui_script::VmMemo<Option<UnitCombatStats>>>,
-    tables: Option<Res<crate::ui_char::SheetTables>>,
-    names: Res<crate::names::NameCache>,
-    self_q: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let last = last.get(&script);
-    // The "pet" token's unit, our charm else our summon (`0x60acc3`-`0x60acd3`).
-    let pet_guid = pet.token_guid().unwrap_or(0);
-    let store = (pet_guid != 0).then(|| pet.store(pet_guid)).flatten();
-
-    let owner_class = self_q
-        .iter()
-        .next()
-        .and_then(|s| s.0.unit_bytes_0())
-        .map(|b| ((b >> 8) & 0xff) as u8);
-    let fresh = store.map(|s| {
-        let mut stats = unit_combat_stats(s, tables.as_deref());
-        (stats.health_modifier, stats.power_modifier) = pet_modifiers(s, owner_class, &names);
-        stats
-    });
-    // Push only on change: the page repaints off the `UNIT_*` events below.
-    if *last == fresh {
-        return;
-    }
-    // Push, then fire: the handlers run synchronously, and fired first they would paint the old
-    // values for good.
-    let prev = last.take();
-    script.set_pet_combat_stats(fresh.clone());
-    if let Some(stats) = &fresh {
-        if prev.is_none() {
-            debug!(
-                "ui_pet_doll: pet stats resolved — {} armor, {}-{} damage",
-                stats.resistances[0], stats.min_damage, stats.max_damage
-            );
-        }
-        fire_stat_transitions(&mut script, "pet", prev.as_ref(), stats);
-    }
-    // A pet going away fires nothing here: the page hides on `crate::ui_pet`'s `UNIT_PET`.
-    *last = fresh;
-}
-
 /// The unit's health and power modifiers (`0x71b8d0`, `0x71b960`) for our pet: 1.0
 /// under a hunter (`0x71b99e`, class 3), else its creature record's multipliers, 0.0 uncached.
-fn pet_modifiers(
+pub(crate) fn pet_modifiers(
     pet: &crate::net::ObjectStore,
     owner_class: Option<u8>,
     names: &crate::names::NameCache,
@@ -102,7 +51,7 @@ fn pet_modifiers(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::ui_char::unit_combat_stats;
     use benilla_protocol::messages::{ObjectFields, ObjectType};
 
     use crate::net::ObjectStore;

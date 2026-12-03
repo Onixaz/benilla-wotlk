@@ -9,10 +9,6 @@ use super::UiScript;
 /// fails while an owner is closed.
 const FEEDS: &[(&str, u32)] = &[
     ("benilla_app::ui_action::feed::feed_actions", 1369),
-    // The `"pet"` token's per-field fan-out.
-    ("benilla_app::ui_pet::unit::feed_pet_unit", 1289),
-    // The pet page's stat fan-out under `"pet"`.
-    ("benilla_app::ui_pet_doll::feed_pet_doll", 1289),
     // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot.
     ("benilla_app::ui_unit::feed_units", 1289),
 ];

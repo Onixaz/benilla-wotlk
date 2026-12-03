@@ -338,6 +338,9 @@ local VERBS = {
     { "focushp", function() return UnitHealth("focus") end },
     { "tgthp", function() return UnitHealth("target") end },
     { "ttname", function() return (UnitName("targettarget")) end },
+    { "xp", function() return UnitXP("player") end },
+    { "exh", function() return GetXPExhaustion() end },
+    { "resting", function() return IsResting() end },
     { "buybackn", function() return GetNumBuybackItems() end },
     { "repaircost", function() return GetRepairAllCost() end },
     { "money", function() return GetMoney() end },
@@ -15870,7 +15873,12 @@ const GROUP_EVENTS: &[&str] = &[
 const GROUP_VERBS: &[&str] = &["npm", "nrm", "plead", "rlead", "loot", "party1"];
 
 /// A group list of `members` (name, guid, subgroup) under `leader`, `group_type` 1 a raid.
-fn group_list(group_type: u8, members: &[(&str, u64)], leader: u64, threshold: u8) -> SessionEvent {
+pub(super) fn group_list(
+    group_type: u8,
+    members: &[(&str, u64)],
+    leader: u64,
+    threshold: u8,
+) -> SessionEvent {
     SessionEvent::GroupList {
         group_type,
         own_flags: 0,

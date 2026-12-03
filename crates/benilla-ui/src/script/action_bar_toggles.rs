@@ -45,11 +45,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetActionBarToggles",
         lua.create_function(|lua, ()| {
-            let byte = {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data");
-                model.action_bar_toggles.unwrap_or(0)
+            // The live descriptor byte at the call (`0x5a8790`), zero with no player object;
+            // where no view holds units, a fixture's push.
+            let byte = match crate::script::read_live(|l| l.action_bar_toggles()).flatten() {
+                Some(byte) => byte.unwrap_or(0),
+                None => {
+                    let model = lua
+                        .app_data_ref::<crate::script::ModelCell>()
+                        .expect("model app_data");
+                    model.action_bar_toggles.unwrap_or(0)
+                }
             };
             let bit = |i: u32| {
                 if byte & (1 << i) != 0 {

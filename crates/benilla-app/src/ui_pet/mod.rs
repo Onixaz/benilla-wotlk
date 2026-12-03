@@ -36,7 +36,7 @@ pub(crate) use menu::PET_FLAG_ABANDON;
 pub(crate) use menu::{menu_predicates, run_menu_verb, summon_bars_dismiss, MenuCx};
 pub(crate) use net::{set_pet_tail, tame_failure_line};
 pub(crate) use temp_bar::{temp_slot_icon, update_pet_temp_bar_step};
-pub(crate) use unit::{feed_pet_unit, pet_combat_flag, pet_renamed};
+pub(crate) use unit::{pet_combat_flag, pet_renamed};
 
 #[cfg(test)]
 mod flush_tests;
@@ -163,7 +163,6 @@ impl Plugin for UiPetPlugin {
                         .after(crate::ui_script::UiPress)
                         .before(crate::ui_script::UiFeed)
                         .before(crate::ui_action::SlotIdentityFeed),
-                    feed_pet_unit.in_set(UnitFeed),
                     // The entry ask: after the time, before the mail (`0x528010`), owed before PEW.
                     request_pet_info_on_world_enter
                         .after(crate::net::send_query_time)

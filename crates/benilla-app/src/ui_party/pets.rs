@@ -11,11 +11,11 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use benilla_ui::script::{ScriptValue, UiScript, UnitState};
+use benilla_ui::script::{UiScript, UnitState};
 
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{FieldEdges, GuidIndex, NetCommands, ObjectStore};
+use crate::net::{GuidIndex, NetCommands, ObjectStore};
 use crate::ui_script::gate;
 
 use super::GroupState;
@@ -110,13 +110,9 @@ pub(super) fn store_changed(
             && own.is_some_and(|(guid, store)| moved(guid, Some(store))))
 }
 
-/// One pet token's inputs for a frame: the guid `UNIT_PET` keys on, and the token's own guid and
-/// snapshot. The two differ for a party slot whose owner has no object and reads offline: the
-/// record's pet guid is still what the owner's stats named, while `partypetN` names nobody.
+/// One pet token's inputs for a frame: the token's own guid and snapshot.
 #[derive(Default)]
 pub(super) struct PetNow {
-    /// The owner's pet guid as the stats handler's diff sees it ([`GroupState::pet_edge_guid`]).
-    edge: Option<u64>,
     /// The guid the token names and the snapshot the getters read, or `None` for a member with no
     /// pet the roster or the descriptor names ([`GroupState::party_pet_guid`],
     /// [`GroupState::raid_pet_guid`]).
@@ -132,7 +128,7 @@ impl PetNow {
     }
 }
 
-/// One member's pet for its token and its `UNIT_PET` edge; nothing for an empty slot, `owner` 0.
+/// One member's pet for its token; nothing for an empty slot, `owner` 0.
 pub(super) fn member_pet(
     look: &Lookup<'_, '_, '_, '_>,
     group: &GroupState,
@@ -143,9 +139,8 @@ pub(super) fn member_pet(
     if owner == 0 {
         return PetNow::default();
     }
-    let edge = group.pet_edge_guid(owner, held.map(|s| &s.0));
     let Some(guid) = pet_guid(group, owner, held, roster) else {
-        return PetNow { edge, token: None };
+        return PetNow { token: None };
     };
     let state = match look.store(guid) {
         // A held pet is a live unit like any: every getter reads its descriptor, and
@@ -166,7 +161,6 @@ pub(super) fn member_pet(
         ),
     };
     PetNow {
-        edge,
         token: Some((guid, state)),
     }
 }
@@ -200,13 +194,9 @@ pub(super) fn record_state(group: &GroupState, guid: u64, owner: u64, exists: bo
     }
 }
 
-/// What one pet token last pushed: the owner and the pet guid the edge keyed on, `UNIT_PET`'s
-/// trigger, and the snapshot, [`fire_transitions`](crate::ui_unit::fire_transitions)' per-field
-/// diff.
+/// What one pet token last pushed: its snapshot.
 #[derive(Default)]
 pub(super) struct FedPet {
-    owner: u64,
-    edge: Option<u64>,
     state: Option<UnitState>,
 }
 
@@ -217,42 +207,24 @@ pub(super) struct FedPets {
     pub(super) raid: Vec<FedPet>,
 }
 
-/// Push one pet token's snapshot and fire what moved, in the reference's order: `UNIT_PET` for the
-/// owner's token, then the pet's own `UNIT_*` events for its own.
-///
-/// `UNIT_PET` fires when the same owner's pet guid changes ([`PetNow::edge`]): a pet arriving,
-/// going or being replaced, off the record or the descriptor alike. The token's own guid and
-/// snapshot are not that edge, so a member going online or offline with the same pet moves the
-/// snapshot and fires no `UNIT_PET`. An owner that changes is the roster's edge
-/// (`PARTY_MEMBERS_CHANGED`), which the party frame answers by rereading, and the first look is
-/// no edge. `owner_token` is `None` where the owner's own feed fires it.
+/// Push one pet token's snapshot when it moved; its events fire from the handlers: `UNIT_PET` from
+/// the owner's summon field watch (`0x614190`) or the stats dispatch (`0x6cf876`).
 pub(super) fn feed_token(
     script: &mut UiScript,
     gate: &gate::Gate,
-    edges: &FieldEdges,
     fed: &mut FedPet,
     token: &str,
-    owner_token: Option<&str>,
-    owner: u64,
     now: PetNow,
 ) {
-    let PetNow { edge, token: now } = now;
+    let PetNow { token: now } = now;
     let state = now.map(|(_, state)| state);
-    let moved = owner != 0 && fed.owner == owner && fed.edge != edge;
     let changed = fed.state != state;
     if changed {
         gate.audit("feed_party_units", "a group pet-token snapshot");
         let (unit, at) = (state.clone(), token.to_string());
         crate::ui_script::raises::after_raises(script, move |s| s.set_unit(&at, unit));
     }
-    if let Some(owner_token) = owner_token.filter(|_| moved) {
-        gate.audit("feed_party_units", "a group pet edge");
-        script.fire_event("UNIT_PET", vec![ScriptValue::Str(owner_token.to_string())]);
-    }
-    if let Some(cur) = state.as_ref().filter(|_| changed) {
-        crate::ui_unit::fire_transitions(script, token, fed.state.as_ref(), cur, edges);
-    }
-    *fed = FedPet { owner, edge, state };
+    *fed = FedPet { state };
 }
 
 #[cfg(test)]
@@ -567,58 +539,6 @@ pub(in crate::ui_party) mod tests {
         assert_eq!(flag(&mut app, "UnitIsConnected('partypet1')"), None);
     }
 
-    /// `PARTY_MEMBERS_CHANGED` and first sight announce nothing about pets: `UNIT_PET` fires when
-    /// the same member's pet guid moves, off the record.
-    #[test]
-    fn unit_pet_fires_with_the_owners_token_when_the_records_pet_changes() {
-        let mut app = app();
-        party(&mut app, 1, true);
-        let first = frame(&mut app);
-        assert!(
-            !first.iter().any(|e| e.starts_with("UNIT_PET:")),
-            "the first look is no edge: {first:?}"
-        );
-        assert!(frame(&mut app).is_empty(), "a steady frame is silent");
-
-        // A new pet.
-        app.world_mut().resource_mut::<GroupState>().apply_stats(
-            member(1),
-            false,
-            PartyMemberStatsInfo {
-                pet_guid: Some(pet(9)),
-                ..Default::default()
-            },
-        );
-        let changed = frame(&mut app);
-        assert_eq!(
-            changed.iter().filter(|e| *e == "UNIT_PET:party1").count(),
-            1,
-            "{changed:?}"
-        );
-        // Dismissed.
-        app.world_mut()
-            .resource_mut::<GroupState>()
-            .stats
-            .get_mut(&member(1))
-            .unwrap()
-            .pet_guid = None;
-        assert!(frame(&mut app).contains(&"UNIT_PET:party1".to_string()));
-        assert_eq!(
-            flag(&mut app, "UnitExists('partypet1')"),
-            None,
-            "and the token clears"
-        );
-        // Back.
-        app.world_mut()
-            .resource_mut::<GroupState>()
-            .stats
-            .get_mut(&member(1))
-            .unwrap()
-            .pet_guid = Some(pet(1));
-        assert!(frame(&mut app).contains(&"UNIT_PET:party1".to_string()));
-        assert_eq!(flag(&mut app, "UnitExists('partypet1')"), Some(1.0));
-    }
-
     /// The reported shape: a member with a pet logs off out of view, and the server sends the list
     /// again with their status alone moved. The list rewrites the record's online bit, so the pet
     /// is nobody at once and comes back with the next list; no list reaches the stats diff, so
@@ -668,46 +588,6 @@ pub(in crate::ui_party) mod tests {
         assert_eq!(num(&mut app, "UnitHealth('partypet1')"), 400.0);
     }
 
-    /// The edge is the record's own pet guid, whatever the online bit: a stats packet that moves an
-    /// offline out-of-view owner's pet guid fires `UNIT_PET` for it, though `partypetN` still names
-    /// nobody behind the bit.
-    #[test]
-    fn unit_pet_fires_when_an_offline_owners_pet_guid_moves() {
-        let mut app = app();
-        party(&mut app, 1, false);
-        frame(&mut app);
-        assert!(frame(&mut app).is_empty(), "a steady frame is silent");
-
-        app.world_mut().resource_mut::<GroupState>().apply_stats(
-            member(1),
-            false,
-            PartyMemberStatsInfo {
-                pet_guid: Some(pet(9)),
-                ..Default::default()
-            },
-        );
-        let changed = frame(&mut app);
-        assert_eq!(
-            changed.iter().filter(|e| *e == "UNIT_PET:party1").count(),
-            1,
-            "{changed:?}"
-        );
-        assert_eq!(flag(&mut app, "UnitExists('partypet1')"), None);
-
-        app.world_mut().resource_mut::<GroupState>().apply_stats(
-            member(1),
-            false,
-            PartyMemberStatsInfo {
-                pet_guid: Some(0),
-                ..Default::default()
-            },
-        );
-        assert!(
-            frame(&mut app).contains(&"UNIT_PET:party1".to_string()),
-            "the pet dismissed"
-        );
-    }
-
     /// A raid's rows take the same list: the record's bit moves, the offline row's pet does not
     /// exist and its party slot's is nobody, and no `UNIT_PET` fires for either token.
     #[test]
@@ -742,58 +622,6 @@ pub(in crate::ui_party) mod tests {
         );
         assert_eq!(flag(&mut app, "UnitExists('raidpet2')"), Some(1.0));
         assert_eq!(flag(&mut app, "UnitExists('partypet2')"), Some(1.0));
-    }
-
-    /// The same edge off a held member's descriptor (`SUMMON`), where no stats packet moves.
-    #[test]
-    fn unit_pet_fires_when_a_held_members_summon_changes() {
-        let mut app = app();
-        party(&mut app, 1, true);
-        let owner = stream(&mut app, member(1), &summon(pet(1)));
-        frame(&mut app);
-
-        set_fields(&mut app, owner, &summon(pet(2)));
-        assert!(frame(&mut app).contains(&"UNIT_PET:party1".to_string()));
-        set_fields(&mut app, owner, &summon(0));
-        assert!(frame(&mut app).contains(&"UNIT_PET:party1".to_string()));
-        assert_eq!(flag(&mut app, "UnitExists('partypet1')"), None);
-    }
-
-    /// A held pet's health moving fires the unit event with the pet's own token, which its frame's
-    /// bar listens to. The pet's store is the only input that moved, so its gate input carries it.
-    #[test]
-    fn unit_health_fires_with_the_pets_token_when_its_health_changes() {
-        let mut app = app();
-        party(&mut app, 1, true);
-        stream(&mut app, member(1), &summon(pet(1)));
-        let held = stream(&mut app, pet(1), &[(HEALTH, 900), (MAXHEALTH, 1000)]);
-        frame(&mut app);
-        assert!(frame(&mut app).is_empty(), "a steady frame is silent");
-
-        set_fields(&mut app, held, &[(HEALTH, 700)]);
-        assert_eq!(frame(&mut app), ["UNIT_HEALTH:partypet1"]);
-        assert_eq!(num(&mut app, "UnitHealth('partypet1')"), 700.0);
-        set_fields(&mut app, held, &[(MAXHEALTH, 1200)]);
-        assert_eq!(frame(&mut app), ["UNIT_MAXHEALTH:partypet1"]);
-    }
-
-    /// The same off the record, where a stats packet moves it.
-    #[test]
-    fn unit_health_fires_with_the_pets_token_when_the_records_pet_health_changes() {
-        let mut app = app();
-        party(&mut app, 1, true);
-        frame(&mut app);
-
-        app.world_mut().resource_mut::<GroupState>().apply_stats(
-            member(1),
-            false,
-            PartyMemberStatsInfo {
-                pet_cur_hp: Some(250),
-                ..Default::default()
-            },
-        );
-        assert_eq!(frame(&mut app), ["UNIT_HEALTH:partypet1"]);
-        assert_eq!(num(&mut app, "UnitHealth('partypet1')"), 250.0);
     }
 
     /// A raid's pets are its rows': the record leg has no online test at the resolver, but
