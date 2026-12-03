@@ -2477,8 +2477,9 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         &merged,
         FIELD_UNIT_DYNAMIC_FLAGS..FIELD_UNIT_BYTES_2,
     );
-    // The PvP byte's watch triggers PvP for the active player (`0x724dd6`), ahead of the form
-    // byte's in byte order.
+    // The PvP byte's watch runs the reaction update (`0x728d20` -> `0x724d90` -> `0x724dad`), then
+    // triggers PvP for the active player (`0x724dd6`), ahead of the form byte's in byte order.
+    own_field_steps(sc, guid, &merged, FIELD_UNIT_BYTES_2..=FIELD_UNIT_BYTES_2);
     if merged.pvp_byte_set {
         crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::PVP_COMBAT);
     }
@@ -2498,8 +2499,13 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         sc.ui.world(crate::ui_action::bonus::form_changed);
         sc.ui.fire("UPDATE_SHAPESHIFT_FORM", Vec::new());
     }
-    own_field_steps(sc, guid, &merged, FIELD_UNIT_BYTES_2..);
-    // Our own fields' usable updates, then the aura state's (`0x716810`).
+    own_field_steps(
+        sc,
+        guid,
+        &merged,
+        FIELD_UNIT_BYTES_2 + 1..benilla_protocol::field::UNIT_END,
+    );
+    // Our own fields' usable updates, then the aura state's (`0x716810`), not yet at their fields (#1660).
     for _ in 0..merged.usable_updates {
         sc.ui.world(crate::ui_action::usable_cache::step(
             crate::ui_action::usable_cache::Pass::Full,

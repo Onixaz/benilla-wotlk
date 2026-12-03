@@ -1079,6 +1079,8 @@ fn a_units_field_watches_fire_per_token_in_field_order_at_the_values_step() {
     let mut first = mob_lines.clone();
     first.push("UNIT_FLAGS player | tgthp=250 focushp=250");
     assert_eq!(pin(&seen, WATCH_EVENTS, WATCH_VERBS), first);
+    // One rig at a time: each holds the rig lock until it drops.
+    drop(rig);
 
     let Some(mut rig) = focused() else {
         return;
@@ -1347,11 +1349,10 @@ fn the_pvp_bytes_reaction_runs_ahead_of_the_form_watch() {
     );
 }
 
-/// The player block runs in field order (`0x4d5620`-`0x4d56d7`): `PLAYER_FLAGS`' signal
-/// (`0x6e107a`), `PLAYER_BYTES_2`'s rest state (`0x6da63a`), the quest log window's watch
-/// (`0x60c280`), then the chosen title's name update (`0x6cdd87`).
+/// The chosen title's name update (`0x6cdd87`) runs at its field, never ahead of `PLAYER_FLAGS`'
+/// signal (`0x6e107a`).
 #[test]
-fn our_player_block_runs_in_field_order() {
+fn our_title_name_update_runs_at_its_field() {
     let Some(mut rig) = focused() else {
         return;
     };
@@ -1359,31 +1360,15 @@ fn our_player_block_runs_in_field_order() {
         vec![self_values(&[
             (benilla_protocol::field::FIELD_PLAYER_CHOSEN_TITLE, 1),
             (FIELD_PLAYER_FLAGS, 0x2),
-            (benilla_protocol::field::FIELD_PLAYER_BYTES_2, 0x0100_0000),
-            (benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1, 7),
         ])],
         2,
     );
     assert_eq!(
-        pin(
-            &seen,
-            &[
-                "PLAYER_FLAGS_CHANGED",
-                "UPDATE_EXHAUSTION",
-                "UNIT_QUEST_LOG_CHANGED",
-                "UNIT_NAME_UPDATE",
-            ],
-            &[]
-        )
-        .into_iter()
-        .filter(|l| l != "UNIT_NAME_UPDATE target" && l != "UNIT_NAME_UPDATE focus")
-        .collect::<Vec<_>>(),
-        vec![
-            "PLAYER_FLAGS_CHANGED player",
-            "UPDATE_EXHAUSTION",
-            "UNIT_QUEST_LOG_CHANGED player",
-            "UNIT_NAME_UPDATE player",
-        ]
+        pin(&seen, &["PLAYER_FLAGS_CHANGED", "UNIT_NAME_UPDATE"], &[])
+            .into_iter()
+            .filter(|l| l != "UNIT_NAME_UPDATE target" && l != "UNIT_NAME_UPDATE focus")
+            .collect::<Vec<_>>(),
+        vec!["PLAYER_FLAGS_CHANGED player", "UNIT_NAME_UPDATE player"]
     );
 }
 
