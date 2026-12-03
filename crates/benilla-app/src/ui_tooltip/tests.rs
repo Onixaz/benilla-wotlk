@@ -1409,7 +1409,7 @@ fn an_uncached_gameobject_gets_a_nameless_plate() {
 /// The corpse plate is set at the pick (`0x51f9a7` -> `0x622410`) with its owner's name asked with
 /// the callback; uncached, the plate is held empty, and the record landing builds it from the
 /// callback (`0x61dd20` -> `0x622410`), in white (`0xad2d30`), with no anchor and no frame between.
-/// A refused record runs no build, and a callback runs once per ask.
+/// A refused record runs no build, and an ask repeated while the record is pending runs one build.
 #[test]
 fn the_corpse_plate_is_built_by_its_owners_name_callback() {
     use benilla_protocol::field::FIELD_CORPSE_OWNER;
@@ -1456,25 +1456,36 @@ fn the_corpse_plate_is_built_by_its_owners_name_callback() {
     corpse_name_landed(app.world_mut(), OWNER, false);
     assert!(app.world().resource::<CorpseNameAsks>().0.is_empty());
     assert_ne!(line(&mut app).0.as_deref(), Some("Corpse of Mort"));
-    // Hovered again from elsewhere, asked again; the record lands and the callback builds.
+    // Hovered again from elsewhere, twice before the record lands: the ask is unique
+    // (`0x62246f`), so the pending record queues its callback once (`0x67d84a`-`0x67d876`).
     hover(&mut app, Hovered::default(), HoveredObject::default());
     hover(&mut app, on_corpse, HoveredObject::default());
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    hover(&mut app, on_corpse, HoveredObject::default());
+    assert_eq!(
+        app.world().resource::<CorpseNameAsks>().0,
+        [OWNER],
+        "one ask"
+    );
     app.world_mut()
         .resource_mut::<NameCache>()
         .insert_player(OWNER, "Mort".to_string(), None);
-    corpse_name_landed(app.world_mut(), OWNER, true);
-    let (text, shown, green) = line(&mut app);
-    assert_eq!(text.as_deref(), Some("Corpse of Mort"));
-    assert!(shown, "the callback's build shows the plate");
-    assert_eq!(green, 1.0, "the text colour, white");
-    assert_eq!(plates(&mut app), (Some(2), Some(0), Some(0)), "no anchor");
-    // Its one ask is spent: another landing builds nothing more.
     eval(
         &mut app,
         r#"Cleared = 0
            GameTooltip:SetScript("OnTooltipCleared", function() Cleared = Cleared + 1 end)
            return 0"#,
     );
+    // The build's clear finds the held plate empty (`0x61c887`), so only a second build, clearing
+    // the line the first added, would run `OnTooltipCleared`.
+    corpse_name_landed(app.world_mut(), OWNER, true);
+    assert_eq!(eval(&mut app, "return Cleared"), Some(0), "one build");
+    let (text, shown, green) = line(&mut app);
+    assert_eq!(text.as_deref(), Some("Corpse of Mort"));
+    assert!(shown, "the callback's build shows the plate");
+    assert_eq!(green, 1.0, "the text colour, white");
+    assert_eq!(plates(&mut app), (Some(3), Some(0), Some(0)), "no anchor");
+    // Its one ask is spent: another landing builds nothing more.
     corpse_name_landed(app.world_mut(), OWNER, true);
     assert_eq!(eval(&mut app, "return Cleared"), Some(0), "no second build");
 }

@@ -61,9 +61,19 @@ fn track_moves(last: &mut LastHover, next: LastHover, calls: &mut PlateCalls) {
 pub(crate) struct MouseoverTrack(crate::ui_script::VmMemo<LastHover>);
 
 /// The owners whose name records the corpse plate asked with its callback (`0x622491`, callback
-/// `0x61dd20`): each ask's callback runs once, when that record lands or is refused.
+/// `0x61dd20`), once each: the ask is unique (`0x62246f`), so a repeat while the record is pending
+/// adds nothing (`0x67d84a`-`0x67d876`) and the callback runs once when it lands or is refused.
 #[derive(Resource, Default)]
 pub(crate) struct CorpseNameAsks(Vec<u64>);
+
+impl CorpseNameAsks {
+    /// The unique ask on `owner`'s record (`0x62246f`): queued once while pending (`0x67d876`).
+    fn ask(&mut self, owner: u64) {
+        if !self.0.contains(&owner) {
+            self.0.push(owner);
+        }
+    }
+}
 
 /// The world-hover driver's memory, one `SystemParam` because the driver is at Bevy's 16-param
 /// ceiling.
@@ -168,8 +178,8 @@ pub(crate) fn object_health_watch(
     ui.write(move |script| script.object_health(guid, health));
 }
 
-/// The corpse plate's name callback (`0x61dd20`) on `owner`'s record, run once per ask: on a
-/// success (`0x61dd26`), a tooltip still holding a corpse (`0x61dd30`-`0x61dd40`) builds it again
+/// The corpse plate's name callback (`0x61dd20`) on `owner`'s record, queued once (`0x67d876`): on
+/// a success (`0x61dd26`), a tooltip still holding a corpse (`0x61dd30`-`0x61dd40`) builds it again
 /// (`0x61dd4e` -> `0x622410`).
 pub(crate) fn corpse_name_landed(world: &mut World, owner: u64, success: bool) {
     let asked = {
@@ -178,23 +188,21 @@ pub(crate) fn corpse_name_landed(world: &mut World, owner: u64, success: bool) {
         };
         let before = asks.0.len();
         asks.0.retain(|&o| o != owner);
-        before - asks.0.len()
+        before != asks.0.len()
     };
-    if !success {
+    if !success || !asked {
         return;
     }
-    for _ in 0..asked {
-        let Some(corpse) = world
-            .get_non_send_resource::<benilla_ui::script::UiScript>()
-            .and_then(benilla_ui::script::UiScript::tooltip_corpse_guid)
-        else {
-            return;
-        };
-        let (held, line) = corpse_plate(world, corpse);
-        crate::ui_script::safe_world::lend(world, |s| {
-            s.world_tooltip_corpse(held.then_some(corpse), line.as_deref(), false);
-        });
-    }
+    let Some(corpse) = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .and_then(benilla_ui::script::UiScript::tooltip_corpse_guid)
+    else {
+        return;
+    };
+    let (held, line) = corpse_plate(world, corpse);
+    crate::ui_script::safe_world::lend(world, |s| {
+        s.world_tooltip_corpse(held.then_some(corpse), line.as_deref(), false);
+    });
 }
 
 /// The corpse plate's build off the World (`0x622410`): whether the corpse object is there
@@ -216,7 +224,7 @@ fn corpse_plate(world: &mut World, corpse: u64) -> (bool, Option<String>) {
     });
     if let (Some(owner), None) = (owner, &name) {
         if let Some(mut asks) = world.get_resource_mut::<CorpseNameAsks>() {
-            asks.0.push(owner);
+            asks.ask(owner);
         }
     }
     let line = name.and_then(|name| {
@@ -389,7 +397,7 @@ fn plan_mouseover_tooltip(
         let owner = store.and_then(|s| s.0.corpse_owner());
         let name = owner.and_then(|owner| names.resolve(owner, &commands).map(str::to_string));
         if let (Some(owner), None) = (owner, &name) {
-            memo.corpse_asks.0.push(owner);
+            memo.corpse_asks.ask(owner);
         }
         let line = name.and_then(|name| {
             keyed(
