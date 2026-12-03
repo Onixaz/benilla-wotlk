@@ -89,6 +89,16 @@ impl Rect {
         }
     }
 
+    /// The same rect, a NaN edge equal to a NaN edge: a stock script's `0 / 0` offset (the
+    /// exhaustion tick's with no next-level XP) settles the fixpoint instead of moving every round.
+    #[inline]
+    pub fn same(&self, other: &Rect) -> bool {
+        self.to_array()
+            .iter()
+            .zip(other.to_array())
+            .all(|(&a, b)| a == b || (a.is_nan() && b.is_nan()))
+    }
+
     #[inline]
     pub const fn to_array(self) -> [f32; 4] {
         [self.bottom, self.left, self.top, self.right]
