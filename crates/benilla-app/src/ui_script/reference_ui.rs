@@ -2536,18 +2536,40 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&p).unwrap_or_default();
-                // Split so this file cannot match its own walker.
-                const CALL: &str = concat!("fire_event", "(");
-                let mut from = 0;
-                while let Some(i) = text[from..].find(CALL) {
-                    let at = from + i + CALL.len();
-                    from = at;
-                    let rest = text[at..].trim_start();
-                    if let Some(body) = rest.strip_prefix('"') {
+                // Every send: the VM's own, the handler queue's, and the per-token unit signals,
+                // whose event is the first upper-case literal among the call's arguments. Split so
+                // this file cannot match its own walker.
+                const CALLS: [&str; 5] = [
+                    concat!("fire_event", "("),
+                    concat!(".fire", "("),
+                    concat!("fire_unit_event", "("),
+                    concat!("unit_signal", "("),
+                    concat!("watch_signal", "("),
+                ];
+                let event_name = |n: &str| {
+                    n.len() > 2
+                        && n.bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                        && n.as_bytes()[0].is_ascii_uppercase()
+                };
+                for call in CALLS {
+                    let mut from = 0;
+                    while let Some(i) = text[from..].find(call) {
+                        let at = from + i + call.len();
+                        from = at;
+                        // The call's arguments, to the statement's end.
+                        let args = &text[at..];
+                        let args = &args[..args.find(';').unwrap_or(args.len()).min(200)];
+                        let Some(open) = args.find('"') else {
+                            continue;
+                        };
+                        let body = &args[open + 1..];
                         if let Some(end) = body.find('"') {
-                            fired
-                                .entry(body[..end].to_string())
-                                .or_insert_with(|| p.display().to_string());
+                            if event_name(&body[..end]) {
+                                fired
+                                    .entry(body[..end].to_string())
+                                    .or_insert_with(|| p.display().to_string());
+                            }
                         }
                     }
                 }

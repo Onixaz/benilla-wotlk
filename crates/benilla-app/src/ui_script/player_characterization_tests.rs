@@ -546,8 +546,7 @@ fn player_info_asks_in_its_call_and_its_answer_signals_the_tokens() {
     );
     names_seen(&mut rig);
     rig.packets(vec![bob()], 2);
-    // The callback's signal in the answer's turn, then the target snapshot's name diff from
-    // `feed_units`, the per-field fan-out #1289 moves to the unit's own name callback (`0x728cd7`).
+    // The callback's signal in the answer's turn, then the unit's own name callback's (`0x728cd7`).
     assert_eq!(
         names_seen(&mut rig),
         ["UNIT_NAME_UPDATE target Bob", "UNIT_NAME_UPDATE target Bob"]
