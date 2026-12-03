@@ -711,6 +711,35 @@ mod tests {
     }
 
     #[test]
+    fn the_tie_window_is_a_fraction_of_the_ray_not_a_yard() {
+        // The client's `1e-4` compares hit fractions of the 1760 yd ray, 0.176 yd: a slab face
+        // 0.05 yd over the floor-hole portal (the Gundrak landing) still loses to it, one 0.3 yd
+        // over wins.
+        let refs = [
+            WmoPortalRef {
+                portal: 0,
+                group: 1,
+                side: -1,
+            },
+            WmoPortalRef {
+                portal: 0,
+                group: 0,
+                side: 1,
+            },
+        ];
+        let (pverts, pinfo) = horizontal_portal(10.0, 5.0);
+        for (lift, room) in [(0.05, Some(1)), (0.3, Some(0))] {
+            let (groups, mut tris) = stairwell();
+            tris[0].extend(quad(10.0 + lift, 5.0));
+            assert_eq!(
+                no_terrain(&tris, &groups, &pverts, &[pinfo], &refs, [0.0, 0.0, 18.0]).in_group,
+                room,
+                "slab {lift} yd over the portal"
+            );
+        }
+    }
+
+    #[test]
     fn vertical_doorway_snaps_only_within_the_window() {
         // A vertical doorway in the x=0 plane between room A (x<0) and room B (x>0), with room A's
         // floor running past it to x=0.5: the face under the column lags the room boundary.
