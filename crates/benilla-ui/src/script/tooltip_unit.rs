@@ -711,8 +711,9 @@ pub(super) fn set_unit_link(
 
 /// Register the unit content channel into the GameTooltip kind method table.
 pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
-    // GameTooltip:GetUnit() (`0x61dad0`): the shown unit's name and token, nil token for one no
-    // token names, nothing without a unit.
+    // GameTooltip:GetUnit() (`0x61dad0`): the held guid's token (`0x61db15` -> `0x60b0b0`) and
+    // its name (`0x61db33`); else the object's name (`0x61db79`, `0x61db8b`) and nil; nothing
+    // with no object.
     m.set(
         "GetUnit",
         lua.create_function(|lua, this: Table| {
@@ -725,18 +726,43 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 else {
                     return Ok(mlua::MultiValue::new());
                 };
-                let token = model.tokens().tokens_naming(guid).into_iter().next();
-                let name = token
+                let token = model.tokens().token_from_guid(guid);
+                let named = token
                     .as_deref()
                     .and_then(|t| model.unit(t))
                     .and_then(|u| u.name.clone());
-                (name, token)
+                match named {
+                    Some(name) => (Some(name), token),
+                    // The object lookup with the unit mask, its name unknown until cached.
+                    None => match crate::script::read_live(|l| l.unit_flags(guid)) {
+                        Some(held) => (
+                            held.map(|_| {
+                                crate::script::read_live(|l| l.unit_name(guid))
+                                    .flatten()
+                                    .flatten()
+                                    .unwrap_or_default()
+                            }),
+                            None,
+                        ),
+                        None => (
+                            model
+                                .unit_of_guid(guid)
+                                .map(|u| u.name.clone().unwrap_or_default()),
+                            None,
+                        ),
+                    },
+                }
             };
             let Some(name) = name else {
                 return Ok(mlua::MultiValue::new());
             };
+            let name = if name.is_empty() {
+                super::unit::unknownobject(lua)?
+            } else {
+                lua.create_string(&name)?
+            };
             Ok(mlua::MultiValue::from_vec(vec![
-                mlua::Value::String(lua.create_string(&name)?),
+                mlua::Value::String(name),
                 match token {
                     Some(t) => mlua::Value::String(lua.create_string(&t)?),
                     None => mlua::Value::Nil,

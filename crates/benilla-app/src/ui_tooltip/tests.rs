@@ -1315,3 +1315,25 @@ fn a_building_health_byte_fills_the_bar_over_255() {
     assert_eq!(super::health_fraction(0), 0.0);
     assert!((super::health_fraction(51) - 0.2).abs() < 1e-6);
 }
+
+/// `GetUnit` takes its token from `0x60b0b0`, whose last leg is the mouseover track (`0x60b3ec`):
+/// a stranger only `"mouseover"` names answers its name and `"mouseover"`; with the track dropped
+/// and no token naming it, the object's name and nil (`0x61db79`, `0x61db8b`).
+#[test]
+fn get_unit_names_the_mouseover_and_else_the_object() {
+    let (mut app, pal) = named_hover_app();
+    hover_unit(&mut app, pal, PAL);
+    let get_unit = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<(Option<String>, Option<String>)>("return GameTooltip:GetUnit()")
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    assert_eq!(
+        get_unit(&mut app),
+        (Some("Pal".to_string()), Some("mouseover".to_string()))
+    );
+    drop_track(app.world_mut(), PAL);
+    assert_eq!(get_unit(&mut app), (Some("Pal".to_string()), None));
+}
