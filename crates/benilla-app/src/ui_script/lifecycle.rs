@@ -1483,6 +1483,21 @@ mod tests {
             (format!("PLAYER_REGEN_ENABLED {leave}"), 0),
             "a stranger's focus clears"
         );
+
+        // After the focus leg the leave zeroes the last-friend, last-enemy and last-target
+        // memories whatever they name (`0x528e62`-`0x528e80`), a focus kept or not.
+        let mut world = world_at();
+        world.insert_resource(crate::target::LastFriend(Some(0x21)));
+        world.insert_resource(crate::target::LastEnemy(Some(0x22)));
+        world.insert_resource(crate::target::Selection {
+            last: Some(0x23),
+            ..Default::default()
+        });
+        world.non_send_resource_mut::<UiScript>().set_focus_guid(0);
+        crate::ui_unit::destroy_active_player(&mut world);
+        assert_eq!(world.resource::<crate::target::LastFriend>().0, None);
+        assert_eq!(world.resource::<crate::target::LastEnemy>().0, None);
+        assert_eq!(world.resource::<crate::target::Selection>().last, None);
     }
 
     /// The game's destroy stops a held targeting cursor ahead of our player's destroy (`0x406510`: `0x4065fc` -> `0x809a60`, then `0x406601`): the cancel's `UNIT_SPELLCAST_FAILED_QUIET` to "player" (`0x806358`), the finish's selection update (`0x806366`), the repeat stop (`0x806375`), then `PLAYER_LEAVING_WORLD`; the shutdown's close finds no repeat left (`0x5da5a3`). A logout's `SelfGuid` is gone by then, our object held; an idle cursor fires nothing.

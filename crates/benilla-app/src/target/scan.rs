@@ -846,7 +846,7 @@ pub(super) fn attack_target_valid(
 pub(crate) struct AttackNearestRequest;
 
 /// `TargetLastEnemy`'s memory (`[0xbd07c0]`), the reference's last-attackable guid, read and
-/// written in `SetSelection`; only the target break (`0x5243b0`) and the world leave forget it: an
+/// written in `SetSelection`; only the target break (`0x5243b0`) and the world leave (`0x528e6e`) forget it: an
 /// unresolved guid is a bare `ret` in the select helper, not a deselect.
 #[derive(Resource, Default)]
 pub(crate) struct LastEnemy(pub(crate) Option<u64>);

@@ -253,25 +253,31 @@ pub(crate) fn pet_watch(
 }
 
 /// The world leave's focus leg (`0x528e32`-`0x528e5a`): a focus other than us, our pet, the group
-/// and its pets cleared, after the target's (`0x528e17`).
+/// and its pets cleared, after the target's (`0x528e17`); then the last-friend, last-enemy and
+/// last-target memories zeroed whatever they name (`0x528e62`-`0x528e80`).
 pub(crate) fn leave_world(world: &mut World) {
-    let Some(focus) = world
+    let focus = world
         .get_non_send_resource::<UiScript>()
-        .map(UiScript::focus_guid)
-    else {
-        return;
-    };
-    if focus == 0 {
-        return;
+        .map_or(0, UiScript::focus_guid);
+    if focus != 0 {
+        let member = world
+            .run_system_cached_with(
+                |In(guid): In<u64>, gate: GroupGate| gate.member_or_pet(guid),
+                focus,
+            )
+            .unwrap_or(false);
+        if !member {
+            clear_focus(world, focus);
+        }
     }
-    let member = world
-        .run_system_cached_with(
-            |In(guid): In<u64>, gate: GroupGate| gate.member_or_pet(guid),
-            focus,
-        )
-        .unwrap_or(false);
-    if !member {
-        clear_focus(world, focus);
+    if let Some(mut s) = world.get_resource_mut::<crate::target::LastFriend>() {
+        s.0 = None;
+    }
+    if let Some(mut s) = world.get_resource_mut::<crate::target::LastEnemy>() {
+        s.0 = None;
+    }
+    if let Some(mut s) = world.get_resource_mut::<crate::target::Selection>() {
+        s.last = None;
     }
 }
 
