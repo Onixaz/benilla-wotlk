@@ -32,8 +32,19 @@ impl GroupGate<'_, '_> {
         self.stores.get(*self.index.0.get(&guid)?).ok()
     }
 
-    /// The group-member-or-pet test (`0x512a30`): a party slot or raid row, or its pet.
+    /// The group-member-or-pet test (`0x512a30`): the active player (`0x52d321`-`0x52d333`), its
+    /// charm else summon (`0x52d33b`-`0x52d376`), a party slot or raid row, or its pet.
     fn member_or_pet(&self, guid: u64) -> bool {
+        let me = self.self_guid.0;
+        if guid == 0 {
+            return false;
+        }
+        let own_pet = me
+            .and_then(|g| self.store(g))
+            .and_then(|s| s.0.unit_pet_guid());
+        if me == Some(guid) || own_pet == Some(guid) {
+            return true;
+        }
         let group = &*self.group;
         let live = |m: u64| self.store(m).map(|s| &s.0);
         let party = group
@@ -41,7 +52,7 @@ impl GroupGate<'_, '_> {
             .map(|m| m.guid)
             .any(|m| m == guid || group.party_pet_guid(m, live(m)) == Some(guid));
         party
-            || crate::ui_party::raid_row_guids(group, self.self_guid.0)
+            || crate::ui_party::raid_row_guids(group, me)
                 .into_iter()
                 .any(|m| m == guid || group.raid_pet_guid(m, live(m)) == Some(guid))
     }
@@ -241,8 +252,8 @@ pub(crate) fn pet_watch(
     });
 }
 
-/// The world leave's focus leg (`0x528e32`-`0x528e5a`): a focus outside the group and its pets
-/// cleared, after the target's (`0x528e17`).
+/// The world leave's focus leg (`0x528e32`-`0x528e5a`): a focus other than us, our pet, the group
+/// and its pets cleared, after the target's (`0x528e17`).
 pub(crate) fn leave_world(world: &mut World) {
     let Some(focus) = world
         .get_non_send_resource::<UiScript>()
