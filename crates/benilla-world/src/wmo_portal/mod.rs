@@ -79,9 +79,11 @@ const PORTAL_NEAR_PARALLEL: f32 = 1.0e-4;
 /// The snap window (yd) for a near-parallel portal (the `0.1` pushed): a vertical doorway counts as
 /// crossed only while the eye is this close to its plane.
 const PORTAL_PLANE_SNAP: f32 = 0.1;
-/// Nearest-crossing accept eps for the portal leg (about `1e-4`): a portal crossing this close to
-/// the nearest face hit still wins, so a floor-hole portal flips the room.
-const NEAREST_TIE_EPS: f32 = 1.0e-4;
+/// Nearest-crossing accept eps for the portal leg, in yards: a portal crossing this close below
+/// the nearest face hit still wins, so a floor-hole portal flips the room. The room search
+/// (`0x7d59b0`) compares hit fractions of the 1760 yd ray (`portal - face < 0.0001`), so the
+/// window is `1e-4` of [`MAX_FLOOR_DROP`], 0.176 yd.
+const NEAREST_TIE_EPS: f32 = 1.0e-4 * MAX_FLOOR_DROP;
 /// MOGI/MOGP `0x10000`, the callback-pass group: drawn in a third pass against the full camera
 /// frustum, gated on nothing, and skipped by Pass 2. Both passes read MOGI; [`WmoGroupNav::flags`]
 /// is MOGP, which differs only by `0x1|0x4|0x200|0x800|0x1000` in all 5219 shipped groups, so the
