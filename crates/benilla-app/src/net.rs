@@ -32,7 +32,6 @@ mod session;
 mod world;
 pub(crate) use session::LoadedMap;
 
-pub(crate) use apply::enter_world_on_self_create;
 pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;
 
@@ -139,7 +138,6 @@ impl Plugin for NetPlugin {
             .add_message::<CharacterLoginFailedMessage>()
             .add_message::<EnteredWorldMessage>()
             .add_message::<WorldEnterCascadeMessage>()
-            .init_resource::<EntryHold>()
             .add_message::<CinematicTriggeredMessage>()
             .add_message::<ServerSaidMessage>()
             .add_message::<LoggedOutMessage>()
@@ -152,7 +150,6 @@ impl Plugin for NetPlugin {
                 (
                     apply_net_updates,
                     tag_self_player,
-                    enter_world_on_self_create,
                     sample_splines,
                     // Swim state from the water at the feet (the wire never carries it for
                     // creatures), before the clamp so a swimmer is exempt the same frame.
@@ -170,14 +167,6 @@ impl Plugin for NetPlugin {
                 )
                     .chain()
                     .in_set(WorldStage::Net),
-            )
-            // Not part of the movement chain above: the cascade's time query, after the self create
-            // has claimed the mover.
-            .add_systems(
-                Update,
-                send_query_time
-                    .in_set(WorldStage::Net)
-                    .after(enter_world_on_self_create),
             )
             .add_systems(Update, population_pulse.in_set(WorldStage::Net))
             .add_systems(
@@ -396,26 +385,41 @@ pub(crate) struct ActiveMover;
 #[derive(Resource)]
 pub(crate) struct NetEvents(pub(crate) Receiver<SessionEvent>);
 
-/// The UI's world entry (`0x528010`) is owed: run inside our create (`0x6e8186`) or at the UI init's end (`0x52ae84`) in 12340, ahead of every later packet, so the drain waits until `PLAYER_ENTERING_WORLD`'s step has run.
-#[derive(Resource, Default)]
-pub(crate) struct EntryHold(pub(crate) bool);
-
-/// Hold the drain for the UI's world entry, with the in-game UI up to run it.
-pub(crate) fn hold_for_entry(world: &mut World) {
-    if crate::ui_script::ingame_ui_up_in(world) {
-        world.get_resource_or_init::<EntryHold>().0 = true;
-    }
-}
-
-/// The UI's world entry inside our create (`0x6e8186`): with the in-game UI up the packets behind it wait for its step; with none up yet (12340's UI init always comes first) its pet step runs here.
+/// Our create's tail (`0x6e8186`): our object tagged ours, the played-time ask (`0x6e6e27`) and the
+/// active-mover send (`0x6e8160` -> `0x513880`), then the UI's world entry (`0x528010`) in the step,
+/// ahead of every later packet; with no in-game UI up yet (12340's UI init always comes first) only
+/// its pet step runs here, and the UI init's end runs the entry (`0x52ae84`).
 pub(crate) fn enter_world_at_create(world: &mut World, guid: u64) {
-    if crate::ui_script::ingame_ui_up_in(world) {
-        world.get_resource_or_init::<EntryHold>().0 = true;
-        return;
-    }
     let me = world
         .get_resource::<GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied());
+    if let Some(me) = me {
+        world.entity_mut(me).insert(SelfPlayer);
+    }
+    // A create's world entry runs outside any UI reload (`0xbd0790` clear).
+    if let Some(mut reload) = world.get_resource_mut::<crate::ui_script::ReloadEntry>() {
+        reload.0 = false;
+    }
+    if benilla_assets::trace::enabled() {
+        benilla_assets::trace::line(
+            "mvr",
+            &format!("SET_ACTIVE_MOVER guid={guid:#x} (self create)"),
+        );
+    }
+    // The player's constructor unseeds the played clock (`0x6e6dfe`), so it reads 0 until this
+    // player's answer (`0x6cf443`), then seeds it with an unshown ask (`0x6e6e27`), ahead of the mover.
+    if let Some(mut clock) = world.get_resource_mut::<PlayedClock>() {
+        clock.0 = None;
+    }
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::PlayedTime { show: false });
+        let _ = net.0.send(ClientCommand::SetActiveMover { guid });
+    }
+    world.write_message(WorldEnterCascadeMessage);
+    if crate::ui_script::ingame_ui_up_in(world) {
+        crate::ui_unit::world_entry(world);
+        return;
+    }
     let stepped = world.contains_resource::<crate::ui_pet::possess::WorldEntryPetStep>();
     if let Some(me) = me.filter(|_| stepped) {
         crate::ui_pet::possess::world_entry_at_create(world, me);
@@ -765,12 +769,9 @@ impl ServerWallClock {
 /// The wall-clock resync interval: the reference re-asks after an hour (armed `now + 0xe10`).
 const RESYNC_AFTER: Duration = Duration::from_secs(3600);
 
-/// The world entry asks for the server's wall clock (`0x5e6fa9`); its re-ask goes out from the log's rebuild (`0x5e6d79`).
-pub(crate) fn send_query_time(
-    mut cascades: MessageReader<WorldEnterCascadeMessage>,
-    commands: Res<NetCommands>,
-) {
-    if cascades.read().next().is_some() {
+/// The world entry's quest log part asks for the server's wall clock (`0x5e6fa0` -> `0x5e6fd7`); its re-ask goes out from the log's rebuild (`0x5e6d79`).
+pub(crate) fn send_query_time(world: &mut World) {
+    if let Some(commands) = world.get_resource::<NetCommands>() {
         let _ = commands.0.send(ClientCommand::QueryTime);
     }
 }
@@ -2779,14 +2780,12 @@ pub(crate) struct CharacterLoginFailedMessage {
 /// We entered the world.
 #[derive(Message)]
 pub(crate) struct EnteredWorldMessage {
-    /// Rested billing minutes from `SMSG_AUTH_RESPONSE`, the only time they arrive.
-    pub(crate) billing_time_rested: u32,
     /// The tutorial flags, if `SMSG_TUTORIAL_FLAGS` came during the login handshake.
     pub(crate) tutorial_flags: Option<Vec<u8>>,
 }
 
 /// The reference's world-enter cascade ran: our own player's create, at a login and every
-/// cross-map worldport ([`enter_world_on_self_create`]), or the UI load's tail with the player
+/// cross-map worldport ([`enter_world_at_create`]), or the UI load's tail with the player
 /// seated, at a `/reload`. Its sends wait for this, not [`EnteredWorldMessage`], which fires before
 /// the server has seated the player.
 #[derive(Message)]

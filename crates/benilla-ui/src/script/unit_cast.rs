@@ -68,8 +68,9 @@ impl super::UiScript {
 }
 
 /// Whether `token` names a unit the script events register (`0x7209a4`-`0x720aa4`, the target and
-/// the focus through `0x7158c0`): `player`, `pet`, `target`, `focus`, `partyN`, `partypetN`,
-/// `raidN`, `raidpetN` and `arenaN`.
+/// the focus through `0x7158c0`, an arena opponent's and its pet's slot add at `0x54b8be` and
+/// `0x54b977`): `player`, `pet`, `target`, `focus`, `partyN`, `partypetN`, `raidN`, `raidpetN`,
+/// `arenaN` and `arenapetN`.
 fn registers_its_unit(token: &str) -> bool {
     let numbered = |prefix: &str| {
         token
@@ -81,6 +82,7 @@ fn registers_its_unit(token: &str) -> bool {
         || numbered("party")
         || numbered("raidpet")
         || numbered("raid")
+        || numbered("arenapet")
         || numbered("arena")
 }
 
@@ -168,7 +170,38 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::UnitCast;
+    use super::{registers_its_unit, UnitCast};
+
+    /// The script watches register our units, the selection and focus, and both arena slots,
+    /// an opponent's pet among them (`0x54b977`); `npc`, `bossN` and `mouseover` alone register none.
+    #[test]
+    fn the_watch_gate_registers_arena_pets_and_not_npc_or_boss() {
+        for token in [
+            "player",
+            "pet",
+            "target",
+            "focus",
+            "party1",
+            "partypet4",
+            "raid40",
+            "raidpet2",
+            "arena1",
+            "arenapet5",
+        ] {
+            assert!(registers_its_unit(token), "{token}");
+        }
+        for token in [
+            "npc",
+            "boss1",
+            "mouseover",
+            "arena",
+            "arenapet",
+            "arenapetx",
+            "questnpc",
+        ] {
+            assert!(!registers_its_unit(token), "{token}");
+        }
+    }
     use crate::script::live::TestView;
     use crate::script::{ScriptValue, UiScript, UnitGuids};
 

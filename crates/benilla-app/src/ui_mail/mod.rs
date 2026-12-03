@@ -271,24 +271,16 @@ impl Plugin for UiMailPlugin {
         net::register(app);
         app.init_resource::<MailOpen>()
             .init_resource::<MailPending>()
-            .add_systems(
-                Update,
-                (
-                    // The cascade's order: the time query, this, then the battlefield status.
-                    send_query_next_mail_time_on_enter.after(crate::net::send_query_time),
-                    update_pending_mail,
-                ),
-            );
+            .add_systems(Update, update_pending_mail);
     }
 }
 
-/// The mail state's world entry (`0x571530`) at each world-enter cascade, after the time query and
-/// before the battlefield status: no mailbox and no rows, the form reset in the VM, each
+/// The world entry's mail part (`0x52822b` -> `0x571530`), after the skill step and before the
+/// battlefield's: no mailbox and no rows, the form reset in the VM, each
 /// stationery row's item record asked with its callback (`0x5715e3`) and the list built at once
 /// with none in flight (`0x571602`), the senders cleared and `MSG_QUERY_NEXT_MAIL_TIME` sent,
 /// stamping "no mail".
 pub(crate) fn send_query_next_mail_time_on_enter(
-    mut cascades: MessageReader<crate::net::WorldEnterCascadeMessage>,
     mut pending: ResMut<MailPending>,
     mut mail: Option<ResMut<MailOpen>>,
     items: Option<Res<Items>>,
@@ -298,9 +290,6 @@ pub(crate) fn send_query_next_mail_time_on_enter(
     ui: Option<ResMut<UiEvents>>,
     mut ecs: Commands,
 ) {
-    if cascades.read().next().is_none() {
-        return;
-    }
     if let Some(mail) = mail.as_deref_mut() {
         mail.enter_world();
         if let Some(mut ui) = ui {

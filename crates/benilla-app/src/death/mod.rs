@@ -602,15 +602,12 @@ pub(crate) fn may_release(
         })
 }
 
-/// Queue the world-enter cascade's death part to run once the calling system's commands apply,
-/// its events fired with the `World` lent.
-pub(crate) fn queue_enter_world(commands: &mut Commands) {
-    commands.queue(|world: &mut World| {
-        if let Err(e) = world.run_system_cached(enter_world_cascade) {
-            warn!("death: the world-enter cascade did not run: {e}");
-        }
-        crate::ui_script::live::fire_handler_events(world);
-    });
+/// The world entry's death part, its events fired with the `World` lent.
+pub(crate) fn world_entry_part(world: &mut World) {
+    if let Err(e) = world.run_system_cached(enter_world_cascade) {
+        warn!("death: the world-enter cascade did not run: {e}");
+    }
+    crate::ui_script::live::fire_handler_events(world);
 }
 
 /// Talking to a spirit healer (`0x6db010`), a ghost alone: a healer within its combat reach
@@ -1145,7 +1142,7 @@ impl Plugin for DeathPlugin {
                     resolve_corpse_position
                         .in_set(UiFeed)
                         .after(crate::transport::ground_deck_riders)
-                        .after(crate::net::enter_world_on_self_create),
+                        .after(crate::net::apply_net_updates),
                     update_corpse_distance
                         .in_set(UiFeed)
                         .after(resolve_corpse_position)

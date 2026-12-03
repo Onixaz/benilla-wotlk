@@ -2035,6 +2035,8 @@ pub(crate) mod schedule_tests {
          "never scheduled: the turn-in's step (`net::handlers::step`) inside the completion handler or its template's answer, whose combat text fires in turn with its lines as 12340's callback raises them (`0x6d0e10`)"),
         ("ui_quest_log/progress.rs", "announce_notices", Because::Deliberate,
          "runs in the progress packet's handler turn, as 12340's handler shows its line (`0x6d82e9`); a packet before the interface loads has no listener in 12340 either"),
+        ("ui_unit.rs", "world_entry", Because::Deliberate,
+         "never scheduled: our create's step and the UI init's end run it with the in-game UI up (`0x6e8186`, `0x52ae84`), as 12340's UI init always precedes the create"),
         ("ui_script/extract/mod.rs", "paint_extract", Because::Deliberate,
          "per-frame paint and cost state, not a queue; run by `paint_script`"),
         ("ui_script/glue_mgr.rs", "drive_glue_mgr", Because::Deliberate,

@@ -9,7 +9,7 @@ use super::UiScript;
 /// fails while an owner is closed.
 const FEEDS: &[(&str, u32)] = &[
     ("benilla_app::ui_action::feed::feed_actions", 1369),
-    // Also runs `ui_party::feed::feed_party_units`, the group tokens' snapshot.
+    // `PLAYER_TARGET_CHANGED` for the selection writers that run no setter tail.
     ("benilla_app::ui_unit::feed_units", 1289),
 ];
 

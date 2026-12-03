@@ -112,10 +112,10 @@ fn player_flags(model: &crate::script::model::Model) -> Option<u32> {
         Some(flags) => flags,
         #[cfg(any(test, feature = "fixtures"))]
         None => model.unit("player").filter(|u| u.exists).map(|_| {
-            u32::from(model.resting) * 0x20
-                | u32::from(model.partial_play_time) * 0x1000
-                | u32::from(model.no_play_time) * 0x2000
-                | u32::from(model.xp_user_disabled) * 0x0200_0000
+            (u32::from(model.resting) * 0x20)
+                | (u32::from(model.partial_play_time) * 0x1000)
+                | (u32::from(model.no_play_time) * 0x2000)
+                | (u32::from(model.xp_user_disabled) * 0x0200_0000)
         }),
         #[cfg(not(any(test, feature = "fixtures")))]
         None => {
@@ -1532,19 +1532,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     // GetBillingTimeRested() (`0x511c40`): always one number, unconverted (`0x511c57`); stock
-    // `PlayerFrame.lua:246` reads it as minutes. vmangos always sends 0 (`World.cpp:331`).
+    // `PlayerFrame.lua` reads it as minutes.
     g.set(
         "GetBillingTimeRested",
-        lua.create_function(|lua, ()| {
-            let minutes = match crate::script::read_live(|l| l.billing_time_rested()).flatten() {
-                Some(minutes) => minutes,
-                None => {
-                    let model = lua
-                        .app_data_ref::<crate::script::ModelCell>()
-                        .expect("model app_data");
-                    model.billing_time_rested
-                }
-            };
+        lua.create_function(|_, ()| {
+            // The session's value at the call; none before a session admits us.
+            let minutes = crate::script::read_live(|l| l.billing_time_rested())
+                .flatten()
+                .unwrap_or(0);
             Ok(Value::Number(f64::from(minutes)))
         })?,
     )?;

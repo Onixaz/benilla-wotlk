@@ -68,33 +68,36 @@ pub(crate) fn find_possessed(
     }
 }
 
-/// The world entry's pet step (`0x5d6e60`) the cascade owes, its clear and lookup run after `PLAYER_ENTERING_WORLD` (`0x5281a6` before `0x5281fe`), whether the cascade already sent its ask in the wire's order, and the gate when the step ran inside our create instead.
+/// The world entry's pet step (`0x5d6e60`) run inside our create with no in-game UI up: its gate,
+/// whose ask the cascade sends in its order, and whether the step ran, which the UI init's entry
+/// then skips.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WorldEntryPetStep {
-    pub(crate) owed: bool,
-    pub(crate) asked: bool,
     pub(crate) at_create: Option<bool>,
+    pub(crate) ran_at_create: bool,
 }
 
-/// The world entry's pet step after `PLAYER_ENTERING_WORLD` (`0x5d6e60`): the setter's clear and its tail, the gate, the ask unless the cascade sent it, then the lookup, each event fired in turn ahead of the reputation's entry (`0x528208`).
+/// The world entry's pet step after `PLAYER_ENTERING_WORLD` (`0x5281fe` -> `0x5d6e60`): the setter's clear and its tail, the gate, the ask (`0x5d6ed6`), then the lookup, each event fired in turn ahead of the reputation's entry (`0x528208`).
 pub(crate) fn world_entry_step(world: &mut World) {
-    let step = world
+    let ran = world
         .get_resource_mut::<WorldEntryPetStep>()
-        .map(|mut s| std::mem::take(&mut *s))
-        .unwrap_or_default();
+        .is_some_and(|mut s| std::mem::take(&mut s.ran_at_create));
+    if ran {
+        return;
+    }
     let me = world
         .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
         .iter(world)
         .next();
-    if step.owed {
-        run_step(world, me, !step.asked);
-    }
+    run_step(world, me, true);
 }
 
-/// The pet step inside our create (`0x6e8186` -> `0x5281fe`) with no in-game UI up to hold the drain for: the clear, the gate and the lookup run here, ahead of every later packet, and the cascade sends the ask in its order.
+/// The pet step inside our create (`0x6e8186` -> `0x5281fe`) with no in-game UI up: the clear, the gate and the lookup run here, ahead of every later packet, and the cascade sends the ask in its order.
 pub(crate) fn world_entry_at_create(world: &mut World, me: Entity) {
     let gated = run_step(world, Some(me), false);
-    world.get_resource_or_init::<WorldEntryPetStep>().at_create = Some(gated);
+    let mut step = world.get_resource_or_init::<WorldEntryPetStep>();
+    step.at_create = Some(gated);
+    step.ran_at_create = true;
 }
 
 /// `0x5d6e60` on `me`: the clear (`0x5d6e6d`), the gate (`0x5d6ea6`), the ask with `ask` (`0x5d6ed6`), then the lookup (`0x5d6ede`); answers the gate.

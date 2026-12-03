@@ -2,8 +2,6 @@
 //! [`UnitState`] per token for the engine-free `Unit*` bindings, plus the unit events; the Lua API
 //! never reaches into the ECS.
 
-use std::collections::HashMap;
-
 use bevy::prelude::*;
 
 use benilla_formats::ChrClasses;
@@ -15,7 +13,6 @@ use crate::names::NameCache;
 use crate::net::{Guid, NetCommands, NetHandlerApp, ObjectStore, Reputations, SelfPlayer};
 use crate::player::UNIT_FLAG_IN_COMBAT;
 use crate::target::{ring_reaction, Factions, Selection};
-use crate::ui_script::gate;
 
 pub(crate) mod held;
 pub(crate) mod player;
@@ -82,27 +79,6 @@ pub(crate) fn destroy_active_player(world: &mut World) {
     crate::ui_follow::clear_at_destroy(world);
 }
 
-/// The feed's change-tracking memory: what we last told the VM.
-#[derive(Resource, Default)]
-struct UnitFeedState {
-    /// What we last told the VM, dying with it, so a `/reload` re-fires everything as a login does.
-    vm: crate::ui_script::VmMemo<UnitFeedMemo>,
-}
-
-/// The per-VM half of [`UnitFeedState`]: the event-trigger diffs.
-#[derive(Default)]
-struct UnitFeedMemo {
-    /// The lazy caches' landing counters: their per-frame `&mut` misses would trip `is_changed`.
-    names_generation: gate::Watch,
-    guild_generation: gate::Watch,
-    /// The VM's focus guid, which `FocusUnit` moves with no other input changing.
-    focus_guid: gate::Watch,
-    /// Whether `PLAYER_ENTERING_WORLD` has fired for this world entry.
-    entered_world: bool,
-    /// Per token, the last snapshot pushed.
-    last: HashMap<String, UnitState>,
-}
-
 /// Adds the per-frame unit feed; the `Unit*` bindings live in `benilla-ui`.
 pub(crate) struct UiUnitPlugin;
 
@@ -115,7 +91,6 @@ impl Plugin for UiUnitPlugin {
                 // The whole set: a login one-shot or a per-VM memo spent on the boot VM is lost.
                 .run_if(crate::ui_script::ingame_ui_up),
         )
-        .init_resource::<UnitFeedState>()
         .init_resource::<RestStates>()
         .init_resource::<player::PlayerInfoAsks>()
         // A UI-only harness has no sound or net stack, and a missing resource or message is a
@@ -508,16 +483,6 @@ fn dist_sq(q: Vec3, p: Vec3) -> f64 {
     (dz * dz + dx * dx) + dy * dy
 }
 
-/// [`feed_units`]' stores and change tracking, grouped to stay under Bevy's 16-parameter limit.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct UnitStores<'w, 's> {
-    all: Query<'w, 's, &'static ObjectStore>,
-    /// The dirty gate: whose descriptor moved, items excluded (their writes name no unit token).
-    changed: Query<'w, 's, (), (Changed<ObjectStore>, Without<crate::items::ItemObject>)>,
-    /// Whose object left the manager, by [`Guid`]: a fading model keeps its store 2 s longer.
-    removed: RemovedComponents<'w, 's, Guid>,
-}
-
 /// The client tables [`snapshot`] reads beside a descriptor, as one parameter for the feeders that
 /// sit at Bevy's 16-parameter limit: `ChrClasses.dbc` for the relic slot, and the form table
 /// the creature-type resolver's first stage reads. Each is absent without game data.
@@ -819,23 +784,6 @@ pub(crate) fn max_power_event(power_type: u8) -> Option<&'static str> {
     })
 }
 
-/// The opponent slots' guids then their pets' (`0x608180`, `0x60a2f0`), all zero with no arena.
-fn arena_guids(
-    arena: Option<&crate::ui_arena::ArenaOpponents>,
-    index: Option<&crate::net::GuidIndex>,
-    stores: &Query<&ObjectStore>,
-) -> Vec<u64> {
-    match (arena, index) {
-        (Some(arena), Some(index)) => {
-            let pets = arena.pets(&crate::ui_arena::pet_of(index, stores));
-            let mut guids = arena.opponents().to_vec();
-            guids.extend(pets);
-            guids
-        }
-        _ => vec![0; 2 * crate::ui_arena::ARENA_SLOTS],
-    }
-}
-
 /// The `"npc"` and `"questnpc"` snapshot: a unit's as any held unit's; a GameObject or item is no unit to the getters (`UnitExists` asks its targetable slot `0x60c2f8`, which answers 0 for a non-unit, `0x8e5250`) and `UnitName` reads its template's name, `""` until cached (`0x60e838` -> `0x70cdf0`).
 fn npc_state(
     held: &held::HeldUnits,
@@ -874,24 +822,6 @@ fn npc_state(
         name: Some(name),
         ..UnitState::default()
     }
-}
-
-/// The sources `feed_units` snapshots besides the selection: the `"npc"` and `"questnpc"` units,
-/// the encounter's `"bossN"` and the arena's `"arenaN"` and `"arenapetN"`.
-#[derive(bevy::ecs::system::SystemParam)]
-struct Interactions<'w> {
-    encounter: Option<ResMut<'w, crate::ui_instance::EncounterUnits>>,
-    arena: Option<Res<'w, crate::ui_arena::ArenaOpponents>>,
-    /// The active battlefield's arena test, which drops the selection colour's PvP flag.
-    instance: crate::ui_arena::ArenaInstance<'w>,
-    /// A GameObject interact target's name.
-    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
-    /// The interact target (`0xbd07a8`), whose `"npc"` unit `MERCHANT_SHOW` reads.
-    target: Option<Res<'w, crate::ui_session::InteractTarget>>,
-    /// The open questgiver window, the `"questnpc"` source (`0x6081b0`).
-    giver: Option<NonSend<'w, crate::ui_quest::QuestGiver>>,
-    /// An item questgiver's name.
-    items: Option<Res<'w, crate::items::Items>>,
 }
 
 /// The selection setter's tail after its write (`0x524bf0`): the getters then read the new
@@ -958,6 +888,71 @@ fn target_tail_writes(
     )
 }
 
+/// The UI's world entry (`0x528010`), run inside our create (`0x6e8186`) or at the UI init's end
+/// (`0x52ae84`): `PLAYER_LOGIN` if the UI load armed it (`0x528193`), `PLAYER_ENTERING_WORLD`
+/// (`0x5281a6`), then each part in the entry's order, ahead of every later packet.
+pub(crate) fn world_entry(world: &mut World) {
+    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_script::safe_world::lend(world, |script| {
+        crate::ui_script::fire_armed_player_login(script);
+        script.fire_event("PLAYER_ENTERING_WORLD", vec![]);
+    });
+    crate::ui_script::live::fire_handler_events(world);
+    // The parts in the entry's call order (`0x5281ae`-`0x5282b2`).
+    crate::minimap::enter_world(world);
+    crate::ui_chat::enter_world(world);
+    crate::ui_action::bonus::enter_world(world);
+    crate::ui_char::enter_world(world);
+    crate::ui_items::watch::enter_world(world);
+    crate::ui_quest::enter_world(world);
+    crate::net::send_query_time(world);
+    crate::ui_quest_log::rows::world_entry_part(world);
+    crate::ui_merchant::enter_world(world);
+    crate::ui_trade::enter_world(world);
+    // The pet step (`0x5281fe`), then the faction list's (`0x528208` -> `0x5d2bc0`): its fold's and its sort's `UPDATE_FACTION` (`0x5d1bfa`) with the player seated.
+    crate::ui_pet::possess::world_entry_step(world);
+    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_reputation::enter_world(world);
+    crate::ui_tabard::enter_world(world);
+    // The registrar's, the petition window's and the vendor's (`0x528217`, `0x528221`, `0x528258`).
+    crate::ui_petition::enter_world(world);
+    // The skill list's rebuild and `SKILL_LINES_CHANGED` (`0x528226`).
+    crate::ui_script::live::in_turn(world, crate::ui_char::rebuild_skills);
+    if world.contains_resource::<crate::net::NetCommands>()
+        && world.contains_resource::<crate::ui_mail::MailPending>()
+    {
+        if let Err(e) = world.run_system_cached(crate::ui_mail::send_query_next_mail_time_on_enter)
+        {
+            warn!("ui_mail: the world entry's mail part did not run: {e}");
+        }
+        crate::ui_script::live::fire_handler_events(world);
+    }
+    crate::ui_battlefield::world_entry_part(world);
+    crate::ui_talent::enter_world(world);
+    crate::ui_auction::enter_world(world);
+    crate::ui_stable::enter_world(world);
+    crate::ui_lfg::enter_world(world);
+    crate::ui_arena_team::enter_world(world);
+    crate::ui_guild_bank::enter_world(world);
+    crate::ui_guild::enter_world(world);
+    crate::ui_calendar::enter_world(world);
+    crate::ui_rune::enter_world(world);
+    crate::ui_currency::enter_world(world);
+    crate::vehicle::enter_world(world);
+    crate::ui_gm_ticket::enter_world(world);
+    crate::ui_instance::encounter_enter_world(world);
+    crate::ui_script::live::fire_handler_events(world);
+    // In combat at the entry, `PLAYER_REGEN_DISABLED` and protected actions barred (`0x52834a`), ahead of the corpse step (`0x528362`).
+    if self_unit_flags(world).is_some_and(|f| f & UNIT_FLAG_IN_COMBAT != 0) {
+        crate::ui_script::safe_world::lend(world, |s| s.set_regen_enabled(false));
+    }
+    crate::death::world_entry_part(world);
+    // The UI init clears the reload byte once its world entry returns (`0x52ae91`).
+    if let Some(mut reload) = world.get_resource_mut::<crate::ui_script::ReloadEntry>() {
+        reload.0 = false;
+    }
+}
+
 /// Run the selection setter's tail inside the call that moved the selection: the writes, then the
 /// usable update's signals and `PLAYER_TARGET_CHANGED` with the `World` lent and no borrow held, so
 /// a listener's own select runs the whole setter nested and this tail's caller reads what it left.
@@ -977,441 +972,32 @@ pub(crate) fn feed_units_in(schedule: &mut Schedule, set: impl bevy::ecs::schedu
     schedule.add_systems(feed_units.in_set(set));
 }
 
-/// The world entry's inputs, the new target's cast re-read and the group's tokens, one parameter
-/// under Bevy's 16.
-type EntryAndTarget<'w, 's> = (
-    Option<MessageReader<'w, 's, crate::net::EnteredWorldMessage>>,
-    Commands<'w, 's>,
-    Option<ResMut<'w, crate::net::EntryHold>>,
-    Option<crate::ui_cast::TargetReread<'w, 's>>,
-    Option<crate::ui_action::usable_cache::UsableRun<'w, 's>>,
-    Option<crate::ui_party::PartyUnits<'w, 's>>,
-);
-
+/// `PLAYER_TARGET_CHANGED` for a selection a caller moved without the setter's tail: the target's
+/// not-interruptible re-read (`0x524dbc`) and the usable update (`0x524f48`, `0x524316`) ahead of the
+/// event. The tail-running callers record the selection they announced, so this fires nothing for them.
 fn feed_units(
     mut script: crate::ui_script::InTurn,
-    tables: SnapshotTables,
-
-    self_q: Query<(&ObjectStore, &Guid), With<SelfPlayer>>,
     selection: Res<Selection>,
-    // `Option`, as `factions`, `interact` and `entered_world`: a UI-only harness lacks their
-    // plugins, and a bare `Res` is a system-validation panic.
-    index: Option<Res<crate::net::GuidIndex>>,
-    mut stores: UnitStores,
-    mut feed: ResMut<UnitFeedState>,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
-    factions: Option<Res<Factions>>,
-    reputations: Res<Reputations>,
-    group: Res<crate::ui_party::GroupState>,
-    // The guild-identity cache is lazy: a miss sends `CMSG_GUILD_QUERY`.
-    guild: Res<crate::ui_guild::GuildCache>,
-    interact: Interactions,
-    // Rested billing minutes, sent only in `SMSG_AUTH_RESPONSE`; the reference keeps a global.
-    // The commands carry the world-enter cascade's death part. The new target's cast re-read rides
-    // `PLAYER_TARGET_CHANGED`.
-    (entered_world, mut deferred, mut hold, mut target_cast, mut usable, party_units): EntryAndTarget,
+    mut target_cast: Option<crate::ui_cast::TargetReread>,
+    mut usable: Option<crate::ui_action::usable_cache::UsableRun>,
 ) {
+    if !selection.is_changed() {
+        return;
+    }
     let Some(mut script) = script.turn() else {
         return;
     };
-    // The group's tokens, with their own gate.
-    if let Some(mut party_units) = party_units {
-        crate::ui_party::feed_party_units(&mut script, &mut party_units);
-    }
-    // Ahead of the gate: a login edge, with no snapshot to diff.
-    if let Some(entered) =
-        entered_world.and_then(|mut r| r.read().last().map(|m| m.billing_time_rested))
-    {
-        script.set_billing_time_rested(entered);
-    }
-    let chr = tables.classes();
-    let types = tables.types(&names);
-    let (memo, vm_reset) = feed.vm.get_reset(&script);
-
-    // The gate: every input read below, despawns included (invisible to `Changed`).
-    let names_moved = memo.names_generation.moved(names.generation());
-    let guild_moved = memo.guild_generation.moved(guild.generation());
-    let focus_guid = script.focus_guid();
-    let focus_moved = memo.focus_guid.moved(focus_guid);
-    let selection_changed = selection.is_changed();
-    let stores_changed = !stores.changed.is_empty();
-    let stores_removed = !stores.removed.is_empty();
-    let group_changed = group.is_changed();
-    let reps_changed = reputations.is_changed();
-    let factions_changed = factions.as_ref().is_some_and(|r| r.is_changed());
-    // The interaction NPC moves when nothing else does, and `MERCHANT_SHOW` reads `"npc"`.
-    // The drain waits on this pass's world entry, so it runs whatever else moved.
-    let entry_owed = hold.as_ref().is_some_and(|h| h.0);
-    let interact_guid = interact.target.as_ref().and_then(|t| t.0);
-    let interact_changed = interact.target.as_ref().is_some_and(|t| t.is_changed())
-        || interact.giver.as_ref().is_some_and(|g| g.is_changed())
-        || interact.encounter.as_ref().is_some_and(|r| r.is_changed())
-        || interact.arena.as_ref().is_some_and(|r| r.is_changed())
-        || interact.instance.is_changed()
-        || interact
-            .go_templates
-            .as_ref()
-            .is_some_and(|t| interact_guid.is_some() && t.is_changed());
-    gate::trace(
-        "feed_units",
-        &[
-            ("vm_reset", vm_reset),
-            ("names", names_moved),
-            ("guild", guild_moved),
-            ("focus", focus_moved),
-            ("selection", selection_changed),
-            ("stores", stores_changed),
-            ("removed", stores_removed),
-            ("group", group_changed),
-            ("reputations", reps_changed),
-            ("factions", factions_changed),
-            ("interact", interact_changed),
-            ("entry", entry_owed),
-        ],
-    );
-    let gate = gate::Gate::new(
-        vm_reset
-            || names_moved
-            || guild_moved
-            || focus_moved
-            || selection_changed
-            || stores_changed
-            || stores_removed
-            || group_changed
-            || reps_changed
-            || factions_changed
-            || interact_changed
-            || entry_owed,
-    );
-    stores.removed.clear();
-    if gate.skip() {
+    if selection.guid == script.target_signalled() {
         return;
     }
-
-    // A missing unit is `None`, which `set_unit` clears; a name miss lands on a later frame.
-    let self_pair = self_q.iter().next();
-    let player = self_pair.map(|(store, guid)| {
-        let name = names
-            .resolve_unit(guid.0, Some(store), &commands)
-            .map(str::to_string);
-        let mut s = snapshot(store, guid.0, name, 0, chr, types);
-        s.is_player = true;
-        // The assist check answers the player for himself.
-        s.can_assist = true;
-        s.selection_color = crate::target::selection_color(
-            store,
-            factions.as_deref(),
-            &reputations,
-            &*group,
-            Some(store),
-            interact.instance.active(),
-        );
-        s.group_roles = group.own_roles;
-        // `UnitFactionGroup("player")` (`0x60d0f4`) reads the character's race, not the live
-        // template, so GM mode's template 35 keeps the side.
-        let side = race_group_mask(store, factions.as_deref());
-        s.faction_group = side.and_then(|(c, m)| c.faction_group_internal_name(m).map(Into::into));
-        s.faction_group_localized = side.and_then(|(c, m)| c.faction_group_name(m).map(Into::into));
-        // `GetGuildInfo`: the public guild fields (191/192) joined against the lazy guild cache.
-        s.guild = crate::ui_guild::unit_guild(&store.0, &guild, &commands);
-        s
-    });
-    // What the three snapshots below (target, target-of-target, NPC) read besides a descriptor.
-    let held = held::HeldUnits {
-        names: &names,
-        commands: &commands,
-        factions: factions.as_deref(),
-        reputations: &reputations,
-        group: &group,
-        self_store: self_pair.map(|(s, _)| s),
-        classes: chr,
-        types,
-        loot_lists: tables.loot_lists(),
-        arena: interact.instance.active(),
-        ask: true,
-    };
-    let target = held.target(&stores.all, &guild, selection.target, selection.guid);
-
-    // `"focus"`: the VM's focus guid while the object manager holds it, as `"target"` is read.
-    let focus = index
-        .as_ref()
-        .and_then(|i| i.0.get(&focus_guid))
-        .and_then(|&e| stores.all.get(e).ok())
-        .map(|store| {
-            let mut s = held.state(store, focus_guid);
-            s.guild = crate::ui_guild::unit_guild(&store.0, &guild, &commands);
-            s
-        });
-
-    // `"targettarget"`: one hop off the target's `UNIT_FIELD_TARGET`, streamed guids only. No guild
-    // leg: nothing asks it for one, and a lazy-cache miss sends a query.
-    let tot = selection
-        .target
-        .and_then(|e| stores.all.get(e).ok())
-        .and_then(|s| s.0.unit_target())
-        .filter(|guid| *guid != 0)
-        .and_then(|guid| Some((*index.as_ref()?.0.get(&guid)?, guid)))
-        .and_then(|(entity, guid)| Some(held.state(stores.all.get(entity).ok()?, guid)));
-
-    // `"player"` is pushed only while its descriptor exists: the roster seat stands in before
-    // arrival, and `PLAYER_LOGOUT` handlers still read `UnitName("player")`, as the reference's do.
-    // Each snapshot written after a raise lands once that raise's listeners have run.
-    // `"target"` pushes its absence too; `"player"` diffs against the event loop's memo.
-    if let Some(cur) = &player {
-        if memo.last.get("player") != Some(cur) {
-            gate.audit("feed_units", "the player snapshot");
-            let unit = player.clone();
-            script.after_raises(move |s| s.set_unit("player", unit));
-        }
+    script.set_target_signalled(selection.guid);
+    if let (Some(target), Some(reread)) = (selection.guid, target_cast.as_mut()) {
+        reread.reread(target);
     }
-    // `"target"` diffs against the VM's own: the selection setter's tail writes it in the call.
-    let target_dirty = !script.holds_unit("target", target.as_ref());
-    if target_dirty {
-        gate.audit("feed_units", "the target snapshot");
-        let unit = target.clone();
-        script.after_raises(move |s| s.set_unit("target", unit));
+    if let Some(usable) = usable.as_mut() {
+        usable.fire(&mut script, crate::ui_action::usable_cache::Pass::Full);
     }
-    // Absence is data here too: the target dropping its target clears the token.
-    let tot_dirty = match (&tot, memo.last.get("targettarget")) {
-        (Some(cur), Some(prev)) => cur != prev,
-        (None, None) => false,
-        _ => true,
-    };
-    if tot_dirty {
-        gate.audit("feed_units", "the target-of-target snapshot");
-        let unit = tot.clone();
-        script.after_raises(move |s| s.set_unit("targettarget", unit));
-    }
-    let focus_dirty = match (&focus, memo.last.get("focus")) {
-        (Some(cur), Some(prev)) => cur != prev,
-        (None, None) => false,
-        _ => true,
-    };
-    if focus_dirty {
-        gate.audit("feed_units", "the focus snapshot");
-        let unit = focus.clone();
-        script.after_raises(move |s| s.set_unit("focus", unit));
-    }
-
-    // `"npc"`: the interact target (`0xbd07a8`). No guild leg, as for `"targettarget"`.
-    let npc = interact_guid.and_then(|guid| {
-        let entity = index.as_deref()?.0.get(&guid).copied()?;
-        let store = stores.all.get(entity).ok()?;
-        Some(npc_state(
-            &held,
-            store,
-            guid,
-            interact.go_templates.as_deref(),
-            None,
-        ))
-    });
-    // Closing the window must clear the token, so the memo is written here, not only read. No
-    // `fire_transitions`: nothing draws `"npc"` as a unit frame.
-    let npc_dirty = match (&npc, memo.last.get("npc")) {
-        (Some(cur), Some(prev)) => cur != prev,
-        (None, None) => false,
-        _ => true,
-    };
-    if npc_dirty {
-        gate.audit("feed_units", "the interaction-NPC snapshot");
-        let unit = npc.clone();
-        script.after_raises(move |s| s.set_unit("npc", unit));
-        match &npc {
-            Some(cur) => {
-                memo.last.insert("npc".to_string(), cur.clone());
-            }
-            None => {
-                memo.last.remove("npc");
-            }
-        }
-    }
-
-    // `"questnpc"`: the questgiver window's source (`0x6081b0`), which `QuestFrame_SetPortrait`
-    // titles the window with. It resolves through the same getters as `"npc"`, so a GameObject
-    // giver (a wanted poster) has a name but no `UnitExists`, and the frame shows its book icon.
-    let quest_npc = interact
-        .giver
-        .as_deref()
-        .and_then(crate::ui_quest::QuestGiver::quest_npc)
-        .and_then(|guid| {
-            let Some(entity) = index.as_deref().and_then(|i| i.0.get(&guid).copied()) else {
-                // An unheld sharer still exists as a group member (`0x60c2a0`): read the roster.
-                return crate::ui_party::unheld_group_state(
-                    held.group,
-                    guid,
-                    held.self_store
-                        .and_then(|store| faction_group(store, held.factions)),
-                    held.classes,
-                    held.types,
-                );
-            };
-            Some(npc_state(
-                &held,
-                stores.all.get(entity).ok()?,
-                guid,
-                interact.go_templates.as_deref(),
-                interact.items.as_deref(),
-            ))
-        });
-    let quest_npc_dirty = match (&quest_npc, memo.last.get("questnpc")) {
-        (Some(cur), Some(prev)) => cur != prev,
-        (None, None) => false,
-        _ => true,
-    };
-    if quest_npc_dirty {
-        gate.audit("feed_units", "the questgiver snapshot");
-        let unit = quest_npc.clone();
-        script.after_raises(move |s| s.set_unit("questnpc", unit));
-        match &quest_npc {
-            Some(cur) => {
-                memo.last.insert("questnpc".to_string(), cur.clone());
-            }
-            None => {
-                memo.last.remove("questnpc");
-            }
-        }
-    }
-
-    // `PLAYER_LOGIN` if the UI load armed it, then `PLAYER_ENTERING_WORLD`, once per world entry,
-    // after our descriptor lands, as the reference's cascade does (`0x52816d`). At world exit,
-    // re-arm the entry and forget the player-global memos so the next character seeds them.
-    if self_pair.is_some() {
-        if !memo.entered_world {
-            gate.audit("feed_units", "the PLAYER_ENTERING_WORLD arm");
-            crate::ui_script::fire_armed_player_login(&mut script);
-            script.fire_event("PLAYER_ENTERING_WORLD", vec![]);
-            // The minimap's entry after the event (`0x5281ae`), then the chat's (`0x5281b3`): the lines queued outside the world are added.
-            deferred.queue(|world: &mut World| {
-                crate::ui_script::live::fire_handler_events(world);
-                crate::minimap::enter_world(world);
-                crate::ui_chat::enter_world(world);
-            });
-            // The quest giver's entry (`0x5281d6`), the quest log's (`0x5281db`), the pet step (`0x5281fe`), then the faction list's world entry (`0x528208` -> `0x5d2bc0`): its fold's and its sort's `UPDATE_FACTION` (`0x5d1bfa`) with the player seated, re-showing the XP bar the pre-player `SMSG_INITIALIZE_FACTIONS` fire hid at a 0 maximum.
-            deferred.queue(crate::ui_quest::enter_world);
-            crate::ui_quest_log::rows::queue_enter_world(&mut deferred);
-            deferred.queue(|world: &mut World| {
-                crate::ui_pet::possess::world_entry_step(world);
-                crate::ui_script::live::fire_handler_events(world);
-                crate::ui_reputation::enter_world(world);
-            });
-            // The battlefield entry (`0x528230`), ahead of the corpse reset (`0x528362`) and our create's refresh (`0x6e818b`).
-            crate::ui_battlefield::queue_enter_world(&mut deferred);
-            // The dungeon finder's part (`0x528267`), then the arena teams' (`0x52826c`), the guild bank's (`0x52827b`), then the guild's (`0x528280`) and the calendar's (`0x528285` -> `0x5be2a0`).
-            deferred.queue(|world: &mut World| {
-                crate::ui_lfg::enter_world(world);
-                crate::ui_arena_team::enter_world(world);
-                crate::ui_guild_bank::enter_world(world);
-                crate::ui_guild::enter_world(world);
-                crate::ui_calendar::enter_world(world);
-            });
-            // The rune table's reset (`0x528294`), the vehicle step (`0x52829e`), then the ticket
-            // ids' (`0x5282a8`), ahead of the corpse step.
-            deferred.queue(crate::ui_rune::enter_world);
-            deferred.queue(crate::vehicle::enter_world);
-            deferred.queue(crate::ui_gm_ticket::enter_world);
-            // In combat at the entry, `PLAYER_REGEN_DISABLED` and protected actions barred (`0x52834a`), ahead of the corpse step.
-            deferred.queue(|world: &mut World| {
-                if self_unit_flags(world).is_some_and(|f| f & UNIT_FLAG_IN_COMBAT != 0) {
-                    crate::ui_script::safe_world::lend(world, |s| s.set_regen_enabled(false));
-                }
-            });
-            crate::death::queue_enter_world(&mut deferred);
-            memo.entered_world = true;
-        }
-    } else if memo.entered_world {
-        gate.audit("feed_units", "the world-exit disarm");
-        memo.entered_world = false;
-    }
-    // The entry's steps are queued for this frame, ahead of the next drain: the packets behind it may run.
-    if let Some(hold) = hold.as_mut() {
-        hold.0 = false;
-    }
-
-    // `"bossN"`: each encounter slot's unit while the object manager holds it, read as `"focus"`
-    // is; the slot order is the encounter's sort.
-    let bosses: Vec<Option<UnitState>> = (0..crate::ui_instance::BOSS_SLOTS)
-        .map(|row| {
-            let guid = interact.encounter.as_ref().map_or(0, |e| e.boss(row));
-            let entity = *index.as_ref()?.0.get(&guid)?;
-            Some(held.state(stores.all.get(entity).ok()?, guid))
-        })
-        .collect();
-    // `"arenaN"` then `"arenapetN"`: each slot's unit while held, read as `"bossN"` is.
-    let arena_guids = arena_guids(interact.arena.as_deref(), index.as_deref(), &stores.all);
-    let arenas: Vec<Option<UnitState>> = arena_guids
-        .iter()
-        .map(|&guid| {
-            let entity = *index.as_ref()?.0.get(&guid)?;
-            Some(held.state(stores.all.get(entity).ok()?, guid))
-        })
-        .collect();
-    let arena_tokens = || {
-        crate::ui_arena::ARENA_TOKENS
-            .into_iter()
-            .chain(crate::ui_arena::ARENA_PET_TOKENS)
-    };
-    for (token, snap) in crate::ui_instance::BOSS_TOKENS
-        .into_iter()
-        .zip(&bosses)
-        .chain(arena_tokens().zip(&arenas))
-    {
-        let dirty = match (snap, memo.last.get(token)) {
-            (Some(cur), Some(prev)) => cur != prev,
-            (None, None) => false,
-            _ => true,
-        };
-        if dirty {
-            gate.audit("feed_units", "a boss or arena snapshot");
-            let unit = snap.clone();
-            script.after_raises(move |s| s.set_unit(token, unit));
-        }
-    }
-
-    for (token, snap) in [
-        ("player", &player),
-        ("target", &target),
-        ("targettarget", &tot),
-        ("focus", &focus),
-    ]
-    .into_iter()
-    .chain(crate::ui_instance::BOSS_TOKENS.into_iter().zip(&bosses))
-    .chain(arena_tokens().zip(&arenas))
-    {
-        match snap {
-            Some(cur) => {
-                let prev = memo.last.get(token);
-                if prev != Some(cur) {
-                    gate.audit("feed_units", "a unit-token transition");
-                    memo.last.insert(token.to_string(), cur.clone());
-                }
-            }
-            None => {
-                // A clear fires nothing; the target frame hears `PLAYER_TARGET_CHANGED` below.
-                if memo.last.remove(token).is_some() {
-                    gate.audit("feed_units", "a unit-token clear");
-                }
-            }
-        }
-    }
-
-    // `PLAYER_TARGET_CHANGED`, argless, when the selection changes. A `/reload`'s fresh memo fires
-    // it for a kept selection, where the reference's shutdown clears the target.
-    if selection.guid != script.target_signalled() {
-        gate.audit("feed_units", "the PLAYER_TARGET_CHANGED edge");
-        script.set_target_signalled(selection.guid);
-        // The target set re-reads the new target's not-interruptible bit, with no event
-        // (`0x524dbc`), ahead of the change's event.
-        if let (Some(target), Some(reread)) = (selection.guid, target_cast.as_mut()) {
-            reread.reread(target);
-        }
-        // The target set and clear run the usable update ahead of the event (`0x524f48`,
-        // `0x524316`).
-        if let Some(usable) = usable.as_mut() {
-            usable.fire(&mut script, crate::ui_action::usable_cache::Pass::Full);
-        }
-        script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
-    }
+    script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
 }
 
 /// `SMSG_POWER_UPDATE` (`0x7236c0`): the unit's predicted power, which `UnitPower` reads until the
@@ -1491,8 +1077,7 @@ fn on_health_update(
 /// state.
 #[cfg(test)]
 pub(crate) fn add_unit_feed(app: &mut App) {
-    app.init_resource::<UnitFeedState>()
-        .init_resource::<crate::ui_script::live::UiEvents>()
+    app.init_resource::<crate::ui_script::live::UiEvents>()
         .add_message::<crate::net::FieldChanged>()
         .add_systems(
             Update,
@@ -1986,7 +1571,7 @@ mod tests {
                     player: ME,
                     party: [member(1), 0, 0, 0],
                     party_pets: [pet(1), 0, 0, 0],
-                    held: HashMap::from([(ME, 0), (pet(1), 0)]),
+                    held: std::collections::HashMap::from([(ME, 0), (pet(1), 0)]),
                     ..Default::default()
                 });
             app.insert_resource(crate::net::SelfGuid(Some(ME)));
@@ -2631,7 +2216,7 @@ mod tests {
                 .set_unit_guids(&benilla_ui::script::UnitGuids {
                     player: ME,
                     target: guid,
-                    held: HashMap::from([(ME, 0), (guid, 0)]),
+                    held: std::collections::HashMap::from([(ME, 0), (guid, 0)]),
                     ..Default::default()
                 });
 
@@ -2963,8 +2548,7 @@ mod tests {
         const DOBBINS: u64 = 0xF130_0001_D100_0002;
 
         let mut app = App::new();
-        app.init_resource::<UnitFeedState>()
-            .init_resource::<Selection>()
+        app.init_resource::<Selection>()
             .init_resource::<NameCache>()
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
@@ -2978,14 +2562,13 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetCommands(tx));
         app.insert_non_send_resource(UiScript::new().unwrap());
-        app.add_systems(Update, feed_units);
         // Two vendors, told apart by level alone.
         let mut vendor = |level: u32| {
             app.world_mut()
-                .spawn(ObjectStore(ObjectFields::from_pairs(&[(
-                    FIELD_UNIT_LEVEL,
-                    level,
-                )])))
+                .spawn(ObjectStore(ObjectFields::from_pairs(&[
+                    (2, 0x9),
+                    (FIELD_UNIT_LEVEL, level),
+                ])))
                 .id()
         };
         let brog = vendor(7);
@@ -2993,11 +2576,12 @@ mod tests {
         let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
         index.0.insert(BROG, brog);
         index.0.insert(DOBBINS, dobbins);
+        // Read at the call, through the lent view (`0x60c1c0`).
         let eval = |app: &mut App, expr: &str| -> i64 {
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .eval::<i64>(expr)
-                .unwrap()
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+                s.eval::<i64>(expr).unwrap()
+            })
+            .expect("a VM")
         };
         let exists = |app: &mut App| eval(app, r#"return UnitExists("npc") and 1 or 0"#) == 1;
         let level = |app: &mut App| eval(app, r#"return UnitLevel("npc")"#);
@@ -3030,7 +2614,7 @@ mod tests {
         );
     }
 
-    /// `UnitCreatureType` through the real feed: a shapeshifted player answers the form's type
+    /// `UnitCreatureType` read at the call: a shapeshifted player answers the form's type
     /// before the race's, an unshifted one the race's, a form of type -1 falls through to the race,
     /// and a creature keeps its template's unless a form outranks it.
     #[test]
@@ -3067,8 +2651,7 @@ mod tests {
             ..Default::default()
         };
         let mut app = App::new();
-        app.init_resource::<UnitFeedState>()
-            .init_resource::<Selection>()
+        app.init_resource::<Selection>()
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
             .init_resource::<crate::ui_chat::ChatLog>()
@@ -3090,7 +2673,8 @@ mod tests {
         spells.forms.insert(CAT_FORM, form(1));
         spells.forms.insert(NO_TYPE_FORM, form(-1));
         app.insert_resource(spells);
-        app.add_systems(Update, feed_units);
+        app.init_resource::<crate::net::GuidIndex>()
+            .insert_resource(crate::net::SelfGuid(Some(0x77)));
 
         let me = app
             .world_mut()
@@ -3105,19 +2689,25 @@ mod tests {
             .id();
         let mut creature = |entry: u32| {
             app.world_mut()
-                .spawn(ObjectStore(ObjectFields::from_pairs(&[(
-                    OBJECT_FIELD_ENTRY,
-                    entry,
-                )])))
+                .spawn(ObjectStore(ObjectFields::from_pairs(&[
+                    (2, 0x9),
+                    (OBJECT_FIELD_ENTRY, entry),
+                ])))
                 .id()
         };
         let wolf = creature(69);
         let druid = creature(70);
+        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        index.0.insert(0x77, me);
+        index.0.insert(WOLF, wolf);
+        index.0.insert(DRUID, druid);
+        // Read at the call, through the lent view (`0x60c1c0`).
         let creature_type = |app: &mut App, token: &str| -> Option<String> {
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .eval::<Option<String>>(&format!(r#"return UnitCreatureType("{token}")"#))
-                .unwrap()
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+                s.eval::<Option<String>>(&format!(r#"return UnitCreatureType("{token}")"#))
+                    .unwrap()
+            })
+            .expect("a VM")
         };
         let shift = |app: &mut App, unit: Entity, form: u32| {
             app.world_mut()
@@ -3185,7 +2775,6 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<crate::ui_script::LeavingWorldArmed>();
         world.init_resource::<crate::player::FollowState>();
-        world.init_resource::<UnitFeedState>();
         world
             .resource_mut::<crate::ui_script::LeavingWorldArmed>()
             .arm();

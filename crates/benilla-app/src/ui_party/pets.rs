@@ -1,169 +1,12 @@
-//! The group pets' unit tokens, `partypet1..4` and `raidpet1..40`: each member's pet as the
-//! per-token snapshot the `Unit*` getters read, and the `UNIT_PET` edge that tells a party frame
-//! its member's pet came, went or changed. [`super::feed`] drives it from the party feed's gate.
-//!
-//! A pet the object manager holds is an ordinary live unit. One it does not hold is answered from
-//! the owner's roster record, the way the reference's getters fall through: the live descriptor,
-//! then the member record, then the pet record. `UnitExists` answers 1 for it through the roster
-//! fallback, which needs no object, and `UnitLevel`, `UnitIsDead` and `UnitIsGhost` have no pet
-//! leg, so they read as they do for a unit the client knows nothing of.
+//! A group pet the object manager does not hold, answered from its owner's roster record, the way
+//! the reference's getters fall through: the live descriptor, then the member record, then the pet
+//! record. `UnitExists` answers 1 for it through the roster fallback, which needs no object, and
+//! `UnitLevel`, `UnitIsDead` and `UnitIsGhost` have no pet leg, so they read as they do for a unit
+//! the client knows nothing of.
 
-use bevy::ecs::system::SystemParam;
-use bevy::prelude::*;
-
-use benilla_ui::script::{UiScript, UnitState};
-
-use crate::creature_type::CreatureTypeSources;
-use crate::names::NameCache;
-use crate::net::{GuidIndex, NetCommands, ObjectStore};
-use crate::ui_script::gate;
+use benilla_ui::script::UnitState;
 
 use super::GroupState;
-
-/// Which roster a pet token counts its owner in: the two resolve the pet's guid apart (the party's
-/// behind the owner's online bit, the raid's with none).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Roster {
-    Party,
-    Raid,
-}
-
-/// The name cache with the handle that asks it, one field of [`super::feed::PartyUnits`]: a held
-/// pet's name is asked of the server once, as any held unit's is. It derefs to the cache.
-#[derive(SystemParam)]
-pub(super) struct Names<'w> {
-    cache: Res<'w, NameCache>,
-    commands: Res<'w, NetCommands>,
-}
-
-impl std::ops::Deref for Names<'_> {
-    type Target = NameCache;
-
-    fn deref(&self) -> &NameCache {
-        &self.cache
-    }
-}
-
-/// What the pets' snapshots read: the object manager, the name cache and the creature-type
-/// resolver's sources.
-pub(super) struct Lookup<'a, 'w, 's, 'q> {
-    index: &'a GuidIndex,
-    stores: &'a Query<'w, 's, &'q ObjectStore>,
-    names: &'a NameCache,
-    commands: &'a NetCommands,
-    types: CreatureTypeSources<'a>,
-}
-
-impl<'a, 'w, 's, 'q> Lookup<'a, 'w, 's, 'q> {
-    pub(super) fn new(
-        index: &'a GuidIndex,
-        stores: &'a Query<'w, 's, &'q ObjectStore>,
-        names: &'a Names,
-        types: CreatureTypeSources<'a>,
-    ) -> Self {
-        Self {
-            index,
-            stores,
-            names: &names.cache,
-            commands: &names.commands,
-            types,
-        }
-    }
-
-    /// The held object's descriptor.
-    pub(super) fn store(&self, guid: u64) -> Option<&ObjectStore> {
-        self.stores.get(*self.index.0.get(&guid)?).ok()
-    }
-}
-
-/// The guid `partypetN` or `raidpetN` names for `owner`, off its descriptor while held, else its
-/// record (see [`GroupState::party_pet_guid`], [`GroupState::raid_pet_guid`]).
-fn pet_guid(
-    group: &GroupState,
-    owner: u64,
-    held: Option<&ObjectStore>,
-    roster: Roster,
-) -> Option<u64> {
-    let live = held.map(|s| &s.0);
-    match roster {
-        Roster::Party => group.party_pet_guid(owner, live),
-        Roster::Raid => group.raid_pet_guid(owner, live),
-    }
-}
-
-/// Whether a held pet of any group member has moved, for the party feed's gate. Every member is
-/// asked as a raid row, whose record leg has no online test: a superset of the party slots'.
-pub(super) fn store_changed(
-    look: &Lookup<'_, '_, '_, '_>,
-    group: &GroupState,
-    own: Option<(u64, &ObjectStore)>,
-    changed: &Query<(), Changed<ObjectStore>>,
-) -> bool {
-    let moved = |owner: u64, held: Option<&ObjectStore>| {
-        pet_guid(group, owner, held, Roster::Raid)
-            .and_then(|pet| look.index.0.get(&pet))
-            .is_some_and(|&e| changed.get(e).is_ok())
-    };
-    group.members.iter().any(|m| moved(m.guid, look.store(m.guid)))
-        // Our own pet is a raid row's only, a party's slots being the others'.
-        || (group.group_type == super::GROUPTYPE_RAID
-            && own.is_some_and(|(guid, store)| moved(guid, Some(store))))
-}
-
-/// One pet token's inputs for a frame: the token's own guid and snapshot.
-#[derive(Default)]
-pub(super) struct PetNow {
-    /// The guid the token names and the snapshot the getters read, or `None` for a member with no
-    /// pet the roster or the descriptor names ([`GroupState::party_pet_guid`],
-    /// [`GroupState::raid_pet_guid`]).
-    token: Option<(u64, UnitState)>,
-}
-
-impl PetNow {
-    /// Set the token's `UnitSelectionColor` dword from its guid.
-    pub(super) fn paint(&mut self, color: &dyn Fn(u64) -> u32) {
-        if let Some((guid, state)) = &mut self.token {
-            state.selection_color = color(*guid);
-        }
-    }
-}
-
-/// One member's pet for its token; nothing for an empty slot, `owner` 0.
-pub(super) fn member_pet(
-    look: &Lookup<'_, '_, '_, '_>,
-    group: &GroupState,
-    owner: u64,
-    held: Option<&ObjectStore>,
-    roster: Roster,
-) -> PetNow {
-    if owner == 0 {
-        return PetNow::default();
-    }
-    let Some(guid) = pet_guid(group, owner, held, roster) else {
-        return PetNow { token: None };
-    };
-    let state = match look.store(guid) {
-        // A held pet is a live unit like any: every getter reads its descriptor, and
-        // `UnitIsConnected` answers 1 for any object, as `snapshot` does. No reaction: the pet
-        // frame reads none, as the `"pet"` token's.
-        Some(store) => {
-            let name = look
-                .names
-                .resolve_unit(guid, Some(store), look.commands)
-                .map(str::to_string);
-            crate::ui_unit::snapshot(store, guid, name, 0, None, look.types)
-        }
-        None => record_state(
-            group,
-            guid,
-            owner,
-            group.roster_names_pet(owner, held.is_some()),
-        ),
-    };
-    PetNow {
-        token: Some((guid, state)),
-    }
-}
 
 /// A pet with no object, off the pet record that names it; with no record, a bare snapshot that
 /// carries only the guid.
@@ -194,46 +37,17 @@ pub(super) fn record_state(group: &GroupState, guid: u64, owner: u64, exists: bo
     }
 }
 
-/// What one pet token last pushed: its snapshot.
-#[derive(Default)]
-pub(super) struct FedPet {
-    state: Option<UnitState>,
-}
-
-/// Every pet token's memo: `partypet1..4` and `raidpet1..40`.
-#[derive(Default)]
-pub(super) struct FedPets {
-    pub(super) party: [FedPet; 4],
-    pub(super) raid: Vec<FedPet>,
-}
-
-/// Push one pet token's snapshot when it moved; its events fire from the handlers: `UNIT_PET` from
-/// the owner's summon field watch (`0x614190`) or the stats dispatch (`0x6cf876`).
-pub(super) fn feed_token(
-    script: &mut UiScript,
-    gate: &gate::Gate,
-    fed: &mut FedPet,
-    token: &str,
-    now: PetNow,
-) {
-    let PetNow { token: now } = now;
-    let state = now.map(|(_, state)| state);
-    let changed = fed.state != state;
-    if changed {
-        gate.audit("feed_party_units", "a group pet-token snapshot");
-        let (unit, at) = (state.clone(), token.to_string());
-        crate::ui_script::raises::after_raises(script, move |s| s.set_unit(&at, unit));
-    }
-    *fed = FedPet { state };
-}
-
 #[cfg(test)]
 pub(in crate::ui_party) mod tests {
     use super::*;
+    use crate::names::NameCache;
     use crate::net::{FieldChanged, Guid};
+    use crate::net::{GuidIndex, NetCommands, ObjectStore};
     use benilla_protocol::messages::{
         member_status, GroupMemberEntry, ObjectFields, PartyMemberStatsInfo,
     };
+    use benilla_ui::script::UiScript;
+    use bevy::prelude::*;
 
     /// Unit descriptor field indices, build 5875: the pair a member's `SUMMON` holds, and a pet's
     /// health, maximum health and pet number.
@@ -260,8 +74,8 @@ pub(in crate::ui_party) mod tests {
         [(SUMMON, guid as u32), (SUMMON + 1, (guid >> 32) as u32)]
     }
 
-    /// The frames of a group feed running [`super::super::feed::feed_party_units`] on a VM whose
-    /// one spy frame logs the unit events pets raise, as `"EVENT:token"`.
+    /// A group's world on a VM whose one spy frame logs the unit events pets raise, as
+    /// `"EVENT:token"`.
     pub(in crate::ui_party) fn app_with(script: UiScript) -> App {
         let mut app = App::new();
         app.add_message::<FieldChanged>()
@@ -290,22 +104,7 @@ pub(in crate::ui_party) mod tests {
             )
             .unwrap();
         app.insert_non_send_resource(script);
-        app.add_systems(Update, party_units);
         app
-    }
-
-    type PartyUnitsState<'w, 's> = (
-        crate::ui_script::InTurn<'w>,
-        super::super::feed::PartyUnits<'w, 's>,
-    );
-
-    /// The group's tokens alone, as `ui_unit::feed_units` runs them.
-    fn party_units(world: &mut World, state: &mut bevy::ecs::system::SystemState<PartyUnitsState>) {
-        let (mut script, mut units) = state.get_mut(world);
-        if let Some(mut script) = script.turn() {
-            super::super::feed::feed_party_units(&mut script, &mut units);
-        }
-        state.apply(world);
     }
 
     pub(in crate::ui_party) fn app() -> App {

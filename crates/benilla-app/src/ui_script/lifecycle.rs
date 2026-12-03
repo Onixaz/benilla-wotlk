@@ -1050,7 +1050,7 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         .is_some();
     if seated {
         world.write_message(crate::net::WorldEnterCascadeMessage);
-        crate::net::hold_for_entry(world);
+        crate::ui_unit::world_entry(world);
     } else {
         // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
         world.get_resource_or_init::<ReloadEntry>().0 = false;

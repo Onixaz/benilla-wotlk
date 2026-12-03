@@ -473,12 +473,6 @@ impl super::UiScript {
         set_field!(self, account_expansion, expansion);
     }
 
-    /// Push `GetBillingTimeRested()`'s minutes, from the `SMSG_AUTH_RESPONSE` that admitted the
-    /// session; nothing else on the wire writes it.
-    pub fn set_billing_time_rested(&mut self, minutes: u32) {
-        set_field!(self, billing_time_rested, minutes);
-    }
-
     /// Enter the UI-load sound-suppression scope: a depth every name-keyed `PlaySound` reads, so
     /// scopes nest and only the outermost exit re-enables sound.
     pub fn push_sound_suppression(&self) {

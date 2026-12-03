@@ -1408,8 +1408,8 @@ fn target_unit_then_unit_name_reads_the_new_target_in_one_chunk() {
     );
 }
 
-/// A snapshot the setter's tail wrote is diffed by the feed against what the VM holds: the
-/// selection moved back by a path that is not a script's leaves no stale `"target"` behind.
+/// `"target"` is read at the call (`0x60c1c0`): the selection moved back by a path that is not a
+/// script's reads the old target, whatever the setter's tail wrote before.
 #[test]
 fn a_target_the_tail_wrote_is_replaced_when_the_selection_moves_back() {
     let mut rig = rig_or_skip!(&[Step::UnitFeed, Step::Tick]);
@@ -1417,10 +1417,10 @@ fn a_target_the_tail_wrote_is_replaced_when_the_selection_moves_back() {
     rig.lua(TICK_DO);
     rig.lua(r#"TICK_DO = function() TargetUnit("party1") end"#);
     rig.frame();
-    let health: i64 = rig
-        .vm()
-        .eval(r#"return UnitHealth("target")"#)
-        .expect("a read");
+    let health: i64 = crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval(r#"return UnitHealth("target")"#).expect("a read")
+    })
+    .expect("a VM");
     assert_eq!(health, 42, "the tail wrote the new target's snapshot");
     rig.lua("TICK_DO = nil");
     let old = rig.app.world().resource::<GuidIndex>().0[&OLD];
@@ -1430,14 +1430,11 @@ fn a_target_the_tail_wrote_is_replaced_when_the_selection_moves_back() {
         ..Default::default()
     };
     rig.frame();
-    let health: i64 = rig
-        .vm()
-        .eval(r#"return UnitHealth("target")"#)
-        .expect("a read");
-    assert_eq!(
-        health, 100,
-        "the feed pushed the old target's snapshot over the tail's"
-    );
+    let health: i64 = crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval(r#"return UnitHealth("target")"#).expect("a read")
+    })
+    .expect("a VM");
+    assert_eq!(health, 100, "the old target, read at the call");
 }
 
 /// The setter fires `PLAYER_TARGET_CHANGED` before it returns (`0x524f54`), after the usable

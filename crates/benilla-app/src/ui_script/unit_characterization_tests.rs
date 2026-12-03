@@ -1236,3 +1236,243 @@ fn an_unheld_members_stats_signal_its_token_from_the_handler() {
         ]
     );
 }
+
+/// The unit script watch exists only for a registered unit (`0x614190` from `0x720960`): the
+/// target and focus hear their health (`0x60c240`), a player only `"npc"` names hears none. The
+/// player flags type handler is no watch (`0x6e1c20` -> `0x6e107a`): it signals `"npc"` too.
+#[test]
+fn a_unit_only_npc_names_hears_no_watch_but_its_player_flags() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    rig.app
+        .world_mut()
+        .insert_resource(crate::ui_session::InteractTarget(Some(OTHER), Vec::new()));
+    let seen = rig.packets(
+        vec![
+            values(MOB, &[(FIELD_UNIT_HEALTH, 400)]),
+            values(
+                OTHER,
+                &[(FIELD_UNIT_HEALTH, 300), (FIELD_PLAYER_FLAGS, 0x2)],
+            ),
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &["UNIT_HEALTH", "PLAYER_FLAGS_CHANGED"], &[]),
+        vec![
+            "UNIT_HEALTH target",
+            "UNIT_HEALTH focus",
+            "PLAYER_FLAGS_CHANGED npc",
+        ]
+    );
+}
+
+/// Our flags field's step (`0x73c330`): the own flags arm's regen edge first (`0x73c36f` ->
+/// `0x728fc5`), then the reaction update's `UNIT_FACTION` (`0x73c4fe`), then the script watch's
+/// `UNIT_FLAGS`.
+#[test]
+fn our_flags_step_runs_the_regen_edge_then_the_reaction_then_unit_flags() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT | 0x100)])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYER_REGEN_DISABLED", "UNIT_FACTION", "UNIT_FLAGS"],
+            &[]
+        )
+        .into_iter()
+        .filter(|l| !l.starts_with("UNIT_FACTION ") || l == "UNIT_FACTION player")
+        .collect::<Vec<_>>(),
+        vec![
+            "PLAYER_REGEN_DISABLED",
+            "UNIT_FACTION player",
+            "UNIT_FLAGS player"
+        ]
+    );
+}
+
+/// Our level's type handler ahead of its script watch (`0x6d66e0`): `SPELLS_CHANGED` (`0x6d66fd`)
+/// and `PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE` (`0x6d6715`) ahead of `UNIT_LEVEL`.
+#[test]
+fn our_level_watch_runs_ahead_of_unit_level() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(vec![self_values(&[(FIELD_UNIT_LEVEL, 70)])], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "SPELLS_CHANGED",
+                "PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE",
+                "UNIT_LEVEL"
+            ],
+            &[]
+        ),
+        vec![
+            "SPELLS_CHANGED",
+            "PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE",
+            "UNIT_LEVEL player",
+        ]
+    );
+}
+
+/// The PvP byte's handler runs the reaction (`0x728d20` -> `0x724dad`) ahead of the form byte's
+/// watch (`0x6da130`), so one block moving both fires `UNIT_FACTION` before
+/// `UPDATE_SHAPESHIFT_FORM`.
+#[test]
+fn the_pvp_bytes_reaction_runs_ahead_of_the_form_watch() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[(
+            benilla_protocol::field::FIELD_UNIT_BYTES_2,
+            0x0100_0100,
+        )])],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &["UNIT_FACTION", "UPDATE_SHAPESHIFT_FORM"], &[])
+            .into_iter()
+            .filter(|l| !l.starts_with("UNIT_FACTION ") || l == "UNIT_FACTION player")
+            .collect::<Vec<_>>(),
+        vec!["UNIT_FACTION player", "UPDATE_SHAPESHIFT_FORM"]
+    );
+}
+
+/// The player block runs in field order (`0x4d5620`-`0x4d56d7`): `PLAYER_FLAGS`' signal
+/// (`0x6e107a`), `PLAYER_BYTES_2`'s rest state (`0x6da63a`), the quest log window's watch
+/// (`0x60c280`), then the chosen title's name update (`0x6cdd87`).
+#[test]
+fn our_player_block_runs_in_field_order() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[
+            (benilla_protocol::field::FIELD_PLAYER_CHOSEN_TITLE, 1),
+            (FIELD_PLAYER_FLAGS, 0x2),
+            (benilla_protocol::field::FIELD_PLAYER_BYTES_2, 0x0100_0000),
+            (benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1, 7),
+        ])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "PLAYER_FLAGS_CHANGED",
+                "UPDATE_EXHAUSTION",
+                "UNIT_QUEST_LOG_CHANGED",
+                "UNIT_NAME_UPDATE",
+            ],
+            &[]
+        )
+        .into_iter()
+        .filter(|l| l != "UNIT_NAME_UPDATE target" && l != "UNIT_NAME_UPDATE focus")
+        .collect::<Vec<_>>(),
+        vec![
+            "PLAYER_FLAGS_CHANGED player",
+            "UPDATE_EXHAUSTION",
+            "UNIT_QUEST_LOG_CHANGED player",
+            "UNIT_NAME_UPDATE player",
+        ]
+    );
+}
+
+/// `GetBillingTimeRested` reads the session's value at the call (`0x511c40`), and
+/// `IsXPUserDisabled` our object's `PLAYER_FLAGS` bit 25 (`0x614140`).
+#[test]
+fn the_billing_and_xp_flag_verbs_read_at_the_call() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let ask = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<String>("return GetBillingTimeRested() .. '/' .. tostring(IsXPUserDisabled())")
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    assert_eq!(ask(&mut rig), "0/false");
+    rig.app
+        .world_mut()
+        .insert_resource(crate::net::BillingTimeRested(90));
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0x0200_0000)])], 2);
+    assert_eq!(ask(&mut rig), "90/true");
+}
+
+/// The stats dispatch's pet model arm (`0x6cf8a8` -> `0x512b50` -> `0x618110`): unique
+/// `UNIT_PORTRAIT_UPDATE` (`0x61814e`) then `UNIT_MODEL_CHANGED` (`0x618161`) to the pet's token.
+#[test]
+fn a_members_pet_model_signals_portrait_then_model() {
+    use benilla_protocol::messages::PartyMemberStatsInfo;
+    const MATE: u64 = 0x77;
+    const MATE_PET: u64 = 0xF140_0000_0000_0099;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let list = super::characterization_tests::group_list(
+        0,
+        &[("Mate", MATE)],
+        super::characterization_tests::ME,
+        2,
+    );
+    let stats = |model: u16| SessionEvent::PartyMemberStats {
+        guid: MATE,
+        full: false,
+        info: Box::new(PartyMemberStatsInfo {
+            pet_guid: Some(MATE_PET),
+            pet_model_id: Some(model),
+            ..Default::default()
+        }),
+    };
+    rig.packets(vec![list, stats(100)], 2);
+    let seen = rig.packets(vec![stats(200)], 2);
+    assert_eq!(
+        pin(&seen, &["UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED"], &[]),
+        vec![
+            "UNIT_PORTRAIT_UPDATE partypet1",
+            "UNIT_MODEL_CHANGED partypet1",
+        ]
+    );
+}
+
+/// `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT`'s engage fires `INSTANCE_ENCOUNTER_ENGAGE_UNIT` inside its
+/// handler (`0x5eddd0` -> `0x5ed863`), ahead of a packet behind it in the same frame.
+#[test]
+fn an_encounter_engage_fires_inside_its_handler() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            SessionEvent::EncounterUnit {
+                update: benilla_protocol::messages::EncounterUnitUpdate::Engage {
+                    guid: MOB,
+                    priority: 0,
+                },
+            },
+            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["INSTANCE_ENCOUNTER_ENGAGE_UNIT", "UNIT_FLAGS"],
+            &[]
+        )
+        .into_iter()
+        .filter(|l| l == "INSTANCE_ENCOUNTER_ENGAGE_UNIT" || l == "UNIT_FLAGS player")
+        .collect::<Vec<_>>(),
+        vec!["INSTANCE_ENCOUNTER_ENGAGE_UNIT", "UNIT_FLAGS player"]
+    );
+}

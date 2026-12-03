@@ -79,11 +79,9 @@ impl PetList {
     }
 }
 
-/// The cascade's pet step (`0x5d6e60`): its ask sent here in the cascade's send order (`0x5281fe` between `0x5281db` and `0x52822b`), on the gate read inside our create when the step ran there, else while the drain waits for the entry, so no answer lands before the step's clear; the rest owed for after `PLAYER_ENTERING_WORLD`.
+/// The ask of a pet step run inside our create with no in-game UI up (`0x5d6ed6`), sent in the cascade's send order (`0x5281fe` between `0x5281db` and `0x52822b`); with the UI up the entry's step asks in its call.
 pub(crate) fn request_pet_info_on_world_enter(
     mut cascades: MessageReader<crate::net::WorldEnterCascadeMessage>,
-    hold: Option<Res<crate::net::EntryHold>>,
-    player: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
     commands: Res<crate::net::NetCommands>,
     step: Option<ResMut<possess::WorldEntryPetStep>>,
 ) {
@@ -93,27 +91,10 @@ pub(crate) fn request_pet_info_on_world_enter(
     let Some(mut step) = step else {
         return;
     };
-    let (owed, asked) = match step.at_create {
-        Some(gated) => (false, gated),
-        None => {
-            let held = hold.is_some_and(|h| h.0);
-            let gated = player
-                .iter()
-                .next()
-                .and_then(|s| s.0.unit_pet_guid())
-                .is_some();
-            (true, held && gated)
-        }
-    };
-    if asked {
+    if step.at_create.take() == Some(true) {
         debug!("ui_pet: world entry with a pet out, asking its bar");
         let _ = commands.0.send(crate::net::ClientCommand::RequestPetInfo);
     }
-    *step = possess::WorldEntryPetStep {
-        owed,
-        asked,
-        at_create: None,
-    };
 }
 
 impl PetBar {
@@ -163,10 +144,9 @@ impl Plugin for UiPetPlugin {
                         .after(crate::ui_script::UiPress)
                         .before(crate::ui_script::UiFeed)
                         .before(crate::ui_action::SlotIdentityFeed),
-                    // The entry ask: after the time, before the mail (`0x528010`), owed before PEW.
+                    // The ask of a pet step run inside our create with no in-game UI up.
                     request_pet_info_on_world_enter
-                        .after(crate::net::send_query_time)
-                        .before(crate::ui_mail::send_query_next_mail_time_on_enter)
+                        .after(crate::net::apply_net_updates)
                         .before(UnitFeed)
                         .before(crate::ui_script::UiPress),
                     // The menu verbs a queued script call held back, once the interface is up.

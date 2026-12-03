@@ -961,6 +961,8 @@ fn summoning(app: &mut bevy::prelude::App, pet: u64) {
         .world_mut()
         .spawn((
             crate::net::Guid(ME),
+            // The token resolver's player lookup reads the marker until #1654.
+            crate::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (2, 0x19),
                 (summon, pet as u32),
@@ -1031,6 +1033,8 @@ fn a_renamed_pets_name_is_asked_again() {
         .world_mut()
         .spawn((
             crate::net::Guid(ME),
+            // The token resolver's player lookup reads the marker until #1654.
+            crate::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (2, 0x19),
                 (summon, PET as u32),
@@ -1066,6 +1070,8 @@ fn a_renamed_pets_name_is_asked_again() {
     );
     crate::ui_script::live::fire_handler_events(app.world_mut());
     app.update();
+    // The next resolve, at a verb's call, asks it again, answering the unknown name meanwhile.
+    assert_eq!(name(&mut app).as_deref(), Some("Unknown Being"));
     let asked: Vec<_> = rx
         .try_iter()
         .filter(|c| {

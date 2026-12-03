@@ -18,12 +18,6 @@ const RESET_OFFER_WINDOW_SECS: u64 = 90_000;
 /// The encounter's boss slots, the fixed array `0x5ed7b0` sizes on the first engage.
 pub(crate) const BOSS_SLOTS: usize = 16;
 
-/// `bossN` for every slot, in slot order.
-pub(crate) const BOSS_TOKENS: [&str; BOSS_SLOTS] = [
-    "boss1", "boss2", "boss3", "boss4", "boss5", "boss6", "boss7", "boss8", "boss9", "boss10",
-    "boss11", "boss12", "boss13", "boss14", "boss15", "boss16",
-];
-
 /// The lockout bookkeeping (`[0xbd0884]`-`[0xbd088c]`) and the instance lock clock (`[0xbd0858]`-`[0xbd0860]`), the game UI's globals the verbs read at the call, kept across a logout as the reference's are.
 #[derive(Resource)]
 pub(crate) struct InstanceState {

@@ -919,8 +919,6 @@ pub(crate) struct Model {
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) no_play_time: bool,
 
-    /// `GetBillingTimeRested()` (`0x511c40`) in minutes from `SMSG_AUTH_RESPONSE`, unconverted.
-    pub(crate) billing_time_rested: u32,
     /// `PLAYER_FLAGS` bit 25, the server's no-XP flag, `IsXPUserDisabled()` (`0x614140`).
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) xp_user_disabled: bool,
@@ -1876,7 +1874,6 @@ impl Model {
             partial_play_time: false,
             #[cfg(any(test, feature = "fixtures"))]
             no_play_time: false,
-            billing_time_rested: 0,
             #[cfg(any(test, feature = "fixtures"))]
             xp_user_disabled: false,
             account_expansion: 0,

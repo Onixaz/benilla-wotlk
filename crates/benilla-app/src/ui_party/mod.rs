@@ -17,18 +17,19 @@ use crate::ui_script::UiFeed;
 pub(crate) mod difficulty;
 mod feed;
 pub(crate) mod live;
-pub(crate) use feed::{
-    feed_party_units, overlay_roles, run_request, unheld_group_state, unheld_pet_state, PartyUnits,
-};
+pub(crate) use feed::{overlay_roles, run_request, unheld_group_state, unheld_pet_state};
 pub(crate) mod net;
 mod pets;
 mod records;
+#[cfg(test)]
+#[cfg(test)]
+pub(crate) use feed::PARTY_PET_TOKENS;
+#[cfg(test)]
+pub(crate) use feed::RAID_ROW_BUILDS;
 pub(crate) use feed::{
     raid_row_guid, raid_row_guids, synthetic_raid, synthetic_roster, GROUPTYPE_RAID,
     GROUP_MEMBER_SUBGROUP,
 };
-#[cfg(test)]
-pub(crate) use feed::{PARTY_PET_TOKENS, RAID_ROW_BUILDS};
 
 pub(crate) struct UiPartyPlugin;
 

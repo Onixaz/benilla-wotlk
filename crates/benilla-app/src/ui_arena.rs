@@ -204,11 +204,6 @@ impl ArenaInstance<'_> {
         self.queue.as_deref().is_some_and(in_arena)
     }
 
-    /// Whether the active battlefield may have moved since this system last ran.
-    pub(crate) fn is_changed(&self) -> bool {
-        self.queue.as_ref().is_some_and(|q| q.is_changed())
-    }
-
     /// Our arena side (`0xbea54a`).
     fn arena_faction(&self) -> u8 {
         self.queue

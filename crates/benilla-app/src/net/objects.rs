@@ -1949,9 +1949,10 @@ fn unit_watch_event(e: &FieldChanged) -> Option<(u16, &'static str)> {
     Some((start + benilla_protocol::field::OBJECT_END, event))
 }
 
-/// Another player's script watches past the unit block (`0x614231`, `0x614254`): the quest log window's
-/// `UNIT_QUEST_LOG_CHANGED` (`0x60c280`), once over the window, and the player flags watcher's
-/// `PLAYER_FLAGS_CHANGED` (`0x6e0fd0` -> `0x6e107a`). Ours run in [`own_flags_watch`]'s order.
+/// Another player's watches past the unit block: the quest log window's script watch
+/// `UNIT_QUEST_LOG_CHANGED` (`0x614254` -> `0x60c280`), once over the window, and the
+/// player flags type handler's `PLAYER_FLAGS_CHANGED` (`0x6e1c20` -> `0x6e0fd0` -> `0x6e107a`),
+/// which no registration gates. Ours run in [`own_flags_watch`]'s order.
 fn player_watch_event(e: &FieldChanged) -> Option<(u16, &'static str)> {
     if e.kind != benilla_protocol::messages::ObjectType::Player {
         return None;
@@ -2058,6 +2059,13 @@ fn run_watches(
                 } else {
                     crate::ui_tooltip::object_health_watch(&mut sc.ui, guid, store);
                 }
+            }
+            // The player flags type handler (`0x6e1c20`, set for every player at `0x6e46ba`) signals
+            // with no registration test (`0x6e0fd0` -> `0x6e107a`).
+            FieldWatch::Signal(index, event)
+                if index == benilla_protocol::field::FIELD_PLAYER_FLAGS =>
+            {
+                sc.ui.unit_signal(guid, event, Vec::new());
             }
             // The unit's script watch, present only while the unit is registered (`0x614190`).
             FieldWatch::Signal(_, event) => sc.ui.watch_signal(guid, event),
@@ -2330,7 +2338,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
             sc.ui.world(crate::ui_char::update_inventory_alerts);
         }
         // Then, on the range's first moved word, the unit's inventory watch: `UNIT_INVENTORY_CHANGED`
-        // to every token naming the player (`0x4d567b` -> `0x60c260` -> `0x60bf10`).
+        // to every token naming the player (`0x4d567b` -> `0x60c260` -> `0x60bf10`), ungated until #1670.
         if merged.other_visible_moved {
             sc.ui.write(move |script| {
                 script.fire_unit_event(guid, "UNIT_INVENTORY_CHANGED", Vec::new())
@@ -2404,7 +2412,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         );
     }
     // Our level's watch, a type handler ahead of the field's script watch: the book update, no
-    // re-sort (`0x6d66fd`), the trainer's re-evaluation (`0x6d6702`), then its battleground event (`0x6d6715`).
+    // re-sort (`0x6d66fd`), the trainer's re-evaluation (`0x6d6702`), then its battleground event (`0x6d6715`); the plates' level refresh between them (`0x6d6709`) is #1671.
     if merged.level_moved {
         sc.ui.fire("SPELLS_CHANGED", Vec::new());
         sc.ui.world(crate::ui_trainer::refresh);
@@ -2505,7 +2513,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
             crate::ui_action::usable_cache::Pass::Power,
         ));
     }
-    // `PLAYER_FLAGS`, ahead of `PLAYER_FIELD_BYTES2`'s watches below in field order.
+    use benilla_protocol::field::{
+        FIELD_PLAYER_BYTES_3, FIELD_PLAYER_CHOSEN_TITLE, FIELD_PLAYER_FIELD_BYTES2,
+    };
+    // The player block, field by field (`0x4d5620`-`0x4d56d7`): `PLAYER_FLAGS` first.
     if let Some((old, new)) = merged.pvp_flags {
         // The player-flags watch's AFK mirror write (`0x6e1026`), ahead of its PvP stamp (`0x6e102c`).
         sc.ui
@@ -2514,29 +2525,31 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         // Then the watcher's unit signal, any bit (`0x6e107a` -> `0x60bf10`).
         sc.ui.unit_signal(guid, "PLAYER_FLAGS_CHANGED", Vec::new());
     }
-    // The override-spell watch's selection update after its usable update (`0x6d1c58`), then the
-    // override bar and the bonus update (`0x6d1c5d`, `0x6d1c62`).
-    if merged.override_moved {
-        crate::ui_action::signals::selection(&mut sc.ui);
-        sc.ui.world(crate::ui_action::bonus::override_changed);
-    }
-    // The aura vision watch walks every visible unit with the moved bits (`0x6da7ba`).
-    let vision = merged.aura_vision;
-    if vision != 0 {
-        sc.ui
-            .world(move |world| crate::ui_aura::aura_vision_moved(world, vision));
-    }
+    // `PLAYER_FLAGS` is the one player field among the death edges: its own arms follow its signal.
     let split = player.partition_point(|&(index, ..)| index < FIELD_PLAYER_FARSIGHT);
     let (player, past_farsight) = player.split_at(split);
-    let split = merged
-        .watched
-        .partition_point(|&(index, ..)| index < FIELD_PLAYER_FARSIGHT);
-    let (watched, watched_past_farsight) = merged.watched.split_at(split);
     own_death_fields(sc, guid, player);
-    // The player block's watches ahead of the quest log (`PLAYER_BYTES_2`'s rest state among them), in field order.
-    let split = watched.partition_point(|&(index, ..)| index < QUEST_LOG_FIELDS.start);
-    let (watched_before_log, watched) = watched.split_at(split);
-    own_player_watches(sc, guid, watched_before_log);
+    let watched_in = |range: std::ops::Range<u16>| -> Vec<(u16, u32, u32)> {
+        merged
+            .watched
+            .iter()
+            .copied()
+            .filter(|(index, ..)| range.contains(index))
+            .collect()
+    };
+    // `PLAYER_BYTES_2`'s rest state among the fields ahead of `PLAYER_BYTES_3`'s title byte.
+    own_player_watches(sc, guid, &watched_in(0..FIELD_PLAYER_BYTES_3));
+    own_field_steps(
+        sc,
+        guid,
+        &merged,
+        FIELD_PLAYER_BYTES_3..=FIELD_PLAYER_BYTES_3,
+    );
+    own_player_watches(
+        sc,
+        guid,
+        &watched_in(FIELD_PLAYER_BYTES_3..QUEST_LOG_FIELDS.start),
+    );
     // The log window's watch (`0x60c280`), then each moved slot's watch (`0x6df370`) in slot order.
     if !merged.quest_slots.is_empty() {
         sc.ui
@@ -2547,7 +2560,22 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
                 .world(move |world| crate::ui_quest_log::rows::slot_watch(world, edges));
         }
     }
-    own_player_watches(sc, guid, watched);
+    own_player_watches(
+        sc,
+        guid,
+        &watched_in(QUEST_LOG_FIELDS.start..FIELD_PLAYER_CHOSEN_TITLE),
+    );
+    own_field_steps(
+        sc,
+        guid,
+        &merged,
+        FIELD_PLAYER_CHOSEN_TITLE..=FIELD_PLAYER_CHOSEN_TITLE,
+    );
+    own_player_watches(
+        sc,
+        guid,
+        &watched_in(FIELD_PLAYER_CHOSEN_TITLE..FIELD_PLAYER_FARSIGHT),
+    );
     if merged.farsight_moved {
         farsight_possess(sc, guid);
         // The far-sight callback's temporary bar update (`0x6e504a`), then its event whatever the
@@ -2566,7 +2594,24 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         }
     }
     own_death_fields(sc, guid, past_farsight);
-    own_player_watches(sc, guid, watched_past_farsight);
+    own_player_watches(
+        sc,
+        guid,
+        &watched_in(FIELD_PLAYER_FARSIGHT..FIELD_PLAYER_FIELD_BYTES2),
+    );
+    // `PLAYER_FIELD_BYTES2`: the override-spell watch's selection update after its usable update
+    // (`0x6d1c58`), then the override bar and the bonus update (`0x6d1c5d`, `0x6d1c62`).
+    if merged.override_moved {
+        crate::ui_action::signals::selection(&mut sc.ui);
+        sc.ui.world(crate::ui_action::bonus::override_changed);
+    }
+    // The aura vision watch walks every visible unit with the moved bits (`0x6da7ba`).
+    let vision = merged.aura_vision;
+    if vision != 0 {
+        sc.ui
+            .world(move |world| crate::ui_aura::aura_vision_moved(world, vision));
+    }
+    own_player_watches(sc, guid, &watched_in(FIELD_PLAYER_FIELD_BYTES2..u16::MAX));
 }
 
 /// The dynamic flags watch's head (`0x740570`): Looting (`0x7405af`), then on the dead bit's move
