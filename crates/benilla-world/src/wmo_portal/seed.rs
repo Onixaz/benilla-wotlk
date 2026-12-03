@@ -203,8 +203,8 @@ const ZONE_RAY_LEN: f32 = 1000.0;
 /// - zone-text (`[node+0x90]` bit 0): [`EXTERIOR`] alone, so a `0x40`-only street is indoors;
 /// - unit lighting (`[node+0xc]`): `EXTERIOR | EXTERIOR_LIT`, the fork on `MOGI & 0x48`.
 ///
-/// The portal leg belongs to the camera's render seed alone: a doorway plane under the eye must
-/// not claim the interior. `None` is outdoors; [`down_ray_claim`] keeps an outdoor-class winner,
+/// The portal leg belongs to the camera's render seed and the object link ([`link_ray`]), never
+/// to a position cast: a doorway plane under the eye must not claim the interior. `None` is outdoors; [`down_ray_claim`] keeps an outdoor-class winner,
 /// which every live caller reads, so the collapse serves the audits alone.
 #[cfg(test)]
 pub(crate) fn area_down_ray(
@@ -251,7 +251,7 @@ pub(crate) fn link_down_ray(
     mid: [f32; 3],
     terrain_z: Option<f32>,
 ) -> Option<usize> {
-    let hit = link_ray(links, nav, eye, mid, false)?;
+    let hit = link_ray(links, nav, LinkPortals::NONE, eye, mid, false)?;
     // Strictly nearer terrain wins the column, as in [`ray_claim`].
     if terrain_z.is_some_and(|tz| tz <= eye[2] && eye[2] - tz < hit.depth) {
         return None;
@@ -259,11 +259,49 @@ pub(crate) fn link_down_ray(
     hit.interior.then_some(hit.group)
 }
 
+/// A placement's portal graph, for the link cast's portal leg ([`link_ray`]).
+#[derive(Clone, Copy)]
+pub(crate) struct LinkPortals<'a> {
+    pub(crate) vertices: &'a [[f32; 3]],
+    pub(crate) infos: &'a [WmoPortalInfo],
+    pub(crate) refs: &'a [WmoPortalRef],
+}
+
+impl LinkPortals<'_> {
+    /// No portals: the face legs alone.
+    #[cfg(test)]
+    pub(crate) const NONE: LinkPortals<'static> = LinkPortals {
+        vertices: &[],
+        infos: &[],
+        refs: &[],
+    };
+
+    /// The model's own portal graph.
+    pub(crate) fn of(model: &WmoModel) -> LinkPortals<'_> {
+        LinkPortals {
+            vertices: &model.portal_vertices,
+            infos: &model.portal_infos,
+            refs: &model.portal_refs,
+        }
+    }
+}
+
+/// The link cast's accept window for a portal crossing past the interior face hit: the group
+/// query's `portal_t - face_t < 0.0001` (`0x7c1dc0`), in fractions of the 1000 yd cast.
+const LINK_PORTAL_TIE: f32 = 1.0e-4 * ZONE_RAY_LEN;
+
 /// One link cast on a placement, before the terrain race: the nearest interior-class hit, else the
 /// nearest ground-only hit (`0x7c2700`), cast down, or up for the link step's retry (`0x7c28f0`).
+///
+/// The interior slot also takes portal crossings: each interior group the cast admits intersects
+/// its own portals with the segment (`0x7af520`), and a crossing no further than
+/// [`LINK_PORTAL_TIE`] past the interior face hit links the group on the cast start's side of the
+/// plane (`0x7c1dc0`). A body standing on a floor-hole portal links into the room it stands in
+/// even when the floor face under it belongs to the group below, whose box does not hold it.
 pub(crate) fn link_ray(
     links: &WmoLinkFaces,
     nav: &[WmoGroupNav],
+    portals: LinkPortals<'_>,
     eye: [f32; 3],
     mid: [f32; 3],
     up: bool,
@@ -271,17 +309,100 @@ pub(crate) fn link_ray(
     let cast = |tris: &[Vec<[[f32; 3]; 3]>], bounds: &[_], grids: &[_]| {
         ray_claim(tris, bounds, grids, nav, eye, None, EXTERIOR, up, Some(mid))
     };
-    let claim = cast(
+    let interior = cast(
         &links.interior,
         &links.interior_bounds,
         &links.interior_grids,
-    )
-    .or_else(|| cast(&links.ground, &links.ground_bounds, &links.ground_grids))?;
+    );
+    let face_depth = interior.map_or(f32::INFINITY, |c| c.depth);
+    if let Some((group, depth)) = link_portal_crossing(nav, portals, eye, mid, up)
+        .filter(|&(_, depth)| depth - face_depth < LINK_PORTAL_TIE)
+    {
+        return Some(LinkHit {
+            group,
+            depth,
+            interior: nav.get(group).is_none_or(|g| g.flags & EXTERIOR == 0),
+        });
+    }
+    let claim =
+        interior.or_else(|| cast(&links.ground, &links.ground_bounds, &links.ground_grids))?;
     Some(LinkHit {
         group: claim.group,
         depth: claim.depth,
         interior: !claim.outdoor,
     })
+}
+
+/// The link cast's portal leg (`0x7af520` per group, `0x7c1dc0`): the nearest crossing of an
+/// admitted interior group's own portals within the cast, and the group on the cast start's side of
+/// that portal, with its depth. A group takes part as in the face legs: its box spans the segment
+/// and, interior, holds `mid`. A near-parallel portal counts only within the 0.1 yd snap, as in the
+/// camera seed.
+fn link_portal_crossing(
+    nav: &[WmoGroupNav],
+    portals: LinkPortals<'_>,
+    eye: [f32; 3],
+    mid: [f32; 3],
+    up: bool,
+) -> Option<(usize, f32)> {
+    let (lo, hi) = if up {
+        (eye[2], eye[2] + ZONE_RAY_LEN)
+    } else {
+        (eye[2] - ZONE_RAY_LEN, eye[2])
+    };
+    let mut best: Option<(usize, f32)> = None;
+    for (gi, g) in nav.iter().enumerate() {
+        let spans = eye[0] >= g.bbox_min[0]
+            && eye[0] <= g.bbox_max[0]
+            && eye[1] >= g.bbox_min[1]
+            && eye[1] <= g.bbox_max[1]
+            && g.bbox_min[2] <= hi
+            && g.bbox_max[2] >= lo;
+        if g.flags & EXTERIOR != 0 || !spans || !admits_link(Some(g), mid) {
+            continue;
+        }
+        let start = g.ref_start as usize;
+        let end = (start + g.ref_count as usize).min(portals.refs.len());
+        for r in portals.refs.get(start..end).unwrap_or(&[]) {
+            let Some(info) = portals.infos.get(r.portal as usize) else {
+                continue;
+            };
+            let [nx, ny, nz, d] = info.plane;
+            let signed = nx * eye[0] + ny * eye[1] + nz * eye[2] + d;
+            let z = if nz.abs() < PORTAL_NEAR_PARALLEL {
+                if signed.abs() > PORTAL_PLANE_SNAP {
+                    continue;
+                }
+                eye[2]
+            } else {
+                -(nx * eye[0] + ny * eye[1] + d) / nz
+            };
+            let depth = if up { z - eye[2] } else { eye[2] - z };
+            // The intersect runs to the group query's initial `t` of 1.05 of the cast.
+            if !(0.0..=1.05 * ZONE_RAY_LEN).contains(&depth)
+                || best.is_some_and(|(_, b)| depth >= b)
+            {
+                continue;
+            }
+            let Some(verts) = portal_poly(portals.vertices, info) else {
+                continue;
+            };
+            if !point_in_poly_dominant(verts, info.plane, [eye[0], eye[1], z]) {
+                continue;
+            }
+            // The start's side of the plane, oriented by `side`, picks the walked group or the
+            // neighbour; a dead neighbour ref (`0xffff`) is no room.
+            let chosen = if (signed >= 0.0) == (r.side > 0) {
+                gi
+            } else {
+                r.group as usize
+            };
+            if nav.get(chosen).is_some() {
+                best = Some((chosen, depth));
+            }
+        }
+    }
+    best
 }
 
 /// A link cast's hit ([`link_ray`]): the group, its depth along the cast, and whether the group is
@@ -930,6 +1051,50 @@ mod tests {
         // On the plaza's own face the exterior group wins, box or no box.
         let street = [0.0, 10.0, 40.1];
         assert_eq!(link_down_ray(&links, &navs, street, street, None), None);
+    }
+
+    /// Gundrak's top landing: the stairwell (group 0) owns the landing face at z 10, level with the
+    /// floor-hole portal into the hall (group 1), and its box tops out 0.08 yd above it. A body on the
+    /// landing is outside the stairwell's box, and the hall has no face under it: only the portal
+    /// leg links it, into the hall on its side of the plane.
+    #[test]
+    fn a_link_cast_over_a_floor_hole_portal_links_the_room_above() {
+        let stair = nav(0, [-5.0, -5.0, 0.0], [5.0, 5.0, 10.08], 0, 1);
+        let hall = nav(0, [-20.0, -20.0, 9.99], [20.0, 20.0, 30.0], 1, 1);
+        let navs = [stair, hall];
+        let links = WmoLinkFaces::new(vec![quad(10.0, 5.0), Vec::new()], vec![Vec::new(); 2]);
+        let (pverts, pinfo) = horizontal_portal(10.0, 5.0);
+        let infos = [pinfo];
+        let refs = [
+            WmoPortalRef {
+                portal: 0,
+                group: 1,
+                side: -1,
+            },
+            WmoPortalRef {
+                portal: 0,
+                group: 0,
+                side: 1,
+            },
+        ];
+        let portals = LinkPortals {
+            vertices: &pverts,
+            infos: &infos,
+            refs: &refs,
+        };
+        let probe = [0.0, 0.0, 10.1];
+        let hit = link_ray(&links, &navs, portals, probe, probe, false).map(|h| h.group);
+        assert_eq!(hit, Some(1), "the portal leg links the hall");
+        assert_eq!(
+            link_ray(&links, &navs, LinkPortals::NONE, probe, probe, false),
+            None,
+            "without it the landing face is refused and the body reads outdoors"
+        );
+        // Down in the stairwell, under the portal plane, the cast never crosses it: its own floor.
+        let links = WmoLinkFaces::new(vec![quad(0.0, 5.0), Vec::new()], vec![Vec::new(); 2]);
+        let low = [0.0, 0.0, 5.1];
+        let hit = link_ray(&links, &navs, portals, low, low, false).map(|h| h.group);
+        assert_eq!(hit, Some(0));
     }
 
     /// The Utgarde forge fire: it sits on a render-only `DETAIL` coal face (MOPY `0x24`) with nothing
