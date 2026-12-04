@@ -93,10 +93,8 @@ impl Plugin for NoticesPlugin {
             .net_handler(K::Disconnected, on_session_end)
             .add_systems(
                 Update,
-                // A send of the world update, ahead of the UI phases that read the clock.
-                world_state_ui_timers
-                    .after(benilla_world::schedule::WorldStage::Net)
-                    .before(crate::ui_script::UiPress),
+                // Raised from the world update, after the frame's `OnUpdate` pass (`0x5488f0`).
+                world_state_ui_timers.in_set(crate::game_loop::PaintStep::WorldUpdate),
             );
     }
 }

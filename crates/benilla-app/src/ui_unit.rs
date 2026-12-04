@@ -70,6 +70,8 @@ pub(crate) fn destroy_active_player(world: &mut World) {
     if regain_regen_in_combat(world).is_none() {
         return;
     }
+    // Our destroy leaves combat mode's idle (`0x6e5142`).
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::AutoCombat);
     crate::ui_script::run_leave_world_sweep(world);
     // The unit's destructor idles an armed follow silently (`0x734c06`): no `AUTOFOLLOW_END`.
     crate::ui_follow::clear_at_destroy(world);

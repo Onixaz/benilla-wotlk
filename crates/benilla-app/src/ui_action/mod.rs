@@ -475,13 +475,12 @@ impl Plugin for UiActionPlugin {
             .add_systems(
                 Update,
                 (
-                    // The rank pass writes the store every lent view reads, so it runs ahead of
-                    // every VM holder, after the packets that dirty it. The drains follow the
-                    // input pass, in any order: a gesture fills only one of their queues.
+                    // The rank pass writes the store every lent view reads, right after the packets
+                    // that dirty it. The drains follow the input pass, in any order: a gesture
+                    // fills only one of their queues.
                     ranks::normalize_action_ranks
                         .in_set(ActionRanks)
-                        .after(benilla_world::schedule::WorldStage::Net)
-                        .before(crate::ui_script::UiPress),
+                        .after(benilla_world::schedule::WorldStage::Net),
                     feed::feed_actions.in_set(UnitFeed).in_set(SlotIdentityFeed),
                     crate::ui_script::raises::then_fire(equipment_sets::drain_equipment_sets)
                         .in_set(UiDrain),

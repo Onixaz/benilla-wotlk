@@ -68,14 +68,15 @@ impl Plugin for CharSelectPlugin {
             // Ahead of every world stage, so `WorldLive` and its falling edge are this frame's.
             .add_systems(
                 Update,
-                publish_world_live.before(benilla_world::schedule::WorldStage::Net),
+                publish_world_live
+                    .in_set(crate::game_loop::GameLoop::Net)
+                    .before(benilla_world::schedule::WorldStage::Net),
             )
             .add_systems(Update, debug_logout_smoke.after(RealmEntrySet))
             .add_systems(
                 Update,
                 session_edges()
                     .after(benilla_world::schedule::WorldStage::Net)
-                    .before(crate::ui_script::UiPress)
                     .in_set(RealmEntrySet),
             );
     }

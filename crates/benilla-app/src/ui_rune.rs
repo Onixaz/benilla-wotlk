@@ -64,13 +64,11 @@ impl Plugin for UiRunePlugin {
                 OnEnter(crate::char_select::ClientState::InWorld),
                 |mut runes: ResMut<Runes>| runes.state.initialize_game(),
             )
+            // The UI idle's power regen ticks the runes each frame (`0x52b21a` -> `0x5196f0` ->
+            // `0x728aa6`), ahead of its unique signals (`0x52b247`).
             .add_systems(
-                Update,
-                // The player's update ticks the runes each frame (`0x728aa6`), after the packets and
-                // before the UI's first VM holder, as the object update precedes the UI's in the frame.
-                tick_runes
-                    .after(benilla_world::schedule::WorldStage::Net)
-                    .before(crate::ui_script::UiPress),
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
+                tick_runes.before(crate::ui_script::live::flush_unique_signals),
             );
     }
 }

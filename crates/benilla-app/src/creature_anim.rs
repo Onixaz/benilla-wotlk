@@ -242,8 +242,13 @@ pub(crate) fn dismount_first(own: &crate::net::ObjectStore, net: &crate::net::Ne
 pub(crate) fn stop_attack_local(
     engaged: bool,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
+    ecs: &mut Commands,
     net: &crate::net::NetCommands,
 ) {
+    // The stop leaves combat mode, and auto-combat's idle with it (`0x51d0f1` -> `0x6e16e5`).
+    ecs.queue(|world: &mut World| {
+        crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::AutoCombat);
+    });
     if !engaged {
         // The reference's callers gate the stop on the swing-sent bit (`[+0xa28]`, unmodelled, #1636):
         // nothing sent, a queued strike survives.
@@ -278,6 +283,16 @@ pub(crate) fn start_attack_local(
     // Starting an attack stands you up, after the attackability check but before the range logic
     // and the already-attacking skip, so a re-issued or out-of-reach attack stands you too.
     commands.write_message(crate::player::StandStateRequest { state: 0 });
+    // The combat-mode enter registers auto-combat's idle (`0x6e4b3a`), once per mode, before the
+    // frame's idle walks the list.
+    commands.queue(|world: &mut World| {
+        if world
+            .get_resource::<crate::game_loop::IdleList>()
+            .is_some_and(|l| !l.is_registered(crate::game_loop::IdleHandler::AutoCombat))
+        {
+            crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::AutoCombat);
+        }
+    });
     if !engaged || stop_in_flight {
         let _ = net
             .0
@@ -307,7 +322,7 @@ pub(crate) fn toggle_attack_local(
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     if engaged {
-        stop_attack_local(engaged, queued_melee, net);
+        stop_attack_local(engaged, queued_melee, commands, net);
     } else {
         start_attack_local(
             entity,
@@ -424,7 +439,12 @@ impl AttackSeam<'_, '_> {
 
     /// StopAttack.
     pub(crate) fn stop(&mut self, engaged: bool) {
-        stop_attack_local(engaged, self.queued_melee.as_mut(), &self.net);
+        stop_attack_local(
+            engaged,
+            self.queued_melee.as_mut(),
+            &mut self.ecs,
+            &self.net,
+        );
     }
 
     /// StartAttack; a no-op before our own entity streams in. Its auto-repeat cancel fires into

@@ -35,29 +35,29 @@ impl Plugin for LoginPlugin {
             .add_systems(
                 Update,
                 // Every state: the reconnect resubmit fires while `InWorld`, and the
-                // authentication edge lands wherever it lands. The glue manager first, after the
-                // tick whose Lua called its verbs, so its asks reach the policy in the same frame.
+                // authentication edge lands wherever it lands. The glue manager first, in the
+                // drains after the tick whose Lua called its verbs, so its asks reach the policy in
+                // the same frame; the paint's preview and the policy follow it by their slots.
+                crate::ui_script::glue_mgr::drive_glue_mgr
+                    .in_set(crate::ui_script::UiDrain)
+                    .after(crate::realm_select::RealmSelectSet),
+            )
+            .add_systems(
+                Update,
                 (
-                    crate::ui_script::glue_mgr::drive_glue_mgr
-                        .in_set(crate::ui_script::UiDrain)
-                        .after(crate::realm_select::RealmSelectSet),
                     // Off the roster and the screen the manager and the tick just moved.
                     crate::ui_script::raises::then_fire(
                         crate::ui_script::glue_scene::feed_stock_glue_preview,
                     )
                     .in_set(crate::portrait::GluePreviewFeed)
-                    .in_set(crate::ui_script::UiPaint)
-                    .after(crate::target::TargetUpdate),
-                    crate::ui_script::server_alert::open_launched
-                        // Reads only its message, so no state orders it but the sets.
-                        .after(benilla_world::schedule::WorldStage::Stream),
+                    .in_set(crate::ui_script::UiPaint),
+                    crate::ui_script::server_alert::open_launched,
                     answer_glue,
                     drive_policy,
                     to_select_on_auth,
                     drive_quit,
                 )
-                    .chain()
-                    .after(benilla_world::schedule::WorldStage::Net),
+                    .chain(),
             );
     }
 }

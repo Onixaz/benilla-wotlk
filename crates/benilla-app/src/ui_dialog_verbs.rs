@@ -449,7 +449,6 @@ impl Plugin for UiDialogVerbsPlugin {
                 // picks, then polls. Gating is safe: the poll is level-triggered and re-derives
                 // the cache every frame.
                 poll_area_spirit_healer
-                    .after(crate::target::TargetUpdate)
                     .run_if(crate::ui_script::ingame_ui_up)
                     .in_set(crate::char_select::InWorldGated)
                     .in_set(crate::ui_script::UiPaint),

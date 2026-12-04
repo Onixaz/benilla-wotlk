@@ -394,10 +394,11 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             crate::ui_script::raises::then_fire(drain_view_requests)
-                // After the Lua tick that queues them, before the control pass seats the pose.
+                // After the Lua tick that queues them; the next movement idle's control seats the
+                // pose, as 12340's camera reads them in the world update after the layer update
+                // (`0x4fa5f0` -> `0x607b00`).
                 .in_set(crate::ui_script::UiDrain)
                 .after(crate::ui_barber::BarberDrain)
-                .before(super::control)
                 // Capture parks the camera itself; a queued view must not move it.
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
         );

@@ -380,12 +380,7 @@ impl Plugin for BarberUiPlugin {
         net::register(app);
         app.init_resource::<BarberShop>()
             .init_resource::<BarberBody>()
-            .add_systems(
-                Update,
-                close_effects
-                    .after(crate::net::apply_net_updates)
-                    .in_set(BarberDrain),
-            );
+            .add_systems(Update, close_effects.in_set(BarberDrain));
     }
 }
 

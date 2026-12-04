@@ -19,12 +19,9 @@ impl Plugin for UiSessionPlugin {
             .add_systems(
                 Update,
                 (
-                    // Ahead of the press, as the world frame's update runs before input; after our
-                    // tag, as the frame's creates resolve the active player there (`0x4038f0`).
-                    update_interact_target
-                        .after(crate::net::apply_net_updates)
-                        .after(crate::net::tag_self_player)
-                        .before(crate::ui_script::UiPress),
+                    // The world frame's layer update (`0x4fa040` -> `0x51fde0`): the next frame's
+                    // press reads what this paint set.
+                    update_interact_target.in_set(crate::game_loop::PaintStep::LayerUpdate),
                     deliver_interact_cues.before(benilla_world::schedule::WorldStage::Present),
                 ),
             );

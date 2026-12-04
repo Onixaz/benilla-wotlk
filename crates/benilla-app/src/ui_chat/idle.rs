@@ -118,10 +118,6 @@ pub(crate) fn idle_action(idle: Duration, gates: IdleGates) -> IdleAction {
     }
 }
 
-/// [`idle_handler`] and the step that fires what it raised.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct IdleStep;
-
 /// What the handler reads ahead of its legs.
 #[allow(clippy::too_many_arguments)]
 fn idle_reads(
@@ -160,8 +156,8 @@ fn idle_reads(
     (action, logout.pending())
 }
 
-/// The handler (`0x52af40`), in-world only: the reference runs it in the world frame's render, each
-/// leg's line added in its own turn.
+/// The UI idle's logout, sit and AFK legs (`0x52af40`), in-world only, each leg's line added in its
+/// own turn.
 pub(crate) fn idle_handler(world: &mut World) {
     let Ok((action, logout_pending)) = world.run_system_cached(idle_reads) else {
         return;

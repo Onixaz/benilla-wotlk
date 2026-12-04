@@ -459,16 +459,9 @@ impl Plugin for AreaPlugin {
                 Update,
                 // After the leaf authority: leaf, indoor bit and names must come from one frame, as
                 // in the client's single-pass resolve, or a stale leaf fires a spurious splash.
-                crate::ui_script::raises::then_fire(
-                    feed_zone_events
-                        // The usable update it runs reads the clicks' selection.
-                        .after(crate::target::TargetUpdate)
-                        .after(crate::char_select::RealmEntrySet)
-                        .after(crate::ui_script::UiInput)
-                        .after(benilla_world::terrain_stream::AreaAuthoritySet),
-                )
-                .in_set(crate::ui_script::UiPaint)
-                .in_set(ZoneEventsSet),
+                crate::ui_script::raises::then_fire(feed_zone_events)
+                    .in_set(crate::ui_script::UiPaint)
+                    .in_set(ZoneEventsSet),
             )
             .add_systems(
                 Update,

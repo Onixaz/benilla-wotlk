@@ -71,6 +71,7 @@ mod entities;
 mod fishing_line;
 mod footprints;
 mod fps_limit;
+mod game_loop;
 mod game_plugins;
 mod go_anim;
 mod go_difficulty;

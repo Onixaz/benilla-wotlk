@@ -1833,7 +1833,7 @@ fn attempt_tail(
             if let Ok((e, engaged)) = self_player.single() {
                 ecs.entity(e).insert(crate::creature_anim::AutoRepeatArmed);
                 auto_repeat.set(spell_id, &mut *press);
-                crate::creature_anim::stop_attack_local(engaged, queued_melee, commands);
+                crate::creature_anim::stop_attack_local(engaged, queued_melee, ecs, commands);
             }
         }
         return;

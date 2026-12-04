@@ -59,7 +59,7 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("vplates.rs", "drive_vplates", 1391),
 ];
 
-/// The raise steps: the five between the UI phases and each `then_fire` chain.
+/// The raise steps: the four after the UI phases and each `then_fire` chain.
 const RAISE_STEPS: usize = 33;
 
 /// `source` with every inline test module cut out, to its closing brace.
@@ -125,7 +125,11 @@ fn the_raise_queue_only_shrinks() {
         }
         let text = production(&std::fs::read_to_string(&file).expect("readable source"));
         if rel == "ui_script/raises.rs" {
-            steps += text.matches("fire_raises.after(").count();
+            // However rustfmt breaks the chain.
+            steps += regex::Regex::new(r"fire_raises\s*\.after\(")
+                .expect("a valid pattern")
+                .find_iter(&text)
+                .count();
             continue;
         }
         steps += text.matches("raises::then_fire(").count();

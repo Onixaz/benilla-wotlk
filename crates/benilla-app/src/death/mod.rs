@@ -1138,10 +1138,9 @@ impl Plugin for DeathPlugin {
                         .in_set(crate::ui_script::UiPress)
                         .after(crate::script_calls::apply_script_calls),
                     drive_death_look,
-                    // After the transport chain, so a corpse rides this frame's deck pose.
+                    // After the packets; a corpse rides the deck pose the last movement idle set.
                     resolve_corpse_position
                         .in_set(UiFeed)
-                        .after(crate::transport::ground_deck_riders)
                         .after(crate::net::apply_net_updates),
                     update_corpse_distance
                         .in_set(UiFeed)

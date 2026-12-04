@@ -113,40 +113,47 @@ impl Plugin for UiChatPlugin {
             )
             // The slash-command table needs the VM's globals and the emote catalog, both `Startup`.
             .add_systems(PostStartup, commands::build_slash_commands)
-            // The garble word pool, ahead of the packet drain and the calls that read it.
+            // The garble word pool, at the head of the frame: ahead of every call into Lua, whose
+            // item-text verbs read the tables at the call, and of the packets.
             .add_systems(
                 Update,
                 language::load_language_words
-                    .before(crate::net::apply_net_updates)
-                    // Ahead of every call into Lua, whose item-text verbs read the tables at the call.
+                    .in_set(crate::game_loop::GameLoop::Input)
                     .before(crate::ui_script::UiPress),
+            )
+            // The UI idle's logout, sit and AFK legs, after its unique signals (`0x52b273` after
+            // `0x52b247`), in the world only.
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
+                idle::idle_handler
+                    .after(crate::ui_script::live::flush_unique_signals)
+                    .run_if(in_state(crate::char_select::ClientState::InWorld)),
             )
             // The last-input stamp, ungated and ahead of the UI pass: the reference stamps raw
             // input before dispatch, so a key the chat box swallows still counts.
-            .add_systems(Update, idle::stamp_input.before(crate::ui_script::UiPress))
+            .add_systems(
+                Update,
+                idle::stamp_input
+                    .in_set(crate::game_loop::GameLoop::Input)
+                    .before(crate::ui_script::UiPress),
+            )
             .add_systems(
                 Update,
                 (
                     away::movement_clears_afk,
-                    // After the clears, so a press that stamps the clock and drops the flag is
-                    // settled before the idle timer reads it.
-                    idle::idle_handler.in_set(idle::IdleStep),
                     input::drain_chat_input.in_set(ChatDrain),
                 )
                     .chain()
                     .in_set(UiDrain)
-                    // Before a dead socket's clear empties the records, so a `/N` resolves against
-                    // the roster the script's `GetChannelName` read this frame.
-                    .before(channels::end_session_channels_on_disconnect)
                     .in_set(crate::char_select::InWorldGated),
             )
             // A dead socket ends the channel session; the zone update's walk runs in its callers'
             // steps (`0x520680`, `0x5093c3`, `0x51d915`, `0x729002`).
             .add_systems(
                 Update,
-                channels::end_session_channels_on_disconnect
-                    .in_set(crate::ui_script::UiPaint)
-                    .after(crate::target::TargetUpdate),
+                // In the paint, after the drains: a `/N` resolves against the roster the script's
+                // `GetChannelName` read this frame.
+                channels::end_session_channels_on_disconnect.in_set(crate::ui_script::UiPaint),
             )
             // After the UI shutdown (`0x529163`), whose leave-world raises PLAYER_LEAVING_WORLD
             // (`0x528edc`) with the channels still held; the chat shutdown follows (`0x529172`).

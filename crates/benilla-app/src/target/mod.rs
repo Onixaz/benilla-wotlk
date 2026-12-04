@@ -10,7 +10,6 @@ use crate::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_script::InspectMode;
 use benilla_assets::AssetSet;
 use benilla_world::interact::{WorldClick, WorldRightClick};
-use benilla_world::schedule::WorldStage;
 
 mod by_name;
 // `pub(crate)` for the chest live probe, which drives the mouse's own `click::resolve_go_action`.
@@ -476,8 +475,7 @@ impl Plugin for TargetPlugin {
                         .chain(),
                 )
                     .chain()
-                    .in_set(TargetUpdate)
-                    .after(WorldStage::Input),
+                    .in_set(TargetUpdate),
             )
             // The world click's select, in the press pass after the click tests settle and after
             // the frame's keys cast, and before the frame's `OnUpdate` scripts, as 12340's input

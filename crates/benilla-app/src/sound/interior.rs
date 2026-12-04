@@ -58,8 +58,7 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             resolve_interior
                 .run_if(super::world_audio_live)
-                .in_set(WorldStage::Present)
-                .after(benilla_world::wmo_portal::WmoPvsSet),
+                .in_set(WorldStage::Present),
         )
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),

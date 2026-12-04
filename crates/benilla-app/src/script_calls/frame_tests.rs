@@ -1107,11 +1107,12 @@ fn a_bag_item_use_is_sent_once_and_its_gcd_reaches_the_bar() {
 
 /// No feed publishes cooldowns: the bar, the pet bar, the spellbook, the forms, the companions
 /// and the bags read them at the call and the presses fire their signals inside the press; the
-/// runes' regen tick runs before the UI's tick as the player's update does (`0x728aa6`).
+/// runes' regen tick runs in the UI idle's power regen (`0x52b21a` -> `0x5196f0` -> `0x728aa6`),
+/// so the idle step runs it before the paint's tick.
 #[test]
 fn the_rune_regen_runs_before_the_tick() {
     let g = graph_or_skip!();
-    assert!(g.before("::tick_runes", Step::Tick.suffix()));
+    assert!(g.before("::game_loop::run_idle", Step::Tick.suffix()));
 }
 
 /// The presses outside the script calls run in the press pass before the feed and tick (`0x480410` before `0x495320`), their GCD signals at their step (`0x805d70` -> `0x805ec3`): each shows its sweep in its press's frame.

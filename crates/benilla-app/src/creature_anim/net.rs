@@ -121,10 +121,21 @@ fn on_ai_reaction(
     }
 }
 
-fn on_swing_refusal(In(ev): In<SessionEvent>, mut edges: MessageWriter<SwingRefusalEdge>) {
+fn on_swing_refusal(
+    In(ev): In<SessionEvent>,
+    mut edges: MessageWriter<SwingRefusalEdge>,
+    mut commands: Commands,
+) {
     match ev {
         SessionEvent::AttackSwingError(e) => attack_swing_error(e, &mut edges),
-        SessionEvent::CancelCombat => cancel_combat(&mut edges),
+        SessionEvent::CancelCombat => {
+            cancel_combat(&mut edges);
+            // The handler leaves combat mode, and auto-combat's idle with it (`0x6e2231` ->
+            // `0x6e16e5`).
+            commands.queue(|world: &mut World| {
+                crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::AutoCombat);
+            });
+        }
         _ => {}
     }
 }
@@ -346,6 +357,12 @@ fn attack_stop(
         return;
     };
     commands.entity(e).remove::<Engaged>();
+    // Ours leaves combat mode, and auto-combat's idle with it (`0x756a50` -> `0x6e16e5`).
+    if self_guid.0 == Some(attacker) {
+        commands.queue(|world: &mut World| {
+            crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::AutoCombat);
+        });
+    }
     // A pending swing flushes as text only, its feedback signalled here (`0x756770` -> `0x756180`);
     // death and stun arrive as this packet.
     let flushed = super::impact::flush_swing(&mut flush.pending, e);

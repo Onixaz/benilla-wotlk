@@ -526,10 +526,10 @@ impl Plugin for QuestMarkersPlugin {
         app.add_systems(
             Update,
             (
-                // Before the press and the unit feed, which read the giver it writes for
+                // In the poll, before the unit feed, which reads the giver it writes for
                 // `"questnpc"`.
                 query_statuses
-                    .before(crate::ui_script::UiPress)
+                    .in_set(crate::game_loop::GameLoop::Net)
                     .before(crate::ui_unit::UnitFeed),
                 // After the UI's calls land, as the booths: the markers draw what the tick read.
                 sync_markers

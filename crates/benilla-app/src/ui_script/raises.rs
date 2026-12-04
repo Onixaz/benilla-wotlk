@@ -142,34 +142,33 @@ pub(crate) fn waiting(queue: Option<Res<UiEvents>>) -> bool {
 
 /// The UI phases a raise step follows: an [`InTurn`] system outside them chains its own step.
 #[cfg(test)]
-pub(crate) fn phases() -> [bevy::ecs::intern::Interned<dyn bevy::ecs::schedule::SystemSet>; 5] {
-    use super::{UiDrain, UiFeed, UiPaint, UiPress, UiSignals};
+pub(crate) fn phases() -> [bevy::ecs::intern::Interned<dyn bevy::ecs::schedule::SystemSet>; 4] {
+    use super::{UiDrain, UiFeed, UiPaint, UiPress};
     [
         UiPress.intern(),
         UiFeed.intern(),
-        UiSignals.intern(),
         UiDrain.intern(),
         UiPaint.intern(),
     ]
 }
 
-/// The raise steps between the UI phases: what a phase's [`InTurn`] systems queued fires before
-/// the next phase runs. Each step reads the queue itself: one shared condition is read once a
-/// frame, at the first step, and would skip the later ones.
+/// The raise steps after the UI phases, each in its phase's slot: what a phase's [`InTurn`]
+/// systems queued fires before the slot's later systems run. Each step reads the queue itself: one
+/// shared condition is read once a frame, at the first step, and would skip the later ones.
 pub(crate) fn schedule(app: &mut App) {
-    use super::{UiDrain, UiFeed, UiInput, UiPaint, UiPress, UiSignals};
+    use super::{UiDrain, UiFeed, UiPaint, UiPress};
+    use crate::game_loop::{GameLoop, PaintStep};
     app.init_resource::<UiEvents>().add_systems(
         Update,
         (
-            fire_raises.after(UiPress).before(UiFeed),
-            fire_raises.after(UiFeed).before(UiSignals),
-            fire_raises.after(UiSignals).before(UiInput),
+            fire_raises.after(UiPress).in_set(GameLoop::Input),
+            fire_raises.after(UiFeed).in_set(GameLoop::Net),
             // Before the world update: a drain's raises reached their listeners in the drain.
             fire_raises
                 .after(UiDrain)
-                .before(UiPaint)
-                .before(benilla_world::schedule::WorldStage::Input),
-            fire_raises.after(UiPaint),
+                .before(crate::target::TargetUpdate)
+                .in_set(PaintStep::LayerUpdate),
+            fire_raises.after(UiPaint).in_set(PaintStep::Render),
         )
             .distributive_run_if(waiting),
     );
@@ -235,16 +234,14 @@ mod tests {
     /// queue was empty at the step after the press.
     #[test]
     fn a_feeds_raise_reaches_its_listener_before_the_same_frames_tick() {
-        use super::super::{UiDrain, UiFeed, UiInput, UiPaint, UiPress, UiSignals};
+        use super::super::{UiDrain, UiFeed, UiInput, UiPaint};
         #[derive(Resource, Default)]
         struct AtTick(Vec<String>);
         let mut app = App::new();
-        app.configure_sets(
-            Update,
-            (UiPress, UiFeed, UiSignals, UiInput, UiDrain, UiPaint).chain(),
-        )
-        .add_plugins(schedule)
-        .init_resource::<AtTick>();
+        app.add_plugins(crate::game_loop::GameLoopPlugin)
+            .configure_sets(Update, UiDrain.after(UiInput))
+            .add_plugins(schedule)
+            .init_resource::<AtTick>();
         vm(app.world_mut());
         app.add_systems(
             Update,

@@ -73,8 +73,8 @@ pub(crate) fn run_request(world: &mut World, request: SessionRequest) {
             info!("logout: force quit");
             world.write_message(AppExit::Success);
         }
-        // `0x52230a`: the request byte; the rebuild is `ui_script::run_pending_reload`'s, at the top
-        // of the next frame.
+        // `0x52230a`: the request byte; the rebuild is `ui_script::run_pending_reload`'s, in the UI
+        // idle (`0x52b03e`).
         SessionRequest::ReloadUi => {
             if let Some(mut reload) = world.get_resource_mut::<crate::ui_script::ReloadUiPending>()
             {

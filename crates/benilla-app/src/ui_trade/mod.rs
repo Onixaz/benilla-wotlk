@@ -585,7 +585,7 @@ impl Plugin for UiTradePlugin {
             .add_systems(
                 Update,
                 (
-                    answer_trade_request.before(crate::ui_script::UiPress),
+                    answer_trade_request.in_set(crate::game_loop::GameLoop::Net),
                     crate::ui_script::raises::then_fire(drain_trade).in_set(UiDrain),
                 ),
             );

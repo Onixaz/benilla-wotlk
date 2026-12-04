@@ -119,11 +119,10 @@ impl Plugin for UiPetPlugin {
             .add_systems(
                 Update,
                 (
-                    // The old-target clear after the press pass whose selects move the target, and before the feeds, as it writes the bar every lent view reads.
+                    // The old-target clear after the press pass whose selects move the target, in the input pass.
                     pet_stop_on_old_target_clear
-                        .after(crate::ui_script::UiPress)
-                        .before(crate::ui_script::UiFeed)
-                        .before(crate::ui_action::SlotIdentityFeed),
+                        .in_set(crate::game_loop::GameLoop::Input)
+                        .after(crate::ui_script::UiPress),
                     // The menu verbs a queued script call held back, once the interface is up.
                     crate::ui_script::raises::then_fire(
                         drain_pet_menu.run_if(crate::ui_script::ingame_ui_up),

@@ -419,8 +419,8 @@ pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
             .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld)
 }
 
-/// `PreUpdate`, after [`run_pending_reload`] so a reload never interleaves an armed entry load:
-/// run the armed entry load once the cover has presented (`0x4db864`), at once when there is no
+/// In the poll (`0x4db8f5`), ahead of the packets; a reload runs later, in the UI idle, so it never
+/// interleaves an armed entry load: run the armed entry load once the cover has presented (`0x4db864`), at once when there is no
 /// cover (a capture booting straight `InWorld`), then owe the login to the next pass. It waits for
 /// no server: the character's account-data slots load when their times arrive, after the login
 /// (`0x6b9050`). Leaving the world first drops the latch unrun, and
@@ -463,6 +463,9 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     initialize_game(world);
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
+    // The world entry registers the client idle after the UI init (`0x4055f6`, then `0x40566e`), so
+    // after a fresh login it runs ahead of the UI idle.
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Client);
     // The login on the next pass (`0x4db95a`): every packet of the session then lands in this UI.
     if let Some((guid, _)) = pick {
         world.insert_resource(LoginOwed(guid));
@@ -494,7 +497,7 @@ pub(crate) fn initialize_game(world: &mut World) {
     }
 }
 
-/// `PreUpdate`, ahead of the entry load: send the login the last frame's load owes
+/// In the poll, ahead of the entry load: send the login the last frame's load owes
 /// (`0x4db909`-`0x4db95a`), still in the world it was loaded for; leaving the world drops it.
 pub(crate) fn send_owed_login(world: &mut World) {
     let Some(LoginOwed(guid)) = world.remove_resource::<LoginOwed>() else {
@@ -685,6 +688,8 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     script.clear_instruction_budget();
     world.insert_non_send_resource(script);
     world.insert_resource(AddOnIdentity(identity));
+    // The FrameXML init registers the UI idle (`0x52ae4f`), in front of every 0.0 handler.
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Ui);
     // Arm the world latch, as the UI init's call into the world-enter cascade does, only with an
     // active player (`0x52ae7b`-`0x52ae84`): a reload creates no entity to re-arm it, so without
     // this a second `/reload` would not fire `PLAYER_LEAVING_WORLD`. A fresh login has no player
@@ -887,6 +892,8 @@ pub(crate) enum ShutdownRoot {
 
 /// The game's destroy ahead of the UI shutdown (`0x406510`), every object still held: the rolls dropped silently (`0x4065eb` -> `0x6fafb0`), the targeting stop (`0x4065fc`), then the object manager's teardown destroying our player (`0x406601` -> `0x6e5090`); the bridge's purge follows it.
 pub(crate) fn destroy_game_head(world: &mut World) {
+    // The client idle leaves the list first (`0x40652f`).
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Client);
     crate::ui_loot_roll::shutdown(world);
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_unit::destroy_active_player(world);
@@ -944,6 +951,8 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
             shutdown_ui_state(script, identity.as_ref());
         });
     }
+    // The UI shutdown unregisters the UI idle (`0x529112`).
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Ui);
     // After the shutdown events (a `PLAYER_LOGOUT` handler may `SetCVar`, which in the reference
     // lands in an engine-side store that survives) and before the VM is replaced.
     crate::cvars::fold_dying_vm_cvars(world);
@@ -977,8 +986,8 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
 }
 
 /// A `ReloadUI()` waiting to run: set when [`crate::ui_logout`] drains
-/// [`benilla_ui::script::SessionRequest::ReloadUi`], run by [`run_pending_reload`] in the next
-/// frame's `PreUpdate`. A flag, as in the reference, so the VM that asked is never mid-call when
+/// [`benilla_ui::script::SessionRequest::ReloadUi`], run by [`run_pending_reload`] in the next UI
+/// idle (`0x52b03e`). A flag, as in the reference, so the VM that asked is never mid-call when
 /// destroyed.
 #[derive(Resource, Default)]
 pub(crate) struct ReloadUiPending(pub(crate) bool);

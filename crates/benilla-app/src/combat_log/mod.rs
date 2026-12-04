@@ -44,7 +44,6 @@ impl Plugin for CombatLogPlugin {
             .add_systems(
                 Update,
                 log_missile_misses
-                    .after(crate::entities::EntityVisualsSet)
                     .after(crate::area::ZoneEventsSet)
                     .after(crate::ui_dialog_verbs::poll_area_spirit_healer)
                     .before(crate::vplates::VPlateSet)

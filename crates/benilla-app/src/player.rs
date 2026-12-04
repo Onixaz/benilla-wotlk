@@ -363,7 +363,6 @@ impl Plugin for PlayerPlugin {
             Update,
             camera::send_world_right_press
                 .in_set(WorldStage::Input)
-                .after(camera::latch_world_mouse)
                 .before(control)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
                 .in_set(crate::char_select::InWorldGated),

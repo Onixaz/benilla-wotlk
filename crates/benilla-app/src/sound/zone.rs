@@ -1120,7 +1120,6 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             crate::ui_script::raises::then_fire(lua_music)
                 .before(server_sounds)
-                .after(crate::ui_script::UiInput)
                 // After the dev mute chord, so the gain feed hears it the same frame.
                 .after(super::toggle_mute)
                 .in_set(WorldStage::Present)
