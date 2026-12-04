@@ -103,21 +103,19 @@ pub(crate) fn leave_mode(
     });
 }
 
+/// Our player as the steps read it: entity, place, fields, `Engaged`, the swing-sent target.
+type Us = (
+    Entity,
+    &'static Transform,
+    &'static ObjectStore,
+    Has<Engaged>,
+    Has<AttackSent>,
+);
+
 /// What the enter and the handler read of us and the unit they act on, at the step.
 #[derive(SystemParam)]
 struct Sight<'w, 's> {
-    me: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static Transform,
-            &'static ObjectStore,
-            Has<Engaged>,
-            Has<AttackSent>,
-        ),
-        With<SelfPlayer>,
-    >,
+    me: Query<'w, 's, Us, With<SelfPlayer>>,
     units: Query<'w, 's, (&'static Transform, &'static ObjectStore)>,
     index: Option<Res<'w, crate::net::GuidIndex>>,
     selection: Option<Res<'w, crate::target::Selection>>,
@@ -407,12 +405,12 @@ pub(crate) fn idle(world: &mut World) {
     let Some(look) = look_now(world, None) else {
         return;
     };
-    // `autoRangedCombat` off or no auto-ranged spell: the spell's clear alone (`0x6e2c38`-`0x6e2c4e`).
+    // The CVar off or no auto-ranged spell: the spell's clear alone (`0x6e2c38`-`0x6e2c4e`).
     let Some(spell) = look.modal else {
         step(world, set_ranged, None);
         return;
     };
-    // In melee reach: the melee enter unless attacking, and the ranged bit off (`0x6e2c61`-`0x6e2c91`).
+    // In melee reach: the melee enter unless attacking, the ranged bit off (`0x6e2c61`-`0x6e2c91`).
     if look.in_reach {
         // The melee enter's own gates (`0x6e2633`-`0x6e26c2`): not attacking, its refusal tears
         // nothing down.
@@ -443,7 +441,7 @@ pub(crate) fn idle(world: &mut World) {
     }
     let (min, max) = look.range;
     // Inside the min range while attacking, the swing goes on (`0x6e2d38`-`0x6e2d4f`).
-    if !(min * min < look.d2) && look.attacking {
+    if (min * min).partial_cmp(&look.d2) != Some(std::cmp::Ordering::Less) && look.attacking {
         return;
     }
     if look.attacking {

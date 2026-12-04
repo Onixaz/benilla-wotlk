@@ -121,21 +121,12 @@ fn on_ai_reaction(
     }
 }
 
-fn on_swing_refusal(
-    In(ev): In<SessionEvent>,
-    mut edges: MessageWriter<SwingRefusalEdge>,
-    mut commands: Commands,
-) {
+/// The swing errors and `SMSG_CANCEL_COMBAT` as edges; the seam's teardown (`0x6e2231` ->
+/// `0x6e1660`) consumes the cancel in the same poll.
+fn on_swing_refusal(In(ev): In<SessionEvent>, mut edges: MessageWriter<SwingRefusalEdge>) {
     match ev {
         SessionEvent::AttackSwingError(e) => attack_swing_error(e, &mut edges),
-        SessionEvent::CancelCombat => {
-            cancel_combat(&mut edges);
-            // The handler leaves combat mode, and auto-combat's idle with it (`0x6e2231` ->
-            // `0x6e16e5`).
-            commands.queue(|world: &mut World| {
-                crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::AutoCombat);
-            });
-        }
+        SessionEvent::CancelCombat => cancel_combat(&mut edges),
         _ => {}
     }
 }
