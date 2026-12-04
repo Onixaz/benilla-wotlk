@@ -15,7 +15,9 @@ use crate::test_support::{rel_path, rust_files, src_dir};
 /// its batches (#1368, step 4): targeting and input (2), sound, camera, video and CVars (3), PvP
 /// (4), pets, companions, equipment sets and auras (5), quests (6), trade, guild bank, sockets,
 /// summons and death (7), chat, glue, cinematics and model files (8); `apply_queued`, the calls
-/// made where no `World` was lent, goes with the teardown, once every Lua entry lends it.
+/// made where no `World` was lent, goes with the teardown, once every Lua entry lends it, and
+/// with it every `ScriptCall` variant, the sends that wait there among them: `ChatSend`,
+/// `AddonSend`, `Send`, `Merchant`, `Mail`, `Auction` and `ActionWord`.
 const REQUESTS: &[(&str, &str, &str, u32)] = &[
     (
         "apply_queued",
