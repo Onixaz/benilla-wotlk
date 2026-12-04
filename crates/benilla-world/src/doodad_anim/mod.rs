@@ -487,6 +487,12 @@ fn advance_fade(
     }
 }
 
+#[derive(Default)]
+struct DoodadGateCache {
+    last_planes: Option<[bevy::math::Vec4; 6]>,
+    frustum_out: bevy::ecs::entity::EntityHashSet,
+}
+
 /// The draw gate: stop a doodad's animation while it is not drawn, and on resume seek the player
 /// to the arm's shared-clock phase. Runs before [`AnimationSystems`], so the seek lands the same
 /// frame.
@@ -523,6 +529,7 @@ fn gate_doodad_anim(
     mut twin_parts: lazy::TwinParts,
     mut commands: Commands,
     mut logged: Local<bool>,
+    mut gate_cache: Local<DoodadGateCache>,
 ) {
     // One log line per session, the first frame any host exists.
     if !*logged && !hosts.is_empty() {
@@ -531,6 +538,12 @@ fn gate_doodad_anim(
     }
     let now = time.elapsed_secs();
     let world_cam = cam.single().ok();
+    let planes = world_cam.map(|(_, f, _)| std::array::from_fn(|i| f.half_spaces[i].normal_d()));
+    let cam_same = planes.is_some() && gate_cache.last_planes == planes;
+    if !cam_same {
+        gate_cache.last_planes = planes;
+        gate_cache.frustum_out.clear();
+    }
     let (farclip, exterior_gate, camera_instance) =
         scene.scene(world_cam.map(|(tf, _, proj)| (tf, proj)));
     let in_frustum = |frustum: &bevy::camera::primitives::Frustum,
@@ -544,6 +557,14 @@ fn gate_doodad_anim(
         )
     };
     for (entity, mut host, lazy, pose, has_rig, player, drive, parked, mover) in &mut hosts {
+        if cam_same
+            && mover.is_none()
+            && !host.active
+            && parked
+            && gate_cache.frustum_out.contains(&entity)
+        {
+            continue;
+        }
         // A prop on a mover tests the sphere where its host is now, not the host-relative one.
         let live = mover.map(|m| m.sphere(&worlds.get(entity).copied().unwrap_or_default()));
         let fade = live.as_ref().unwrap_or(&host.fade);
@@ -551,11 +572,16 @@ fn gate_doodad_anim(
             // Meshless: the reference ticks any model in the draw set, and a 0-batch model is
             // admitted on its fade sphere like its emitters, through the same `in_draw_set`.
             world_cam.is_some_and(|(cam_tf, frustum, _)| {
+                let in_f = in_frustum(frustum, fade);
+                if !in_f && mover.is_none() {
+                    gate_cache.frustum_out.insert(entity);
+                    return false;
+                }
                 fade.in_draw_set(
                     cam_tf.translation(),
                     Vec3::from(cam_tf.forward()),
                     farclip,
-                    in_frustum(frustum, fade),
+                    in_f,
                     fade.exterior_admitted(&exterior_gate, camera_instance),
                     scene.room_admits(fade),
                 )
@@ -563,11 +589,14 @@ fn gate_doodad_anim(
         } else {
             // Meshed: check the 6-plane frustum first (pure math on the fade sphere) so out-of-view
             // doodads skip per-mesh ECS `Visibility` lookups.
-            world_cam.is_none_or(|(_, frustum, _)| in_frustum(frustum, fade))
-                && host
-                    .meshes
-                    .iter()
-                    .any(|&e| vis.get(e).is_ok_and(|v| *v != Visibility::Hidden))
+            let in_f = world_cam.is_none_or(|(_, frustum, _)| in_frustum(frustum, fade));
+            if !in_f && mover.is_none() {
+                gate_cache.frustum_out.insert(entity);
+            }
+            in_f && host
+                .meshes
+                .iter()
+                .any(|&e| vis.get(e).is_ok_and(|v| *v != Visibility::Hidden))
         };
         // The lazy-rig promote, retried every frame the host stays drawn so a full table is only
         // a delay. It needs a second drawn frame (`host.active`): on its first, a spawned part's

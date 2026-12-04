@@ -755,6 +755,89 @@ fn the_repick_re_hovers_without_a_mouse_move() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
+/// Under a still cursor (`0x4945fb`–`0x494619` -> `0x494663`), `mouse_move` at the saved position
+/// walks nothing and leaves `visual_epoch` unchanged.
+#[test]
+fn still_cursor_takes_no_walk_and_leaves_epoch_quiet() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        entered = 0
+        local b = CreateFrame("Button", "StillBtn")
+        b:SetPoint("BOTTOMLEFT", 100, 100); b:SetWidth(100); b:SetHeight(100); b:EnableMouse(true)
+        b:SetScript("OnEnter", function() entered = entered + 1 end)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let id = s.mouse_move(150.0, 150.0);
+    assert!(id.is_some());
+    assert_eq!(s.eval::<i64>("return entered").unwrap(), 1);
+    let epoch_before = s.visual_epoch();
+    assert_eq!(s.mouse_move(150.0, 150.0), id);
+    assert_eq!(
+        s.visual_epoch(),
+        epoch_before,
+        "still cursor must not bump visual_epoch"
+    );
+    // Moving within the same frame without changing hover also keeps visual_epoch quiet.
+    assert_eq!(s.mouse_move(160.0, 160.0), id);
+    assert_eq!(
+        s.visual_epoch(),
+        epoch_before,
+        "hover-preserving move must not bump visual_epoch"
+    );
+    assert_eq!(s.eval::<i64>("return entered").unwrap(), 1);
+}
+
+/// While a frame moves (`0x494633` -> `0x49465e` -> `0x494663`), `mouse_move` advances the move
+/// and runs no hover hit test (`OnEnter`/`OnLeave` stay silent).
+#[test]
+fn moving_frame_runs_no_hover_walk() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        log = {}
+        local mover = CreateFrame("Frame", "Mover")
+        mover:SetPoint("BOTTOMLEFT", 50, 50); mover:SetWidth(80); mover:SetHeight(80)
+        mover:SetMovable(true); mover:EnableMouse(true)
+        mover:SetScript("OnLeave", function() table.insert(log, "leave:mover") end)
+        local target = CreateFrame("Button", "Target")
+        target:SetPoint("BOTTOMLEFT", 300, 300); target:SetWidth(100); target:SetHeight(100)
+        target:EnableMouse(true)
+        target:SetScript("OnEnter", function() table.insert(log, "enter:target") end)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    s.mouse_move(80.0, 80.0);
+    s.run("Mover:StartMoving()").unwrap();
+    s.mouse_move(350.0, 350.0);
+    assert_eq!(
+        s.eval::<String>("return table.concat(log, ',')").unwrap(),
+        "",
+        "no OnLeave/OnEnter while a frame is moving"
+    );
+}
+
+/// `request_hover_repick` (`0x512dd8`) arms the tick's repick walk at the saved position without
+/// bumping `visual_epoch` on its own.
+#[test]
+fn request_hover_repick_arms_tick_walk_quietly() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.resolve();
+    s.mouse_move(150.0, 150.0);
+    let epoch = s.visual_epoch();
+    s.request_hover_repick();
+    assert_eq!(s.visual_epoch(), epoch);
+    assert!(s.model_ref().hover_repick);
+    s.tick(0.016);
+    assert!(!s.model_ref().hover_repick);
+}
+
 // ── The mouse-up dispatch ──
 
 /// Two side-by-side frames, each recording every `OnMouseDown`/`OnMouseUp` it gets.

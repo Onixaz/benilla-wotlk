@@ -29,6 +29,17 @@ releases it past the cap. `wgpu-core` destroys a staging buffer only once the GP
 (its pending-writes temp resources are triaged on the submission's completion), so the next write
 may fill it.
 
+## Patch 2 — `src/metal/command.rs`
+
+`set_bind_group` and `set_vertex_buffer` previously marked `changes_sizes_buffer = true` and
+called `make_sizes_buffer_update` + `set_vertex_bytes`/`set_fragment_bytes` unconditionally on
+every bind, even when `storage_buffer_length_map` or `vertex_buffer_size_map` already held the
+same size for that slot (`set_render_pipeline` already flushes the sizes buffer on pipeline
+switches). Checking whether the inserted size actually changed elides redundant Obj-C
+`set_vertex_bytes`/`set_fragment_bytes` calls on direct draws. `storage_buffer_length_map` is keyed by `(group, binding)` for both stages, so a
+`VERTEX_FRAGMENT` storage buffer is inserted by the vertex loop first and the fragment loop would
+see no change; the fragment flush therefore also runs whenever the vertex loop changed a size.
+
 ## Warning fix — `build.rs`
 
 `main` allows `semicolon_in_expressions_from_non_local_macros`, which the `cfg_aliases!` expansion

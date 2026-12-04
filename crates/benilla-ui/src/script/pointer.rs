@@ -356,41 +356,91 @@ impl UiScript {
         self.mouse_walk(x, y, false)
     }
 
+    /// Arm the layer update's repick walk at the saved pointer position (`0x512dd8`, `0x80d8e5`),
+    /// without bumping the visual epoch unless the repick itself changes hover state.
+    pub fn request_hover_repick(&mut self) {
+        if self.model_ref().hover_repick {
+            return;
+        }
+        let quiet = self.visual_epoch();
+        self.model_mut().hover_repick = true;
+        self.restore_epoch(quiet);
+    }
+
     /// [`Self::mouse_move`], or with `repick` the layer update's walk at the saved event
-    /// (`0x4953f8`). The Minimaps' track updates run only on a cursor that moved or on the repick
-    /// (`0x4945f9`-`0x494619`), and not while a frame moves or sizes (`0x494633` -> `0x49465e`).
+    /// (`0x4953f8`). Returns at once on an unmoved cursor (`0x4945fb`–`0x494619` -> `0x494663`),
+    /// and while a frame moves or sizes only advances it with no hit test (`0x494633` ->
+    /// `0x49465e` -> `0x494663`).
     pub(crate) fn mouse_walk(&mut self, x: f32, y: f32, repick: bool) -> Option<u32> {
-        let track = {
+        let (still, moving_or_sizing, current_hover) = {
             let model = self.model_ref();
-            (repick || model.cursor_pos != (x, y))
-                && model.moving.is_none()
-                && model.sizing.is_none()
+            let current = model.mouseover.and_then(|h| {
+                model
+                    .arena
+                    .frame(h)
+                    .is_some()
+                    .then(|| model.frame_to_id.get(&h).copied())
+                    .flatten()
+            });
+            (
+                model.cursor_walked && model.cursor_pos == (x, y) && model.color_drag.is_none(),
+                model.moving.is_some() || model.sizing.is_some(),
+                current,
+            )
         };
+        if !repick && still {
+            return current_hover;
+        }
+        if moving_or_sizing {
+            let mut model = self.model_mut();
+            model.cursor_pos = (x, y);
+            model.cursor_walked = true;
+            super::object::advance_move(&mut model, (x, y));
+            super::object::advance_size(&mut model, (x, y));
+            return current_hover;
+        }
         // A drag-active EditBox extends its selection on every move.
         editbox::drag_update(&self.lua, x, y);
         let new_id = self.hit_test(x, y);
+        let quiet = self.visual_epoch();
         #[allow(clippy::type_complexity)]
-        let (leave_id, drag_start, enter_id, slider_change, color_change, minimap_exit): (
+        let (
+            leave_id,
+            drag_start,
+            enter_id,
+            slider_change,
+            color_change,
+            minimap_exit,
+            hover_changed,
+        ): (
             Option<u32>,
             Option<(u32, String)>,
             Option<u32>,
             Option<(u32, f32)>,
             Option<(u32, f64, f64, f64)>,
             Option<FrameHandle>,
+            bool,
         ) = {
             let mut model = self.model_mut();
             model.cursor_pos = (x, y);
+            model.cursor_walked = true;
             // Drags advance on every move, before the hover test: a drag within one frame crosses
             // no hover boundary.
             let slider_change = super::slider::drag_move(&mut model, x, y);
             // The colour picker fires on every move, not only on a change: it has no change gate.
             let color_change = super::colorselect::drag_move(&mut model, x, y);
-            super::object::advance_move(&mut model, (x, y));
-            super::object::advance_size(&mut model, (x, y));
             let drag_start = cursor::maybe_start_drag(&mut model, (x, y));
             let new_handle = new_id.and_then(|id| model.id_to_frame.get(&id).copied());
             if new_handle == model.mouseover {
-                (None, drag_start, None, slider_change, color_change, None)
+                (
+                    None,
+                    drag_start,
+                    None,
+                    slider_change,
+                    color_change,
+                    None,
+                    false,
+                )
             } else {
                 let old_id = model.mouseover.and_then(|h| {
                     model
@@ -434,9 +484,17 @@ impl UiScript {
                     slider_change,
                     color_change,
                     minimap_exit,
+                    true,
                 )
             }
         };
+        if !hover_changed
+            && slider_change.is_none()
+            && color_change.is_none()
+            && drag_start.is_none()
+        {
+            self.restore_epoch(quiet);
+        }
         // A thumb drag fires `OnValueChanged`, outside the borrow.
         if let Some((id, value)) = slider_change {
             if let Err(e) = event::fire_widget_handler(
@@ -466,9 +524,7 @@ impl UiScript {
             }
         }
         // The walk's track updates, ahead of the old focus's exit (`0x4946d5` before `0x494704`).
-        if track {
-            self.minimap_track();
-        }
+        self.minimap_track();
         // The Minimap's exit hides the tooltip before its base exit runs `OnLeave` (`0x57d59b`).
         if let Some(tip) = minimap_exit {
             super::tooltip::hide_tooltip(&self.lua, tip);

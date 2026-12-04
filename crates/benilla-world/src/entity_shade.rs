@@ -279,6 +279,7 @@ pub(crate) fn update_ground_shade(
     mut root_shade: Local<bevy::ecs::entity::EntityHashMap<(u8, bool)>>,
     // The card pass's up-walk: a card can follow a deep joint, which is not a shade root.
     child_of: Query<&ChildOf>,
+    mut woke_buf: Local<bevy::ecs::entity::EntityHashSet>,
     dirty_roots: Res<ShadeDirtyRoots>,
     shadow_quality: Option<Res<crate::ext_shadow::ExtShadowQuality>>,
     mut self_log: Local<f32>,
@@ -418,11 +419,12 @@ pub(crate) fn update_ground_shade(
     }
     // The cards: the reference shades every batch of an object through one node, so a card takes
     // the nearest shaded root above its owner (on a mounted unit, the mount's).
-    let woke: bevy::ecs::entity::EntityHashSet = unparked_cards.read().collect();
+    woke_buf.clear();
+    woke_buf.extend(unparked_cards.read());
     for (entity, card, mut tag, lit, own_probe, own_def) in &mut cards {
         // With no root byte moved, only a card re-placed, re-tagged or unparked since can be off
         // its byte.
-        if !bytes_moved && !card.is_changed() && !tag.is_changed() && !woke.contains(&entity) {
+        if !bytes_moved && !card.is_changed() && !tag.is_changed() && !woke_buf.contains(&entity) {
             continue;
         }
         // As in the walk: walking up, a prop's card would reach a host that does not light it.

@@ -555,6 +555,20 @@ pub(crate) fn tick_script(
     }
 }
 
+/// Whether the paint reaches the UI's layer this frame. 12340's loading screen goes up opaque
+/// (`0x40a990` clears its see-through bit) on a layer above the UI's before the in-game UI loads,
+/// and turns see-through only inside our create (`0x6e81c9` -> `0x407ea0`); until then the paint
+/// gives the hidden UI layer no update (`0x4a88b7`), so no `OnUpdate` runs between the UI load and
+/// `PLAYER_LOGIN`, nor while a worldport waits for our create again.
+pub(crate) fn ui_layer_painted(world: &mut World) -> bool {
+    !crate::ui_script::ingame_ui_up_in(world)
+        || world
+            .query_filtered::<(), With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .next()
+            .is_some()
+}
+
 /// [`tick_script`]'s body with the `World` lent to every call into Lua it makes.
 fn tick_lent(
     world: &mut World,
@@ -563,6 +577,7 @@ fn tick_lent(
     locals: &mut TickLocals,
     (w, h, dpi, delta, anchor, cost_wanted, ui_scale): TickRead,
 ) -> Option<(super::UiPassState, f64)> {
+    let painted = ui_layer_painted(world);
     crate::ui_script::safe_world::lend(world, |script| {
         // The client's root is 768 units tall at every aspect (`f(screenH) = 768`, the caret's
         // `H_px/192`). The VM lives in it: quads scale ×s out, and the mouse and the measures ÷s in.
@@ -616,7 +631,7 @@ fn tick_lent(
             }
             // The VM's clock anchored at `Time<Real>`'s last update, whose deltas it accumulates;
             // every `Instant` to `GetTime` conversion goes through this pair, never `Instant::now()`.
-            script.tick_anchored(delta, anchor);
+            script.tick_layer(delta, anchor, painted);
         }
         let ui_now = script.now();
         let us_tick = lap();
@@ -2817,6 +2832,33 @@ mod extract_gate_tests {
                 .spliced,
             0,
             "a moved raster environment forbids splicing"
+        );
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+    use crate::char_select::ClientState;
+
+    /// The glue and a world with our create paint the UI; the in-game UI before our create, behind
+    /// the opaque loading screen, does not.
+    #[test]
+    fn the_ui_layer_is_hidden_from_the_ui_load_until_our_create() {
+        let mut world = World::new();
+        world.insert_resource(State::new(ClientState::CharSelect));
+        assert!(ui_layer_painted(&mut world), "the glue paints");
+        world.insert_resource(State::new(ClientState::InWorld));
+        assert!(
+            !ui_layer_painted(&mut world),
+            "behind the cover, before our create"
+        );
+        let me = world.spawn(crate::net::SelfPlayer).id();
+        assert!(ui_layer_painted(&mut world), "our create");
+        world.entity_mut(me).despawn();
+        assert!(
+            !ui_layer_painted(&mut world),
+            "a worldport waiting for our create again"
         );
     }
 }

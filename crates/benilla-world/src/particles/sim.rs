@@ -110,31 +110,10 @@ fn integrate_particle(p: &mut Particle, env: &StepEnv) -> bool {
     true
 }
 
-/// Minimum live particles in one emitter before its walk integration fans out across the compute
-/// pool in [`WALK_SPLIT_CHUNK`]-particle slices.
-const WALK_SPLIT_MIN: usize = 256;
-const WALK_SPLIT_CHUNK: usize = 128;
-
-/// Integrate every particle in `particles` and drop dead ones; large pools split across the
-/// compute pool so one giant emitter does not stall the walk on a single thread.
+/// Integrate every particle in `particles` and drop dead ones inline (`simulate_particles` already
+/// fans emitters out across `ComputeTaskPool`, so a nested `pool.scope` only adds mutex/park
+/// overhead).
 fn integrate_pool(particles: &mut Vec<Particle>, env: &StepEnv) {
-    if particles.len() >= WALK_SPLIT_MIN {
-        if let Some(pool) = bevy::tasks::ComputeTaskPool::try_get() {
-            pool.scope(|scope| {
-                for chunk in particles.chunks_mut(WALK_SPLIT_CHUNK) {
-                    scope.spawn(async move {
-                        for p in chunk {
-                            if !integrate_particle(p, env) {
-                                p.age = f32::INFINITY;
-                            }
-                        }
-                    });
-                }
-            });
-            particles.retain(|p| p.age.is_finite());
-            return;
-        }
-    }
     particles.retain_mut(|p| integrate_particle(p, env));
 }
 
@@ -545,6 +524,10 @@ pub(super) fn simulate_particles(
     let cam_fwd = Vec3::from(cam_tf.forward());
     // Built once per walk, the same values the model visibility gate uses.
     let (farclip, exterior_gate, camera_instance) = gates.scene(Some((cam_tf, projection)));
+    let cam_key = (cam_pos, cam_rot, farclip.to_bits(), camera_instance);
+    let static_gate_still = matches!(exterior_gate, crate::exterior_cull::ExteriorGate::Open)
+        && scratch.last_cam == Some(cam_key);
+    scratch.last_cam = Some(cam_key);
     let eye_submerged = interleave.eye_submerged();
     let water_dirty = interleave.surfaces_changed();
     let dump_frame = dumps.depth_frame(time.elapsed_secs());
@@ -555,10 +538,9 @@ pub(super) fn simulate_particles(
     // collected per thread and applied after, the pools in entity order so the stream is stable.
     let scratch = &mut *scratch;
     let dumps_cell = std::sync::Mutex::new(&mut dumps);
-    // Fine-grained batches balance active emitters of varying sizes against culled/dormant ones.
     emitters
         .par_iter_mut()
-        .batching_strategy(bevy::ecs::batching::BatchingStrategy::fixed(8))
+        .batching_strategy(bevy::ecs::batching::BatchingStrategy::fixed(64))
         .for_each(
             |(
                 entity,
@@ -570,6 +552,17 @@ pub(super) fn simulate_particles(
                 light_override,
                 lit_by,
             )| {
+                // Static, already-gated world emitters outdoors cannot un-gate while the camera
+                // and farclip are unchanged.
+                if static_gate_still
+                    && emitter.gated
+                    && emitter.owner.is_none()
+                    && fade.is_some()
+                    && layers.is_none()
+                    && !emitter.draining
+                {
+                    return;
+                }
                 // The camera the quads face, the LOD measures from and the draw targets: a booth-layered
                 // emitter's booth camera, else the world camera.
                 let booth = layers
@@ -1564,6 +1557,8 @@ pub(super) struct WalkScratch {
     walked: bevy::utils::Parallel<Vec<(ExpandJob, CommitJob)>>,
     /// Reusable entity-sorted `(entity, thread_idx, item_idx)` keys indexing [`Self::walked`].
     order: Vec<(Entity, u32, u32)>,
+    /// Last frame's `(cam_pos, cam_rot, farclip_bits, camera_instance)` for stationary cull skip.
+    last_cam: Option<(Vec3, Quat, u32, Option<Entity>)>,
     /// Per-range GPU particle pack tasks, split so large emitters fan out across threads.
     gpu_slices: Vec<GpuPackSlice>,
     /// CPU-expanded draws waiting on Pass 3.
@@ -1940,9 +1935,8 @@ mod tests {
 
     /// Large-pool integration splits across `ComputeTaskPool` and must match serial `retain_mut`.
     #[test]
-    fn parallel_integrate_pool_matches_serial() {
-        use super::{integrate_pool, WALK_SPLIT_MIN};
-        let _ = bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    fn integrate_pool_matches_serial() {
+        use super::integrate_pool;
         let origin = Vec3::new(0.0, 0.0, 0.0);
         let step_env = StepEnv::new(
             0.05,
@@ -1954,7 +1948,7 @@ mod tests {
             1.0,
             0.2,
         );
-        let mut serial: Vec<Particle> = (0..WALK_SPLIT_MIN + 200)
+        let mut serial: Vec<Particle> = (0..512)
             .map(|i| {
                 let mut p = particle(
                     Vec3::new((i as f32) * 0.01 - 2.0, 1.0, 0.0),

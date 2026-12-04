@@ -927,6 +927,8 @@ pub(crate) struct Model {
     pub(crate) pending_events: Vec<(String, Vec<ScriptValue>)>,
     /// The last cursor position in UI space (logical px, y-up), behind `GetCursorPosition()`.
     pub(crate) cursor_pos: (f32, f32),
+    /// Whether the mouse walk has run at least once, so a first move at `(0.0, 0.0)` still walks.
+    pub(crate) cursor_walked: bool,
 
     /// The facing the minimap's layer update last turned it to (`0x57bcc0` writes `0xbeba70`).
     pub(crate) minimap_facing: f32,
@@ -1768,6 +1770,7 @@ impl Model {
             worldstate: super::worldstate::WorldStateUiState::default(),
             pending_events: Vec::new(),
             cursor_pos: (0.0, 0.0),
+            cursor_walked: false,
             minimap_facing: 0.0,
             minimap_zoom: [crate::widget::MINIMAP_DEFAULT_ZOOM; 2],
             opening_cinematic_asks: 0,
