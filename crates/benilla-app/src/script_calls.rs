@@ -235,6 +235,7 @@ fn step_then_fire<R>(
     tail: impl FnOnce(&mut World, &R),
 ) -> R {
     use crate::ui_script::live::UiEvents;
+    crate::ui_script::safe_world::apply_waiting(world);
     let Some(lua) = world
         .get_non_send_resource::<UiScript>()
         .map(|s| s.lua().clone())
@@ -248,13 +249,7 @@ fn step_then_fire<R>(
     let (out, raised) = benilla_ui::script::world_loan::raises_in_turn(&lua, || step(world));
     tail(world, &out);
     // The step's raises with the `World` lent again, each last on its path or followed by its rest as a step (`0x5d8ad3`, `0x706feb`, `0x5216f0`, `0x80b556`, `0x806200`).
-    if !raised.is_empty() {
-        crate::ui_script::safe_world::lend(world, |script| {
-            for raise in raised {
-                raise.run(script);
-            }
-        });
-    }
+    crate::ui_script::safe_world::fire_raised(world, raised);
     crate::ui_script::live::fire_handler_events(world);
     world.resource_mut::<UiEvents>().put_back(earlier);
     out
@@ -279,6 +274,7 @@ where
     S: IntoSystem<I, O, M> + 'static,
 {
     use crate::ui_script::live::UiEvents;
+    crate::ui_script::safe_world::apply_waiting(world);
     let lua = world
         .get_non_send_resource::<UiScript>()
         .map(|s| s.lua().clone());
@@ -293,13 +289,7 @@ where
         ),
     };
     assert_one_raise_list(world, !raised.is_empty());
-    if !raised.is_empty() {
-        crate::ui_script::safe_world::lend(world, |script| {
-            for raise in raised {
-                raise.run(script);
-            }
-        });
-    }
+    crate::ui_script::safe_world::fire_raised(world, raised);
     crate::ui_script::live::fire_handler_events(world);
     world.resource_mut::<UiEvents>().put_back(earlier);
     out
@@ -457,9 +447,7 @@ pub(crate) fn assert_one_raise_list(world: &World, raised: bool) {
 /// Apply the calls that waited where no `World` was lent, in call order, in the press pass after
 /// the clicks and keys and before the frame's feed, which publishes the cooldowns they arm.
 pub(crate) fn apply_script_calls(world: &mut World) {
-    crate::ui_script::safe_world::lend(world, |script| {
-        benilla_ui::script::apply_queued(script.lua());
-    });
+    crate::ui_script::safe_world::apply_waiting(world);
 }
 
 /// Apply one call in its owner's applier; its edges queue on `ui` and its VM raises queue in turn ([`benilla_ui::script::world_loan::raises_in_turn`]) for the caller to fire once its borrows end.
@@ -1207,6 +1195,40 @@ mod tests {
                     })
                     .collect();
             assert_eq!(sends, vec![ME, 0], "selected before: {selected_before}");
+        }
+    }
+
+    /// A `ClearTarget` made with nothing lent is done before the next host step begins, as each
+    /// 12340 call is done when it returns: a press step, an in-call step and a packet handler's
+    /// step each read the selection already cleared, and nothing applies between the step's
+    /// changes and its events (`0x520fe0`, `0x703e50`).
+    #[test]
+    fn a_waiting_call_is_done_before_the_next_step_begins() {
+        type Step = fn(&mut World) -> Option<u64>;
+        fn read(_: In<()>, s: Res<Selection>) -> Option<u64> {
+            s.guid
+        }
+        let steps: [(&str, Step); 3] = [
+            ("press", |w| press_step(w, read, ()).flatten()),
+            ("in call", |w| {
+                in_call_step(w, |w| w.resource::<Selection>().guid)
+            }),
+            ("handler", |w| {
+                crate::net::handlers::step(w, read, ()).flatten()
+            }),
+        ];
+        for (name, step) in steps {
+            let mut f = frame(true);
+            assert_eq!(selected(&f), Some(OLD));
+            let script = f
+                .app
+                .world()
+                .get_non_send_resource::<UiScript>()
+                .expect("a VM")
+                .share();
+            script.run("ClearTarget()").expect("the chunk runs");
+            assert_eq!(selected(&f), Some(OLD), "{name}: waits with nothing lent");
+            assert_eq!(step(f.app.world_mut()), None, "{name}: cleared before it");
         }
     }
 

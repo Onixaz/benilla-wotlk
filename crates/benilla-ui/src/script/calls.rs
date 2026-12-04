@@ -36,7 +36,7 @@ pub(crate) fn queue_held(model: &mut super::Model, call: ScriptCall) {
 /// Apply the queued calls front to back through the host's applier; with nothing lent, they wait.
 /// A call a listener makes while one applies is applied inside that listener, nested, as 12340
 /// re-enters its cast entry from a `UNIT_SPELLCAST_SENT` listener (`0x80b556`).
-pub fn apply_queued(lua: &mlua::Lua) {
+pub(crate) fn apply_queued(lua: &mlua::Lua) {
     let Some(apply) = lua.app_data_ref::<HostApply>().map(|a| a.0) else {
         return;
     };
@@ -161,8 +161,14 @@ pub(crate) fn ask_host(lua: &mlua::Lua, ask: &HostAsk) -> Option<HostAnswer> {
     answer(lua, ask)
 }
 
+/// Whether a call made with nothing lent waits for the next host step or Lua entry
+/// ([`world_loan::apply_at_entry`]).
+pub fn calls_waiting(lua: &mlua::Lua) -> bool {
+    !super::model_mut_of(lua).script_calls.is_empty()
+}
+
 /// Whether no call made before this one waits, so a verb acts inside its call: the queue is
-/// applied as a lent Lua entry begins ([`world_loan::lend`]), and while a queued call applies the
+/// applied as a host step or lent Lua entry begins ([`world_loan::apply_at_entry`]), and while a queued call applies the
 /// calls made after it stand aside ([`apply_queued`]). Only a call the host declined waits ahead.
 pub(crate) fn none_waiting(lua: &mlua::Lua) -> bool {
     super::model_mut_of(lua).script_calls.is_empty()

@@ -335,7 +335,7 @@ pub use battlefield_score::{
 pub use bind_confirm::PendingEquipAnswer;
 pub use calendar::scrub as scrub_text;
 pub use calls::{
-    apply_queued, set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt,
+    calls_waiting, set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt,
     GuildBankVerdict, HostAnswer, HostAsk, LootVerb, MinimapTrackAsk, NearestMode, ScriptCall,
     VerbPress,
 };
