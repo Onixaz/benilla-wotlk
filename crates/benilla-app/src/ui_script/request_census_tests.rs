@@ -317,6 +317,12 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
         "a diagnostic: the script errors raised outside a protected call (a file that failed to compile or run at load), handed to the error handler",
     ),
     (
+        "fontstrings_needing_measure",
+        "ui_script/extract/mod.rs",
+        "measure_fontstrings",
+        "no request: the FontStrings whose cached size a text write left stale. A metric read measures inside its call through the installed measurer, as 12340's GetStringWidth (0x48de90) measures at 0x48debe once the string's cached width is unset (0x483e80, extent at 0x483f1b); the host pass sizes what no read asked for before the frame's resolve",
+    ),
+    (
         "run_glue_scan_tick",
         "ui_script/glue_mgr.rs",
         "drive_glue_mgr",
@@ -527,7 +533,9 @@ fn drains_in(text: &str) -> BTreeSet<String> {
             .iter()
             .any(|m| body.contains(m))
             || (body.contains("model_mut()")
-                && (body.contains("mem::take(") || body.contains("mem::replace(")));
+                && (body.contains("mem::take(")
+                    || body.contains("mem::replace(")
+                    || takes_a_field(body)));
         if name.starts_with("take_") || name.starts_with("drain_") || drains {
             out.insert(name.to_string());
         }
@@ -540,9 +548,28 @@ fn drains_in(text: &str) -> BTreeSet<String> {
     out
 }
 
-/// The scanner takes a new queue on `UiScript` (by name, drain macro or a hand `mem::take` of a
-/// model field) and a free drain, and passes over a fixture's record, another type's drain and a
-/// helper that drains nothing.
+/// Whether `body` empties a field with `Option::take` (`x.field.take()`) and hands its content on:
+/// bound by `let` and not put back whole (`x.field = Some(bound)`, a lend), or returned or passed;
+/// not a clear that drops (`.take();`) or only tests (`.take().is_some()`) what it cleared.
+fn takes_a_field(body: &str) -> bool {
+    let take = regex::Regex::new(
+        r"(?:let (?:mut )?(\w+)\s*=\s*)?\b\w+\.(\w+)\.take\(\)(\.is_(?:some|none)\(\)|\s*;)?",
+    )
+    .expect("a valid pattern");
+    let drained = take.captures_iter(body).any(|c| {
+        let (field, tail) = (&c[2], c.get(3).map(|m| m.as_str().trim()));
+        match c.get(1) {
+            _ if tail.is_some_and(|t| t != ";") => false,
+            Some(bound) => !body.contains(&format!(".{field} = Some({})", bound.as_str())),
+            None => tail.is_none(),
+        }
+    });
+    drained
+}
+
+/// The scanner takes a new queue on `UiScript` (by name, drain macro, or a hand `mem::take` or
+/// `Option::take` of a model field) and a free drain, and passes over a fixture's record, another
+/// type's drain, a lend put back and a helper that drains nothing.
 #[test]
 fn the_scanner_finds_a_new_queue_and_skips_a_fixtures_record() {
     let text = "\
@@ -565,6 +592,36 @@ impl UiScript {
     /// A flag swapped back by hand.
     pub fn run_tick(&mut self) {
         let due = std::mem::replace(&mut self.model_mut().due, false);
+    }
+
+    /// A ledger emptied with `Option::take` and re-armed.
+    pub fn needing(&mut self) -> Vec<u32> {
+        let mut model = self.model_mut();
+        let ledger = model.dirty.take();
+        model.dirty = Some(Vec::new());
+        ledger.unwrap_or_default()
+    }
+
+    /// A tool lent out and put back, no drain.
+    pub fn lends(&mut self) {
+        let mut model = self.model_mut();
+        let mut engine = model.engine.take().expect(\"installed\");
+        engine.run();
+        model.engine = Some(engine);
+    }
+
+    /// A state cleared and tested, nothing handed on.
+    pub fn closed(&mut self) {
+        let mut model = self.model_mut();
+        if model.partner.take().is_some() {
+            model.raise(\"CLOSED\", Vec::new());
+        }
+    }
+
+    /// A cache dropped, nothing handed on.
+    pub fn set_catalog(&mut self) {
+        let mut model = self.model_mut();
+        model.chunk_cache.take();
     }
 
     /// A local swap, no model field.
@@ -606,6 +663,7 @@ pub fn take_player_build(lua: &Lua) {}
         found,
         [
             "apply_queued",
+            "needing",
             "pending",
             "run_tick",
             "take_new_requests",
