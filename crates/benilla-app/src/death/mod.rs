@@ -466,6 +466,18 @@ const PLAYER_FLAGS_TAXI_BENCHMARK: u32 = 0x2_0000;
 
 /// Our death (`0x729220`): the player's half derives the release timer and clears the interact target unless the dead bit is set (`0x6dc0f0`), then the death anim refreshes the dead or alive signal (`0x7561e0`).
 fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool, cx: &mut DeathCx) {
+    // The swing-sent target clears first (`0x729241`).
+    cx.ui.world(|world| {
+        let mine = world
+            .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .next();
+        if let Some(e) = mine {
+            world
+                .entity_mut(e)
+                .remove::<crate::creature_anim::AttackSent>();
+        }
+    });
     if !dead_flag {
         cx.globals.update_repop_timer(fields, cx.now);
         // The interact target's clear (`0x6dc17a` -> `0x512e60`): the window holding it closes.
@@ -1319,8 +1331,8 @@ mod tests {
         let dead = [(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, 0)];
         assert_eq!(
             rig.changed(&dead, &[(FIELD_UNIT_HEALTH, 100, 0)]),
-            ["<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
-            "the interact target's clear (the bank's leg), then the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
+            ["<world>", "<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
+            "the swing-sent clear (`0x729241`), the interact target's clear (the bank's leg), then the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
         );
         assert_eq!(
             rig.globals.release_left_ms(10.0),
@@ -1377,7 +1389,7 @@ mod tests {
         ];
         assert_eq!(
             rig.changed(&flagged, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0, 0x20)]),
-            ["<world>", "PLAYER_DEAD", "<clear cursor>"],
+            ["<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
             "the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
         );
         assert_eq!(rig.globals.release_left_ms(10.0), Some(0), "never derived");
@@ -1387,7 +1399,7 @@ mod tests {
         let feigning = [(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, 40)];
         assert_eq!(
             rig.changed(&feigning, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0, 0x20)]),
-            ["<world>", "PLAYER_ALIVE"],
+            ["<world>", "<world>", "PLAYER_ALIVE"],
             "a feigned death logs its `UNIT_DIED` too (`0x740570` -> `0x729220` -> `0x7561ed`)"
         );
     }
@@ -1401,8 +1413,8 @@ mod tests {
         let dead = [(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, 0)];
         assert_eq!(
             rig.changed(&dead, &[(FIELD_UNIT_HEALTH, 100, 0)]),
-            ["<world>"],
-            "only the player half's interact clear (`0x6dc17a`); the anim is skipped (`0x7292a2`)"
+            ["<world>", "<world>"],
+            "the swing-sent clear (`0x729241`) and the player half's interact clear (`0x6dc17a`); the anim is skipped (`0x7292a2`)"
         );
         let flagged = [
             (FIELD_UNIT_MAXHEALTH, 100),
@@ -1411,7 +1423,13 @@ mod tests {
         ];
         assert_eq!(
             rig.changed(&flagged, &[(FIELD_UNIT_HEALTH, 100, 0)]),
-            ["<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
+            [
+                "<world>",
+                "<world>",
+                "<world>",
+                "PLAYER_DEAD",
+                "<clear cursor>"
+            ],
             "the flag runs the anim: its log (`0x7561ed`), then its signal (`0x756238`)"
         );
         assert!(!runs_death_anim(true, 0x1_0000));

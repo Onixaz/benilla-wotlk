@@ -340,7 +340,7 @@ const ATTACK_RANGE_SQ: f32 = 109.2025;
 pub(super) const MELEE_OFFSET: f32 = 1.333_33;
 pub(super) const MELEE_FLOOR: f32 = 5.0;
 
-pub(super) fn melee_reach(target: &ObjectStore, me: &ObjectStore) -> f32 {
+pub(crate) fn melee_reach(target: &ObjectStore, me: &ObjectStore) -> f32 {
     (target.0.unit_combat_reach() + me.0.unit_combat_reach() + MELEE_OFFSET).max(MELEE_FLOOR)
 }
 
@@ -829,21 +829,30 @@ pub(super) fn spell_max_range(
     spell_id: u32,
     target: Option<benilla_formats::RangeUnit>,
 ) -> f32 {
-    let range = (|| {
-        let spells = spells?;
-        let d = spells.catalog.get(spell_id)?;
-        let row = spells.ranges.get(d.range_index);
-        let caster = range_units.caster();
-        let targets = benilla_formats::RangeTargets {
-            target,
-            attack_target: range_units.caster_attack_target(),
-        };
-        match spell_mods {
-            Some(mods) => mods.min_max_range(d, row, caster, targets),
-            None => benilla_formats::min_max_range(d, row, caster, targets),
-        }
-    })();
-    range.map_or(0.0, |(_, max)| max)
+    spell_range(spells, spell_mods, range_units, spell_id, target).map_or(0.0, |(_, max)| max)
+}
+
+/// A spell's min and max range from our caster toward `target` (`0x802c30`), `None` for a spell
+/// with no row.
+pub(crate) fn spell_range(
+    spells: Option<&crate::ui_action::Spells>,
+    spell_mods: Option<&crate::spell::SpellModifiers>,
+    range_units: &crate::spell::RangeUnits,
+    spell_id: u32,
+    target: Option<benilla_formats::RangeUnit>,
+) -> Option<(f32, f32)> {
+    let spells = spells?;
+    let d = spells.catalog.get(spell_id)?;
+    let row = spells.ranges.get(d.range_index);
+    let caster = range_units.caster();
+    let targets = benilla_formats::RangeTargets {
+        target,
+        attack_target: range_units.caster_attack_target(),
+    };
+    match spell_mods {
+        Some(mods) => mods.min_max_range(d, row, caster, targets),
+        None => benilla_formats::min_max_range(d, row, caster, targets),
+    }
 }
 
 /// The cursor and the attack fork over a pick; no pick, or nothing resolvable, reads Point.

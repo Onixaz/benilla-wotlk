@@ -11,7 +11,7 @@
 //! handlers in their run order, each registered and unregistered at 12340's moment, and
 //! [`run_idle`] runs them in that order with the `World` lent. Its 0.0 group is the one order in the
 //! frame that moves at runtime: a `/reload` re-registers the UI idle in front of the client idle,
-//! and auto-combat would run first while it exists.
+//! and auto-combat runs first while it exists.
 //!
 //! 12340's idle handlers and where benilla runs each:
 //!
@@ -19,7 +19,7 @@
 //! |---|---|---|---|
 //! | the console's idle | 7.0 | process start | the console reads its input in the input pass |
 //! | `0x6f1490`, the movement idle | 2.0 | world entry `0x4015d3` (from `0x405662`), game destroy `0x4065f7` | [`IdleStep::Movement`], ahead of the list: no registration passes 2.0 |
-//! | `0x6e2be0`, auto-combat | 0.0 | the auto-ranged combat-mode enter `0x6e4b3a` only (a melee enter returns at `0x6e4a81` -> `0x6e2610`); `0x6e16e5`, `0x6cf2b1`, our destroy `0x6e5142` | [`IdleHandler::AutoCombat`]: never registered, benilla's attack is the melee enter (#671) |
+//! | `0x6e2be0`, auto-combat | 0.0 | the combat-mode enter's auto-ranged path `0x6e4b3a`, taken with `autoRangedCombat` on and an auto-ranged spell known (`0x6e4995`-`0x6e49a3`; else the melee enter `0x6e4a99` -> `0x6e2610`); the teardown `0x6e16e5`, the exit `0x6cf2b1`, our destroy `0x6e5142` | [`IdleHandler::AutoCombat`]: [`crate::auto_combat::idle`] |
 //! | `0x80ddd0`, the periodic client triggers | 0.0 | first trigger `0x80df27`, last `0x80e048` | not run: benilla casts no client-triggered spell (#1682) |
 //! | `0x403340`, the client idle | 0.0 | world entry `0x40566e`, game destroy `0x40652f` | [`IdleHandler::Client`] |
 //! | `0x52af40`, the UI idle | 0.0 | FrameXML init `0x52ae4f`, UI shutdown `0x529112`, both inside a `/reload` (`0x52b03e`, `0x52b043`) | [`IdleHandler::Ui`] |
@@ -113,10 +113,9 @@ pub(crate) fn run_world_frame_work(_: &mlua::Lua) {
 /// A handler on 12340's idle list. Its work is the schedule [`IdleWork`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum IdleHandler {
-    /// `0x6e2be0`, auto-combat: registered by the combat-mode enter only on its auto-ranged path
-    /// (`0x6e4b3a`; `0x6d71e0`'s `autoRangedCombat` term, a melee enter returns at `0x6e4a81`).
-    /// benilla's attack is the melee enter, so nothing registers it and its schedule holds no
-    /// system until that path is built (#671); its unregistrations stand at their 12340 sites.
+    /// `0x6e2be0`, auto-combat: registered by the combat-mode enter's auto-ranged path
+    /// (`0x6e4b3a`), which `0x6d71e0`'s term takes (`autoRangedCombat` on and an auto-ranged spell
+    /// known, `0x6e4a81`-`0x6e4a94`); its work is [`crate::auto_combat::idle`].
     AutoCombat,
     /// `0x403340`, the client idle: the game time's tick (`0x40334a` -> `0x7e27f0`).
     Client,

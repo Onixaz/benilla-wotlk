@@ -2073,6 +2073,8 @@ fn spell_go(
                     guid,
                     engaged,
                     false,
+                    None,
+                    false,
                     auto_repeat,
                     sheath,
                     commands,
@@ -2658,7 +2660,7 @@ mod tests {
         let other = world.spawn(ranged()).id();
         world.insert_resource(GuidIndex([(1, me), (2, other)].into_iter().collect()));
         world.insert_resource(SelfGuid(Some(1)));
-        world.insert_resource(AutoRepeatActive(Some(75)));
+        world.insert_resource(AutoRepeatActive(Some(75), None));
         let cancel = |world: &mut World, guid: u64| {
             world
                 .run_system_once(
@@ -4758,7 +4760,7 @@ mod tests {
             let chained = chain_of(
                 &pending,
                 Some(&spells()),
-                &AutoRepeatActive(running),
+                &AutoRepeatActive(running, None),
                 spell_id,
                 0,
             );

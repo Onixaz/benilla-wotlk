@@ -621,17 +621,19 @@ pub(super) fn commit_at(
     }
     selection.target = entity;
     selection.guid = Some(guid);
-    // The clear's StopAttack needs a held target (`0x5241d4`).
-    if engaged && had_old {
+    // The melee test (`0x524efc` -> `0x5140e0`), read ahead of the clear: the auto-ranged mode's bit,
+    // or `Engaged` standing in for its local attack bit (#1636).
+    let melee = engaged || seam.in_auto_mode();
+    // The clear's combat-mode teardown needs a held target (`0x5241d4`, `0x5242b4`).
+    if melee && had_old {
         // The real StopAttack, which also un-queues a next-swing strike.
-        seam.stop(engaged);
+        seam.stop(engaged, sink);
     }
     let _ = seam.net.0.send(ClientCommand::SetSelection { guid });
     // Run at once, the rest sees this selection; the attack gate is the caller's `new_attackable`.
     // An unheld caller (world, plate, right click, arrivals) runs it before the feed's `PLAYER_TARGET_CHANGED` (#1289).
     let swing_at = (new_attackable && self_guid != Some(guid)).then_some(guid);
-    // `Engaged` stands in for the melee test (`0x5140e0`), its local attack bit unmodelled (#1636).
-    let swung = seam.setter_rest(SetterRest { melee: engaged }, swing_at, sink);
+    let swung = seam.setter_rest(SetterRest { melee }, swing_at, sink);
     CommitOutcome {
         changed: true,
         swung,

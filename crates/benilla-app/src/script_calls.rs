@@ -461,7 +461,15 @@ fn apply_one(
                 at,
                 via_book,
             } => {
-                crate::ui_spellbook::cast_spell(&mut appliers.p3(), spell_id, at, via_book, script);
+                if crate::ui_spellbook::cast_spell(
+                    &mut appliers.p3(),
+                    spell_id,
+                    at,
+                    via_book,
+                    script,
+                ) {
+                    appliers.p7().attack_target(ui);
+                }
             }
             ScriptCall::CastShapeshiftForm(spell_id) => {
                 crate::ui_shapeshift::cast_form(&mut appliers.p3(), spell_id);

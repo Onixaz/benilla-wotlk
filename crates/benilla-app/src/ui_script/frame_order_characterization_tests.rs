@@ -227,9 +227,8 @@ fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
 /// (`0x4dbb27`) runs behind every later registration; after a fresh login the client idle runs
 /// ahead of the UI idle, the UI init (`0x4055f6`) registering before the world entry
 /// (`0x40566e`); a `/reload` re-registers the UI idle inside its shutdown and init (`0x52b03e`,
-/// `0x52b043`), in front of the client idle; and a melee attack's combat-mode enter registers
-/// nothing (`0x6e4a81` -> `0x6e2610`): only the auto-ranged path registers auto-combat
-/// (`0x6e4b3a`, #671).
+/// `0x52b043`), in front of the client idle; and a character with no auto-ranged spell enters
+/// melee, which registers nothing (`0x6e4a94` -> `0x6e2610`).
 #[test]
 fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     use crate::game_loop::{IdleHandler, IdleList};
@@ -362,10 +361,13 @@ fn repeat_signals(seen: &[super::characterization_tests::Seen]) -> Vec<String> {
     )
 }
 
-/// A hunter's `StartAttack` on a monster in melee reach, two frames.
+/// A hunter's `StartAttack` on a monster in melee reach, two frames: with `autoRangedCombat` on and
+/// Auto Shot known the combat-mode enter takes its auto-ranged path and registers auto-combat in
+/// front of the 0.0 handlers (`0x6e4995`-`0x6e49a3`, `0x6e4b3a`), whose idle swings once in melee
+/// reach (`0x6e2c61` -> `0x6e2c8c`) and not again while the swing is sent (`0x71af90`).
 #[test]
 fn a_hunters_attack_in_melee_reach() {
-    use crate::game_loop::IdleHandler::{Client, Glue, Ui};
+    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Ui};
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -373,14 +375,20 @@ fn a_hunters_attack_in_melee_reach() {
     attack_sends(&rx);
     lua(&mut rig, "StartAttack()");
     rig.run(2);
-    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
 
-/// A hunter's `StartAttack` on a monster 20 yards ahead, two frames.
+/// A hunter's `StartAttack` on a monster 20 yards ahead, two frames, then `StopAttack`: the
+/// enter registers auto-combat (`0x6e4b3a`); beyond melee reach its idle takes Auto Shot up as the
+/// auto-ranged spell, `START_AUTOREPEAT_SPELL` (`0x6e2d77` -> `0x7fe167`), and casts it facing the
+/// monster, standing, inside its range (`0x6e2de7`); the cast's refusal shows once, its repeat
+/// next frame inside 3 s silent (`0x80840b`). `StopAttack` tears the mode down: the spell's clear,
+/// `STOP_AUTOREPEAT_SPELL` (`0x6e16a5` -> `0x7fe176`), and the unregister (`0x6e16e5`); no swing
+/// was sent, so no stop goes out (`0x6e167a`-`0x6e168c`).
 #[test]
 fn a_hunters_attack_at_range() {
-    use crate::game_loop::IdleHandler::{Client, Glue, Ui};
+    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Ui};
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -389,15 +397,30 @@ fn a_hunters_attack_at_range() {
     rig.take();
     lua(&mut rig, "StartAttack()");
     let seen = rig.packets(Vec::new(), 2);
+    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
+    assert_eq!(attack_sends(&rx), Vec::<String>::new());
+    assert_eq!(
+        pin(&seen, &["UI_ERROR_MESSAGE", "START_AUTOREPEAT_SPELL"], &[]),
+        [
+            "START_AUTOREPEAT_SPELL",
+            "UI_ERROR_MESSAGE Must have a Ranged Weapon equipped"
+        ]
+    );
+    lua(&mut rig, "StopAttack()");
+    let seen = rig.packets(Vec::new(), 1);
     assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
-    assert_eq!(attack_sends(&rx), ["swing"]);
-    assert_eq!(repeat_signals(&seen), Vec::<String>::new());
+    assert_eq!(attack_sends(&rx), Vec::<String>::new());
+    assert_eq!(repeat_signals(&seen), ["STOP_AUTOREPEAT_SPELL"]);
 }
 
-/// A hunter's Auto Shot press (`CastSpellByName`) on a monster 20 yards ahead, two frames.
+/// A hunter's Auto Shot press (`CastSpellByName`) on a monster 20 yards ahead, two frames: the
+/// spell click hands the auto-ranged spell to the attack icon (`0x540598` -> `0x80da80`,
+/// `0x80db30` -> `0x72c2b0`), whose enter registers auto-combat (`0x72c406` -> `0x6e4b3a`); its idle
+/// then takes Auto Shot up and casts it, as [`a_hunters_attack_at_range`]. An `SMSG_ATTACKSTOP`
+/// leaves the mode standing (`0x756770` calls no teardown).
 #[test]
 fn a_hunters_auto_shot_press_at_range() {
-    use crate::game_loop::IdleHandler::{Client, Glue, Ui};
+    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Ui};
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -406,7 +429,7 @@ fn a_hunters_auto_shot_press_at_range() {
     rig.take();
     lua(&mut rig, r#"CastSpellByName("Auto Shot")"#);
     let seen = rig.packets(Vec::new(), 2);
-    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
     assert_eq!(
         (
             attack_sends(&rx),
@@ -414,9 +437,21 @@ fn a_hunters_auto_shot_press_at_range() {
         ),
         (
             Vec::<String>::new(),
-            vec!["UI_ERROR_MESSAGE Must have a Ranged Weapon equipped".to_string()]
+            vec![
+                "START_AUTOREPEAT_SPELL".to_string(),
+                "UI_ERROR_MESSAGE Must have a Ranged Weapon equipped".to_string()
+            ]
         )
     );
+    rig.packets(
+        vec![SessionEvent::AttackStop {
+            attacker: ME,
+            victim: PREY,
+            face_victim: false,
+        }],
+        1,
+    );
+    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
 }
 
 /// The camera's yaw as the rig holds it, and as the seated transform shows it.

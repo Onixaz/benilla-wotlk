@@ -648,6 +648,11 @@ impl Player {
         self.face_yaw
     }
 
+    /// The mover pitch, the direction's pitch while swimming or flying (`0x987e30`).
+    pub(crate) fn mover_pitch(&self) -> f32 {
+        self.mover_pitch
+    }
+
     /// The yaw of the deck we ride, 0 off one: the facing less it is the transport-relative facing.
     pub(crate) fn transport_yaw(&self) -> f32 {
         self.ride.as_ref().map_or(0.0, |r| r.boat_yaw)

@@ -193,6 +193,7 @@ impl PluginGroup for GamePlugins {
             .add(crate::text_reshape::TextReshapePlugin)
             .add(TutorialPlugin)
             .add(crate::swing_refusal::SwingRefusalPlugin)
+            .add(crate::auto_combat::AutoCombatPlugin)
             .add(UiSummonPlugin)
             .add(UiGmTicketPlugin)
             .add(UiInstancePlugin)

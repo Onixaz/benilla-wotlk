@@ -102,6 +102,7 @@ fn apply_swing_refusals(
     mut refusal: ResMut<SwingRefusal>,
     mut seam: AttackSeam,
     engaged: Query<(), (With<SelfPlayer>, With<Engaged>)>,
+    mut signals: QueuedSignals,
 ) {
     for edge in edges.read() {
         match edge {
@@ -118,7 +119,7 @@ fn apply_swing_refusals(
             SwingRefusalEdge::Refused(AttackSwingError::DeadOrUnattackable)
             | SwingRefusalEdge::CombatCancelled => {
                 debug!("swing stopped by the server — silently ({edge:?})");
-                seam.stop(!engaged.is_empty());
+                seam.stop(!engaged.is_empty(), &mut signals);
             }
             SwingRefusalEdge::Landed => refusal.clear(),
         }

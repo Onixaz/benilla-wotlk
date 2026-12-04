@@ -366,15 +366,15 @@ impl ActiveChannel {
 /// cleared by `SMSG_CANCEL_AUTO_REPEAT` and a matching cast failure. `IsAutoRepeatAction` and the
 /// button flash read it; the sticky `creature_anim::AutoRepeatArmed` is the idle gate.
 ///
-/// The reference's auto-repeating spell (`0x800a00`). Its other cell, the auto-ranged spell, is
-/// set only by the auto-ranged-combat mode's idle handler (`0x6e2be0`), which is not built, so it
-/// stays empty and every write here signals: a new spell `START_AUTOREPEAT_SPELL`, the clear
-/// `STOP_AUTOREPEAT_SPELL` (`0x807560`), each fired in turn into the writer's sink.
+/// The reference's auto-repeating spell (`[0xd397d0]`, `0x800a00`), then its auto-ranged-combat
+/// spell (`[0xd397cc]`, `0x7fe140`), which only the auto-ranged combat mode sets. Each cell's write
+/// signals only while the other is empty (`0x800a0e`, `0x7fe14e`, the cancel's `0x8075f4`): a new
+/// spell `START_AUTOREPEAT_SPELL`, a clear `STOP_AUTOREPEAT_SPELL`, fired in turn into the sink.
 #[derive(Resource, Default)]
-pub(crate) struct AutoRepeatActive(pub Option<u32>);
+pub(crate) struct AutoRepeatActive(pub Option<u32>, pub Option<u32>);
 
 impl AutoRepeatActive {
-    /// Set the spell (`0x800a00`): a new one signals the start, the same one nothing.
+    /// Set the spell (`0x800a00`): a new one signals the start while no auto-ranged spell is set.
     pub(crate) fn set(
         &mut self,
         spell_id: u32,
@@ -384,16 +384,44 @@ impl AutoRepeatActive {
             return;
         }
         self.0 = Some(spell_id);
-        sink.signal("START_AUTOREPEAT_SPELL");
+        if self.1.is_none() {
+            sink.signal("START_AUTOREPEAT_SPELL");
+        }
     }
 
-    /// Clear it (`0x807560`): a held spell signals the stop. Whether one was held.
+    /// Clear it (`0x807560`): a held spell signals the stop while no auto-ranged spell is set.
+    /// Whether one was held.
     pub(crate) fn clear(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) -> bool {
         let held = self.0.take().is_some();
-        if held {
+        if held && self.1.is_none() {
             sink.signal("STOP_AUTOREPEAT_SPELL");
         }
         held
+    }
+
+    /// The auto-ranged-combat spell (`0x7fe180`).
+    pub(crate) fn ranged(&self) -> Option<u32> {
+        self.1
+    }
+
+    /// Set or clear the auto-ranged-combat spell (`0x7fe140`): a change signals while no spell
+    /// auto-repeats, the start for a spell, the stop for a clear.
+    pub(crate) fn set_ranged(
+        &mut self,
+        spell_id: Option<u32>,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) {
+        if self.1 == spell_id {
+            return;
+        }
+        self.1 = spell_id;
+        if self.0.is_none() {
+            sink.signal(if spell_id.is_some() {
+                "START_AUTOREPEAT_SPELL"
+            } else {
+                "STOP_AUTOREPEAT_SPELL"
+            });
+        }
     }
 }
 

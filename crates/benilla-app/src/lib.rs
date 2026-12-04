@@ -41,6 +41,7 @@ mod area_trigger;
 #[cfg(feature = "dev")]
 mod asset_churn;
 mod aura_visual;
+mod auto_combat;
 mod bindings;
 mod blob_shadow;
 mod bowstring;

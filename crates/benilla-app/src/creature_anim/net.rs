@@ -356,13 +356,9 @@ fn attack_stop(
     let Some(&e) = index.0.get(&attacker) else {
         return;
     };
-    commands.entity(e).remove::<Engaged>();
-    // Ours leaves combat mode, and auto-combat's idle with it (`0x756a50` -> `0x6e16e5`).
-    if self_guid.0 == Some(attacker) {
-        commands.queue(|world: &mut World| {
-            crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::AutoCombat);
-        });
-    }
+    // The swing-sent target clears (`0x75677c`); the combat mode stays, so a hunter's auto-ranged
+    // mode outlives its melee leave's echo (`0x756770` calls no teardown).
+    commands.entity(e).remove::<(Engaged, super::AttackSent)>();
     // A pending swing flushes as text only, its feedback signalled here (`0x756770` -> `0x756180`);
     // death and stun arrive as this packet.
     let flushed = super::impact::flush_swing(&mut flush.pending, e);
