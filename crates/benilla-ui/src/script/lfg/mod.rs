@@ -567,6 +567,7 @@ impl super::UiScript {
     }
 
     /// The sends the verbs made with no view lent to apply them.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_lfg_requests(&mut self) -> Vec<LfgRequest> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::Lfg(request) => Some(request.clone()),

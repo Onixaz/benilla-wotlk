@@ -5,6 +5,7 @@
 
 use mlua::Lua;
 
+#[cfg(any(test, feature = "fixtures"))]
 use super::{NearestMode, ScriptCall};
 
 /// A selection ask from Lua, queued in call order for the app to resolve and commit. The reference
@@ -502,6 +503,7 @@ impl super::UiScript {
     }
 
     /// Take the queued [`SelectionRequest`]s out of the call stream, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_selection_requests(&mut self) -> Vec<SelectionRequest> {
         self.take_calls_where(|c| match c {
             ScriptCall::Select(r) => Some(r.clone()),
@@ -511,6 +513,7 @@ impl super::UiScript {
 
     /// Take the `TargetNearest*([reverse])` calls out of the call stream, `true` for reverse. They
     /// name no unit: the reference runs the TAB cycler straight into `SetSelection`.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_target_nearest_requests(&mut self) -> Vec<(NearestMode, bool)> {
         self.take_calls_where(|c| match c {
             ScriptCall::TargetNearest { mode, reverse } => Some((*mode, *reverse)),
@@ -519,6 +522,7 @@ impl super::UiScript {
     }
 
     /// Take the `TargetByName(name, exactMatch)` calls out of the call stream.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_target_by_name_requests(&mut self) -> Vec<(String, bool)> {
         self.take_calls_where(|c| match c {
             ScriptCall::TargetByName { name, exact } => Some((name.clone(), *exact)),
@@ -527,6 +531,7 @@ impl super::UiScript {
     }
 
     /// Take the `ClearTarget()` calls out of the call stream: whether there was one.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_target_clear(&mut self) -> bool {
         !self
             .take_calls_where(|c| matches!(c, ScriptCall::ClearTarget).then_some(()))
@@ -540,6 +545,7 @@ impl super::UiScript {
     }
 
     /// Take the `SpellTargetUnit` calls out of the call stream.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_spell_target_unit(&mut self) -> Vec<String> {
         self.take_calls_where(|c| match c {
             ScriptCall::SpellTargetUnit(token) => Some(token.clone()),

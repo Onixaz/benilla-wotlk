@@ -432,11 +432,7 @@ pub(super) fn set_callback(lua: &Lua, name: &str, value: &str) {
         let mode = sstr_to_int(value);
         let ask = super::HostAsk::GuildRecruitmentMode(mode);
         if super::calls::ask_host(lua, &ask).is_none() {
-            let mut model = crate::script::model_mut_of(lua);
-            if model.guild_recruitment_mode != mode {
-                model.guild_recruitment_mode = mode;
-                model.guild_recruitment_changed = true;
-            }
+            crate::script::model_mut_of(lua).guild_recruitment_mode = mode;
         }
     }
 }

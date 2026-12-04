@@ -274,15 +274,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     target,
                     language,
                 };
-                // The rest of the verb runs on the host inside the call (`0x50d170`).
-                match super::calls::ask_host(lua, &super::HostAsk::ChatSend(send.clone())) {
+                // The rest of the verb runs on the host inside the call (`0x50d170`); behind a
+                // waiting call it waits too, so the wire keeps call order.
+                let answer = if super::calls::none_waiting(lua) {
+                    super::calls::ask_host(lua, &super::HostAsk::ChatSend(send.clone()))
+                } else {
+                    None
+                };
+                match answer {
                     Some(super::HostAnswer::LuaError(msg)) => {
                         Err(mlua::Error::RuntimeError(msg.into()))
                     }
                     Some(_) => Ok(()),
-                    // No host lent: the VM's own record, which only its tests read.
+                    // No host lent, or a call waits: the send waits in the call queue, in call order.
                     None => {
-                        crate::script::model_mut_of(lua).chat_sends.push(send);
+                        super::calls::make(lua, super::ScriptCall::ChatSend(send));
                         Ok(())
                     }
                 }
@@ -293,9 +299,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 }
 
 impl super::UiScript {
-    /// Drain the lines `SendChatMessage` recorded with no host lent, which only the VM's tests make.
+    /// Take the `SendChatMessage` sends waiting in the call queue, made with no host lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_chat_sends(&mut self) -> Vec<ChatSend> {
-        drain_field!(self, chat_sends)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::ChatSend(send) => Some(send.clone()),
+            _ => None,
+        })
     }
 }
 

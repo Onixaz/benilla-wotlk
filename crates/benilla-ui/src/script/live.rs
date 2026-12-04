@@ -2575,6 +2575,15 @@ pub fn write_live<R>(f: impl FnOnce(&mut dyn LiveState) -> R) -> Option<R> {
     super::world_loan::live(f)
 }
 
+/// Send `send` inside the verb's call through the lent view; behind a waiting call, or where no
+/// view sent it, it waits in the call queue, in call order.
+pub(crate) fn send_in_call(lua: &mlua::Lua, send: VerbSend) {
+    if super::calls::none_waiting(lua) && write_live(|l| l.verb_send(send)).unwrap_or(false) {
+        return;
+    }
+    super::calls::make(lua, super::ScriptCall::Send(send));
+}
+
 /// Run `f` with `view` lent as the live view, as a call into Lua lends it, for the VM's own tests.
 #[cfg(test)]
 pub(crate) fn lending<V: LiveState + 'static, R>(view: &mut V, f: impl FnOnce() -> R) -> R {

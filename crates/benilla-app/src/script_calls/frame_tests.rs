@@ -2604,6 +2604,104 @@ fn a_queued_call_applies_before_the_in_call_one() {
     assert_eq!(rig.casts(), [(BOLT, Some(NEW))]);
 }
 
+/// A chat or addon send made where no `World` is lent waits in the call queue and goes out once,
+/// at the next apply, as 12340 sends it in its call (`0x50d2a5`-`0x50d695`, `0x500560`): never lost.
+#[test]
+fn an_unlent_chat_and_addon_send_wait_and_go_out_once() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.lua(
+        r#"SendChatMessage("hi", "WHISPER", nil, "Bob")
+        SendAddonMessage("oRA", "sync", "WHISPER", "Bob")"#,
+    );
+    let sends = |rig: &Rig| -> Vec<&'static str> {
+        rig.sent()
+            .into_iter()
+            .filter_map(|c| match c {
+                ClientCommand::Chat { .. } => Some("chat"),
+                ClientCommand::AddonMessage { .. } => Some("addon"),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(sends(&rig).is_empty(), "no hook lent: the sends wait");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert_eq!(sends(&rig), ["chat", "addon"], "in call order");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert!(sends(&rig).is_empty(), "each goes out once");
+}
+
+/// A send made where a `World` is lent while an unlent one still waits goes out behind it, as
+/// 12340 sends each inside its own call (`0x50d170`, `0x500560`), so the wire keeps call order.
+#[test]
+fn a_lent_send_waits_behind_an_unlent_one() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.lua(TICK_DO);
+    rig.lua(
+        r#"SendChatMessage("a", "WHISPER", nil, "Bob")
+        SendAddonMessage("oRA", "a", "WHISPER", "Bob")"#,
+    );
+    rig.lua(
+        r#"TICK_DO = function()
+            SendAddonMessage("oRA", "b", "WHISPER", "Bob")
+            SendChatMessage("b", "WHISPER", nil, "Bob")
+        end"#,
+    );
+    rig.frame();
+    let sends: Vec<String> = rig
+        .sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::Chat { text, .. } => {
+                Some(format!("chat {}", String::from_utf8_lossy(&text)))
+            }
+            ClientCommand::AddonMessage { text, .. } => {
+                Some(format!("addon {}", String::from_utf8_lossy(&text)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sends,
+        ["chat a", "addon oRA	a", "addon oRA	b", "chat b"],
+        "in call order"
+    );
+}
+
+/// A player verb's packet made where no `World` is lent waits in the call queue beside the other
+/// calls and goes out once at the next apply, in call order, as 12340 sends each in its call
+/// (`TogglePVP` at `0x516877`, `SetActionBarToggles` at `0x5a82cf`); before, the player build lost it.
+#[test]
+fn an_unlent_verb_packet_waits_in_call_order_and_goes_out_once() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.lua(
+        r#"TogglePVP()
+        SendChatMessage("a", "WHISPER", nil, "Bob")
+        SetPVP(1)
+        SetActionBarToggles(1, nil, 1, nil)"#,
+    );
+    let sends = |rig: &Rig| -> Vec<String> {
+        rig.sent()
+            .into_iter()
+            .filter_map(|c| match c {
+                ClientCommand::TogglePvp => Some("toggle".to_string()),
+                ClientCommand::SetPvp { state } => Some(format!("pvp {state}")),
+                ClientCommand::SetActionBarToggles { toggles } => Some(format!("bars {toggles}")),
+                ClientCommand::Chat { .. } => Some("chat".to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(sends(&rig).is_empty(), "no World lent: the packets wait");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert_eq!(
+        sends(&rig),
+        ["toggle", "chat", "pvp 1", "bars 5"],
+        "in call order"
+    );
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert!(sends(&rig).is_empty(), "each goes out once");
+}
+
 /// A macro's lines each apply their call as the line runs (`0x564e5d`), so a line after `/target`
 /// reads the new target.
 #[test]

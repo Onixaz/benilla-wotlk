@@ -807,7 +807,6 @@ fn reset_chat_defaults_restores_the_stripped_windows_and_closes_the_popup() {
     s.run("UIParent_ManageFramePositions()").unwrap();
     s.resolve();
     s.take_errors();
-    s.take_chat_window_changes();
 
     s.run("StaticPopup_Show('RESET_CHAT')").unwrap();
     frames(&mut s, 1);
@@ -847,11 +846,6 @@ fn reset_chat_defaults_restores_the_stripped_windows_and_closes_the_popup() {
             i + 1
         );
     }
-    let changed = s.take_chat_window_changes();
-    assert!(
-        changed.contains(&0) && changed.contains(&1),
-        "the saver sees the reset"
-    );
     assert!(
         s.eval::<bool>(
             "return ChatFrame1.messageTypeList ~= nil and tContains(ChatFrame1.messageTypeList, 'SAY') ~= nil \

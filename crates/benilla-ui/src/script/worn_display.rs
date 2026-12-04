@@ -23,7 +23,12 @@ impl super::UiScript {
     /// A test's helm and cloak sends, made where no view has a wire, taken.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_worn_display_sends(&mut self) -> Vec<VerbSend> {
-        std::mem::take(&mut self.model_mut().worn_display_sends)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Send(
+                send @ (VerbSend::ShowingHelm(_) | VerbSend::ShowingCloak(_)),
+            ) => Some(*send),
+            _ => None,
+        })
     }
 }
 
@@ -46,13 +51,9 @@ fn our_flags(lua: &Lua) -> Option<u32> {
     }
 }
 
-/// Send `send` inside the call, or keep it for a test where no view has a wire.
+/// Send `send` inside the call (`0x6e0e5c` gates it).
 fn send(lua: &Lua, send: VerbSend) {
-    if !super::write_live(|l| l.verb_send(send)).unwrap_or(false) {
-        #[cfg(any(test, feature = "fixtures"))]
-        super::model_mut_of(lua).worn_display_sends.push(send);
-    }
-    let _ = lua;
+    super::live::send_in_call(lua, send);
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
