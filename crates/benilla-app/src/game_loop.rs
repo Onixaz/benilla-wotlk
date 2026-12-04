@@ -63,7 +63,7 @@ pub(crate) enum GameLoop {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum IdleStep {
     /// The movement idle (`0x6f1490`): our player's control and its teleport snap, the transports
-    /// (`0x6f14ae`), the cast a move start ends (`0x806200`).
+    /// (`0x6f14ae`). The cast a move start ends is the move verb's, in the input pass (`0x5faa40`).
     Movement,
     /// [`run_idle`]: the handler list.
     Handlers,
@@ -353,13 +353,11 @@ fn map_sets(app: &mut App) {
                 crate::ui_action::ActionRanks,
             )
                 .in_set(GameLoop::Net),
-            // The movement idle: our player's control (`0x6f1490`) and the cast its move start
-            // ends (`0x806200`).
+            // The movement idle: our player's control (`0x6f1490`).
             (
                 WorldStage::Input,
                 crate::player::PlayerControlSet,
                 crate::player::ViewSubjectPublish,
-                crate::spell::LocalCancel,
             )
                 .in_set(IdleStep::Movement),
             // The layer update: the `OnUpdate` tick, the drains of what its calls asked, the target

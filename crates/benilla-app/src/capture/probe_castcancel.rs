@@ -1,9 +1,9 @@
 //! The cast-cancel live probe (`WOW_PROBE=castcancel`): once in-world it uses the Hearthstone (a
 //! 10 s cast), then 2 s into the bar presses `W` through `ButtonInput<KeyCode>`, the controller
-//! path a player's key takes to `spell::local_self_cancel` and `CMSG_CANCEL_CAST`.
+//! path a player's key takes through `MoveForwardStart` to `CMSG_CANCEL_CAST`.
 //!
-//! With `WOW_CAST_TRACE=1` the `LOCAL self-cancel` line must land frames after the `SEND move
-//! StartForward` line, and the server's `RECV CAST_RESULT failure` must follow without repainting.
+//! With `WOW_CAST_TRACE=1` the `LOCAL self-cancel` line lands in the key's input pass, ahead of the
+//! `SEND move StartForward` line (the verb's abort `0x5fc22a` before its mover sync `0x5fc234`), and the server's `RECV CAST_RESULT failure` must follow without repainting.
 //! Every bar phase change is logged ([`bar_timeline`]) so the hold, burst and fade are measured
 //! from timestamps. Non-combat: a failed cancel only hearths the character home. The switches are
 //! `docs/CONTRIBUTING.md`, "Running it unattended".

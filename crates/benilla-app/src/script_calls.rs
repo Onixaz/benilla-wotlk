@@ -406,6 +406,31 @@ pub(crate) fn answer_in_call(
             crate::ui_chat::input::send_addon_message(world, send);
             Some(HostAnswer::Done)
         }
+        // A row the camera and the controls read live (`0x601b96`): the registry moves and its
+        // observers run inside the set, so the movement idle and the camera update read it this
+        // frame.
+        HostAsk::LiveCvar { name, value } => {
+            let events = {
+                let mut cvars = world.get_resource_mut::<crate::cvars::Cvars>()?;
+                cvars.get(&name)?;
+                cvars.set_from_vm(&name, &value);
+                cvars.take_events()
+            };
+            if events.is_empty() {
+                return Some(HostAnswer::Done);
+            }
+            let earlier = world
+                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
+                .set_aside();
+            for event in events {
+                world.trigger(event);
+            }
+            crate::ui_script::live::fire_handler_events(world);
+            world
+                .resource_mut::<crate::ui_script::live::UiEvents>()
+                .put_back(earlier);
+            Some(HostAnswer::Done)
+        }
         // Answered above, outside the borrow.
         HostAsk::MinimapTrack(_) => None,
     }
@@ -448,10 +473,11 @@ pub(crate) fn apply_script_calls(world: &mut World) {
 #[allow(clippy::type_complexity)] // the appliers, one per owner of the state a call touches
 fn apply_one(
     In(call): In<ScriptCall>,
-    (mut script, merchant, mut ui): (
+    (mut script, merchant, mut ui, player): (
         NonSendMut<UiScript>,
         Option<Res<crate::ui_merchant::MerchantOpen>>,
         ResMut<crate::ui_script::live::UiEvents>,
+        Option<Res<crate::player::Player>>,
     ),
     mut appliers: ParamSet<(
         crate::target::ScriptSelect,
@@ -508,6 +534,15 @@ fn apply_one(
                 appliers.p1().place_glyph(socket, verdict);
             }
             ScriptCall::SpellStopCasting => appliers.p2().stop_casting(),
+            // Only the active player steering itself (`0x5faa70`-`0x5faa81`); a jump's abort is
+            // skipped while swimming or flying (`0x5fbfed`).
+            ScriptCall::CancelByMovement { unless_afloat } => {
+                if player.as_ref().is_some_and(|p| {
+                    p.foreign_mover.is_none() && !(unless_afloat && (p.swimming || p.flying))
+                }) {
+                    appliers.p2().cancel_by_movement();
+                }
+            }
             ScriptCall::CastSpell {
                 spell_id,
                 at,

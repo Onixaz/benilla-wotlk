@@ -87,6 +87,7 @@ use camera::{model_pivot_height, run_look_session, CollisionArm, FlyCam, LookBut
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use movement_net::heartbeat_now;
+pub(crate) use posture::change_stand_state;
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
 pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};

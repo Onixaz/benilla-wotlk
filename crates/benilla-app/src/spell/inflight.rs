@@ -436,29 +436,6 @@ const MOVE_CANCEL_REASON: u8 = 0x28;
 /// The reason Esc (`0x809aa8`) and the controls clear (`0x5194cc` -> `0x8063c1`) cancel with: `FAILED_QUIET` (`0x7fee0f`).
 const STOP_CANCEL_REASON: u8 = 0x1b;
 
-/// A directional move start or a jump happened this frame (the `0x10f0` mask; there is no
-/// autorun yet). Set by `player::control`, consumed by [`local_self_cancel`].
-#[derive(Resource, Default)]
-pub(crate) struct LocalMoveStart(pub(crate) bool);
-
-/// The client's local cancel on a move, jump or Esc mid-cast (the cast abort):
-///
-/// - Esc first stops a running auto-repeat (`SpellStopCasting`), and that spends the press; the
-///   cast survives to the next one.
-/// - The cast: `CMSG_CANCEL_CAST`, `Casting` reaped, the cast ended by its caller's reason ([`CastBarEdge::Cancelled`]); only a move tests `InterruptFlags`.
-/// - The channel, on movement only: `CMSG_CANCEL_CHANNELLING` and nothing local; the bar and
-///   [`ActiveChannel`] close on `MSG_CHANNEL_UPDATE(0)`. Esc cannot stop a channel: the Esc cancel
-///   never calls the channel's, and the inflight id is 0 mid-channel.
-///
-/// 12340's cancel (`0x806200`) ends the cast itself (`0x7fecc0`), ahead of the `SMSG_SPELL_FAILURE` echo the bar ignores.
-pub(super) fn local_self_cancel(mut moved: ResMut<LocalMoveStart>, mut cancel: SelfCancel) {
-    if std::mem::take(&mut moved.0) {
-        cancel.cancel(CancelBy::Moved);
-        // No VM here: the cancel's cast-bar end fires once this system's commands apply.
-        cancel.press.flush(&mut cancel.ecs);
-    }
-}
-
 /// What asked [`SelfCancel`] to cancel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CancelBy {
@@ -467,7 +444,7 @@ enum CancelBy {
     Controls,
 }
 
-/// What [`local_self_cancel`] reads and writes, shared with the Esc cancel, which is a script call
+/// What the cancels read and write: the move verbs' and the Esc cancel, each a script call
 /// (`SpellStopCasting`) and lands in call order ([`crate::script_calls`]).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SelfCancel<'w, 's> {
@@ -493,11 +470,27 @@ impl SelfCancel<'_, '_> {
         self.cancel(CancelBy::Esc);
     }
 
+    /// A move verb's cast abort inside its call (`0x5faa40` -> `0x806620` -> `0x806200`, then the
+    /// channel's at `0x5faac0`).
+    pub(crate) fn cancel_by_movement(&mut self) {
+        self.cancel(CancelBy::Moved);
+    }
+
     /// The client-controls clear's cancel of our casts (`0x5194cc` -> `0x809ac0` -> `0x806390`): each ends through `0x806200` with its send set, as Esc's cast rung does, with no auto-repeat rung and no interrupt-flag test.
     pub(crate) fn cancel_player_spells(&mut self) {
         self.cancel(CancelBy::Controls);
     }
 
+    /// The client's local cancel on a move, jump or Esc mid-cast (the cast abort):
+    ///
+    /// - Esc first stops a running auto-repeat (`SpellStopCasting`), and that spends the press; the
+    ///   cast survives to the next one.
+    /// - The cast: `CMSG_CANCEL_CAST`, `Casting` reaped, the cast ended by its caller's reason ([`CastBarEdge::Cancelled`]); only a move tests `InterruptFlags`.
+    /// - The channel, on movement only: `CMSG_CANCEL_CHANNELLING` and nothing local; the bar and
+    ///   [`ActiveChannel`] close on `MSG_CHANNEL_UPDATE(0)`. Esc cannot stop a channel: the Esc cancel
+    ///   never calls the channel's, and the inflight id is 0 mid-channel.
+    ///
+    /// 12340's cancel (`0x806200`) ends the cast itself (`0x7fecc0`), ahead of the `SMSG_SPELL_FAILURE` echo the bar ignores.
     fn cancel(&mut self, by: CancelBy) {
         let Self {
             pending,
@@ -897,7 +890,7 @@ mod tests {
         assert_eq!(q.current(), None, "the wire resolution opened the queue");
     }
 
-    /// [`local_self_cancel`] in a small App, and the Esc cancel: the Esc tests insert a VM, call
+    /// The move verbs' cancel in a small App, and the Esc cancel: the Esc tests insert a VM, call
     /// the real `SpellStopCasting()` and apply what it queued.
     mod local_cancel {
         use super::*;
@@ -942,7 +935,6 @@ mod tests {
                 .init_resource::<QueuedMeleeSpell>()
                 .init_resource::<ActiveChannel>()
                 .init_resource::<AutoRepeatActive>()
-                .init_resource::<LocalMoveStart>()
                 .init_resource::<GuidIndex>()
                 .init_resource::<SelfGuid>()
                 .init_resource::<PlaySeq>()
@@ -973,8 +965,15 @@ mod tests {
         }
 
         fn run(app: &mut App, moved: bool) {
-            app.world_mut().resource_mut::<LocalMoveStart>().0 = moved;
-            app.world_mut().run_system_once(local_self_cancel).unwrap();
+            if !moved {
+                return;
+            }
+            app.world_mut()
+                .run_system_once(|mut cancel: SelfCancel| {
+                    cancel.cancel_by_movement();
+                    cancel.press.flush(&mut cancel.ecs);
+                })
+                .unwrap();
         }
 
         /// Apply the `SpellStopCasting()` calls the VM queued, as `crate::script_calls` does.
@@ -1038,10 +1037,6 @@ mod tests {
                 app.world().entity(self_e).get::<Casting>().is_none(),
                 "the self `Casting` state is reaped, so the server's echo (FAILED_OTHER + \
                  CAST_RESULT) finds nothing to repaint"
-            );
-            assert!(
-                !app.world().resource::<LocalMoveStart>().0,
-                "the edge is consumed"
             );
         }
 

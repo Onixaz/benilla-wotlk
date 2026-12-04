@@ -205,7 +205,6 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::ui_trade::answer_trade_request", "Net"),
     ("::player::controller::control", "Idle/Movement"),
     ("::transport::tick_transports", "Idle/Movement"),
-    ("::spell::inflight::local_self_cancel", "Idle/Movement"),
     ("::game_loop::run_idle", "Idle/Handlers"),
     ("::ui_script::extract::tick_script", "Paint/LayerUpdate"),
     ("::ui_script::glue_mgr::drive_glue_mgr", "Paint/LayerUpdate"),

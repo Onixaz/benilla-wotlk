@@ -92,6 +92,9 @@ pub enum HostAsk {
     /// The mouse walk's Minimap track update (`0x4946d5` -> `0x57c720`): the host compares the
     /// hovered set with the held one and shows, hides or keeps `GameTooltip` in the call.
     MinimapTrack(MinimapTrackAsk),
+    /// A row the camera and the controls read live off the CVar (`cameraSmoothStyle` at
+    /// `0x601b96`): the value a set stored reaches them inside its call.
+    LiveCvar { name: String, value: String },
 }
 
 /// Where the walk's cursor fell for the Minimap's track update.
@@ -225,6 +228,10 @@ pub enum ScriptCall {
     SpellStopTargeting,
     /// `SpellStopCasting()`, made with something to stop.
     SpellStopCasting,
+    /// A move verb's cast abort inside its call (`0x5faa40`): the active player steering itself
+    /// ends a cast its movement interrupts. `unless_afloat`: `JumpOrAscendStart`'s, skipped while
+    /// swimming or flying (`0x5fbfed`).
+    CancelByMovement { unless_afloat: bool },
     /// `CastSpell(index, "spell" [, onSelf])` (`0x541250`), `CastSpellByName(name [, unit])`
     /// (`0x540310`) and `CastSpellByID(id [, unit])` (`0x53e060`), aimed at `at`. `via_book`: the
     /// book's dispatcher `0x53bc40`, whose cancel forks a re-press runs into; a `!name` and

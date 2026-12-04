@@ -181,10 +181,9 @@ pub(crate) fn idle_handler(world: &mut World) {
         crate::ui_logout::character_logout(world, false, false);
     }
     if action.sit {
-        // Through the one setter, like the reference (`0x52b31b`): `player::posture` refuses a
-        // swimmer and drops a request equal to its pending state, so one `CMSG_STANDSTATECHANGE`
-        // goes out.
-        world.write_message(crate::player::StandStateRequest { state: 1 });
+        // The setter inside the idle's call (`0x52b31b` -> `0x6dcb40`): it refuses a swimmer and
+        // skips a state equal to its pending one, so one `CMSG_STANDSTATECHANGE` goes out, now.
+        crate::player::change_stand_state(world, 1);
     }
     if action.afk {
         // The AFK mark with no message (`0x52b349`), reached only with the mirror clear
@@ -499,7 +498,8 @@ mod tests {
             .init_resource::<crate::player::Approach>()
             .insert_resource(crate::ui_logout::LogoutState::in_game())
             .init_resource::<crate::ui_script::live::UiEvents>()
-            .add_message::<crate::player::StandStateRequest>();
+            .init_resource::<crate::player::Player>()
+            .add_message::<crate::creature_anim::SheathRequest>();
         // The chat add the handler's lines go through, in the world.
         let rx = crate::ui_chat::feed::insert_add_resources(app.world_mut());
         // `LastInput` stays at zero and the clock walks forward, so "idle" is just the elapsed.
@@ -536,7 +536,18 @@ mod tests {
             .unwrap()
     }
 
-    /// The sit is a [`crate::player::StandStateRequest`]; the mark, the `/afk` line and packet.
+    /// The `CMSG_STANDSTATECHANGE`s the handler sent, by state.
+    fn sits(sent: &[ClientCommand]) -> Vec<u32> {
+        sent.iter()
+            .filter_map(|c| match c {
+                ClientCommand::StandStateChange { state } => Some(*state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The sit goes out through the setter inside the handler's call (`0x52b31b` -> `0x6dcb40`),
+    /// ahead of the mark's `/afk` packet (`0x52b349`).
     #[test]
     fn five_minutes_idle_sits_you_down_and_marks_you_afk() {
         let (mut app, rx) = world(300_000, &[]);
@@ -549,18 +560,13 @@ mod tests {
         assert!(
             matches!(
                 sent.as_slice(),
-                [ClientCommand::Chat { kind: crate::net::ChatKind::Afk, target: None, text, .. }]
-                    if text == b"Away from Keyboard"
+                [
+                    ClientCommand::StandStateChange { state: 1 },
+                    ClientCommand::Chat { kind: crate::net::ChatKind::Afk, target: None, text, .. },
+                ] if text == b"Away from Keyboard"
             ),
             "{sent:?}"
         );
-        let sat = app
-            .world_mut()
-            .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
-            .drain()
-            .map(|r| r.state)
-            .collect::<Vec<_>>();
-        assert_eq!(sat, vec![1], "one sit, through the one setter");
     }
 
     #[test]
@@ -597,14 +603,8 @@ mod tests {
         let sent = rx.try_iter().collect::<Vec<_>>();
         assert!(
             matches!(sent.as_slice(), [ClientCommand::Logout]),
-            "CMSG_LOGOUT_REQUEST and no chat packet: {sent:?}"
+            "CMSG_LOGOUT_REQUEST, no chat packet and no sit: {sent:?}"
         );
-        assert!(app
-            .world_mut()
-            .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
-            .drain()
-            .next()
-            .is_none());
     }
 
     /// The whole leg, line and request, is skipped while the logout it asked for is pending
@@ -653,49 +653,29 @@ mod tests {
     #[test]
     fn the_descriptor_bits_reach_the_gates() {
         // In combat (`UNIT_FIELD_FLAGS` bit 19): marked, not seated.
-        let (mut app, _rx) = world(300_000, &[(UNIT_FLAGS, 0x0008_0000)]);
+        let (mut app, rx) = world(300_000, &[(UNIT_FLAGS, 0x0008_0000)]);
         app.world_mut().run_system_once(idle_handler).unwrap();
         assert!(app.world().resource::<AfkMirror>().is_afk());
-        assert!(app
-            .world_mut()
-            .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
-            .drain()
-            .next()
-            .is_none());
+        assert!(sits(&rx.try_iter().collect::<Vec<_>>()).is_empty());
 
         // On a taxi (bit 20): seated, not marked.
         let (mut app, rx) = world(300_000, &[(UNIT_FLAGS, 0x0010_0000)]);
         app.world_mut().run_system_once(idle_handler).unwrap();
         assert!(!app.world().resource::<AfkMirror>().is_afk());
-        assert!(rx.try_iter().next().is_none());
-        assert_eq!(
-            app.world_mut()
-                .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
-                .drain()
-                .count(),
-            1
-        );
+        let sent = rx.try_iter().collect::<Vec<_>>();
+        assert_eq!(sits(&sent), [1]);
+        assert_eq!(sent.len(), 1, "the sit alone: {sent:?}");
 
         // Mounted: marked, not seated.
-        let (mut app, _rx) = world(300_000, &[(MOUNT_DISPLAY_ID, 6080)]);
+        let (mut app, rx) = world(300_000, &[(MOUNT_DISPLAY_ID, 6080)]);
         app.world_mut().run_system_once(idle_handler).unwrap();
         assert!(app.world().resource::<AfkMirror>().is_afk());
-        assert!(app
-            .world_mut()
-            .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
-            .drain()
-            .next()
-            .is_none());
+        assert!(sits(&rx.try_iter().collect::<Vec<_>>()).is_empty());
 
         // Already sitting (`UNIT_FIELD_BYTES_1` byte 0 = 1): marked, no second ask.
-        let (mut app, _rx) = world(300_000, &[(BYTES_1, 1)]);
+        let (mut app, rx) = world(300_000, &[(BYTES_1, 1)]);
         app.world_mut().run_system_once(idle_handler).unwrap();
         assert!(app.world().resource::<AfkMirror>().is_afk());
-        assert!(app
-            .world_mut()
-            .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
-            .drain()
-            .next()
-            .is_none());
+        assert!(sits(&rx.try_iter().collect::<Vec<_>>()).is_empty());
     }
 }

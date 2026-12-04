@@ -43,8 +43,8 @@ pub(crate) use cast_target::{
 pub(crate) use combo::ComboPoints;
 pub(crate) use cooldowns::Cooldowns;
 pub(crate) use inflight::{
-    cancel_records, inflight, pet_setter_cancel, ActiveChannel, AutoRepeatActive, LocalMoveStart,
-    PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel, SPELL_INTERRUPT_MOVEMENT,
+    cancel_records, inflight, pet_setter_cancel, ActiveChannel, AutoRepeatActive, PendingCast,
+    PendingRecord, QueuedMeleeSpell, SelfCancel, SPELL_INTERRUPT_MOVEMENT,
 };
 pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_GCD, OP_RADIUS};
 #[cfg(test)]
@@ -65,11 +65,6 @@ pub(crate) struct ScriptCast<'w, 's> {
     /// Resolves a cast verb's unit token where the call takes effect.
     pub(crate) tokens: crate::ui_unit::UnitTokens<'w, 's>,
 }
-
-/// The local self-cancel's set: a reader of the in-flight state orders `.after(LocalCancel)` so a
-/// cast ended by a move or jump drops its cast bar the same frame.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct LocalCancel;
 
 pub(crate) struct SpellPlugin;
 
@@ -97,7 +92,6 @@ impl Plugin for SpellPlugin {
         app.init_resource::<PendingCast>()
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<ActiveChannel>()
-            .init_resource::<LocalMoveStart>()
             .init_resource::<AutoRepeatActive>()
             .init_resource::<Cooldowns>()
             .init_resource::<ComboPoints>()
@@ -129,12 +123,6 @@ impl Plugin for SpellPlugin {
             .add_systems(
                 Update,
                 (
-                    // A move or jump ends the cast in the move's own frame, right after `control`
-                    // starts it (the cast abort on mask `0x10f0`, `0x806200`), so a cast pressed
-                    // in a later frame is never the one it ends.
-                    inflight::local_self_cancel
-                        .in_set(LocalCancel)
-                        .after(crate::player::PlayerControlSet),
                     // After the packets, so the next press's casts read this frame's cost inputs.
                     (mods::track_class_family, mods::track_cost_inputs)
                         .chain()

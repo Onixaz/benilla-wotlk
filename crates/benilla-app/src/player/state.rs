@@ -342,7 +342,7 @@ pub(crate) struct Player {
     /// Autorun: the reference's input bit `0x1000` at `[MOVE+4]`, flipped by `ToggleAutoRun`. The
     /// emitter adds it to the forward axis, but a W or S key-down clears it first
     /// ([`autorun_cancelled`]), so it is not a held W: autorun then S walks backward.
-    pub(super) autorun: bool,
+    pub(crate) autorun: bool,
     /// Walk mode, `MOVEFLAG_WALK_MODE` (`0x100`), toggled by `ToggleRun` from the word's current
     /// bit. Observers read our gait off it, and it is in the server-authored merge mask, so a
     /// server move can flip it ([`super::wire_in`]); it owes no ack.

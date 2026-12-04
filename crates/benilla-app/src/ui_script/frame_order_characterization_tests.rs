@@ -20,9 +20,9 @@ const BANKER: u64 = 0xF130_0000_0200_0001;
 const SPRINT: u32 = 2983;
 const EVASION: u32 = 5277;
 
-/// The keys the next frame delivers, `true` for a press.
+/// The keys the next frame delivers, in arrival order, `true` for a press.
 #[derive(Resource, Default)]
-struct RigKeys(Vec<bool>);
+struct RigKeys(Vec<(KeyCode, bool)>);
 
 /// Deliver the frame's keys as the OS does, the message and the button plane, after the loading
 /// screen's swallow: the rig streams no terrain, so its cover never drops, where a live login's
@@ -32,14 +32,14 @@ fn deliver_keys(
     mut plane: ResMut<ButtonInput<KeyCode>>,
     mut out: MessageWriter<KeyboardInput>,
 ) {
-    for down in keys.0.drain(..) {
+    for (code, down) in keys.0.drain(..) {
         if down {
-            plane.press(KeyCode::F6);
+            plane.press(code);
         } else {
-            plane.release(KeyCode::F6);
+            plane.release(code);
         }
         out.write(KeyboardInput {
-            key_code: KeyCode::F6,
+            key_code: code,
             logical_key: Key::Unidentified(NativeKey::Unidentified),
             state: if down {
                 ButtonState::Pressed
@@ -55,13 +55,22 @@ fn deliver_keys(
 
 /// `F6`, down or up, in the next frame.
 fn key(rig: &mut Rig, down: bool) {
+    key_code(rig, KeyCode::F6, down);
+}
+
+/// `code`, down or up, in the next frame, after the keys already queued for it.
+fn key_code(rig: &mut Rig, code: KeyCode, down: bool) {
     if !rig.app.world().contains_resource::<RigKeys>() {
         rig.app.init_resource::<RigKeys>().add_systems(
             PreUpdate,
             deliver_keys.after(crate::loading_screen::input::CoverInput),
         );
     }
-    rig.app.world_mut().resource_mut::<RigKeys>().0.push(down);
+    rig.app
+        .world_mut()
+        .resource_mut::<RigKeys>()
+        .0
+        .push((code, down));
 }
 
 /// Run `chunk` with the `World` lent, as a script call between frames runs.
@@ -516,5 +525,211 @@ fn an_on_updates_camera_call_shows_in_the_same_frame() {
     assert!(
         turn(shown, shown_view).abs() < 0.2,
         "SetView(2) turned the camera back in the frame: {shown_after} -> {shown_view}, from {shown}"
+    );
+}
+
+/// The follow style each frame's camera update read, captured just ahead of it.
+#[derive(Resource, Default)]
+struct SeatStyles(Vec<crate::player::camera::FollowStyle>);
+
+fn capture_seat_style(cfg: Res<crate::player::camera::FollowConfig>, mut seen: ResMut<SeatStyles>) {
+    seen.0.push(cfg.style);
+}
+
+/// A camera CVar an `OnUpdate` sets reaches the camera in the same frame: `SetCVar` writes inside
+/// its call in the layer update (`0x495320`), and the camera update (`0x607b00` at `0x4fa7bc`, in
+/// the world update `0x4fa5f0`) reads `cameraSmoothStyle` after it.
+#[test]
+fn an_on_updates_camera_cvar_reaches_the_camera_in_the_same_frame() {
+    use crate::player::camera::FollowStyle;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.app.init_resource::<SeatStyles>().add_systems(
+        Update,
+        capture_seat_style
+            .in_set(crate::game_loop::PaintStep::WorldUpdate)
+            .before(crate::player::CameraSeatSet),
+    );
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame", "CharzCvar", UIParent)
+           f:SetScript("OnUpdate", function()
+               if CHARZ_STYLE then SetCVar("cameraSmoothStyle", CHARZ_STYLE); CHARZ_STYLE = nil end
+           end)
+           f:Show()"#,
+    );
+    rig.run(1);
+    lua(&mut rig, r#"CHARZ_STYLE = "2""#);
+    rig.run(1);
+    lua(&mut rig, r#"CHARZ_STYLE = "0""#);
+    rig.run(1);
+    let seen = &rig.app.world().resource::<SeatStyles>().0;
+    assert_eq!(
+        seen[seen.len() - 2..],
+        [FollowStyle::Always, FollowStyle::Never],
+        "each frame's camera update reads the style its OnUpdate set: {seen:?}"
+    );
+}
+
+/// The UI idle's sit leg sends its stand-state change inside the idle's call (`0x52b31b` ->
+/// `0x6dcb40`), ahead of the AFK mark's `/afk` (`0x52b349`), both in the frame the idle reaches
+/// five minutes; read off the tap.
+#[test]
+fn the_idle_sit_leaves_in_the_ui_idles_turn() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    rx.try_iter().count();
+    // Five minutes and a second with no input, in one frame of the real clock.
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs(301),
+        ));
+    let mut frames = Vec::new();
+    for _ in 0..3 {
+        rig.run(1);
+        rig.app
+            .insert_resource(bevy::time::TimeUpdateStrategy::Automatic);
+        let idle: Vec<String> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::StandStateChange { state } => Some(format!("stand {state}")),
+                ClientCommand::Chat {
+                    kind: crate::net::ChatKind::Afk,
+                    ..
+                } => Some("afk".to_string()),
+                _ => None,
+            })
+            .collect();
+        frames.push(idle);
+    }
+    let first = frames
+        .iter()
+        .position(|f| !f.is_empty())
+        .expect("the idle legs ran");
+    assert_eq!(frames[first], ["stand 1", "afk"], "{frames:?}");
+    assert!(
+        frames[first + 1..].iter().all(Vec::is_empty),
+        "nothing owed to a later frame: {frames:?}"
+    );
+}
+
+/// Hearthstone: a 10 s cast its caster's movement interrupts.
+const HEARTHSTONE: u32 = 8690;
+
+/// The tapped client with Hearthstone in the book, `F7` bound to it, `F6` to `MOVEFORWARD` and `F8`
+/// to `TURNLEFT`.
+fn hearth_caster() -> Option<(Rig, Receiver<ClientCommand>)> {
+    let (mut rig, rx) = Rig::login_tapped(
+        vec![SessionEvent::SpellBook {
+            spell_ids: vec![HEARTHSTONE],
+            cooldowns: Vec::new(),
+        }],
+        &[OBJECT_TYPE_PLAYER],
+    )?;
+    lua(
+        &mut rig,
+        r#"SetBindingSpell("F7", "Hearthstone")
+           SetBinding("F6", "MOVEFORWARD")
+           SetBinding("F8", "TURNLEFT")"#,
+    );
+    rig.run(1);
+    rx.try_iter().count();
+    Some((rig, rx))
+}
+
+/// The casts and their cancels the tap saw, in send order.
+fn casts_and_cancels(rx: &Receiver<ClientCommand>) -> Vec<String> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::CastSpell { spell_id, .. } => Some(format!("cast {spell_id}")),
+            ClientCommand::CancelCast { spell_id, .. } => Some(format!("cancel {spell_id}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A move key ends the running cast inside the move verb's call, in its input pass:
+/// `MoveForwardStart` sets its bit, then runs the cast abort (`0x5fc22a` -> `0x5faa40` ->
+/// `0x806620` -> `0x806200`) before the pass goes on; a turn key's start runs none. The rig's
+/// loading cover holds the body still, so only the verb's abort can end the cast.
+#[test]
+fn a_move_key_ends_the_cast_in_its_input_pass() {
+    let Some((mut rig, rx)) = hearth_caster() else {
+        return;
+    };
+    key_code(&mut rig, KeyCode::F7, true);
+    rig.run(1);
+    // The cast on the release, then a turn, in one pass.
+    key_code(&mut rig, KeyCode::F7, false);
+    key_code(&mut rig, KeyCode::F8, true);
+    rig.run(1);
+    assert_eq!(
+        casts_and_cancels(&rx),
+        [format!("cast {HEARTHSTONE}")],
+        "a turn's start runs no abort"
+    );
+    key_code(&mut rig, KeyCode::F8, false);
+    key_code(&mut rig, KeyCode::F6, true);
+    rig.run(1);
+    assert_eq!(
+        casts_and_cancels(&rx),
+        [format!("cancel {HEARTHSTONE}")],
+        "the move's start ends the cast in its own pass"
+    );
+}
+
+/// A cast behind a move key in one input pass is not the one the move's abort ends: the abort runs
+/// inside the move verb's call (`0x5fc22a`), before the cast is made.
+#[test]
+fn a_cast_behind_a_move_key_survives_the_moves_abort() {
+    let Some((mut rig, rx)) = hearth_caster() else {
+        return;
+    };
+    key_code(&mut rig, KeyCode::F7, true);
+    rig.run(1);
+    key_code(&mut rig, KeyCode::F6, true);
+    key_code(&mut rig, KeyCode::F7, false);
+    rig.run(1);
+    assert_eq!(casts_and_cancels(&rx), [format!("cast {HEARTHSTONE}")]);
+}
+
+/// The mouse speed each frame's movement idle read, captured just ahead of our control.
+#[derive(Resource, Default)]
+struct ControlSpeeds(Vec<f32>);
+
+fn capture_control_speed(
+    look: Res<crate::player::camera::LookConfig>,
+    mut seen: ResMut<ControlSpeeds>,
+) {
+    seen.0.push(look.sensitivity);
+}
+
+/// A press's `SetCVar` on a row the controls read reaches the movement idle in the same frame: the
+/// set stores inside its call in the input pass (`0x480410`), and the movement idle (`0x6f1490`)
+/// reads the row after it.
+#[test]
+fn a_presss_mouse_speed_reaches_the_movement_idle_in_the_same_frame() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.app.init_resource::<ControlSpeeds>().add_systems(
+        Update,
+        capture_control_speed
+            .in_set(crate::game_loop::IdleStep::Movement)
+            .before(crate::player::PlayerControlSet),
+    );
+    press_frame(&mut rig, r#"SetCVar("mouseSpeed", "0.5")"#);
+    rig.run(1);
+    key(&mut rig, true);
+    rig.run(1);
+    key(&mut rig, false);
+    let seen = &rig.app.world().resource::<ControlSpeeds>().0;
+    assert_eq!(
+        seen.last().copied(),
+        Some(0.5),
+        "the press's frame reads the new speed: {seen:?}"
     );
 }
