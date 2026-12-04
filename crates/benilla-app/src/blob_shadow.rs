@@ -35,7 +35,6 @@ use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::prelude::*;
-use bevy::tasks::ParallelSliceMut;
 
 use crate::creature_anim::AnimData;
 use crate::net::{Embodied, NetEntity};
@@ -360,7 +359,7 @@ fn update_shadows(
     if jobs.len() <= INLINE_PROJECTIONS {
         jobs.iter_mut().for_each(project);
     } else {
-        jobs.par_chunk_map_mut(bevy::tasks::ComputeTaskPool::get(), 1, |_, chunk| {
+        benilla_world::fanout::for_each_chunk_mut(&mut jobs, 1, |chunk| {
             chunk.iter_mut().for_each(project);
         });
     }

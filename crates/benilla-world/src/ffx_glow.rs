@@ -18,7 +18,7 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_graph::{
     NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
 };
-use bevy::render::render_phase::{TrackedRenderPass, ViewSortedRenderPhases};
+use bevy::render::render_phase::ViewSortedRenderPhases;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
@@ -1104,43 +1104,32 @@ impl ViewNode for FfxTransparent2dNode {
         // full-resolution depth writeback to memory on tile GPUs.
         let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Discard));
 
-        render_context.add_command_buffer_generation_task(move |render_device| {
-            let mut command_encoder =
-                render_device.create_command_encoder(&CommandEncoderDescriptor {
-                    label: Some("main_transparent_pass_2d_command_encoder"),
-                });
-            {
-                let render_pass = command_encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some("main_transparent_pass_2d"),
-                    color_attachments: &color_attachments,
-                    depth_stencil_attachment,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                let mut render_pass = TrackedRenderPass::new(&render_device, render_pass);
-                let pass_span = diagnostics.pass_span(&mut render_pass, "main_transparent_pass_2d");
-                if let Some(viewport) = camera.viewport.as_ref() {
-                    render_pass.set_camera_viewport(viewport);
-                }
-                if let Some((combine, bind)) = ground.as_ref() {
-                    // No span of its own: a `pass_span` is also a pipeline-statistics query, wgpu
-                    // allows one active at a time, and Vulkan validation fails a nested one.
-                    render_pass.set_render_pipeline(combine);
-                    render_pass.set_bind_group(0, bind, &[]);
-                    render_pass.draw(0..3, 0..1);
-                }
-                if !transparent_phase.items.is_empty() {
-                    if let Err(err) = transparent_phase.render(&mut render_pass, world, view_entity)
-                    {
-                        error!(
-                            "Error encountered while rendering the transparent 2D phase {err:?}"
-                        );
-                    }
-                }
-                pass_span.end(&mut render_pass);
-            }
-            command_encoder.finish()
+        // Record directly on the active command encoder instead of flushing a separate
+        // `MTLCommandBuffer` and hopping through `ComputeTaskPool` every frame.
+        let mut render_pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("main_transparent_pass_2d"),
+            color_attachments: &color_attachments,
+            depth_stencil_attachment,
+            timestamp_writes: None,
+            occlusion_query_set: None,
         });
+        let pass_span = diagnostics.pass_span(&mut render_pass, "main_transparent_pass_2d");
+        if let Some(viewport) = camera.viewport.as_ref() {
+            render_pass.set_camera_viewport(viewport);
+        }
+        if let Some((combine, bind)) = ground.as_ref() {
+            // No span of its own: a `pass_span` is also a pipeline-statistics query, wgpu
+            // allows one active at a time, and Vulkan validation fails a nested one.
+            render_pass.set_render_pipeline(combine);
+            render_pass.set_bind_group(0, bind, &[]);
+            render_pass.draw(0..3, 0..1);
+        }
+        if !transparent_phase.items.is_empty() {
+            if let Err(err) = transparent_phase.render(&mut render_pass, world, view_entity) {
+                error!("Error encountered while rendering the transparent 2D phase {err:?}");
+            }
+        }
+        pass_span.end(&mut render_pass);
         Ok(())
     }
 }

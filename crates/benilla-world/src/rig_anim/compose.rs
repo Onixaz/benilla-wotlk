@@ -234,7 +234,20 @@ fn compose_worlds(
     let origin = crate::rig_palette::rebase_origin(root_g.translation());
     let root_rel = crate::rig_palette::rebase_global(root_g, origin);
     let start = out.worlds.len();
-    rig_worlds_into(rig, root_rel, cam_basis, &mut out.worlds, &mut out.touched);
+    // Plain rigs (no parent-arm or camera billboard) already composed `rig.model` in
+    // `compose_rig_models`: shift into rig-relative world space directly without recomputing
+    // `Transform::compute_affine()` per bone.
+    if !rig.has_special && rig.model.len() == rig.locals.len() {
+        let root_a = root_rel.affine();
+        out.worlds.reserve(rig.model.len());
+        out.touched
+            .resize(out.touched.len() + rig.model.len(), false);
+        for &m in &rig.model {
+            out.worlds.push(GlobalTransform::from(root_a * m));
+        }
+    } else {
+        rig_worlds_into(rig, root_rel, cam_basis, &mut out.worlds, &mut out.touched);
+    }
     let bones = start..out.worlds.len();
     let rows = skin.and_then(|s| {
         let ibp = ibps.get(&s.ibp)?;
@@ -274,25 +287,31 @@ pub fn finalize_rig_worlds(
     mut palettes: ResMut<RigPalettes>,
     mut chunks: Local<Vec<ComposedChunk>>,
     mut cascade_buf: Local<ComposedChunk>,
+    mut refresh: Local<Vec<Entity>>,
+    mut last_cam_basis: Local<Option<(Vec3, Vec3, Vec3)>>,
 ) {
     let cam_basis = cam
         .single()
         .ok()
         .map(|t| (*t.forward(), *t.right(), *t.up()));
-    // Refresh a rig that is pose-dirty, whose model frame moved or that billboards, never a parked
-    // one: its rows go stale on purpose, and the wake re-raises `pose_dirty` before this runs.
-    let refresh: Vec<Entity> = {
+    let cam_turned = *last_cam_basis != cam_basis;
+    *last_cam_basis = cam_basis;
+    // Refresh a rig that is pose-dirty, whose model frame moved, or that billboards when the
+    // camera turned — never a parked one: its rows go stale on purpose, and the wake re-raises
+    // `pose_dirty` before this runs.
+    refresh.clear();
+    {
         let roots_changed = worlds_params.p0();
-        rigs.iter()
-            .filter(|(_, rig, _, parked, _)| {
-                !parked
-                    && (rig.pose_dirty
-                        || roots_changed.contains(rig.joints_root)
-                        || rig.has_billboard)
-            })
-            .map(|(holder, ..)| holder)
-            .collect()
-    };
+        for (holder, rig, _, parked, _) in &rigs {
+            if !parked
+                && (rig.pose_dirty
+                    || roots_changed.contains(rig.joints_root)
+                    || (rig.has_billboard && cam_turned))
+            {
+                refresh.push(holder);
+            }
+        }
+    }
     if refresh.is_empty() {
         return;
     }

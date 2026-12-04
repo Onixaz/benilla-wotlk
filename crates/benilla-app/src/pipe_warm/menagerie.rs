@@ -882,10 +882,12 @@ mod tests {
         // Lanes whose one pipeline compiles covered by construction:
         // - UiGammaPipeline (`ui_gamma`): one variant keyed on the swapchain format, specialised
         //   on the first frame, pre-world, and the format never changes.
+        // - UiPassPipeline (`ui_pass_render`): the same, one variant keyed on the UI view's
+        //   format, specialised on the first frame the stock UI draws (the glue screens).
         // `FfxCombinePipeline` compiles covered the same way (first frame, pre-world, a bake's
         // fixed format; a world view's pair every frame in `prepare_textures`); this mention of
         // its name is what passes it here.
-        let exempt = ["UiGammaPipeline"];
+        let exempt = ["UiGammaPipeline", "UiPassPipeline"];
         let own_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let warm_src = std::fs::read_to_string(own_src.join("pipe_warm/mod.rs")).unwrap()
             + &std::fs::read_to_string(own_src.join("pipe_warm/menagerie.rs")).unwrap();
