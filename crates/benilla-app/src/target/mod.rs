@@ -439,13 +439,6 @@ impl Plugin for TargetPlugin {
                     hover::update_hover,
                     hover::update_hovered_object,
                     cursor_mode::classify_cursor,
-                    // The right press's two legs of the reference's OnMouseDown hook, the targeting
-                    // cancel and the repair-mode reset, before the cursor drive, so the press frame
-                    // already reads both modes cleared.
-                    (
-                        crate::spell::targeting::cancel_targeting_on_right_press,
-                        crate::ui_merchant::end_repair_mode_on_right_press,
-                    ),
                     // Overwrites the classifier's verdict while the targeting cursor is up, as the
                     // reference's dispatcher runs this branch before the object classifier.
                     crate::spell::targeting::drive_targeting_cursor,
@@ -455,6 +448,18 @@ impl Plugin for TargetPlugin {
                 )
                     .chain()
                     .in_set(WorldPick),
+            )
+            // The world frame's right mouse-down, in the input pass (`0x4f6c10`): the targeting
+            // cancel and the repair-mode reset, so the press frame's pick and `OnUpdate`s already
+            // read both modes cleared.
+            .add_systems(
+                Update,
+                (
+                    crate::spell::targeting::cancel_targeting_on_right_press,
+                    crate::ui_merchant::end_repair_mode_on_right_press,
+                )
+                    .in_set(crate::ui_script::UiPress)
+                    .after(crate::player::camera::send_world_right_press),
             )
             // After the frame's calls: the clicks, the non-mouse selection writers, then the flash
             // and the ring off the frame's final selection, all reading this frame's pick.

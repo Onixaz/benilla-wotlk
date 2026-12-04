@@ -356,14 +356,14 @@ impl Plugin for PlayerPlugin {
                 .after(crate::bindings::BindingSet)
                 .in_set(crate::char_select::InWorldGated),
         )
-        // The world's right mouse-down, off that latch and ahead of `control`, the button's
-        // binding, as the reference's world frame runs its hook before executing the binding; off
-        // in capture mode, like `control`.
+        // The world's right mouse-down, off that latch in the input pass, as the world frame's
+        // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
+        // binding (`0x4f6c76`); off in capture mode, like `control`.
         .add_systems(
             Update,
             camera::send_world_right_press
-                .in_set(WorldStage::Input)
-                .before(control)
+                .in_set(crate::ui_script::UiPress)
+                .after(WorldClickSet)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
                 .in_set(crate::char_select::InWorldGated),
         )

@@ -1045,7 +1045,7 @@ pub(super) fn latch_world_mouse(
 /// The right button's down edge in the world, before the press is judged a click or a drag: the
 /// world frame's mouse-down handler runs its hook ahead of the button's binding, so ground
 /// targeting's cancel and the repair-mode reset read it before the look session.
-pub(super) fn send_world_right_press(
+pub(crate) fn send_world_right_press(
     rig: Res<CameraControl>,
     mut world_right_press: MessageWriter<WorldRightPress>,
 ) {
