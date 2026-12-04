@@ -142,6 +142,14 @@ impl super::UiScript {
     /// clock's deltas are: every stored `Instant` then maps onto `GetTime` alike at every read, as
     /// the reference's stored starts do.
     pub fn tick_anchored(&mut self, elapsed: f32, anchor: std::time::Instant) {
+        self.tick_layer(elapsed, anchor, true);
+    }
+
+    /// [`Self::tick_anchored`], with `painted` false while an opaque layer above the UI's hides
+    /// it: the paint's walk gives a layer with no visible rect no update (`0x4a88b7`, its callback
+    /// at `0x4a8a40` never reached), so the clock and the queued events advance and no `OnUpdate`
+    /// or animation runs.
+    pub fn tick_layer(&mut self, elapsed: f32, anchor: std::time::Instant, painted: bool) {
         // The clock is no extract input and a drained queue is no change: the mutation count
         // stands ([`ModelCell`]); the events fired below bump it through their verbs.
         let quiet = self.visual_epoch();
@@ -183,7 +191,11 @@ impl super::UiScript {
                 None
             }
         };
-        let in_handlers = self.update_walk(elapsed, sweep.as_ref());
+        let in_handlers = if painted {
+            self.update_walk(elapsed, sweep.as_ref())
+        } else {
+            0
+        };
         if tracing {
             self.lua.remove_hook();
         }
