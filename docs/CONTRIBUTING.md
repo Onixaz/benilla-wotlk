@@ -25,8 +25,7 @@ taken.
 
 ## What does not
 
-- Features 3.3.5a does not have, including what client mods add (a new key binding, a spell
-  queue, new Lua functions, graphics past 3.3.5a's), and behaviour changed because it seems better.
+- Features 3.3.5a does not have and behaviour changed because it seems better.
   They live on top of benilla ("Building on top"), so that what benilla does is what 3.3.5a does,
   for everyone who builds on it. A deviation from the reference is the maintainer's call and is
   recorded where it lives; a pull request is not the place to propose one.
