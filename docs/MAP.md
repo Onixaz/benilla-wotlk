@@ -322,21 +322,21 @@
 - `ui_script::input::feed_ui_input`
 - `bindings::sync_dispatch`
 - `ui_script::raises::fire_raises`
-- `ui_script::arbitrate_pointer_over_ui`
 - `bindings::latch_and_dispatch`
 - `script_calls::apply_script_calls`
-- `ui_tradeskill::drain_trade_skill`
-- `spell::targeting::item::commit_item_cast_on_pick`
+- `death::drain_death`
 - `ui_action::drop_item::drop_item_on_unit`
-- `ui_action::drop_item::drop_on_world_click`
+- `ui_script::arbitrate_pointer_over_ui`
 - `player::camera::latch_world_mouse`
 - `ui_script::raises::fire_raises`
+- `spell::targeting::item::commit_item_cast_on_pick`
+- `ui_action::drop_item::drop_on_world_click`
 - `target::latch_press_pick`
 - `target::click::select_on_plate_click`
 - `target::click::select_on_click`
 - `spell::targeting::world::commit_ground_cast_on_click`
 - `spell::targeting::world::commit_object_cast_on_click`
-- `death::drain_death`
+- `ui_tradeskill::drain_trade_skill`
 - `ui_pet::drain::pet_stop_on_old_target_clear`
 - `ui_script::raises::fire_raises`
 
@@ -359,14 +359,15 @@
 - `net::motion::facing::drive_display_facing`
 - `net::population_pulse`
 - `query_cache::release_on_enter<benilla_app::ui_guild::GuildCache>`
-- `query_cache::release_on_enter<benilla_app::ui_petition::PetitionState>`
 - `query_cache::release_on_enter<benilla_app::ui_arena_team::ArenaTeams>`
 - `query_cache::release_on_enter<benilla_app::item_names::ItemNames>`
 - `query_cache::release_on_enter<benilla_app::ui_item_text::PageTexts>`
 - `query_cache::release_on_enter<benilla_app::ui_item_text::LetterTexts>`
 - `account_data::tick_and_send`
 - `query_cache::release_on_enter<benilla_app::ui_quest_log::QuestLog>`
+- `ui_trade::answer_trade_request`
 - `query_cache::release_on_enter<benilla_app::names::NameCache>`
+- `query_cache::release_on_enter<benilla_app::ui_petition::PetitionState>`
 - `ui_party::difficulty::feed_instance_difficulty`
 - `ui_char::sync_char_booth`
 - `ui_dressup::sync_dressup_booth`
@@ -374,23 +375,21 @@
 - `screenshot::report_captures`
 - `spell::group_relation::publish_group_roster`
 - `spell::mods::track_class_family`
-- `spell::mods::track_cost_inputs`
 - `ui_action::ranks::normalize_action_ranks`
-- `swing_refusal::apply_swing_refusals`
-- `swing_refusal::show_swing_refusal`
-- `ui_action::feed::feed_actions`
-- `ui_action::track_learned_abilities`
-- `ui_pet_doll::sync_pet_booth`
-- `ui_tooltip::drive_mouseover_tooltip`
-- `ui_trade::answer_trade_request`
-- `vehicle::drive_vehicle_aim`
-- `ui_script::raises::fire_raises`
 - `char_select::back_on_logout`
 - `char_select::back_on_login_refused`
 - `char_select::apply_roster_policy`
 - `char_select::enter_on_commit`
 - `char_select::back_on_disconnect`
 - `char_select::persist_last_character`
+- `spell::mods::track_cost_inputs`
+- `swing_refusal::apply_swing_refusals`
+- `swing_refusal::show_swing_refusal`
+- `ui_action::feed::feed_actions`
+- `ui_action::track_learned_abilities`
+- `vehicle::drive_vehicle_aim`
+- `ui_pet_doll::sync_pet_booth`
+- `ui_script::raises::fire_raises`
 
 ### Posted
 
@@ -407,6 +406,7 @@
 - `transport::compose_riders`
 - `transport::compose_deck_passengers`
 - `transport::ground_deck_riders`
+- `go_anim::publish_ghost_door_exclusions`
 - `player::camera_view::drain_view_requests`
 - `ui_script::raises::fire_raises`
 - `player::scoped_view::apply_scoped_view`
@@ -421,13 +421,12 @@
 - `vehicle::camera::feed_vehicle_camera`
 - `player::view_subject::publish_view_subject`
 - `player::controller::control`
-- `camera_shake::apply_camera_shake`
 - `spell::inflight::local_self_cancel`
 - `cinematic::take_trigger`
 - `cinematic::start_pending`
 - `cinematic::drive`
 - `cinematic::drive_letterbox`
-- `go_anim::publish_ghost_door_exclusions`
+- `camera_shake::apply_camera_shake`
 
 ### Idle/Handlers
 
@@ -443,14 +442,31 @@
 
 ### Paint/LayerUpdate
 
+- `spell::targeting::publish_picks_self`
+- `spell::targeting::corpse::publish_corpse_pick`
+- `spell::targeting::pick::publish_unit_pick`
+- `target::hover::update_pick_occlusion`
+- `target::hover::update_hover`
+- `target::hover::update_hovered_object`
+- `target::cursor_mode::classify_cursor`
+- `spell::targeting::cancel_targeting_on_right_press`
+- `ui_merchant::end_repair_mode_on_right_press`
+- `spell::targeting::cursor::drive_targeting_cursor`
+- `target::reticle::update_reticle`
+- `ui_tooltip::drive_mouseover_tooltip`
+- `ui_session::update_interact_target`
 - `ui_barber::close_effects`
+- `death::resolve_corpse_position`
+- `death::update_corpse_distance`
+- `ui_dialog_verbs::poll_area_spirit_healer`
+- `ui_mail::update_pending_mail`
 - `ui_script::extract::tick_script`
+- `cinematic::send_opening_cinematic`
+- `ui_script::raises::fire_raises`
 - `cursor::drive_displayed_cursor`
 - `cursor::other::drive`
 - `ui_movie::player::drive_movie`
 - `ui_script::glue_mgr::drive_glue_mgr`
-- `sound::ui::drain_ui_sounds`
-- `ui_script::raises::fire_raises`
 - `sound::ui::play_item_gesture_sounds`
 - `ui_script::raises::fire_raises`
 - `sound::ui::play_loot_pickup_sounds`
@@ -506,21 +522,10 @@
 - `ui_chat::away::movement_clears_afk`
 - `ui_chat::input::drain_chat_input`
 - `screenshot::ask_for_captures`
-- `cinematic::send_opening_cinematic`
+- `sound::ui::drain_ui_sounds`
 - `ui_script::raises::fire_raises`
 - `ui_script::raises::fire_raises`
-- `spell::targeting::pick::publish_unit_pick`
-- `spell::targeting::corpse::publish_corpse_pick`
-- `spell::targeting::publish_picks_self`
 - `ui_script::raises::fire_raises`
-- `target::hover::update_pick_occlusion`
-- `target::hover::update_hover`
-- `target::hover::update_hovered_object`
-- `target::cursor_mode::classify_cursor`
-- `spell::targeting::cancel_targeting_on_right_press`
-- `ui_merchant::end_repair_mode_on_right_press`
-- `spell::targeting::cursor::drive_targeting_cursor`
-- `target::reticle::update_reticle`
 - `target::click::world_right_click_payload`
 - `ui_script::raises::fire_raises`
 - `target::click::act_on_arrival`
@@ -534,10 +539,6 @@
 - `target::scan::remember_last_enemy`
 - `target::scan::remember_last_friend`
 - `target::ring::update_ring`
-- `ui_session::update_interact_target`
-- `death::resolve_corpse_position`
-- `death::update_corpse_distance`
-- `ui_dialog_verbs::poll_area_spirit_healer`
 
 ### Paint/WorldUpdate
 
@@ -570,7 +571,6 @@
 - `sound::update_audio_listener`
 - `sound::vocal::build_vocal_table`
 - `area_trigger::check_area_triggers`
-- `model_render::visibility::apply_model_visibility`
 - `terrain_stream::queries::update_current_area`
 - `entities::evict_display_caches`
 - `entities::chain_beam::spawn_chain_beams`
@@ -620,10 +620,10 @@
 - `entities::live_display::heal_rig_starved`
 - `ui_notices::world_state_ui_timers`
 - `ui_script::record_frame_time`
+- `model_render::visibility::apply_model_visibility`
 
 ### Paint/Render
 
-- `camera_shake::fire_shakes`
 - `camera_shake::fire_kit_shakes`
 - `footprints::spawn_footprints`
 - `go_anim::reset_go_state`
@@ -700,14 +700,15 @@
 - `ui_script::glue_scene::feed_stock_glue_preview`
 - `ui_script::raises::fire_raises`
 - `ui_script::raises::fire_raises`
+- `camera_shake::fire_shakes`
 
 ### Paint/Present
 
 - (no system)
 
-### Not slotted yet (194, #1368's bulk slotting)
+### Not slotted yet (193, #1368's bulk slotting)
 
-`area::follow_character_ambient`, `art_scope::track_art_scope`, `assets::evict_world_art`, `assets::release_unshown_sprites`, `assets::scope_world_art`, `aura_visual::apply_aura_alpha`, `aura_visual::apply_aura_anim_rate`, `aura_visual::apply_aura_tint`, `aura_visual::drain_aura_procs`, `aura_visual::play_body_procs`, `aura_visual::refresh_base_alpha`, `aura_visual::tick_body_procs`, `avian3d::collision::collider::backend::init_collider_constructor_hierarchies`, `avian3d::collision::collider::backend::init_collider_constructors`, `bevy_app::terminal_ctrl_c_handler::TerminalCtrlCHandlerPlugin::exit_on_flag`, `bevy_core_pipeline::oit::check_msaa`, `bevy_pbr::atmosphere::environment::prepare_atmosphere_probe_components`, `bevy_render::view::window::screenshot::trigger_screenshots`, `bevy_sprite_render::tilemap_chunk::update_tilemap_chunk_indices`, `bevy_window::system::close_when_requested`, `blob_shadow::sync_shadows`, `blob_shadow::update_shadows`, `card_store::admit_stored_cards`, `char_select::debug_logout_smoke`, `clouds::layer::apply_cloud_visibility`, `clutter::evict_clutter_geometry`, `clutter::remesh_on_cutout_change`, `clutter::scope_clutter_geometry`, `clutter::stream_chunk_clutter`, `creature_anim::blood::blood_spurts`, `creature_anim::breath::classify_breath`, `creature_anim::breath::fire_breath`, `creature_anim::drive_nock_latch`, `creature_anim::driver::drive_animations`, `creature_anim::driver::grip::drive_hand_grip`, `creature_anim::emote_anim::emote_to_anim`, `creature_anim::emote_queue::drive_emote_queues`, `creature_anim::emote_queue::set_emote_queues`, `creature_anim::env_damage::hard_landing_dust`, `creature_anim::events::fire_anim_events`, `creature_anim::flourish_to_anim`, `creature_anim::gesture::drive_gestures`, `creature_anim::impact::route_swing_impacts`, `creature_anim::spell_visual::arm_aura_state_fx`, `creature_anim::spell_visual::arm_go_loot_fx`, `creature_anim::spell_visual::arm_loot_fx`, `creature_anim::spell_visual::arm_morph_latch`, `creature_anim::spell_visual::arm_mount_poof_fx`, `creature_anim::spell_visual::arm_unit_edge_fx`, `creature_anim::spell_visual::play_delayed_area_kits`, `creature_anim::spell_visual::play_dest_loc_casts`, `creature_anim::spell_visual::play_state_done_kits`, `creature_anim::spell_visual::replay_morph_kit`, `creature_anim::spell_visual::route_cast_visuals`, `creature_anim::spline_tier::apply_spline_tiers`, `cursor::other::place_software_cursor`, `death::drive_death_look`, `doodad_anim::lazy::reap_parked_rigs`, `doodad_anim::mat_anim::matanim_probe`, `doodad_anim::mat_anim::sample_mat_anim`, `doodad_anim::mat_anim::tick_anim_materials`, `entities::apply_unit_mat_alpha`, `entities::collision_height::stamp_collision_heights`, `entities::equipment::wait::warn_unsettled_equipment`, `entities::model_scale::stamp_model_scales`, `entities::publish_world_units`, `entities::scope_entity_art`, `entities::skin_composite::follow_component_level`, `entities::skin_composite::land_skin_composites`, `entities::stamp_arrivals`, `entity_shade::census_shade_marks`, `entity_shade::detect_shade_reclaims`, `entity_shade::update_ground_shade`, `ffx_glow::ensure_ffx_glow`, `ffx_glow::sync_haze`, `ffx_glow::sync_wave`, `game_tip::drive_game_tip`, `liquid::drift::setup_drift`, `liquid::drift::simulate_drift`, `login::answer_glue`, `login::drive_policy`, `login::drive_quit`, `login::to_select_on_auth`, `minimap::composite::drive_composite`, `model_fade::apply_despawn_fade`, `model_fade::apply_render_fade`, `model_fade::arm_appear_fade`, `model_fade::retire_unit_appear_fade`, `model_render::classify_water_side`, `model_render::evict_model_materials`, `model_render::park::park_hidden_parts`, `model_render::scope_model_materials`, `model_render::visibility::trace_model_visibility`, `nameplates::drive_nameplates`, `nameplates::evict_name_meshes`, `pipe_warm::run_warm_pass`, `player::camera::apply_self_model_fade`, `player::setup::gate_world_camera`, `player::world_focus::publish_view_focus`, `player::world_focus::publish_viewer`, `player::world_focus::release_post_snap_hold`, `poi_marker::clear_on_world_entry`, `portrait::booth::drive_booth_turn`, `portrait::booth::face_booth_billboards`, `portrait::booth::push_booth_mat_alpha`, `portrait::bump_model_revision`, `portrait::dressup::sync_dressup_booth`, `portrait::feed_gx_aspect`, `portrait::gate_booth_cameras`, `portrait::glue_booth::drive_create_test`, `portrait::glue_booth::pillarbox_glue_scene`, `portrait::glue_booth::sync_glue_booth`, `portrait::glue_booth::sync_glue_ffx`, `portrait::glue_booth::sync_glue_pet`, `portrait::glue_booth::sync_glue_scene`, `portrait::light::reap_dead_variants`, `portrait::log_booth_pose`, `portrait::sync_creature_booths`, `portrait::sync_creature_standins`, `portrait::sync_inspect_booth`, `portrait::sync_paperdoll`, `portrait::sync_petdoll_booth`, `portrait::sync_portraits`, `portrait::test_bake::dump_booth_target`, `portrait::test_bake::sync_test_portraits`, `quest_markers::bake_seat_scale`, `quest_markers::build_markers`, `quest_markers::pose_markers`, `quest_markers::sync_markers`, `raid_marks::drive_raid_marks`, `ranged_flex::flex_ranged_props`, `ranged_flex::reset_ranged_props_on_unnock`, `rig_palette::census_rig_palettes`, `sky::apply_sky_visibility`, `sound::apply_focus_gate`, `sound::apply_master_volume`, `sound::glue::drive_glue_music_requests`, `sound::glue::hand_off_glue_music`, `sound::glue::report_stream_voices`, `sound::glue::stop_on_restart`, `sound::glue::watch_glue_music`, `sound::kit::apply_kit_debug`, `sound::kit::evict_kit_cache`, `sound::money::play_coin_on_coinage_change`, `sound::poll_mix_health`, `sound::probe::marker`, `sound::probe::tick`, `sound::toggle_mute`, `sound::zone::report_stream_voices`, `sound::zone::stop_on_restart`, `static_gx::render::mark_world_camera`, `straddle::band_instances`, `sun::apply_celestial_visibility`, `target::stone::drain_meeting_stone_uses`, `terrain_stream::merge::log_blob_vis`, `terrain_stream::release_world`, `terrain_stream::rescatter_clutter`, `terrain_stream::scope_placement_art`, `transport::stamp_ride_frames`, `tutorial::on_world_enter`, `ui_duel::tick_countdown`, `ui_gamma::follow_display_mode`, `ui_gamma::stamp_lane_gamma`, `ui_instance::clear_witness_on_logout`, `ui_items::track_link_level`, `ui_loot::looters::tend_loot_lists`, `ui_loot::resolve_loot_kneel`, `ui_mail::update_pending_mail`, `ui_models::dump_atlas`, `ui_models::reap_tile_variants`, `ui_pass::clear_ui_overlays`, `ui_pass::rebuild_ui_mesh`, `ui_script::lifecycle::arm_leaving_world_on_self_create`, `ui_script::server_alert::open_launched`, `ui_session::deliver_interact_cues`, `ui_taxi::routing::load_taxi_catalogs`, `ui_text::engine::gpu::init`, `ui_title::feed_overhead_rows`, `vehicle::passenger::advance_transits`, `vehicle::passenger::track_passengers`, `vehicle::shot::send_trajectory_casts`, `vehicle::targeting::update_trajectory_targeting`, `view::revalidate_farclip`, `view::stamp_near_clip`, `wdl::release_wdl_ring`, `wdl::stream_wdl`, `weapon_trail::fire_weapon_trails`, `weather::precip::gate_weather_indoors`, `weather::precip::setup_precip`, `weather::precip::simulate_precip`, `world_backdrop::claim_backdrop`, `world_backdrop::retarget_world_camera`, `world_backdrop::track_render_size`, `world_map::announce_map_change`
+`area::follow_character_ambient`, `art_scope::track_art_scope`, `assets::evict_world_art`, `assets::release_unshown_sprites`, `assets::scope_world_art`, `aura_visual::apply_aura_alpha`, `aura_visual::apply_aura_anim_rate`, `aura_visual::apply_aura_tint`, `aura_visual::drain_aura_procs`, `aura_visual::play_body_procs`, `aura_visual::refresh_base_alpha`, `aura_visual::tick_body_procs`, `avian3d::collision::collider::backend::init_collider_constructor_hierarchies`, `avian3d::collision::collider::backend::init_collider_constructors`, `bevy_app::terminal_ctrl_c_handler::TerminalCtrlCHandlerPlugin::exit_on_flag`, `bevy_core_pipeline::oit::check_msaa`, `bevy_pbr::atmosphere::environment::prepare_atmosphere_probe_components`, `bevy_render::view::window::screenshot::trigger_screenshots`, `bevy_sprite_render::tilemap_chunk::update_tilemap_chunk_indices`, `bevy_window::system::close_when_requested`, `blob_shadow::sync_shadows`, `blob_shadow::update_shadows`, `card_store::admit_stored_cards`, `char_select::debug_logout_smoke`, `clouds::layer::apply_cloud_visibility`, `clutter::evict_clutter_geometry`, `clutter::remesh_on_cutout_change`, `clutter::scope_clutter_geometry`, `clutter::stream_chunk_clutter`, `creature_anim::blood::blood_spurts`, `creature_anim::breath::classify_breath`, `creature_anim::breath::fire_breath`, `creature_anim::drive_nock_latch`, `creature_anim::driver::drive_animations`, `creature_anim::driver::grip::drive_hand_grip`, `creature_anim::emote_anim::emote_to_anim`, `creature_anim::emote_queue::drive_emote_queues`, `creature_anim::emote_queue::set_emote_queues`, `creature_anim::env_damage::hard_landing_dust`, `creature_anim::events::fire_anim_events`, `creature_anim::flourish_to_anim`, `creature_anim::gesture::drive_gestures`, `creature_anim::impact::route_swing_impacts`, `creature_anim::spell_visual::arm_aura_state_fx`, `creature_anim::spell_visual::arm_go_loot_fx`, `creature_anim::spell_visual::arm_loot_fx`, `creature_anim::spell_visual::arm_morph_latch`, `creature_anim::spell_visual::arm_mount_poof_fx`, `creature_anim::spell_visual::arm_unit_edge_fx`, `creature_anim::spell_visual::play_delayed_area_kits`, `creature_anim::spell_visual::play_dest_loc_casts`, `creature_anim::spell_visual::play_state_done_kits`, `creature_anim::spell_visual::replay_morph_kit`, `creature_anim::spell_visual::route_cast_visuals`, `creature_anim::spline_tier::apply_spline_tiers`, `cursor::other::place_software_cursor`, `death::drive_death_look`, `doodad_anim::lazy::reap_parked_rigs`, `doodad_anim::mat_anim::matanim_probe`, `doodad_anim::mat_anim::sample_mat_anim`, `doodad_anim::mat_anim::tick_anim_materials`, `entities::apply_unit_mat_alpha`, `entities::collision_height::stamp_collision_heights`, `entities::equipment::wait::warn_unsettled_equipment`, `entities::model_scale::stamp_model_scales`, `entities::publish_world_units`, `entities::scope_entity_art`, `entities::skin_composite::follow_component_level`, `entities::skin_composite::land_skin_composites`, `entities::stamp_arrivals`, `entity_shade::census_shade_marks`, `entity_shade::detect_shade_reclaims`, `entity_shade::update_ground_shade`, `ffx_glow::ensure_ffx_glow`, `ffx_glow::sync_haze`, `ffx_glow::sync_wave`, `game_tip::drive_game_tip`, `liquid::drift::setup_drift`, `liquid::drift::simulate_drift`, `login::answer_glue`, `login::drive_policy`, `login::drive_quit`, `login::to_select_on_auth`, `minimap::composite::drive_composite`, `model_fade::apply_despawn_fade`, `model_fade::apply_render_fade`, `model_fade::arm_appear_fade`, `model_fade::retire_unit_appear_fade`, `model_render::classify_water_side`, `model_render::evict_model_materials`, `model_render::park::park_hidden_parts`, `model_render::scope_model_materials`, `model_render::visibility::trace_model_visibility`, `nameplates::drive_nameplates`, `nameplates::evict_name_meshes`, `pipe_warm::run_warm_pass`, `player::camera::apply_self_model_fade`, `player::setup::gate_world_camera`, `player::world_focus::publish_view_focus`, `player::world_focus::publish_viewer`, `player::world_focus::release_post_snap_hold`, `poi_marker::clear_on_world_entry`, `portrait::booth::drive_booth_turn`, `portrait::booth::face_booth_billboards`, `portrait::booth::push_booth_mat_alpha`, `portrait::bump_model_revision`, `portrait::dressup::sync_dressup_booth`, `portrait::feed_gx_aspect`, `portrait::gate_booth_cameras`, `portrait::glue_booth::drive_create_test`, `portrait::glue_booth::pillarbox_glue_scene`, `portrait::glue_booth::sync_glue_booth`, `portrait::glue_booth::sync_glue_ffx`, `portrait::glue_booth::sync_glue_pet`, `portrait::glue_booth::sync_glue_scene`, `portrait::light::reap_dead_variants`, `portrait::log_booth_pose`, `portrait::sync_creature_booths`, `portrait::sync_creature_standins`, `portrait::sync_inspect_booth`, `portrait::sync_paperdoll`, `portrait::sync_petdoll_booth`, `portrait::sync_portraits`, `portrait::test_bake::dump_booth_target`, `portrait::test_bake::sync_test_portraits`, `quest_markers::bake_seat_scale`, `quest_markers::build_markers`, `quest_markers::pose_markers`, `quest_markers::sync_markers`, `raid_marks::drive_raid_marks`, `ranged_flex::flex_ranged_props`, `ranged_flex::reset_ranged_props_on_unnock`, `rig_palette::census_rig_palettes`, `sky::apply_sky_visibility`, `sound::apply_focus_gate`, `sound::apply_master_volume`, `sound::glue::drive_glue_music_requests`, `sound::glue::hand_off_glue_music`, `sound::glue::report_stream_voices`, `sound::glue::stop_on_restart`, `sound::glue::watch_glue_music`, `sound::kit::apply_kit_debug`, `sound::kit::evict_kit_cache`, `sound::money::play_coin_on_coinage_change`, `sound::poll_mix_health`, `sound::probe::marker`, `sound::probe::tick`, `sound::toggle_mute`, `sound::zone::report_stream_voices`, `sound::zone::stop_on_restart`, `static_gx::render::mark_world_camera`, `straddle::band_instances`, `sun::apply_celestial_visibility`, `target::stone::drain_meeting_stone_uses`, `terrain_stream::merge::log_blob_vis`, `terrain_stream::release_world`, `terrain_stream::rescatter_clutter`, `terrain_stream::scope_placement_art`, `transport::stamp_ride_frames`, `tutorial::on_world_enter`, `ui_duel::tick_countdown`, `ui_gamma::follow_display_mode`, `ui_gamma::stamp_lane_gamma`, `ui_instance::clear_witness_on_logout`, `ui_items::track_link_level`, `ui_loot::looters::tend_loot_lists`, `ui_loot::resolve_loot_kneel`, `ui_models::dump_atlas`, `ui_models::reap_tile_variants`, `ui_pass::clear_ui_overlays`, `ui_pass::rebuild_ui_mesh`, `ui_script::lifecycle::arm_leaving_world_on_self_create`, `ui_script::server_alert::open_launched`, `ui_session::deliver_interact_cues`, `ui_taxi::routing::load_taxi_catalogs`, `ui_text::engine::gpu::init`, `ui_title::feed_overhead_rows`, `vehicle::passenger::advance_transits`, `vehicle::passenger::track_passengers`, `vehicle::shot::send_trajectory_casts`, `vehicle::targeting::update_trajectory_targeting`, `view::revalidate_farclip`, `view::stamp_near_clip`, `wdl::release_wdl_ring`, `wdl::stream_wdl`, `weapon_trail::fire_weapon_trails`, `weather::precip::gate_weather_indoors`, `weather::precip::setup_precip`, `weather::precip::simulate_precip`, `world_backdrop::claim_backdrop`, `world_backdrop::retarget_world_camera`, `world_backdrop::track_render_size`, `world_map::announce_map_change`
 ## Modules (top-level, per crate)
 
 > `(dev)`: compiled only with the `dev` feature. Test-only modules are left out.
