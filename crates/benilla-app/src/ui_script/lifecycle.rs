@@ -419,9 +419,10 @@ pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
             .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld)
 }
 
-/// In the poll (`0x4db8f5`), ahead of the packets; a reload runs later, in the UI idle, so it never
-/// interleaves an armed entry load: run the armed entry load once the cover has presented (`0x4db864`), at once when there is no
-/// cover (a capture booting straight `InWorld`), then owe the login to the next pass. It waits for
+/// In the glue idle (`0x4dab40`, its init call `0x4db8f5`), which IDLE (`0x47f15b`) walks after the
+/// poll and behind the UI idle, so a pending reload ran earlier in the same walk: run the armed
+/// entry load once the cover has presented (`0x4db864`), at once when there is no cover (a capture
+/// booting straight `InWorld`), then owe the login to the next pass. It waits for
 /// no server: the character's account-data slots load when their times arrive, after the login
 /// (`0x6b9050`). Leaving the world first drops the latch unrun, and
 /// [`end_ui_session`] then skips the shutdown writes, so a UI-less VM never overwrites the saved
@@ -497,8 +498,8 @@ pub(crate) fn initialize_game(world: &mut World) {
     }
 }
 
-/// In the poll, ahead of the entry load: send the login the last frame's load owes
-/// (`0x4db909`-`0x4db95a`), still in the world it was loaded for; leaving the world drops it.
+/// In the glue idle (`0x4dab40`), ahead of the entry load: send the login the last frame's load
+/// owes (`0x4db909`-`0x4db95a`), still in the world it was loaded for; leaving the world drops it.
 pub(crate) fn send_owed_login(world: &mut World) {
     let Some(LoginOwed(guid)) = world.remove_resource::<LoginOwed>() else {
         return;
