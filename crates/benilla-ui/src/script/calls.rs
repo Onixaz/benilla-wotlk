@@ -281,6 +281,10 @@ pub enum ScriptCall {
     GameMovieFinished,
     /// `Screenshot()`: the capture's request stored inside the call (`0x5150e0` -> `0x4a8550`).
     Screenshot,
+    /// `SendChatMessage`'s body past its argument reads, made where no host was lent (`0x50d2a5`-`0x50d695`).
+    ChatSend(super::ChatSend),
+    /// `SendAddonMessage`'s send, made where no host was lent (`0x500560`).
+    AddonSend(super::AddonSend),
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

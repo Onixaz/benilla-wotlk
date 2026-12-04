@@ -972,12 +972,6 @@ pub(crate) struct Model {
     /// The live zoom indices `[outdoor, indoor]` where no lent view holds them (a bare VM): the
     /// statics' stand-in, 3 as in `.data` (`0xaf4e4c`, `0xaf4e50`).
     pub(crate) minimap_zoom: [u8; 2],
-    /// `SendChatMessage` lines a fixture's VM made with no host lent; none in the player build.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) chat_sends: Vec<super::chat_send::ChatSend>,
-    /// `SendAddonMessage` broadcasts a fixture's VM made with no host lent.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) addon_sends: Vec<super::addon_message::AddonSend>,
     /// `OpeningCinematic()` calls, one empty `CMSG_OPENING_CINEMATIC` each.
     pub(crate) opening_cinematic_asks: u32,
     /// `GetRealmName()`: `""` until pushed, never nil, since addons index tables with it at load.
@@ -1842,10 +1836,6 @@ impl Model {
             cursor_pos: (0.0, 0.0),
             minimap_facing: 0.0,
             minimap_zoom: [crate::widget::MINIMAP_DEFAULT_ZOOM; 2],
-            #[cfg(any(test, feature = "fixtures"))]
-            chat_sends: Vec::new(),
-            #[cfg(any(test, feature = "fixtures"))]
-            addon_sends: Vec::new(),
             opening_cinematic_asks: 0,
             realm_name: String::new(),
             player_record: super::PlayerRecord::default(),

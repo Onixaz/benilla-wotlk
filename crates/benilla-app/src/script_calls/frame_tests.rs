@@ -2604,6 +2604,32 @@ fn a_queued_call_applies_before_the_in_call_one() {
     assert_eq!(rig.casts(), [(BOLT, Some(NEW))]);
 }
 
+/// A chat or addon send made where no `World` is lent waits in the call queue and goes out once,
+/// at the next apply, as 12340 sends it in its call (`0x50d2a5`-`0x50d695`, `0x500560`): never lost.
+#[test]
+fn an_unlent_chat_and_addon_send_wait_and_go_out_once() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.lua(
+        r#"SendChatMessage("hi", "WHISPER", nil, "Bob")
+        SendAddonMessage("oRA", "sync", "WHISPER", "Bob")"#,
+    );
+    let sends = |rig: &Rig| -> Vec<&'static str> {
+        rig.sent()
+            .into_iter()
+            .filter_map(|c| match c {
+                ClientCommand::Chat { .. } => Some("chat"),
+                ClientCommand::AddonMessage { .. } => Some("addon"),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(sends(&rig).is_empty(), "no hook lent: the sends wait");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert_eq!(sends(&rig), ["chat", "addon"], "in call order");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert!(sends(&rig).is_empty(), "each goes out once");
+}
+
 /// A macro's lines each apply their call as the line runs (`0x564e5d`), so a line after `/target`
 /// reads the new target.
 #[test]
