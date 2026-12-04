@@ -283,6 +283,142 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     assert_eq!(order(&rig), [Ui, Client, Glue], "the attack stopped");
 }
 
+/// Auto Shot, the hunter's auto-ranged spell (`AttributesEx4 & 0x1000000`).
+const AUTO_SHOT: u32 = 75;
+/// The monster the hunter scenarios attack.
+const PREY: u64 = 0xF130_0000_0300_0002;
+
+/// The tapped client as a level-80 hunter who knows Auto Shot, `autoRangedCombat` at its default.
+fn hunter() -> Option<(Rig, Receiver<ClientCommand>)> {
+    let (mut rig, rx) = Rig::login_tapped(
+        vec![SessionEvent::SpellBook {
+            spell_ids: vec![AUTO_SHOT],
+            cooldowns: Vec::new(),
+        }],
+        &[
+            OBJECT_TYPE_PLAYER,
+            (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+        ],
+    )?;
+    rig.run(1);
+    Some((rig, rx))
+}
+
+/// A hostile monster `yards` ahead of us on our facing (+X), selected.
+fn prey_ahead(rig: &mut Rig, yards: f32) {
+    let mut create = npc_create(PREY, 0);
+    if let SessionEvent::ObjectCreate { position, .. } = &mut create {
+        *position = [-8949.95 + yards, -132.493, 83.5312];
+    }
+    rig.packets(
+        vec![
+            create,
+            SessionEvent::ObjectValues {
+                guid: PREY,
+                fields: benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE,
+                    14,
+                )]),
+            },
+        ],
+        2,
+    );
+    let prey = rig.app.world().resource::<crate::net::GuidIndex>().0[&PREY];
+    let mut selection = rig
+        .app
+        .world_mut()
+        .resource_mut::<crate::target::Selection>();
+    selection.target = Some(prey);
+    selection.guid = Some(PREY);
+}
+
+/// The attack's sends the tap saw, in send order.
+fn attack_sends(rx: &Receiver<ClientCommand>) -> Vec<String> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::AttackSwing { .. } => Some("swing".to_string()),
+            ClientCommand::AttackStop => Some("stop".to_string()),
+            ClientCommand::CastSpell { spell_id, .. } => Some(format!("cast {spell_id}")),
+            ClientCommand::CancelAutoRepeat => Some("cancel repeat".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The idle list's handlers in run order.
+fn idle_order(rig: &Rig) -> Vec<crate::game_loop::IdleHandler> {
+    rig.app
+        .world()
+        .resource::<crate::game_loop::IdleList>()
+        .order()
+}
+
+/// The auto-repeat signals among `seen`.
+fn repeat_signals(seen: &[super::characterization_tests::Seen]) -> Vec<String> {
+    pin(
+        seen,
+        &["START_AUTOREPEAT_SPELL", "STOP_AUTOREPEAT_SPELL"],
+        &[],
+    )
+}
+
+/// A hunter's `StartAttack` on a monster in melee reach, two frames.
+#[test]
+fn a_hunters_attack_in_melee_reach() {
+    use crate::game_loop::IdleHandler::{Client, Glue, Ui};
+    let Some((mut rig, rx)) = hunter() else {
+        return;
+    };
+    prey_ahead(&mut rig, 1.0);
+    attack_sends(&rx);
+    lua(&mut rig, "StartAttack()");
+    rig.run(2);
+    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(attack_sends(&rx), ["swing"]);
+}
+
+/// A hunter's `StartAttack` on a monster 20 yards ahead, two frames.
+#[test]
+fn a_hunters_attack_at_range() {
+    use crate::game_loop::IdleHandler::{Client, Glue, Ui};
+    let Some((mut rig, rx)) = hunter() else {
+        return;
+    };
+    prey_ahead(&mut rig, 20.0);
+    attack_sends(&rx);
+    rig.take();
+    lua(&mut rig, "StartAttack()");
+    let seen = rig.packets(Vec::new(), 2);
+    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(attack_sends(&rx), ["swing"]);
+    assert_eq!(repeat_signals(&seen), Vec::<String>::new());
+}
+
+/// A hunter's Auto Shot press (`CastSpellByName`) on a monster 20 yards ahead, two frames.
+#[test]
+fn a_hunters_auto_shot_press_at_range() {
+    use crate::game_loop::IdleHandler::{Client, Glue, Ui};
+    let Some((mut rig, rx)) = hunter() else {
+        return;
+    };
+    prey_ahead(&mut rig, 20.0);
+    attack_sends(&rx);
+    rig.take();
+    lua(&mut rig, r#"CastSpellByName("Auto Shot")"#);
+    let seen = rig.packets(Vec::new(), 2);
+    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(
+        (
+            attack_sends(&rx),
+            pin(&seen, &["UI_ERROR_MESSAGE", "START_AUTOREPEAT_SPELL"], &[])
+        ),
+        (
+            Vec::<String>::new(),
+            vec!["UI_ERROR_MESSAGE Must have a Ranged Weapon equipped".to_string()]
+        )
+    );
+}
+
 /// The camera's yaw as the rig holds it, and as the seated transform shows it.
 fn camera_yaws(rig: &mut Rig) -> (f32, f32) {
     let mut q = rig.app.world_mut().query_filtered::<(
