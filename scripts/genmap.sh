@@ -98,6 +98,23 @@ plugins() {
   plugins crates/benilla-app/src/dev.rs
   echo
 
+  # The frame, read off the built schedule: the game's own test prints it, so this needs a build.
+  echo "## Frame — \`Update\` in 12340's loop order (\`crates/benilla-app/src/game_loop.rs\`)"
+  echo
+  echo "> Every slot of one pass of 12340's main loop with its systems in run order, the idle"
+  echo "> handlers' work and their list's order. Printed from the built schedule by"
+  echo "> \`game_loop::tests::frame_map\`."
+  echo
+  frame_map=$(mktemp)
+  if BENILLA_FRAME_MAP="$frame_map" WOW_DATA= cargo test -q -p benilla-app --lib       game_loop::tests::frame_map -- --exact >/dev/null 2>&1 && [ -s "$frame_map" ]; then
+    cat "$frame_map"
+  else
+    echo "genmap: the frame map did not build (cargo test -p benilla-app --lib game_loop::tests::frame_map)" >&2
+    echo "(not generated: the frame map's test did not run)"
+    echo
+  fi
+  rm -f "$frame_map"
+
   echo "## Modules (top-level, per crate)"
   echo
   echo "> \`(dev)\`: compiled only with the \`dev\` feature. Test-only modules are left out."
