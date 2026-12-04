@@ -391,7 +391,7 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
         "a diagnostic: the loader's warnings, for the log",
     ),
     (
-        "tick_anchored",
+        "tick_layer",
         "ui_script/extract/mod.rs",
         "tick_lent",
         "the deferred events, which their own census holds (`pending_census_tests`): the unique signals 12340 queues (0x615020) and sends after the frame's packets (0x614760)",
