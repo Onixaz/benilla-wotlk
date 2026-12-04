@@ -574,7 +574,8 @@ mod tests {
         );
     }
 
-    /// [`CameraPoseSet`]'s contract: a reader ordered after it sees this frame's teleport snap.
+    /// [`CameraPoseSet`]'s contract: a reader ordered after it sees this frame's teleport snap,
+    /// with the stages in the order a program with no game gives them.
     #[test]
     fn a_reader_after_the_pose_set_sees_this_frames_camera() {
         #[derive(Resource, Default)]
@@ -593,7 +594,7 @@ mod tests {
 
         let mut app = App::new();
         app.init_resource::<Seen>();
-        app.configure_sets(Update, crate::schedule::WorldStage::Input);
+        crate::schedule::order_stages(&mut app);
         app.add_systems(
             Update,
             snap_the_camera.in_set(crate::schedule::WorldStage::Input),
