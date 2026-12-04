@@ -1596,7 +1596,7 @@ fn a_close_merchant_that_waits_fires_its_closes_as_it_applies() {
 /// A `CloseMerchant` made with no `World` lent is done before the next packet's handler begins,
 /// as 12340's call is done when it returns: the vendor list that follows reopens the vendor after
 /// both closes (`0x584614`, `0x58463e`), and its handler fires its events after its own changes
-/// with nothing run between them (`0x520fe0`, listeners inside the handler `0x703e50`), so its
+/// with nothing run between them (`0x520fe0`, listeners inside the signal event `0x81b530`), so its
 /// `MERCHANT_SHOW` reads the list it stored.
 #[test]
 fn a_waiting_close_merchant_is_done_before_the_next_handler_begins() {

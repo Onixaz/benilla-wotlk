@@ -1,4 +1,4 @@
-//! The handlers' raise census (#1364): every packet handler that raises into the VM before a later write of its own. 12340 fires each event (`0x703e50`) and line (`0x5216f0`) at its step inside the handler, so a listener reads the state as of that step; a handler here raises at its step once it runs the write after the raise as a later step ([`super::live::UiEvents::world`], or an exclusive handler's [`crate::net::handlers::step`]). The list only falls: each #1245 part converts its own rows and strikes them.
+//! The handlers' raise census (#1364): every packet handler that raises into the VM before a later write of its own. 12340 fires each event (`0x81b530`) and line (`0x5216f0`) at its step inside the handler, so a listener reads the state as of that step; a handler here raises at its step once it runs the write after the raise as a later step ([`super::live::UiEvents::world`], or an exclusive handler's [`crate::net::handlers::step`]). The list only falls: each #1245 part converts its own rows and strikes them.
 
 use std::collections::{BTreeMap, BTreeSet};
 

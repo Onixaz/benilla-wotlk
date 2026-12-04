@@ -1,4 +1,4 @@
-//! A handler's raise at its step: a listener reads the state as of that step and its own writes reach the rest of the handler, as 12340's handler runs the listeners inside it (`0x703e50`).
+//! A handler's raise at its step: a listener reads the state as of that step and its own writes reach the rest of the handler, as 12340's handler runs the listeners inside it through the signal event (`0x81b530`).
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::UiScript;

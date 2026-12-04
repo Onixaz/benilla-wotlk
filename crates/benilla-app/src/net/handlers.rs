@@ -77,7 +77,7 @@ fn call(world: &mut World, id: SystemId<In<SessionEvent>>, name: &str, ev: Sessi
     crate::ui_script::live::fire_handler_events(world);
 }
 
-/// One step of an exclusive handler: what the handler queued so far fires, then `system` runs and its raises fire with the `World` lent, so a listener reads the state as of this step and the handler's next step reads what the listener wrote (`0x703e50` runs the listeners inside the handler); `None` when the step cannot run, logged as [`call`] logs a handler.
+/// One step of an exclusive handler: what the handler queued so far fires, then `system` runs and its raises fire with the `World` lent, so a listener reads the state as of this step and the handler's next step reads what the listener wrote (the signal event `0x81b530` runs the listeners inside the handler); `None` when the step cannot run, logged as [`call`] logs a handler.
 pub(crate) fn step<I, O, M, S>(world: &mut World, system: S, input: I::Inner<'_>) -> Option<O>
 where
     I: bevy::ecs::system::SystemInput + 'static,
