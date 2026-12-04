@@ -207,6 +207,17 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::player::camera::send_world_right_press", "Idle/Movement"),
     ("::game_loop::run_idle", "Idle/Handlers"),
     ("::ui_script::extract::tick_script", "Paint/LayerUpdate"),
+    ("::target::hover::update_hover", "Paint/LayerUpdate"),
+    (
+        "::target::hover::update_hovered_object",
+        "Paint/LayerUpdate",
+    ),
+    (
+        "::target::cursor_mode::classify_cursor",
+        "Paint/LayerUpdate",
+    ),
+    ("::ui_tooltip::drive_mouseover_tooltip", "Paint/LayerUpdate"),
+    ("::ui_mail::update_pending_mail", "Paint/LayerUpdate"),
     ("::ui_session::update_interact_target", "Paint/LayerUpdate"),
     ("::death::resolve_corpse_position", "Paint/LayerUpdate"),
     ("::death::update_corpse_distance", "Paint/LayerUpdate"),
@@ -329,6 +340,48 @@ fn every_listed_system_is_in_its_slot() {
             "{suffix} runs in {handler:?}'s idle work"
         );
     }
+}
+
+/// The world frame's layer update, in its order (`0x4fa13a`, `0x4fa329`, `0x4fa34a`, `0x4fa34f`,
+/// `0x4fa354`, `0x4fa360`), runs before every other frame's `OnUpdate`: the world frame is in strata WORLD
+/// (`0x4fad83`) and the layer walk starts there (`0x4953a0`).
+#[test]
+fn the_world_frames_update_runs_before_the_frames_on_update() {
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |suffix: &str| -> usize {
+        let hits: Vec<usize> = f
+            .order
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| f.names[&NodeId::System(**k)].ends_with(suffix))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(hits.len(), 1, "one `…{suffix}` in Update");
+        hits[0]
+    };
+    let block = [
+        "::spell::targeting::pick::publish_unit_pick",
+        "::target::hover::update_hover",
+        "::target::cursor_mode::classify_cursor",
+        "::ui_tooltip::drive_mouseover_tooltip",
+        "::ui_session::update_interact_target",
+        "::death::resolve_corpse_position",
+        "::death::update_corpse_distance",
+        "::ui_dialog_verbs::poll_area_spirit_healer",
+        "::ui_mail::update_pending_mail",
+        "::ui_script::extract::tick_script",
+    ];
+    let order: Vec<usize> = block.iter().map(|s| at(s)).collect();
+    assert!(
+        order.windows(2).all(|w| w[0] < w[1]),
+        "the world frame's block runs in its order, then the tick: {:?}",
+        block.iter().zip(&order).collect::<Vec<_>>()
+    );
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]

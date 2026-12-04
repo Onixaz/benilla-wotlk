@@ -1178,7 +1178,7 @@ impl Plugin for DeathPlugin {
                     )
                         .chain()
                         .in_set(CorpseDistanceSet)
-                        .in_set(crate::game_loop::PaintStep::LayerUpdate)
+                        .in_set(crate::game_loop::WorldFrameUpdate)
                         .after(crate::ui_session::update_interact_target),
                 ),
             );

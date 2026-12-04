@@ -451,7 +451,7 @@ impl Plugin for UiDialogVerbsPlugin {
                 poll_area_spirit_healer
                     .run_if(crate::ui_script::ingame_ui_up)
                     .in_set(crate::char_select::InWorldGated)
-                    .in_set(crate::game_loop::PaintStep::LayerUpdate)
+                    .in_set(crate::game_loop::WorldFrameUpdate)
                     .after(crate::death::CorpseDistanceSet),
             )
             .add_systems(

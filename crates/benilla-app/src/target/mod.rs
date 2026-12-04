@@ -336,6 +336,11 @@ pub(crate) struct SelectionRadius(pub(crate) f32);
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TargetUpdate;
 
+/// The world frame's pick ([`Hovered`], [`HoveredObject`], [`WorldCursor`]), in
+/// [`crate::game_loop::WorldFrameUpdate`] ahead of the frames' `OnUpdate`s.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WorldPick;
+
 /// `deselectOnClick`, behind the Controls panel's Sticky Targeting checkbox, which shows it
 /// inverted (`self.invert`). On by default, as in the reference: an empty-world click clears the
 /// target (`0x5278c0`, `0x527360`).
@@ -424,9 +429,9 @@ impl Plugin for TargetPlugin {
                     (ring::load_factions, scan::load_creature_types).after(AssetSet::Open),
                 ),
             )
-            // After input, so this frame's `WorldClick` is here, in order: the picks, the cursor,
-            // the clicks, the non-mouse selection writers, then the flash and the ring off the
-            // frame's final selection. Nested tuples keep the chain within Bevy's 20-tuple limit.
+            // The world frame's hit test (`0x4fa13a` -> `0x4f9da0`) and the cursor it sets
+            // (`0x4fa314`, `0x4fa31e`), before the frames' `OnUpdate`s: the picks, the cursor, the
+            // targeting reticle.
             .add_systems(
                 Update,
                 (
@@ -447,6 +452,16 @@ impl Plugin for TargetPlugin {
                     // Reads that verdict: `WorldCursor.unable` is the frame's range state, as the
                     // reference's one caller of its ground-point range check feeds both.
                     reticle::update_reticle,
+                )
+                    .chain()
+                    .in_set(WorldPick)
+                    .in_set(crate::game_loop::WorldFrameUpdate),
+            )
+            // After the frame's calls: the clicks, the non-mouse selection writers, then the flash
+            // and the ring off the frame's final selection, all reading this frame's pick.
+            .add_systems(
+                Update,
+                (
                     crate::ui_script::raises::then_fire(click::world_right_click_payload),
                     // The verb a walk owes runs at its stop, ahead of this frame's click.
                     (

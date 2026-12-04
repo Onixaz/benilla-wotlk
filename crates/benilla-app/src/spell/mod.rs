@@ -129,16 +129,16 @@ impl Plugin for SpellPlugin {
                         .in_set(crate::game_loop::GameLoop::Net)
                         .after(WorldStage::Net)
                         .before(UnitFeed),
-                    // The cursor's picks, after every verb and drain that arms or ends the
-                    // targeting cursor and before the hover reads them.
+                    // The cursor's picks, in the world frame's update before the hover reads them:
+                    // the hit test reads the targeting state live (`0x4fa0c8`, `0x4fa0d1`), so a
+                    // cursor the frame's `OnUpdate`s arm is picked by the next frame's.
                     (
                         targeting::publish_picks_self,
                         targeting::publish_corpse_pick,
                         targeting::publish_unit_pick,
                     )
-                        .in_set(crate::game_loop::PaintStep::LayerUpdate)
-                        .after(crate::ui_script::UiDrain)
-                        .before(crate::target::TargetUpdate),
+                        .in_set(crate::game_loop::WorldFrameUpdate)
+                        .before(crate::target::WorldPick),
                     // The party slots and raid roster the party and raid words read, after the
                     // packets.
                     group_relation::publish_group_roster

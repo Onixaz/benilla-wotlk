@@ -32,10 +32,6 @@ const KEPT: &[(&str, &str)] = &[
         "benilla_app::ui_tabard::sync_tabard_booth",
         "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
     ),
-    (
-        "benilla_app::ui_tooltip::drive_mouseover_tooltip",
-        "12340's world frame tracks the object under the cursor on every update (0x4fa040 -> 0x4f8190 -> 0x4f5980), returning early on an unchanged guid (0x4f599d-0x4f59ad): only a new hovered unit's plate is set (0x51f8bb) ahead of UPDATE_MOUSEOVER_UNIT (0x51f8c6), from the pick, not a packet, and a held plate is rebuilt by its unit's callbacks (0x512ab0), not here; this exclusive system keys on the guid alone, runs the plate's Lua with the World lent, and it publishes the guid \"mouseover\" resolves (0x51f82d) in the step that sets the plate and fires the event, so no earlier event reads the new unit; it is the pick alone: a plate's health bars move in the values handler's watchers (0x61bf10, 0x61bf80), a corpse plate waiting on its owner's name is built by the record's callback (0x61dd20), and a GameObject plate is set at the pick whatever its template (0x626720)",
-    ),
 ];
 
 /// Every system in [`super::UiFeed`] that holds the VM or is exclusive, off the built `Update`

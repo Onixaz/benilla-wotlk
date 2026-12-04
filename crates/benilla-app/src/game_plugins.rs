@@ -1587,7 +1587,8 @@ pub(crate) mod schedule_tests {
     /// The VM ticks once a frame (`extract::tick_script`, in `UiInput`): a press rides `UiPress`,
     /// in the input pass ahead of the net drain (`0x47f12d` before `0x47f149`), and a push the tick
     /// must see rides `UiFeed`, after the net drain, as does a holder in the movement idle
-    /// (`0x47f15b` after `0x47f149`); all before the tick. A drain of what it
+    /// (`0x47f15b` after `0x47f149`) or in the world frame's layer update, which the layer walk runs
+    /// ahead of every other frame's (`0x4953a0`); all before the tick. A drain of what it
     /// produced is in `UiDrain`, or `.after(UiInput)` when it follows the world update. Read off
     /// the built graph. Fails a holder with no path to or from the tick, one before the tick
     /// outside both phases and not argued in [`OUTSIDE_THE_FEED_PHASE`], a phase member the graph
@@ -1643,7 +1644,7 @@ pub(crate) mod schedule_tests {
                 continue;
             }
             let s = &c.systems[k];
-            let phase = ["UiPress", "UiFeed", "Movement"]
+            let phase = ["UiPress", "UiFeed", "Movement", "WorldFrameUpdate"]
                 .into_iter()
                 .find(|phase| s.sets.iter().any(|set| set == phase));
             let in_feed = phase.is_some();
