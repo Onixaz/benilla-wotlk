@@ -317,6 +317,12 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
         "a diagnostic: the script errors raised outside a protected call (a file that failed to compile or run at load), handed to the error handler",
     ),
     (
+        "run_glue_scan_tick",
+        "ui_script/glue_mgr.rs",
+        "drive_glue_mgr",
+        "no request: the Scan.dll check's end, which 12340 polls from the glue idle's state-14 arm (0x4db994, finished at 0x4db9a8) once the verb started the scan's thread (0x4e5e5d)",
+    ),
+    (
         "take_addon_enable_rows",
         "ui_script/addons.rs",
         "save_enable_state",
@@ -478,7 +484,8 @@ fn accessors() -> BTreeSet<String> {
 }
 
 /// The accessors in `text` the player build keeps that empty a queue: on `UiScript`, a `pub fn
-/// take_*` or `drain_*`, or one whose body drains a model field; free, a `pub fn take_*` or
+/// take_*` or `drain_*`, or one whose body drains a model field (a drain macro, or a
+/// `mem::take`/`mem::replace` beside `model_mut()`); free, a `pub fn take_*` or
 /// `drain_*`, and `apply_queued`, which applies the script calls left waiting.
 fn drains_in(text: &str) -> BTreeSet<String> {
     let item = regex::Regex::new(r"(?m)^( *)pub(?:\([a-z]+\))? fn (\w+)").expect("a valid pattern");
@@ -518,7 +525,9 @@ fn drains_in(text: &str) -> BTreeSet<String> {
         let body = &text[open..close];
         let drains = ["drain_field!(", "drain_option!(", "drain_set!("]
             .iter()
-            .any(|m| body.contains(m));
+            .any(|m| body.contains(m))
+            || (body.contains("model_mut()")
+                && (body.contains("mem::take(") || body.contains("mem::replace(")));
         if name.starts_with("take_") || name.starts_with("drain_") || drains {
             out.insert(name.to_string());
         }
@@ -531,8 +540,9 @@ fn drains_in(text: &str) -> BTreeSet<String> {
     out
 }
 
-/// The scanner takes a new queue on `UiScript` and a free drain, and passes over a fixture's
-/// record, another type's drain and a helper that drains nothing.
+/// The scanner takes a new queue on `UiScript` (by name, drain macro or a hand `mem::take` of a
+/// model field) and a free drain, and passes over a fixture's record, another type's drain and a
+/// helper that drains nothing.
 #[test]
 fn the_scanner_finds_a_new_queue_and_skips_a_fixtures_record() {
     let text = "\
@@ -545,6 +555,21 @@ impl UiScript {
     /// Named otherwise, draining all the same.
     pub fn wanted(&mut self) -> Vec<u32> {
         drain_set!(self, wanted)
+    }
+
+    /// A field emptied by hand.
+    pub fn pending(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.model_mut().pending)
+    }
+
+    /// A flag swapped back by hand.
+    pub fn run_tick(&mut self) {
+        let due = std::mem::replace(&mut self.model_mut().due, false);
+    }
+
+    /// A local swap, no model field.
+    pub fn swaps(&mut self, a: &mut u32) -> u32 {
+        std::mem::take(a)
     }
 
     pub fn reads(&self) -> u32 {
@@ -581,6 +606,8 @@ pub fn take_player_build(lua: &Lua) {}
         found,
         [
             "apply_queued",
+            "pending",
+            "run_tick",
             "take_new_requests",
             "take_player_build",
             "wanted"
