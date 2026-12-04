@@ -1210,6 +1210,18 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         vec![(ANIMATED, true, cube), (SILENT, false, None)],
         "deferred iff the cast kit animates; a missile row with no model flies the error cube; no missile and no ammo, no flight"
     );
+
+    // The GO's cast kit plays as type 0 (`0x7453f2`): its anim is the one that latches.
+    let caster_go = cast_event(caster, ANIMATED, CastEventKind::Go { ends_cast: true });
+    app.world_mut().write_message(caster_go);
+    app.update();
+    let plays: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<EmoteAnim>>()
+        .drain()
+        .map(|e| (e.anim_id, e.play.latches()))
+        .collect();
+    assert_eq!(plays, vec![(53, true)]);
 }
 
 /// A router app with one dest-targeted spell of this visual row, its kits and effect paths.

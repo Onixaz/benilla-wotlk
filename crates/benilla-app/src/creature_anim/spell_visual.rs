@@ -1085,6 +1085,9 @@ struct KitPlay {
     caster: Option<Entity>,
     /// The models' reap class.
     class: FxClass,
+    /// A cast kit's play (type 0: the GO's, `0x800dd0`'s trajectory press): its anim carries
+    /// [`AnimPlayFlags::LATCHES`].
+    latches: bool,
 }
 
 impl KitPlay {
@@ -1097,6 +1100,7 @@ impl KitPlay {
         stage_2: false,
         caster: None,
         class: FxClass::Hold,
+        latches: false,
     };
 }
 
@@ -1155,12 +1159,16 @@ fn play_kit(
             // own id.
             out.wounds.write(WoundAnim { entity });
         } else {
+            let mut flags = kit_anim_play(out.spells, visuals, spell_id, kit);
+            if play.latches {
+                flags.0 |= AnimPlayFlags::LATCHES;
+            }
             out.oneshots.write(EmoteAnim {
                 entity,
                 anim_id,
                 seq,
                 via_player: false,
-                play: kit_anim_play(out.spells, visuals, spell_id, kit),
+                play: flags,
             });
         }
     }
@@ -2606,7 +2614,10 @@ pub(super) fn route_cast_visuals(
                             ev.entity,
                             ev.spell_id,
                             &kit,
-                            KitPlay::DISCRETE,
+                            KitPlay {
+                                latches: true,
+                                ..KitPlay::DISCRETE
+                            },
                             ev.seq,
                             &visuals.0,
                             &mut out,

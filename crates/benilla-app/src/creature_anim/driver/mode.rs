@@ -35,6 +35,10 @@ pub(super) struct Frame<'a> {
     pub(super) engaged: bool,
     pub(super) airborne_frozen: bool,
     pub(super) auto_repeat: bool,
+    /// An outranking vehicle's latched cast anim: only its own end moves bone 0.
+    pub(super) latched: bool,
+    /// Its precast, pinned full-body through any movement.
+    pub(super) casting_over_movement: bool,
     pub(super) cast_hold: Option<&'a CastHold>,
     /// The precast start anim while its latch holds, offered in place of the hold.
     pub(super) cast_start: Option<u16>,
@@ -75,6 +79,8 @@ pub(super) fn run(
         engaged,
         airborne_frozen,
         auto_repeat,
+        latched,
+        casting_over_movement,
         cast_hold,
         cast_start,
         wielded,
@@ -87,6 +93,13 @@ pub(super) fn run(
         traced,
         subject,
     } = f;
+    // The base re-pick of a latched vehicle picks nothing (`0x724500`), so a playing anim, or the
+    // gait under a cast that had no bone to take, stays until the latch goes.
+    if latched
+        && !matches!(drv.mode, Mode::Swing { id, .. } if oneshot_finished(player, anims, id, catalog))
+    {
+        return;
+    }
     match drv.mode {
         Mode::Entering(sp) => {
             // A swim re-latch lets JumpStart play out and the swim gait resume at its end, as the
@@ -275,7 +288,7 @@ pub(super) fn run(
                     drv.deferred = None;
                     // Only a locomotion re-arm moves a live cast or combat clip to the key-bone;
                     // Stand overwrites it, and a finished clip reads as id −1, so it never moves.
-                    if select::gait_is_locomotion(&mv, walk) {
+                    if select::gait_is_locomotion(&mv, walk) && !casting_over_movement {
                         transplant_up(drv, player, tr, anims, entity, id);
                     }
                 }
@@ -349,7 +362,9 @@ pub(super) fn run(
                 // turning caster keeps it and a moving one gets the masked hold instead.
                 let hold_cands;
                 let cands: &[u16] = match cast_hold {
-                    Some(h) if mv.flags & move_flags::CAST_PIN_MOVE == 0 => {
+                    Some(h)
+                        if mv.flags & move_flags::CAST_PIN_MOVE == 0 || casting_over_movement =>
+                    {
                         // The hold id takes the play's Special remap unless the kit skips it.
                         let hold = h.play.special(h.anim_id, wielded);
                         hold_cands = [cast_start.unwrap_or(hold), STAND];

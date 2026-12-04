@@ -589,6 +589,9 @@ impl AnimPlayFlags {
     pub(crate) const NO_SPECIAL: u8 = 0x8;
     /// The clip's WeaponFlags stow is skipped (`0x738180`).
     pub(crate) const KEEP_WEAPONS: u8 = 0x20;
+    /// Not a play flag: a cast kit's play (kit player type 0, `0x7453f2`), whose anim the unit
+    /// latches after it (`0x73b38e`). The driver takes it for a vehicle whose cast outranks movement.
+    pub(crate) const LATCHES: u8 = 0x10;
     /// Not a play flag: kit flag `0x40`, which the hold's pick reads at the base anim's end
     /// (`0x7243d4`).
     pub(crate) const HOLD_REPICK: u8 = 0x80;
@@ -633,6 +636,11 @@ impl AnimPlayFlags {
     /// The played clip's WeaponFlags stow is skipped.
     pub(crate) fn keep_weapons(self) -> bool {
         self.0 & Self::KEEP_WEAPONS != 0
+    }
+
+    /// The play latches its anim as the unit's special idle.
+    pub(crate) fn latches(self) -> bool {
+        self.0 & Self::LATCHES != 0
     }
 
     /// A held kit anim is played again when its clip ends.
