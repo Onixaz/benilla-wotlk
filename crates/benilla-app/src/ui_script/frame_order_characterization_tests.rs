@@ -11,7 +11,7 @@ use bevy::input::ButtonState;
 use bevy::prelude::*;
 use crossbeam_channel::Receiver;
 
-use super::characterization_tests::{npc_create, pin, self_values, Rig, OBJECT_TYPE_PLAYER};
+use super::characterization_tests::{npc_create, pin, self_values, Rig, ME, OBJECT_TYPE_PLAYER};
 use crate::net::ClientCommand;
 
 /// The banker the refusal scenario opens.
@@ -104,7 +104,8 @@ fn sends(rx: &Receiver<ClientCommand>) -> Vec<String> {
         .collect()
 }
 
-/// A key press and a packet's event in one frame.
+/// A key press and a packet's event in one frame: the input pass (`0x480410` at `0x47f12d`) runs
+/// the press before the poll runs the packet's handler (`0x47dc20` at `0x47f149`).
 #[test]
 fn a_press_and_a_packets_event_in_one_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -119,11 +120,13 @@ fn a_press_and_a_packets_event_in_one_frame() {
     rig.run(1);
     assert_eq!(
         pin(&seen, &["PRESS", "PLAYERBANKBAGSLOTS_CHANGED"], &[]),
-        ["PLAYERBANKBAGSLOTS_CHANGED", "PRESS F6"]
+        ["PRESS F6", "PLAYERBANKBAGSLOTS_CHANGED"]
     );
 }
 
-/// A press whose call refuses (`PurchaseSlot` short of the price) and a packet's event in one frame.
+/// A press whose call refuses (`PurchaseSlot` short of the price) and a packet's event in one frame:
+/// the refusal line shows inside the press's call (`0x57bc2a` -> `0x57bc2c`), in the input pass
+/// before the poll, so it reads the slot count the packet has not yet moved.
 #[test]
 fn a_presss_refusal_line_and_a_handlers_event_in_one_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -152,9 +155,9 @@ fn a_presss_refusal_line_and_a_handlers_event_in_one_frame() {
             &["bankslots"]
         ),
         [
-            "PLAYERBANKBAGSLOTS_CHANGED | bankslots=2",
             "PRESS F6 | bankslots=?",
-            "UI_ERROR_MESSAGE You can't afford that. | bankslots=2",
+            "UI_ERROR_MESSAGE You can't afford that. | bankslots=1",
+            "PLAYERBANKBAGSLOTS_CHANGED | bankslots=2",
         ]
     );
 }
@@ -175,7 +178,8 @@ fn caster() -> Option<(Rig, Receiver<ClientCommand>)> {
 }
 
 /// A binding's cast (a `SPELL` binding casts on the key's release) and an `OnUpdate`'s cast in one
-/// frame, read off the tap.
+/// frame, read off the tap: the input pass runs the binding before the paint's layer update runs
+/// the `OnUpdate` (`0x47f12d` before `0x47f163` -> `0x495320`).
 #[test]
 fn a_bindings_cast_and_an_on_update_cast_in_one_frame() {
     let Some((mut rig, rx)) = caster() else {
@@ -200,7 +204,9 @@ fn a_bindings_cast_and_an_on_update_cast_in_one_frame() {
     );
 }
 
-/// A binding's cast and a handler's send (the time sync's answer) in one frame, read off the tap.
+/// A binding's cast and a handler's send (the time sync's answer) in one frame, read off the tap:
+/// the binding casts in the input pass, before the poll's handler answers (`0x47f12d` before
+/// `0x47f149`).
 #[test]
 fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
     let Some((mut rig, rx)) = caster() else {
@@ -213,50 +219,64 @@ fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
     rig.run(1);
     assert_eq!(
         sends(&rx),
-        ["time sync 7".to_string(), format!("cast {SPRINT}")]
+        [format!("cast {SPRINT}"), "time sync 7".to_string()]
     );
 }
 
-/// Whether the built `Update` graph declares a path from the system named `…from` to `…to`.
-fn declared_before(from: &str, to: &str) -> Option<bool> {
-    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
-    let mut app = headless_client();
-    let c = census(&mut app, Update, SyncPoints::Declared);
-    let one = |suffix: &str| {
-        c.systems
-            .iter()
-            .find(|(_, s)| s.name.ends_with(suffix))
-            .map(|(k, _)| *k)
-    };
-    let (a, b) = (one(from)?, one(to)?);
-    let mut seen = std::collections::HashSet::new();
-    let mut stack = vec![a];
-    while let Some(n) = stack.pop() {
-        for (x, y) in &c.dependencies {
-            if *x == n && seen.insert(*y) {
-                stack.push(*y);
-            }
-        }
-    }
-    Some(seen.contains(&b))
-}
-
-/// The idle work's order: the game clock's tick (the client idle's, `0x40334a`) runs before the
-/// unique signals' send (the UI idle's, `0x52b247`), the same order on every frame of a session.
+/// The idle's handler list (`0x4804f0`) as 12340 keeps it: after a fresh login the client idle
+/// runs ahead of the UI idle, the UI init (`0x4055f6`) registering before the world entry
+/// (`0x40566e`); a `/reload` re-registers the UI idle inside its shutdown and init (`0x52b03e`,
+/// `0x52b043`), in front of the client idle; and the combat-mode enter puts auto-combat first
+/// (`0x6e4b3a`) until our attack stops (`0x756a50` -> `0x6e16e5`).
 #[test]
-fn the_idle_works_order_is_one_fixed_order() {
-    let Some(clock_first) =
-        declared_before("::minimap::tick_game_clock", "::live::flush_unique_signals")
-    else {
-        eprintln!("skipped: this build carries no system names");
+fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
+    use crate::game_loop::{IdleHandler, IdleList};
+    use IdleHandler::{AutoCombat, Client, Ui};
+    const MOB: u64 = 0xF130_0000_0300_0001;
+    // A human (faction template 1) against a monster (14), hostile to all.
+    let Some(mut rig) = Rig::login(&[
+        OBJECT_TYPE_PLAYER,
+        (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+    ]) else {
         return;
     };
-    assert!(clock_first);
-    assert_eq!(
-        declared_before(
-            "::live::flush_unique_signals",
-            "::ui_chat::idle::idle_handler"
-        ),
-        Some(true)
+    let order = |rig: &Rig| rig.app.world().resource::<IdleList>().order();
+    assert_eq!(order(&rig), [Client, Ui], "a fresh login");
+    lua(&mut rig, "ReloadUI()");
+    rig.run(3);
+    assert_eq!(order(&rig), [Ui, Client], "after a /reload");
+    rig.packets(
+        vec![
+            npc_create(MOB, 0),
+            SessionEvent::ObjectValues {
+                guid: MOB,
+                fields: benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE,
+                    14,
+                )]),
+            },
+        ],
+        2,
     );
+    let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    {
+        let mut selection = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::target::Selection>();
+        selection.target = Some(mob);
+        selection.guid = Some(MOB);
+    }
+    lua(&mut rig, "StartAttack()");
+    rig.run(1);
+    assert_eq!(order(&rig), [AutoCombat, Ui, Client], "in combat mode");
+    rig.packets(
+        vec![SessionEvent::AttackStop {
+            attacker: ME,
+            victim: MOB,
+            face_victim: false,
+        }],
+        1,
+    );
+    assert_eq!(order(&rig), [Ui, Client], "the attack stopped");
 }
