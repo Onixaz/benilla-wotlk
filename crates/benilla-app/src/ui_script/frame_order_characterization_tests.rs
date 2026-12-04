@@ -388,6 +388,27 @@ fn a_hunters_attack_in_melee_reach() {
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
 
+/// A hunter's `SetCVar("autoRangedCombat", "0")` then `StartAttack` in one call, monster in melee
+/// reach: the set stores the row inside its call and the enter reads it live
+/// (`[0xbd091c]` at `0x6e4995`), so the zero term takes the melee enter (`0x6e4a94` -> `0x6e4a99`)
+/// and auto-combat never registers; the swing goes out.
+#[test]
+fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
+    use crate::game_loop::IdleHandler::{Client, Glue, Ui};
+    let Some((mut rig, rx)) = hunter() else {
+        return;
+    };
+    prey_ahead(&mut rig, 1.0);
+    attack_sends(&rx);
+    lua(
+        &mut rig,
+        r#"SetCVar("autoRangedCombat", "0") StartAttack()"#,
+    );
+    rig.run(2);
+    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(attack_sends(&rx), ["swing"]);
+}
+
 /// A hunter's `StartAttack` on a monster 20 yards ahead, two frames, then `StopAttack`: the
 /// enter registers auto-combat (`0x6e4b3a`); beyond melee reach its idle takes Auto Shot up as the
 /// auto-ranged spell, `START_AUTOREPEAT_SPELL` (`0x6e2d77` -> `0x7fe167`), and casts it facing the

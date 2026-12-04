@@ -437,11 +437,16 @@ pub(super) fn set_callback(lua: &Lua, name: &str, value: &str) {
     }
 }
 
-/// Whether the camera or the controls read `name` live off its row: the look and camera rows and
-/// `nearclip`, which their updates read at their step (`cameraSmoothStyle` at `0x601b96`).
+/// Whether the engine reads `name` live off its row: the look and camera rows and `nearclip`,
+/// which their updates read at their step (`cameraSmoothStyle` at `0x601b96`), and
+/// `autoRangedCombat`, which the combat-mode enter, the auto-combat idle and the teardown read at
+/// each use (`0x6e4995`, `0x6e2c38`, `0x6e16aa`).
 fn read_live(name: &str) -> bool {
     let key = name.to_ascii_lowercase();
-    key.starts_with("camera") || key.starts_with("mouse") || key == "nearclip"
+    key.starts_with("camera")
+        || key.starts_with("mouse")
+        || key == "nearclip"
+        || key == "autorangedcombat"
 }
 
 /// A set's tail for a row the engine reads live: the stored value handed to the host in the call.

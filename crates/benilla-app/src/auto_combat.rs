@@ -24,7 +24,8 @@ impl Default for AutoRangedCombat {
     }
 }
 
-/// The CVar's change callback.
+/// The CVar's change callback; a script's set runs it inside its call (`HostAsk::LiveCvar`), as
+/// 12340 reads the row at each use (`0x6e4995`, `0x6e2c38`, `0x6e16aa`).
 fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut cvar: ResMut<AutoRangedCombat>) {
     if ev.is("autoRangedCombat") {
         cvar.0 = ev.flag();

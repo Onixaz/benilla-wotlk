@@ -92,8 +92,8 @@ pub enum HostAsk {
     /// The mouse walk's Minimap track update (`0x4946d5` -> `0x57c720`): the host compares the
     /// hovered set with the held one and shows, hides or keeps `GameTooltip` in the call.
     MinimapTrack(MinimapTrackAsk),
-    /// A row the camera and the controls read live off the CVar (`cameraSmoothStyle` at
-    /// `0x601b96`): the value a set stored reaches them inside its call.
+    /// A row the engine reads live off the CVar (`cameraSmoothStyle` at `0x601b96`,
+    /// `autoRangedCombat` at `0x6e4995`): the value a set stored reaches it inside its call.
     LiveCvar { name: String, value: String },
 }
 

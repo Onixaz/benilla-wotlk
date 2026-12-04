@@ -406,9 +406,9 @@ pub(crate) fn answer_in_call(
             crate::ui_chat::input::send_addon_message(world, send);
             Some(HostAnswer::Done)
         }
-        // A row the camera and the controls read live (`0x601b96`): the registry moves and its
-        // observers run inside the set, so the movement idle and the camera update read it this
-        // frame.
+        // A row the engine reads live (`0x601b96`, `0x6e4995`): the registry moves and its
+        // observers run inside the set, so the movement idle, the camera update and the
+        // combat-mode enter read it in the same call or frame.
         HostAsk::LiveCvar { name, value } => {
             let events = {
                 let mut cvars = world.get_resource_mut::<crate::cvars::Cvars>()?;
