@@ -21,64 +21,12 @@ pub(crate) fn lend_to<R>(
     script: &mut UiScript,
     f: impl FnOnce(&mut UiScript) -> R,
 ) -> R {
-    let lua = host_hooks(script);
-    world_loan::lend(&lua, world, || f(script))
-}
-
-/// [`lend`] for what begins no Lua entry: a finished step's captured raises fired in its turn, or
-/// a read of the VM. A waiting call applied as the step began ([`apply_waiting`]), never between
-/// the step's changes and its events (`0x520fe0`, listeners inside the handler `0x703e50`).
-pub(crate) fn lend_without_entry<R>(
-    world: &mut World,
-    f: impl FnOnce(&mut UiScript) -> R,
-) -> Option<R> {
-    let mut script = world.get_non_send_resource::<UiScript>()?.share();
-    let lua = host_hooks(&script);
-    Some(world_loan::lend_without_entry(&lua, world, || {
-        f(&mut script)
-    }))
-}
-
-/// Fire the raises a finished step captured in its turn, with the `World` lent and nothing applied
-/// between the step and them.
-pub(crate) fn fire_raised(world: &mut World, raised: Vec<world_loan::Raised>) {
-    if raised.is_empty() {
-        return;
-    }
-    lend_without_entry(world, |script| {
-        for raise in raised {
-            raise.run(script);
-        }
-    });
-}
-
-/// A host step begins: the calls made with nothing lent apply first, in call order, so the step
-/// runs behind finished calls, as each 12340 call is done when it returns. Inside a loan the
-/// entry that holds it applied them; in a turn or a quiet step the step began earlier.
-pub(crate) fn apply_waiting(world: &mut World) {
-    if world_loan::lent() {
-        return;
-    }
-    let Some(lua) = world
-        .get_non_send_resource::<UiScript>()
-        .map(|s| s.lua().clone())
-    else {
-        return;
-    };
-    if !benilla_ui::script::calls_waiting(&lua) {
-        return;
-    }
-    lend_without_entry(world, |script| world_loan::apply_at_entry(script.lua()));
-}
-
-/// Name the host's view builders, applier and answerer on `script`'s VM; its Lua handle.
-fn host_hooks(script: &UiScript) -> mlua::Lua {
     let lua = script.lua().clone();
     world_loan::set_live_access(live_access);
     world_loan::set_reputation_access(crate::ui_reputation::live_access);
     benilla_ui::script::set_apply(&lua, crate::script_calls::apply_in_call);
     benilla_ui::script::set_answer(&lua, crate::script_calls::answer_in_call);
-    lua
+    world_loan::lend(&lua, world, || f(script))
 }
 
 /// One call into Lua from an exclusive system that holds the parameters `$p` of its
@@ -105,7 +53,7 @@ pub(crate) fn with_world<R>(f: impl FnOnce(&mut World) -> R) -> Option<R> {
 
 /// Fire `event` with the `World` lent: the step's raise, holding no borrow.
 pub(crate) fn raise(world: &mut World, event: &'static str, args: Vec<ScriptValue>) {
-    lend_without_entry(world, |script| script.fire_event(event, args));
+    lend(world, |script| script.fire_event(event, args));
 }
 
 /// The verbs' view over the lent `World`, built for the one read.

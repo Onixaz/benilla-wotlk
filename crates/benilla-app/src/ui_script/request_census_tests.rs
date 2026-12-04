@@ -14,15 +14,15 @@ use crate::test_support::{rel_path, rust_files, src_dir};
 /// being the system or the helper it calls that empties the queue. Sorted. #1392's rows go with
 /// its batches (#1368, step 4): targeting and input (2), sound, camera, video and CVars (3), PvP
 /// (4), pets, companions, equipment sets and auras (5), quests (6), trade, guild bank, sockets,
-/// summons and death (7), chat, glue, cinematics and model files (8); `apply_at_entry`, the calls
-/// made where no `World` was lent applied as the next host step or Lua entry begins, goes with the teardown, once every Lua entry lends it, and
+/// summons and death (7), chat, glue, cinematics and model files (8); `apply_queued`, the calls
+/// made where no `World` was lent, goes with the teardown, once every Lua entry lends it, and
 /// with it every `ScriptCall` variant, the sends that wait there among them: `ChatSend`,
 /// `AddonSend`, `Send`, `Merchant`, `Mail`, `Auction` and `ActionWord`.
 const REQUESTS: &[(&str, &str, &str, u32)] = &[
     (
-        "apply_at_entry",
-        "ui_script/safe_world.rs",
-        "apply_waiting",
+        "apply_queued",
+        "script_calls.rs",
+        "apply_script_calls",
         1392,
     ),
     (
@@ -494,10 +494,10 @@ fn accessors() -> BTreeSet<String> {
 /// The accessors in `text` the player build keeps that empty a queue: on `UiScript`, a `pub fn
 /// take_*` or `drain_*`, or one whose body drains a model field (a drain macro, or a
 /// `mem::take`/`mem::replace` beside `model_mut()`); free, a `pub fn take_*` or
-/// `drain_*`, and `apply_at_entry`, which applies the script calls left waiting.
+/// `drain_*`, and `apply_queued`, which applies the script calls left waiting.
 fn drains_in(text: &str) -> BTreeSet<String> {
     let item = regex::Regex::new(r"(?m)^( *)pub(?:\([a-z]+\))? fn (\w+)").expect("a valid pattern");
-    let free = regex::Regex::new(r"(?m)^pub fn (take_\w+|drain_\w+|apply_at_entry)\b")
+    let free = regex::Regex::new(r"(?m)^pub fn (take_\w+|drain_\w+|apply_queued)\b")
         .expect("a valid pattern");
     let mut out = BTreeSet::new();
     for c in item.captures_iter(text) {
@@ -655,7 +655,7 @@ impl Other {
     }
 }
 
-pub fn apply_at_entry(lua: &Lua) {}
+pub fn apply_queued(lua: &Lua) {}
 
 #[cfg(not(any(test, feature = \"fixtures\")))]
 pub fn take_player_build(lua: &Lua) {}
@@ -664,7 +664,7 @@ pub fn take_player_build(lua: &Lua) {}
     assert_eq!(
         found,
         [
-            "apply_at_entry",
+            "apply_queued",
             "needing",
             "pending",
             "run_tick",

@@ -286,32 +286,15 @@ impl Drop for Pop {
     }
 }
 
-/// Run `f`, a Lua entry, with `host` lent to every [`with_lent`] it reaches, the calls still
-/// queued applied first ([`apply_at_entry`]); the loan ends before this returns.
+/// Run `f` with `host` lent to every [`with_lent`] it reaches, the calls still queued applied first
+/// ([`super::calls::apply_queued`]); the loan ends before this returns.
 pub fn lend<W: 'static, R>(lua: &Lua, host: &mut W, f: impl FnOnce() -> R) -> R {
-    lend_with(lua, host, None, true, f)
+    lend_with(lua, host, None, f)
 }
 
-/// [`lend`] for what begins no Lua entry: the raises a finished step captured, fired in its turn,
-/// or a read of the VM. Nothing queued applies here: a waiting call applied as the step began
-/// ([`apply_at_entry`]), so none lands between a step's changes and its events.
-pub fn lend_without_entry<W: 'static, R>(lua: &Lua, host: &mut W, f: impl FnOnce() -> R) -> R {
-    lend_with(lua, host, None, false, f)
-}
-
-/// Run `f`, a Lua entry, with `view` lent as the verbs' live view; the loan ends before this
-/// returns.
+/// Run `f` with `view` lent as the verbs' live view; the loan ends before this returns.
 pub fn lend_live<V: LiveState + 'static, R>(lua: &Lua, view: &mut V, f: impl FnOnce() -> R) -> R {
-    lend_with(lua, view, Some(view_access::<V>), true, f)
-}
-
-/// A host step or Lua entry begins under the outermost loan: the calls made before it with
-/// nothing lent apply first, in call order, so it starts behind finished calls, as each 12340 call
-/// is done when it returns. Inside a quiet step or a turn nothing applies: that step began earlier.
-pub fn apply_at_entry(lua: &Lua) {
-    if depth() == 1 && with_turn(lua, |t| t.quiet.is_empty() && t.queue.is_none()) {
-        super::calls::apply_queued(lua);
-    }
+    lend_with(lua, view, Some(view_access::<V>), f)
 }
 
 /// The view builder over a lent [`LiveState`] `V`: the view itself.
@@ -319,12 +302,11 @@ fn view_access<V: LiveState + 'static>(f: &mut dyn FnMut(&mut dyn LiveState)) ->
     with_lent::<V, _>(|v| f(v)).is_some()
 }
 
-/// [`lend`], with `access` as the view builder over the loan; `entry` applies the waiting calls.
+/// [`lend`], with `access` as the view builder over the loan.
 fn lend_with<W: 'static, R>(
     lua: &Lua,
     host: &mut W,
     access: Option<LiveAccess>,
-    entry: bool,
     f: impl FnOnce() -> R,
 ) -> R {
     let mut f = Some(f);
@@ -333,8 +315,11 @@ fn lend_with<W: 'static, R>(
         let ud = scope.create_any_userdata_ref_mut(host)?;
         LOANS.with_borrow_mut(|l| l.live.push(Loan(ud, access)));
         let _pop = Pop;
-        if entry {
-            apply_at_entry(lua);
+        // A lent entry begins: the calls made before it with nothing lent apply first, in call
+        // order, so its own calls start behind finished ones, as each 12340 call is done when it
+        // returns.
+        if depth() == 1 && with_turn(lua, |t| t.quiet.is_empty() && t.queue.is_none()) {
+            super::calls::apply_queued(lua);
         }
         out = f.take().map(|f| f());
         Ok(())

@@ -66,9 +66,6 @@ impl NetHandlers {
 }
 
 fn call(world: &mut World, id: SystemId<In<SessionEvent>>, name: &str, ev: SessionEvent) {
-    // A call made earlier is done before the handler begins, as 12340's calls are done when they
-    // return.
-    crate::ui_script::safe_world::apply_waiting(world);
     if let Err(e) = world.run_system_with(id, ev) {
         // A plugin bug (most likely a missing resource), logged loud so the smoke gate sees it.
         error!("net: handler `{name}` did not run: {e}");
@@ -84,7 +81,6 @@ where
     O: 'static,
     S: IntoSystem<I, O, M> + 'static,
 {
-    crate::ui_script::safe_world::apply_waiting(world);
     crate::ui_script::live::fire_handler_events(world);
     let lua = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
@@ -96,7 +92,13 @@ where
         None => (world.run_system_cached_with(system, input), Vec::new()),
     };
     crate::script_calls::assert_one_raise_list(world, !raised.is_empty());
-    crate::ui_script::safe_world::fire_raised(world, raised);
+    if !raised.is_empty() {
+        crate::ui_script::safe_world::lend(world, |script| {
+            for raise in raised {
+                raise.run(script);
+            }
+        });
+    }
     crate::ui_script::live::fire_handler_events(world);
     crate::script_calls::step_ran(ran)
 }

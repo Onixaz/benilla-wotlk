@@ -4107,15 +4107,6 @@ pub(crate) fn with_live_world<R>(
     super::safe_world::lend(world, f)
 }
 
-/// [`with_live_world`] for a finished step's raises: no Lua entry begins, so nothing waiting
-/// applies between the step and its events ([`super::safe_world::lend_without_entry`]).
-pub(crate) fn with_raises_world<R>(
-    world: &mut World,
-    f: impl FnOnce(&mut UiScript) -> R,
-) -> Option<R> {
-    super::safe_world::lend_without_entry(world, f)
-}
-
 /// Run `f` on `script`, a VM held outside the world, with the `World` lent.
 pub(crate) fn lend_world<R>(
     world: &mut World,
@@ -4239,8 +4230,7 @@ fn fire_batch(world: &mut World, batch: &mut Vec<UiEvent>) {
         return;
     }
     let events = std::mem::take(batch);
-    // The events a finished step queued: no Lua entry begins here.
-    with_raises_world(world, |script| {
+    with_live_world(world, |script| {
         for event in events {
             match event {
                 UiEvent::Fire(event, args) => script.fire_event(event, args),

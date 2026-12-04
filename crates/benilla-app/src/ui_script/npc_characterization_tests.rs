@@ -1593,39 +1593,6 @@ fn a_close_merchant_that_waits_fires_its_closes_as_it_applies() {
     assert_eq!(toggles, 1, "the waiting call applied first");
 }
 
-/// A `CloseMerchant` made with no `World` lent is done before the next packet's handler begins,
-/// as 12340's call is done when it returns: the vendor list that follows reopens the vendor after
-/// both closes (`0x584614`, `0x58463e`), and its handler fires its events after its own changes
-/// with nothing run between them (`0x520fe0`, listeners inside the handler `0x703e50`), so its
-/// `MERCHANT_SHOW` reads the list it stored.
-#[test]
-fn a_waiting_close_merchant_is_done_before_the_next_handler_begins() {
-    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
-        return;
-    };
-    let _rx = tap(&mut rig);
-    let verbs = &["merchantn", "npc"];
-    rig.packets(vec![npc_at(NPC, 0x80, NEAR)], 2);
-    rig.packets(vec![vendor_list(NPC, vec![vendor_row(11, 1, 3)])], 2);
-    logged(&mut rig, MERCHANT_EVENTS, &[]);
-    let pinned = unlent_seen(&mut rig, "CloseMerchant()", MERCHANT_EVENTS, verbs);
-    assert!(pinned.is_empty(), "{pinned:?}");
-    // The packet's handler alone, with no frame and nothing else lent ahead of it.
-    crate::net::handlers::dispatch(
-        rig.app.world_mut(),
-        vec![vendor_list(NPC, vec![vendor_row(11, 1, 3)])],
-    );
-    assert_eq!(
-        logged(&mut rig, MERCHANT_EVENTS, verbs),
-        [
-            "MERCHANT_CLOSED | merchantn=0 npc=nil",
-            "MERCHANT_CLOSED | merchantn=0 npc=nil",
-            "MERCHANT_SHOW | merchantn=1 npc=0xF130000003000001",
-        ]
-    );
-    assert_eq!(eval(&mut rig, "GetMerchantNumItems()"), "1");
-}
-
 /// The unit-event fan-out names `"npc"` by the interact target itself (`0x60bece`): a hit on the open vendor fires `UNIT_COMBAT` for `"npc"` from the damage log's handler, with the packet's school (`0x6d3840`), as the vendor's show stored it, and none once `CloseMerchant` clears the target.
 #[test]
 fn a_hit_on_the_open_vendor_fires_unit_combat_for_npc() {

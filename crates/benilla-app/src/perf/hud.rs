@@ -114,9 +114,7 @@ pub(super) fn refresh_hud_snapshot(
         windows.single().ok().map(Window::height)
     };
     let claimed = height
-        .and_then(|h| {
-            crate::ui_script::safe_world::lend_without_entry(world, |s| top_centre_claimed(s, h))
-        })
+        .and_then(|h| crate::ui_script::safe_world::lend(world, |s| top_centre_claimed(s, h)))
         .unwrap_or(0.0);
     world.resource_mut::<PerfHud>().top_claimed = claimed;
 }
