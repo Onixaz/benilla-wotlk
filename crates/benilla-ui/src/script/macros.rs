@@ -5,14 +5,18 @@
 //!
 //! Indices 1..=36 are the account macros and 37..=54 the character macros, each list dense from its
 //! base (`MacroFrame.macroBase`): 12340 sorts each set into 36 slots (read at `36 * set + i`), the
-//! account set holding 36 and the character set 18 (its per-set maximum). A macro's bound spell
+//! account set holding 36 and the character set 18 (its per-set maximum). What a macro is bound to
 //! (the reference's macro arm returns `[rec+0x564]`) is the app's to derive: it needs the spell
-//! catalog and the player's book.
+//! catalog, the player's book and the player's items.
 
 use mlua::{Lua, MultiValue, Value};
 
 use super::cursor::{set_cursor, CursorMacro, CursorPayload};
 use super::Model;
+
+/// The stored icon's file name that stands for the bound spell's or item's own (`0x566ac0`),
+/// compared with case.
+const QUESTION_MARK_ICON: &str = "INV_Misc_QuestionMark";
 
 /// Account macros (`MAX_ACCOUNT_MACROS`), and so the character set's base.
 pub const MAX_ACCOUNT_MACROS: usize = 36;
@@ -192,6 +196,12 @@ impl super::UiScript {
         set_field!(self, macro_bindings, bindings);
     }
 
+    /// `QueryCastSequence(sequence)`'s current step, as a macro's resolve asks it (`0x564900`):
+    /// the item when the step names one, else the spell.
+    pub fn query_cast_sequence(&self, sequence: &str) -> Option<String> {
+        query_cast_sequence(&self.lua, sequence)
+    }
+
     /// Whether a script changed the table since the last call, which owes the UI shutdown a save
     /// (`0x566a30`).
     pub fn take_macros_dirty(&mut self) -> bool {
@@ -224,6 +234,66 @@ fn rebind(lua: &mlua::Lua, change: MacroChange) {
     if let Some(bindings) = super::write_live(|l| l.macros_changed(&macros, change)).flatten() {
         crate::script::model_mut_of(lua).macro_bindings = bindings;
     }
+    // A sequence's resolve waits for the interface's step.
+    if let MacroChange::Parsed(index) = change {
+        if matches!(
+            super::live::read_live(|l| l.macro_sequence(index)),
+            Some(Some(Some(_)))
+        ) {
+            resolve(lua, index);
+        }
+    }
+}
+
+fn query_cast_sequence(lua: &Lua, sequence: &str) -> Option<String> {
+    let query: mlua::Function = lua.globals().get("QueryCastSequence").ok()?;
+    let (_, item, spell): (Value, Value, Value) = match query.call(sequence) {
+        Ok(step) => step,
+        Err(e) => {
+            super::stdlib::invoke_error_handler(lua, &e.to_string());
+            return None;
+        }
+    };
+    let step = if item.is_nil() { spell } else { item };
+    let step = lua.coerce_string(step).ok().flatten()?;
+    Some(step.to_string_lossy())
+}
+
+/// The resolve of macro `index` (`0x5650c0`) inside a call: the sequence's step asked of the
+/// interface, then the binding stored.
+fn resolve(lua: &Lua, index: u32) {
+    let Some(sequence) = super::live::read_live(|l| l.macro_sequence(index)).flatten() else {
+        return;
+    };
+    let answer = sequence.and_then(|text| query_cast_sequence(lua, &text));
+    if let Some(bindings) = super::write_live(|l| l.macro_find(index, answer.as_deref())).flatten()
+    {
+        crate::script::model_mut_of(lua).macro_bindings = bindings;
+    }
+}
+
+/// A read of a dynamic macro on no bar slot resolves it first (`0x566ac0`).
+fn refresh(lua: &Lua, index: usize) {
+    let index = index as u32;
+    if super::live::read_live(|l| l.macro_stale(index)).flatten() == Some(true) {
+        resolve(lua, index);
+    }
+}
+
+/// The icon macro `index` shows (`0x566ac0`): its stored one, the question mark standing for its
+/// bound item's or spell's.
+pub(super) fn icon(index: u32, stored: Option<&str>) -> Option<String> {
+    let stored = stored?;
+    let name = stored.rsplit('\\').next().unwrap_or(stored);
+    if name == QUESTION_MARK_ICON {
+        if let Some(bound) = super::live::read_live(|l| l.macro_icon(index))
+            .flatten()
+            .flatten()
+        {
+            return Some(bound);
+        }
+    }
+    Some(stored.to_string())
 }
 
 /// The macro sort's signal (`0x566240`, fired at `0x566310`), inside the verb's call.
@@ -364,7 +434,7 @@ fn pickup_macro(model: &mut crate::script::ModelGuard<'_>, index: usize) -> bool
     };
     let payload = CursorMacro {
         index: index as u32,
-        texture: entry.texture.clone(),
+        texture: icon(index as u32, entry.texture.as_deref()),
     };
     set_cursor(model, CursorPayload::Macro(payload));
     true
@@ -405,6 +475,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetMacroInfo",
         lua.create_function(|lua, arg: Value| {
             let index = index_arg(lua, Some(&arg));
+            refresh(lua, index);
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -412,8 +483,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(m) = model.macros.get(index) else {
                 return Ok(MultiValue::new());
             };
-            let texture = match &m.texture {
-                Some(t) => Value::String(lua.create_string(t)?),
+            let texture = match icon(index as u32, m.texture.as_deref()) {
+                Some(t) => Value::String(lua.create_string(&t)?),
                 None => Value::Nil,
             };
             Ok(MultiValue::from_vec(vec![
@@ -544,6 +615,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "PickupMacro",
         lua.create_function(|lua, arg: Value| {
             let index = index_arg(lua, Some(&arg));
+            refresh(lua, index);
             let mut model = crate::script::model_mut_of(lua);
             Ok(pickup_macro(&mut model, index))
         })?,

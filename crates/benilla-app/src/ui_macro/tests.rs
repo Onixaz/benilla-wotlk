@@ -373,6 +373,10 @@ fn macro_world(macros: MacroState) -> bevy::prelude::World {
         );
     }
     world.insert_resource(bar);
+    let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
+    let macros = script.macros();
+    super::parse_all(&mut world, &mut script, &macros);
+    world.insert_non_send_resource(script);
     world
 }
 

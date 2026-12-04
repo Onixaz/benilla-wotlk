@@ -546,6 +546,7 @@ impl Reads<'_, '_, '_> {
         let (kind, id) = match button.kind {
             ACTION_KIND_MACRO => match self.bound.and_then(|b| b.0.get(&button.action)) {
                 Some(BoundSpell::Spell(s)) => (ACTION_KIND_SPELL, *s),
+                Some(BoundSpell::Item(i)) => (ACTION_KIND_ITEM, *i),
                 // A macro that casts nothing needs our control (`0x5aa063`, `0x5aa0c5`).
                 Some(BoundSpell::None) => {
                     return Usable {

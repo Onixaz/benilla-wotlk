@@ -105,6 +105,22 @@ fn slot_spell(
     }
 }
 
+/// A slot's item as the resolvers read it (`0x5a8070`): an item word's, or a macro's bound item.
+fn slot_item(
+    button: &benilla_protocol::messages::ActionButton,
+    bound: Option<&crate::ui_macro::MacroBoundSpells>,
+) -> Option<u32> {
+    use crate::ui_macro::BoundSpell;
+    match button.kind {
+        ACTION_KIND_ITEM => Some(button.action),
+        ACTION_KIND_MACRO => match bound?.0.get(&button.action)? {
+            BoundSpell::Item(i) => Some(*i),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether `d` takes `item` as a reagent (`0x8016a0`).
 fn uses_reagent(d: &benilla_formats::SpellDisplay, item: u32) -> bool {
     d.reagents.iter().any(|&(id, n)| id == item && n > 0)
@@ -199,7 +215,7 @@ fn item_touch(
     let mut slots: Vec<_> = actions.buttons.values().collect();
     slots.sort_by_key(|b| b.slot);
     for button in slots {
-        if button.kind != ACTION_KIND_ITEM {
+        let Some(held) = slot_item(button, bound) else {
             // A spell slot, through its macro too, that takes the item as a reagent.
             if slot_spell(button, bound)
                 .and_then(catalog)
@@ -208,11 +224,15 @@ fn item_touch(
                 out.signal.push(button.slot);
             }
             continue;
-        }
-        let Some(template) = items.template(button.action, 0, commands) else {
+        };
+        let Some(template) = items.template(held, 0, commands) else {
+            // Its own item signals with or without its record (`0x5aa5c0`).
+            if held == item {
+                out.signal.push(button.slot);
+            }
             continue;
         };
-        if button.action == item {
+        if held == item {
             // Used up: the slot turns into the spell the item taught, once known (`0x5aa6c8`).
             let learned = (count == 0)
                 .then(|| {
@@ -251,6 +271,7 @@ pub(crate) fn update_item(world: &mut World, item: u32) {
     if item == 0 {
         return;
     }
+    crate::ui_macro::find_unresolved_on_bar(world);
     let touch = world
         .run_system_cached_with(item_touch, item)
         .unwrap_or_default();
@@ -273,10 +294,11 @@ pub(crate) fn update_item(world: &mut World, item: u32) {
 /// The bar's record callback (`0x5aadb0`), which a table put's slot set links on its item's record
 /// (`0x5aaf0f`): a landed record of an item the bar holds runs that item's update.
 pub(crate) fn record_landed(world: &mut World, item: u32) {
+    let bound = world.get_resource::<crate::ui_macro::MacroBoundSpells>();
     let on_bar = world.get_resource::<ActionSlots>().is_some_and(|a| {
         a.buttons
             .values()
-            .any(|b| b.kind == ACTION_KIND_ITEM && b.action == item)
+            .any(|b| slot_item(b, bound) == Some(item))
     });
     if on_bar {
         update_item(world, item);
