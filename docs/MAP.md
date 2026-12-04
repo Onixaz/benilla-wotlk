@@ -321,6 +321,7 @@
 - `ui_chat::idle::stamp_input`
 - `ui_chat::language::load_language_words`
 - `ui_script::input::feed_ui_input`
+- `ui_script::arbitrate_pointer_over_ui`
 - `bindings::sync_dispatch`
 - `ui_script::raises::fire_raises`
 - `bindings::latch_and_dispatch`
@@ -328,15 +329,14 @@
 - `spell::targeting::item::commit_item_cast_on_pick`
 - `ui_action::drop_item::drop_item_on_unit`
 - `ui_action::drop_item::drop_on_world_click`
-- `ui_tradeskill::drain_trade_skill`
-- `ui_script::arbitrate_pointer_over_ui`
 - `player::camera::latch_world_mouse`
 - `ui_script::raises::fire_raises`
 - `player::camera::send_world_right_press`
-- `ui_merchant::end_repair_mode_on_right_press`
 - `spell::targeting::cancel_targeting_on_right_press`
 - `target::latch_press_pick`
 - `target::click::select_on_plate_click`
+- `ui_tradeskill::drain_trade_skill`
+- `ui_merchant::end_repair_mode_on_right_press`
 - `target::click::select_on_click`
 - `spell::targeting::world::commit_ground_cast_on_click`
 - `spell::targeting::world::commit_object_cast_on_click`
@@ -367,11 +367,11 @@
 - `query_cache::release_on_enter<benilla_app::ui_arena_team::ArenaTeams>`
 - `query_cache::release_on_enter<benilla_app::item_names::ItemNames>`
 - `query_cache::release_on_enter<benilla_app::ui_item_text::PageTexts>`
+- `query_cache::release_on_enter<benilla_app::ui_item_text::LetterTexts>`
 - `account_data::tick_and_send`
 - `query_cache::release_on_enter<benilla_app::ui_quest_log::QuestLog>`
 - `ui_trade::answer_trade_request`
 - `query_cache::release_on_enter<benilla_app::names::NameCache>`
-- `query_cache::release_on_enter<benilla_app::ui_item_text::LetterTexts>`
 - `ui_party::difficulty::feed_instance_difficulty`
 - `ui_char::sync_char_booth`
 - `ui_dressup::sync_dressup_booth`
@@ -383,10 +383,10 @@
 - `ui_action::ranks::normalize_action_ranks`
 - `swing_refusal::apply_swing_refusals`
 - `swing_refusal::show_swing_refusal`
-- `ui_action::feed::feed_actions`
-- `ui_action::track_learned_abilities`
 - `vehicle::drive_vehicle_aim`
 - `ui_pet_doll::sync_pet_booth`
+- `ui_action::feed::feed_actions`
+- `ui_action::track_learned_abilities`
 - `ui_script::raises::fire_raises`
 - `char_select::back_on_logout`
 - `char_select::back_on_login_refused`
@@ -422,7 +422,6 @@
 - `vehicle::camera::feed_vehicle_camera`
 - `player::view_subject::publish_view_subject`
 - `player::controller::control`
-- `spell::inflight::local_self_cancel`
 - `cinematic::take_trigger`
 - `cinematic::start_pending`
 
@@ -443,10 +442,11 @@
 - `ui_barber::close_effects`
 - `ui_script::extract::tick_script`
   - the world frame's work, in the walk's world frame slot after its `OnUpdate`: `spell::targeting::corpse::publish_corpse_pick`, `spell::targeting::pick::publish_unit_pick`, `spell::targeting::publish_picks_self`, `target::hover::update_pick_occlusion`, `target::hover::update_hover`, `target::hover::update_hovered_object`, `target::cursor_mode::classify_cursor`, `spell::targeting::cursor::drive_targeting_cursor`, `target::reticle::update_reticle`, `ui_tooltip::drive_mouseover_tooltip`, `ui_session::update_interact_target`, `death::resolve_corpse_position`, `death::update_corpse_distance`, `ui_dialog_verbs::poll_area_spirit_healer`, `ui_mail::update_pending_mail`
+- `cinematic::send_opening_cinematic`
+- `ui_script::raises::fire_raises`
 - `cursor::drive_displayed_cursor`
 - `cursor::other::drive`
 - `ui_movie::player::drive_movie`
-- `ui_script::glue_mgr::drive_glue_mgr`
 - `sound::ui::drain_ui_sounds`
 - `ui_script::raises::fire_raises`
 - `sound::ui::play_item_gesture_sounds`
@@ -504,8 +504,7 @@
 - `ui_chat::away::movement_clears_afk`
 - `ui_chat::input::drain_chat_input`
 - `screenshot::ask_for_captures`
-- `cinematic::send_opening_cinematic`
-- `ui_script::raises::fire_raises`
+- `ui_script::glue_mgr::drive_glue_mgr`
 - `ui_script::raises::fire_raises`
 - `ui_script::raises::fire_raises`
 - `target::click::world_right_click_payload`
@@ -552,7 +551,6 @@
 - `skybox::build_skyboxes`
 - `skybox::resolve_skybox_weight`
 - `skybox::animate_skyboxes`
-- `sky::update_sky_colors`
 - `terrain_stream::collider::finish_colliders`
 - `terrain_stream::stream_terrain`
 - `terrain_stream::furnish::furnish_tile_cells`
@@ -561,6 +559,7 @@
 - `terrain_stream::merge::flush_static_merge`
 - `terrain_stream::sync_interior_volumes`
 - `model_render::visibility::apply_model_visibility`
+- `sky::update_sky_colors`
 - `entities::evict_display_caches`
 - `entities::chain_beam::spawn_chain_beams`
 - `entities::spell_fx::resolve_spell_fx`
