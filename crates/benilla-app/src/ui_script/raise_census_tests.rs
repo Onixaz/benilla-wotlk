@@ -118,6 +118,8 @@ fn takes_in_turn(params: &str) -> bool {
 fn the_raise_queue_only_shrinks() {
     let mut found = std::collections::BTreeSet::new();
     let mut steps = 0;
+    // A phase step, however rustfmt breaks its chain.
+    let phase_step = regex::Regex::new(r"fire_raises\s*\.after\(").expect("a valid pattern");
     for file in rust_files(&src_dir()) {
         let rel = rel_path(&file);
         if rel.ends_with("tests.rs") {
@@ -125,11 +127,7 @@ fn the_raise_queue_only_shrinks() {
         }
         let text = production(&std::fs::read_to_string(&file).expect("readable source"));
         if rel == "ui_script/raises.rs" {
-            // However rustfmt breaks the chain.
-            steps += regex::Regex::new(r"fire_raises\s*\.after\(")
-                .expect("a valid pattern")
-                .find_iter(&text)
-                .count();
+            steps += phase_step.find_iter(&text).count();
             continue;
         }
         steps += text.matches("raises::then_fire(").count();

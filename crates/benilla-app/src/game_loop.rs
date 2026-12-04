@@ -96,9 +96,9 @@ pub(crate) enum IdleHandler {
     AutoCombat,
     /// `0x403340`, the client idle: the game time's tick (`0x40334a` -> `0x7e27f0`).
     Client,
-    /// `0x52af40`, the UI idle: a pending `/reload` (`0x52b03e`), the quest watch timers
-    /// (`0x52b229`), the unique signals (`0x52b247` -> `0x614760`) and the idle logout, sit and
-    /// AFK legs (`0x52b273`-`0x52b349`).
+    /// `0x52af40`, the UI idle: a pending `/reload` (`0x52b03e`), the power regen's rune tick
+    /// (`0x52b21a`), the quest watch timers (`0x52b229`), the unique signals (`0x52b247` ->
+    /// `0x614760`) and the idle logout, sit and AFK legs (`0x52b273`-`0x52b349`).
     Ui,
 }
 
@@ -264,7 +264,7 @@ impl Plugin for GameLoopPlugin {
 }
 
 /// Every set of `Update` into its slot. A set nested in another takes its parent's slot and is
-/// listed with it.
+/// listed with it; `InWorldGated` is a run condition across slots, not a place.
 fn map_sets(app: &mut App) {
     use crate::ui_script::{UiDrain, UiFeed, UiInput, UiPaint, UiPress};
     use benilla_world::{lighting, liquid, skybox, terrain_stream, view, water_fx, weather};
@@ -282,12 +282,11 @@ fn map_sets(app: &mut App) {
             )
                 .in_set(GameLoop::Input),
             // The poll: the packet stream, then the session's edges and the handler stand-ins that
-            // read what the packets wrote.
+            // read what the packets wrote (`UnitFeed` is `UiFeed`'s own sub-phase).
             (
                 WorldStage::Net,
                 crate::char_select::RealmEntrySet,
                 UiFeed,
-                crate::ui_unit::UnitFeed,
                 crate::ui_action::SlotIdentityFeed,
                 crate::ui_action::ActionRanks,
                 crate::spell::LocalCancel,
