@@ -573,19 +573,17 @@ fn apply_sort(model: &mut crate::script::ModelGuard<'_>, list: usize) {
     model.raise(list_event(list), Vec::new());
 }
 
-/// Send `packet` inside the call; a fixture records it.
+/// Send `packet` inside the call; behind a waiting call, or where no view lends the house, it
+/// waits in the call queue, in call order.
 fn send(model: &mut Model, packet: AuctionPacket) {
-    // A view that does not lend the house declines it, and the fixture keeps the packet.
-    if super::write_live(|l| l.auction_send(packet.clone()))
-        .flatten()
-        .is_some()
+    if super::calls::nothing_waits(model)
+        && super::write_live(|l| l.auction_send(packet.clone()))
+            .flatten()
+            .is_some()
     {
         return;
     }
-    #[cfg(any(test, feature = "fixtures"))]
-    model.auction_sent.push(packet);
-    #[cfg(not(any(test, feature = "fixtures")))]
-    let _ = (model, packet);
+    super::calls::queue_held(model, super::ScriptCall::Auction(packet));
 }
 
 /// The sell-item clear (`0x59a560`): a held item unlocks and leaves the slot, and
@@ -680,7 +678,10 @@ impl super::UiScript {
     /// The sends a fixture's verbs made, taken.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_auction_sent(&mut self) -> Vec<AuctionPacket> {
-        drain_field!(self, auction_sent)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Auction(packet) => Some(packet.clone()),
+            _ => None,
+        })
     }
 
     /// A fixture's multi-sell, taken.

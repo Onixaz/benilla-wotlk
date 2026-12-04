@@ -2667,6 +2667,41 @@ fn a_lent_send_waits_behind_an_unlent_one() {
     );
 }
 
+/// A player verb's packet made where no `World` is lent waits in the call queue beside the other
+/// calls and goes out once at the next apply, in call order, as 12340 sends each in its call
+/// (`TogglePVP` at `0x516877`, `SetActionBarToggles` at `0x5a82cf`); before, the player build lost it.
+#[test]
+fn an_unlent_verb_packet_waits_in_call_order_and_goes_out_once() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.lua(
+        r#"TogglePVP()
+        SendChatMessage("a", "WHISPER", nil, "Bob")
+        SetPVP(1)
+        SetActionBarToggles(1, nil, 1, nil)"#,
+    );
+    let sends = |rig: &Rig| -> Vec<String> {
+        rig.sent()
+            .into_iter()
+            .filter_map(|c| match c {
+                ClientCommand::TogglePvp => Some("toggle".to_string()),
+                ClientCommand::SetPvp { state } => Some(format!("pvp {state}")),
+                ClientCommand::SetActionBarToggles { toggles } => Some(format!("bars {toggles}")),
+                ClientCommand::Chat { .. } => Some("chat".to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(sends(&rig).is_empty(), "no World lent: the packets wait");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert_eq!(
+        sends(&rig),
+        ["toggle", "chat", "pvp 1", "bars 5"],
+        "in call order"
+    );
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert!(sends(&rig).is_empty(), "each goes out once");
+}
+
 /// A macro's lines each apply their call as the line runs (`0x564e5d`), so a line after `/target`
 /// reads the new target.
 #[test]

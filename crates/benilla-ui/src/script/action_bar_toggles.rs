@@ -34,7 +34,12 @@ impl super::UiScript {
     /// per call, as the binding has no did-it-change test, so two calls are two packets.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_action_bar_toggle_sends(&mut self) -> Vec<u8> {
-        drain_field!(self, action_bar_toggle_sends)
+        self.take_calls_where(|c| match c {
+            crate::script::ScriptCall::Send(crate::script::VerbSend::ActionBarToggles(b)) => {
+                Some(*b)
+            }
+            _ => None,
+        })
     }
 }
 
@@ -89,14 +94,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
             }
             // The packet goes out inside the call (`0x5a82cf`).
-            let send = crate::script::VerbSend::ActionBarToggles(packed);
-            if !crate::script::write_live(|l| l.verb_send(send)).unwrap_or(false) {
-                #[cfg(any(test, feature = "fixtures"))]
-                crate::script::model_mut_of(lua)
-                    .action_bar_toggle_sends
-                    .push(packed);
-            }
-            let _ = lua;
+            super::live::send_in_call(lua, crate::script::VerbSend::ActionBarToggles(packed));
             Ok(())
         })?,
     )?;

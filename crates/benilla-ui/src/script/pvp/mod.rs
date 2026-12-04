@@ -78,13 +78,23 @@ impl super::UiScript {
     /// A test's `TogglePVP` sends, made where no view has a wire, taken.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pvp_toggles(&mut self) -> u32 {
-        drain_field!(self, pvp_toggles)
+        self.take_calls_where(|c| {
+            matches!(
+                c,
+                crate::script::ScriptCall::Send(crate::script::VerbSend::TogglePvp)
+            )
+            .then_some(())
+        })
+        .len() as u32
     }
 
     /// A test's `SetPVP` bytes, made where no view has a wire, taken.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pvp_sets(&mut self) -> Vec<u8> {
-        drain_field!(self, pvp_sets)
+        self.take_calls_where(|c| match c {
+            crate::script::ScriptCall::Send(crate::script::VerbSend::SetPvp(byte)) => Some(*byte),
+            _ => None,
+        })
     }
 
     /// A test's inspect honor reply, read where no view is lent; `Some` is latched.
@@ -294,15 +304,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "TogglePVP",
         lua.create_function(|lua, ()| {
-            if !crate::script::write_live(|l| l.verb_send(crate::script::VerbSend::TogglePvp))
-                .unwrap_or(false)
-            {
-                #[cfg(any(test, feature = "fixtures"))]
-                {
-                    crate::script::model_mut_of(lua).pvp_toggles += 1;
-                }
-            }
-            let _ = lua;
+            super::live::send_in_call(lua, crate::script::VerbSend::TogglePvp);
             Ok(())
         })?,
     )?;
@@ -337,12 +339,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some(n) => super::binding_abi::ftol(n) as u8,
                 None => 0,
             };
-            if !crate::script::write_live(|l| l.verb_send(crate::script::VerbSend::SetPvp(byte)))
-                .unwrap_or(false)
-            {
-                #[cfg(any(test, feature = "fixtures"))]
-                crate::script::model_mut_of(lua).pvp_sets.push(byte);
-            }
+            super::live::send_in_call(lua, crate::script::VerbSend::SetPvp(byte));
             Ok(())
         })?,
     )?;

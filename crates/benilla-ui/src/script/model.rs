@@ -424,12 +424,6 @@ pub(crate) struct Model {
     pub(crate) key_capture: std::collections::HashMap<String, FrameHandle>,
     /// The app's movie player, which the MovieFrame verbs open and close movies through.
     pub(crate) movie_host: Option<std::rc::Rc<dyn super::movieframe::MovieHost>>,
-    /// A test's `TogglePVP` calls where no view has a wire, a count as the packet has no body.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) pvp_toggles: u32,
-    /// A test's `SetPVP` calls, each the byte its `CMSG_TOGGLE_PVP` carries.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) pvp_sets: Vec<u8>,
     /// A test's inspected unit and honor reply, read where no view is lent.
     pub(crate) fixture_inspect: Option<inspect::InspectView>,
     pub(crate) fixture_inspect_honor: Option<pvp::InspectHonorData>,
@@ -438,17 +432,11 @@ pub(crate) struct Model {
     /// A test's `PLAYER_FLAGS`, read by the worn-display verbs where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fixture_player_flags: u32,
-    /// A test's `CMSG_SHOWING_HELM`/`CMSG_SHOWING_CLOAK` sends where no view has a wire.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) worn_display_sends: Vec<super::VerbSend>,
 
     /// `PLAYER_FIELD_BYTES` byte 2 (descriptor `+0x102a`), which extra action bars are on. Only
     /// the server moves it, as in the reference: `SetActionBarToggles` leaves it a round trip late.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) action_bar_toggles: Option<u8>,
-    /// A test's `CMSG_SET_ACTIONBAR_TOGGLES` payloads where no view has a wire, one per call.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) action_bar_toggle_sends: Vec<u8>,
 
     /// `PlaySound` and `PlaySoundFile` calls queued.
     pub(crate) sound_queue: Vec<SoundRequest>,
@@ -536,9 +524,6 @@ pub(crate) struct Model {
     pub(crate) temp_action_bar: u32,
     /// The main bar's page, 0-based (`[0xc1e598]`): `GetActionBarPage` answers it plus one.
     pub(crate) action_bar_page: u8,
-    /// `(action id, packed)` per stand-in slot a verb wrote with no view lent, 0 clearing it.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) action_sets: Vec<(u32, u32)>,
     /// Catalog keys of lines a verb displayed inline, whose sound the app plays.
     pub(crate) message_sounds: Vec<&'static str>,
 
@@ -670,24 +655,6 @@ pub(crate) struct Model {
     /// A test's repair costs `SetInventoryItem` and `SetBagItem` return.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) repair_costs: super::merchant::RepairCosts,
-    /// A test's `BuyMerchantItem` `(row, count)` calls where no view is lent, the row 1-based.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) merchant_buys: Vec<(u32, u32)>,
-    /// A test's held `(bag, slot)` sold by `PickupMerchantItem` where no view is lent.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) merchant_cursor_sells: Vec<(i64, u32)>,
-    /// A test's held vendor row dropped in a bag, `(bag, slot, 1-based row)`, where no view is lent.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) merchant_slot_buys: Vec<(i64, u32, u32)>,
-    /// A test's `CloseMerchant` where no view is lent.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) merchant_close: bool,
-    /// A test's `BuybackItem` 1-based slots where no view is lent.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) merchant_buybacks: Vec<u32>,
-    /// A test's `RepairAllItems` guild-bank flag where no view is lent.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) repair_all: Option<bool>,
     /// Repair mode (`InRepairMode`): a bag or equipment click repairs the item.
     pub(crate) repair_mode: bool,
     /// The targeting cursor's arm count when repair mode armed: a later arm writes the Cast base
@@ -731,10 +698,6 @@ pub(crate) struct Model {
     pub(crate) mail: super::mail::MailState,
     /// A mailbox is open.
     pub(crate) mail_mailbox: bool,
-    #[cfg(any(test, feature = "fixtures"))]
-    /// The packets the mail verbs sent where no view is lent, in call order: a fixture's record.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) mail_sent: Vec<super::mail::MailPacket>,
     /// A mail command awaits its result; most verbs wait it out.
     pub(crate) mail_command_pending: bool,
     /// A send awaits its result.
@@ -776,8 +739,6 @@ pub(crate) struct Model {
     pub(crate) auction_can_query: [bool; 3],
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) auction_can_get_all: bool,
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) auction_sent: Vec<auction::AuctionPacket>,
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) auction_multisell: Option<auction::AuctionMultiSell>,
     /// The Browse tab's class tree, pushed once per login.
@@ -1592,21 +1553,13 @@ impl Model {
             glue: Default::default(),
             movie_host: None,
             key_capture: Default::default(),
-            #[cfg(any(test, feature = "fixtures"))]
-            pvp_toggles: 0,
-            #[cfg(any(test, feature = "fixtures"))]
-            pvp_sets: Vec::new(),
             fixture_inspect: None,
             fixture_inspect_honor: None,
             arena_teams: Default::default(),
             #[cfg(any(test, feature = "fixtures"))]
             fixture_player_flags: 0,
             #[cfg(any(test, feature = "fixtures"))]
-            worn_display_sends: Vec::new(),
-            #[cfg(any(test, feature = "fixtures"))]
             action_bar_toggles: None,
-            #[cfg(any(test, feature = "fixtures"))]
-            action_bar_toggle_sends: Vec::new(),
             sound_queue: Vec::new(),
             music_queue: Vec::new(),
             sound_suppression: 0,
@@ -1644,8 +1597,6 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             temp_action_bar: 0,
             action_bar_page: 0,
-            #[cfg(any(test, feature = "fixtures"))]
-            action_sets: Vec::new(),
             message_sounds: Vec::new(),
             companion_intents: Vec::new(),
             macros: macros::MacroState::default(),
@@ -1708,18 +1659,6 @@ impl Model {
             repair_all_damaged: false,
             #[cfg(any(test, feature = "fixtures"))]
             repair_costs: Default::default(),
-            #[cfg(any(test, feature = "fixtures"))]
-            merchant_buys: Vec::new(),
-            #[cfg(any(test, feature = "fixtures"))]
-            merchant_cursor_sells: Vec::new(),
-            #[cfg(any(test, feature = "fixtures"))]
-            merchant_slot_buys: Vec::new(),
-            #[cfg(any(test, feature = "fixtures"))]
-            merchant_close: false,
-            #[cfg(any(test, feature = "fixtures"))]
-            merchant_buybacks: Vec::new(),
-            #[cfg(any(test, feature = "fixtures"))]
-            repair_all: None,
             repair_mode: false,
             repair_armed_at: 0,
             stable: Default::default(),
@@ -1739,9 +1678,6 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             mail: super::mail::MailState::default(),
             mail_mailbox: false,
-            #[cfg(any(test, feature = "fixtures"))]
-            #[cfg(any(test, feature = "fixtures"))]
-            mail_sent: Vec::new(),
             mail_command_pending: false,
             mail_send_pending: false,
             mail_next_update: None,
@@ -1768,8 +1704,6 @@ impl Model {
             auction_can_query: [true; 3],
             #[cfg(any(test, feature = "fixtures"))]
             auction_can_get_all: true,
-            #[cfg(any(test, feature = "fixtures"))]
-            auction_sent: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             auction_multisell: None,
             auction_item_classes: Vec::new(),
