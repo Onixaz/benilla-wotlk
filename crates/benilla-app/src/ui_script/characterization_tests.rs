@@ -8285,8 +8285,7 @@ fn bar_sends(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec
 }
 
 /// A bar write writes, sends and signals inside its call (`0x5aae80`, `0x5aa458`). Made with no
-/// `World` lent it waits in the call queue and signals as it applies, never before, at the latest
-/// as the next lent Lua entry begins, as each 12340 call is done when it returns; one made lent
+/// `World` lent it waits in the call queue and signals as it applies, never before; one made lent
 /// while an earlier call waits applies that call first, then writes and signals in its own call;
 /// a locked bar refuses the write that waited and signals nothing (`0x5aaec1`).
 #[test]
@@ -8331,12 +8330,8 @@ fn a_bar_write_signals_where_it_writes_and_in_call_order() {
     let seen = unlent(&mut rig, "PickupAction(1)");
     assert!(pin(&seen, events, &[]).is_empty(), "nothing written yet");
     assert!(bar_sends(&rx).is_empty(), "nothing sent yet");
-    // The next lent entry, here the observer's read, applies it before its first line.
-    assert_eq!(
-        rig.live_now().verbs["act1"],
-        "nil:nil",
-        "done before the next call"
-    );
+    assert_eq!(rig.live_now().verbs["act1"], "spell:1", "the slot holds");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
     assert_eq!(
         pin(&drain_log(&mut rig), events, &["act1"]),
         vec!["ACTIONBAR_SLOT_CHANGED 1 | act1=nil:nil"],

@@ -412,9 +412,9 @@ pub(crate) fn repair_cost(model: &super::Model, at: RepairAt) -> u32 {
     }
 }
 
-/// Run `act` inside the call through the lent view; behind a call still waiting, or where no view
-/// lends the merchant, it waits in the call queue, in call order, and its outcome runs as it
-/// applies ([`merchant_outcome`]).
+/// Run `act` inside the call through the lent view, after the calls made before it apply; behind a
+/// call still waiting, or where no view lends the merchant, it waits in the call queue, in call
+/// order, and its outcome runs as it applies ([`merchant_outcome`]).
 pub(crate) fn merchant_act(
     model: &mut crate::script::ModelGuard<'_>,
     act: MerchantAct,

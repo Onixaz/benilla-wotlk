@@ -286,8 +286,7 @@ impl Drop for Pop {
     }
 }
 
-/// Run `f` with `host` lent to every [`with_lent`] it reaches, the calls still queued applied first
-/// ([`super::calls::apply_queued`]); the loan ends before this returns.
+/// Run `f` with `host` lent to every [`with_lent`] it reaches; the loan ends before this returns.
 pub fn lend<W: 'static, R>(lua: &Lua, host: &mut W, f: impl FnOnce() -> R) -> R {
     lend_with(lua, host, None, f)
 }
@@ -315,12 +314,6 @@ fn lend_with<W: 'static, R>(
         let ud = scope.create_any_userdata_ref_mut(host)?;
         LOANS.with_borrow_mut(|l| l.live.push(Loan(ud, access)));
         let _pop = Pop;
-        // A lent entry begins: the calls made before it with nothing lent apply first, in call
-        // order, so its own calls start behind finished ones, as each 12340 call is done when it
-        // returns.
-        if depth() == 1 && with_turn(lua, |t| t.quiet.is_empty() && t.queue.is_none()) {
-            super::calls::apply_queued(lua);
-        }
         out = f.take().map(|f| f());
         Ok(())
     })

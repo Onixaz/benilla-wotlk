@@ -935,10 +935,11 @@ impl<'a> ModelGuard<'a> {
         self.released(|lua| calls::make(lua, call));
     }
 
-    /// Whether no call made before this one waits ([`calls::none_waiting`]): a verb acts inside its
-    /// call only then, and queues behind such a call otherwise.
-    pub(crate) fn none_waiting(&self) -> bool {
-        self.script_calls.is_empty()
+    /// Whether no call waits once the waiting ones applied at this step ([`calls::none_waiting`]),
+    /// the borrow released for them and taken back: a verb acts inside its call only then, behind
+    /// the calls made before it.
+    pub(crate) fn none_waiting(&mut self) -> bool {
+        self.released(calls::none_waiting)
     }
 
     /// Ask the host at this step ([`calls::ask_host`]), the borrow released for it and taken back.
