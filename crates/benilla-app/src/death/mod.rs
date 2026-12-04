@@ -466,7 +466,14 @@ const PLAYER_FLAGS_TAXI_BENCHMARK: u32 = 0x2_0000;
 
 /// Our death (`0x729220`): the player's half derives the release timer and clears the interact target unless the dead bit is set (`0x6dc0f0`), then the death anim refreshes the dead or alive signal (`0x7561e0`).
 fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool, cx: &mut DeathCx) {
-    // The swing-sent target clears first (`0x729241`).
+    // The player half first (`0x72923a` -> `0x6dc0f0`); its target, loot and spell clears
+    // (`0x6dc16e`, `0x6dc185`, `0x6dc18d`) are #1295's.
+    if !dead_flag {
+        cx.globals.update_repop_timer(fields, cx.now);
+        // The interact target's clear (`0x6dc17a` -> `0x512e60`): the window holding it closes.
+        cx.ui.world(crate::ui_session::clear_held_interact_target);
+    }
+    // Then the swing-sent target clears (`0x729241`).
     cx.ui.world(|world| {
         let mine = world
             .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
@@ -478,11 +485,6 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
                 .remove::<crate::creature_anim::AttackSent>();
         }
     });
-    if !dead_flag {
-        cx.globals.update_repop_timer(fields, cx.now);
-        // The interact target's clear (`0x6dc17a` -> `0x512e60`): the window holding it closes.
-        cx.ui.world(crate::ui_session::clear_held_interact_target);
-    }
     // The death anim (`0x72929d`), skipped seated without its flag (`0x729299` -> `0x7292a2`).
     if !runs_death_anim(cx.seated, fields.unit_flags2()) {
         return;
@@ -1332,7 +1334,7 @@ mod tests {
         assert_eq!(
             rig.changed(&dead, &[(FIELD_UNIT_HEALTH, 100, 0)]),
             ["<world>", "<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
-            "the swing-sent clear (`0x729241`), the interact target's clear (the bank's leg), then the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
+            "the player half's interact clear (`0x72923a` -> `0x6dc17a`, the bank's leg), then the swing-sent clear (`0x729241`), then the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
         );
         assert_eq!(
             rig.globals.release_left_ms(10.0),
@@ -1414,7 +1416,7 @@ mod tests {
         assert_eq!(
             rig.changed(&dead, &[(FIELD_UNIT_HEALTH, 100, 0)]),
             ["<world>", "<world>"],
-            "the swing-sent clear (`0x729241`) and the player half's interact clear (`0x6dc17a`); the anim is skipped (`0x7292a2`)"
+            "the player half's interact clear (`0x6dc17a`), then the swing-sent clear (`0x729241`); the anim is skipped (`0x7292a2`)"
         );
         let flagged = [
             (FIELD_UNIT_MAXHEALTH, 100),
