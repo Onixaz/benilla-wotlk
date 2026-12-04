@@ -267,7 +267,10 @@ fn play_window_greetings(
 }
 
 /// A despawning unit stops its greeting.
-fn stop_on_despawn(mut removed: RemovedComponents<NetEntity>, mut out: NonSendMut<SoundOutput>) {
+pub(super) fn stop_on_despawn(
+    mut removed: RemovedComponents<NetEntity>,
+    mut out: NonSendMut<SoundOutput>,
+) {
     for entity in removed.read() {
         kit::stop_source(&mut out, entity);
     }
