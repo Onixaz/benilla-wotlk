@@ -130,8 +130,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     target,
                 };
                 // The group gates and the packet run on the host inside the call (`0x500678`,
-                // `0x50071f`); with no host lent the send waits in the call queue, in call order.
-                if super::calls::ask_host(lua, &super::HostAsk::AddonSend(send.clone())).is_none() {
+                // `0x50071f`); with no host lent, or behind a waiting call, the send waits in the
+                // call queue, in call order.
+                if !super::calls::none_waiting(lua)
+                    || super::calls::ask_host(lua, &super::HostAsk::AddonSend(send.clone()))
+                        .is_none()
+                {
                     super::calls::make(lua, super::ScriptCall::AddonSend(send));
                 }
                 Ok(())

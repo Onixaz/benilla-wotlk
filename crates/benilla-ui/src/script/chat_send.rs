@@ -274,13 +274,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     target,
                     language,
                 };
-                // The rest of the verb runs on the host inside the call (`0x50d170`).
-                match super::calls::ask_host(lua, &super::HostAsk::ChatSend(send.clone())) {
+                // The rest of the verb runs on the host inside the call (`0x50d170`); behind a
+                // waiting call it waits too, so the wire keeps call order.
+                let answer = if super::calls::none_waiting(lua) {
+                    super::calls::ask_host(lua, &super::HostAsk::ChatSend(send.clone()))
+                } else {
+                    None
+                };
+                match answer {
                     Some(super::HostAnswer::LuaError(msg)) => {
                         Err(mlua::Error::RuntimeError(msg.into()))
                     }
                     Some(_) => Ok(()),
-                    // No host lent: the send waits in the call queue, in call order.
+                    // No host lent, or a call waits: the send waits in the call queue, in call order.
                     None => {
                         super::calls::make(lua, super::ScriptCall::ChatSend(send));
                         Ok(())
