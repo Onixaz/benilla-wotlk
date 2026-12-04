@@ -121,18 +121,17 @@ pub(crate) fn pet_spell(model: &Model, action: u32) -> Option<u32> {
 }
 
 /// The slot write every bar verb shares (`0x5aae80`, `0x5aaa90` for `None`): the app's bar stores
-/// it, recomputes its usable bytes and sends it, after the calls made before it apply. Whether it
-/// was written in the call: a locked bar refuses (`0x5aaec1`, `0x5aaac2`). The caller signals
-/// `ACTIONBAR_SLOT_CHANGED` only then (`0x5aa458`); a write that waits signals as it applies, and
-/// a fixture's stand-in takes it for the reads after, the icon `texture`.
+/// it, recomputes its usable bytes and sends it; with no view lent the stand-in takes it, the icon
+/// `texture` for the reads after. Whether it was written: a locked bar refuses (`0x5aaec1`,
+/// `0x5aaac2`). The caller signals `ACTIONBAR_SLOT_CHANGED`.
 pub(crate) fn write(
-    model: &mut super::ModelGuard<'_>,
+    model: &mut Model,
     action: u32,
     to: Option<Word>,
     texture: Option<String>,
 ) -> bool {
     let packed = to.map_or(0, Word::packed);
-    if model.none_waiting() {
+    if super::calls::nothing_waits(model) {
         if let Some(written) = write_live(|l| l.set_action_word(slot(action), packed)).flatten() {
             return written;
         }
@@ -146,7 +145,7 @@ pub(crate) fn write(
         },
     );
     write_stand_in(model, action, to, texture);
-    false
+    true
 }
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -181,7 +180,7 @@ pub(crate) fn signal_all(lua: &mlua::Lua, changed: Vec<u32>) {
 
 /// `ACTIONBAR_SLOT_CHANGED` for the 1-based `action`, inside the call that changed it
 /// (`0x5aa458`).
-pub fn signal(lua: &mlua::Lua, action: u32) {
+pub(crate) fn signal(lua: &mlua::Lua, action: u32) {
     super::tick::fire_event_into(
         lua,
         "ACTIONBAR_SLOT_CHANGED",

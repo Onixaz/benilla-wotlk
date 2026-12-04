@@ -1178,17 +1178,15 @@ mod tests {
         slot_field: u16,
         money: u32,
     ) -> (Vec<ClientCommand>, Vec<String>, Vec<&'static str>) {
-        repair_all_with(npc_flags, slot_field, money, "RepairAllItems()", true)
+        repair_all_with(npc_flags, slot_field, money, "RepairAllItems()")
     }
 
-    /// [`repair_all`] with the Lua call `call`; not `lent`, it runs with no `World` lent, sends
-    /// and shows nothing there, and the results are the call queue's apply.
+    /// [`repair_all`] with the Lua call `call`.
     fn repair_all_with(
         npc_flags: u32,
         slot_field: u16,
         money: u32,
         call: &str,
-        lent: bool,
     ) -> (Vec<ClientCommand>, Vec<String>, Vec<&'static str>) {
         use benilla_protocol::field::FIELD_UNIT_NPC_FLAGS;
         use benilla_protocol::ObjectFields;
@@ -1216,24 +1214,7 @@ mod tests {
         let script = UiScript::new().unwrap();
         record_errors(&script);
         app.insert_non_send_resource(script);
-        if lent {
-            crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(call).unwrap());
-        } else {
-            // The fixture's vendor answers the verb's repair gate with no view lent.
-            let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
-            script.set_merchant(Some(benilla_ui::script::MerchantState {
-                items: Vec::new(),
-                buyback: Vec::new(),
-                can_repair: true,
-            }));
-            script.run(call).unwrap();
-            assert!(
-                rx.try_iter().next().is_none(),
-                "nothing sent before the apply"
-            );
-            assert!(shown(app.world().non_send_resource::<UiScript>()).is_empty());
-            crate::script_calls::apply_script_calls(app.world_mut());
-        }
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(call).unwrap());
         let sent = rx.try_iter().collect();
         let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
         let lines = shown(&script);
@@ -1292,42 +1273,6 @@ mod tests {
         }
     }
 
-    /// A `RepairAllItems` made with no `World` lent waits in the call queue and runs its body and
-    /// its tail as it applies: one copper short, `ERR_NOT_ENOUGH_MONEY` shows then and nothing goes
-    /// out (`0x585c90`); with the purse full, the repair goes out once.
-    #[test]
-    fn a_repair_all_that_waits_shows_its_refusal_as_it_applies() {
-        use benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD;
-        use purse_fixture::*;
-
-        let price = sword_price();
-        let main_hand = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15;
-        let (sent, lines, rows) = repair_all_with(
-            NPC_FLAG_REPAIR,
-            main_hand,
-            price - 1,
-            "RepairAllItems()",
-            false,
-        );
-        assert!(sent.is_empty(), "{sent:?}");
-        assert_eq!(lines, [NOT_ENOUGH_MONEY]);
-        assert_eq!(rows, ["ERR_NOT_ENOUGH_MONEY"]);
-        let (sent, lines, _) =
-            repair_all_with(NPC_FLAG_REPAIR, main_hand, price, "RepairAllItems()", false);
-        assert!(
-            matches!(
-                sent.as_slice(),
-                [ClientCommand::RepairItem {
-                    vendor: VENDOR,
-                    item_guid: 0,
-                    guild_bank: false,
-                }]
-            ),
-            "{sent:?}"
-        );
-        assert!(lines.is_empty());
-    }
-
     /// `RepairAllItems(1)`, the guild-bank button's call, skips the purse test and sends the
     /// guild-bank byte (`0x585ef8`).
     #[test]
@@ -1337,7 +1282,7 @@ mod tests {
 
         let main_hand = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15;
         let (sent, lines, rows) =
-            repair_all_with(NPC_FLAG_REPAIR, main_hand, 0, "RepairAllItems(1)", true);
+            repair_all_with(NPC_FLAG_REPAIR, main_hand, 0, "RepairAllItems(1)");
         assert!(
             matches!(
                 sent.as_slice(),

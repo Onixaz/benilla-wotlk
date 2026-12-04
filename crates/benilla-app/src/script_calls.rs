@@ -119,9 +119,7 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         ));
     }
     // A packet, merchant act or bar write made where no view took it: its body as the call runs it
-    // (`0x516877`, `0x5854c0`, `0x570b85`, `0x59fc66`, `0x5aae80`), then its tail: the merchant
-    // act's line and `MERCHANT_CLOSED`s (`0x58463e`), the slot's signal on a write (`0x5aa458`);
-    // a view that declines it drops it.
+    // (`0x516877`, `0x5854c0`, `0x570b85`, `0x59fc66`, `0x5aae80`); a view that declines it drops it.
     if matches!(
         call,
         ScriptCall::Send(_)
@@ -133,31 +131,15 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         if with_world(|_| ()).is_none() {
             return false;
         }
-        let done = match call {
-            ScriptCall::Merchant(act) => {
-                let outcome = benilla_ui::script::write_live(|l| l.merchant_act(act)).flatten();
-                if let Some(outcome) = outcome {
-                    benilla_ui::script::merchant_outcome(lua, outcome);
-                }
-                outcome.is_some()
-            }
-            ScriptCall::ActionWord { slot, word } => {
-                let written =
-                    benilla_ui::script::write_live(|l| l.set_action_word(slot, word)).flatten();
-                if written == Some(true) {
-                    benilla_ui::script::signal_action_slot(lua, slot.wrapping_add(1));
-                }
-                written.is_some()
-            }
-            call => benilla_ui::script::write_live(|l| match call {
-                ScriptCall::Send(send) => l.verb_send(send),
-                ScriptCall::Mail(packet) => l.mail_send(packet).is_some(),
-                ScriptCall::Auction(packet) => l.auction_send(packet).is_some(),
-                _ => unreachable!("matched above"),
-            })
-            .unwrap_or(false),
-        };
-        if !done {
+        let done = benilla_ui::script::write_live(|l| match call {
+            ScriptCall::Send(send) => l.verb_send(send),
+            ScriptCall::Merchant(act) => l.merchant_act(act).is_some(),
+            ScriptCall::Mail(packet) => l.mail_send(packet).is_some(),
+            ScriptCall::Auction(packet) => l.auction_send(packet).is_some(),
+            ScriptCall::ActionWord { slot, word } => l.set_action_word(slot, word).is_some(),
+            _ => unreachable!("matched above"),
+        });
+        if done != Some(true) {
             warn!("a call made with no view lent found none to take it");
         }
         return true;

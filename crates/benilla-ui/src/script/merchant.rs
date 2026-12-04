@@ -412,32 +412,16 @@ pub(crate) fn repair_cost(model: &super::Model, at: RepairAt) -> u32 {
     }
 }
 
-/// Run `act` inside the call through the lent view, after the calls made before it apply; behind a
-/// call still waiting, or where no view lends the merchant, it waits in the call queue, in call
-/// order, and its outcome runs as it applies ([`merchant_outcome`]).
-pub(crate) fn merchant_act(
-    model: &mut crate::script::ModelGuard<'_>,
-    act: MerchantAct,
-) -> MerchantOutcome {
-    if model.none_waiting() {
+/// Run `act` inside the call through the lent view; behind a waiting call, or where no view lends
+/// the merchant, it waits in the call queue, in call order.
+pub(crate) fn merchant_act(model: &mut super::Model, act: MerchantAct) -> MerchantOutcome {
+    if super::calls::nothing_waits(model) {
         if let Some(Some(outcome)) = super::live::write_live(|l| l.merchant_act(act)) {
             return outcome;
         }
     }
     super::calls::queue_held(model, super::ScriptCall::Merchant(act));
     MerchantOutcome::default()
-}
-
-/// A merchant act's tail inside the call that ran it: the refused repair's line, then each
-/// `MERCHANT_CLOSED` the close fired with its cursor legs (`0x58463e`, `0x584646`-`0x58467c`).
-pub fn merchant_outcome(lua: &mlua::Lua, outcome: MerchantOutcome) {
-    if let Some(key) = outcome.error {
-        super::ui_errors::show_now(lua, key);
-    }
-    for _ in 0..outcome.closed {
-        super::tick::fire_event_into(lua, "MERCHANT_CLOSED", Vec::new());
-        close_legs(&mut crate::script::model_mut_of(lua));
-    }
 }
 
 /// Repair mode (`InRepairMode`): armed by `ShowRepairCursor` and not since overwritten by a
@@ -708,8 +692,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CloseMerchant",
         lua.create_function(|lua, ()| {
-            let outcome = merchant_act(&mut crate::script::model_mut_of(lua), MerchantAct::Close);
-            merchant_outcome(lua, outcome);
+            let closed =
+                merchant_act(&mut crate::script::model_mut_of(lua), MerchantAct::Close).closed;
+            for _ in 0..closed {
+                super::tick::fire_event_into(lua, "MERCHANT_CLOSED", Vec::new());
+                close_legs(&mut crate::script::model_mut_of(lua));
+            }
             Ok(())
         })?,
     )?;
@@ -824,14 +812,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "RepairAllItems",
         lua.create_function(|lua, args: MultiValue| {
             let guild_bank = binding_abi::bool_or_default(args.front(), false);
-            let outcome = {
+            let error = {
                 let mut model = crate::script::model_mut_of(lua);
                 if !can_repair(&model) {
                     return Ok(());
                 }
-                merchant_act(&mut model, MerchantAct::RepairAll { guild_bank })
+                merchant_act(&mut model, MerchantAct::RepairAll { guild_bank }).error
             };
-            merchant_outcome(lua, outcome);
+            if let Some(key) = error {
+                super::ui_errors::show_now(lua, key);
+            }
             Ok(())
         })?,
     )?;
