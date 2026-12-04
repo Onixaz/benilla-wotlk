@@ -186,7 +186,7 @@ pub fn storm_blend(sky_density: f32) -> f32 {
 
 /// The weather tick's set; lighting's resolve runs after it to see this frame's densities.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct WeatherTick;
+pub struct WeatherTick;
 
 /// One step of the `WOW_WEATHER` script: (kind, grade, instant) applied at `at` seconds.
 struct EnvStep {

@@ -479,10 +479,8 @@ pub(crate) fn plugin(app: &mut App) {
         );
     app.add_systems(
         Update,
-        publish_camera_pose
-            .in_set(CameraPoseSet)
-            // After the controller writes this frame's `Transform`.
-            .after(crate::schedule::WorldStage::Input),
+        // After the controller writes this frame's `Transform`: the stage order puts it there.
+        publish_camera_pose.in_set(CameraPoseSet),
     );
 }
 
