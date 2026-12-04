@@ -13,7 +13,6 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("cinematic.rs", "feed_ui", 1392),
     ("cinematic.rs", "send_opening_cinematic", 1392),
     ("cvars/mod.rs", "sync_cvars", 1392),
-    ("death/mod.rs", "update_corpse_distance", 1392),
     ("hover_log.rs", "record", 1392),
     ("player/camera.rs", "latch_world_mouse", 1392),
     ("player/camera_view.rs", "drain_view_requests", 1392),

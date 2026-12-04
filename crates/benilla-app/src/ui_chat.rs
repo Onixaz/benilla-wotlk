@@ -126,6 +126,7 @@ impl Plugin for UiChatPlugin {
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
                 idle::idle_handler
+                    .in_set(crate::game_loop::UiIdleStep::Rest)
                     .after(crate::ui_script::live::flush_unique_signals)
                     .run_if(in_state(crate::char_select::ClientState::InWorld)),
             )

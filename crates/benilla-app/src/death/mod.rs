@@ -13,7 +13,6 @@ use benilla_ui::script::{DeathAction, ScriptValue, UiScript};
 use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
 use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiFeed;
 
 pub(crate) mod net;
 
@@ -715,50 +714,78 @@ pub(crate) fn healer_reach(
         .then(|| (store.0.unit_combat_reach(), t.translation))
 }
 
-/// The corpse distance each world-frame update (`0x4fa040` -> `0x51f5c0`): the corpse POI, the
-/// 40 yd range test against the corpse point (`0x51f663`, inclusive) and its latch's events
-/// (`0x512c40`), and the release POI as its point changes (`0x51f690`), named from the VM.
-fn update_corpse_distance(
-    mut script: crate::ui_script::InTurn,
+/// The corpse distance each world-frame update (`0x4fa040` -> `0x51f5c0`): the POIs' names read
+/// from the VM when a point moved, then the test, whose latch's event (`0x512c40`) fires at it
+/// with the `World` lent.
+fn update_corpse_distance(world: &mut World) {
+    let stale = world.run_system_cached(poi_stale).unwrap_or(false);
+    let names = if stale {
+        crate::ui_script::safe_world::lend(world, |script| PoiNames {
+            release: global_text(script, "SPIRIT_HEALER_RELEASE_RED"),
+            corpse: global_text(script, "CORPSE_RED"),
+        })
+    } else {
+        None
+    };
+    if let Ok(Some(event)) = world.run_system_cached_with(corpse_distance_step, names) {
+        crate::ui_script::safe_world::raise(world, event, Vec::new());
+    }
+}
+
+/// The two static POIs' names, `GlobalStrings.lua`'s.
+struct PoiNames {
+    release: String,
+    corpse: String,
+}
+
+/// The corpse point the release or corpse POI was built from moved.
+fn poi_stale(
+    death_net: Res<DeathNet>,
+    corpse_poi: Res<CorpsePoi>,
+    release_poi: Res<ReleasePoi>,
+) -> bool {
+    release_poi.from != death_net.release
+        || corpse_poi.from != death_net.corpse.filter(|cp| cp.display_map >= 0)
+}
+
+/// [`update_corpse_distance`]'s test: the corpse POI, the 40 yd range test against the corpse
+/// point (`0x51f663`, inclusive), and the release POI as its point changes (`0x51f690`); the
+/// range latch's event when it flips outside an arena.
+fn corpse_distance_step(
+    In(names): In<Option<PoiNames>>,
     mut death_net: ResMut<DeathNet>,
     self_q: Query<&Transform, With<SelfPlayer>>,
     arena: crate::ui_arena::ArenaInstance,
     mut corpse_poi: ResMut<CorpsePoi>,
     mut release_poi: ResMut<ReleasePoi>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    if release_poi.from != death_net.release {
-        let name = global_text(&script, "SPIRIT_HEALER_RELEASE_RED");
-        release_poi.from = death_net.release;
-        release_poi.poi = death_net
-            .release
-            .map(|r| static_poi(name, r.map, r.position));
-    }
+) -> Option<&'static str> {
     let corpse = death_net.corpse.filter(|cp| cp.display_map >= 0);
-    if corpse_poi.from != corpse {
-        corpse_poi.from = corpse;
-        corpse_poi.poi = corpse.map(|cp| {
-            let name = global_text(&script, "CORPSE_RED");
-            static_poi(name, cp.display_map as u32, cp.position)
-        });
+    if let Some(names) = names {
+        if release_poi.from != death_net.release {
+            release_poi.from = death_net.release;
+            release_poi.poi = death_net
+                .release
+                .map(|r| static_poi(names.release, r.map, r.position));
+        }
+        if corpse_poi.from != corpse {
+            corpse_poi.from = corpse;
+            corpse_poi.poi =
+                corpse.map(|cp| static_poi(names.corpse, cp.display_map as u32, cp.position));
+        }
     }
     let in_range = corpse.is_some_and(|cp| {
         self_q.single().is_ok_and(|t| {
             wow_to_bevy(cp.position).distance_squared(t.translation) <= CORPSE_RANGE_SQ
         })
     });
-    if in_range != death_net.in_range {
-        death_net.in_range = in_range;
-        if !arena.active() {
-            let event = match corpse {
-                Some(cp) if in_range => corpse_range_event(cp),
-                _ => "CORPSE_OUT_OF_RANGE",
-            };
-            script.fire_event(event, Vec::new());
-        }
+    if in_range == death_net.in_range {
+        return None;
     }
+    death_net.in_range = in_range;
+    (!arena.active()).then(|| match corpse {
+        Some(cp) if in_range => corpse_range_event(cp),
+        _ => "CORPSE_OUT_OF_RANGE",
+    })
 }
 
 /// The in-range event: `CORPSE_IN_INSTANCE` when the display map is not the corpse's
@@ -1119,6 +1146,10 @@ fn death_action(
     }
 }
 
+/// The corpse distance (`0x51f5c0`) and its raise step, in the world frame's layer update.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CorpseDistanceSet;
+
 /// The death stores, the feed into the UI, the intent drain and the root and water-walk messages.
 pub(crate) struct DeathPlugin;
 
@@ -1138,14 +1169,17 @@ impl Plugin for DeathPlugin {
                         .in_set(crate::ui_script::UiPress)
                         .after(crate::script_calls::apply_script_calls),
                     drive_death_look,
-                    // After the packets; a corpse rides the deck pose the last movement idle set.
-                    resolve_corpse_position
-                        .in_set(UiFeed)
-                        .after(crate::net::apply_net_updates),
-                    update_corpse_distance
-                        .in_set(UiFeed)
-                        .after(resolve_corpse_position)
-                        .run_if(crate::ui_script::ingame_ui_up),
+                    // The world frame's layer update, after the interact target (`0x4fa34a`): the
+                    // corpse distance (`0x4fa34f` -> `0x51f5c0`) places the corpse first
+                    // (`0x51f606` -> `0x51f430`), on the deck pose this frame's movement idle set.
+                    (
+                        resolve_corpse_position,
+                        update_corpse_distance.run_if(crate::ui_script::ingame_ui_up),
+                    )
+                        .chain()
+                        .in_set(CorpseDistanceSet)
+                        .in_set(crate::game_loop::PaintStep::LayerUpdate)
+                        .after(crate::ui_session::update_interact_target),
                 ),
             );
     }

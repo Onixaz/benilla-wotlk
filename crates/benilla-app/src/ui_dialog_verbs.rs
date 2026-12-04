@@ -445,13 +445,14 @@ impl Plugin for UiDialogVerbsPlugin {
             .init_non_send_resource::<AreaSpiritHealer>()
             .add_systems(
                 Update,
-                // After the mouse pick, the reference's order: the world frame's OnUpdate
-                // picks, then polls. Gating is safe: the poll is level-triggered and re-derives
-                // the cache every frame.
+                // The world frame's layer update, after the corpse distance (`0x4fa354` after
+                // `0x4fa34f`). Gating is safe: the poll is level-triggered and re-derives the
+                // cache every frame.
                 poll_area_spirit_healer
                     .run_if(crate::ui_script::ingame_ui_up)
                     .in_set(crate::char_select::InWorldGated)
-                    .in_set(crate::ui_script::UiPaint),
+                    .in_set(crate::game_loop::PaintStep::LayerUpdate)
+                    .after(crate::death::CorpseDistanceSet),
             )
             .add_systems(
                 OnExit(crate::char_select::ClientState::InWorld),

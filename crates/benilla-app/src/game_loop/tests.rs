@@ -186,32 +186,72 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::script_calls::apply_script_calls", "Input"),
     ("::player::camera::latch_world_mouse", "Input"),
     ("::pet_stop_on_old_target_clear", "Input"),
-    ("::ui_script::lifecycle::send_owed_login", "Net"),
-    ("::ui_script::lifecycle::run_pending_entry_load", "Net"),
     ("::net::apply::apply_net_updates", "Net"),
     ("::char_select::publish_world_live", "Net"),
     ("::char_select::apply_roster_policy", "Net"),
     ("::swing_refusal::show_swing_refusal", "Net"),
     ("::ui_action::ranks::normalize_action_ranks", "Net"),
-    ("::spell::inflight::local_self_cancel", "Net"),
+    ("::spell::mods::track_class_family", "Net"),
+    ("::spell::mods::track_cost_inputs", "Net"),
+    ("::swing_refusal::apply_swing_refusals", "Net"),
     ("::spell::group_relation::publish_group_roster", "Net"),
     ("::query_statuses", "Net"),
     ("::ui_trade::answer_trade_request", "Net"),
     ("::player::controller::control", "Idle/Movement"),
     ("::transport::tick_transports", "Idle/Movement"),
+    ("::spell::inflight::local_self_cancel", "Idle/Movement"),
+    (
+        "::player::camera_view::drain_view_requests",
+        "Idle/Movement",
+    ),
+    ("::player::camera::send_world_right_press", "Idle/Movement"),
     ("::game_loop::run_idle", "Idle/Handlers"),
     ("::ui_script::extract::tick_script", "Paint/LayerUpdate"),
     ("::ui_session::update_interact_target", "Paint/LayerUpdate"),
+    ("::death::resolve_corpse_position", "Paint/LayerUpdate"),
+    ("::death::update_corpse_distance", "Paint/LayerUpdate"),
+    (
+        "::ui_dialog_verbs::poll_area_spirit_healer",
+        "Paint/LayerUpdate",
+    ),
+    (
+        "::spell::targeting::publish_picks_self",
+        "Paint/LayerUpdate",
+    ),
+    (
+        "::spell::targeting::corpse::publish_corpse_pick",
+        "Paint/LayerUpdate",
+    ),
+    (
+        "::spell::targeting::pick::publish_unit_pick",
+        "Paint/LayerUpdate",
+    ),
+    ("::ui_script::glue_mgr::drive_glue_mgr", "Paint/LayerUpdate"),
+    ("::cinematic::send_opening_cinematic", "Paint/LayerUpdate"),
+    ("::screenshot::ask_for_captures", "Paint/LayerUpdate"),
     ("::queries::update_current_area", "Paint/WorldUpdate"),
     ("::view::publish_camera_pose", "Paint/WorldUpdate"),
     ("::ui_script::record_frame_time", "Paint/WorldUpdate"),
     ("::ui_notices::world_state_ui_timers", "Paint/WorldUpdate"),
     ("::ui_script::extract::paint_script", "Paint/Render"),
     ("::area::feed_zone_events", "Paint/Render"),
+    ("::cinematic::feed_ui", "Paint/Render"),
+    (
+        "::ui_chat::channels::end_session_channels_on_disconnect",
+        "Paint/Render",
+    ),
+    ("::sound::zone::lua_music", "Paint/Render"),
+    ("::sound::interior::resolve_interior", "Paint/Render"),
+    ("::go_anim::close_go_lid", "Paint/Render"),
 ];
 
 /// The idle handlers' work, by a suffix of each system's name.
 const IDLE_WORK: &[(&str, IdleHandler)] = &[
+    ("::ui_script::lifecycle::send_owed_login", IdleHandler::Glue),
+    (
+        "::ui_script::lifecycle::run_pending_entry_load",
+        IdleHandler::Glue,
+    ),
     ("::minimap::tick_game_clock", IdleHandler::Client),
     (
         "::ui_script::lifecycle::run_pending_reload",
@@ -426,28 +466,25 @@ fn configures_a_slot(text: &str) -> bool {
 
 #[test]
 fn a_new_entry_runs_ahead_of_equal_priorities() {
+    use IdleHandler::{AutoCombat, Client, Glue, Ui};
     let mut list = IdleList::default();
+    // The glue init at process start (`0x4dbb27`).
+    list.register(Glue);
     // A fresh login: the UI init registers the UI idle, then the world entry the client idle
-    // (`0x4055f6` before `0x40566e`).
-    list.register(IdleHandler::Ui);
-    list.register(IdleHandler::Client);
-    assert_eq!(list.order(), [IdleHandler::Client, IdleHandler::Ui]);
+    // (`0x4055f6` before `0x40566e`), both in front of the glue idle.
+    list.register(Ui);
+    list.register(Client);
+    assert_eq!(list.order(), [Client, Ui, Glue]);
     // A `/reload`: the UI shutdown and init inside the UI idle (`0x52b03e`, `0x52b043`).
-    list.unregister(IdleHandler::Ui);
-    list.register(IdleHandler::Ui);
-    assert_eq!(list.order(), [IdleHandler::Ui, IdleHandler::Client]);
-    // Combat mode: auto-combat runs first while it exists (`0x6e4b3a`, `0x6e16e5`).
-    list.register(IdleHandler::AutoCombat);
-    assert_eq!(
-        list.order(),
-        [
-            IdleHandler::AutoCombat,
-            IdleHandler::Ui,
-            IdleHandler::Client
-        ]
-    );
-    list.unregister(IdleHandler::AutoCombat);
-    assert_eq!(list.order(), [IdleHandler::Ui, IdleHandler::Client]);
+    list.unregister(Ui);
+    list.register(Ui);
+    assert_eq!(list.order(), [Ui, Client, Glue]);
+    // The auto-ranged combat-mode enter: auto-combat runs first while it exists (`0x6e4b3a`,
+    // `0x6e16e5`).
+    list.register(AutoCombat);
+    assert_eq!(list.order(), [AutoCombat, Ui, Client, Glue]);
+    list.unregister(AutoCombat);
+    assert_eq!(list.order(), [Ui, Client, Glue]);
 }
 
 #[derive(Resource, Default)]
@@ -480,15 +517,65 @@ fn the_walk_runs_an_entry_registered_ahead_of_it_and_skips_one_removed() {
         list.register(IdleHandler::Client);
         list.register(IdleHandler::Ui);
     }
-    // Ui, Client, AutoCombat: the re-registered UI idle runs again behind the marker (`0x480ad0`).
+    // Ui, Client, AutoCombat, Glue: the re-registered UI idle runs again behind the marker
+    // (`0x480ad0`).
     app.update();
     assert_eq!(app.world().resource::<Ran>().0, ["ui", "ui", "client"]);
     assert_eq!(
         app.world().resource::<IdleList>().order(),
-        [IdleHandler::Ui, IdleHandler::Client]
+        [IdleHandler::Ui, IdleHandler::Client, IdleHandler::Glue]
     );
     app.update();
     assert_eq!(app.world().resource::<Ran>().0[3..], ["ui", "client"]);
+}
+
+/// The UI idle's reload ends its call (`0x52b052`): the rest of it runs once, from the entry the
+/// reload re-registers, never in the call that reloaded; a call that does not reload runs it.
+#[test]
+fn a_reload_ends_the_ui_idles_call() {
+    #[derive(Resource, Default)]
+    struct Calls {
+        pending: bool,
+        log: Vec<&'static str>,
+    }
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Calls>();
+        app.add_systems(
+            IdleWork(IdleHandler::Ui),
+            (
+                (|world: &mut World| {
+                    world.resource_mut::<UiIdleReloaded>().0 = false;
+                    if std::mem::take(&mut world.resource_mut::<Calls>().pending) {
+                        world.resource_mut::<Calls>().log.push("reload");
+                        unregister_idle(world, IdleHandler::Ui);
+                        register_idle(world, IdleHandler::Ui);
+                        world.resource_mut::<UiIdleReloaded>().0 = true;
+                    }
+                })
+                .in_set(UiIdleStep::Reload),
+                (|mut calls: ResMut<Calls>| calls.log.push("rest")).in_set(UiIdleStep::Rest),
+            ),
+        );
+    });
+    // A second reload: the UI idle runs first, so its re-registered entry lands behind the marker.
+    {
+        let mut list = app.world_mut().resource_mut::<IdleList>();
+        list.register(IdleHandler::Ui);
+    }
+    app.world_mut().resource_mut::<Calls>().pending = true;
+    app.update();
+    assert_eq!(app.world().resource::<Calls>().log, ["reload", "rest"]);
+    app.update();
+    assert_eq!(app.world().resource::<Calls>().log[2..], ["rest"]);
+    // A first reload after a login: the entry lands ahead of the marker, so the frame runs no rest.
+    {
+        let mut list = app.world_mut().resource_mut::<IdleList>();
+        list.register(IdleHandler::Client);
+    }
+    let len = app.world().resource::<Calls>().log.len();
+    app.world_mut().resource_mut::<Calls>().pending = true;
+    app.update();
+    assert_eq!(app.world().resource::<Calls>().log[len..], ["reload"]);
 }
 
 /// The frame map `scripts/genmap.sh` puts in `docs/MAP.md`: every slot with its systems in run
@@ -523,11 +610,7 @@ fn frame_map() {
             out.push_str("- (no system)\n");
         }
         if slot == "Idle/Handlers" {
-            for handler in [
-                IdleHandler::AutoCombat,
-                IdleHandler::Client,
-                IdleHandler::Ui,
-            ] {
+            for handler in IdleHandler::ALL {
                 let w = frame(&mut app, IdleWork(handler));
                 let work: Vec<String> = w
                     .order
@@ -544,6 +627,8 @@ fn frame_map() {
                 ));
             }
             let mut list = IdleList::default();
+            list.register(IdleHandler::Glue);
+            out.push_str(&format!("  - at process start: {:?}\n", list.order()));
             list.register(IdleHandler::Ui);
             list.register(IdleHandler::Client);
             out.push_str(&format!("  - after a fresh login: {:?}\n", list.order()));
@@ -551,7 +636,10 @@ fn frame_map() {
             list.register(IdleHandler::Ui);
             out.push_str(&format!("  - after a `/reload`: {:?}\n", list.order()));
             list.register(IdleHandler::AutoCombat);
-            out.push_str(&format!("  - in combat mode: {:?}\n", list.order()));
+            out.push_str(&format!(
+                "  - with auto-combat registered (the auto-ranged enter, #671): {:?}\n",
+                list.order()
+            ));
         }
         out.push('\n');
     }

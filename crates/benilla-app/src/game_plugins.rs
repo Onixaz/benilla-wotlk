@@ -1582,14 +1582,12 @@ pub(crate) mod schedule_tests {
     /// Why a VM holder in `Update` ordered before the tick may stay out of
     /// [`crate::ui_script::UiFeed`], keyed by a suffix of the system's full name, with the
     /// reason.
-    const OUTSIDE_THE_FEED_PHASE: &[(&str, &str)] = &[
-        ("::cinematic::feed_ui", "the cinematic's edges, in the movement idle beside the camera drive that settles them, with a raise step of its own (#1392 batch 8)"),
-        ("::cinematic::send_opening_cinematic", "the opening cinematic's ask, in the movement idle ahead of the driver, with a raise step of its own (#1392 batch 8)"),
-    ];
+    const OUTSIDE_THE_FEED_PHASE: &[(&str, &str)] = &[];
 
     /// The VM ticks once a frame (`extract::tick_script`, in `UiInput`): a press rides `UiPress`,
     /// in the input pass ahead of the net drain (`0x47f12d` before `0x47f149`), and a push the tick
-    /// must see rides `UiFeed`, after the net drain; both before the tick. A drain of what it
+    /// must see rides `UiFeed`, after the net drain, as does a holder in the movement idle
+    /// (`0x47f15b` after `0x47f149`); all before the tick. A drain of what it
     /// produced is in `UiDrain`, or `.after(UiInput)` when it follows the world update. Read off
     /// the built graph. Fails a holder with no path to or from the tick, one before the tick
     /// outside both phases and not argued in [`OUTSIDE_THE_FEED_PHASE`], a phase member the graph
@@ -1645,7 +1643,7 @@ pub(crate) mod schedule_tests {
                 continue;
             }
             let s = &c.systems[k];
-            let phase = ["UiPress", "UiFeed"]
+            let phase = ["UiPress", "UiFeed", "Movement"]
                 .into_iter()
                 .find(|phase| s.sets.iter().any(|set| set == phase));
             let in_feed = phase.is_some();
@@ -2131,14 +2129,10 @@ pub(crate) mod schedule_tests {
         }
         let post = census(&mut app, PostUpdate, SyncPoints::Built);
         // The idle handlers' work, which the idle step runs (`crate::game_loop::run_idle`).
-        let idle: Vec<Census> = [
-            crate::game_loop::IdleHandler::AutoCombat,
-            crate::game_loop::IdleHandler::Client,
-            crate::game_loop::IdleHandler::Ui,
-        ]
-        .into_iter()
-        .map(|h| census(&mut app, crate::game_loop::IdleWork(h), SyncPoints::Built))
-        .collect();
+        let idle: Vec<Census> = crate::game_loop::IdleHandler::ALL
+            .into_iter()
+            .map(|h| census(&mut app, crate::game_loop::IdleWork(h), SyncPoints::Built))
+            .collect();
         let by_name: HashMap<&str, &SystemInfo> = update
             .systems
             .values()

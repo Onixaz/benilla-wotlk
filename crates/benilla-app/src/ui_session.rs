@@ -19,9 +19,13 @@ impl Plugin for UiSessionPlugin {
             .add_systems(
                 Update,
                 (
-                    // The world frame's layer update (`0x4fa040` -> `0x51fde0`): the next frame's
-                    // press reads what this paint set.
-                    update_interact_target.in_set(crate::game_loop::PaintStep::LayerUpdate),
+                    // The world frame's layer update (`0x4fa040` -> `0x51fde0` at `0x4fa34a`), after
+                    // the frames' `OnUpdate`s and the hit test (`0x4fa13a`): the next frame's press
+                    // reads what this paint set.
+                    update_interact_target
+                        .in_set(crate::game_loop::PaintStep::LayerUpdate)
+                        .after(crate::ui_script::UiDrain)
+                        .after(crate::target::TargetUpdate),
                     deliver_interact_cues.before(benilla_world::schedule::WorldStage::Present),
                 ),
             );

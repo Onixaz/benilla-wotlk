@@ -1002,6 +1002,10 @@ pub(crate) struct ReloadEntry(pub(crate) bool);
 /// from [`crate::ui_unit`]'s feed on the new VM. In-world only, as the reference's gate is;
 /// elsewhere the request is dropped.
 pub(crate) fn run_pending_reload(world: &mut World) {
+    // Only a call that reloads returns at once (`0x52b052`); one that does not runs on (`0x52b05d`).
+    world
+        .get_resource_or_init::<crate::game_loop::UiIdleReloaded>()
+        .0 = false;
     if !std::mem::take(&mut world.resource_mut::<ReloadUiPending>().0) {
         return;
     }
@@ -1063,6 +1067,10 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
         world.get_resource_or_init::<ReloadEntry>().0 = false;
     }
+    // The reload's call ends here, returning 1 (`0x52b052`-`0x52b05c`).
+    world
+        .get_resource_or_init::<crate::game_loop::UiIdleReloaded>()
+        .0 = true;
 }
 
 /// `AppExit`, the quit roots, read as a message because a quit from in-world never leaves

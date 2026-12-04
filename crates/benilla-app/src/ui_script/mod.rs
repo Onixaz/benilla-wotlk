@@ -474,17 +474,16 @@ impl Plugin for UiScriptPlugin {
             // ahead of it, else the next.
             .init_resource::<ReloadUiPending>()
             .init_resource::<ReloadEntry>()
-            // The poll's session edges, ahead of the packets: the login the last frame's load owes
-            // (`0x4db95a`), then the world entry's UI load (`0x4db8f5`). Exclusive edges on the VM.
+            // The glue idle's world-entry leg (`0x4dab40`), after the frame's packets: the login
+            // the last frame's load owes (`0x4db95a`), or the game init with the UI load
+            // (`0x4db8f5`), one per call. Exclusive edges on the VM.
             .add_systems(
-                Update,
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
                 (
                     lifecycle::send_owed_login,
                     lifecycle::run_pending_entry_load,
                 )
-                    .chain()
-                    .in_set(crate::game_loop::GameLoop::Net)
-                    .before(WorldStage::Net),
+                    .chain(),
             )
             // The feeds read what the poll's packets wrote; the drains follow the tick.
             .configure_sets(
@@ -512,10 +511,11 @@ impl Plugin for UiScriptPlugin {
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
                 (
-                    run_pending_reload,
-                    live::flush_unique_signals.run_if(ingame_ui_up),
-                )
-                    .chain(),
+                    run_pending_reload.in_set(crate::game_loop::UiIdleStep::Reload),
+                    live::flush_unique_signals
+                        .run_if(ingame_ui_up)
+                        .in_set(crate::game_loop::UiIdleStep::Rest),
+                ),
             )
             // The press hit-tests the rects the last tick resolved, the ones on screen, in-world
             // or on the stock glue screens.

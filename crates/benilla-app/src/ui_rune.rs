@@ -65,12 +65,12 @@ impl Plugin for UiRunePlugin {
                 |mut runes: ResMut<Runes>| runes.state.initialize_game(),
             )
             // The UI idle's power regen ticks the runes each frame (`0x52b21a` -> `0x5196f0` ->
-            // `0x728aa6`), after its reload (`0x52b03e`) and ahead of its unique signals
+            // `0x728aa6`), in a call that did not reload and ahead of its unique signals
             // (`0x52b247`).
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
                 tick_runes
-                    .after(crate::ui_script::run_pending_reload)
+                    .in_set(crate::game_loop::UiIdleStep::Rest)
                     .before(crate::ui_script::live::flush_unique_signals),
             );
     }

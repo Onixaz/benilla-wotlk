@@ -223,15 +223,17 @@ fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
     );
 }
 
-/// The idle's handler list (`0x4804f0`) as 12340 keeps it: after a fresh login the client idle
-/// runs ahead of the UI idle, the UI init (`0x4055f6`) registering before the world entry
+/// The idle's handler list (`0x4804f0`) as 12340 keeps it: the glue idle from process start
+/// (`0x4dbb27`) runs behind every later registration; after a fresh login the client idle runs
+/// ahead of the UI idle, the UI init (`0x4055f6`) registering before the world entry
 /// (`0x40566e`); a `/reload` re-registers the UI idle inside its shutdown and init (`0x52b03e`,
-/// `0x52b043`), in front of the client idle; and the combat-mode enter puts auto-combat first
-/// (`0x6e4b3a`) until our attack stops (`0x756a50` -> `0x6e16e5`).
+/// `0x52b043`), in front of the client idle; and a melee attack's combat-mode enter registers
+/// nothing (`0x6e4a81` -> `0x6e2610`): only the auto-ranged path registers auto-combat
+/// (`0x6e4b3a`, #671).
 #[test]
 fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     use crate::game_loop::{IdleHandler, IdleList};
-    use IdleHandler::{AutoCombat, Client, Ui};
+    use IdleHandler::{Client, Glue, Ui};
     const MOB: u64 = 0xF130_0000_0300_0001;
     // A human (faction template 1) against a monster (14), hostile to all.
     let Some(mut rig) = Rig::login(&[
@@ -241,10 +243,10 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
         return;
     };
     let order = |rig: &Rig| rig.app.world().resource::<IdleList>().order();
-    assert_eq!(order(&rig), [Client, Ui], "a fresh login");
+    assert_eq!(order(&rig), [Client, Ui, Glue], "a fresh login");
     lua(&mut rig, "ReloadUI()");
     rig.run(3);
-    assert_eq!(order(&rig), [Ui, Client], "after a /reload");
+    assert_eq!(order(&rig), [Ui, Client, Glue], "after a /reload");
     rig.packets(
         vec![
             npc_create(MOB, 0),
@@ -269,7 +271,7 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     }
     lua(&mut rig, "StartAttack()");
     rig.run(1);
-    assert_eq!(order(&rig), [AutoCombat, Ui, Client], "in combat mode");
+    assert_eq!(order(&rig), [Ui, Client, Glue], "a melee attack");
     rig.packets(
         vec![SessionEvent::AttackStop {
             attacker: ME,
@@ -278,5 +280,5 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
         }],
         1,
     );
-    assert_eq!(order(&rig), [Ui, Client], "the attack stopped");
+    assert_eq!(order(&rig), [Ui, Client, Glue], "the attack stopped");
 }

@@ -117,10 +117,12 @@ impl Plugin for SpellPlugin {
             .add_systems(
                 Update,
                 (
-                    // A move or jump from the last frame's input ends the cast in the poll after it.
+                    // A move or jump ends the cast in the move's own frame, right after `control`
+                    // starts it (the cast abort on mask `0x10f0`, `0x806200`), so a cast pressed
+                    // in a later frame is never the one it ends.
                     inflight::local_self_cancel
-                        .after(WorldStage::Net)
-                        .in_set(LocalCancel),
+                        .in_set(LocalCancel)
+                        .after(crate::player::PlayerControlSet),
                     // After the packets, so the next press's casts read this frame's cost inputs.
                     (mods::track_class_family, mods::track_cost_inputs)
                         .chain()

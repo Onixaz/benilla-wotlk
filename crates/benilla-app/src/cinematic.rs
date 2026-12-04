@@ -149,24 +149,26 @@ impl Plugin for CinematicPlugin {
                     .after(PlayerControlSet),
             )
             // Only once the in-game UI is up: `CINEMATIC_START` into a VM with no `CinematicFrame`
-            // would leave nothing listening for ESC.
+            // would leave nothing listening for ESC. In the render: 12340 fires both edges from
+            // the fade layer's paint (`0x5ed120`), as the fade's completion (`0x527fe0` fires
+            // `CINEMATIC_START` at `0x527fec`; `0x523530` -> `0x51d7c0` fires `CINEMATIC_STOP` at
+            // `0x51d7d8`).
             .add_systems(
                 Update,
                 crate::ui_script::raises::then_fire(feed_ui.run_if(crate::ui_script::ingame_ui_up))
-                    .in_set(WorldStage::Input)
-                    .after(drive),
+                    .in_set(crate::ui_script::UiPaint),
             )
             // The cursor and the bars, after the driver settled this frame's state.
             .add_systems(
                 Update,
                 drive_letterbox.in_set(WorldStage::Input).after(drive),
             )
+            // `OpeningCinematic()` sends in its call (`0x5166f0` at `0x516727`); the asks the frame's
+            // calls queued go out in the drains after the tick (#1392).
             .add_systems(
                 Update,
                 crate::ui_script::raises::then_fire(send_opening_cinematic)
-                    .in_set(WorldStage::Input)
-                    // Ahead of the driver: what it raises fires before the frame's cinematic edges.
-                    .before(take_trigger),
+                    .in_set(crate::ui_script::UiDrain),
             )
             // Leaving the world drops a cinematic with no ack, as the reference's teardown does
             // (it clears the flag and sends no `CMSG_COMPLETE_CINEMATIC`).

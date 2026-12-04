@@ -13,10 +13,6 @@ const FEEDS: &[(&str, u32)] = &[("benilla_app::ui_action::feed::feed_actions", 1
 /// read live, or no state at all. A piece of #1245 moves a feed here only with its reason.
 const KEPT: &[(&str, &str)] = &[
     (
-        "benilla_app::death::update_corpse_distance",
-        "12340 tests the corpse distance on every world-frame update (0x4fa040 -> 0x51f5c0) and fires the corpse range events from that test (0x512c40), not from a packet",
-    ),
-    (
         "benilla_app::screenshot::report_captures",
         "12340 fires SCREENSHOT_SUCCEEDED and SCREENSHOT_FAILED from the capture's callback, which the paint runs once the frame is captured (0x4a8ab0 -> 0x512e20), not from a packet or a verb; benilla's capture and write finish off the frame, and this exclusive system raises each outcome with the World lent at the first frame that holds it; so 12340 fires inside the capturing frame's paint, after that frame's Lua (0x4a8aaa -> 0x4a8ab0), where benilla fires at the UiFeed of a later frame, once the worker's write is done",
     ),

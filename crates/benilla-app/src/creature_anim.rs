@@ -283,16 +283,8 @@ pub(crate) fn start_attack_local(
     // Starting an attack stands you up, after the attackability check but before the range logic
     // and the already-attacking skip, so a re-issued or out-of-reach attack stands you too.
     commands.write_message(crate::player::StandStateRequest { state: 0 });
-    // The combat-mode enter registers auto-combat's idle (`0x6e4b3a`), once per mode, before the
-    // frame's idle walks the list.
-    commands.queue(|world: &mut World| {
-        if world
-            .get_resource::<crate::game_loop::IdleList>()
-            .is_some_and(|l| !l.is_registered(crate::game_loop::IdleHandler::AutoCombat))
-        {
-            crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::AutoCombat);
-        }
-    });
+    // The melee combat-mode enter (`0x6e4a81` -> `0x6e2610`) registers no idle: only the
+    // auto-ranged path registers auto-combat's (`0x6e4b3a`), which is not built (#671).
     if !engaged || stop_in_flight {
         let _ = net
             .0
