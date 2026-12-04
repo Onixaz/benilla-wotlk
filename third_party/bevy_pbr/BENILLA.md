@@ -19,3 +19,8 @@ unnecessary command-encoder splits on the render thread:
    `MeshViewBindGroup` and the hash is unchanged, skip recreating and replacing the 3 bind groups
    (which previously destroyed Metal argument buffers through `IOGPUMetalBuffer::dealloc` on the
    render thread every frame).
+4. **`src/material.rs` (`check_entities_needing_specialization`)**: Iterate `needs_specialization`
+   sequentially instead of `par_iter()`. With 11+ `MaterialPlugin<M>` types registered, fanning out
+   a `ComputeTaskPool` parallel scope every frame for each material type (most holding 1–200
+   entities with zero changes) was the #1 `ComputeTaskPool` hotspot and pulled the render thread
+   into task-pool contention.
