@@ -714,6 +714,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 }
             }
 
+            // The map is keyed by binding, not stage: a VERTEX_FRAGMENT storage buffer is
+            // inserted by the vertex loop first, so a vertex-side change must flush the
+            // fragment sizes too.
+            let vs_changed_sizes = changes_sizes_buffer;
             changes_sizes_buffer = false;
             for index in 0..group.counters.fs.buffers {
                 let buf = &group.buffers[(group.counters.vs.buffers + index) as usize];
@@ -736,7 +740,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     }
                 }
             }
-            if changes_sizes_buffer {
+            if changes_sizes_buffer || vs_changed_sizes {
                 if let Some((index, sizes)) = self.state.make_sizes_buffer_update(
                     naga::ShaderStage::Fragment,
                     &mut self.temp.binding_sizes,

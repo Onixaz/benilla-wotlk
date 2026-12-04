@@ -57,7 +57,8 @@ pub(super) fn apply_model_visibility(
     forced_roots: Query<(), With<super::ForcedProjection>>,
     // Active parts (unparked, or parked with dynamic `MatAnim` / `BillboardCard` state) are judged
     // every frame. Static parked parts (~18k in a city) are already `Visibility::Hidden` and need
-    // re-judging only when camera, farclip, portal PVS, exterior windows, or debug toggles move.
+    // re-judging only when camera, farclip, portal PVS, exterior windows, or debug toggles move,
+    // or when the part itself moved.
     mut active_parts: Query<
         PartRow,
         Or<(
@@ -72,6 +73,17 @@ pub(super) fn apply_model_visibility(
             With<super::park::ParkedMesh>,
             Without<crate::doodad_anim::MatAnim>,
             Without<crate::billboard::BillboardCard>,
+        ),
+    >,
+    // Parked static parts that moved this frame: a doodad riding a transport parks while the ship
+    // is far off and must unpark as it sails in under a still camera.
+    moved_parked: Query<
+        Entity,
+        (
+            With<super::park::ParkedMesh>,
+            Without<crate::doodad_anim::MatAnim>,
+            Without<crate::billboard::BillboardCard>,
+            Changed<GlobalTransform>,
         ),
     >,
     changed_instances: Query<(), Changed<WmoPortalInstance>>,
@@ -272,6 +284,12 @@ pub(super) fn apply_model_visibility(
     if static_dirty {
         *last_static_key = Some(static_key);
         parked_static.par_iter_mut().for_each(&judge);
+    } else {
+        for e in &moved_parked {
+            if let Ok(row) = parked_static.get_mut(e) {
+                judge(row);
+            }
+        }
     }
 
     // A building's MLIQ surfaces, gated by the ever-visited latch, not this frame's PVS: a group's
@@ -523,6 +541,55 @@ mod tests {
             GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -10.0));
         app.update();
         assert_eq!(vis(&app, part), Visibility::Inherited, "stepped in range");
+    }
+
+    /// A parked part is re-judged when it moves under a still camera: a transport's deck doodads
+    /// park while the ship is far off and must draw as it sails in.
+    #[test]
+    fn a_parked_doodad_is_judged_where_it_moves() {
+        let mut app = App::new();
+        app.init_resource::<DebugState>()
+            .init_resource::<ViewDistance>()
+            .init_resource::<crate::view::ProjectedTextures>()
+            .init_resource::<crate::wmo_portal::ExteriorWindows>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+            .init_resource::<super::super::FarSideTwins>()
+            .add_systems(Update, apply_model_visibility);
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Projection::default(),
+        ));
+        let vis = |app: &App, e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        let part = app
+            .world_mut()
+            .spawn((
+                ModelPart {
+                    kind: ModelKind::Doodad,
+                    blend: ModelBlend::Opaque,
+                },
+                GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -100_000.0)),
+                Visibility::Inherited,
+                super::super::park::ParkedMesh(Handle::default()),
+            ))
+            .id();
+        app.update();
+        assert_eq!(vis(&app, part), Visibility::Hidden, "past the far wall");
+        // A frame with nothing moving: the parked lane is skipped.
+        app.update();
+        assert_eq!(
+            vis(&app, part),
+            Visibility::Hidden,
+            "still past the far wall"
+        );
+        *app.world_mut().get_mut::<GlobalTransform>(part).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -10.0));
+        app.update();
+        assert_eq!(
+            vis(&app, part),
+            Visibility::Inherited,
+            "sailed into range under a still camera"
+        );
     }
 
     /// A steady doodad batch whose alpha sits below 1 (`BF2_OilSlick_02`, a constant 0.2) draws
