@@ -790,8 +790,9 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
     assert!(g.before(latch, Step::WorldSelect.suffix()));
     assert!(g.before(Step::WorldSelect.suffix(), Step::Tick.suffix()));
     assert!(g.before(Step::ScriptCalls.suffix(), Step::WorldSelect.suffix()));
-    assert!(g.before("::controller::control", "::update_hover"));
-    for pick in [latch, "::update_hover"] {
+    // The hover pick runs in the tick's walk, the world frame's slot (`0x4fa13a`).
+    assert!(g.before("::controller::control", Step::Tick.suffix()));
+    for pick in [latch, Step::Tick.suffix()] {
         for leg in [
             "::act_on_arrival",
             "::act_on_right_click",

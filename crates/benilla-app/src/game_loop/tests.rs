@@ -207,36 +207,6 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::player::camera::send_world_right_press", "Idle/Movement"),
     ("::game_loop::run_idle", "Idle/Handlers"),
     ("::ui_script::extract::tick_script", "Paint/LayerUpdate"),
-    ("::target::hover::update_hover", "Paint/LayerUpdate"),
-    (
-        "::target::hover::update_hovered_object",
-        "Paint/LayerUpdate",
-    ),
-    (
-        "::target::cursor_mode::classify_cursor",
-        "Paint/LayerUpdate",
-    ),
-    ("::ui_tooltip::drive_mouseover_tooltip", "Paint/LayerUpdate"),
-    ("::ui_mail::update_pending_mail", "Paint/LayerUpdate"),
-    ("::ui_session::update_interact_target", "Paint/LayerUpdate"),
-    ("::death::resolve_corpse_position", "Paint/LayerUpdate"),
-    ("::death::update_corpse_distance", "Paint/LayerUpdate"),
-    (
-        "::ui_dialog_verbs::poll_area_spirit_healer",
-        "Paint/LayerUpdate",
-    ),
-    (
-        "::spell::targeting::publish_picks_self",
-        "Paint/LayerUpdate",
-    ),
-    (
-        "::spell::targeting::corpse::publish_corpse_pick",
-        "Paint/LayerUpdate",
-    ),
-    (
-        "::spell::targeting::pick::publish_unit_pick",
-        "Paint/LayerUpdate",
-    ),
     ("::ui_script::glue_mgr::drive_glue_mgr", "Paint/LayerUpdate"),
     ("::cinematic::send_opening_cinematic", "Paint/LayerUpdate"),
     ("::screenshot::ask_for_captures", "Paint/LayerUpdate"),
@@ -271,6 +241,25 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
     ("::ui_rune::tick_runes", IdleHandler::Ui),
     ("::ui_script::live::flush_unique_signals", IdleHandler::Ui),
     ("::ui_chat::idle::idle_handler", IdleHandler::Ui),
+];
+
+/// The world frame's own update ([`WorldFrameWork`], run in its walk slot inside the tick), in its
+/// order (`0x4fa0c8`, `0x4fa13a`, `0x4fa314`, `0x4fa329`, `0x4fa34a`, `0x4fa34f`, `0x4fa354`,
+/// `0x4fa360`), by a suffix of each system's name.
+const WORLD_FRAME_WORK: &[&str] = &[
+    "::spell::targeting::pick::publish_unit_pick",
+    "::target::hover::update_pick_occlusion",
+    "::target::hover::update_hover",
+    "::target::hover::update_hovered_object",
+    "::target::cursor_mode::classify_cursor",
+    "::spell::targeting::cursor::drive_targeting_cursor",
+    "::target::reticle::update_reticle",
+    "::ui_tooltip::drive_mouseover_tooltip",
+    "::ui_session::update_interact_target",
+    "::death::resolve_corpse_position",
+    "::death::update_corpse_distance",
+    "::ui_dialog_verbs::poll_area_spirit_healer",
+    "::ui_mail::update_pending_mail",
 ];
 
 /// Each listed system's slot, or what is wrong with it.
@@ -327,6 +316,16 @@ fn every_listed_system_is_in_its_slot() {
     }
     let bad = census(&f, SLOTTED);
     assert!(bad.is_empty(), "the slot census:\n  {}", bad.join("\n  "));
+    let world_frame = frame(&mut app, WorldFrameWork);
+    for suffix in WORLD_FRAME_WORK {
+        assert!(
+            world_frame
+                .names
+                .iter()
+                .any(|(n, name)| matches!(n, NodeId::System(_)) && name.ends_with(suffix)),
+            "{suffix} runs in the world frame's work"
+        );
+    }
     // A schedule's graph gives up its systems when it builds: read each handler's once.
     let mut work: HashMap<IdleHandler, Frame> = HashMap::new();
     for (suffix, handler) in IDLE_WORK {
@@ -342,17 +341,23 @@ fn every_listed_system_is_in_its_slot() {
     }
 }
 
-/// The world frame's layer update, in its order (`0x4fa13a`, `0x4fa329`, `0x4fa34a`, `0x4fa34f`,
-/// `0x4fa354`, `0x4fa360`), runs before every other frame's `OnUpdate`: the world frame is in strata WORLD
-/// (`0x4fad83`) and the layer walk starts there (`0x4953a0`).
+/// The world frame's own update runs in its order inside [`WorldFrameWork`], and only there: no
+/// system of it is left in `Update`, where it would run ahead of or behind the walk's slot.
 #[test]
-fn the_world_frames_update_runs_before_the_frames_on_update() {
+fn the_world_frames_work_runs_in_its_order_in_its_own_schedule() {
     let mut app = crate::game_plugins::schedule_tests::headless_client();
-    let f = frame(&mut app, Update);
-    if !named(&f) {
+    let update = frame(&mut app, Update);
+    if !named(&update) {
         eprintln!("skipped: this build carries no system names");
         return;
     }
+    for suffix in WORLD_FRAME_WORK {
+        assert!(
+            !update.names.values().any(|n| n.ends_with(suffix)),
+            "{suffix} runs in the world frame's walk slot, not in Update"
+        );
+    }
+    let f = frame(&mut app, WorldFrameWork);
     let at = |suffix: &str| -> usize {
         let hits: Vec<usize> = f
             .order
@@ -361,27 +366,58 @@ fn the_world_frames_update_runs_before_the_frames_on_update() {
             .filter(|(_, k)| f.names[&NodeId::System(**k)].ends_with(suffix))
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(hits.len(), 1, "one `…{suffix}` in Update");
+        assert_eq!(hits.len(), 1, "one `…{suffix}` in the world frame's work");
         hits[0]
     };
-    let block = [
-        "::spell::targeting::pick::publish_unit_pick",
-        "::target::hover::update_hover",
-        "::target::cursor_mode::classify_cursor",
-        "::ui_tooltip::drive_mouseover_tooltip",
-        "::ui_session::update_interact_target",
-        "::death::resolve_corpse_position",
-        "::death::update_corpse_distance",
-        "::ui_dialog_verbs::poll_area_spirit_healer",
-        "::ui_mail::update_pending_mail",
-        "::ui_script::extract::tick_script",
-    ];
-    let order: Vec<usize> = block.iter().map(|s| at(s)).collect();
+    let order: Vec<usize> = WORLD_FRAME_WORK.iter().map(|s| at(s)).collect();
     assert!(
         order.windows(2).all(|w| w[0] < w[1]),
-        "the world frame's block runs in its order, then the tick: {:?}",
-        block.iter().zip(&order).collect::<Vec<_>>()
+        "the world frame's work runs in its order: {:?}",
+        WORLD_FRAME_WORK.iter().zip(&order).collect::<Vec<_>>()
     );
+}
+
+/// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`
+/// (`0x4fa052` -> `0x490770`, then `0x4fa057` onward), with the `World` lent: a hooked
+/// `WorldFrame` `OnUpdate` runs before the hit test, and a child of the world frame after it.
+#[test]
+fn the_world_frames_on_update_runs_before_its_work() {
+    use benilla_ui::script::UiScript;
+    let mut app = fixture_app(|app| {
+        app.init_resource::<crate::player::CameraControl>();
+        app.add_systems(WorldFrameWork, |world: &mut World| {
+            crate::ui_script::safe_world::lend(world, |s| {
+                s.run("table.insert(LOG, 'hit test')").unwrap();
+            });
+        });
+    });
+    let mut script = UiScript::new().unwrap();
+    script.set_screen_size(1024.0, 768.0);
+    script
+        .run(
+            r#"LOG = {}
+            WorldFrame = CreateFrame("WorldFrame", "WorldFrame") WorldFrame:SetAllPoints()
+            WorldFrame:HookScript("OnUpdate", function() table.insert(LOG, "WorldFrame") end)
+            local plate = CreateFrame("Frame", nil, WorldFrame)
+            plate:SetScript("OnUpdate", function() table.insert(LOG, "child") end)"#,
+        )
+        .unwrap();
+    script.resolve();
+    app.world_mut().insert_non_send_resource(script);
+    app.add_systems(
+        Update,
+        (|world: &mut World| {
+            crate::ui_script::safe_world::lend(world, |s| s.tick(0.01));
+        })
+        .in_set(PaintStep::LayerUpdate),
+    );
+    app.update();
+    let log = app
+        .world()
+        .non_send_resource::<UiScript>()
+        .eval::<String>("return table.concat(LOG, ', ')")
+        .unwrap();
+    assert_eq!(log, "WorldFrame, hit test, child");
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -661,6 +697,18 @@ fn frame_map() {
         }
         if !any {
             out.push_str("- (no system)\n");
+        }
+        if slot == "Paint/LayerUpdate" {
+            let w = frame(&mut app, WorldFrameWork);
+            let work: Vec<String> = w
+                .order
+                .iter()
+                .map(|k| format!("`{}`", short(&w.names[&NodeId::System(*k)])))
+                .collect();
+            out.push_str(&format!(
+                "  - the world frame's work, in its walk slot after its `OnUpdate`: {}\n",
+                work.join(", ")
+            ));
         }
         if slot == "Idle/Handlers" {
             for handler in IdleHandler::ALL {

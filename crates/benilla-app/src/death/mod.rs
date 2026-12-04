@@ -1169,18 +1169,20 @@ impl Plugin for DeathPlugin {
                         .in_set(crate::ui_script::UiPress)
                         .after(crate::script_calls::apply_script_calls),
                     drive_death_look,
-                    // The world frame's layer update, after the interact target (`0x4fa34a`): the
-                    // corpse distance (`0x4fa34f` -> `0x51f5c0`) places the corpse first
-                    // (`0x51f606` -> `0x51f430`), on the deck pose this frame's movement idle set.
-                    (
-                        resolve_corpse_position,
-                        update_corpse_distance.run_if(crate::ui_script::ingame_ui_up),
-                    )
-                        .chain()
-                        .in_set(CorpseDistanceSet)
-                        .in_set(crate::game_loop::WorldFrameUpdate)
-                        .after(crate::ui_session::update_interact_target),
                 ),
+            )
+            // The world frame's update, after the interact target (`0x4fa34a`): the corpse
+            // distance (`0x4fa34f` -> `0x51f5c0`) places the corpse first (`0x51f606` ->
+            // `0x51f430`), on the deck pose this frame's movement idle set.
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                (
+                    resolve_corpse_position,
+                    update_corpse_distance.run_if(crate::ui_script::ingame_ui_up),
+                )
+                    .chain()
+                    .in_set(CorpseDistanceSet)
+                    .after(crate::ui_session::update_interact_target),
             );
     }
 }

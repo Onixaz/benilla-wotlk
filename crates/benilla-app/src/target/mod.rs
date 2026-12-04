@@ -337,7 +337,7 @@ pub(crate) struct SelectionRadius(pub(crate) f32);
 pub(crate) struct TargetUpdate;
 
 /// The world frame's pick ([`Hovered`], [`HoveredObject`], [`WorldCursor`]), in
-/// [`crate::game_loop::WorldFrameUpdate`] ahead of the frames' `OnUpdate`s.
+/// [`crate::game_loop::WorldFrameWork`], after the world frame's own `OnUpdate`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WorldPick;
 
@@ -430,10 +430,10 @@ impl Plugin for TargetPlugin {
                 ),
             )
             // The world frame's hit test (`0x4fa13a` -> `0x4f9da0`) and the cursor it sets
-            // (`0x4fa314`, `0x4fa31e`), before the frames' `OnUpdate`s: the picks, the cursor, the
+            // (`0x4fa314`, `0x4fa31e`), after its own `OnUpdate`: the picks, the cursor, the
             // targeting reticle.
             .add_systems(
-                Update,
+                crate::game_loop::WorldFrameWork,
                 (
                     hover::update_pick_occlusion,
                     hover::update_hover,
@@ -454,8 +454,7 @@ impl Plugin for TargetPlugin {
                     reticle::update_reticle,
                 )
                     .chain()
-                    .in_set(WorldPick)
-                    .in_set(crate::game_loop::WorldFrameUpdate),
+                    .in_set(WorldPick),
             )
             // After the frame's calls: the clicks, the non-mouse selection writers, then the flash
             // and the ring off the frame's final selection, all reading this frame's pick.

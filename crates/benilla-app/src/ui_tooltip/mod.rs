@@ -25,11 +25,10 @@ impl Plugin for UiTooltipPlugin {
             .init_resource::<CorpseNameAsks>()
             // The world frame's object track (`0x4fa329` -> `0x4f5980`), after its hit test.
             .add_systems(
-                Update,
+                crate::game_loop::WorldFrameWork,
                 drive_mouseover_tooltip
                     .run_if(crate::ui_script::ingame_ui_up)
                     .in_set(MouseoverTrackSet)
-                    .in_set(crate::game_loop::WorldFrameUpdate)
                     .after(crate::target::WorldPick),
             );
     }

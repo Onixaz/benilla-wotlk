@@ -271,12 +271,10 @@ impl Plugin for UiMailPlugin {
         net::register(app);
         app.init_resource::<MailOpen>()
             .init_resource::<MailPending>()
-            // The world frame's layer update, its last step (`0x4fa360`).
+            // The world frame's update, its last step (`0x4fa360`).
             .add_systems(
-                Update,
-                update_pending_mail
-                    .in_set(crate::game_loop::WorldFrameUpdate)
-                    .after(crate::ui_dialog_verbs::poll_area_spirit_healer),
+                crate::game_loop::WorldFrameWork,
+                update_pending_mail.after(crate::ui_dialog_verbs::poll_area_spirit_healer),
             );
     }
 }

@@ -208,9 +208,8 @@ fn hold_pick(
     }
     if first {
         rig.app.add_systems(
-            Update,
+            crate::game_loop::WorldFrameWork,
             write_pick
-                .in_set(crate::game_loop::WorldFrameUpdate)
                 .after(crate::target::WorldPick)
                 .before(crate::ui_tooltip::MouseoverTrackSet),
         );
@@ -770,6 +769,78 @@ fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
         (value, max, log),
         (300.0, 1000.0, vec![300.0]),
         "the watcher reads both"
+    );
+}
+
+/// The world frame's update runs its own `OnUpdate` first (`0x4fa052` -> `0x490770`), then its hit
+/// test and object track (`0x4fa13a`, `0x4fa329`): in the frame a unit comes under the cursor, a
+/// hooked `WorldFrame` `OnUpdate` (a nameplate addon's scan) still reads no mouseover, and
+/// `UPDATE_MOUSEOVER_UNIT` fires after it; the next frame's reads the unit.
+#[test]
+fn the_world_frames_on_update_reads_the_mouseover_before_its_track() {
+    const WOLF: u64 = 0xF130_0000_0B00_0003;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            WOLF,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9)],
+        )],
+    );
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"WF_LOG = {}
+               WorldFrame:HookScript("OnUpdate", function()
+                   WF_LOG[#WF_LOG + 1] = "OnUpdate " .. tostring(UnitGUID("mouseover"))
+               end)
+               local f = CreateFrame("Frame")
+               f:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+               f:SetScript("OnEvent", function(_, e)
+                   WF_LOG[#WF_LOG + 1] = e .. " " .. tostring(UnitGUID("mouseover"))
+               end)"#,
+        )
+        .unwrap();
+    });
+    let log = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<Vec<String>>("local t = WF_LOG WF_LOG = {} return t")
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    rig.run(1);
+    assert_eq!(log(&mut rig), ["OnUpdate nil"], "nothing hovered");
+    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
+    rig.run(1);
+    let guid = format!("0x{WOLF:016X}");
+    assert_eq!(
+        log(&mut rig),
+        [
+            "OnUpdate nil".to_string(),
+            format!("UPDATE_MOUSEOVER_UNIT {guid}")
+        ],
+        "the frame the wolf comes under the cursor"
+    );
+    rig.run(1);
+    assert_eq!(
+        log(&mut rig),
+        [format!("OnUpdate {guid}")],
+        "the next frame"
     );
 }
 

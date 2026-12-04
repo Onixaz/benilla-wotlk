@@ -16,17 +16,15 @@ impl Plugin for UiSessionPlugin {
         app.init_resource::<InteractTarget>()
             .init_resource::<InteractRange>()
             .add_message::<InteractCue>()
+            // The world frame's update (`0x4fa040` -> `0x51fde0` at `0x4fa34a`), after its hit test
+            // (`0x4fa13a`) and object track (`0x4fa329`).
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                update_interact_target.after(crate::ui_tooltip::MouseoverTrackSet),
+            )
             .add_systems(
                 Update,
-                (
-                    // The world frame's layer update (`0x4fa040` -> `0x51fde0` at `0x4fa34a`), after
-                    // its hit test (`0x4fa13a`) and object track (`0x4fa329`), before the frames'
-                    // `OnUpdate`s.
-                    update_interact_target
-                        .in_set(crate::game_loop::WorldFrameUpdate)
-                        .after(crate::ui_tooltip::MouseoverTrackSet),
-                    deliver_interact_cues.before(benilla_world::schedule::WorldStage::Present),
-                ),
+                deliver_interact_cues.before(benilla_world::schedule::WorldStage::Present),
             );
     }
 }

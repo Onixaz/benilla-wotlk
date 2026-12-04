@@ -74,8 +74,8 @@ pub(crate) enum IdleStep {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PaintStep {
     /// The UI's layer update (`0x495810` -> `0x495320`), its strata walked from the lowest
-    /// (`0x4953a0`-`0x4953d1`): first the world frame's own layer update in strata WORLD
-    /// ([`WorldFrameUpdate`]), then every other frame's `OnUpdate` and the calls they make.
+    /// (`0x4953a0`-`0x4953d1`): every shown frame's update in its walk slot, the world frame's
+    /// own work ([`WorldFrameWork`]) in the world frame's, after its `OnUpdate`.
     LayerUpdate,
     /// The world update (`0x4fa5f0`, reached from the render `0x4fb080` -> `0x4faf90`): the camera
     /// (`0x607b00`), day and night (`0x4f8410`), every object's display (`0x4d4b30`), the world at
@@ -89,16 +89,27 @@ pub(crate) enum PaintStep {
     Present,
 }
 
-/// The world frame's layer update (`0x4fa040`), first in the layer walk: the world frame is
-/// created in strata WORLD (`0x4fad83`, its strata zeroed at `0x4fabf3`) and `0x495320` walks the
-/// strata upward from it, so this runs before every other frame's `OnUpdate`. In its order: the
-/// mouse hit test (`0x4fa13a` -> `0x4f9da0`) on the focus the last walk's mouse move left
-/// (`0x4953f8`), the object track (`0x4fa329` -> `0x4f5980`), the interact target (`0x4fa34a`), the
-/// corpse distance (`0x4fa34f`), the spirit healer's (`0x4fa354`) and the pending mail's
-/// countdown (`0x4fa360`). The input control's step between them (`0x4fa33c` -> `0x5fab70`) runs in
-/// the movement idle (#1685).
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct WorldFrameUpdate;
+/// The world frame's own update (`0x4fa040`), after its base layer update runs its `OnUpdate`
+/// (`0x4fa052` -> `0x490770`): the tick's walk runs it in the world frame's slot
+/// ([`run_world_frame_work`]), so a frame earlier in the walk runs before it, and its children
+/// (stratum WORLD, `0x4fad83`) and every higher stratum after. In its order: the mouse hit test (`0x4fa13a` -> `0x4f9da0`) on the focus the last walk's
+/// mouse move left (`0x4953f8`), the object track (`0x4fa329` -> `0x4f5980`), the interact target
+/// (`0x4fa34a`), the corpse distance (`0x4fa34f`), the spirit healer's (`0x4fa354`) and the pending
+/// mail's countdown (`0x4fa360`). The chat bubbles' step (`0x4fa057`), the nameplate focus and the
+/// input control's step (`0x4fa33c` -> `0x5fab70`) run elsewhere (#1685).
+#[derive(ScheduleLabel, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WorldFrameWork;
+
+/// The VM's world frame step: [`WorldFrameWork`] on the lent `World`, from the world frame's walk
+/// slot. Its systems lend the `World` again around their own raises. A harness with no camera rig
+/// (a headless client ticking the stock UI) has no world view to hit-test, and skips it.
+pub(crate) fn run_world_frame_work(_: &mlua::Lua) {
+    crate::ui_script::safe_world::with_world(|world| {
+        if world.contains_resource::<crate::player::CameraControl>() {
+            let _ = world.try_run_schedule(WorldFrameWork);
+        }
+    });
+}
 
 /// A handler on 12340's idle list. Its work is the schedule [`IdleWork`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -269,6 +280,9 @@ impl Plugin for GameLoopPlugin {
             schedule.set_executor_kind(ExecutorKind::SingleThreaded);
             app.add_schedule(schedule);
         }
+        let mut schedule = Schedule::new(WorldFrameWork);
+        schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+        app.add_schedule(schedule);
         app.configure_sets(
             IdleWork(IdleHandler::Ui),
             (
@@ -348,11 +362,6 @@ fn map_sets(app: &mut App) {
                 crate::spell::LocalCancel,
             )
                 .in_set(IdleStep::Movement),
-            // The world frame's layer update, before every other frame's `OnUpdate` (`0x4953a0`
-            // walks strata WORLD first).
-            WorldFrameUpdate
-                .in_set(PaintStep::LayerUpdate)
-                .before(UiInput),
             // The layer update: the `OnUpdate` tick, the drains of what its calls asked, the target
             // clicks and selection writers, the CVar and sound restarts the calls queued, the booth
             // feeds.
