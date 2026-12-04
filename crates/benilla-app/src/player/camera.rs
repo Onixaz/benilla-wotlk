@@ -312,6 +312,7 @@ impl Default for FollowConfig {
 }
 
 /// What [`seat_camera`] needs for the auto-follow: the knobs, the facing, and the input word.
+#[derive(Clone, Copy)]
 pub(super) struct FollowInput {
     pub(super) cfg: FollowConfig,
     /// The character's facing ([`FlyCam::yaw`]'s convention); the offset is `cam.yaw − face_yaw`.
@@ -1067,6 +1068,12 @@ impl FlyCam {
     pub(crate) fn park(&mut self, yaw: f32, pitch: f32) {
         self.yaw = yaw;
         self.pitch = pitch;
+    }
+
+    /// The rig's yaw, for a test comparing it with the seated transform.
+    #[cfg(test)]
+    pub(crate) fn yaw(&self) -> f32 {
+        self.yaw
     }
 }
 

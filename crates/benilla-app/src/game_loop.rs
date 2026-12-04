@@ -63,8 +63,7 @@ pub(crate) enum GameLoop {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum IdleStep {
     /// The movement idle (`0x6f1490`): our player's control and its teleport snap, the transports
-    /// (`0x6f14ae`), the cast a move start ends (`0x806200`); and the camera seat, which 12340 runs
-    /// in the world update (#1684), with the view calls drained ahead of it.
+    /// (`0x6f14ae`), the cast a move start ends (`0x806200`).
     Movement,
     /// [`run_idle`]: the handler list.
     Handlers,
@@ -78,8 +77,8 @@ pub(crate) enum PaintStep {
     /// own work ([`WorldFrameWork`]) in the world frame's, after its `OnUpdate`.
     LayerUpdate,
     /// The world update (`0x4fa5f0`, reached from the render `0x4fb080` -> `0x4faf90`): the camera
-    /// (`0x607b00`), day and night (`0x4f8410`), every object's display (`0x4d4b30`), the world at
-    /// the camera (`0x7831a0`).
+    /// (`0x607b00` at `0x4fa7bc`), the frame's view calls drained ahead of it, day and night
+    /// (`0x4f8410`), every object's display (`0x4d4b30`), the world at the camera (`0x7831a0`).
     WorldUpdate,
     /// The world and UI render (`0x4f8ea0`, `0x495410`): the frames' quads, the nameplates, the
     /// loading cover.
@@ -344,7 +343,9 @@ fn map_sets(app: &mut App) {
             )
                 .in_set(GameLoop::Input),
             // The poll: the packet stream, then the session's edges and the handler stand-ins that
-            // read what the packets wrote (`UnitFeed` is `UiFeed`'s own sub-phase).
+            // read what the packets wrote (`UnitFeed` is `UiFeed`'s own sub-phase). The units'
+            // motion and display facing still ride `WorldStage::Net`; 12340 moves them in the
+            // movement idle (`0x6f14cc`) and turns them in the world update (`0x4fabb7`) (#1688).
             (
                 WorldStage::Net,
                 crate::char_select::RealmEntrySet,
@@ -376,10 +377,11 @@ fn map_sets(app: &mut App) {
                 crate::portrait::CreatureBoothFeed,
             )
                 .in_set(PaintStep::LayerUpdate),
-            // The world update: the world at the camera and the terrain streamed under it
-            // (`0x7831a0`), the camera (`0x607b00`), day and night (`0x4f8410`), every object's
+            // The world update: the camera (`0x607b00`), the world at the camera and the terrain
+            // streamed under it (`0x7831a0`), day and night (`0x4f8410`), every object's
             // display (`0x4d4b30`).
             (
+                crate::player::CameraSeatSet,
                 WorldStage::Stream,
                 terrain_stream::AreaAuthoritySet,
                 view::CameraPoseSet,
@@ -396,6 +398,24 @@ fn map_sets(app: &mut App) {
                 benilla_world::model_render::ModelVisSet,
             )
                 .in_set(PaintStep::WorldUpdate),
+            // The camera update (`0x607b00` at `0x4fa7bc`) heads the world update, ahead of the
+            // objects' (`0x4d4b30` at `0x4faa74`), the world's (`0x7831a0` at `0x4faadf`) and day
+            // and night (`0x4f8410` at `0x4fa820`).
+            crate::player::CameraSeatSet
+                .before(WorldStage::Stream)
+                .before(terrain_stream::AreaAuthoritySet)
+                .before(view::CameraPoseSet)
+                .before(benilla_world::wmo_portal::WmoPvsSet)
+                .before(lighting::LightingResolveSet)
+                .before(lighting::LightingConsumeSet)
+                .before(skybox::SkyboxResolve)
+                .before(weather::WeatherTick)
+                .before(liquid::SubmersionVerdict)
+                .before(crate::entities::EntityVisualsSet)
+                .before(crate::entities::DisplayBuildSet)
+                .before(crate::entities::DisplayEvictSet)
+                .before(crate::entities::MountReseatSet)
+                .before(benilla_world::model_render::ModelVisSet),
             // The render: the frames' quads, the nameplates, the bubbles, the loading cover, and
             // the systems still in the paint's set until they take their own slot (the zone
             // events', #1683).

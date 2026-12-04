@@ -282,3 +282,68 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     );
     assert_eq!(order(&rig), [Ui, Client, Glue], "the attack stopped");
 }
+
+/// The camera's yaw as the rig holds it, and as the seated transform shows it.
+fn camera_yaws(rig: &mut Rig) -> (f32, f32) {
+    let mut q = rig.app.world_mut().query_filtered::<(
+        &Transform,
+        &crate::player::camera::FlyCam,
+    ), With<benilla_world::view::WorldCamera>>();
+    let (t, cam) = q.single(rig.app.world()).expect("the world camera");
+    (cam.yaw(), t.rotation.to_euler(EulerRot::YXZ).0)
+}
+
+/// The angle from `a` to `b`, in `(-pi, pi]`.
+fn turn(a: f32, b: f32) -> f32 {
+    let d = (b - a).rem_euclid(std::f32::consts::TAU);
+    if d > std::f32::consts::PI {
+        d - std::f32::consts::TAU
+    } else {
+        d
+    }
+}
+
+/// A camera call from an `OnUpdate` (`FlipCameraYaw`, `SetView`) shows in the same frame: the layer update (`0x495320`) runs
+/// every `OnUpdate`, then the world update (`0x4fa5f0`, from the render `0x4fb080` -> `0x4faf90`)
+/// places the camera (`0x607b00` at `0x4fa7bc`).
+#[test]
+fn an_on_updates_camera_call_shows_in_the_same_frame() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame", "CharzView", UIParent)
+           f:SetScript("OnUpdate", function()
+               if CHARZ_FLIP then CHARZ_FLIP = nil; FlipCameraYaw(180) end
+               if CHARZ_VIEW then CHARZ_VIEW = nil; SetView(2) end
+           end)
+           f:Show()"#,
+    );
+    rig.run(2);
+    let (held, shown) = camera_yaws(&mut rig);
+    assert!(turn(held, shown).abs() < 0.05, "seated: {held} vs {shown}");
+    lua(&mut rig, "CHARZ_FLIP = true");
+    rig.run(1);
+    let (held_after, shown_after) = camera_yaws(&mut rig);
+    assert!(
+        turn(held_after, shown_after).abs() < 0.05,
+        "the flip is seated in its own frame: held {held_after}, shown {shown_after}"
+    );
+    assert!(
+        (turn(shown, shown_after).abs() - std::f32::consts::PI).abs() < 0.2,
+        "the camera turned half round in the frame: {shown} -> {shown_after}"
+    );
+    // `SetView` snaps the yaw to the view's, behind the character, in the frame it is called.
+    lua(&mut rig, "CHARZ_VIEW = true");
+    rig.run(1);
+    let (held_view, shown_view) = camera_yaws(&mut rig);
+    assert!(
+        turn(held_view, shown_view).abs() < 0.05,
+        "the view is seated in its own frame: held {held_view}, shown {shown_view}"
+    );
+    assert!(
+        turn(shown, shown_view).abs() < 0.2,
+        "SetView(2) turned the camera back in the frame: {shown_after} -> {shown_view}, from {shown}"
+    );
+}

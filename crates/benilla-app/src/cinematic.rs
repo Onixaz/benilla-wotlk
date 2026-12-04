@@ -141,12 +141,19 @@ impl Plugin for CinematicPlugin {
             )
             .add_systems(
                 Update,
-                // One chain in one frame, after the net drain and after `control` seats the
-                // camera: no follow-camera frame shows, and this pose is the last word on it.
-                (take_trigger, start_pending, drive)
+                // The start after the net drain and `control`; the pose in the camera update after
+                // the seat and the shake (`0x607b00`), so no follow-camera frame shows and this pose
+                // is the last word on it.
+                (take_trigger, start_pending)
                     .chain()
                     .in_set(WorldStage::Input)
                     .after(PlayerControlSet),
+            )
+            .add_systems(
+                Update,
+                drive
+                    .in_set(crate::player::CameraSeatSet)
+                    .after(crate::camera_shake::apply_camera_shake),
             )
             // Only once the in-game UI is up: `CINEMATIC_START` into a VM with no `CinematicFrame`
             // would leave nothing listening for ESC. In the render: 12340 fires both edges from
@@ -161,7 +168,9 @@ impl Plugin for CinematicPlugin {
             // The cursor and the bars, after the driver settled this frame's state.
             .add_systems(
                 Update,
-                drive_letterbox.in_set(WorldStage::Input).after(drive),
+                drive_letterbox
+                    .in_set(crate::player::CameraSeatSet)
+                    .after(drive),
             )
             // `OpeningCinematic()` sends in its call (`0x5166f0` at `0x516727`); the asks the frame's
             // calls queued go out in the drains after the tick (#1392).
@@ -408,7 +417,7 @@ const SETTLE_BUDGET: f32 = 8.0;
 
 /// Advance the shot and seat the camera on it; hand over to the next shot, or end the cinematic.
 ///
-/// Runs after `control` seats the follow camera, which it re-seats every frame, so the pose needs
+/// Runs after the camera update seats the follow camera, re-seated every frame, so the pose needs
 /// no restore. The FOV is left alone: the M2 camera's `fov` is read by nothing on this path, its
 /// one reader serving only portraits and `<Model>` frames.
 fn drive(

@@ -245,7 +245,7 @@ struct ViewTargets<'w, 's> {
     player: Res<'w, Player>,
 }
 
-/// Drain the Lua queue and the barber chair's view into the rig, before [`super::control`] seats
+/// Drain the Lua queue and the barber chair's view into the rig, before the camera update seats
 /// this frame's camera.
 fn drain_view_requests(
     mut script: crate::ui_script::InTurn,
@@ -394,11 +394,11 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             crate::ui_script::raises::then_fire(drain_view_requests)
-                // Ahead of `control`'s camera seat, so a press's view moves the camera this frame;
-                // 12340 seats the camera in the world update (`0x4fa5f0` -> `0x607b00`), after
-                // the layer update's calls, which here wait for the next frame's seat (#1684).
-                .in_set(benilla_world::schedule::WorldStage::Input)
-                .before(super::control)
+                // Ahead of the seat in the world update (`0x4fa5f0` -> `0x607b00` at `0x4fa7bc`),
+                // after the layer update, so a press's, an `OnUpdate`'s and the barber's view all
+                // move the camera this frame.
+                .in_set(super::CameraSeatSet)
+                .before(super::controller::seat)
                 // Capture parks the camera itself; a queued view must not move it.
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
         );

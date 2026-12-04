@@ -86,6 +86,8 @@ pub(super) fn control(
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     // A press starts a look and arms a click test, which the input pass settles at the release.
     mut click_tests: ResMut<camera::WorldClickTests>,
+    // This frame's camera inputs, which the camera update [`seat`] reads in the world update.
+    mut seat: ResMut<CameraSeat>,
     // The liquid query, the transports, and the parent chain from a deck collider to its transport.
     world_q: (
         benilla_world::world_point::WorldPoint,
@@ -362,15 +364,13 @@ pub(super) fn control(
                     player.model_yaw = yaw;
                 }
             }
-            let head = player.pos + Vec3::Y * (CAPSULE_HEIGHT - CAPSULE_RADIUS);
             // Far sight outlives all three (Sentry Totem has no interrupt flags), and the
             // auto-follow runs through the reference's `Track` and `Fear` states.
-            camera::seat_on_subject(
+            seat.0 = Some(SeatInput {
                 dt,
-                0.0,
-                player.pos,
-                head,
-                body.single()
+                turn_delta: 0.0,
+                body_pivot: body
+                    .single()
                     .ok()
                     .and_then(|(_, _, _, pivot, .., net, height)| {
                         // The pivot preset follows the body's own SWIMMING, here the last streamed
@@ -382,18 +382,13 @@ pub(super) fn control(
                             player.move_flags() & crate::creature_anim::move_flags::SWIMMING != 0,
                         )
                     }),
-                view_subject,
-                &mut rig,
-                &mut cam,
-                &mut cam_t,
-                &collide,
-                &camera::FollowInput {
+                follow: camera::FollowInput {
                     cfg: follow_cfg,
                     face_yaw: player.face_yaw,
                     command: follow_command,
                 },
-                &dynamics,
-            );
+                dynamics,
+            });
             // Flush a stale run once, but never under a ride, whose FORWARD is deliberate, nor across
             // a hand-over: the flags and pose are the body let go, and the stop would carry them
             // under the new mover's guid. The take-control edge clears them.
@@ -897,14 +892,12 @@ pub(super) fn control(
             stand_now,
         );
 
-        // The camera sweep's root: the capsule's top hemisphere centre, not the framing pivot.
-        let head = player.pos + Vec3::Y * (CAPSULE_HEIGHT - CAPSULE_RADIUS);
         // The spyglass lock (aura 76): re-parking each frame stands in for the reference's camera
         // flag `0x8`, which makes the camera's view set return early.
         if scoped.active() {
             rig.park_distance(0.0);
         }
-        // Far sight moves only the picture: `seat_on_subject` orbits the object, all else runs.
+        // Far sight moves only the picture: the seat orbits the object, all else runs.
 
         // `WOW_CAM_DUMP`: this frame's input beside `seat_camera`'s realized `[cam]` line.
         if crate::player::camera::cam_dump_enabled() {
@@ -936,20 +929,13 @@ pub(super) fn control(
             face_yaw: player.face_yaw,
             command: follow_command,
         };
-        camera::seat_on_subject(
+        seat.0 = Some(SeatInput {
             dt,
             turn_delta,
-            player.pos,
-            head,
-            cam_pivot_target,
-            view_subject,
-            &mut rig,
-            &mut cam,
-            &mut cam_t,
-            &collide,
-            &follow,
-            &dynamics,
-        );
+            body_pivot: cam_pivot_target,
+            follow,
+            dynamics,
+        });
 
         // The cast bar's self-cancel: a new directional start, a jump, or autorun's on edge (the
         // interrupt mask `0x10f0` is forward, back, strafe and autorun, and a clear edge returns
@@ -1012,6 +998,57 @@ pub(super) fn control(
         // Free fly. Park the mover first, so a detach mid-move leaves no stale flags for observers
         // to extrapolate; a no-op once stopped.
         movement_net::park_mover(&net.0 .0, &mut player);
+        seat.0 = None;
         camera::fly_free(dt, &keys, typing, &mut rig, &mut cam, &mut cam_t);
     }
+}
+
+/// The camera's own state the movement idle sets (its clock, turn, follow and dynamics); the
+/// subject's position is read at the camera update itself (`0x607b00`, at `0x4fa7bc`).
+#[derive(Clone, Copy)]
+pub(super) struct SeatInput {
+    dt: f32,
+    /// This frame's own turn, which carries the camera rigidly.
+    turn_delta: f32,
+    body_pivot: Option<f32>,
+    follow: camera::FollowInput,
+    dynamics: camera_dynamics::DynamicsInput,
+}
+
+/// The camera's state the movement idle leaves for the world update's seat; `None` while free fly
+/// or nothing drives it.
+#[derive(Resource, Default)]
+pub(crate) struct CameraSeat(Option<SeatInput>);
+
+/// The camera update (`0x607b00`, called from the world update `0x4fa5f0` at `0x4fa7bc`): seat the
+/// camera after the layer update, so a camera call an `OnUpdate` made shows in the same frame.
+pub(super) fn seat(
+    mut pending: ResMut<CameraSeat>,
+    player: Res<Player>,
+    view: Res<view_subject::ViewSubject>,
+    mut rig: ResMut<CameraControl>,
+    collide: benilla_world::collision::WorldCollision,
+    mut cameras: Query<(&mut Transform, &mut FlyCam), With<Camera>>,
+) {
+    let Some(s) = pending.0.take() else {
+        return;
+    };
+    let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
+        return;
+    };
+    camera::seat_on_subject(
+        s.dt,
+        s.turn_delta,
+        player.pos,
+        // The camera sweep's root: the capsule's top hemisphere centre, not the framing pivot.
+        player.pos + Vec3::Y * (CAPSULE_HEIGHT - CAPSULE_RADIUS),
+        s.body_pivot,
+        &view,
+        &mut rig,
+        &mut cam,
+        &mut cam_t,
+        &collide,
+        &s.follow,
+        &s.dynamics,
+    );
 }
