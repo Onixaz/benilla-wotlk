@@ -73,6 +73,7 @@ macro_rules! set_field {
 mod action;
 mod action_bar_toggles;
 mod action_slots;
+pub use action_slots::signal as signal_action_slot;
 mod addon_message;
 mod arena_team;
 mod auction;
@@ -467,6 +468,7 @@ pub use mail::{
     MAIL_SEND_SLOTS, STATIONERY_GM,
 };
 pub use measure::TextMeasure;
+pub use merchant::merchant_outcome;
 pub use merchant::{
     CostItem, ExtendedCost, ItemStatsHead, MerchantAct, MerchantItem, MerchantList,
     MerchantOutcome, MerchantState, PurchaseGroup, RepairAt, RepairCosts,
@@ -931,6 +933,13 @@ impl<'a> ModelGuard<'a> {
     /// Make `call` at this step, applied before this returns where the host's state is lent ([`calls::make`]); the borrow is released for it and taken back.
     pub(crate) fn call(&mut self, call: ScriptCall) {
         self.released(|lua| calls::make(lua, call));
+    }
+
+    /// Whether no call waits once the waiting ones applied at this step ([`calls::none_waiting`]),
+    /// the borrow released for them and taken back: a verb acts inside its call only then, behind
+    /// the calls made before it.
+    pub(crate) fn none_waiting(&mut self) -> bool {
+        self.released(calls::none_waiting)
     }
 
     /// Ask the host at this step ([`calls::ask_host`]), the borrow released for it and taken back.

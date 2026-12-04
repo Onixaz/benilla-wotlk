@@ -33,12 +33,6 @@ pub(crate) fn queue_held(model: &mut super::Model, call: ScriptCall) {
     model.script_calls.push(call);
 }
 
-/// Whether no call waits, so a verb holding the model may act inside its call and keep the wire in
-/// call order.
-pub(crate) fn nothing_waits(model: &super::Model) -> bool {
-    model.script_calls.is_empty()
-}
-
 /// Apply the queued calls front to back through the host's applier; with nothing lent, they wait.
 /// A call a listener makes while one applies is applied inside that listener, nested, as 12340
 /// re-enters its cast entry from a `UNIT_SPELLCAST_SENT` listener (`0x80b556`).

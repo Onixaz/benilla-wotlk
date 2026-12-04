@@ -8247,6 +8247,128 @@ fn a_learns_bar_placement_signals_after_the_book_update() {
     );
 }
 
+/// `chunk` run with no `World` lent, as an unlent Lua entry runs it; then the observer drained.
+fn unlent(rig: &mut Rig, chunk: &str) -> Vec<Seen> {
+    let script = rig
+        .app
+        .world()
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .expect("a VM")
+        .share();
+    script.run(chunk).expect("the chunk runs");
+    drain_log(rig)
+}
+
+/// What the observer logged since the last drain, read outside any frame.
+fn drain_log(rig: &mut Rig) -> Vec<Seen> {
+    let lines = rig
+        .app
+        .world()
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .expect("a VM")
+        .eval::<Vec<String>>("local t = CHARZ_LOG or {}; CHARZ_LOG = {}; return t")
+        .expect("the log reads");
+    lines.iter().map(|l| Seen::parse(l)).collect()
+}
+
+/// The bar writes and `TogglePVP`s sent so far, in order.
+fn bar_sends(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<String> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::SetActionButton { button, packed } => {
+                Some(format!("bar {button} {packed:#x}"))
+            }
+            crate::net::ClientCommand::TogglePvp => Some("toggle".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A bar write writes, sends and signals inside its call (`0x5aae80`, `0x5aa458`). Made with no
+/// `World` lent it waits in the call queue and signals as it applies, never before; one made lent
+/// while an earlier call waits applies that call first, then writes and signals in its own call;
+/// a locked bar refuses the write that waited and signals nothing (`0x5aaec1`).
+#[test]
+fn a_bar_write_signals_where_it_writes_and_in_call_order() {
+    use benilla_protocol::messages::{ActionButton, ACTION_BUTTONS_SET, ACTION_KIND_SPELL};
+    let Some(mut rig) = Rig::login_after(
+        vec![book(&[FIREBALL_1])],
+        &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_LEVEL, 1)],
+    ) else {
+        return;
+    };
+    let button = |slot| ActionButton {
+        slot,
+        action: FIREBALL_1,
+        kind: ACTION_KIND_SPELL,
+    };
+    rig.packets(
+        vec![SessionEvent::ActionButtons {
+            state: ACTION_BUTTONS_SET,
+            buttons: vec![button(0), button(1), button(2)],
+        }],
+        2,
+    );
+    let (tx, rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let events = &["ACTIONBAR_SLOT_CHANGED"];
+    // The fixture's slots the unlent verbs read, with no view lent.
+    for action in [1, 3] {
+        rig.app
+            .world_mut()
+            .non_send_resource_mut::<benilla_ui::script::UiScript>()
+            .set_action(
+                action,
+                Some(benilla_ui::script::ActionSlot {
+                    kind: ACTION_KIND_SPELL,
+                    action: FIREBALL_1,
+                    ..Default::default()
+                }),
+            );
+    }
+
+    let seen = unlent(&mut rig, "PickupAction(1)");
+    assert!(pin(&seen, events, &[]).is_empty(), "nothing written yet");
+    assert!(bar_sends(&rx).is_empty(), "nothing sent yet");
+    assert_eq!(rig.live_now().verbs["act1"], "spell:1", "the slot holds");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert_eq!(
+        pin(&drain_log(&mut rig), events, &["act1"]),
+        vec!["ACTIONBAR_SLOT_CHANGED 1 | act1=nil:nil"],
+        "signalled as it writes"
+    );
+    assert_eq!(bar_sends(&rx), ["bar 0 0x0"]);
+
+    unlent(&mut rig, "ClearCursor() TogglePVP()");
+    let seen = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("PickupAction(2)").expect("the chunk runs");
+    })
+    .map(|()| drain_log(&mut rig))
+    .expect("a VM");
+    assert_eq!(
+        pin(&seen, events, &["act1"]),
+        vec!["ACTIONBAR_SLOT_CHANGED 2 | act1=nil:nil"],
+        "written and signalled inside its own call"
+    );
+    assert_eq!(
+        bar_sends(&rx),
+        ["toggle", "bar 1 0x0"],
+        "the waiting call first"
+    );
+
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_action::ActionSlots>()
+        .locked = true;
+    unlent(&mut rig, "ClearCursor() PickupAction(3)");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert!(
+        pin(&drain_log(&mut rig), events, &[]).is_empty(),
+        "a refused write signals nothing"
+    );
+    assert!(bar_sends(&rx).is_empty(), "nor sends");
+}
+
 /// The rank replace re-points a bar macro on the old rank, by supersede (`0x6e7e46`) and live learn (`0x6e7b46`), with no slot signal (`0x5ab0f3`).
 #[test]
 fn the_rank_replace_repoints_a_bar_macro() {
