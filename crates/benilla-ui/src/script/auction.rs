@@ -573,7 +573,7 @@ fn apply_sort(model: &mut crate::script::ModelGuard<'_>, list: usize) {
     model.raise(list_event(list), Vec::new());
 }
 
-/// Send `packet` inside the call, after the calls made before it apply; behind a call still waiting, or where no view lends the house, it
+/// Send `packet` inside the call; behind a call still waiting, or where no view lends the house, it
 /// waits in the call queue, in call order.
 fn send(model: &mut crate::script::ModelGuard<'_>, packet: AuctionPacket) {
     if model.none_waiting()

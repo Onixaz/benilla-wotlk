@@ -44,15 +44,26 @@ pub fn apply_queued(lua: &mlua::Lua) {
         return;
     }
     loop {
-        let call = {
+        // The calls made after this one stand aside while it applies: the queue then holds only
+        // the calls its listeners make, applied inside them, as 12340 finishes each call first.
+        let (call, later) = {
             let mut model = super::model_mut_of(lua);
             if model.script_calls.is_empty() {
                 break;
             }
-            model.script_calls.remove(0)
+            let mut later = std::mem::take(&mut model.script_calls);
+            (later.remove(0), later)
         };
-        if !apply(lua, call.clone()) {
-            super::model_mut_of(lua).script_calls.insert(0, call);
+        let applied = apply(lua, call.clone());
+        let mut model = super::model_mut_of(lua);
+        let mut queue = std::mem::take(&mut model.script_calls);
+        if !applied {
+            queue.insert(0, call);
+        }
+        let stop = !applied || !queue.is_empty();
+        queue.extend(later);
+        model.script_calls = queue;
+        if stop {
             break;
         }
     }
@@ -150,10 +161,10 @@ pub(crate) fn ask_host(lua: &mlua::Lua, ask: &HostAsk) -> Option<HostAnswer> {
     answer(lua, ask)
 }
 
-/// Whether no earlier call waits once the queued ones applied through the lent hook: a verb that
-/// runs inside its call does so only then, so it keeps its turn behind a waiting call.
+/// Whether no call made before this one waits, so a verb acts inside its call: the queue is
+/// applied as a lent Lua entry begins ([`world_loan::lend`]), and while a queued call applies the
+/// calls made after it stand aside ([`apply_queued`]). Only a call the host declined waits ahead.
 pub(crate) fn none_waiting(lua: &mlua::Lua) -> bool {
-    apply_queued(lua);
     super::model_mut_of(lua).script_calls.is_empty()
 }
 
@@ -631,5 +642,42 @@ pub(crate) mod in_call {
             crate::script::world_loan::lend_live(&lua, &mut view, || s.run(src).unwrap());
         }
         ASKED.with_borrow_mut(std::mem::take)
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use crate::script::UiScript;
+
+    fn applied() -> Vec<String> {
+        crate::script::tick::fired::names()
+            .into_iter()
+            .filter(|n| n.starts_with("APPLIED"))
+            .collect()
+    }
+
+    /// Calls made with nothing lent apply as the next lent Lua entry begins, before its first line,
+    /// as each 12340 call is done when it returns; a call a listener makes while one applies goes
+    /// ahead of the calls made after that one.
+    #[test]
+    fn waiting_calls_apply_before_the_next_entry_and_a_listener_call_goes_first() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('APPLIED ClearTarget') \
+             f:SetScript('OnEvent', function() StartAttack() end) \
+             ClearTarget() TargetLastTarget()",
+        )
+        .unwrap();
+        crate::script::tick::fired::take();
+        crate::script::calls::in_call::run(&mut s, None, "local _ = 1");
+        assert_eq!(
+            applied(),
+            [
+                "APPLIED ClearTarget",
+                "APPLIED StartAttack { unit: None, exact: false }",
+                "APPLIED TargetLastTarget",
+            ]
+        );
+        assert!(s.take_script_calls().is_empty(), "nothing waits");
     }
 }

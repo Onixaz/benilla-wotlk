@@ -1520,8 +1520,11 @@ fn logged(rig: &mut Rig, events: &[&str], verbs: &[&str]) -> Vec<String> {
 
 /// A `CloseMerchant` made with no `World` lent waits in the call queue and closes as it applies,
 /// its two `MERCHANT_CLOSED`s firing then (`0x584614` -> `0x512f3a`, `0x58463e`), so the vendor
-/// never closes behind Lua's back; one made lent while an earlier call waits applies that call
-/// first and fires both inside its own call.
+/// never closes behind Lua's back. In 12340 each call is done before the next begins, so the next
+/// lent Lua entry applies it before its first line: a lent `BuyMerchantItem` behind it finds the
+/// vendor closed at its entry, before its cursor clear (`0x585512`), and its vendor test
+/// (`0x58558b`) skips the buy (`0x5855a8`). A lent `CloseMerchant` behind a waiting `TogglePVP` sends the toggle first and fires
+/// both closes inside its own call.
 #[test]
 fn a_close_merchant_that_waits_fires_its_closes_as_it_applies() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -1534,16 +1537,46 @@ fn a_close_merchant_that_waits_fires_its_closes_as_it_applies() {
         rig.packets(vec![vendor_list(NPC, vec![vendor_row(11, 1, 3)])], 2);
         logged(rig, MERCHANT_EVENTS, &[]);
     };
-    open(&mut rig);
-    let pinned = unlent_seen(&mut rig, "CloseMerchant()", MERCHANT_EVENTS, verbs);
-    assert!(pinned.is_empty(), "{pinned:?}");
-    assert_eq!(eval(&mut rig, "GetMerchantNumItems()"), "1", "still open");
-    crate::script_calls::apply_script_calls(rig.app.world_mut());
     let closed = vec![
         "MERCHANT_CLOSED | merchantn=0 npc=nil",
         "MERCHANT_CLOSED | merchantn=0 npc=nil",
     ];
+    open(&mut rig);
+    let pinned = unlent_seen(&mut rig, "CloseMerchant()", MERCHANT_EVENTS, verbs);
+    assert!(pinned.is_empty(), "{pinned:?}");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
     assert_eq!(logged(&mut rig, MERCHANT_EVENTS, verbs), closed);
+
+    open(&mut rig);
+    while rx.try_recv().is_ok() {}
+    // A listener notes whether the close ran before or inside the lent chunk.
+    unlent_seen(
+        &mut rig,
+        "CHARZ_MARK = nil; local f = CreateFrame('Frame'); f:RegisterEvent('MERCHANT_CLOSED');          f:SetScript('OnEvent', function() CHARZ_AT = CHARZ_MARK or 'before' end);          CloseMerchant()",
+        MERCHANT_EVENTS,
+        verbs,
+    );
+    assert_eq!(
+        fired_in_call(
+            &mut rig,
+            "CHARZ_MARK = 'inside'; BuyMerchantItem(1)",
+            MERCHANT_EVENTS,
+            verbs
+        ),
+        closed,
+        "applied as the lent entry began"
+    );
+    assert_eq!(
+        eval(&mut rig, "CHARZ_AT"),
+        "before",
+        "done before the next call"
+    );
+    assert_eq!(eval(&mut rig, "GetMerchantNumItems()"), "0");
+    let buys = rx
+        .try_iter()
+        .filter(|c| matches!(c, ClientCommand::BuyItem { .. }))
+        .count();
+    assert_eq!(buys, 0, "the buy finds the vendor closed");
 
     open(&mut rig);
     while rx.try_recv().is_ok() {}

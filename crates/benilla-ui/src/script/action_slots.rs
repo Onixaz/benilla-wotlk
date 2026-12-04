@@ -121,10 +121,10 @@ pub(crate) fn pet_spell(model: &Model, action: u32) -> Option<u32> {
 }
 
 /// The slot write every bar verb shares (`0x5aae80`, `0x5aaa90` for `None`): the app's bar stores
-/// it, recomputes its usable bytes and sends it, after the calls made before it apply. Whether it
-/// was written in the call: a locked bar refuses (`0x5aaec1`, `0x5aaac2`). The caller signals
-/// `ACTIONBAR_SLOT_CHANGED` only then (`0x5aa458`); a write that waits signals as it applies, and
-/// a fixture's stand-in takes it for the reads after, the icon `texture`.
+/// it, recomputes its usable bytes and sends it. Whether it was written in the call: a locked bar
+/// refuses (`0x5aaec1`, `0x5aaac2`). The caller signals `ACTIONBAR_SLOT_CHANGED` only then
+/// (`0x5aa458`); a write that waits signals as it applies, and a fixture's stand-in takes it for
+/// the reads after, the icon `texture`.
 pub(crate) fn write(
     model: &mut super::ModelGuard<'_>,
     action: u32,

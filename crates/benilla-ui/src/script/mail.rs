@@ -230,7 +230,7 @@ pub enum MailComplaint {
     Filed(usize),
 }
 
-/// Send `packet` to the open mailbox inside the call, after the calls made before it apply; behind a call still waiting, or where no view lends
+/// Send `packet` to the open mailbox inside the call; behind a call still waiting, or where no view lends
 /// the mailbox, it waits in the call queue, in call order.
 fn send(model: &mut crate::script::ModelGuard<'_>, packet: MailPacket) {
     if model.none_waiting()
