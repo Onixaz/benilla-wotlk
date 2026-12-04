@@ -1104,6 +1104,7 @@ mod tests {
     #[test]
     fn the_setters_ignore_a_window_past_the_records() {
         let s = UiScript::new().unwrap();
+        let before = s.chat_window_looks();
         s.run(
             "SetChatWindowAlpha(11, 1) SetChatWindowColor(0, 1, 1, 1) SetChatWindowSize(11, 14) \
              SetChatWindowName(11, 'Bob') SetChatWindowShown(11, 1) SetChatWindowDocked(11, 3) \
@@ -1112,6 +1113,7 @@ mod tests {
              SetChatWindowSavedPosition(11, 'TOPLEFT', 0.1, 0.1)",
         )
         .unwrap();
+        assert_eq!(s.chat_window_looks(), before, "no record moved");
     }
 
     /// The deviation: the reference stores the low byte of `(u8)(2.0 · 255)`, answering 254/255.
@@ -1130,9 +1132,11 @@ mod tests {
         assert_eq!(a, 0.0);
     }
 
+    /// Each setter writes only its own record, and the host's seed overwrites the record whole.
     #[test]
-    fn the_host_seam_dedupes_writes_and_stays_quiet_on_load() {
+    fn the_setters_write_their_record_and_the_host_seam_seeds_one() {
         let mut s = UiScript::new().unwrap();
+        let before = s.chat_window_looks();
         for step in 0..40 {
             s.run(&format!(
                 "SetChatWindowAlpha(1, {})",
@@ -1141,6 +1145,10 @@ mod tests {
             .unwrap();
         }
         s.run("SetChatWindowColor(2, 0.2, 0.2, 0.2)").unwrap();
+        let after = s.chat_window_looks();
+        assert_eq!(after[2..], before[2..], "only windows 1 and 2 moved");
+        assert_eq!(after[0].a, super::to_byte(39.0 / 40.0));
+        assert_eq!((after[1].r, after[1].g, after[1].b), (51, 51, 51));
 
         s.set_chat_window_looks([(
             0,
@@ -1158,14 +1166,18 @@ mod tests {
         assert_eq!(s.chat_window_looks()[0].font_size, 14);
     }
 
+    /// A write of the value a record holds leaves every record as it was.
     #[test]
-    fn a_write_that_moves_nothing_queues_nothing() {
+    fn a_write_of_the_held_value_moves_nothing() {
         let s = UiScript::new().unwrap();
         s.run("SetChatWindowAlpha(1, 0)").unwrap();
+        let before = s.chat_window_looks();
+        assert_eq!(before[0].a, 0, "0x28 to 0 is a move");
         s.run("SetChatWindowAlpha(1, 0)").unwrap();
         s.run("SetChatWindowColor(1, 0, 0, 0)").unwrap();
         s.run("SetChatWindowSize(1, 0)").unwrap();
         s.run("SetChatWindowSavedDimensions(1, 430, 120)").unwrap();
+        assert_eq!(s.chat_window_looks(), before);
     }
 
     /// `FCF_RestorePositionAndDimensions` reads these at every `FloatingChatFrame_OnLoad`: the size
@@ -1173,6 +1185,7 @@ mod tests {
     #[test]
     fn the_saved_geometry_round_trips_and_a_position_waits_for_a_save() {
         let s = UiScript::new().unwrap();
+        let before = s.chat_window_looks();
         assert_eq!(
             s.eval::<(f64, f64)>("return GetChatWindowSavedDimensions(3)")
                 .unwrap(),
@@ -1193,6 +1206,11 @@ mod tests {
             s.eval::<(f64, f64)>("return GetChatWindowSavedDimensions(3)")
                 .unwrap(),
             (500.0, 200.0)
+        );
+        let after = s.chat_window_looks();
+        assert!(
+            (0..after.len()).all(|i| (after[i] == before[i]) == (i != 2)),
+            "only window 3's record moved"
         );
         let e = s
             .run("SetChatWindowSavedPosition(3, 'MIDDLE', 0, 0)")
@@ -1250,7 +1268,7 @@ mod record_tests {
     }
 
     #[test]
-    fn name_and_shown_round_trip_through_the_getter_and_cue_the_persist() {
+    fn name_and_shown_round_trip_through_the_getter() {
         let s = UiScript::new().unwrap();
         s.run("SetChatWindowName(3, 'Loot') SetChatWindowShown(3) SetChatWindowShown(1, nil)")
             .unwrap();
