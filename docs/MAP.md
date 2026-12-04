@@ -320,13 +320,13 @@
 - `ui_chat::language::load_language_words`
 - `ui_chat::idle::stamp_input`
 - `ui_script::input::feed_ui_input`
-- `ui_script::arbitrate_pointer_over_ui`
 - `bindings::sync_dispatch`
 - `ui_script::raises::fire_raises`
+- `ui_script::arbitrate_pointer_over_ui`
 - `bindings::latch_and_dispatch`
 - `script_calls::apply_script_calls`
+- `ui_tradeskill::drain_trade_skill`
 - `spell::targeting::item::commit_item_cast_on_pick`
-- `death::drain_death`
 - `ui_action::drop_item::drop_item_on_unit`
 - `ui_action::drop_item::drop_on_world_click`
 - `player::camera::latch_world_mouse`
@@ -336,7 +336,7 @@
 - `target::click::select_on_click`
 - `spell::targeting::world::commit_ground_cast_on_click`
 - `spell::targeting::world::commit_object_cast_on_click`
-- `ui_tradeskill::drain_trade_skill`
+- `death::drain_death`
 - `ui_pet::drain::pet_stop_on_old_target_clear`
 - `ui_script::raises::fire_raises`
 
@@ -344,8 +344,6 @@
 
 - `quest_markers::query::query_statuses`
 - `char_select::publish_world_live`
-- `ui_script::lifecycle::send_owed_login`
-- `ui_script::lifecycle::run_pending_entry_load`
 - `net::publish_world_time`
 - `net::apply::apply_net_updates`
 - `query_cache::release_on_enter<benilla_app::items::Items>`
@@ -358,6 +356,7 @@
 - `net::motion::remote::drain_pending_moves`
 - `net::motion::remote::extrapolate_remote_units`
 - `net::motion::facing::apply_walk_end_facing`
+- `net::motion::facing::drive_display_facing`
 - `net::population_pulse`
 - `query_cache::release_on_enter<benilla_app::ui_guild::GuildCache>`
 - `query_cache::release_on_enter<benilla_app::ui_petition::PetitionState>`
@@ -367,35 +366,31 @@
 - `query_cache::release_on_enter<benilla_app::ui_item_text::LetterTexts>`
 - `account_data::tick_and_send`
 - `query_cache::release_on_enter<benilla_app::ui_quest_log::QuestLog>`
-- `ui_trade::answer_trade_request`
 - `query_cache::release_on_enter<benilla_app::names::NameCache>`
-- `net::motion::facing::drive_display_facing`
 - `ui_party::difficulty::feed_instance_difficulty`
 - `ui_char::sync_char_booth`
 - `ui_dressup::sync_dressup_booth`
 - `ui_tabard::sync_tabard_booth`
 - `screenshot::report_captures`
-- `death::resolve_corpse_position`
-- `death::update_corpse_distance`
 - `spell::group_relation::publish_group_roster`
 - `spell::mods::track_class_family`
-- `spell::inflight::local_self_cancel`
+- `spell::mods::track_cost_inputs`
 - `ui_action::ranks::normalize_action_ranks`
 - `swing_refusal::apply_swing_refusals`
 - `swing_refusal::show_swing_refusal`
+- `ui_action::feed::feed_actions`
+- `ui_action::track_learned_abilities`
+- `ui_pet_doll::sync_pet_booth`
+- `ui_tooltip::drive_mouseover_tooltip`
+- `ui_trade::answer_trade_request`
+- `vehicle::drive_vehicle_aim`
+- `ui_script::raises::fire_raises`
 - `char_select::back_on_logout`
 - `char_select::back_on_login_refused`
 - `char_select::apply_roster_policy`
 - `char_select::enter_on_commit`
 - `char_select::back_on_disconnect`
 - `char_select::persist_last_character`
-- `spell::mods::track_cost_inputs`
-- `ui_action::feed::feed_actions`
-- `ui_action::track_learned_abilities`
-- `ui_pet_doll::sync_pet_booth`
-- `ui_tooltip::drive_mouseover_tooltip`
-- `vehicle::drive_vehicle_aim`
-- `ui_script::raises::fire_raises`
 
 ### Posted
 
@@ -412,6 +407,8 @@
 - `transport::compose_riders`
 - `transport::compose_deck_passengers`
 - `transport::ground_deck_riders`
+- `player::camera_view::drain_view_requests`
+- `ui_script::raises::fire_raises`
 - `player::scoped_view::apply_scoped_view`
 - `player::land::land_here`
 - `player::server_ride::drive_self_ride`
@@ -421,17 +418,14 @@
 - `player::camera::send_world_right_press`
 - `player::follow::steer_follow`
 - `player::approach::steer_approach`
-- `cinematic::send_opening_cinematic`
-- `ui_script::raises::fire_raises`
 - `vehicle::camera::feed_vehicle_camera`
 - `player::view_subject::publish_view_subject`
 - `player::controller::control`
 - `camera_shake::apply_camera_shake`
+- `spell::inflight::local_self_cancel`
 - `cinematic::take_trigger`
 - `cinematic::start_pending`
 - `cinematic::drive`
-- `cinematic::feed_ui`
-- `ui_script::raises::fire_raises`
 - `cinematic::drive_letterbox`
 - `go_anim::publish_ghost_door_exclusions`
 
@@ -441,14 +435,15 @@
   - AutoCombat: (no system)
   - Client: `minimap::tick_game_clock`
   - Ui: `ui_script::lifecycle::run_pending_reload`, `ui_rune::tick_runes`, `ui_script::live::flush_unique_signals`, `ui_chat::idle::idle_handler`
-  - after a fresh login: [Client, Ui]
-  - after a `/reload`: [Ui, Client]
-  - in combat mode: [AutoCombat, Ui, Client]
+  - Glue: `ui_script::lifecycle::send_owed_login`, `ui_script::lifecycle::run_pending_entry_load`
+  - at process start: [Glue]
+  - after a fresh login: [Client, Ui, Glue]
+  - after a `/reload`: [Ui, Client, Glue]
+  - with auto-combat registered (the auto-ranged enter, #671): [AutoCombat, Ui, Client, Glue]
 
 ### Paint/LayerUpdate
 
 - `ui_barber::close_effects`
-- `ui_session::update_interact_target`
 - `ui_script::extract::tick_script`
 - `cursor::drive_displayed_cursor`
 - `cursor::other::drive`
@@ -511,7 +506,7 @@
 - `ui_chat::away::movement_clears_afk`
 - `ui_chat::input::drain_chat_input`
 - `screenshot::ask_for_captures`
-- `player::camera_view::drain_view_requests`
+- `cinematic::send_opening_cinematic`
 - `ui_script::raises::fire_raises`
 - `ui_script::raises::fire_raises`
 - `spell::targeting::pick::publish_unit_pick`
@@ -539,6 +534,10 @@
 - `target::scan::remember_last_enemy`
 - `target::scan::remember_last_friend`
 - `target::ring::update_ring`
+- `ui_session::update_interact_target`
+- `death::resolve_corpse_position`
+- `death::update_corpse_distance`
+- `ui_dialog_verbs::poll_area_spirit_healer`
 
 ### Paint/WorldUpdate
 
@@ -681,7 +680,8 @@
 - `ui_script::raises::fire_raises`
 - `sound::zone::server_sounds`
 - `sound::zone::zone_audio`
-- `ui_dialog_verbs::poll_area_spirit_healer`
+- `cinematic::feed_ui`
+- `ui_script::raises::fire_raises`
 - `ui_chat::channels::end_session_channels_on_disconnect`
 - `area::feed_zone_events`
 - `ui_script::raises::fire_raises`
