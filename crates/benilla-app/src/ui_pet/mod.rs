@@ -12,7 +12,6 @@ use benilla_protocol::messages::PetSpells;
 use crate::net::{GuidIndex, ObjectStore};
 use crate::spell::Cooldowns;
 use crate::ui_script::UiDrain;
-use crate::ui_unit::UnitFeed;
 
 mod bar;
 mod drain;
@@ -36,7 +35,7 @@ pub(crate) use menu::PET_FLAG_ABANDON;
 pub(crate) use menu::{menu_predicates, run_menu_verb, summon_bars_dismiss, MenuCx};
 pub(crate) use net::{set_pet_tail, tame_failure_line};
 pub(crate) use temp_bar::{temp_slot_icon, update_pet_temp_bar_step};
-pub(crate) use unit::{feed_pet_unit, pet_combat_flag, pet_renamed};
+pub(crate) use unit::{pet_combat_flag, pet_renamed};
 
 #[cfg(test)]
 mod flush_tests;
@@ -79,43 +78,6 @@ impl PetList {
     }
 }
 
-/// The cascade's pet step (`0x5d6e60`): its ask sent here in the cascade's send order (`0x5281fe` between `0x5281db` and `0x52822b`), on the gate read inside our create when the step ran there, else while the drain waits for the entry, so no answer lands before the step's clear; the rest owed for after `PLAYER_ENTERING_WORLD`.
-pub(crate) fn request_pet_info_on_world_enter(
-    mut cascades: MessageReader<crate::net::WorldEnterCascadeMessage>,
-    hold: Option<Res<crate::net::EntryHold>>,
-    player: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
-    commands: Res<crate::net::NetCommands>,
-    step: Option<ResMut<possess::WorldEntryPetStep>>,
-) {
-    if cascades.read().next().is_none() {
-        return;
-    }
-    let Some(mut step) = step else {
-        return;
-    };
-    let (owed, asked) = match step.at_create {
-        Some(gated) => (false, gated),
-        None => {
-            let held = hold.is_some_and(|h| h.0);
-            let gated = player
-                .iter()
-                .next()
-                .and_then(|s| s.0.unit_pet_guid())
-                .is_some();
-            (true, held && gated)
-        }
-    };
-    if asked {
-        debug!("ui_pet: world entry with a pet out, asking its bar");
-        let _ = commands.0.send(crate::net::ClientCommand::RequestPetInfo);
-    }
-    *step = possess::WorldEntryPetStep {
-        owed,
-        asked,
-        at_create: None,
-    };
-}
-
 impl PetBar {
     /// A nonzero list head, which `spells.pet_guid` mirrors (`0x5d3723`-`0x5d3737`), with no alive or control check.
     pub(crate) fn has_bar(&self) -> bool {
@@ -154,7 +116,6 @@ impl Plugin for UiPetPlugin {
             .init_resource::<PetList>()
             .init_resource::<possess::PossessSpell>()
             .init_resource::<possess::WorldEntryPetStep>()
-            .add_message::<crate::net::WorldEnterCascadeMessage>()
             .add_systems(
                 Update,
                 (
@@ -163,13 +124,6 @@ impl Plugin for UiPetPlugin {
                         .after(crate::ui_script::UiPress)
                         .before(crate::ui_script::UiFeed)
                         .before(crate::ui_action::SlotIdentityFeed),
-                    feed_pet_unit.in_set(UnitFeed),
-                    // The entry ask: after the time, before the mail (`0x528010`), owed before PEW.
-                    request_pet_info_on_world_enter
-                        .after(crate::net::send_query_time)
-                        .before(crate::ui_mail::send_query_next_mail_time_on_enter)
-                        .before(UnitFeed)
-                        .before(crate::ui_script::UiPress),
                     // The menu verbs a queued script call held back, once the interface is up.
                     crate::ui_script::raises::then_fire(
                         drain_pet_menu.run_if(crate::ui_script::ingame_ui_up),

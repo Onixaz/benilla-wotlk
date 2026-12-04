@@ -862,7 +862,8 @@ fn leaving_inside_the_deferral_window_drops_the_load_and_writes_nothing() {
 // ───────────── `PLAYER_LOGIN` waits for the player ─────────────
 
 /// The load arms `PLAYER_LOGIN` and fires nothing; the first world entry fires it once, ahead of
-/// `PLAYER_ENTERING_WORLD` (`0x52816d`), and a later entry, the worldport's shape, only the second.
+/// `PLAYER_ENTERING_WORLD` (`0x528193`, `0x5281a6`), and a later entry, the worldport's shape, only
+/// the second.
 #[test]
 fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
     let _l = ENV_LOCK
@@ -931,6 +932,11 @@ fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
     };
     let me = spawn(&mut app);
     app.update();
+    assert!(
+        seen(&app).is_empty(),
+        "the entry runs at the create's step, not by frame"
+    );
+    crate::ui_unit::world_entry(app.world_mut());
     assert_eq!(seen(&app), ["PLAYER_LOGIN", "PLAYER_ENTERING_WORLD"]);
     assert_eq!(
         app.world()
@@ -944,7 +950,7 @@ fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
     app.world_mut().despawn(me);
     app.update();
     spawn(&mut app);
-    app.update();
+    crate::ui_unit::world_entry(app.world_mut());
     assert_eq!(
         seen(&app),
         [
@@ -958,8 +964,9 @@ fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
 
 // ───────────── The login one-shots wait for the in-game UI ─────────────
 
-/// The unit feed's login one-shots (`PLAYER_ENTERING_WORLD`, the first `PLAYER_XP_UPDATE` and
-/// `UPDATE_EXHAUSTION`) wait for the in-game UI instead of reaching a VM with no frames.
+/// Our create runs the UI's world entry only with the in-game UI up (`0x6e8186`), so
+/// `PLAYER_ENTERING_WORLD` never reaches a VM with no frames; the UI init's end runs it instead
+/// (`0x52ae84`).
 #[test]
 fn the_login_one_shots_wait_for_the_in_game_ui() {
     let _l = ENV_LOCK
@@ -997,16 +1004,20 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
         )
         .expect("probe frame");
 
-    // Our own descriptor has landed, the feed's condition for the one-shots.
-    app.world_mut().spawn((
-        crate::net::SelfPlayer,
-        crate::net::Guid(1),
-        crate::net::ObjectStore(
-            benilla_protocol::messages::ObjectFields::from_pairs(&[])
-                .into_created(benilla_protocol::messages::ObjectType::Player),
-        ),
-    ));
-
+    let me = app
+        .world_mut()
+        .spawn((
+            crate::net::Guid(1),
+            crate::net::ObjectStore(
+                benilla_protocol::messages::ObjectFields::from_pairs(&[])
+                    .into_created(benilla_protocol::messages::ObjectType::Player),
+            ),
+        ))
+        .id();
+    app.world_mut()
+        .get_resource_or_init::<crate::net::GuidIndex>()
+        .0
+        .insert(1, me);
     let seen = |app: &App| -> i64 {
         app.world()
             .non_send_resource::<benilla_ui::script::UiScript>()
@@ -1014,111 +1025,25 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
             .expect("probe global")
     };
 
-    // The drain's own frame: the wire is in-world, but the state says glue and no load is armed
-    // until `OnEnter(InWorld)` next frame.
-    app.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
-    app.update();
-    assert_eq!(
-        seen(&app),
-        0,
-        "the drain's own frame: in-world wire, a boot VM, and no latch yet"
-    );
-
-    // The transition ran and the load is still owed: three frames inside the deferral window.
+    // The create while the entry load is owed: no entry.
     app.insert_resource(State::new(crate::char_select::ClientState::InWorld));
     app.insert_resource(super::PendingEntryUiLoad);
-    for frame in 1..=3 {
-        app.update();
-        assert_eq!(
-            seen(&app),
-            0,
-            "frame {frame}: the feed must not spend PLAYER_ENTERING_WORLD on a UI-less VM"
-        );
-    }
+    crate::net::enter_world_at_create(app.world_mut(), 1);
+    app.update();
+    assert_eq!(seen(&app), 0, "no PLAYER_ENTERING_WORLD on a UI-less VM");
 
-    // The entry load has run: the next feed delivers the one-shots.
+    // With the UI up the create's step runs it, once.
     app.world_mut()
         .remove_resource::<super::PendingEntryUiLoad>();
-    app.update();
+    crate::net::enter_world_at_create(app.world_mut(), 1);
     assert_eq!(
         seen(&app),
         1,
-        "with the UI up the one-shot fires — once, on the first feed after the load"
+        "with the UI up the create runs the entry in its step"
     );
     app.update();
-    assert_eq!(seen(&app), 1, "and exactly once per world entry");
+    assert_eq!(seen(&app), 1, "and no frame fires it again");
 
-    drop(app);
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-/// A listener reads the model as of its raise (`0x81b530` runs it in the caller): the unit
-/// feed's `PLAYER_XP_UPDATE` listener reads the XP pair written before it and not the rest pool
-/// the feed writes after it.
-#[test]
-fn the_xp_listener_does_not_see_the_unit_feeds_later_rest_write() {
-    use benilla_protocol::field::{
-        FIELD_PLAYER_BYTES_2, FIELD_PLAYER_NEXT_LEVEL_XP, FIELD_PLAYER_REST_STATE_EXPERIENCE,
-        FIELD_PLAYER_XP,
-    };
-    let _l = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tmp, _c, _h) = hermetic_probe("unit-xp-rest");
-
-    let mut app = App::new();
-    app.add_plugins(crate::ui_unit::UiUnitPlugin);
-    app.init_resource::<super::AddOnIdentity>();
-    app.init_resource::<crate::minimap::MinimapZoom>();
-    app.init_resource::<super::ReloadUiPending>();
-    app.init_resource::<crate::target::Selection>();
-    app.init_resource::<crate::names::NameCache>();
-    let (tx, _rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx));
-    app.init_resource::<crate::net::Reputations>();
-    app.init_resource::<crate::ui_party::GroupState>();
-    app.init_resource::<crate::ui_chat::ChatLog>();
-    app.init_resource::<crate::ui_guild::GuildState>();
-    app.init_resource::<crate::ui_guild::GuildCache>();
-    app.init_resource::<super::live::UiEvents>();
-    app.add_message::<crate::creature_anim::SwingImpact>();
-    super::setup_script(app.world_mut());
-    super::install_boot_vm(app.world_mut());
-    app.world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run(
-            "SEEN = {} local f = CreateFrame('Frame') f:RegisterEvent('PLAYER_XP_UPDATE') \
-             f:SetScript('OnEvent', function() \
-                 SEEN[#SEEN + 1] = UnitXP('player') .. '/' .. tostring(GetXPExhaustion()) end)",
-        )
-        .expect("probe frame");
-    app.world_mut().spawn((
-        crate::net::SelfPlayer,
-        crate::net::Guid(1),
-        crate::net::ObjectStore(
-            benilla_protocol::messages::ObjectFields::from_pairs(&[
-                (FIELD_PLAYER_XP, 100),
-                (FIELD_PLAYER_NEXT_LEVEL_XP, 400),
-                (FIELD_PLAYER_REST_STATE_EXPERIENCE, 500),
-                // Byte 3: rested.
-                (FIELD_PLAYER_BYTES_2, 1 << 24),
-            ])
-            .into_created(benilla_protocol::messages::ObjectType::Player),
-        ),
-    ));
-    app.insert_resource(State::new(crate::char_select::ClientState::InWorld));
-    app.update();
-    super::raises::fire_raises(app.world_mut());
-    let vm = app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>();
-    let seen: String = vm.eval("return table.concat(SEEN, ',')").unwrap();
-    let rest: String = vm.eval("return tostring(GetXPExhaustion())").unwrap();
-    assert_eq!(
-        seen, "100/nil",
-        "the listener reads the XP written before it and no rest pool yet"
-    );
-    assert_ne!(rest, "nil", "the rest pool is written after the listener");
     drop(app);
     let _ = std::fs::remove_dir_all(&tmp);
 }

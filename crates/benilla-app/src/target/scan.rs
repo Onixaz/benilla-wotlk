@@ -489,12 +489,38 @@ pub(crate) fn hold_setter_rest<R>(
 }
 
 /// The held rest after the tail, reading the CVar, the selection (`0xbd07b0`) and the attack gate live; its raises queue behind the listeners'.
-pub(crate) fn run_setter_rest(world: &mut World, rest: Option<SetterRest>) {
+fn run_setter_rest(world: &mut World, rest: Option<SetterRest>) {
     let Some(rest) = rest else {
         return;
     };
     let ran = world.run_system_cached_with(setter_rest_step, rest);
     crate::script_calls::step_ran(ran);
+}
+
+/// A selection writer's step, the one path every writer takes: the write through the setter
+/// (`0x524bf0`) or the targeted clear (`0x5241b0`), then [`setter_tail`].
+pub(crate) fn setter_step<R>(world: &mut World, step: impl FnOnce(&mut World) -> R) -> R {
+    let (out, rest) = hold_setter_rest(world, step);
+    setter_tail(world, rest);
+    out
+}
+
+/// After a selection write: the tail at the write, `PLAYER_TARGET_CHANGED` with the `World` lent
+/// (`0x524f38`-`0x524f54`; the targeted clear's `0x524316`-`0x524321`), then the setter's rest the
+/// step held (`0x524f59`-`0x524f98`).
+pub(crate) fn setter_tail(world: &mut World, rest: Option<SetterRest>) {
+    crate::ui_unit::target_set_tail(world);
+    run_setter_rest(world, rest);
+}
+
+/// [`setter_step`] around one run of a writer system; `true` when it ran and did one write's work.
+pub(crate) fn setter_system<M, S>(world: &mut World, system: S) -> bool
+where
+    S: IntoSystem<(), bool, M> + 'static,
+{
+    setter_step(world, |world| {
+        crate::script_calls::step_ran(world.run_system_cached(system)).unwrap_or(false)
+    })
 }
 
 /// The relation tables the rest's attack gate reads.
@@ -945,13 +971,11 @@ pub(super) fn remember_last_friend(
 pub(crate) fn select_round_attacker(world: &mut World, attacker: u64) {
     use crate::ui_script::live::UiEvents;
     let earlier = world.get_resource_or_init::<UiEvents>().set_aside();
-    let (ran, rest) = hold_setter_rest(world, |world| {
-        world.run_system_cached_with(select_round_attacker_step, attacker)
+    setter_step(world, |world| {
+        crate::script_calls::step_ran(
+            world.run_system_cached_with(select_round_attacker_step, attacker),
+        )
     });
-    if crate::script_calls::step_ran(ran) == Some(true) {
-        crate::ui_unit::target_set_tail(world);
-    }
-    run_setter_rest(world, rest);
     // `PLAYER_TARGET_CHANGED` fired in the tail; the commit's and the rest's queued raises fire here, after its listeners.
     crate::ui_script::live::fire_handler_events(world);
     world.resource_mut::<UiEvents>().put_back(earlier);

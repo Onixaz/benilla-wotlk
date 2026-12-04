@@ -53,15 +53,21 @@ pub(super) fn item_action_route(
 
 /// The melee probe's press with nothing selected, the player's Attack
 /// ([`AttackPress::attack_target`]), as the ATTACKTARGET binding's `AttackTarget()` is.
-pub(crate) fn attack_nearest_probe(
+pub(crate) fn attack_nearest_probe(world: &mut World) {
+    crate::target::setter_system(world, attack_probe_step);
+}
+
+/// [`attack_nearest_probe`]'s press, a setter step.
+fn attack_probe_step(
     mut probe: MessageReader<crate::target::AttackNearestRequest>,
     mut press: AttackPress,
     mut signals: crate::ui_action::signals::QueuedSignals,
-) {
+) -> bool {
     if probe.read().last().is_some() && press.selection.guid.is_none() {
         press.attack_target(&mut signals);
         signals.flush(&mut press.seam.ecs);
     }
+    true
 }
 
 /// What the player's Attack reads and writes: `AttackTarget`, the ATTACKTARGET binding and

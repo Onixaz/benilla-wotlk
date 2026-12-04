@@ -25,11 +25,11 @@ use benilla_ui::script::{
 };
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer, WorldEnterCascadeMessage};
+use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::{UiDrain, UiFeed};
+use crate::ui_script::UiDrain;
 use crate::ui_session::NpcSession;
 use crate::world_state::WorldStates;
 
@@ -777,18 +777,6 @@ fn drain_battlefield(
     }
 }
 
-/// The cascade's status request (`0x54cc40`), owed to the world entry that zeroes ahead of it.
-pub(crate) fn request_status_on_world_enter(
-    mut cascades: MessageReader<WorldEnterCascadeMessage>,
-    owed: Option<ResMut<StatusRequestOwed>>,
-) {
-    if cascades.read().next().is_some() {
-        if let Some(mut owed) = owed {
-            owed.0 = true;
-        }
-    }
-}
-
 /// The battlefield's world entry after `PLAYER_ENTERING_WORLD` (`0x528230` -> `0x54ca50`).
 fn enter_world(
     state: Option<ResMut<Battlefield>>,
@@ -881,48 +869,20 @@ pub(crate) fn leave_world(world: &mut World) {
     crate::ui_script::live::fire_handler_events(world);
 }
 
-/// Queue the battlefield's world entry (`0x54ca50`) for when the calling system's commands apply.
-pub(crate) fn queue_enter_world(commands: &mut Commands) {
-    commands.queue(|world: &mut World| {
-        // The bar's part (`0x5281b8`), the character page's (`0x5281bd`), then the containers'
-        // (`0x5281c7`), ahead of the battlefield's (`0x528230`).
-        crate::ui_action::bonus::enter_world(world);
-        crate::ui_char::enter_world(world);
-        crate::ui_items::watch::enter_world(world);
-        // The merchant's (`0x5281ea`), then the trade window's (`0x5281ef`).
-        crate::ui_merchant::enter_world(world);
-        crate::ui_trade::enter_world(world);
-        // The registrar's, the petition window's and the vendor's (`0x528217`, `0x528221`, `0x528258`).
-        crate::ui_petition::enter_world(world);
-        // The skill list's rebuild and `SKILL_LINES_CHANGED` (`0x528226` -> `0x5cd9b0`), in turn after the parts ahead of it.
-        crate::ui_script::live::in_turn(world, crate::ui_char::rebuild_skills);
-        if let Err(e) = world.run_system_cached(enter_world) {
-            warn!("ui_battlefield: the world entry did not run: {e}");
+/// The world entry's battlefield part (`0x528230` -> `0x54ca50`), its status request after its zero (`0x54cc40`).
+pub(crate) fn world_entry_part(world: &mut World) {
+    if let Err(e) = world.run_system_cached(enter_world) {
+        warn!("ui_battlefield: the world entry did not run: {e}");
+    }
+    crate::ui_battlefield_score::enter_world(world);
+    crate::ui_arena::enter_world(world);
+    if world.contains_resource::<NetCommands>() {
+        world.get_resource_or_init::<StatusRequestOwed>().0 = true;
+        if let Err(e) = world.run_system_cached(send_owed_status_request) {
+            warn!("ui_battlefield: the status request did not go out: {e}");
         }
-        crate::ui_battlefield_score::enter_world(world);
-        crate::ui_arena::enter_world(world);
-        // The talent part (`0x528235`, `0x52823a`), ahead of the auction house's.
-        crate::ui_talent::enter_world(world);
-        // The auction house's part (`0x52823f`), ahead of the stable's (`0x528244`).
-        crate::ui_auction::enter_world(world);
-        crate::ui_stable::enter_world(world);
-        crate::ui_tabard::enter_world(world);
-        crate::ui_currency::enter_world(world);
-        // The encounter's part (`0x5282b2`), after the currency's (`0x528299`).
-        crate::ui_instance::encounter_enter_world(world);
-        if world.contains_resource::<NetCommands>()
-            && world.contains_resource::<StatusRequestOwed>()
-        {
-            if let Err(e) = world.run_system_cached(send_owed_status_request) {
-                warn!("ui_battlefield: the status request did not go out: {e}");
-            }
-        }
-        // The UI init clears the reload byte once its world entry returns (`0x52ae91`).
-        if let Some(mut reload) = world.get_resource_mut::<crate::ui_script::ReloadEntry>() {
-            reload.0 = false;
-        }
-        crate::ui_script::live::fire_handler_events(world);
-    });
+    }
+    crate::ui_script::live::fire_handler_events(world);
 }
 
 fn load_battlemaster_list(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
@@ -1196,14 +1156,7 @@ impl Plugin for BattlefieldPlugin {
             .add_systems(Startup, load_battlemaster_list.after(AssetSet::Open))
             .add_systems(
                 Update,
-                (
-                    // Owed ahead of the world entry, which sends it after the mail query's.
-                    request_status_on_world_enter
-                        .in_set(UiFeed)
-                        .after(crate::ui_mail::send_query_next_mail_time_on_enter)
-                        .before(crate::ui_unit::EnterWorldFeed),
-                    crate::ui_script::raises::then_fire(drain_battlefield).in_set(UiDrain),
-                ),
+                crate::ui_script::raises::then_fire(drain_battlefield).in_set(UiDrain),
             );
     }
 }
@@ -1332,53 +1285,38 @@ mod tests {
         assert!(!q.apply_at(zero, None, now), "no active slot left to clear");
     }
 
-    /// The cascade only owes the request; the world entry zeroes, then sends it (`0x54cb57`, `0x54cb5d`, `0x54cc40`).
+    /// The world entry's battlefield part zeroes, then sends the status request (`0x54cb57`, `0x54cb5d`, `0x54cc40`); a request already sent owes nothing.
     #[test]
-    fn the_world_entry_zeroes_then_sends_the_owed_request() {
+    fn the_world_entry_zeroes_then_sends_the_request() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.insert_resource(NetCommands(tx))
             .init_resource::<BattlefieldQueue>()
             .init_resource::<Battlefield>()
-            .init_resource::<StatusRequestOwed>()
-            .add_message::<WorldEnterCascadeMessage>()
-            .add_systems(Update, request_status_on_world_enter);
+            .init_resource::<StatusRequestOwed>();
         let now = Instant::now();
         app.world_mut()
             .resource_mut::<BattlefieldQueue>()
             .apply_at(status(0, 1), None, now);
-        app.world_mut().write_message(WorldEnterCascadeMessage);
-        app.update();
         let status_now = |app: &App| {
             app.world().resource::<BattlefieldQueue>().slots()[0]
                 .as_ref()
                 .map(|(s, _)| s.status)
         };
-        assert_eq!(rx.try_iter().count(), 0, "the cascade sends nothing");
-        assert_eq!(status_now(&app), Some(1), "held until the world entry");
-
-        let entry = |app: &mut App| {
-            app.world_mut().run_system_cached(enter_world).unwrap();
-            app.world_mut()
-                .run_system_cached(send_owed_status_request)
-                .unwrap();
-        };
-        entry(&mut app);
+        app.world_mut().run_system_cached(enter_world).unwrap();
+        app.world_mut().resource_mut::<StatusRequestOwed>().0 = true;
+        app.world_mut()
+            .run_system_cached(send_owed_status_request)
+            .unwrap();
         assert!(matches!(
             rx.try_iter().collect::<Vec<_>>().as_slice(),
             [ClientCommand::BattlefieldStatusRequest]
         ));
         assert_eq!(status_now(&app), Some(0), "zeroed ahead of the request");
-
-        // An answer lands; a world entry with no cascade owes nothing.
-        app.world_mut()
-            .resource_mut::<BattlefieldQueue>()
-            .apply_at(status(0, 1), None, now);
         app.world_mut()
             .run_system_cached(send_owed_status_request)
             .unwrap();
-        assert_eq!(rx.try_iter().count(), 0);
-        assert_eq!(status_now(&app), Some(1));
+        assert_eq!(rx.try_iter().count(), 0, "spent");
     }
 
     /// A join waits on its name; the answer shows each line filed for it in its turn (`0x54a530`, `0x54a5c0`), a retry keeps them, a denial drops them silently (`0x54a567`).

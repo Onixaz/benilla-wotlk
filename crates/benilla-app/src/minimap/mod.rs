@@ -1571,8 +1571,7 @@ impl Plugin for MinimapPlugin {
                     tick_game_clock
                         .after(benilla_world::schedule::WorldStage::Net)
                         .before(crate::ui_script::UiPress)
-                        .before(crate::ui_party::ready_check_timer)
-                        .before(crate::ui_unit::EnterWorldFeed),
+                        .before(crate::ui_party::ready_check_timer),
                 ),
             );
     }

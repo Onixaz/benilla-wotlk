@@ -956,23 +956,112 @@ fn on_member_stats(
                 .unwrap_or(0)
         };
         let seat_before = seat_of(&group);
+        let old = group.stats.get(&guid).cloned().unwrap_or_default();
         group.apply_stats(guid, full, *info);
         let seat_after = seat_of(&group);
-        // The dispatch's seat arm after the record's store (`0x6cfe4d` -> `0x6cf740`), for any
-        // member whose seat moved.
+        // The dispatch after the record's store (`0x6cfe4d` -> `0x6cf740`): the member's and its
+        // pet's signals, the auras' queued, then the seat's arm for a member whose seat moved.
+        if let Some(new) = group.stats.get(&guid) {
+            member_stat_signals(&mut ui, guid, &old, new);
+        }
+        // The pet's model arm (`0x6cf8a8` -> `0x512b50` -> `0x618110`), between the member's aura
+        // arm and its pet's: `UNIT_PORTRAIT_UPDATE` then `UNIT_MODEL_CHANGED`, unique (`0x61814e`, `0x618161`).
+        let pet_model = group.stats.get(&guid).and_then(|new| {
+            let pet = new.pet_guid.unwrap_or(0);
+            (pet != 0 && old.pet_model_id.unwrap_or(0) != new.pet_model_id.unwrap_or(0))
+                .then_some(pet)
+        });
+        if let Some(mut signals) = signals {
+            let after = group.aura_blocks(guid);
+            if before.as_ref().is_some_and(|before| before.0 != after.0) {
+                signals.unique_unit_signal(guid, "UNIT_AURA");
+            }
+            if let Some(pet) = pet_model {
+                signals.unique_unit_signal(pet, "UNIT_PORTRAIT_UPDATE");
+                signals.unique_unit_signal(pet, "UNIT_MODEL_CHANGED");
+            }
+            if before
+                .as_ref()
+                .is_some_and(|before| after.2 != 0 && before.1 != after.1)
+            {
+                signals.unique_unit_signal(after.2, "UNIT_AURA");
+            }
+        }
         if let Some(vehicles) = vehicles.as_deref().filter(|_| seat_after != seat_before) {
             crate::vehicle::party_seat_events(&mut ui, vehicles, guid, seat_after);
         }
-        let (Some(before), Some(mut signals)) = (before, signals) else {
-            return;
-        };
-        let after = group.aura_blocks(guid);
-        if before.0 != after.0 {
-            signals.unique_unit_signal(guid, "UNIT_AURA");
+    }
+}
+
+/// The stats dispatch's unit signals (`0x6cf740`), each to every token naming its unit: the status
+/// word moved signals health and the power type's event in place of their own arms (`0x6cf743`);
+/// then level, health, maximum health, the power type, power and maximum, the faction on status
+/// bits `0x12`, `UNIT_PET` on a new pet guid (`0x6cf876`); with a pet named, its name update
+/// (`0x6cf8a0` -> `0x512b00`) and its health, power and their maxima.
+fn member_stat_signals(
+    ui: &mut UiEvents,
+    guid: u64,
+    old: &benilla_protocol::messages::PartyMemberStatsInfo,
+    new: &benilla_protocol::messages::PartyMemberStatsInfo,
+) {
+    let power = |ty: Option<u8>| crate::ui_unit::power_event(ty.unwrap_or(0));
+    let max_power = |ty: Option<u8>| crate::ui_unit::max_power_event(ty.unwrap_or(0));
+    let mut signal = |unit: u64, event: Option<&'static str>| {
+        if let Some(event) = event {
+            ui.unit_signal(unit, event, Vec::new());
         }
-        if after.2 != 0 && before.1 != after.1 {
-            signals.unique_unit_signal(after.2, "UNIT_AURA");
-        }
+    };
+    let status = |r: &benilla_protocol::messages::PartyMemberStatsInfo| r.status.unwrap_or(0);
+    let status_moved = status(old) != status(new);
+    if status_moved {
+        signal(guid, Some("UNIT_HEALTH"));
+        signal(guid, power(new.power_type));
+    }
+    if old.level.unwrap_or(0) != new.level.unwrap_or(0) {
+        signal(guid, Some("UNIT_LEVEL"));
+    }
+    if !status_moved && old.cur_hp.unwrap_or(0) != new.cur_hp.unwrap_or(0) {
+        signal(guid, Some("UNIT_HEALTH"));
+    }
+    if old.max_hp.unwrap_or(0) != new.max_hp.unwrap_or(0) {
+        signal(guid, Some("UNIT_MAXHEALTH"));
+    }
+    if old.power_type.unwrap_or(0) != new.power_type.unwrap_or(0) {
+        signal(guid, Some("UNIT_DISPLAYPOWER"));
+    }
+    if !status_moved && old.cur_power.unwrap_or(0) != new.cur_power.unwrap_or(0) {
+        signal(guid, power(new.power_type));
+    }
+    if old.max_power.unwrap_or(0) != new.max_power.unwrap_or(0) {
+        signal(guid, max_power(new.power_type));
+    }
+    if (status(old) ^ status(new)) & 0x12 != 0 {
+        signal(guid, Some("UNIT_FACTION"));
+    }
+    if old.pet_guid.unwrap_or(0) != new.pet_guid.unwrap_or(0) {
+        signal(guid, Some("UNIT_PET"));
+    }
+    let pet = new.pet_guid.unwrap_or(0);
+    if pet == 0 {
+        return;
+    }
+    if old.pet_name != new.pet_name {
+        signal(pet, Some("UNIT_NAME_UPDATE"));
+    }
+    if old.pet_cur_hp.unwrap_or(0) != new.pet_cur_hp.unwrap_or(0) {
+        signal(pet, Some("UNIT_HEALTH"));
+    }
+    if old.pet_max_hp.unwrap_or(0) != new.pet_max_hp.unwrap_or(0) {
+        signal(pet, Some("UNIT_MAXHEALTH"));
+    }
+    if old.pet_power_type.unwrap_or(0) != new.pet_power_type.unwrap_or(0) {
+        signal(pet, Some("UNIT_DISPLAYPOWER"));
+    }
+    if old.pet_cur_power.unwrap_or(0) != new.pet_cur_power.unwrap_or(0) {
+        signal(pet, power(new.pet_power_type));
+    }
+    if old.pet_max_power.unwrap_or(0) != new.pet_max_power.unwrap_or(0) {
+        signal(pet, max_power(new.pet_power_type));
     }
 }
 
@@ -2945,5 +3034,51 @@ mod tests {
             "{:?}",
             h.lines
         );
+    }
+}
+
+#[cfg(test)]
+mod stat_signal_tests {
+    use benilla_protocol::messages::PartyMemberStatsInfo;
+
+    /// The dispatch's arms in `0x6cf740`'s order: a moved status word signals health and the power
+    /// type's event and drops their own arms (`0x6cf743`), level before health (`0x6cf76e`), the
+    /// faction on status bits `0x12` (`0x6cf7ea`), `UNIT_PET` on a new pet guid (`0x6cf876`), then
+    /// the named pet's own arms.
+    #[test]
+    fn the_stats_dispatch_signals_in_its_order() {
+        let old = PartyMemberStatsInfo {
+            status: Some(0x1),
+            cur_hp: Some(100),
+            level: Some(10),
+            ..Default::default()
+        };
+        let new = PartyMemberStatsInfo {
+            status: Some(0x3),
+            cur_hp: Some(50),
+            cur_power: Some(7),
+            level: Some(11),
+            pet_guid: Some(0x99),
+            pet_cur_hp: Some(5),
+            pet_name: Some("Rex".into()),
+            ..Default::default()
+        };
+        let mut ui = crate::ui_script::live::UiEvents::default();
+        super::member_stat_signals(&mut ui, 0x77, &old, &new);
+        assert_eq!(
+            ui.lines(),
+            [
+                "UNIT_HEALTH@0x77",
+                "UNIT_MANA@0x77",
+                "UNIT_LEVEL@0x77",
+                "UNIT_FACTION@0x77",
+                "UNIT_PET@0x77",
+                "UNIT_NAME_UPDATE@0x99",
+                "UNIT_HEALTH@0x99",
+            ]
+        );
+        let mut ui = crate::ui_script::live::UiEvents::default();
+        super::member_stat_signals(&mut ui, 0x77, &new, &new);
+        assert!(ui.lines().is_empty(), "nothing moved");
     }
 }

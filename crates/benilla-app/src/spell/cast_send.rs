@@ -1693,9 +1693,8 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
             None
         }
     };
-    crate::ui_unit::target_set_tail(world);
-    // The setter's rest after its tail (`0x524f59`-`0x524f98`), ahead of the attempt's rest.
-    crate::target::run_setter_rest(world, setter_rest);
+    // The tail, then the setter's rest (`0x524f59`-`0x524f98`), ahead of the attempt's rest.
+    crate::target::setter_tail(world, setter_rest);
     if let Some(unit) = picked {
         // The rest goes on at the unit the pick bound into the attempt's guid argument (`0x80d65e`), whatever the setter's listeners select.
         world

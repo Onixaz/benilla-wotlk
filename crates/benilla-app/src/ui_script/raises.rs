@@ -53,16 +53,6 @@ pub(crate) struct VmTurn<'a> {
 }
 
 impl VmTurn<'_> {
-    /// Write the model with `op` once the raises made so far have reached their listeners, which
-    /// read the model as of their raise; at once when this turn has raised nothing.
-    pub(crate) fn after_raises(&mut self, op: impl FnOnce(&mut UiScript) + Send + Sync + 'static) {
-        if self.raised {
-            benilla_ui::script::world_loan::in_turn_or_now(self.script, op);
-        } else {
-            after_raises(self.script, op);
-        }
-    }
-
     /// The handler queue behind the raises made so far, so a `ui.fire` keeps its place among them.
     #[cfg(test)]
     pub(crate) fn ui(&mut self) -> &mut UiEvents {
@@ -126,19 +116,6 @@ impl Drop for VmTurn<'_> {
     fn drop(&mut self) {
         self.flush();
         self.turn = None;
-    }
-}
-
-/// Write the model with `op` once the raises the open turn made so far have reached their
-/// listeners, which read the model as of their raise; at once when it has raised nothing.
-pub(crate) fn after_raises(
-    script: &mut UiScript,
-    op: impl FnOnce(&mut UiScript) + Send + Sync + 'static,
-) {
-    if benilla_ui::script::world_loan::raised_in_turn(script.lua()) {
-        benilla_ui::script::world_loan::in_turn_or_now(script, op);
-    } else {
-        op(script);
     }
 }
 

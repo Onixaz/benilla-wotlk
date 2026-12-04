@@ -805,8 +805,8 @@ fn the_session_end_tears_the_pet_bar_down() {
     assert!(bar.spells.bar[3].is_empty());
 }
 
-/// `UnitIsConnected` answers 1 for any unit the object manager holds, so the real `"pet"` feed's
-/// snapshot reads connected, and the stock pet frame's `UnitFrameManaBar_Update` takes its live
+/// `UnitIsConnected` answers 1 for any unit the object manager holds, so the `"pet"` unit read at
+/// the call is connected, and the stock pet frame's `UnitFrameManaBar_Update` takes its live
 /// leg: the pet's own power in its type's colour, not the disconnected leg's maximum in grey
 /// (UnitFrame.lua:214-216).
 #[test]
@@ -833,8 +833,7 @@ fn a_held_pet_reads_connected_and_its_stock_power_bar_shows_its_power() {
     let mut app = App::new();
     app.add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::net::GuidIndex>()
-        .init_resource::<crate::names::NameCache>()
-        .add_systems(Update, feed_pet_unit);
+        .init_resource::<crate::names::NameCache>();
     summoning(&mut app, PET);
     let (tx, rx) = crossbeam_channel::unbounded();
     // Kept alive for the run: a dropped receiver would fail the name query.
@@ -854,23 +853,27 @@ fn a_held_pet_reads_connected_and_its_stock_power_bar_shows_its_power() {
     app.insert_non_send_resource(script);
 
     app.update();
-    // The setter's `UNIT_PET` (`0x5d6aca`), which shows the frame.
-    let mut script = app
-        .world_mut()
-        .non_send_resource_mut::<benilla_ui::script::UiScript>();
-    script.fire_event(
-        "UNIT_PET",
-        vec![benilla_ui::script::ScriptValue::Str("player".into())],
-    );
-    script.resolve();
-    let (connected, shown, value, max, r, g, b) = script
-        .eval::<(Option<f64>, Option<f64>, f64, f64, f64, f64, f64)>(
-            "local _, max = PetFrameManaBar:GetMinMaxValues() \
-             local r, g, b = PetFrameManaBar:GetStatusBarColor() \
-             return UnitIsConnected('pet'), PetFrame:IsShown(), PetFrameManaBar:GetValue(), \
-                    max, r, g, b",
-        )
-        .unwrap();
+    // The setter's `UNIT_PET` (`0x5d6aca`), which shows the frame, the verbs reading the pet at the call.
+    let (connected, shown, value, max, r, g, b) =
+        crate::ui_script::live::with_live_world(app.world_mut(), |script| {
+            script.fire_event(
+                "UNIT_PET",
+                vec![benilla_ui::script::ScriptValue::Str("player".into())],
+            );
+            script.resolve();
+            script
+                .eval::<(Option<f64>, Option<f64>, f64, f64, f64, f64, f64)>(
+                    "local _, max = PetFrameManaBar:GetMinMaxValues() \
+                     local r, g, b = PetFrameManaBar:GetStatusBarColor() \
+                     return UnitIsConnected('pet'), PetFrame:IsShown(), PetFrameManaBar:GetValue(), \
+                            max, r, g, b",
+                )
+                .unwrap()
+        })
+        .expect("a VM");
+    let script = app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>();
     assert_eq!(connected, Some(1.0), "a held pet is connected");
     assert_eq!(shown, Some(1.0), "UNIT_PET showed the frame");
     assert_eq!(
@@ -917,8 +920,7 @@ fn a_held_pet_names_its_templates_creature_type() {
     let mut app = App::new();
     app.add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::net::GuidIndex>()
-        .insert_resource(names)
-        .add_systems(Update, feed_pet_unit);
+        .insert_resource(names);
     summoning(&mut app, PET);
     let (tx, rx) = crossbeam_channel::unbounded();
     // Kept alive for the run: a dropped receiver would fail the name query.
@@ -928,10 +930,11 @@ fn a_held_pet_names_its_templates_creature_type() {
         .world_mut()
         .spawn((
             crate::net::Guid(PET),
-            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-                OBJECT_FIELD_ENTRY,
-                IMP,
-            )])),
+            // A unit object, as the unit lookup's mask asks (`0x60c1f0`).
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (2, 0x9),
+                (OBJECT_FIELD_ENTRY, IMP),
+            ])),
         ))
         .id();
     app.world_mut()
@@ -941,11 +944,11 @@ fn a_held_pet_names_its_templates_creature_type() {
     app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
 
     app.update();
-    let answer = app
-        .world_mut()
-        .non_send_resource_mut::<benilla_ui::script::UiScript>()
-        .eval::<Option<String>>("return UnitCreatureType('pet')")
-        .unwrap();
+    let answer = crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.eval::<Option<String>>("return UnitCreatureType('pet')")
+            .unwrap()
+    })
+    .expect("a VM");
     assert_eq!(answer.as_deref(), Some("Demon"));
 }
 
@@ -958,7 +961,10 @@ fn summoning(app: &mut bevy::prelude::App, pet: u64) {
         .world_mut()
         .spawn((
             crate::net::Guid(ME),
+            // The token resolver's player lookup reads the marker until #1654.
+            crate::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (2, 0x19),
                 (summon, pet as u32),
                 (summon + 1, (pet >> 32) as u32),
             ])),
@@ -1006,12 +1012,12 @@ fn a_renamed_pets_name_is_asked_again() {
                 ..Default::default()
             },
             ..Default::default()
-        })
-        .add_systems(Update, feed_pet_unit);
+        });
     let (tx, rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx));
     let store = |stamp: u32| {
         ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (2, 0x9),
             (FIELD_UNIT_PETNUMBER, NUMBER),
             (FIELD_UNIT_PET_NAME_TIMESTAMP, stamp),
         ]))
@@ -1027,6 +1033,8 @@ fn a_renamed_pets_name_is_asked_again() {
         .world_mut()
         .spawn((
             crate::net::Guid(ME),
+            // The token resolver's player lookup reads the marker until #1654.
+            crate::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (2, 0x19),
                 (summon, PET as u32),
@@ -1040,10 +1048,11 @@ fn a_renamed_pets_name_is_asked_again() {
     index.0.insert(ME, me);
     app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
     let name = |app: &mut App| {
-        app.world_mut()
-            .non_send_resource_mut::<benilla_ui::script::UiScript>()
-            .eval::<Option<String>>("return (UnitName('pet'))")
-            .unwrap()
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<Option<String>>("return (UnitName('pet'))")
+                .unwrap()
+        })
+        .expect("a VM")
     };
 
     app.update();
@@ -1061,6 +1070,8 @@ fn a_renamed_pets_name_is_asked_again() {
     );
     crate::ui_script::live::fire_handler_events(app.world_mut());
     app.update();
+    // The next resolve, at a verb's call, asks it again, answering the unknown name meanwhile.
+    assert_eq!(name(&mut app).as_deref(), Some("Unknown Being"));
     let asked: Vec<_> = rx
         .try_iter()
         .filter(|c| {

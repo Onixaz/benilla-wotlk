@@ -113,9 +113,7 @@ pub(crate) fn break_target(world: &mut World, guid: u64) {
 
 /// The UI's targeted clear (`0x5241b0`, argument 1) at the step, with its tail.
 fn clear_target(world: &mut World, guid: u64) {
-    if crate::target::deselect_guid_now(world, guid) {
-        crate::ui_unit::target_set_tail(world);
-    } else {
+    if !crate::target::deselect_guid_now(world, guid) {
         world.write_message(DeselectGuid(guid));
     }
 }

@@ -546,8 +546,7 @@ fn player_info_asks_in_its_call_and_its_answer_signals_the_tokens() {
     );
     names_seen(&mut rig);
     rig.packets(vec![bob()], 2);
-    // The callback's signal in the answer's turn, then the target snapshot's name diff from
-    // `feed_units`, the per-field fan-out #1289 moves to the unit's own name callback (`0x728cd7`).
+    // The callback's signal in the answer's turn, then the unit's own name callback's (`0x728cd7`).
     assert_eq!(
         names_seen(&mut rig),
         ["UNIT_NAME_UPDATE target Bob", "UNIT_NAME_UPDATE target Bob"]
@@ -579,4 +578,63 @@ fn without_the_flag_a_miss_neither_asks_nor_signals() {
     assert!(name_queries(&rx).is_empty(), "no ask");
     rig.packets(vec![bob()], 2);
     assert!(names_seen(&mut rig).is_empty());
+}
+
+/// Another player's values block runs its watches field by field (`0x4d5620`-`0x4d56d7`): the
+/// guild id watch (`0x6e1bb0`) and rank watch (`0x6d1ae0`) ahead of the title byte's name update
+/// (`0x6cdd80`), then the quest log's script watch (`0x614254`), the visible entry's watch
+/// (`0x6e1e10`) and the slot range's inventory watch, and last the chosen title's name update.
+#[test]
+fn another_players_block_runs_its_watches_in_field_order() {
+    use benilla_protocol::field::{
+        FIELD_PLAYER_BYTES_3, FIELD_PLAYER_CHOSEN_TITLE, FIELD_PLAYER_GUILDID,
+        FIELD_PLAYER_GUILDRANK, FIELD_PLAYER_QUEST_LOG_1_1, FIELD_PLAYER_VISIBLE_ITEM_1_ENTRYID,
+    };
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![create(
+            STRANGER,
+            EntityKind::Player,
+            ObjectType::Player,
+            &[OBJECT_TYPE_PLAYER],
+        )],
+        2,
+    );
+    select(&mut rig, STRANGER);
+    rig.take();
+    let seen = rig.packets(
+        vec![SessionEvent::ObjectValues {
+            guid: STRANGER,
+            fields: ObjectFields::from_pairs(&[
+                (FIELD_PLAYER_GUILDID, 8),
+                (FIELD_PLAYER_GUILDRANK, 2),
+                (FIELD_PLAYER_BYTES_3, 5 << 16),
+                (FIELD_PLAYER_QUEST_LOG_1_1, 123),
+                (FIELD_PLAYER_VISIBLE_ITEM_1_ENTRYID, 100),
+                (FIELD_PLAYER_CHOSEN_TITLE, 3),
+            ]),
+        }],
+        2,
+    );
+    let events = &[
+        "TABARD_CANSAVE_CHANGED",
+        "PLAYER_GUILD_UPDATE",
+        "UNIT_NAME_UPDATE",
+        "UNIT_QUEST_LOG_CHANGED",
+        "UNIT_INVENTORY_CHANGED",
+    ];
+    assert_eq!(
+        pin(&seen, events, &[]),
+        [
+            "TABARD_CANSAVE_CHANGED",
+            "PLAYER_GUILD_UPDATE target",
+            "PLAYER_GUILD_UPDATE",
+            "UNIT_NAME_UPDATE target",
+            "UNIT_QUEST_LOG_CHANGED target",
+            "UNIT_INVENTORY_CHANGED target",
+            "UNIT_NAME_UPDATE target",
+        ]
+    );
 }

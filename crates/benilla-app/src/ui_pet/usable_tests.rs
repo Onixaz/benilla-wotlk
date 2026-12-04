@@ -545,12 +545,11 @@ fn with_stock_ui(rig: &mut Rig) {
     // The in-game UI loads on world entry, so a player exists.
     crate::ui_script::test_ui::load_stock_ui(&mut script);
     rig.app.world_mut().insert_non_send_resource(script);
-    // The stock bar shows only while `UnitIsVisible("pet")` (`PetActionBarFrame.lua`): our summon names the pet (`0x60acd0`), and the token's fan-out runs as the units' feed.
+    // The stock bar shows only while `UnitIsVisible("pet")` (`PetActionBarFrame.lua`): our summon names the pet (`0x60acd0`), read at the call.
     set_player(
         rig,
         &guid_pair(benilla_protocol::field::FIELD_UNIT_SUMMON, PET),
     );
-    rig.feed.add_systems(super::unit::feed_pet_unit);
     // The bar arrives by its packet, whose setter fires `UNIT_PET` and `PET_BAR_UPDATE`.
     let spells = std::mem::take(&mut rig.app.world_mut().resource_mut::<PetBar>().spells);
     crate::net::handlers::dispatch(

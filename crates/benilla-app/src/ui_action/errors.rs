@@ -233,6 +233,7 @@ impl Shown {
 
     /// A line with no catalog row, the wire's own text ([`TextSink`]), which reaches the sink
     /// without a record and so makes no sound.
+    #[cfg(test)]
     pub(crate) fn unkeyed(kind: MsgKind, text: String) -> Self {
         Self {
             record: None,

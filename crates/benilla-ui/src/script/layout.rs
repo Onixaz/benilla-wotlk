@@ -605,6 +605,14 @@ fn queue_size_changes(
     }
 }
 
+/// Two rect maps equal key for key, by [`Rect::same`].
+fn same_rects<K: Eq + std::hash::Hash>(
+    a: &crate::widget::HandleMap<K, Rect>,
+    b: &crate::widget::HandleMap<K, Rect>,
+) -> bool {
+    a.len() == b.len() && a.iter().all(|(k, r)| b.get(k).is_some_and(|o| o.same(r)))
+}
+
 impl UiScript {
     /// [`UiScript::resolve`]'s body on a bare `Model`, so a Lua binding can force a fresh resolve,
     /// as a geometry query must answer against a same-tick `SetHeight`.
@@ -642,7 +650,7 @@ impl UiScript {
             model.layout_derives,
         ) = meters;
         assert!(
-            before.0 == model.resolved && before.1 == model.region_resolved,
+            same_rects(&before.0, &model.resolved) && same_rects(&before.1, &model.region_resolved),
             "WOW_LAYOUT_VERIFY: an INCREMENTAL layout pass disagreed with a full derivation of \
              the same frame — a write site named the wrong node, named one while changing an \
              anchor's target, or moved layout inputs without naming any. \
@@ -904,7 +912,7 @@ impl UiScript {
                 match solver.rect(id) {
                     Some(r) => {
                         let before = resolved.get(&h).copied();
-                        if before != Some(r) {
+                        if !before.is_some_and(|b| b.same(&r)) {
                             if backdrops.contains_key(&h)
                                 && layout::size_changed(
                                     before.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
@@ -1027,7 +1035,7 @@ impl UiScript {
                 let rect = Rect::new(bottom, left, top, right);
                 // Into the solver too: a later region in this sweep that anchors here needs it.
                 solver.set_external(region_id, rect);
-                if region_resolved.get(&rh) != Some(&rect) {
+                if !region_resolved.get(&rh).is_some_and(|b| b.same(&rect)) {
                     region_resolved.insert(rh, rect);
                     changed = true;
                 }
@@ -1056,7 +1064,8 @@ impl UiScript {
                 }
                 if let Some((frames_before, regions_before)) = &verify_against {
                     assert!(
-                        frames_before == resolved && regions_before == region_resolved,
+                        same_rects(frames_before, resolved)
+                            && same_rects(regions_before, region_resolved),
                         "WOW_LAYOUT_VERIFY: the change gate skipped a resolve that would have \
                          MOVED something — the fingerprint's read set is incomplete. \
                          frames {} -> {} changed, regions {} -> {} changed",

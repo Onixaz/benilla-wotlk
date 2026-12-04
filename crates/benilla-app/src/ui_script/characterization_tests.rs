@@ -338,6 +338,9 @@ local VERBS = {
     { "focushp", function() return UnitHealth("focus") end },
     { "tgthp", function() return UnitHealth("target") end },
     { "ttname", function() return (UnitName("targettarget")) end },
+    { "pxp", function() return UnitXP("player") end },
+    { "exh", function() return GetXPExhaustion() end },
+    { "resting", function() return IsResting() end },
     { "buybackn", function() return GetNumBuybackItems() end },
     { "repaircost", function() return GetRepairAllCost() end },
     { "money", function() return GetMoney() end },
@@ -682,13 +685,13 @@ impl Rig {
     }
 
     /// The probe verbs' answers now, outside any event, as `Seen` with the event `NOW`.
-    pub fn now(&self) -> Seen {
-        let answers: String = self
-            .app
-            .world()
-            .non_send_resource::<benilla_ui::script::UiScript>()
-            .eval("return CHARZ_ANSWERS()")
-            .expect("the observer is loaded");
+    pub fn now(&mut self) -> Seen {
+        // With the `World` lent, as a verb called from Lua reads it.
+        let answers: String = super::live::with_live_world(self.app.world_mut(), |s| {
+            s.eval::<String>("return CHARZ_ANSWERS()")
+        })
+        .expect("a VM")
+        .expect("the observer is loaded");
         Seen::parse(&format!("NOW		{answers}"))
     }
 
@@ -832,7 +835,8 @@ fn login_fires_the_load_events_in_order() {
 /// (`0x6b963d` -> `0x518bf0`), still before our create, and the login's achievement list then
 /// raises into the loaded UI with `CanShowAchievementUI()` true (`0x5b3478`, `0x5b3484`).
 /// `Blizzard_DebugTools` loads at the first script error (`BasicControls.xml`'s `_ERRORMESSAGE`):
-/// the rig's bare descriptor has no rest state, so `ExhaustionTick_OnEvent` errors at our create.
+/// the rig's bare descriptor has no rest state, so `ExhaustionTick_OnEvent` errors at our create's
+/// `PLAYER_ENTERING_WORLD`, the first event it hears: a create runs no field watch.
 #[test]
 fn a_fresh_login_raises_the_burst_into_a_loaded_ui() {
     use benilla_protocol::messages::AllAchievementData;
@@ -863,11 +867,11 @@ fn a_fresh_login_raises_the_burst_into_a_loaded_ui() {
             "VARIABLES_LOADED | control=nil achcan=false",
             "CRITERIA_UPDATE | control=nil achcan=true",
             "RECEIVED_ACHIEVEMENT_LIST | control=nil achcan=true",
-            "ADDON_LOADED Blizzard_DebugTools | control=1 achcan=true",
             "ADDON_LOADED Blizzard_CombatLog | control=1 achcan=true",
             "PLAYER_LOGIN | control=1 achcan=true",
             "ADDON_LOADED Blizzard_TimeManager | control=1 achcan=true",
             "ADDON_LOADED Blizzard_CombatText | control=1 achcan=true",
+            "ADDON_LOADED Blizzard_DebugTools | control=1 achcan=true",
             "PLAYER_ENTERING_WORLD | control=1 achcan=true",
         ]
     );
@@ -956,8 +960,9 @@ fn death_release_and_resurrection() {
     assert_eq!(
         pin(&revived, events, verbs),
         vec![
-            "PLAYER_UNGHOST | isdead=nil dead=nil ghost=nil popup=nil",
+            // Field order: health's watch, then `PLAYER_FLAGS`' ghost edge.
             "UNIT_HEALTH player | isdead=nil dead=nil ghost=nil popup=nil",
+            "PLAYER_UNGHOST | isdead=nil dead=nil ghost=nil popup=nil",
         ]
     );
 }
@@ -1419,7 +1424,8 @@ fn no_zone_event_fires_without_our_player() {
     );
 }
 
-/// `UnitAffectingCombat` reads the live flags word (`0x60f8ac`), so the create names its type.
+/// `UnitAffectingCombat` reads the live flags word (`0x60f8ac`), so the create names its type. Our
+/// flags step runs the regen edge (`0x728fc5` -> `0x524600`) ahead of the field's `UNIT_FLAGS`.
 #[test]
 fn combat_enter_and_leave() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -1436,15 +1442,15 @@ fn combat_enter_and_leave() {
     assert_eq!(
         pin(&enter, events, verbs),
         vec![
-            "UNIT_FLAGS player | combat=1 lockdown=nil",
             "PLAYER_REGEN_DISABLED | combat=1 lockdown=nil",
+            "UNIT_FLAGS player | combat=1 lockdown=1",
         ]
     );
     assert_eq!(
         pin(&leave, events, verbs),
         vec![
-            "UNIT_FLAGS player | combat=nil lockdown=1",
             "PLAYER_REGEN_ENABLED | combat=nil lockdown=nil",
+            "UNIT_FLAGS player | combat=nil lockdown=nil",
         ]
     );
 }
@@ -6127,8 +6133,9 @@ fn destroy_totem_acts_inside_the_call() {
 
 /// Our attack start and stop fire `PLAYER_ENTER_COMBAT` and `PLAYER_LEAVE_COMBAT` from their
 /// handlers (`0x756897`, `0x756b86`), so a flags update between them fires its `UNIT_FLAGS`
-/// between them, in wire order. `PLAYER_REGEN_DISABLED` still fires from the units' feed after the
-/// frame's packets (#1289).
+/// between them, in wire order. The flags field's type handler runs the active player's regen edge
+/// (`0x73c36f` -> `0x728fc5` -> `0x524600`) ahead of its script watch (`0x4d5661` before
+/// `0x4d567b`), so `PLAYER_REGEN_DISABLED` comes before `UNIT_FLAGS`.
 #[test]
 fn attack_start_and_stop_fire_from_their_handlers_in_wire_order() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -6160,9 +6167,9 @@ fn attack_start_and_stop_fire_from_their_handlers_in_wire_order() {
         pin(&seen, events, &["combat"]),
         vec![
             "PLAYER_ENTER_COMBAT | combat=nil",
+            "PLAYER_REGEN_DISABLED | combat=1",
             "UNIT_FLAGS player | combat=1",
             "PLAYER_LEAVE_COMBAT | combat=1",
-            "PLAYER_REGEN_DISABLED | combat=1",
         ]
     );
 }
@@ -15582,21 +15589,17 @@ fn a_units_lootable_bit_triggers_looting_inside_its_update() {
 /// Our own descriptor's tutorial watches trigger inside the update, ahead of the next packet's
 /// events: the resting bit set gives Resting then Hearthstones (`0x6e1115`, `0x6e111c`); the PvP
 /// byte moved with its `0x1` bit set gives PvP (`0x724dcd`, `0x724dd6`); the rest state moved to 1
-/// gives `UPDATE_EXHAUSTION`, its line, then Rested (`0x6da63a`, `0x6da67e`, `0x6da693`), still at
-/// `feed_units`' step behind the next packet (#1289). The PvP flag of `UNIT_FIELD_FLAGS` triggers nothing.
+/// gives `UPDATE_EXHAUSTION`, its line, then Rested (`0x6da63a`, `0x6da67e`, `0x6da693`). The PvP
+/// flag of `UNIT_FIELD_FLAGS` triggers nothing.
 #[test]
 fn our_descriptor_triggers_its_tutorials_inside_the_update() {
     use benilla_protocol::field::{
         FIELD_PLAYER_BYTES_2, FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_2, FIELD_UNIT_FLAGS,
     };
+    // No next-level XP: the stock XP bar's rested tick goes non-finite and the frame still ends (#1619).
     let Some(mut rig) = Rig::login_after(
         vec![SessionEvent::TutorialFlags(vec![0; 32])],
-        // A next-level XP keeps the stock XP bar's rested tick finite (#1619).
-        &[
-            OBJECT_TYPE_PLAYER,
-            (FIELD_PLAYER_BYTES_2, 0x0200_0000),
-            (benilla_protocol::field::FIELD_PLAYER_NEXT_LEVEL_XP, 1000),
-        ],
+        &[OBJECT_TYPE_PLAYER, (FIELD_PLAYER_BYTES_2, 0x0200_0000)],
     ) else {
         return;
     };
@@ -15647,12 +15650,12 @@ fn our_descriptor_triggers_its_tutorials_inside_the_update() {
             &[]
         ),
         vec![
-            "PLAYER_CONTROL_GAINED",
             "UPDATE_EXHAUSTION",
             "CHAT_MSG_SYSTEM You feel rested.      0 0  0 1  0",
-            "TUTORIAL_TRIGGER 26"
+            "TUTORIAL_TRIGGER 26",
+            "PLAYER_CONTROL_GAINED",
         ],
-        "rest state 1: the watcher's event, line and tutorial in its order, at the feed's step (#1289)"
+        "rest state 1: the watcher's event, line and tutorial in its order, at the values step"
     );
 }
 
@@ -15870,7 +15873,12 @@ const GROUP_EVENTS: &[&str] = &[
 const GROUP_VERBS: &[&str] = &["npm", "nrm", "plead", "rlead", "loot", "party1"];
 
 /// A group list of `members` (name, guid, subgroup) under `leader`, `group_type` 1 a raid.
-fn group_list(group_type: u8, members: &[(&str, u64)], leader: u64, threshold: u8) -> SessionEvent {
+pub(super) fn group_list(
+    group_type: u8,
+    members: &[(&str, u64)],
+    leader: u64,
+    threshold: u8,
+) -> SessionEvent {
     SessionEvent::GroupList {
         group_type,
         own_flags: 0,

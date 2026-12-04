@@ -696,14 +696,12 @@ pub(crate) fn announce_accept(world: &mut World, quest_id: u32) {
 }
 
 /// The world entry's log part (`0x5e6fa0`): the pending count zeroed (`0x5e6fde`), then the rebuild (`0x5e6fe4`).
-pub(crate) fn queue_enter_world(commands: &mut Commands) {
-    commands.queue(|world: &mut World| {
-        if let Some(mut marks) = world.get_non_send_resource_mut::<RebuildMarks>() {
-            marks.clear_pending();
-        }
-        rebuild(world);
-        crate::ui_script::live::fire_handler_events(world);
-    });
+pub(crate) fn world_entry_part(world: &mut World) {
+    if let Some(mut marks) = world.get_non_send_resource_mut::<RebuildMarks>() {
+        marks.clear_pending();
+    }
+    rebuild(world);
+    crate::ui_script::live::fire_handler_events(world);
 }
 
 /// A template answer's callbacks: a verb's ask (`0x5de94a`), a pending accept (`0x6df2b0`), the rebuild's counter (`0x5de921`).

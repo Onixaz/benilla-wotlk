@@ -388,19 +388,57 @@ pub(crate) fn own_fields_changed(
                     on_death(guid, fields, true, cx);
                 }
             }
-            // The player-flags watcher (`0x6e0fd0`): the ghost bit's arm (`0x6e10fb`), the
-            // resting bit's tutorials (`0x6e1100`), then the taxi benchmark bit's event on either
-            // edge (`0x6e11e0`-`0x6e1207`), `ENABLE_` when it is now set.
+            // The player-flags watcher's own arms (`0x6e0fd0`, past `0x6e10dc`): the ghost bit's
+            // (`0x6e10fb`), the resting bit's tutorials then `PLAYER_UPDATE_RESTING` (`0x6e1100`,
+            // `0x6e112d`), the PvP preference's error and chat line (`0x6e1135`), `PLAYTIME_CHANGED`
+            // (`0x6e11d8`), then the taxi benchmark bit's event on either edge (`0x6e11e0`-`0x6e1207`),
+            // `ENABLE_` when it is now set.
             FIELD_PLAYER_FLAGS => {
-                if (old ^ new) & PLAYER_FLAGS_GHOST != 0 {
+                let moved = old ^ new;
+                if moved & PLAYER_FLAGS_GHOST != 0 {
                     update_ghost_status(fields.player_is_ghost(), cx);
                 }
                 crate::tutorial::player_flags_watch(old, new, cx.ui);
-                if (old ^ new) & PLAYER_FLAGS_TAXI_BENCHMARK != 0 {
+                if moved & PLAYER_FLAGS_RESTING != 0 {
+                    cx.ui.fire("PLAYER_UPDATE_RESTING", Vec::new());
+                }
+                if moved & PLAYER_FLAGS_PVP_DESIRED != 0 {
+                    let (error, verbose) = if new & PLAYER_FLAGS_PVP_DESIRED != 0 {
+                        ("ERR_PVP_TOGGLE_ON", "PVP_TOGGLE_ON_VERBOSE")
+                    } else {
+                        ("ERR_PVP_TOGGLE_OFF", "PVP_TOGGLE_OFF_VERBOSE")
+                    };
+                    crate::ui_action::signals::SignalSink::line(
+                        cx.ui,
+                        crate::ui_action::UiError::key(error),
+                    );
+                    cx.ui.system_line(verbose, Vec::new());
+                }
+                if moved & PLAYER_FLAGS_PLAY_TIME != 0 {
+                    cx.ui.fire("PLAYTIME_CHANGED", Vec::new());
+                }
+                if moved & PLAYER_FLAGS_TAXI_BENCHMARK != 0 {
                     let event = if new & PLAYER_FLAGS_TAXI_BENCHMARK != 0 {
                         "ENABLE_TAXI_BENCHMARK"
                     } else {
                         "DISABLE_TAXI_BENCHMARK"
+                    };
+                    cx.ui.fire(event, Vec::new());
+                }
+                // The XP-gain bit's events (`0x6e121c`), then the low-level raid bit's (`0x6e124a`).
+                if moved & PLAYER_FLAGS_NO_XP_GAIN != 0 {
+                    let event = if new & PLAYER_FLAGS_NO_XP_GAIN != 0 {
+                        "DISABLE_XP_GAIN"
+                    } else {
+                        "ENABLE_XP_GAIN"
+                    };
+                    cx.ui.fire(event, Vec::new());
+                }
+                if moved & PLAYER_FLAGS_LOW_LEVEL_RAID != 0 {
+                    let event = if new & PLAYER_FLAGS_LOW_LEVEL_RAID != 0 {
+                        "ENABLE_LOW_LEVEL_RAID"
+                    } else {
+                        "DISABLE_LOW_LEVEL_RAID"
                     };
                     cx.ui.fire(event, Vec::new());
                 }
@@ -414,6 +452,16 @@ pub(crate) fn own_fields_changed(
 const UNIT_DYNFLAG_DEAD: u32 = 0x20;
 /// `PLAYER_FLAGS_GHOST`.
 const PLAYER_FLAGS_GHOST: u32 = 0x10;
+/// `PLAYER_FLAGS_RESTING`, in a rest area.
+const PLAYER_FLAGS_RESTING: u32 = 0x20;
+/// The PvP preference bit the toggle sets.
+const PLAYER_FLAGS_PVP_DESIRED: u32 = 0x200;
+/// The partial and no play-time bits, one arm (`0x6e11c9`).
+const PLAYER_FLAGS_PLAY_TIME: u32 = 0x3000;
+/// The low-level raid bit.
+const PLAYER_FLAGS_LOW_LEVEL_RAID: u32 = 0x1_0000;
+/// The XP-gain-off bit `IsXPUserDisabled` reads.
+const PLAYER_FLAGS_NO_XP_GAIN: u32 = 0x0200_0000;
 /// `PLAYER_FLAGS` 0x20000, the taxi benchmark mode `CMSG_SET_TAXI_BENCHMARK_MODE` asks for.
 const PLAYER_FLAGS_TAXI_BENCHMARK: u32 = 0x2_0000;
 
@@ -554,15 +602,12 @@ pub(crate) fn may_release(
         })
 }
 
-/// Queue the world-enter cascade's death part to run once the calling system's commands apply,
-/// its events fired with the `World` lent.
-pub(crate) fn queue_enter_world(commands: &mut Commands) {
-    commands.queue(|world: &mut World| {
-        if let Err(e) = world.run_system_cached(enter_world_cascade) {
-            warn!("death: the world-enter cascade did not run: {e}");
-        }
-        crate::ui_script::live::fire_handler_events(world);
-    });
+/// The world entry's death part, its events fired with the `World` lent.
+pub(crate) fn world_entry_part(world: &mut World) {
+    if let Err(e) = world.run_system_cached(enter_world_cascade) {
+        warn!("death: the world-enter cascade did not run: {e}");
+    }
+    crate::ui_script::live::fire_handler_events(world);
 }
 
 /// Talking to a spirit healer (`0x6db010`), a ghost alone: a healer within its combat reach
@@ -1097,7 +1142,7 @@ impl Plugin for DeathPlugin {
                     resolve_corpse_position
                         .in_set(UiFeed)
                         .after(crate::transport::ground_deck_riders)
-                        .after(crate::net::enter_world_on_self_create),
+                        .after(crate::net::apply_net_updates),
                     update_corpse_distance
                         .in_set(UiFeed)
                         .after(resolve_corpse_position)
@@ -1222,8 +1267,10 @@ mod tests {
             ),
             ["DISABLE_TAXI_BENCHMARK"]
         );
+        // Bit `0x40` has no arm past the local gate (`0x6e10dc`-`0x6e127b`); `0x200` is the PvP
+        // preference's (`0x6e1135`).
         assert!(rig
-            .changed(&on, &[(FIELD_PLAYER_FLAGS, 0x2_0000, 0x2_0200)])
+            .changed(&on, &[(FIELD_PLAYER_FLAGS, 0x2_0000, 0x2_0040)])
             .is_empty());
     }
 

@@ -43,6 +43,8 @@ mod script;
 pub(crate) mod stone;
 pub(crate) mod trap;
 pub(crate) mod use_range;
+#[cfg(test)]
+pub(crate) use script::assist_requests;
 pub(crate) use script::ScriptSelect;
 
 /// `Faction.dbc`, our reputation table and the group as one [`SystemParam`], since every reaction
@@ -84,7 +86,9 @@ pub(crate) use scan::{
     select_round_attacker, AttackNearestRequest, AttackPick, LastEnemy, LastFriend,
 };
 // The setter's rest after its tail, held by the steps that run the tail in the call.
-pub(crate) use scan::{hold_setter_rest, run_setter_rest, SetterRest, SetterRestHold};
+pub(crate) use scan::{
+    hold_setter_rest, setter_step, setter_system, setter_tail, SetterRest, SetterRestHold,
+};
 // The chat layer's by-name asks (`/target`, `/assist`).
 pub(crate) use by_name::{
     arm_follow, emote_name_match, AssistRequest, FollowArm, Match as NameMatch, PlayerLookup,
@@ -456,11 +460,7 @@ impl Plugin for TargetPlugin {
                     click::clear_target_requests,
                     // The chat layer's by-name asks: `/target` and `/assist` commit through
                     // `scan::commit`.
-                    (
-                        crate::ui_script::raises::then_fire(script::target_by_name_requests),
-                        crate::ui_script::raises::then_fire(script::assist_requests),
-                    )
-                        .chain(),
+                    (script::target_by_name_requests, script::assist_requests).chain(),
                     // The melee probe's press, the player's Attack; the TAB keys and ATTACKTARGET
                     // run their bodies' `TargetNearestEnemy` and `AttackTarget` as script calls.
                     crate::ui_action::attack_nearest_probe,

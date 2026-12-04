@@ -78,6 +78,7 @@ pub(crate) struct Edges<'w> {
     entered_world: MessageWriter<'w, EnteredWorldMessage>,
     addon_reply: ResMut<'w, super::AddonInfoReply>,
     account_expansion: ResMut<'w, super::AccountExpansion>,
+    billing_time_rested: Option<ResMut<'w, super::BillingTimeRested>>,
     logged_out: MessageWriter<'w, LoggedOutMessage>,
     knockbacks: MessageWriter<'w, KnockBackMessage>,
     login_stages: MessageWriter<'w, LoginStageMessage>,
@@ -191,10 +192,12 @@ fn on_connected(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
     } = ev
     {
         e.account_expansion.0 = expansion;
+        if let Some(billing) = e.billing_time_rested.as_mut() {
+            billing.0 = billing_time_rested;
+        }
         connected(
             guid,
             name,
-            billing_time_rested,
             tutorial_flags,
             addon_info,
             &mut e.addon_reply,
@@ -630,7 +633,6 @@ fn cinematic_triggered(
 fn connected(
     guid: u64,
     name: String,
-    billing_time_rested: u32,
     tutorial_flags: Option<Vec<u8>>,
     addon_info: Option<Vec<String>>,
     addon_reply: &mut crate::net::AddonInfoReply,
@@ -651,10 +653,7 @@ fn connected(
     // The link's reply, which the park announced before the UI load read it; set again at every
     // login, so a silent server inherits no earlier answer.
     addon_reply.0 = addon_info;
-    entered_world.write(EnteredWorldMessage {
-        billing_time_rested,
-        tutorial_flags,
-    });
+    entered_world.write(EnteredWorldMessage { tutorial_flags });
 }
 
 /// `SMSG_LOGOUT_COMPLETE`'s head (`0x6b2180`), ahead of the game's destroy: the in-game flag clears
