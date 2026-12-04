@@ -8,7 +8,7 @@
 
 use std::any::TypeId;
 
-use bevy::camera::visibility::VisibilityClass;
+use bevy::camera::visibility::{ViewVisibility, VisibilityClass};
 use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
 
@@ -67,7 +67,7 @@ pub(super) fn park_hidden_parts(
             if let Some(parked) = parked {
                 commands
                     .entity(entity)
-                    .insert(Mesh3d(parked.0.clone()))
+                    .insert((Mesh3d(parked.0.clone()), ViewVisibility::default()))
                     .remove::<ParkedMesh>()
                     // Bevy's `Mesh3d` add hook pushes a `VisibilityClass` entry on every re-add
                     // and `check_visibility` queues an entity once per entry, so each cycle would
@@ -101,7 +101,9 @@ pub(super) fn park_hidden_parts(
             commands
                 .entity(entity)
                 .insert(ParkedMesh(mesh.0.clone()))
-                .remove::<Mesh3d>();
+                // Remove `ViewVisibility` and `VisibilityClass` alongside `Mesh3d` so Bevy's
+                // per-frame `reset_view_visibility` and `check_visibility` skip all parked rows.
+                .remove::<(Mesh3d, ViewVisibility, VisibilityClass)>();
         }
     }
 }
@@ -172,12 +174,20 @@ mod tests {
         assert!(w.entity(e).contains::<Mesh3d>(), "not yet");
         p.run(&mut w, 1);
         assert!(!w.entity(e).contains::<Mesh3d>(), "parked");
+        assert!(
+            !w.entity(e).contains::<ViewVisibility>(),
+            "parked part leaves ViewVisibility sweeps"
+        );
         assert!(w.entity(e).contains::<ParkedMesh>());
         w.entity_mut(e).insert(InheritedVisibility::VISIBLE);
         p.run(&mut w, 1);
         assert!(
             w.entity(e).contains::<Mesh3d>(),
             "unparked on the shown frame"
+        );
+        assert!(
+            w.entity(e).contains::<ViewVisibility>(),
+            "unparked part restores ViewVisibility"
         );
         assert!(!w.entity(e).contains::<ParkedMesh>());
     }

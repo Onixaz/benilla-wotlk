@@ -141,6 +141,29 @@ struct WorldFoundation;
 
 impl Plugin for WorldFoundation {
     fn build(&self, app: &mut App) {
+        // Clock-only animation: `boot::tuned_default_plugins` disables `AnimationPlugin` so
+        // `animate_targets`, `thread_animation_graphs` and `trigger_untargeted_animation_events`
+        // never run (`rig_anim::pose::evaluate_rig_poses` poses every M2 rig directly).
+        if app.world().contains_resource::<AssetServer>() {
+            app.init_asset::<bevy::animation::AnimationClip>()
+                .init_asset::<bevy::animation::graph::AnimationGraph>()
+                .init_asset_loader::<bevy::animation::graph::AnimationGraphAssetLoader>();
+        } else {
+            app.init_asset::<bevy::animation::AnimationClip>()
+                .init_asset::<bevy::animation::graph::AnimationGraph>();
+        }
+        app.init_resource::<bevy::animation::graph::ThreadedAnimationGraphs>()
+            .add_systems(
+                PostUpdate,
+                (
+                    bevy::animation::transition::advance_transitions,
+                    bevy::animation::advance_animations,
+                    bevy::animation::transition::expire_completed_transitions,
+                )
+                    .chain()
+                    .in_set(bevy::app::AnimationSystems)
+                    .before(bevy::transform::TransformSystems::Propagate),
+            );
         // Bevy's light visibility serves its shadow maps, and the world spawns no Bevy light (its
         // lights are `WorldPointLight`s on the reference's model). With none, the pass still
         // queues a fresh `ViewVisibility` query state every frame (~0.1 ms matching this world's
@@ -226,13 +249,34 @@ impl Plugin for WorldFoundation {
     }
 
     fn finish(&self, app: &mut App) {
+        use bevy::ecs::schedule::ScheduleCleanupPolicy;
         // Bevy's prepass copies every mesh's `GlobalTransform` into `PreviousGlobalTransform` each
         // frame for motion vectors; no view here asks for them (no `MotionVectorPrepass`, no TAA),
         // and a mesh without the component extracts its current transform as its previous one.
         let _ = app.remove_systems_in_set(
             PreUpdate,
             bevy::pbr::update_mesh_previous_global_transforms,
-            bevy::ecs::schedule::ScheduleCleanupPolicy::RemoveSetAndSystems,
+            ScheduleCleanupPolicy::RemoveSetAndSystems,
         );
+        // Strip dead Bevy 3D render systems for features benilla never uses (OIT resolve, occlusion
+        // depth pyramids). `prepare_oit_resolve_bind_group` otherwise allocates a bind group every
+        // frame even with zero OIT views.
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            let _ = render_app.remove_systems_in_set(
+                bevy::render::Render,
+                bevy::core_pipeline::oit::resolve::queue_oit_resolve_pipeline,
+                ScheduleCleanupPolicy::RemoveSystemsOnly,
+            );
+            let _ = render_app.remove_systems_in_set(
+                bevy::render::Render,
+                bevy::core_pipeline::oit::resolve::prepare_oit_resolve_bind_group,
+                ScheduleCleanupPolicy::RemoveSystemsOnly,
+            );
+            let _ = render_app.remove_systems_in_set(
+                bevy::render::Render,
+                bevy::core_pipeline::experimental::mip_generation::prepare_view_depth_pyramids,
+                ScheduleCleanupPolicy::RemoveSystemsOnly,
+            );
+        }
     }
 }

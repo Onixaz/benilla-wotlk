@@ -756,6 +756,7 @@ fn prepare_view_bind(
     shadow_samplers: Res<bevy::pbr::ShadowSamplers>,
     views: Query<&bevy::pbr::ViewShadowBindings, With<StaticGxView>>,
     light: Option<Res<crate::lighting::SharedLightBuffer>>,
+    mut last_shadow_view_buf: Local<Option<BufferId>>,
     mut last_ids: Local<Option<(BufferId, BufferId, TextureViewId, BufferId)>>,
 ) {
     let (
@@ -776,6 +777,14 @@ fn prepare_view_bind(
     else {
         return;
     };
+    if *last_shadow_view_buf != Some(view_buf.id()) {
+        *last_shadow_view_buf = Some(view_buf.id());
+        commands.insert_resource(GxShadowViewBind(render_device.create_bind_group(
+            "static_gx_shadow_view",
+            &pipeline_cache.get_bind_group_layout(&pipes.shadow_view_layout),
+            &BindGroupEntries::single(view_binding.clone()),
+        )));
+    }
     let ids = (
         view_buf.id(),
         lights_buf.id(),
@@ -786,11 +795,6 @@ fn prepare_view_bind(
         return;
     }
     *last_ids = Some(ids);
-    commands.insert_resource(GxShadowViewBind(render_device.create_bind_group(
-        "static_gx_shadow_view",
-        &pipeline_cache.get_bind_group_layout(&pipes.shadow_view_layout),
-        &BindGroupEntries::single(view_binding.clone()),
-    )));
     let layout = pipeline_cache.get_bind_group_layout(&pipes.view_layout);
     commands.insert_resource(GxViewBind(render_device.create_bind_group(
         "static_gx_view",

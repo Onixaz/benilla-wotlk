@@ -736,7 +736,12 @@ fn hold_clock(mut clock: ResMut<Time<Virtual>>) {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ProbeCensus<'w, 's> {
     particles: Query<'w, 's, &'static benilla_world::particles::ParticleEmitter>,
-    parts: Query<'w, 's, &'static ViewVisibility, With<benilla_world::model_render::ModelPart>>,
+    parts: Query<
+        'w,
+        's,
+        Option<&'static ViewVisibility>,
+        With<benilla_world::model_render::ModelPart>,
+    >,
     entities: Query<'w, 's, ()>,
     gpu: Option<Res<'w, crate::perf::GpuMsShared>>,
     wgpu_census: Option<Res<'w, crate::perf::WgpuCensusShared>>,
@@ -957,7 +962,7 @@ fn drive_capture(
                 });
                 // Submeshes, how many survived the cull, and the entity count.
                 let (submeshes, drawn) = census.parts.iter().fold((0usize, 0usize), |(n, d), v| {
-                    (n + 1, d + usize::from(v.get()))
+                    (n + 1, d + usize::from(v.is_some_and(|vv| vv.get())))
                 });
                 let entity_count = census.entities.iter().len();
                 // CPU per frame across every thread, the load-robust metric.
