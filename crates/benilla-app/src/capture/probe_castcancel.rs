@@ -2,8 +2,10 @@
 //! 10 s cast), then 2 s into the bar presses `W` as the OS delivers it, the path a player's key
 //! takes through the binding pass and `MoveForwardStart` to `CMSG_CANCEL_CAST`.
 //!
-//! With `WOW_CAST_TRACE=1` the `LOCAL self-cancel` line lands in the key's input pass, ahead of the
-//! `SEND move StartForward` line (the verb's abort `0x5fc22a` before its mover sync `0x5fc234`), and the server's `RECV CAST_RESULT failure` must follow without repainting.
+//! With `WOW_CAST_TRACE=1` the `LOCAL self-cancel` line lands in the key's input pass (the verb's
+//! abort, `0x5fc22a`). The `SEND move StartForward` line follows from the movement idle, after the
+//! poll, where 12340 sends it in the verb's own mover sync (`0x5fc234`; #1694). The server's
+//! `RECV CAST_RESULT failure` must follow without repainting.
 //! Every bar phase change is logged ([`bar_timeline`]) so the hold, burst and fade are measured
 //! from timestamps. Non-combat: a failed cancel only hearths the character home. The switches are
 //! `docs/CONTRIBUTING.md`, "Running it unattended".

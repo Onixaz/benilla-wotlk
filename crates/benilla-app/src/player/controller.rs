@@ -932,7 +932,8 @@ pub(super) fn control(
         }
 
         // Stream the movement: a `MSG_MOVE_*` per axis transition, the jump and fall edges and a
-        // 500 ms heartbeat, which vmangos relays to nearby players.
+        // 500 ms heartbeat. A verb's move start leaves here, not in its mover sync (`0x5fc234`,
+        // #1694).
         let wire_transport = movement_net::wire_transport(&player);
         // A held frame is simulation time skipped; the mover named is the one we drive.
         let skip = movement_net::SkipClock {
