@@ -226,6 +226,9 @@ impl UiScript {
 
     /// Drain the completed plate clicks, physical or `plate:Click()`, for the app to select from.
     pub fn take_nameplate_clicks(&mut self) -> Vec<NamePlateClick> {
+        if self.model_ref().nameplates.clicks.is_empty() {
+            return Vec::new();
+        }
         let lua = self.lua();
         let mut model = crate::script::model_mut_of(lua);
         std::mem::take(&mut model.nameplates.clicks)
@@ -240,6 +243,10 @@ impl UiScript {
         for frame in frames {
             model.arena.set_mouse_enabled(frame, enabled);
         }
+        if enabled {
+            // Returning to normal mouse mode arms a hover repick (`0x512dd8`).
+            model.hover_repick = true;
+        }
     }
 
     /// The plate hit-test veto: while a ground-targeted spell is armed, clicks fall through plates
@@ -250,9 +257,13 @@ impl UiScript {
         if self.model_ref().nameplates.hit_test_vetoed == vetoed {
             return;
         }
+        let quiet = self.visual_epoch();
         let lua = self.lua();
         let mut model = crate::script::model_mut_of(lua);
         model.nameplates.hit_test_vetoed = vetoed;
+        // Ground-target reticle arming/clearing arms a hover repick (`0x80d8e5`).
+        model.hover_repick = true;
+        model.set_epoch(quiet);
     }
 
     /// Retire every live plate (a walk over the active list, as when the master toggle clears); the

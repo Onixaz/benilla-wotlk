@@ -361,3 +361,33 @@ fn the_world_frames_work_follows_its_on_update_in_its_slot() {
     s.tick(0.01);
     assert_eq!(take_log(&s), "Above");
 }
+
+/// A UI layer under an opaque one gets no update (`0x4a88b7`): no `OnUpdate` runs, while the
+/// `GetTime` clock and the queued events advance; the first painted frame updates with its own
+/// elapsed, not the hidden frames'.
+#[test]
+fn a_hidden_layer_runs_no_on_update_but_keeps_its_clock_and_events() {
+    let mut s = script();
+    s.run(
+        r#"LOG = {} SEEN = {}
+        local f = CreateFrame("Frame")
+        f:SetScript("OnUpdate", function(_, e) table.insert(LOG, string.format("%.2f", e)) end)
+        f:RegisterEvent("PLAYER_LOGIN")
+        f:SetScript("OnEvent", function(_, ev) table.insert(SEEN, ev) end)"#,
+    )
+    .unwrap();
+    let t0 = s.eval::<f64>("return GetTime()").unwrap();
+    s.queue_event("PLAYER_LOGIN", Vec::new());
+    let anchor = std::time::Instant::now();
+    s.tick_layer(0.25, anchor, false);
+    s.tick_layer(0.25, anchor, false);
+    assert_eq!(take_log(&s), "");
+    assert_eq!(
+        s.eval::<String>("return table.concat(SEEN, ' ')").unwrap(),
+        "PLAYER_LOGIN"
+    );
+    let t1 = s.eval::<f64>("return GetTime()").unwrap();
+    assert!((t1 - t0 - 0.5).abs() < 1e-6, "{t0} -> {t1}");
+    s.tick_layer(0.1, anchor, true);
+    assert_eq!(take_log(&s), "0.10");
+}

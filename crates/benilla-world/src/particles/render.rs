@@ -768,15 +768,22 @@ fn prepare_effect_bind_groups(
     light: Option<Res<SharedLightBuffer>>,
     mut meta: ResMut<EffectMeta>,
     mut bind_groups: ResMut<EffectBindGroups>,
+    mut last_view_buf: Local<Option<BufferId>>,
 ) {
-    let Some(view_binding) = view_uniforms.uniforms.binding() else {
+    let (Some(view_buf), Some(view_binding)) = (
+        view_uniforms.uniforms.buffer(),
+        view_uniforms.uniforms.binding(),
+    ) else {
         return;
     };
-    meta.view_bind_group = Some(device.create_bind_group(
-        "effect_view_bind_group",
-        &pipeline_cache.get_bind_group_layout(&pipeline.view_layout),
-        &BindGroupEntries::single(view_binding),
-    ));
+    if *last_view_buf != Some(view_buf.id()) || meta.view_bind_group.is_none() {
+        *last_view_buf = Some(view_buf.id());
+        meta.view_bind_group = Some(device.create_bind_group(
+            "effect_view_bind_group",
+            &pipeline_cache.get_bind_group_layout(&pipeline.view_layout),
+            &BindGroupEntries::single(view_binding),
+        ));
+    }
     if let (Some(pools), Some(particles), Some(twinkle), Some(order)) = (
         meta.pools.buffer(),
         meta.particles.buffer(),

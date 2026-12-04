@@ -309,19 +309,37 @@ fn compute_wmo_pvs(
     mut camera_fog: ResMut<CameraWmoFog>,
     mut camera_claim: ResMut<CameraInteriorClaim>,
     mut camera_windows: ResMut<ExteriorWindows>,
+    mut wmo_events: MessageReader<AssetEvent<WmoModel>>,
+    mut last_pvs: Local<Option<(bevy::math::Affine3A, Mat4, usize)>>,
 ) {
     // No world camera yet: keep last frame's sets, all visible.
     let Some((cam_t, proj)) = cam.iter().next() else {
         return;
     };
+    let dump_to = probe.dump_to.take().or_else(|| cull_dump_path().clone());
+    let wmo_changed = wmo_events
+        .read()
+        .any(|e| matches!(e, AssetEvent::Added { .. } | AssetEvent::Modified { .. }));
+    let any_added = instances.iter_mut().any(|(_, inst)| inst.is_added());
+    let pvs_key = (
+        cam_t.affine(),
+        proj.get_clip_from_view(),
+        instances.iter().len(),
+    );
+    if dump_to.is_none()
+        && !wmo_changed
+        && !any_added
+        && !streamer.is_changed()
+        && *last_pvs == Some(pvs_key)
+    {
+        return;
+    }
+    *last_pvs = Some(pvs_key);
     let clip_from_world = proj.get_clip_from_view() * cam_t.to_matrix().inverse();
     let eye_world = cam_t.translation();
     probe.eye = eye_world;
     // The seed's terrain leg, sampled once for the camera's column.
     let terrain = terrain_height_under(&streamer, &adt_tiles, eye_world);
-    // `WOW_CULLDUMP=<path>` re-requests the dump every frame, last writer wins: a headless run has
-    // no panel button, and a one-shot request at startup would catch an empty world.
-    let dump_to = probe.dump_to.take().or_else(|| cull_dump_path().clone());
     // The full camera pose: replaying a dump needs forward, fov and aspect, not just the eye.
     let mut dump_text = dump_to.is_some().then(|| {
         let fwd = cam_t.forward();
@@ -939,6 +957,58 @@ fn portal_screen_rect(
 ) -> Option<Rect> {
     let verts = portal_poly(&model.portal_vertices, info)?;
     // WoW model vertex → world → clip, the path the rendered geometry takes.
+    // Stack buffer for the common case (portals are 4-gons; 4 planes add at most 4 vertices).
+    const STACK_CAP: usize = 24;
+    if verts.len() <= 16 {
+        let mut buf_a = [Vec4::ZERO; STACK_CAP];
+        let mut buf_b = [Vec4::ZERO; STACK_CAP];
+        let mut len = verts.len();
+        for (i, v) in verts.iter().enumerate() {
+            let world = world_from_local.transform_point3(wow_to_bevy(*v));
+            buf_a[i] = *clip_from_world * world.extend(1.0);
+        }
+        const PLANES: [fn(&Vec4) -> f32; 4] =
+            [|v| v.w + v.x, |v| v.w - v.x, |v| v.w + v.y, |v| v.w - v.y];
+        let (mut src, mut dst) = (&mut buf_a, &mut buf_b);
+        for f in PLANES {
+            let mut out_len = 0usize;
+            for i in 0..len {
+                let a = src[i];
+                let b = src[(i + 1) % len];
+                let (fa, fb) = (f(&a), f(&b));
+                if fa >= 0.0 && out_len < STACK_CAP {
+                    dst[out_len] = a;
+                    out_len += 1;
+                }
+                if (fa >= 0.0) != (fb >= 0.0) && out_len < STACK_CAP {
+                    let t = fa / (fa - fb);
+                    dst[out_len] = a + (b - a) * t;
+                    out_len += 1;
+                }
+            }
+            len = out_len;
+            if len < 3 {
+                return None;
+            }
+            std::mem::swap(&mut src, &mut dst);
+        }
+        let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+        let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for c in &src[..len] {
+            let w = if c.w.abs() < W_CLAMP_BAND {
+                W_CLAMP_SUB
+            } else {
+                c.w
+            };
+            let inv = 1.0 / w;
+            let (x, y) = (c.x * inv, c.y * inv);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        return Some([min_x, min_y, max_x, max_y]);
+    }
     let clip: Vec<Vec4> = verts
         .iter()
         .map(|v| {

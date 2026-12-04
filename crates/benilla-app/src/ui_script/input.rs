@@ -110,7 +110,13 @@ pub(crate) fn feed_ui_input(
     world: &mut World,
     inputs: &mut bevy::ecs::system::SystemState<UiInputParams>,
     mut error_tally: Local<super::VmMemo<super::ScriptErrorTally>>,
+    mut was_looking: Local<bool>,
 ) {
+    let looking = world
+        .get_resource::<crate::player::CameraControl>()
+        .is_some_and(crate::player::CameraControl::is_looking);
+    let returned_to_normal_mouse = *was_looking && !looking;
+    *was_looking = looking;
     let script = world
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share);
@@ -161,6 +167,10 @@ pub(crate) fn feed_ui_input(
     lua!(|s| {
         s.set_modifier_keys(modifier_keys);
         s.set_window_focused(focused);
+        // Mouse mode returning to normal arms a hover repick (`0x512dd8`).
+        if returned_to_normal_mouse {
+            s.request_hover_repick();
+        }
     });
     let (shift, ctrl, alt) = (
         modifier_keys & 0x3 != 0,
