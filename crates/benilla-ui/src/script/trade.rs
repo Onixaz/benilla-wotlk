@@ -123,6 +123,7 @@ impl super::UiScript {
     }
 
     /// The last of [`Self::take_trade_money_sends`], which it empties.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_trade_money(&mut self) -> Option<u32> {
         self.take_trade_money_sends().pop()
     }
@@ -130,28 +131,6 @@ impl super::UiScript {
     /// Our slots' placements and clears in call order, for `CMSG_SET_TRADE_ITEM` and `CMSG_CLEAR_TRADE_ITEM`.
     pub fn take_trade_item_sends(&mut self) -> Vec<TradeItemSend> {
         drain_field!(self, trade_item_sends)
-    }
-
-    /// The `(trade_id, bag, slot)` placements among [`Self::take_trade_item_sends`], which it empties.
-    pub fn take_trade_set_items(&mut self) -> Vec<(u32, i64, u32)> {
-        self.take_trade_item_sends()
-            .into_iter()
-            .filter_map(|send| match send {
-                TradeItemSend::Set { id, bag, slot } => Some((id, bag, slot)),
-                TradeItemSend::Clear { .. } => None,
-            })
-            .collect()
-    }
-
-    /// The 1-based slots cleared among [`Self::take_trade_item_sends`], which it empties.
-    pub fn take_trade_clear_items(&mut self) -> Vec<u32> {
-        self.take_trade_item_sends()
-            .into_iter()
-            .filter_map(|send| match send {
-                TradeItemSend::Clear { id } => Some(id),
-                TradeItemSend::Set { .. } => None,
-            })
-            .collect()
     }
 }
 

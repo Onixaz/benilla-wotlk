@@ -372,18 +372,18 @@ fn slot_click_routes_player_to_clear_and_recipient_to_inert() {
     load_ui(&s);
     open(&mut s); // both slot 1s are filled
     s.fire_event("TRADE_SHOW", vec![]);
-    let _ = s.take_trade_clear_items();
+    let _ = s.take_trade_item_sends();
 
     s.run("TradePlayerItem1ItemButton:Click()").unwrap();
     assert_eq!(
-        s.take_trade_clear_items(),
-        vec![1],
+        s.take_trade_item_sends(),
+        vec![benilla_ui::script::TradeItemSend::Clear { id: 1 }],
         "clicking our filled slot clears it (ClickTradeButton)"
     );
 
     s.run("TradeRecipientItem1ItemButton:Click()").unwrap();
     assert!(
-        s.take_trade_clear_items().is_empty() && s.take_trade_set_items().is_empty(),
+        s.take_trade_item_sends().is_empty(),
         "the partner slot is inert (ClickTargetTradeButton)"
     );
     assert!(s.take_errors().is_empty());

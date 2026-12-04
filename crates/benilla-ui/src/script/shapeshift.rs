@@ -61,6 +61,7 @@ impl super::UiScript {
 impl super::UiScript {
     /// Take the `CastShapeshiftForm` calls out of the call stream, as form spells; the app casts
     /// each, or cancels it when it is the active form.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_shapeshift_casts(&mut self) -> Vec<u32> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::CastShapeshiftForm(id) => Some(*id),

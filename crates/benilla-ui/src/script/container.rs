@@ -315,6 +315,7 @@ impl super::UiScript {
     }
 
     /// Take the `UseContainerItem` calls out of the call stream, as `(bag, slot)`.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_container_uses(&mut self) -> Vec<(i64, u32)> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::UseContainerItem { bag, slot } => Some((*bag, *slot)),

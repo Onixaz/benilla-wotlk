@@ -85,6 +85,7 @@ impl super::super::UiScript {
     }
 
     /// The vehicle requests queued with no view lent to apply them.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_vehicle_requests(&mut self) -> Vec<VehicleRequest> {
         self.take_calls_where(|c| match c {
             super::super::ScriptCall::Vehicle(request) => Some(*request),

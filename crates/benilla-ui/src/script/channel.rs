@@ -127,17 +127,9 @@ impl super::UiScript {
         self.model_ref().guild_recruitment_mode
     }
 
-    /// Seat the latch from the chat cache at login. A host write is not a player gesture, so it
-    /// does not arm [`Self::take_guild_recruitment_change`]: a login must not save what it read.
+    /// Seat the latch from the chat cache at login.
     pub fn set_guild_recruitment_mode(&mut self, mode: i32) {
-        let mut model = self.model_mut();
-        model.guild_recruitment_mode = mode;
-        model.guild_recruitment_changed = false;
-    }
-
-    /// Whether the latch moved since the last drain: the chat cache's dirty signal.
-    pub fn take_guild_recruitment_change(&mut self) -> bool {
-        drain_field!(self, guild_recruitment_changed)
+        self.model_mut().guild_recruitment_mode = mode;
     }
 
     /// The mode setter's store (`0x508260`): an unmoved latch is a no-op (`0x50826c`), a moved one
@@ -148,20 +140,17 @@ impl super::UiScript {
             return false;
         }
         model.guild_recruitment_mode = mode;
-        model.guild_recruitment_changed = true;
         true
     }
 
-    /// A manual join or leave of `GuildRecruitment` forces the latch to 0 and, as a player gesture,
-    /// arms the save; mode 0 has no cascade, and the cascade's own join passes a flag that skips
-    /// this reset. Returns whether the latch moved.
+    /// A manual join or leave of `GuildRecruitment` forces the latch to 0; mode 0 has no cascade,
+    /// and the cascade's own join passes a flag that skips this reset. Returns whether it moved.
     pub fn reset_guild_recruitment_mode(&mut self) -> bool {
         let mut model = self.model_mut();
         if model.guild_recruitment_mode == 0 {
             return false;
         }
         model.guild_recruitment_mode = 0;
-        model.guild_recruitment_changed = true;
         true
     }
 }
@@ -556,10 +545,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 /// A manual join or leave typed as the `GUILD_REQ` row's Shortcut: the latch to STANDARD.
 fn manual_reset(model: &mut super::Model) {
-    if model.guild_recruitment_mode != 0 {
-        model.guild_recruitment_mode = 0;
-        model.guild_recruitment_changed = true;
-    }
+    model.guild_recruitment_mode = 0;
 }
 
 /// The joins' shared body: `name` resolved against the zone catalog by Shortcut, the window
@@ -764,11 +750,6 @@ mod command_tests {
                 looks[2..].iter().all(|l| l.channels.is_empty()),
                 "nil, 11 and 0 register nowhere"
             );
-            assert_eq!(
-                s.take_chat_window_changes(),
-                vec![0, 1],
-                "…and both windows are owed a save"
-            );
             // The joins went out whatever the frame argument: five, as this catalog's Trade is the
             // nil leg, which registers nothing either.
             assert_eq!(s.take_channel_commands().len(), 5);
@@ -863,7 +844,6 @@ mod command_tests {
             )
             .unwrap();
             s.take_channel_commands();
-            s.take_chat_window_changes();
 
             s.run("LeaveChannelByName('1')").unwrap();
             assert_eq!(
@@ -873,10 +853,6 @@ mod command_tests {
                     name: "Other".into()
                 }],
                 "a number names its confirmed record"
-            );
-            assert!(
-                s.take_chat_window_changes().is_empty(),
-                "…and strips the windows by that name, which none lists"
             );
             s.run("LeaveChannelByName('2') LeaveChannelByName('3') LeaveChannelByName(-1)")
                 .unwrap();
@@ -933,7 +909,6 @@ mod command_tests {
                 looks[1].channels.is_empty(),
                 "…and from window 2 — all ten are walked"
             );
-            assert_eq!(s.take_chat_window_changes(), vec![0, 1]);
 
             s.run("LeaveChannelByName('Trade')").unwrap();
             assert!(

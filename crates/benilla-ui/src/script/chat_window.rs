@@ -312,7 +312,6 @@ impl super::Model {
             look.zone_ids.push(id);
         }
         look.channels.push((name, id));
-        self.chat_window_changes.insert(window);
         true
     }
 
@@ -321,7 +320,7 @@ impl super::Model {
     /// strips nothing, as a slot name never equals a window entry.
     pub(super) fn strip_window_channel(&mut self, key: &str) -> bool {
         let mut stripped = false;
-        for (i, look) in self.chat_window_looks.iter_mut().enumerate() {
+        for look in self.chat_window_looks.iter_mut() {
             if let Some(at) = look
                 .channels
                 .iter()
@@ -330,7 +329,6 @@ impl super::Model {
                 let (_, id) = look.channels.remove(at);
                 look.named.retain(|c| !c.eq_ignore_ascii_case(key));
                 look.zone_ids.retain(|z| *z != id || id == 0);
-                self.chat_window_changes.insert(i);
                 stripped = true;
             }
         }
@@ -352,8 +350,7 @@ impl super::UiScript {
             .register_window_channel(window, name.to_string(), id)
     }
 
-    /// Seeds the records from the host's persisted store. A load queues no change: an echo would
-    /// re-dirty the file just read.
+    /// Seeds the records from the host's persisted store.
     pub fn set_chat_window_looks(
         &mut self,
         looks: impl IntoIterator<Item = (usize, ChatWindowLook)>,
@@ -371,15 +368,6 @@ impl super::UiScript {
     pub fn chat_window_looks(&self) -> Vec<ChatWindowLook> {
         self.model_mut().chat_window_looks.to_vec()
     }
-
-    /// Drains the 0-based windows Lua changed since the last call, deduplicated and ascending.
-    pub fn take_chat_window_changes(&mut self) -> Vec<usize> {
-        let mut v: Vec<usize> = drain_field!(self, chat_window_changes)
-            .into_iter()
-            .collect();
-        v.sort_unstable();
-        v
-    }
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -392,11 +380,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let colors = {
                 let mut model = crate::script::model_mut_of(lua);
                 super::chat_types::reset_all(&mut model.chat_colors);
-                model.chat_colors_changed = true;
                 let count = model.chat_window_looks.len();
                 for i in 0..count {
                     model.chat_window_looks[i] = ChatWindowLook::reset(i);
-                    model.chat_window_changes.insert(i);
                 }
                 for r in catalog.iter().filter(|r| r.auto_join) {
                     super::write_live(|l| l.add_zone_channel_bit(r.id));
@@ -468,10 +454,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let flag = !matches!(flag, Value::Nil | Value::Boolean(false));
             let mut model = crate::script::model_mut_of(lua);
-            if model.chat_window_looks[i].uninteractable != flag {
-                model.chat_window_looks[i].uninteractable = flag;
-                model.chat_window_changes.insert(i);
-            }
+            model.chat_window_looks[i].uninteractable = flag;
             Ok(())
         })?,
     )?;
@@ -486,16 +469,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let mut model = crate::script::model_mut_of(lua);
             let look = &mut model.chat_window_looks[i];
-            let next = ChatWindowLook {
-                r: to_byte(r),
-                g: to_byte(g),
-                b: to_byte(b),
-                ..look.clone()
-            };
-            if next != *look {
-                *look = next;
-                model.chat_window_changes.insert(i);
-            }
+            look.r = to_byte(r);
+            look.g = to_byte(g);
+            look.b = to_byte(b);
             Ok(())
         })?,
     )?;
@@ -510,10 +486,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let mut model = crate::script::model_mut_of(lua);
             let look = &mut model.chat_window_looks[i];
             let a = to_byte(alpha);
-            if a != look.a {
-                look.a = a;
-                model.chat_window_changes.insert(i);
-            }
+            look.a = a;
             Ok(())
         })?,
     )?;
@@ -530,10 +503,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let mut model = crate::script::model_mut_of(lua);
             let look = &mut model.chat_window_looks[i];
-            if locked != look.locked {
-                look.locked = locked;
-                model.chat_window_changes.insert(i);
-            }
+            look.locked = locked;
             Ok(())
         })?,
     )?;
@@ -551,10 +521,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .and_then(|p| u8::try_from(p).ok());
             let mut model = crate::script::model_mut_of(lua);
             let look = &mut model.chat_window_looks[i];
-            if position != look.docked {
-                look.docked = position;
-                model.chat_window_changes.insert(i);
-            }
+            look.docked = position;
             Ok(())
         })?,
     )?;
@@ -574,10 +541,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             } else {
                 return Ok(());
             };
-            if s != look.font_size {
-                look.font_size = s;
-                model.chat_window_changes.insert(i);
-            }
+            look.font_size = s;
             Ok(())
         })?,
     )?;
@@ -597,12 +561,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             return Ok(T::default());
         };
         let mut model = crate::script::model_mut_of(lua);
-        let before = model.chat_window_looks[i].clone();
-        let out = f(&mut model.chat_window_looks[i]);
-        if model.chat_window_looks[i] != before {
-            model.chat_window_changes.insert(i);
-        }
-        Ok(out)
+        Ok(f(&mut model.chat_window_looks[i]))
     }
 
     // Group names, case-folded; an unknown name is skipped.
@@ -1025,7 +984,7 @@ mod tests {
     /// `FCFDock_AddChatFrame` asserts on a non-primary frame at 1 (#289).
     #[test]
     fn docked_is_a_dock_position_and_the_primary_holds_one() {
-        let mut s = UiScript::new().unwrap();
+        let s = UiScript::new().unwrap();
         let docked = |s: &UiScript, id: i64| -> i64 {
             s.eval::<i64>(&format!(
                 "local _,_,_,_,_,_,_,_,d = GetChatWindowInfo({id}) return d"
@@ -1036,7 +995,6 @@ mod tests {
         s.run("SetChatWindowDocked(2, 3) SetChatWindowDocked(3, nil)")
             .unwrap();
         assert_eq!(docked(&s, 2), 3);
-        assert_eq!(s.take_chat_window_changes(), vec![1]);
     }
 
     /// The debug-window walk of MikScrollingBattleText and EnhTooltip, whose `string.lower(name)`
@@ -1145,7 +1103,8 @@ mod tests {
     /// Past the ten records every setter writes nothing and raises nothing.
     #[test]
     fn the_setters_ignore_a_window_past_the_records() {
-        let mut s = UiScript::new().unwrap();
+        let s = UiScript::new().unwrap();
+        let before = s.chat_window_looks();
         s.run(
             "SetChatWindowAlpha(11, 1) SetChatWindowColor(0, 1, 1, 1) SetChatWindowSize(11, 14) \
              SetChatWindowName(11, 'Bob') SetChatWindowShown(11, 1) SetChatWindowDocked(11, 3) \
@@ -1154,7 +1113,7 @@ mod tests {
              SetChatWindowSavedPosition(11, 'TOPLEFT', 0.1, 0.1)",
         )
         .unwrap();
-        assert!(s.take_chat_window_changes().is_empty(), "no record moved");
+        assert_eq!(s.chat_window_looks(), before, "no record moved");
     }
 
     /// The deviation: the reference stores the low byte of `(u8)(2.0 · 255)`, answering 254/255.
@@ -1173,9 +1132,11 @@ mod tests {
         assert_eq!(a, 0.0);
     }
 
+    /// Each setter writes only its own record, and the host's seed overwrites the record whole.
     #[test]
-    fn the_host_seam_dedupes_writes_and_stays_quiet_on_load() {
+    fn the_setters_write_their_record_and_the_host_seam_seeds_one() {
         let mut s = UiScript::new().unwrap();
+        let before = s.chat_window_looks();
         for step in 0..40 {
             s.run(&format!(
                 "SetChatWindowAlpha(1, {})",
@@ -1184,11 +1145,10 @@ mod tests {
             .unwrap();
         }
         s.run("SetChatWindowColor(2, 0.2, 0.2, 0.2)").unwrap();
-        assert_eq!(s.take_chat_window_changes(), vec![0, 1]);
-        assert!(
-            s.take_chat_window_changes().is_empty(),
-            "the drain is a take"
-        );
+        let after = s.chat_window_looks();
+        assert_eq!(after[2..], before[2..], "only windows 1 and 2 moved");
+        assert_eq!(after[0].a, super::to_byte(39.0 / 40.0));
+        assert_eq!((after[1].r, after[1].g, after[1].b), (51, 51, 51));
 
         s.set_chat_window_looks([(
             0,
@@ -1203,30 +1163,29 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        assert!(
-            s.take_chat_window_changes().is_empty(),
-            "the load path never echoes"
-        );
         assert_eq!(s.chat_window_looks()[0].font_size, 14);
     }
 
+    /// A write of the value a record holds leaves every record as it was.
     #[test]
-    fn a_write_that_moves_nothing_queues_nothing() {
-        let mut s = UiScript::new().unwrap();
+    fn a_write_of_the_held_value_moves_nothing() {
+        let s = UiScript::new().unwrap();
         s.run("SetChatWindowAlpha(1, 0)").unwrap();
-        assert_eq!(s.take_chat_window_changes(), vec![0], "0x28 to 0 is a move");
+        let before = s.chat_window_looks();
+        assert_eq!(before[0].a, 0, "0x28 to 0 is a move");
         s.run("SetChatWindowAlpha(1, 0)").unwrap();
         s.run("SetChatWindowColor(1, 0, 0, 0)").unwrap();
         s.run("SetChatWindowSize(1, 0)").unwrap();
         s.run("SetChatWindowSavedDimensions(1, 430, 120)").unwrap();
-        assert!(s.take_chat_window_changes().is_empty());
+        assert_eq!(s.chat_window_looks(), before);
     }
 
     /// `FCF_RestorePositionAndDimensions` reads these at every `FloatingChatFrame_OnLoad`: the size
     /// always (`0x4fc020`), the anchor only once one is saved (`0x4fbf60`).
     #[test]
     fn the_saved_geometry_round_trips_and_a_position_waits_for_a_save() {
-        let mut s = UiScript::new().unwrap();
+        let s = UiScript::new().unwrap();
+        let before = s.chat_window_looks();
         assert_eq!(
             s.eval::<(f64, f64)>("return GetChatWindowSavedDimensions(3)")
                 .unwrap(),
@@ -1248,7 +1207,11 @@ mod tests {
                 .unwrap(),
             (500.0, 200.0)
         );
-        assert_eq!(s.take_chat_window_changes(), vec![2]);
+        let after = s.chat_window_looks();
+        assert!(
+            (0..after.len()).all(|i| (after[i] == before[i]) == (i != 2)),
+            "only window 3's record moved"
+        );
         let e = s
             .run("SetChatWindowSavedPosition(3, 'MIDDLE', 0, 0)")
             .unwrap_err()
@@ -1305,8 +1268,8 @@ mod record_tests {
     }
 
     #[test]
-    fn name_and_shown_round_trip_through_the_getter_and_cue_the_persist() {
-        let mut s = UiScript::new().unwrap();
+    fn name_and_shown_round_trip_through_the_getter() {
+        let s = UiScript::new().unwrap();
         s.run("SetChatWindowName(3, 'Loot') SetChatWindowShown(3) SetChatWindowShown(1, nil)")
             .unwrap();
         assert_eq!(
@@ -1319,9 +1282,7 @@ mod record_tests {
         assert!(s
             .eval::<bool>("local _, _, _, _, _, _, sh = GetChatWindowInfo(1) return sh == nil")
             .unwrap());
-        assert_eq!(s.take_chat_window_changes(), vec![0, 2]);
         s.run("SetChatWindowName(3, 'Loot')").unwrap();
-        assert!(s.take_chat_window_changes().is_empty(), "no move, no cue");
         // The flag coercion (default 1) and the 127-byte name cap.
         s.run(
             "SetChatWindowShown(4, 'off') SetChatWindowShown(5, '1') SetChatWindowShown(6, 0) \
@@ -1353,7 +1314,6 @@ mod record_tests {
         let general = s.chat_window_looks()[0].messages.clone();
         assert!(!general.iter().any(|m| m == "SAY" || m == "LOOT"));
         assert_eq!(general.len(), 38);
-        assert_eq!(s.take_chat_window_changes(), vec![0, 2]);
         s.set_chat_window_looks([(
             4,
             ChatWindowLook {
@@ -1427,7 +1387,6 @@ mod record_tests {
                 vec![("General".to_string(), 1)],
                 "a number names a joined slot; with none joined it removes nothing"
             );
-            assert_eq!(s.take_chat_window_changes(), vec![0]);
         });
     }
 
@@ -1453,10 +1412,6 @@ mod record_tests {
             s.eval::<(String, i64)>("return GetChatWindowChannels(5)")
                 .unwrap(),
             ("Trade".to_string(), 2)
-        );
-        assert!(
-            s.take_chat_window_changes().is_empty(),
-            "the load path never echoes"
         );
     }
 }

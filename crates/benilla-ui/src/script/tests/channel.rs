@@ -179,12 +179,10 @@ fn the_guild_recruitment_latch_moves_from_the_cvar_alone() {
         .unwrap());
     assert_eq!(s.guild_recruitment_mode(), 1, "boots AUTO");
     assert!(s.set_guild_recruitment_mode_from_cvar(0));
-    assert!(s.take_guild_recruitment_change(), "a move arms the save");
     assert!(
         !s.set_guild_recruitment_mode_from_cvar(0),
         "unchanged: no move"
     );
-    assert!(!s.take_guild_recruitment_change());
     assert_eq!(s.guild_recruitment_mode(), 0);
 }
 
@@ -195,12 +193,10 @@ fn a_manual_guild_recruitment_verb_resets_the_latch() {
     let mut s = script();
     assert!(s.reset_guild_recruitment_mode(), "1 → 0 moved");
     assert_eq!(s.guild_recruitment_mode(), 0);
-    assert!(s.take_guild_recruitment_change());
     assert!(
         !s.reset_guild_recruitment_mode(),
         "already 0: nothing moved"
     );
-    assert!(!s.take_guild_recruitment_change());
 }
 
 // ── The channel pane ─────────────────────────────────────────────────────────

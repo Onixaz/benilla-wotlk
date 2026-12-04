@@ -691,6 +691,7 @@ impl super::UiScript {
     }
 
     /// The calendar's sends made with no view lent to apply them, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_calendar_requests(&mut self) -> Vec<CalendarRequest> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::Calendar(request) => Some(request.clone()),

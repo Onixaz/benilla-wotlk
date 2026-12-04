@@ -131,16 +131,25 @@ pub(crate) fn write(
     texture: Option<String>,
 ) -> bool {
     let packed = to.map_or(0, Word::packed);
-    if let Some(written) = write_live(|l| l.set_action_word(slot(action), packed)).flatten() {
-        return written;
+    if super::calls::nothing_waits(model) {
+        if let Some(written) = write_live(|l| l.set_action_word(slot(action), packed)).flatten() {
+            return written;
+        }
     }
+    // Behind a waiting call, or with no bar lent, the write waits in the call queue, in call order.
+    super::calls::queue_held(
+        model,
+        super::ScriptCall::ActionWord {
+            slot: slot(action),
+            word: packed,
+        },
+    );
     write_stand_in(model, action, to, texture);
     true
 }
 
 #[cfg(any(test, feature = "fixtures"))]
 fn write_stand_in(model: &mut Model, action: u32, to: Option<Word>, texture: Option<String>) {
-    model.action_sets.push((action, to.map_or(0, Word::packed)));
     match to {
         Some(w) => {
             model.actions.insert(

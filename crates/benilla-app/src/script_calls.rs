@@ -104,6 +104,46 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::GameMovieFinished = call {
         return with_world(|world| in_call_step(world, crate::ui_movie::stop_movie)).is_some();
     }
+    // A chat or addon send made where no `World` was lent: its body as the call runs it
+    // (`0x50d2a5`-`0x50d695`, `0x500560`); a refusal's Lua error has no caller left to reach.
+    if let ScriptCall::ChatSend(send) = call {
+        return sent_late(answer_in_call(
+            lua,
+            &benilla_ui::script::HostAsk::ChatSend(send),
+        ));
+    }
+    if let ScriptCall::AddonSend(send) = call {
+        return sent_late(answer_in_call(
+            lua,
+            &benilla_ui::script::HostAsk::AddonSend(send),
+        ));
+    }
+    // A packet, merchant act or bar write made where no view took it: its body as the call runs it
+    // (`0x516877`, `0x5854c0`, `0x570b85`, `0x59fc66`, `0x5aae80`); a view that declines it drops it.
+    if matches!(
+        call,
+        ScriptCall::Send(_)
+            | ScriptCall::Merchant(_)
+            | ScriptCall::Mail(_)
+            | ScriptCall::Auction(_)
+            | ScriptCall::ActionWord { .. }
+    ) {
+        if with_world(|_| ()).is_none() {
+            return false;
+        }
+        let done = benilla_ui::script::write_live(|l| match call {
+            ScriptCall::Send(send) => l.verb_send(send),
+            ScriptCall::Merchant(act) => l.merchant_act(act).is_some(),
+            ScriptCall::Mail(packet) => l.mail_send(packet).is_some(),
+            ScriptCall::Auction(packet) => l.auction_send(packet).is_some(),
+            ScriptCall::ActionWord { slot, word } => l.set_action_word(slot, word).is_some(),
+            _ => unreachable!("matched above"),
+        });
+        if done != Some(true) {
+            warn!("a call made with no view lent found none to take it");
+        }
+        return true;
+    }
     // `Screenshot`'s request stored inside the call (`0x5150e0` -> `0x4a8550`).
     if let ScriptCall::Screenshot = call {
         return with_world(|world| in_call_step(world, crate::screenshot::request_capture))
@@ -147,6 +187,18 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             }
             true
         }
+    }
+}
+
+/// Whether a send that waited ran: `None` waits again; a refusal is logged, its caller gone.
+fn sent_late(answer: Option<benilla_ui::script::HostAnswer>) -> bool {
+    match answer {
+        None => false,
+        Some(benilla_ui::script::HostAnswer::LuaError(msg)) => {
+            warn!("a send made with no host lent was refused: {msg}");
+            true
+        }
+        Some(_) => true,
     }
 }
 
@@ -516,7 +568,14 @@ fn apply_one(
             | ScriptCall::Session(_)
             | ScriptCall::GameMovieFinished
             | ScriptCall::Screenshot
-            | ScriptCall::Calendar(_) => {}
+            | ScriptCall::Calendar(_)
+            | ScriptCall::ChatSend(_)
+            | ScriptCall::AddonSend(_)
+            | ScriptCall::Send(_)
+            | ScriptCall::Merchant(_)
+            | ScriptCall::Mail(_)
+            | ScriptCall::Auction(_)
+            | ScriptCall::ActionWord { .. } => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

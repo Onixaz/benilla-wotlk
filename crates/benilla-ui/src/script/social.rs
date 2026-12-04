@@ -157,6 +157,7 @@ impl super::UiScript {
     }
 
     /// The social requests queued with no view lent to apply them.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_social_requests(&mut self) -> Vec<SocialRequest> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::Social(request) => Some(request.clone()),

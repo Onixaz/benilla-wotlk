@@ -164,6 +164,7 @@ impl super::UiScript {
     }
 
     /// Take the `UseAction` presses out of the call stream.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_action_uses(&mut self) -> Vec<ActionUse> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::UseAction(press) => Some(press.clone()),
@@ -171,11 +172,14 @@ impl super::UiScript {
         })
     }
 
-    /// The stand-in's slot writes as `(lua action id, packed)`, `packed == 0` a clear, made with no
-    /// view lent; with one, the app's bar stores and sends each inside the call.
+    /// The slot writes waiting in the call queue as `(lua action id, packed)`, `packed == 0` a
+    /// clear, made with no bar lent; with one, the app's bar stores and sends each inside the call.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_action_sets(&mut self) -> Vec<(u32, u32)> {
-        drain_field!(self, action_sets)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::ActionWord { slot, word } => Some((slot.wrapping_add(1), *word)),
+            _ => None,
+        })
     }
 
     /// Drain the catalog keys of lines verbs displayed inline, for the app to sound.
