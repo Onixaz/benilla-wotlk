@@ -317,19 +317,22 @@
 
 ### Input
 
-- `ui_chat::language::load_language_words`
 - `ui_chat::idle::stamp_input`
+- `ui_chat::language::load_language_words`
 - `ui_script::input::feed_ui_input`
 - `bindings::sync_dispatch`
 - `ui_script::raises::fire_raises`
 - `bindings::latch_and_dispatch`
-- `script_calls::apply_script_calls`
-- `death::drain_death`
-- `ui_action::drop_item::drop_item_on_unit`
 - `ui_script::arbitrate_pointer_over_ui`
 - `player::camera::latch_world_mouse`
 - `ui_script::raises::fire_raises`
+- `player::camera::send_world_right_press`
+- `ui_merchant::end_repair_mode_on_right_press`
+- `spell::targeting::cancel_targeting_on_right_press`
+- `script_calls::apply_script_calls`
 - `spell::targeting::item::commit_item_cast_on_pick`
+- `death::drain_death`
+- `ui_action::drop_item::drop_item_on_unit`
 - `ui_action::drop_item::drop_on_world_click`
 - `target::latch_press_pick`
 - `target::click::select_on_plate_click`
@@ -359,6 +362,7 @@
 - `net::motion::facing::drive_display_facing`
 - `net::population_pulse`
 - `query_cache::release_on_enter<benilla_app::ui_guild::GuildCache>`
+- `query_cache::release_on_enter<benilla_app::ui_petition::PetitionState>`
 - `query_cache::release_on_enter<benilla_app::ui_arena_team::ArenaTeams>`
 - `query_cache::release_on_enter<benilla_app::item_names::ItemNames>`
 - `query_cache::release_on_enter<benilla_app::ui_item_text::PageTexts>`
@@ -367,7 +371,6 @@
 - `query_cache::release_on_enter<benilla_app::ui_quest_log::QuestLog>`
 - `ui_trade::answer_trade_request`
 - `query_cache::release_on_enter<benilla_app::names::NameCache>`
-- `query_cache::release_on_enter<benilla_app::ui_petition::PetitionState>`
 - `ui_party::difficulty::feed_instance_difficulty`
 - `ui_char::sync_char_booth`
 - `ui_dressup::sync_dressup_booth`
@@ -375,21 +378,21 @@
 - `screenshot::report_captures`
 - `spell::group_relation::publish_group_roster`
 - `spell::mods::track_class_family`
+- `spell::mods::track_cost_inputs`
 - `ui_action::ranks::normalize_action_ranks`
+- `swing_refusal::apply_swing_refusals`
+- `swing_refusal::show_swing_refusal`
+- `vehicle::drive_vehicle_aim`
+- `ui_pet_doll::sync_pet_booth`
+- `ui_action::feed::feed_actions`
+- `ui_action::track_learned_abilities`
+- `ui_script::raises::fire_raises`
 - `char_select::back_on_logout`
 - `char_select::back_on_login_refused`
 - `char_select::apply_roster_policy`
 - `char_select::enter_on_commit`
 - `char_select::back_on_disconnect`
 - `char_select::persist_last_character`
-- `spell::mods::track_cost_inputs`
-- `swing_refusal::apply_swing_refusals`
-- `swing_refusal::show_swing_refusal`
-- `ui_action::feed::feed_actions`
-- `ui_action::track_learned_abilities`
-- `vehicle::drive_vehicle_aim`
-- `ui_pet_doll::sync_pet_booth`
-- `ui_script::raises::fire_raises`
 
 ### Posted
 
@@ -415,18 +418,17 @@
 - `player::wire_in::release_on_session_end`
 - `player::embody::maintain_embodiment`
 - `player::mirror_mover_collision_height`
-- `player::camera::send_world_right_press`
 - `player::follow::steer_follow`
 - `player::approach::steer_approach`
 - `vehicle::camera::feed_vehicle_camera`
 - `player::view_subject::publish_view_subject`
 - `player::controller::control`
+- `camera_shake::apply_camera_shake`
 - `spell::inflight::local_self_cancel`
 - `cinematic::take_trigger`
 - `cinematic::start_pending`
 - `cinematic::drive`
 - `cinematic::drive_letterbox`
-- `camera_shake::apply_camera_shake`
 
 ### Idle/Handlers
 
@@ -442,31 +444,15 @@
 
 ### Paint/LayerUpdate
 
-- `spell::targeting::publish_picks_self`
-- `spell::targeting::corpse::publish_corpse_pick`
-- `spell::targeting::pick::publish_unit_pick`
-- `target::hover::update_pick_occlusion`
-- `target::hover::update_hover`
-- `target::hover::update_hovered_object`
-- `target::cursor_mode::classify_cursor`
-- `spell::targeting::cancel_targeting_on_right_press`
-- `ui_merchant::end_repair_mode_on_right_press`
-- `spell::targeting::cursor::drive_targeting_cursor`
-- `target::reticle::update_reticle`
-- `ui_tooltip::drive_mouseover_tooltip`
-- `ui_session::update_interact_target`
 - `ui_barber::close_effects`
-- `death::resolve_corpse_position`
-- `death::update_corpse_distance`
-- `ui_dialog_verbs::poll_area_spirit_healer`
-- `ui_mail::update_pending_mail`
 - `ui_script::extract::tick_script`
-- `cinematic::send_opening_cinematic`
-- `ui_script::raises::fire_raises`
+  - the world frame's work, in the walk's world frame slot after its `OnUpdate`: `spell::targeting::corpse::publish_corpse_pick`, `spell::targeting::pick::publish_unit_pick`, `spell::targeting::publish_picks_self`, `target::hover::update_pick_occlusion`, `target::hover::update_hover`, `target::hover::update_hovered_object`, `target::cursor_mode::classify_cursor`, `spell::targeting::cursor::drive_targeting_cursor`, `target::reticle::update_reticle`, `ui_tooltip::drive_mouseover_tooltip`, `ui_session::update_interact_target`, `death::resolve_corpse_position`, `death::update_corpse_distance`, `ui_dialog_verbs::poll_area_spirit_healer`, `ui_mail::update_pending_mail`
 - `cursor::drive_displayed_cursor`
 - `cursor::other::drive`
 - `ui_movie::player::drive_movie`
 - `ui_script::glue_mgr::drive_glue_mgr`
+- `sound::ui::drain_ui_sounds`
+- `ui_script::raises::fire_raises`
 - `sound::ui::play_item_gesture_sounds`
 - `ui_script::raises::fire_raises`
 - `sound::ui::play_loot_pickup_sounds`
@@ -507,7 +493,6 @@
 - `ui_pet::menu::drain_pet_menu`
 - `ui_script::raises::fire_raises`
 - `ui_guild_bank::drain_guild_bank`
-- `ui_script::raises::fire_raises`
 - `ui_trade::drain_trade`
 - `ui_script::raises::fire_raises`
 - `ui_stable::feed_stable_booth`
@@ -522,7 +507,8 @@
 - `ui_chat::away::movement_clears_afk`
 - `ui_chat::input::drain_chat_input`
 - `screenshot::ask_for_captures`
-- `sound::ui::drain_ui_sounds`
+- `cinematic::send_opening_cinematic`
+- `ui_script::raises::fire_raises`
 - `ui_script::raises::fire_raises`
 - `ui_script::raises::fire_raises`
 - `ui_script::raises::fire_raises`
@@ -571,6 +557,7 @@
 - `sound::update_audio_listener`
 - `sound::vocal::build_vocal_table`
 - `area_trigger::check_area_triggers`
+- `model_render::visibility::apply_model_visibility`
 - `terrain_stream::queries::update_current_area`
 - `entities::evict_display_caches`
 - `entities::chain_beam::spawn_chain_beams`
@@ -620,10 +607,10 @@
 - `entities::live_display::heal_rig_starved`
 - `ui_notices::world_state_ui_timers`
 - `ui_script::record_frame_time`
-- `model_render::visibility::apply_model_visibility`
 
 ### Paint/Render
 
+- `camera_shake::fire_shakes`
 - `camera_shake::fire_kit_shakes`
 - `footprints::spawn_footprints`
 - `go_anim::reset_go_state`
@@ -700,7 +687,6 @@
 - `ui_script::glue_scene::feed_stock_glue_preview`
 - `ui_script::raises::fire_raises`
 - `ui_script::raises::fire_raises`
-- `camera_shake::fire_shakes`
 
 ### Paint/Present
 
@@ -714,7 +700,7 @@
 > `(dev)`: compiled only with the `dev` feature. Test-only modules are left out.
 
 - **benilla-adt** (lib.rs): combined_alpha
-- **benilla-app** (lib.rs): account_data, addon_harness, area, area_poi, area_trigger, asset_churn (dev), aura_visual, bindings, blob_shadow, bowstring, camera_shake, capture (dev), char_select, chat_bubble, chr_classes, cinematic, client_logs, combat_log, combat_text, console, crash, creature_anim, creature_type, cursor, cvars, death, debug_panel (dev), dev, doodad_events, entities, fishing_line, footprints, fps_limit, game_loop, game_plugins, game_tip, go_anim, go_difficulty, go_templates, hover_log (dev), item_names, items, loading_screen, local_state, locale_names, login, minimap, nameplates, names, net, npc_text, opaque2d, pending_item_ops, perf, pipe_warm, player, poi_marker, portrait, preflight (dev), probe_shield (dev), query_cache, quest_markers, raid_marks, ranged_flex, realm_select, realmlist, run_mode, screen_fade, screenshot, script_calls, shaders, shutdown, smart_rect, sound, spell, swing_refusal, target, text_filter, text_reshape, textinput, transport, tutorial, ui_achievement, ui_action, ui_arena, ui_arena_team, ui_auction, ui_aura, ui_bank, ui_barber, ui_battlefield, ui_battlefield_positions, ui_battlefield_score, ui_bind_confirm, ui_binder, ui_calendar, ui_cast, ui_char, ui_chat, ui_companion, ui_currency, ui_dialog_verbs, ui_dressup, ui_duel, ui_focus, ui_follow, ui_gamma, ui_glyph, ui_gm_ticket, ui_gossip, ui_guild, ui_guild_bank, ui_honor, ui_inspect, ui_instance, ui_item_text, ui_items, ui_layout, ui_lfg, ui_logout, ui_loot, ui_loot_roll, ui_macro, ui_mail, ui_merchant, ui_mirror, ui_models, ui_movie, ui_notices, ui_party, ui_pass, ui_pet, ui_pet_book, ui_pet_doll, ui_pet_stats, ui_petition, ui_quest, ui_quest_log, ui_quest_share, ui_quest_watch, ui_reputation, ui_rune, ui_saved, ui_script, ui_session, ui_shapeshift, ui_social, ui_socket, ui_spell_info, ui_spellbook, ui_stable, ui_summon, ui_tabard, ui_talent, ui_talent_wipe, ui_taxi, ui_text, ui_threat, ui_title, ui_tooltip, ui_totem, ui_trade, ui_tradeskill, ui_trainer, ui_transfer, ui_unit, ui_warden, ui_world_map, unit_auras, vehicle, video, vplates, warden, wdb, weapon_trail, world_backdrop, world_state, world_state_ui
+- **benilla-app** (lib.rs): account_data, addon_harness, area, area_poi, area_trigger, asset_churn (dev), aura_visual, bindings, blob_shadow, bowstring, camera_shake, capture (dev), char_select, chat_bubble, chr_classes, cinematic, client_logs, combat_log, combat_text, console, crash, creature_anim, creature_type, cursor, cvars, death, debug_panel (dev), dev, doodad_events, entities, fishing_line, footprints, fps_limit, game_loop, game_plugins, game_tip, go_anim, go_difficulty, go_templates, hover_log (dev), item_names, items, loading_screen, local_state, locale_names, login, minimap, nameplates, names, net, npc_text, opaque2d, pending_item_ops, perf, pipe_warm, player, poi_marker, portrait, preflight (dev), probe_shield (dev), query_cache, quest_markers, raid_marks, ranged_flex, realm_select, realmlist, run_mode, screen_fade, screenshot, script_calls, shaders, shutdown, smart_rect, sound, spell, swing_refusal, target, text_filter, text_reshape, textinput, transport, tutorial, ui_achievement, ui_action, ui_arena, ui_arena_team, ui_auction, ui_aura, ui_bank, ui_barber, ui_battlefield, ui_battlefield_positions, ui_battlefield_score, ui_bind_confirm, ui_binder, ui_calendar, ui_cast, ui_char, ui_chat, ui_companion, ui_currency, ui_dialog_verbs, ui_dressup, ui_duel, ui_focus, ui_follow, ui_gamma, ui_glyph, ui_gm_ticket, ui_gossip, ui_guild, ui_guild_bank, ui_honor, ui_inspect, ui_instance, ui_item_text, ui_items, ui_layout, ui_lfg, ui_logout, ui_loot, ui_loot_roll, ui_macro, ui_mail, ui_merchant, ui_mirror, ui_models, ui_movie, ui_notices, ui_party, ui_pass, ui_pass_render, ui_pet, ui_pet_book, ui_pet_doll, ui_pet_stats, ui_petition, ui_quest, ui_quest_log, ui_quest_share, ui_quest_watch, ui_reputation, ui_rune, ui_saved, ui_script, ui_session, ui_shapeshift, ui_social, ui_socket, ui_spell_info, ui_spellbook, ui_stable, ui_summon, ui_tabard, ui_talent, ui_talent_wipe, ui_taxi, ui_text, ui_threat, ui_title, ui_tooltip, ui_totem, ui_trade, ui_tradeskill, ui_trainer, ui_transfer, ui_unit, ui_warden, ui_world_map, unit_auras, vehicle, video, vplates, warden, wdb, weapon_trail, world_backdrop, world_state, world_state_ui
 - **benilla-assets** (lib.rs): adt, anim_rng, blp, column_grid, coords, gpu_blp, m2, materials, minimap_grid, model, spatial_cache, terrain, tex_filter, trace, wdt, wmo, world_assets
 - **benilla-cinematics** (lib.rs): avi, bits, captions, coef, decoder, idct, mc, picture, tables
 - **benilla-formats** (lib.rs): achievements, anim_data, area_group, area_poi, area_sound, area_table, area_trigger, auction_house, bank_bag_slot_prices, barber_shop_style, battlemaster_list, camera_shakes, cfg_categories, cfg_configs, chain, characters, chat_channels, chr_classes, cinematics, creature_families, creature_movement_info, creature_sound, creature_types, creatures, currency, dbc, dbc_layout, dbc_tables, death_thud, declined_words, destructible_model_data, dungeon_encounter, dungeon_map, durability, elevators, emit_timing, emote_text, emotes, environmental_damage, exhaustion, factions, footsteps, game_tables, game_tips, gameobject_art_kit, gameobjects, garble, gem_properties, glyphs, gm_survey, gm_ticket_category, ground_effects, holidays, install, item_extended_cost, item_limit_category, item_random_properties, item_sounds, item_visuals, itembagfamily, itemclass, items, itemsets, itemsubclass, languages, lfg_dungeons, light, liquid, liquid_type, loading_screen, locale, lock, lock_type, macro_icons, map_difficulty, maps, material, minimap_translate, models, movie, npc_greeting, object_effects, packages, page_text_material, paperdoll_item_frame, particles, pe, pet_stats, power_display, quest_headers, quest_info, quest_rewards, race_creature_type, race_pvp_team, race_sound, ribbons, scaling_stats, server_messages, ship_route, skill_lines, sound_entries, sound_filter, sound_provider, spell_difficulty, spell_focus, spell_mechanic, spell_rune_cost, spell_visual, spells, stable_slot_prices, stationery, summon_properties, talents, taxi, taxi_nodes, taxi_path, terrain, text_filter_lists, tga, totem_category, transport_period, transports, unit_blood, value_track, vehicle, vocal_ui_sounds, wdl, weapon_impact, weapon_swing, weather, wmo_area, world_map_area, world_map_continent, world_map_overlay, world_map_transforms, world_state_ui, wow_ini, zone_map
@@ -756,6 +742,7 @@
 - `embedded://benilla_app/shaders/ui_add.wgsl`
 - `embedded://benilla_app/shaders/ui_gamma.wgsl`
 - `embedded://benilla_app/shaders/ui_node_gamma.wgsl`
+- `embedded://benilla_app/shaders/ui_pass.wgsl`
 - `embedded://benilla_app/shaders/ui_quad.wgsl`
 - `embedded://benilla_app/shaders/ui_slice_gamma.wgsl`
 - `embedded://benilla_assets/shaders/liquid.wgsl`

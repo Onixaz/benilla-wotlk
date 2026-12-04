@@ -688,6 +688,18 @@ fn frame_map() {
             .unwrap_or(name)
             .to_string()
     };
+    let world_frame = {
+        let w = frame(&mut app, WorldFrameWork);
+        let work: Vec<String> = w
+            .order
+            .iter()
+            .map(|k| format!("`{}`", short(&w.names[&NodeId::System(*k)])))
+            .collect();
+        format!(
+            "  - the world frame's work, in the walk's world frame slot after its `OnUpdate`: {}\n",
+            work.join(", ")
+        )
+    };
     let mut out = String::new();
     let mut unslotted = Vec::new();
     for (slot, _) in slots() {
@@ -697,23 +709,14 @@ fn frame_map() {
             let node = NodeId::System(*key);
             if f.slot.get(&node) == Some(&slot) {
                 out.push_str(&format!("- `{}`\n", short(&f.names[&node])));
+                if f.names[&node].ends_with("::extract::tick_script") {
+                    out.push_str(&world_frame);
+                }
                 any = true;
             }
         }
         if !any {
             out.push_str("- (no system)\n");
-        }
-        if slot == "Paint/LayerUpdate" {
-            let w = frame(&mut app, WorldFrameWork);
-            let work: Vec<String> = w
-                .order
-                .iter()
-                .map(|k| format!("`{}`", short(&w.names[&NodeId::System(*k)])))
-                .collect();
-            out.push_str(&format!(
-                "  - the world frame's work, in its walk slot after its `OnUpdate`: {}\n",
-                work.join(", ")
-            ));
         }
         if slot == "Idle/Handlers" {
             for handler in IdleHandler::ALL {
