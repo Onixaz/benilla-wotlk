@@ -1,6 +1,6 @@
 //! The cast-cancel live probe (`WOW_PROBE=castcancel`): once in-world it uses the Hearthstone (a
-//! 10 s cast), then 2 s into the bar presses `W` through `ButtonInput<KeyCode>`, the controller
-//! path a player's key takes through `MoveForwardStart` to `CMSG_CANCEL_CAST`.
+//! 10 s cast), then 2 s into the bar presses `W` as the OS delivers it, the path a player's key
+//! takes through the binding pass and `MoveForwardStart` to `CMSG_CANCEL_CAST`.
 //!
 //! With `WOW_CAST_TRACE=1` the `LOCAL self-cancel` line lands in the key's input pass, ahead of the
 //! `SEND move StartForward` line (the verb's abort `0x5fc22a` before its mover sync `0x5fc234`), and the server's `RECV CAST_RESULT failure` must follow without repainting.
@@ -119,17 +119,37 @@ fn cast_cancel_probe(world: &mut World) {
         1 if t >= used_at + 2.0 => {
             world.resource_mut::<ProbeCastCancel>().phase = 2;
             info!("castcancel probe: pressing W mid-cast — the local cancel should fire NOW");
-            world
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .press(KeyCode::KeyW);
+            press_w(world, true);
         }
         2 if t >= used_at + 2.3 => {
             world.resource_mut::<ProbeCastCancel>().phase = 3;
             info!("castcancel probe: releasing W — read the cast-trace for the verdict");
-            world
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .release(KeyCode::KeyW);
+            press_w(world, false);
         }
         _ => {}
     }
+}
+
+/// `W` as the OS delivers it: the button plane and the key message the binding pass reads.
+fn press_w(world: &mut World, down: bool) {
+    use bevy::input::keyboard::{Key, KeyboardInput};
+    use bevy::input::ButtonState;
+    let mut plane = world.resource_mut::<ButtonInput<KeyCode>>();
+    if down {
+        plane.press(KeyCode::KeyW);
+    } else {
+        plane.release(KeyCode::KeyW);
+    }
+    world.write_message(KeyboardInput {
+        key_code: KeyCode::KeyW,
+        logical_key: Key::Character("w".into()),
+        state: if down {
+            ButtonState::Pressed
+        } else {
+            ButtonState::Released
+        },
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
 }
