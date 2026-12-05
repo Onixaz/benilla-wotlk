@@ -1,7 +1,13 @@
 use std::collections::HashMap;
+use std::time::Duration;
+
+use bevy::ecs::system::RunSystemOnce;
 
 use benilla_formats::{EffectGroup, ObjectEffect, EFFECT_SOUND};
 
+use super::super::kit::{pump_channels, silent_loop, stop_source};
+use super::super::mixer::tests::mock_manager;
+use super::super::{dsp, engine::EngineSettings};
 use super::*;
 use crate::creature_anim::move_flags as f;
 
@@ -51,6 +57,14 @@ fn catalog() -> ObjectEffectCatalog {
     )
 }
 
+fn looped(effect: u32, kit: u32) -> Cue {
+    Cue::Loop { effect, kit }
+}
+
+fn released(effect: u32, kit: u32) -> Cue {
+    Cue::Release { effect, kit }
+}
+
 fn started(cat: &ObjectEffectCatalog, flags: u32) -> (UnitEffects, Vec<Cue>) {
     let mut cues = Vec::new();
     let m = UnitEffects::start(cat, PACKAGE, flags, &mut cues);
@@ -61,7 +75,7 @@ fn started(cat: &ObjectEffectCatalog, flags: u32) -> (UnitEffects, Vec<Cue>) {
 fn a_standing_unit_starts_its_idle_loop() {
     let cat = catalog();
     let (m, cues) = started(&cat, 0);
-    assert_eq!(cues, [Cue::Loop(100)]);
+    assert_eq!(cues, [looped(10, 100)]);
     assert!(m.has(state::STARTED) && m.has(state::STILL) && m.has(state::NOT_TURNING));
 }
 
@@ -71,11 +85,18 @@ fn moving_swaps_the_idle_for_the_run_loop_and_back() {
     let (mut m, _) = started(&cat, 0);
     let mut cues = Vec::new();
     m.movement(&cat, f::FORWARD, &mut cues);
-    // The enter one-shot, the loop, then the left state's loop stops; nothing exits with sound.
-    assert_eq!(cues, [Cue::OneShot(201), Cue::Loop(200), Cue::Stop(100)]);
+    // The enter one-shot, the loop, then the left state's loop is released; nothing exits with
+    // sound.
+    assert_eq!(
+        cues,
+        [Cue::OneShot(201), looped(20, 200), released(10, 100)]
+    );
     cues.clear();
     m.movement(&cat, 0, &mut cues);
-    assert_eq!(cues, [Cue::Loop(100), Cue::OneShot(202), Cue::Stop(200)]);
+    assert_eq!(
+        cues,
+        [looped(10, 100), Cue::OneShot(202), released(20, 200)]
+    );
 }
 
 #[test]
@@ -107,7 +128,7 @@ fn a_death_plays_its_one_shot_and_silences_the_engine() {
     let (mut m, _) = started(&cat, 0);
     let mut cues = Vec::new();
     m.animation(&cat, [Some(1), None, None], &mut cues);
-    assert_eq!(cues, [Cue::OneShot(400), Cue::Stop(100)]);
+    assert_eq!(cues, [Cue::OneShot(400), released(10, 100)]);
     assert!(!m.has(state::STILL) && m.has(state::STARTED));
 }
 
@@ -117,25 +138,30 @@ fn a_group_two_states_hold_loops_until_both_leave() {
     let (mut m, _) = started(&cat, 0);
     let mut cues = Vec::new();
     m.movement(&cat, f::FLYING | f::FORWARD, &mut cues);
-    assert_eq!(cues.iter().filter(|c| **c == Cue::Loop(600)).count(), 1);
+    assert_eq!(cues.iter().filter(|c| **c == looped(60, 600)).count(), 1);
     cues.clear();
     // Flying back: 62 is left but 61 still holds the group.
     m.movement(&cat, f::FLYING | f::BACKWARD, &mut cues);
     assert!(!m.has(state::FLY_FORWARD) && m.has(state::FLYING));
-    assert!(!cues.contains(&Cue::Stop(600)));
+    assert!(!cues.contains(&released(60, 600)));
     cues.clear();
     m.movement(&cat, 0, &mut cues);
-    assert!(cues.contains(&Cue::Stop(600)));
+    assert!(cues.contains(&released(60, 600)));
 }
 
 #[test]
-fn a_tear_down_stops_everything_and_plays_no_exit() {
+fn a_tear_down_fades_the_loops_cuts_the_one_shots_and_plays_no_exit() {
     let cat = catalog();
     let (mut m, _) = started(&cat, f::FORWARD);
     let mut cues = Vec::new();
     m.tear_down(&cat, &mut cues);
-    assert!(cues.contains(&Cue::Stop(200)));
+    assert!(cues.contains(&released(20, 200)));
+    assert!(!cues.contains(&Cue::Stop(200)), "a loop is not cut");
     assert!(!cues.contains(&Cue::OneShot(202)), "no exit one-shot");
+    // The loops are cut loose before the one-shots' cut can reach them.
+    let orphan = cues.iter().position(|c| *c == Cue::Orphan);
+    let cut = cues.iter().position(|c| matches!(c, Cue::Stop(_)));
+    assert!(orphan.is_some() && orphan < cut);
     assert!(
         cues.contains(&Cue::Stop(201)),
         "the gear shift one-shot is stopped too"
@@ -174,11 +200,164 @@ fn the_demolisher_starts_its_engine_idle() {
     assert_eq!(package, 122);
     let mut cues = Vec::new();
     let mut m = UnitEffects::start(&cat, package, 0, &mut cues);
-    assert_eq!(cues, [Cue::Loop(12748), Cue::Loop(13883)]);
+    assert_eq!(cues, [looped(443, 12748), looped(291, 13883)]);
     cues.clear();
     m.movement(&cat, f::FORWARD, &mut cues);
     assert_eq!(
         cues,
-        [Cue::OneShot(14719), Cue::Loop(13885), Cue::Stop(13883)]
+        [
+            Cue::OneShot(14719),
+            looped(293, 13885),
+            released(291, 13883)
+        ]
     );
+    // Both engine loops go through the advanced layer; the "Off Vehicle" one has no row.
+    let kits = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+    for kit in [13883, 13885] {
+        assert!(kits.get(kit).is_some_and(|k| k.advanced_id != 0), "{kit}");
+    }
+    assert!(kits.get(12748).is_some_and(|k| k.advanced_id == 0));
+}
+
+const EFFECT: u32 = 10;
+const KIT: u32 = 100;
+
+/// A world running the channel pump over one loop channel of `unit`, opened as the manager opens
+/// it. The device is returned to keep the channel alive.
+fn pumped(advanced: bool) -> (World, Entity, impl Sized) {
+    let mut world = World::new();
+    let unit = world.spawn(Transform::default()).id();
+    let mut device = mock_manager();
+    let channel = silent_loop(&mut device, KIT, unit, EFFECT, loop_fade(advanced));
+    world.insert_non_send_resource(SoundOutput {
+        mixer: None,
+        channels: vec![channel],
+        probe: None,
+        zone_streams: 0,
+        glue_streams: 0,
+        cinematic_streams: 0,
+        movie_streams: 0,
+        voices_stolen: 0,
+        voices_denied: 0,
+        copies_dropped: 0,
+        engine: EngineSettings::default(),
+        voice_filters: dsp::VoiceFilters::default(),
+    });
+    world.init_resource::<SoundConfig>();
+    world.init_resource::<AudioListener>();
+    world.init_resource::<Time<Real>>();
+    (world, unit, device)
+}
+
+fn out(world: &mut World) -> Mut<'_, SoundOutput> {
+    world.non_send_resource_mut::<SoundOutput>()
+}
+
+fn pump(world: &mut World, secs: f32) {
+    world
+        .resource_mut::<Time<Real>>()
+        .advance_by(Duration::from_secs_f32(secs));
+    world.run_system_once(pump_channels).expect("pump");
+}
+
+/// The one channel's fade level.
+fn level(world: &mut World) -> f32 {
+    let out = out(world);
+    assert_eq!(out.channels.len(), 1);
+    out.channels[0].fade.expect("a loop fades").level()
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+
+#[test]
+fn an_advanced_loop_fades_in_over_three_seconds_and_a_plain_one_over_point_seven() {
+    for (advanced, secs) in [(true, 3.0), (false, 0.7)] {
+        let (mut world, _, _device) = pumped(advanced);
+        assert_eq!(level(&mut world), 0.0);
+        pump(&mut world, secs / 2.0);
+        assert!(near(level(&mut world), 0.5), "{advanced}");
+        pump(&mut world, secs);
+        assert_eq!(level(&mut world), 1.0);
+    }
+}
+
+#[test]
+fn a_released_loop_fades_out_over_point_seven_and_is_then_dropped() {
+    let (mut world, unit, _device) = pumped(true);
+    pump(&mut world, 3.0);
+    release_loop(&mut out(&mut world), unit, EFFECT, true);
+    pump(&mut world, 0.35);
+    assert!(near(level(&mut world), 0.5));
+    pump(&mut world, 0.36);
+    assert!(out(&mut world).channels.is_empty());
+    assert!(
+        !fade_loop_in(&mut out(&mut world), unit, EFFECT),
+        "a finished fade is not taken back: the next enter starts anew"
+    );
+}
+
+#[test]
+fn an_enter_during_the_fade_out_takes_the_same_channel_back() {
+    let (mut world, unit, _device) = pumped(true);
+    pump(&mut world, 3.0);
+    release_loop(&mut out(&mut world), unit, EFFECT, true);
+    pump(&mut world, 0.35);
+    assert!(fade_loop_in(&mut out(&mut world), unit, EFFECT));
+    // From where the fade-out left it, at the fade-in's rate.
+    pump(&mut world, 0.6);
+    assert!(near(level(&mut world), 0.7));
+}
+
+#[test]
+fn another_effect_on_the_same_kit_takes_nothing_back() {
+    let (mut world, unit, _device) = pumped(true);
+    assert!(!fade_loop_in(&mut out(&mut world), unit, EFFECT + 1));
+    assert!(!fade_loop_in(
+        &mut out(&mut world),
+        Entity::PLACEHOLDER,
+        EFFECT
+    ));
+}
+
+#[test]
+fn a_plain_loop_is_let_go_by_its_stop_and_fades_on_its_own() {
+    let (mut world, unit, _device) = pumped(false);
+    pump(&mut world, 0.7);
+    release_loop(&mut out(&mut world), unit, EFFECT, false);
+    assert!(!fade_loop_in(&mut out(&mut world), unit, EFFECT));
+    pump(&mut world, 0.35);
+    assert!(near(level(&mut world), 0.5));
+    pump(&mut world, 0.36);
+    assert!(out(&mut world).channels.is_empty());
+}
+
+#[test]
+fn a_gone_unit_s_loops_fade_past_the_despawn_reaper() {
+    let (mut world, unit, _device) = pumped(true);
+    pump(&mut world, 3.0);
+    let cat = catalog();
+    let mut managers = EntityHashMap::default();
+    managers.insert(unit, started(&cat, 0).0);
+    shut_down_gone(
+        &mut managers,
+        &EntityHashSet::default(),
+        &mut out(&mut world),
+    );
+    assert!(managers.is_empty());
+    assert_eq!(stop_source(&mut out(&mut world), unit), 0);
+    pump(&mut world, 0.35);
+    assert!(near(level(&mut world), 0.5));
+    pump(&mut world, 0.36);
+    assert!(out(&mut world).channels.is_empty());
+}
+
+#[test]
+fn a_held_loop_is_kept_playing_every_frame() {
+    let cat = catalog();
+    let (m, _) = started(&cat, f::FORWARD);
+    let mut cues = Vec::new();
+    m.keep_playing(&mut cues);
+    assert_eq!(cues, [looped(20, 200)]);
 }

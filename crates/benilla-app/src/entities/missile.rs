@@ -3217,6 +3217,53 @@ mod tests {
         );
     }
 
+    /// `0x73442f`: a caster's latched cast anim holds its queue past the wait window, up to 2 s
+    /// (`0x734406`); a latched anim of another behavior, an eat, holds nothing.
+    #[test]
+    fn a_latched_cast_anim_holds_the_queue_up_to_two_seconds() {
+        for (latched, held) in [(53, true), (61, false)] {
+            let mut app = app();
+            let hand = Vec3::new(0.0, 1.5, 0.0);
+            let caster = caster(&mut app, hand);
+            app.world_mut().entity_mut(caster).insert((
+                AnimDriver::latched(latched),
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+                benilla_assets::ModelAnimations {
+                    graph: Handle::default(),
+                    clips: Vec::new(),
+                    hand_close: [None, None],
+                    playable_animation_lookup: Vec::new(),
+                    animation_lookup: Vec::new(),
+                    global_bones: Vec::new(),
+                    first_seq: None,
+                    pose: Default::default(),
+                },
+            ));
+            let target = app
+                .world_mut()
+                .spawn(GlobalTransform::from_xyz(24.0, 1.5, 0.0))
+                .id();
+            app.world_mut().write_message(go(caster, target, true));
+            let queued = |app: &App| app.world().resource::<PendingMissiles>().releasing(caster);
+            for _ in 0..3 {
+                step(&mut app, 0.10); // 0.30 s, past RELEASE_WAIT_MAX
+            }
+            assert_eq!(
+                queued(&app),
+                held,
+                "anim {latched}: held past the wait window"
+            );
+            for _ in 0..16 {
+                step(&mut app, 0.10); // 1.90 s
+            }
+            assert_eq!(queued(&app), held, "anim {latched}: held up to 2 s");
+            step(&mut app, 0.10);
+            step(&mut app, 0.10); // 2.10 s, past SPECIAL_IDLE_HOLD_MAX
+            assert!(!queued(&app), "anim {latched}: launched");
+        }
+    }
+
     #[test]
     fn never_played_oneshot_flushes_after_the_wait_window() {
         let mut app = app();
