@@ -255,7 +255,7 @@ fn the_invoice_answers_ten_values_or_a_seven_value_miss() {
 }
 
 #[test]
-fn reading_a_letter_marks_it_read_once() {
+fn reading_a_letter_hands_each_read_to_the_views_mark_read() {
     let s = opened(vec![row(7, &[])]);
     let (body, tex, takeable, invoice): (String, String, Value, Value) =
         s.eval("return GetInboxText(1)").unwrap();
@@ -271,7 +271,8 @@ fn reading_a_letter_marks_it_read_once() {
         "the read turned the row read"
     );
     // Where a view lends the mail, each read hands its row to the view's mark-read inside the
-    // call (`0x56fe30`), which sends only for an unread row.
+    // call (`0x56fe30`); the view's unread gate (`0x56fe54`), one packet for two reads, is pinned
+    // in the app's mailbox characterization.
     let mut view = Mailbox::default();
     crate::script::live::lending(&mut view, || {
         s.run("GetInboxText(1) GetInboxText(1)").unwrap()
