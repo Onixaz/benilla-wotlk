@@ -118,16 +118,6 @@ pub fn advance_transitions(
     // currently-playing animation receiving whatever's left. This results in a
     // nicely normalized weight.
     for (mut animation_transitions, mut player) in query.iter_mut() {
-        if animation_transitions.transitions.is_empty() {
-            if let Some(main_animation_index) = animation_transitions.main_animation
-                && let Some(animation) = player.animation(main_animation_index)
-                && animation.weight != 1.0
-                && let Some(ref mut animation) = player.animation_mut(main_animation_index)
-            {
-                animation.weight = 1.0;
-            }
-            continue;
-        }
         let mut remaining_weight = 1.0;
 
         for transition in &mut animation_transitions.transitions.iter_mut().rev() {
@@ -158,9 +148,6 @@ pub fn expire_completed_transitions(
     mut query: Query<(&mut AnimationTransitions, &mut AnimationPlayer)>,
 ) {
     for (mut animation_transitions, mut player) in query.iter_mut() {
-        if animation_transitions.transitions.is_empty() {
-            continue;
-        }
         animation_transitions.transitions.retain(|transition| {
             let expire = transition.current_weight <= 0.0;
             if expire {

@@ -14,7 +14,6 @@ use std::time::Instant;
 
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::prelude::*;
-#[cfg(not(target_os = "macos"))]
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::time::Real;
@@ -46,10 +45,6 @@ impl Plugin for FpsJournalPlugin {
     fn build(&self, app: &mut App) {
         // Bevy's per-pass render diagnostics, the source of the GPU columns and of Tracy's GPU
         // zones, registered in every build; `bevy/trace_tracy` registers it itself first.
-        // Skip on macOS: Apple GPUs lack `TIMESTAMP_QUERY_INSIDE_PASSES`, so the journal's GPU
-        // columns stay empty there while `RenderDiagnosticsPlugin` still allocates timestamp query
-        // sets and opens three Metal blit encoders per frame (reset, resolve, copy).
-        #[cfg(not(target_os = "macos"))]
         if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
             app.add_plugins(RenderDiagnosticsPlugin);
         }
