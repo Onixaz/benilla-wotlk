@@ -47,7 +47,7 @@ pub(crate) mod ui;
 mod vocal;
 mod water;
 mod weather;
-mod zone;
+pub(crate) mod zone;
 pub(crate) use emote::EmoteSounds;
 /// First-play kit decodes so far, for the probe's tail line.
 pub(crate) fn kit_decodes() -> u32 {
@@ -443,8 +443,6 @@ impl Plugin for SoundPlugin {
             voice_filters: dsp::VoiceFilters::default(),
         })
         .insert_resource(drivers)
-        .init_resource::<engine::DeviceChanged>()
-        .add_message::<engine::SoundRestart>()
         .add_observer(engine::on_driver_index)
         .init_resource::<SoundConfig>()
         .init_resource::<AudioListener>()
@@ -457,19 +455,12 @@ impl Plugin for SoundPlugin {
                 load_voice_filters.after(crate::entities::setup_entities),
             ),
         )
+        // The device-change handler runs on the poll's event (`0x4c66b0`, the poll at `0x47f149`).
         .add_systems(
             Update,
-            (
-                crate::ui_script::raises::then_fire(ui::drain_restart_request),
-                engine::restart_on_lost_device,
-                engine::restart_sound_system,
-                ui::feed_drivers,
-            )
-                .chain()
-                // After the registry drains the panel's `SetCVar`, which the same click makes.
-                .in_set(crate::ui_script::UiDrain)
-                .after(crate::cvars::CvarSync)
-                .in_set(engine::RestartSet),
+            engine::restart_on_lost_device
+                .before(benilla_world::schedule::WorldStage::Net)
+                .in_set(crate::game_loop::GameLoop::Net),
         )
         .add_systems(PreUpdate, feed_world_hold)
         .add_systems(

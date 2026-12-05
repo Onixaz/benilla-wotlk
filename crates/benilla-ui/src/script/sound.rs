@@ -1,28 +1,39 @@
-//! The sound bindings: `PlaySound`, `PlaySoundFile`, `PlayMusic` and `StopMusic` each queue a
-//! plain request for the app to drain, since the engine does not touch the app's mixer.
+//! The sound bindings: `PlaySound`, `PlaySoundFile`, `PlayMusic` and `StopMusic` each play inside
+//! their call, through the host's applier ([`super::calls::make`]), as 12340's play the kit or the
+//! file before they return (`0x9858da`, `0x9859ef`, `0x98598f`, `0x985a10`).
 //!
-//! `PlaySound` takes a kit name (the reference reaches only its by-name kit play); a number is
-//! `lua_tostring`'s decimal name, which no `SoundEntries` row carries, so it plays nothing (the
-//! client plays a kit id internally). It answers nothing; `PlaySoundFile` answers one value.
+//! `PlaySound` takes a kit id or a kit name: a number, a numeric string included, is the kit id
+//! truncated toward zero (`0x9858c0`-`0x9858da`), anything else a string looked up by name
+//! (`0x98591b`). It answers nothing; `PlaySoundFile` and `PlayMusic` answer 1 whatever the play
+//! did (`0x9859f4`, `0x985994`).
 //!
 //! The music pair drives its own slot: the reference gives Lua a stream of its own beside the zone
 //! track's, one of the client's two endlessly looping streams. `StopMusic` is the music play with a
-//! null name, so a [`MusicRequest`] is the argument, not the verb. Neither answers anything.
+//! null name, so a [`MusicRequest`] is the argument, not the verb.
 
 use mlua::{Lua, Value};
 
-/// One queued sound for the app's kit player.
+use super::calls::{self, ScriptCall};
+
+/// One UI sound the host plays 2D, inside the call that made it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SoundRequest {
-    /// `PlaySound("name")`: a kit name, a number's decimal spelling included.
+    /// `PlaySound("name")`: a kit by name (`0x4ccaa0`).
     KitName(String),
+    /// A kit by id: `PlaySound(id)` (`0x9858da`) and the cursor's grab, drop and coin kits
+    /// (`0x520a2a`, `0x5193c6`, `0x5208c8`).
+    KitId(i32),
     /// `PlaySoundFile("path")`: a file path, no kit.
     File(String),
-    /// An item's put-down kit off its sound group, by item id (`0x4d0020` with 1), for the trade's remove click and add (`0x587a7e`, `0x58792a`).
+    /// An item's pickup kit off its sound group, by item id: the cursor's item set (`0x520861`,
+    /// `0x520d9b`).
+    ItemPickup(u32),
+    /// An item's put-down kit off its sound group, by item id (`0x4d0020` with 1): the cursor's
+    /// clear (`0x5192f9`, `0x5193a7`) and the trade's remove click and add (`0x587a7e`, `0x58792a`).
     ItemPutDown(u32),
 }
 
-/// One queued `PlayMusic` or `StopMusic`, for the app's Lua music slot.
+/// One `PlayMusic` or `StopMusic`, for the app's Lua music slot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MusicRequest {
     /// `PlayMusic("path")`: start the caller's looping stream.
@@ -31,24 +42,51 @@ pub enum MusicRequest {
     Stop,
 }
 
+/// Play `sound` at this step: inside the call where the host is lent, behind a host step's raises
+/// while one holds the lent state, waiting in call order where nothing is lent. The caller holds
+/// no model borrow.
+pub(crate) fn play(lua: &Lua, sound: SoundRequest) {
+    super::world_loan::lua_in_turn_or_now(lua, move |lua| {
+        calls::make(lua, ScriptCall::Sound(sound));
+    });
+}
+
 impl super::UiScript {
-    /// Queue a kit play from the app side, for the UI sounds the client fires from C++
-    /// (`QUESTCOMPLETED` on the turn-in) that no Lua handler or message row owns.
-    pub fn queue_sound_kit(&mut self, name: &str) {
-        self.model_mut()
-            .sound_queue
-            .push(SoundRequest::KitName(name.to_string()));
+    /// A test's engine device cache, read where no view is lent.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn set_sound_output_drivers(&mut self, drivers: Option<Vec<String>>) {
+        self.model_mut().fixture_sound_drivers = drivers;
     }
 
-    /// Drain the queued sounds; the app plays each in 2D, as UI sounds have no world position.
+    /// Play a kit by name from the app side, for the UI sounds the client plays from C++ (the
+    /// target setter's `igCharacterSelect`, `0x524eef`) that no Lua handler or message row owns.
+    pub fn play_sound_kit(&mut self, name: &str) {
+        play(self.lua(), SoundRequest::KitName(name.to_string()));
+    }
+
+    /// The sounds made where no host was lent, waiting in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_sounds(&mut self) -> Vec<SoundRequest> {
-        drain_field!(self, sound_queue)
+        self.take_calls_where(|c| match c {
+            ScriptCall::Sound(s) => Some(s.clone()),
+            _ => None,
+        })
     }
 
-    /// Drain the music intents in call order: a play and a stop in one frame are a track or
-    /// silence by their order.
-    pub fn take_music(&mut self) -> Vec<MusicRequest> {
-        drain_field!(self, music_queue)
+    /// How many sound restarts were made where no host was lent, taken.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_sound_restarts(&mut self) -> usize {
+        self.take_calls_where(|c| matches!(c, ScriptCall::RestartSound).then_some(()))
+            .len()
+    }
+
+    /// The music verbs made where no host was lent, waiting in call order.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_music_calls(&mut self) -> Vec<MusicRequest> {
+        self.take_calls_where(|c| match c {
+            ScriptCall::Music(m) => Some(m.clone()),
+            _ => None,
+        })
     }
 }
 
@@ -57,35 +95,33 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_drivers(lua)?;
     lua.globals().set(
         "PlaySoundFile",
-        // `lua_isstring`, so a number is a file name, else the usage literal. It answers 1 when the
-        // play started and nil when the reference's sound layer refused it. Deviation: the app
-        // plays the queued file after the call, so the refusals (the bus-3 cap, a muted SFX
-        // channel, a missing file) come too late to answer, and a queued file answers 1.
+        // `lua_isstring`, so a number is a file name, else the usage literal; the file plays in the
+        // call (`0x9859ef` -> `0x4c9110`) and the verb answers 1 whatever it did (`0x9859f4`).
         lua.create_function(|lua, args: mlua::MultiValue| {
             let path = super::binding_abi::string_arg(
                 lua,
                 args.front().cloned().unwrap_or(Value::Nil),
                 "Usage: PlaySoundFile(\"soundfile\")",
             )?;
-            let mut model = crate::script::model_mut_of(lua);
-            model.sound_queue.push(SoundRequest::File(path));
+            play(lua, SoundRequest::File(path));
             Ok(1)
         })?,
     )?;
     lua.globals().set(
         "PlaySound",
-        // `lua_isstring`, then `lua_tostring`, so a number becomes its decimal name, else the usage
-        // literal; no return value on any path.
+        // `lua_isnumber` first: a number plays its kit id, truncated (`0x9858c0`-`0x9858da`); then
+        // `lua_isstring`, a kit name (`0x9858e9`-`0x985921`), else the usage literal. No return
+        // value on any path.
         lua.create_function(|lua, args: mlua::MultiValue| {
-            let name = super::binding_abi::string_arg(
-                lua,
-                args.front().cloned().unwrap_or(Value::Nil),
-                "Usage: PlaySound(\"sound\")",
-            )?;
-            let mut model = crate::script::model_mut_of(lua);
+            let arg = args.front().cloned().unwrap_or(Value::Nil);
+            if let Some(n) = lua.coerce_number(arg.clone()).ok().flatten() {
+                play(lua, SoundRequest::KitId(super::binding_abi::ftol(n)));
+                return Ok(());
+            }
+            let name = super::binding_abi::string_arg(lua, arg, "Usage: PlaySound(\"sound\")")?;
             // During the UI load a by-name play is dropped before any other gate.
-            if model.sound_suppression == 0 {
-                model.sound_queue.push(SoundRequest::KitName(name));
+            if crate::script::model_mut_of(lua).sound_suppression == 0 {
+                play(lua, SoundRequest::KitName(name));
             }
             Ok(())
         })?,
@@ -94,45 +130,44 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "PlayMusic",
         lua.create_function(|lua, args: mlua::MultiValue| {
             // `lua_isstring`, then `lua_tostring`, so a number becomes a file name and anything
-            // else raises this literal; the path goes to the file layer verbatim.
+            // else raises this literal; the path goes to the file layer verbatim, in the call
+            // (`0x98598f`), and the verb answers 1 (`0x985994`).
             let path = super::binding_abi::string_arg(
                 lua,
                 args.front().cloned().unwrap_or(Value::Nil),
                 "Usage: PlayMusic(\"music\")",
             )?;
-            crate::script::model_mut_of(lua)
-                .music_queue
-                .push(MusicRequest::Play(path));
-            Ok(())
+            calls::make(lua, ScriptCall::Music(MusicRequest::Play(path)));
+            Ok(1)
         })?,
     )?;
     lua.globals().set(
         "StopMusic",
-        // Reads no argument, so an extra one is ignored.
+        // Reads no argument, so an extra one is ignored; the stop runs in the call (`0x985a10`).
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua)
-                .music_queue
-                .push(MusicRequest::Stop);
+            calls::make(lua, ScriptCall::Music(MusicRequest::Stop));
             Ok(())
         })?,
     )
 }
 
-impl super::UiScript {
-    /// The engine's cached output devices after its last init, `None` with no engine; the verbs
-    /// put "System Default" ahead of them.
-    pub fn set_sound_output_drivers(&mut self, drivers: Option<Vec<String>>) {
-        set_field!(self, sound_output_drivers, drivers);
-    }
-
-    /// Whether `Sound_GameSystem_RestartSoundSystem` was called since the last drain.
-    pub fn take_sound_restart(&mut self) -> bool {
-        drain_field!(self, sound_restart)
+/// The engine's cached output devices after its last init, read at the call (`0x878450`, `0x8792b0`):
+/// `None` with no engine, or where no host is lent.
+fn output_drivers(lua: &Lua) -> Option<Vec<String>> {
+    match super::live::read_live(|l| l.sound_output_drivers()) {
+        Some(drivers) => drivers,
+        #[cfg(any(test, feature = "fixtures"))]
+        None => super::model_mut_of(lua).fixture_sound_drivers.clone(),
+        #[cfg(not(any(test, feature = "fixtures")))]
+        None => {
+            let _ = lua;
+            None
+        }
     }
 }
 
 /// The sound table's driver and voice verbs (table `0xb2d928`). The game system's output devices
-/// are the engine's cache ([`super::UiScript::set_sound_output_drivers`]).
+/// are the engine's cache, read live ([`output_drivers`]).
 ///
 /// Deviation: benilla has no voice chat, a maintainer's call, since no 3.3.5a server runs the
 /// voice service. The input and chat systems list no device and the voice loopback never runs;
@@ -144,13 +179,7 @@ fn install_drivers(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "Sound_GameSystem_GetNumOutputDrivers",
         lua.create_function(|lua, _: mlua::MultiValue| {
-            let model = lua
-                .app_data_ref::<super::ModelCell>()
-                .expect("model app_data");
-            Ok(model
-                .sound_output_drivers
-                .as_ref()
-                .map_or(0.0, |d| (d.len() + 1) as f64))
+            Ok(output_drivers(lua).map_or(0.0, |d| (d.len() + 1) as f64))
         })?,
     )?;
     // `Sound_GameSystem_GetOutputDriverNameByIndex` (`0x985ca0`): a number or the usage error, then
@@ -165,21 +194,16 @@ fn install_drivers(lua: &Lua) -> mlua::Result<()> {
                 index,
                 "Usage: Sound_GetOutputDriverNameByIndex(OutputDriverIndex)",
             )?;
-            let name = {
-                let model = lua
-                    .app_data_ref::<super::ModelCell>()
-                    .expect("model app_data");
-                match (&model.sound_output_drivers, index) {
-                    (None, _) => Some(String::new()),
-                    (Some(_), 0) => None,
-                    (Some(d), i) => Some(
-                        usize::try_from(i - 1)
-                            .ok()
-                            .and_then(|i| d.get(i))
-                            .cloned()
-                            .unwrap_or_default(),
-                    ),
-                }
+            let name = match (output_drivers(lua), index) {
+                (None, _) => Some(String::new()),
+                (Some(_), 0) => None,
+                (Some(d), i) => Some(
+                    usize::try_from(i - 1)
+                        .ok()
+                        .and_then(|i| d.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
             };
             let name = name.unwrap_or_else(|| super::get_text::global_text(lua, "SYSTEM_DEFAULT"));
             lua.create_string(name)
@@ -219,11 +243,11 @@ fn install_drivers(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
     // `Sound_GameSystem_RestartSoundSystem` (`0x985d30`): the sound interface's shutdown then its
-    // init, which the host runs after the frame ([`crate::script::UiScript::take_sound_restart`]).
+    // init, inside the call (`0x985d32`, `0x985d43`).
     g.set(
         "Sound_GameSystem_RestartSoundSystem",
         lua.create_function(|lua, _: mlua::MultiValue| {
-            crate::script::model_mut_of(lua).sound_restart = true;
+            calls::make(lua, ScriptCall::RestartSound);
             Ok(())
         })?,
     )?;
@@ -332,15 +356,17 @@ mod tests {
     use super::{MusicRequest, SoundRequest};
     use crate::script::UiScript;
 
-    /// `PlaySound` names a kit and answers nothing; a number is its decimal name, never a
-    /// `SoundEntries` id. `PlaySoundFile` answers one value, 1 for a play.
+    /// `PlaySound` answers nothing: a number, or a numeric string, plays its kit id truncated
+    /// (`0x9858c0`-`0x9858da`), a string its kit by name (`0x98591b`). `PlaySoundFile` answers 1
+    /// (`0x9859f4`). Where no host is lent each waits in call order.
     #[test]
-    fn playsound_queues_by_name_and_answers_nothing() {
+    fn playsound_plays_a_kit_id_or_a_name_and_answers_nothing() {
         let mut s = UiScript::new().unwrap();
         assert_eq!(s.arity("PlaySound(1234)").unwrap(), 0);
         assert_eq!(s.arity(r#"PlaySound("GAMEOBJECT_DOOROPEN")"#).unwrap(), 0);
         // Further arguments are never read.
-        s.run(r#"PlaySound(841, "SFX", true)"#).unwrap();
+        s.run(r#"PlaySound(841.9, "SFX", true) PlaySound("12")"#)
+            .unwrap();
         assert_eq!(
             s.eval::<(i64, bool)>(
                 r#"local n = table.getn({PlaySoundFile("Sound\\Doodad\\BellTollHorde.wav")})
@@ -353,9 +379,10 @@ mod tests {
         assert_eq!(
             s.take_sounds(),
             vec![
-                SoundRequest::KitName("1234".into()),
+                SoundRequest::KitId(1234),
                 SoundRequest::KitName("GAMEOBJECT_DOOROPEN".into()),
-                SoundRequest::KitName("841".into()),
+                SoundRequest::KitId(841),
+                SoundRequest::KitId(12),
                 SoundRequest::File("Sound\\Doodad\\BellTollHorde.wav".into()),
                 SoundRequest::File("12".into()),
             ]
@@ -372,11 +399,37 @@ mod tests {
             let e = s.run(call).expect_err(call).to_string();
             assert!(e.contains(usage), "{call}: {e}");
         }
-        assert!(s.take_sounds().is_empty(), "a raise queues nothing");
+        assert!(s.take_sounds().is_empty(), "a raise plays nothing");
     }
 
+    /// With the host lent each play is applied inside its call, in order.
     #[test]
-    fn the_music_pair_queues_in_call_order_and_answers_nothing() {
+    fn a_sound_verb_plays_inside_its_call() {
+        let mut s = UiScript::new().unwrap();
+        crate::script::tick::fired::take();
+        crate::script::calls::in_call::run(
+            &mut s,
+            None,
+            r#"PlaySound("igMainMenuOpen") PlaySound(841) PlayMusic("x.mp3") StopMusic()
+               Sound_GameSystem_RestartSoundSystem()"#,
+        );
+        assert_eq!(
+            crate::script::tick::fired::names(),
+            [
+                r#"APPLIED Sound(KitName("igMainMenuOpen"))"#,
+                "APPLIED Sound(KitId(841))",
+                r#"APPLIED Music(Play("x.mp3"))"#,
+                "APPLIED Music(Stop)",
+                "APPLIED RestartSound",
+            ]
+        );
+        assert!(s.take_sounds().is_empty() && s.take_music_calls().is_empty());
+    }
+
+    /// `PlayMusic` answers 1 (`0x985994`), `StopMusic` nothing (`0x985a15`); where no host is
+    /// lent they wait in call order.
+    #[test]
+    fn the_music_pair_waits_in_call_order_and_playmusic_answers_one() {
         let mut s = UiScript::new().unwrap();
         // Counted with `table.getn`: Lua 5.0 has no `select`.
         let (played, stopped): (usize, usize) = s
@@ -385,20 +438,19 @@ mod tests {
                           table.getn({StopMusic()})"#,
             )
             .unwrap();
-        assert_eq!((played, stopped), (0, 0));
-        s.run(r#"PlayMusic("Sound\\Music\\ZoneMusic\\Elwynn\\DayElwynn01.mp3")"#)
-            .unwrap();
+        assert_eq!((played, stopped), (1, 0));
+        assert_eq!(s.eval::<i64>(r#"return PlayMusic("y.mp3")"#).unwrap(), 1);
         s.run("StopMusic()").unwrap();
         assert_eq!(
-            s.take_music(),
+            s.take_music_calls(),
             vec![
                 MusicRequest::Play("Sound\\Music\\x.mp3".into()),
                 MusicRequest::Stop,
-                MusicRequest::Play("Sound\\Music\\ZoneMusic\\Elwynn\\DayElwynn01.mp3".into()),
+                MusicRequest::Play("y.mp3".into()),
                 MusicRequest::Stop,
             ]
         );
-        assert!(s.take_music().is_empty());
+        assert!(s.take_music_calls().is_empty());
         assert!(s.take_sounds().is_empty());
     }
 
@@ -409,56 +461,65 @@ mod tests {
         assert!(s.run("PlayMusic(nil)").is_err());
         assert!(s.run("PlayMusic(true)").is_err());
         assert!(s.run("PlayMusic({})").is_err());
-        assert!(s.take_music().is_empty(), "a raise queues nothing");
+        assert!(s.take_music_calls().is_empty(), "a raise plays nothing");
 
         // The reference asks the file layer for `"42"` and plays nothing.
         s.run("PlayMusic(42)").unwrap();
         s.run("StopMusic(1, 2)").unwrap();
         assert_eq!(
-            s.take_music(),
+            s.take_music_calls(),
             vec![MusicRequest::Play("42".into()), MusicRequest::Stop]
         );
     }
 
-    /// The stock device dropdown's reads: "System Default" at 0, then the engine's cache; nothing
-    /// with no engine.
+    /// The stock device dropdown's reads: "System Default" at 0, then the engine's cache read at
+    /// the call; nothing with no engine.
     #[test]
     fn the_output_drivers_are_system_default_then_the_engines_devices() {
-        let mut s = UiScript::new().unwrap();
+        use crate::script::live::{lending, TestView};
+        let s = UiScript::new().unwrap();
         s.run("SYSTEM_DEFAULT = 'System Default'").unwrap();
-        assert_eq!(
-            s.eval::<f64>("return Sound_GameSystem_GetNumOutputDrivers()")
-                .unwrap(),
-            0.0
-        );
-        assert_eq!(
-            s.eval::<String>("return Sound_GameSystem_GetOutputDriverNameByIndex(0)")
-                .unwrap(),
-            ""
-        );
-        s.set_sound_output_drivers(Some(vec!["Speakers".into(), "Headphones".into()]));
-        assert_eq!(
-            s.eval::<f64>("return Sound_GameSystem_GetNumOutputDrivers()")
-                .unwrap(),
-            3.0
-        );
-        for (index, name) in [
-            ("0", "System Default"),
-            ("1", "Speakers"),
-            ("'2'", "Headphones"),
-            ("2.9", "Headphones"),
-            ("3", ""),
-            ("-1", ""),
-        ] {
+        let mut none = TestView::default();
+        lending(&mut none, || {
             assert_eq!(
-                s.eval::<String>(&format!(
-                    "return Sound_GameSystem_GetOutputDriverNameByIndex({index})"
-                ))
-                .unwrap(),
-                name,
-                "{index}"
+                s.eval::<f64>("return Sound_GameSystem_GetNumOutputDrivers()")
+                    .unwrap(),
+                0.0
             );
-        }
+            assert_eq!(
+                s.eval::<String>("return Sound_GameSystem_GetOutputDriverNameByIndex(0)")
+                    .unwrap(),
+                ""
+            );
+        });
+        let mut engine = TestView {
+            sound_drivers: Some(vec!["Speakers".into(), "Headphones".into()]),
+            ..Default::default()
+        };
+        lending(&mut engine, || {
+            assert_eq!(
+                s.eval::<f64>("return Sound_GameSystem_GetNumOutputDrivers()")
+                    .unwrap(),
+                3.0
+            );
+            for (index, name) in [
+                ("0", "System Default"),
+                ("1", "Speakers"),
+                ("'2'", "Headphones"),
+                ("2.9", "Headphones"),
+                ("3", ""),
+                ("-1", ""),
+            ] {
+                assert_eq!(
+                    s.eval::<String>(&format!(
+                        "return Sound_GameSystem_GetOutputDriverNameByIndex({index})"
+                    ))
+                    .unwrap(),
+                    name,
+                    "{index}"
+                );
+            }
+        });
         let e = s
             .run("Sound_GameSystem_GetOutputDriverNameByIndex()")
             .unwrap_err()
@@ -466,15 +527,15 @@ mod tests {
         assert!(e.contains("Usage: Sound_GetOutputDriverNameByIndex(OutputDriverIndex)"));
     }
 
-    /// The restart answers nothing and leaves one request for the host.
+    /// The restart answers nothing; where no host is lent it waits as one call.
     #[test]
-    fn the_restart_is_a_request_for_the_host() {
+    fn the_restart_answers_nothing() {
         let mut s = UiScript::new().unwrap();
-        assert!(!s.take_sound_restart());
         assert_eq!(s.arity("Sound_GameSystem_RestartSoundSystem()").unwrap(), 0);
-        s.run("Sound_GameSystem_RestartSoundSystem()").unwrap();
-        assert!(s.take_sound_restart());
-        assert!(!s.take_sound_restart());
+        assert_eq!(
+            s.take_script_calls(),
+            [crate::script::ScriptCall::RestartSound]
+        );
     }
 
     /// With no voice session the stock voice menu lists no rows and no channel carries voice.

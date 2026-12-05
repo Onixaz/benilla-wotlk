@@ -22,6 +22,7 @@
 use std::sync::Mutex;
 
 use anyhow::Context;
+use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::tasks::futures_lite::future;
 use bevy::tasks::{block_on, IoTaskPool, Task};
@@ -890,45 +891,56 @@ fn fade_out_ambience(zone: &mut ZoneAudio, fade_ms: u64) {
     zone.ambience_watch.reset();
 }
 
-/// The Lua music slot: this frame's queued verbs, the loop, the slider and the watch.
+/// `PlayMusic` and `StopMusic` inside the call that made them (`0x98598f`, `0x985a10`): the
+/// caller's stream starts or stops at once.
+pub(crate) fn run_music(world: &mut World, req: benilla_ui::script::MusicRequest) {
+    #[cfg(test)]
+    super::ui::played::note(format!("Music({req:?})"));
+    let _ = world.run_system_once_with(play_music, req);
+}
+
+/// [`run_music`]'s body over the Lua music slot.
+fn play_music(
+    In(req): In<benilla_ui::script::MusicRequest>,
+    zone: Option<NonSendMut<ZoneAudio>>,
+    out: Option<NonSendMut<SoundOutput>>,
+    assets: Option<Res<WorldAssets>>,
+    config: Option<Res<SoundConfig>>,
+    // The clock `zone_audio` reads `next_track_at` against.
+    time: Res<Time>,
+) {
+    let (Some(mut zone), Some(mut out), Some(config)) = (zone, out, config) else {
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    match req {
+        // The NULL arm always lands, and moves the pump's clock even from cold.
+        benilla_ui::script::MusicRequest::Stop => {
+            set_lua_music(&mut zone, &mut out, None, &config, None, now)
+        }
+        benilla_ui::script::MusicRequest::Play(path) => {
+            // Under the loading cover a start is dropped, not deferred: the reference's blocking
+            // load plays nothing.
+            let Some(assets) = assets.as_deref().filter(|_| !config.world_hold) else {
+                debug!("Lua music: {path} dropped — no assets, or the loading cover is up");
+                return;
+            };
+            set_lua_music(&mut zone, &mut out, Some(assets), &config, Some(&path), now);
+        }
+    }
+}
+
+/// The Lua music slot's frame: the loop, the slider and the watch.
 /// Unconditional: the stream is the caller's, not the world soundscape's.
 fn lua_music(
-    mut script: crate::ui_script::InTurn,
     mut zone: NonSendMut<ZoneAudio>,
     mut out: NonSendMut<SoundOutput>,
     assets: Option<Res<WorldAssets>>,
     config: Res<SoundConfig>,
-    // The clock `zone_audio` reads `next_track_at` against.
-    time: Res<Time>,
     // Wall time for the stream watch.
     real: Res<Time<bevy::time::Real>>,
 ) {
     let zone = &mut *zone;
-    let now = time.elapsed_secs_f64();
-    let requests = script
-        .turn()
-        .map(|mut s| s.take_music())
-        .unwrap_or_default();
-    for req in requests {
-        #[cfg(test)]
-        super::ui::played::note(format!("Music({req:?})"));
-        match req {
-            // The NULL arm always lands, and moves the pump's clock even from cold.
-            benilla_ui::script::MusicRequest::Stop => {
-                set_lua_music(zone, &mut out, None, &config, None, now)
-            }
-            benilla_ui::script::MusicRequest::Play(path) => {
-                // Under the loading cover a start is dropped, not deferred: the reference's
-                // blocking load plays nothing.
-                let Some(assets) = assets.as_deref().filter(|_| !config.world_hold) else {
-                    debug!("Lua music: {path} dropped — no assets, or the loading cover is up");
-                    continue;
-                };
-                set_lua_music(zone, &mut out, Some(assets), &config, Some(&path), now);
-            }
-        }
-    }
-
     // The loop: `SetLoopCount(-1)` in the reference, an explicit restart here.
     if zone
         .lua_music
@@ -1086,15 +1098,11 @@ fn stop_world_soundscape(zone: &mut ZoneAudio, reason: &str) {
 
 /// A sound-system restart stops the music, the Lua track and the bed (`0x87ded0`); the scheduler
 /// starts cold and picks the zone's music and bed again.
-fn stop_on_restart(
-    mut restarts: MessageReader<super::engine::SoundRestart>,
-    mut zone: NonSendMut<ZoneAudio>,
-) {
-    if restarts.read().count() == 0 {
-        return;
+pub(super) fn stop_for_restart(world: &mut World) {
+    if let Some(mut zone) = world.get_non_send_resource_mut::<ZoneAudio>() {
+        stop_world_soundscape(&mut zone, "sound restart");
+        drop_lua_music(&mut zone);
     }
-    stop_world_soundscape(&mut zone, "sound restart");
-    drop_lua_music(&mut zone);
 }
 
 /// Report this module's live stream voices into the global budget, recounted from the held
@@ -1116,22 +1124,15 @@ pub(super) fn plugin(app: &mut App) {
                 .run_if(super::world_audio_live)
                 .in_set(WorldStage::Present),
         )
-        // Before the zone scheduler, so this frame's `PlayMusic` already holds the slot, and
-        // after the VM tick, whose output it drains.
+        // Before the zone scheduler, so a `PlayMusic` stream's loop already holds the slot.
         .add_systems(
             Update,
-            crate::ui_script::raises::then_fire(lua_music)
+            lua_music
                 .before(server_sounds)
                 // After the dev mute chord, so the gain feed hears it the same frame.
                 .after(super::toggle_mute)
                 .in_set(WorldStage::Present)
                 .in_set(crate::ui_script::UiPaint),
-        )
-        .add_systems(
-            Update,
-            stop_on_restart
-                .after(super::engine::RestartSet)
-                .before(lua_music),
         )
         // Unconditional, so the count falls to zero when the soundscape stops.
         .add_systems(Update, report_stream_voices)

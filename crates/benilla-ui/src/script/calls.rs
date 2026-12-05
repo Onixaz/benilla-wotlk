@@ -300,6 +300,17 @@ pub enum ScriptCall {
     GameMovieFinished,
     /// `Screenshot()`: the capture's request stored inside the call (`0x5150e0` -> `0x4a8550`).
     Screenshot,
+    /// A UI sound played 2D inside the call: `PlaySound` (`0x9858da`), `PlaySoundFile`
+    /// (`0x9859ef`) and the engine's own plays at their step (the cursor's, `0x520861`, `0x5192f9`).
+    Sound(super::SoundRequest),
+    /// `PlayMusic` (`0x98598f`) or `StopMusic` (`0x985a10`) on the Lua music slot, inside the call.
+    Music(super::MusicRequest),
+    /// `Sound_GameSystem_RestartSoundSystem`: the sound system's shutdown and init inside the call
+    /// (`0x985d32`, `0x985d43`).
+    RestartSound,
+    /// A camera-view verb on the active camera inside the call (`SetView` `0x603a05` ->
+    /// `0x603330`, `SaveView` `0x5ff260`, `ResetView` `0x604c80`, `FlipCameraYaw` `0x5ff2c0`).
+    CameraView(super::CameraViewRequest),
     /// `SendChatMessage`'s body past its argument reads, made where no host was lent (`0x50d2a5`-`0x50d695`).
     ChatSend(super::ChatSend),
     /// `SendAddonMessage`'s send, made where no host was lent (`0x500560`).

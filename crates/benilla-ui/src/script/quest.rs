@@ -708,12 +708,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "QuestChooseRewardError",
         lua.create_function(|lua, ()| {
-            {
-                let mut model = crate::script::model_mut_of(lua);
-                model
-                    .sound_queue
-                    .push(super::SoundRequest::KitName("igQuestFailed".to_string()));
-            }
+            super::sound::play(
+                lua,
+                super::SoundRequest::KitName("igQuestFailed".to_string()),
+            );
             let text: String = lua
                 .globals()
                 .get::<Option<String>>("ERR_QUEST_MUST_CHOOSE")?

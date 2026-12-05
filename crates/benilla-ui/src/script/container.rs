@@ -1090,7 +1090,7 @@ mod tests {
         ContainerMove, ContainerSlot, ContainerState, PendingWrap, SwapGate, UiCursorMode,
     };
     use crate::script::cursor::EQUIPMENT_BAG;
-    use crate::script::{MerchantItem, MerchantState, UiScript};
+    use crate::script::{MerchantItem, MerchantState, SoundRequest, UiScript};
     use std::collections::HashMap;
 
     fn backpack() -> ContainerState {
@@ -1959,7 +1959,15 @@ mod tests {
         assert_eq!(s.take_merchant_slot_buys(), vec![(0, 1, 1)]);
         assert!(s.cursor_payload().is_none());
         assert!(s.waiting_repairs().is_empty());
-        assert!(s.take_sounds().is_empty());
+        // The grab's pickup, then the clear's put-down and drop (`0x520d9b`, `0x5193a7`, `0x5193c6`).
+        assert_eq!(
+            s.take_sounds(),
+            [
+                SoundRequest::ItemPickup(159),
+                SoundRequest::ItemPutDown(159),
+                SoundRequest::KitName("INTERFACESOUND_CURSORDROPOBJECT".into()),
+            ]
+        );
 
         // The right-click clears the vendor row with no packet and repairs instead.
         s.run("PickupMerchantItem(1) UseContainerItem(0, 1)")
@@ -1992,7 +2000,14 @@ mod tests {
         );
         assert!(s.cursor_payload().is_none());
         assert!(s.waiting_repairs().is_empty());
-        assert!(s.take_sounds().is_empty());
+        // The pickup's kit, then the place's clear's put-down (`0x520861`, `0x5192f9`).
+        assert_eq!(
+            s.take_sounds(),
+            [
+                SoundRequest::ItemPickup(117),
+                SoundRequest::ItemPutDown(117)
+            ]
+        );
     }
 
     #[test]

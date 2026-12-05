@@ -7,10 +7,10 @@ use crate::layout::{LayoutInput, LayoutSolver, Rect};
 use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 
 use super::{
-    auction, backdrop, calendar, camera_view, char_stats, chat_window, colorselect, container,
-    cursor, death, duel, guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp,
-    quest, quest_log, simplehtml, skills, slider, social, stable, trade, unit_menu, weapon_enchant,
-    FontObject, MusicRequest, RegionData, ScriptValue, SoundRequest, UnitState, UnitTokenParse,
+    auction, backdrop, calendar, char_stats, chat_window, colorselect, container, cursor, death,
+    duel, guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp, quest, quest_log,
+    simplehtml, skills, slider, social, stable, trade, unit_menu, weapon_enchant, FontObject,
+    RegionData, ScriptValue, UnitState, UnitTokenParse,
 };
 
 // ── The Rust-side model ──
@@ -414,9 +414,6 @@ pub(crate) struct Model {
     pub(crate) logging_combat: bool,
     /// `AcceptDuel`, `CancelDuel` and `StartDuel` calls; Lua sees duels only through events.
     pub(crate) duel_requests: Vec<duel::DuelRequest>,
-    /// `SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView` and `FlipCameraYaw` calls;
-    /// `cameraView` is visible to Lua while the 24 view-data CVars are hidden (`0x40`).
-    pub(crate) camera_view_requests: Vec<camera_view::CameraViewRequest>,
     /// The glue core's slots and request queue; empty in an in-game VM.
     pub(crate) glue: super::glue_core::GlueCore,
     /// The frame each held key's press went to (`m_keydownCapture`, `0x4943c0`), which its release
@@ -432,30 +429,20 @@ pub(crate) struct Model {
     /// A test's `PLAYER_FLAGS`, read by the worn-display verbs where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fixture_player_flags: u32,
+    /// A test's engine device cache, read by the driver verbs where no view is lent.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(crate) fixture_sound_drivers: Option<Vec<String>>,
 
     /// `PLAYER_FIELD_BYTES` byte 2 (descriptor `+0x102a`), which extra action bars are on. Only
     /// the server moves it, as in the reference: `SetActionBarToggles` leaves it a round trip late.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) action_bar_toggles: Option<u8>,
 
-    /// `PlaySound` and `PlaySoundFile` calls queued.
-    pub(crate) sound_queue: Vec<SoundRequest>,
-
-    /// `PlayMusic` and `StopMusic` calls in call order, for the Lua music stream.
-    pub(crate) music_queue: Vec<MusicRequest>,
-
     /// The UI-load sound-suppression depth, the reference's suppression counter, held across the
     /// whole UI load, so login and `/reloadui` are silent. Only name-keyed `PlaySound` reads it:
-    /// the call is dropped before any lookup yet answers `(willPlay, handle)` as usual.
+    /// the call is dropped before any lookup.
     /// `PlaySound(kitId)`, `PlaySoundFile` and music play normally.
     pub(crate) sound_suppression: u32,
-
-    /// The output devices the engine cached at its last init, after the "System Default" entry
-    /// the verbs add; `None` with no engine.
-    pub(crate) sound_output_drivers: Option<Vec<String>>,
-
-    /// `Sound_GameSystem_RestartSoundSystem` was called since the host's last drain.
-    pub(crate) sound_restart: bool,
 
     /// The CVar table, by lowercased name.
     pub(crate) cvars: HashMap<String, super::cvars::CvarSlot>,
@@ -1551,7 +1538,6 @@ impl Model {
             logging_chat: false,
             logging_combat: false,
             duel_requests: Vec::new(),
-            camera_view_requests: Vec::new(),
             glue: Default::default(),
             movie_host: None,
             key_capture: Default::default(),
@@ -1561,12 +1547,10 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             fixture_player_flags: 0,
             #[cfg(any(test, feature = "fixtures"))]
+            fixture_sound_drivers: None,
+            #[cfg(any(test, feature = "fixtures"))]
             action_bar_toggles: None,
-            sound_queue: Vec::new(),
-            music_queue: Vec::new(),
             sound_suppression: 0,
-            sound_output_drivers: None,
-            sound_restart: false,
             cvars: HashMap::new(),
             cvars_saved_base: HashMap::new(),
             cvar_changes: Vec::new(),

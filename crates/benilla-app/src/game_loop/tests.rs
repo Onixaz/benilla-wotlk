@@ -203,6 +203,7 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::spell::group_relation::publish_group_roster", "Net"),
     ("::query_statuses", "Net"),
     ("::ui_trade::answer_trade_request", "Net"),
+    ("::sound::engine::restart_on_lost_device", "Net"),
     ("::player::controller::control", "Idle/Movement"),
     ("::transport::tick_transports", "Idle/Movement"),
     ("::game_loop::run_idle", "Idle/Handlers"),

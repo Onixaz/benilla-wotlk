@@ -18,6 +18,8 @@ pub(crate) struct LiveView<'w, 's> {
     control: Option<Res<'w, crate::net::ControlFlag>>,
     self_guid: Option<Res<'w, crate::net::SelfGuid>>,
     far_sight_clear: Option<Res<'w, crate::player::view_subject::FarSightClear>>,
+    sound_out: Option<NonSend<'w, crate::sound::SoundOutput>>,
+    sound_drivers: Option<Res<'w, crate::sound::engine::OutputDrivers>>,
     death: crate::death::DeathView<'w, 's>,
     summon: crate::ui_summon::SummonView<'w>,
     battlefield: crate::ui_battlefield::BattlefieldView<'w, 's>,
@@ -827,6 +829,13 @@ impl LiveState for LiveView<'_, '_> {
 
     fn mirror_timer(&self, index: usize) -> Option<benilla_ui::script::MirrorTimer> {
         self.mirror.timer(index)
+    }
+
+    /// The engine's device cache, `None` with no engine (`0x879290`, `0x8792b0`).
+    fn sound_output_drivers(&self) -> Option<Vec<String>> {
+        // No engine at all (no device, `$WOW_NOSOUND`): the reference's count with no driver, 0.
+        self.sound_out.as_ref()?.mixer.as_ref()?;
+        Some(self.sound_drivers.as_ref()?.0.clone())
     }
 
     /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and

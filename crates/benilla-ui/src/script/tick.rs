@@ -376,12 +376,6 @@ mod pending_census_tests {
             1,
             "`UiScript::queue_event`, the host lanes' door",
         ),
-        (
-            "benilla-app/src/sound/ui.rs",
-            ".queue_event(",
-            1,
-            "a host lane: the sound device change (#1368)",
-        ),
     ];
 
     /// The needles the census counts: the model's queue and its door in this crate, the host's door in both.

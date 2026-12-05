@@ -934,6 +934,11 @@ impl<'a> ModelGuard<'a> {
         self.released(|lua| calls::make(lua, call));
     }
 
+    /// Play `sound` at this step ([`sound::play`]), the borrow released for it and taken back.
+    pub(crate) fn play(&mut self, sound: SoundRequest) {
+        self.released(|lua| sound::play(lua, sound));
+    }
+
     /// Ask the host at this step ([`calls::ask_host`]), the borrow released for it and taken back.
     pub(crate) fn ask(&mut self, ask: &HostAsk) -> Option<HostAnswer> {
         self.released(|lua| calls::ask_host(lua, ask))

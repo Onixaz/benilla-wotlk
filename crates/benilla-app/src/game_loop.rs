@@ -362,14 +362,12 @@ fn map_sets(app: &mut App) {
             )
                 .in_set(IdleStep::Movement),
             // The layer update: the `OnUpdate` tick, the drains of what its calls asked, the target
-            // clicks and selection writers, the CVar and sound restarts the calls queued, the booth
-            // feeds.
+            // clicks and selection writers, the CVar writes the calls queued, the booth feeds.
             (
                 UiInput,
                 UiDrain,
                 crate::target::TargetUpdate,
                 crate::cvars::CvarSync,
-                crate::sound::engine::RestartSet,
                 crate::ui_chat::ChatDrain,
                 crate::ui_barber::BarberDrain,
                 crate::portrait::CreatureBoothFeed,

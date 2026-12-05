@@ -752,7 +752,7 @@ fn repair_step(
         return;
     }
     debug!("ui_items: repair lua bag {bag} slot {slot} (item {guid:#x})");
-    script.queue_sound_kit("ITEM_REPAIR");
+    script.play_sound_kit("ITEM_REPAIR");
     let _ = commands.0.send(ClientCommand::RepairItem {
         vendor,
         item_guid: guid,
@@ -1205,8 +1205,8 @@ mod tests {
             .resource_mut::<crate::ui_merchant::MerchantOpen>()
             .vendor = Some(VENDOR);
         {
+            crate::sound::ui::played::take();
             let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
-            script.take_sounds();
             let mut bag = benilla_ui::script::ContainerState {
                 num_slots: 16,
                 ..Default::default()
@@ -1239,12 +1239,10 @@ mod tests {
             })
         ));
         assert!(rx.try_recv().is_err(), "the repair alone: no use or sale");
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        // The kit plays inside the click's step, ahead of its send (`0x5e88bc`).
         assert_eq!(
-            script.take_sounds(),
-            vec![benilla_ui::script::SoundRequest::KitName(
-                "ITEM_REPAIR".into()
-            )]
+            crate::sound::ui::played::take(),
+            [r#"KitName("ITEM_REPAIR")"#]
         );
     }
 
@@ -1272,8 +1270,8 @@ mod tests {
                 (head + 1, (HELM >> 32) as u32),
             ])));
         {
+            crate::sound::ui::played::take();
             let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
-            script.take_sounds();
             let mut slots: benilla_ui::script::InventorySlots = Default::default();
             slots[1] = Some(benilla_ui::script::InvSlotView {
                 item_id: 7,
@@ -1298,12 +1296,10 @@ mod tests {
                 guild_bank: false,
             })
         ));
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        // The kit plays inside the click's step, ahead of its send (`0x5e88bc`).
         assert_eq!(
-            script.take_sounds(),
-            vec![benilla_ui::script::SoundRequest::KitName(
-                "ITEM_REPAIR".into()
-            )]
+            crate::sound::ui::played::take(),
+            [r#"KitName("ITEM_REPAIR")"#]
         );
     }
 
@@ -1311,7 +1307,7 @@ mod tests {
     /// the message rows queued for their sound.
     struct RepairClick {
         sent: Vec<ClientCommand>,
-        sounds: Vec<benilla_ui::script::SoundRequest>,
+        sounds: Vec<String>,
         shown: Vec<String>,
         sounded: Vec<&'static str>,
     }
@@ -1339,8 +1335,8 @@ mod tests {
             .entity_mut(me)
             .insert(player(slot_field, money));
         {
+            crate::sound::ui::played::take();
             let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
-            script.take_sounds();
             record_errors(&script);
             script.set_merchant(Some(benilla_ui::script::MerchantState {
                 can_repair: true,
@@ -1374,10 +1370,10 @@ mod tests {
         }
         run_container_clicks(app.world_mut());
         let sounded = crate::ui_merchant::purse_fixture::sounded(app.world());
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        let script = app.world_mut().non_send_resource_mut::<UiScript>();
         RepairClick {
             sent: rx.try_iter().collect(),
-            sounds: script.take_sounds(),
+            sounds: crate::sound::ui::played::take(),
             shown: crate::ui_merchant::purse_fixture::shown(&script),
             sounded,
         }
@@ -1412,12 +1408,7 @@ mod tests {
             ),
             "{price} in the purse pays the {price}"
         );
-        assert_eq!(
-            exact.sounds,
-            vec![benilla_ui::script::SoundRequest::KitName(
-                "ITEM_REPAIR".into()
-            )]
-        );
+        assert_eq!(exact.sounds, [r#"KitName("ITEM_REPAIR")"#]);
         assert!(exact.shown.is_empty() && exact.sounded.is_empty());
     }
 

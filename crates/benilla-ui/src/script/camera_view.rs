@@ -20,7 +20,7 @@ pub const CAMERA_VIEW_COUNT: u8 = 8;
 pub const CAMERA_USER_VIEW_MIN: u8 = 1;
 pub const CAMERA_USER_VIEW_MAX: u8 = 5;
 
-/// A camera-view intent for the app. Indices are internal (`1..=5` for Lua's `A`..`E`),
+/// A camera-view verb for the app's camera rig. Indices are internal (`1..=5` for Lua's `A`..`E`),
 /// range-checked here where the reference checks them, in the Lua handler.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CameraViewRequest {
@@ -38,10 +38,19 @@ pub enum CameraViewRequest {
     FlipYaw(f32),
 }
 
+/// Make `request` on the active camera inside this call.
+fn make_view(lua: &Lua, request: CameraViewRequest) {
+    super::calls::make(lua, super::ScriptCall::CameraView(request));
+}
+
 impl super::UiScript {
-    /// Drain the camera-view intents queued since the last call.
-    pub fn take_camera_view_requests(&mut self) -> Vec<CameraViewRequest> {
-        drain_field!(self, camera_view_requests)
+    /// The camera-view verbs made where no host was lent, waiting in call order.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_camera_view_calls(&mut self) -> Vec<CameraViewRequest> {
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::CameraView(r) => Some(*r),
+            _ => None,
+        })
     }
 }
 
@@ -70,10 +79,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetView",
         lua.create_function(|lua, n: Value| {
             if let Some(view) = view_arg(lua, n, "Usage: SetView(viewModeIndex)")? {
-                let mut model = crate::script::model_mut_of(lua);
-                model
-                    .camera_view_requests
-                    .push(CameraViewRequest::Set(view));
+                make_view(lua, CameraViewRequest::Set(view));
             }
             Ok(())
         })?,
@@ -85,10 +91,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SaveView",
         lua.create_function(|lua, n: Value| {
             if let Some(view) = view_arg(lua, n, "Usage: SaveView(viewModeIndex)")? {
-                let mut model = crate::script::model_mut_of(lua);
-                model
-                    .camera_view_requests
-                    .push(CameraViewRequest::Save(view));
+                make_view(lua, CameraViewRequest::Save(view));
             }
             Ok(())
         })?,
@@ -100,10 +103,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "ResetView",
         lua.create_function(|lua, n: Value| {
             if let Some(view) = view_arg(lua, n, "Usage: ResetView(viewModeIndex)")? {
-                let mut model = crate::script::model_mut_of(lua);
-                model
-                    .camera_view_requests
-                    .push(CameraViewRequest::Reset(view));
+                make_view(lua, CameraViewRequest::Reset(view));
             }
             Ok(())
         })?,
@@ -113,16 +113,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "NextView",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model.camera_view_requests.push(CameraViewRequest::Next);
+            make_view(lua, CameraViewRequest::Next);
             Ok(())
         })?,
     )?;
     g.set(
         "PrevView",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model.camera_view_requests.push(CameraViewRequest::Prev);
+            make_view(lua, CameraViewRequest::Prev);
             Ok(())
         })?,
     )?;
@@ -135,10 +133,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(d) = lua.coerce_number(degrees).ok().flatten() else {
                 return Err(mlua::Error::runtime("Usage: FlipCameraYaw(degrees)"));
             };
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .camera_view_requests
-                .push(CameraViewRequest::FlipYaw(d as f32));
+            make_view(lua, CameraViewRequest::FlipYaw(d as f32));
             Ok(())
         })?,
     )?;
@@ -171,7 +166,7 @@ mod tests {
         )
         .expect("valid calls succeed");
         assert_eq!(
-            s.take_camera_view_requests(),
+            s.take_camera_view_calls(),
             vec![
                 CameraViewRequest::Set(1),
                 CameraViewRequest::Set(2),

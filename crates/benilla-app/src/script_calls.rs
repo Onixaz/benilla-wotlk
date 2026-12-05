@@ -156,6 +156,27 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A UI sound and a music verb play inside the call (`0x9858da`, `0x98591b`, `0x9859ef`, `0x98598f`, `0x985a10`).
+    if let ScriptCall::Sound(sound) = call {
+        return with_world(|world| crate::sound::ui::play_request(world, sound)).is_some();
+    }
+    if let ScriptCall::Music(music) = call {
+        return with_world(|world| crate::sound::zone::run_music(world, music)).is_some();
+    }
+    // The sound system's shutdown and init inside the call (`0x985d32`, `0x985d43`).
+    if let ScriptCall::RestartSound = call {
+        return with_world(|world| in_call_step(world, crate::sound::engine::restart_now))
+            .is_some();
+    }
+    // A view verb moves the camera inside the call (`0x603a05`).
+    if let ScriptCall::CameraView(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| {
+                crate::player::camera_view::run_request(w, request);
+            })
+        })
+        .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -610,7 +631,11 @@ fn apply_one(
             | ScriptCall::Merchant(_)
             | ScriptCall::Mail(_)
             | ScriptCall::Auction(_)
-            | ScriptCall::ActionWord { .. } => {}
+            | ScriptCall::ActionWord { .. }
+            | ScriptCall::Sound(_)
+            | ScriptCall::Music(_)
+            | ScriptCall::RestartSound
+            | ScriptCall::CameraView(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {
