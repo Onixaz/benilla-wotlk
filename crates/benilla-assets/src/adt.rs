@@ -27,9 +27,9 @@ use crate::terrain::{
     split_cube_strip, EnvCube, RawLayer, LAYER_TEX_SIZE,
 };
 
-/// A tile's 16×16 chunks furnish as 2×2 cells of 8×8 chunks, one mesh and one draw each.
-pub const ADT_CELL_SPAN: usize = 8;
-/// Number of terrain cells per ADT tile (`4`).
+/// A tile's 16×16 chunks furnish as 4×4 cells of 4×4 chunks, one mesh and one draw each.
+pub const ADT_CELL_SPAN: usize = 4;
+/// Number of terrain cells per ADT tile (`16`).
 pub const ADT_CELLS_PER_TILE: usize = (16 / ADT_CELL_SPAN) * (16 / ADT_CELL_SPAN);
 
 /// One pre-built terrain cell mesh and its AABB, computed off-thread in [`AdtLoader`] and moved
