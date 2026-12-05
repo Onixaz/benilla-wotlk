@@ -138,9 +138,9 @@ impl Plugin for UiChatPlugin {
                     .in_set(crate::game_loop::GameLoop::Input)
                     .before(crate::ui_script::UiPress),
             )
-            // The move verbs' AFK clear inside their call in the input pass, off the binding
-            // latches, ahead of the move start the movement idle sends (`0x5faf49` before
-            // `0x5faf70`).
+            // The move keys' AFK clear after the binding pass, off its latches, ahead of the
+            // movement idle's move start (`0x5faf49` before `0x5faf70`); 12340 clears inside the
+            // verb's mover sync (`0x5fc234` -> `0x5fbbc0`), which #1694 moves into the verb's call.
             .add_systems(
                 Update,
                 away::movement_clears_afk

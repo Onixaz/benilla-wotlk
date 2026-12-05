@@ -725,10 +725,11 @@ fn capture_control_afk(afk: Res<crate::ui_chat::away::AfkMirror>, mut seen: ResM
     seen.0.push(afk.0);
 }
 
-/// An AFK player's move key clears the AFK inside the move verb's call in the input pass, ahead of
-/// the movement idle that sends the move start: `MoveForwardStart`'s sync (`0x5fc234` -> `0x5fbbc0`
-/// -> `0x5fae70`) calls the AFK clear (`0x5faf49`) before the move start (`0x5faf70`). The AFK
-/// packet is out and the mirror clear when the press's frame reaches our control.
+/// An AFK player's move key clears the AFK after the binding pass, ahead of the movement idle that
+/// sends the move start, as `MoveForwardStart`'s sync (`0x5fc234` -> `0x5fbbc0` -> `0x5fae70`)
+/// calls the AFK clear (`0x5faf49`) before the move start (`0x5faf70`). The AFK packet is out and
+/// the mirror clear when the press's frame reaches our control. 12340 clears inside the verb's call,
+/// ahead of a later key's cast in the same pass; #1694 moves the clear there.
 #[test]
 fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
     let Some((mut rig, rx)) = hearth_caster() else {
