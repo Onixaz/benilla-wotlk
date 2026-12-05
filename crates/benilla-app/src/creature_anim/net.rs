@@ -121,13 +121,30 @@ fn on_ai_reaction(
     }
 }
 
-/// The swing errors and `SMSG_CANCEL_COMBAT` as edges; the seam's teardown (`0x6e2231` ->
-/// `0x6e1660`) consumes the cancel in the same poll.
-fn on_swing_refusal(In(ev): In<SessionEvent>, mut edges: MessageWriter<SwingRefusalEdge>) {
-    match ev {
-        SessionEvent::AttackSwingError(e) => attack_swing_error(e, &mut edges),
-        SessionEvent::CancelCombat => cancel_combat(&mut edges),
-        _ => {}
+/// The swing errors and `SMSG_CANCEL_COMBAT`: a latching refusal as an edge; the silent arm
+/// (`0x756a41` -> `0x756a50`) and the cancel (`0x6e2231`) run the combat-mode teardown (`0x6e1660`)
+/// in the packet's turn, its stop sent and its signals fired before the next packet's handler.
+fn on_swing_refusal(
+    In(ev): In<SessionEvent>,
+    mut edges: MessageWriter<SwingRefusalEdge>,
+    mut seam: super::AttackSeam,
+    engaged: Query<(), (With<crate::net::SelfPlayer>, With<Engaged>)>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    let tears_down = match ev {
+        SessionEvent::AttackSwingError(AttackSwingError::DeadOrUnattackable) => true,
+        SessionEvent::AttackSwingError(e) => {
+            attack_swing_error(e, &mut edges);
+            false
+        }
+        SessionEvent::CancelCombat => true,
+        _ => false,
+    };
+    // With our player present (`0x756a46`, `0x6e222d`); the stop's own engaged guard decides
+    // whether it sends.
+    if tears_down && !seam.me.is_empty() {
+        debug!("swing stopped by the server — silently ({ev:?})");
+        seam.stop(!engaged.is_empty(), &mut *ui);
     }
 }
 
@@ -376,12 +393,6 @@ fn attack_stop(
 /// The server refused our swing (`SMSG_ATTACKSWING_*`); [`crate::swing_refusal`] owns the rest.
 fn attack_swing_error(error: AttackSwingError, edges: &mut MessageWriter<SwingRefusalEdge>) {
     edges.write(SwingRefusalEdge::Refused(error));
-}
-
-/// `SMSG_CANCEL_COMBAT`: the server stopped our attack. The reference's handler is the refusal
-/// family's fourth arm verbatim.
-fn cancel_combat(edges: &mut MessageWriter<SwingRefusalEdge>) {
-    edges.write(SwingRefusalEdge::CombatCancelled);
 }
 
 /// `SMSG_FEIGN_DEATH_RESISTED`: one red "Resisted" line and nothing else. The reference's handler
