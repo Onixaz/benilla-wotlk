@@ -297,10 +297,11 @@ type UnitData = (
         // A proc-11 rate node here (the freeze auras') refuses the wound flinch.
         Option<&'static crate::aura_visual::AuraNodes>,
         &'static mut UnitAnimRng,
-        // A passenger's seat anims (`0x747b20`), and a vehicle's seat ride loop.
+        // A passenger's seat anims (`0x747b20`), a vehicle's seat ride loop and its vehicle.
         (
             Option<&'static crate::vehicle::SeatPose>,
             Option<&'static crate::vehicle::VehicleSeatLoop>,
+            Option<&'static crate::vehicle::Vehicle>,
         ),
         // Created by update type 3: the stand-state seed its first pass reads.
         Has<crate::net::FreshSpawn>,
@@ -384,6 +385,8 @@ pub(super) fn drive_animations(
         MessageReader<super::KitPush>,
         Option<Res<super::spell_visual::SpellVisuals>>,
         MessageReader<BaseRearm>,
+        // A vehicle's record, for its flag `0x10000`.
+        Option<Res<crate::vehicle::VehicleTables>>,
     ),
     // The session seed each unit's own variation stream is cut from.
     session_rng: Res<benilla_assets::AnimRng>,
@@ -402,6 +405,7 @@ pub(super) fn drive_animations(
         mut kit_pushes,
         visuals,
         mut rearms,
+        vehicle_tables,
     ) = aux;
     let dt = time.delta_secs();
     // This frame's one-shot plays per unit, replayed in the reference's call order (`PlaySeq`
@@ -454,7 +458,13 @@ pub(super) fn drive_animations(
             .or_default()
             .push((OneShotReq::Rearm, r.seq));
     }
+    // A cast kit's latching play, by unit, last wins; only a vehicle whose cast outranks its
+    // movement takes it (see [`drive_unit`]).
+    let mut pending_cast_latch: bevy::ecs::entity::EntityHashMap<u16> = default();
     for e in emotes.read() {
+        if e.play.latches() {
+            pending_cast_latch.insert(e.entity, e.anim_id);
+        }
         pending
             .entry(e.entity)
             .or_default()
@@ -544,6 +554,8 @@ pub(super) fn drive_animations(
         pending_recompute: &pending_recompute,
         pending_sheath: &pending_sheath,
         pending_latch: &pending_latch,
+        pending_cast_latch: &pending_cast_latch,
+        vehicle_tables: vehicle_tables.as_deref(),
         catalog,
         net: &net,
         emote_sounds: emote_sounds.as_deref(),
@@ -584,6 +596,8 @@ struct UnitCx<'a, 'w, 's> {
     pending_recompute: &'a EntityHashMap<(u16, AnimPlayFlags)>,
     pending_sheath: &'a EntityHashMap<SheathRequest>,
     pending_latch: &'a EntityHashMap<u16>,
+    pending_cast_latch: &'a EntityHashMap<u16>,
+    vehicle_tables: Option<&'a crate::vehicle::VehicleTables>,
     catalog: Option<&'a AnimDataCatalog>,
     net: &'a NetCommands,
     emote_sounds: Option<&'a EmoteSounds>,
@@ -624,6 +638,8 @@ fn drive_unit(
         pending_recompute,
         pending_sheath,
         pending_latch,
+        pending_cast_latch,
+        vehicle_tables,
         catalog,
         net,
         emote_sounds,
@@ -663,7 +679,7 @@ fn drive_unit(
             move_modes,
             aura_nodes,
             mut unit_rng,
-            (seat_pose, seat_loop),
+            (seat_pose, seat_loop, vehicle),
             fresh_spawn,
             state_kits,
             kit_fx,
@@ -1160,6 +1176,23 @@ fn drive_unit(
         swaps,
     );
 
+    // A vehicle whose record carries `0x10000` ranks its cast over its movement while its precast
+    // anim holds or a cast kit's anim is latched (`0x756f40`): nothing splits onto the torso
+    // (`0x723e30`), and the base re-pick offers only that cast (`0x724500`). A seat's pose, which
+    // the reference picks ahead of it, keeps the ordinary rules.
+    let cast_outranks = !mounted
+        && mount_body.is_none()
+        && drv.seat.is_none()
+        && vehicle
+            .zip(vehicle_tables)
+            .and_then(|(v, t)| t.vehicle(v.id))
+            .is_some_and(|r| r.cast_outranks_movement());
+    // The precast hold (`[unit+0xa38] & 0x400`): a channel's hold is not one.
+    let channel_spell = store.map_or(0, |s| s.0.unit_channel_spell());
+    let precast = cast_hold.is_some_and(|h| h.spell_id != channel_spell);
+    // Read ahead of this frame's plays, as a latch follows its own play (`0x73b38e`).
+    let unsplit = cast_outranks && (precast || drv.special_idle.is_some());
+
     // The split test's inputs. A facing ease ([`FacingStep`]) stands for the turn latch, which the
     // reference sets out of movement and at stand state 0.
     let split = select::SplitState {
@@ -1267,8 +1300,9 @@ fn drive_unit(
         let (id, armed_test, keeps) = match req {
             Arm::Play(id, armed_test, keeps) => (id, armed_test, keeps),
             Arm::Rearm => {
-                // The base play's head guard: a locked unit re-picks nothing (`0x7385c0`).
-                if drv.base_lock.refuses() {
+                // The base play's head guard: a locked unit re-picks nothing (`0x7385c0`), and a
+                // latched vehicle's re-pick offers nothing.
+                if drv.base_lock.refuses() || (cast_outranks && drv.special_idle.is_some()) {
                     continue;
                 }
                 // A base arm clears the cache; mid-arc the airborne freeze keeps bone 0.
@@ -1355,7 +1389,9 @@ fn drive_unit(
             }
             true
         } else {
-            mount_body.is_none() && route_oneshot(dir.id, behavior, &split) == OneShotRoute::Masked
+            mount_body.is_none()
+                && !unsplit
+                && route_oneshot(dir.id, behavior, &split) == OneShotRoute::Masked
         };
         // Resolve to a clip this model has, roll its variation and its replay budget (a clamp
         // one-shot authored `(min,max)` plays R times).
@@ -1444,6 +1480,13 @@ fn drive_unit(
     if let Some(&anim) = pending_latch.get(&entity) {
         drv.special_idle = Some(anim);
     }
+    // Deviation: the reference latches every cast kit's anim; here only the outranking vehicle,
+    // as the latch's other readers are not yet checked against a cast's.
+    if let Some(&anim) = pending_cast_latch.get(&entity).filter(|_| cast_outranks) {
+        drv.special_idle = Some(anim);
+    }
+    // The latched cast anim holds bone 0: no base re-pick offers anything over it.
+    let latched = cast_outranks && drv.special_idle.is_some();
     // While the latch holds, the cast and channel kit anim is not offered (`0x7224dc`).
     let kit_hold = cast_hold.filter(|_| drv.special_idle.is_none());
     // The precast start latch: its anim is offered until its one pass ends (`0x73bc77`), then the
@@ -1572,7 +1615,7 @@ fn drive_unit(
     // after this frame's one-shot arms, so the state kit cuts the impact kit (Charge 22911:
     // Knockdown 121, then Stun 14). A unit inside a Special is left alone: the recompute would land
     // in the same state, and forcing Gait replays its entry.
-    if let Some(&(want, _)) = pending_recompute.get(&entity) {
+    if let Some(&(want, _)) = pending_recompute.get(&entity).filter(|_| !latched) {
         let armed = drv.overlay.map(|ov| ov.id).or_else(|| {
             tr.get_main_animation()
                 .and_then(|n| anims.clips.iter().find(|c| c.node == n))
@@ -1589,7 +1632,7 @@ fn drive_unit(
     // live one-shot as any base arm; in Gait the per-frame pick already follows. A pose under the
     // one-shot re-picks to its own id and an airborne unit to the freeze, which cut nothing.
     let interacting = interact == Some(entity);
-    if repicks.contains(&entity) {
+    if repicks.contains(&entity) && !latched {
         // The set re-picks with the NPC named, so it ends a hold; the clear re-picks with it still
         // named, so the state stays passed over until the next re-pick.
         drv.interact_hold = !interacting;
@@ -1655,22 +1698,27 @@ fn drive_unit(
 
     // ── The mode machine: the base track's decision.
     let mode_before = drv.mode;
+    // An outranking vehicle's precast re-picks its own anim whatever the movement
+    // (`0x724330`): no fall, gait or loot ahead of it.
+    let casting_over_movement = cast_outranks && !latched && precast && kit_hold.is_some();
     mode::run(
         mode::Frame {
             entity,
             anims,
             catalog,
             mv,
-            special,
+            special: special.filter(|_| !casting_over_movement),
             moving,
             relaxed,
             mounted,
             seat_pose,
             seat_once,
-            looting,
+            looting: looting && !casting_over_movement,
             engaged,
-            airborne_frozen,
+            airborne_frozen: airborne_frozen && !casting_over_movement,
             auto_repeat,
+            latched,
+            casting_over_movement,
             cast_hold: kit_hold,
             cast_start: cast_start.map(|(_, a)| a),
             wielded,
@@ -1762,7 +1810,7 @@ fn drive_unit(
     // to bone 0 while the key bone is armed.
     let mut hold_played: Option<u16> = None;
     let masked_hold = kit_hold
-        .filter(|_| mv.flags & move_flags::CAST_PIN_MOVE != 0)
+        .filter(|_| mv.flags & move_flags::CAST_PIN_MOVE != 0 && !casting_over_movement)
         .and_then(|h| {
             let id = h.play.special(h.anim_id, wielded);
             let dir = resolved(anims, id, catalog);
