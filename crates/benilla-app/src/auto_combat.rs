@@ -80,8 +80,9 @@ fn modal(
 
 /// The teardown's mode half (`0x6e169a`-`0x6e16f4`): with an auto-ranged spell set, its clear
 /// (`0x6e16a5`) and the auto-repeat cancel when the repeating spell is the modal one
-/// (`0x6e16bf`-`0x6e16ca`); then the handler's unregister and the bits' clear (`0x6e16e5`,
-/// `0x6e16ea`), once the system's commands apply.
+/// (`0x6e16bf`-`0x6e16ca`); then the auto-ranged reason's clear (`0x6e16d2` -> `0x7fe190`), the
+/// handler's unregister and the bits' clear (`0x6e16e5`, `0x6e16ea`), once the system's commands
+/// apply.
 pub(crate) fn leave_mode(
     modal: Option<u32>,
     entity: Option<Entity>,
@@ -97,6 +98,9 @@ pub(crate) fn leave_mode(
         }
     }
     ecs.queue(|world: &mut World| {
+        if let Some(mut last) = world.get_resource_mut::<crate::ui_action::LastFailure>() {
+            last.clear_auto_ranged_reason();
+        }
         if let Some(mut flags) = world.get_resource_mut::<CombatModeFlags>() {
             flags.0 &= !MODE_BITS;
         }
@@ -453,7 +457,17 @@ pub(crate) fn idle(world: &mut World) {
     }
     // Facing it, not moving and inside the max range, the cast (`0x6e2daa`-`0x6e2de7`).
     if look.facing && !look.moving && max * max > look.d2 {
+        let count = world
+            .get_resource::<crate::spell::PendingCast>()
+            .map(|p| p.next_count());
         step(world, cast, spell);
+        // A cast that went clears the auto-ranged reason (`0x6e2def`-`0x6e2df3` -> `0x7fe190`).
+        let went = count.is_some_and(|c| world.resource::<crate::spell::PendingCast>().went(c));
+        if went {
+            if let Some(mut last) = world.get_resource_mut::<crate::ui_action::LastFailure>() {
+                last.clear_auto_ranged_reason();
+            }
+        }
     }
 }
 

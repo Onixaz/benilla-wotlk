@@ -214,9 +214,11 @@ fn on_session_end(
 ) {
     if let SessionEvent::Disconnected { .. } = ev {
         clear_bar(&mut slots);
-        // The same entry's spell init zeroes the failure repeat's kept spell (`0x742a5c` -> `0x8102f9`).
+        // The same entry's spell init zeroes the failure repeat's kept spell and resets the
+        // auto-ranged reason (`0x742a5c` -> `0x8102f9`, `0x8102ef`).
         if let Some(mut last) = last_failure {
             last.clear_spell();
+            last.clear_auto_ranged_reason();
         }
     }
 }

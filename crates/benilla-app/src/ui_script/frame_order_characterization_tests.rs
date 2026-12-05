@@ -754,3 +754,121 @@ fn a_presss_mouse_speed_reaches_the_movement_idle_in_the_same_frame() {
         "the press's frame reads the new speed: {seen:?}"
     );
 }
+
+/// A hunter's `StartAttack` at range, then one frame with `SMSG_CANCEL_COMBAT` between two packets
+/// that raise an event: the cancel's handler tears the combat mode down in its turn (`0x6e2231` ->
+/// `0x6e1660`), whose auto-ranged spell's clear signals `STOP_AUTOREPEAT_SPELL` (`0x6e16a5` ->
+/// `0x7fe176`) between the two packets' events, and unregisters auto-combat (`0x6e16e5`).
+#[test]
+fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
+    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Ui};
+    let Some((mut rig, _rx)) = hunter() else {
+        return;
+    };
+    prey_ahead(&mut rig, 20.0);
+    lua(&mut rig, "StartAttack()");
+    rig.run(2);
+    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
+    rig.take();
+    let seen = rig.packets(
+        vec![bank_slots(1), SessionEvent::CancelCombat, bank_slots(2)],
+        1,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYERBANKBAGSLOTS_CHANGED", "STOP_AUTOREPEAT_SPELL"],
+            &["bankslots"]
+        ),
+        [
+            "PLAYERBANKBAGSLOTS_CHANGED | bankslots=1",
+            "STOP_AUTOREPEAT_SPELL | bankslots=1",
+            "PLAYERBANKBAGSLOTS_CHANGED | bankslots=2",
+        ]
+    );
+    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+}
+
+/// A hunter in melee whom the server attacks back, then one frame with `SMSG_CANCEL_COMBAT` between
+/// two time syncs, read off the tap: the teardown's stop (`0x6e1690`) goes out in the cancel's turn,
+/// between the two answers.
+#[test]
+fn a_cancel_combats_stop_goes_out_in_its_packets_turn() {
+    let Some((mut rig, rx)) = hunter() else {
+        return;
+    };
+    prey_ahead(&mut rig, 1.0);
+    lua(&mut rig, "StartAttack()");
+    rig.run(2);
+    rig.packets(
+        vec![SessionEvent::AttackStart {
+            attacker: ME,
+            victim: PREY,
+        }],
+        1,
+    );
+    attack_sends(&rx);
+    rig.packets(
+        vec![
+            SessionEvent::TimeSyncReq { counter: 7 },
+            SessionEvent::CancelCombat,
+            SessionEvent::TimeSyncReq { counter: 8 },
+        ],
+        1,
+    );
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::AttackStop => Some("stop".to_string()),
+            ClientCommand::TimeSyncResp { counter, .. } => Some(format!("time sync {counter}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["time sync 7", "stop", "time sync 8"]);
+}
+
+/// A hunter's `StartAttack` at range with no ranged weapon: auto-combat's cast of Auto Shot fails
+/// and the line shows once; the auto-ranged spell's kept reason makes every later failure on it a
+/// repeat at any time (`0x8083eb`-`0x808405`), so it stays silent past 3 s. `StopAttack`'s teardown
+/// clears the reason (`0x6e16d2` -> `0x7fe190`), so the next attack's failure shows again once the
+/// timed test (`0x80840b`) lets it.
+#[test]
+fn the_auto_ranged_reason_keeps_the_line_silent_until_the_teardown() {
+    let Some((mut rig, _rx)) = hunter() else {
+        return;
+    };
+    let at = |rig: &mut Rig, ms: u32| {
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::ui_action::LastFailure>()
+            .set_clock_ms(ms);
+    };
+    let lines =
+        |seen: &[super::characterization_tests::Seen]| pin(seen, &["UI_ERROR_MESSAGE"], &[]);
+    prey_ahead(&mut rig, 20.0);
+    at(&mut rig, 10_000);
+    rig.take();
+    lua(&mut rig, "StartAttack()");
+    let seen = rig.packets(Vec::new(), 2);
+    assert_eq!(
+        lines(&seen),
+        ["UI_ERROR_MESSAGE Must have a Ranged Weapon equipped"]
+    );
+    at(&mut rig, 20_000);
+    let seen = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        lines(&seen),
+        Vec::<String>::new(),
+        "past 3 s, still a repeat"
+    );
+    lua(&mut rig, "StopAttack()");
+    rig.run(1);
+    at(&mut rig, 30_000);
+    lua(&mut rig, "StartAttack()");
+    let seen = rig.packets(Vec::new(), 2);
+    assert_eq!(
+        lines(&seen),
+        ["UI_ERROR_MESSAGE Must have a Ranged Weapon equipped"],
+        "the teardown cleared the kept reason"
+    );
+}
