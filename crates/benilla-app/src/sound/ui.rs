@@ -46,6 +46,10 @@ fn drain_ui_sounds(
     if requests.is_empty() {
         return;
     }
+    #[cfg(test)]
+    for req in &requests {
+        played::note(format!("{req:?}"));
+    }
     let (Some(mut kits), Some(assets)) = (kits, assets) else {
         debug!(
             "sound(ui): {} play(s) dropped — no kit catalog",
@@ -244,6 +248,11 @@ fn play_item_gesture_sounds(
         }
     };
 
+    #[cfg(test)]
+    let mut play = |payload: &CursorPayload, gesture: CursorGesture| {
+        played::note(gesture_note(payload, gesture));
+        play(payload, gesture);
+    };
     match (&old, &now) {
         (None, None) => {}
         (None, Some(n)) => play(n, CursorGesture::Gain),
@@ -450,6 +459,40 @@ pub(super) fn drain_restart_request(
     mut restarts: MessageWriter<SoundRestart>,
 ) {
     if script.turn().is_some_and(|mut s| s.take_sound_restart()) {
+        #[cfg(test)]
+        played::note("Restart".to_string());
         restarts.write(SoundRestart);
+    }
+}
+
+/// What a cursor gesture plays, as the record notes it.
+#[cfg(test)]
+fn gesture_note(payload: &CursorPayload, gesture: CursorGesture) -> String {
+    let pickup = matches!(gesture, CursorGesture::Gain);
+    match payload {
+        CursorPayload::Item(i) => format!("Item({}, pickup {pickup})", i.item_id),
+        CursorPayload::Merchant(m) => format!("Item({}, pickup {pickup})", m.item_id),
+        CursorPayload::GuildBankItem(g) => format!("Item({}, pickup {pickup})", g.item_id),
+        CursorPayload::Money(_) | CursorPayload::GuildBankMoney(_) => {
+            format!("Kit({LOOTWINDOWCOINSOUND})")
+        }
+        _ if pickup => format!("Kit({INTERFACESOUND_CURSORGRABOBJECT})"),
+        _ => format!("Kit({INTERFACESOUND_CURSORDROPOBJECT})"),
+    }
+}
+
+/// The UI sounds, music verbs and restarts in the order the engine took them, for the tests.
+#[cfg(test)]
+pub(crate) mod played {
+    static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// Note one take.
+    pub(crate) fn note(what: String) {
+        LOG.lock().unwrap_or_else(|e| e.into_inner()).push(what);
+    }
+
+    /// Everything noted since the last take.
+    pub(crate) fn take() -> Vec<String> {
+        std::mem::take(&mut *LOG.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }

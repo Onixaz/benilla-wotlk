@@ -910,6 +910,8 @@ fn lua_music(
         .map(|mut s| s.take_music())
         .unwrap_or_default();
     for req in requests {
+        #[cfg(test)]
+        super::ui::played::note(format!("Music({req:?})"));
         match req {
             // The NULL arm always lands, and moves the pump's clock even from cold.
             benilla_ui::script::MusicRequest::Stop => {

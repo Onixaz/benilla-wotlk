@@ -43,7 +43,7 @@ mod probe;
 mod reverb;
 mod sheathe;
 mod spell;
-mod ui;
+pub(crate) mod ui;
 mod vocal;
 mod water;
 mod weather;
