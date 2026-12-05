@@ -686,8 +686,10 @@ impl Plugin for CvarPlugin {
                     .chain()
                     .in_set(CvarLoad),
             )
-            // In the layer update, after the tick: the engine writes made outside a call fire
-            // before the frame's drains. A texture-policy write is published the same frame.
+            // In the layer update (`PaintStep::LayerUpdate`), after the tick: the engine writes made
+            // outside a call fire before the frame's drains. 12340 has no such step: a row's
+            // callback runs inside its set (`0x7668ec`); this flush stands in until each writer
+            // fires its own (#1707). A texture-policy write is published the same frame.
             .add_systems(
                 Update,
                 (fire_cvar_changes.in_set(CvarSync), follow_filter_policy)
