@@ -241,6 +241,11 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the unit and facing the inspect pane's `SetUnit` bound off the model",
     ),
     (
+        "ui_pet_doll.rs",
+        "sync_pet_booth",
+        "reads the facing `PetModelFrame` holds off the model as the model frame renders (`0x960240`)",
+    ),
+    (
         "death/mod.rs",
         "death_action",
         "one death intent as a press, its raises queued in turn; `press_step` fires them with the          `World` lent",
