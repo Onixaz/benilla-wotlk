@@ -325,6 +325,7 @@
 - `bindings::sync_dispatch`
 - `ui_script::raises::fire_raises`
 - `bindings::latch_and_dispatch`
+- `ui_chat::away::movement_clears_afk`
 - `script_calls::apply_script_calls`
 - `spell::targeting::item::commit_item_cast_on_pick`
 - `ui_action::drop_item::drop_item_on_unit`
@@ -501,7 +502,6 @@
 - `ui_script::raises::fire_raises`
 - `ui_quest_log::progress::drain_quest_progress_sends`
 - `ui_quest_share::drain_quest_share`
-- `ui_chat::away::movement_clears_afk`
 - `ui_chat::input::drain_chat_input`
 - `screenshot::ask_for_captures`
 - `ui_script::glue_mgr::drive_glue_mgr`
