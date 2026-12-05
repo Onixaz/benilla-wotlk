@@ -8310,6 +8310,243 @@ fn the_rank_replace_repoints_a_bar_macro() {
     assert_eq!(bound(&rig, 1), Some(BoundSpell::Spell(FIREBALL_3)));
 }
 
+/// `chunk`'s string result, read with the live world lent.
+fn answer(rig: &mut Rig, chunk: &str) -> String {
+    super::live::with_live_world(rig.app.world_mut(), |s| s.eval::<String>(chunk).unwrap())
+        .expect("a VM")
+}
+
+/// `event` with string arguments, fired into the stock frames.
+fn fire(rig: &mut Rig, event: &str, args: &[&str]) {
+    let args = args
+        .iter()
+        .map(|a| benilla_ui::script::ScriptValue::Str((*a).into()))
+        .collect();
+    super::live::with_live_world(rig.app.world_mut(), |s| s.fire_event(event, args)).expect("a VM");
+}
+
+/// A `/use` macro binds its item by name, inventory slot and bag and slot (`0x5650c0`): the slot
+/// shows the item's art for the question-mark icon (`0x566ac0`), its count and its cooldown, and
+/// an item that arrives after the macro resolves it from the bar's item update (`0x5aa5c0`).
+#[test]
+fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
+    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use benilla_protocol::field::{
+        FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
+        FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
+    };
+    use benilla_protocol::messages::{
+        ActionButton, ItemUseSpell, SpellCooldown, ACTION_BUTTONS_SET, ACTION_KIND_MACRO,
+    };
+    const STONE: u32 = 6948;
+    const STONE_SPELL: u32 = 8690;
+    const GUID: u64 = 0x4000_0000_0000_0730;
+    const CHARM: u32 = 25;
+    const CHARM_GUID: u64 = 0x4000_0000_0000_0731;
+    let cooling = SessionEvent::SpellBook {
+        spell_ids: Vec::new(),
+        cooldowns: vec![SpellCooldown {
+            spell_id: STONE_SPELL,
+            item_id: STONE as u16,
+            category: 0,
+            spell_cd_ms: 600_000,
+            category_cd_ms: 0,
+        }],
+    };
+    let Some(mut rig) = Rig::login_after(vec![cooling], &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    lua(
+        &mut rig,
+        "CreateMacro('n', 'Interface\\\\Icons\\\\INV_Misc_QuestionMark', '/use Probe Stone') \
+         CreateMacro('s', 'Interface\\\\Icons\\\\INV_Misc_QuestionMark', '/use 13') \
+         CreateMacro('b', 'Interface\\\\Icons\\\\INV_Misc_QuestionMark', '/use 0 1')",
+    );
+    rig.packets(
+        vec![SessionEvent::ActionButtons {
+            state: ACTION_BUTTONS_SET,
+            buttons: (0..3)
+                .map(|slot| ActionButton {
+                    slot,
+                    action: u32::from(slot) + 1,
+                    kind: ACTION_KIND_MACRO,
+                })
+                .collect(),
+        }],
+        2,
+    );
+    let bound = |rig: &Rig| {
+        let map = &rig.app.world().resource::<MacroBoundSpells>().0;
+        [
+            map.get(&1).copied(),
+            map.get(&2).copied(),
+            map.get(&3).copied(),
+        ]
+    };
+    assert_eq!(bound(&rig), [Some(BoundSpell::Unresolved); 3]);
+
+    let mut charm = crate::items::test_template("Probe Charm");
+    charm.display_info_id = 6418;
+    charm.inventory_type = 12;
+    let mut stone = crate::items::test_template("Probe Stone");
+    stone.display_info_id = 6418;
+    stone.stackable = 20;
+    stone.use_spell = Some(ItemUseSpell {
+        spell_id: STONE_SPELL,
+        cooldown_ms: -1,
+        category: 0,
+        category_cooldown_ms: -1,
+    });
+    rig.packets(
+        vec![
+            SessionEvent::ItemTemplate {
+                entry: STONE,
+                info: Some(Box::new(stone)),
+            },
+            SessionEvent::ItemTemplate {
+                entry: CHARM,
+                info: Some(Box::new(charm)),
+            },
+        ],
+        2,
+    );
+    let owned = [
+        (FIELD_OBJECT_ENTRY, CHARM),
+        (FIELD_ITEM_OWNER, ME as u32),
+        (FIELD_ITEM_OWNER + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_CONTAINED, ME as u32),
+        (FIELD_ITEM_CONTAINED + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_STACK_COUNT, 1),
+    ];
+    // The first trinket slot, `13`.
+    rig.packets(
+        vec![
+            SessionEvent::ItemCreate {
+                guid: CHARM_GUID,
+                container: false,
+                fields: ObjectFields::from_pairs(&owned).into_created(ObjectType::Item),
+            },
+            self_values(&[
+                (FIELD_PLAYER_INV_SLOT_HEAD + 24, CHARM_GUID as u32),
+                (FIELD_PLAYER_INV_SLOT_HEAD + 25, (CHARM_GUID >> 32) as u32),
+            ]),
+        ],
+        3,
+    );
+    let pairs = [
+        (FIELD_OBJECT_ENTRY, STONE),
+        (FIELD_ITEM_OWNER, ME as u32),
+        (FIELD_ITEM_OWNER + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_CONTAINED, ME as u32),
+        (FIELD_ITEM_CONTAINED + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_STACK_COUNT, 5),
+    ];
+    rig.packets(
+        vec![
+            SessionEvent::ItemCreate {
+                guid: GUID,
+                container: false,
+                fields: ObjectFields::from_pairs(&pairs).into_created(ObjectType::Item),
+            },
+            self_values(&[
+                (FIELD_PLAYER_PACK_SLOT_1, GUID as u32),
+                (FIELD_PLAYER_PACK_SLOT_1 + 1, (GUID >> 32) as u32),
+            ]),
+        ],
+        3,
+    );
+    assert_eq!(
+        bound(&rig),
+        [STONE, CHARM, STONE].map(|item| Some(BoundSpell::Item(item)))
+    );
+    assert_eq!(
+        answer(&mut rig, "return GetActionTexture(2)"),
+        "Interface\\Icons\\INV_Misc_Rune_01"
+    );
+    for slot in [1, 3] {
+        let shown = answer(
+            &mut rig,
+            &format!(
+                "local _, cd = GetActionCooldown({slot}) \
+                 return GetActionTexture({slot}) .. ' ' .. GetActionCount({slot}) .. ' ' .. cd"
+            ),
+        );
+        assert_eq!(
+            shown, "Interface\\Icons\\INV_Misc_Rune_01 5 600",
+            "slot {slot}"
+        );
+    }
+    assert_eq!(
+        answer(&mut rig, "return (select(2, GetMacroInfo(1)))"),
+        "Interface\\Icons\\INV_Misc_Rune_01"
+    );
+}
+
+/// A `/castsequence` macro binds the spell at the sequence's current step (`0x564900`), and the
+/// frame's pass (`0x566660`) follows the step as the stock sequence advances and resets.
+#[test]
+fn a_castsequence_macro_follows_its_step() {
+    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use benilla_protocol::messages::{ActionButton, ACTION_BUTTONS_SET, ACTION_KIND_MACRO};
+    const FROST_ARMOR: u32 = 168;
+    let Some(mut rig) = Rig::login_after(
+        vec![book(&[FIREBALL_1, FROST_ARMOR])],
+        &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_LEVEL, 20)],
+    ) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        "CreateMacro('q', 'Interface\\\\Icons\\\\INV_Misc_QuestionMark', \
+         '/castsequence reset=target Fireball, Frost Armor')",
+    );
+    rig.packets(
+        vec![SessionEvent::ActionButtons {
+            state: ACTION_BUTTONS_SET,
+            buttons: vec![ActionButton {
+                slot: 0,
+                action: 1,
+                kind: ACTION_KIND_MACRO,
+            }],
+        }],
+        2,
+    );
+    let bound = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<MacroBoundSpells>()
+            .0
+            .get(&1)
+            .copied()
+    };
+    assert_eq!(bound(&rig), Some(BoundSpell::Spell(FIREBALL_1)));
+    let first = answer(&mut rig, "return GetActionTexture(1)");
+    assert!(!first.ends_with("INV_Misc_QuestionMark"), "{first}");
+
+    // The press builds the stock sequence; the cast's success moves it on.
+    lua(&mut rig, "UseAction(1)");
+    rig.packets(Vec::new(), 2);
+    fire(
+        &mut rig,
+        "UNIT_SPELLCAST_SUCCEEDED",
+        &["player", "Fireball", "Rank 1"],
+    );
+    let seen = rig.packets(Vec::new(), 2);
+    assert_eq!(bound(&rig), Some(BoundSpell::Spell(FROST_ARMOR)));
+    assert_eq!(
+        pin(&seen, &["ACTIONBAR_SLOT_CHANGED"], &[]),
+        vec!["ACTIONBAR_SLOT_CHANGED 1"]
+    );
+    assert_ne!(answer(&mut rig, "return GetActionTexture(1)"), first);
+
+    // A new target resets a `reset=target` sequence.
+    fire(&mut rig, "PLAYER_TARGET_CHANGED", &[]);
+    rig.packets(Vec::new(), 2);
+    assert_eq!(bound(&rig), Some(BoundSpell::Spell(FIREBALL_1)));
+}
+
 // ── The cast bar (#1281) ─────────────────────────────────────────────────────────────────────────
 
 /// `SMSG_SPELL_START` for our own cast of `spell_id` lasting `ms`.

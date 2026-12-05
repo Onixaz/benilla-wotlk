@@ -1,118 +1,302 @@
-//! A macro body's runnable lines, and the spell it binds for the action bar.
+//! A macro body's command lines, and what it binds for the action bar.
 //!
-//! A macro slot shows the macro's icon but the cooldown, usability, range and checked state of its
-//! bound spell, the record's `[rec+0x564]`, which the slot resolver returns for a macro. The
-//! reference derives it from the first line that is a `/cast` alias or holds `CastSpellByName(`,
-//! through the resolver the `CastSpellByName` binding uses, so a bare name binds the highest known
-//! rank.
+//! A macro slot reads its cooldown, usability, range, count and checked state off the item or the
+//! spell its record is bound to (`[rec+0x568]`, `[rec+0x564]`), which the slot resolvers
+//! (`0x5a8070`, `0x5a8c30`) return for a macro. The parse (`0x565c40`) keeps the lines that name
+//! one: the `/cast`, `/castrandom`, `/castsequence`, `/use`, `/userandom`, `/equip` and
+//! `/equipslot` commands, and `#show` and `#showtooltip`. The resolve (`0x5650c0`) reads one of
+//! them again whenever the book or the items move, and every frame for a dynamic macro on the bar
+//! (`0x566660`).
 //!
-//! `[rec+0x568]` is the book the spell resolved from, 0 the player's and 1 the pet's. benilla
+//! `[rec+0x56c]` is the book the spell resolved from, 0 the player's and 1 the pet's. benilla
 //! resolves against the player's book only, so a macro that casts a pet spell binds nothing.
+//!
+//! Not built: the `[...]` option groups. A line that opens with one is kept whole, names nothing
+//! and so greys the slot.
 
-use benilla_ui::script::{resolve_spell_by_name, SpellBookState};
+use crate::ui_chat::commands::{MacroCommandKind, SlashCommands};
 
-use crate::ui_chat::commands::{Command, SlashCommands, SlashIndex};
+/// The player's slots an index form can name: equipment and the bag slots.
+const INVENTORY_SLOTS: i64 = 23;
+/// The backpack's end in the same slot run, which the `0 <slot>` form reaches.
+const BACKPACK_END: i64 = 39;
+/// The backpack's first slot in that run.
+const BACKPACK_FIRST: i64 = 23;
+/// The first equipped bag's slot.
+const FIRST_BAG: i64 = 19;
+/// The equipped bags a `<bag> <slot>` form names.
+const BAGS: i64 = 4;
 
-/// Arm B's literal, searched case-sensitively anywhere in the line.
-const CAST_BY_NAME_CALL: &str = "CastSpellByName(";
-
-/// Which of the bound-spell scan's arms matched: an unresolved name stores -1 from arm A and 0 from
-/// arm B.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CastArm {
-    /// A `/cast`-alias line (`SLASH_CAST%d`).
-    Slash,
-    /// A `CastSpellByName("…")` call anywhere in the line.
-    ByName,
-}
-
-/// A macro record's cached bound spell, the reference's `[rec+0x564]`.
+/// What a macro record is bound to, the reference's `[rec+0x564]` and `[rec+0x568]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BoundSpell {
-    /// `0`: no cast line, or an unresolved `CastSpellByName(`: a usable macro with no spell state.
+    /// No command line: a usable macro with no spell state.
     #[default]
     None,
-    /// `-1`: an unresolved `/cast`; the bar greys the slot.
+    /// Spell `-1`: a command that names nothing; the bar greys the slot.
     Unresolved,
     /// A spell id: the slot shows that spell's state.
     Spell(u32),
+    /// An item id: the slot reads as that item's.
+    Item(u32),
 }
 
-/// A macro body's non-empty lines, as the bound-spell scan reads them, each trimmed.
+/// One kept line of a macro body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MacroCommand {
+    pub(crate) kind: MacroCommandKind,
+    /// The line past its command, trimmed of spaces.
+    pub(crate) text: String,
+}
+
+/// A macro body as parsed: the commands the resolve reads, in line order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Program {
+    pub(crate) commands: Vec<MacroCommand>,
+    /// A `#showtooltip` line (`[rec+0x570]`).
+    pub(crate) show_tooltip: bool,
+    /// Resolved again every frame while on the bar (`[rec+0x574]`).
+    pub(crate) dynamic: bool,
+}
+
+impl Program {
+    /// The command the resolve reads: the first. The reference passes over a leading option group
+    /// that fails, which is not built.
+    fn selected(&self) -> Option<&MacroCommand> {
+        self.commands.first()
+    }
+
+    /// The `/castsequence` argument the resolve hands `QueryCastSequence`, `None` when the command
+    /// it reads is another.
+    pub(crate) fn sequence(&self) -> Option<&str> {
+        self.selected()
+            .filter(|c| c.kind == MacroCommandKind::Sequence)
+            .map(|c| c.text.as_str())
+    }
+}
+
+/// A macro body's non-empty lines, each trimmed.
 pub(crate) fn macro_lines(body: &str) -> impl Iterator<Item = &str> {
     body.split(['\r', '\n'])
         .map(str::trim)
         .filter(|l| !l.is_empty())
 }
 
-/// The spell name a macro body casts: the first `/cast`-alias line, or line holding
-/// `CastSpellByName(` with a quoted argument. Deviation: the `/cast` argument is trimmed, because
-/// the reference binds `/cast  Fireball` (two spaces) to a name that never resolves.
-pub(crate) fn cast_name(table: &SlashCommands, body: &str) -> Option<(CastArm, String)> {
-    for line in macro_lines(body) {
-        // Arm A: the alias folds ASCII case (`_strnicmp`, as `SlashCommands::lookup` does), and the
-        // next byte must be a space, so a tab or a bare `/cast` misses.
-        if let Some(rest) = line.strip_prefix('/') {
-            let (cmd, args) = rest.split_once(' ').unwrap_or((rest, ""));
-            if table.lookup(cmd) == Some(Command::Slash(SlashIndex::Cast)) {
-                let args = args.trim();
-                if !args.is_empty() {
-                    return Some((CastArm::Slash, args.to_string()));
-                }
-                // The reference tries arm B on this line, then the next line.
+/// The reference's substring read (`0x5eea40`): leading and trailing spaces off, and only spaces.
+fn spaces_off(s: &str) -> &str {
+    s.trim_matches(' ')
+}
+
+fn starts_with_digit(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// `/equipslot`'s argument past its slot number.
+fn past_slot_number(s: &str) -> &str {
+    s.trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start_matches(' ')
+}
+
+/// The parse (`0x565c40`). A line's first word is a command alias, matched whole and without case,
+/// or starts with `#show`; any other line is passed over, as is a command with no argument. An
+/// argument of `none` ends the walk. A command is dynamic as a `/castsequence`, when it opens with
+/// an option group, or when it names a slot by number; the walk ends at a `#show` line, or at a
+/// kept line with no dynamic one up to it.
+pub(crate) fn parse(table: &SlashCommands, body: &str) -> Program {
+    let mut program = Program::default();
+    for line in body.split('\n') {
+        let line = spaces_off(line.trim_end_matches('\r'));
+        let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let kind = if command.starts_with('/') {
+            let Some(kind) = table.macro_command(command) else {
                 continue;
-            }
+            };
+            kind
+        } else if let Some(show) = command.strip_prefix("#show") {
+            program.show_tooltip |= show.starts_with("tooltip");
+            MacroCommandKind::Show
+        } else {
+            continue;
+        };
+        let text = spaces_off(rest);
+        if text.is_empty() {
+            continue;
         }
-        // Arm B, second, on the same line.
-        if let Some(name) = quoted_call_argument(line) {
-            return Some((CastArm::ByName, name));
+        if text == "none" {
+            break;
+        }
+        let named = if kind == MacroCommandKind::EquipToSlot {
+            past_slot_number(text)
+        } else {
+            text
+        };
+        if kind == MacroCommandKind::Sequence || text.starts_with('[') || starts_with_digit(named) {
+            program.dynamic = true;
+        }
+        program.commands.push(MacroCommand {
+            kind,
+            text: text.to_string(),
+        });
+        if kind == MacroCommandKind::Show || !program.dynamic {
+            break;
         }
     }
-    None
+    program
 }
 
-/// `… CastSpellByName("Fireball" …) …` gives `Fireball`: only a non-empty, double-quoted first
-/// argument is read. The reference reads from the first quote anywhere after the call and binds
-/// even an empty name, which ends its walk on that line.
-fn quoted_call_argument(line: &str) -> Option<String> {
-    let after = line.find(CAST_BY_NAME_CALL)? + CAST_BY_NAME_CALL.len();
-    let rest = line.get(after..)?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let close = rest.find('"')?;
-    let name = &rest[..close];
-    (!name.is_empty()).then(|| name.to_string())
+/// A slot named by number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ItemAt {
+    /// A slot of the player's own run: `13`, or `0 1` into the backpack.
+    Player(u8),
+    /// A slot of an equipped bag, by the bag's player slot: `1 3`.
+    Bag { bag: u8, slot: u32 },
 }
 
-/// The macro's bound spell: [`cast_name`] resolved as `CastSpellByName` resolves
-/// ([`resolve_spell_by_name`]), so the cooldown swirl and the press agree on the rank.
-pub(crate) fn bound_spell(table: &SlashCommands, body: &str, book: &SpellBookState) -> BoundSpell {
-    let Some((arm, name)) = cast_name(table, body) else {
+/// The number a word opens with (`0x5eeb00`), 0 for none.
+fn leading_number(word: &str) -> i64 {
+    word.bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i64, |n, d| {
+            n.saturating_mul(10).saturating_add(i64::from(d - b'0'))
+        })
+}
+
+/// The slot a `<slot>` or `<bag> <slot>` argument names (`0x56538f`-`0x56545d`), `None` outside
+/// the slots it can reach.
+pub(crate) fn item_at(text: &str) -> Option<ItemAt> {
+    let (first, rest) = text.split_once(' ').unwrap_or((text, ""));
+    let second = spaces_off(rest);
+    let player = |slot: i64, end: i64| {
+        (0..end)
+            .contains(&slot)
+            .then_some(ItemAt::Player(slot as u8))
+    };
+    if second.is_empty() {
+        return player(leading_number(first) - 1, INVENTORY_SLOTS);
+    }
+    let bag = leading_number(first) - 1;
+    let slot = leading_number(second) - 1;
+    if bag == -1 {
+        return player(slot.saturating_add(BACKPACK_FIRST), BACKPACK_END);
+    }
+    if !(0..BAGS).contains(&bag) {
+        return None;
+    }
+    Some(ItemAt::Bag {
+        bag: (FIRST_BAG + bag) as u8,
+        slot: u32::try_from(slot).ok()?,
+    })
+}
+
+/// What the resolve asks of the game.
+pub(crate) trait MacroLookups {
+    /// The item a name or an `item:` link names (`0x709de0`), 0 for none.
+    fn item_by_name(&mut self, name: &str) -> u32;
+    /// The spell a name casts, as `CastSpellByName` resolves it (`0x540200`).
+    fn spell_by_name(&mut self, name: &str) -> Option<u32>;
+    /// The entry of the item in a slot.
+    fn item_at(&mut self, at: ItemAt) -> Option<u32>;
+}
+
+/// The resolve (`0x5650c0`): the selected command's argument, a random list cut at its first comma,
+/// a sequence replaced by `answer`, what `QueryCastSequence` said of it (its text stays when it
+/// said nothing), an `/equipslot` past its slot number. A name is an item's before it is a
+/// spell's, and `/equip` and `/equipslot` take items alone; a number names a slot.
+pub(crate) fn resolve(
+    program: &Program,
+    answer: Option<&str>,
+    lookups: &mut impl MacroLookups,
+) -> BoundSpell {
+    let Some(command) = program.selected() else {
         return BoundSpell::None;
     };
-    match (resolve_spell_by_name(book, &name), arm) {
-        (Some(s), _) => BoundSpell::Spell(s.spell_id),
-        (None, CastArm::Slash) => BoundSpell::Unresolved,
-        (None, CastArm::ByName) => BoundSpell::None,
+    let text = command.text.as_str();
+    let text = match command.kind {
+        MacroCommandKind::Random => spaces_off(text.split(',').next().unwrap_or(text)),
+        MacroCommandKind::Sequence => spaces_off(answer.unwrap_or(text)),
+        MacroCommandKind::EquipToSlot => past_slot_number(text),
+        _ => text,
+    };
+    if starts_with_digit(text) {
+        return item_at(text)
+            .and_then(|at| lookups.item_at(at))
+            .map_or(BoundSpell::Unresolved, BoundSpell::Item);
     }
+    match lookups.item_by_name(text) {
+        0 => {}
+        item => return BoundSpell::Item(item),
+    }
+    if matches!(
+        command.kind,
+        MacroCommandKind::Equip | MacroCommandKind::EquipToSlot
+    ) {
+        return BoundSpell::Unresolved;
+    }
+    lookups
+        .spell_by_name(text)
+        .map_or(BoundSpell::Unresolved, BoundSpell::Spell)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_chat::commands::SlashCommands;
 
-    /// The aliases these tests need, built through the global-string reader as boot builds it.
+    /// The shipped aliases, built through the global-string reader as boot builds it.
     fn table() -> SlashCommands {
         SlashCommands::build(
-            |name| match name {
-                "SLASH_CAST1" => Some("/cast".into()),
-                "SLASH_CAST2" => Some("/spell".into()),
-                "SLASH_SCRIPT1" => Some("/script".into()),
-                "SLASH_TARGET1" => Some("/target".into()),
-                _ => None,
+            |name| {
+                let alias = match name {
+                    "SLASH_CAST1" => "/cast",
+                    "SLASH_CAST2" => "/spell",
+                    "SLASH_CASTRANDOM1" => "/castrandom",
+                    "SLASH_CASTSEQUENCE1" => "/castsequence",
+                    "SLASH_USE1" => "/use",
+                    "SLASH_USERANDOM1" => "/userandom",
+                    "SLASH_EQUIP1" => "/equip",
+                    "SLASH_EQUIP_TO_SLOT1" => "/equipslot",
+                    _ => return None,
+                };
+                Some(alias.to_string())
             },
             |_| None,
         )
+    }
+
+    /// Two items by name, two spells, and what sits in two slots.
+    struct Game;
+
+    impl MacroLookups for Game {
+        fn item_by_name(&mut self, name: &str) -> u32 {
+            match name.to_lowercase().as_str() {
+                "hearthstone" => 6948,
+                "linen cloth" => 2589,
+                _ => name
+                    .find("item:")
+                    .map_or(0, |at| leading_number(&name[at + 5..]) as u32),
+            }
+        }
+
+        fn spell_by_name(&mut self, name: &str) -> Option<u32> {
+            match name.to_lowercase().as_str() {
+                "fireball" => Some(133),
+                "frostbolt" => Some(116),
+                _ => None,
+            }
+        }
+
+        fn item_at(&mut self, at: ItemAt) -> Option<u32> {
+            match at {
+                ItemAt::Player(12) => Some(1000),
+                ItemAt::Player(23) => Some(2000),
+                ItemAt::Bag { bag: 19, slot: 2 } => Some(3000),
+                _ => None,
+            }
+        }
+    }
+
+    fn bound(body: &str) -> BoundSpell {
+        resolve(&parse(&table(), body), None, &mut Game)
     }
 
     #[test]
@@ -122,129 +306,141 @@ mod tests {
         assert_eq!(lines, ["/cast Fireball", "/say pew"]);
     }
 
-    /// `/spell` is `SLASH_CAST2` in the shipped strings.
     #[test]
-    fn cast_name_reads_the_first_cast_line_through_the_alias_table() {
-        let t = table();
-        assert_eq!(
-            cast_name(&t, "/target Bob\n/cast Fireball\n/say pew"),
-            Some((CastArm::Slash, "Fireball".into()))
-        );
-        assert_eq!(
-            cast_name(&t, "/spell Frostbolt"),
-            Some((CastArm::Slash, "Frostbolt".into()))
-        );
-        // The whole argument, rank included; `resolve_spell_by_name` parses it.
-        assert_eq!(
-            cast_name(&t, "/cast Fireball(Rank 1)"),
-            Some((CastArm::Slash, "Fireball(Rank 1)".into()))
-        );
-        // First match wins.
-        assert_eq!(
-            cast_name(&t, "/cast Fireball\n/cast Frostbolt"),
-            Some((CastArm::Slash, "Fireball".into()))
-        );
-        // A bare `/cast` binds nothing and does not stop the walk.
-        assert_eq!(
-            cast_name(&t, "/cast\n/cast Frostbolt"),
-            Some((CastArm::Slash, "Frostbolt".into()))
-        );
-        assert_eq!(cast_name(&t, "/say hello\n/target Bob"), None);
-    }
-
-    #[test]
-    fn the_alias_separator_is_a_literal_space_and_the_alias_folds_case() {
-        let t = table();
-        let fireball = Some((CastArm::Slash, "Fireball".into()));
-        assert_eq!(cast_name(&t, "/CAST Fireball"), fireball);
-        assert_eq!(cast_name(&t, "/Cast Fireball"), fireball);
-        // A tab does not separate, so the walk goes on.
-        assert_eq!(
-            cast_name(&t, "/cast\tFireball\n/cast Frostbolt"),
-            Some((CastArm::Slash, "Frostbolt".into()))
-        );
-        // Arm B is case-sensitive.
-        assert_eq!(
-            cast_name(&t, r#"/script castspellbyname("Fireball")"#),
-            None
-        );
-    }
-
-    #[test]
-    fn cast_name_reads_a_quoted_cast_spell_by_name_call() {
-        let t = table();
-        assert_eq!(
-            cast_name(&t, r#"/script CastSpellByName("Shadow Bolt")"#),
-            Some((CastArm::ByName, "Shadow Bolt".into()))
-        );
-        // Spacing and a second argument don't matter; the first quoted argument is the name.
-        assert_eq!(
-            cast_name(&t, r#"/script CastSpellByName( "Healing Touch", 1 )"#),
-            Some((CastArm::ByName, "Healing Touch".into()))
-        );
-        // A computed argument has no name to bind.
-        assert_eq!(cast_name(&t, "/script CastSpellByName(spell)"), None);
-        assert_eq!(cast_name(&t, r#"/script CastSpellByName("")"#), None);
-    }
-
-    #[test]
-    fn bound_spell_resolves_through_the_book() {
-        use benilla_ui::script::SpellSlotView;
-
-        let book = SpellBookState {
-            tabs: Vec::new(),
-            slots: vec![
-                SpellSlotView {
-                    spell_id: 133,
-                    name: "Fireball".into(),
-                    rank: Some("Rank 1".into()),
-                    ..Default::default()
-                },
-                SpellSlotView {
-                    spell_id: 145,
-                    name: "Fireball".into(),
-                    rank: Some("Rank 2".into()),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
+    fn the_parse_keeps_the_first_command_line_that_names_something() {
+        let first = |body: &str| {
+            parse(&table(), body)
+                .commands
+                .first()
+                .map(|c| (c.kind, c.text.clone()))
         };
-        let t = table();
-        // No subtext -> the highest known rank.
+        let cast = |text: &str| Some((MacroCommandKind::Cast, text.to_string()));
         assert_eq!(
-            bound_spell(&t, "/cast Fireball", &book),
-            BoundSpell::Spell(145)
+            first("/target Bob\n/cast Fireball\n/say pew"),
+            cast("Fireball")
         );
-        // A pinned subtext -> that rank, both spacings.
+        assert_eq!(first("/spell Frostbolt"), cast("Frostbolt"));
+        assert_eq!(first("/use Hearthstone"), cast("Hearthstone"));
+        assert_eq!(first("  /CAST   Fireball  \r"), cast("Fireball"));
+        // A bare command is passed over; a tab does not separate.
+        assert_eq!(first("/cast\n/cast Frostbolt"), cast("Frostbolt"));
+        assert_eq!(first("/cast\tFireball\n/cast Frostbolt"), cast("Frostbolt"));
+        // `none` ends the walk.
+        assert_eq!(first("/cast none\n/cast Frostbolt"), None);
+        assert_eq!(first("/say hello\n# note\n/target Bob"), None);
+        // 12340 reads no `CastSpellByName(` call.
+        assert_eq!(first(r#"/script CastSpellByName("Fireball")"#), None);
+    }
+
+    #[test]
+    fn show_lines_end_the_walk_and_note_the_tooltip() {
+        let p = parse(&table(), "#showtooltip Frostbolt\n/cast Fireball");
+        assert!(p.show_tooltip && !p.dynamic);
+        assert_eq!(p.commands.len(), 1);
         assert_eq!(
-            bound_spell(&t, "/cast Fireball(Rank 1)", &book),
-            BoundSpell::Spell(133)
+            bound("#show Frostbolt\n/cast Fireball"),
+            BoundSpell::Spell(116)
+        );
+        // With no argument it names nothing, and the next line binds.
+        let p = parse(&table(), "#showtooltip\n/cast Fireball");
+        assert!(p.show_tooltip);
+        assert_eq!(p.commands[0].kind, MacroCommandKind::Cast);
+        assert!(!parse(&table(), "#show Frostbolt").show_tooltip);
+    }
+
+    /// A sequence, a slot number and an option group make a macro dynamic, and the walk keeps
+    /// going past a dynamic line.
+    #[test]
+    fn dynamic_lines_are_marked_and_the_walk_goes_on() {
+        let dynamic = |body: &str| parse(&table(), body).dynamic;
+        assert!(!dynamic("/cast Fireball"));
+        assert!(!dynamic("/use Hearthstone"));
+        assert!(!dynamic("/equip Hearthstone"));
+        assert!(!dynamic("/equipslot 16 Hearthstone"));
+        assert!(dynamic("/use 13"));
+        assert!(dynamic("/use 0 1"));
+        assert!(dynamic("/equipslot 16 13"));
+        assert!(dynamic("/castsequence Fireball, Frostbolt"));
+        assert!(dynamic("/cast [mod] Fireball"));
+        assert_eq!(
+            parse(&table(), "/use 13\n/cast Fireball\n/cast Frostbolt")
+                .commands
+                .len(),
+            3
+        );
+        assert_eq!(parse(&table(), "/cast Fireball\n/use 13").commands.len(), 1);
+    }
+
+    #[test]
+    fn a_name_binds_an_item_before_a_spell() {
+        assert_eq!(bound("/use Hearthstone"), BoundSpell::Item(6948));
+        assert_eq!(bound("/cast linen cloth"), BoundSpell::Item(2589));
+        assert_eq!(bound("/use item:6948"), BoundSpell::Item(6948));
+        assert_eq!(bound("/use Fireball"), BoundSpell::Spell(133));
+        assert_eq!(bound("/equip Hearthstone"), BoundSpell::Item(6948));
+        assert_eq!(bound("/equipslot 16 Hearthstone"), BoundSpell::Item(6948));
+        // The equip commands take no spell.
+        assert_eq!(bound("/equip Fireball"), BoundSpell::Unresolved);
+        assert_eq!(bound("/cast Pyroblast"), BoundSpell::Unresolved);
+        assert_eq!(bound("/say hi"), BoundSpell::None);
+    }
+
+    #[test]
+    fn a_random_list_binds_its_first_entry() {
+        assert_eq!(
+            bound("/castrandom Frostbolt, Fireball"),
+            BoundSpell::Spell(116)
         );
         assert_eq!(
-            bound_spell(&t, "/cast Fireball (Rank 1)", &book),
-            BoundSpell::Spell(133)
+            bound("/userandom Hearthstone,Fireball"),
+            BoundSpell::Item(6948)
         );
     }
 
-    /// An unknown `/cast` is -1, which the bar greys; no cast line, or an unknown
-    /// `CastSpellByName(`, is 0.
     #[test]
-    fn an_unresolved_cast_is_arm_dependent() {
-        let book = SpellBookState::default();
-        let t = table();
+    fn a_sequence_binds_what_the_query_answers() {
+        let p = parse(&table(), "/castsequence reset=5 Fireball, Frostbolt");
+        assert_eq!(p.sequence(), Some("reset=5 Fireball, Frostbolt"));
         assert_eq!(
-            bound_spell(&t, "/cast Pyroblast", &book),
-            BoundSpell::Unresolved
+            resolve(&p, Some("frostbolt"), &mut Game),
+            BoundSpell::Spell(116)
         );
         assert_eq!(
-            bound_spell(&t, "/spell Pyroblast\n/say pew", &book),
-            BoundSpell::Unresolved
+            resolve(&p, Some("hearthstone"), &mut Game),
+            BoundSpell::Item(6948)
         );
-        assert_eq!(bound_spell(&t, "/say hi", &book), BoundSpell::None);
-        assert_eq!(bound_spell(&t, ".spawn 16032", &book), BoundSpell::None);
-        assert_eq!(
-            bound_spell(&t, r#"/script CastSpellByName("Pyroblast")"#, &book),
-            BoundSpell::None
-        );
+        assert_eq!(resolve(&p, Some("13"), &mut Game), BoundSpell::Item(1000));
+        // With no answer the whole argument is the name, which names nothing.
+        assert_eq!(resolve(&p, None, &mut Game), BoundSpell::Unresolved);
+        assert_eq!(parse(&table(), "/cast Fireball").sequence(), None);
+    }
+
+    #[test]
+    fn a_number_names_a_slot() {
+        assert_eq!(item_at("13"), Some(ItemAt::Player(12)));
+        assert_eq!(item_at("23"), Some(ItemAt::Player(22)));
+        assert_eq!(item_at("24"), None);
+        assert_eq!(item_at("0"), None);
+        assert_eq!(item_at("0 1"), Some(ItemAt::Player(23)));
+        assert_eq!(item_at("0 16"), Some(ItemAt::Player(38)));
+        assert_eq!(item_at("0 17"), None);
+        // The backpack form's slot 0 falls back onto the last bag slot.
+        assert_eq!(item_at("0 0"), Some(ItemAt::Player(22)));
+        assert_eq!(item_at("1  3"), Some(ItemAt::Bag { bag: 19, slot: 2 }));
+        assert_eq!(item_at("4 1"), Some(ItemAt::Bag { bag: 22, slot: 0 }));
+        assert_eq!(item_at("5 1"), None);
+        assert_eq!(item_at("1 0"), None);
+
+        assert_eq!(bound("/use 13"), BoundSpell::Item(1000));
+        assert_eq!(bound("/use 0 1"), BoundSpell::Item(2000));
+        assert_eq!(bound("/use 1 3"), BoundSpell::Item(3000));
+        assert_eq!(bound("/use 14"), BoundSpell::Unresolved);
+        assert_eq!(bound("/equipslot 16 13"), BoundSpell::Item(1000));
+    }
+
+    /// Option groups are not evaluated: the line stays whole and names nothing.
+    #[test]
+    fn an_option_group_line_binds_nothing() {
+        assert_eq!(bound("/cast [mod] Fireball"), BoundSpell::Unresolved);
     }
 }

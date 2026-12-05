@@ -1,7 +1,8 @@
 //! The bar's per-slot verbs read at the call: the slot resolves to its item (`0x5a8070`), else its
 //! spell and whether the pet casts it (`0x5a8c30`), then each verb asks what 12340's asks. A macro
-//! resolves through its bound spell; its `/use` item, its spell's pet flag and its own target are
-//! not built, so a macro slot reads as its spell cast by the player at the locked target.
+//! resolves through the item or the spell it is bound to; its spell's pet flag and its own target
+//! are not built, so a spell macro's slot reads as its spell cast by the player at the locked
+//! target.
 
 use benilla_protocol::messages::{
     PetActionEntry, ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL,
@@ -153,10 +154,13 @@ impl<'w, 's> LiveView<'w, 's> {
             }
             ACTION_KIND_MACRO => {
                 use crate::ui_macro::BoundSpell;
-                if let Some(BoundSpell::Spell(s)) =
-                    self.bound.as_deref().and_then(|b| b.0.get(&button.action))
-                {
-                    out.spell = *s;
+                match self.bound.as_deref().and_then(|b| b.0.get(&button.action)) {
+                    Some(BoundSpell::Spell(s)) => out.spell = *s,
+                    Some(&BoundSpell::Item(item)) => {
+                        out.item = item;
+                        out.spell = self.item_use_spell(item);
+                    }
+                    _ => {}
                 }
             }
             k if k == ACTION_KIND_PET => {
@@ -387,12 +391,25 @@ impl<'w, 's> LiveView<'w, 's> {
                 )
                 .map(ActionIcon::Path)
             }),
-            ACTION_KIND_ITEM => Some(ActionIcon::Path(
-                items
-                    .template(button.action, 0, commands)
-                    .and_then(|t| crate::ui_items::item_icon(containers.icons(), t.display_info_id))
-                    .unwrap_or_else(|| crate::ui_action::slots::MISSING_ITEM_ICON.to_string()),
-            )),
+            ACTION_KIND_ITEM => Some(ActionIcon::Path(self.item_art(button.action)?)),
+            // A macro's slot shows the weapon faces its bound spell would (`0x5a97f0`); its own
+            // icon is the VM's.
+            ACTION_KIND_MACRO => self
+                .resolve_slot(slot)
+                .filter(|r| r.item == 0)
+                .and_then(|r| self.spells.as_deref()?.catalog.get(r.spell))
+                .and_then(|d| {
+                    crate::ui_action::auto_attack_icon(
+                        d,
+                        self.me().map(|(_, s)| s),
+                        &self.spells.as_deref()?.forms,
+                        objects,
+                        items,
+                        containers.icons(),
+                        commands,
+                    )
+                })
+                .map(ActionIcon::Path),
             k if k == ACTION_KIND_PET => self.pet_bar.as_deref().and_then(|bar| {
                 crate::ui_pet::temp_slot_icon(
                     bar,
@@ -403,6 +420,99 @@ impl<'w, 's> LiveView<'w, 's> {
             _ => None,
         };
         Some(icon)
+    }
+
+    /// An item's art, the question mark while its template or display row is missing.
+    fn item_art(&self, item: u32) -> Option<String> {
+        let containers = self.containers.as_ref()?;
+        let (_, items, commands) = containers.item_reads();
+        Some(
+            items
+                .template(item, 0, commands)
+                .and_then(|t| crate::ui_items::item_icon(containers.icons(), t.display_info_id))
+                .unwrap_or_else(|| crate::ui_action::slots::MISSING_ITEM_ICON.to_string()),
+        )
+    }
+
+    /// The icon a question-mark macro shows for what it is bound to (`0x566ac0`): the item's art,
+    /// or the spell's icon, its `ActiveIconID` while its own cancelable aura is up; `Some(None)`
+    /// for a macro bound to neither.
+    pub(super) fn bound_icon(&self, index: u32) -> Option<Option<String>> {
+        use crate::ui_macro::BoundSpell;
+        Some(match self.bound.as_deref()?.0.get(&index) {
+            Some(&BoundSpell::Item(item)) => self.item_art(item),
+            Some(&BoundSpell::Spell(spell)) => self
+                .spells
+                .as_deref()
+                .and_then(|s| s.catalog.get(spell))
+                .and_then(|d| {
+                    let auras = self.me().and_then(|(e, _)| self.auras.get(e).ok());
+                    crate::ui_action::toggle::active_action_toggle(spell, d, auras)
+                        .then(|| d.active_icon.clone())
+                        .flatten()
+                        .or_else(|| d.icon.clone())
+                }),
+            _ => None,
+        })
+    }
+
+    /// A macro verb's table change, parsed and resolved at the call.
+    pub(super) fn change_macros(
+        &mut self,
+        macros: &benilla_ui::script::MacroState,
+        change: benilla_ui::script::MacroChange,
+    ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
+        self.with_macros(|table, book, held, bound| {
+            crate::ui_macro::apply_change(table, macros, book, held, bound, change);
+            true
+        })
+    }
+
+    /// Macro `index` resolved with `answer`, the VM's copy back when its binding moved.
+    pub(super) fn find_macro(
+        &mut self,
+        index: u32,
+        answer: Option<&str>,
+    ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
+        self.with_macros(|_, book, held, bound| bound.find(index, answer, book, held))
+    }
+
+    /// `f` over the macro records and what their resolve reads, the VM's copy back if `f` says.
+    fn with_macros(
+        &mut self,
+        f: impl FnOnce(
+            &crate::ui_chat::commands::SlashCommands,
+            &benilla_ui::script::SpellBookState,
+            Option<&crate::ui_macro::Held>,
+            &mut crate::ui_macro::MacroBoundSpells,
+        ) -> bool,
+    ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
+        let (table, book) = (self.macro_table.as_deref()?, self.book.as_deref()?);
+        let bound = self.bound.as_deref_mut()?;
+        let held = self.containers.as_ref().and_then(|c| {
+            let (objects, items, commands) = c.item_reads();
+            Some(crate::ui_macro::Held {
+                me: objects.player_object()?,
+                objects,
+                items,
+                commands,
+                props: c.props(),
+            })
+        });
+        f(table, &book.live.book, held.as_ref(), bound)
+            .then(|| crate::ui_macro::vm_bindings(&bound.0))
+    }
+
+    /// Whether macro `index` is dynamic and on no bar slot, so no frame resolves it.
+    pub(super) fn macro_off_bar_dynamic(&self, index: u32) -> Option<bool> {
+        let bar = self.slots.as_deref()?;
+        Some(
+            self.bound.as_deref()?.is_dynamic(index)
+                && !bar
+                    .buttons
+                    .values()
+                    .any(|b| b.kind == ACTION_KIND_MACRO && b.action == index),
+        )
     }
 
     /// `GetActionCount` (`0x5a7d10`): an item's count (`0x5a8a60`), else a player spell's reagent

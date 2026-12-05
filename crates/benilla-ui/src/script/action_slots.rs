@@ -57,8 +57,9 @@ pub(crate) fn word(model: &Model, action: u32) -> Option<Word> {
     }
 }
 
-/// `GetActionTexture` (`0x5a97f0`): a macro's and a set's icon off the VM's own tables, any other
-/// slot's resolved by the app at the call, a pet mode's or order's through `global`.
+/// `GetActionTexture` (`0x5a97f0`): a set's icon off the VM's own tables, a macro's too unless the
+/// app answers a weapon face for it, any other slot's resolved by the app at the call, a pet mode's
+/// or order's through `global`.
 pub(crate) fn texture(
     model: &Model,
     action: u32,
@@ -66,10 +67,13 @@ pub(crate) fn texture(
 ) -> Option<String> {
     let w = word(model, action)?;
     match w.kind & 0xf0 {
-        ACTION_KIND_MACRO => model
-            .macros
-            .get(w.action as usize)
-            .and_then(|m| m.texture.clone()),
+        ACTION_KIND_MACRO => match read_live(|l| l.action_texture(slot(action))).flatten() {
+            Some(Some(super::ActionIcon::Path(path))) => Some(path),
+            _ => model
+                .macros
+                .get(w.action as usize)
+                .and_then(|m| super::macros::icon(w.action, m.texture.as_deref())),
+        },
         // `Interface\Icons\` and the set's icon; nothing for a set the list lacks or an empty icon
         // (`0x5ae6b0`).
         ACTION_KIND_EQUIPMENT_SET => model

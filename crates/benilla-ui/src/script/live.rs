@@ -1334,6 +1334,34 @@ pub trait LiveState {
         None
     }
 
+    /// The `/castsequence` argument macro `index`'s resolve hands `QueryCastSequence` (`0x564900`),
+    /// the inner `None` for a macro without one; `None` without a view.
+    fn macro_sequence(&self, _index: u32) -> Option<Option<String>> {
+        None
+    }
+
+    /// Macro `index` resolved (`0x5650c0`) with `QueryCastSequence`'s `answer`: every binding by
+    /// index when its own moved, `None` otherwise.
+    fn macro_find(
+        &mut self,
+        _index: u32,
+        _answer: Option<&str>,
+    ) -> Option<std::collections::HashMap<u32, super::MacroBinding>> {
+        None
+    }
+
+    /// Whether macro `index` is dynamic and on no bar slot, so a read of it resolves it first
+    /// (`0x566ac0`); `None` without a view.
+    fn macro_stale(&self, _index: u32) -> Option<bool> {
+        None
+    }
+
+    /// The icon of what macro `index` is bound to (`0x566ac0`), the inner `None` for neither a
+    /// spell nor an item; `None` without a view.
+    fn macro_icon(&self, _index: u32) -> Option<Option<String>> {
+        None
+    }
+
     /// `IsUsableItem`'s pair for `item_id` (`0x51c450`); `None` without a view.
     fn item_usable(&self, _item_id: u32) -> Option<(bool, bool)> {
         None
