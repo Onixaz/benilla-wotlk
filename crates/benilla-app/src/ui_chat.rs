@@ -138,13 +138,20 @@ impl Plugin for UiChatPlugin {
                     .in_set(crate::game_loop::GameLoop::Input)
                     .before(crate::ui_script::UiPress),
             )
+            // The move verbs' AFK clear inside their call in the input pass, off the binding
+            // latches, ahead of the move start the movement idle sends (`0x5faf49` before
+            // `0x5faf70`).
             .add_systems(
                 Update,
-                (
-                    away::movement_clears_afk,
-                    input::drain_chat_input.in_set(ChatDrain),
-                )
-                    .chain()
+                away::movement_clears_afk
+                    .in_set(crate::ui_script::UiPress)
+                    .after(crate::bindings::BindingSet)
+                    .in_set(crate::char_select::InWorldGated),
+            )
+            .add_systems(
+                Update,
+                input::drain_chat_input
+                    .in_set(ChatDrain)
                     .in_set(UiDrain)
                     .in_set(crate::char_select::InWorldGated),
             )

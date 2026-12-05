@@ -717,6 +717,58 @@ fn a_cast_behind_a_move_key_survives_the_moves_abort() {
     assert_eq!(casts_and_cancels(&rx), [format!("cast {HEARTHSTONE}")]);
 }
 
+/// The AFK mirror each frame's movement idle read, captured just ahead of our control.
+#[derive(Resource, Default)]
+struct ControlAfk(Vec<u32>);
+
+fn capture_control_afk(afk: Res<crate::ui_chat::away::AfkMirror>, mut seen: ResMut<ControlAfk>) {
+    seen.0.push(afk.0);
+}
+
+/// An AFK player's move key clears the AFK inside the move verb's call in the input pass, ahead of
+/// the movement idle that sends the move start: `MoveForwardStart`'s sync (`0x5fc234` -> `0x5fbbc0`
+/// -> `0x5fae70`) calls the AFK clear (`0x5faf49`) before the move start (`0x5faf70`). The AFK
+/// packet is out and the mirror clear when the press's frame reaches our control.
+#[test]
+fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
+    let Some((mut rig, rx)) = hearth_caster() else {
+        return;
+    };
+    rig.app.init_resource::<ControlAfk>().add_systems(
+        Update,
+        capture_control_afk
+            .in_set(crate::game_loop::IdleStep::Movement)
+            .before(crate::player::PlayerControlSet),
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_chat::away::AfkMirror>()
+        .0 = 2;
+    rig.run(1);
+    rx.try_iter().count();
+    key_code(&mut rig, KeyCode::F6, true);
+    rig.run(1);
+    let afk_sent = rx
+        .try_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                ClientCommand::Chat {
+                    kind: crate::net::ChatKind::Afk,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(afk_sent, 1, "the AFK clear goes out in the press's frame");
+    let seen = &rig.app.world().resource::<ControlAfk>().0;
+    assert_eq!(
+        seen[seen.len() - 2..],
+        [2, 0],
+        "the press's movement idle reads the AFK already cleared: {seen:?}"
+    );
+}
+
 /// The mouse speed each frame's movement idle read, captured just ahead of our control.
 #[derive(Resource, Default)]
 struct ControlSpeeds(Vec<f32>);
