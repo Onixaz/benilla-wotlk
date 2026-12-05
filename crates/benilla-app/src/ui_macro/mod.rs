@@ -1,26 +1,34 @@
 //! The app half of `benilla_ui::script::macros`: the icon chooser's catalog, the two
 //! `macros-cache.txt` files (account-data slots 4 and 5, [`crate::account_data`]), the runner, and
-//! the bound spell the action bar reads. Each file loads at the UI init or when the server frees
-//! its slot (`0x567fd0`), and both are written at the UI shutdown when a macro was created, edited
-//! or deleted (`0x566a30`).
+//! the spell or item each macro is bound to, which the action bar reads. Each file loads at the UI
+//! init or when the server frees its slot (`0x567fd0`), and both are written at the UI shutdown
+//! when a macro was created, edited or deleted (`0x566a30`).
 
 use bevy::prelude::*;
 
-use benilla_ui::script::{MacroState, UiScript};
+use benilla_ui::script::UiScript;
 
 use benilla_assets::{LockRecover, WorldAssets};
 
+mod bind;
 pub(crate) mod run;
 mod store;
 #[cfg(test)]
 mod tests;
 
-/// Macro index to its bound spell, the reference's `[rec+0x564]`, which an action-bar macro slot's
-/// state reads through. A missing entry names no macro, which the bar greys, unlike a macro that
-/// casts nothing.
+/// Macro index to what it is bound to, which an action-bar macro slot's state reads through, and
+/// the parses behind it. A missing entry names no macro, which the bar greys, unlike a macro that
+/// binds nothing.
 #[derive(Resource, Default)]
-pub(crate) struct MacroBoundSpells(pub(crate) std::collections::HashMap<u32, BoundSpell>);
+pub(crate) struct MacroBoundSpells(
+    pub(crate) std::collections::HashMap<u32, BoundSpell>,
+    pub(crate) MacroParses,
+);
 
+pub(crate) use bind::{
+    apply_change, book_rebind, dynamic_on_bar, find_unresolved_on_bar, parse_all, update_dynamic,
+    Held, MacroParses,
+};
 pub(crate) use run::BoundSpell;
 
 /// The icon chooser's list (12340's `[0xbeaf94]` count, `[0xbeaf98]` paths), built on the first ask
@@ -44,7 +52,17 @@ impl Plugin for UiMacroPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MacroBoundSpells>()
             .init_resource::<MacroIconList>()
-            .init_resource::<MacroItemIconList>();
+            .init_resource::<MacroItemIconList>()
+            // In the UI's idle, between the watch timers and the frame's unique signals
+            // (`0x52b229`, `0x52b22e`, `0x52b247`).
+            .add_systems(
+                Update,
+                update_dynamic
+                    .in_set(crate::ui_script::UiSignals)
+                    .before(crate::ui_script::live::flush_unique_signals)
+                    .run_if(crate::ui_script::ingame_ui_up)
+                    .run_if(dynamic_on_bar),
+            );
     }
 }
 
@@ -119,6 +137,10 @@ pub(crate) fn identity(roster: &crate::char_select::Roster) -> Option<(String, S
 /// when the server frees it ([`slot_loaded`]).
 pub(crate) fn load_macros(world: &mut World, script: &mut UiScript) {
     use crate::account_data::store::{MACROS_ACCOUNT, MACROS_CHARACTER};
+    // The item names go with the item objects, at the world's end.
+    if let Some(mut bound) = world.get_resource_mut::<MacroBoundSpells>() {
+        bound.1.forget_items();
+    }
     for slot in [MACROS_ACCOUNT, MACROS_CHARACTER] {
         let Some(bytes) = world
             .get_resource_mut::<crate::account_data::AccountData>()
@@ -130,7 +152,7 @@ pub(crate) fn load_macros(world: &mut World, script: &mut UiScript) {
     }
 }
 
-/// One macro file in (`0x567c10`): its set replaced, each macro's spell bound as its body's parse
+/// One macro file in (`0x567c10`): its set replaced, each macro bound as its body's parse
 /// looks it up (`0x567f2e` -> `0x5663a0` -> `0x5650c0`), then the sort's `UPDATE_MACROS`
 /// (`0x567f88`), and in the world the whole bar signalled, `ACTIONBAR_SLOT_CHANGED` 0
 /// (`0x567f97`-`0x567fac`, the entered-world byte `0xbd0792`). The retry of the unresolved after
@@ -155,14 +177,7 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
     );
     script.load_macro_set(per_character, list);
     let state = script.macros();
-    if let (Some(table), Some(book)) = (
-        world.get_resource::<crate::ui_chat::commands::SlashCommands>(),
-        world.get_resource::<crate::ui_spellbook::SpellBook>(),
-    ) {
-        let bound = bind_all(table, &state, &book.live.book);
-        script.set_macro_bindings(vm_bindings(&bound));
-        world.insert_resource(MacroBoundSpells(bound));
-    }
+    parse_all(world, script, &state);
     let in_world = world
         .get_resource::<crate::ui_script::LeavingWorldArmed>()
         .is_some_and(crate::ui_script::LeavingWorldArmed::is_armed);
@@ -203,55 +218,7 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     );
 }
 
-/// Every macro's bound spell off the book, by 1-based index (`0x565c40` -> `0x5650c0`).
-pub(crate) fn bind_all(
-    table: &crate::ui_chat::commands::SlashCommands,
-    macros: &MacroState,
-    book: &benilla_ui::script::SpellBookState,
-) -> std::collections::HashMap<u32, BoundSpell> {
-    (1..=benilla_ui::script::MAX_MACRO_INDEX as u32)
-        .filter_map(|index| {
-            let m = macros.get(index as usize)?;
-            Some((index, run::bound_spell(table, &m.body, book)))
-        })
-        .collect()
-}
-
-/// A macro verb's binding change: a parsed macro looked up (`0x565c40` -> `0x5650c0`), a delete shifts its set's later bindings (`0x566d50`).
-pub(crate) fn apply_change(
-    table: &crate::ui_chat::commands::SlashCommands,
-    macros: &MacroState,
-    book: &benilla_ui::script::SpellBookState,
-    bound: &mut std::collections::HashMap<u32, BoundSpell>,
-    change: benilla_ui::script::MacroChange,
-) {
-    use benilla_ui::script::{MacroChange, MAX_ACCOUNT_MACROS, MAX_MACRO_INDEX};
-    match change {
-        MacroChange::Parsed(index) => match macros.get(index as usize) {
-            Some(m) => {
-                bound.insert(index, run::bound_spell(table, &m.body, book));
-            }
-            None => {
-                bound.remove(&index);
-            }
-        },
-        MacroChange::Deleted(index) => {
-            let last = if index as usize <= MAX_ACCOUNT_MACROS {
-                MAX_ACCOUNT_MACROS
-            } else {
-                MAX_MACRO_INDEX
-            } as u32;
-            bound.remove(&index);
-            for later in index + 1..=last {
-                if let Some(b) = bound.remove(&later) {
-                    bound.insert(later - 1, b);
-                }
-            }
-        }
-    }
-}
-
-/// The VM's copy of `bound`, which `GetActionAutocast` reads; [`run::bound_spell`] resolves the player's book only.
+/// The VM's copy of `bound`, which `GetActionAutocast` reads; [`run::resolve`] binds the player's book only.
 pub(crate) fn vm_bindings(
     bound: &std::collections::HashMap<u32, BoundSpell>,
 ) -> std::collections::HashMap<u32, benilla_ui::script::MacroBinding> {
@@ -259,7 +226,7 @@ pub(crate) fn vm_bindings(
         .iter()
         .map(|(&index, b)| {
             let spell = match *b {
-                BoundSpell::None => 0,
+                BoundSpell::None | BoundSpell::Item(_) => 0,
                 BoundSpell::Unresolved => -1,
                 BoundSpell::Spell(id) => id as i32,
             };
@@ -308,72 +275,6 @@ pub(crate) fn sync_vm_bindings(world: &mut World) {
     if let Some(mut script) = world.get_non_send_resource_mut::<UiScript>() {
         script.set_macro_bindings(vm);
     }
-}
-
-/// The book's macro pass (`0x53cea3` -> `0x566160`): each unresolved macro looked up and its slots signalled before the next, by index (#691) (`0x56617b`, `0x566193`).
-pub(crate) fn book_rebind(world: &mut World) {
-    rebind_from(world, 1);
-}
-
-/// The pass from 1-based `start`: the next macro to resolve stores its spell and queues its slot signals, then the rest.
-fn rebind_from(world: &mut World, start: u32) {
-    let Some(macros) = world
-        .get_non_send_resource::<UiScript>()
-        .map(UiScript::macros)
-    else {
-        return;
-    };
-    let (Some(table), Some(book), Some(bound)) = (
-        world.get_resource::<crate::ui_chat::commands::SlashCommands>(),
-        world.get_resource::<crate::ui_spellbook::SpellBook>(),
-        world.get_resource::<MacroBoundSpells>(),
-    ) else {
-        return;
-    };
-    let mut unresolved: Vec<u32> = bound
-        .0
-        .iter()
-        .filter(|&(&index, b)| index >= start && *b == BoundSpell::Unresolved)
-        .map(|(&index, _)| index)
-        .collect();
-    unresolved.sort_unstable();
-    let found = unresolved.into_iter().find_map(|index| {
-        let m = macros.get(index as usize)?;
-        match run::bound_spell(table, &m.body, &book.live.book) {
-            now @ BoundSpell::Spell(_) => Some((index, now)),
-            _ => None,
-        }
-    });
-    let Some((index, now)) = found else {
-        return;
-    };
-    debug!("ui_macro: the book update resolved macro {index}");
-    world
-        .resource_mut::<MacroBoundSpells>()
-        .0
-        .insert(index, now);
-    sync_vm_bindings(world);
-    let slots: Vec<u8> = world
-        .get_resource::<crate::ui_action::ActionSlots>()
-        .map(|bar| {
-            let mut slots: Vec<u8> = bar
-                .buttons
-                .values()
-                .filter(|b| {
-                    b.kind == benilla_protocol::messages::ACTION_KIND_MACRO && b.action == index
-                })
-                .map(|b| b.slot)
-                .collect();
-            slots.sort_unstable();
-            slots
-        })
-        .unwrap_or_default();
-    for slot in slots {
-        crate::ui_script::live::in_turn(world, move |world| {
-            crate::ui_action::slots::slot_changed(world, slot)
-        });
-    }
-    crate::ui_script::live::in_turn(world, move |world| rebind_from(world, index + 1));
 }
 
 /// The event each macro line is fired as: id `0x188`, whose registry slot is written once, with

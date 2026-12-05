@@ -41,6 +41,11 @@ impl<'w, 's> ContainerLive<'w, 's> {
         (&self.objects, &self.items, &self.commands)
     }
 
+    /// `ItemRandomProperties.dbc`, `None` without it.
+    pub(crate) fn props(&self) -> Option<&crate::items::RandomProperties> {
+        self.props.as_deref()
+    }
+
     /// `ItemDisplayInfo.dbc`'s icons, `None` before it loads.
     pub(crate) fn icons(&self) -> Option<&ItemDisplays> {
         self.icons.as_deref()

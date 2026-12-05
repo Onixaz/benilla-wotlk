@@ -10,6 +10,34 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
+/// The commands a macro's parse (`0x565c40`) keeps a line for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MacroCommandKind {
+    /// A `#show` or `#showtooltip` line.
+    Show,
+    /// `/cast` and `/use`.
+    Cast,
+    /// `/castrandom` and `/userandom`.
+    Random,
+    /// `/castsequence`.
+    Sequence,
+    /// `/equip`.
+    Equip,
+    /// `/equipslot`.
+    EquipToSlot,
+}
+
+/// The parse's command globals, in the order it tries them (`SLASH_<key>1` to `9`).
+const MACRO_COMMANDS: [(&str, MacroCommandKind); 7] = [
+    ("CAST", MacroCommandKind::Cast),
+    ("CASTRANDOM", MacroCommandKind::Random),
+    ("CASTSEQUENCE", MacroCommandKind::Sequence),
+    ("USE", MacroCommandKind::Cast),
+    ("USERANDOM", MacroCommandKind::Random),
+    ("EQUIP", MacroCommandKind::Equip),
+    ("EQUIP_TO_SLOT", MacroCommandKind::EquipToSlot),
+];
+
 /// A command benilla implements, named by its `SlashCmdList` index, the `SLASH_<INDEX><n>` prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlashIndex {
@@ -184,6 +212,8 @@ pub(crate) enum Command {
 #[derive(Resource, Default)]
 pub(crate) struct SlashCommands {
     by_alias: HashMap<String, Command>,
+    /// The macro commands' aliases, lowercased, in the parse's order.
+    macro_aliases: Vec<(String, MacroCommandKind)>,
     /// Aliases per source, logged at boot: `(slash, emote, dev instruments)`.
     counts: (usize, usize, usize),
 }
@@ -192,6 +222,15 @@ impl SlashCommands {
     /// Resolve a typed command (no leading `/`, any case).
     pub(crate) fn lookup(&self, cmd: &str) -> Option<Command> {
         self.by_alias.get(&cmd.to_ascii_lowercase()).copied()
+    }
+
+    /// The macro command a line's first word names, its leading `/` included, without case.
+    pub(crate) fn macro_command(&self, word: &str) -> Option<MacroCommandKind> {
+        let word = word.to_lowercase();
+        self.macro_aliases
+            .iter()
+            .find(|(alias, _)| *alias == word)
+            .map(|&(_, kind)| kind)
     }
 
     /// Build from `get`, a global-string lookup, and `text_id`, an `EmotesText` name → id map.
@@ -211,6 +250,15 @@ impl SlashCommands {
             }
         }
         let slash_aliases = by_alias.len();
+        let mut macro_aliases = Vec::new();
+        for (key, kind) in MACRO_COMMANDS {
+            for n in 1..=9 {
+                let Some(alias) = get(&format!("SLASH_{key}{n}")).filter(|a| !a.is_empty()) else {
+                    break;
+                };
+                macro_aliases.push((alias.to_lowercase(), kind));
+            }
+        }
 
         // 2 · the emotes, `EMOTE<i>_CMD<j>` → `EMOTE<i>_TOKEN` → id, to the first missing `CMD1`.
         for i in 1.. {
@@ -244,6 +292,7 @@ impl SlashCommands {
 
         Self {
             by_alias,
+            macro_aliases,
             counts: (slash_aliases, emote_aliases, dev_aliases),
         }
     }
