@@ -2224,10 +2224,27 @@ impl LiveState for LiveView<'_, '_> {
         macros: &benilla_ui::script::MacroState,
         change: benilla_ui::script::MacroChange,
     ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
-        let (table, book) = (self.macro_table.as_deref()?, self.book.as_deref()?);
-        let bound = &mut self.bound.as_deref_mut()?.0;
-        crate::ui_macro::apply_change(table, macros, &book.live.book, bound, change);
-        Some(crate::ui_macro::vm_bindings(bound))
+        self.change_macros(macros, change)
+    }
+
+    fn macro_sequence(&self, index: u32) -> Option<Option<String>> {
+        Some(self.bound.as_deref()?.sequence(index).map(str::to_string))
+    }
+
+    fn macro_find(
+        &mut self,
+        index: u32,
+        answer: Option<&str>,
+    ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
+        self.find_macro(index, answer)
+    }
+
+    fn macro_stale(&self, index: u32) -> Option<bool> {
+        self.macro_off_bar_dynamic(index)
+    }
+
+    fn macro_icon(&self, index: u32) -> Option<Option<String>> {
+        self.bound_icon(index)
     }
 
     fn bar_usable_update(&mut self, sets_usable: bool) -> Option<bool> {

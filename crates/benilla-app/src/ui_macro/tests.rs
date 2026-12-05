@@ -373,6 +373,10 @@ fn macro_world(macros: MacroState) -> bevy::prelude::World {
         );
     }
     world.insert_resource(bar);
+    let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
+    let macros = script.macros();
+    super::parse_all(&mut world, &mut script, &macros);
+    world.insert_non_send_resource(script);
     world
 }
 
@@ -394,16 +398,11 @@ fn the_book_updates_macro_pass_resolves_only_the_unresolved() {
         world.resource::<super::MacroBoundSpells>().0,
         [(1, BoundSpell::Spell(133)), (2, BoundSpell::Spell(999))].into()
     );
-    assert_eq!(
-        world.resource::<crate::ui_script::live::UiEvents>().names(),
-        ["<world>", "<world>"],
-        "macro 1's slot signal, then the walk's rest"
-    );
-    crate::ui_script::live::fire_handler_events(&mut world);
-    assert_eq!(
-        world.resource::<super::MacroBoundSpells>().0,
-        [(1, BoundSpell::Spell(133)), (2, BoundSpell::Spell(999))].into(),
-        "the rest of the walk finds nothing unresolved"
+    assert!(
+        world
+            .resource::<crate::ui_script::live::UiEvents>()
+            .is_empty(),
+        "the walk and its slot signal run inside the call (`0x566172`-`0x5661ae`)"
     );
     // Nothing left unresolved: the pass changes nothing.
     super::book_rebind(&mut world);
@@ -412,7 +411,8 @@ fn the_book_updates_macro_pass_resolves_only_the_unresolved() {
         .is_empty());
 }
 
-/// The walk signals one macro's slots before it looks up the next (`0x566172`-`0x5661ae`).
+/// The walk signals one macro's slots (`0x566193`) before it looks up the next (`0x5661a1`), all
+/// inside the call.
 #[test]
 fn the_book_updates_macro_pass_signals_each_macro_before_the_next_lookup() {
     use super::BoundSpell;
@@ -425,12 +425,6 @@ fn the_book_updates_macro_pass_signals_each_macro_before_the_next_lookup() {
     });
     world.resource_mut::<super::MacroBoundSpells>().0 =
         [(1, BoundSpell::Unresolved), (2, BoundSpell::Unresolved)].into();
-    super::book_rebind(&mut world);
-    assert_eq!(
-        world.resource::<super::MacroBoundSpells>().0,
-        [(1, BoundSpell::Spell(133)), (2, BoundSpell::Unresolved)].into(),
-        "macro 2 waits for macro 1's slot signal"
-    );
     world
         .non_send_resource::<UiScript>()
         .run(
@@ -440,12 +434,14 @@ fn the_book_updates_macro_pass_signals_each_macro_before_the_next_lookup() {
              f:SetScript('OnEvent', function(_, _, slot) SEEN[#SEEN + 1] = slot end)",
         )
         .unwrap();
-    // Run the queue one handler turn at a time: macro 1's slot event, then the walk's rest.
-    crate::ui_script::live::fire_handler_events(&mut world);
+    super::book_rebind(&mut world);
     assert_eq!(
         world.resource::<super::MacroBoundSpells>().0,
         [(1, BoundSpell::Spell(133)), (2, BoundSpell::Spell(133))].into()
     );
+    assert!(world
+        .resource::<crate::ui_script::live::UiEvents>()
+        .is_empty());
     let seen = world
         .non_send_resource::<UiScript>()
         .eval::<String>("table.concat(SEEN, ',')")

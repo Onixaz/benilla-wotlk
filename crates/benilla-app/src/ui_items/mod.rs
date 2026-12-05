@@ -284,6 +284,21 @@ impl InventoryScope {
     }
 }
 
+/// Every item object in the player's slots, bank and keyring included, broken ones too.
+pub(crate) fn held_guids<O: ObjectLookup + ?Sized>(store: &ObjectFields, objects: &O) -> Vec<u64> {
+    let all = InventoryScope {
+        bank: true,
+        include_broken: true,
+        ..InventoryScope::DEFAULT
+    };
+    let mut out = Vec::new();
+    walk_inventory(store, objects, all, |_, _, guid| {
+        out.push(guid);
+        None::<()>
+    });
+    out
+}
+
 /// The first carried item (the backpack and the bags' contents) `pick` accepts, with the item's
 /// Lua `(bag, slot)`, the backpack as bag 0, in the inventory walk's order; equipped bags
 /// themselves are skipped.

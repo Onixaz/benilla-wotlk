@@ -167,7 +167,7 @@ fn on_rune_packet(
 /// (`0x728a2f`-`0x728a33`) with `UNIT_FIELD_FLAGS_2 & 0x800` (`0x728a45`-`0x728a4b`), while its
 /// display power is runic power (`0x728aa1`). A rune coming ready fires from the tick, as the
 /// reference's update signals it.
-fn tick_runes(
+pub(crate) fn tick_runes(
     mut runes: ResMut<Runes>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     clock: Res<crate::ui_script::UiClock>,

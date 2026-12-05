@@ -93,7 +93,7 @@ pub(crate) fn ranged_weapon_icon(
 }
 
 /// The weapon icon `spell` shows on the bar; `None` shows the spell's own.
-pub(super) fn auto_attack_icon(
+pub(crate) fn auto_attack_icon(
     spell: &SpellDisplay,
     store: Option<&ObjectStore>,
     forms: &std::collections::HashMap<u32, benilla_formats::ShapeshiftForm>,

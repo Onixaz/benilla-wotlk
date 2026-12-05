@@ -61,7 +61,7 @@ pub(crate) use errors::{
     show_in_turn_then, show_line_in_world, show_line_with_vm, show_messages, ui_error_text,
     CastFail, Caster, FillArg, MessageSink, Shown, TextSink, ToolCheck, UiError,
 };
-pub(crate) use weapon_icon::{melee_auto_attack_icon, ranged_weapon_icon};
+pub(crate) use weapon_icon::{auto_attack_icon, melee_auto_attack_icon, ranged_weapon_icon};
 
 /// `Attack`, the auto-attack pseudo-spell: it toggles melee rather than casting. The use path
 /// keys on this id; the icon keys on `SPELL_EFFECT_ATTACK`, which only 6603 carries.
