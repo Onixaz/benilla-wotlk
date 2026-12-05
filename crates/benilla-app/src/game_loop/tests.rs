@@ -224,6 +224,9 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::ui_notices::world_state_ui_timers", "Paint/WorldUpdate"),
     ("::ui_script::extract::paint_script", "Paint/Render"),
     ("::ui_pet_doll::sync_pet_booth", "Paint/Render"),
+    ("::ui_char::sync_char_booth", "Paint/Render"),
+    ("::ui_tabard::sync_tabard_booth", "Paint/Render"),
+    ("::ui_dressup::sync_dressup_booth", "Paint/Render"),
     ("::area::feed_zone_events", "Paint/Render"),
     ("::cinematic::feed_ui", "Paint/Render"),
     (

@@ -9,11 +9,11 @@ use bevy::prelude::*;
 use benilla_formats::GuildEmblem;
 use benilla_ui::script::{UiScript, TABARD_COUNTS, TABARD_CREATION_COST};
 
+use crate::game_loop::PaintStep;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::portrait::PaperDollBooth;
 use crate::ui_guild::GuildCache;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiFeed;
 use crate::ui_session::NpcSession;
 
 /// The designer's globals: the vendor (`0xc0e518`) and the save latch (`0xc9eacc`).
@@ -214,7 +214,10 @@ pub(crate) fn enter_world(world: &mut World) {
 }
 
 /// The pane's yaw onto the booth while the designer shows: rendering, no event, as the model frame reads its facing on every frame render.
-fn sync_tabard_booth(script: Option<NonSend<UiScript>>, mut booth: ResMut<PaperDollBooth>) {
+pub(crate) fn sync_tabard_booth(
+    script: Option<NonSend<UiScript>>,
+    mut booth: ResMut<PaperDollBooth>,
+) {
     let Some(script) = script else {
         return;
     };
@@ -350,7 +353,8 @@ impl Plugin for TabardUiPlugin {
         net::register(app);
         app.init_resource::<TabardOpen>()
             .init_resource::<TabardDesign>()
-            .add_systems(Update, sync_tabard_booth.in_set(UiFeed));
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
+            .add_systems(Update, sync_tabard_booth.in_set(PaintStep::Render));
     }
 }
 

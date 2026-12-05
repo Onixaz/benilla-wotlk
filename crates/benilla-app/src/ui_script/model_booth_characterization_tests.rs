@@ -49,24 +49,28 @@ fn a_character_pane_facing_set_between_frames_reaches_the_booth_in_the_next_fram
     assert_eq!(paper_doll(&rig), 1.25);
 }
 
+/// The booth reads the facing as the model frame renders (`0x960240`), in the UI render
+/// (`0x495410`) after the same frame's `OnUpdate` pass (`0x495320`), so a turn made there reaches
+/// it in that frame.
 #[test]
-fn a_character_pane_on_update_turn_reaches_the_booth() {
+fn a_character_pane_on_update_turn_reaches_the_booth_in_its_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     turn_on_update(&mut rig, "CharacterModelFrame", 2.5);
     rig.run(1);
-    assert_ne!(
+    assert_eq!(
         paper_doll(&rig),
         2.5,
-        "read ahead of the OnUpdate that turned it"
+        "read after the OnUpdate that turned it"
     );
-    rig.run(1);
-    assert_eq!(paper_doll(&rig), 2.5);
 }
 
+/// The booth reads the facing as the model frame renders (`0x960240`), in the UI render
+/// (`0x495410`) after the same frame's `OnUpdate` pass (`0x495320`), so a turn made there reaches
+/// it in that frame.
 #[test]
-fn a_shown_tabard_pane_on_update_turn_reaches_the_booth() {
+fn a_shown_tabard_pane_on_update_turn_reaches_the_booth_in_its_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -74,17 +78,18 @@ fn a_shown_tabard_pane_on_update_turn_reaches_the_booth() {
     rig.run(1);
     turn_on_update(&mut rig, "TabardModel", 2.5);
     rig.run(1);
-    assert_ne!(
+    assert_eq!(
         paper_doll(&rig),
         2.5,
-        "read ahead of the OnUpdate that turned it"
+        "read after the OnUpdate that turned it"
     );
-    rig.run(1);
-    assert_eq!(paper_doll(&rig), 2.5);
 }
 
+/// The booth reads the facing as the model frame renders (`0x960240`), in the UI render
+/// (`0x495410`) after the same frame's `OnUpdate` pass (`0x495320`), so a turn made there reaches
+/// it in that frame.
 #[test]
-fn a_shown_dressing_room_on_update_turn_reaches_the_booth() {
+fn a_shown_dressing_room_on_update_turn_reaches_the_booth_in_its_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -92,11 +97,5 @@ fn a_shown_dressing_room_on_update_turn_reaches_the_booth() {
     rig.run(1);
     turn_on_update(&mut rig, "DressUpModel", 2.5);
     rig.run(1);
-    assert_ne!(
-        dressup(&rig),
-        2.5,
-        "read ahead of the OnUpdate that turned it"
-    );
-    rig.run(1);
-    assert_eq!(dressup(&rig), 2.5);
+    assert_eq!(dressup(&rig), 2.5, "read after the OnUpdate that turned it");
 }
