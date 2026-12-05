@@ -2588,7 +2588,7 @@ pub(super) fn route_cast_visuals(
                 // A trajectory cast of ours played its cast kit at the press (`0x80e1b0`).
                 let local = local_gos
                     .as_deref()
-                    .is_some_and(|l| l.has(ev.entity, ev.spell_id));
+                    .is_some_and(|l| l.answers(ev.entity, ev.spell_id, ev.seq));
                 // For a basic shot the cast kit is the fire clip, from the ranged fallback.
                 if let Some(kit) = resolve_kit_traced(
                     "cast",
