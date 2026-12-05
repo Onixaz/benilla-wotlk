@@ -420,6 +420,7 @@ fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
         slot.value = value.clone();
     }
     let registered = slot.name.clone();
+    model.cvar_sets += 1;
     super::calls::queue_held(
         model,
         super::ScriptCall::CvarSet {

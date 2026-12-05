@@ -304,6 +304,8 @@ pub(crate) struct Model {
     pub(crate) minimap_tracking: super::tracking::TrackingModel,
     /// The calls that touch the selection, the cast or the targeting cursor, in call order.
     pub(crate) script_calls: Vec<super::calls::ScriptCall>,
+    /// The CVar writes ever queued ([`super::ScriptCall::CvarSet`]), monotone: a borrow that moved it made one.
+    pub(crate) cvar_sets: u64,
     /// The binding functions' queue, gate depth and mouselook state.
     pub(crate) input: super::input_verbs::InputState,
     /// `DropItemOnUnit` tokens, gated by the app; a refusal silently keeps the item.
@@ -1476,6 +1478,7 @@ impl Model {
             cancel_aura_requests: Vec::new(),
             minimap_tracking: Default::default(),
             script_calls: Vec::new(),
+            cvar_sets: 0,
             input: Default::default(),
             drop_item_on_unit: Vec::new(),
             unlent_channel_pane: Default::default(),

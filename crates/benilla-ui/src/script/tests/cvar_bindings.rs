@@ -265,3 +265,42 @@ fn cvar_reads_leave_the_mutation_count_standing() {
         "a repeated read, known or unknown"
     );
 }
+
+/// A call the host cannot apply stays at the queue's front, and a `SetCVar` behind it waits there
+/// too, in call order: the put-back is no CVar write, so the borrow that made it applies nothing
+/// and the apply is not re-entered.
+#[test]
+fn a_setcvar_behind_a_call_the_host_refuses_waits_in_order() {
+    use crate::script::{set_apply, world_loan, ScriptCall};
+    use std::cell::Cell;
+    thread_local! { static TRIES: Cell<u32> = const { Cell::new(0) }; }
+    fn refuse(_: &mlua::Lua, _: ScriptCall) -> bool {
+        TRIES.with(|t| t.set(t.get() + 1));
+        assert!(
+            TRIES.with(Cell::get) < 64,
+            "the apply re-entered without end"
+        );
+        false
+    }
+    let mut s = script_with(&[("EnableMusic", "1")]);
+    set_apply(s.lua(), refuse);
+    let mut host = ();
+    world_loan::lend(s.lua(), &mut host, || {
+        s.run("ClearTarget() SetCVar(\"EnableMusic\", \"0\")")
+            .unwrap();
+    });
+    assert!(
+        TRIES.with(Cell::get) <= 3,
+        "each apply tries the front once"
+    );
+    assert_eq!(
+        s.take_script_calls(),
+        vec![
+            ScriptCall::ClearTarget,
+            ScriptCall::CvarSet {
+                name: "EnableMusic".into(),
+                value: "0".into(),
+            },
+        ]
+    );
+}
