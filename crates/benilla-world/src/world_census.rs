@@ -191,7 +191,8 @@ impl WorldCensus<'_, '_> {
             }
             resident[kind_index(part.kind)] += 1;
             *why.entry(path_why.map_or("-", |w| w.0)).or_default() += 1;
-            drawn += usize::from(vis.get());
+            let visible = vis.is_some_and(|v| v.get());
+            drawn += usize::from(visible);
             if gated {
                 // The camera's own placement is supposed to draw, so it is not an escapee.
                 let exempt = group.is_some_and(|g| Some(g.instance) == own_instance);
@@ -204,7 +205,7 @@ impl WorldCensus<'_, '_> {
                     *escaped.entry((label.to_string(), card)).or_default() += 1;
                 }
             }
-            if !vis.get() {
+            if !visible {
                 continue;
             }
             let slot = &mut kinds[kind_index(part.kind)];
@@ -338,7 +339,7 @@ impl WorldCensus<'_, '_> {
 
 type CensusData = (
     Entity,
-    &'static ViewVisibility,
+    Option<&'static ViewVisibility>,
     &'static ModelPart,
     Has<ExteriorScene>,
     Option<&'static WorldObject>,
