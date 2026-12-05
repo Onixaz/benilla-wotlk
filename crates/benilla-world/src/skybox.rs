@@ -234,7 +234,7 @@ struct SkyboxPart {
 /// [`CameraSkybox`] is settled after this set; the dome's gate runs after it, so the two backdrops
 /// agree within a frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct SkyboxResolve;
+pub struct SkyboxResolve;
 
 /// Resolves the wanted skies, builds them on first need, animates and shows them, and pins them to
 /// the camera.

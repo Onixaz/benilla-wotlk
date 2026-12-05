@@ -44,16 +44,6 @@ impl GroupState {
         self.pet_guid_of(member, live, false)
     }
 
-    /// The guid `UNIT_PET` for the owner `member` keys on, party or raid: `CHARM`, else `SUMMON`,
-    /// off the member's descriptor while it is held, else the record's pet guid, with no online
-    /// test. The stats handler's diff fires it on a moved pet guid; a moved status byte sets
-    /// another bit, which is health and power events, and the list's own write of the online bit
-    /// fires nothing. A `partypetN` that appears or vanishes behind the bit is therefore no move of
-    /// this guid.
-    pub(crate) fn pet_edge_guid(&self, member: u64, live: Option<&ObjectFields>) -> Option<u64> {
-        self.pet_guid_of(member, live, false)
-    }
-
     /// The group test a guid-only selection passes (`0x512a30`: party `0x52d310`, then raid
     /// `0x573200`): us, our pet, a member, or a member's pet off its descriptor while held, else its
     /// record while that reads online. `held` is a member's live descriptor.

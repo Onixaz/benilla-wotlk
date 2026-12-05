@@ -170,6 +170,52 @@ fn a_break_of_our_target_cancels_the_auto_repeat_first() {
     assert_eq!(wire(&rx), ["cancel auto repeat", "selection 0x0"]);
 }
 
+/// The world frame's hit test finding `unit` and `object` (`0x4fa13a` -> `0x4f9da0`) on every frame
+/// from here: written after the pick, which a rig with no camera clears, and before the object
+/// track reads it (`0x4fa329`).
+fn hold_pick(
+    rig: &mut Rig,
+    unit: Option<crate::target::Hovered>,
+    object: Option<crate::target::HoveredObject>,
+) {
+    use bevy::prelude::*;
+    #[derive(Resource)]
+    struct HeldPick(
+        Option<crate::target::Hovered>,
+        Option<crate::target::HoveredObject>,
+    );
+    fn write_pick(
+        held: Res<HeldPick>,
+        mut unit: ResMut<crate::target::Hovered>,
+        mut object: ResMut<crate::target::HoveredObject>,
+    ) {
+        if let Some(h) = held.0 {
+            *unit = h;
+        }
+        if let Some(h) = held.1 {
+            *object = h;
+        }
+    }
+    let first = !rig.app.world().contains_resource::<HeldPick>();
+    rig.app.insert_resource(HeldPick(unit, object));
+    if let Some(h) = unit {
+        *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = h;
+    }
+    if let Some(h) = object {
+        *rig.app
+            .world_mut()
+            .resource_mut::<crate::target::HoveredObject>() = h;
+    }
+    if first {
+        rig.app.add_systems(
+            crate::game_loop::WorldFrameWork,
+            write_pick
+                .after(crate::target::WorldPick)
+                .before(crate::ui_tooltip::MouseoverTrackSet),
+        );
+    }
+}
+
 /// The break drops the mouseover track where it names the unit (`0x5243d8`-`0x5243f4` ->
 /// `0x4f5980`), after the target's clear and before the focus's: `PLAYER_TARGET_CHANGED` still
 /// reads the hovered unit, `PLAYER_FOCUS_CHANGED` reads none (`0x51f7eb`).
@@ -179,12 +225,16 @@ fn a_break_drops_the_mouseover_between_the_target_and_the_focus() {
         return;
     };
     let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(mob),
-        guid: Some(MOB),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(mob),
+            guid: Some(MOB),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.app
         .world_mut()
         .resource_mut::<crate::target::MouseoverGuid>()
@@ -660,12 +710,16 @@ fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
     );
     rig.run(1);
     let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(wolf),
-        guid: Some(WOLF),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     let bar = |rig: &mut Rig| {
         super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -718,6 +772,78 @@ fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
     );
 }
 
+/// The world frame's update runs its own `OnUpdate` first (`0x4fa052` -> `0x490770`), then its hit
+/// test and object track (`0x4fa13a`, `0x4fa329`): in the frame a unit comes under the cursor, a
+/// hooked `WorldFrame` `OnUpdate` (a nameplate addon's scan) still reads no mouseover, and
+/// `UPDATE_MOUSEOVER_UNIT` fires after it; the next frame's reads the unit.
+#[test]
+fn the_world_frames_on_update_reads_the_mouseover_before_its_track() {
+    const WOLF: u64 = 0xF130_0000_0B00_0003;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            WOLF,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9)],
+        )],
+    );
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"WF_LOG = {}
+               WorldFrame:HookScript("OnUpdate", function()
+                   WF_LOG[#WF_LOG + 1] = "OnUpdate " .. tostring(UnitGUID("mouseover"))
+               end)
+               local f = CreateFrame("Frame")
+               f:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+               f:SetScript("OnEvent", function(_, e)
+                   WF_LOG[#WF_LOG + 1] = e .. " " .. tostring(UnitGUID("mouseover"))
+               end)"#,
+        )
+        .unwrap();
+    });
+    let log = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<Vec<String>>("local t = WF_LOG WF_LOG = {} return t")
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    rig.run(1);
+    assert_eq!(log(&mut rig), ["OnUpdate nil"], "nothing hovered");
+    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
+    rig.run(1);
+    let guid = format!("0x{WOLF:016X}");
+    assert_eq!(
+        log(&mut rig),
+        [
+            "OnUpdate nil".to_string(),
+            format!("UPDATE_MOUSEOVER_UNIT {guid}")
+        ],
+        "the frame the wolf comes under the cursor"
+    );
+    rig.run(1);
+    assert_eq!(
+        log(&mut rig),
+        [format!("OnUpdate {guid}")],
+        "the next frame"
+    );
+}
+
 /// The plate's health watcher sets the bar through its own setters (`0x61bf51` -> `0x961800`,
 /// `0x61bf6d` -> `0x961890`): a new range runs `OnMinMaxChanged` (`0x961859`), a value past the
 /// range clamps (`0x9618ae`-`0x9618d2`), and the watcher shows nothing (`0x61bf10`-`0x61bf77`), so a
@@ -739,12 +865,16 @@ fn the_plates_health_watcher_uses_the_bars_own_setters_and_shows_nothing() {
     );
     rig.run(1);
     let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(wolf),
-        guid: Some(WOLF),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(
@@ -822,12 +952,16 @@ fn a_hovered_pets_health_watch_runs_before_its_flags_callback() {
     );
     rig.run(1);
     let pet = rig.app.world().resource::<crate::net::GuidIndex>().0[&PET];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(pet),
-        guid: Some(PET),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(pet),
+            guid: Some(PET),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     let log = super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(
@@ -895,13 +1029,15 @@ fn a_hovered_buildings_health_moves_its_plate_bar_at_the_values_step() {
     );
     rig.run(1);
     let wall = rig.app.world().resource::<crate::net::GuidIndex>().0[&WALL];
-    *rig.app
-        .world_mut()
-        .resource_mut::<crate::target::HoveredObject>() = crate::target::HoveredObject {
-        target: Some(wall),
-        guid: Some(WALL),
-        distance: 10.0,
-    };
+    hold_pick(
+        &mut rig,
+        None,
+        Some(crate::target::HoveredObject {
+            target: Some(wall),
+            guid: Some(WALL),
+            distance: 10.0,
+        }),
+    );
     rig.run(1);
     let bar = |rig: &mut Rig| {
         super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -961,12 +1097,16 @@ fn a_feigning_units_plate_shows_an_empty_bar() {
     );
     rig.run(1);
     let unit = rig.app.world().resource::<crate::net::GuidIndex>().0[&FEIGN];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(unit),
-        guid: Some(FEIGN),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(unit),
+            guid: Some(FEIGN),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     let read = super::live::with_live_world(rig.app.world_mut(), |s| {
         s.eval::<(Option<String>, f64, f64, f64)>(
@@ -998,12 +1138,16 @@ fn a_hovered_units_death_logs_before_its_plate_bar_moves() {
         .resource_mut::<crate::names::NameCache>()
         .insert_player(OTHER, "Other".into(), None);
     let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(other),
-        guid: Some(OTHER),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(other),
+            guid: Some(OTHER),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(
@@ -1027,4 +1171,676 @@ fn a_hovered_units_death_logs_before_its_plate_bar_moves() {
     })
     .expect("a VM");
     assert_eq!(order, vec!["UNIT_DIED".to_string(), "bar 0".to_string()]);
+}
+
+/// The field watch events' pins and verbs.
+const WATCH_EVENTS: &[&str] = &[
+    "UNIT_HEALTH",
+    "UNIT_LEVEL",
+    "UNIT_FLAGS",
+    "UNIT_FACTION",
+    "UNIT_DYNAMIC_FLAGS",
+];
+const WATCH_VERBS: &[&str] = &["tgthp", "focushp"];
+
+/// One values block on our target and focus runs its script watches in field order
+/// (`0x4d5620`-`0x4d56d7`), each event once per token naming the unit, target then focus
+/// (`0x60bf10`, `0x60bb70`), inside the handler: the next packet's event follows them, in either
+/// order. The dynamic flags watcher's tapped arm (`0x740686`), a type handler, signals
+/// `UNIT_FACTION` ahead of the field's own `UNIT_DYNAMIC_FLAGS` (`0x4d5661`, `0x4d567b`).
+#[test]
+fn a_units_field_watches_fire_per_token_in_field_order_at_the_values_step() {
+    let block = || {
+        values(
+            MOB,
+            &[
+                (FIELD_UNIT_HEALTH, 250),
+                (FIELD_UNIT_LEVEL, 81),
+                (FIELD_UNIT_FLAGS, IN_COMBAT),
+                (FIELD_UNIT_DYNAMIC_FLAGS, 0x4),
+            ],
+        )
+    };
+    let mob_lines = vec![
+        "UNIT_HEALTH target | tgthp=250 focushp=250",
+        "UNIT_HEALTH focus | tgthp=250 focushp=250",
+        "UNIT_LEVEL target | tgthp=250 focushp=250",
+        "UNIT_LEVEL focus | tgthp=250 focushp=250",
+        "UNIT_FLAGS target | tgthp=250 focushp=250",
+        "UNIT_FLAGS focus | tgthp=250 focushp=250",
+        "UNIT_FACTION target | tgthp=250 focushp=250",
+        "UNIT_FACTION focus | tgthp=250 focushp=250",
+        "UNIT_DYNAMIC_FLAGS target | tgthp=250 focushp=250",
+        "UNIT_DYNAMIC_FLAGS focus | tgthp=250 focushp=250",
+    ];
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![block(), self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)])],
+        2,
+    );
+    let mut first = mob_lines.clone();
+    first.push("UNIT_FLAGS player | tgthp=250 focushp=250");
+    assert_eq!(pin(&seen, WATCH_EVENTS, WATCH_VERBS), first);
+    // One rig at a time: each holds the rig lock until it drops.
+    drop(rig);
+
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]), block()],
+        2,
+    );
+    let mut second = vec!["UNIT_FLAGS player | tgthp=500 focushp=500"];
+    second.extend(mob_lines);
+    assert_eq!(pin(&seen, WATCH_EVENTS, WATCH_VERBS), second);
+}
+
+/// A create runs no script watch, and a held unit no token names fires nothing (`0x60bf1f`).
+#[test]
+fn a_create_and_an_unnamed_unit_fire_no_field_watch_event() {
+    const WOLF: u64 = 0xF130_0000_0B00_0003;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            create(WOLF, EntityKind::Unit, ObjectType::Unit, &[(2, 0x9)]),
+            values(WOLF, &[(FIELD_UNIT_HEALTH, 10), (FIELD_UNIT_LEVEL, 2)]),
+        ],
+        2,
+    );
+    assert_eq!(pin(&seen, WATCH_EVENTS, WATCH_VERBS), Vec::<String>::new());
+}
+
+/// Another player's flags watcher signals `PLAYER_FLAGS_CHANGED` for any bit (`0x6e107a`), and its
+/// quest log window's watch `UNIT_QUEST_LOG_CHANGED` once over the window (`0x60c280`), each to the
+/// tokens naming it, in field order.
+#[test]
+fn another_players_flags_and_quest_log_watches_fire_per_token() {
+    use benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    *rig.app
+        .world_mut()
+        .resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(other),
+        guid: Some(OTHER),
+        ..Default::default()
+    };
+    rig.run(2);
+    rig.take();
+    let seen = rig.packets(
+        vec![values(
+            OTHER,
+            &[
+                (FIELD_PLAYER_FLAGS, 0x2),
+                (FIELD_PLAYER_QUEST_LOG_1_1, 7),
+                (FIELD_PLAYER_QUEST_LOG_1_1 + 5, 9),
+            ],
+        )],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYER_FLAGS_CHANGED", "UNIT_QUEST_LOG_CHANGED"],
+            &["tgt"]
+        ),
+        vec![
+            format!("PLAYER_FLAGS_CHANGED target | tgt=0x{OTHER:016X}"),
+            format!("UNIT_QUEST_LOG_CHANGED target | tgt=0x{OTHER:016X}"),
+        ]
+    );
+}
+
+/// Our own player's watches in one values block, in field order (`0x4d5620`-`0x4d56d7`): the
+/// player flags watcher's signal then its resting arm (`0x6e107a`, `0x6e112d`), the rest state's
+/// argless `UPDATE_EXHAUSTION` (`0x6da63a`), the XP watch's and the rested pool's events with
+/// `"player"` (`0x6e5524`, `0x6e54fb` -> `0x6cdde1`), each reading the whole block at the call:
+/// `UnitXP` (`0x60ea60`), `GetXPExhaustion` (`0x51b960`) and `IsResting` (`0x60dd40`).
+#[test]
+fn our_rest_and_xp_watches_fire_in_field_order_reading_the_block() {
+    use benilla_protocol::field::{
+        FIELD_PLAYER_BYTES_2, FIELD_PLAYER_REST_STATE_EXPERIENCE, FIELD_PLAYER_XP,
+    };
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[
+            (FIELD_PLAYER_FLAGS, 0x20),
+            (FIELD_PLAYER_BYTES_2, 0x0100_0000),
+            (FIELD_PLAYER_XP, 1234),
+            (FIELD_PLAYER_REST_STATE_EXPERIENCE, 300),
+        ])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "PLAYER_FLAGS_CHANGED",
+                "PLAYER_UPDATE_RESTING",
+                "UPDATE_EXHAUSTION",
+                "PLAYER_XP_UPDATE",
+            ],
+            &["pxp", "exh", "resting"]
+        ),
+        vec![
+            "PLAYER_FLAGS_CHANGED player | pxp=1234 exh=600 resting=1",
+            "PLAYER_UPDATE_RESTING | pxp=1234 exh=600 resting=1",
+            "UPDATE_EXHAUSTION | pxp=1234 exh=600 resting=1",
+            "PLAYER_XP_UPDATE player | pxp=1234 exh=600 resting=1",
+            "UPDATE_EXHAUSTION player | pxp=1234 exh=600 resting=1",
+        ]
+    );
+}
+
+/// The stats dispatch (`0x6cf740`) after the record's store: an unheld member's health and level
+/// move signal `UNIT_LEVEL` then `UNIT_HEALTH` to the member's token (`0x6cf777`, `0x6cf788`), its
+/// pet guid's move `UNIT_PET` (`0x6cf876`), each reading the record at the call.
+#[test]
+fn an_unheld_members_stats_signal_its_token_from_the_handler() {
+    use benilla_protocol::messages::PartyMemberStatsInfo;
+    const MATE: u64 = 0x77;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let list = super::characterization_tests::group_list(
+        0,
+        &[("Mate", MATE)],
+        super::characterization_tests::ME,
+        2,
+    );
+    let stats = |hp: u32, level: u16, pet: u64| SessionEvent::PartyMemberStats {
+        guid: MATE,
+        full: false,
+        info: Box::new(PartyMemberStatsInfo {
+            cur_hp: Some(hp),
+            level: Some(level),
+            pet_guid: Some(pet),
+            ..Default::default()
+        }),
+    };
+    rig.packets(vec![list, stats(100, 10, 0)], 2);
+    let seen = rig.packets(vec![stats(50, 11, 0xF140_0000_0000_0099)], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &["UNIT_LEVEL", "UNIT_HEALTH", "UNIT_PET"],
+            &["party1"]
+        ),
+        vec![
+            "UNIT_LEVEL party1 | party1=Mate",
+            "UNIT_HEALTH party1 | party1=Mate",
+            "UNIT_PET party1 | party1=Mate",
+        ]
+    );
+}
+
+/// The unit script watch exists only for a registered unit (`0x614190` from `0x720960`): the
+/// target and focus hear their health (`0x60c240`), a player only `"npc"` names hears none. The
+/// player flags type handler is no watch (`0x6e1c20` -> `0x6e107a`): it signals `"npc"` too.
+#[test]
+fn a_unit_only_npc_names_hears_no_watch_but_its_player_flags() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    rig.app
+        .world_mut()
+        .insert_resource(crate::ui_session::InteractTarget(Some(OTHER), Vec::new()));
+    let seen = rig.packets(
+        vec![
+            values(MOB, &[(FIELD_UNIT_HEALTH, 400)]),
+            values(
+                OTHER,
+                &[(FIELD_UNIT_HEALTH, 300), (FIELD_PLAYER_FLAGS, 0x2)],
+            ),
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &["UNIT_HEALTH", "PLAYER_FLAGS_CHANGED"], &[]),
+        vec![
+            "UNIT_HEALTH target",
+            "UNIT_HEALTH focus",
+            "PLAYER_FLAGS_CHANGED npc",
+        ]
+    );
+}
+
+/// Our flags field's step (`0x73c330`): the own flags arm's regen edge first (`0x73c36f` ->
+/// `0x728fc5`), then the reaction update's `UNIT_FACTION` (`0x73c4fe`), then the script watch's
+/// `UNIT_FLAGS`.
+#[test]
+fn our_flags_step_runs_the_regen_edge_then_the_reaction_then_unit_flags() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT | 0x100)])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYER_REGEN_DISABLED", "UNIT_FACTION", "UNIT_FLAGS"],
+            &[]
+        )
+        .into_iter()
+        .filter(|l| !l.starts_with("UNIT_FACTION ") || l == "UNIT_FACTION player")
+        .collect::<Vec<_>>(),
+        vec![
+            "PLAYER_REGEN_DISABLED",
+            "UNIT_FACTION player",
+            "UNIT_FLAGS player"
+        ]
+    );
+}
+
+/// Our level's type handler ahead of its script watch (`0x6d66e0`): `SPELLS_CHANGED` (`0x6d66fd`)
+/// and `PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE` (`0x6d6715`) ahead of `UNIT_LEVEL`.
+#[test]
+fn our_level_watch_runs_ahead_of_unit_level() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(vec![self_values(&[(FIELD_UNIT_LEVEL, 70)])], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "SPELLS_CHANGED",
+                "PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE",
+                "UNIT_LEVEL"
+            ],
+            &[]
+        ),
+        vec![
+            "SPELLS_CHANGED",
+            "PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE",
+            "UNIT_LEVEL player",
+        ]
+    );
+}
+
+/// The PvP byte's handler runs the reaction (`0x728d20` -> `0x724dad`) ahead of the form byte's
+/// watch (`0x6da130`), so one block moving both fires `UNIT_FACTION` before
+/// `UPDATE_SHAPESHIFT_FORM`.
+#[test]
+fn the_pvp_bytes_reaction_runs_ahead_of_the_form_watch() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[(
+            benilla_protocol::field::FIELD_UNIT_BYTES_2,
+            0x0100_0100,
+        )])],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &["UNIT_FACTION", "UPDATE_SHAPESHIFT_FORM"], &[])
+            .into_iter()
+            .filter(|l| !l.starts_with("UNIT_FACTION ") || l == "UNIT_FACTION player")
+            .collect::<Vec<_>>(),
+        vec!["UNIT_FACTION player", "UPDATE_SHAPESHIFT_FORM"]
+    );
+}
+
+/// The chosen title's name update (`0x6cdd87`) runs at its field, never ahead of `PLAYER_FLAGS`'
+/// signal (`0x6e107a`).
+#[test]
+fn our_title_name_update_runs_at_its_field() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[
+            (benilla_protocol::field::FIELD_PLAYER_CHOSEN_TITLE, 1),
+            (FIELD_PLAYER_FLAGS, 0x2),
+        ])],
+        2,
+    );
+    assert_eq!(
+        pin(&seen, &["PLAYER_FLAGS_CHANGED", "UNIT_NAME_UPDATE"], &[])
+            .into_iter()
+            .filter(|l| l != "UNIT_NAME_UPDATE target" && l != "UNIT_NAME_UPDATE focus")
+            .collect::<Vec<_>>(),
+        vec!["PLAYER_FLAGS_CHANGED player", "UNIT_NAME_UPDATE player"]
+    );
+}
+
+/// `GetBillingTimeRested` reads the session's value at the call (`0x511c40`), and
+/// `IsXPUserDisabled` our object's `PLAYER_FLAGS` bit 25 (`0x614140`).
+#[test]
+fn the_billing_and_xp_flag_verbs_read_at_the_call() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let ask = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<String>("return GetBillingTimeRested() .. '/' .. tostring(IsXPUserDisabled())")
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    assert_eq!(ask(&mut rig), "0/false");
+    rig.app
+        .world_mut()
+        .insert_resource(crate::net::BillingTimeRested(90));
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0x0200_0000)])], 2);
+    assert_eq!(ask(&mut rig), "90/true");
+}
+
+/// The stats dispatch's pet model arm (`0x6cf8a8` -> `0x512b50` -> `0x618110`): unique
+/// `UNIT_PORTRAIT_UPDATE` (`0x61814e`) then `UNIT_MODEL_CHANGED` (`0x618161`) to the pet's token.
+#[test]
+fn a_members_pet_model_signals_portrait_then_model() {
+    use benilla_protocol::messages::PartyMemberStatsInfo;
+    const MATE: u64 = 0x77;
+    const MATE_PET: u64 = 0xF140_0000_0000_0099;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let list = super::characterization_tests::group_list(
+        0,
+        &[("Mate", MATE)],
+        super::characterization_tests::ME,
+        2,
+    );
+    let stats = |model: u16| SessionEvent::PartyMemberStats {
+        guid: MATE,
+        full: false,
+        info: Box::new(PartyMemberStatsInfo {
+            pet_guid: Some(MATE_PET),
+            pet_model_id: Some(model),
+            ..Default::default()
+        }),
+    };
+    rig.packets(vec![list, stats(100)], 2);
+    let seen = rig.packets(vec![stats(200)], 2);
+    assert_eq!(
+        pin(&seen, &["UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED"], &[]),
+        vec![
+            "UNIT_PORTRAIT_UPDATE partypet1",
+            "UNIT_MODEL_CHANGED partypet1",
+        ]
+    );
+}
+
+/// `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT`'s engage fires `INSTANCE_ENCOUNTER_ENGAGE_UNIT` inside its
+/// handler (`0x5eddd0` -> `0x5ed863`), ahead of a packet behind it in the same frame.
+#[test]
+fn an_encounter_engage_fires_inside_its_handler() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![
+            SessionEvent::EncounterUnit {
+                update: benilla_protocol::messages::EncounterUnitUpdate::Engage {
+                    guid: MOB,
+                    priority: 0,
+                },
+            },
+            self_values(&[(FIELD_UNIT_FLAGS, IN_COMBAT)]),
+        ],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["INSTANCE_ENCOUNTER_ENGAGE_UNIT", "UNIT_FLAGS"],
+            &[]
+        )
+        .into_iter()
+        .filter(|l| l == "INSTANCE_ENCOUNTER_ENGAGE_UNIT" || l == "UNIT_FLAGS player")
+        .collect::<Vec<_>>(),
+        vec!["INSTANCE_ENCOUNTER_ENGAGE_UNIT", "UNIT_FLAGS player"]
+    );
+}
+
+/// Our AFK bit and our rest byte in one block (an AFK player entering an inn): the player flags
+/// watcher's signal, then the rest state's `UPDATE_EXHAUSTION` (`0x6e107a`, `0x6da63a`), and the
+/// frames after it return, though the exhaustion tick's offset is `0 / 0` with no next-level XP.
+#[test]
+fn our_afk_and_rest_byte_in_one_block_fire_in_field_order_and_settle() {
+    use benilla_protocol::field::FIELD_PLAYER_BYTES_2;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[
+            (FIELD_PLAYER_BYTES_2, 0x0100_0000),
+            (FIELD_PLAYER_FLAGS, 0x2),
+        ])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["PLAYER_FLAGS_CHANGED", "UPDATE_EXHAUSTION"],
+            &["resting"]
+        ),
+        vec![
+            "PLAYER_FLAGS_CHANGED player | resting=nil",
+            "UPDATE_EXHAUSTION | resting=nil",
+        ]
+    );
+}
+
+/// The player block's watches run ahead of the quest log window's: the rest state's
+/// `UPDATE_EXHAUSTION` (`PLAYER_BYTES_2`, `0x6da63a`) before `UNIT_QUEST_LOG_CHANGED` (`0x60c280`).
+#[test]
+fn our_rest_state_watch_runs_ahead_of_the_quest_log_watch() {
+    use benilla_protocol::field::{FIELD_PLAYER_BYTES_2, FIELD_PLAYER_QUEST_LOG_1_1};
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let seen = rig.packets(
+        vec![self_values(&[
+            (FIELD_PLAYER_BYTES_2, 0x0100_0000),
+            (FIELD_PLAYER_QUEST_LOG_1_1, 7),
+        ])],
+        2,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["UPDATE_EXHAUSTION", "UNIT_QUEST_LOG_CHANGED"],
+            &["resting"]
+        ),
+        vec![
+            "UPDATE_EXHAUSTION | resting=nil",
+            "UNIT_QUEST_LOG_CHANGED player | resting=nil",
+        ]
+    );
+}
+
+/// A frame logging `PLAYER_TARGET_CHANGED` with `UnitGUID("target")` at the event, and `UNIT_HEALTH`
+/// with its unit.
+const TARGET_LOGGER: &str = "TARGET_LOG = {} if not TARGET_LOGGER then     TARGET_LOGGER = CreateFrame('Frame')     for _, e in ipairs({'PLAYER_TARGET_CHANGED', 'UNIT_HEALTH'}) do TARGET_LOGGER:RegisterEvent(e) end     TARGET_LOGGER:SetScript('OnEvent', function(_, e, u)     TARGET_LOG[#TARGET_LOG + 1] = e .. ' ' .. tostring(u or UnitGUID('target')) end) end";
+
+/// `UnitGUID`'s string for `guid`.
+fn guid_text(guid: u64) -> String {
+    format!("0x{guid:016X}")
+}
+
+/// What [`TARGET_LOGGER`] saw while `write` ran, the writer alone, with no frame around it.
+fn at_the_write(rig: &mut Rig, write: impl FnOnce(&mut bevy::prelude::World)) -> Vec<String> {
+    break_log(rig, TARGET_LOGGER);
+    write(rig.app.world_mut());
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        let log = s
+            .eval::<Option<Vec<String>>>("local l = TARGET_LOG TARGET_LOG = {} return l")
+            .unwrap();
+        log.unwrap_or_default()
+    })
+    .expect("a VM")
+}
+
+/// `entity`'s pick under the cursor, as the press latched it.
+fn press_on(
+    world: &mut bevy::prelude::World,
+    entity: Option<bevy::prelude::Entity>,
+    guid: Option<u64>,
+) {
+    world.insert_resource(crate::target::PressPick {
+        hovered: crate::target::Hovered {
+            target: entity,
+            guid,
+            distance: 6.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+}
+
+/// The world click's select runs the setter's tail at its write (`0x524bf0` -> `0x524f54`): the
+/// event has fired, reading the new target, when the click's step returns; a click on empty world
+/// deselects through the same tail.
+#[test]
+fn a_world_click_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let log = at_the_write(&mut rig, |world| {
+        press_on(world, Some(other), Some(OTHER));
+        world.write_message(benilla_world::interact::WorldClick);
+        crate::target::click::select_on_click(world);
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
+    let log = at_the_write(&mut rig, |world| {
+        press_on(world, None, None);
+        world.write_message(benilla_world::interact::WorldClick);
+        crate::target::click::select_on_click(world);
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+}
+
+/// A plate's left click selects its unit through the setter, its tail inside the click's step.
+#[test]
+fn a_plate_click_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let log = at_the_write(&mut rig, |world| {
+        world
+            .resource_mut::<crate::vplates::PlateClicks>()
+            .left
+            .push(other);
+        crate::target::click::select_on_plate_click(world);
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
+}
+
+/// A right-click's interact selects first (`0x524bf0`), its tail inside the click's step.
+#[test]
+fn a_right_click_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let log = at_the_write(&mut rig, |world| {
+        press_on(world, Some(other), Some(OTHER));
+        world.write_message(benilla_world::interact::WorldRightClick);
+        crate::target::click::act_on_right_click(world);
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
+}
+
+/// A loot close's queued deselect clears through the targeted clear and its tail (`0x5241b0`,
+/// `0x524321`) inside the drain's step, and the targeted clear at a caller's step fires there.
+#[test]
+fn the_targeted_clears_fire_player_target_changed_inside_their_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let log = at_the_write(&mut rig, |world| {
+        world.write_message(crate::target::DeselectGuid(MOB));
+        crate::target::click::clear_target_requests(world);
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+    // One rig at a time holds the process.
+    drop(rig);
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let log = at_the_write(&mut rig, |world| {
+        assert!(crate::target::deselect_guid_now(world, MOB));
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+}
+
+/// `SMSG_CLEAR_TARGET` clears inside its handler (`0x5241b0`, argument 1): its
+/// `PLAYER_TARGET_CHANGED` precedes the next packet's events, here the focus's `UNIT_HEALTH`.
+#[test]
+fn a_server_clear_target_fires_at_its_handler_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    break_log(&mut rig, TARGET_LOGGER);
+    rig.packets(
+        vec![
+            SessionEvent::ClearTarget { guid: MOB },
+            values(MOB, &[(FIELD_UNIT_HEALTH, 400)]),
+        ],
+        1,
+    );
+    let log = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("return TARGET_LOG").unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil", "UNIT_HEALTH focus"]);
+}
+
+/// A guid-only target the group no longer names is cleared by the ring's roster follow, its tail at
+/// that step.
+#[test]
+fn a_roster_clear_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let log = at_the_write(&mut rig, |world| {
+        *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
+            target: None,
+            guid: Some(0x0777),
+            ..Default::default()
+        };
+        crate::target::ring::update_ring(world);
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+}
+
+/// `/assist` selects the target's target through the setter, its tail inside the ask's step.
+#[test]
+fn an_assist_fires_player_target_changed_inside_its_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let log = at_the_write(&mut rig, |world| {
+        world.write_message(crate::target::AssistRequest { name: None });
+        crate::target::assist_requests(world);
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
 }

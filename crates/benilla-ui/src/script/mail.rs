@@ -230,19 +230,17 @@ pub enum MailComplaint {
     Filed(usize),
 }
 
-/// Send `packet` to the open mailbox inside the call; with no view lent, a fixture records it.
+/// Send `packet` to the open mailbox inside the call; behind a waiting call, or where no view lends
+/// the mailbox, it waits in the call queue, in call order.
 fn send(model: &mut Model, packet: MailPacket) {
-    let mut packet = Some(packet);
-    if super::write_live(|l| l.mail_send(packet.take().expect("sent once")))
-        .flatten()
-        .is_some()
+    if super::calls::nothing_waits(model)
+        && super::write_live(|l| l.mail_send(packet.clone()))
+            .flatten()
+            .is_some()
     {
         return;
     }
-    #[cfg(any(test, feature = "fixtures"))]
-    model.mail_sent.extend(packet);
-    #[cfg(not(any(test, feature = "fixtures")))]
-    let _ = (model, packet);
+    super::calls::queue_held(model, super::ScriptCall::Mail(packet));
 }
 
 /// `ClearSendMail` (`0x56d4d0`): each attachment unlocks, firing `ITEM_LOCK_CHANGED`, then money,
@@ -436,7 +434,10 @@ impl super::UiScript {
     #[cfg(any(test, feature = "fixtures"))]
     /// The packets the mail verbs sent with no view lent, in call order.
     pub fn take_mail_sent(&mut self) -> Vec<MailPacket> {
-        drain_field!(self, mail_sent)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Mail(packet) => Some(packet.clone()),
+            _ => None,
+        })
     }
 
     /// The mailbox opener (`0x56da60`) and `SMSG_SHOW_MAILBOX` (`0x56dbc0`): the mailbox opens, the
@@ -1568,8 +1569,9 @@ fn send_slot_arg(lua: &Lua, v: Value) -> mlua::Result<Option<usize>> {
 /// The mark-as-read (`0x56fe30`) inside the call: an unread row turns read where the rows live,
 /// which sends the packet, and its signals fire: `UPDATE_PENDING_MAIL` when a sender dropped out
 /// (`0x56de00`) and when the waiting icon went out (`0x56ff23`), then `MAIL_INBOX_UPDATE`
-/// (`0x56ff31`). With no view lent, a fixture's row turns read
-/// and queues the packet; a read one, or none, does nothing.
+/// (`0x56ff31`). With no view lent, a fixture's row turns read and its packet waits in the call
+/// queue; a read one, or none, does nothing. The player build has no row to read there until every
+/// Lua entry lends the `World` (#1392).
 fn mark_as_read(model: &mut crate::script::ModelGuard<'_>, index: usize) {
     let Some(i) = index.checked_sub(1) else {
         return;
@@ -1584,9 +1586,10 @@ fn mark_as_read(model: &mut crate::script::ModelGuard<'_>, index: usize) {
         {
             r.flags |= flags::READ;
             let id = r.message_id;
-            model
-                .mail_sent
-                .push(MailPacket::MarkRead { message_id: id });
+            super::calls::queue_held(
+                model,
+                super::ScriptCall::Mail(MailPacket::MarkRead { message_id: id }),
+            );
         }
         return;
     };

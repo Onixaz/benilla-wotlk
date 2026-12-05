@@ -164,9 +164,16 @@ pub(super) fn load_factions(mut commands: Commands, world_assets: Option<Res<Wor
 
 /// Place, size and colour the ring under the current target, or hide it: radius the model's ring
 /// footprint ([`SelectionRadius`]) times its scale, colour resolved every frame as faction can
-/// change live.
+/// change live. Its clears are setter steps.
+pub(crate) fn update_ring(world: &mut World) {
+    super::setter_step(world, |world| {
+        crate::script_calls::step_ran(world.run_system_cached(ring_step));
+    });
+}
+
+/// [`update_ring`]'s pass.
 #[allow(clippy::type_complexity)]
-pub(super) fn update_ring(
+fn ring_step(
     mut selection: ResMut<Selection>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
@@ -1547,9 +1554,7 @@ mod tests {
                 ..Default::default()
             };
             // Control: a live target keeps its selection through a ring pass.
-            world
-                .run_system_once(super::super::update_ring)
-                .expect("the ring runs on the built client");
+            super::super::update_ring(world);
             assert_eq!(world.resource::<Selection>().guid, Some(MOB));
             // The create's name query is on the channel too; only a selection send matters.
             assert!(
@@ -1569,9 +1574,7 @@ mod tests {
                 "the model outlives the object"
             );
             assert!(world.get::<DespawnFade>(mob).is_some(), "…and fades");
-            world
-                .run_system_once(super::super::update_ring)
-                .expect("the ring runs on the built client");
+            super::super::update_ring(world);
             let sel = world.resource::<Selection>();
             assert_eq!(
                 (sel.target, sel.guid),

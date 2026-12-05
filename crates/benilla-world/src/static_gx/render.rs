@@ -745,7 +745,7 @@ struct GxShadowViewBind(BindGroup);
 #[derive(Resource)]
 struct GxViewBind(BindGroup);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare_view_bind(
     mut commands: Commands,
     pipes: Res<GxPipelines>,
@@ -756,15 +756,36 @@ fn prepare_view_bind(
     shadow_samplers: Res<bevy::pbr::ShadowSamplers>,
     views: Query<&bevy::pbr::ViewShadowBindings, With<StaticGxView>>,
     light: Option<Res<crate::lighting::SharedLightBuffer>>,
+    mut last_ids: Local<Option<(BufferId, BufferId, TextureViewId, BufferId)>>,
 ) {
-    let (Some(view_binding), Some(lights_binding), Some(light), Some(shadows)) = (
+    let (
+        Some(view_buf),
+        Some(lights_buf),
+        Some(view_binding),
+        Some(lights_binding),
+        Some(light),
+        Some(shadows),
+    ) = (
+        view_uniforms.uniforms.buffer(),
+        light_meta.view_gpu_lights.buffer(),
         view_uniforms.uniforms.binding(),
         light_meta.view_gpu_lights.binding(),
         light,
         views.iter().next(),
-    ) else {
+    )
+    else {
         return;
     };
+    let ids = (
+        view_buf.id(),
+        lights_buf.id(),
+        shadows.directional_light_depth_texture_view.id(),
+        light.0.id(),
+    );
+    if *last_ids == Some(ids) {
+        return;
+    }
+    *last_ids = Some(ids);
     commands.insert_resource(GxShadowViewBind(render_device.create_bind_group(
         "static_gx_shadow_view",
         &pipeline_cache.get_bind_group_layout(&pipes.shadow_view_layout),
@@ -840,13 +861,14 @@ fn draw_static_gx<'w>(
         return;
     }
     // All six pipelines or none: a region drawing only its opaque half would flash its
-    // cutout content off for a frame.
-    let mut ready: HashMap<(bool, bool, bool), &RenderPipeline> = HashMap::default();
-    for (k, id) in &pipes.pipelines {
+    // cutout content off for a frame. Indexed by `(cutout << 2) | (two_sided << 1) | far_wall`.
+    let pipe_slot = |cutout: bool, two_sided: bool, far_wall: bool| -> usize {
+        (usize::from(cutout) << 2) | (usize::from(two_sided) << 1) | usize::from(far_wall)
+    };
+    let mut ready: [Option<&RenderPipeline>; 8] = [None; 8];
+    for (&(cutout, two_sided, far_wall), id) in &pipes.pipelines {
         match pipeline_cache.get_render_pipeline(*id) {
-            Some(p) => {
-                ready.insert(*k, p);
-            }
+            Some(p) => ready[pipe_slot(cutout, two_sided, far_wall)] = Some(p),
             None => return,
         }
     }
@@ -903,7 +925,10 @@ fn draw_static_gx<'w>(
                     .group
                     .is_some_and(|g| group_inside.get(usize::from(g)).copied().unwrap_or(false));
             let far_wall = run.cutout || !run_inside;
-            pass.set_render_pipeline(ready[&(run.cutout, run.two_sided, far_wall)]);
+            let Some(pipe) = ready[pipe_slot(run.cutout, run.two_sided, far_wall)] else {
+                continue;
+            };
+            pass.set_render_pipeline(pipe);
             pass.set_bind_group(1, &gpu.bind_groups[run.slot].1, &[]);
             pass.draw_indexed(
                 (islice.range.start + run.index_range.start)

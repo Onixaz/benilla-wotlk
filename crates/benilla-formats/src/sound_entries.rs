@@ -48,6 +48,9 @@ pub struct SoundKit {
     /// that table holds only 1 and 2, so the slot lookup returns null and
     /// `FSOUND_Reverb_SetChannelProperties` skips. Every NPC voice kit is 0.
     pub eax_def: u32,
+    /// The kit's `SoundEntriesAdvanced` row, 0 for none: a looping kit with one plays through the
+    /// reference's advanced-sound layer (`0x4c6a40`).
+    pub advanced_id: u32,
 }
 
 /// The names finds the two forced ambience beds.
@@ -112,6 +115,7 @@ impl SoundKitCatalog {
                     min_distance: 0.0,
                     distance_cutoff: 0.0,
                     eax_def: 0,
+                    advanced_id: 0,
                 })
                 .collect(),
         )
@@ -229,6 +233,7 @@ pub fn load_sound_kit_catalog(chain: &mut Chain) -> Result<SoundKitCatalog> {
             min_distance: f32_at(r, 26).unwrap_or(0.0),
             distance_cutoff: f32_at(r, 27).unwrap_or(0.0),
             eax_def: u32_at(r, 28).unwrap_or(0),
+            advanced_id: u32_at(r, 29).unwrap_or(0),
         });
     }
     Ok(SoundKitCatalog::from_kits(rows))
@@ -258,6 +263,9 @@ mod tests {
         assert_eq!(kit.flags, 0);
         assert_eq!(kit.min_distance, 8.0);
         assert_eq!(kit.distance_cutoff, 45.0);
+        assert_eq!(kit.advanced_id, 0);
+        // The Demolisher's engine idle names an advanced row.
+        assert_eq!(cat.get(13883).map(|k| k.advanced_id), Some(177));
         assert_eq!(kit.eax_def, 2);
 
         // The name lookup ignores case.

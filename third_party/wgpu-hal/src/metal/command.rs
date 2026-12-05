@@ -696,8 +696,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         group: group_index,
                         binding: buf.binding_location,
                     };
-                    self.state.storage_buffer_length_map.insert(br, size);
-                    changes_sizes_buffer = true;
+                    if self.state.storage_buffer_length_map.insert(br, size) != Some(size) {
+                        changes_sizes_buffer = true;
+                    }
                 }
             }
             if changes_sizes_buffer {
@@ -713,6 +714,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 }
             }
 
+            // The map is keyed by binding, not stage: a VERTEX_FRAGMENT storage buffer is
+            // inserted by the vertex loop first, so a vertex-side change must flush the
+            // fragment sizes too.
+            let vs_changed_sizes = changes_sizes_buffer;
             changes_sizes_buffer = false;
             for index in 0..group.counters.fs.buffers {
                 let buf = &group.buffers[(group.counters.vs.buffers + index) as usize];
@@ -730,11 +735,12 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         group: group_index,
                         binding: buf.binding_location,
                     };
-                    self.state.storage_buffer_length_map.insert(br, size);
-                    changes_sizes_buffer = true;
+                    if self.state.storage_buffer_length_map.insert(br, size) != Some(size) {
+                        changes_sizes_buffer = true;
+                    }
                 }
             }
-            if changes_sizes_buffer {
+            if changes_sizes_buffer || vs_changed_sizes {
                 if let Some((index, sizes)) = self.state.make_sizes_buffer_update(
                     naga::ShaderStage::Fragment,
                     &mut self.temp.binding_sizes,
@@ -807,8 +813,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         group: group_index,
                         binding: buf.binding_location,
                     };
-                    self.state.storage_buffer_length_map.insert(br, size);
-                    changes_sizes_buffer = true;
+                    if self.state.storage_buffer_length_map.insert(br, size) != Some(size) {
+                        changes_sizes_buffer = true;
+                    }
                 }
             }
             if changes_sizes_buffer {
@@ -982,24 +989,26 @@ impl crate::CommandEncoder for super::CommandEncoder {
         encoder.set_vertex_buffer(buffer_index, Some(&binding.buffer.raw), binding.offset);
 
         let buffer_size = binding.resolve_size();
-        if buffer_size > 0 {
-            self.state.vertex_buffer_size_map.insert(
-                buffer_index,
-                core::num::NonZeroU64::new(buffer_size).unwrap(),
-            );
+        let size_changed = if let Some(nz) = core::num::NonZeroU64::new(buffer_size) {
+            self.state.vertex_buffer_size_map.insert(buffer_index, nz) != Some(nz)
         } else {
-            self.state.vertex_buffer_size_map.remove(&buffer_index);
-        }
+            self.state
+                .vertex_buffer_size_map
+                .remove(&buffer_index)
+                .is_some()
+        };
 
-        if let Some((index, sizes)) = self
-            .state
-            .make_sizes_buffer_update(naga::ShaderStage::Vertex, &mut self.temp.binding_sizes)
-        {
-            encoder.set_vertex_bytes(
-                index as _,
-                (sizes.len() * WORD_SIZE) as u64,
-                sizes.as_ptr().cast(),
-            );
+        if size_changed {
+            if let Some((index, sizes)) = self
+                .state
+                .make_sizes_buffer_update(naga::ShaderStage::Vertex, &mut self.temp.binding_sizes)
+            {
+                encoder.set_vertex_bytes(
+                    index as _,
+                    (sizes.len() * WORD_SIZE) as u64,
+                    sizes.as_ptr().cast(),
+                );
+            }
         }
     }
 

@@ -481,7 +481,7 @@ impl Plugin for TutorialPlugin {
             .add_systems(
                 Update,
                 // The banks stand before the entry's triggers run (`0x52837d`).
-                on_world_enter.before(crate::ui_unit::EnterWorldFeed),
+                on_world_enter,
             )
             .add_systems(OnExit(ClientState::InWorld), on_world_leave);
     }

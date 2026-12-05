@@ -36,7 +36,8 @@ pub const VEHICLE_SEATS: usize = 8;
 pub struct VehicleRec {
     pub id: u32,
     /// Column 1: `0x10` trajectory pitch, `0x40` pitch limits, `0x400` aim angle, `0x800` aim
-    /// power, `0x100000` power display, `0x10000000` battlefield vehicle list.
+    /// power, `0x10000` a cast anim outranks movement, `0x100000` power display, `0x10000000`
+    /// battlefield vehicle list.
     pub flags: u32,
     pub turn_speed: f32,
     pub pitch_speed: f32,
@@ -57,6 +58,14 @@ pub struct VehicleRec {
     pub power_display_ids: [u32; 3],
     /// The trajectory aim preview's columns (20-32 and 35), read under `flags & 0xF800000`.
     pub targeting: MissileTargeting,
+}
+
+impl VehicleRec {
+    /// Flag `0x10000`: while the vehicle's precast anim holds or a cast kit's anim is latched, its
+    /// base re-pick passes movement over (`0x756f40`).
+    pub fn cast_outranks_movement(&self) -> bool {
+        self.flags & 0x1_0000 != 0
+    }
 }
 
 /// A `Vehicle.dbc` row's trajectory aim preview (`0x6fda20`, `0x6fdfb0`, `0x6fe9b0`): how long

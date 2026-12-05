@@ -105,11 +105,6 @@ fn combat_rating_bonus(store: &ObjectStore, gt: &GameTables) -> [f32; 25] {
     })
 }
 
-/// An f32 snapshot field as a diff key, quantized to 1/32 so equal wire values compare equal.
-fn fixed(v: f32) -> i64 {
-    (v * 32.0).round() as i64
-}
-
 /// The client's skill list (`0xc22ae8`-`0xc22b18`): set up by the game start (`0x52b81e` -> `0x5ce880`), written by the rebuild (`0x5cd9b0`), kept across a UI reload, freed by the game shutdown (`0x5291c2` -> `0x5cd3a0`).
 #[derive(Resource, Default)]
 pub(crate) struct SkillInfo(pub(crate) benilla_ui::script::SkillList);
@@ -903,88 +898,6 @@ fn bank_bag_slot(
     )
 }
 
-/// Fire the unit-field stat events for one unit's snapshot transition, `arg1 = token`, each when
-/// a unit field behind it moved: the unit watch's events by field (`UNIT_STATS` 78, `UNIT_DAMAGE`
-/// 64, `UNIT_ATTACK_SPEED` 56, `UNIT_RESISTANCES` 93, `UNIT_ATTACK_POWER` 117,
-/// `UNIT_RANGED_ATTACK_POWER` 120, `UNIT_RANGEDDAMAGE` 58, each its field's index less 6). A first
-/// snapshot fires them all. The player's own watches fire the rest from the values handler.
-pub(crate) fn fire_stat_transitions(
-    script: &mut UiScript,
-    token: &str,
-    prev: Option<&UnitCombatStats>,
-    stats: &UnitCombatStats,
-) {
-    let tok = || ScriptValue::Str(token.to_string());
-    let changed = |sel: fn(&UnitCombatStats) -> Vec<i64>| prev.is_none_or(|p| sel(p) != sel(stats));
-    if changed(|s| {
-        let mut v: Vec<i64> = s.stats.iter().map(|&x| i64::from(x)).collect();
-        v.extend(
-            s.stat_pos
-                .iter()
-                .chain(s.stat_neg.iter())
-                .map(|&x| i64::from(x)),
-        );
-        v
-    }) {
-        script.fire_event("UNIT_STATS", vec![tok()]);
-    }
-    if changed(|s| {
-        s.resistances
-            .iter()
-            .chain(s.resistance_pos.iter())
-            .chain(s.resistance_neg.iter())
-            .map(|&x| i64::from(x))
-            .collect()
-    }) {
-        script.fire_event("UNIT_RESISTANCES", vec![tok()]);
-    }
-    if changed(|s| {
-        vec![
-            fixed(s.min_damage),
-            fixed(s.max_damage),
-            fixed(s.min_offhand_damage),
-            fixed(s.max_offhand_damage),
-        ]
-    }) {
-        script.fire_event("UNIT_DAMAGE", vec![tok()]);
-    }
-    if changed(|s| {
-        vec![
-            i64::from(s.main_attack_time_ms),
-            i64::from(s.offhand_attack_time_ms),
-        ]
-    }) {
-        script.fire_event("UNIT_ATTACK_SPEED", vec![tok()]);
-    }
-    if changed(|s| {
-        vec![
-            i64::from(s.attack_power),
-            i64::from(s.attack_power_pos),
-            i64::from(s.attack_power_neg),
-        ]
-    }) {
-        script.fire_event("UNIT_ATTACK_POWER", vec![tok()]);
-    }
-    if changed(|s| {
-        vec![
-            i64::from(s.ranged_attack_power),
-            i64::from(s.ranged_attack_power_pos),
-            i64::from(s.ranged_attack_power_neg),
-        ]
-    }) {
-        script.fire_event("UNIT_RANGED_ATTACK_POWER", vec![tok()]);
-    }
-    if changed(|s| {
-        vec![
-            fixed(s.ranged_min_damage),
-            fixed(s.ranged_max_damage),
-            i64::from(s.ranged_attack_time_ms),
-        ]
-    }) {
-        script.fire_event("UNIT_RANGEDDAMAGE", vec![tok()]);
-    }
-}
-
 /// The 0-based weapon slots `GetWeaponEnchantInfo` reads; the frames' live ids are one higher.
 const EQUIPMENT_SLOT_MAINHAND: u8 = 15;
 const EQUIPMENT_SLOT_OFFHAND: u8 = 16;
@@ -1042,6 +955,21 @@ impl CharLive<'_, '_> {
             self.tables.as_deref(),
             classes,
         )
+    }
+
+    /// The pet page's figures off the pet's `store` at the call: its descriptor-only core, with the
+    /// health and power modifiers of [`crate::ui_pet_doll::pet_modifiers`].
+    pub(crate) fn pet_combat_stats(
+        &self,
+        store: &ObjectStore,
+        owner_class: Option<u8>,
+    ) -> UnitCombatStats {
+        let mut stats = unit_combat_stats(store, self.tables.as_deref());
+        if let Some(names) = self.names.as_deref() {
+            (stats.health_modifier, stats.power_modifier) =
+                crate::ui_pet_doll::pet_modifiers(store, owner_class, names);
+        }
+        stats
     }
 
     /// The reads a slot's view takes, this side's catalogs beside the live view's.

@@ -126,15 +126,20 @@ impl FailNameTables<'_> {
 pub(crate) struct RefusalsSeen(pub(crate) Vec<CastFail>);
 
 /// Our last spell failure's spell, reason and async-clock time (`0xd397c4`, `0xd397c0`,
-/// `0xd397bc`); the spell is zeroed at world entry (`0x8102f9`). The auto-ranged spell's own
-/// repeat test (`0x8083eb`-`0x808405`) waits for that mode (#671).
+/// `0xd397bc`), and the auto-ranged spell's last failure reason (`0xd397c8`); world entry zeroes the
+/// spell and resets the reason (`0x8102f9`, `0x8102ef`).
 #[derive(Resource)]
 pub(crate) struct LastFailure {
     spell: u32,
     reason: u8,
     at_ms: u32,
+    /// `[0xd397c8]`: the auto-ranged spell's last failure reason, `0xbb` when cleared (`0x7fe190`).
+    auto_ranged_reason: u32,
     clock: AsyncClock,
 }
+
+/// The auto-ranged reason's cleared value (`0x7fe190`), no failure reason.
+const AUTO_RANGED_CLEARED: u32 = 0xbb;
 
 impl Default for LastFailure {
     fn default() -> Self {
@@ -142,6 +147,7 @@ impl Default for LastFailure {
             spell: 0,
             reason: 0,
             at_ms: 0,
+            auto_ranged_reason: AUTO_RANGED_CLEARED,
             clock: AsyncClock::Os(Instant::now()),
         }
     }
@@ -156,14 +162,33 @@ enum AsyncClock {
 }
 
 impl LastFailure {
-    /// `0x80840b`-`0x808448` at the clock's time now.
-    pub(crate) fn repeats_now(&mut self, spell: u32, reason: u8) -> bool {
+    /// `0x8083eb`-`0x808448` at the clock's time now, `auto_ranged` the auto-ranged spell
+    /// (`[0xd397cc]`).
+    pub(crate) fn repeats_now(&mut self, spell: u32, reason: u8, auto_ranged: Option<u32>) -> bool {
         let now = match self.clock {
             AsyncClock::Os(epoch) => epoch.elapsed().as_millis() as u32,
             #[cfg(test)]
             AsyncClock::Set(ms) => ms,
         };
-        self.repeats(spell, reason, now)
+        let ranged = self.repeats_auto_ranged(spell, reason, auto_ranged);
+        // Either test makes a repeat (`0x8083fe`, `0x808433`); the second runs regardless.
+        self.repeats(spell, reason, now) | ranged
+    }
+
+    /// `0x8083eb`-`0x808405`: the auto-ranged spell failing on its kept reason repeats, at any
+    /// time; its reason is kept. Another spell leaves the cell alone (`0x8083f4`).
+    fn repeats_auto_ranged(&mut self, spell: u32, reason: u8, auto_ranged: Option<u32>) -> bool {
+        if auto_ranged.unwrap_or(0) != spell {
+            return false;
+        }
+        let repeat = u32::from(reason) == self.auto_ranged_reason;
+        self.auto_ranged_reason = u32::from(reason);
+        repeat
+    }
+
+    /// `0x7fe190`: the auto-ranged spell's kept reason cleared to `0xbb`.
+    pub(crate) fn clear_auto_ranged_reason(&mut self) {
+        self.auto_ranged_reason = AUTO_RANGED_CLEARED;
     }
 
     /// Sets the async clock the repeat test reads.
@@ -204,6 +229,8 @@ pub(crate) struct CastFailShow<'w, 's> {
     name_tables: FailNameTables<'w>,
     sounds: Option<ResMut<'w, MessageSounds>>,
     last: Option<ResMut<'w, LastFailure>>,
+    /// The auto-ranged spell the repeat test compares (`[0xd397cc]`, `0x8083eb`).
+    auto_repeat: Option<Res<'w, crate::spell::AutoRepeatActive>>,
 }
 
 impl CastFailShow<'_, '_> {
@@ -258,14 +285,15 @@ impl CastFailShow<'_, '_> {
         (false, logged)
     }
 
-    /// `0x80840b`-`0x808448` for our failure, when our player is present (`0x80834b`).
+    /// `0x8083eb`-`0x808448` for our failure, when our player is present (`0x80834b`).
     fn repeats(&mut self, fail: CastFail) -> bool {
         if self.self_q.iter().next().is_none() {
             return false;
         }
+        let auto_ranged = self.auto_repeat.as_deref().and_then(|a| a.ranged());
         self.last
             .as_deref_mut()
-            .is_some_and(|last| last.repeats_now(fail.spell_id, fail.reason))
+            .is_some_and(|last| last.repeats_now(fail.spell_id, fail.reason, auto_ranged))
     }
 
     /// The player's arms that end in the silent exit with no line ([`cast_fail::exits_quietly`]).
@@ -464,16 +492,19 @@ fn shows_itself(reason: u8, line: &cast_fail::CastFailLine) -> bool {
         || (reason == 0x77 && line.key == "ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED_IS")
 }
 
-/// `DONT_REPORT`'s pass through `0x808200`: the repeat test keeps its pair and time with our
-/// player present (`0x80834b`, `0x80840b`-`0x808448`) before the handler's early end (`0x80844d`).
+/// `DONT_REPORT`'s pass through `0x808200`: the repeat tests keep their reason, pair and time with
+/// our player present (`0x80834b`, `0x8083eb`-`0x808448`) before the handler's early end (`0x80844d`).
 pub(crate) fn note_dont_report(world: &mut World, spell_id: u32, reason: u8) {
     let present = world
         .query_filtered::<(), (With<ObjectStore>, With<SelfPlayer>)>()
         .iter(world)
         .next()
         .is_some();
+    let auto_ranged = world
+        .get_resource::<crate::spell::AutoRepeatActive>()
+        .and_then(|a| a.ranged());
     if let (true, Some(mut last)) = (present, world.get_resource_mut::<LastFailure>()) {
-        last.repeats_now(spell_id, reason);
+        last.repeats_now(spell_id, reason, auto_ranged);
     }
 }
 
@@ -589,5 +620,49 @@ mod tests {
         let mut last = LastFailure::default();
         assert!(!last.repeats(133, 0x59, u32::MAX - 500));
         assert!(last.repeats(133, 0x59, 1_000));
+    }
+
+    /// `0x8083eb`-`0x808405`: the auto-ranged spell failing on its kept reason repeats at any time,
+    /// either test making the repeat; another spell leaves the cell alone (`0x8083f4`); the clear
+    /// (`0x7fe190`) lets the same reason show.
+    #[test]
+    fn the_auto_ranged_spells_reason_repeats_until_cleared() {
+        const AUTO_SHOT: u32 = 75;
+        let mut last = LastFailure::default();
+        last.set_clock_ms(10_000);
+        assert!(!last.repeats_now(AUTO_SHOT, 0x19, Some(AUTO_SHOT)));
+        last.set_clock_ms(20_000);
+        assert!(
+            last.repeats_now(AUTO_SHOT, 0x19, Some(AUTO_SHOT)),
+            "past 3 s the kept reason still repeats"
+        );
+        last.set_clock_ms(30_000);
+        assert!(
+            !last.repeats_now(AUTO_SHOT, 0x19, None),
+            "not the auto-ranged spell: the timed test alone"
+        );
+        last.set_clock_ms(40_000);
+        assert!(
+            !last.repeats_now(133, 0x19, Some(AUTO_SHOT)),
+            "another spell"
+        );
+        last.set_clock_ms(50_000);
+        assert!(
+            last.repeats_now(AUTO_SHOT, 0x19, Some(AUTO_SHOT)),
+            "another spell left the reason kept"
+        );
+        last.clear_auto_ranged_reason();
+        last.set_clock_ms(60_000);
+        assert!(
+            !last.repeats_now(AUTO_SHOT, 0x19, Some(AUTO_SHOT)),
+            "cleared"
+        );
+        last.set_clock_ms(61_000);
+        assert!(
+            !last.repeats_now(AUTO_SHOT, 0x2a, Some(AUTO_SHOT)),
+            "a new reason shows and is kept"
+        );
+        last.set_clock_ms(70_000);
+        assert!(last.repeats_now(AUTO_SHOT, 0x2a, Some(AUTO_SHOT)));
     }
 }

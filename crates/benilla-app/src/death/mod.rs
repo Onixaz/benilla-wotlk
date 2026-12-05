@@ -13,7 +13,6 @@ use benilla_ui::script::{DeathAction, ScriptValue, UiScript};
 use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
 use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiFeed;
 
 pub(crate) mod net;
 
@@ -388,19 +387,57 @@ pub(crate) fn own_fields_changed(
                     on_death(guid, fields, true, cx);
                 }
             }
-            // The player-flags watcher (`0x6e0fd0`): the ghost bit's arm (`0x6e10fb`), the
-            // resting bit's tutorials (`0x6e1100`), then the taxi benchmark bit's event on either
-            // edge (`0x6e11e0`-`0x6e1207`), `ENABLE_` when it is now set.
+            // The player-flags watcher's own arms (`0x6e0fd0`, past `0x6e10dc`): the ghost bit's
+            // (`0x6e10fb`), the resting bit's tutorials then `PLAYER_UPDATE_RESTING` (`0x6e1100`,
+            // `0x6e112d`), the PvP preference's error and chat line (`0x6e1135`), `PLAYTIME_CHANGED`
+            // (`0x6e11d8`), then the taxi benchmark bit's event on either edge (`0x6e11e0`-`0x6e1207`),
+            // `ENABLE_` when it is now set.
             FIELD_PLAYER_FLAGS => {
-                if (old ^ new) & PLAYER_FLAGS_GHOST != 0 {
+                let moved = old ^ new;
+                if moved & PLAYER_FLAGS_GHOST != 0 {
                     update_ghost_status(fields.player_is_ghost(), cx);
                 }
                 crate::tutorial::player_flags_watch(old, new, cx.ui);
-                if (old ^ new) & PLAYER_FLAGS_TAXI_BENCHMARK != 0 {
+                if moved & PLAYER_FLAGS_RESTING != 0 {
+                    cx.ui.fire("PLAYER_UPDATE_RESTING", Vec::new());
+                }
+                if moved & PLAYER_FLAGS_PVP_DESIRED != 0 {
+                    let (error, verbose) = if new & PLAYER_FLAGS_PVP_DESIRED != 0 {
+                        ("ERR_PVP_TOGGLE_ON", "PVP_TOGGLE_ON_VERBOSE")
+                    } else {
+                        ("ERR_PVP_TOGGLE_OFF", "PVP_TOGGLE_OFF_VERBOSE")
+                    };
+                    crate::ui_action::signals::SignalSink::line(
+                        cx.ui,
+                        crate::ui_action::UiError::key(error),
+                    );
+                    cx.ui.system_line(verbose, Vec::new());
+                }
+                if moved & PLAYER_FLAGS_PLAY_TIME != 0 {
+                    cx.ui.fire("PLAYTIME_CHANGED", Vec::new());
+                }
+                if moved & PLAYER_FLAGS_TAXI_BENCHMARK != 0 {
                     let event = if new & PLAYER_FLAGS_TAXI_BENCHMARK != 0 {
                         "ENABLE_TAXI_BENCHMARK"
                     } else {
                         "DISABLE_TAXI_BENCHMARK"
+                    };
+                    cx.ui.fire(event, Vec::new());
+                }
+                // The XP-gain bit's events (`0x6e121c`), then the low-level raid bit's (`0x6e124a`).
+                if moved & PLAYER_FLAGS_NO_XP_GAIN != 0 {
+                    let event = if new & PLAYER_FLAGS_NO_XP_GAIN != 0 {
+                        "DISABLE_XP_GAIN"
+                    } else {
+                        "ENABLE_XP_GAIN"
+                    };
+                    cx.ui.fire(event, Vec::new());
+                }
+                if moved & PLAYER_FLAGS_LOW_LEVEL_RAID != 0 {
+                    let event = if new & PLAYER_FLAGS_LOW_LEVEL_RAID != 0 {
+                        "ENABLE_LOW_LEVEL_RAID"
+                    } else {
+                        "DISABLE_LOW_LEVEL_RAID"
                     };
                     cx.ui.fire(event, Vec::new());
                 }
@@ -414,16 +451,40 @@ pub(crate) fn own_fields_changed(
 const UNIT_DYNFLAG_DEAD: u32 = 0x20;
 /// `PLAYER_FLAGS_GHOST`.
 const PLAYER_FLAGS_GHOST: u32 = 0x10;
+/// `PLAYER_FLAGS_RESTING`, in a rest area.
+const PLAYER_FLAGS_RESTING: u32 = 0x20;
+/// The PvP preference bit the toggle sets.
+const PLAYER_FLAGS_PVP_DESIRED: u32 = 0x200;
+/// The partial and no play-time bits, one arm (`0x6e11c9`).
+const PLAYER_FLAGS_PLAY_TIME: u32 = 0x3000;
+/// The low-level raid bit.
+const PLAYER_FLAGS_LOW_LEVEL_RAID: u32 = 0x1_0000;
+/// The XP-gain-off bit `IsXPUserDisabled` reads.
+const PLAYER_FLAGS_NO_XP_GAIN: u32 = 0x0200_0000;
 /// `PLAYER_FLAGS` 0x20000, the taxi benchmark mode `CMSG_SET_TAXI_BENCHMARK_MODE` asks for.
 const PLAYER_FLAGS_TAXI_BENCHMARK: u32 = 0x2_0000;
 
 /// Our death (`0x729220`): the player's half derives the release timer and clears the interact target unless the dead bit is set (`0x6dc0f0`), then the death anim refreshes the dead or alive signal (`0x7561e0`).
 fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool, cx: &mut DeathCx) {
+    // The player half first (`0x72923a` -> `0x6dc0f0`); its target, loot and spell clears
+    // (`0x6dc16e`, `0x6dc185`, `0x6dc18d`) are #1295's.
     if !dead_flag {
         cx.globals.update_repop_timer(fields, cx.now);
         // The interact target's clear (`0x6dc17a` -> `0x512e60`): the window holding it closes.
         cx.ui.world(crate::ui_session::clear_held_interact_target);
     }
+    // Then the swing-sent target clears (`0x729241`).
+    cx.ui.world(|world| {
+        let mine = world
+            .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .next();
+        if let Some(e) = mine {
+            world
+                .entity_mut(e)
+                .remove::<crate::creature_anim::AttackSent>();
+        }
+    });
     // The death anim (`0x72929d`), skipped seated without its flag (`0x729299` -> `0x7292a2`).
     if !runs_death_anim(cx.seated, fields.unit_flags2()) {
         return;
@@ -554,15 +615,12 @@ pub(crate) fn may_release(
         })
 }
 
-/// Queue the world-enter cascade's death part to run once the calling system's commands apply,
-/// its events fired with the `World` lent.
-pub(crate) fn queue_enter_world(commands: &mut Commands) {
-    commands.queue(|world: &mut World| {
-        if let Err(e) = world.run_system_cached(enter_world_cascade) {
-            warn!("death: the world-enter cascade did not run: {e}");
-        }
-        crate::ui_script::live::fire_handler_events(world);
-    });
+/// The world entry's death part, its events fired with the `World` lent.
+pub(crate) fn world_entry_part(world: &mut World) {
+    if let Err(e) = world.run_system_cached(enter_world_cascade) {
+        warn!("death: the world-enter cascade did not run: {e}");
+    }
+    crate::ui_script::live::fire_handler_events(world);
 }
 
 /// Talking to a spirit healer (`0x6db010`), a ghost alone: a healer within its combat reach
@@ -670,50 +728,78 @@ pub(crate) fn healer_reach(
         .then(|| (store.0.unit_combat_reach(), t.translation))
 }
 
-/// The corpse distance each world-frame update (`0x4fa040` -> `0x51f5c0`): the corpse POI, the
-/// 40 yd range test against the corpse point (`0x51f663`, inclusive) and its latch's events
-/// (`0x512c40`), and the release POI as its point changes (`0x51f690`), named from the VM.
-fn update_corpse_distance(
-    mut script: crate::ui_script::InTurn,
+/// The corpse distance each world-frame update (`0x4fa040` -> `0x51f5c0`): the POIs' names read
+/// from the VM when a point moved, then the test, whose latch's event (`0x512c40`) fires at it
+/// with the `World` lent.
+fn update_corpse_distance(world: &mut World) {
+    let stale = world.run_system_cached(poi_stale).unwrap_or(false);
+    let names = if stale {
+        crate::ui_script::safe_world::lend(world, |script| PoiNames {
+            release: global_text(script, "SPIRIT_HEALER_RELEASE_RED"),
+            corpse: global_text(script, "CORPSE_RED"),
+        })
+    } else {
+        None
+    };
+    if let Ok(Some(event)) = world.run_system_cached_with(corpse_distance_step, names) {
+        crate::ui_script::safe_world::raise(world, event, Vec::new());
+    }
+}
+
+/// The two static POIs' names, `GlobalStrings.lua`'s.
+struct PoiNames {
+    release: String,
+    corpse: String,
+}
+
+/// The corpse point the release or corpse POI was built from moved.
+fn poi_stale(
+    death_net: Res<DeathNet>,
+    corpse_poi: Res<CorpsePoi>,
+    release_poi: Res<ReleasePoi>,
+) -> bool {
+    release_poi.from != death_net.release
+        || corpse_poi.from != death_net.corpse.filter(|cp| cp.display_map >= 0)
+}
+
+/// [`update_corpse_distance`]'s test: the corpse POI, the 40 yd range test against the corpse
+/// point (`0x51f663`, inclusive), and the release POI as its point changes (`0x51f690`); the
+/// range latch's event when it flips outside an arena.
+fn corpse_distance_step(
+    In(names): In<Option<PoiNames>>,
     mut death_net: ResMut<DeathNet>,
     self_q: Query<&Transform, With<SelfPlayer>>,
     arena: crate::ui_arena::ArenaInstance,
     mut corpse_poi: ResMut<CorpsePoi>,
     mut release_poi: ResMut<ReleasePoi>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    if release_poi.from != death_net.release {
-        let name = global_text(&script, "SPIRIT_HEALER_RELEASE_RED");
-        release_poi.from = death_net.release;
-        release_poi.poi = death_net
-            .release
-            .map(|r| static_poi(name, r.map, r.position));
-    }
+) -> Option<&'static str> {
     let corpse = death_net.corpse.filter(|cp| cp.display_map >= 0);
-    if corpse_poi.from != corpse {
-        corpse_poi.from = corpse;
-        corpse_poi.poi = corpse.map(|cp| {
-            let name = global_text(&script, "CORPSE_RED");
-            static_poi(name, cp.display_map as u32, cp.position)
-        });
+    if let Some(names) = names {
+        if release_poi.from != death_net.release {
+            release_poi.from = death_net.release;
+            release_poi.poi = death_net
+                .release
+                .map(|r| static_poi(names.release, r.map, r.position));
+        }
+        if corpse_poi.from != corpse {
+            corpse_poi.from = corpse;
+            corpse_poi.poi =
+                corpse.map(|cp| static_poi(names.corpse, cp.display_map as u32, cp.position));
+        }
     }
     let in_range = corpse.is_some_and(|cp| {
         self_q.single().is_ok_and(|t| {
             wow_to_bevy(cp.position).distance_squared(t.translation) <= CORPSE_RANGE_SQ
         })
     });
-    if in_range != death_net.in_range {
-        death_net.in_range = in_range;
-        if !arena.active() {
-            let event = match corpse {
-                Some(cp) if in_range => corpse_range_event(cp),
-                _ => "CORPSE_OUT_OF_RANGE",
-            };
-            script.fire_event(event, Vec::new());
-        }
+    if in_range == death_net.in_range {
+        return None;
     }
+    death_net.in_range = in_range;
+    (!arena.active()).then(|| match corpse {
+        Some(cp) if in_range => corpse_range_event(cp),
+        _ => "CORPSE_OUT_OF_RANGE",
+    })
 }
 
 /// The in-range event: `CORPSE_IN_INSTANCE` when the display map is not the corpse's
@@ -1074,6 +1160,10 @@ fn death_action(
     }
 }
 
+/// The corpse distance (`0x51f5c0`) and its raise step, in the world frame's layer update.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CorpseDistanceSet;
+
 /// The death stores, the feed into the UI, the intent drain and the root and water-walk messages.
 pub(crate) struct DeathPlugin;
 
@@ -1093,16 +1183,20 @@ impl Plugin for DeathPlugin {
                         .in_set(crate::ui_script::UiPress)
                         .after(crate::script_calls::apply_script_calls),
                     drive_death_look,
-                    // After the transport chain, so a corpse rides this frame's deck pose.
-                    resolve_corpse_position
-                        .in_set(UiFeed)
-                        .after(crate::transport::ground_deck_riders)
-                        .after(crate::net::enter_world_on_self_create),
-                    update_corpse_distance
-                        .in_set(UiFeed)
-                        .after(resolve_corpse_position)
-                        .run_if(crate::ui_script::ingame_ui_up),
                 ),
+            )
+            // The world frame's update, after the interact target (`0x4fa34a`): the corpse
+            // distance (`0x4fa34f` -> `0x51f5c0`) places the corpse first (`0x51f606` ->
+            // `0x51f430`), on the deck pose this frame's movement idle set.
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                (
+                    resolve_corpse_position,
+                    update_corpse_distance.run_if(crate::ui_script::ingame_ui_up),
+                )
+                    .chain()
+                    .in_set(CorpseDistanceSet)
+                    .after(crate::ui_session::update_interact_target),
             );
     }
 }
@@ -1222,8 +1316,10 @@ mod tests {
             ),
             ["DISABLE_TAXI_BENCHMARK"]
         );
+        // Bit `0x40` has no arm past the local gate (`0x6e10dc`-`0x6e127b`); `0x200` is the PvP
+        // preference's (`0x6e1135`).
         assert!(rig
-            .changed(&on, &[(FIELD_PLAYER_FLAGS, 0x2_0000, 0x2_0200)])
+            .changed(&on, &[(FIELD_PLAYER_FLAGS, 0x2_0000, 0x2_0040)])
             .is_empty());
     }
 
@@ -1237,8 +1333,8 @@ mod tests {
         let dead = [(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, 0)];
         assert_eq!(
             rig.changed(&dead, &[(FIELD_UNIT_HEALTH, 100, 0)]),
-            ["<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
-            "the interact target's clear (the bank's leg), then the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
+            ["<world>", "<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
+            "the player half's interact clear (`0x72923a` -> `0x6dc17a`, the bank's leg), then the swing-sent clear (`0x729241`), then the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
         );
         assert_eq!(
             rig.globals.release_left_ms(10.0),
@@ -1295,7 +1391,7 @@ mod tests {
         ];
         assert_eq!(
             rig.changed(&flagged, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0, 0x20)]),
-            ["<world>", "PLAYER_DEAD", "<clear cursor>"],
+            ["<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
             "the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
         );
         assert_eq!(rig.globals.release_left_ms(10.0), Some(0), "never derived");
@@ -1305,7 +1401,7 @@ mod tests {
         let feigning = [(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, 40)];
         assert_eq!(
             rig.changed(&feigning, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0, 0x20)]),
-            ["<world>", "PLAYER_ALIVE"],
+            ["<world>", "<world>", "PLAYER_ALIVE"],
             "a feigned death logs its `UNIT_DIED` too (`0x740570` -> `0x729220` -> `0x7561ed`)"
         );
     }
@@ -1319,8 +1415,8 @@ mod tests {
         let dead = [(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, 0)];
         assert_eq!(
             rig.changed(&dead, &[(FIELD_UNIT_HEALTH, 100, 0)]),
-            ["<world>"],
-            "only the player half's interact clear (`0x6dc17a`); the anim is skipped (`0x7292a2`)"
+            ["<world>", "<world>"],
+            "the player half's interact clear (`0x6dc17a`), then the swing-sent clear (`0x729241`); the anim is skipped (`0x7292a2`)"
         );
         let flagged = [
             (FIELD_UNIT_MAXHEALTH, 100),
@@ -1329,7 +1425,13 @@ mod tests {
         ];
         assert_eq!(
             rig.changed(&flagged, &[(FIELD_UNIT_HEALTH, 100, 0)]),
-            ["<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
+            [
+                "<world>",
+                "<world>",
+                "<world>",
+                "PLAYER_DEAD",
+                "<clear cursor>"
+            ],
             "the flag runs the anim: its log (`0x7561ed`), then its signal (`0x756238`)"
         );
         assert!(!runs_death_anim(true, 0x1_0000));

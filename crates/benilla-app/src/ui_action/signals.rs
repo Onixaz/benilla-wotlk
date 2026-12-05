@@ -272,7 +272,7 @@ mod tests {
     /// runs.
     #[test]
     fn the_auto_repeat_spell_signals_each_new_spell_and_its_clear() {
-        let mut cell = crate::spell::AutoRepeatActive(None);
+        let mut cell = crate::spell::AutoRepeatActive(None, None);
         let mut seen: Vec<&'static str> = Vec::new();
         cell.set(5019, &mut seen);
         cell.set(5019, &mut seen);

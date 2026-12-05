@@ -1,4 +1,4 @@
-//! The special idle latch (`[unit+0xfa4]`): a stage-0 kit's anim, held as the unit's idle while
+//! The special idle latch (`[unit+0xfa4]`): a type-0 kit's anim, held as the unit's idle while
 //! it plays.
 
 /// Whether the latch on `latched` survives (`0x73bc81`): the reference clears it at an animation

@@ -8,6 +8,7 @@ use bevy::prelude::*;
 /// creates the registry it fills.
 pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/ui_quad.wgsl");
+    bevy::asset::embedded_asset!(app, "shaders/ui_pass.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_add.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_gamma.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_node_gamma.wgsl");
@@ -46,6 +47,6 @@ mod tests {
                  `shaders::plugin`, or was registered from a file that is not directly under src/"
             );
         }
-        assert_eq!(found, 5, "the game's shader set changed size");
+        assert_eq!(found, 6, "the game's shader set changed size");
     }
 }

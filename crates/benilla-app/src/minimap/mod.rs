@@ -1566,14 +1566,12 @@ impl Plugin for MinimapPlugin {
                         .in_set(UiQuadAppend),
                     // After the emit that fills it, so the blit never samples a frame-old target.
                     composite::drive_composite.after(UiQuadAppend),
-                    // The clock ticks ahead of the world-entry fire, whose `GameTimeFrame_SetDate`
-                    // reads the calendar's date.
-                    tick_game_clock
-                        .after(benilla_world::schedule::WorldStage::Net)
-                        .before(crate::ui_script::UiPress)
-                        .before(crate::ui_party::ready_check_timer)
-                        .before(crate::ui_unit::EnterWorldFeed),
                 ),
+            )
+            // The client idle ticks the game time (`0x40334a` -> `0x7e27f0`).
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Client),
+                tick_game_clock,
             );
     }
 }

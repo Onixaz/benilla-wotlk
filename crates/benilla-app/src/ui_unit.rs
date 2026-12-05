@@ -2,23 +2,17 @@
 //! [`UnitState`] per token for the engine-free `Unit*` bindings, plus the unit events; the Lua API
 //! never reaches into the ECS.
 
-use std::collections::HashMap;
-
 use bevy::prelude::*;
 
 use benilla_formats::ChrClasses;
 use benilla_protocol::messages::ObjectType;
-use benilla_ui::script::{power_token, ScriptValue, UiScript, UnitState};
+use benilla_ui::script::{ScriptValue, UiScript, UnitState};
 
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{
-    FieldChanged, FieldEdges, Guid, NetCommands, NetHandlerApp, ObjectStore, Reputations,
-    SelfPlayer,
-};
+use crate::net::{Guid, NetCommands, NetHandlerApp, ObjectStore, Reputations, SelfPlayer};
 use crate::player::UNIT_FLAG_IN_COMBAT;
 use crate::target::{ring_reaction, Factions, Selection};
-use crate::ui_script::gate;
 
 pub(crate) mod held;
 pub(crate) mod player;
@@ -30,10 +24,6 @@ pub(crate) use tokens::{TokenView, UnitTokens, UnitVm, VmUnits};
 /// interface exists; the demo override orders itself after it.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UnitFeed;
-
-/// The system firing `PLAYER_ENTERING_WORLD`; a feed its stock handlers read runs before it.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct EnterWorldFeed;
 
 /// One `COMBAT_TEXT_UPDATE`'s type word and the send's own `%s`/`%d` arguments (`0x74d460`-`0x74d550`).
 #[derive(Clone)]
@@ -72,55 +62,19 @@ pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
         return Some(());
     }
     crate::ui_script::safe_world::lend(world, |script| script.set_regen_enabled(true));
-    // The feed's combat edge reads the raise as made, so the next body's flags fire nothing.
-    world.try_resource_scope(|world, mut feed: Mut<UnitFeedState>| {
-        if let Some(script) = world.get_non_send_resource::<UiScript>() {
-            feed.vm.get(script).in_combat = Some(false);
-        }
-    });
     Some(())
 }
 
-/// Our player's destroy (`0x6e70a8` -> `0x6e5090`), only with its object (`0x6e709e`): regen in combat (`0x6e50d2`), the world leave (`0x6e50da`), the silent follow idle (`0x734c06`); deviation: `UnitExists("player")` still answers true in its `PLAYER_LEAVING_WORLD`.
+/// Our player's destroy (`0x6e70a8` -> `0x6e5090`), only with its object (`0x6e709e`): regen in combat (`0x6e50d2`), the world leave (`0x6e50da`), the auto-ranged mode cleared (`0x6e5133`-`0x6e5147`), the silent follow idle (`0x734c06`); deviation: `UnitExists("player")` still answers true in its `PLAYER_LEAVING_WORLD`.
 pub(crate) fn destroy_active_player(world: &mut World) {
     if regain_regen_in_combat(world).is_none() {
         return;
     }
     crate::ui_script::run_leave_world_sweep(world);
+    // Then the auto-ranged mode's state (`0x6e5133`-`0x6e5147`).
+    crate::auto_combat::at_destroy(world);
     // The unit's destructor idles an armed follow silently (`0x734c06`): no `AUTOFOLLOW_END`.
     crate::ui_follow::clear_at_destroy(world);
-}
-
-/// The feed's change-tracking memory: what we last told the VM.
-#[derive(Resource, Default)]
-struct UnitFeedState {
-    /// What we last told the VM, dying with it, so a `/reload` re-fires everything as a login does.
-    vm: crate::ui_script::VmMemo<UnitFeedMemo>,
-}
-
-/// The per-VM half of [`UnitFeedState`]: the event-trigger diffs.
-#[derive(Default)]
-struct UnitFeedMemo {
-    /// The lazy caches' landing counters: their per-frame `&mut` misses would trip `is_changed`.
-    names_generation: gate::Watch,
-    guild_generation: gate::Watch,
-    /// The VM's focus guid, which `FocusUnit` moves with no other input changing.
-    focus_guid: gate::Watch,
-    /// Whether `PLAYER_ENTERING_WORLD` has fired for this world entry.
-    entered_world: bool,
-    /// Per token, the last snapshot pushed.
-    last: HashMap<String, UnitState>,
-    last_xp: Option<(u32, u32)>,
-    /// `(rest state, pool, PLAYER_FLAGS)`, pushed as one so no binding reads it half-updated.
-    last_rest: Option<(u8, u32, u32)>,
-    /// Our last level; the first sighting is the login descriptor, not a ding.
-    last_level: Option<u32>,
-    /// Our last in-combat flag; first sight fires only when already in combat.
-    in_combat: Option<bool>,
-    /// Our last PvP-preference bit; the first descriptor is silent, as the reference diffs bits.
-    pvp_desired: Option<bool>,
-    /// `PLAYER_FIELD_BYTES` byte 2 (`GetActionBarToggles`); no field watch, no event.
-    action_bar_toggles: Option<u8>,
 }
 
 /// Adds the per-frame unit feed; the `Unit*` bindings live in `benilla-ui`.
@@ -135,7 +89,6 @@ impl Plugin for UiUnitPlugin {
                 // The whole set: a login one-shot or a per-VM memo spent on the boot VM is lost.
                 .run_if(crate::ui_script::ingame_ui_up),
         )
-        .init_resource::<UnitFeedState>()
         .init_resource::<RestStates>()
         .init_resource::<player::PlayerInfoAsks>()
         // A UI-only harness has no sound or net stack, and a missing resource or message is a
@@ -144,7 +97,6 @@ impl Plugin for UiUnitPlugin {
         .add_message::<crate::net::WorldportMessage>()
         .add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::ui_script::LeavingWorldArmed>()
-        .add_systems(Update, feed_units.in_set(EnterWorldFeed).in_set(UnitFeed))
         .net_handler(
             benilla_protocol::SessionEventKind::PowerUpdate,
             on_power_update,
@@ -528,18 +480,6 @@ fn dist_sq(q: Vec3, p: Vec3) -> f64 {
     (dz * dz + dx * dx) + dy * dy
 }
 
-/// [`feed_units`]' stores and change tracking, grouped to stay under Bevy's 16-parameter limit.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct UnitStores<'w, 's> {
-    all: Query<'w, 's, &'static ObjectStore>,
-    /// The dirty gate: whose descriptor moved, items excluded (their writes name no unit token).
-    changed: Query<'w, 's, (), (Changed<ObjectStore>, Without<crate::items::ItemObject>)>,
-    /// Whose object left the manager, by [`Guid`]: a fading model keeps its store 2 s longer.
-    removed: RemovedComponents<'w, 's, Guid>,
-    /// This run's per-field edges, which [`fire_transitions`]' watch-bridge arms fire off.
-    edges: MessageReader<'w, 's, FieldChanged>,
-}
-
 /// The client tables [`snapshot`] reads beside a descriptor, as one parameter for the feeders that
 /// sit at Bevy's 16-parameter limit: `ChrClasses.dbc` for the relic slot, and the form table
 /// the creature-type resolver's first stage reads. Each is absent without game data.
@@ -759,50 +699,6 @@ pub(crate) fn enrich_unit(
     }
 }
 
-/// The PvP preference bit `CMSG_TOGGLE_PVP` flips (vmangos `Player.h:324`); not the
-/// `UNIT_FIELD_FLAGS` PvP bit `0x1000` the icon draws, which lingers for the server's timer.
-const PLAYER_FLAGS_PVP_DESIRED: u32 = 0x200;
-
-/// Inside a rest area (vmangos `Player.h:320`), the bit `IsResting` (`0x60dd40`) tests.
-const PLAYER_FLAGS_RESTING: u32 = 0x20;
-
-/// `PLAYER_FLAGS` bits 12 and 13, a realm's two play-time limits, read by `PartialPlayTime`
-/// (`0x51cb30`) and `NoPlayTime` (`0x51cba0`); not the pre-1.6.1 `CAN_SELF_RESURRECT`.
-const PLAYER_FLAGS_PARTIAL_PLAY_TIME: u32 = 0x1000;
-const PLAYER_FLAGS_NO_PLAY_TIME: u32 = 0x2000;
-
-/// The server's no-XP flag, bit 25, which `IsXPUserDisabled` (`0x614140`) reads (`0x614170`).
-const PLAYER_FLAGS_NO_XP_GAIN: u32 = 0x0200_0000;
-
-/// The `(toast, verbose)` GlobalStrings keys for a real change of the PvP-preference bit, silent on
-/// first sight (the reference diffs bits). The toasts are catalog rows 437/438 (kind 1, yellow
-/// `UI_INFO_MESSAGE`); the verbose keys are no rows, so the handler picks their chat surface.
-fn pvp_announcement(was: Option<bool>, now: bool) -> Option<(&'static str, &'static str)> {
-    if was? == now {
-        return None;
-    }
-    Some(if now {
-        ("ERR_PVP_TOGGLE_ON", "PVP_TOGGLE_ON_VERBOSE")
-    } else {
-        ("ERR_PVP_TOGGLE_OFF", "PVP_TOGGLE_OFF_VERBOSE")
-    })
-}
-
-/// The rest-state chat key: the reference messages only on a real byte change (the `rep cmpsb`
-/// diff), through the pair table: 1 rested, 2 normal, 0 the no-message sentinel (`0x1d1`), ≥ 3
-/// gated off (`cmp esi,3; jae`). Rows 346/347 are kind 0, a system chat line with no cue or voice
-/// (`type_tag 0x44`).
-fn rest_state_message(prev: u8, new: u8) -> Option<&'static str> {
-    if prev == new {
-        return None;
-    }
-    match new {
-        1 => Some("ERR_EXHAUSTION_RESTED"),
-        2 => Some("ERR_EXHAUSTION_NORMAL"),
-        _ => None,
-    }
-}
-
 /// `UnitFactionGroup`'s first return: the faction template's group mask `& 6`, named by
 /// `FactionGroup.dbc`. Only the side bits: player and city-guard templates carry `Player|<side>`,
 /// and the Player and Monster rows have no name and no icon art.
@@ -859,125 +755,30 @@ fn creature_type_word(t: u32) -> Option<&'static str> {
     Some(crate::locale_names::creature_type(t).unwrap_or(english))
 }
 
-/// The `PLAYER_QUEST_LOG` descriptor indexes, 25 slots of 5 fields.
-fn quest_log_window() -> std::ops::Range<u16> {
-    use benilla_protocol::messages::{PLAYER_QUEST_LOG_SLOTS, QUEST_LOG_SLOT_FIELDS};
-    let start = benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1;
-    start..start + QUEST_LOG_SLOT_FIELDS * u16::from(PLAYER_QUEST_LOG_SLOTS)
+/// The event slot `19 + power type` names (`0x722ca9`, `0x740605`); runes' slot 24 has none.
+pub(crate) fn power_event(power_type: u8) -> Option<&'static str> {
+    Some(match power_type {
+        0 => "UNIT_MANA",
+        1 => "UNIT_RAGE",
+        2 => "UNIT_FOCUS",
+        3 => "UNIT_ENERGY",
+        4 => "UNIT_HAPPINESS",
+        6 => "UNIT_RUNIC_POWER",
+        _ => return None,
+    })
 }
 
-/// Diff a token's snapshot against the last pushed and fire the per-field `UNIT_*` events. The
-/// watch-bridge arms fire off `edges`, as the reference's create runs no notify pass; the rest fire
-/// on a token's first snapshot (`prev = None`) too, where the reference's behaviour is untraced.
-pub(crate) fn fire_transitions(
-    script: &mut UiScript,
-    token: &str,
-    prev: Option<&UnitState>,
-    cur: &UnitState,
-    edges: &FieldEdges,
-) {
-    let tok = || ScriptValue::Str(token.to_string());
-    let changed = |f: fn(&UnitState) -> u64| prev.is_none_or(|p| f(p) != f(cur));
-
-    if changed(|u| u64::from(u.health)) {
-        script.fire_event("UNIT_HEALTH", vec![tok()]);
-    }
-    if changed(|u| u64::from(u.max_health)) {
-        script.fire_event("UNIT_MAXHEALTH", vec![tok()]);
-    }
-    if changed(|u| u64::from(u.level)) {
-        script.fire_event("UNIT_LEVEL", vec![tok()]);
-    }
-    if changed(|u| u64::from(u.power_type)) {
-        script.fire_event("UNIT_DISPLAYPOWER", vec![tok()]);
-    }
-    // `UNIT_FLAGS` (id 40), the per-field watch bridge: the reference registers one watch per named
-    // unit field, and on any change of the dword the notifier fires, once per token naming the
-    // unit, `arg1` the token. The stock pet bar reads it. `"player"` fires from the values
-    // handler instead (`own_flags_watch`); the other tokens wait on #1266.
-    if token != "player" && edges.moved(cur.guid, benilla_protocol::field::FIELD_UNIT_FLAGS) {
-        script.fire_event("UNIT_FLAGS", vec![tok()]);
-    }
-    // `PLAYER_FLAGS_CHANGED` (id 407): no bit test after the XOR diff and above the local-GUID
-    // gate, so any bit of any player fires it, once per token naming it (none). The sole 1.12
-    // consumer is the target frame's leader icon (`TargetFrame.lua:88-95`); 1.12 has no AFK/DND
-    // unit-frame badge.
-    if edges.moved(cur.guid, benilla_protocol::field::FIELD_PLAYER_FLAGS) {
-        script.fire_event("PLAYER_FLAGS_CHANGED", vec![tok()]);
-    }
-    // `UNIT_DYNAMIC_FLAGS` (id 137), the bridge's third arm: the watch is one dword, so any bit
-    // fires it. No stock file registers it; addons do, to repaint the tapped state.
-    if edges.moved(cur.guid, benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS) {
-        script.fire_event("UNIT_DYNAMIC_FLAGS", vec![tok()]);
-    }
-    // `UNIT_QUEST_LOG_CHANGED`: one watch over every player's whole quest-log window (`0x60c280`,
-    // registered per player unit at byte `0x28`, `0x1f4` long), so any slot field fires it once.
-    // `"player"` fires from the values handler (`own_flags_watch`); the other tokens wait on #1266.
-    if token != "player" && edges.moved_in(cur.guid, quest_log_window()) {
-        script.fire_event("UNIT_QUEST_LOG_CHANGED", vec![tok()]);
-    }
-    // The power events are named per resource (`UNIT_MANA`, `UNIT_MAXRAGE`, `UNIT_RUNIC_POWER`,
-    // …), and `power_token` yields the suffix; runes have none.
-    if let Some(suffix) = power_token(cur.power_type) {
-        if changed(|u| u64::from(u.power)) {
-            script.fire_event(&format!("UNIT_{suffix}"), vec![tok()]);
-        }
-        if changed(|u| u64::from(u.max_power)) {
-            script.fire_event(&format!("UNIT_MAX{suffix}"), vec![tok()]);
-        }
-    }
-    // The chosen title and the medal byte have their own name watches (`0x6cdd80`, into the UI's
-    // unit-name update).
-    if prev.is_none_or(|p| {
-        (&p.name, p.chosen_title, p.pvp_medal) != (&cur.name, cur.chosen_title, cur.pvp_medal)
-    }) {
-        script.fire_event("UNIT_NAME_UPDATE", vec![tok()]);
-    }
-    // `UNIT_CLASSIFICATION_CHANGED`, the target frame's border repaint, on a change of the gated
-    // rank, which is the classification: the creature query landing, a mob enslaved or released.
-    // A moved pet number signals it from its own field handler (`0x72d034`).
-    let by_number =
-        prev.is_some() && edges.moved(cur.guid, benilla_protocol::field::FIELD_UNIT_PETNUMBER);
-    if !by_number && prev.is_none_or(|p| p.rank != cur.rank) {
-        script.fire_event("UNIT_CLASSIFICATION_CHANGED", vec![tok()]);
-    }
-    // `UNIT_FACTION`, the PvP-icon repaint, on the fields the icon reads, on the tapped bit (the
-    // reference's dynamic-flags watcher fires event 29 on bit `0x4` and has no arm for `0x8`), and
-    // on the raw faction-template dword (`0x723680` into `0x71f8f0`).
-    if prev.is_none_or(|p| {
-        (
-            p.pvp,
-            p.is_pvp_ffa,
-            &p.faction_group,
-            p.tapped,
-            p.faction_template,
-        ) != (
-            cur.pvp,
-            cur.is_pvp_ffa,
-            &cur.faction_group,
-            cur.tapped,
-            cur.faction_template,
-        )
-    }) {
-        script.fire_event("UNIT_FACTION", vec![tok()]);
-    }
-}
-
-/// The opponent slots' guids then their pets' (`0x608180`, `0x60a2f0`), all zero with no arena.
-fn arena_guids(
-    arena: Option<&crate::ui_arena::ArenaOpponents>,
-    index: Option<&crate::net::GuidIndex>,
-    stores: &Query<&ObjectStore>,
-) -> Vec<u64> {
-    match (arena, index) {
-        (Some(arena), Some(index)) => {
-            let pets = arena.pets(&crate::ui_arena::pet_of(index, stores));
-            let mut guids = arena.opponents().to_vec();
-            guids.extend(pets);
-            guids
-        }
-        _ => vec![0; 2 * crate::ui_arena::ARENA_SLOTS],
-    }
+/// The event slot `27 + power type` names (`UNIT_MAXMANA` .. `UNIT_MAXRUNIC_POWER`); slot 32 has none.
+pub(crate) fn max_power_event(power_type: u8) -> Option<&'static str> {
+    Some(match power_type {
+        0 => "UNIT_MAXMANA",
+        1 => "UNIT_MAXRAGE",
+        2 => "UNIT_MAXFOCUS",
+        3 => "UNIT_MAXENERGY",
+        4 => "UNIT_MAXHAPPINESS",
+        6 => "UNIT_MAXRUNIC_POWER",
+        _ => return None,
+    })
 }
 
 /// The `"npc"` and `"questnpc"` snapshot: a unit's as any held unit's; a GameObject or item is no unit to the getters (`UnitExists` asks its targetable slot `0x60c2f8`, which answers 0 for a non-unit, `0x8e5250`) and `UnitName` reads its template's name, `""` until cached (`0x60e838` -> `0x70cdf0`).
@@ -1018,24 +819,6 @@ fn npc_state(
         name: Some(name),
         ..UnitState::default()
     }
-}
-
-/// The sources `feed_units` snapshots besides the selection: the `"npc"` and `"questnpc"` units,
-/// the encounter's `"bossN"` and the arena's `"arenaN"` and `"arenapetN"`.
-#[derive(bevy::ecs::system::SystemParam)]
-struct Interactions<'w> {
-    encounter: Option<ResMut<'w, crate::ui_instance::EncounterUnits>>,
-    arena: Option<Res<'w, crate::ui_arena::ArenaOpponents>>,
-    /// The active battlefield's arena test, which drops the selection colour's PvP flag.
-    instance: crate::ui_arena::ArenaInstance<'w>,
-    /// A GameObject interact target's name.
-    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
-    /// The interact target (`0xbd07a8`), whose `"npc"` unit `MERCHANT_SHOW` reads.
-    target: Option<Res<'w, crate::ui_session::InteractTarget>>,
-    /// The open questgiver window, the `"questnpc"` source (`0x6081b0`).
-    giver: Option<NonSend<'w, crate::ui_quest::QuestGiver>>,
-    /// An item questgiver's name.
-    items: Option<Res<'w, crate::items::Items>>,
 }
 
 /// The selection setter's tail after its write (`0x524bf0`): the getters then read the new
@@ -1094,12 +877,78 @@ fn target_tail_writes(
     if let (Some(target), Some(reread)) = (guid, tail.reread.as_mut()) {
         reread.reread(target);
     }
+    let sets_usable = script.can_use_equipment_sets();
     Some(
         tail.usable
             .as_mut()
-            .map(|u| u.run(crate::ui_action::usable_cache::Pass::Full))
+            .map(|u| u.run(sets_usable, crate::ui_action::usable_cache::Pass::Full))
             .unwrap_or_default(),
     )
+}
+
+/// The UI's world entry (`0x528010`), run inside our create (`0x6e8186`) or at the UI init's end
+/// (`0x52ae84`): `PLAYER_LOGIN` if the UI load armed it (`0x528193`), `PLAYER_ENTERING_WORLD`
+/// (`0x5281a6`), then each part in the entry's order, ahead of every later packet.
+pub(crate) fn world_entry(world: &mut World) {
+    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_script::safe_world::lend(world, |script| {
+        crate::ui_script::fire_armed_player_login(script);
+        script.fire_event("PLAYER_ENTERING_WORLD", vec![]);
+    });
+    crate::ui_script::live::fire_handler_events(world);
+    // The parts in the entry's call order (`0x5281ae`-`0x5282b2`).
+    crate::minimap::enter_world(world);
+    crate::ui_chat::enter_world(world);
+    crate::ui_action::bonus::enter_world(world);
+    crate::ui_char::enter_world(world);
+    crate::ui_items::watch::enter_world(world);
+    crate::ui_quest::enter_world(world);
+    crate::net::send_query_time(world);
+    crate::ui_quest_log::rows::world_entry_part(world);
+    crate::ui_merchant::enter_world(world);
+    crate::ui_trade::enter_world(world);
+    // The pet step (`0x5281fe`), then the faction list's (`0x528208` -> `0x5d2bc0`): its fold's and its sort's `UPDATE_FACTION` (`0x5d1bfa`) with the player seated.
+    crate::ui_pet::possess::world_entry_step(world);
+    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_reputation::enter_world(world);
+    crate::ui_tabard::enter_world(world);
+    // The registrar's, the petition window's and the vendor's (`0x528217`, `0x528221`, `0x528258`).
+    crate::ui_petition::enter_world(world);
+    // The skill list's rebuild and `SKILL_LINES_CHANGED` (`0x528226`).
+    crate::ui_script::live::in_turn(world, crate::ui_char::rebuild_skills);
+    if world.contains_resource::<crate::net::NetCommands>()
+        && world.contains_resource::<crate::ui_mail::MailPending>()
+    {
+        if let Err(e) = world.run_system_cached(crate::ui_mail::send_query_next_mail_time_on_enter)
+        {
+            warn!("ui_mail: the world entry's mail part did not run: {e}");
+        }
+        crate::ui_script::live::fire_handler_events(world);
+    }
+    crate::ui_battlefield::world_entry_part(world);
+    crate::ui_talent::enter_world(world);
+    crate::ui_auction::enter_world(world);
+    crate::ui_stable::enter_world(world);
+    crate::ui_lfg::enter_world(world);
+    crate::ui_arena_team::enter_world(world);
+    crate::ui_guild_bank::enter_world(world);
+    crate::ui_guild::enter_world(world);
+    crate::ui_calendar::enter_world(world);
+    crate::ui_rune::enter_world(world);
+    crate::ui_currency::enter_world(world);
+    crate::vehicle::enter_world(world);
+    crate::ui_gm_ticket::enter_world(world);
+    crate::ui_instance::encounter_enter_world(world);
+    crate::ui_script::live::fire_handler_events(world);
+    // In combat at the entry, `PLAYER_REGEN_DISABLED` and protected actions barred (`0x52834a`), ahead of the corpse step (`0x528362`).
+    if self_unit_flags(world).is_some_and(|f| f & UNIT_FLAG_IN_COMBAT != 0) {
+        crate::ui_script::safe_world::lend(world, |s| s.set_regen_enabled(false));
+    }
+    crate::death::world_entry_part(world);
+    // The UI init clears the reload byte once its world entry returns (`0x52ae91`).
+    if let Some(mut reload) = world.get_resource_mut::<crate::ui_script::ReloadEntry>() {
+        reload.0 = false;
+    }
 }
 
 /// Run the selection setter's tail inside the call that moved the selection: the writes, then the
@@ -1115,643 +964,10 @@ pub(crate) fn target_set_tail(world: &mut World) {
     });
 }
 
-/// The units' feed in a test's own schedule, in `set`.
-#[cfg(test)]
-pub(crate) fn feed_units_in(schedule: &mut Schedule, set: impl bevy::ecs::schedule::SystemSet) {
-    schedule.add_systems(feed_units.in_set(set));
-}
-
-/// The world entry's inputs, the new target's cast re-read and the group's tokens, one parameter
-/// under Bevy's 16.
-type EntryAndTarget<'w, 's> = (
-    Option<MessageReader<'w, 's, crate::net::EnteredWorldMessage>>,
-    Commands<'w, 's>,
-    Option<ResMut<'w, crate::net::EntryHold>>,
-    Option<crate::ui_cast::TargetReread<'w, 's>>,
-    Option<crate::ui_action::usable_cache::UsableRun<'w, 's>>,
-    Option<crate::ui_party::PartyUnits<'w, 's>>,
-);
-
-fn feed_units(
-    mut script: crate::ui_script::InTurn,
-    tables: SnapshotTables,
-
-    self_q: Query<(&ObjectStore, &Guid), With<SelfPlayer>>,
-    selection: Res<Selection>,
-    // `Option`, as `factions`, `interact` and `entered_world`: a UI-only harness lacks their
-    // plugins, and a bare `Res` is a system-validation panic.
-    index: Option<Res<crate::net::GuidIndex>>,
-    mut stores: UnitStores,
-    mut feed: ResMut<UnitFeedState>,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
-    factions: Option<Res<Factions>>,
-    reputations: Res<Reputations>,
-    group: Res<crate::ui_party::GroupState>,
-    // Chat and the message-sound queue, for the rest and PvP lines.
-    mut sink: crate::ui_action::MessageSink,
-    // The guild-identity cache is lazy: a miss sends `CMSG_GUILD_QUERY`.
-    guild: Res<crate::ui_guild::GuildCache>,
-    mut interact: Interactions,
-    // Rested billing minutes, sent only in `SMSG_AUTH_RESPONSE`; the reference keeps a global.
-    // The commands carry the world-enter cascade's death part. The new target's cast re-read rides
-    // `PLAYER_TARGET_CHANGED`.
-    (entered_world, mut deferred, mut hold, mut target_cast, mut usable, party_units): EntryAndTarget,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    // The group's tokens, with their own gate.
-    if let Some(mut party_units) = party_units {
-        crate::ui_party::feed_party_units(&mut script, &mut party_units);
-    }
-    // Ahead of the gate: a login edge, with no snapshot to diff.
-    if let Some(entered) =
-        entered_world.and_then(|mut r| r.read().last().map(|m| m.billing_time_rested))
-    {
-        script.set_billing_time_rested(entered);
-    }
-    let chr = tables.classes();
-    let types = tables.types(&names);
-    let (memo, vm_reset) = feed.vm.get_reset(&script);
-    let edges = FieldEdges::collect(&mut stores.edges);
-
-    // The gate: every input read below, despawns included (invisible to `Changed`).
-    let names_moved = memo.names_generation.moved(names.generation());
-    let guild_moved = memo.guild_generation.moved(guild.generation());
-    let focus_guid = script.focus_guid();
-    let focus_moved = memo.focus_guid.moved(focus_guid);
-    let selection_changed = selection.is_changed();
-    let stores_changed = !stores.changed.is_empty();
-    let stores_removed = !stores.removed.is_empty();
-    let group_changed = group.is_changed();
-    let reps_changed = reputations.is_changed();
-    let factions_changed = factions.as_ref().is_some_and(|r| r.is_changed());
-    // The interaction NPC moves when nothing else does, and `MERCHANT_SHOW` reads `"npc"`.
-    // The drain waits on this pass's world entry, so it runs whatever else moved.
-    let entry_owed = hold.as_ref().is_some_and(|h| h.0);
-    let interact_guid = interact.target.as_ref().and_then(|t| t.0);
-    let interact_changed = interact.target.as_ref().is_some_and(|t| t.is_changed())
-        || interact.giver.as_ref().is_some_and(|g| g.is_changed())
-        || interact.encounter.as_ref().is_some_and(|r| r.is_changed())
-        || interact.arena.as_ref().is_some_and(|r| r.is_changed())
-        || interact.instance.is_changed()
-        || interact
-            .go_templates
-            .as_ref()
-            .is_some_and(|t| interact_guid.is_some() && t.is_changed());
-    gate::trace(
-        "feed_units",
-        &[
-            ("vm_reset", vm_reset),
-            ("names", names_moved),
-            ("guild", guild_moved),
-            ("focus", focus_moved),
-            ("selection", selection_changed),
-            ("stores", stores_changed),
-            ("removed", stores_removed),
-            ("group", group_changed),
-            ("reputations", reps_changed),
-            ("factions", factions_changed),
-            ("interact", interact_changed),
-            ("entry", entry_owed),
-        ],
-    );
-    let gate = gate::Gate::new(
-        vm_reset
-            || names_moved
-            || guild_moved
-            || focus_moved
-            || selection_changed
-            || stores_changed
-            || stores_removed
-            || group_changed
-            || reps_changed
-            || factions_changed
-            || interact_changed
-            || entry_owed,
-    );
-    stores.removed.clear();
-    if gate.skip() {
-        return;
-    }
-
-    // A missing unit is `None`, which `set_unit` clears; a name miss lands on a later frame.
-    let self_pair = self_q.iter().next();
-    let player = self_pair.map(|(store, guid)| {
-        let name = names
-            .resolve_unit(guid.0, Some(store), &commands)
-            .map(str::to_string);
-        let mut s = snapshot(store, guid.0, name, 0, chr, types);
-        s.is_player = true;
-        // The assist check answers the player for himself.
-        s.can_assist = true;
-        s.selection_color = crate::target::selection_color(
-            store,
-            factions.as_deref(),
-            &reputations,
-            &*group,
-            Some(store),
-            interact.instance.active(),
-        );
-        s.group_roles = group.own_roles;
-        // `UnitFactionGroup("player")` (`0x60d0f4`) reads the character's race, not the live
-        // template, so GM mode's template 35 keeps the side.
-        let side = race_group_mask(store, factions.as_deref());
-        s.faction_group = side.and_then(|(c, m)| c.faction_group_internal_name(m).map(Into::into));
-        s.faction_group_localized = side.and_then(|(c, m)| c.faction_group_name(m).map(Into::into));
-        // `GetGuildInfo`: the public guild fields (191/192) joined against the lazy guild cache.
-        s.guild = crate::ui_guild::unit_guild(&store.0, &guild, &commands);
-        s
-    });
-    // What the three snapshots below (target, target-of-target, NPC) read besides a descriptor.
-    let held = held::HeldUnits {
-        names: &names,
-        commands: &commands,
-        factions: factions.as_deref(),
-        reputations: &reputations,
-        group: &group,
-        self_store: self_pair.map(|(s, _)| s),
-        classes: chr,
-        types,
-        loot_lists: tables.loot_lists(),
-        arena: interact.instance.active(),
-        ask: true,
-    };
-    let target = held.target(&stores.all, &guild, selection.target, selection.guid);
-
-    // `"focus"`: the VM's focus guid while the object manager holds it, as `"target"` is read.
-    let focus = index
-        .as_ref()
-        .and_then(|i| i.0.get(&focus_guid))
-        .and_then(|&e| stores.all.get(e).ok())
-        .map(|store| {
-            let mut s = held.state(store, focus_guid);
-            s.guild = crate::ui_guild::unit_guild(&store.0, &guild, &commands);
-            s
-        });
-
-    // `"targettarget"`: one hop off the target's `UNIT_FIELD_TARGET`, streamed guids only. No guild
-    // leg: nothing asks it for one, and a lazy-cache miss sends a query.
-    let tot = selection
-        .target
-        .and_then(|e| stores.all.get(e).ok())
-        .and_then(|s| s.0.unit_target())
-        .filter(|guid| *guid != 0)
-        .and_then(|guid| Some((*index.as_ref()?.0.get(&guid)?, guid)))
-        .and_then(|(entity, guid)| Some(held.state(stores.all.get(entity).ok()?, guid)));
-
-    // `"player"` is pushed only while its descriptor exists: the roster seat stands in before
-    // arrival, and `PLAYER_LOGOUT` handlers still read `UnitName("player")`, as the reference's do.
-    // Each snapshot written after a raise lands once that raise's listeners have run.
-    // `"target"` pushes its absence too; `"player"` diffs against the event loop's memo.
-    if let Some(cur) = &player {
-        if memo.last.get("player") != Some(cur) {
-            gate.audit("feed_units", "the player snapshot");
-            let unit = player.clone();
-            script.after_raises(move |s| s.set_unit("player", unit));
-        }
-    }
-    // `"target"` diffs against the VM's own: the selection setter's tail writes it in the call.
-    let target_dirty = !script.holds_unit("target", target.as_ref());
-    if target_dirty {
-        gate.audit("feed_units", "the target snapshot");
-        let unit = target.clone();
-        script.after_raises(move |s| s.set_unit("target", unit));
-    }
-    // Absence is data here too: the target dropping its target clears the token.
-    let tot_dirty = match (&tot, memo.last.get("targettarget")) {
-        (Some(cur), Some(prev)) => cur != prev,
-        (None, None) => false,
-        _ => true,
-    };
-    if tot_dirty {
-        gate.audit("feed_units", "the target-of-target snapshot");
-        let unit = tot.clone();
-        script.after_raises(move |s| s.set_unit("targettarget", unit));
-    }
-    let focus_dirty = match (&focus, memo.last.get("focus")) {
-        (Some(cur), Some(prev)) => cur != prev,
-        (None, None) => false,
-        _ => true,
-    };
-    if focus_dirty {
-        gate.audit("feed_units", "the focus snapshot");
-        let unit = focus.clone();
-        script.after_raises(move |s| s.set_unit("focus", unit));
-    }
-
-    // `"npc"`: the interact target (`0xbd07a8`). No guild leg, as for `"targettarget"`.
-    let npc = interact_guid.and_then(|guid| {
-        let entity = index.as_deref()?.0.get(&guid).copied()?;
-        let store = stores.all.get(entity).ok()?;
-        Some(npc_state(
-            &held,
-            store,
-            guid,
-            interact.go_templates.as_deref(),
-            None,
-        ))
-    });
-    // Closing the window must clear the token, so the memo is written here, not only read. No
-    // `fire_transitions`: nothing draws `"npc"` as a unit frame.
-    let npc_dirty = match (&npc, memo.last.get("npc")) {
-        (Some(cur), Some(prev)) => cur != prev,
-        (None, None) => false,
-        _ => true,
-    };
-    if npc_dirty {
-        gate.audit("feed_units", "the interaction-NPC snapshot");
-        let unit = npc.clone();
-        script.after_raises(move |s| s.set_unit("npc", unit));
-        match &npc {
-            Some(cur) => {
-                memo.last.insert("npc".to_string(), cur.clone());
-            }
-            None => {
-                memo.last.remove("npc");
-            }
-        }
-    }
-
-    // `"questnpc"`: the questgiver window's source (`0x6081b0`), which `QuestFrame_SetPortrait`
-    // titles the window with. It resolves through the same getters as `"npc"`, so a GameObject
-    // giver (a wanted poster) has a name but no `UnitExists`, and the frame shows its book icon.
-    let quest_npc = interact
-        .giver
-        .as_deref()
-        .and_then(crate::ui_quest::QuestGiver::quest_npc)
-        .and_then(|guid| {
-            let Some(entity) = index.as_deref().and_then(|i| i.0.get(&guid).copied()) else {
-                // An unheld sharer still exists as a group member (`0x60c2a0`): read the roster.
-                return crate::ui_party::unheld_group_state(
-                    held.group,
-                    guid,
-                    held.self_store
-                        .and_then(|store| faction_group(store, held.factions)),
-                    held.classes,
-                    held.types,
-                );
-            };
-            Some(npc_state(
-                &held,
-                stores.all.get(entity).ok()?,
-                guid,
-                interact.go_templates.as_deref(),
-                interact.items.as_deref(),
-            ))
-        });
-    let quest_npc_dirty = match (&quest_npc, memo.last.get("questnpc")) {
-        (Some(cur), Some(prev)) => cur != prev,
-        (None, None) => false,
-        _ => true,
-    };
-    if quest_npc_dirty {
-        gate.audit("feed_units", "the questgiver snapshot");
-        let unit = quest_npc.clone();
-        script.after_raises(move |s| s.set_unit("questnpc", unit));
-        match &quest_npc {
-            Some(cur) => {
-                memo.last.insert("questnpc".to_string(), cur.clone());
-            }
-            None => {
-                memo.last.remove("questnpc");
-            }
-        }
-    }
-
-    // The XP pair and `PLAYER_XP_UPDATE`, ahead of the `PLAYER_ENTERING_WORLD` fire so its
-    // handlers read real values. The event fires on first sight too, at login and after a
-    // `/reload`, where the reference's field watchers stay silent.
-    if let Some((store, _)) = self_q.iter().next() {
-        let xp = store.0.player_xp().unwrap_or(0);
-        let next = store.0.player_next_level_xp().unwrap_or(0);
-        if memo.last_xp != Some((xp, next)) {
-            gate.audit("feed_units", "the XP pair");
-            memo.last_xp = Some((xp, next));
-            script.after_raises(move |s| s.set_player_xp(xp, next));
-            script.fire_event("PLAYER_XP_UPDATE", vec![]);
-        }
-    }
-
-    // The rest snapshot (rest-state byte, pool, `PLAYER_FLAGS`), ahead of the entering-world fire
-    // as the reference's descriptor is. Below `0x6e0fd0`'s local-GUID gate (`0x6e10dc`) each arm
-    // tests its own bits: `PLAYER_UPDATE_RESTING` on either edge of `0x20` (fire `0x6e112d`),
-    // `PLAYTIME_CHANGED` on `0x3000` (`0x6e11c9`), `DISABLE_`/`ENABLE_XP_GAIN` on `0x2000000`
-    // (`0x6e121c`). `UPDATE_EXHAUSTION` is two other watchers, one on the byte and one on the pool;
-    // here it also fires on first sight, where they stay silent on a create and on `/reload`.
-    if let Some((store, _)) = self_q.iter().next() {
-        let rest = (
-            store.0.player_rest_state().unwrap_or(0),
-            store.0.player_rest_state_experience().unwrap_or(0),
-            store.0.player_flags(),
-        );
-        if memo.last_rest != Some(rest) {
-            gate.audit("feed_units", "the rest snapshot");
-            let prev = memo.last_rest;
-            memo.last_rest = Some(rest);
-            script.after_raises(move |s| {
-                s.set_rest_state(rest.0, rest.1, rest.2 & PLAYER_FLAGS_RESTING != 0)
-            });
-            // The play-time bits share the dword and the memo; only the events split by bit.
-            script.after_raises(move |s| {
-                s.set_play_time(
-                    rest.2 & PLAYER_FLAGS_PARTIAL_PLAY_TIME != 0,
-                    rest.2 & PLAYER_FLAGS_NO_PLAY_TIME != 0,
-                );
-            });
-            script.after_raises(move |s| {
-                s.set_xp_user_disabled(rest.2 & PLAYER_FLAGS_NO_XP_GAIN != 0)
-            });
-            if prev.map(|p| (p.0, p.1)) != Some((rest.0, rest.1)) {
-                script.fire_event("UPDATE_EXHAUSTION", vec![]);
-            }
-            // Only the byte watcher messages, and only on a real change: `prev` None is the login
-            // descriptor, a create the reference never runs through the notify pass.
-            if let Some(p) = prev {
-                let line = rest_state_message(p.0, rest.0)
-                    .and_then(|key| crate::ui_action::keyed_line(&script, key));
-                crate::ui_action::show_messages(&mut script, &mut sink, "ui_unit", line);
-                // The rest-state watcher's tutorial after its event and line (`0x6da63a`, `0x6da67e`, `0x6da693`), at this step until #1289 moves the watcher into the handler.
-                if p.0 != rest.0 {
-                    let id = crate::tutorial::rest_state_tutorial(rest.0);
-                    if let (Some(id), Some(ui)) = (id, script.queue()) {
-                        crate::tutorial::queue_trigger(ui, id);
-                    }
-                }
-            }
-            // The self-only flag events on their own bits' edges; the login create is silent.
-            if let Some(p) = prev {
-                let moved = p.2 ^ rest.2;
-                if moved & PLAYER_FLAGS_RESTING != 0 {
-                    script.fire_event("PLAYER_UPDATE_RESTING", vec![]);
-                }
-                // `PLAYTIME_CHANGED` (id 467), argless; stock `PlayerFrame.lua` registers it.
-                if moved & (PLAYER_FLAGS_PARTIAL_PLAY_TIME | PLAYER_FLAGS_NO_PLAY_TIME) != 0 {
-                    script.fire_event("PLAYTIME_CHANGED", vec![]);
-                }
-                // Argless; `ReputationWatchBar` re-lays the XP bar on either.
-                if moved & PLAYER_FLAGS_NO_XP_GAIN != 0 {
-                    let event = if rest.2 & PLAYER_FLAGS_NO_XP_GAIN != 0 {
-                        "DISABLE_XP_GAIN"
-                    } else {
-                        "ENABLE_XP_GAIN"
-                    };
-                    script.fire_event(event, vec![]);
-                }
-            }
-        }
-    }
-
-    // The player's level watch (`0x6d66e0`): the battleground types' `canEnter` moved.
-    if let Some((store, _)) = self_q.iter().next() {
-        if let Some(level) = store.0.unit_level() {
-            let prev = memo.last_level.replace(level);
-            if prev.is_some_and(|p| level != p) {
-                gate.audit("feed_units", "the level edge");
-                script.fire_event("PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE", vec![]);
-            }
-        }
-    }
-
-    // `PLAYER_FIELD_BYTES` byte 2, the four extra bars, on the edge: the reference never writes the
-    // cell or watches it, and stock reads it once, at `PLAYER_ENTERING_WORLD` (`UIParent.lua:364`),
-    // so this goes ahead of that fire. No player and a zero byte share the four-nil branch.
-    if let Some((store, _)) = self_q.iter().next() {
-        let toggles = store.0.player_action_bar_toggles().unwrap_or(0);
-        if memo.action_bar_toggles != Some(toggles) {
-            gate.audit("feed_units", "the action-bar toggle byte");
-            memo.action_bar_toggles = Some(toggles);
-            script.after_raises(move |s| s.set_action_bar_toggles(toggles));
-        }
-    }
-
-    // `PLAYER_LOGIN` if the UI load armed it, then `PLAYER_ENTERING_WORLD`, once per world entry,
-    // after our descriptor lands, as the reference's cascade does (`0x52816d`). At world exit,
-    // re-arm the entry and forget the player-global memos so the next character seeds them.
-    if self_pair.is_some() {
-        if !memo.entered_world {
-            gate.audit("feed_units", "the PLAYER_ENTERING_WORLD arm");
-            crate::ui_script::fire_armed_player_login(&mut script);
-            script.fire_event("PLAYER_ENTERING_WORLD", vec![]);
-            // The minimap's entry after the event (`0x5281ae`), then the chat's (`0x5281b3`): the lines queued outside the world are added.
-            deferred.queue(|world: &mut World| {
-                crate::ui_script::live::fire_handler_events(world);
-                crate::minimap::enter_world(world);
-                crate::ui_chat::enter_world(world);
-            });
-            // The quest giver's entry (`0x5281d6`), the quest log's (`0x5281db`), the pet step (`0x5281fe`), then the faction list's world entry (`0x528208` -> `0x5d2bc0`): its fold's and its sort's `UPDATE_FACTION` (`0x5d1bfa`) with the player seated, re-showing the XP bar the pre-player `SMSG_INITIALIZE_FACTIONS` fire hid at a 0 maximum.
-            deferred.queue(crate::ui_quest::enter_world);
-            crate::ui_quest_log::rows::queue_enter_world(&mut deferred);
-            deferred.queue(|world: &mut World| {
-                crate::ui_pet::possess::world_entry_step(world);
-                crate::ui_script::live::fire_handler_events(world);
-                crate::ui_reputation::enter_world(world);
-            });
-            // The battlefield entry (`0x528230`), ahead of the corpse reset (`0x528362`) and our create's refresh (`0x6e818b`).
-            crate::ui_battlefield::queue_enter_world(&mut deferred);
-            // The dungeon finder's part (`0x528267`), then the arena teams' (`0x52826c`), the guild bank's (`0x52827b`), then the guild's (`0x528280`) and the calendar's (`0x528285` -> `0x5be2a0`).
-            deferred.queue(|world: &mut World| {
-                crate::ui_lfg::enter_world(world);
-                crate::ui_arena_team::enter_world(world);
-                crate::ui_guild_bank::enter_world(world);
-                crate::ui_guild::enter_world(world);
-                crate::ui_calendar::enter_world(world);
-            });
-            // The rune table's reset (`0x528294`), the vehicle step (`0x52829e`), then the ticket
-            // ids' (`0x5282a8`), ahead of the corpse step.
-            deferred.queue(crate::ui_rune::enter_world);
-            deferred.queue(crate::vehicle::enter_world);
-            deferred.queue(crate::ui_gm_ticket::enter_world);
-            crate::death::queue_enter_world(&mut deferred);
-            memo.entered_world = true;
-        }
-    } else if memo.entered_world {
-        gate.audit("feed_units", "the world-exit disarm");
-        memo.entered_world = false;
-        memo.last_xp = None;
-        memo.last_rest = None;
-        memo.last_level = None;
-        memo.in_combat = None;
-        memo.pvp_desired = None;
-        // Edge-only pushes: a stale memo would skip a new character whose values match it.
-        memo.action_bar_toggles = None;
-    }
-    // The entry's steps are queued for this frame, ahead of the next drain: the packets behind it may run.
-    if let Some(hold) = hold.as_mut() {
-        hold.0 = false;
-    }
-
-    // `"bossN"`: each encounter slot's unit while the object manager holds it, read as `"focus"`
-    // is; the slot order is the encounter's sort.
-    let bosses: Vec<Option<UnitState>> = (0..crate::ui_instance::BOSS_SLOTS)
-        .map(|row| {
-            let guid = interact.encounter.as_ref().map_or(0, |e| e.boss(row));
-            let entity = *index.as_ref()?.0.get(&guid)?;
-            Some(held.state(stores.all.get(entity).ok()?, guid))
-        })
-        .collect();
-    // `"arenaN"` then `"arenapetN"`: each slot's unit while held, read as `"bossN"` is.
-    let arena_guids = arena_guids(interact.arena.as_deref(), index.as_deref(), &stores.all);
-    let arenas: Vec<Option<UnitState>> = arena_guids
-        .iter()
-        .map(|&guid| {
-            let entity = *index.as_ref()?.0.get(&guid)?;
-            Some(held.state(stores.all.get(entity).ok()?, guid))
-        })
-        .collect();
-    let arena_tokens = || {
-        crate::ui_arena::ARENA_TOKENS
-            .into_iter()
-            .chain(crate::ui_arena::ARENA_PET_TOKENS)
-    };
-    for (token, snap) in crate::ui_instance::BOSS_TOKENS
-        .into_iter()
-        .zip(&bosses)
-        .chain(arena_tokens().zip(&arenas))
-    {
-        let dirty = match (snap, memo.last.get(token)) {
-            (Some(cur), Some(prev)) => cur != prev,
-            (None, None) => false,
-            _ => true,
-        };
-        if dirty {
-            gate.audit("feed_units", "a boss or arena snapshot");
-            let unit = snap.clone();
-            script.after_raises(move |s| s.set_unit(token, unit));
-        }
-    }
-
-    for (token, snap) in [
-        ("player", &player),
-        ("target", &target),
-        ("targettarget", &tot),
-        ("focus", &focus),
-    ]
-    .into_iter()
-    .chain(crate::ui_instance::BOSS_TOKENS.into_iter().zip(&bosses))
-    .chain(arena_tokens().zip(&arenas))
-    {
-        match snap {
-            Some(cur) => {
-                let prev = memo.last.get(token);
-                if prev != Some(cur) {
-                    gate.audit("feed_units", "a unit-token transition");
-                    fire_transitions(&mut script, token, prev, cur, &edges);
-                    memo.last.insert(token.to_string(), cur.clone());
-                }
-            }
-            None => {
-                // A clear fires nothing; the target frame hears `PLAYER_TARGET_CHANGED` below.
-                if memo.last.remove(token).is_some() {
-                    gate.audit("feed_units", "a unit-token clear");
-                }
-            }
-        }
-    }
-
-    // A move of our own template repaints every other held unit we do not own (`0x718e50`); the
-    // reaction of each moved with it, though its own field did not.
-    if let Some((_, me)) = self_pair
-        .filter(|(_, g)| edges.moved(g.0, benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE))
-    {
-        for (_, state) in memo.last.iter().filter(|(_, s)| s.guid != me.0) {
-            let owned = index
-                .as_ref()
-                .and_then(|i| i.0.get(&state.guid))
-                .and_then(|&e| stores.all.get(e).ok())
-                .and_then(|s| {
-                    s.0.unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)
-                })
-                == Some(me.0);
-            if !owned {
-                let guid = state.guid;
-                // The tokens are read as the event fires (`0x60bece`).
-                benilla_ui::script::world_loan::in_turn_or_now(&mut script, move |script| {
-                    for token in script.unit_tokens(guid) {
-                        script.fire_event("UNIT_FACTION", vec![ScriptValue::Str(token)]);
-                    }
-                });
-            }
-        }
-    }
-
-    // `INSTANCE_ENCOUNTER_ENGAGE_UNIT`, argless, once per slot change (`0x5ed7b0`, `0x5ed870`),
-    // after the `bossN` pushes the boss frames read on it.
-    if let Some(encounter) = interact.encounter.as_mut() {
-        for _ in 0..crate::ui_instance::EncounterUnits::take_signals(encounter) {
-            gate.audit("feed_units", "the encounter-unit signal");
-            script.fire_event("INSTANCE_ENCOUNTER_ENGAGE_UNIT", vec![]);
-        }
-    }
-
-    // `PLAYER_TARGET_CHANGED`, argless, when the selection changes. A `/reload`'s fresh memo fires
-    // it for a kept selection, where the reference's shutdown clears the target.
-    if selection.guid != script.target_signalled() {
-        gate.audit("feed_units", "the PLAYER_TARGET_CHANGED edge");
-        script.set_target_signalled(selection.guid);
-        // The target set re-reads the new target's not-interruptible bit, with no event
-        // (`0x524dbc`), ahead of the change's event.
-        if let (Some(target), Some(reread)) = (selection.guid, target_cast.as_mut()) {
-            reread.reread(target);
-        }
-        // The target set and clear run the usable update ahead of the event (`0x524f48`,
-        // `0x524316`).
-        if let Some(usable) = usable.as_mut() {
-            usable.fire(&mut script, crate::ui_action::usable_cache::Pass::Full);
-        }
-        script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
-    }
-
-    // `PLAYER_REGEN_DISABLED`/`ENABLED` on our in-combat flag's edge (`UNIT_FLAG_IN_COMBAT`
-    // `0x00080000`, vmangos `UnitDefines.h:564`); the reference's own trigger is untraced.
-    if let Some((store, _)) = self_pair {
-        let in_combat = store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0;
-        if memo.in_combat != Some(in_combat) {
-            gate.audit("feed_units", "the combat-flag edge");
-            let first_sight = memo.in_combat.is_none();
-            memo.in_combat = Some(in_combat);
-            if !first_sight || in_combat {
-                script.set_regen_enabled(!in_combat);
-            }
-        }
-    }
-
-    // The reference's local `PLAYER_FLAGS` handler answers a preference change, not the icon's
-    // flag, with a yellow toast and a system chat line.
-    if let Some((store, _)) = self_pair {
-        let desired = store.0.player_flags() & PLAYER_FLAGS_PVP_DESIRED != 0;
-        if let Some((toast, verbose)) = pvp_announcement(memo.pvp_desired, desired) {
-            gate.audit("feed_units", "the PvP-desired edge");
-            // The verbose sentence is no catalog row, so it goes `unkeyed` to chat:
-            // `Shown::keyed`'s unknown-key fallback would show it red.
-            let lines = [
-                crate::ui_action::keyed_line(&script, toast),
-                script
-                    .lua()
-                    .globals()
-                    .get::<String>(verbose)
-                    .ok()
-                    .filter(|t| !t.is_empty())
-                    .map(|t| {
-                        crate::ui_action::Shown::unkeyed(benilla_ui::messages::MsgKind::Chat, t)
-                    }),
-            ];
-            crate::ui_action::show_messages(
-                &mut script,
-                &mut sink,
-                "ui_unit",
-                lines.into_iter().flatten(),
-            );
-        }
-        memo.pvp_desired = Some(desired);
-    }
-}
-
 /// `SMSG_POWER_UPDATE` (`0x7236c0`): the unit's predicted power, which `UnitPower` reads until the
 /// field moves ([`benilla_protocol::ObjectFields::set_predicted_power`]); ours or our pet's moving
-/// runs the power-only usable update. The reference signals
-/// `UNIT_<POWER>` from here only at the maximum (`0x722ca9`); the feed's diff fires on any move.
+/// runs the power-only usable update. A copy moved onto the maximum signals the type's event slot
+/// to every token naming the unit (`0x722ca9` -> `0x60bf10`).
 fn on_power_update(
     In(ev): In<benilla_protocol::SessionEvent>,
     index: Res<crate::net::GuidIndex>,
@@ -1778,6 +994,12 @@ fn on_power_update(
         return;
     }
     store.set_changed();
+    let max = store.0.unit_max_power(power_type).unwrap_or(0);
+    if value.min(max) == max {
+        if let Some(event) = power_event(power_type) {
+            ui.unit_signal(guid, event, Vec::new());
+        }
+    }
     // Ours or our pet's moved: the power-only usable update (`0x722cd2` -> `0x53d1b0`).
     let me = self_guid.and_then(|g| g.0);
     let pet = me
@@ -1793,7 +1015,7 @@ fn on_power_update(
 
 /// `SMSG_HEALTH_UPDATE` (`0x716d20`): the unit's predicted health, which `UnitHealth` reads
 /// until the health field moves ([`benilla_protocol::ObjectFields::set_predicted_health`]). The
-/// reference fires no event here; the feed's diff fires `UNIT_HEALTH` on the read's move. The
+/// reference fires no event here. The
 /// `predictedHealth` gate (`0x71c2c5`) is not read, as `predictedPower`'s is not: both boot on.
 fn on_health_update(
     In(ev): In<benilla_protocol::SessionEvent>,
@@ -1813,19 +1035,6 @@ fn on_health_update(
     {
         store.set_changed();
     }
-}
-
-/// The bare unit feed and its raise step, for a test driving the stock unit frames off engine
-/// state.
-#[cfg(test)]
-pub(crate) fn add_unit_feed(app: &mut App) {
-    app.init_resource::<UnitFeedState>()
-        .init_resource::<crate::ui_script::live::UiEvents>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_systems(
-            Update,
-            (feed_units, crate::ui_script::raises::fire_raises).chain(),
-        );
 }
 
 /// The vehicle the player sits in, whose flying bit `IsFlying` reads in place of the player's.
@@ -2314,7 +1523,7 @@ mod tests {
                     player: ME,
                     party: [member(1), 0, 0, 0],
                     party_pets: [pet(1), 0, 0, 0],
-                    held: HashMap::from([(ME, 0), (pet(1), 0)]),
+                    held: std::collections::HashMap::from([(ME, 0), (pet(1), 0)]),
                     ..Default::default()
                 });
             app.insert_resource(crate::net::SelfGuid(Some(ME)));
@@ -2903,440 +2112,6 @@ mod tests {
         }
     }
 
-    /// `0x60c280`: one watch over the whole `PLAYER_QUEST_LOG` window, so a frame moving several of
-    /// a member's slot fields fires `UNIT_QUEST_LOG_CHANGED` once, and a field outside it none.
-    #[test]
-    fn a_quest_log_field_fires_unit_quest_log_changed_once() {
-        use benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1 as QL;
-        let fired = |edges: &FieldEdges| -> Vec<String> {
-            let mut s = UiScript::new().unwrap();
-            s.run(
-                r#"
-                SEEN = {}
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
-                f:SetScript("OnEvent", function(self, event, arg1) table.insert(SEEN, event .. ":" .. arg1) end)
-            "#,
-            )
-            .unwrap();
-            let unit = UnitState {
-                exists: true,
-                has_object: true,
-                is_player: true,
-                guid: MATE,
-                ..Default::default()
-            };
-            let moved = UnitState {
-                quest_log_stamp: 1,
-                ..unit.clone()
-            };
-            fire_transitions(&mut s, "party1", Some(&unit), &moved, edges);
-            s.eval::<Vec<String>>("return SEEN").unwrap()
-        };
-        const MATE: u64 = 0x2;
-        assert_eq!(
-            fired(&FieldEdges::of(&[
-                (MATE, QL),
-                (MATE, QL + 2),
-                (MATE, QL + 124)
-            ])),
-            vec!["UNIT_QUEST_LOG_CHANGED:party1".to_string()]
-        );
-        assert!(fired(&FieldEdges::of(&[(MATE, QL + 125)])).is_empty());
-        assert!(
-            fired(&FieldEdges::of(&[(0x3, QL)])).is_empty(),
-            "another unit's edge"
-        );
-    }
-
-    /// A unit's first snapshot is no transition: the reference's create runs no notify pass.
-    #[test]
-    fn a_flags_change_fires_unit_flags_with_the_token() {
-        let fired = |prev: Option<UnitState>, cur: UnitState, edges: &FieldEdges| -> Vec<String> {
-            let mut s = UiScript::new().unwrap();
-            s.run(
-                r#"
-                SEEN = {}
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("UNIT_FLAGS")
-                f:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9) table.insert(SEEN, event .. ":" .. arg1) end)
-            "#,
-            )
-            .unwrap();
-            fire_transitions(&mut s, "pet", prev.as_ref(), &cur, edges);
-            s.eval::<Vec<String>>("return SEEN").unwrap()
-        };
-        const PET: u64 = 0xF140_0000_0000_0001;
-        let base = UnitState {
-            exists: true,
-            has_object: true,
-            guid: PET,
-            flags: 0x8,
-            ..Default::default()
-        };
-        let moved = FieldEdges::of(&[(PET, benilla_protocol::field::FIELD_UNIT_FLAGS)]);
-        assert_eq!(
-            fired(
-                Some(base.clone()),
-                UnitState {
-                    flags: 0x8 | 0x0400_0000,
-                    ..base.clone()
-                },
-                &moved,
-            ),
-            vec!["UNIT_FLAGS:pet".to_string()]
-        );
-        assert_eq!(
-            fired(Some(base.clone()), base.clone(), &FieldEdges::default()),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            fired(None, base.clone(), &FieldEdges::default()),
-            Vec::<String>::new()
-        );
-        // The unit's edge, not the token's history: a token acquired as the field moved hears it
-        // (the reference fans out at notify time), and another unit's edge does not.
-        assert_eq!(
-            fired(None, base.clone(), &moved),
-            vec!["UNIT_FLAGS:pet".to_string()]
-        );
-        assert_eq!(
-            fired(
-                Some(base.clone()),
-                base.clone(),
-                &FieldEdges::of(&[(PET + 1, benilla_protocol::field::FIELD_UNIT_FLAGS)]),
-            ),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn the_tapped_bit_fires_unit_faction_and_the_by_player_bit_fires_nothing() {
-        let fired = |prev: UnitState, cur: UnitState| -> Vec<String> {
-            let mut s = UiScript::new().unwrap();
-            s.run(
-                r#"
-                SEEN = {}
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("UNIT_FACTION")
-                f:SetScript("OnEvent", function() table.insert(SEEN, event) end)
-            "#,
-            )
-            .unwrap();
-            fire_transitions(&mut s, "target", Some(&prev), &cur, &FieldEdges::default());
-            s.eval::<Vec<String>>("return SEEN").unwrap()
-        };
-        let base = UnitState {
-            exists: true,
-            has_object: true,
-            ..Default::default()
-        };
-
-        // The `0x4` edge fires `UNIT_FACTION`, the reference's event 29.
-        assert_eq!(
-            fired(
-                base.clone(),
-                UnitState {
-                    tapped: true,
-                    ..base.clone()
-                }
-            ),
-            vec!["UNIT_FACTION".to_string()],
-            "a unit becoming tapped must repaint the frames that draw it"
-        );
-        assert_eq!(
-            fired(
-                UnitState {
-                    tapped: true,
-                    ..base.clone()
-                },
-                base.clone()
-            ),
-            vec!["UNIT_FACTION".to_string()],
-        );
-        // The `0x8` edge fires nothing: the reference's watcher has no arm for it.
-        assert!(
-            fired(
-                UnitState {
-                    tapped: true,
-                    ..base.clone()
-                },
-                UnitState {
-                    tapped: true,
-                    tapped_by_player: true,
-                    ..base.clone()
-                }
-            )
-            .is_empty(),
-            "bit 0x8 has no delta arm — firing on it would be an invention"
-        );
-        // The control against firing always.
-        assert!(fired(base.clone(), base.clone()).is_empty());
-    }
-
-    /// A template swap that moves no derived value still repaints: the raw field's own watcher
-    /// (`0x723680`) fires the event.
-    #[test]
-    fn a_faction_template_move_fires_unit_faction_with_every_derived_value_equal() {
-        let mut s = UiScript::new().unwrap();
-        s.run(
-            r#"
-            SEEN = {}
-            local f = CreateFrame("Frame")
-            f:RegisterEvent("UNIT_FACTION")
-            f:SetScript("OnEvent", function(self, event, arg1) table.insert(SEEN, event .. ":" .. arg1) end)
-        "#,
-        )
-        .unwrap();
-        let base = UnitState {
-            exists: true,
-            has_object: true,
-            guid: 0x2a,
-            faction_template: 7,
-            ..Default::default()
-        };
-        let moved = UnitState {
-            faction_template: 14,
-            ..base.clone()
-        };
-        fire_transitions(&mut s, "target", Some(&base), &base, &FieldEdges::default());
-        assert!(s.eval::<Vec<String>>("return SEEN").unwrap().is_empty());
-        fire_transitions(
-            &mut s,
-            "target",
-            Some(&base),
-            &moved,
-            &FieldEdges::default(),
-        );
-        assert_eq!(
-            s.eval::<Vec<String>>("return SEEN").unwrap(),
-            ["UNIT_FACTION:target"]
-        );
-    }
-
-    /// The control is a bit no `UnitState` field decodes, so the trigger is the raw dword.
-    #[test]
-    fn player_flags_changed_fires_per_token_on_any_bit_and_never_on_first_sight() {
-        let fired = |prev: Option<UnitState>, cur: UnitState, edges: &FieldEdges| -> Vec<String> {
-            let mut s = UiScript::new().unwrap();
-            s.run(
-                r#"
-                SEEN = {}
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("PLAYER_FLAGS_CHANGED")
-                f:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9) table.insert(SEEN, event .. ":" .. arg1) end)
-            "#,
-            )
-            .unwrap();
-            fire_transitions(&mut s, "target", prev.as_ref(), &cur, edges);
-            s.eval::<Vec<String>>("return SEEN").unwrap()
-        };
-        const THEM: u64 = 0x2a;
-        let base = UnitState {
-            exists: true,
-            has_object: true,
-            guid: THEM,
-            ..Default::default()
-        };
-        let with = |flags: u32| UnitState {
-            player_flags: flags,
-            group_leader: flags & 0x1 != 0,
-            ghost: flags & 0x10 != 0,
-            ..base.clone()
-        };
-        let moved = FieldEdges::of(&[(THEM, benilla_protocol::field::FIELD_PLAYER_FLAGS)]);
-        let still = FieldEdges::default();
-
-        // `PLAYER_FLAGS_GROUP_LEADER`, the bit the 1.12 target frame reads.
-        assert_eq!(
-            fired(Some(with(0)), with(0x1), &moved),
-            vec!["PLAYER_FLAGS_CHANGED:target".to_string()],
-            "arg1 is the unit token, and there is no arg2 (\"%s\", token))"
-        );
-        // And back down: the reference tests the XOR diff, not the new value.
-        assert_eq!(
-            fired(Some(with(0x1)), with(0), &moved),
-            vec!["PLAYER_FLAGS_CHANGED:target".to_string()]
-        );
-
-        // `PLAYER_FLAGS_HIDE_HELM`: no `UnitState` field decodes it, and the reference's
-        // `PLAYER_FLAGS_CHANGED` watch tests no bit.
-        assert_eq!(
-            fired(Some(with(0)), with(0x400), &moved),
-            vec!["PLAYER_FLAGS_CHANGED:target".to_string()],
-            "an undecoded bit still fires it — the handler tests no bit at all"
-        );
-
-        assert!(
-            fired(None, with(0x1), &still).is_empty(),
-            "a unit's first snapshot is its create, not a transition"
-        );
-        // The control against firing always.
-        assert!(fired(Some(with(0x1)), with(0x1), &still).is_empty());
-    }
-
-    /// Event 137 watches descriptor field 143 over one dword (`repe cmpsb`), so any bit fires it;
-    /// the control is `0x2` (`UNIT_DYNFLAG_TRACK_UNIT`), which no `UnitState` field decodes.
-    #[test]
-    fn unit_dynamic_flags_fires_per_token_on_any_bit_and_never_on_first_sight() {
-        let fired = |prev: Option<UnitState>, cur: UnitState, edges: &FieldEdges| -> Vec<String> {
-            let mut s = UiScript::new().unwrap();
-            s.run(
-                r#"
-                SEEN = {}
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("UNIT_DYNAMIC_FLAGS")
-                f:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9) table.insert(SEEN, event .. ":" .. arg1) end)
-            "#,
-            )
-            .unwrap();
-            fire_transitions(&mut s, "target", prev.as_ref(), &cur, edges);
-            s.eval::<Vec<String>>("return SEEN").unwrap()
-        };
-        const MOB: u64 = 0xF130_0000_0000_0007;
-        let moved = FieldEdges::of(&[(MOB, benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS)]);
-        let still = FieldEdges::default();
-        let with = |dyn_flags: u32| UnitState {
-            exists: true,
-            has_object: true,
-            guid: MOB,
-            dynamic_flags: dyn_flags,
-            tapped: dyn_flags & 0x4 != 0,
-            tapped_by_player: dyn_flags & 0x8 != 0,
-            ..Default::default()
-        };
-
-        // `0x4` TAPPED, the grey-bar state addons register this event for.
-        assert_eq!(
-            fired(Some(with(0)), with(0x4), &moved),
-            vec!["UNIT_DYNAMIC_FLAGS:target".to_string()],
-            "arg1 is the unit token, and there is no arg2"
-        );
-        assert_eq!(
-            fired(Some(with(0)), with(0x2), &moved),
-            vec!["UNIT_DYNAMIC_FLAGS:target".to_string()],
-            "an undecoded bit still fires it — the watch is a memcmp over the dword"
-        );
-        // The create runs no notify pass.
-        assert!(fired(None, with(0x4), &still).is_empty());
-        // The control against firing always.
-        assert!(fired(Some(with(0x4)), with(0x4), &still).is_empty());
-    }
-
-    /// `PLAYER_UPDATE_RESTING` fires, inside the `0x20` arm whose `je` skips.
-    #[test]
-    fn the_self_flag_events_each_fire_on_their_own_bits() {
-        use bevy::ecs::system::RunSystemOnce;
-        const FIELD_PLAYER_FLAGS: u16 = benilla_protocol::field::FIELD_PLAYER_FLAGS;
-
-        let mut app = App::new();
-        app.add_message::<FieldChanged>();
-        app.init_resource::<Selection>()
-            .init_resource::<UnitFeedState>()
-            .init_resource::<NameCache>()
-            .init_resource::<Reputations>()
-            .init_resource::<crate::ui_party::GroupState>()
-            .init_resource::<crate::ui_chat::ChatLog>()
-            // The feed's `MessageSink` reads chat and sounds: a message key's row carries its cue.
-            .init_resource::<crate::sound::MessageSounds>()
-            .init_resource::<crate::ui_guild::GuildCache>();
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        app.insert_resource(NetCommands(tx));
-        let script = UiScript::new().unwrap();
-        script
-            .run(
-                r#"
-                SEEN = {}
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("PLAYER_UPDATE_RESTING")
-                f:RegisterEvent("PLAYTIME_CHANGED")
-                f:RegisterEvent("UPDATE_EXHAUSTION")
-                f:SetScript("OnEvent", function() table.insert(SEEN, event) end)
-            "#,
-            )
-            .unwrap();
-        app.insert_non_send_resource(script);
-        let me = app
-            .world_mut()
-            .spawn((
-                SelfPlayer,
-                Guid(0x77),
-                ObjectStore(
-                    benilla_protocol::ObjectFields::from_pairs(&[])
-                        .into_created(benilla_protocol::messages::ObjectType::Player),
-                ),
-            ))
-            .id();
-
-        // Set PLAYER_FLAGS, run the feed, read back what fired.
-        let step = |app: &mut App, flags: u32| -> Vec<String> {
-            app.world_mut()
-                .entity_mut(me)
-                .get_mut::<ObjectStore>()
-                .unwrap()
-                .0
-                .merge(benilla_protocol::ObjectFields::from_pairs(&[(
-                    FIELD_PLAYER_FLAGS,
-                    flags,
-                )]));
-            app.world_mut().run_system_once(feed_units).unwrap();
-            let mut s = app.world_mut().non_send_resource_mut::<UiScript>();
-            s.resolve();
-            let out = s.eval::<Vec<String>>("return SEEN").unwrap();
-            s.run("SEEN = {}").unwrap();
-            out
-        };
-
-        // `UPDATE_EXHAUSTION` is other watchers and fires on first sight here, so it is filtered
-        // out.
-        let flag_events = |v: Vec<String>| -> Vec<String> {
-            v.into_iter().filter(|e| e != "UPDATE_EXHAUSTION").collect()
-        };
-        assert!(
-            flag_events(step(&mut app, 0)).is_empty(),
-            "the login descriptor is a create: structurally silent"
-        );
-
-        // `PLAYER_FLAGS_HIDE_HELM` `0x400` moves and the resting bit does not.
-        assert!(
-            flag_events(step(&mut app, 0x400)).is_empty(),
-            "a non-resting, non-playtime bit fires neither self event"
-        );
-        // The resting bit's own edge, both ways.
-        assert_eq!(
-            flag_events(step(&mut app, 0x400 | PLAYER_FLAGS_RESTING)),
-            vec!["PLAYER_UPDATE_RESTING".to_string()]
-        );
-        assert_eq!(
-            flag_events(step(&mut app, 0x400)),
-            vec!["PLAYER_UPDATE_RESTING".to_string()],
-            "the fire is on the XOR-diff, so the clear edge fires it too"
-        );
-
-        // `PLAYTIME_CHANGED`, the two play-time regimes together.
-        assert_eq!(
-            flag_events(step(&mut app, 0x400 | PLAYER_FLAGS_PARTIAL_PLAY_TIME)),
-            vec!["PLAYTIME_CHANGED".to_string()]
-        );
-        assert_eq!(
-            flag_events(step(
-                &mut app,
-                0x400 | PLAYER_FLAGS_PARTIAL_PLAY_TIME | PLAYER_FLAGS_NO_PLAY_TIME
-            )),
-            vec!["PLAYTIME_CHANGED".to_string()],
-            "the second regime bit is the same arm, not a second event"
-        );
-
-        // Both arms from one dword, in the handler's order.
-        assert_eq!(
-            flag_events(step(&mut app, 0x400 | PLAYER_FLAGS_RESTING)),
-            vec![
-                "PLAYER_UPDATE_RESTING".to_string(),
-                "PLAYTIME_CHANGED".to_string()
-            ]
-        );
-    }
-
     /// A creature target is measured at its real distance, and the player-only refusal holds, so a
     /// boar in interact range is not inspectable (`0x520410`).
     #[test]
@@ -3393,7 +2168,7 @@ mod tests {
                 .set_unit_guids(&benilla_ui::script::UnitGuids {
                     player: ME,
                     target: guid,
-                    held: HashMap::from([(ME, 0), (guid, 0)]),
+                    held: std::collections::HashMap::from([(ME, 0), (guid, 0)]),
                     ..Default::default()
                 });
 
@@ -3684,28 +2459,6 @@ mod tests {
         );
     }
 
-    /// Asserted on keys: English text cannot tell apart two keys that agree in enUS.
-    #[test]
-    fn pvp_announcement_speaks_only_on_an_edge() {
-        assert_eq!(
-            pvp_announcement(None, false),
-            None,
-            "first sight, unflagged"
-        );
-        assert_eq!(pvp_announcement(None, true), None, "first sight, flagged");
-        assert_eq!(pvp_announcement(Some(true), true), None, "no change");
-        assert_eq!(pvp_announcement(Some(false), false), None, "no change");
-
-        assert_eq!(
-            pvp_announcement(Some(false), true),
-            Some(("ERR_PVP_TOGGLE_ON", "PVP_TOGGLE_ON_VERBOSE"))
-        );
-        assert_eq!(
-            pvp_announcement(Some(true), false),
-            Some(("ERR_PVP_TOGGLE_OFF", "PVP_TOGGLE_OFF_VERBOSE"))
-        );
-    }
-
     /// A mistyped key silences a line; the OFF verbose sentence explains the five-minute wait.
     #[test]
     fn the_pvp_and_rest_keys_resolve_in_the_real_global_strings() {
@@ -3718,48 +2471,20 @@ mod tests {
         s.run(&String::from_utf8_lossy(&src)).expect("runs clean");
         let g = |key: &str| s.lua().globals().get::<String>(key).unwrap_or_default();
 
-        for (was, now) in [(false, true), (true, false)] {
-            let (toast, verbose) = pvp_announcement(Some(was), now).expect("an edge speaks");
-            assert!(!g(toast).is_empty(), "{toast} missing");
-            assert!(!g(verbose).is_empty(), "{verbose} missing");
+        for key in [
+            "ERR_PVP_TOGGLE_ON",
+            "PVP_TOGGLE_ON_VERBOSE",
+            "ERR_PVP_TOGGLE_OFF",
+            "PVP_TOGGLE_OFF_VERBOSE",
+            "ERR_EXHAUSTION_RESTED",
+            "ERR_EXHAUSTION_NORMAL",
+        ] {
+            assert!(!g(key).is_empty(), "{key} missing");
         }
         assert!(
             g("PVP_TOGGLE_OFF_VERBOSE").contains("five minutes"),
             "the OFF sentence is what tells the player the flag lingers"
         );
-        for state in [1u8, 2] {
-            let key = rest_state_message(0, state).expect("states 1 and 2 speak");
-            assert!(!g(key).is_empty(), "{key} missing");
-        }
-    }
-
-    /// Only states 1 and 2 speak, and only on a real byte change.
-    #[test]
-    fn rest_state_message_speaks_only_on_a_real_transition() {
-        assert_eq!(rest_state_message(2, 1), Some("ERR_EXHAUSTION_RESTED"));
-        assert_eq!(rest_state_message(1, 2), Some("ERR_EXHAUSTION_NORMAL"));
-        assert_eq!(
-            rest_state_message(0, 1),
-            Some("ERR_EXHAUSTION_RESTED"),
-            "0→1 IS a transition"
-        );
-        assert_eq!(
-            rest_state_message(1, 1),
-            None,
-            "same byte re-sent — the mirror diff eats it"
-        );
-        assert_eq!(rest_state_message(2, 2), None);
-        assert_eq!(
-            rest_state_message(1, 0),
-            None,
-            "state 0 is the 0x1d1 sentinel: no message"
-        );
-        assert_eq!(
-            rest_state_message(2, 3),
-            None,
-            "beta tiers are gated off (cmp esi,3; jae)"
-        );
-        assert_eq!(rest_state_message(1, 5), None);
     }
 
     /// A real `Update` schedule: a fresh `run_system_once` sees every resource as changed and
@@ -3775,8 +2500,7 @@ mod tests {
         const DOBBINS: u64 = 0xF130_0001_D100_0002;
 
         let mut app = App::new();
-        app.init_resource::<UnitFeedState>()
-            .init_resource::<Selection>()
+        app.init_resource::<Selection>()
             .init_resource::<NameCache>()
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
@@ -3786,18 +2510,17 @@ mod tests {
             .init_resource::<crate::ui_guild::GuildCache>()
             .init_resource::<InteractTarget>()
             .init_resource::<crate::net::GuidIndex>();
-        app.add_message::<FieldChanged>();
+        app.add_message::<crate::net::FieldChanged>();
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetCommands(tx));
         app.insert_non_send_resource(UiScript::new().unwrap());
-        app.add_systems(Update, feed_units);
         // Two vendors, told apart by level alone.
         let mut vendor = |level: u32| {
             app.world_mut()
-                .spawn(ObjectStore(ObjectFields::from_pairs(&[(
-                    FIELD_UNIT_LEVEL,
-                    level,
-                )])))
+                .spawn(ObjectStore(ObjectFields::from_pairs(&[
+                    (2, 0x9),
+                    (FIELD_UNIT_LEVEL, level),
+                ])))
                 .id()
         };
         let brog = vendor(7);
@@ -3805,11 +2528,12 @@ mod tests {
         let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
         index.0.insert(BROG, brog);
         index.0.insert(DOBBINS, dobbins);
+        // Read at the call, through the lent view (`0x60c1c0`).
         let eval = |app: &mut App, expr: &str| -> i64 {
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .eval::<i64>(expr)
-                .unwrap()
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+                s.eval::<i64>(expr).unwrap()
+            })
+            .expect("a VM")
         };
         let exists = |app: &mut App| eval(app, r#"return UnitExists("npc") and 1 or 0"#) == 1;
         let level = |app: &mut App| eval(app, r#"return UnitLevel("npc")"#);
@@ -3842,7 +2566,7 @@ mod tests {
         );
     }
 
-    /// `UnitCreatureType` through the real feed: a shapeshifted player answers the form's type
+    /// `UnitCreatureType` read at the call: a shapeshifted player answers the form's type
     /// before the race's, an unshifted one the race's, a form of type -1 falls through to the race,
     /// and a creature keeps its template's unless a form outranks it.
     #[test]
@@ -3879,14 +2603,13 @@ mod tests {
             ..Default::default()
         };
         let mut app = App::new();
-        app.init_resource::<UnitFeedState>()
-            .init_resource::<Selection>()
+        app.init_resource::<Selection>()
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
             .init_resource::<crate::ui_chat::ChatLog>()
             .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::ui_guild::GuildCache>();
-        app.add_message::<FieldChanged>();
+        app.add_message::<crate::net::FieldChanged>();
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetCommands(tx));
         app.insert_non_send_resource(UiScript::new().unwrap());
@@ -3902,7 +2625,8 @@ mod tests {
         spells.forms.insert(CAT_FORM, form(1));
         spells.forms.insert(NO_TYPE_FORM, form(-1));
         app.insert_resource(spells);
-        app.add_systems(Update, feed_units);
+        app.init_resource::<crate::net::GuidIndex>()
+            .insert_resource(crate::net::SelfGuid(Some(0x77)));
 
         let me = app
             .world_mut()
@@ -3917,19 +2641,25 @@ mod tests {
             .id();
         let mut creature = |entry: u32| {
             app.world_mut()
-                .spawn(ObjectStore(ObjectFields::from_pairs(&[(
-                    OBJECT_FIELD_ENTRY,
-                    entry,
-                )])))
+                .spawn(ObjectStore(ObjectFields::from_pairs(&[
+                    (2, 0x9),
+                    (OBJECT_FIELD_ENTRY, entry),
+                ])))
                 .id()
         };
         let wolf = creature(69);
         let druid = creature(70);
+        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        index.0.insert(0x77, me);
+        index.0.insert(WOLF, wolf);
+        index.0.insert(DRUID, druid);
+        // Read at the call, through the lent view (`0x60c1c0`).
         let creature_type = |app: &mut App, token: &str| -> Option<String> {
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .eval::<Option<String>>(&format!(r#"return UnitCreatureType("{token}")"#))
-                .unwrap()
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+                s.eval::<Option<String>>(&format!(r#"return UnitCreatureType("{token}")"#))
+                    .unwrap()
+            })
+            .expect("a VM")
         };
         let shift = |app: &mut App, unit: Entity, form: u32| {
             app.world_mut()
@@ -3997,7 +2727,6 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<crate::ui_script::LeavingWorldArmed>();
         world.init_resource::<crate::player::FollowState>();
-        world.init_resource::<UnitFeedState>();
         world
             .resource_mut::<crate::ui_script::LeavingWorldArmed>()
             .arm();
@@ -4056,6 +2785,45 @@ mod tests {
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
     }
 
+    /// A logout in the auto-ranged mode clears it after the world leave (`0x6e5133`-`0x6e5147`): the
+    /// auto-ranged spell's clear signals `STOP_AUTOREPEAT_SPELL` (`0x6e5136` -> `0x7fe140`), the
+    /// handler leaves the idle list (`0x6e5142`) and the mode's bits go (`0x6e5147`), so the next
+    /// character starts outside the mode.
+    #[test]
+    fn a_destroy_in_the_auto_ranged_mode_clears_it_after_the_leave() {
+        use crate::auto_combat::{CombatModeFlags, MODE_AUTO, MODE_RANGED};
+        use crate::game_loop::{IdleHandler, IdleList};
+        let stops = "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP";
+        let (mut world, destroy) = destroyer(0);
+        world
+            .non_send_resource::<UiScript>()
+            .run("local g = CreateFrame('Frame') g:RegisterEvent('STOP_AUTOREPEAT_SPELL') g:SetScript('OnEvent', function(_, e) SEEN[#SEEN + 1] = e end)")
+            .unwrap();
+        world.insert_resource(crate::spell::AutoRepeatActive(None, Some(75)));
+        world.insert_resource(CombatModeFlags(MODE_AUTO | MODE_RANGED | 0x1));
+        let mut list = IdleList::default();
+        list.register(IdleHandler::Client);
+        list.register(IdleHandler::AutoCombat);
+        world.insert_resource(list);
+        assert_eq!(
+            destroy(&mut world),
+            format!("{stops},PLAYER_LEAVING_WORLD,STOP_AUTOREPEAT_SPELL")
+        );
+        assert_eq!(
+            world.resource::<crate::spell::AutoRepeatActive>().ranged(),
+            None
+        );
+        assert_eq!(
+            world.resource::<CombatModeFlags>().0,
+            0x1,
+            "only the mode's bits go (`0x6e5147`, `& 0xfffffff1`)"
+        );
+        assert_eq!(
+            world.resource::<IdleList>().order(),
+            vec![IdleHandler::Client]
+        );
+    }
+
     /// The destroy runs only on our player's object (`0x6e709e`): with none, as at a login verify ahead of our create, it leaves nothing and keeps the latch for the object's own departure.
     #[test]
     fn a_destroy_with_no_player_object_leaves_nothing() {
@@ -4096,10 +2864,6 @@ mod tests {
                 .unwrap(),
             "protected actions allowed again"
         );
-        world.resource_scope(|world, mut feed: Mut<UnitFeedState>| {
-            let script = world.non_send_resource::<UiScript>();
-            assert_eq!(feed.vm.get(script).in_combat, Some(false));
-        });
         let (mut world, destroy) = destroyer(0);
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
     }

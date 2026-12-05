@@ -419,9 +419,10 @@ pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
             .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld)
 }
 
-/// `PreUpdate`, after [`run_pending_reload`] so a reload never interleaves an armed entry load:
-/// run the armed entry load once the cover has presented (`0x4db864`), at once when there is no
-/// cover (a capture booting straight `InWorld`), then owe the login to the next pass. It waits for
+/// In the glue idle (`0x4dab40`, its init call `0x4db8f5`), which IDLE (`0x47f15b`) walks after the
+/// poll and behind the UI idle, so a pending reload ran earlier in the same walk: run the armed
+/// entry load once the cover has presented (`0x4db864`), at once when there is no cover (a capture
+/// booting straight `InWorld`), then owe the login to the next pass. It waits for
 /// no server: the character's account-data slots load when their times arrive, after the login
 /// (`0x6b9050`). Leaving the world first drops the latch unrun, and
 /// [`end_ui_session`] then skips the shutdown writes, so a UI-less VM never overwrites the saved
@@ -463,6 +464,9 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     initialize_game(world);
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
+    // The world entry registers the client idle after the UI init (`0x4055f6`, then `0x40566e`), so
+    // after a fresh login it runs ahead of the UI idle.
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Client);
     // The login on the next pass (`0x4db95a`): every packet of the session then lands in this UI.
     if let Some((guid, _)) = pick {
         world.insert_resource(LoginOwed(guid));
@@ -494,8 +498,8 @@ pub(crate) fn initialize_game(world: &mut World) {
     }
 }
 
-/// `PreUpdate`, ahead of the entry load: send the login the last frame's load owes
-/// (`0x4db909`-`0x4db95a`), still in the world it was loaded for; leaving the world drops it.
+/// In the glue idle (`0x4dab40`), ahead of the entry load: send the login the last frame's load
+/// owes (`0x4db909`-`0x4db95a`), still in the world it was loaded for; leaving the world drops it.
 pub(crate) fn send_owed_login(world: &mut World) {
     let Some(LoginOwed(guid)) = world.remove_resource::<LoginOwed>() else {
         return;
@@ -685,6 +689,8 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     script.clear_instruction_budget();
     world.insert_non_send_resource(script);
     world.insert_resource(AddOnIdentity(identity));
+    // The FrameXML init registers the UI idle (`0x52ae4f`), in front of every 0.0 handler.
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Ui);
     // Arm the world latch, as the UI init's call into the world-enter cascade does, only with an
     // active player (`0x52ae7b`-`0x52ae84`): a reload creates no entity to re-arm it, so without
     // this a second `/reload` would not fire `PLAYER_LEAVING_WORLD`. A fresh login has no player
@@ -887,6 +893,8 @@ pub(crate) enum ShutdownRoot {
 
 /// The game's destroy ahead of the UI shutdown (`0x406510`), every object still held: the rolls dropped silently (`0x4065eb` -> `0x6fafb0`), the targeting stop (`0x4065fc`), then the object manager's teardown destroying our player (`0x406601` -> `0x6e5090`); the bridge's purge follows it.
 pub(crate) fn destroy_game_head(world: &mut World) {
+    // The client idle leaves the list first (`0x40652f`).
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Client);
     crate::ui_loot_roll::shutdown(world);
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_unit::destroy_active_player(world);
@@ -944,6 +952,8 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
             shutdown_ui_state(script, identity.as_ref());
         });
     }
+    // The UI shutdown unregisters the UI idle (`0x529112`).
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Ui);
     // After the shutdown events (a `PLAYER_LOGOUT` handler may `SetCVar`, which in the reference
     // lands in an engine-side store that survives) and before the VM is replaced.
     crate::cvars::fold_dying_vm_cvars(world);
@@ -977,8 +987,8 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
 }
 
 /// A `ReloadUI()` waiting to run: set when [`crate::ui_logout`] drains
-/// [`benilla_ui::script::SessionRequest::ReloadUi`], run by [`run_pending_reload`] in the next
-/// frame's `PreUpdate`. A flag, as in the reference, so the VM that asked is never mid-call when
+/// [`benilla_ui::script::SessionRequest::ReloadUi`], run by [`run_pending_reload`] in the next UI
+/// idle (`0x52b03e`). A flag, as in the reference, so the VM that asked is never mid-call when
 /// destroyed.
 #[derive(Resource, Default)]
 pub(crate) struct ReloadUiPending(pub(crate) bool);
@@ -993,6 +1003,10 @@ pub(crate) struct ReloadEntry(pub(crate) bool);
 /// from [`crate::ui_unit`]'s feed on the new VM. In-world only, as the reference's gate is;
 /// elsewhere the request is dropped.
 pub(crate) fn run_pending_reload(world: &mut World) {
+    // Only a call that reloads returns at once (`0x52b052`); one that does not runs on (`0x52b05d`).
+    world
+        .get_resource_or_init::<crate::game_loop::UiIdleReloaded>()
+        .0 = false;
     if !std::mem::take(&mut world.resource_mut::<ReloadUiPending>().0) {
         return;
     }
@@ -1049,12 +1063,15 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         .next()
         .is_some();
     if seated {
-        world.write_message(crate::net::WorldEnterCascadeMessage);
-        crate::net::hold_for_entry(world);
+        crate::ui_unit::world_entry(world);
     } else {
         // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
         world.get_resource_or_init::<ReloadEntry>().0 = false;
     }
+    // The reload's call ends here, returning 1 (`0x52b052`-`0x52b05c`).
+    world
+        .get_resource_or_init::<crate::game_loop::UiIdleReloaded>()
+        .0 = true;
 }
 
 /// `AppExit`, the quit roots, read as a message because a quit from in-world never leaves
@@ -1627,15 +1644,16 @@ mod tests {
     }
 
     /// A `ReloadUI()` runs the leave-world sweep (past the armed latch) and then re-enters the
-    /// world-enter cascade, whose readers re-send the time, mail and battlefield queries, only with the active player set.
+    /// world (`0x52ae84` -> `0x528010`), whose parts re-send the time query (`0x5281db`), only with
+    /// the active player set.
     #[test]
     fn a_reload_sweeps_and_reenters_the_world_enter_cascade_once_the_player_exists() {
-        use crate::net::WorldEnterCascadeMessage;
         let reload = |seated: bool| {
             let mut world = World::new();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            world.insert_resource(crate::net::NetCommands(tx));
             world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
             world.insert_resource(crate::run_mode::CaptureMode);
-            world.init_resource::<Messages<WorldEnterCascadeMessage>>();
             world.init_resource::<Messages<WorldLeaveSweepMessage>>();
             world.init_resource::<LeavingWorldArmed>();
             world.resource_mut::<LeavingWorldArmed>().arm();
@@ -1650,9 +1668,9 @@ mod tests {
                 .resource_mut::<Messages<WorldLeaveSweepMessage>>()
                 .drain()
                 .count();
-            let cascades = world
-                .resource_mut::<Messages<WorldEnterCascadeMessage>>()
-                .drain()
+            let cascades = rx
+                .try_iter()
+                .filter(|c| matches!(c, crate::net::ClientCommand::QueryTime))
                 .count();
             (sweeps, cascades)
         };
@@ -1718,7 +1736,6 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
         world.insert_resource(crate::run_mode::CaptureMode);
-        world.init_resource::<Messages<crate::net::WorldEnterCascadeMessage>>();
         world.init_resource::<Messages<WorldLeaveSweepMessage>>();
         world.init_resource::<LeavingWorldArmed>();
         world.insert_non_send_resource(UiScript::new().unwrap());

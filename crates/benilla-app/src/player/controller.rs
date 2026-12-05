@@ -35,8 +35,6 @@ pub(super) fn control(
         MessageReader<crate::net::MoveModeMessage>,
         // The hard-landing report (the wound vocal and the dust).
         MessageWriter<crate::creature_anim::HardLanding>,
-        // The move edges the reference hands its cast abort, for the cast bar.
-        ResMut<crate::spell::LocalMoveStart>,
         // The mounted Space flourish plays locally at send; the net drain drops its echo.
         MessageWriter<crate::creature_anim::MountFlourish>,
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
@@ -86,6 +84,8 @@ pub(super) fn control(
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     // A press starts a look and arms a click test, which the input pass settles at the release.
     mut click_tests: ResMut<camera::WorldClickTests>,
+    // This frame's camera inputs, which the camera update [`seat`] reads in the world update.
+    mut seat: ResMut<CameraSeat>,
     // The liquid query, the transports, and the parent chain from a deck collider to its transport.
     world_q: (
         benilla_world::world_point::WorldPoint,
@@ -118,20 +118,6 @@ pub(super) fn control(
     let self_guid = speed_capsule.7 .0;
     let scoped = &speed_capsule.8;
     let covered = speed_capsule.9.covering();
-    // Far sight turns the auto-follow off: our facing is not "behind" for a body we only watch.
-    let follow_cfg = camera::FollowConfig {
-        style: if view_subject.remote.is_some() {
-            camera::FollowStyle::Never
-        } else {
-            pointer.3.style
-        },
-        tracking_style: if view_subject.remote.is_some() {
-            camera::FollowStyle::Never
-        } else {
-            pointer.3.tracking_style
-        },
-        ..*pointer.3
-    };
     let dt = super::mover::move_step(&time).as_secs_f32();
     // Free fly reads no keys while an EditBox is `typing` (not the per-key `consumed`, a binding's
     // concern); `binds` applied that gate when it latched, and the dev chords ignore it.
@@ -308,9 +294,9 @@ pub(super) fn control(
         &mut net.2,
         &mut net.4,
         &mut net.5,
-        &mut net.12,
-        &mut net.9,
         &mut net.11,
+        &mut net.8,
+        &mut net.10,
         &mut speed_capsule.10,
         self_guid,
         transports,
@@ -334,7 +320,7 @@ pub(super) fn control(
             move_trace::auto_move("teleport", player.pos, player.pos);
         }
         speed_capsule.13.stop();
-        net.13 .0 = true;
+        net.12 .0 = true;
     }
 
     let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or_zero();
@@ -362,15 +348,13 @@ pub(super) fn control(
                     player.model_yaw = yaw;
                 }
             }
-            let head = player.pos + Vec3::Y * (CAPSULE_HEIGHT - CAPSULE_RADIUS);
             // Far sight outlives all three (Sentry Totem has no interrupt flags), and the
             // auto-follow runs through the reference's `Track` and `Fear` states.
-            camera::seat_on_subject(
+            seat.0 = Some(SeatInput {
                 dt,
-                0.0,
-                player.pos,
-                head,
-                body.single()
+                turn_delta: 0.0,
+                body_pivot: body
+                    .single()
                     .ok()
                     .and_then(|(_, _, _, pivot, .., net, height)| {
                         // The pivot preset follows the body's own SWIMMING, here the last streamed
@@ -382,18 +366,11 @@ pub(super) fn control(
                             player.move_flags() & crate::creature_anim::move_flags::SWIMMING != 0,
                         )
                     }),
-                view_subject,
-                &mut rig,
-                &mut cam,
-                &mut cam_t,
-                &collide,
-                &camera::FollowInput {
-                    cfg: follow_cfg,
-                    face_yaw: player.face_yaw,
-                    command: follow_command,
-                },
-                &dynamics,
-            );
+                face_yaw: player.face_yaw,
+                follow_command,
+                subject: dynamics.subject,
+                surface_y: dynamics.surface_y,
+            });
             // Flush a stale run once, but never under a ride, whose FORWARD is deliberate, nor across
             // a hand-over: the flags and pose are the body let go, and the stop would carry them
             // under the new mover's guid. The take-control edge clears them.
@@ -421,7 +398,6 @@ pub(super) fn control(
             mouselook,
             turning,
             translating,
-            autorun_armed,
             turn_left,
             turn_right,
             ..
@@ -516,8 +492,8 @@ pub(super) fn control(
             binds,
             &net.0,
             &mut net.3,
-            &mut net.10,
-            &mut net.14,
+            &mut net.9,
+            &mut net.13,
             &mut speed_capsule.14,
             moving,
             turned,
@@ -671,7 +647,7 @@ pub(super) fn control(
                 crate::ui_follow::announce_end(&mut commands);
             }
             speed_capsule.13.stop();
-            net.13 .0 = true;
+            net.12 .0 = true;
         }
         let knock_launch = knockback.map(|k| {
             let (c, sn, xy) = (k.launch.cos_angle, k.launch.sin_angle, k.launch.xy_speed);
@@ -719,7 +695,7 @@ pub(super) fn control(
                     want_jump = false;
                     if let Ok((e, ..)) = body.single() {
                         let _ = net.0 .0.send(ClientCommand::MountSpecial);
-                        net.8.write(crate::creature_anim::MountFlourish { unit: e });
+                        net.7.write(crate::creature_anim::MountFlourish { unit: e });
                     }
                 }
             }
@@ -897,14 +873,12 @@ pub(super) fn control(
             stand_now,
         );
 
-        // The camera sweep's root: the capsule's top hemisphere centre, not the framing pivot.
-        let head = player.pos + Vec3::Y * (CAPSULE_HEIGHT - CAPSULE_RADIUS);
         // The spyglass lock (aura 76): re-parking each frame stands in for the reference's camera
         // flag `0x8`, which makes the camera's view set return early.
         if scoped.active() {
             rig.park_distance(0.0);
         }
-        // Far sight moves only the picture: `seat_on_subject` orbits the object, all else runs.
+        // Far sight moves only the picture: the seat orbits the object, all else runs.
 
         // `WOW_CAM_DUMP`: this frame's input beside `seat_camera`'s realized `[cam]` line.
         if crate::player::camera::cam_dump_enabled() {
@@ -931,39 +905,19 @@ pub(super) fn control(
             );
         }
         // `turn_delta` is our own turn; the deck's yaw reached `cam.yaw` in the ride carry.
-        let follow = camera::FollowInput {
-            cfg: follow_cfg,
-            face_yaw: player.face_yaw,
-            command: follow_command,
-        };
-        camera::seat_on_subject(
+        seat.0 = Some(SeatInput {
             dt,
             turn_delta,
-            player.pos,
-            head,
-            cam_pivot_target,
-            view_subject,
-            &mut rig,
-            &mut cam,
-            &mut cam_t,
-            &collide,
-            &follow,
-            &dynamics,
-        );
+            body_pivot: cam_pivot_target,
+            face_yaw: player.face_yaw,
+            follow_command,
+            subject: dynamics.subject,
+            surface_y: dynamics.surface_y,
+        });
 
-        // The cast bar's self-cancel: a new directional start, a jump, or autorun's on edge (the
-        // interrupt mask `0x10f0` is forward, back, strafe and autorun, and a clear edge returns
-        // early); turning and pitch never cancel. Only our own character's moves count: vmangos
-        // breaks a channel on the caster's own movement (`Spell::update`), so a possessed
-        // creature's steps must not end Mind Control.
+        // The cast a move start ends is the move verb's own (`0x5faa40`, in the input pass); only
+        // our own character's moves close the loot window below.
         let steering_ourselves = player.foreign_mover.is_none();
-        if steering_ourselves
-            && (move_flags_now & move_flags::ANY_MOVE & !player.move_flags != 0
-                || jumped
-                || autorun_armed)
-        {
-            net.7 .0 = true;
-        }
         // The loot window's walk-away, the movement-start guard: forward, back, strafe, keyboard
         // turn, pitch and jump close it, mouse-look facing does not, and only for our own
         // character.
@@ -974,11 +928,12 @@ pub(super) fn control(
                 != 0
                 || jumped)
         {
-            net.13 .0 = true;
+            net.12 .0 = true;
         }
 
         // Stream the movement: a `MSG_MOVE_*` per axis transition, the jump and fall edges and a
-        // 500 ms heartbeat, which vmangos relays to nearby players.
+        // 500 ms heartbeat. A verb's move start leaves here, not in its mover sync (`0x5fc234`,
+        // #1694).
         let wire_transport = movement_net::wire_transport(&player);
         // A held frame is simulation time skipped; the mover named is the one we drive.
         let skip = movement_net::SkipClock {
@@ -1012,6 +967,99 @@ pub(super) fn control(
         // Free fly. Park the mover first, so a detach mid-move leaves no stale flags for observers
         // to extrapolate; a no-op once stopped.
         movement_net::park_mover(&net.0 .0, &mut player);
+        seat.0 = None;
         camera::fly_free(dt, &keys, typing, &mut rig, &mut cam, &mut cam_t);
     }
+}
+
+/// What the movement idle hands the camera update: its own step's clock, turn, pivot, facing,
+/// input word and subject state. The camera's settings (`cameraSmoothStyle`, its options,
+/// `nearclip`) and the subject's position are read at the camera update itself (`0x607b00`, at
+/// `0x4fa7bc`), after the frame's layer update.
+#[derive(Clone, Copy)]
+pub(super) struct SeatInput {
+    dt: f32,
+    /// This frame's own turn, which carries the camera rigidly.
+    turn_delta: f32,
+    body_pivot: Option<f32>,
+    face_yaw: f32,
+    follow_command: u32,
+    subject: camera_dynamics::SubjectState,
+    surface_y: Option<f32>,
+}
+
+/// The follow settings as the camera reads them: far sight turns the auto-follow off, since our
+/// facing is not "behind" for a body we only watch.
+fn seat_follow_config(
+    cfg: &camera::FollowConfig,
+    view: &view_subject::ViewSubject,
+) -> camera::FollowConfig {
+    let never = view.remote.is_some();
+    camera::FollowConfig {
+        style: if never {
+            camera::FollowStyle::Never
+        } else {
+            cfg.style
+        },
+        tracking_style: if never {
+            camera::FollowStyle::Never
+        } else {
+            cfg.tracking_style
+        },
+        ..*cfg
+    }
+}
+
+/// The camera's state the movement idle leaves for the world update's seat; `None` while free fly
+/// or nothing drives it.
+#[derive(Resource, Default)]
+pub(crate) struct CameraSeat(Option<SeatInput>);
+
+/// The camera update (`0x607b00`, called from the world update `0x4fa5f0` at `0x4fa7bc`): seat the
+/// camera after the layer update, so a camera call an `OnUpdate` made shows in the same frame.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seat(
+    mut pending: ResMut<CameraSeat>,
+    player: Res<Player>,
+    view: Res<view_subject::ViewSubject>,
+    // The settings, live: a `SetCVar` this frame's press or `OnUpdate` made shows now.
+    follow_cfg: Res<camera::FollowConfig>,
+    options: Res<camera_dynamics::CameraOptions>,
+    distance: Res<benilla_world::view::ViewDistance>,
+    mut rig: ResMut<CameraControl>,
+    collide: benilla_world::collision::WorldCollision,
+    mut cameras: Query<(&mut Transform, &mut FlyCam), With<Camera>>,
+) {
+    let Some(s) = pending.0.take() else {
+        return;
+    };
+    let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
+        return;
+    };
+    camera::seat_on_subject(
+        s.dt,
+        s.turn_delta,
+        player.pos,
+        // The camera sweep's root: the capsule's top hemisphere centre, not the framing pivot.
+        player.pos + Vec3::Y * (CAPSULE_HEIGHT - CAPSULE_RADIUS),
+        s.body_pivot,
+        &view,
+        &mut rig,
+        &mut cam,
+        &mut cam_t,
+        &collide,
+        &camera::FollowInput {
+            cfg: seat_follow_config(&follow_cfg, &view),
+            face_yaw: s.face_yaw,
+            command: s.follow_command,
+        },
+        &camera_dynamics::DynamicsInput {
+            options: *options,
+            smooth_style: follow_cfg.style,
+            tracking_style: follow_cfg.tracking_style,
+            subject: s.subject,
+            nearclip: distance.nearclip,
+            surface_y: s.surface_y,
+        },
+    );
 }

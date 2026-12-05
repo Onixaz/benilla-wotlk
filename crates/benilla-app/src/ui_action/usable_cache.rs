@@ -872,17 +872,18 @@ pub(crate) struct UsableRun<'w, 's> {
 
 impl UsableRun<'_, '_> {
     /// Run `pass` and fire what it signals into `script`, in order.
+    #[cfg(test)]
     pub(crate) fn fire(&mut self, script: &mut benilla_ui::script::UiScript, pass: Pass) {
-        let sets_usable = script.can_use_equipment_sets();
-        if self.caches.sets_usable != sets_usable {
-            self.caches.sets_usable = sets_usable;
-        }
-        let events = self.run(pass);
+        let events = self.run(script.can_use_equipment_sets(), pass);
         fire_into(script, events);
     }
 
-    /// Run `pass`: what it signals, in order, for a caller that fires with no borrow held.
-    pub(crate) fn run(&mut self, pass: Pass) -> Vec<UsableEvent> {
+    /// Run `pass` reading whether sets can be used as it runs (`0x5a9fe3`): what it signals, in
+    /// order, for a caller that fires with no borrow held.
+    pub(crate) fn run(&mut self, sets_usable: bool, pass: Pass) -> Vec<UsableEvent> {
+        if self.caches.sets_usable != sets_usable {
+            self.caches.sets_usable = sets_usable;
+        }
         run_into(&self.inputs, &mut self.caches, pass)
     }
 }

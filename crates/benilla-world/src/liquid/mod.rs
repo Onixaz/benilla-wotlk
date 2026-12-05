@@ -74,7 +74,7 @@ fn force_submersion(mut underwater: ResMut<Underwater>, mut frame: Local<u32>) {
 /// The set that writes [`Underwater`]; every consumer of the verdict runs after it, since a
 /// frame-old verdict shows one mixed frame (murk with the sky still up) on every surface crossing.
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct SubmersionVerdict;
+pub struct SubmersionVerdict;
 
 /// The liquid subsystem: the shared materials at startup, the submersion verdict and the drift
 /// cloud each frame. The terrain streamer spawns the surfaces with their tile ([`spawn_liquids`]).

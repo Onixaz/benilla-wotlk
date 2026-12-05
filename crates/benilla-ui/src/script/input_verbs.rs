@@ -91,6 +91,10 @@ pub(crate) struct InputState {
     turn_or_action: bool,
     /// The `MouselookStart` (`true`) and `MouselookStop` calls since the app last drained them.
     mouselook: Vec<bool>,
+    /// `[InputControl+4]` as the app pushed it at the input pass ([`UiScript::set_control_word`])
+    /// and the calls since moved it: the set helper's change test (`0x5fa170`) a verb's cast abort
+    /// waits on.
+    control: u32,
 }
 
 impl UiScript {
@@ -126,6 +130,14 @@ impl UiScript {
         set_field!(self, input.turn_or_action, held);
     }
 
+    /// Push the input control's word (`[InputControl+4]`) the verbs' change tests read: the held
+    /// bits, and autorun's `0x1000`.
+    pub fn set_control_word(&mut self, word: u32) {
+        // The TurnOrAction bit a `MouselookStart` holds with no button ([`Self::set_turn_or_action_held`]).
+        let look = u32::from(self.model_ref().input.turn_or_action);
+        set_field!(self, input.control, word | look);
+    }
+
     /// Take the `MouselookStart` (`true`) and `MouselookStop` calls made since the last call, in
     /// call order, for the app's look session.
     pub fn take_mouselook_calls(&mut self) -> Vec<bool> {
@@ -148,6 +160,58 @@ fn push(lua: &Lua, input: BindingInput) {
 
 fn push_call(lua: &Lua, call: ScriptCall) {
     super::calls::make(lua, call);
+}
+
+impl HeldInput {
+    /// The input control bit this command sets and clears.
+    pub fn bit(self) -> u32 {
+        match self {
+            Self::TurnOrAction => 0x1,
+            Self::CameraOrSelectOrMove => 0x2,
+            Self::MoveForward => 0x10,
+            Self::MoveBackward => 0x20,
+            Self::StrafeLeft => 0x40,
+            Self::StrafeRight => 0x80,
+            Self::TurnLeft => 0x100,
+            Self::TurnRight => 0x200,
+            Self::Ascend => 0x2000,
+            Self::Descend => 0x4000,
+        }
+    }
+}
+
+/// Autorun's bit (`0x5fc19b`).
+const AUTORUN: u32 = 0x1000;
+
+/// The set helper (`0x5fa170`) on the mirrored word: whether `bit` was clear, which is when it
+/// returns 1.
+fn set_bit(lua: &Lua, bit: u32) -> bool {
+    let mut model = crate::script::model_mut_of(lua);
+    let changed = model.input.control & bit == 0;
+    model.input.control |= bit;
+    changed
+}
+
+/// The clear helper (`0x5fa450`) on the mirrored word: whether `bit` was set.
+fn clear_bit(lua: &Lua, bit: u32) -> bool {
+    let mut model = crate::script::model_mut_of(lua);
+    let changed = model.input.control & bit != 0;
+    model.input.control &= !bit;
+    changed
+}
+
+/// Whether a Start that set `bit` runs the cast abort (`0x5faa40`): a move bit (`0x5fc22a`,
+/// `0x5fc2ba`, `0x5fc46a`, `0x5fc4fd`), or a mouse bit that leaves both held (`0x5fc652`-`0x5fc65d`,
+/// `0x5fc702`-`0x5fc70d`).
+fn start_cancels(lua: &Lua, bit: u32) -> bool {
+    const MOVES: u32 = 0x10 | 0x20 | 0x40 | 0x80;
+    let word = crate::script::model_mut_of(lua).input.control;
+    bit & MOVES != 0 || (bit & 0x3 != 0 && word & 0x3 == 0x3)
+}
+
+/// The cast abort (`0x5faa40`), inside the verb's call.
+fn cancel_by_movement(lua: &Lua, unless_afloat: bool) {
+    push_call(lua, ScriptCall::CancelByMovement { unless_afloat });
 }
 
 /// A zoom's optional amount: `is-number` (a numeric string passes) then `tonumber`, else the stored
@@ -218,7 +282,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             start,
             lua.create_function(move |lua, _: MultiValue| {
                 if in_binding(lua) {
+                    let changed = set_bit(lua, input.bit());
                     push(lua, BindingInput::Start(input));
+                    if changed && start_cancels(lua, input.bit()) {
+                        cancel_by_movement(lua, false);
+                    }
                 }
                 Ok(())
             })?,
@@ -229,6 +297,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if in_binding(lua) {
                     let sticky = input == HeldInput::CameraOrSelectOrMove
                         && bool_or_default(args.front(), false);
+                    clear_bit(lua, input.bit());
                     push(lua, BindingInput::Stop(input, sticky));
                 }
                 Ok(())
@@ -246,7 +315,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, _: MultiValue| {
                 if in_binding(lua) {
+                    // `ToggleAutoRun` (`0x5fc190`): the set or clear by the bit it read, and the
+                    // abort on the set alone (`0x5fc1dc`-`0x5fc1e0`).
+                    let armed = input == FiredInput::ToggleAutoRun
+                        && if crate::script::model_mut_of(lua).input.control & AUTORUN == 0 {
+                            set_bit(lua, AUTORUN)
+                        } else {
+                            clear_bit(lua, AUTORUN);
+                            false
+                        };
                     push(lua, BindingInput::Fire(input));
+                    if armed {
+                        cancel_by_movement(lua, false);
+                    }
                 }
                 Ok(())
             })?,
@@ -261,7 +342,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "JumpOrAscendStart",
         lua.create_function(|lua, _: MultiValue| {
             if in_binding(lua) {
+                set_bit(lua, HeldInput::Ascend.bit());
                 push(lua, BindingInput::Start(HeldInput::Ascend));
+                // The abort whether or not the bit moved, skipped afloat (`0x5fbfed` -> `0x5fbffa`).
+                cancel_by_movement(lua, true);
                 push(lua, BindingInput::Fire(FiredInput::Jump));
             }
             Ok(())
@@ -275,6 +359,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, _: MultiValue| {
                 if in_binding(lua) {
+                    clear_bit(lua, input.bit());
                     push(lua, BindingInput::Stop(input, false));
                 }
                 Ok(())
@@ -301,13 +386,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, _: MultiValue| {
-                let mut model = crate::script::model_mut_of(lua);
-                model.input.turn_or_action = on;
-                model.input.mouselook.push(on);
-                if on {
-                    model.override_bindings.start_mouselook();
+                // `MouselookStart`'s set runs the abort when it leaves both mouse bits held
+                // (`0x5fcc2f`-`0x5fcc3e`).
+                let cancels = if on {
+                    set_bit(lua, HeldInput::TurnOrAction.bit())
+                        && start_cancels(lua, HeldInput::TurnOrAction.bit())
                 } else {
-                    model.override_bindings.stop_mouselook();
+                    clear_bit(lua, HeldInput::TurnOrAction.bit());
+                    false
+                };
+                {
+                    let mut model = crate::script::model_mut_of(lua);
+                    model.input.turn_or_action = on;
+                    model.input.mouselook.push(on);
+                    if on {
+                        model.override_bindings.start_mouselook();
+                    } else {
+                        model.override_bindings.stop_mouselook();
+                    }
+                }
+                if cancels {
+                    cancel_by_movement(lua, false);
                 }
                 Ok(())
             })?,
@@ -476,8 +575,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SitStandOrDescendStart",
         lua.create_function(|lua, _: MultiValue| {
             if in_binding(lua) {
+                set_bit(lua, HeldInput::Descend.bit());
                 push(lua, BindingInput::Start(HeldInput::Descend));
             }
+            // `0x5fc0f0` runs the abort past its gate either way (`0x5fc103` -> `0x5fc128`).
+            cancel_by_movement(lua, false);
             push(lua, BindingInput::Fire(FiredInput::SitOrStand));
             Ok(())
         })?,
@@ -557,6 +659,62 @@ mod tests {
             s.run_binding(&format!("{name}(1)"))
                 .unwrap_or_else(|e| panic!("{name}(1) in a binding raised: {e}"));
         }
+    }
+
+    /// The cast aborts one chunk's binding calls made, in call order.
+    fn aborts(s: &mut UiScript, chunk: &str) -> Vec<bool> {
+        s.run_binding(chunk).unwrap();
+        s.take_binding_input();
+        s.take_calls_where(|c| match c {
+            ScriptCall::CancelByMovement { unless_afloat } => Some(*unless_afloat),
+            _ => None,
+        })
+    }
+
+    /// The move verbs run the cast abort (`0x5faa40`) inside their call when their set moved the
+    /// word (`0x5fa170`): each move start (`0x5fc22a`, `0x5fc2ba`, `0x5fc46a`, `0x5fc4fd`), autorun's
+    /// set but not its clear (`0x5fc1e0`), a mouse start that leaves both buttons held
+    /// (`0x5fc65d`, `0x5fc70d`, `0x5fcc3e`), the jump always and skipped afloat (`0x5fbffa`), the
+    /// sit always (`0x5fc128`); a turn start and every stop run none.
+    #[test]
+    fn the_move_verbs_run_the_cast_abort_in_their_call() {
+        let mut s = UiScript::new().unwrap();
+        s.set_control_word(0);
+        assert_eq!(aborts(&mut s, "MoveForwardStart()"), [false]);
+        assert!(
+            aborts(&mut s, "MoveForwardStart()").is_empty(),
+            "held: no change"
+        );
+        assert!(aborts(&mut s, "MoveForwardStop() TurnLeftStart() TurnLeftStop()").is_empty());
+        assert_eq!(
+            aborts(
+                &mut s,
+                "MoveBackwardStart() StrafeLeftStart() StrafeRightStart()"
+            ),
+            [false, false, false]
+        );
+        s.set_control_word(0);
+        assert_eq!(aborts(&mut s, "ToggleAutoRun()"), [false], "the set");
+        assert!(aborts(&mut s, "ToggleAutoRun()").is_empty(), "the clear");
+        assert!(
+            aborts(&mut s, "TurnOrActionStart()").is_empty(),
+            "one button"
+        );
+        assert_eq!(
+            aborts(&mut s, "CameraOrSelectOrMoveStart()"),
+            [false],
+            "both held"
+        );
+        assert_eq!(aborts(&mut s, "JumpOrAscendStart()"), [true]);
+        assert_eq!(
+            aborts(&mut s, "JumpOrAscendStart()"),
+            [true],
+            "whether or not it moved"
+        );
+        assert_eq!(aborts(&mut s, "SitStandOrDescendStart()"), [false]);
+        // The input pass pushes the word the keys left: a held forward key's start moves nothing.
+        s.set_control_word(HeldInput::MoveForward.bit());
+        assert!(aborts(&mut s, "MoveForwardStart()").is_empty());
     }
 
     /// `CameraOrSelectOrMoveStop(sticky)` hands its flag through the boolean coercion with default

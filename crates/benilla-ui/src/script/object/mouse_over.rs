@@ -120,6 +120,29 @@ mod tests {
 
     use crate::script::UiScript;
 
+    /// A `0 / 0` offset, as `ExhaustionTick_OnEvent` computes with no next-level XP
+    /// (`MainMenuBar.lua`), leaves a NaN edge: the layout settles in a few rounds instead of
+    /// re-solving every round to its cap, so the per-frame `IsMouseOver` returns.
+    #[test]
+    fn a_nan_offset_settles_the_layout() {
+        let ui = UiScript::new().unwrap();
+        ui.run(
+            "F = CreateFrame('Frame', nil, UIParent)
+             F:SetWidth(10) F:SetHeight(10)
+             F:SetPoint('CENTER', UIParent, 'LEFT', 0 / 0, 0)
+             T = F:CreateTexture() T:SetAllPoints(F)",
+        )
+        .unwrap();
+        let before = ui.layout_rounds();
+        assert!(!ui.eval::<bool>("return F:IsMouseOver()").unwrap());
+        assert!(!ui.eval::<bool>("return T:IsMouseOver()").unwrap());
+        assert!(
+            ui.layout_rounds() - before <= 4,
+            "{} rounds",
+            ui.layout_rounds() - before
+        );
+    }
+
     #[test]
     fn the_offsets_move_the_edges_the_cursor_is_tested_against() {
         let mut ui = UiScript::new().unwrap();

@@ -53,15 +53,21 @@ pub(super) fn item_action_route(
 
 /// The melee probe's press with nothing selected, the player's Attack
 /// ([`AttackPress::attack_target`]), as the ATTACKTARGET binding's `AttackTarget()` is.
-pub(crate) fn attack_nearest_probe(
+pub(crate) fn attack_nearest_probe(world: &mut World) {
+    crate::target::setter_system(world, attack_probe_step);
+}
+
+/// [`attack_nearest_probe`]'s press, a setter step.
+fn attack_probe_step(
     mut probe: MessageReader<crate::target::AttackNearestRequest>,
     mut press: AttackPress,
     mut signals: crate::ui_action::signals::QueuedSignals,
-) {
+) -> bool {
     if probe.read().last().is_some() && press.selection.guid.is_none() {
         press.attack_target(&mut signals);
         signals.flush(&mut press.seam.ecs);
     }
+    true
 }
 
 /// What the player's Attack reads and writes: `AttackTarget`, the ATTACKTARGET binding and
@@ -81,6 +87,8 @@ impl AttackPress<'_, '_> {
     /// validator's target. Only the start cancels auto-repeat, so stopping melee leaves Auto Shot
     /// running.
     pub(crate) fn attack_target(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) {
+        // The locked target ahead of the pick (`0x72c2bb`), which the enter's flag compares.
+        let before = self.selection.guid;
         let Some(guid) = self.validate(None, true, sink) else {
             return;
         };
@@ -89,17 +97,22 @@ impl AttackPress<'_, '_> {
             return;
         };
         let engaged = pick.engaged();
-        if let (false, Some(own)) = (engaged, pick.player().0) {
+        let in_mode = engaged || seam.in_auto_mode();
+        if let (false, Some(own)) = (in_mode, pick.player().0) {
             crate::creature_anim::dismount_first(own, &seam.net);
         }
         debug!(
             "attack {} at {guid:#x}",
-            if engaged { "toggled off" } else { "swing" }
+            if in_mode { "toggled off" } else { "swing" }
         );
+        let modal = seam.modal.get();
         crate::creature_anim::toggle_attack_local(
             e,
             guid,
             engaged,
+            in_mode,
+            modal,
+            before != Some(guid),
             seam.queued_melee.as_mut(),
             seam.auto_repeat.as_mut(),
             &mut seam.sheath,
@@ -109,13 +122,18 @@ impl AttackPress<'_, '_> {
         );
     }
 
+    /// The melee test (`0x5140e0`): the auto-ranged mode's bit, or attacking.
+    fn in_melee(&self) -> bool {
+        self.pick.engaged() || self.seam.in_auto_mode()
+    }
+
     /// Whether the actor checks pass and we are not already attacking, `StartAttack`'s named leg
     /// running before its selection moves.
     pub(crate) fn may_start(
         &mut self,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> bool {
-        if self.pick.engaged() {
+        if self.in_melee() {
             return false;
         }
         let mounted = self.mounted_gate();
@@ -157,9 +175,13 @@ impl AttackPress<'_, '_> {
         if let Some(own) = pick.player().0 {
             crate::creature_anim::dismount_first(own, &seam.net);
         }
+        let modal = seam.modal.get();
         crate::creature_anim::toggle_attack_local(
             e,
             guid,
+            false,
+            false,
+            modal,
             false,
             seam.queued_melee.as_mut(),
             seam.auto_repeat.as_mut(),
@@ -170,36 +192,24 @@ impl AttackPress<'_, '_> {
         );
     }
 
-    /// `StartAttack()` with no unit: the press, unless already attacking.
+    /// `StartAttack()` with no unit: the press, unless in the melee test (`0x5140e0`).
     pub(crate) fn start_attack(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) {
-        if !self.pick.engaged() {
+        if !self.in_melee() {
             self.attack_target(sink);
         }
     }
 
-    /// `StopAttack()` (`0x51d0b0`): only while attacking.
+    /// `StopAttack()` (`0x51d0b0`): the teardown only in the melee test (`0x51d0d2`, `0x51d0f1`).
     pub(crate) fn stop_attack(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) {
-        if self.pick.engaged() {
+        if self.in_melee() {
             self.attack_target_off(sink);
         }
     }
 
     fn attack_target_off(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) {
+        let engaged = self.pick.engaged();
         let Self { seam, .. } = self;
-        let Ok(e) = seam.me.single() else {
-            return;
-        };
-        crate::creature_anim::toggle_attack_local(
-            e,
-            0,
-            true,
-            seam.queued_melee.as_mut(),
-            seam.auto_repeat.as_mut(),
-            &mut seam.sheath,
-            &mut seam.ecs,
-            &seam.net,
-            sink,
-        );
+        seam.stop(engaged, sink);
     }
 
     /// The attempt's attack pick for a held spell press (`0x80d661`): the validator alone, returning the unit it bound into the attempt (`0x80d65e`) or `None` when the attempt ends.
@@ -361,6 +371,10 @@ pub(crate) fn use_action(
                 debug!("ui_action: cast {} re-pressed — cancels", b.action);
                 ladder.cancel_active_spell(b.action, store, auras);
                 return UseOutcome::Done;
+            }
+            // The auto-ranged spell presses the attack icon instead (`0x80db30` -> `0x72c2b0`).
+            if ladder.modal.get() == Some(b.action) {
+                return UseOutcome::Attack;
             }
             debug!(
                 "ui_action: cast {} at {:?} (selection {:?})",

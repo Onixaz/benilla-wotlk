@@ -82,6 +82,43 @@ pub trait LiveState {
     /// The active player's guid (`0x4d3790`), `None` before our create names one.
     fn active_player(&self) -> Option<u64>;
 
+    /// The active player's `PLAYER_XP` and `PLAYER_NEXT_LEVEL_XP` at the call: `Some(None)` with no
+    /// player object, `None` where the view holds no units.
+    fn player_xp(&self) -> Option<Option<(u32, u32)>> {
+        None
+    }
+
+    /// The pet page's figures of the unit the `"pet"` token names, our charm else our summon, read
+    /// at the call: `Some(None)` with no such unit held, `None` where the view holds no units.
+    fn pet_combat_stats(&self) -> Option<Option<super::UnitCombatStats>> {
+        None
+    }
+
+    /// The active player's rest byte (`PLAYER_BYTES_2` byte 3) and rested pool
+    /// (`PLAYER_REST_STATE_EXPERIENCE`) at the call: `Some(None)` with no player object, `None`
+    /// where the view holds no units.
+    fn player_rest(&self) -> Option<Option<(u8, u32)>> {
+        None
+    }
+
+    /// The active player's `PLAYER_FLAGS` at the call: `Some(None)` with no player object, `None`
+    /// where the view holds no units.
+    fn active_player_flags(&self) -> Option<Option<u32>> {
+        None
+    }
+
+    /// The rested billing minutes the login's `SMSG_AUTH_RESPONSE` brought, read at the call
+    /// (`0x511c40`); `None` where the view holds no session.
+    fn billing_time_rested(&self) -> Option<u32> {
+        None
+    }
+
+    /// The active player's `PLAYER_FIELD_BYTES` byte 2 at the call: `Some(None)` with no player
+    /// object, `None` where the view holds no units.
+    fn action_bar_toggles(&self) -> Option<Option<u8>> {
+        None
+    }
+
     /// The UI's control flag (`0xbcfb8c`), which the control update for our own unit writes
     /// (`0x520fe0`) and a world entry sets (`0x513880`).
     fn has_control(&self) -> bool;
@@ -2564,6 +2601,15 @@ pub fn read_live<R>(f: impl FnOnce(&dyn LiveState) -> R) -> Option<R> {
 /// with none lent.
 pub fn write_live<R>(f: impl FnOnce(&mut dyn LiveState) -> R) -> Option<R> {
     super::world_loan::live(f)
+}
+
+/// Send `send` inside the verb's call through the lent view; behind a waiting call, or where no
+/// view sent it, it waits in the call queue, in call order.
+pub(crate) fn send_in_call(lua: &mlua::Lua, send: VerbSend) {
+    if super::calls::none_waiting(lua) && write_live(|l| l.verb_send(send)).unwrap_or(false) {
+        return;
+    }
+    super::calls::make(lua, super::ScriptCall::Send(send));
 }
 
 /// Run `f` with `view` lent as the live view, as a call into Lua lends it, for the VM's own tests.

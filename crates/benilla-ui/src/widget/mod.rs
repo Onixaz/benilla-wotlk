@@ -308,6 +308,9 @@ pub struct WidgetArena {
     /// The live EditBoxes, kept the same way, for the resize re-seat (`reseat_resized`) and the
     /// tick's walk, which flushes every shown box.
     editbox_kinds: Vec<FrameHandle>,
+    /// The live WorldFrames, kept the same way, for the tick's walk, which runs the world frame's
+    /// own update in its slot.
+    world_frame_kinds: Vec<FrameHandle>,
     /// The live ScrollFrames, kept the same way, for the scroll-range pump.
     scroll_kinds: Vec<FrameHandle>,
     /// Each frame slot's generation, kind and effective visibility, beside the arena: the per-tick
@@ -361,6 +364,7 @@ impl WidgetArena {
             tooltip_kinds: Vec::new(),
             minimap_kinds: Vec::new(),
             editbox_kinds: Vec::new(),
+            world_frame_kinds: Vec::new(),
             scroll_kinds: Vec::new(),
             glances: Vec::new(),
             link_epoch: 0,
@@ -388,6 +392,10 @@ impl WidgetArena {
 
     pub fn editbox_kinds(&self) -> &[FrameHandle] {
         &self.editbox_kinds
+    }
+
+    pub fn world_frame_kinds(&self) -> &[FrameHandle] {
+        &self.world_frame_kinds
     }
 
     pub fn scroll_kinds(&self) -> &[FrameHandle] {
@@ -702,6 +710,9 @@ impl WidgetArena {
             self.editbox_kinds.push(handle);
             self.build_editbox_engine_regions(handle);
         }
+        if matches!(kind, FrameKind::WorldFrame) {
+            self.world_frame_kinds.push(handle);
+        }
         if matches!(kind, FrameKind::Minimap) {
             self.minimap_kinds.push(handle);
             // The `CMinimap` ctor's last act, so a `CreateFrame("Minimap")` has its nine children
@@ -757,6 +768,7 @@ impl WidgetArena {
         self.tooltip_kinds.retain(|&t| t != h);
         self.minimap_kinds.retain(|&t| t != h);
         self.editbox_kinds.retain(|&t| t != h);
+        self.world_frame_kinds.retain(|&t| t != h);
         self.scroll_kinds.retain(|&t| t != h);
 
         for c in children {

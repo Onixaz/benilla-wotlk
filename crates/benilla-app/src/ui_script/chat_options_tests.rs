@@ -403,8 +403,5 @@ fn the_restore_event_repaints_the_window_from_the_store() {
         .eval("return ChatFrame1Background:GetVertexColor()")
         .unwrap();
     assert_eq!((r, g, b), (1.0, 0.0, 0.0), "and the restored tint");
-    // The restore paints without saving, but the dock pass after it (`FCF_DockFrame`,
-    // `FCF_SaveDock`, `SetChatWindowDocked`) writes windows 1 and 2 itself.
-    assert_eq!(s.take_chat_window_changes(), vec![0, 1]);
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }

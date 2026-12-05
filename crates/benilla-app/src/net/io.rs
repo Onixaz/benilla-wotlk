@@ -1035,7 +1035,7 @@ fn world(
             // world reopens it; back at the park, a realm list query dials it again ([`query`]).
             logon.close();
             // No `CMSG_SET_ACTIVE_MOVER` here: it waits for our own player's create, as the
-            // reference's does (`super::enter_world_on_self_create`); a server may drop it before then.
+            // reference's does (`super::enter_world_at_create`); a server may drop it before then.
             session.player_login(refuse_once(guid))?;
 
             let billing_time_rested = session.billing_time_rested();

@@ -198,11 +198,6 @@ impl super::UiScript {
     pub fn chat_colors(&self) -> Vec<ChatTypeColor> {
         self.model_mut().chat_colors.clone()
     }
-
-    /// Whether Lua changed a colour since the last drain, the app's cue to persist.
-    pub fn take_chat_color_changes(&mut self) -> bool {
-        drain_field!(self, chat_colors_changed)
-    }
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -236,7 +231,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         to_byte(b.unwrap_or(0.0)),
                     ];
                     model.chat_colors[i].rgb = rgb;
-                    model.chat_colors_changed = true;
                     (model.chat_colors[i].name.clone(), rgb)
                 };
                 let (name, rgb) = written;
@@ -271,7 +265,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(());
                 };
                 model.chat_colors[i].by_class = on;
-                model.chat_colors_changed = true;
             }
             super::tick::fire_event_into(
                 lua,
@@ -287,7 +280,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, _ignored: MultiValue| {
             let mut model = crate::script::model_mut_of(lua);
             reset(&mut model.chat_colors);
-            model.chat_colors_changed = true;
             Ok(Value::Nil)
         })?,
     )?;
@@ -325,7 +317,7 @@ mod tests {
 
     #[test]
     fn change_chat_color_truncates_stores_and_fires_the_renormalised_bytes() {
-        let mut s = UiScript::new().unwrap();
+        let s = UiScript::new().unwrap();
         s.run(
             "local f = CreateFrame('Frame') f:RegisterEvent('UPDATE_CHAT_COLOR') \
              f:SetScript('OnEvent', function(self, event, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9) SEEN = {arg1, arg2, arg3, arg4} end) \
@@ -345,13 +337,11 @@ mod tests {
             (heard - f64::from(127.0f32 * (1.0f32 / 255.0f32))).abs() < 1e-12,
             "the just-written byte re-normalised, not the 0.5 that was passed: {heard}"
         );
-        assert!(s.take_chat_color_changes());
-        assert!(!s.take_chat_color_changes(), "the cue is one-shot");
     }
 
     #[test]
     fn an_unknown_type_writes_nothing_and_fires_nothing() {
-        let mut s = UiScript::new().unwrap();
+        let s = UiScript::new().unwrap();
         s.run(
             "local f = CreateFrame('Frame') f:RegisterEvent('UPDATE_CHAT_COLOR') \
              f:SetScript('OnEvent', function() SEEN = true end) \
@@ -359,7 +349,6 @@ mod tests {
         )
         .unwrap();
         assert!(s.eval::<bool>("return SEEN == nil").unwrap());
-        assert!(!s.take_chat_color_changes());
     }
 
     #[test]
@@ -383,7 +372,6 @@ mod tests {
         assert_eq!(table[0].rgb, [255, 255, 0]);
         assert_eq!(table[CHANNEL_INDEX - 1].rgb, [255, 192, 192]);
         assert_eq!(table[FIXED_CHAT_TYPES + 9].name, "CHANNEL10");
-        assert!(s.take_chat_color_changes());
     }
 
     #[test]

@@ -177,6 +177,7 @@ pub struct PossessView {
 impl super::UiScript {
     /// Take the `CastPetAction` calls out of the call stream, as 1-based slots; the app decides
     /// what each one sends.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pet_actions(&mut self) -> Vec<u32> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::PetAction(slot) => Some(*slot),
@@ -186,6 +187,7 @@ impl super::UiScript {
 
     /// Take the one-shot orders (`PetAttack` and the rest) out of the call stream, each a packed
     /// slot word.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pet_orders(&mut self) -> Vec<u32> {
         self.take_calls_where(|c| match c {
             super::ScriptCall::PetOrder(packed) => Some(*packed),

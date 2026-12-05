@@ -447,6 +447,10 @@ pub(crate) fn latch_and_dispatch(
     let mut script = world
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share);
+    // Autorun's bit of the input control's word (`0x1000`), which the controller keeps.
+    let autorun = world
+        .get_resource::<crate::player::Player>()
+        .is_some_and(|p| p.autorun);
     let mut p = inputs.get_mut(world);
     // One binding body, down or up, with the `World` lent.
     macro_rules! run {
@@ -514,6 +518,8 @@ pub(crate) fn latch_and_dispatch(
     if let Some(s) = script.as_mut() {
         let made = s.take_binding_input();
         p.state.apply_script_input(made);
+        // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
+        s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
     }
 
     let keys = p.keys.clone();

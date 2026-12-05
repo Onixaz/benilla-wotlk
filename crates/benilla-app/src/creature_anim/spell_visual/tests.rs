@@ -1210,6 +1210,18 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         vec![(ANIMATED, true, cube), (SILENT, false, None)],
         "deferred iff the cast kit animates; a missile row with no model flies the error cube; no missile and no ammo, no flight"
     );
+
+    // The GO's cast kit plays as type 0 (`0x7453f2`): its anim is the one that latches.
+    let caster_go = cast_event(caster, ANIMATED, CastEventKind::Go { ends_cast: true });
+    app.world_mut().write_message(caster_go);
+    app.update();
+    let plays: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<EmoteAnim>>()
+        .drain()
+        .map(|e| (e.anim_id, e.play.latches()))
+        .collect();
+    assert_eq!(plays, vec![(53, true)]);
 }
 
 /// A router app with one dest-targeted spell of this visual row, its kits and effect paths.
@@ -5591,4 +5603,160 @@ fn an_area_landing_plays_a_listed_unit_s_kits_under_the_hit_s_gate_with_no_wound
             .count();
         assert_eq!(wounds, 0, "case {i}: an area landing flinches nobody");
     }
+}
+
+/// An instant trajectory cast no animation holds plays its cast kit and flies its missile at the
+/// press (`0x809f80`'s instant arm); its server GO plays no cast kit and makes no missile
+/// (`0x80e1b0`'s trajectory arm). Run through the real send and the real router.
+#[test]
+fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
+    const SHOT: u32 = 62306;
+    const SHOT_VISUAL: u32 = 70;
+    const SHOT_KIT: u32 = 40;
+    const MISSILE_ROW: u32 = 5;
+    const SHOT_ANIM: u16 = 107;
+    const PET: u64 = 0xF150_0000_0000_0001;
+
+    let mut app = app();
+    // `WorldCollision`, over an empty world.
+    app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
+    app.add_plugins((
+        bevy::transform::TransformPlugin,
+        bevy::asset::AssetPlugin::default(),
+        bevy::scene::ScenePlugin,
+        avian3d::prelude::PhysicsPlugins::new(PostUpdate),
+    ));
+    app.init_asset::<Mesh>()
+        .init_resource::<benilla_world::collision::ColliderEpoch>()
+        .init_resource::<super::super::PlaySeq>();
+    app.finish();
+    app.cleanup();
+    crate::vehicle::add_send_for_tests(&mut app);
+    let (net, sent) = crossbeam_channel::unbounded();
+    app.insert_resource(crate::net::NetCommands(net));
+    // The visual's `0x4` flag: the cast kit animates, and nothing holds the cast for it.
+    app.insert_resource(SpellVisuals(
+        SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                SHOT_VISUAL,
+                VisualStages {
+                    cast: SHOT_KIT,
+                    missile_gate: 1,
+                    flags: 0x4,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::from([(
+                SHOT_KIT,
+                VisualKit {
+                    anim_id: Some(SHOT_ANIM),
+                    ..Default::default()
+                },
+            )]),
+        )
+        .with_missile(
+            MISSILE_ROW,
+            benilla_formats::SpellMissileRec {
+                flags: 0x1,
+                pitch_min: 0.4,
+                pitch_max: 0.6,
+                speed_min: 10.0,
+                speed_max: 50.0,
+                gravity: 20.0,
+                ..Default::default()
+            },
+        ),
+    ));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(HashMap::from([(
+            SHOT,
+            SpellDisplay {
+                visual: SHOT_VISUAL,
+                missile: MISSILE_ROW,
+                speed: 24.0,
+                ..Default::default()
+            },
+        )])),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    let mover = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            crate::net::Guid(PET),
+            crate::net::ActiveMover,
+        ))
+        .id();
+    let played = |app: &mut App| -> (usize, usize) {
+        let anims = app
+            .world_mut()
+            .resource_mut::<Messages<EmoteAnim>>()
+            .drain()
+            .filter(|a| a.entity == mover)
+            .count();
+        let missiles = app
+            .world_mut()
+            .resource_mut::<Messages<MissileSpawn>>()
+            .drain()
+            .filter(|m| m.caster == mover)
+            .count();
+        (anims, missiles)
+    };
+    app.world_mut()
+        .resource_mut::<crate::vehicle::TrajectoryCasts>()
+        .0
+        .push(crate::vehicle::TrajectoryCast {
+            caster: PET,
+            spell_id: SHOT,
+            count: 1,
+        });
+    // The send runs after the router, which reads the press the next frame.
+    app.update();
+    assert!(
+        matches!(
+            sent.try_recv(),
+            Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id: SHOT, .. })
+        ),
+        "the press is sent at once"
+    );
+    app.update();
+    assert_eq!(
+        played(&mut app),
+        (1, 1),
+        "the press: its kit and its missile"
+    );
+
+    let seq = app
+        .world_mut()
+        .resource_mut::<super::super::PlaySeq>()
+        .next();
+    app.world_mut().write_message(CastEvent {
+        entity: mover,
+        spell_id: SHOT,
+        kind: CastEventKind::Go { ends_cast: false },
+        cast_count: 1,
+        seq,
+    });
+    app.world_mut().write_message(SpellGoTargets {
+        list: Vec::new(),
+        target_mask: 0x60,
+        src: None,
+        src_deck: None,
+        caster: mover,
+        spell_id: SHOT,
+        hits: Vec::new(),
+        misses: Vec::new(),
+        dest: None,
+        dest_deck: None,
+        points: Vec::new(),
+        ammo: None,
+        seq,
+        trajectory: None,
+        reflected: 0,
+        reflects: Vec::new(),
+        caster_guid: PET,
+        server_time: 0,
+    });
+    app.update();
+    assert_eq!(played(&mut app), (0, 0), "the server's GO adds neither");
 }

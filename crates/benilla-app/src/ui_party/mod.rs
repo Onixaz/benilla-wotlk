@@ -17,18 +17,19 @@ use crate::ui_script::UiFeed;
 pub(crate) mod difficulty;
 mod feed;
 pub(crate) mod live;
-pub(crate) use feed::{
-    feed_party_units, overlay_roles, run_request, unheld_group_state, unheld_pet_state, PartyUnits,
-};
+pub(crate) use feed::{overlay_roles, run_request, unheld_group_state, unheld_pet_state};
 pub(crate) mod net;
 mod pets;
 mod records;
+#[cfg(test)]
+#[cfg(test)]
+pub(crate) use feed::PARTY_PET_TOKENS;
+#[cfg(test)]
+pub(crate) use feed::RAID_ROW_BUILDS;
 pub(crate) use feed::{
     raid_row_guid, raid_row_guids, synthetic_raid, synthetic_roster, GROUPTYPE_RAID,
     GROUP_MEMBER_SUBGROUP,
 };
-#[cfg(test)]
-pub(crate) use feed::{PARTY_PET_TOKENS, RAID_ROW_BUILDS};
 
 pub(crate) struct UiPartyPlugin;
 
@@ -44,10 +45,8 @@ impl Plugin for UiPartyPlugin {
                 Update,
                 (
                     difficulty::feed_instance_difficulty.in_set(UiFeed),
-                    // A client timer, ahead of the UI phases (`0x403370`).
-                    ready_check_timer
-                        .after(benilla_world::schedule::WorldStage::Net)
-                        .before(crate::ui_script::UiPress),
+                    // A client timer (`0x403370`), run with the event timers (`0x481100`).
+                    ready_check_timer.in_set(crate::game_loop::GameLoop::Timers),
                 ),
             );
     }

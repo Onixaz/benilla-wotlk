@@ -145,9 +145,6 @@ enum Step {
     /// The pet bar's feed and its cooldown flush: `GetPetActionCooldown`.
     /// The VM's tick: the `OnUpdate` scripts and the cooldown widgets' update.
     Tick,
-    /// The units' feed: the `"target"` snapshot and `PLAYER_TARGET_CHANGED` for a selection a
-    /// script did not move.
-    UnitFeed,
 }
 
 impl Step {
@@ -159,7 +156,6 @@ impl Step {
             Step::ScriptCalls => "::script_calls::apply_script_calls",
             Step::WorldSelect => "::click::select_on_click",
             Step::Tick => "::extract::tick_script",
-            Step::UnitFeed => "::ui_unit::feed_units",
         }
     }
 
@@ -175,10 +171,6 @@ impl Step {
                 schedule.add_systems(crate::target::click::select_on_click.in_set(self))
             }
             Step::Tick => schedule.add_systems(crate::ui_script::extract::tick_script.in_set(self)),
-            Step::UnitFeed => {
-                crate::ui_unit::feed_units_in(schedule, self);
-                schedule
-            }
         };
     }
 }
@@ -798,8 +790,9 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
     assert!(g.before(latch, Step::WorldSelect.suffix()));
     assert!(g.before(Step::WorldSelect.suffix(), Step::Tick.suffix()));
     assert!(g.before(Step::ScriptCalls.suffix(), Step::WorldSelect.suffix()));
-    assert!(g.before("::controller::control", "::update_hover"));
-    for pick in [latch, "::update_hover"] {
+    // The hover pick runs in the tick's walk, the world frame's slot (`0x4fa13a`).
+    assert!(g.before("::controller::control", Step::Tick.suffix()));
+    for pick in [latch, Step::Tick.suffix()] {
         for leg in [
             "::act_on_arrival",
             "::act_on_right_click",
@@ -1115,11 +1108,12 @@ fn a_bag_item_use_is_sent_once_and_its_gcd_reaches_the_bar() {
 
 /// No feed publishes cooldowns: the bar, the pet bar, the spellbook, the forms, the companions
 /// and the bags read them at the call and the presses fire their signals inside the press; the
-/// runes' regen tick runs before the UI's tick as the player's update does (`0x728aa6`).
+/// runes' regen tick runs in the UI idle's power regen (`0x52b21a` -> `0x5196f0` -> `0x728aa6`),
+/// so the idle step runs it before the paint's tick.
 #[test]
 fn the_rune_regen_runs_before_the_tick() {
     let g = graph_or_skip!();
-    assert!(g.before("::tick_runes", Step::Tick.suffix()));
+    assert!(g.before("::game_loop::run_idle", Step::Tick.suffix()));
 }
 
 /// The presses outside the script calls run in the press pass before the feed and tick (`0x480410` before `0x495320`), their GCD signals at their step (`0x805d70` -> `0x805ec3`): each shows its sweep in its press's frame.
@@ -1140,10 +1134,6 @@ fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
         assert!(
             g.before(Step::ScriptCalls.suffix(), press),
             "{press} follows the script calls"
-        );
-        assert!(
-            g.before(press, Step::UnitFeed.suffix()),
-            "{press} precedes the feed"
         );
         assert!(
             g.before(press, Step::Tick.suffix()),
@@ -1408,19 +1398,19 @@ fn target_unit_then_unit_name_reads_the_new_target_in_one_chunk() {
     );
 }
 
-/// A snapshot the setter's tail wrote is diffed by the feed against what the VM holds: the
-/// selection moved back by a path that is not a script's leaves no stale `"target"` behind.
+/// `"target"` is read at the call (`0x60c1c0`): the selection moved back by a path that is not a
+/// script's reads the old target, whatever the setter's tail wrote before.
 #[test]
 fn a_target_the_tail_wrote_is_replaced_when_the_selection_moves_back() {
-    let mut rig = rig_or_skip!(&[Step::UnitFeed, Step::Tick]);
+    let mut rig = rig_or_skip!(&[Step::Tick]);
     bob_at_42(&mut rig);
     rig.lua(TICK_DO);
     rig.lua(r#"TICK_DO = function() TargetUnit("party1") end"#);
     rig.frame();
-    let health: i64 = rig
-        .vm()
-        .eval(r#"return UnitHealth("target")"#)
-        .expect("a read");
+    let health: i64 = crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval(r#"return UnitHealth("target")"#).expect("a read")
+    })
+    .expect("a VM");
     assert_eq!(health, 42, "the tail wrote the new target's snapshot");
     rig.lua("TICK_DO = nil");
     let old = rig.app.world().resource::<GuidIndex>().0[&OLD];
@@ -1430,14 +1420,11 @@ fn a_target_the_tail_wrote_is_replaced_when_the_selection_moves_back() {
         ..Default::default()
     };
     rig.frame();
-    let health: i64 = rig
-        .vm()
-        .eval(r#"return UnitHealth("target")"#)
-        .expect("a read");
-    assert_eq!(
-        health, 100,
-        "the feed pushed the old target's snapshot over the tail's"
-    );
+    let health: i64 = crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval(r#"return UnitHealth("target")"#).expect("a read")
+    })
+    .expect("a VM");
+    assert_eq!(health, 100, "the old target, read at the call");
 }
 
 /// The setter fires `PLAYER_TARGET_CHANGED` before it returns (`0x524f54`), after the usable
@@ -2617,6 +2604,104 @@ fn a_queued_call_applies_before_the_in_call_one() {
     rig.lua(r#"TICK_DO = function() CastSpellByName("Bolt") end"#);
     rig.frame();
     assert_eq!(rig.casts(), [(BOLT, Some(NEW))]);
+}
+
+/// A chat or addon send made where no `World` is lent waits in the call queue and goes out once,
+/// at the next apply, as 12340 sends it in its call (`0x50d2a5`-`0x50d695`, `0x500560`): never lost.
+#[test]
+fn an_unlent_chat_and_addon_send_wait_and_go_out_once() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.lua(
+        r#"SendChatMessage("hi", "WHISPER", nil, "Bob")
+        SendAddonMessage("oRA", "sync", "WHISPER", "Bob")"#,
+    );
+    let sends = |rig: &Rig| -> Vec<&'static str> {
+        rig.sent()
+            .into_iter()
+            .filter_map(|c| match c {
+                ClientCommand::Chat { .. } => Some("chat"),
+                ClientCommand::AddonMessage { .. } => Some("addon"),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(sends(&rig).is_empty(), "no hook lent: the sends wait");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert_eq!(sends(&rig), ["chat", "addon"], "in call order");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert!(sends(&rig).is_empty(), "each goes out once");
+}
+
+/// A send made where a `World` is lent while an unlent one still waits goes out behind it, as
+/// 12340 sends each inside its own call (`0x50d170`, `0x500560`), so the wire keeps call order.
+#[test]
+fn a_lent_send_waits_behind_an_unlent_one() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.lua(TICK_DO);
+    rig.lua(
+        r#"SendChatMessage("a", "WHISPER", nil, "Bob")
+        SendAddonMessage("oRA", "a", "WHISPER", "Bob")"#,
+    );
+    rig.lua(
+        r#"TICK_DO = function()
+            SendAddonMessage("oRA", "b", "WHISPER", "Bob")
+            SendChatMessage("b", "WHISPER", nil, "Bob")
+        end"#,
+    );
+    rig.frame();
+    let sends: Vec<String> = rig
+        .sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::Chat { text, .. } => {
+                Some(format!("chat {}", String::from_utf8_lossy(&text)))
+            }
+            ClientCommand::AddonMessage { text, .. } => {
+                Some(format!("addon {}", String::from_utf8_lossy(&text)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sends,
+        ["chat a", "addon oRA	a", "addon oRA	b", "chat b"],
+        "in call order"
+    );
+}
+
+/// A player verb's packet made where no `World` is lent waits in the call queue beside the other
+/// calls and goes out once at the next apply, in call order, as 12340 sends each in its call
+/// (`TogglePVP` at `0x516877`, `SetActionBarToggles` at `0x5a82cf`); before, the player build lost it.
+#[test]
+fn an_unlent_verb_packet_waits_in_call_order_and_goes_out_once() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.lua(
+        r#"TogglePVP()
+        SendChatMessage("a", "WHISPER", nil, "Bob")
+        SetPVP(1)
+        SetActionBarToggles(1, nil, 1, nil)"#,
+    );
+    let sends = |rig: &Rig| -> Vec<String> {
+        rig.sent()
+            .into_iter()
+            .filter_map(|c| match c {
+                ClientCommand::TogglePvp => Some("toggle".to_string()),
+                ClientCommand::SetPvp { state } => Some(format!("pvp {state}")),
+                ClientCommand::SetActionBarToggles { toggles } => Some(format!("bars {toggles}")),
+                ClientCommand::Chat { .. } => Some("chat".to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(sends(&rig).is_empty(), "no World lent: the packets wait");
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert_eq!(
+        sends(&rig),
+        ["toggle", "chat", "pvp 1", "bars 5"],
+        "in call order"
+    );
+    crate::script_calls::apply_script_calls(rig.app.world_mut());
+    assert!(sends(&rig).is_empty(), "each goes out once");
 }
 
 /// A macro's lines each apply their call as the line runs (`0x564e5d`), so a line after `/target`

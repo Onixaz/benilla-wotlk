@@ -236,8 +236,8 @@ impl Plugin for LightingPlugin {
                     .in_set(LightingResolveSet)
                     // The storm blend reads this frame's weather densities.
                     .after(crate::weather::WeatherTick)
-                    // This frame's game clock, published in the wire-drain stage (`WorldTime`).
-                    .after(crate::schedule::WorldStage::Net)
+                    // This frame's game clock, published in the wire-drain stage (`WorldTime`): the
+                    // stage order puts the resolve after it.
                     // This frame's submersion verdict, which the sky-pass suppression also reads.
                     .after(crate::liquid::SubmersionVerdict),
             );

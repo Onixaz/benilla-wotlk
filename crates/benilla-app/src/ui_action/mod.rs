@@ -311,7 +311,7 @@ pub(crate) fn real_spells() -> Option<Spells> {
 /// stores a spell's id by its `Effect[0]` (switch `0x54209e`), and unlearning clears it
 /// (`0x53fb37`..`0x53fb77`). The skin cursor and click read the slots through the skinning lookup
 /// (`0x53bce0`, [`Self::skinning_spell`]), so a corpse whose slot is empty gets neither.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq, Debug)]
 pub(crate) struct LearnedAbilities {
     /// `[0xbe5d6c + 4 × EffectMiscValue[0]]` (`0x5420c7`): the known `SPELL_EFFECT_SKINNING` spell
     /// of each [`skinning_type`], leather (the Skinning ranks), herb (32605), rock (32606) and
@@ -323,7 +323,13 @@ pub(crate) struct LearnedAbilities {
     /// The known `SPELL_EFFECT_FEED_PET` spell, latched; gate 3 of [`drop_item::drop_item_on_unit`]
     /// and the spell it casts.
     pub(crate) feed_pet: Option<u32>,
+    /// `[0xbe5d84]` (`0x542286`): the known `AttributesEx4 & 0x1000000` spell, the one the
+    /// auto-ranged combat mode repeats (Auto Shot).
+    pub(crate) auto_ranged: Option<u32>,
 }
+
+/// The auto-ranged spell's attribute (`0x54227c`).
+const ATTR_EX4_AUTO_RANGED: u32 = 0x100_0000;
 
 /// What the skinning lookup (`0x53bce0`) tells apart by the object's type mask.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -419,18 +425,20 @@ fn track_learned_abilities(
         last_with(SPELL_EFFECT_SKIN_PLAYER_CORPSE, None),
         last_with(SPELL_EFFECT_FEED_PET, None),
     );
-    if (skinning, skin_player_corpse, feed_pet)
-        != (
-            learned.skinning,
-            learned.skin_player_corpse,
-            learned.feed_pet,
-        )
-    {
-        *learned = LearnedAbilities {
-            skinning,
-            skin_player_corpse,
-            feed_pet,
-        };
+    let auto_ranged = actions.spells.iter().copied().rfind(|&id| {
+        spells
+            .catalog
+            .get(id)
+            .is_some_and(|d| d.attributes_ex4 & ATTR_EX4_AUTO_RANGED != 0)
+    });
+    let next = LearnedAbilities {
+        skinning,
+        skin_player_corpse,
+        feed_pet,
+        auto_ranged,
+    };
+    if next != *learned {
+        *learned = next;
     }
 }
 
@@ -475,13 +483,12 @@ impl Plugin for UiActionPlugin {
             .add_systems(
                 Update,
                 (
-                    // The rank pass writes the store every lent view reads, so it runs ahead of
-                    // every VM holder, after the packets that dirty it. The drains follow the
-                    // input pass, in any order: a gesture fills only one of their queues.
+                    // The rank pass writes the store every lent view reads, right after the packets
+                    // that dirty it. The drains follow the input pass, in any order: a gesture
+                    // fills only one of their queues.
                     ranks::normalize_action_ranks
                         .in_set(ActionRanks)
-                        .after(benilla_world::schedule::WorldStage::Net)
-                        .before(crate::ui_script::UiPress),
+                        .after(benilla_world::schedule::WorldStage::Net),
                     feed::feed_actions.in_set(UnitFeed).in_set(SlotIdentityFeed),
                     crate::ui_script::raises::then_fire(equipment_sets::drain_equipment_sets)
                         .in_set(UiDrain),
@@ -614,5 +621,25 @@ mod learned_tests {
             miner.skinning_spell(SkinSubject::Creature { type_flags: 0 }),
             None
         );
+    }
+
+    /// The install's auto-ranged spell carries `AttributesEx4 & 0x1000000` (`0x54227c`): Auto Shot
+    /// 75 fills the slot; the wand's Shoot 5019 and the strike Raptor Strike 2973 do not.
+    #[test]
+    fn the_auto_ranged_spell_files_by_its_attribute() {
+        let Some(spells) = real_spells() else { return };
+        let mut app = App::new();
+        app.insert_resource(spells);
+        app.init_resource::<PlayerActions>();
+        app.init_resource::<LearnedAbilities>();
+        app.add_systems(Update, track_learned_abilities);
+        let mut learned = |book: &[u32]| {
+            app.world_mut().resource_mut::<PlayerActions>().spells = book.iter().copied().collect();
+            app.update();
+            app.world().resource::<LearnedAbilities>().auto_ranged
+        };
+        assert_eq!(learned(&[2973, 75]), Some(75));
+        assert_eq!(learned(&[5019]), None);
+        assert_eq!(learned(&[2973]), None);
     }
 }

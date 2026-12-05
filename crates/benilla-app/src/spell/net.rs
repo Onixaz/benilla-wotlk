@@ -214,9 +214,11 @@ fn on_session_end(
 ) {
     if let SessionEvent::Disconnected { .. } = ev {
         clear_bar(&mut slots);
-        // The same entry's spell init zeroes the failure repeat's kept spell (`0x742a5c` -> `0x8102f9`).
+        // The same entry's spell init zeroes the failure repeat's kept spell and resets the
+        // auto-ranged reason (`0x742a5c` -> `0x8102f9`, `0x8102ef`).
         if let Some(mut last) = last_failure {
             last.clear_spell();
+            last.clear_auto_ranged_reason();
         }
     }
 }
@@ -2073,6 +2075,8 @@ fn spell_go(
                     guid,
                     engaged,
                     false,
+                    None,
+                    false,
                     auto_repeat,
                     sheath,
                     commands,
@@ -2658,7 +2662,7 @@ mod tests {
         let other = world.spawn(ranged()).id();
         world.insert_resource(GuidIndex([(1, me), (2, other)].into_iter().collect()));
         world.insert_resource(SelfGuid(Some(1)));
-        world.insert_resource(AutoRepeatActive(Some(75)));
+        world.insert_resource(AutoRepeatActive(Some(75), None));
         let cancel = |world: &mut World, guid: u64| {
             world
                 .run_system_once(
@@ -3713,7 +3717,7 @@ mod tests {
 
         app.world_mut()
             .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
-            .record(vehicle, THROW, 0.0);
+            .record(vehicle, THROW, 0.0, 0);
         assert_eq!(
             start(&mut app),
             (false, vec![CastEventKind::Start { visuals: false }]),
@@ -4758,7 +4762,7 @@ mod tests {
             let chained = chain_of(
                 &pending,
                 Some(&spells()),
-                &AutoRepeatActive(running),
+                &AutoRepeatActive(running, None),
                 spell_id,
                 0,
             );

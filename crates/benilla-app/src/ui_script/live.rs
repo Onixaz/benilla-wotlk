@@ -29,6 +29,7 @@ pub(crate) struct LiveView<'w, 's> {
     inspect: crate::ui_inspect::InspectLive<'w, 's>,
     quest: crate::ui_quest_watch::QuestView<'w, 's>,
     clock: Option<Res<'w, crate::net::ServerWallClock>>,
+    billing_time_rested: Option<Res<'w, crate::net::BillingTimeRested>>,
     world_state_ui: crate::world_state_ui::WorldStateUiLive<'w>,
     item_range: crate::ui_quest_watch::ItemRangeLive<'w, 's>,
     quest_tooltip: crate::ui_quest_log::tooltip::QuestTooltipLive<'w, 's>,
@@ -280,6 +281,18 @@ impl LiveView<'_, '_> {
         fields.is_unit().then_some(fields)
     }
 
+    /// Our player object's fields (`0x4d3790` then the type-mask lookup): `Some(None)` with none,
+    /// `None` with no object index to read.
+    fn active_fields(&self) -> Option<Option<&benilla_protocol::ObjectFields>> {
+        self.index.as_ref()?;
+        let me = self.self_guid.as_ref().and_then(|g| g.0);
+        Some(
+            me.and_then(|g| self.unit(g)).filter(|f| {
+                f.object_type() == Some(benilla_protocol::messages::ObjectType::Player)
+            }),
+        )
+    }
+
     /// A held player's entity, the object lookup with the player type mask (`0x54c3e7`).
     fn player_entity(&self, guid: u64) -> Option<Entity> {
         let &entity = self.index.as_ref()?.0.get(&guid)?;
@@ -430,6 +443,7 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
             now.items = pending.records().iter().filter_map(|r| r.item).collect();
         }
         now.auto_repeat = self.cast.auto_repeat.as_deref().and_then(|a| a.0);
+        now.auto_ranged = self.cast.auto_repeat.as_deref().and_then(|a| a.1);
         now.attacking = !self.engaged.is_empty();
         now.trade_line = self.trade.as_deref().and_then(|t| t.line());
         now.race_class = crate::spell::race_class(store);
@@ -476,6 +490,42 @@ impl LiveState for LiveView<'_, '_> {
 
     fn active_player(&self) -> Option<u64> {
         self.self_guid.as_ref()?.0
+    }
+
+    /// Read off our object at the call (`0x60ea60`, `0x60eae0`).
+    fn player_xp(&self) -> Option<Option<(u32, u32)>> {
+        Some(self.active_fields()?.map(|f| {
+            (
+                f.player_xp().unwrap_or(0),
+                f.player_next_level_xp().unwrap_or(0),
+            )
+        }))
+    }
+
+    /// Read off our object at the call (`0x51b8b0`, `0x51b960`).
+    fn player_rest(&self) -> Option<Option<(u8, u32)>> {
+        Some(self.active_fields()?.map(|f| {
+            (
+                f.player_rest_state().unwrap_or(0),
+                f.player_rest_state_experience().unwrap_or(0),
+            )
+        }))
+    }
+
+    fn active_player_flags(&self) -> Option<Option<u32>> {
+        Some(self.active_fields()?.map(|f| f.player_flags()))
+    }
+
+    fn billing_time_rested(&self) -> Option<u32> {
+        self.billing_time_rested.as_ref().map(|b| b.0)
+    }
+
+    /// Read off our object at the call (`0x5a8790`).
+    fn action_bar_toggles(&self) -> Option<Option<u8>> {
+        Some(
+            self.active_fields()?
+                .map(|f| f.player_action_bar_toggles().unwrap_or(0)),
+        )
     }
 
     fn unit_state(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitState>> {
@@ -2979,6 +3029,21 @@ impl LiveState for LiveView<'_, '_> {
         ))
     }
 
+    /// The `"pet"` token's unit, our charm else our summon (`0x60acc3`-`0x60acd3`), read at the call.
+    fn pet_combat_stats(&self) -> Option<Option<benilla_ui::script::UnitCombatStats>> {
+        let sheet = self.char_sheet.as_ref()?;
+        let Some(me) = self.active_fields()? else {
+            return Some(None);
+        };
+        let owner_class = me.unit_bytes_0().map(|b| ((b >> 8) & 0xff) as u8);
+        let pet = me.unit_pet_guid().filter(|&g| g != 0);
+        let store = pet
+            .and_then(|g| self.index.as_ref()?.0.get(&g).copied())
+            .and_then(|e| self.stores.get(e).ok())
+            .filter(|s| s.0.is_unit());
+        Some(store.map(|s| sheet.pet_combat_stats(s, owner_class)))
+    }
+
     fn inventory_slot(&self, slot: usize) -> Option<Option<benilla_ui::script::InvSlotView>> {
         let entity = self.player_entity(self.active_player()?)?;
         let store = self.stores.get(entity).ok()?;
@@ -3709,6 +3774,9 @@ enum UiEvent {
     Fire(&'static str, Vec<ScriptValue>),
     /// An event fired once for each token naming the unit, the token first (`0x60bb70`), the tokens read as it fires.
     Unit(u64, &'static str, Vec<ScriptValue>),
+    /// A unit field's script watch (`0x60c240`, `0x60c280`): [`UiEvent::Unit`] for a unit the
+    /// script events registered (`0x614190`), nothing for any other.
+    Watch(u64, &'static str),
     /// The cursor clear a handler runs beside its event (`0x520fab`).
     ClearCursor,
     /// A write to what the VM owns, such as the battlefield list a list packet fills (`0x54e390`).
@@ -3760,6 +3828,11 @@ impl UiEvents {
     /// fires nothing.
     pub(crate) fn unit_signal(&mut self, guid: u64, event: &'static str, args: Vec<ScriptValue>) {
         self.0.push(UiEvent::Unit(guid, event, args));
+    }
+
+    /// A unit field's script watch firing `event` ([`UiEvent::Watch`]).
+    pub(crate) fn watch_signal(&mut self, guid: u64, event: &'static str) {
+        self.0.push(UiEvent::Watch(guid, event));
     }
 
     /// Clear the cursor in turn with the events around it.
@@ -3893,6 +3966,7 @@ impl UiEvents {
                 let (head, args) = match e {
                     UiEvent::Fire(name, args) => (name.to_string(), args),
                     UiEvent::Unit(guid, name, args) => (format!("{name}@{guid:#x}"), args),
+                    UiEvent::Watch(guid, name) => return format!("{name}@{guid:#x}"),
                     _ => return "<world>".to_string(),
                 };
                 std::iter::once(head)
@@ -3918,6 +3992,10 @@ impl UiEvents {
             }
             UiEvent::Unit(guid, name, args) if *name == event => {
                 out.push((Some(*guid), std::mem::take(args)));
+                false
+            }
+            UiEvent::Watch(guid, name) if *name == event => {
+                out.push((Some(*guid), Vec::new()));
                 false
             }
             _ => true,
@@ -4010,7 +4088,7 @@ impl UiEvents {
 #[cfg(test)]
 fn name_of(event: &UiEvent) -> &'static str {
     match event {
-        UiEvent::Fire(name, _) | UiEvent::Unit(_, name, _) => name,
+        UiEvent::Fire(name, _) | UiEvent::Unit(_, name, _) | UiEvent::Watch(_, name) => name,
         UiEvent::ClearCursor => "<clear cursor>",
         UiEvent::Write(_) => "<write>",
         UiEvent::SystemLine(key, _) => key,
@@ -4175,6 +4253,7 @@ fn fire_batch(world: &mut World, batch: &mut Vec<UiEvent>) {
             match event {
                 UiEvent::Fire(event, args) => script.fire_event(event, args),
                 UiEvent::Unit(guid, event, args) => script.fire_unit_event(guid, event, args),
+                UiEvent::Watch(guid, event) => script.fire_watch_event(guid, event),
                 UiEvent::ClearCursor => script.clear_cursor_payload(),
                 UiEvent::Write(write) => write(script),
                 // Split out by the caller.

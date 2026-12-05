@@ -262,6 +262,7 @@ impl super::UiScript {
 
     /// Take the `CastSpell(id, "pet")` calls out of the call stream as `(spell id, onSelf)`: each
     /// is a `CMSG_PET_ACTION` with a type-1 word, not a player cast.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pet_spell_casts(&mut self) -> Vec<(u32, bool)> {
         self.take_calls_where(|c| match c {
             ScriptCall::CastPetSpell { spell_id, on_self } => Some((*spell_id, *on_self)),
@@ -271,6 +272,7 @@ impl super::UiScript {
 
     /// Take the `CastSpell`, `CastSpellByName` and `CastSpellByID` calls out of the call stream
     /// as `(spell id, target)`.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_spell_casts(&mut self) -> Vec<(u32, CastAt)> {
         self.take_calls_where(|c| match c {
             ScriptCall::CastSpell { spell_id, at, .. } => Some((*spell_id, at.clone())),
@@ -280,6 +282,7 @@ impl super::UiScript {
 
     /// Take the `SpellStopCasting()` calls out of the call stream: whether there was one. The app
     /// stops the auto-repeat first, else the in-flight cast, the reference's order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_spell_stop(&mut self) -> bool {
         !self
             .take_calls_where(|c| matches!(c, ScriptCall::SpellStopCasting).then_some(()))
@@ -288,6 +291,7 @@ impl super::UiScript {
 
     /// Take the `SpellStopTargeting()` calls, the ESC chain's rung (`UIParent.lua:1490`), out of
     /// the call stream: whether there was one. The app clears its targeting mode.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_stop_targeting(&mut self) -> bool {
         !self
             .take_calls_where(|c| matches!(c, ScriptCall::SpellStopTargeting).then_some(()))

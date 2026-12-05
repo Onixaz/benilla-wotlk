@@ -5,6 +5,7 @@
 
 use mlua::Lua;
 
+#[cfg(any(test, feature = "fixtures"))]
 use super::{NearestMode, ScriptCall};
 
 /// A selection ask from Lua, queued in call order for the app to resolve and commit. The reference
@@ -435,6 +436,7 @@ impl super::UiScript {
 
     /// Push `PLAYER_XP` and `PLAYER_NEXT_LEVEL_XP`, private fields that `UnitXP` and `UnitXPMax`
     /// answer for `"player"` alone.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_player_xp(&mut self, xp: u32, next_level_xp: u32) {
         let mut model = self.model_mut();
         model.player_xp = xp;
@@ -444,6 +446,7 @@ impl super::UiScript {
     /// Push the rest state (`PLAYER_BYTES_2` byte 3), the rested pool
     /// (`PLAYER_REST_STATE_EXPERIENCE`, raw) and `PLAYER_FLAGS_RESTING` together, so
     /// `GetRestState`, `GetXPExhaustion` and `IsResting` never read a half update.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_rest_state(&mut self, state: u8, pool: u32, resting: bool) {
         let mut model = self.model_mut();
         model.rest_state = state;
@@ -453,6 +456,7 @@ impl super::UiScript {
 
     /// Push `PLAYER_FLAGS` bits 12 (`PartialPlayTime`) and 13 (`NoPlayTime`) together, as
     /// `PlayerFrame.lua:244` tests them in one if/elseif.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_play_time(&mut self, partial: bool, none: bool) {
         let mut model = self.model_mut();
         model.partial_play_time = partial;
@@ -460,6 +464,7 @@ impl super::UiScript {
     }
 
     /// Push `PLAYER_FLAGS` bit 25 (`0x2000000`), the no-XP flag `IsXPUserDisabled()` reads.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_xp_user_disabled(&mut self, disabled: bool) {
         set_field!(self, xp_user_disabled, disabled);
     }
@@ -467,12 +472,6 @@ impl super::UiScript {
     /// Push the account's expansion byte, before the load, as stock files read it at load time.
     pub fn set_account_expansion(&mut self, expansion: u8) {
         set_field!(self, account_expansion, expansion);
-    }
-
-    /// Push `GetBillingTimeRested()`'s minutes, from the `SMSG_AUTH_RESPONSE` that admitted the
-    /// session; nothing else on the wire writes it.
-    pub fn set_billing_time_rested(&mut self, minutes: u32) {
-        set_field!(self, billing_time_rested, minutes);
     }
 
     /// Enter the UI-load sound-suppression scope: a depth every name-keyed `PlaySound` reads, so
@@ -504,6 +503,7 @@ impl super::UiScript {
     }
 
     /// Take the queued [`SelectionRequest`]s out of the call stream, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_selection_requests(&mut self) -> Vec<SelectionRequest> {
         self.take_calls_where(|c| match c {
             ScriptCall::Select(r) => Some(r.clone()),
@@ -513,6 +513,7 @@ impl super::UiScript {
 
     /// Take the `TargetNearest*([reverse])` calls out of the call stream, `true` for reverse. They
     /// name no unit: the reference runs the TAB cycler straight into `SetSelection`.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_target_nearest_requests(&mut self) -> Vec<(NearestMode, bool)> {
         self.take_calls_where(|c| match c {
             ScriptCall::TargetNearest { mode, reverse } => Some((*mode, *reverse)),
@@ -521,6 +522,7 @@ impl super::UiScript {
     }
 
     /// Take the `TargetByName(name, exactMatch)` calls out of the call stream.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_target_by_name_requests(&mut self) -> Vec<(String, bool)> {
         self.take_calls_where(|c| match c {
             ScriptCall::TargetByName { name, exact } => Some((name.clone(), *exact)),
@@ -529,6 +531,7 @@ impl super::UiScript {
     }
 
     /// Take the `ClearTarget()` calls out of the call stream: whether there was one.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_target_clear(&mut self) -> bool {
         !self
             .take_calls_where(|c| matches!(c, ScriptCall::ClearTarget).then_some(()))
@@ -542,6 +545,7 @@ impl super::UiScript {
     }
 
     /// Take the `SpellTargetUnit` calls out of the call stream.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_spell_target_unit(&mut self) -> Vec<String> {
         self.take_calls_where(|c| match c {
             ScriptCall::SpellTargetUnit(token) => Some(token.clone()),

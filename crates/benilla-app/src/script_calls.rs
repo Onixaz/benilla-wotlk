@@ -104,6 +104,46 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::GameMovieFinished = call {
         return with_world(|world| in_call_step(world, crate::ui_movie::stop_movie)).is_some();
     }
+    // A chat or addon send made where no `World` was lent: its body as the call runs it
+    // (`0x50d2a5`-`0x50d695`, `0x500560`); a refusal's Lua error has no caller left to reach.
+    if let ScriptCall::ChatSend(send) = call {
+        return sent_late(answer_in_call(
+            lua,
+            &benilla_ui::script::HostAsk::ChatSend(send),
+        ));
+    }
+    if let ScriptCall::AddonSend(send) = call {
+        return sent_late(answer_in_call(
+            lua,
+            &benilla_ui::script::HostAsk::AddonSend(send),
+        ));
+    }
+    // A packet, merchant act or bar write made where no view took it: its body as the call runs it
+    // (`0x516877`, `0x5854c0`, `0x570b85`, `0x59fc66`, `0x5aae80`); a view that declines it drops it.
+    if matches!(
+        call,
+        ScriptCall::Send(_)
+            | ScriptCall::Merchant(_)
+            | ScriptCall::Mail(_)
+            | ScriptCall::Auction(_)
+            | ScriptCall::ActionWord { .. }
+    ) {
+        if with_world(|_| ()).is_none() {
+            return false;
+        }
+        let done = benilla_ui::script::write_live(|l| match call {
+            ScriptCall::Send(send) => l.verb_send(send),
+            ScriptCall::Merchant(act) => l.merchant_act(act).is_some(),
+            ScriptCall::Mail(packet) => l.mail_send(packet).is_some(),
+            ScriptCall::Auction(packet) => l.auction_send(packet).is_some(),
+            ScriptCall::ActionWord { slot, word } => l.set_action_word(slot, word).is_some(),
+            _ => unreachable!("matched above"),
+        });
+        if done != Some(true) {
+            warn!("a call made with no view lent found none to take it");
+        }
+        return true;
+    }
     // `Screenshot`'s request stored inside the call (`0x5150e0` -> `0x4a8550`).
     if let ScriptCall::Screenshot = call {
         return with_world(|world| in_call_step(world, crate::screenshot::request_capture))
@@ -131,12 +171,7 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
                     world.run_system_cached_with(apply_one, call).ok()
                 })
             },
-            |world, &(ref applied, rest)| {
-                if applied.is_some() {
-                    crate::ui_unit::target_set_tail(world);
-                }
-                crate::target::run_setter_rest(world, rest);
-            },
+            |world, &(_, rest)| crate::target::setter_tail(world, rest),
         )
         .0
     })
@@ -152,6 +187,18 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             }
             true
         }
+    }
+}
+
+/// Whether a send that waited ran: `None` waits again; a refusal is logged, its caller gone.
+fn sent_late(answer: Option<benilla_ui::script::HostAnswer>) -> bool {
+    match answer {
+        None => false,
+        Some(benilla_ui::script::HostAnswer::LuaError(msg)) => {
+            warn!("a send made with no host lent was refused: {msg}");
+            true
+        }
+        Some(_) => true,
     }
 }
 
@@ -359,6 +406,31 @@ pub(crate) fn answer_in_call(
             crate::ui_chat::input::send_addon_message(world, send);
             Some(HostAnswer::Done)
         }
+        // A row the engine reads live (`0x601b96`, `0x6e4995`): the registry moves and its
+        // observers run inside the set, so the movement idle, the camera update and the
+        // combat-mode enter read it in the same call or frame.
+        HostAsk::LiveCvar { name, value } => {
+            let events = {
+                let mut cvars = world.get_resource_mut::<crate::cvars::Cvars>()?;
+                cvars.get(&name)?;
+                cvars.set_from_vm(&name, &value);
+                cvars.take_events()
+            };
+            if events.is_empty() {
+                return Some(HostAnswer::Done);
+            }
+            let earlier = world
+                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
+                .set_aside();
+            for event in events {
+                world.trigger(event);
+            }
+            crate::ui_script::live::fire_handler_events(world);
+            world
+                .resource_mut::<crate::ui_script::live::UiEvents>()
+                .put_back(earlier);
+            Some(HostAnswer::Done)
+        }
         // Answered above, outside the borrow.
         HostAsk::MinimapTrack(_) => None,
     }
@@ -401,10 +473,11 @@ pub(crate) fn apply_script_calls(world: &mut World) {
 #[allow(clippy::type_complexity)] // the appliers, one per owner of the state a call touches
 fn apply_one(
     In(call): In<ScriptCall>,
-    (mut script, merchant, mut ui): (
+    (mut script, merchant, mut ui, player): (
         NonSendMut<UiScript>,
         Option<Res<crate::ui_merchant::MerchantOpen>>,
         ResMut<crate::ui_script::live::UiEvents>,
+        Option<Res<crate::player::Player>>,
     ),
     mut appliers: ParamSet<(
         crate::target::ScriptSelect,
@@ -461,12 +534,29 @@ fn apply_one(
                 appliers.p1().place_glyph(socket, verdict);
             }
             ScriptCall::SpellStopCasting => appliers.p2().stop_casting(),
+            // Only the active player steering itself (`0x5faa70`-`0x5faa81`); a jump's abort is
+            // skipped while swimming or flying (`0x5fbfed`).
+            ScriptCall::CancelByMovement { unless_afloat } => {
+                if player.as_ref().is_some_and(|p| {
+                    p.foreign_mover.is_none() && !(unless_afloat && (p.swimming || p.flying))
+                }) {
+                    appliers.p2().cancel_by_movement();
+                }
+            }
             ScriptCall::CastSpell {
                 spell_id,
                 at,
                 via_book,
             } => {
-                crate::ui_spellbook::cast_spell(&mut appliers.p3(), spell_id, at, via_book, script);
+                if crate::ui_spellbook::cast_spell(
+                    &mut appliers.p3(),
+                    spell_id,
+                    at,
+                    via_book,
+                    script,
+                ) {
+                    appliers.p7().attack_target(ui);
+                }
             }
             ScriptCall::CastShapeshiftForm(spell_id) => {
                 crate::ui_shapeshift::cast_form(&mut appliers.p3(), spell_id);
@@ -513,7 +603,14 @@ fn apply_one(
             | ScriptCall::Session(_)
             | ScriptCall::GameMovieFinished
             | ScriptCall::Screenshot
-            | ScriptCall::Calendar(_) => {}
+            | ScriptCall::Calendar(_)
+            | ScriptCall::ChatSend(_)
+            | ScriptCall::AddonSend(_)
+            | ScriptCall::Send(_)
+            | ScriptCall::Merchant(_)
+            | ScriptCall::Mail(_)
+            | ScriptCall::Auction(_)
+            | ScriptCall::ActionWord { .. } => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

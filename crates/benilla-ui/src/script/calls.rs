@@ -27,6 +27,18 @@ pub(crate) fn make(lua: &mlua::Lua, call: ScriptCall) {
     apply_queued(lua);
 }
 
+/// Queue `call` behind the calls that wait, from a verb that holds the model: it runs at the next
+/// apply, in call order.
+pub(crate) fn queue_held(model: &mut super::Model, call: ScriptCall) {
+    model.script_calls.push(call);
+}
+
+/// Whether no call waits, so a verb holding the model may act inside its call and keep the wire in
+/// call order.
+pub(crate) fn nothing_waits(model: &super::Model) -> bool {
+    model.script_calls.is_empty()
+}
+
 /// Apply the queued calls front to back through the host's applier; with nothing lent, they wait.
 /// A call a listener makes while one applies is applied inside that listener, nested, as 12340
 /// re-enters its cast entry from a `UNIT_SPELLCAST_SENT` listener (`0x80b556`).
@@ -80,6 +92,9 @@ pub enum HostAsk {
     /// The mouse walk's Minimap track update (`0x4946d5` -> `0x57c720`): the host compares the
     /// hovered set with the held one and shows, hides or keeps `GameTooltip` in the call.
     MinimapTrack(MinimapTrackAsk),
+    /// A row the engine reads live off the CVar (`cameraSmoothStyle` at `0x601b96`,
+    /// `autoRangedCombat` at `0x6e4995`): the value a set stored reaches it inside its call.
+    LiveCvar { name: String, value: String },
 }
 
 /// Where the walk's cursor fell for the Minimap's track update.
@@ -213,6 +228,10 @@ pub enum ScriptCall {
     SpellStopTargeting,
     /// `SpellStopCasting()`, made with something to stop.
     SpellStopCasting,
+    /// A move verb's cast abort inside its call (`0x5faa40`): the active player steering itself
+    /// ends a cast its movement interrupts. `unless_afloat`: `JumpOrAscendStart`'s, skipped while
+    /// swimming or flying (`0x5fbfed`).
+    CancelByMovement { unless_afloat: bool },
     /// `CastSpell(index, "spell" [, onSelf])` (`0x541250`), `CastSpellByName(name [, unit])`
     /// (`0x540310`) and `CastSpellByID(id [, unit])` (`0x53e060`), aimed at `at`. `via_book`: the
     /// book's dispatcher `0x53bc40`, whose cancel forks a re-press runs into; a `!name` and
@@ -281,6 +300,21 @@ pub enum ScriptCall {
     GameMovieFinished,
     /// `Screenshot()`: the capture's request stored inside the call (`0x5150e0` -> `0x4a8550`).
     Screenshot,
+    /// `SendChatMessage`'s body past its argument reads, made where no host was lent (`0x50d2a5`-`0x50d695`).
+    ChatSend(super::ChatSend),
+    /// `SendAddonMessage`'s send, made where no host was lent (`0x500560`).
+    AddonSend(super::AddonSend),
+    /// A player verb's packet no view sent in its call (`TogglePVP` sends at `0x516877`).
+    Send(super::VerbSend),
+    /// A merchant verb's act no view ran in its call (`BuyMerchantItem` `0x5854c0`).
+    Merchant(super::MerchantAct),
+    /// A mail verb's packet no mailbox sent in its call (`SendMail` sends at `0x570b85`).
+    Mail(super::MailPacket),
+    /// An auction verb's packet no house sent in its call (`StartAuction` sends at `0x59fc66`).
+    Auction(super::AuctionPacket),
+    /// A bar verb's slot write no bar stored in its call (`0x5aae80`): the 0-based slot and its
+    /// packed word, 0 a clear.
+    ActionWord { slot: u32, word: u32 },
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the
@@ -420,11 +454,13 @@ pub enum NearestMode {
 
 impl UiScript {
     /// Take every queued call, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_script_calls(&mut self) -> Vec<ScriptCall> {
         drain_field!(self, script_calls)
     }
 
     /// Put calls back at the front of the queue, ahead of any queued since.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn requeue_script_calls(&mut self, calls: Vec<ScriptCall>) {
         let mut model = self.model_mut();
         let later = std::mem::replace(&mut model.script_calls, calls);
@@ -433,6 +469,7 @@ impl UiScript {
 
     /// Take the loot verbs left waiting where no host state was lent, in call order, leaving the
     /// rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_loot_verbs(&mut self) -> Vec<LootVerb> {
         self.take_calls_where(|c| match c {
             ScriptCall::Loot(verb) => Some(*verb),
@@ -442,6 +479,7 @@ impl UiScript {
 
     /// Take the bag requests left waiting where no host state was lent, in call order, leaving the
     /// rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_bag_requests(&mut self) -> Vec<BagRequest> {
         self.take_calls_where(|c| match c {
             ScriptCall::Bag(request) => Some(*request),
@@ -450,6 +488,7 @@ impl UiScript {
     }
 
     /// Take the queued calls `pick` answers for, in call order, leaving the rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn take_calls_where<T>(
         &mut self,
         mut pick: impl FnMut(&ScriptCall) -> Option<T>,

@@ -30,8 +30,7 @@ impl Plugin for UiCompanionPlugin {
                     // After the VM ticks: a click's `SetCreature` lands in `UiPress`, before it. Before the display build that loads its model and the booth that draws it.
                     feed_companion_booth
                         .in_set(UiDrain)
-                        .in_set(crate::portrait::CreatureBoothFeed)
-                        .before(crate::entities::DisplayBuildSet),
+                        .in_set(crate::portrait::CreatureBoothFeed),
                 ),
             );
         net::register(app);

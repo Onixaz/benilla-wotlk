@@ -68,37 +68,38 @@ pub(crate) fn find_possessed(
     }
 }
 
-/// The world entry's pet step (`0x5d6e60`) the cascade owes, its clear and lookup run after `PLAYER_ENTERING_WORLD` (`0x5281a6` before `0x5281fe`), whether the cascade already sent its ask in the wire's order, and the gate when the step ran inside our create instead.
+/// Whether the world entry's pet step (`0x5d6e60`) ran inside our create with no in-game UI up,
+/// which the UI init's entry then skips.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WorldEntryPetStep {
-    pub(crate) owed: bool,
-    pub(crate) asked: bool,
-    pub(crate) at_create: Option<bool>,
+    pub(crate) ran_at_create: bool,
 }
 
-/// The world entry's pet step after `PLAYER_ENTERING_WORLD` (`0x5d6e60`): the setter's clear and its tail, the gate, the ask unless the cascade sent it, then the lookup, each event fired in turn ahead of the reputation's entry (`0x528208`).
+/// The world entry's pet step after `PLAYER_ENTERING_WORLD` (`0x5281fe` -> `0x5d6e60`): the setter's clear and its tail, the gate, the ask (`0x5d6ed6`), then the lookup, each event fired in turn ahead of the reputation's entry (`0x528208`).
 pub(crate) fn world_entry_step(world: &mut World) {
-    let step = world
+    let ran = world
         .get_resource_mut::<WorldEntryPetStep>()
-        .map(|mut s| std::mem::take(&mut *s))
-        .unwrap_or_default();
+        .is_some_and(|mut s| std::mem::take(&mut s.ran_at_create));
+    if ran {
+        return;
+    }
     let me = world
         .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
         .iter(world)
         .next();
-    if step.owed {
-        run_step(world, me, !step.asked);
-    }
+    run_step(world, me);
 }
 
-/// The pet step inside our create (`0x6e8186` -> `0x5281fe`) with no in-game UI up to hold the drain for: the clear, the gate and the lookup run here, ahead of every later packet, and the cascade sends the ask in its order.
+/// The pet step inside our create (`0x6e8186` -> `0x5281fe`) with no in-game UI up: the clear, the gate, the ask in the step (`0x5d6ed6`) and the lookup, ahead of every later packet.
 pub(crate) fn world_entry_at_create(world: &mut World, me: Entity) {
-    let gated = run_step(world, Some(me), false);
-    world.get_resource_or_init::<WorldEntryPetStep>().at_create = Some(gated);
+    run_step(world, Some(me));
+    world
+        .get_resource_or_init::<WorldEntryPetStep>()
+        .ran_at_create = true;
 }
 
 /// `0x5d6e60` on `me`: the clear (`0x5d6e6d`), the gate (`0x5d6ea6`), the ask with `ask` (`0x5d6ed6`), then the lookup (`0x5d6ede`); answers the gate.
-fn run_step(world: &mut World, me: Option<Entity>, ask: bool) -> bool {
+fn run_step(world: &mut World, me: Option<Entity>) {
     if let Err(e) = world.run_system_cached(world_entry_clear) {
         warn!("ui_pet: the world entry's pet setter did not run: {e}");
     }
@@ -110,7 +111,7 @@ fn run_step(world: &mut World, me: Option<Entity>, ask: bool) -> bool {
             .and_then(|s| s.0.unit_pet_guid())
             .is_some()
     });
-    if gated && ask {
+    if gated {
         if let Some(commands) = world.get_resource::<crate::net::NetCommands>() {
             debug!("ui_pet: world entry with a pet out, asking its bar");
             let _ = commands.0.send(crate::net::ClientCommand::RequestPetInfo);
@@ -122,7 +123,6 @@ fn run_step(world: &mut World, me: Option<Entity>, ask: bool) -> bool {
         }
     }
     crate::ui_script::live::fire_handler_events(world);
-    gated
 }
 
 /// The setter with no pet (`0x5d6e6d`), ahead of the ask's gate: the cached guid, the list and the expiry empty (`0x5d6932`, `0x5d6943`, `0x5d6a29`) and the tail runs; the words and cooldowns stay for the next `SMSG_PET_SPELLS` (`0x5d6ba0`).

@@ -830,20 +830,12 @@ impl Plugin for EntitiesPlugin {
                     .chain(),
             )
                 .chain()
-                .in_set(EntityVisualsSet)
-                .after(WorldStage::Net),
+                .in_set(EntityVisualsSet),
         )
-        // After the UI's calls land: a model frame's `SetUnit` asks for a display built here.
-        .configure_sets(Update, EntityVisualsSet.after(crate::ui_script::UiDrain))
         .init_resource::<ChainLocations>()
         .init_resource::<ChainHopLists>()
         // In the visuals set, after the cast router's beam plays and the net stage's hop arrays.
-        .add_systems(
-            Update,
-            spawn_chain_beams
-                .in_set(EntityVisualsSet)
-                .after(WorldStage::Net),
-        )
+        .add_systems(Update, spawn_chain_beams.in_set(EntityVisualsSet))
         // The beam's endpoints are attachment joints, sampled from the pose the billboard
         // palette and the rig finalizer just wrote. `.after(begin_effect_frame)` is load-bearing:
         // without it the shared effect stream's clear can run after the sim and wipe the beam.

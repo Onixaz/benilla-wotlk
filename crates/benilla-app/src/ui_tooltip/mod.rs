@@ -13,7 +13,6 @@ use benilla_ui::strings::Arg;
 use crate::names::NameCache;
 use crate::net::{NetCommands, ObjectStore, SelfPlayer};
 use crate::target::{go_is_nearest, Hovered, HoveredObject, MouseoverGuid, GO_FLAG_LOCKED};
-use crate::ui_unit::UnitFeed;
 
 pub(crate) mod spell_view;
 
@@ -24,9 +23,20 @@ impl Plugin for UiTooltipPlugin {
         app.init_resource::<MouseoverTrack>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<CorpseNameAsks>()
-            .add_systems(Update, drive_mouseover_tooltip.in_set(UnitFeed));
+            // The world frame's object track (`0x4fa329` -> `0x4f5980`), after its hit test.
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                drive_mouseover_tooltip
+                    .run_if(crate::ui_script::ingame_ui_up)
+                    .in_set(MouseoverTrackSet)
+                    .after(crate::target::WorldPick),
+            );
     }
 }
+
+/// [`drive_mouseover_tooltip`]'s step in the world frame's layer update.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MouseoverTrackSet;
 
 /// Fill a key's template from the VM's `GlobalStrings.lua`; no string shows nothing.
 fn keyed(get: &dyn Fn(&str) -> Option<String>, key: &str, args: &[Arg<'_>]) -> Option<String> {
@@ -126,18 +136,43 @@ fn refresh_held(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
 }
 
 /// A held unit's name callback on a success (`0x728ca3`, unit lookup `0x728cc1`), its unit-name
-/// update's tooltip leg (`0x728cd7` -> `0x512b2a`).
+/// update (`0x728cd7` -> `0x512b00`): the tooltip leg (`0x512b2a`), then `UNIT_NAME_UPDATE` to every
+/// token naming the unit (`0x512b3f`).
 pub(crate) fn unit_name_landed(world: &mut World, guid: u64) {
     if held_unit(world, guid).is_some() {
         let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
         refresh_held(&mut ui, guid);
+        ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
     }
+}
+
+/// The unit-name update (`0x512b00`) a type handler runs: a player's chosen title or its
+/// `PLAYER_BYTES_3` byte 2 moved (`0x6cdd87`, registered at `0x6e46ee`, `0x6e4717`).
+pub(crate) fn unit_name_update(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
+    refresh_held(ui, guid);
+    ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
 }
 
 /// The creature record's callback on each unit that asked (`0x72cde0`, unit lookup `0x72ce26`),
 /// its unit-name update's tooltip leg (`0x72ce5c` -> `0x512b2a`): the plate's held unit of
 /// `entry`.
 pub(crate) fn creature_landed(world: &mut World, entry: u32) {
+    // Each held unit of the entry, the units that asked: the unit-name update's signal and
+    // `UNIT_CLASSIFICATION_CHANGED` to every token naming it (`0x72ce5c` -> `0x512b3f`, `0x72ce67`).
+    let mut askers: Vec<u64> = world
+        .query::<(&crate::net::Guid, &ObjectStore)>()
+        .iter(world)
+        .filter(|(_, s)| s.0.is_unit() && s.0.object_entry() == Some(entry))
+        .map(|(g, _)| g.0)
+        .collect();
+    askers.sort_unstable();
+    if !askers.is_empty() {
+        let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+        for guid in askers {
+            ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
+            ui.unit_signal(guid, "UNIT_CLASSIFICATION_CHANGED", Vec::new());
+        }
+    }
     let Some(guid) = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .and_then(benilla_ui::script::UiScript::unit_tooltip_guid)

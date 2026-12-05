@@ -26,7 +26,7 @@ fn player_stats<T>(lua: &Lua, absent: T, f: impl FnOnce(&UnitCombatStats) -> T) 
         .map_or(absent, f)
 }
 
-/// The player's figures read at the call or the pet's snapshot behind a unit-taking verb; any other token is absent.
+/// The player's or the pet's figures read at the call behind a unit-taking verb; any other token is absent.
 fn unit_stats<T>(lua: &Lua, token: &str, absent: T, f: impl FnOnce(&UnitCombatStats) -> T) -> T {
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
@@ -36,12 +36,12 @@ fn unit_stats<T>(lua: &Lua, token: &str, absent: T, f: impl FnOnce(&UnitCombatSt
             .as_ref()
             .map_or(absent, f);
     }
-    let pushed = if token.eq_ignore_ascii_case("pet") {
-        model.pet_combat_stats.as_ref()
-    } else {
-        None
-    };
-    pushed.map_or(absent, f)
+    if token.eq_ignore_ascii_case("pet") {
+        return super::char_stats::pet_combat_stats(&model)
+            .as_ref()
+            .map_or(absent, f);
+    }
+    absent
 }
 
 /// A 1-based rating index as `GetCombatRating` takes it: a number rounded by `fistp`, then range

@@ -449,7 +449,7 @@ impl Plugin for UiModelsPlugin {
             // the pose and palette passes read the roots in PostUpdate.
             .add_systems(Update, sync_tiles.in_set(crate::ui_script::UiDrain))
             // The composite, in the minimap fill's lane: after packing, before the mesh rebuild.
-            .add_systems(Update, compose_tiles.in_set(UiQuadAppend).after(sync_tiles))
+            .add_systems(Update, compose_tiles.in_set(UiQuadAppend))
             .add_systems(Update, reap_tile_variants)
             .add_systems(Update, dump_atlas.after(sync_tiles));
     }

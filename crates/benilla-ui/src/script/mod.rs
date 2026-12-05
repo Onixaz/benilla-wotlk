@@ -287,6 +287,7 @@ mod totem;
 mod tracking;
 mod ui_errors;
 mod update_walk;
+pub use update_walk::{set_world_frame_step, WorldFrameStep};
 mod vehicle;
 pub use tooltip_unit::{skill_rung, skill_rung_suffix, TooltipTint};
 pub use tracking::{TownKind, TownType, TrackingSpell, TOWN_TYPES};
