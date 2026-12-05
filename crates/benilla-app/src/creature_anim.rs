@@ -718,7 +718,7 @@ impl AnimPlayFlags {
     /// The clip's WeaponFlags stow is skipped (`0x738180`).
     pub(crate) const KEEP_WEAPONS: u8 = 0x20;
     /// Not a play flag: a cast kit's play (kit player type 0, `0x7453f2`), whose anim the unit
-    /// latches after it (`0x73b38e`). The driver takes it for a vehicle whose cast outranks movement.
+    /// latches after it (`0x73b38e`).
     pub(crate) const LATCHES: u8 = 0x10;
     /// Not a play flag: kit flag `0x40`, which the hold's pick reads at the base anim's end
     /// (`0x7243d4`).
@@ -1138,7 +1138,7 @@ pub(crate) struct AnimDriver {
     /// The main node, the base id requested for it and the direction mode its fallback gave it
     /// (`0x826350`), so the per-frame rate write re-resolves only on a change.
     base_dir: Option<(bevy::animation::graph::AnimationNodeIndex, u16, u16)>,
-    /// The special idle (`[unit+0xfa4]`): a stage-0 kit's anim, latched after its play
+    /// The special idle (`[unit+0xfa4]`): a type-0 kit's anim, latched after its play
     /// (`0x73b38e`) until neither the key bone nor bone 0 plays it (`0x73bc81`). A model rebuild
     /// drops it with the driver, as the display reset does (`0x73e702`).
     special_idle: Option<u16>,
@@ -1205,9 +1205,19 @@ impl AnimDriver {
         self.gait_rate
     }
 
-    /// The latched special idle, which holds a caster's missiles (`0x73442f`).
+    /// The latched special idle, which holds a caster's missiles (`0x73442f`) and refuses a
+    /// trajectory press of the same kit anim (`0x809f80`).
     pub(crate) fn special_idle(&self) -> Option<u16> {
         self.special_idle
+    }
+
+    /// A driver with `anim` latched, for a reader's test.
+    #[cfg(test)]
+    pub(crate) fn latched(anim: u16) -> Self {
+        Self {
+            special_idle: Some(anim),
+            ..Self::default()
+        }
     }
 }
 
