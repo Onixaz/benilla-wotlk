@@ -390,14 +390,16 @@ fn leading_number(s: &str) -> u32 {
 
 /// `CastSpell`, `CastSpellByName` and `CastSpellByID`, through the cast tail the action bar uses,
 /// at the unit the verb named, else the selection as the calls before it left it. `via_book`: the
-/// book's dispatcher, with its cancel forks; a `!name` or an id goes past them.
+/// book's dispatcher, with its cancel forks; a `!name` or an id goes past them. True when the
+/// book's click hands the auto-ranged spell to the attack icon instead (`0x80db30` ->
+/// `0x72c2b0`), which the caller runs.
 pub(crate) fn cast_spell(
     cast: &mut crate::spell::ScriptCast,
     spell_id: u32,
     at: benilla_ui::script::CastAt,
     via_book: bool,
     vm: &benilla_ui::script::UiScript,
-) {
+) -> bool {
     let crate::spell::ScriptCast {
         targeting,
         ladder,
@@ -412,31 +414,35 @@ pub(crate) fn cast_spell(
             if ladder.is_active_spell(spell_id, Some(store), auras) {
                 if ladder.keeps_fresh_toggle(spell_id) {
                     debug!("ui_spellbook: cast {spell_id} re-pressed — just cast, kept");
-                    return;
+                    return false;
                 }
                 debug!("ui_spellbook: cast {spell_id} re-pressed — cancels");
                 ladder.cancel_active_spell(spell_id, Some(store), auras);
-                return;
+                return false;
             }
             let form = store.0.unit_shapeshift_form();
             let row = sp.forms.get(&u32::from(form));
             match crate::ui_action::toggle::form_recast_disposition(d, form, row) {
                 Some(true) if ladder.keeps_fresh_toggle(spell_id) => {
                     debug!("ui_spellbook: cast {spell_id} — the form was just cast, kept");
-                    return;
+                    return false;
                 }
                 Some(true) => {
                     debug!("ui_spellbook: cast {spell_id} — the active form cancels");
                     ladder.cancel_aura(spell_id);
-                    return;
+                    return false;
                 }
                 Some(false) => {
                     debug!("ui_spellbook: cast {spell_id} — non-cancelable form, silent no-op");
-                    return;
+                    return false;
                 }
                 None => {}
             }
         }
+    }
+    if via_book && ladder.modal.get() == Some(spell_id) {
+        debug!("ui_spellbook: cast {spell_id} — the auto-ranged spell presses the attack icon");
+        return true;
     }
     debug!(
         "ui_spellbook: cast {spell_id} at {at:?} (selection {:?})",
@@ -444,6 +450,7 @@ pub(crate) fn cast_spell(
     );
     let aim = targeting.aim(tokens, &at, crate::ui_unit::VmUnits::of(vm));
     ladder.send_spell(spell_id, &targeting.context_at(aim), aim.passed());
+    false
 }
 
 #[cfg(test)]

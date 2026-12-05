@@ -342,7 +342,7 @@ pub(crate) struct Player {
     /// Autorun: the reference's input bit `0x1000` at `[MOVE+4]`, flipped by `ToggleAutoRun`. The
     /// emitter adds it to the forward axis, but a W or S key-down clears it first
     /// ([`autorun_cancelled`]), so it is not a held W: autorun then S walks backward.
-    pub(super) autorun: bool,
+    pub(crate) autorun: bool,
     /// Walk mode, `MOVEFLAG_WALK_MODE` (`0x100`), toggled by `ToggleRun` from the word's current
     /// bit. Observers read our gait off it, and it is in the server-authored merge mask, so a
     /// server move can flip it ([`super::wire_in`]); it owes no ack.
@@ -646,6 +646,11 @@ impl Player {
     /// listener faces it, not the camera.
     pub(crate) fn facing(&self) -> f32 {
         self.face_yaw
+    }
+
+    /// The mover pitch, the direction's pitch while swimming or flying (`0x987e30`).
+    pub(crate) fn mover_pitch(&self) -> f32 {
+        self.mover_pitch
     }
 
     /// The yaw of the deck we ride, 0 off one: the facing less it is the transport-relative facing.

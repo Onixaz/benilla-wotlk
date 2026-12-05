@@ -496,8 +496,9 @@ pub(crate) struct TickLocals {
 /// One frame's window and clock reads: width, height, DPI, delta, anchor, cost wanted, UI scale.
 type TickRead = (f32, f32, f32, f32, std::time::Instant, bool, f32);
 
-/// The UI pass's first half, before `WorldStage::Input` because the camera reads the UI hover:
-/// screen size, `tick`, the measure round-trip, `resolve` and the script errors. The quads are
+/// The UI pass's first half, the paint's layer update (`0x495320`): screen size, `tick` (whose walk
+/// runs the world frame's work in its slot, [`crate::game_loop::WorldFrameWork`]), the measure
+/// round-trip, `resolve` and the script errors. The quads are
 /// [`paint_script`]'s, after the camera that places the `WorldFrame` nameplates.
 ///
 /// Exclusive: its calls into Lua run with the `World` lent

@@ -312,6 +312,7 @@ impl Default for FollowConfig {
 }
 
 /// What [`seat_camera`] needs for the auto-follow: the knobs, the facing, and the input word.
+#[derive(Clone, Copy)]
 pub(super) struct FollowInput {
     pub(super) cfg: FollowConfig,
     /// The character's facing ([`FlyCam::yaw`]'s convention); the offset is `cam.yaw − face_yaw`.
@@ -1045,7 +1046,7 @@ pub(super) fn latch_world_mouse(
 /// The right button's down edge in the world, before the press is judged a click or a drag: the
 /// world frame's mouse-down handler runs its hook ahead of the button's binding, so ground
 /// targeting's cancel and the repair-mode reset read it before the look session.
-pub(super) fn send_world_right_press(
+pub(crate) fn send_world_right_press(
     rig: Res<CameraControl>,
     mut world_right_press: MessageWriter<WorldRightPress>,
 ) {
@@ -1067,6 +1068,12 @@ impl FlyCam {
     pub(crate) fn park(&mut self, yaw: f32, pitch: f32) {
         self.yaw = yaw;
         self.pitch = pitch;
+    }
+
+    /// The rig's yaw, for a test comparing it with the seated transform.
+    #[cfg(test)]
+    pub(crate) fn yaw(&self) -> f32 {
+        self.yaw
     }
 }
 

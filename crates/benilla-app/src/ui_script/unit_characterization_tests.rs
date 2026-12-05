@@ -170,6 +170,52 @@ fn a_break_of_our_target_cancels_the_auto_repeat_first() {
     assert_eq!(wire(&rx), ["cancel auto repeat", "selection 0x0"]);
 }
 
+/// The world frame's hit test finding `unit` and `object` (`0x4fa13a` -> `0x4f9da0`) on every frame
+/// from here: written after the pick, which a rig with no camera clears, and before the object
+/// track reads it (`0x4fa329`).
+fn hold_pick(
+    rig: &mut Rig,
+    unit: Option<crate::target::Hovered>,
+    object: Option<crate::target::HoveredObject>,
+) {
+    use bevy::prelude::*;
+    #[derive(Resource)]
+    struct HeldPick(
+        Option<crate::target::Hovered>,
+        Option<crate::target::HoveredObject>,
+    );
+    fn write_pick(
+        held: Res<HeldPick>,
+        mut unit: ResMut<crate::target::Hovered>,
+        mut object: ResMut<crate::target::HoveredObject>,
+    ) {
+        if let Some(h) = held.0 {
+            *unit = h;
+        }
+        if let Some(h) = held.1 {
+            *object = h;
+        }
+    }
+    let first = !rig.app.world().contains_resource::<HeldPick>();
+    rig.app.insert_resource(HeldPick(unit, object));
+    if let Some(h) = unit {
+        *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = h;
+    }
+    if let Some(h) = object {
+        *rig.app
+            .world_mut()
+            .resource_mut::<crate::target::HoveredObject>() = h;
+    }
+    if first {
+        rig.app.add_systems(
+            crate::game_loop::WorldFrameWork,
+            write_pick
+                .after(crate::target::WorldPick)
+                .before(crate::ui_tooltip::MouseoverTrackSet),
+        );
+    }
+}
+
 /// The break drops the mouseover track where it names the unit (`0x5243d8`-`0x5243f4` ->
 /// `0x4f5980`), after the target's clear and before the focus's: `PLAYER_TARGET_CHANGED` still
 /// reads the hovered unit, `PLAYER_FOCUS_CHANGED` reads none (`0x51f7eb`).
@@ -179,12 +225,16 @@ fn a_break_drops_the_mouseover_between_the_target_and_the_focus() {
         return;
     };
     let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(mob),
-        guid: Some(MOB),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(mob),
+            guid: Some(MOB),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.app
         .world_mut()
         .resource_mut::<crate::target::MouseoverGuid>()
@@ -660,12 +710,16 @@ fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
     );
     rig.run(1);
     let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(wolf),
-        guid: Some(WOLF),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     let bar = |rig: &mut Rig| {
         super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -718,6 +772,78 @@ fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
     );
 }
 
+/// The world frame's update runs its own `OnUpdate` first (`0x4fa052` -> `0x490770`), then its hit
+/// test and object track (`0x4fa13a`, `0x4fa329`): in the frame a unit comes under the cursor, a
+/// hooked `WorldFrame` `OnUpdate` (a nameplate addon's scan) still reads no mouseover, and
+/// `UPDATE_MOUSEOVER_UNIT` fires after it; the next frame's reads the unit.
+#[test]
+fn the_world_frames_on_update_reads_the_mouseover_before_its_track() {
+    const WOLF: u64 = 0xF130_0000_0B00_0003;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![create(
+            WOLF,
+            EntityKind::Unit,
+            ObjectType::Unit,
+            &[(2, 0x9)],
+        )],
+    );
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"WF_LOG = {}
+               WorldFrame:HookScript("OnUpdate", function()
+                   WF_LOG[#WF_LOG + 1] = "OnUpdate " .. tostring(UnitGUID("mouseover"))
+               end)
+               local f = CreateFrame("Frame")
+               f:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+               f:SetScript("OnEvent", function(_, e)
+                   WF_LOG[#WF_LOG + 1] = e .. " " .. tostring(UnitGUID("mouseover"))
+               end)"#,
+        )
+        .unwrap();
+    });
+    let log = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<Vec<String>>("local t = WF_LOG WF_LOG = {} return t")
+                .unwrap()
+        })
+        .expect("a VM")
+    };
+    rig.run(1);
+    assert_eq!(log(&mut rig), ["OnUpdate nil"], "nothing hovered");
+    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
+    rig.run(1);
+    let guid = format!("0x{WOLF:016X}");
+    assert_eq!(
+        log(&mut rig),
+        [
+            "OnUpdate nil".to_string(),
+            format!("UPDATE_MOUSEOVER_UNIT {guid}")
+        ],
+        "the frame the wolf comes under the cursor"
+    );
+    rig.run(1);
+    assert_eq!(
+        log(&mut rig),
+        [format!("OnUpdate {guid}")],
+        "the next frame"
+    );
+}
+
 /// The plate's health watcher sets the bar through its own setters (`0x61bf51` -> `0x961800`,
 /// `0x61bf6d` -> `0x961890`): a new range runs `OnMinMaxChanged` (`0x961859`), a value past the
 /// range clamps (`0x9618ae`-`0x9618d2`), and the watcher shows nothing (`0x61bf10`-`0x61bf77`), so a
@@ -739,12 +865,16 @@ fn the_plates_health_watcher_uses_the_bars_own_setters_and_shows_nothing() {
     );
     rig.run(1);
     let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(wolf),
-        guid: Some(WOLF),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(
@@ -822,12 +952,16 @@ fn a_hovered_pets_health_watch_runs_before_its_flags_callback() {
     );
     rig.run(1);
     let pet = rig.app.world().resource::<crate::net::GuidIndex>().0[&PET];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(pet),
-        guid: Some(PET),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(pet),
+            guid: Some(PET),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     let log = super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(
@@ -895,13 +1029,15 @@ fn a_hovered_buildings_health_moves_its_plate_bar_at_the_values_step() {
     );
     rig.run(1);
     let wall = rig.app.world().resource::<crate::net::GuidIndex>().0[&WALL];
-    *rig.app
-        .world_mut()
-        .resource_mut::<crate::target::HoveredObject>() = crate::target::HoveredObject {
-        target: Some(wall),
-        guid: Some(WALL),
-        distance: 10.0,
-    };
+    hold_pick(
+        &mut rig,
+        None,
+        Some(crate::target::HoveredObject {
+            target: Some(wall),
+            guid: Some(WALL),
+            distance: 10.0,
+        }),
+    );
     rig.run(1);
     let bar = |rig: &mut Rig| {
         super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -961,12 +1097,16 @@ fn a_feigning_units_plate_shows_an_empty_bar() {
     );
     rig.run(1);
     let unit = rig.app.world().resource::<crate::net::GuidIndex>().0[&FEIGN];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(unit),
-        guid: Some(FEIGN),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(unit),
+            guid: Some(FEIGN),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     let read = super::live::with_live_world(rig.app.world_mut(), |s| {
         s.eval::<(Option<String>, f64, f64, f64)>(
@@ -998,12 +1138,16 @@ fn a_hovered_units_death_logs_before_its_plate_bar_moves() {
         .resource_mut::<crate::names::NameCache>()
         .insert_player(OTHER, "Other".into(), None);
     let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
-    *rig.app.world_mut().resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
-        target: Some(other),
-        guid: Some(OTHER),
-        distance: 10.0,
-        ..Default::default()
-    };
+    hold_pick(
+        &mut rig,
+        Some(crate::target::Hovered {
+            target: Some(other),
+            guid: Some(OTHER),
+            distance: 10.0,
+            ..Default::default()
+        }),
+        None,
+    );
     rig.run(1);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(

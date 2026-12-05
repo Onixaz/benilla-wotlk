@@ -47,7 +47,7 @@ impl Plugin for TransportPlugin {
             )
             .add_systems(
                 Update,
-                // After the net drain and before input, so the deck is posed before the mover
+                // In the movement idle ahead of our control, so the deck is posed before the mover
                 // reads the world. avian refreshes collider AABBs in `FixedPostUpdate`, before
                 // `Update`, so without this second refit the mover's casts see the deck's
                 // previous-frame box, above its rider after one long frame. It writes no tick
@@ -65,9 +65,8 @@ impl Plugin for TransportPlugin {
                     ground_deck_riders,
                 )
                     .chain()
-                    .after(benilla_world::schedule::WorldStage::Net)
-                    // Before the UI, as the movement idle moves transports (`0x6f14ae`).
-                    .before(crate::ui_script::UiPress)
+                    // The movement idle moves the transports (`0x6f14ae`), ahead of our control.
+                    .in_set(crate::game_loop::IdleStep::Movement)
                     .before(benilla_world::schedule::WorldStage::Input),
             )
             // The ride frame last, after `PlayerControlSet` decides what we stand on; its

@@ -28,7 +28,7 @@ use benilla_ui::script::{unit_is_grey, PlateGeometry, PlateState};
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::names::NameCache;
 use crate::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
-use crate::target::{ring_reaction, Factions, Hovered, Selection, TargetUpdate};
+use crate::target::{ring_reaction, Factions, Hovered, Selection};
 use benilla_world::view::WorldCamera;
 
 /// The plate border, sharp-resampled so its 128x32 art stays crisp when magnified.
@@ -804,11 +804,11 @@ impl Plugin for VPlatesPlugin {
                 Update,
                 (
                     // After the drain of the VM's `SetCVar`s (a binding body, the Names panel).
-                    read_plate_cvars.after(crate::cvars::CvarSync),
+                    read_plate_cvars,
                     // After the targeting chain, itself after `WorldStage::Input`, so this projects
                     // through this frame's camera; `ui_script::extract::paint_script` runs after
                     // it, so the plates paint the same frame.
-                    crate::ui_script::raises::then_fire(drive_vplates.after(TargetUpdate))
+                    crate::ui_script::raises::then_fire(drive_vplates)
                         .in_set(crate::ui_script::UiPaint),
                 )
                     .chain()

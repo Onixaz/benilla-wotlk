@@ -87,6 +87,7 @@ use camera::{model_pivot_height, run_look_session, CollisionArm, FlyCam, LookBut
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use movement_net::heartbeat_now;
+pub(crate) use posture::change_stand_state;
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
 pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};
@@ -219,6 +220,11 @@ pub(super) type TransportQuery<'w, 's> = Query<
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PlayerControlSet;
 
+/// The camera update (`0x607b00`, at `0x4fa7bc` in the world update `0x4fa5f0`): the views the
+/// frame asked for, the seat, then the shake and a cinematic's pose over it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CameraSeatSet;
+
 /// The player and camera: spawns the camera and avatar resources, and runs the controller.
 pub(crate) struct PlayerPlugin;
 
@@ -250,7 +256,7 @@ impl Plugin for PlayerPlugin {
         app.init_resource::<camera_zoom::VehicleSeatZoom>();
         app.init_resource::<camera::FollowConfig>();
         app.init_resource::<camera_dynamics::CameraOptions>();
-        // Far sight resolves `PLAYER_FARSIGHT` to a pose before `control` seats the camera: a
+        // Far sight resolves `PLAYER_FARSIGHT` to a pose before the camera is seated: a
         // separate system, as `control` holds our `Transform` mutably and cannot read another's.
         view_subject::register(app);
         app.init_resource::<view_subject::ViewSubject>()
@@ -286,6 +292,15 @@ impl Plugin for PlayerPlugin {
             control
                 .in_set(PlayerControlSet)
                 .in_set(WorldStage::Input)
+                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
+                .in_set(crate::char_select::InWorldGated),
+        )
+        // The camera's seat, in the world update after every `OnUpdate`; off where `control` is.
+        .init_resource::<controller::CameraSeat>()
+        .add_systems(
+            Update,
+            controller::seat
+                .in_set(CameraSeatSet)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
                 .in_set(crate::char_select::InWorldGated),
         )
@@ -332,13 +347,13 @@ impl Plugin for PlayerPlugin {
                 .in_set(WorldStage::Input)
                 .before(control),
         )
-        // The shake adds its offset after `control` seats the camera, so its distance falloff
-        // measures the unshaken eye.
+        // The shake adds its offset after the camera is seated, so its distance falloff measures
+        // the unshaken eye.
         .add_systems(
             Update,
             crate::camera_shake::apply_camera_shake
-                .in_set(WorldStage::Input)
-                .after(control)
+                .in_set(CameraSeatSet)
+                .after(controller::seat)
                 // Off in capture mode, where the camera is pinned.
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
         )
@@ -356,15 +371,14 @@ impl Plugin for PlayerPlugin {
                 .after(crate::bindings::BindingSet)
                 .in_set(crate::char_select::InWorldGated),
         )
-        // The world's right mouse-down, off that latch and ahead of `control`, the button's
-        // binding, as the reference's world frame runs its hook before executing the binding; off
-        // in capture mode, like `control`.
+        // The world's right mouse-down, off that latch in the input pass, as the world frame's
+        // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
+        // binding (`0x4f6c76`); off in capture mode, like `control`.
         .add_systems(
             Update,
             camera::send_world_right_press
-                .in_set(WorldStage::Input)
-                .after(camera::latch_world_mouse)
-                .before(control)
+                .in_set(crate::ui_script::UiPress)
+                .after(WorldClickSet)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
                 .in_set(crate::char_select::InWorldGated),
         )

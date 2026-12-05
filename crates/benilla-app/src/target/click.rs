@@ -2128,11 +2128,11 @@ pub(super) fn clear(
         // system's commands apply.
         let mut raised = crate::ui_script::live::UiEvents::default();
         seam.close_loot_on(old, &mut raised);
-        crate::ui_script::live::fire_after(&mut seam.ecs, raised);
         let _ = seam.net.0.send(ClientCommand::SetSelection { guid: 0 });
-        // The selection set's own, the real StopAttack, which also un-queues a pending
-        // on-next-swing strike.
-        seam.stop(engaged);
+        // The clear's combat-mode teardown (`0x5242b4`), the real StopAttack, which also
+        // un-queues a pending on-next-swing strike.
+        seam.stop(engaged, &mut raised);
+        crate::ui_script::live::fire_after(&mut seam.ecs, raised);
     }
 }
 

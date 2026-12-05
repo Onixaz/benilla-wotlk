@@ -45,10 +45,8 @@ impl Plugin for UiPartyPlugin {
                 Update,
                 (
                     difficulty::feed_instance_difficulty.in_set(UiFeed),
-                    // A client timer, ahead of the UI phases (`0x403370`).
-                    ready_check_timer
-                        .after(benilla_world::schedule::WorldStage::Net)
-                        .before(crate::ui_script::UiPress),
+                    // A client timer (`0x403370`), run with the event timers (`0x481100`).
+                    ready_check_timer.in_set(crate::game_loop::GameLoop::Timers),
                 ),
             );
     }

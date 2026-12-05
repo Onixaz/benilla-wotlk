@@ -36,9 +36,10 @@ pub(crate) struct CastNow<'a> {
     pub(crate) pending: Vec<u32>,
     /// The item entries whose uses are pending (`0x805fc0`).
     pub(crate) items: Vec<u32>,
-    /// The auto-repeating spell (`0x7fe130`); benilla keeps the auto-ranged-combat spell
-    /// (`0x7fe180`), Auto Shot, in the same record.
+    /// The auto-repeating spell (`0x7fe130`).
     pub(crate) auto_repeat: Option<u32>,
+    /// The auto-ranged-combat spell (`0x7fe180`).
+    pub(crate) auto_ranged: Option<u32>,
     /// Auto-attacking (`[player+0xa20]`).
     pub(crate) attacking: bool,
     /// The open trade-skill line (`[0xc235a4]`); a linked book is never open here.
@@ -63,6 +64,7 @@ impl CastNow<'_> {
             pending: Vec::new(),
             items: Vec::new(),
             auto_repeat: None,
+            auto_ranged: None,
             attacking: false,
             trade_line: None,
             race_class: (0, 0),
@@ -225,7 +227,8 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
     }
 
     fn is_auto_repeat_spell(&self, spell_id: u32) -> bool {
-        self.reads.cast_now().auto_repeat == Some(spell_id)
+        let now = self.reads.cast_now();
+        now.auto_repeat == Some(spell_id) || now.auto_ranged == Some(spell_id)
     }
 
     fn is_current_item(&self, item_id: u32) -> bool {

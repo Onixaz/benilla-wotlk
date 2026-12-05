@@ -13,7 +13,6 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("cinematic.rs", "feed_ui", 1392),
     ("cinematic.rs", "send_opening_cinematic", 1392),
     ("cvars/mod.rs", "sync_cvars", 1392),
-    ("death/mod.rs", "update_corpse_distance", 1392),
     ("hover_log.rs", "record", 1392),
     ("player/camera.rs", "latch_world_mouse", 1392),
     ("player/camera_view.rs", "drain_view_requests", 1392),
@@ -59,7 +58,7 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("vplates.rs", "drive_vplates", 1391),
 ];
 
-/// The raise steps: the five between the UI phases and each `then_fire` chain.
+/// The raise steps: the four after the UI phases and each `then_fire` chain.
 const RAISE_STEPS: usize = 33;
 
 /// `source` with every inline test module cut out, to its closing brace.
@@ -118,6 +117,8 @@ fn takes_in_turn(params: &str) -> bool {
 fn the_raise_queue_only_shrinks() {
     let mut found = std::collections::BTreeSet::new();
     let mut steps = 0;
+    // A phase step, however rustfmt breaks its chain.
+    let phase_step = regex::Regex::new(r"fire_raises\s*\.after\(").expect("a valid pattern");
     for file in rust_files(&src_dir()) {
         let rel = rel_path(&file);
         if rel.ends_with("tests.rs") {
@@ -125,7 +126,7 @@ fn the_raise_queue_only_shrinks() {
         }
         let text = production(&std::fs::read_to_string(&file).expect("readable source"));
         if rel == "ui_script/raises.rs" {
-            steps += text.matches("fire_raises.after(").count();
+            steps += phase_step.find_iter(&text).count();
             continue;
         }
         steps += text.matches("raises::then_fire(").count();

@@ -107,6 +107,8 @@ pub(crate) struct GamePlugins {
 impl PluginGroup for GamePlugins {
     fn build(self) -> PluginGroupBuilder {
         PluginGroupBuilder::start::<Self>()
+            // The frame's loop order, which every other plugin's systems take their slot in.
+            .add(crate::game_loop::GameLoopPlugin)
             // The game's own WGSL, compiled in, before anything that could ask for one.
             .add(crate::shaders::plugin)
             .add(BowstringPlugin)
@@ -191,6 +193,7 @@ impl PluginGroup for GamePlugins {
             .add(crate::text_reshape::TextReshapePlugin)
             .add(TutorialPlugin)
             .add(crate::swing_refusal::SwingRefusalPlugin)
+            .add(crate::auto_combat::AutoCombatPlugin)
             .add(UiSummonPlugin)
             .add(UiGmTicketPlugin)
             .add(UiInstancePlugin)
@@ -490,10 +493,30 @@ pub(crate) mod schedule_tests {
                 }
                 out
             };
+            // A set with no member stands for its neighbours, as the build collapses it
+            // (`Dag::flatten`): an order through an empty slot still orders both sides.
+            let dep = graph.dependency().graph();
+            let through = |node: NodeId, dir: Direction| -> Vec<SystemKey> {
+                let mut out = Vec::new();
+                let mut stack = vec![node];
+                let mut seen = HashSet::new();
+                while let Some(n) = stack.pop() {
+                    if !seen.insert(n) {
+                        continue;
+                    }
+                    let m = members(n);
+                    if m.is_empty() {
+                        stack.extend(dep.neighbors_directed(n, dir));
+                    } else {
+                        out.extend(m);
+                    }
+                }
+                out
+            };
             let mut dependencies = Vec::new();
-            for (a, b) in graph.dependency().graph().all_edges() {
-                for x in members(a) {
-                    for y in members(b) {
+            for (a, b) in dep.all_edges() {
+                for x in through(a, Direction::Incoming) {
+                    for y in through(b, Direction::Outgoing) {
                         if x != y {
                             dependencies.push((x, y));
                         }
@@ -1562,13 +1585,15 @@ pub(crate) mod schedule_tests {
     /// reason.
     const OUTSIDE_THE_FEED_PHASE: &[(&str, &str)] = &[];
 
-    /// The VM ticks once a frame (`extract::tick_script`, in `UiInput`): a press rides `UiPress`
-    /// and a push the tick must see rides `UiFeed`, both chained after the net drain and before
-    /// the tick; a drain of what it produced is in `UiDrain`, or `.after(UiInput)` when it follows
-    /// the world update. Read off the built graph. Fails a holder with no path to or from the
-    /// tick, one before the tick outside both phases and not argued in
-    /// [`OUTSIDE_THE_FEED_PHASE`], a phase member the graph does not place between the drain and
-    /// the tick, and a stale row.
+    /// The VM ticks once a frame (`extract::tick_script`, in `UiInput`): a press rides `UiPress`,
+    /// in the input pass ahead of the net drain (`0x47f12d` before `0x47f149`), and a push the tick
+    /// must see rides `UiFeed`, after the net drain, as does a holder in the movement idle
+    /// (`0x47f15b` after `0x47f149`); all before the tick. The world frame's own work runs inside
+    /// the tick's walk ([`crate::game_loop::WorldFrameWork`]), not in `Update`. A drain of what it
+    /// produced is in `UiDrain`, or `.after(UiInput)` when it follows the world update. Read off
+    /// the built graph. Fails a holder with no path to or from the tick, one before the tick
+    /// outside both phases and not argued in [`OUTSIDE_THE_FEED_PHASE`], a phase member the graph
+    /// does not place on its side of the drain and before the tick, and a stale row.
     #[test]
     fn every_vm_holder_in_update_declares_its_side_of_the_tick() {
         let mut app = headless_client();
@@ -1609,6 +1634,7 @@ pub(crate) mod schedule_tests {
         let before_tick = reach(tick, &pred);
         let after_tick = reach(tick, &succ);
         let after_drain = reach(drain, &succ);
+        let before_drain = reach(drain, &pred);
         let mut holders: Vec<SystemKey> = c.holds_vm.iter().copied().collect();
         holders.sort_by(|a, b| c.name(*a).cmp(c.name(*b)));
         let (mut press, mut feed, mut post, mut argued) = (0, 0, 0, 0);
@@ -1619,7 +1645,7 @@ pub(crate) mod schedule_tests {
                 continue;
             }
             let s = &c.systems[k];
-            let phase = ["UiPress", "UiFeed", "UiSignals"]
+            let phase = ["UiPress", "UiFeed", "Movement"]
                 .into_iter()
                 .find(|phase| s.sets.iter().any(|set| set == phase));
             let in_feed = phase.is_some();
@@ -1632,9 +1658,14 @@ pub(crate) mod schedule_tests {
                 } else {
                     feed += 1;
                 }
-                if !(after_drain.contains(k) && before_tick.contains(k)) {
+                let drain_side = if phase == "UiPress" {
+                    before_drain.contains(k)
+                } else {
+                    after_drain.contains(k)
+                };
+                if !(drain_side && before_tick.contains(k)) {
                     offenders.push(format!(
-                        "{}: in `{phase}`, but the graph does not place it after the net drain and before the tick",
+                        "{}: in `{phase}`, but the graph does not place it on its side of the net drain and before the tick",
                         s.name
                     ));
                 }
@@ -1688,14 +1719,7 @@ pub(crate) mod schedule_tests {
     }
 
     /// The UI chain's sets, in the frame order [`crate::ui_script`] declares.
-    const UI_SETS: &[&str] = &[
-        "UiPress",
-        "UiFeed",
-        "UiSignals",
-        "UiInput",
-        "UiDrain",
-        "UiPaint",
-    ];
+    const UI_SETS: &[&str] = &["UiPress", "UiFeed", "UiInput", "UiDrain", "UiPaint"];
 
     /// Holders in turn outside the feed phases whose raises wait for their phase's raise step
     /// rather than a step of their own (the one after `UiDrain`, before the world update), keyed
@@ -1714,7 +1738,7 @@ pub(crate) mod schedule_tests {
     /// A press or a drain raises at its step in 12340 (`0x81b530` runs the listeners in the
     /// caller), so a holder in turn outside the feed phases has a raise step of its own chained
     /// right after it, and every system declared after the holder runs after that step: no
-    /// listener reads a later system's write. Feeds (`UiFeed`, `UiSignals`) and the rows of
+    /// listener reads a later system's write. Feeds (`UiFeed`) and the rows of
     /// [`PHASE_BATCHED`] fire at their phase's step.
     #[test]
     fn every_press_and_drain_holder_in_turn_fires_at_its_own_step() {
@@ -1754,10 +1778,7 @@ pub(crate) mod schedule_tests {
         let mut offenders = Vec::new();
         for h in holders {
             let s = &c.systems[&h];
-            if s.sets
-                .iter()
-                .any(|set| set == "UiFeed" || set == "UiSignals")
-            {
+            if s.sets.iter().any(|set| set == "UiFeed") {
                 feeds += 1;
                 continue;
             }
@@ -2109,10 +2130,16 @@ pub(crate) mod schedule_tests {
             return;
         }
         let post = census(&mut app, PostUpdate, SyncPoints::Built);
+        // The idle handlers' work, which the idle step runs (`crate::game_loop::run_idle`).
+        let idle: Vec<Census> = crate::game_loop::IdleHandler::ALL
+            .into_iter()
+            .map(|h| census(&mut app, crate::game_loop::IdleWork(h), SyncPoints::Built))
+            .collect();
         let by_name: HashMap<&str, &SystemInfo> = update
             .systems
             .values()
             .chain(post.systems.values())
+            .chain(idle.iter().flat_map(|c| c.systems.values()))
             .map(|s| (s.name.as_str(), s))
             .collect();
         let mut gated = 0;
@@ -2158,7 +2185,7 @@ pub(crate) mod schedule_tests {
             } else {
                 // Name its sets: the fix is usually a gate on one of them.
                 let where_ = match info {
-                    None => " (not found in Update/PostUpdate)".to_string(),
+                    None => " (not found in Update, PostUpdate or the idle work)".to_string(),
                     Some(i) => {
                         let named: Vec<&str> = i
                             .sets

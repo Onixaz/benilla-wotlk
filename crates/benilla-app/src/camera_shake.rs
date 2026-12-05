@@ -167,9 +167,8 @@ impl Plugin for CameraShakePlugin {
             .add_systems(
                 Update,
                 (fire_shakes, fire_kit_shakes)
+                    // A missile's targeting kit shakes from the visuals set, a step earlier.
                     .in_set(WorldStage::Present)
-                    // A missile's targeting kit shakes from the visuals set.
-                    .after(crate::entities::EntityVisualsSet)
                     .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
             );
     }

@@ -114,8 +114,13 @@ pub(super) fn install_console_exec(lua: &Lua) -> mlua::Result<()> {
                 .contains_key(&name.to_ascii_lowercase());
             if is_cvar && !value.is_empty() {
                 super::cvars::set_callback(lua, name, value);
-                let mut model = crate::script::model_mut_of(lua);
-                super::cvars::write_cvar(&mut model, name, value.to_string());
+                let written = {
+                    let mut model = crate::script::model_mut_of(lua);
+                    super::cvars::write_cvar(&mut model, name, value.to_string())
+                };
+                if written {
+                    super::cvars::reach_live_readers(lua, name);
+                }
             } else {
                 crate::script::model_mut_of(lua)
                     .console_lines

@@ -41,6 +41,7 @@ mod area_trigger;
 #[cfg(feature = "dev")]
 mod asset_churn;
 mod aura_visual;
+mod auto_combat;
 mod bindings;
 mod blob_shadow;
 mod bowstring;
@@ -71,6 +72,7 @@ mod entities;
 mod fishing_line;
 mod footprints;
 mod fps_limit;
+mod game_loop;
 mod game_plugins;
 mod go_anim;
 mod go_difficulty;

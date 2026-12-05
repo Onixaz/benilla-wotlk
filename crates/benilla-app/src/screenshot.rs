@@ -250,9 +250,7 @@ impl Plugin for ScreenshotPlugin {
             Update,
             (
                 report_captures.in_set(UiFeed),
-                ask_for_captures
-                    .in_set(UiDrain)
-                    .after(crate::bindings::BindingSet),
+                ask_for_captures.in_set(UiDrain),
             ),
         );
     }

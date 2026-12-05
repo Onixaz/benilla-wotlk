@@ -391,6 +391,7 @@ impl PressSignals<'_> {
 
     /// Hand the edges to the queue and fire it once the calling system's commands apply: a system
     /// without the VM.
+    #[cfg(test)]
     pub(crate) fn flush(&mut self, ecs: &mut Commands) {
         let edges = self.take();
         if edges.is_empty() {

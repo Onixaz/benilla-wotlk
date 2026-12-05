@@ -79,6 +79,26 @@ fn fired_input(input: FiredInput) -> (Input, f32) {
 }
 
 impl BindingsState {
+    /// The held bits of the input control's word (`[InputControl+4]`).
+    pub(super) fn control_word(&self) -> u32 {
+        self.held
+            .iter()
+            .map(|i| match i {
+                Input::TurnOrAction => HeldInput::TurnOrAction.bit(),
+                Input::CameraOrSelectOrMove => HeldInput::CameraOrSelectOrMove.bit(),
+                Input::MoveForward => HeldInput::MoveForward.bit(),
+                Input::MoveBackward => HeldInput::MoveBackward.bit(),
+                Input::StrafeLeft => HeldInput::StrafeLeft.bit(),
+                Input::StrafeRight => HeldInput::StrafeRight.bit(),
+                Input::TurnLeft => HeldInput::TurnLeft.bit(),
+                Input::TurnRight => HeldInput::TurnRight.bit(),
+                Input::Ascend => HeldInput::Ascend.bit(),
+                Input::Descend => HeldInput::Descend.bit(),
+                _ => 0,
+            })
+            .fold(0, |w, b| w | b)
+    }
+
     /// Apply Lua's binding calls, in call order.
     pub(super) fn apply_script_input(&mut self, inputs: Vec<BindingInput>) {
         for input in inputs {

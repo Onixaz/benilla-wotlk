@@ -157,6 +157,8 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) use_reqs: crate::ui_items::feed::UseReqs<'w, 's>,
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
     pub(crate) seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
+    /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
+    pub(crate) modal: crate::auto_combat::ModalNextSpell<'w>,
 }
 
 /// What a targeting-cursor click bound: what the location bind or the target bind fills into the
@@ -1811,11 +1813,14 @@ fn attempt_tail(
                 // path's own test would still reach the repeat cancel; this route never gets there.
                 if !engaged {
                     debug!("ui_action: cast {spell_id} initiates auto-attack at {guid:#x}");
-                    // No stop is in flight: the gate above guarantees the lock is clear.
+                    // No stop is in flight: the gate above guarantees the lock is clear. The melee
+                    // enter itself (`0x80d940` -> `0x6e2610`), never the auto-ranged path.
                     crate::creature_anim::start_attack_local(
                         e,
                         guid,
                         engaged,
+                        false,
+                        None,
                         false,
                         auto_repeat,
                         sheath,

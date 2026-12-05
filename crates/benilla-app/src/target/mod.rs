@@ -10,7 +10,6 @@ use crate::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_script::InspectMode;
 use benilla_assets::AssetSet;
 use benilla_world::interact::{WorldClick, WorldRightClick};
-use benilla_world::schedule::WorldStage;
 
 mod by_name;
 // `pub(crate)` for the chest live probe, which drives the mouse's own `click::resolve_go_action`.
@@ -337,6 +336,11 @@ pub(crate) struct SelectionRadius(pub(crate) f32);
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TargetUpdate;
 
+/// The world frame's pick ([`Hovered`], [`HoveredObject`], [`WorldCursor`]), in
+/// [`crate::game_loop::WorldFrameWork`], after the world frame's own `OnUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WorldPick;
+
 /// `deselectOnClick`, behind the Controls panel's Sticky Targeting checkbox, which shows it
 /// inverted (`self.invert`). On by default, as in the reference: an empty-world click clears the
 /// target (`0x5278c0`, `0x527360`).
@@ -425,29 +429,43 @@ impl Plugin for TargetPlugin {
                     (ring::load_factions, scan::load_creature_types).after(AssetSet::Open),
                 ),
             )
-            // After input, so this frame's `WorldClick` is here, in order: the picks, the cursor,
-            // the clicks, the non-mouse selection writers, then the flash and the ring off the
-            // frame's final selection. Nested tuples keep the chain within Bevy's 20-tuple limit.
+            // The world frame's hit test (`0x4fa13a` -> `0x4f9da0`) and the cursor it sets
+            // (`0x4fa314`, `0x4fa31e`), after its own `OnUpdate`: the picks, the cursor, the
+            // targeting reticle.
             .add_systems(
-                Update,
+                crate::game_loop::WorldFrameWork,
                 (
                     hover::update_pick_occlusion,
                     hover::update_hover,
                     hover::update_hovered_object,
                     cursor_mode::classify_cursor,
-                    // The right press's two legs of the reference's OnMouseDown hook, the targeting
-                    // cancel and the repair-mode reset, before the cursor drive, so the press frame
-                    // already reads both modes cleared.
-                    (
-                        crate::spell::targeting::cancel_targeting_on_right_press,
-                        crate::ui_merchant::end_repair_mode_on_right_press,
-                    ),
                     // Overwrites the classifier's verdict while the targeting cursor is up, as the
                     // reference's dispatcher runs this branch before the object classifier.
                     crate::spell::targeting::drive_targeting_cursor,
                     // Reads that verdict: `WorldCursor.unable` is the frame's range state, as the
                     // reference's one caller of its ground-point range check feeds both.
                     reticle::update_reticle,
+                )
+                    .chain()
+                    .in_set(WorldPick),
+            )
+            // The world frame's right mouse-down, in the input pass (`0x4f6c10`): the targeting
+            // cancel and the repair-mode reset, so the press frame's pick and `OnUpdate`s already
+            // read both modes cleared.
+            .add_systems(
+                Update,
+                (
+                    crate::spell::targeting::cancel_targeting_on_right_press,
+                    crate::ui_merchant::end_repair_mode_on_right_press,
+                )
+                    .in_set(crate::ui_script::UiPress)
+                    .after(crate::player::camera::send_world_right_press),
+            )
+            // After the frame's calls: the clicks, the non-mouse selection writers, then the flash
+            // and the ring off the frame's final selection, all reading this frame's pick.
+            .add_systems(
+                Update,
+                (
                     crate::ui_script::raises::then_fire(click::world_right_click_payload),
                     // The verb a walk owes runs at its stop, ahead of this frame's click.
                     (
@@ -476,8 +494,7 @@ impl Plugin for TargetPlugin {
                         .chain(),
                 )
                     .chain()
-                    .in_set(TargetUpdate)
-                    .after(WorldStage::Input),
+                    .in_set(TargetUpdate),
             )
             // The world click's select, in the press pass after the click tests settle and after
             // the frame's keys cast, and before the frame's `OnUpdate` scripts, as 12340's input

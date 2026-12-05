@@ -13,7 +13,6 @@ use benilla_ui::strings::Arg;
 use crate::names::NameCache;
 use crate::net::{NetCommands, ObjectStore, SelfPlayer};
 use crate::target::{go_is_nearest, Hovered, HoveredObject, MouseoverGuid, GO_FLAG_LOCKED};
-use crate::ui_unit::UnitFeed;
 
 pub(crate) mod spell_view;
 
@@ -24,9 +23,20 @@ impl Plugin for UiTooltipPlugin {
         app.init_resource::<MouseoverTrack>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<CorpseNameAsks>()
-            .add_systems(Update, drive_mouseover_tooltip.in_set(UnitFeed));
+            // The world frame's object track (`0x4fa329` -> `0x4f5980`), after its hit test.
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                drive_mouseover_tooltip
+                    .run_if(crate::ui_script::ingame_ui_up)
+                    .in_set(MouseoverTrackSet)
+                    .after(crate::target::WorldPick),
+            );
     }
 }
+
+/// [`drive_mouseover_tooltip`]'s step in the world frame's layer update.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MouseoverTrackSet;
 
 /// Fill a key's template from the VM's `GlobalStrings.lua`; no string shows nothing.
 fn keyed(get: &dyn Fn(&str) -> Option<String>, key: &str, args: &[Arg<'_>]) -> Option<String> {

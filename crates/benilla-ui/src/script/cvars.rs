@@ -437,6 +437,33 @@ pub(super) fn set_callback(lua: &Lua, name: &str, value: &str) {
     }
 }
 
+/// Whether the engine reads `name` live off its row: the look and camera rows and `nearclip`,
+/// which their updates read at their step (`cameraSmoothStyle` at `0x601b96`), and
+/// `autoRangedCombat`, which the combat-mode enter, the auto-combat idle and the teardown read at
+/// each use (`0x6e4995`, `0x6e2c38`, `0x6e16aa`).
+fn read_live(name: &str) -> bool {
+    let key = name.to_ascii_lowercase();
+    key.starts_with("camera")
+        || key.starts_with("mouse")
+        || key == "nearclip"
+        || key == "autorangedcombat"
+}
+
+/// A set's tail for a row the engine reads live: the stored value handed to the host in the call.
+pub(super) fn reach_live_readers(lua: &Lua, name: &str) {
+    if !read_live(name) {
+        return;
+    }
+    let Some(value) = read_cvar(lua, name, |slot| slot.value.clone()) else {
+        return;
+    };
+    let ask = super::HostAsk::LiveCvar {
+        name: name.to_string(),
+        value,
+    };
+    let _ = super::calls::ask_host(lua, &ask);
+}
+
 pub(super) fn write_cvar(model: &mut Model, name: &str, value: String) -> bool {
     let key = name.to_ascii_lowercase();
     if !model.cvars.contains_key(&key) {
@@ -745,6 +772,7 @@ pub(super) fn install_cvar_verbs(lua: &Lua) -> mlua::Result<()> {
                     return Ok(());
                 }
             }
+            reach_live_readers(lua, &name);
             // A third argument that passes `lua_isstring` is the `CVAR_UPDATE` token, arg1, with
             // the value as arg2, fired on every such call, changed or not, and inside it: the event
             // signal walks the listeners in place. The 1.12 options panels pass their CheckButtons

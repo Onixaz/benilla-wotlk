@@ -25,7 +25,8 @@ pub(crate) fn world_left(live: Res<WorldLive>, mut was_live: Local<bool>) -> boo
     left
 }
 
-/// Ordered stages of the per-frame world-transition pipeline (configured `.chain()`ed in `Update`).
+/// Stages of the per-frame world-transition pipeline. A program with no game runs them in this
+/// order ([`order_stages`]); the game puts each into its slot of the frame's loop.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorldStage {
     /// `net::apply_net_updates`: the world stream into entities, teleport and worldport surfaced
@@ -41,25 +42,38 @@ pub enum WorldStage {
     Present,
 }
 
-/// Installs the [`WorldStage`] order and the boot-order fix below; add it after `DefaultPlugins`,
-/// whose `StatesPlugin` seeds the order the fix moves.
+/// Installs [`WorldLive`] and the boot-order fix below; add it after `DefaultPlugins`, whose
+/// `StatesPlugin` seeds the order the fix moves.
 pub(crate) struct SchedulePlugin;
 
 impl Plugin for SchedulePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WorldLive>();
-        app.configure_sets(
-            Update,
-            (
-                WorldStage::Net,
-                WorldStage::Input,
-                WorldStage::Stream,
-                WorldStage::Present,
-            )
-                .chain(),
-        );
         move_initial_state_transition_after_startup(app);
     }
+}
+
+/// Chain the [`WorldStage`]s in `Update`, for a program with no game of its own, with the stage
+/// readers that need them: the lighting after the wire drain's clock, the camera pose after the
+/// controller. The game slots each into its frame loop instead.
+pub fn order_stages(app: &mut App) {
+    app.configure_sets(
+        Update,
+        (
+            WorldStage::Net,
+            WorldStage::Input,
+            WorldStage::Stream,
+            WorldStage::Present,
+        )
+            .chain(),
+    )
+    .configure_sets(
+        Update,
+        (
+            crate::lighting::LightingResolveSet.after(WorldStage::Net),
+            crate::view::CameraPoseSet.after(WorldStage::Input),
+        ),
+    );
 }
 
 /// Run the initial state's `OnEnter` after startup. `bevy_state` seeds the startup

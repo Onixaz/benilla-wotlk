@@ -82,23 +82,17 @@ pub(super) fn update(
         move_trace::posture("REFUSED", s, stand_state, player.move_flags());
         request_stand = None;
     }
-    if let Some(s) = request_stand.filter(|&s| s != stand_state) {
-        move_trace::posture("commit", s, stand_state, player.move_flags());
-        // The reference sends, then calls the local apply.
-        let _ = net.0.send(ClientCommand::StandStateChange {
-            state: u32::from(s),
-        });
-        apply_locally(player, s, stand_state, body, sheath);
-        // The setter's barber leg (`0x6e2bb6`), whose close stands us up through the same change
-        // (`0x52ea5f`).
-        if barber.stand_state_set(s)
-            && s != 0
-            && !state::stand_state_refused(reads_dead, player.move_flags(), 0)
-        {
-            move_trace::posture("commit", 0, s, player.move_flags());
-            let _ = net.0.send(ClientCommand::StandStateChange { state: 0 });
-            apply_locally(player, 0, s, body, sheath);
-        }
+    if let Some(s) = request_stand {
+        commit(
+            player,
+            s,
+            stand_state,
+            reads_dead,
+            body,
+            net,
+            sheath,
+            barber,
+        );
     }
     let stand_now = player.stand_pending.unwrap_or(stand_byte);
     // The sheath toggle (Z) cycles the anim layer's committed sheath state through its one setter
@@ -141,6 +135,85 @@ pub(super) fn update(
     }
 
     stand_now
+}
+
+/// The setter's commit past its gate: a change sends, then applies locally, then runs the barber
+/// leg (`0x6e2bb6`), whose close stands us up through the same change (`0x52ea5f`).
+#[allow(clippy::too_many_arguments)]
+fn commit(
+    player: &mut Player,
+    s: u8,
+    stand_state: u8,
+    reads_dead: bool,
+    body: &BodyQuery,
+    net: &NetCommands,
+    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    barber: &mut crate::ui_barber::BarberStand,
+) {
+    if s == stand_state {
+        return;
+    }
+    move_trace::posture("commit", s, stand_state, player.move_flags());
+    // The reference sends, then calls the local apply.
+    let _ = net.0.send(ClientCommand::StandStateChange {
+        state: u32::from(s),
+    });
+    apply_locally(player, s, stand_state, body, sheath);
+    if barber.stand_state_set(s)
+        && s != 0
+        && !state::stand_state_refused(reads_dead, player.move_flags(), 0)
+    {
+        move_trace::posture("commit", 0, s, player.move_flags());
+        let _ = net.0.send(ClientCommand::StandStateChange { state: 0 });
+        apply_locally(player, 0, s, body, sheath);
+    }
+}
+
+/// The stand-state setter (`0x6dcb40`) inside its caller's call, with the `World` lent: its gate,
+/// then [`commit`]. The UI idle's sit leg calls it (`0x52b31b`), so the change leaves in that
+/// idle's turn.
+pub(crate) fn change_stand_state(world: &mut World, s: u8) {
+    let _ = world.run_system_cached_with(change_stand_state_now, s);
+}
+
+fn change_stand_state_now(
+    In(s): In<u8>,
+    player: Option<ResMut<Player>>,
+    body: BodyQuery,
+    net: Option<Res<NetCommands>>,
+    mut sheath: MessageWriter<crate::creature_anim::SheathRequest>,
+    mut barber: crate::ui_barber::BarberStand,
+) {
+    let (Some(mut player), Some(net)) = (player, net) else {
+        return;
+    };
+    let (stand_byte, reads_dead) = body
+        .single()
+        .ok()
+        .and_then(|(.., store, _, _, _, _, _, _)| {
+            store.map(|s| {
+                (
+                    s.0.unit_stand_state(),
+                    s.0.unit_is_dead() || s.0.unit_dynflag_dead(),
+                )
+            })
+        })
+        .unwrap_or((0, false));
+    let stand_state = player.committed_stand_state(stand_byte);
+    if state::stand_state_refused(reads_dead, player.move_flags(), s) {
+        move_trace::posture("REFUSED", s, stand_state, player.move_flags());
+        return;
+    }
+    commit(
+        &mut player,
+        s,
+        stand_state,
+        reads_dead,
+        &body,
+        &net,
+        &mut sheath,
+        &mut barber,
+    );
 }
 
 /// The stand state's local apply, as the reference's, reached from the stand-state setter after its

@@ -86,8 +86,8 @@ pub(super) fn setup_player(
         return;
     };
 
-    // Above the spawn until `control` seats it. The far plane is the horizon (`view::CAM_FAR`); the
-    // detailed world ends at `farclip`, by the wall.
+    // Above the spawn until the camera update seats it. The far plane is the horizon
+    // (`view::CAM_FAR`); the detailed world ends at `farclip`, by the wall.
     let spawn = wow_to_bevy([SPAWN_XY.0, SPAWN_XY.1, 100.0]);
     let cam_far = CAM_FAR;
     let mut world_cam = commands.spawn((

@@ -252,11 +252,10 @@ pub(crate) struct UiPassState {
 #[derive(Resource, Default)]
 pub(crate) struct PointerOverUiPanel(pub(crate) bool);
 
-/// The player-UI press pass, after [`WorldStage::Net`] and before [`UiFeed`]: the pointer and key
-/// feed (hit-testing the rects the last tick resolved, the ones on screen), the binding dispatch
-/// and the script calls they make, so a press is sent and its GCD published in its own frame. The
-/// reference handles input (`0x480410`) ahead of the paint, whose layer update (`0x495810` →
-/// `0x495320`) runs `OnUpdate` and the cooldown widgets.
+/// The player-UI press pass, in the input pass ahead of the frame's packets (`0x480410` at
+/// `0x47f12d`): the pointer and key feed (hit-testing the rects the last tick resolved, the ones
+/// on screen), the binding dispatch and the script calls they make, so a press is sent and its GCD
+/// published in its own frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiPress;
 
@@ -264,29 +263,24 @@ pub(crate) struct UiPress;
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PointerArbiter;
 
-/// The player-UI feed phase, after [`UiPress`] and ungated (`UnitFeed` is the gated sub-phase):
-/// every push this frame's tick must see, as in the reference's frame, where packet dispatch
-/// precedes every script event signal and both precede `OnUpdate`. Every VM holder in `Update` is
-/// in this set, in [`UiPress`], [`UiSignals`] or [`UiDrain`], as `game_plugins::schedule_tests` checks.
+/// The player-UI feed phase, in the poll after the packet stream and ungated (`UnitFeed` is the
+/// gated sub-phase): every push this frame's tick must see, as the packet handlers precede
+/// `OnUpdate`. Every VM holder in `Update` is in this set, in [`UiPress`] or [`UiDrain`], as
+/// `game_plugins::schedule_tests` checks.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiFeed;
-
-/// The game UI's idle tail, after the whole [`UiFeed`] phase and before the tick: the watch timers and the frame's unique signals fire after every handler's events (`0x52b229`, `0x52b247`).
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct UiSignals;
 
 /// The player-UI paint pass, after the camera so world-anchored widgets use this frame's view.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiPaint;
 
-/// The VM's tick (`OnUpdate`, the layout, the cooldown widgets' update), before
-/// [`WorldStage::Input`]; what the press and the tick queued drains in [`UiDrain`].
+/// The VM's tick (`OnUpdate`, the layout, the cooldown widgets' update), the layer update
+/// (`0x495810` -> `0x495320`); what the press and the tick queued drains in [`UiDrain`].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiInput;
 
-/// The drains of what the press and the tick queued, after [`UiInput`] and before
-/// [`WorldStage::Input`]: a call's effect lands before the world update moves anyone, as the
-/// reference runs input (`0x47f12d`) before the movement idle (`0x47f15b`, `0x6f1490`).
+/// The drains of what the press and the tick queued, after [`UiInput`] in the layer update and
+/// before the world update (`0x4fb080` -> `0x4fa5f0`), which reads what the calls asked.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiDrain;
 
@@ -478,60 +472,52 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<LeavingWorldArmed>()
             .add_message::<WorldLeaveSweepMessage>()
             .add_systems(Update, lifecycle::arm_leaving_world_on_self_create)
-            // A queued `ReloadUI()` runs in `PreUpdate`, a frame after its drain (the reference's
-            // deferral) and before every `Update` seed or feed.
+            // A queued `ReloadUI()` runs in the UI idle (`0x52b03e`): the frame's, when the call came
+            // ahead of it, else the next.
             .init_resource::<ReloadUiPending>()
             .init_resource::<ReloadEntry>()
-            // Both are exclusive edges on the VM and must not interleave.
-            // The login goes first: an entry load that ran last frame owes it on this one.
+            // The glue idle's world-entry leg (`0x4dab40`), after the frame's packets: the login
+            // the last frame's load owes (`0x4db95a`), or the game init with the UI load
+            // (`0x4db8f5`), one per call. Exclusive edges on the VM.
             .add_systems(
-                PreUpdate,
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
                 (
                     lifecycle::send_owed_login,
-                    run_pending_reload,
                     lifecycle::run_pending_entry_load,
                 )
                     .chain(),
             )
-            // The UI phases in order after the net drain: the press, the feeds, the tick, its
-            // drains, then the paint.
+            // The feeds read what the poll's packets wrote; the drains follow the tick.
             .configure_sets(
                 Update,
-                (
-                    UiPress.after(WorldStage::Net),
-                    UiFeed,
-                    UiSignals,
-                    UiInput.before(WorldStage::Input),
-                    UiDrain.before(WorldStage::Input),
-                    UiPaint,
-                )
-                    .chain(),
+                (UiFeed.after(WorldStage::Net), UiDrain.after(UiInput)),
             )
-            // The raise steps between the phases.
+            // The raise steps after the phases.
             .add_plugins(raises::schedule)
-            // The area resolves after the input's calls drain and before the paint (`0x47f15b`, `0x47f163`).
-            .configure_sets(
-                Update,
-                benilla_world::terrain_stream::AreaAuthoritySet
-                    .after(UiDrain)
-                    .before(UiPaint),
-            )
-            // After the tick and its drains: 12340 runs that Lua in the layer update (`0x495823`)
-            // and stores the frame time in the world update its render reaches (`0x49582c` ->
-            // `0x4fb031` -> `0x4faadf` -> `0x7831bc`), so the frame's Lua reads the ring without it.
+            // 12340 runs the layer update's Lua (`0x495823`) and stores the frame time in the world
+            // update its render reaches (`0x49582c` -> `0x4fb031` -> `0x4faadf` -> `0x7831bc`), so
+            // the frame's Lua reads the ring without it.
             .init_resource::<FrameTimeRing>()
-            .add_systems(Update, record_frame_time.after(UiDrain).before(UiPaint))
-            // The frame's unique signals, after every handler and feed (`0x614760`); a signal queued before the interface is up waits for it.
+            .add_systems(
+                Update,
+                record_frame_time.in_set(crate::game_loop::PaintStep::WorldUpdate),
+            )
+            // The UI idle (`0x52af40`): the reload, then the watch timers and the frame's unique
+            // signals after every handler and feed (`0x52b229`, `0x52b247` -> `0x614760`); a signal
+            // queued before the interface is up waits for it.
             .init_non_send_resource::<live::UniqueSignals>()
             .net_handler(
                 benilla_protocol::SessionEventKind::Disconnected,
                 live::clear_unique_signals,
             )
             .add_systems(
-                Update,
-                live::flush_unique_signals
-                    .in_set(UiSignals)
-                    .run_if(ingame_ui_up),
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
+                (
+                    run_pending_reload.in_set(crate::game_loop::UiIdleStep::Reload),
+                    live::flush_unique_signals
+                        .run_if(ingame_ui_up)
+                        .in_set(crate::game_loop::UiIdleStep::Rest),
+                ),
             )
             // The press hit-tests the rects the last tick resolved, the ones on screen, in-world
             // or on the stock glue screens.
@@ -882,6 +868,8 @@ mod friends_tests;
 
 #[cfg(test)]
 mod follow_characterization_tests;
+#[cfg(test)]
+mod frame_order_characterization_tests;
 #[cfg(test)]
 mod guild_characterization_tests;
 /// The four guild windows, over a Lua stand-in for the guild engine API.

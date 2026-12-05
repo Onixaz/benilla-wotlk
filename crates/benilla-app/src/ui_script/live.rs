@@ -443,6 +443,7 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
             now.items = pending.records().iter().filter_map(|r| r.item).collect();
         }
         now.auto_repeat = self.cast.auto_repeat.as_deref().and_then(|a| a.0);
+        now.auto_ranged = self.cast.auto_repeat.as_deref().and_then(|a| a.1);
         now.attacking = !self.engaged.is_empty();
         now.trade_line = self.trade.as_deref().and_then(|t| t.line());
         now.race_class = crate::spell::race_class(store);

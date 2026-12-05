@@ -806,7 +806,7 @@ pub(crate) fn plugin(app: &mut App) {
                     sync_wire_go_state,
                     open_go_lid,
                     // After the selection writers, whose teardown can close the loot.
-                    close_go_lid.after(crate::target::TargetUpdate),
+                    close_go_lid,
                     queue_custom_anim,
                     interaction_anim,
                     arm_despawn_anim,

@@ -43,8 +43,8 @@ pub(crate) use cast_target::{
 pub(crate) use combo::ComboPoints;
 pub(crate) use cooldowns::Cooldowns;
 pub(crate) use inflight::{
-    cancel_records, inflight, pet_setter_cancel, ActiveChannel, AutoRepeatActive, LocalMoveStart,
-    PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel, SPELL_INTERRUPT_MOVEMENT,
+    cancel_records, inflight, pet_setter_cancel, ActiveChannel, AutoRepeatActive, PendingCast,
+    PendingRecord, QueuedMeleeSpell, SelfCancel, SPELL_INTERRUPT_MOVEMENT,
 };
 pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_GCD, OP_RADIUS};
 #[cfg(test)]
@@ -65,11 +65,6 @@ pub(crate) struct ScriptCast<'w, 's> {
     /// Resolves a cast verb's unit token where the call takes effect.
     pub(crate) tokens: crate::ui_unit::UnitTokens<'w, 's>,
 }
-
-/// The local self-cancel's set: a reader of the in-flight state orders `.after(LocalCancel)` so a
-/// cast ended by a move or jump drops its cast bar the same frame.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct LocalCancel;
 
 pub(crate) struct SpellPlugin;
 
@@ -97,7 +92,6 @@ impl Plugin for SpellPlugin {
         app.init_resource::<PendingCast>()
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<ActiveChannel>()
-            .init_resource::<LocalMoveStart>()
             .init_resource::<AutoRepeatActive>()
             .init_resource::<Cooldowns>()
             .init_resource::<ComboPoints>()
@@ -114,35 +108,32 @@ impl Plugin for SpellPlugin {
             .init_resource::<targeting::UnitPick>()
             .init_resource::<group_relation::GroupRoster>()
             .add_observer(cast_target::on_cvar)
+            // The cursor's picks, in the world frame's update before the hover reads them: the hit
+            // test reads the targeting state live (`0x4fa0c8`, `0x4fa0d1`), so a cursor a frame
+            // later in the walk arms is picked by the next frame's.
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                (
+                    targeting::publish_picks_self,
+                    targeting::publish_corpse_pick,
+                    targeting::publish_unit_pick,
+                )
+                    .before(crate::target::WorldPick),
+            )
             .add_systems(
                 Update,
                 (
-                    // A move or jump from the last frame's input ends the cast before this frame's
-                    // press: the move came first, so a cast pressed now is not the one it ends.
-                    inflight::local_self_cancel
-                        .after(WorldStage::Net)
-                        .before(crate::ui_script::UiPress)
-                        .in_set(LocalCancel),
-                    // Before the press too, whose casts read the cost inputs.
+                    // After the packets, so the next press's casts read this frame's cost inputs.
                     (mods::track_class_family, mods::track_cost_inputs)
                         .chain()
+                        .in_set(crate::game_loop::GameLoop::Net)
                         .after(WorldStage::Net)
-                        .before(crate::ui_script::UiPress)
                         .before(UnitFeed),
-                    // The cursor's picks, after every verb and drain that arms or ends the
-                    // targeting cursor and before the hover reads them in the input pass.
-                    (
-                        targeting::publish_picks_self,
-                        targeting::publish_corpse_pick,
-                        targeting::publish_unit_pick,
-                    )
-                        .after(crate::ui_script::UiDrain)
-                        .before(WorldStage::Input),
                     // The party slots and raid roster the party and raid words read, after the
-                    // packets and before the UI's first VM holder.
+                    // packets.
                     group_relation::publish_group_roster
-                        .after(WorldStage::Net)
-                        .before(crate::ui_script::UiPress),
+                        .in_set(crate::game_loop::GameLoop::Net)
+                        .after(WorldStage::Net),
                     // The item-target commit in the press pass after the clicks, outside the target chain, so its GCD reaches the frame's tick (`0x480410` before `0x495320`).
                     targeting::commit_item_cast_on_pick
                         .in_set(crate::ui_script::UiPress)
