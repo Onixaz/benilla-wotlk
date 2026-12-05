@@ -289,7 +289,7 @@ pub(crate) fn set_combat_mode_local(
 /// icon's target-changed flag. Else the melee enter (`0x6e4a99` -> `0x6e2610`): the swing send is
 /// skipped while attacking unless a stop is in flight (`[unit+0xa2c]`, StopAttack's write at
 /// `0x755a26`, passed as `stop_in_flight`); the tail, melee sheath snap, the auto-ranged spell's
-/// clear and the auto-repeat cancel, always runs, so melee and auto-shot are exclusive. Callers own
+/// clear, the auto-repeat cancel and the auto-ranged reason's clear, always runs, so melee and auto-shot are exclusive. Callers own
 /// the entry checks: no call from a cast press while engaged, the attackability walk and the world
 /// gate.
 #[allow(clippy::too_many_arguments)]
@@ -331,6 +331,12 @@ pub(crate) fn start_attack_local(
     // The auto-ranged spell's clear (`0x6e283a`), then the auto-repeat cancel (`0x6e285a`).
     auto_repeat.set_ranged(None, sink);
     cancel_auto_repeat_local(Some(entity), auto_repeat, commands, net, sink);
+    // The auto-ranged reason's clear (`0x6e2862` -> `0x7fe190`).
+    commands.queue(|world: &mut World| {
+        if let Some(mut last) = world.get_resource_mut::<crate::ui_action::LastFailure>() {
+            last.clear_auto_ranged_reason();
+        }
+    });
 }
 
 /// The attack icon (`0x72c2b0`), the Attack pseudo-spell: in combat mode (`in_mode`, the melee test

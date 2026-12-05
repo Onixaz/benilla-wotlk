@@ -461,8 +461,12 @@ pub(crate) fn idle(world: &mut World) {
             .get_resource::<crate::spell::PendingCast>()
             .map(|p| p.next_count());
         step(world, cast, spell);
-        // A cast that went clears the auto-ranged reason (`0x6e2def`-`0x6e2df3` -> `0x7fe190`).
-        let went = count.is_some_and(|c| world.resource::<crate::spell::PendingCast>().went(c));
+        // A cast that went clears the auto-ranged reason (`0x6e2def`-`0x6e2df3` -> `0x7fe190`); one
+        // refused before it took its count never went.
+        let went = count.is_some_and(|c| {
+            let pending = world.resource::<crate::spell::PendingCast>();
+            pending.next_count() != c && pending.went(c)
+        });
         if went {
             if let Some(mut last) = world.get_resource_mut::<crate::ui_action::LastFailure>() {
                 last.clear_auto_ranged_reason();

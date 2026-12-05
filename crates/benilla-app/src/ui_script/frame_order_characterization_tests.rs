@@ -872,3 +872,56 @@ fn the_auto_ranged_reason_keeps_the_line_silent_until_the_teardown() {
         "the teardown cleared the kept reason"
     );
 }
+
+/// A hunter's `StartAttack` at range with no ranged weapon keeps Auto Shot's failure reason; the
+/// prey stepping into melee reach makes auto-combat's idle take the melee enter (`0x6e2c8c` ->
+/// `0x6e2610`), whose tail clears the reason (`0x6e2862` -> `0x7fe190`), so the failure at range
+/// again shows its line once the timed test (`0x80840b`) lets it.
+#[test]
+fn the_melee_enter_clears_the_auto_ranged_reason() {
+    let Some((mut rig, rx)) = hunter() else {
+        return;
+    };
+    let at = |rig: &mut Rig, ms: u32| {
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::ui_action::LastFailure>()
+            .set_clock_ms(ms);
+    };
+    // Put the prey `yards` from us along the line it stands on.
+    let place = |rig: &mut Rig, yards: f32| {
+        let world = rig.app.world_mut();
+        let me = world
+            .query_filtered::<&Transform, With<crate::net::SelfPlayer>>()
+            .single(world)
+            .unwrap()
+            .translation;
+        let prey = world.resource::<crate::net::GuidIndex>().0[&PREY];
+        let mut t = world.get_mut::<Transform>(prey).unwrap();
+        let way = (t.translation - me).normalize();
+        t.translation = me + way * yards;
+    };
+    let lines =
+        |seen: &[super::characterization_tests::Seen]| pin(seen, &["UI_ERROR_MESSAGE"], &[]);
+    prey_ahead(&mut rig, 20.0);
+    at(&mut rig, 10_000);
+    rig.take();
+    lua(&mut rig, "StartAttack()");
+    let seen = rig.packets(Vec::new(), 2);
+    assert_eq!(
+        lines(&seen),
+        ["UI_ERROR_MESSAGE Must have a Ranged Weapon equipped"]
+    );
+    attack_sends(&rx);
+    place(&mut rig, 1.0);
+    rig.packets(Vec::new(), 1);
+    assert_eq!(attack_sends(&rx), ["swing"], "the melee enter's swing");
+    place(&mut rig, 20.0);
+    at(&mut rig, 20_000);
+    let seen = rig.packets(Vec::new(), 2);
+    assert_eq!(
+        lines(&seen),
+        ["UI_ERROR_MESSAGE Must have a Ranged Weapon equipped"],
+        "the melee enter cleared the kept reason"
+    );
+}
