@@ -5,15 +5,22 @@
 //! reference count); it starts on a display change (`0x725df0`) in states 1 and 38 (`0x6f7420`),
 //! then follows the unit's movement flags (`0x721300`) and its animation (`0x71e5b0`).
 //!
+//! A loop fades. One whose kit has a `SoundEntriesAdvanced` row, as 74 of the 80 loop effects'
+//! kits do, the engines' among them, plays through the reference's advanced-sound layer
+//! (`0x4c6a40`): it fades in over 3.0 s (`0x4c9dc0`) and out over 0.7 s (`0x6f61d0`), and an enter
+//! during the fade-out takes the same sound back (`0x6f6420`). A loop whose kit has no row fades
+//! in and out over 0.7 s (`0x6f1ef0`), its stop lets go of the sound (`0x879840`), and an enter
+//! starts a second copy beside it.
+//!
 //! Deviations, each with its reason:
-//! - a loop stops at once on its state's exit, where the reference fades it over 0.7 s and an
-//!   enter inside the fade resumes it: a live channel has no fade here;
+//! - an enter in the very frame of the exit also starts the loop where the reference's handle is
+//!   gone or its sound not yet begun, and leaves it silent until the next exit: that is a bug;
 //! - the speed → pitch modifier (11 rows, none a siege engine's) is not applied: a live channel
 //!   has no pitch control here;
 //! - the sounds play at the unit's origin, not at the effect's attachment and offset, and a
 //!   one-shot stays where it started;
-//! - a loop always loops: its kit's `SoundEntriesAdvanced` usage, which can make it play once, is
-//!   not read;
+//! - a loop always loops: the `SoundEntriesAdvanced` row itself is not read, so its usage, which
+//!   can make the kit play once now and then, and its change of take over time are missing;
 //! - the walk and run states (49-60) are not entered: they need the base-speed test, and no 12340
 //!   package lists them;
 //! - the animation feed reads the driver's requested mount, base and overlay ids, not the three
@@ -35,7 +42,10 @@ use crate::net::{CreatureSwimming, NetEntity, RemoteMotion, Spline, UnitMoveMode
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
-use super::kit::{play_kit_ext, stop_source_kit, KitRef, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{
+    play_kit_ext, stop_source_kit, ActiveChannel, ChannelFade, KitRef, PlayExtras, SoundCategory,
+    SoundKits,
+};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The display → package → effect tables.
@@ -137,11 +147,29 @@ const DEATH_LEAVES: [u32; 24] = [
     37, 38, 6, 7, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66,
 ];
 
-/// What the manager asks of the sound output, by kit.
+/// A loop's fade-out, and its fade-in where its kit has no advanced row (`0x6f1ef0`, `0x6f61d0`).
+const LOOP_FADE_SECS: f32 = 0.7;
+/// The fade-in of a loop whose kit has an advanced row, which the advanced layer gives it in place
+/// of the 0.7 s the effect asked for (`0x4c9dc0`).
+const ADVANCED_FADE_IN_SECS: f32 = 3.0;
+
+/// What the manager asks of the sound output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cue {
     OneShot(u32),
-    Loop(u32),
+    /// Keep an effect's loop sounding: fade its channel back in, or start one.
+    Loop {
+        effect: u32,
+        kit: u32,
+    },
+    /// Fade out the loop of an effect that lost its last hold.
+    Release {
+        effect: u32,
+        kit: u32,
+    },
+    /// Fade out the owner's loops and cut them loose, as the manager shuts down.
+    Orphan,
+    /// Cut the owner's one-shots on a kit.
     Stop(u32),
 }
 
@@ -218,7 +246,10 @@ impl UnitEffects {
                     kit,
                     holds: 1,
                 });
-                cues.extend(kit.map(Cue::Loop));
+                cues.extend(kit.map(|kit| Cue::Loop {
+                    effect: effect.id,
+                    kit,
+                }));
             }
         }
     }
@@ -254,7 +285,10 @@ impl UnitEffects {
                 if l.holds > 0 {
                     return true;
                 }
-                cues.extend(l.kit.map(Cue::Stop));
+                cues.extend(l.kit.map(|kit| Cue::Release {
+                    effect: l.effect,
+                    kit,
+                }));
                 false
             });
         }
@@ -348,6 +382,16 @@ impl UnitEffects {
         }
     }
 
+    /// The per-frame cues of the held loops (`0x6f39b0`).
+    fn keep_playing(&self, cues: &mut Vec<Cue>) {
+        cues.extend(self.loops.iter().filter_map(|l| {
+            l.kit.map(|kit| Cue::Loop {
+                effect: l.effect,
+                kit,
+            })
+        }));
+    }
+
     /// The animation feed (`0x71e5b0`): each slot's anim enters its state, a death or dead pose
     /// leaves the movement states, and a state no slot plays any more is left.
     fn animation(
@@ -389,11 +433,13 @@ impl UnitEffects {
         }
     }
 
-    /// Stop everything, playing no exit effect (`0x6f70b0`): the loops, then the one-shots.
+    /// Shut down, playing no exit effect (`0x6f70b0`): the loops fade where they are left, and the
+    /// one-shots are cut.
     fn tear_down(&mut self, cat: &ObjectEffectCatalog, cues: &mut Vec<Cue>) {
         for s in 0..128 {
             self.exit(cat, s, false, cues);
         }
+        cues.push(Cue::Orphan);
         for group in cat.package_groups(self.package) {
             let one_shots = group.enter.iter().chain(&group.exit);
             cues.extend(one_shots.filter_map(|e| e.sound_kit()).map(Cue::Stop));
@@ -410,9 +456,10 @@ fn package_of(cat: &ObjectEffectCatalog, display: Option<u32>) -> u32 {
         .unwrap_or(0)
 }
 
-/// Runs each unit's manager: start, swap or drop it on its display, feed it the movement flags
-/// and animation when they change, play its cues, and re-arm a live loop whose channel is gone
-/// (culled out of range or never opened), as the per-frame update keeps it playing (`0x6f39b0`).
+/// Runs each unit's manager: start, swap or drop it on its display or despawn, feed it the movement
+/// flags and animation when they change, play its cues, and keep each held loop sounding, starting
+/// again one whose channel is gone (culled out of range or never opened), as the per-frame update
+/// does (`0x6f39b0`).
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn run_object_effects(
     units: Query<
@@ -494,27 +541,95 @@ fn run_object_effects(
         let Some(m) = managers.get(&entity) else {
             continue;
         };
-        for kit in m.loops.iter().filter_map(|l| l.kit) {
-            let playing = out
-                .channels
-                .iter()
-                .any(|c| c.source() == Some(entity) && c.kit == kit);
-            if !playing {
-                play_cues(
-                    &[Cue::Loop(kit)],
-                    entity,
-                    transform.translation,
-                    &mut kits,
-                    &assets,
-                    &mut out,
-                    &config,
-                    listener,
-                );
-            }
+        cues.clear();
+        m.keep_playing(&mut cues);
+        play_cues(
+            &cues,
+            entity,
+            transform.translation,
+            &mut kits,
+            &assets,
+            &mut out,
+            &config,
+            listener,
+        );
+    }
+    shut_down_gone(&mut managers, &seen, &mut out);
+}
+
+/// Shut down the managers of units that are gone: their loops fade where they stood, cut loose
+/// before the despawn reaper would stop them.
+fn shut_down_gone(
+    managers: &mut EntityHashMap<UnitEffects>,
+    seen: &EntityHashSet,
+    out: &mut SoundOutput,
+) {
+    managers.retain(|&entity, _| {
+        let live = seen.contains(&entity);
+        if !live {
+            orphan_loops(out, entity);
+        }
+        live
+    });
+}
+
+/// The channels looping `owner`'s object effects.
+fn loop_channels(out: &mut SoundOutput, owner: Entity) -> impl Iterator<Item = &mut ActiveChannel> {
+    out.channels
+        .iter_mut()
+        .filter(move |c| c.effect.is_some() && c.source() == Some(owner))
+}
+
+/// Fade `owner`'s loop of `effect` back in from wherever its fade stands (`0x6f6420`, `0x6f1fb0`);
+/// `false` when no channel plays it.
+fn fade_loop_in(out: &mut SoundOutput, owner: Entity, effect: u32) -> bool {
+    let mut found = false;
+    for c in loop_channels(out, owner).filter(|c| c.effect == Some(effect)) {
+        if let Some(fade) = c.fade.as_mut() {
+            fade.fade_in();
+        }
+        found = true;
+    }
+    found
+}
+
+/// Fade out `owner`'s loop of `effect` (`0x6f61d0`). `kept` leaves it the effect's own, to take
+/// back; otherwise the stop lets go of it (`0x879840`).
+fn release_loop(out: &mut SoundOutput, owner: Entity, effect: u32, kept: bool) {
+    for c in loop_channels(out, owner).filter(|c| c.effect == Some(effect)) {
+        if let Some(fade) = c.fade.as_mut() {
+            fade.fade_out();
+        }
+        if !kept {
+            c.detach();
         }
     }
-    // A despawned unit's channels die with the despawn reaper; only its manager is left to drop.
-    managers.retain(|e, _| seen.contains(e));
+}
+
+/// Fade out every loop of `owner` and cut it loose, as a manager's shutdown leaves them
+/// (`0x6f70b0`).
+fn orphan_loops(out: &mut SoundOutput, owner: Entity) {
+    for c in loop_channels(out, owner) {
+        if let Some(fade) = c.fade.as_mut() {
+            fade.fade_out();
+        }
+        c.detach();
+    }
+}
+
+/// Whether a loop on `kit` goes through the advanced layer.
+fn is_advanced(kits: &SoundKits, kit: u32) -> bool {
+    kits.catalog().get(kit).is_some_and(|k| k.advanced_id != 0)
+}
+
+/// The fade a loop's channel opens with.
+fn loop_fade(advanced: bool) -> ChannelFade {
+    let fade_in = if advanced {
+        ADVANCED_FADE_IN_SECS
+    } else {
+        LOOP_FADE_SECS
+    };
+    ChannelFade::from_silence(fade_in, LOOP_FADE_SECS)
 }
 
 #[allow(clippy::too_many_arguments)] // the play path's inputs, as `play_kit_ext` takes them
@@ -529,13 +644,26 @@ fn play_cues(
     listener: Vec3,
 ) {
     for &cue in cues {
-        let (kit, force_loop) = match cue {
+        let (kit, looped) = match cue {
             Cue::Stop(kit) => {
                 stop_source_kit(out, entity, kit);
                 continue;
             }
-            Cue::OneShot(kit) => (kit, false),
-            Cue::Loop(kit) => (kit, true),
+            Cue::Release { effect, kit } => {
+                release_loop(out, entity, effect, is_advanced(kits, kit));
+                continue;
+            }
+            Cue::Orphan => {
+                orphan_loops(out, entity);
+                continue;
+            }
+            Cue::OneShot(kit) => (kit, None),
+            Cue::Loop { effect, kit } => {
+                if fade_loop_in(out, entity, effect) {
+                    continue;
+                }
+                (kit, Some(effect))
+            }
         };
         // A kit absent from SoundEntries is silent, as the kit play returns on it.
         if kits.catalog().get(kit).is_none() {
@@ -543,7 +671,9 @@ fn play_cues(
         }
         let extras = PlayExtras {
             source: Some(entity),
-            force_loop,
+            force_loop: looped.is_some(),
+            fade: looped.map(|_| loop_fade(is_advanced(kits, kit))),
+            effect: looped,
             ..default()
         };
         if let Err(e) = play_kit_ext(
@@ -569,6 +699,9 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             run_object_effects
                 .run_if(resource_exists::<ObjectEffects>)
+                .before(super::kit::pump_channels)
+                // A despawned unit's loops are cut loose before the reaper reaches them.
+                .before(super::greeting::stop_on_despawn)
                 .in_set(WorldStage::Present),
         );
 }
