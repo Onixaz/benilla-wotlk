@@ -6640,3 +6640,198 @@ fn afloat_exit_end_obeys_end_forced() {
         Some(39)
     );
 }
+
+const THROW: u16 = 107; // AttackThrown, the Glaive Thrower's cast kit anim
+const PRECAST: u16 = 112; // its precast kit's
+
+/// A Glaive-Thrower-like unit (no clip has a torso variant) on `Vehicle` row 447 with `flags`,
+/// on a real graph so one-shots finish.
+fn thrower(app: &mut App, flags: u32) -> Entity {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    let clips = [
+        (0, true),       // Stand
+        (5, true),       // Run
+        (THROW, false),  // the throw
+        (PRECAST, true), // the wind-up hold
+    ];
+    let handles: Vec<_> = clips
+        .iter()
+        .map(|_| {
+            let mut c = AnimationClip::default();
+            c.set_duration(1.0);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let model = ModelAnimations {
+        graph: graph.clone(),
+        clips: clips
+            .iter()
+            .zip(nodes)
+            .map(|(&(id, looping), node)| {
+                let mut c = clip(id, 0, looping);
+                c.node = node;
+                c
+            })
+            .collect(),
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let mut catalog = benilla_formats::VehicleCatalog::default();
+    catalog.vehicles.insert(
+        447,
+        benilla_formats::VehicleRec {
+            id: 447,
+            flags,
+            ..Default::default()
+        },
+    );
+    let mut tables = crate::vehicle::VehicleTables::default();
+    tables.catalog = std::sync::Arc::new(catalog);
+    app.insert_resource(tables);
+    let unit = app
+        .world_mut()
+        .spawn((
+            model,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph),
+            AnimDriver::default(),
+            MovementState::default(),
+            crate::vehicle::Vehicle {
+                id: 447,
+                raw_facing: 0.0,
+            },
+        ))
+        .id();
+    app.update(); // settle: Stand
+    unit
+}
+
+fn throw(app: &mut App, unit: Entity, flags: u8) {
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: THROW,
+        seq: 1,
+        via_player: false,
+        play: super::super::AnimPlayFlags(flags),
+    });
+    app.update();
+}
+
+fn drive(app: &mut App, unit: Entity) {
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        ..Default::default()
+    });
+}
+
+fn driver(app: &App, unit: Entity) -> &AnimDriver {
+    app.world().entity(unit).get::<AnimDriver>().unwrap()
+}
+
+const THROWING: super::super::select::Mode = super::super::select::Mode::Swing {
+    id: THROW,
+    under: None,
+};
+
+/// `Vehicle` flag `0x10000` with a latched cast kit anim: the throw keeps bone 0 through a
+/// movement start and the turns after it, and the run takes over at its end (`0x756f40`,
+/// `0x724500`, released at `0x73bc81`).
+#[test]
+fn an_outranking_vehicle_plays_its_cast_out_over_movement() {
+    let mut app = app();
+    let unit = thrower(&mut app, 0x1_0000);
+    throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
+    assert_eq!(driver(&app, unit).mode, THROWING);
+    assert_eq!(driver(&app, unit).special_idle, Some(THROW), "latched");
+
+    drive(&mut app, unit);
+    for _ in 0..4 {
+        advance(&mut app, 100);
+        assert_eq!(driver(&app, unit).mode, THROWING, "movement passed over");
+        assert_eq!(driver(&app, unit).playing(), (Some(THROW), None));
+    }
+    for _ in 0..12 {
+        advance(&mut app, 100);
+    }
+    assert_eq!(driver(&app, unit).special_idle, None, "released at its end");
+    assert_eq!(driver(&app, unit).mode, super::super::select::Mode::Gait);
+    assert_eq!(driver(&app, unit).playing(), (Some(5), None), "and it runs");
+}
+
+/// Without the vehicle flag, or without a cast kit's play, movement cuts the throw at once.
+#[test]
+fn only_a_cast_kit_on_an_outranking_vehicle_holds_off_movement() {
+    for (vehicle, play) in [(0, super::super::AnimPlayFlags::LATCHES), (0x1_0000, 0)] {
+        let mut app = app();
+        let unit = thrower(&mut app, vehicle);
+        throw(&mut app, unit, play);
+        assert_eq!(driver(&app, unit).mode, THROWING);
+        drive(&mut app, unit);
+        app.update(); // the cut
+        app.update(); // the gait's recompute
+        assert_eq!(
+            driver(&app, unit).playing(),
+            (Some(5), None),
+            "vehicle flags {vehicle:#x}, play {play:#x}"
+        );
+    }
+}
+
+/// A throw released on the move is split onto the torso, since nothing is latched yet when it
+/// plays; the thrower has no torso key bone, so the run goes on untouched.
+#[test]
+fn an_outranking_vehicle_throwing_on_the_move_keeps_running() {
+    let mut app = app();
+    let unit = thrower(&mut app, 0x1_0000);
+    drive(&mut app, unit);
+    app.update();
+    assert_eq!(driver(&app, unit).playing(), (Some(5), None));
+    throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
+    app.update();
+    assert_eq!(driver(&app, unit).mode, super::super::select::Mode::Gait);
+    assert_eq!(driver(&app, unit).playing(), (Some(5), None));
+}
+
+/// The precast hold of an outranking vehicle stays full-body while it drives, where another
+/// unit's moves to the torso (`0x756f40`'s `0x400` arm, `0x724330`).
+#[test]
+fn an_outranking_vehicle_keeps_its_precast_over_movement() {
+    for (vehicle, want) in [(0x1_0000, PRECAST), (0, 5)] {
+        let mut app = app();
+        let unit = thrower(&mut app, vehicle);
+        app.world_mut().entity_mut(unit).insert(CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: PRECAST,
+            spell_id: 66456,
+        });
+        app.update();
+        assert_eq!(driver(&app, unit).playing(), (Some(PRECAST), None));
+        drive(&mut app, unit);
+        for _ in 0..3 {
+            advance(&mut app, 100);
+        }
+        assert_eq!(
+            driver(&app, unit).playing(),
+            (Some(want), None),
+            "vehicle flags {vehicle:#x}"
+        );
+    }
+}
