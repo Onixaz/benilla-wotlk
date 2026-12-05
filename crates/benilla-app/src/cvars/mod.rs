@@ -2,7 +2,8 @@
 //! default, latch slot and the change callback handed over at registration). [`Cvars`] holds every
 //! registered row's live value, survives a VM replacement and is what the archives are composed
 //! from; the script VM keeps a mirror for Lua's synchronous `GetCVar`/`SetCVar`
-//! ([`benilla_ui::script::UiScript::seed_cvars`]) whose writes queue back here.
+//! ([`benilla_ui::script::UiScript::seed_cvars`]), whose writes reach here inside their call
+//! ([`set_in_call`]) and which takes this table's own writes before Lua runs again ([`reach_vm`]).
 //!
 //! - [`REGISTERED`] holds only vars something reads, a host knob or a Lua consumer. A row's default
 //!   is the reference's, and [`table::Registered::reference`] says where it stands against it.
@@ -17,8 +18,7 @@
 //!   case-blind) in creation order; a `Config.wtf` name no row claims is written back as read,
 //!   and an addon's `RegisterCVar` row is never archived (flag `0x80`).
 //! - Boot folds `Config.wtf`, then `RunOnce*.wtf` and `realmlist.wtf`, in and fires the observers
-//!   before anything after [`CvarLoad`]; each frame drains the VM's writes in and pushes the
-//!   registry's out. `Config.wtf` is written when something moved, at Enter World, at the UI
+//!   before anything after [`CvarLoad`]. `Config.wtf` is written when something moved, at Enter World, at the UI
 //!   shutdown and at exit (`0x767100`); the scoped files at the UI shutdown.
 //!
 //! Env overrides (`WOW_UI_SCALE`, `WOW_FARCLIP`, …) win for the session and never touch the file
@@ -28,7 +28,6 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 
-use crate::ui_script::VmMemo;
 use benilla_ui::script::{SeededCvar, UiScript};
 
 mod camera_tuning;
@@ -154,11 +153,15 @@ pub(crate) struct Cvars {
     /// Lowercased names the session owns rather than the player: the env levers, and `gxApi`, the
     /// render backend. Never saved; the file's entry is left as found.
     session_owned: HashSet<String>,
-    /// Accepted moves not yet triggered, flushed by [`sync_cvars`], the boot load, the session-edge
-    /// fold, or a caller of [`Cvars::take_events`].
+    /// Accepted moves not yet triggered, fired inside the call that made them ([`set_in_call`],
+    /// [`after_host_step`]), by [`fire_cvar_changes`], the boot load, the session-edge fold, or a
+    /// caller of [`Cvars::take_events`].
     events: Vec<CvarChanged>,
-    /// Host-side writes the VM's mirror has not seen; cleared by a seed.
+    /// Host-side writes the VM's mirror has not seen, handed to it before Lua runs again
+    /// ([`reach_vm`]); cleared by a seed.
     outbox: Vec<(String, String)>,
+    /// The VMs ([`UiScript::session`]) whose mirror was seeded from this table.
+    seeded: HashSet<u64>,
     /// A value moved since the last `Config.wtf` save (the reference's needs-save flag,
     /// `0xca19f8`).
     dirty: bool,
@@ -174,6 +177,7 @@ impl Default for Cvars {
             session_owned: HashSet::new(),
             events: Vec::new(),
             outbox: Vec::new(),
+            seeded: HashSet::new(),
             dirty: false,
         };
         for r in registered_rows() {
@@ -666,8 +670,8 @@ impl Cvars {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CvarLoad;
 
-/// The per-frame registry sync ([`sync_cvars`]) and the step that fires what it raised: what reads
-/// the frame's `SetCVar`s orders after this set.
+/// The per-frame flush of the engine's own writes' callbacks ([`fire_cvar_changes`]); a script's
+/// write is in the table and its callbacks ran inside its call.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CvarSync;
 
@@ -682,15 +686,11 @@ impl Plugin for CvarPlugin {
                     .chain()
                     .in_set(CvarLoad),
             )
-            // After the tick, so a `SetCVar` from this frame reaches the registry and its observers
-            // before the frame's drains; `video::drain_restart_gx` runs in `Last`, so the commit
-            // finds the stage. A texture-policy write is published the same frame.
+            // In the layer update, after the tick: the engine writes made outside a call fire
+            // before the frame's drains. A texture-policy write is published the same frame.
             .add_systems(
                 Update,
-                (
-                    crate::ui_script::raises::then_fire(sync_cvars).in_set(CvarSync),
-                    follow_filter_policy,
-                )
+                (fire_cvar_changes.in_set(CvarSync), follow_filter_policy)
                     .chain()
                     .in_set(crate::ui_script::UiDrain),
             )
@@ -776,7 +776,7 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
 
 /// Startup: mark what the session owns, fold `config.toml` in (no file means all defaults) and fire
 /// the observers now, so everything after [`CvarLoad`] finds its knob written. The VM does not
-/// exist yet; [`sync_cvars`] seeds its mirror.
+/// exist yet; [`seed_vm`] seeds its mirror.
 fn load_config(world: &mut World) {
     let session = session_values(world);
     let stored = stored_config();
@@ -791,7 +791,7 @@ fn load_config(world: &mut World) {
         for (name, value) in session {
             cvars.own_for_session(name, value.as_deref());
         }
-        // `gxApi` is the render backend, a fact about the machine that `sync_cvars` pushes live, so
+        // `gxApi` is the render backend, a fact about the machine that `fire_cvar_changes` sets live, so
         // it is never persisted.
         cvars.own_for_session("gxApi", None);
         match stored {
@@ -920,14 +920,105 @@ pub(crate) fn boot_cvar(name: &str) -> Option<String> {
     }
 }
 
-/// Per frame: seed a new VM's mirror, drain its registrations and writes into the registry, push
-/// the registry's writes into the mirror, and trigger every accepted move.
-pub(crate) fn sync_cvars(
-    mut script: crate::ui_script::InTurn,
+/// Seed `script`'s mirror from the table and hand it the device's multisample formats, once per VM:
+/// the file's unclaimed entries first, so an addon's `RegisterCVar` starts at the saved value, then
+/// the rows. A VM born for the stock UI is seeded before its files load, as the options panels read
+/// their CVars in `OnLoad`; any other at its first lend ([`reach_vm`]).
+pub(crate) fn seed_vm(world: &mut World, script: &UiScript) {
+    let formats: Vec<benilla_ui::script::MultisampleFormat> = world
+        .get_resource::<benilla_world::view::MsaaFormats>()
+        .map(|f| {
+            f.formats
+                .iter()
+                .map(
+                    |&(color_bits, depth_bits, samples)| benilla_ui::script::MultisampleFormat {
+                        color_bits,
+                        depth_bits,
+                        samples,
+                    },
+                )
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(mut cvars) = world.get_resource_mut::<Cvars>() else {
+        script.register_cvars(registered_pairs());
+        return;
+    };
+    let mut handle = script.share();
+    handle.set_cvar_saved_base(cvars.orphans());
+    handle.seed_cvars(cvars.vm_seed());
+    handle.set_multisample_formats(formats);
+    cvars.seeded.insert(script.session());
+    if cvars.has_outbox() {
+        cvars.take_outbox(); // the seed just carried everything
+    }
+}
+
+/// Bring `script`'s mirror up to the table before Lua runs on it ([`crate::ui_script::safe_world`]'s
+/// lend) and after a host step inside a call ([`after_host_step`]): the reference has one table, so
+/// a host write is what the next `GetCVar` answers. A VM not yet seeded is seeded first.
+pub(crate) fn reach_vm(world: &mut World, script: &UiScript) {
+    let Some(cvars) = world.get_resource::<Cvars>() else {
+        return;
+    };
+    if !cvars.seeded.contains(&script.session()) {
+        seed_vm(world, script);
+        return;
+    }
+    if !cvars.has_outbox() {
+        return;
+    }
+    let outbox = world.resource_mut::<Cvars>().take_outbox();
+    let mut handle = script.share();
+    for (name, value) in outbox {
+        handle.set_cvar_host(&name, &value);
+    }
+}
+
+/// The callbacks of the writes a host step made inside a call fire before the call goes on, and
+/// the mirror takes the moved rows, as 12340's set runs its callback in the call (`0x7668c0`): the
+/// view verbs' `cameraView` write (`0x603330` -> `0x6033f6`), an observer's own write.
+pub(crate) fn after_host_step(world: &mut World, lua: &mlua::Lua) {
+    let Some(cvars) = world.get_resource::<Cvars>() else {
+        return;
+    };
+    if cvars.has_events() {
+        let events = world.resource_mut::<Cvars>().take_events();
+        crate::script_calls::in_call_step(world, |w| {
+            for event in events {
+                w.trigger(event);
+            }
+        });
+    }
+    reach_vm(world, &UiScript::in_call(lua));
+}
+
+/// A row the VM's `SetCVar` (or a verb over a CVar) moved, set in the table inside the call
+/// (`0x514cd2` -> `0x7668c0`): the row moves and its callbacks run with the `World` lent, so a later
+/// step of the same call reads it (the sound restart's init, `0x985d43`; `RestartGx`'s commit). A
+/// refused value goes back to the mirror in the call.
+pub(crate) fn set_in_call(world: &mut World, lua: &mlua::Lua, name: &str, value: &str) {
+    let Some(mut cvars) = world.get_resource_mut::<Cvars>() else {
+        return;
+    };
+    cvars.set_from_vm(name, value);
+    after_host_step(world, lua);
+}
+
+/// An addon's `RegisterCVar` row in the table inside the call (`0x50ff39` -> `0x50fea0`).
+pub(crate) fn register_in_call(world: &mut World, name: &str, default: &str) {
+    if let Some(mut cvars) = world.get_resource_mut::<Cvars>() {
+        cvars.learn_addon_row(name, default);
+    }
+}
+
+/// Per frame, with no VM: the live render backend into `gxApi`, and the callbacks of the engine's
+/// own writes made outside a Lua call (the camera's saved distance, the game tip, the minimap
+/// zoom). 12340 runs a row's callback inside its set (`0x7668c0`); these fire here until each
+/// writer fires its own (#1707), and a write inside a call fires in it ([`after_host_step`]).
+pub(crate) fn fire_cvar_changes(
     mut cvars: ResMut<Cvars>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
-    msaa_formats: Option<Res<benilla_world::view::MsaaFormats>>,
-    mut seeded: Local<VmMemo<bool>>,
     mut commands: Commands,
 ) {
     // The live render backend; absent headless, where the registered `""` stands.
@@ -937,63 +1028,17 @@ pub(crate) fn sync_cvars(
             cvars.own_for_session("gxApi", Some(backend));
         }
     }
-    let Some(mut script) = script.turn() else {
-        // Nothing to mirror into; a later VM is seeded from the table, which carries it all.
-        if cvars.has_outbox() {
-            cvars.take_outbox();
-        }
-        if cvars.has_events() {
-            for event in cvars.take_events() {
-                commands.trigger(event);
+    // With no VM to take them, the mirror's writes keep only the last per row.
+    if cvars.outbox.len() > OUTBOX_KEEP {
+        let mut seen = HashSet::new();
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for (name, value) in cvars.take_outbox().into_iter().rev() {
+            if seen.insert(name.to_ascii_lowercase()) {
+                kept.push((name, value));
             }
         }
-        return;
-    };
-    // The VM's writes before the seed: an addon's `SetCVar` at load is already queued, and seeding
-    // first would overwrite the mirror with the older value. Registrations before writes, since an
-    // addon declares a row and sets it together.
-    let registrations = script.take_cvar_registrations();
-    let changes = script.take_cvar_changes();
-    if !registrations.is_empty() || !changes.is_empty() {
-        for (name, default) in registrations {
-            cvars.learn_addon_row(&name, &default);
-        }
-        for (name, value) in changes {
-            cvars.set_from_vm(&name, &value);
-        }
-    }
-    if seeded.claim(&script) {
-        // The file's unclaimed entries first, so an addon's `RegisterCVar` starts at the saved
-        // value; then the table.
-        script.set_cvar_saved_base(cvars.orphans());
-        script.seed_cvars(cvars.vm_seed());
-        if cvars.has_outbox() {
-            cvars.take_outbox(); // the seed just carried everything
-        }
-        // The Video dropdown's menu: what this device accepts, enumerated by
-        // `view::MsaaSupportPlugin`.
-        script.set_multisample_formats(
-            msaa_formats
-                .as_deref()
-                .map(|f| {
-                    f.formats
-                        .iter()
-                        .map(|&(color_bits, depth_bits, samples)| {
-                            benilla_ui::script::MultisampleFormat {
-                                color_bits,
-                                depth_bits,
-                                samples,
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        );
-    }
-    if cvars.has_outbox() {
-        for (name, value) in cvars.take_outbox() {
-            script.set_cvar_host(&name, &value);
-        }
+        kept.reverse();
+        cvars.outbox = kept;
     }
     if cvars.has_events() {
         for event in cvars.take_events() {
@@ -1002,29 +1047,22 @@ pub(crate) fn sync_cvars(
     }
 }
 
+/// How many mirror writes wait before [`fire_cvar_changes`] folds them to the last per row.
+const OUTBOX_KEEP: usize = 256;
+
 /// Fold the dying VM's last writes into the registry. Called from
 /// [`crate::ui_script::end_ui_session`] after the shutdown events (a `PLAYER_LOGOUT` handler may
-/// `SetCVar`, and the reference keeps that write) and before the VM is replaced, so a final-frame
-/// write is not lost to the next VM's seed. The observers fire here.
+/// `SetCVar`, and the reference keeps that write) and before the VM is replaced: a write made where
+/// no `World` was lent waits among its calls, applied here with the `World` lent, so it is not lost
+/// to the next VM's seed. The observers fire here.
 pub(crate) fn fold_dying_vm_cvars(world: &mut World) {
     // No registry: a test or stripped world without the plugin.
     if !world.contains_resource::<Cvars>() {
         return;
     }
-    let (registrations, changes) = {
-        let Some(mut script) = world.get_non_send_resource_mut::<UiScript>() else {
-            return;
-        };
-        (script.take_cvar_registrations(), script.take_cvar_changes())
-    };
+    crate::script_calls::apply_script_calls(world);
     let events = {
         let mut cvars = world.resource_mut::<Cvars>();
-        for (name, default) in registrations {
-            cvars.learn_addon_row(&name, &default);
-        }
-        for (name, value) in changes {
-            cvars.set_from_vm(&name, &value);
-        }
         if cvars.has_outbox() {
             cvars.take_outbox(); // the VM this was for is going away
         }
@@ -2078,7 +2116,13 @@ mod tests {
             .init_resource::<crate::fps_limit::FrameCaps>()
             .init_resource::<crate::text_filter::TextFilterSwitches>()
             .init_resource::<crate::game_tip::GameTipSetting>()
-            .add_plugins(CvarPlugin);
+            .add_plugins(CvarPlugin)
+            // The calls a test's chunk made where no `World` was lent, applied as the input pass
+            // applies them; its lend seeds the VM.
+            .add_systems(
+                Update,
+                crate::script_calls::apply_script_calls.before(CvarSync),
+            );
         for observer in ALL_OBSERVERS {
             observer(&mut app);
         }

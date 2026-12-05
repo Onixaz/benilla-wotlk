@@ -92,9 +92,6 @@ pub enum HostAsk {
     /// The mouse walk's Minimap track update (`0x4946d5` -> `0x57c720`): the host compares the
     /// hovered set with the held one and shows, hides or keeps `GameTooltip` in the call.
     MinimapTrack(MinimapTrackAsk),
-    /// A row the engine reads live off the CVar (`cameraSmoothStyle` at `0x601b96`,
-    /// `autoRangedCombat` at `0x6e4995`): the value a set stored reaches it inside its call.
-    LiveCvar { name: String, value: String },
 }
 
 /// Where the walk's cursor fell for the Minimap's track update.
@@ -311,6 +308,15 @@ pub enum ScriptCall {
     /// A camera-view verb on the active camera inside the call (`SetView` `0x603a05` ->
     /// `0x603330`, `SaveView` `0x5ff260`, `ResetView` `0x604c80`, `FlipCameraYaw` `0x5ff2c0`).
     CameraView(super::CameraViewRequest),
+    /// A CVar write the VM's row took (`SetCVar`, `ConsoleExec`, a verb over its CVar): the engine
+    /// table's set and its callbacks inside the call (`0x514cd2` -> `0x7668c0`), under the
+    /// registered spelling.
+    CvarSet { name: String, value: String },
+    /// `RegisterCVar`'s new row in the engine table, inside the call (`0x50ff39` -> `0x50fea0`).
+    CvarRegister { name: String, default: String },
+    /// `RestartGx()`: the `gxRestart` console command run inside the call (`0x4dd407` ->
+    /// `0x7658a0`), which commits the latched `gx*` rows.
+    RestartGx,
     /// `SendChatMessage`'s body past its argument reads, made where no host was lent (`0x50d2a5`-`0x50d695`).
     ChatSend(super::ChatSend),
     /// `SendAddonMessage`'s send, made where no host was lent (`0x500560`).

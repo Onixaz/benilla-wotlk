@@ -145,18 +145,20 @@ fn a_view_verb_applies_inside_its_call() {
     assert_eq!(host_cvar(&rig, "cameraDistanceC"), "13.880000");
 }
 
-/// Pin: a `SetCVar` reaches the engine's table at the frame's CVar sync, after its call returns.
+/// `SetCVar` sets the engine's table inside its call (`0x514cd2` -> `0x7668c0`): the row is moved
+/// before the call returns.
 #[test]
 fn a_setcvar_reaches_the_engine_table() {
     let Some(mut rig) = rig(&[]) else { return };
-    call(&mut rig, r#"SetCVar("Sound_EnableSoftwareHRTF", "1") return ''"#);
-    assert_eq!(host_cvar(&rig, "Sound_EnableSoftwareHRTF"), "0");
-    rig.run(1);
+    call(
+        &mut rig,
+        r#"SetCVar("Sound_EnableSoftwareHRTF", "1") return ''"#,
+    );
     assert_eq!(host_cvar(&rig, "Sound_EnableSoftwareHRTF"), "1");
 }
 
-/// Pin: the sound restart in the same call as its panel's `SetCVar` reads the engine's table
-/// before that write reaches it.
+/// The panel's `SetCVar` then the sound restart in one call: the restart's init reads the row the
+/// set just wrote (`0x7668c0`, then `0x985d43`), so the engine latch takes it.
 #[test]
 fn the_sound_restart_reads_the_same_calls_setcvar() {
     let Some(mut rig) = rig(&[]) else { return };
@@ -169,22 +171,21 @@ fn the_sound_restart_reads_the_same_calls_setcvar() {
         .world()
         .get_non_send_resource::<crate::sound::SoundOutput>()
         .map(|o| o.engine.hrtf);
-    assert_eq!(hrtf, Some(false), "the restart read the old row");
+    assert_eq!(hrtf, Some(true), "the restart read the new row");
 }
 
-/// Pin: a view verb's `cameraView` write is not what `GetCVar` answers in the same call.
+/// `SetView` writes `cameraView` through the CVar set inside its call (`0x603330` -> `0x6033f6`),
+/// so `GetCVar` in the same call answers the new view.
 #[test]
 fn a_view_verb_is_what_getcvar_answers_in_its_call() {
     let Some(mut rig) = rig(&[]) else { return };
-    let before = call(&mut rig, r#"return GetCVar("cameraView")"#);
     let inside = call(&mut rig, r#"SetView(4) return GetCVar("cameraView")"#);
-    assert_eq!(inside, before);
+    assert_eq!(inside, "4");
     assert_eq!(host_cvar(&rig, "cameraView"), "4");
-    rig.run(1);
-    assert_eq!(call(&mut rig, r#"return GetCVar("cameraView")"#), "4");
 }
 
-/// Pin: `RestartGx` commits a latched row at the frame's end, after its call.
+/// `RestartGx` runs `gxRestart` inside its call (`0x4dd407`), which commits the latched rows
+/// (`0x7698b0`): `GetCVar` answers the staged value right after it.
 #[test]
 fn restart_gx_commits_the_latched_rows() {
     let Some(mut rig) = rig(&[]) else { return };
@@ -193,25 +194,21 @@ fn restart_gx_commits_the_latched_rows() {
         r#"SetCVar("gxTripleBuffer", "1") local a = GetCVar("gxTripleBuffer")
            RestartGx() return a .. "/" .. GetCVar("gxTripleBuffer")"#,
     );
-    assert_eq!(seen, "0/0");
-    assert_eq!(host_cvar(&rig, "gxTripleBuffer"), "0");
-    rig.run(1);
+    assert_eq!(seen, "0/1");
     assert_eq!(host_cvar(&rig, "gxTripleBuffer"), "1");
 }
 
-/// Pin: an addon's `RegisterCVar` reaches the engine's table at the frame's CVar sync.
+/// An addon's `RegisterCVar` registers its row in the engine's table inside its call (`0x50ff39`
+/// -> `0x50fea0`).
 #[test]
 fn register_cvar_reaches_the_engine_table() {
     let Some(mut rig) = rig(&[]) else { return };
     call(&mut rig, r#"RegisterCVar("pinAddonRow", "7") return ''"#);
-    let row = |rig: &Rig| {
-        rig.app
-            .world()
-            .resource::<crate::cvars::Cvars>()
-            .get("pinAddonRow")
-            .map(str::to_string)
-    };
-    assert_eq!(row(&rig), None);
-    rig.run(1);
-    assert_eq!(row(&rig).as_deref(), Some("7"));
+    let row = rig
+        .app
+        .world()
+        .resource::<crate::cvars::Cvars>()
+        .get("pinAddonRow")
+        .map(str::to_string);
+    assert_eq!(row.as_deref(), Some("7"));
 }

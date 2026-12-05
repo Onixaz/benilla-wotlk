@@ -121,13 +121,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "drive_displayed_cursor",
         1392,
     ),
-    ("take_cvar_changes", "cvars/mod.rs", "sync_cvars", 1392),
-    (
-        "take_cvar_registrations",
-        "cvars/mod.rs",
-        "sync_cvars",
-        1392,
-    ),
     ("take_death_actions", "death/mod.rs", "drain_death", 1392),
     (
         "take_drop_item_on_unit",
@@ -240,7 +233,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "drain_item_sends",
         1392,
     ),
-    ("take_restart_gx_asks", "video.rs", "drain_restart_gx", 1392),
     (
         "take_roll_requests",
         "ui_chat/input/mod.rs",

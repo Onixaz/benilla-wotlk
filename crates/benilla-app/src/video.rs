@@ -600,13 +600,12 @@ impl Plugin for VideoPlugin {
         app.init_resource::<VideoConfig>()
             .init_resource::<GxRestarts>()
             .add_systems(Startup, log_display_session)
-            // At the frame's end, after the tick and the CVar sync: the stock Okay handler calls
-            // `SetCVar` per row, then `RestartGx()`, so the staged rows are registered before the
-            // commit, and no reader of the window sees it change mid-frame.
+            // At the frame's end: `RestartGx()` commits the staged rows inside its call
+            // ([`restart_gx_now`]), and the window takes them here, so no reader of the window sees
+            // it change mid-frame.
             .add_systems(
                 Last,
                 (
-                    crate::ui_script::raises::then_fire(drain_restart_gx),
                     validate_refresh,
                     apply_present_mode,
                     apply_window_mode,
@@ -633,29 +632,22 @@ impl Plugin for VideoPlugin {
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct GxRestarts(pub(crate) u32);
 
-/// Carry `RestartGx()` calls into [`GxRestarts`] and commit the latched `gx*` rows (flags `3`), as
-/// the reference's restart commits them (`0x7698b0`); `GetCVar` answers the applied value until
-/// then.
-fn drain_restart_gx(
-    mut script: crate::ui_script::InTurn,
-    mut restarts: ResMut<GxRestarts>,
-    mut cvars: ResMut<crate::cvars::Cvars>,
-    mut commands: Commands,
-) {
-    let Some(mut script) = script.turn() else {
+/// `RestartGx()` inside its call: the `gxRestart` command (`0x4dd407` -> `0x7658a0`) commits the
+/// latched `gx*` rows (flags `3`, `0x7698b0`), whose callbacks run here, so a `GetCVar` after it in
+/// the same call answers the new value; [`GxRestarts`] counts it for the window's re-assertion at
+/// the frame's end.
+pub(crate) fn restart_gx_now(world: &mut World) {
+    let Some(mut restarts) = world.get_resource_mut::<GxRestarts>() else {
         return;
     };
-    let asks = script.take_restart_gx_asks();
-    if asks == 0 {
-        // A `ResMut` deref-mut is a change signal, so a quiet frame touches nothing.
+    restarts.0 = restarts.0.wrapping_add(1);
+    let Some(mut cvars) = world.get_resource_mut::<crate::cvars::Cvars>() else {
         return;
-    }
-    restarts.0 = restarts.0.wrapping_add(asks);
+    };
     let committed = cvars.commit_latched();
-    if cvars.has_events() {
-        for event in cvars.take_events() {
-            commands.trigger(event);
-        }
+    let events = cvars.take_events();
+    for event in events {
+        world.trigger(event);
     }
     info!("video: RestartGx — {committed} staged setting(s) committed; re-asserting the display");
 }

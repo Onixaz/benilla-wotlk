@@ -449,10 +449,6 @@ pub(crate) struct Model {
     /// Saved CVar values, set before any registration so a CVar starts at its saved value: the
     /// reference's table outlives `ReloadUI`, while ours is per VM.
     pub(crate) cvars_saved_base: HashMap<String, String>,
-    /// `(registered name, new value)` per Lua `SetCVar`, the app's sync and save cue.
-    pub(crate) cvar_changes: Vec<(String, String)>,
-    /// `(name, default)` per addon `RegisterCVar` that created a slot.
-    pub(crate) cvar_registrations: Vec<(String, String)>,
     pub(crate) cvars_warned: HashSet<String>,
     /// The lowercased names a Lua `SetCVar` refuses, the reference's read-only flag bit2
     /// (`rec+0x1c & 4`). Kept beside the rows, so a host re-seed never clears it.
@@ -469,8 +465,6 @@ pub(crate) struct Model {
     pub(crate) current_resolution: Option<usize>,
     /// What this device and presentation path offer, behind `GetVideoCaps`.
     pub(crate) video_caps: super::cvars::VideoCaps,
-    /// `RestartGx()` calls, the video window's apply button.
-    pub(crate) restart_gx_asks: u32,
 
     /// Globals `RegisterForSave` declared, in order: written at logout and re-run at load.
     pub(crate) saved_names: Vec<String>,
@@ -1553,15 +1547,12 @@ impl Model {
             sound_suppression: 0,
             cvars: HashMap::new(),
             cvars_saved_base: HashMap::new(),
-            cvar_changes: Vec::new(),
-            cvar_registrations: Vec::new(),
             cvars_warned: HashSet::new(),
             cvars_read_only: HashSet::new(),
             multisample_formats: Vec::new(),
             screen_modes: Vec::new(),
             current_resolution: None,
             video_caps: super::cvars::VideoCaps::default(),
-            restart_gx_asks: 0,
             saved_names: Vec::new(),
             saved_names_per_character: Vec::new(),
             held_saved_files: Vec::new(),

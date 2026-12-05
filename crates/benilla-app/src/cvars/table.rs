@@ -1120,7 +1120,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // reads 0, and the device skips it while windowed; `DesktopGamma` 1 puts the desktop's own ramp
     // back. The knob is [`crate::ui_gamma::DisplayGamma`], the same curve in the composite pass.
     // Spelled "1.000000" because `SetGamma 0x54ea90` formats with `"%f"`, and Restore Defaults must
-    // compare equal to the default; [`sync_cvars`] seeds it the same way.
+    // compare equal to the default; [`super::seed_vm`] seeds it the same way.
     same("gamma", "1.000000"),
     same("DesktopGamma", "0"),
     // ── The stock Video Options window's other boxes (`OptionsFrame.lua:5-22`) ───────────────────

@@ -890,17 +890,21 @@ pub(crate) struct ModelGuard<'a> {
     inner: Option<mlua::AppDataRefMut<'a, ModelCell>>,
     at: u64,
     who: (&'static str, u32),
+    /// The script calls waiting when the borrow was taken: a CVar write past them is this borrow's.
+    calls_at: usize,
 }
 
 impl<'a> ModelGuard<'a> {
     fn borrow(lua: &'a mlua::Lua, who: &std::panic::Location<'static>) -> Self {
         let inner = lua.app_data_mut::<ModelCell>().expect("model app_data set");
         let at = inner.epoch();
+        let calls_at = inner.script_calls.len();
         ModelGuard {
             lua,
             inner: Some(inner),
             at,
             who: (who.file(), who.line()),
+            calls_at,
         }
     }
 
@@ -926,6 +930,7 @@ impl<'a> ModelGuard<'a> {
             .app_data_mut::<ModelCell>()
             .expect("model app_data set");
         self.at = inner.epoch();
+        self.calls_at = self.calls_at.min(inner.script_calls.len());
         self.inner = Some(inner);
     }
 
@@ -959,6 +964,7 @@ impl<'a> ModelGuard<'a> {
             .app_data_mut::<ModelCell>()
             .expect("model app_data set");
         self.at = inner.epoch();
+        self.calls_at = self.calls_at.min(inner.script_calls.len());
         self.inner = Some(inner);
         out
     }
@@ -980,6 +986,18 @@ impl std::ops::DerefMut for ModelGuard<'_> {
 impl Drop for ModelGuard<'_> {
     fn drop(&mut self) {
         self.charge();
+        // A CVar write made under this borrow reaches the engine table as it ends, inside the
+        // call that made it, as 12340's one table takes it in the set (`0x7668c0`).
+        let cvar_written = self.inner.as_ref().is_some_and(|m| {
+            m.script_calls.len() > self.calls_at
+                && m.script_calls[self.calls_at..]
+                    .iter()
+                    .any(|c| matches!(c, ScriptCall::CvarSet { .. }))
+        });
+        if cvar_written && world_loan::lent() && !std::thread::panicking() {
+            self.inner = None;
+            calls::apply_queued(self.lua);
+        }
     }
 }
 
