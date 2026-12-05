@@ -212,7 +212,8 @@ pub(super) fn world_hit<'a>(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system's full input set
 /// An instant trajectory cast held until its cast animation releases the missile (`0x809f80`):
 /// the press plays the cast's animation, and the release sends it, aimed then (`0x72df00` →
-/// `0x80de60`). A second press while one is held fails (`0x809f80`'s error 105).
+/// `0x80de60`). A second press while one is held, or while its latched throw plays on, fails
+/// (`0x809f80`'s error 105).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct HeldCast {
     cast: TrajectoryCast,
@@ -308,6 +309,12 @@ fn release_ready(
     }
     *saw_oneshot |= live_oneshot;
     (*saw_oneshot && !live_oneshot) || (!*saw_oneshot && elapsed_s > RELEASE_START_GRACE_S)
+}
+
+/// The held press's refusal (`0x809f80`, error 105): a cast already held, or the mover's latched
+/// special idle being this cast kit's anim, a throw still playing out past its release.
+fn press_in_progress(held: bool, latched: Option<u16>, kit_anim: Option<u16>) -> bool {
+    held || kit_anim.is_some_and(|anim| latched == Some(anim))
 }
 
 /// A release keyframe on the mover: the spell's cast-hand and target markers, and the bow's.
@@ -574,10 +581,17 @@ pub(super) fn send_trajectory_casts(
                 continue;
             }
             if held {
-                if held_at_press || memory.held.is_some() {
-                    // `0x809f80`: one held cast at a time; the second fails (error 105).
+                let latched = rigs
+                    .get(entity)
+                    .ok()
+                    .and_then(|(drv, ..)| drv.special_idle());
+                if press_in_progress(
+                    held_at_press || memory.held.is_some(),
+                    latched,
+                    kit.and_then(|k| k.anim_id),
+                ) {
                     debug!(
-                        "vehicle: trajectory cast {} refused, one is held",
+                        "vehicle: trajectory cast {} refused, one is held or its throw plays",
                         cast.spell_id
                     );
                     refused.push((cast, Some(IN_PROGRESS)));
@@ -820,6 +834,21 @@ mod tests {
     /// A held cast waits through an arbitrarily long live one-shot, releases as soon as the
     /// one-shot ends or a release keyframe fires, and falls back after the start grace if no
     /// one-shot ever started.
+    /// `0x809f80`: a held press refuses a second while one is held, and after its release while the
+    /// mover's latch is still this kit's anim; another latched anim, or none, lets it through.
+    #[test]
+    fn a_press_waits_for_a_held_cast_and_its_latched_throw() {
+        const THROW: u16 = 107;
+        assert!(press_in_progress(true, None, Some(THROW)), "one held");
+        assert!(
+            press_in_progress(false, Some(THROW), Some(THROW)),
+            "its throw still plays"
+        );
+        assert!(!press_in_progress(false, Some(61), Some(THROW)));
+        assert!(!press_in_progress(false, None, Some(THROW)));
+        assert!(!press_in_progress(false, Some(THROW), None));
+    }
+
     #[test]
     fn release_ready_tracks_keyframe_anim_end_and_start_grace() {
         let mut saw = false;

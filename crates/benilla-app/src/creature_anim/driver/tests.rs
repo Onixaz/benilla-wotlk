@@ -6835,3 +6835,78 @@ fn an_outranking_vehicle_keeps_its_precast_over_movement() {
         );
     }
 }
+
+/// A thrower with no vehicle row: a creature, or our own player with `self_player`.
+fn plain_caster(app: &mut App, self_player: bool) -> Entity {
+    let unit = thrower(app, 0);
+    let mut e = app.world_mut().entity_mut(unit);
+    e.remove::<crate::vehicle::Vehicle>();
+    if self_player {
+        e.insert(crate::net::SelfPlayer);
+    }
+    unit
+}
+
+/// `0x7453f2`, `0x73b38e`: every unit latches a cast kit's anim, not only an outranking vehicle,
+/// and drops it at the anim's end (`0x73bc81`).
+#[test]
+fn every_unit_latches_its_cast_kit_anim() {
+    for self_player in [false, true] {
+        let mut app = app();
+        let unit = plain_caster(&mut app, self_player);
+        throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
+        assert_eq!(driver(&app, unit).mode, THROWING);
+        assert_eq!(
+            driver(&app, unit).special_idle,
+            Some(THROW),
+            "player {self_player}: latched"
+        );
+        for _ in 0..12 {
+            advance(&mut app, 100);
+        }
+        assert_eq!(
+            driver(&app, unit).special_idle,
+            None,
+            "player {self_player}: released at its end"
+        );
+    }
+}
+
+/// `0x7224dc`, `0x73bc81`: a hold under a latched cast kit's anim comes back at the anim's end, the
+/// latch gone with it, and nothing else is picked between them (the swing end's own pick-free
+/// frame aside), on a creature and on our player.
+#[test]
+fn a_cast_hold_waits_out_the_latched_cast_anim_and_follows_it_at_once() {
+    for self_player in [false, true] {
+        let mut app = app();
+        let unit = plain_caster(&mut app, self_player);
+        app.world_mut().entity_mut(unit).insert(CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: PRECAST,
+            spell_id: 66456,
+        });
+        app.update();
+        assert_eq!(driver(&app, unit).playing(), (Some(PRECAST), None));
+        throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
+        assert_eq!(driver(&app, unit).special_idle, Some(THROW));
+        let mut seen = Vec::new();
+        for _ in 0..15 {
+            advance(&mut app, 100);
+            let Some(base) = driver(&app, unit).playing().0 else {
+                continue; // the swing end defers its pick a frame
+            };
+            if seen.last() != Some(&base) {
+                seen.push(base);
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![THROW, PRECAST],
+            "player {self_player}: the throw, then the hold"
+        );
+        assert_eq!(driver(&app, unit).special_idle, None);
+    }
+}

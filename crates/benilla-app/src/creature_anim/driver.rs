@@ -458,8 +458,7 @@ pub(super) fn drive_animations(
             .or_default()
             .push((OneShotReq::Rearm, r.seq));
     }
-    // A cast kit's latching play, by unit, last wins; only a vehicle whose cast outranks its
-    // movement takes it (see [`drive_unit`]).
+    // A cast kit's latching play (`0x7453f2`, `0x73b38e`), by unit, last wins.
     let mut pending_cast_latch: bevy::ecs::entity::EntityHashMap<u16> = default();
     for e in emotes.read() {
         if e.play.latches() {
@@ -1480,9 +1479,7 @@ fn drive_unit(
     if let Some(&anim) = pending_latch.get(&entity) {
         drv.special_idle = Some(anim);
     }
-    // Deviation: the reference latches every cast kit's anim; here only the outranking vehicle,
-    // as the latch's other readers are not yet checked against a cast's.
-    if let Some(&anim) = pending_cast_latch.get(&entity).filter(|_| cast_outranks) {
+    if let Some(&anim) = pending_cast_latch.get(&entity) {
         drv.special_idle = Some(anim);
     }
     // The latched cast anim holds bone 0: no base re-pick offers anything over it.
@@ -1756,8 +1753,10 @@ fn drive_unit(
         model_scale,
     );
 
-    // The special idle's release (`0x73bc81`), polled where the reference waits for an animation
-    // end: kept while the key bone or bone 0 still plays the latched anim.
+    // The special idle's release (`0x73bc81`): kept while the key bone or bone 0 still plays the
+    // latched anim. Deviation: polled each frame, where the reference waits for an animation end
+    // (a one-shot's end, a loop's pass, a replaced clip), so an id that never armed goes at once,
+    // not at the unit's next end, and a loop on one bone keeps it past the pass end that drops it.
     if let Some(latched) = drv.special_idle {
         let id = super::resolved_id(anims, latched, catalog);
         let key_bone = drv.overlay.map(|ov| {
