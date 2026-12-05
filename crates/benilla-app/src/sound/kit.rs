@@ -75,6 +75,52 @@ impl SoundKits {
     }
 }
 
+/// A channel's own fade volume, ramped by the pump each frame as the engine's fade pass ramps it
+/// (`0x87a2f0`): linear in amplitude, in from silence, out to silence, and turned round from
+/// wherever it stands (`0x879400`, `0x879410`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ChannelFade {
+    level: f32,
+    in_secs: f32,
+    out_secs: f32,
+    out: bool,
+}
+
+impl ChannelFade {
+    /// A fade-in from silence over `in_secs`, with `out_secs` for the fade-out to come.
+    pub(super) fn from_silence(in_secs: f32, out_secs: f32) -> Self {
+        Self {
+            level: 0.0,
+            in_secs,
+            out_secs,
+            out: false,
+        }
+    }
+
+    pub(super) fn fade_in(&mut self) {
+        self.out = false;
+    }
+
+    pub(super) fn fade_out(&mut self) {
+        self.out = true;
+    }
+
+    pub(super) fn level(&self) -> f32 {
+        self.level
+    }
+
+    /// Advance by `dt` seconds; `false` once a fade-out has reached silence.
+    fn step(&mut self, dt: f32) -> bool {
+        if self.out {
+            self.level = (self.level - dt / self.out_secs).max(0.0);
+            self.level > 0.0
+        } else {
+            self.level = (self.level + dt / self.in_secs).min(1.0);
+            true
+        }
+    }
+}
+
 /// One playing channel the pump owns, the client's channel struct.
 pub(crate) struct ActiveChannel {
     pub(crate) kit: u32,
@@ -97,13 +143,19 @@ pub(crate) struct ActiveChannel {
     /// such as the liquid loops' 5.0 s ramps; a handle-level fade would be overwritten. Set by
     /// [`set_source_kit_gain`].
     gain: f32,
+    /// The channel's own fade ([`ChannelFade`]), `None` for a sound that starts and stops whole.
+    pub(super) fade: Option<ChannelFade>,
+    /// The object effect this channel loops, which with `source` names it to its manager
+    /// ([`super::object_effect`]).
+    pub(super) effect: Option<u32>,
     category: SoundCategory,
     /// The voice bus this channel occupies, for the concurrency cap.
     bus: Bus,
     /// A loop is a bed, which the voice cap never steals ([`stealable`]).
     looping: bool,
-    /// The effective amplitude, `category · v · gain · rolloff · near_field`, refreshed each frame
-    /// by [`pump_channels`] so the voice cap can rank channels without walking the world.
+    /// The effective amplitude, `category · v · gain · fade · rolloff · near_field`, refreshed
+    /// each frame by [`pump_channels`] so the voice cap can rank channels without walking the
+    /// world.
     amp: f32,
     /// Which per-unit latch this channel's liveness represents ([`Latch`]).
     latch: Latch,
@@ -346,6 +398,10 @@ pub(super) struct PlayExtras {
     /// The DSP chain the sound plays through (the kit properties' DSP-chain field), from
     /// [`voice_filter`]; ignored when the engine built none.
     pub(super) voice_filter: Option<super::dsp::VoiceFilter>,
+    /// The channel's fade ([`ChannelFade`]); it opens at the fade's level.
+    pub(super) fade: Option<ChannelFade>,
+    /// The object effect the channel loops ([`ActiveChannel`]'s `effect`).
+    pub(super) effect: Option<u32>,
 }
 
 /// A unit's voice chain for its vocals: a Death Knight's (the reference's player filter name),
@@ -424,6 +480,8 @@ pub(super) fn play_kit_ext(
         bus,
         volume_mult: Volume(mult),
         voice_filter,
+        fade,
+        effect,
     } = extras;
     // No sound starts under the loading screen ([`SoundConfig::world_hold`]): the reference's
     // world load blocks, so the events these would voice pass unheard.
@@ -511,7 +569,9 @@ pub(super) fn play_kit_ext(
         math::fmod_rolloff(d, min_dist) * near_field(d, cutoff)
     });
     let amp = config.category_amp(category) * v * atten;
-    let mut data = data.volume(mixer::amp_to_db(amp));
+    // A faded channel opens at its fade's level, but competes for a voice at its full one.
+    let opening = amp * fade.map_or(1.0, |f| f.level());
+    let mut data = data.volume(mixer::amp_to_db(opening));
     if flags & sound_kit_flags::VARY_PITCH != 0 {
         let draw = math::variation_draw(kits.rng.next());
         let freq = math::variation_pitch_freq(draw);
@@ -579,9 +639,11 @@ pub(super) fn play_kit_ext(
         cutoff,
         v,
         gain: 1.0,
+        fade,
+        effect,
         category,
         looping,
-        amp,
+        amp: opening,
         bus,
         latch,
         hrtf,
@@ -686,6 +748,14 @@ impl ActiveChannel {
     /// The entity this channel belongs to, if any.
     pub(super) fn source(&self) -> Option<Entity> {
         self.source
+    }
+
+    /// Cut the channel loose from its source and effect: the despawn reaper and the tracked follow
+    /// lose it, so it ends where it stands.
+    pub(super) fn detach(&mut self) {
+        self.source = None;
+        self.effect = None;
+        self.tracked = false;
     }
 }
 
@@ -793,6 +863,8 @@ pub(crate) fn play_file(
         cutoff: 0.0,
         v: 1.0,
         gain: 1.0,
+        fade: None,
+        effect: None,
         category,
         looping: false,
         amp,
@@ -802,6 +874,45 @@ pub(crate) fn play_file(
         _chain_track: None,
     });
     Ok(())
+}
+
+/// A 2D looping channel of silence on a mock device, as [`play_kit_ext`] opens a loop, for the
+/// tests of the channel's owners.
+#[cfg(test)]
+pub(super) fn silent_loop(
+    manager: &mut kira::AudioManager<kira::backend::mock::MockBackend>,
+    kit: u32,
+    source: Entity,
+    effect: u32,
+    fade: ChannelFade,
+) -> ActiveChannel {
+    let data = StaticSoundData {
+        sample_rate: 100,
+        frames: vec![kira::Frame::ZERO; 100].into(),
+        settings: Default::default(),
+        slice: None,
+    };
+    ActiveChannel {
+        kit,
+        source: Some(source),
+        tracked: true,
+        handle: manager.play(data.loop_region(..)).expect("play"),
+        track: None,
+        pos: None,
+        min_dist: 0.0,
+        cutoff: 0.0,
+        v: 1.0,
+        gain: 1.0,
+        fade: Some(fade),
+        effect: Some(effect),
+        category: SoundCategory::Sfx,
+        looping: true,
+        amp: 0.0,
+        bus: Bus::DEFAULT,
+        latch: Latch::None,
+        hrtf: None,
+        _chain_track: None,
+    }
 }
 
 /// Near-field ramp, tolerant of the `cutoff == 0` non-positional sentinel.
@@ -933,19 +1044,26 @@ pub(super) fn load_sound_kits(mut commands: Commands, assets: Option<Res<WorldAs
     }
 }
 
-/// The per-frame channel pump: reap finished channels, follow tracked sources, cull positional ones
-/// beyond cutoff, recompute each volume.
+/// The per-frame channel pump: reap finished channels, step fades and drop a faded-out one, follow
+/// tracked sources, cull positional ones beyond cutoff, recompute each volume.
 pub(super) fn pump_channels(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
+    time: Res<Time<Real>>,
     transforms: Query<&Transform, Without<Camera3d>>,
 ) {
     let (listener, facing) = (listener.pos, listener.rot);
+    let dt = time.delta_secs();
     out.channels.retain_mut(|ch| {
         if ch.handle.state() == PlaybackState::Stopped {
             return false;
         }
+        if ch.fade.as_mut().is_some_and(|f| !f.step(dt)) {
+            ch.handle.stop(mixer::declick());
+            return false;
+        }
+        let faded = ch.gain * ch.fade.map_or(1.0, |f| f.level());
         // A tracked loop follows its unit; a despawned source keeps its last position until the
         // despawn reaper stops the channel.
         if ch.tracked {
@@ -966,7 +1084,7 @@ pub(super) fn pump_channels(
         // is unchanged. `ch.amp` mirrors the handle's volume from `play` on.
         let Some(p) = ch.pos else {
             // 2D: only the category slider can move under a live channel.
-            let amp = config.category_amp(ch.category) * ch.v * ch.gain;
+            let amp = config.category_amp(ch.category) * ch.v * faded;
             if amp != ch.amp {
                 ch.amp = amp;
                 ch.handle
@@ -985,7 +1103,7 @@ pub(super) fn pump_channels(
         }
         let amp = config.category_amp(ch.category)
             * ch.v
-            * ch.gain
+            * faded
             * math::fmod_rolloff(d_sq, ch.min_dist)
             * near_field(d_sq, ch.cutoff);
         if amp != ch.amp {
