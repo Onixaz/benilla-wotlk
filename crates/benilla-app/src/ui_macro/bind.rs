@@ -303,13 +303,12 @@ fn slots_of(world: &World, index: u32) -> Vec<u8> {
 }
 
 /// The bar's macro update (`0x5aa920`) after a binding moved: the VM's copy, then each of the
-/// macro's slots.
+/// macro's slots, its signal fired inside the call with the `World` lent.
 fn macro_moved(world: &mut World, index: u32) {
     super::sync_vm_bindings(world);
     for slot in slots_of(world, index) {
-        crate::ui_script::live::in_turn(world, move |world| {
-            crate::ui_action::slots::slot_changed(world, slot)
-        });
+        crate::ui_action::slots::slot_changed(world, slot);
+        crate::ui_script::live::fire_handler_events(world);
     }
 }
 
@@ -318,37 +317,33 @@ fn vm(world: &mut World) -> Option<UiScript> {
     Some(world.get_non_send_resource::<UiScript>()?.share())
 }
 
-/// The book's macro pass (`0x53cea3` -> `0x566160`): each unresolved macro looked up and its slots
-/// signalled before the next, by index (#691) (`0x56617b`, `0x566193`).
+/// The book's macro pass (`0x53cea3` -> `0x566160`): in one call, each unresolved macro by index
+/// looked up (`0x56617b`), and one that resolves signals its slots (`0x566193`) before the next
+/// lookup (`0x5661a1`) (#691).
 pub(crate) fn book_rebind(world: &mut World) {
-    rebind_from(world, 1);
-}
-
-/// The pass from 1-based `start`: the next macro to resolve stores its binding and queues its slot
-/// signals, then the rest.
-fn rebind_from(world: &mut World, start: u32) {
     let Some(mut script) = vm(world) else {
         return;
     };
-    let Some(bound) = world.get_resource::<MacroBoundSpells>() else {
-        return;
-    };
-    let mut unresolved: Vec<u32> = bound
-        .0
-        .iter()
-        .filter(|&(&index, b)| index >= start && *b == BoundSpell::Unresolved)
-        .map(|(&index, _)| index)
-        .collect();
-    unresolved.sort_unstable();
-    let Some(index) = unresolved
-        .into_iter()
-        .find(|&index| find(world, &mut script, index))
-    else {
-        return;
-    };
-    debug!("ui_macro: the book update resolved macro {index}");
-    macro_moved(world, index);
-    crate::ui_script::live::in_turn(world, move |world| rebind_from(world, index + 1));
+    let mut next = 1;
+    loop {
+        let Some(bound) = world.get_resource::<MacroBoundSpells>() else {
+            return;
+        };
+        let Some(index) = bound
+            .0
+            .iter()
+            .filter(|&(&index, b)| index >= next && *b == BoundSpell::Unresolved)
+            .map(|(&index, _)| index)
+            .min()
+        else {
+            return;
+        };
+        next = index + 1;
+        if find(world, &mut script, index) {
+            debug!("ui_macro: the book update resolved macro {index}");
+            macro_moved(world, index);
+        }
+    }
 }
 
 /// The macros on the bar, by index.
