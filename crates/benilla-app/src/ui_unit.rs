@@ -65,14 +65,14 @@ pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
     Some(())
 }
 
-/// Our player's destroy (`0x6e70a8` -> `0x6e5090`), only with its object (`0x6e709e`): regen in combat (`0x6e50d2`), the world leave (`0x6e50da`), the silent follow idle (`0x734c06`); deviation: `UnitExists("player")` still answers true in its `PLAYER_LEAVING_WORLD`.
+/// Our player's destroy (`0x6e70a8` -> `0x6e5090`), only with its object (`0x6e709e`): regen in combat (`0x6e50d2`), the world leave (`0x6e50da`), the auto-ranged mode cleared (`0x6e5133`-`0x6e5147`), the silent follow idle (`0x734c06`); deviation: `UnitExists("player")` still answers true in its `PLAYER_LEAVING_WORLD`.
 pub(crate) fn destroy_active_player(world: &mut World) {
     if regain_regen_in_combat(world).is_none() {
         return;
     }
-    // Our destroy leaves combat mode's idle (`0x6e5142`).
-    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::AutoCombat);
     crate::ui_script::run_leave_world_sweep(world);
+    // Then the auto-ranged mode's state (`0x6e5133`-`0x6e5147`).
+    crate::auto_combat::at_destroy(world);
     // The unit's destructor idles an armed follow silently (`0x734c06`): no `AUTOFOLLOW_END`.
     crate::ui_follow::clear_at_destroy(world);
 }
@@ -2783,6 +2783,45 @@ mod tests {
             .resource_mut::<crate::ui_script::LeavingWorldArmed>()
             .arm();
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
+    }
+
+    /// A logout in the auto-ranged mode clears it after the world leave (`0x6e5133`-`0x6e5147`): the
+    /// auto-ranged spell's clear signals `STOP_AUTOREPEAT_SPELL` (`0x6e5136` -> `0x7fe140`), the
+    /// handler leaves the idle list (`0x6e5142`) and the mode's bits go (`0x6e5147`), so the next
+    /// character starts outside the mode.
+    #[test]
+    fn a_destroy_in_the_auto_ranged_mode_clears_it_after_the_leave() {
+        use crate::auto_combat::{CombatModeFlags, MODE_AUTO, MODE_RANGED};
+        use crate::game_loop::{IdleHandler, IdleList};
+        let stops = "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP";
+        let (mut world, destroy) = destroyer(0);
+        world
+            .non_send_resource::<UiScript>()
+            .run("local g = CreateFrame('Frame') g:RegisterEvent('STOP_AUTOREPEAT_SPELL') g:SetScript('OnEvent', function(_, e) SEEN[#SEEN + 1] = e end)")
+            .unwrap();
+        world.insert_resource(crate::spell::AutoRepeatActive(None, Some(75)));
+        world.insert_resource(CombatModeFlags(MODE_AUTO | MODE_RANGED | 0x1));
+        let mut list = IdleList::default();
+        list.register(IdleHandler::Client);
+        list.register(IdleHandler::AutoCombat);
+        world.insert_resource(list);
+        assert_eq!(
+            destroy(&mut world),
+            format!("{stops},PLAYER_LEAVING_WORLD,STOP_AUTOREPEAT_SPELL")
+        );
+        assert_eq!(
+            world.resource::<crate::spell::AutoRepeatActive>().ranged(),
+            None
+        );
+        assert_eq!(
+            world.resource::<CombatModeFlags>().0,
+            0x1,
+            "only the mode's bits go (`0x6e5147`, `& 0xfffffff1`)"
+        );
+        assert_eq!(
+            world.resource::<IdleList>().order(),
+            vec![IdleHandler::Client]
+        );
     }
 
     /// The destroy runs only on our player's object (`0x6e709e`): with none, as at a login verify ahead of our create, it leaves nothing and keeps the latch for the object's own departure.

@@ -108,6 +108,27 @@ pub(crate) fn leave_mode(
     });
 }
 
+/// Our destroy's mode half (`0x6e5133`-`0x6e5147`), after the world leave: the auto-ranged spell's
+/// clear (`0x6e5136` -> `0x7fe140`), the handler's unregister (`0x6e5142`), the bits' clear
+/// (`0x6e5147`).
+pub(crate) fn at_destroy(world: &mut World) {
+    step(world, clear_ranged_spell, ());
+    crate::game_loop::unregister_idle(world, IdleHandler::AutoCombat);
+    if let Some(mut flags) = world.get_resource_mut::<CombatModeFlags>() {
+        flags.0 &= !MODE_BITS;
+    }
+}
+
+/// The auto-ranged spell's clear (`0x7fe140` with 0), in a world that may have no spell state.
+fn clear_ranged_spell(
+    auto_repeat: Option<ResMut<crate::spell::AutoRepeatActive>>,
+    mut ui: ResMut<UiEvents>,
+) {
+    if let Some(mut auto_repeat) = auto_repeat {
+        auto_repeat.set_ranged(None, &mut *ui);
+    }
+}
+
 /// Our player as the steps read it: entity, place, fields, `Engaged`, the swing-sent target.
 type Us = (
     Entity,
