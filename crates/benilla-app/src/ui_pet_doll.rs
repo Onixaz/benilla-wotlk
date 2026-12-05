@@ -31,11 +31,16 @@ pub(crate) fn sync_pet_booth(
         return;
     };
     // Written every frame, pet or not, so a new pet does not snap to a stale yaw.
-    booth.yaw = script.model_pane_facing("PetModelFrame");
+    let yaw = script.model_pane_facing("PetModelFrame");
     // The "pet" token's unit, our charm else our summon (`0x60acc3`-`0x60acd3`).
     let pet_guid = pet.token_guid().unwrap_or(0);
     // A guid whose object never streamed is no pet: `None` empties the booth.
-    booth.unit = (pet_guid != 0).then(|| pet.entity(pet_guid)).flatten();
+    let unit = (pet_guid != 0).then(|| pet.entity(pet_guid)).flatten();
+    if booth.yaw != yaw || booth.unit != unit {
+        debug!("pet booth: yaw {yaw:.4} unit {unit:?}");
+    }
+    booth.yaw = yaw;
+    booth.unit = unit;
 }
 
 /// The unit's health and power modifiers (`0x71b8d0`, `0x71b960`) for our pet: 1.0
