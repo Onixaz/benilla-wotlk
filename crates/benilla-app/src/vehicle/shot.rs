@@ -254,29 +254,38 @@ pub(crate) struct LocalTrajectoryLaunch {
 /// their server GO plays no cast kit and spawns no missile (`0x80e1b0`'s trajectory arm).
 #[derive(Resource, Default)]
 pub(crate) struct LocalTrajectoryGos {
-    sent: Vec<(Entity, u32, f64)>,
+    /// Caster, spell, the send's time and its `PlaySeq` stamp.
+    sent: Vec<(Entity, u32, f64, u64)>,
     pub(crate) launches: Vec<LocalTrajectoryLaunch>,
 }
 
 impl LocalTrajectoryGos {
-    /// Whether `caster`'s GO of `spell_id` is one of ours.
+    /// Whether a send of `caster`'s `spell_id` awaits its GO.
     pub(crate) fn has(&self, caster: Entity, spell_id: u32) -> bool {
         self.sent
             .iter()
-            .any(|&(e, s, _)| e == caster && s == spell_id)
+            .any(|&(e, s, ..)| e == caster && s == spell_id)
+    }
+
+    /// Whether the cast-kit edge stamped `seq` is the server's GO of one of our sends: only an edge
+    /// after the send is. The press's own edge goes ahead of it and plays its kit (`0x809f80`).
+    pub(crate) fn answers(&self, caster: Entity, spell_id: u32, seq: u64) -> bool {
+        self.sent
+            .iter()
+            .any(|&(e, s, _, sent)| e == caster && s == spell_id && sent < seq)
     }
 
     /// Spend the entry the GO consumed.
     pub(crate) fn take(&mut self, caster: Entity, spell_id: u32) -> bool {
         let before = self.sent.len();
         self.sent
-            .retain(|&(e, s, _)| !(e == caster && s == spell_id));
+            .retain(|&(e, s, ..)| !(e == caster && s == spell_id));
         self.sent.len() != before
     }
 
     /// Record a locally launched trajectory cast waiting for its server GO.
-    pub(crate) fn record(&mut self, caster: Entity, spell_id: u32, at: f64) {
-        self.sent.push((caster, spell_id, at));
+    pub(crate) fn record(&mut self, caster: Entity, spell_id: u32, at: f64, seq: u64) {
+        self.sent.push((caster, spell_id, at, seq));
     }
 }
 
@@ -372,7 +381,7 @@ pub(super) fn send_trajectory_casts(
 ) {
     let now = time.elapsed_secs_f64();
     if let Some(l) = local_gos.as_mut().filter(|l| !l.sent.is_empty()) {
-        l.sent.retain(|&(.., at)| now - at < LOCAL_GO_WAIT_S);
+        l.sent.retain(|&(_, _, at, _)| now - at < LOCAL_GO_WAIT_S);
     }
     let released = |mover: Entity, keys: &[(Entity, [u8; 4])]| {
         keys.iter()
@@ -645,7 +654,7 @@ pub(super) fn send_trajectory_casts(
             }
             let seq = anims.1.as_mut().map_or(0, |s| s.next());
             if let Some(l) = local_gos.as_mut() {
-                l.record(entity, cast.spell_id, now);
+                l.record(entity, cast.spell_id, now, seq);
                 l.launches.push(LocalTrajectoryLaunch {
                     caster: entity,
                     spell_id: cast.spell_id,
@@ -696,6 +705,19 @@ pub(super) fn send_trajectory_casts(
         }
     }
     refuse_casts(&mut ecs, &mut targeting, refused);
+}
+
+/// The send as the cast router's tests run it, after the frame's `Update`.
+#[cfg(test)]
+pub(crate) fn add_send_for_tests(app: &mut App) {
+    app.init_resource::<TrajectoryCasts>()
+        .init_resource::<LocalTrajectoryGos>()
+        .init_resource::<super::VehicleTables>()
+        .init_resource::<super::aim::VehicleAim>()
+        .init_resource::<super::targeting::TrajectoryTargeting>()
+        .init_resource::<crate::player::Player>()
+        .add_message::<crate::creature_anim::AnimSoundEvent>()
+        .add_systems(Last, send_trajectory_casts);
 }
 
 /// `SPELL_FAILED_NOT_READY`, `SPELL_FAILED_SPELL_IN_PROGRESS` and `SPELL_FAILED_ERROR` on the wire.
@@ -810,8 +832,10 @@ mod tests {
         let mut w = World::new();
         let caster = w.spawn_empty().id();
         let mut gos = LocalTrajectoryGos::default();
-        gos.record(caster, 47801, 1.0);
+        gos.record(caster, 47801, 1.0, 7);
         assert!(gos.has(caster, 47801));
+        assert!(!gos.answers(caster, 47801, 6), "the press's own edge");
+        assert!(gos.answers(caster, 47801, 8), "the server's GO");
         assert!(!gos.has(caster, 1));
         assert!(gos.take(caster, 47801));
         assert!(!gos.take(caster, 47801), "spent");

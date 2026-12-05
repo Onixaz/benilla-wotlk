@@ -3713,7 +3713,7 @@ mod tests {
 
         app.world_mut()
             .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
-            .record(vehicle, THROW, 0.0);
+            .record(vehicle, THROW, 0.0, 0);
         assert_eq!(
             start(&mut app),
             (false, vec![CastEventKind::Start { visuals: false }]),
