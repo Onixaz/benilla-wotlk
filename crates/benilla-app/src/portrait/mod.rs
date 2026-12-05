@@ -810,7 +810,8 @@ impl Plugin for PortraitPlugin {
                     sync_portraits,
                     sync_paperdoll,
                     sync_inspect_booth,
-                    sync_petdoll_booth,
+                    // After the page's facing and pet are read as its model frame renders.
+                    sync_petdoll_booth.after(crate::ui_pet_doll::sync_pet_booth),
                     // The stand-in must exist before the booth mirrors it.
                     sync_creature_standins,
                     sync_creature_booths,

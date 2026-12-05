@@ -1,27 +1,33 @@
 //! The pet paper-doll: `PetPaperDollFrame`'s combat stats, read at the call off the `"pet"` token's unit through the character sheet's descriptor-only core (`PetPaperDollFrame.lua:12-20`, `:73-81`), and its model booth; the stat events fire from the unit's field watches (`0x614190`), `PET_UI_CLOSE` from [`crate::ui_pet::set_pet_tail`] and `PET_UI_UPDATE` from the pet number's field handler; nothing fires the page's `UNIT_DEFENSE`.
 
+use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
+use crate::game_loop::PaintStep;
 use crate::portrait::PetDollBooth;
 use crate::ui_pet::PetUnit;
-use crate::ui_unit::UnitFeed;
 
 pub(crate) struct UiPetDollPlugin;
 
 impl Plugin for UiPetDollPlugin {
     fn build(&self, app: &mut App) {
-        // The booth the page's model frame draws, read each frame as it renders.
-        app.add_systems(Update, sync_pet_booth.in_set(UnitFeed));
+        // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
+        app.add_systems(
+            Update,
+            sync_pet_booth
+                .in_set(PaintStep::Render)
+                .run_if(crate::ui_script::ingame_ui_up),
+        );
     }
 }
 
 /// The booth `PetModelFrame` draws, read each frame as the model frame renders (`0x960240`): its facing, which the rotate buttons write (`0x9606e0`), and the pet's model.
-fn sync_pet_booth(
-    mut script: crate::ui_script::InTurn,
+pub(crate) fn sync_pet_booth(
+    script: Option<NonSend<UiScript>>,
     pet: PetUnit,
     mut booth: ResMut<PetDollBooth>,
 ) {
-    let Some(script) = script.turn() else {
+    let Some(script) = script else {
         return;
     };
     // Written every frame, pet or not, so a new pet does not snap to a stale yaw.

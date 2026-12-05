@@ -25,10 +25,6 @@ const KEPT: &[(&str, &str)] = &[
         "rendering, no event: the DressUpModel verbs edit their pane's model inside their call through the live view, as 12340's do (0x597e90, 0x597ed0, 0x598830), a record miss asking in the call and landing by the pane's record callback (0x5980fa -> 0x5980b0); this system only mirrors the shown pane's model and facing into the booth, as the model frame draws them on every frame render (0x960240), reading the caches with no ask and writing no game state",
     ),
     (
-        "benilla_app::ui_pet_doll::sync_pet_booth",
-        "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
-    ),
-    (
         "benilla_app::ui_tabard::sync_tabard_booth",
         "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
     ),

@@ -78,10 +78,11 @@ fn a_facing_set_between_frames_reaches_the_booth_in_the_next_frame() {
     assert_eq!(booth(&rig).0, 1.25);
 }
 
-/// Today the booth reads the facing in the poll, ahead of the paint's `OnUpdate`, so a turn made
-/// there reaches it a frame later.
+/// The booth reads the facing as the model frame renders (`0x960240`), in the UI render
+/// (`0x495410`) after the same frame's `OnUpdate` pass (`0x495320`), so a turn made there reaches
+/// it in that frame.
 #[test]
-fn an_on_update_turn_reaches_the_booth() {
+fn an_on_update_turn_reaches_the_booth_in_its_frame() {
     let Some(mut rig) = with_pet() else {
         return;
     };
@@ -91,7 +92,5 @@ fn an_on_update_turn_reaches_the_booth() {
          f:SetScript('OnUpdate', function(self) PetModelFrame:SetFacing(2.5) self:Hide() end)",
     );
     rig.run(1);
-    assert_ne!(booth(&rig).0, 2.5, "read ahead of the OnUpdate that turned it");
-    rig.run(1);
-    assert_eq!(booth(&rig).0, 2.5);
+    assert_eq!(booth(&rig).0, 2.5, "read after the OnUpdate that turned it");
 }
