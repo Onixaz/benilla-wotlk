@@ -70,31 +70,16 @@ pub fn tuned_default_plugins(primary_window: Window) -> PluginGroupBuilder {
         })
         // Sound is kira behind our own mixer; `bevy_audio` is off by feature (workspace
         // `Cargo.toml`). Kept though they look idle: gizmos (bowstring, fishing line), sprites (the
-        // minimap `Mesh2d` quad pass), picking, TextPlugin (glue text), and ScenePlugin (avian's
-        // collider backend reads `SceneSpawner`); the ForwardDecal family is registered inside
-        // `PbrPlugin::build`, so it cannot be disabled on its own.
+        // FrameXML quad pass), picking, TextPlugin (glue text), PostProcessPlugin (glow bloom) and
+        // ScenePlugin (avian's collider backend reads `SceneSpawner`); the ForwardDecal family is
+        // registered inside `PbrPlugin::build`, so it cannot be disabled on its own.
         //
         // M2/WMO/ADT load through our own `mpq://` loaders; there is no glTF.
         .disable::<bevy::gltf::GltfPlugin>()
         // No bevy AA: no Fxaa/TAA/SMAA/CAS component anywhere (MSAA is core render, unaffected).
         .disable::<bevy::anti_alias::AntiAliasPlugin>()
-        // No gamepad input; 3.3.5a's bindings are keyboard/mouse.
+        // No gamepad input; 1.12's bindings are keyboard/mouse.
         .disable::<bevy::gilrs::GilrsPlugin>()
-        // No Bevy post-processing: glow/death/drunk haze run through `FfxGlowPlugin`, and no view
-        // uses Bevy's Bloom, DoF, MotionBlur or ChromaticAberration.
-        .disable::<bevy::post_process::PostProcessPlugin>()
-        // M2 bones are posed directly by `rig_anim::pose::evaluate_rig_poses`; `WorldFoundation`
-        // registers only the clock/transition systems (`advance_transitions`, `advance_animations`,
-        // `expire_completed_transitions`) without `animate_targets`, `thread_animation_graphs` or
-        // `trigger_untargeted_animation_events`.
-        .disable::<bevy::animation::AnimationPlugin>()
-        // Forward-only 3D: no prepass and no deferred lighting (GPU instance-buffer building stays
-        // on to match `GpuPreprocessingSupport` under `NoIndirectDrawing`).
-        .set(bevy::pbr::PbrPlugin {
-            prepass_enabled: false,
-            add_default_deferred_lighting_plugin: false,
-            ..default()
-        })
 }
 
 /// The IO, async-compute and compute pools' thread counts on `cores`, with an optional compute

@@ -1184,7 +1184,7 @@ impl Plugin for FfxGlowPlugin {
                 (
                     Node3d::StartMainPassPostProcessing,
                     FfxGlowLabel,
-                    Node3d::Tonemapping,
+                    Node3d::Bloom,
                 ),
             )
             // Bevy's transparent 2D node, replaced under its own label so the edges survive; the

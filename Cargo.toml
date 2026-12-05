@@ -57,9 +57,6 @@ bevy_ecs = { path = "third_party/bevy_ecs" }
 bevy_animation = { path = "third_party/bevy_animation" }
 # Avoid rebuilding a `QueryState<&mut ViewVisibility>` per frame (`third_party/bevy_light/BENILLA.md`).
 bevy_light = { path = "third_party/bevy_light" }
-# Cache shadow-map TextureViews and MeshViewBindGroup across frames and record shadow passes inline
-# (`third_party/bevy_pbr/BENILLA.md`).
-bevy_pbr = { path = "third_party/bevy_pbr" }
 
 # Two builds. `dev` (`cargo dev`): every run, probe, test and gate builds it, so they share one
 # set of compiled artifacts. `release` is built, never tested: to play (`cargo play`), to ship

@@ -39,7 +39,6 @@
 //! bevy_ecs = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! bevy_animation = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! bevy_light = { git = "https://github.com/Onixaz/benilla-wotlk" }
-//! bevy_pbr = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //!
 //! # The dev build; `assert_no_alloc` keeps its debug assertions, or `benilla-app` does
 //! # not build.
