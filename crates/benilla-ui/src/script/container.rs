@@ -324,7 +324,8 @@ impl super::UiScript {
     }
 
     /// The item setter a bag item's auto-equip runs first (`0x6dfee0` -> `0x520770`): what was held
-    /// clears with its item unlocked, then the slot's item is held, unlocked, with no sound. An
+    /// clears with its item unlocked, then the slot's item is held, unlocked, with no pickup kit
+    /// (its sound flag is 0, `0x6dff63`). An
     /// empty slot only clears. Run with the item store lent: the clear unlocks through it.
     pub fn hold_bag_item(&mut self, bag: i64, slot: u32) {
         let mut model = self.model_mut();
@@ -343,11 +344,11 @@ impl super::UiScript {
             bar_placeable: s.bar_placeable,
             equip_slots: s.equip_slots.clone(),
         };
-        cursor::set_cursor(&mut model, CursorPayload::Item(item));
+        cursor::set_cursor_item_silent(&mut model, item);
     }
 
-    /// The auto-equip's clear once its send is out (`0x6dfebd`): the cursor empties and its item
-    /// stays locked until the answer.
+    /// The auto-equip's clear once its send is out (`0x6dfebd`): the cursor empties, playing the
+    /// item's put-down (`0x5192f9`), and its item stays locked until the answer.
     pub fn clear_cursor_after_equip(&mut self) {
         cursor::clear_cursor_with(&mut self.model_mut(), false, true);
     }

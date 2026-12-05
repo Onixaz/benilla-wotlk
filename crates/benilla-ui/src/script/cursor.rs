@@ -201,6 +201,21 @@ pub(crate) fn set_cursor_with(
     payload: CursorPayload,
     unlock: bool,
 ) {
+    set_cursor_full(model, payload, unlock, true);
+}
+
+/// The item setter with its sound flag clear, as the auto-equip calls it (`0x6dff63`): no pickup kit (`0x520858`).
+pub(crate) fn set_cursor_item_silent(model: &mut crate::script::ModelGuard<'_>, item: CursorItem) {
+    set_cursor_full(model, CursorPayload::Item(item), true, false);
+}
+
+/// A cursor setter; the item setter plays its pickup kit only with `sound` set (`0x520858` -> `0x520861`).
+fn set_cursor_full(
+    model: &mut crate::script::ModelGuard<'_>,
+    payload: CursorPayload,
+    unlock: bool,
+    sound: bool,
+) {
     clear_cursor_with(model, unlock, true);
     // What follows the payload's write: the bar's grid, the pet bar's, and the setter's own event.
     let (grid, event) = match &payload {
@@ -229,7 +244,7 @@ pub(crate) fn set_cursor_with(
             (None, Some("CURSOR_UPDATE"))
         }
     };
-    let sound = grab_sound(model, &payload);
+    let sound = sound.then(|| grab_sound(model, &payload)).flatten();
     model.cursor = Some(payload);
     if let Some(sound) = sound {
         model.play(sound);

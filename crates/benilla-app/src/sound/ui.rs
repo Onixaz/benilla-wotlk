@@ -231,59 +231,13 @@ fn play_loot_pickup_sounds(
     }
 }
 
-/// The auto-equip gesture pair, written by [`crate::ui_items`] when a right-click auto-equips a bag
-/// item. The client's `UseContainerItem` runs a synthetic cursor-item set then `ClearCursor`, so
-/// pickup then put-down play; benilla's right-click never touches the cursor, so the pair is
-/// emitted here.
-#[derive(Message, Clone, Copy)]
-pub(crate) struct AutoEquipSound {
-    pub(crate) display_id: u32,
-}
-
-/// Play the pickup-then-place pair for each [`AutoEquipSound`]; with a catalog missing the queue
-/// is dropped.
-fn play_auto_equip_sounds(
-    mut reqs: MessageReader<AutoEquipSound>,
-    displays: Option<Res<ItemDisplays>>,
-    sounds: Option<Res<ItemSounds>>,
-    kits: Option<ResMut<SoundKits>>,
-    assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
-    config: Res<SoundConfig>,
-) {
-    if reqs.is_empty() {
-        return;
-    }
-    let (Some(displays), Some(sounds), Some(mut kits), Some(assets)) =
-        (displays, sounds, kits, assets)
-    else {
-        reqs.clear();
-        return;
-    };
-    for req in reqs.read() {
-        for gesture in [ItemGesture::Pickup, ItemGesture::PutDown] {
-            play_item_gesture(
-                req.display_id,
-                gesture,
-                &displays,
-                &sounds,
-                &mut kits,
-                &assets,
-                &mut out,
-                &config,
-            );
-        }
-    }
-}
-
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_message::<LootPickupSound>()
-        .add_message::<AutoEquipSound>()
         .add_systems(Startup, load_item_sounds.after(AssetSet::Open))
         .add_systems(
             Update,
-            (play_loot_pickup_sounds, play_auto_equip_sounds).in_set(crate::ui_script::UiDrain),
+            play_loot_pickup_sounds.in_set(crate::ui_script::UiDrain),
         );
 }
 

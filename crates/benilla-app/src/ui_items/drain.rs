@@ -215,7 +215,6 @@ pub(crate) struct ScriptItemUse<'w, 's> {
     aim: Local<'s, Option<crate::spell::cast_target::Aim>>,
     trade: Option<Res<'w, crate::ui_trade::TradeSession>>,
     self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    equip_sound: MessageWriter<'w, crate::sound::AutoEquipSound>,
     /// The read call's queue, which runs it with the world once the use returns.
     queue: Commands<'w, 's>,
     targeting: crate::spell::cast_target::CastTargeting<'w, 's>,
@@ -420,7 +419,6 @@ impl ScriptItemUse<'_, '_> {
             aim,
             trade: _,
             self_q,
-            equip_sound,
             queue,
             targeting,
             loot_latch,
@@ -494,7 +492,6 @@ impl ScriptItemUse<'_, '_> {
                     class: t.class,
                     has_text,
                     inventory_type: t.inventory_type,
-                    display_info_id: t.display_info_id,
                     start_quest: t.start_quest,
                     use_spell: t.use_spell.map(|u| u.spell_id),
                     unwraps_gift: t.unwraps_gift(inst_flags),
@@ -509,9 +506,8 @@ impl ScriptItemUse<'_, '_> {
         // (`[rec+0x1a8]`) is set. Everything below is the use dispatcher, in its own order.
         if let Some(c) = clicked.filter(|c| !direct && c.start_quest == 0 && c.inventory_type != 0)
         {
-            // This path never moves the cursor, so it plays the equip sound itself; a deferred
-            // equip plays none, as the reference's sound rides the arm that sends.
-            if auto_equip_item(
+            // The held item's silent set and the clear after the send play its put-down alone (`0x6dff63`, `0x6dfebd`).
+            auto_equip_item(
                 script,
                 gate,
                 &ladder.objects,
@@ -521,11 +517,7 @@ impl ScriptItemUse<'_, '_> {
                 wire_slot,
                 Some(c.guid),
                 false,
-            ) {
-                equip_sound.write(crate::sound::AutoEquipSound {
-                    display_id: c.display_info_id,
-                });
-            }
+            );
             return;
         }
         // A Glyph-class template (16) fires `USE_GLYPH` (`0x5d8ad3`), then the direct use runs after its listeners at its own step (`0x5d8ae3` -> `0x708c20`).
@@ -773,7 +765,6 @@ struct Clicked {
     /// Instance `ITEM_FIELD_FLAGS & 0x200`, set on a letter copied from mail.
     has_text: bool,
     inventory_type: u32,
-    display_info_id: u32,
     start_quest: u32,
     /// The template's on-use spell, the key of the cast tail's in-flight guard.
     use_spell: Option<u32>,
@@ -1106,8 +1097,7 @@ mod tests {
     fn open_the_clam() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::sound::AutoEquipSound>()
-            .add_message::<crate::creature_anim::SheathRequest>()
+        app.add_message::<crate::creature_anim::SheathRequest>()
             .init_resource::<crate::ui_merchant::MerchantOpen>()
             .init_non_send_resource::<crate::ui_bank::BankOpen>()
             .init_resource::<crate::ui_item_text::ItemText>()
@@ -2691,8 +2681,7 @@ mod bind_confirm_tests {
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::sound::AutoEquipSound>()
-            .add_message::<crate::creature_anim::SheathRequest>()
+        app.add_message::<crate::creature_anim::SheathRequest>()
             .init_resource::<crate::ui_merchant::MerchantOpen>()
             .init_non_send_resource::<crate::ui_bank::BankOpen>()
             .init_resource::<crate::ui_item_text::ItemText>()
