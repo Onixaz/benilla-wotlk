@@ -2,7 +2,7 @@
 //! 12340's calendar and its events. The app pushes the holiday tables once
 //! ([`UiScript::set_calendar_catalog`]), the player's facts, the clock and the names it is asked
 //! for, and applies each server message through [`UiScript::calendar_packet`]; the verbs read the
-//! state and queue the sends ([`UiScript::take_calendar_requests`]). The state outlives a
+//! state and make each send inside the call (`OpenCalendar`: `0x5bd7e9`). The state outlives a
 //! `ReloadUI` as the reference's does: the app moves it into the rebuilt VM
 //! ([`UiScript::take_calendar`]).
 
@@ -688,15 +688,6 @@ impl super::UiScript {
     /// The calendar's player invalidate (`0x5bde60`).
     pub fn calendar_invalidate_player(&mut self, guid: u64) {
         self.calendar_run(|c, _| c.invalidate_player(guid));
-    }
-
-    /// The calendar's sends made with no view lent to apply them, in call order.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_calendar_requests(&mut self) -> Vec<CalendarRequest> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::Calendar(request) => Some(request.clone()),
-            _ => None,
-        })
     }
 
     /// Take the calendar out of this VM, for the one a `ReloadUI` builds.

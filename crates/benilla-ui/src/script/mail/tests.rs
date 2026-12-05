@@ -1,6 +1,13 @@
 use super::*;
 use crate::script::{ContainerSlot, ContainerState, ItemTemplateView, UiScript};
 
+/// The mail packets `src` sends inside its call, to a view lending the mailbox.
+fn sent(s: &mut UiScript, src: &str) -> Vec<MailPacket> {
+    let mut view = Mailbox::default();
+    crate::script::live::lending(&mut view, || s.run(src).unwrap());
+    view.sent
+}
+
 /// A send needs a stationery: select the default, as the stock `SendMailFrame_Reset` does.
 fn select_default_stationery(s: &mut UiScript) {
     s.set_mail_stationeries(vec![StationeryView {
@@ -249,7 +256,7 @@ fn the_invoice_answers_ten_values_or_a_seven_value_miss() {
 
 #[test]
 fn reading_a_letter_marks_it_read_once() {
-    let mut s = opened(vec![row(7, &[])]);
+    let s = opened(vec![row(7, &[])]);
     let (body, tex, takeable, invoice): (String, String, Value, Value) =
         s.eval("return GetInboxText(1)").unwrap();
     assert_eq!(
@@ -258,24 +265,28 @@ fn reading_a_letter_marks_it_read_once() {
     );
     assert_eq!(takeable, Value::Integer(1));
     assert!(matches!(invoice, Value::Nil));
-    s.run("GetInboxText(1)").unwrap();
-    assert_eq!(
-        s.take_mail_sent(),
-        vec![MailPacket::MarkRead { message_id: 7 }],
-        "an already-read mail sends nothing"
+    assert!(
+        s.eval::<bool>("return select(9, GetInboxHeaderInfo(1)) == 1")
+            .unwrap(),
+        "the read turned the row read"
     );
+    // Where a view lends the mail, each read hands its row to the view's mark-read inside the
+    // call (`0x56fe30`), which sends only for an unread row.
+    let mut view = Mailbox::default();
+    crate::script::live::lending(&mut view, || {
+        s.run("GetInboxText(1) GetInboxText(1)").unwrap()
+    });
+    assert_eq!(view.read_asks, [0, 0]);
     assert_eq!(s.arity("GetInboxText(5)").unwrap(), 4);
 }
 
 #[test]
 fn check_inbox_waits_for_a_mailbox_a_free_command_and_a_minute() {
     let mut s = UiScript::new().unwrap();
-    s.run("CheckInbox()").unwrap();
-    assert!(s.take_mail_sent().is_empty(), "no mailbox");
+    assert!(sent(&mut s, "CheckInbox()").is_empty(), "no mailbox");
     s.open_mailbox();
-    s.run("CheckInbox() CheckInbox()").unwrap();
     assert_eq!(
-        s.take_mail_sent(),
+        sent(&mut s, "CheckInbox() CheckInbox()"),
         vec![MailPacket::GetList],
         "the second waits on the first's result"
     );
@@ -288,17 +299,16 @@ fn check_inbox_waits_for_a_mailbox_a_free_command_and_a_minute() {
            f:SetScript("OnEvent", function() FIRED = FIRED + 1 end)"#,
     )
     .unwrap();
-    s.run("CheckInbox()").unwrap();
+    let throttled = sent(&mut s, "CheckInbox()");
     s.tick(0.0);
-    assert!(s.take_mail_sent().is_empty(), "throttled to once a minute");
+    assert!(throttled.is_empty(), "throttled to once a minute");
     assert_eq!(
         s.eval::<i64>("return FIRED").unwrap(),
         1,
         "but the cached rows repaint"
     );
     s.tick(61.0);
-    s.run("CheckInbox()").unwrap();
-    assert_eq!(s.take_mail_sent(), vec![MailPacket::GetList]);
+    assert_eq!(sent(&mut s, "CheckInbox()"), vec![MailPacket::GetList]);
 }
 
 #[test]
@@ -316,25 +326,23 @@ fn takes_return_and_delete_follow_the_references_gates() {
     assert!(s
         .eval::<bool>("return InboxItemCanDelete(1) == nil")
         .unwrap());
-    s.run("DeleteInboxItem(1)").unwrap();
-    assert!(s.take_mail_sent().is_empty());
-    s.run("ReturnInboxItem(1)").unwrap();
+    assert!(sent(&mut s, "DeleteInboxItem(1)").is_empty());
     assert_eq!(
-        s.take_mail_sent(),
+        sent(&mut s, "ReturnInboxItem(1)"),
         vec![MailPacket::Return { message_id: 1 }]
     );
-    s.run("TakeInboxMoney(1)").unwrap();
-    assert!(s.take_mail_sent().is_empty(), "one command at a time");
+    assert!(
+        sent(&mut s, "TakeInboxMoney(1)").is_empty(),
+        "one command at a time"
+    );
     s.mail_command_done(false);
 
     // A COD the purse cannot pay is refused locally.
-    s.run("TakeInboxItem(3, 1)").unwrap();
-    assert!(s.take_mail_sent().is_empty());
+    assert!(sent(&mut s, "TakeInboxItem(3, 1)").is_empty());
     assert_eq!(s.take_shown(), vec!["ERR_NOT_ENOUGH_MONEY"]);
 
-    s.run("TakeInboxItem(2, 1)").unwrap();
     assert_eq!(
-        s.take_mail_sent(),
+        sent(&mut s, "TakeInboxItem(2, 1)"),
         vec![MailPacket::TakeItem {
             message_id: 2,
             item_guid_low: 0x31,
@@ -345,14 +353,15 @@ fn takes_return_and_delete_follow_the_references_gates() {
 
     // An empty player letter deletes.
     assert!(s.eval::<bool>("return InboxItemCanDelete(4) == 1").unwrap());
-    s.run("DeleteInboxItem(4)").unwrap();
     assert_eq!(
-        s.take_mail_sent(),
+        sent(&mut s, "DeleteInboxItem(4)"),
         vec![MailPacket::Delete { message_id: 4 }]
     );
     s.mail_command_done(false);
-    s.run("DeleteInboxItem(4)").unwrap();
-    assert!(s.take_mail_sent().is_empty(), "a delete already in flight");
+    assert!(
+        sent(&mut s, "DeleteInboxItem(4)").is_empty(),
+        "a delete already in flight"
+    );
 }
 
 #[test]
@@ -366,9 +375,8 @@ fn auto_loot_takes_the_money_then_the_first_attachment() {
     );
     r.money = 50;
     let mut s = opened(vec![r]);
-    s.run("AutoLootMailItem(1)").unwrap();
     assert_eq!(
-        s.take_mail_sent(),
+        sent(&mut s, "AutoLootMailItem(1)"),
         vec![
             MailPacket::TakeMoney { message_id: 1 },
             MailPacket::TakeItem {
@@ -384,20 +392,22 @@ fn auto_loot_takes_the_money_then_the_first_attachment() {
 fn send_mail_needs_a_target_a_subject_a_stationery_and_no_money_with_cod() {
     let mut s = opened(vec![]);
     s.set_money(10_000);
-    s.run("SendMail('Jaina', 'Hi', 'x')").unwrap();
-    assert!(s.take_mail_sent().is_empty(), "no stationery");
+    assert!(
+        sent(&mut s, "SendMail('Jaina', 'Hi', 'x')").is_empty(),
+        "no stationery"
+    );
     select_default_stationery(&mut s);
-    s.run("SendMail('', 'Hi', 'x') SendMail('Jaina', '', 'x')")
-        .unwrap();
-    assert!(s.take_mail_sent().is_empty(), "an empty target or subject");
+    assert!(
+        sent(&mut s, "SendMail('', 'Hi', 'x') SendMail('Jaina', '', 'x')").is_empty(),
+        "an empty target or subject"
+    );
     // COD with no attachment stores nothing.
     s.run("SetSendMailCOD(50)").unwrap();
     assert_eq!(s.eval::<i64>("return GetSendMailCOD()").unwrap(), 0);
     assert!(s
         .eval::<bool>("return SetSendMailMoney(1234) == 1")
         .unwrap());
-    s.run("SendMail('Jaina', 'Hi', nil)").unwrap();
-    match s.take_mail_sent().as_slice() {
+    match sent(&mut s, "SendMail('Jaina', 'Hi', nil)").as_slice() {
         [MailPacket::Send(req)] => {
             assert_eq!((req.target.as_str(), req.subject.as_str()), ("Jaina", "Hi"));
             assert_eq!(
@@ -408,8 +418,10 @@ fn send_mail_needs_a_target_a_subject_a_stationery_and_no_money_with_cod() {
         }
         other => panic!("one send, got {other:?}"),
     }
-    s.run("SendMail('Jaina', 'Hi', 'again')").unwrap();
-    assert!(s.take_mail_sent().is_empty(), "a send in flight");
+    assert!(
+        sent(&mut s, "SendMail('Jaina', 'Hi', 'again')").is_empty(),
+        "a send in flight"
+    );
     assert!(
         s.run("SendMail(nil, 'Hi', 'x')").is_err(),
         "a non-string target raises"
@@ -422,8 +434,11 @@ fn attachments_fill_free_slots_lock_their_bag_slots_and_cost_postage() {
     s.set_money(10_000);
     with_linen(&mut s);
     select_default_stationery(&mut s);
-    // Without the Send tab a bag click is not an attach.
-    s.run("UseContainerItem(0, 1)").unwrap();
+    // Without the Send tab a bag click is not an attach: it uses the item, inside its call.
+    assert_eq!(
+        s.run_recording("UseContainerItem(0, 1)"),
+        [crate::script::ScriptCall::UseContainerItem { bag: 0, slot: 1 }]
+    );
     assert!(s.eval::<bool>("return GetSendMailItem(1) == nil").unwrap());
     s.run("SetSendMailShowing(true) UseContainerItem(0, 1) UseContainerItem(0, 2)")
         .unwrap();
@@ -440,11 +455,8 @@ fn attachments_fill_free_slots_lock_their_bag_slots_and_cost_postage() {
     assert_eq!(s.eval::<i64>("return GetSendMailPrice()").unwrap(), 60);
     // COD now stores, and money with COD sends nothing.
     s.run("SetSendMailCOD(50) SetSendMailMoney(5)").unwrap();
-    s.run("SendMail('Jaina', 'Hi', '')").unwrap();
-    assert!(s.take_mail_sent().is_empty());
-    s.run("SetSendMailMoney(0) SendMail('Jaina', 'Hi', '')")
-        .unwrap();
-    match s.take_mail_sent().as_slice() {
+    assert!(sent(&mut s, "SendMail('Jaina', 'Hi', '')").is_empty());
+    match sent(&mut s, "SetSendMailMoney(0) SendMail('Jaina', 'Hi', '')").as_slice() {
         [MailPacket::Send(req)] => {
             assert_eq!(
                 req.items,
@@ -518,7 +530,6 @@ fn opening_resets_the_form_before_mail_show_and_closing_ends_the_session() {
         s.eval::<Vec<String>>("return FIRED").unwrap(),
         ["MAIL_CLOSED"]
     );
-    assert!(s.take_mail_sent().is_empty(), "a close sends nothing");
 }
 
 /// The mail a view lends, recording what the verbs do inside the call.
@@ -529,6 +540,10 @@ struct Mailbox {
     held: bool,
     /// Each call, in order.
     calls: Vec<String>,
+    /// The packets sent, in order.
+    sent: Vec<MailPacket>,
+    /// Each mark-read's row, in order.
+    read_asks: Vec<usize>,
 }
 
 impl crate::script::live::LiveState for Mailbox {
@@ -549,7 +564,12 @@ impl crate::script::live::LiveState for Mailbox {
     }
     fn mail_send(&mut self, packet: MailPacket) -> Option<()> {
         self.calls.push(format!("{packet:?}"));
+        self.sent.push(packet);
         Some(())
+    }
+    fn mail_mark_read(&mut self, index: usize) -> Option<Vec<&'static str>> {
+        self.read_asks.push(index);
+        Some(Vec::new())
     }
     fn mail_close(&mut self) -> Option<Option<bool>> {
         self.calls.push("close".into());
@@ -634,7 +654,6 @@ fn a_take_sends_inside_its_call() {
             }
         )]
     );
-    assert!(s.take_mail_sent().is_empty(), "nothing left for later");
 }
 
 #[test]

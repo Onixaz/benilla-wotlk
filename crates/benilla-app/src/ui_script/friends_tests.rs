@@ -1,7 +1,18 @@
 //! The social window (`FriendsFrame.xml`), fed as `ui_social` feeds it: a pushed [`SocialState`]
 //! snapshot, then the list event.
 
-use benilla_ui::script::{FriendInfo, SocialRequest, SocialState, UiScript, WhoInfo};
+use benilla_ui::script::{FriendInfo, ScriptCall, SocialRequest, SocialState, UiScript, WhoInfo};
+
+/// The social sends `src` makes, each inside its call.
+fn sends(s: &mut UiScript, src: &str) -> Vec<SocialRequest> {
+    s.run_recording(src)
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Social(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
 
 /// The stock interface with the raid tab's addon loaded.
 fn setup() -> UiScript {
@@ -19,7 +30,6 @@ fn who_setup() -> (std::sync::MutexGuard<'static, ()>, UiScript) {
     assert!(ours.is_empty(), "load failures: {ours:#?}");
     s.resolve();
     s.take_errors();
-    let _ = s.take_social_requests();
     (lock, s)
 }
 
@@ -274,11 +284,9 @@ fn the_friend_buttons_queue_their_verbs() {
     );
     s.run("FriendsFrame_SelectFriend(FRIENDS_BUTTON_TYPE_WOW, 2) FriendsList_Update()")
         .unwrap();
-    let _ = s.take_social_requests();
 
-    s.run("FriendsFrame_RemoveFriend()").unwrap();
     assert_eq!(
-        s.take_social_requests(),
+        sends(&mut s, "FriendsFrame_RemoveFriend()"),
         vec![SocialRequest::DelFriend(guid_of("Twomage"))]
     );
 
@@ -350,10 +358,8 @@ fn the_ignore_list_is_the_other_half_of_tab_one() {
         "the first ignore is selected for the player"
     );
 
-    let _ = s.take_social_requests();
-    s.run("FriendsFrameUnsquelchButton:Click()").unwrap();
     assert_eq!(
-        s.take_social_requests(),
+        sends(&mut s, "FriendsFrameUnsquelchButton:Click()"),
         vec![SocialRequest::DelIgnore(guid_of("Ninja"))]
     );
 
@@ -455,7 +461,6 @@ fn the_who_dropdown_switches_the_variable_column() {
         },
         "WHO_LIST_UPDATE",
     );
-    let _ = s.take_social_requests();
 
     s.run("UIDropDownMenu_SetSelectedID(WhoFrameDropDown, 2); WhoList_Update()")
         .unwrap();
@@ -488,7 +493,6 @@ fn the_who_headers_sort_and_a_repeated_click_reverses() {
         },
         "WHO_LIST_UPDATE",
     );
-    let _ = s.take_social_requests();
     assert_eq!(who_name(&s, 1), "Galas", "the server's order, unsorted");
 
     // Header 1 is Name (`FriendsFrame.xml:1313`).
@@ -546,10 +550,8 @@ fn the_who_buttons_need_a_selected_row() {
     assert!(s
         .eval::<bool>("return WhoFrameAddFriendButton:IsEnabled() ~= 0")
         .unwrap());
-    let _ = s.take_social_requests();
-    s.run("WhoFrameAddFriendButton:Click()").unwrap();
     assert_eq!(
-        s.take_social_requests(),
+        sends(&mut s, "WhoFrameAddFriendButton:Click()"),
         vec![SocialRequest::AddFriend {
             name: "Furor".to_string(),
             note: String::new()
@@ -595,13 +597,10 @@ fn the_who_edit_box_sends_its_filter() {
     let _data = benilla_formats::wow_data_or_skip!();
     let (_lock, mut s) = who_setup();
     s.run("ShowWhoPanel()").unwrap();
-    let _ = s.take_social_requests();
     s.run("WhoFrameEditBox:SetText(\"z-\\\"Elwynn Forest\\\" 1-10\")")
         .unwrap();
-    s.run("WhoFrameEditBox_OnEnterPressed(WhoFrameEditBox)")
-        .unwrap();
     assert_eq!(
-        s.take_social_requests(),
+        sends(&mut s, "WhoFrameEditBox_OnEnterPressed(WhoFrameEditBox)"),
         vec![SocialRequest::Who {
             filter: "z-\"Elwynn Forest\" 1-10".to_string(),
             tags: [
@@ -638,12 +637,10 @@ fn add_friend_without_a_target_opens_the_name_dialog() {
         "Enter name of friend to add:"
     );
 
-    let _ = s.take_social_requests();
     s.run("StaticPopup1EditBox:SetText(\"Onerogue\")").unwrap();
     // Through the button: the stock `OnAccept` reads `this:GetParent()`, which a click seats.
-    s.run("StaticPopup1Button1:Click()").unwrap();
     assert_eq!(
-        s.take_social_requests(),
+        sends(&mut s, "StaticPopup1Button1:Click()"),
         vec![SocialRequest::AddFriend {
             name: "Onerogue".to_string(),
             note: String::new()
@@ -789,7 +786,6 @@ fn selecting_a_row_reads_back_in_the_same_tick() {
         },
         "FRIENDLIST_UPDATE",
     );
-    let _ = s.take_social_requests();
 
     s.run("FriendsFrameFriendsScrollFrameButton2:Click()")
         .unwrap();

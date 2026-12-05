@@ -4,8 +4,48 @@
 
 use benilla_ui::script::{
     ContainerSlot, ContainerState, ItemTemplateView, MailAttachmentView, MailInboxRow, MailInvoice,
-    MailState, StationeryView, UiScript, MAIL_ATTACHMENT_SLOTS,
+    MailPacket, MailState, StationeryView, UiScript, MAIL_ATTACHMENT_SLOTS,
 };
+
+/// The mail a view lends: what the verbs send and the rows they mark read, inside the call.
+#[derive(Default)]
+struct MailView {
+    sent: Vec<MailPacket>,
+    read: Vec<usize>,
+}
+
+impl benilla_ui::script::LiveState for MailView {
+    fn unit_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+    fn unit_health(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+    fn active_player(&self) -> Option<u64> {
+        None
+    }
+    fn has_control(&self) -> bool {
+        true
+    }
+    fn far_sight(&self) -> bool {
+        false
+    }
+    fn mail_send(&mut self, packet: MailPacket) -> Option<()> {
+        self.sent.push(packet);
+        Some(())
+    }
+    fn mail_mark_read(&mut self, index: usize) -> Option<Vec<&'static str>> {
+        self.read.push(index);
+        Some(Vec::new())
+    }
+}
+
+/// `f` with a [`MailView`] lent; what it saw.
+fn with_mail(s: &mut UiScript, f: impl FnOnce(&mut UiScript)) -> MailView {
+    let mut view = MailView::default();
+    s.with_live(&mut view, f);
+    view
+}
 
 /// A stand-in font engine: each byte 7 wide, each line 14 tall, and an edit box's advances
 /// answered inline as the live engine does, so a caret event precedes the text event.
@@ -177,10 +217,12 @@ fn the_stock_mail_window_paints_a_12340_inbox() {
         inbox: vec![letter(), invoice()],
         total: 2,
     });
-    s.open_mailbox();
-    frame(&mut s);
-    s.fire_event("MAIL_INBOX_UPDATE", vec![]);
-    frame(&mut s);
+    let opened = with_mail(&mut s, |s| {
+        s.open_mailbox();
+        frame(s);
+        s.fire_event("MAIL_INBOX_UPDATE", vec![]);
+        frame(s);
+    });
     let errors = mail_errors(s.take_errors());
     assert!(errors.is_empty(), "mail window errors: {errors:#?}");
     s.run(
@@ -194,15 +236,14 @@ fn the_stock_mail_window_paints_a_12340_inbox() {
         "#,
     )
     .unwrap();
-    // The inbox list was asked for once.
-    assert!(s
-        .take_mail_sent()
-        .iter()
-        .any(|c| matches!(c, benilla_ui::script::MailPacket::GetList)));
+    // The inbox list was asked for, inside the call.
+    assert!(opened.sent.iter().any(|c| matches!(c, MailPacket::GetList)));
 
     // Open the letter: its two attachments lay out, with the money button.
-    s.run("MailItem1Button:Click()").unwrap();
-    frame(&mut s);
+    let letter = with_mail(&mut s, |s| {
+        s.run("MailItem1Button:Click()").unwrap();
+        frame(s);
+    });
     let errors = mail_errors(s.take_errors());
     assert!(errors.is_empty(), "open letter errors: {errors:#?}");
     s.run(
@@ -216,10 +257,8 @@ fn the_stock_mail_window_paints_a_12340_inbox() {
         "#,
     )
     .unwrap();
-    assert!(s.take_mail_sent().iter().any(|c| matches!(
-        c,
-        benilla_ui::script::MailPacket::MarkRead { message_id: 11 }
-    )));
+    // The open marks the first row read through the view, inside the call (`0x56fe30`).
+    assert!(letter.read.contains(&0), "marked: {:?}", letter.read);
 
     // The invoice: a pending sale's funds line.
     s.run("HideUIPanel(OpenMailFrame) MailItem2Button:Click()")
@@ -252,29 +291,33 @@ fn the_stock_send_tab_attaches_by_bag_click_and_sends_both() {
     s.set_text_measurer(Box::new(Glyphs));
     seat_send_tab(&mut s);
     s.set_money(100_000);
-    s.open_mailbox();
-    frame(&mut s);
+    with_mail(&mut s, |s| {
+        s.open_mailbox();
+        frame(s);
+    });
     // The open's list query is answered, ending the command in flight.
-    let _ = s.take_mail_sent();
     s.mail_command_done(false);
     s.run("MailFrameTab_OnClick(nil, 2) UseContainerItem(0, 1) UseContainerItem(0, 2)")
         .unwrap();
     frame(&mut s);
     let errors = mail_errors(s.take_errors());
     assert!(errors.is_empty(), "send tab errors: {errors:#?}");
-    s.run(
-        r#"
-        assert(SendMailFrame:IsShown(), "the Send tab is up")
-        assert(SendMailAttachment1:GetNormalTexture() ~= nil, "slot 1 painted")
-        assert(GetSendMailPrice() == 60, "30 per attachment, got " .. GetSendMailPrice())
-        assert(SendMailSubjectEditBox:GetText() == "Linen Cloth (10)", "the subject took the item")
-        SendMailNameEditBox:SetText("Claude")
-        SendMailFrame_SendMail()
-        "#,
-    )
-    .unwrap();
-    match s.take_mail_sent().as_slice() {
-        [benilla_ui::script::MailPacket::Send(req)] => {
+    let sent = with_mail(&mut s, |s| {
+        s.run(
+            r#"
+            assert(SendMailFrame:IsShown(), "the Send tab is up")
+            assert(SendMailAttachment1:GetNormalTexture() ~= nil, "slot 1 painted")
+            assert(GetSendMailPrice() == 60, "30 per attachment, got " .. GetSendMailPrice())
+            assert(SendMailSubjectEditBox:GetText() == "Linen Cloth (10)", "the subject took the item")
+            SendMailNameEditBox:SetText("Claude")
+            SendMailFrame_SendMail()
+            "#,
+        )
+        .unwrap()
+    })
+    .sent;
+    match sent.as_slice() {
+        [MailPacket::Send(req)] => {
             assert_eq!(req.target, "Claude");
             assert_eq!(req.items, vec![(0, 0x101), (1, 0x102)]);
             assert_eq!(

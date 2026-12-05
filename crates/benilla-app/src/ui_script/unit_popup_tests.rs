@@ -3,7 +3,7 @@
 //! `SetItemRef`'s player branch to the FRIEND dropdown in `FriendsFrame.xml`.
 
 use super::test_live::PetAnswersExt;
-use benilla_ui::script::{FollowRequest, PartyRequest, UiScript, UnitState};
+use benilla_ui::script::{FollowRequest, PartyRequest, ScriptCall, UiScript, UnitState};
 
 use super::test_ui::load_ui as load_xml;
 
@@ -378,14 +378,16 @@ fn solo_target_follow_click_queues_an_exact_by_name_follow() {
     let (fx, fy) = s
         .eval::<(f64, f64)>("return DropDownList1Button6:GetCenter()")
         .unwrap();
-    s.mouse_button(fx as f32, fy as f32, "LeftButton", true);
-    s.mouse_button(fx as f32, fy as f32, "LeftButton", false);
+    let (_, calls) = s.record_calls(|s| {
+        s.mouse_button(fx as f32, fy as f32, "LeftButton", true);
+        s.mouse_button(fx as f32, fy as f32, "LeftButton", false);
+    });
     assert_eq!(
-        s.take_follow_requests(),
-        vec![FollowRequest {
+        calls,
+        vec![ScriptCall::Follow(FollowRequest {
             name: "Ally".into(),
             exact: true,
-        }],
+        })],
         "the popup follows by NAME and exactly, not prefix-matched"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());

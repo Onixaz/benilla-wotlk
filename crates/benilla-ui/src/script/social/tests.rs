@@ -1,5 +1,21 @@
 use super::{friend_flag, FriendInfo, SocialRequest, SocialState, WhoInfo};
-use crate::script::UiScript;
+use crate::script::{ScriptCall, UiScript};
+
+/// The social sends among `calls`.
+fn social(calls: Vec<ScriptCall>) -> Vec<SocialRequest> {
+    calls
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Social(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The social sends `src` makes, each inside its call.
+fn sends(s: &mut UiScript, src: &str) -> Vec<SocialRequest> {
+    social(s.run_recording(src))
+}
 
 fn who(name: &str, level: u32, zone: &str) -> WhoInfo {
     WhoInfo {
@@ -190,10 +206,11 @@ fn get_num_friends_counts_up_to_the_first_empty_slot() {
 #[test]
 fn remove_friend_takes_a_slot_or_a_name() {
     let mut s = contacts();
-    s.run("RemoveFriend(2) RemoveFriend('GALAS') RemoveFriend(3) RemoveFriend('Nobody')")
-        .unwrap();
     assert_eq!(
-        s.take_social_requests(),
+        sends(
+            &mut s,
+            "RemoveFriend(2) RemoveFriend('GALAS') RemoveFriend(3) RemoveFriend('Nobody')"
+        ),
         vec![SocialRequest::DelFriend(8), SocialRequest::DelFriend(7)]
     );
     assert_eq!(s.take_shown(), vec!["ERR_FRIEND_NOT_FOUND"]);
@@ -208,10 +225,8 @@ fn remove_friend_takes_a_slot_or_a_name() {
 #[test]
 fn add_friend_carries_the_note_and_add_or_remove_toggles() {
     let mut s = contacts();
-    s.run("AddFriend('Bruk', 'tank') AddFriend('') AddFriend(nil) AddOrRemoveFriend('galas') AddOrRemoveFriend('Bruk', 'dps')")
-        .unwrap();
     assert_eq!(
-        s.take_social_requests(),
+        sends(&mut s, "AddFriend('Bruk', 'tank') AddFriend('') AddFriend(nil) AddOrRemoveFriend('galas') AddOrRemoveFriend('Bruk', 'dps')"),
         vec![
             SocialRequest::AddFriend {
                 name: "Bruk".into(),
@@ -234,7 +249,8 @@ fn add_friend_carries_the_note_and_add_or_remove_toggles() {
 #[test]
 fn set_friend_notes_stores_announces_then_sends() {
     let mut s = contacts();
-    s.run(
+    let sent = sends(
+        &mut s,
         r#"
         seen = nil
         local f = CreateFrame("Frame")
@@ -242,11 +258,10 @@ fn set_friend_notes_stores_announces_then_sends() {
         f:SetScript("OnEvent", function() seen = select(7, GetFriendInfo(2)) end)
         SetFriendNotes(2, "met in Dalaran")
         "#,
-    )
-    .unwrap();
+    );
     assert_eq!(s.eval::<String>("return seen").unwrap(), "met in Dalaran");
     assert_eq!(
-        s.take_social_requests(),
+        sent,
         vec![SocialRequest::SendNotes {
             guid: 8,
             note: "met in Dalaran".into()
@@ -281,14 +296,13 @@ fn the_ignore_and_mute_verbs_check_the_list_first() {
         (1, 1)
     );
 
-    s.run(
-        "AddIgnore('spammer') AddIgnore('Bruk') DelIgnore('Bruk') DelIgnore('Spammer') \
-         AddOrDelIgnore('SPAMMER') AddOrDelIgnore('Bruk') AddMute('Loud') DelMute('Bruk') \
-         AddOrDelMute('loud')",
-    )
-    .unwrap();
     assert_eq!(
-        s.take_social_requests(),
+        sends(
+            &mut s,
+            "AddIgnore('spammer') AddIgnore('Bruk') DelIgnore('Bruk') DelIgnore('Spammer') \
+             AddOrDelIgnore('SPAMMER') AddOrDelIgnore('Bruk') AddMute('Loud') DelMute('Bruk') \
+             AddOrDelMute('loud')",
+        ),
         vec![
             SocialRequest::AddIgnore("Bruk".into()),
             SocialRequest::DelIgnore(9),
@@ -518,15 +532,15 @@ fn get_who_info_answers_seven_values() {
 #[test]
 fn send_who_takes_a_string_or_number_and_raises_on_anything_else() {
     let mut s = UiScript::new().unwrap();
-    s.run(
+    let sent = sends(
+        &mut s,
         r#"WHO_TAG_NAME = "n-" WHO_TAG_GUILD = "g-" WHO_TAG_ZONE = "z-"
            WHO_TAG_RACE = "r-" WHO_TAG_CLASS = "c-"
            SendWho('n-Galas') SendWho(80)"#,
-    )
-    .unwrap();
+    );
     let tags = ["n-", "g-", "z-", "r-", "c-"].map(String::from);
     assert_eq!(
-        s.take_social_requests(),
+        sent,
         vec![
             SocialRequest::Who {
                 filter: "n-Galas".into(),
@@ -538,7 +552,7 @@ fn send_who_takes_a_string_or_number_and_raises_on_anything_else() {
             }
         ]
     );
-    let err = s.run("SendWho()").unwrap_err().to_string();
+    let (err, calls) = s.record_calls(|s| s.run("SendWho()").unwrap_err().to_string());
     assert!(err.contains(r#"Usage: SendWho("filter")"#), "{err}");
-    assert!(s.take_social_requests().is_empty());
+    assert!(social(calls).is_empty());
 }

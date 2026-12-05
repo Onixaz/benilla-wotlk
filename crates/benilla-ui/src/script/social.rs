@@ -155,15 +155,6 @@ impl super::UiScript {
     pub fn social_fixture(&self) -> SocialState {
         self.model_ref().fixture_social.clone()
     }
-
-    /// The social requests queued with no view lent to apply them.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_social_requests(&mut self) -> Vec<SocialRequest> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::Social(request) => Some(request.clone()),
-            _ => None,
-        })
-    }
 }
 
 /// The friend array's slots (the friend list's `+0x0`).

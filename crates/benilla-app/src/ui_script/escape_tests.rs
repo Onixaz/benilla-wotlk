@@ -3,7 +3,12 @@
 //! never by frame name.
 
 use super::test_live::{LootVerbsExt, SpellAnswersExt};
-use benilla_ui::script::{ContainerSlot, ContainerState, LootRow, LootState, UiScript};
+use benilla_ui::script::{ContainerSlot, ContainerState, LootRow, LootState, ScriptCall, UiScript};
+
+/// One ESC press: the engine calls its rungs made, each inside its call.
+fn press(s: &mut UiScript) -> Vec<ScriptCall> {
+    s.run_recording("ToggleGameMenu()")
+}
 
 use super::test_ui::{bag_open, bag_slot_button, click, load_ui as load_xml, BAG_UI};
 
@@ -307,13 +312,13 @@ fn escape_ladder_cast_then_windows_then_target_one_eater_per_press() {
     // `UIDropDownMenu_Initialize` normally sets (`UIDropDownMenuTemplates.xml:237-245`).
     s.run("DropDownList1.maxWidth = 100 DropDownList1:Show()")
         .unwrap();
-    s.run("ToggleGameMenu()").unwrap();
+    let calls = press(&mut s);
     assert!(
         !s.eval::<bool>("return DropDownList1:IsShown()").unwrap(),
         "ESC closed the open dropdown menu"
     );
     assert!(
-        !s.take_spell_stop(),
+        !calls.contains(&ScriptCall::SpellStopCasting),
         "the menu press must NOT reach SpellStopCasting — the cast runs on (ref order: \
          CloseMenus sits before the cast rung)"
     );
@@ -321,34 +326,37 @@ fn escape_ladder_cast_then_windows_then_target_one_eater_per_press() {
         bag_open(&s, 0),
         "the menu press must not close windows either"
     );
-    assert!(!s.take_target_clear());
+    assert!(!calls.contains(&ScriptCall::ClearTarget));
 
     // Press 1, mid-cast: `SpellStopCasting` eats it.
     s.set_casting(true);
-    s.run("ToggleGameMenu()").unwrap();
+    let calls = press(&mut s);
     assert!(
         bag_open(&s, 0),
         "ESC mid-cast is eaten by SpellStopCasting — the bag stays open"
     );
     assert!(
-        s.take_spell_stop(),
-        "the stop request queued for the app's local cancel"
+        calls.contains(&ScriptCall::SpellStopCasting),
+        "the stop applied inside the call"
     );
     assert!(
-        !s.take_target_clear(),
+        !calls.contains(&ScriptCall::ClearTarget),
         "the same press must NOT also drop the target (no raw-key double-fire)"
     );
 
     // Press 2, the cast over: `CloseAllWindows` eats it.
     s.set_casting(false);
-    s.run("ToggleGameMenu()").unwrap();
+    let calls = press(&mut s);
     assert!(
         !bag_open(&s, 0),
         "idle ESC falls through SpellStopCasting's nil to CloseAllWindows"
     );
-    assert!(!s.take_spell_stop(), "no stray stop request when idle");
     assert!(
-        !s.take_target_clear(),
+        !calls.contains(&ScriptCall::SpellStopCasting),
+        "no stray stop request when idle"
+    );
+    assert!(
+        !calls.contains(&ScriptCall::ClearTarget),
         "a press CloseAllWindows ate must not reach ClearTarget"
     );
 
@@ -403,13 +411,13 @@ fn escape_ladder_targeting_rung_after_cast_before_windows() {
     assert!(s.eval::<bool>("return SpellIsTargeting()").unwrap());
 
     // Press 1, targeting: `SpellStopTargeting` eats it.
-    s.run("ToggleGameMenu()").unwrap();
+    let calls = press(&mut s);
     assert!(
-        s.take_stop_targeting(),
-        "the stop-targeting request queued for the app's cancel"
+        calls.contains(&ScriptCall::SpellStopTargeting),
+        "the stop-targeting applied inside the call"
     );
     assert!(
-        !s.take_spell_stop(),
+        !calls.contains(&ScriptCall::SpellStopCasting),
         "the cast rung answered nil — nothing casting"
     );
     assert!(
@@ -419,10 +427,13 @@ fn escape_ladder_targeting_rung_after_cast_before_windows() {
 
     // Press 2, casting and targeting both (a state the app never pushes): the cast rung is first.
     s.set_casting(true);
-    s.run("ToggleGameMenu()").unwrap();
-    assert!(s.take_spell_stop(), "the cast rung eats first");
+    let calls = press(&mut s);
     assert!(
-        !s.take_stop_targeting(),
+        calls.contains(&ScriptCall::SpellStopCasting),
+        "the cast rung eats first"
+    );
+    assert!(
+        !calls.contains(&ScriptCall::SpellStopTargeting),
         "the same press must not also cancel the targeting"
     );
 
