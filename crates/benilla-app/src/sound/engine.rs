@@ -150,9 +150,20 @@ pub(crate) fn restart_on_lost_device(world: &mut World) {
         return;
     }
     restart_now(world);
-    crate::ui_script::safe_world::lend(world, |script| {
-        script.fire_event("SOUND_DEVICE_UPDATE", Vec::new());
-    });
+    if game_ui_up(world) {
+        crate::ui_script::safe_world::lend(world, |script| {
+            script.fire_event("SOUND_DEVICE_UPDATE", Vec::new());
+        });
+    }
+}
+
+/// Whether the handler signals `SOUND_DEVICE_UPDATE`: only while the game UI is up (`0x4c66d3`),
+/// whose init sets the flag (`0x52ae45`) as it registers the UI idle (`0x52ae4f`) and whose shutdown
+/// clears it (`0x529034`) before unregistering the idle (`0x529112`); the glue screens get no event.
+fn game_ui_up(world: &World) -> bool {
+    world
+        .get_resource::<crate::game_loop::IdleList>()
+        .is_some_and(|list| list.order().contains(&crate::game_loop::IdleHandler::Ui))
 }
 
 /// The restart in its caller's step (`0x985d30`: the shutdown `0x4c6230`, then the init
@@ -204,6 +215,21 @@ fn restart_sound_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The device-change handler signals only while the game UI's idle is registered (`0x4c66d3`).
+    #[test]
+    fn the_device_update_signals_only_with_the_game_ui_up() {
+        use crate::game_loop::{IdleHandler, IdleList};
+        let mut world = World::new();
+        assert!(!game_ui_up(&world), "no idle list");
+        world.init_resource::<IdleList>();
+        world.resource_mut::<IdleList>().register(IdleHandler::Glue);
+        assert!(!game_ui_up(&world), "the glue screens");
+        world.resource_mut::<IdleList>().register(IdleHandler::Ui);
+        assert!(game_ui_up(&world), "the game UI's init");
+        world.resource_mut::<IdleList>().unregister(IdleHandler::Ui);
+        assert!(!game_ui_up(&world), "its shutdown");
+    }
 
     fn drivers() -> OutputDrivers {
         OutputDrivers(vec!["Speakers".into(), "Headphones".into()])

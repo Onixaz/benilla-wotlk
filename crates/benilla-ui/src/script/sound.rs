@@ -18,10 +18,10 @@ use super::calls::{self, ScriptCall};
 /// One UI sound the host plays 2D, inside the call that made it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SoundRequest {
-    /// `PlaySound("name")`: a kit by name (`0x4ccaa0`).
+    /// A kit by name: `PlaySound("name")` (`0x4ccaa0`) and the cursor's grab, drop and coin kits
+    /// through the by-name play (`0x520a2a`, `0x5193c6`, `0x5208c8` -> `0x4c74a0`).
     KitName(String),
-    /// A kit by id: `PlaySound(id)` (`0x9858da`) and the cursor's grab, drop and coin kits
-    /// (`0x520a2a`, `0x5193c6`, `0x5208c8`).
+    /// A kit by id: `PlaySound(id)` (`0x9858da`).
     KitId(i32),
     /// `PlaySoundFile("path")`: a file path, no kit.
     File(String),
@@ -151,7 +151,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )
 }
 
-/// The engine's cached output devices after its last init, read at the call (`0x878450`, `0x8792b0`):
+/// The engine's cached output devices after its last init, read at the call (`0x879290`, `0x8792b0`):
 /// `None` with no engine, or where no host is lent.
 fn output_drivers(lua: &Lua) -> Option<Vec<String>> {
     match super::live::read_live(|l| l.sound_output_drivers()) {
@@ -175,7 +175,7 @@ fn output_drivers(lua: &Lua) -> Option<Vec<String>> {
 fn install_drivers(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
     // `Sound_GameSystem_GetNumOutputDrivers` (`0x985c70`): the cached count, the host's devices
-    // plus "System Default" (the sound engine's driver count, `0x878450`); 0 with no engine.
+    // plus "System Default" (the engine's cached driver count, `0x985c76` -> `0x879290`); 0 with no engine.
     g.set(
         "Sound_GameSystem_GetNumOutputDrivers",
         lua.create_function(|lua, _: mlua::MultiValue| {
