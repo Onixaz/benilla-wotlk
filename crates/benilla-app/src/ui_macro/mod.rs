@@ -53,12 +53,13 @@ impl Plugin for UiMacroPlugin {
         app.init_resource::<MacroBoundSpells>()
             .init_resource::<MacroIconList>()
             .init_resource::<MacroItemIconList>()
-            // In the UI's idle, between the watch timers and the frame's unique signals
-            // (`0x52b229`, `0x52b22e`, `0x52b247`).
+            // The UI idle's dynamic macros (`0x52b22e` -> `0x566660`), after its power regen and
+            // watch timers (`0x52b21a`, `0x52b229`) and ahead of its unique signals (`0x52b247`).
             .add_systems(
-                Update,
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
                 update_dynamic
-                    .in_set(crate::ui_script::UiSignals)
+                    .in_set(crate::game_loop::UiIdleStep::Rest)
+                    .after(crate::ui_rune::tick_runes)
                     .before(crate::ui_script::live::flush_unique_signals)
                     .run_if(crate::ui_script::ingame_ui_up)
                     .run_if(dynamic_on_bar),
