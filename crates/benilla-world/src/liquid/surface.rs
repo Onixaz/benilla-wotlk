@@ -237,6 +237,14 @@ pub(crate) struct LiquidSoundSource {
 }
 
 /// Spawn an ADT tile's liquid surfaces into `entities`, to despawn with the tile.
+/// Spatial merge cell size for ADT liquid meshes (half an ADT tile = 266⅔ yd, matching
+/// `ADT_CELL_SPAN = 8`), keeping frustum culling tight while collapsing per-MCNK liquid draws.
+const ADT_LIQUID_CELL: f32 = 533.333_3 / 2.0;
+
+/// Spawn an ADT tile's liquid surfaces in absolute world space, pushed onto `entities` to despawn
+/// with the tile. Chunks sharing a `(material, 266⅔-yd cell)` merge into one `Mesh3d` draw while
+/// per-chunk `WaterChunkInfo`, `FoamPatch`, `LiquidSoundSource`, and `PendingCollider` remain
+/// intact.
 pub(crate) fn spawn_liquids<'a>(
     commands: &mut Commands,
     liquids: impl Iterator<Item = &'a LiquidMesh>,
@@ -247,6 +255,21 @@ pub(crate) fn spawn_liquids<'a>(
     let Some(liquid) = liquid_assets else {
         return;
     };
+
+    struct ChunkEntry<'a> {
+        lq: &'a LiquidMesh,
+        foam: bool,
+        water: Option<TypeSettings>,
+        info: crate::liquid::WaterChunkInfo,
+    }
+    struct CellBucket<'a> {
+        material: Handle<LiquidMaterial>,
+        chunks: Vec<ChunkEntry<'a>>,
+    }
+
+    let mut buckets: HashMap<(AssetId<LiquidMaterial>, i32, i32), CellBucket<'a>> = HashMap::new();
+    let mut bucket_order: Vec<(AssetId<LiquidMaterial>, i32, i32)> = Vec::new();
+
     for lq in liquids {
         // The scene fog (the ADT passes submit none and draw under the scene submit), and never a
         // scroll, though ADT magma is nibble 6: its kernel zeroes the v-translate.
@@ -257,48 +280,135 @@ pub(crate) fn spawn_liquids<'a>(
         let info = wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk);
         let foam = !lq.kind.is_fullbright(); // white surf is a water thing
         let water = foam.then(|| liquid.type_settings(lq.liquid_type));
-        entities.push(
-            commands
+        let p0 = lq
+            .positions
+            .first()
+            .map(|p| wow_to_bevy(*p))
+            .unwrap_or(Vec3::ZERO);
+        let cx = (p0.x / ADT_LIQUID_CELL).floor() as i32;
+        let cz = (p0.z / ADT_LIQUID_CELL).floor() as i32;
+        let key = (material.id(), cx, cz);
+        let bucket = buckets.entry(key).or_insert_with(|| {
+            bucket_order.push(key);
+            CellBucket {
+                material,
+                chunks: Vec::new(),
+            }
+        });
+        bucket.chunks.push(ChunkEntry {
+            lq,
+            foam,
+            water,
+            info,
+        });
+    }
+
+    for key in bucket_order {
+        let Some(bucket) = buckets.remove(&key) else {
+            continue;
+        };
+        let mesh = if bucket.chunks.len() == 1 {
+            let c = &bucket.chunks[0];
+            liquid_bevy_mesh(
+                c.lq,
+                None,
+                c.water.as_ref(),
+                c.water.map_or(1.0, |t| t.depth_v),
+            )
+        } else {
+            merged_liquid_bevy_mesh(
+                bucket
+                    .chunks
+                    .iter()
+                    .map(|c| (c.lq, c.water.as_ref(), c.water.map_or(1.0, |t| t.depth_v))),
+            )
+        };
+        let mut iter = bucket.chunks.into_iter();
+        let first = iter.next().expect("non-empty liquid bucket");
+        let surface = commands
+            .spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(bucket.material),
+                Transform::IDENTITY,
+                LiquidSurface,
+                // Exterior scene: the ADT liquid producer is called only from the per-window
+                // populate, like ADT terrain and doodads. The exterior cull is its only
+                // `Visibility` writer.
+                crate::exterior_cull::ExteriorScene,
+                first.info,
+                LiquidSoundSource {
+                    liquid_type: first.lq.liquid_type,
+                },
+            ))
+            .id();
+        if first.foam {
+            commands.entity(surface).insert(FoamPatch);
+        }
+        if let Some((verts, tris)) = liquid_collider_data(first.lq) {
+            commands.entity(surface).insert(PendingCollider::new(
+                build_collider_task(verts, tris),
+                Some(liquid_layers()),
+                true,
+            ));
+        }
+        entities.push(surface);
+
+        // Remaining chunks in the merged cell keep their lightweight non-rendered gameplay,
+        // shoreline-foam, sound, and camera-water-collision components.
+        for c in iter {
+            let e = commands
                 .spawn((
-                    // Water through its type's sheet and depth matrices (Orange Slime's sheet is ×2,
-                    // its depth V ×8.5); magma keeps its own coordinates.
-                    Mesh3d(meshes.add(liquid_bevy_mesh(
-                        lq,
-                        None,
-                        water.as_ref(),
-                        water.map_or(1.0, |t| t.depth_v),
-                    ))),
-                    MeshMaterial3d(material),
-                    Transform::IDENTITY,
-                    LiquidSurface,
-                    // Exterior scene: the ADT liquid producer is called only from the per-window
-                    // populate, like ADT terrain and doodads, one entity per MCNK layer. The
-                    // exterior cull is its only `Visibility` writer.
-                    crate::exterior_cull::ExteriorScene,
-                    info,
+                    c.info,
                     LiquidSoundSource {
-                        liquid_type: lq.liquid_type,
+                        liquid_type: c.lq.liquid_type,
                     },
                 ))
-                .id(),
-        );
-        if foam {
-            commands
-                .entity(*entities.last().expect("just pushed"))
-                .insert(FoamPatch);
-        }
-        // The waterline for the camera sweep under `cameraWaterCollision`; nothing else queries it.
-        // Built off-thread like the terrain's own trimesh: a tile carries up to 256 layers.
-        if let Some((verts, tris)) = liquid_collider_data(lq) {
-            commands
-                .entity(*entities.last().expect("just pushed"))
-                .insert(PendingCollider::new(
+                .id();
+            if c.foam {
+                commands.entity(e).insert(FoamPatch);
+            }
+            if let Some((verts, tris)) = liquid_collider_data(c.lq) {
+                commands.entity(e).insert(PendingCollider::new(
                     build_collider_task(verts, tris),
                     Some(liquid_layers()),
                     true,
                 ));
+            }
+            entities.push(e);
         }
     }
+}
+
+/// Merge multiple world-space ADT [`LiquidMesh`] chunks sharing one material into a single Bevy
+/// [`Mesh`], preserving each chunk's per-type `sheet_uv` and `depth_v`.
+fn merged_liquid_bevy_mesh<'a>(
+    chunks: impl Iterator<Item = (&'a LiquidMesh, Option<&'a TypeSettings>, f32)>,
+) -> Mesh {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut uv1: Vec<[f32; 2]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for (lq, sheet, depth_v) in chunks {
+        let base = positions.len() as u32;
+        positions.extend(lq.positions.iter().map(|p| wow_to_bevy(*p).to_array()));
+        match sheet {
+            Some(pool) => uvs.extend(lq.uvs.iter().map(|&uv| pool.sheet_uv(uv))),
+            None => uvs.extend_from_slice(&lq.uvs),
+        }
+        uv1.extend(lq.depths.iter().map(|&d| [d * depth_v, 0.0]));
+        indices.extend(lq.indices.iter().map(|&i| base + i));
+    }
+    let n = positions.len();
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 /// The collision trimesh input for one [`LiquidMesh`]: the render mesh's own wet-cell triangles,
