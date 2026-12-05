@@ -130,7 +130,7 @@ fn free_skills(mut list: ResMut<SkillInfo>) {
     *list = SkillInfo::default();
 }
 
-/// The yaw `CharacterModelFrame` draws onto the booth, read each frame as the model frame renders (`0x960240`), the facing its rotate buttons write (`0x9606e0`); written only on change, so the booth is not marked changed every frame.
+/// The yaw `CharacterModelFrame` draws onto the booth, read each frame as the shown model frame renders (`0x960240`; a hidden frame leaves the render, `0x49187b`), the facing its rotate buttons write (`0x9606e0`); written only on change, so the booth is not marked changed every frame.
 pub(crate) fn sync_char_booth(
     script: Option<NonSend<UiScript>>,
     mut booth: ResMut<PaperDollBooth>,
@@ -138,9 +138,10 @@ pub(crate) fn sync_char_booth(
     let Some(script) = script else {
         return;
     };
-    let yaw = script.model_pane_facing("CharacterModelFrame");
-    if booth.yaw != yaw {
-        booth.yaw = yaw;
+    if let Some((_, yaw)) = script.shown_model_pane("CharacterModelFrame") {
+        if booth.yaw != yaw {
+            booth.yaw = yaw;
+        }
     }
 }
 
