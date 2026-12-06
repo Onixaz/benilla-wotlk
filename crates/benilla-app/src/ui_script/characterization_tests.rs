@@ -368,6 +368,7 @@ local VERBS = {
     { "kbmotd", function() local m = KBSystem_GetMOTD() return m and (m:gsub("%c", "/")) end },
     { "tutreset", function() return CanResetTutorials() end },
     { "tutflag55", function() return IsTutorialFlagged(55) end },
+    { "sets", function() return GetNumEquipmentSets() end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
             if TaxiNodeName(i) == "Sentinel Hill, Westfall" then return TaxiNodeCost(i) end
