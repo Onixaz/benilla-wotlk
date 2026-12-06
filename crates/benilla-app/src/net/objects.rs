@@ -2183,6 +2183,31 @@ fn pet_number_watch(sc: &mut Scene, guid: u64) {
     }
 }
 
+/// The entry watch (`0x72ceb0`): the unit's creature record re-read under its new
+/// `OBJECT_FIELD_ENTRY`, asking on a miss, whose answer runs the record callback
+/// ([`crate::ui_tooltip::creature_landed`], `0x72cde0`). With the record cached: the nameplate
+/// released (`0x72cefa`), the unit-name update and `UNIT_CLASSIFICATION_CHANGED` to every token
+/// naming the guid (`0x72cf10`, `0x72cf1b`), then the totem slot it holds renamed (`0x72cf2b`).
+/// A script's entry swap reaches this: Svala Sorrowgrave turns from a normal unit into an elite
+/// Val'kyr in Utgarde Pinnacle.
+fn entry_watch(sc: &mut Scene, guid: u64) {
+    let store = sc.index.0.get(&guid).and_then(|&e| sc.stores.get(e).ok());
+    let entry = store.and_then(|s| s.0.object_entry()).filter(|&e| e != 0);
+    let Some(entry) = entry else {
+        return;
+    };
+    let _ = sc.names.resolve_creature(entry, guid, &sc.net);
+    if sc.names.creature_record(entry).is_none() {
+        return;
+    }
+    sc.ui.write(move |script| script.release_nameplate(guid));
+    crate::ui_tooltip::unit_name_update(&mut sc.ui, guid);
+    sc.ui
+        .unit_signal(guid, "UNIT_CLASSIFICATION_CHANGED", Vec::new());
+    sc.ui
+        .world(move |world| crate::ui_totem::entry_changed(world, guid));
+}
+
 /// Our own unit's watches in field order (`0x4d5550`): critter (`0x6cf6c0`), health (`0x73f330`), flags (`0x60c240`), dynamic and player flags (`0x6e103a`, `0x6e10fb`), honor.
 /// `UNIT_FIELD_FLAGS` bit `0x100000`, taxi flight.
 const UNIT_FLAG_TAXI_FLIGHT: u32 = 0x10_0000;
@@ -2251,11 +2276,9 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         sc.ui
             .world(move |world| crate::ui_session::clear_interact_target(world, guid));
     };
-    // The entry watch (`0x72ceb0`, a type handler on field 3, `0x741d53`) re-reads the creature
-    // record and renames the totem slot the unit holds (`0x72cf2b`), first in field order.
+    // The entry watch (`0x72ceb0`, a type handler on field 3, `0x741d53`), first in field order.
     if merged.unit_entry {
-        sc.ui
-            .world(move |world| crate::ui_totem::entry_changed(world, guid));
+        entry_watch(sc, guid);
     }
     use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_FLAGS};
     // Our own unit's watches run field by field with its own handlers below ([`own_field_steps`]).

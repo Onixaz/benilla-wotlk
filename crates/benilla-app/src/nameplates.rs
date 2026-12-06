@@ -793,7 +793,7 @@ pub(crate) fn drive_nameplates(
         };
         // The one `"\n<%s>"` slot: a6 subtitle for an NPC, a5 guild for a player (CVar-gated).
         let bracketed = match line_net.kind {
-            EntityKind::Unit => benilla_protocol::guid::entry(line_guid)
+            EntityKind::Unit => crate::ui_unit::record_entry(line_guid, line_store)
                 .and_then(|e| names.creature_subname(e))
                 // An empty subname is no line (`0x72d852`).
                 .filter(|s| !s.trim().is_empty()),

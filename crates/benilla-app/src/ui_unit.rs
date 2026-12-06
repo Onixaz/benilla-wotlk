@@ -649,6 +649,15 @@ pub(crate) fn snapshot(
     }
 }
 
+/// The entry a unit's creature record is keyed by: the descriptor's `OBJECT_FIELD_ENTRY`
+/// (`unit+0xb30` is fetched by it, `0x72ceb0`), else the guid's entry slot before the fields stream.
+pub(crate) fn record_entry(guid: u64, store: Option<&ObjectStore>) -> Option<u32> {
+    store
+        .and_then(|s| s.0.object_entry())
+        .filter(|&e| e != 0)
+        .or_else(|| benilla_protocol::guid::entry(guid))
+}
+
 /// Fill the guid-keyed tooltip fields: `is_player`, or a creature's record fields and its
 /// faction-name line.
 pub(crate) fn enrich_unit(
@@ -665,11 +674,12 @@ pub(crate) fn enrich_unit(
         return;
     }
     state.counter_hidden = crate::combat_log::entries::shown_guid(guid, names) != guid;
-    let Some(entry) = benilla_protocol::guid::entry(guid) else {
+    // The creature record (`unit+0xb30`) under the descriptor's `OBJECT_FIELD_ENTRY`, which a
+    // script's entry swap moves (`0x72ceb0`); the guid's entry slot keeps the spawn's.
+    let Some(entry) = record_entry(guid, Some(store)) else {
         return;
     };
-    // The creature record (`unit+0xb30`); `None` until the query answers, a real state the plate
-    // draws under the name `UNKNOWNOBJECT`.
+    // `None` until the query answers, a real state the plate draws under the name `UNKNOWNOBJECT`.
     let rec = names.creature_record(entry);
     if let Some(rec) = rec {
         state.subtitle = rec.subname.clone();
@@ -2349,6 +2359,38 @@ mod tests {
         let mut s = UnitState::default();
         enrich_unit(&mut s, GUID ^ (1 << 24), &names, &store, None, None);
         assert_eq!(s.rank, 0, "an un-queried creature has no classification");
+    }
+
+    /// The record is fetched by `OBJECT_FIELD_ENTRY`, not the guid's entry slot (`0x72ceb0`):
+    /// Svala Sorrowgrave (29281, normal) becomes the elite Val'kyr (26668) through a script's entry
+    /// swap, and her guid keeps 29281.
+    #[test]
+    fn an_entry_swap_reads_the_new_records_rank() {
+        use benilla_protocol::messages::ObjectFields;
+
+        const SPAWN: u32 = 29_281;
+        const VALKYR: u32 = 26_668;
+        const GUID: u64 = (0xF130u64 << 48) | ((SPAWN as u64) << 24) | 0x42;
+        let record = |name: &str, rank| crate::names::CreatureRecord {
+            name: name.into(),
+            rank,
+            ..Default::default()
+        };
+        let mut names = NameCache::default();
+        names.insert_creature(SPAWN, Some(record("Svala", 0)));
+        names.insert_creature(VALKYR, Some(record("Svala Sorrowgrave", 1)));
+
+        let rank_of = |entry: u32| {
+            let store = ObjectStore(ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_OBJECT_ENTRY,
+                entry,
+            )]));
+            let mut s = UnitState::default();
+            enrich_unit(&mut s, GUID, &names, &store, None, None);
+            s.rank
+        };
+        assert_eq!(rank_of(SPAWN), 0, "the human Svala is a normal unit");
+        assert_eq!(rank_of(VALKYR), 1, "the swapped entry's record: elite");
     }
 
     /// `UnitFactionGroup("player")` takes the side from the race (`0x60d0f4`), so GM mode's
