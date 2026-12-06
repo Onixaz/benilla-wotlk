@@ -774,17 +774,33 @@ fn raw_input_is_stamped_before_the_ui_input_feed() {
 }
 
 /// The world clicks resolve against the press's pick: the click tests settle in the press pass,
-/// the press latch follows the settle and the select follows the latch, all before the tick, as
-/// 12340's input pass selects (`0x480410`) before the paint's `OnUpdate` walk (`0x495320`); the
-/// hover pick follows player control; the right click's default action and the cursor commits
-/// read the press latch alone, in the input pass (`0x5fa68d` -> `0x4f7880`), and Click to Move's
-/// arrival and a crate's interaction follow both picks.
+/// every leg of the settled click reads the pick an earlier frame's press latched, and only then
+/// does this frame's press latch, all before the tick, as 12340's input pass runs a button-up's
+/// default action whole (`0x5fa68d` -> `0x4f7880`) before the next button-down and selects
+/// (`0x480410`) before the paint's `OnUpdate` walk (`0x495320`); the hover pick follows player
+/// control, and Click to Move's arrival and a crate's interaction follow both picks.
 #[test]
 fn the_world_clicks_resolve_against_this_frames_pick() {
     let g = graph_or_skip!();
     let latch = "::latch_press_pick";
     assert!(g.before("::latch_world_mouse", latch));
-    assert!(g.before(latch, Step::WorldSelect.suffix()));
+    // A left release and a right press in one frame: the left legs read the left press's pick (the
+    // sky for a charmed player, `0x4f78b8`), never the right press's.
+    for leg in [
+        "::select_on_plate_click",
+        Step::WorldSelect.suffix(),
+        "::act_on_right_click",
+        "::commit_ground_cast_on_click",
+        "::commit_object_cast_on_click",
+        "::drop_item_on_unit",
+        "::drop_on_world_click",
+    ] {
+        assert!(
+            g.before(leg, latch),
+            "{leg} reads the pick before the next press latches"
+        );
+    }
+    assert!(g.before(latch, Step::Tick.suffix()));
     assert!(g.before(Step::WorldSelect.suffix(), Step::Tick.suffix()));
     assert!(g.before(Step::ScriptCalls.suffix(), Step::WorldSelect.suffix()));
     // The hover pick runs in the tick's walk, the world frame's slot (`0x4fa13a`).
@@ -794,7 +810,6 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
             assert!(g.before(pick, leg), "{leg} follows {pick}");
         }
     }
-    assert!(g.before(latch, "::act_on_right_click"));
     assert!(g.before("::act_on_right_click", Step::Tick.suffix()));
     // The left legs read the pick the settle leaves, the sky for a charmed player (`0x4f78b8`).
     for leg in ["::drop_item_on_unit", "::drop_on_world_click"] {
