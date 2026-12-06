@@ -1635,6 +1635,89 @@ fn an_end_refund_yes_casts_inside_its_call() {
     );
 }
 
+/// A weapon imbue on a main hand still in its trade window releases the cast and signals
+/// `END_BOUND_TRADEABLE("spellenchant")` inside the cast (`0x80cb0f`, `0x80cb23`): the caller's next
+/// line reads the signal, the cast stays unsent and parked for the confirm's Yes.
+#[test]
+fn an_imbue_on_a_tradeable_weapon_asks_inside_the_cast() {
+    const WEAPON_GUID: u64 = 0x4000_0000_0000_0099;
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let world = rig.app.world_mut();
+    let weapon = world
+        .spawn((
+            Guid(WEAPON_GUID),
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_ENTRY, WATER),
+                // Bound (`0x1`) and still tradeable (`0x100`), ours, made now.
+                (benilla_protocol::field::FIELD_ITEM_FLAGS, 0x101),
+                (benilla_protocol::field::FIELD_ITEM_OWNER, ME as u32),
+                (benilla_protocol::field::FIELD_ITEM_OWNER + 1, 0),
+            ])),
+        ))
+        .id();
+    let me = {
+        let mut index = world.resource_mut::<GuidIndex>();
+        index.0.insert(WEAPON_GUID, weapon);
+        index.0[&ME]
+    };
+    let main_hand = benilla_protocol::field::player_inv_slot_field(15);
+    world
+        .entity_mut(me)
+        .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+            (main_hand, WEAPON_GUID as u32),
+            (main_hand + 1, (WEAPON_GUID >> 32) as u32),
+        ])));
+    // Bolt as Rockbiter's shape: the item word and the main-hand attribute (`Attributes & 0x200`).
+    world.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(
+            [(
+                BOLT,
+                SpellDisplay {
+                    name: "Bolt".into(),
+                    targets: 0x10,
+                    attributes: 0x0005_0200,
+                    effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        ),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    rig.lua(TICK_DO);
+    rig.lua(
+        r#"local f = CreateFrame("Frame")
+           f:RegisterEvent("END_BOUND_TRADEABLE")
+           f:SetScript("OnEvent", function(_, _, reason) ASKED = reason end)
+           TICK_DO = function() CastSpellByName("Bolt") READ = ASKED end"#,
+    );
+    rig.frame();
+    assert_eq!(
+        rig.vm().eval::<Option<String>>("return READ").unwrap(),
+        Some("spellenchant".into()),
+        "the next line reads the confirm's signal"
+    );
+    assert!(
+        !rig.sent().iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpell { .. } | ClientCommand::CastSpellItem { .. }
+        )),
+        "the cast is released, not sent"
+    );
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::ui_socket::SpellEnchantConfirm>()
+            .parked,
+        Some((BOLT, WEAPON_GUID)),
+        "the imbue waits for the confirm's Yes"
+    );
+}
+
 /// `UNIT_SPELLCAST_SENT` fires before the start visuals and the GCD arm (`0x80b556`, `0x80b573`, `0x80b583`): its listener reads no cooldown, the code after the call reads the GCD.
 #[test]
 fn a_sent_listener_reads_no_gcd_yet() {
