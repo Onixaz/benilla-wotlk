@@ -25,7 +25,30 @@ enum Applied {
 /// the `World`: its signals, lines and the press's edges queue, and fire as the call returns with
 /// the `World` lent again, so a listener's own call applies nested inside the raise.
 pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
+    let applied = apply_call_in_call(lua, call);
+    // The CVar writes the step made fire and reach the mirror before the call goes on (`0x7668c0`).
+    if applied {
+        crate::ui_script::safe_world::with_world(|world| {
+            crate::cvars::after_host_step(world, lua);
+        });
+    }
+    applied
+}
+
+/// [`apply_in_call`]'s step, each call through its owner's applier.
+fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     use crate::ui_script::safe_world::with_world;
+    // A CVar write, a registration and `RestartGx` act on the table inside the call (`0x514cd2` -> `0x7668c0`, `0x50ff39`, `0x4dd407`).
+    if let ScriptCall::CvarSet { name, value } = call {
+        return with_world(|world| crate::cvars::set_in_call(world, lua, &name, &value)).is_some();
+    }
+    if let ScriptCall::CvarRegister { name, default } = call {
+        return with_world(|world| crate::cvars::register_in_call(world, &name, &default))
+            .is_some();
+    }
+    if let ScriptCall::RestartGx = call {
+        return with_world(|world| in_call_step(world, crate::video::restart_gx_now)).is_some();
+    }
     // The destroy in its turn, through the lent view (`0x5197d0`), then its signal.
     if let ScriptCall::DestroyTotem(slot) = call {
         if with_world(|_| ()).is_none() {
@@ -183,6 +206,27 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::Mouselook(on) = call {
         return with_world(|world| crate::player::camera::mouselook_in_call(world, on)).is_some();
     }
+    // A UI sound and a music verb play inside the call (`0x9858da`, `0x98591b`, `0x9859ef`, `0x98598f`, `0x985a10`).
+    if let ScriptCall::Sound(sound) = call {
+        return with_world(|world| crate::sound::ui::play_request(world, sound)).is_some();
+    }
+    if let ScriptCall::Music(music) = call {
+        return with_world(|world| crate::sound::zone::run_music(world, music)).is_some();
+    }
+    // The sound system's shutdown and init inside the call (`0x985d32`, `0x985d43`).
+    if let ScriptCall::RestartSound = call {
+        return with_world(|world| in_call_step(world, crate::sound::engine::restart_now))
+            .is_some();
+    }
+    // A view verb moves the camera inside the call (`0x603a05`).
+    if let ScriptCall::CameraView(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| {
+                crate::player::camera_view::run_request(w, request);
+            })
+        })
+        .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -318,6 +362,21 @@ pub(crate) fn answer_in_call(
     lua: &mlua::Lua,
     ask: &benilla_ui::script::HostAsk,
 ) -> Option<benilla_ui::script::HostAnswer> {
+    let answer = answer_step(lua, ask);
+    // The CVar writes the step made fire and reach the mirror before the call goes on (`0x7668c0`).
+    if answer.is_some() {
+        crate::ui_script::safe_world::with_world(|world| {
+            crate::cvars::after_host_step(world, lua);
+        });
+    }
+    answer
+}
+
+/// [`answer_in_call`]'s step.
+fn answer_step(
+    lua: &mlua::Lua,
+    ask: &benilla_ui::script::HostAsk,
+) -> Option<benilla_ui::script::HostAnswer> {
     use benilla_ui::script::{HostAnswer, HostAsk};
     // The mouse walk's Minimap track update, whose tooltip handlers run with no borrow held.
     if let HostAsk::MinimapTrack(track) = ask {
@@ -430,31 +489,6 @@ pub(crate) fn answer_in_call(
         // `SendAddonMessage`'s packet (`0x50071f`).
         HostAsk::AddonSend(send) => {
             crate::ui_chat::input::send_addon_message(world, send);
-            Some(HostAnswer::Done)
-        }
-        // A row the engine reads live (`0x601b96`, `0x6e4995`): the registry moves and its
-        // observers run inside the set, so the movement idle, the camera update and the
-        // combat-mode enter read it in the same call or frame.
-        HostAsk::LiveCvar { name, value } => {
-            let events = {
-                let mut cvars = world.get_resource_mut::<crate::cvars::Cvars>()?;
-                cvars.get(&name)?;
-                cvars.set_from_vm(&name, &value);
-                cvars.take_events()
-            };
-            if events.is_empty() {
-                return Some(HostAnswer::Done);
-            }
-            let earlier = world
-                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
-                .set_aside();
-            for event in events {
-                world.trigger(event);
-            }
-            crate::ui_script::live::fire_handler_events(world);
-            world
-                .resource_mut::<crate::ui_script::live::UiEvents>()
-                .put_back(earlier);
             Some(HostAnswer::Done)
         }
         // Answered above, outside the borrow.
@@ -639,7 +673,14 @@ fn apply_one(
             | ScriptCall::Merchant(_)
             | ScriptCall::Mail(_)
             | ScriptCall::Auction(_)
-            | ScriptCall::ActionWord { .. } => {}
+            | ScriptCall::ActionWord { .. }
+            | ScriptCall::Sound(_)
+            | ScriptCall::Music(_)
+            | ScriptCall::RestartSound
+            | ScriptCall::CameraView(_)
+            | ScriptCall::CvarSet { .. }
+            | ScriptCall::CvarRegister { .. }
+            | ScriptCall::RestartGx => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

@@ -866,6 +866,8 @@ pub(in crate::net) fn ground_clamp_creatures(
     // unit's own `CreatureModelData` radius and height (`[mover+0xb0]`/`+0xb4`); per-unit
     // extents are not built.
     capsule: Res<crate::player::PlayerCapsule>,
+    // The frame's step, which bounds a hoverer's climb ([`HOVER_CLIMB_SPEED`]).
+    time: Res<Time>,
     mut commands: Commands,
     mut q: Query<(
         Entity,
@@ -892,6 +894,7 @@ pub(in crate::net) fn ground_clamp_creatures(
     let legacy = clamp_seat_disabled();
     let t0 = cost.then(std::time::Instant::now);
     let epoch = epoch.get();
+    let dt = time.delta_secs();
 
     // The gate runs serially over every row: most units are skipped or held, and fanning those
     // out cost more in dispatch than the gate itself. Only the casts go to the pool, where each
@@ -918,7 +921,8 @@ pub(in crate::net) fn ground_clamp_creatures(
     benilla_world::fanout::for_each_chunk_mut(&mut casts, CLAMP_BATCH, |chunk| {
         let mut s = stats.borrow_local_mut();
         for row in chunk.iter_mut() {
-            if let Some(first) = clamp_unit(&world, &points, &capsule.0, epoch, legacy, row, &mut s)
+            if let Some(first) =
+                clamp_unit(&world, &points, &capsule.0, epoch, legacy, dt, row, &mut s)
             {
                 inserts.borrow_local_mut().push(first);
             }
@@ -1005,9 +1009,11 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
     // deck-local wire Z; in liquid the wire Z is the creature's swim depth.
     // An arc in flight keeps its own Z too (`0x75ee00`), and a fall until it lands.
     let now = Instant::now();
-    // A kept word with FLYING or SWIMMING holds its Z: the fall test skips it (`0x6eaba0`).
-    use crate::creature_anim::move_flags::{FLYING, SWIMMING};
-    let afloat = modes.is_some_and(|m| m.0 & (SWIMMING | FLYING) != 0);
+    // A kept word with FLYING, SWIMMING or gravity off holds its Z: the fall test skips it
+    // (`0x6eaba0`, `0x400` at `0x6eabd8`), and the collide step takes the fly move, never the
+    // hover climb (`0x762fb0` -> `0x75ee00`, `0x75edd8`).
+    use crate::creature_anim::move_flags::{FLYING, LEVITATING, SWIMMING};
+    let afloat = modes.is_some_and(|m| m.0 & (SWIMMING | FLYING | LEVITATING) != 0);
     // A flown path's end holds its Z until the next path ([`FlightRest`]).
     if spline.is_some_and(|s| {
         !s.grounded || s.deck.is_some() || s.airborne(now).is_some() || s.falling_in_air(now)
@@ -1032,7 +1038,7 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
                 && c.modes == granted
                 && c.hover_height == hover_height(*store)
         };
-        if (c.hit || !legacy) && c.xz == xz && same_question {
+        if (c.hit || !legacy) && c.xz == xz && same_question && !c.climbing() {
             return ClampGate::Hold;
         }
     }
@@ -1051,6 +1057,7 @@ fn clamp_unit(
     capsule: &avian3d::prelude::Collider,
     epoch: u64,
     legacy: bool,
+    dt: f32,
     row: &mut ClampRow,
     s: &mut ClampStats,
 ) -> Option<(Entity, GroundClamped)> {
@@ -1090,6 +1097,13 @@ fn clamp_unit(
         })
         .flatten();
     let hover = granted.hovering();
+    // A hoverer's lift moves from where the last clamp drew it; one that just took HOVER
+    // starts from its drawn height over the floor.
+    let kept_lift = clamped
+        .as_deref()
+        .filter(|c| c.modes.hovering())
+        .map(|c| c.lift);
+    let mut lift = 0.0;
     // A continuing walker takes the swept step from last frame's pose with Δz = 0 (step-up `H` 2.0)
     // and keeps only Y, so it rides a hill its chord cuts under; an idle unit or a new path settles
     // down from the seat (`d·1.849 + 1/36`).
@@ -1099,6 +1113,9 @@ fn clamp_unit(
         .filter(|c| path.is_some() && c.path == path)
         .map(|c| (c.xz, c.y_written));
     s.cast += 1;
+    // A continuing walker was drawn at its floor plus the lift its memo kept: 0 when it was not
+    // hovering then.
+    let carried = kept_lift.unwrap_or(0.0);
     let (y, hit_ground) = if let Some((pxz, py)) = continuing {
         s.swept += 1;
         let half_h = Vec3::Y * (crate::player::CAPSULE_HEIGHT * 0.5);
@@ -1114,7 +1131,9 @@ fn clamp_unit(
             Duration::from_secs(1),
             crate::player::mover::Support {
                 rise: crate::player::CREATURE_STEP_UP_HEIGHT,
-                offset: if hover { height } else { 0.0 },
+                // The step starts from last frame's drawn Y, the floor plus the lift it carried,
+                // so it rests at that lift; the hover step then moves the lift.
+                offset: if hover { carried } else { 0.0 },
                 water,
                 // Per-frame state the memo does not keep; the path's next sample corrects a
                 // miss on a steep face.
@@ -1125,7 +1144,12 @@ fn clamp_unit(
         // A sweep that finds no floor holds the server's pose, as `grounded_y` does: the step's
         // no-floor drop would ratchet below a surface the one-sided cast cannot find again.
         let y = if g.unsupported.is_some() {
+            lift = kept_lift.unwrap_or(height);
             seat_y
+        } else if hover {
+            let floor = g.center.y - half_h.y - carried;
+            lift = hover_step(carried, height, dt);
+            floor + lift
         } else {
             g.center.y - half_h.y
         };
@@ -1174,7 +1198,26 @@ fn clamp_unit(
         let hit = world.ray_body(origin, Dir3::NEG_Y, reach);
         let floor = hit.as_ref().map(|h| origin.y - h.distance);
         let y = if hover {
-            hover_y(seat_y, floor, water, height)
+            if floor.is_some() || water.is_some() {
+                let base = hover_y(seat_y, floor, water, 0.0);
+                // A new server pose off a path places the body there, and the climb starts
+                // over from it; a path's samples keep the lift, as the hover step moves the body.
+                let placed = spline.is_none()
+                    && clamped
+                        .as_deref()
+                        .is_some_and(|c| c.y_written != t.translation.y);
+                let kept = kept_lift.filter(|_| !placed);
+                lift = hover_step(
+                    kept.unwrap_or((t.translation.y - base).max(0.0)),
+                    height,
+                    dt,
+                );
+                base + lift
+            } else {
+                // No floor holds the seat and settles the climb.
+                lift = height;
+                seat_y
+            }
         } else {
             grounded_y(seat_y, floor, water, false)
         };
@@ -1222,6 +1265,7 @@ fn clamp_unit(
         epoch,
         modes: granted,
         hover_height: height,
+        lift,
         path,
     };
     match clamped.as_deref_mut() {
@@ -1229,6 +1273,17 @@ fn clamp_unit(
         None => return Some((entity, state)),
     }
     None
+}
+
+/// The hover step's vertical rate (yd/s), up and down alike: `0x762980` scales the step's ms by
+/// 0.001 and 3.5 (`0x762a15`, `0x762a1b`).
+const HOVER_CLIMB_SPEED: f32 = 3.5;
+
+/// A hoverer's lift after one frame: toward `height` by at most [`HOVER_CLIMB_SPEED`] · `dt`
+/// (`0x762980`).
+fn hover_step(lift: f32, height: f32, dt: f32) -> f32 {
+    let reach = HOVER_CLIMB_SPEED * dt;
+    lift + (height - lift).clamp(-reach, reach)
 }
 
 /// A unit's `UNIT_FIELD_HOVERHEIGHT`, 0.0 with no store or a non-finite field.
@@ -1328,12 +1383,21 @@ pub(crate) struct GroundClamped {
     /// The hover height the answer was computed with; a field write moves a hoverer
     /// (`0x71ca10`).
     hover_height: f32,
+    /// A hoverer's drawn height over its floor, which the hover step moves toward
+    /// `hover_height` at [`HOVER_CLIMB_SPEED`] (`0x762980`); 0 for a unit not hovering.
+    lift: f32,
     /// The walker's `(spline id, start)` this continues; a new path re-seats, as the reference
     /// re-bases on every inbound movement packet.
     path: Option<(u32, Instant)>,
 }
 
 impl GroundClamped {
+    /// Whether a hoverer is still climbing or sinking toward its height, so the answer moves
+    /// every frame and the cast gate must not hold it.
+    fn climbing(&self) -> bool {
+        self.modes.hovering() && self.lift != self.hover_height
+    }
+
     /// Whether the walker's swept step produced this answer rather than the idle settle.
     pub(crate) fn walking(&self) -> bool {
         self.path.is_some()
@@ -1516,6 +1580,14 @@ mod under_floor {
             .expect("run the clamp");
     }
 
+    /// One clamp `secs` after the last: a hoverer's climb moves by the elapsed time.
+    fn clamp_after(app: &mut App, secs: f32) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(secs));
+        clamp(app);
+    }
+
     fn y_of(app: &App, e: Entity) -> f32 {
         app.world().get::<Transform>(e).unwrap().translation.y
     }
@@ -1650,7 +1722,7 @@ mod under_floor {
                 height.to_bits(),
             )])),
         ));
-        clamp(&mut app);
+        clamp_after(&mut app, 10.0);
         assert_eq!(
             y_of(&app, npc),
             TERRAIN_Y + height,
@@ -1664,11 +1736,155 @@ mod under_floor {
             .unwrap()
             .translation
             .y = TERRAIN_Y;
-        clamp(&mut app);
+        clamp_after(&mut app, 0.0);
+        assert_eq!(
+            y_of(&app, npc),
+            TERRAIN_Y,
+            "placed on the floor, it starts there"
+        );
+        clamp_after(&mut app, 10.0);
         assert_eq!(
             y_of(&app, npc),
             TERRAIN_Y + height,
             "it climbs off a seat on the floor"
+        );
+    }
+
+    /// A hoverer climbs to its height at 3.5 yd/s and sinks to a lower one at the same rate
+    /// (`0x762980`), and holds once there: Svala Sorrowgrave's hover after her fall rises over
+    /// ~1.7 s, not in one frame.
+    #[test]
+    fn a_hoverer_climbs_to_its_height_at_three_and_a_half_yards_a_second() {
+        let (mut app, npc) = half_arrived_world();
+        let set_height = |app: &mut App, h: f32| {
+            app.world_mut().entity_mut(npc).insert((
+                crate::net::UnitMoveModes(crate::creature_anim::move_flags::HOVER),
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                    h.to_bits(),
+                )])),
+            ));
+        };
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y);
+        set_height(&mut app, 6.0);
+        clamp_after(&mut app, 1.0);
+        assert!(
+            (y_of(&app, npc) - (TERRAIN_Y + 3.5)).abs() < 1e-3,
+            "{}",
+            y_of(&app, npc)
+        );
+        clamp_after(&mut app, 1.0);
+        assert!(
+            (y_of(&app, npc) - (TERRAIN_Y + 6.0)).abs() < 1e-3,
+            "capped at its height"
+        );
+        set_height(&mut app, 3.0);
+        clamp_after(&mut app, 0.5);
+        assert!(
+            (y_of(&app, npc) - (TERRAIN_Y + 4.25)).abs() < 1e-3,
+            "sinks at the same rate"
+        );
+        clamp_after(&mut app, 1.0);
+        assert!((y_of(&app, npc) - (TERRAIN_Y + 3.0)).abs() < 1e-3);
+        let memo = app.world().get::<GroundClamped>(npc).unwrap();
+        assert!(!memo.climbing(), "settled: the gate may hold it again");
+    }
+
+    /// A hoverer walking a path while it sinks to a lower height moves by the hover step each
+    /// frame, never jumping: the step starts from the lift it carried. Svala Sorrowgrave sank
+    /// from 4.6 yd to 3 on a path and jumped ~3 yd a frame before.
+    #[test]
+    fn a_walking_hoverer_sinks_smoothly_to_a_lower_height() {
+        let (mut app, npc) = half_arrived_world();
+        let set_height = |app: &mut App, h: f32| {
+            app.world_mut().entity_mut(npc).insert((
+                crate::net::UnitMoveModes(crate::creature_anim::move_flags::HOVER),
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                    h.to_bits(),
+                )])),
+            ));
+        };
+        app.world_mut().entity_mut(npc).insert(super::Spline {
+            deck: None,
+            arc: None,
+            facing_fixed: false,
+            fall_from: None,
+            points: vec![[0.0, 0.0, 0.0], [30.0, 0.0, 0.0]],
+            start: std::time::Instant::now(),
+            duration: std::time::Duration::from_secs(600),
+            id: 9,
+            grounded: true,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            run_mode: true,
+            cycle: None,
+        });
+        set_height(&mut app, 6.0);
+        clamp_after(&mut app, 10.0);
+        clamp_after(&mut app, 10.0);
+        assert!(
+            (y_of(&app, npc) - (TERRAIN_Y + 6.0)).abs() < 1e-2,
+            "{}",
+            y_of(&app, npc)
+        );
+
+        set_height(&mut app, 3.0);
+        let dt = 1.0 / 60.0;
+        let mut last = y_of(&app, npc);
+        for frame in 0..90 {
+            // The path's sample moves the unit on and writes its Y, as the spline step does.
+            let mut t = app.world_mut().get_mut::<Transform>(npc).unwrap();
+            t.translation.x += 0.05;
+            t.translation.y = TERRAIN_Y;
+            clamp_after(&mut app, dt);
+            let y = y_of(&app, npc);
+            assert!(
+                (y - last).abs() <= 3.5 * dt + 1e-3,
+                "frame {frame}: {last} -> {y}"
+            );
+            last = y;
+        }
+        assert!(
+            (last - (TERRAIN_Y + 3.0)).abs() < 1e-2,
+            "settles at 3: {last}"
+        );
+    }
+
+    /// A hoverer with gravity off keeps the server's Z: the collide step takes the fly move and
+    /// never the hover climb (`0x75edd8`), and the fall test skips it (`0x6eabd8`). Svala
+    /// Sorrowgrave's intro in Utgarde Pinnacle grants hover and disables gravity together, and
+    /// she stays on the floor; with gravity back the climb returns.
+    #[test]
+    fn a_gravity_disabled_hoverer_keeps_the_servers_z() {
+        use crate::creature_anim::move_flags::{HOVER, LEVITATING};
+        let (mut app, npc) = half_arrived_world();
+        let height = 6.0_f32;
+        app.world_mut().entity_mut(npc).insert((
+            crate::net::UnitMoveModes(HOVER | LEVITATING),
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                height.to_bits(),
+            )])),
+        ));
+        app.world_mut()
+            .entity_mut(npc)
+            .get_mut::<Transform>()
+            .unwrap()
+            .translation
+            .y = TERRAIN_Y;
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y, "no lift with gravity off");
+
+        app.world_mut()
+            .entity_mut(npc)
+            .insert(crate::net::UnitMoveModes(HOVER));
+        clamp_after(&mut app, 10.0);
+        assert_eq!(
+            y_of(&app, npc),
+            TERRAIN_Y + height,
+            "gravity back: it hovers"
         );
     }
 
@@ -1694,12 +1910,12 @@ mod under_floor {
                 crate::creature_anim::move_flags::HOVER,
             ));
         set_height(&mut app, 6.0);
-        clamp(&mut app);
+        clamp_after(&mut app, 10.0);
         assert_eq!(y_of(&app, npc), TERRAIN_Y + 6.0);
 
         // From 6 yd above the floor (> 4 yd `GROUND_CLAMP_DOWN`), a new height still finds it.
         set_height(&mut app, 7.0);
-        clamp(&mut app);
+        clamp_after(&mut app, 10.0);
         assert_eq!(y_of(&app, npc), TERRAIN_Y + 7.0);
 
         // Clearing HOVER from 7 yd up still reaches the floor and grounds the unit.

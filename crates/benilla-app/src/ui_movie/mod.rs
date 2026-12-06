@@ -32,6 +32,11 @@ pub(crate) struct MoviePlaying {
 }
 
 impl MoviePlaying {
+    /// Whether a movie plays (`[0xbd0800]`), the flag the sound selectors and enables read.
+    pub(crate) fn is_playing(&self) -> bool {
+        self.movie.is_some()
+    }
+
     /// The movie's start: nothing for an id with no row or no file (`0x5235be`-`0x5235e5`).
     fn start(&mut self, movie_id: u32, catalog: &MovieCatalog, width: u32) -> bool {
         let (Some(volume), Some(file)) =

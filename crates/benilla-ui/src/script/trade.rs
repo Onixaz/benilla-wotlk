@@ -253,18 +253,11 @@ pub(crate) fn shown_slot(lua: &Lua, player_side: bool, slot: usize) -> Option<Tr
     })
 }
 
-/// An item's put-down sound (`0x4d0020` with 1): a wrapped item's own kit (`0x4d006d`), else its sound group's; nothing with no item object (`0x587a75`).
-fn put_down_sound(model: &mut Model, item: &CursorItem) {
-    if cursor::guid_at(model, item.bag, item.slot).is_none() {
-        return;
+/// An item's put-down sound (`0x4d0020` with 1), nothing with no item object (`0x587a75`).
+fn put_down_sound(model: &mut crate::script::ModelGuard<'_>, item: &CursorItem) {
+    if let Some(sound) = cursor::item_object_sound(model, item, true) {
+        model.play(sound);
     }
-    let wrapped =
-        super::container::live_slot(model, item.bag, item.slot).is_some_and(|s| s.flags & 0x8 != 0);
-    model.sound_queue.push(if wrapped {
-        super::SoundRequest::KitName("(DONOTRENAME)WrappedItemDrop".to_string())
-    } else {
-        super::SoundRequest::ItemPutDown(item.item_id)
-    });
 }
 
 /// One send of our offer's slot setter: `id` the 1-based trade slot, `bag` and `slot` in the cursor's space.
@@ -1098,7 +1091,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::UiScript;
+    use crate::script::{SoundRequest, UiScript};
 
     const PARTNER: u64 = 0x7;
 
@@ -1370,10 +1363,9 @@ mod tests {
         assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
 
-    /// The remove click and the right-click add play the item's put-down sound (`0x587a7e`, `0x58792a`), a wrapped item its own kit (`0x4d006d`); an empty slot's remove plays none (`0x587a40`), and a placing click queues none of its own.
+    /// The remove click and the right-click add play the item's put-down sound (`0x587a7e`, `0x58792a`), a wrapped item its own kit (`0x4d006d`); an empty slot's remove plays none (`0x587a40`), and a placing click plays none of its own.
     #[test]
     fn the_remove_click_and_the_add_play_the_put_down_sound() {
-        use crate::script::SoundRequest;
         let mut s = UiScript::new().unwrap();
         open(&mut s);
         s.run("UseContainerItem(0, 2)").unwrap();
@@ -1382,15 +1374,32 @@ mod tests {
         assert_eq!(s.take_sounds(), [SoundRequest::ItemPutDown(2770)]);
         s.run("ClickTradeButton(1, true)").unwrap();
         assert!(s.take_sounds().is_empty());
+        // A placing click plays the cursor's pickup and the clear's put-down, none of its own (`0x520861`, `0x5192f9`).
         s.run("PickupContainerItem(0, 1) ClickTradeButton(1)")
             .unwrap();
-        assert!(s.take_sounds().is_empty());
+        assert_eq!(
+            s.take_sounds(),
+            [
+                SoundRequest::ItemPickup(2589),
+                SoundRequest::ItemPutDown(2589)
+            ]
+        );
 
         let mut slots = std::collections::HashMap::new();
         slots.insert(
             1,
             crate::script::ContainerSlot {
                 guid: 0x4000_0000_0000_0009,
+                item_id: 5043,
+                count: 1,
+                flags: 0x8,
+                ..Default::default()
+            },
+        );
+        slots.insert(
+            2,
+            crate::script::ContainerSlot {
+                guid: 0x4000_0000_0000_000a,
                 item_id: 5043,
                 count: 1,
                 flags: 0x8,
@@ -1410,6 +1419,15 @@ mod tests {
         assert_eq!(
             s.take_sounds(),
             [SoundRequest::KitName("(DONOTRENAME)WrappedItemDrop".into())]
+        );
+        // The cursor takes and drops a wrapped item with its own pair (`0x4d007c`, `0x4d006d`).
+        s.run("PickupContainerItem(1, 2) ClearCursor()").unwrap();
+        assert_eq!(
+            s.take_sounds(),
+            [
+                SoundRequest::KitName("(DONOTRENAME)WrappedItemPickup".into()),
+                SoundRequest::KitName("(DONOTRENAME)WrappedItemDrop".into())
+            ]
         );
     }
 
@@ -1930,6 +1948,11 @@ mod tests {
                 slot: 2
             }]
         );
+        assert_eq!(
+            s.take_sounds().last(),
+            Some(&SoundRequest::ItemPutDown(2770)),
+            "the add's put-down (`0x58792a`)"
+        );
         assert!(locked(&s, 2) && s.take_script_calls().is_empty());
 
         let bound = TradeItemFacts {
@@ -2026,6 +2049,7 @@ mod tests {
         open(&mut s);
         s.model_mut().trade_item_facts.insert((0, 1), enchants);
         s.run("UseContainerItem(0, 1)").unwrap();
+        s.take_sounds();
         assert!(s.trade_offers_slot(0) && s.take_script_calls().is_empty());
     }
 

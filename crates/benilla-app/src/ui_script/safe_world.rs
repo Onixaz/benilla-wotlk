@@ -27,6 +27,8 @@ pub(crate) fn lend_to<R>(
     benilla_ui::script::set_apply(&lua, crate::script_calls::apply_in_call);
     benilla_ui::script::set_world_frame_step(&lua, crate::game_loop::run_world_frame_work);
     benilla_ui::script::set_answer(&lua, crate::script_calls::answer_in_call);
+    // The host's CVar writes since Lua last ran are what `GetCVar` answers (one table, `0x7668c0`).
+    crate::cvars::reach_vm(world, script);
     world_loan::lend(&lua, world, || f(script))
 }
 

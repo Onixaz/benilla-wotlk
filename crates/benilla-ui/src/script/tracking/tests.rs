@@ -230,6 +230,8 @@ fn a_form_with_nothing_tracked_casts_its_first_allowed_tracking_spell() {
     assert!(s.take_script_calls().is_empty(), "something is tracked");
     s.set_tracking_spell(0);
     s.run("SetTracking(3)").unwrap();
+    // The town type's `minimapTrackedInfo` write, which waits where no host is lent.
+    assert_eq!(s.take_cvar_changes().len(), 1);
     s.track_in_form(|_| true);
     assert!(s.take_script_calls().is_empty(), "a town type counts");
 }

@@ -245,14 +245,8 @@ struct ViewTargets<'w, 's> {
     player: Res<'w, Player>,
 }
 
-/// Drain the Lua queue and the barber chair's view into the rig, before the camera update seats
-/// this frame's camera.
-fn drain_view_requests(
-    mut script: crate::ui_script::InTurn,
-    mut cvars: ResMut<crate::cvars::Cvars>,
-    mut targets: ViewTargets,
-    mut barber: MessageReader<BarberView>,
-) {
+/// Drain the barber chair's view into the rig, before the camera update seats this frame's camera.
+fn drain_view_requests(mut targets: ViewTargets, mut barber: MessageReader<BarberView>) {
     for request in barber.read() {
         let Ok(mut cam) = targets.cam.single_mut() else {
             continue;
@@ -279,76 +273,86 @@ fn drain_view_requests(
             }
         }
     }
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let requests = script.take_camera_view_requests();
-    if requests.is_empty() {
+}
+
+/// A view verb inside the call that made it (`0x6039b0` -> `0x603330` at `0x603a05`): the rig
+/// moves and the view CVars are written before the call returns. Capture parks the camera itself;
+/// a view call must not move it.
+pub(crate) fn run_request(world: &mut World, request: CameraViewRequest) {
+    if world.contains_resource::<crate::run_mode::CaptureMode>() {
         return;
     }
+    use bevy::ecs::system::RunSystemOnce;
+    let _ = world.run_system_once_with(apply_request, request);
+}
+
+/// [`run_request`]'s body over the rig and the registry.
+fn apply_request(
+    In(request): In<CameraViewRequest>,
+    mut cvars: ResMut<crate::cvars::Cvars>,
+    mut targets: ViewTargets,
+) {
     let Ok(mut cam) = targets.cam.single_mut() else {
         return; // no camera: a silent drop, as on the reference's camera-lookup miss
     };
     let face_yaw = targets.player.facing();
-    // Written to the CVars after the batch: the slots a save or reset moved, and the live index.
+    // Written to the CVars after the move: the slot a save or reset moved, and the live index.
     let mut write_slots: Vec<usize> = Vec::new();
     let mut write_active = false;
 
-    for request in requests {
-        match request {
-            CameraViewRequest::Set(n) => {
+    match request {
+        CameraViewRequest::Set(n) => {
+            write_active |= apply(
+                &mut targets.views,
+                &mut targets.rig,
+                &mut cam,
+                face_yaw,
+                usize::from(n),
+            );
+        }
+        CameraViewRequest::Save(n) => {
+            let view = usize::from(n);
+            targets.views.save(
+                view,
+                ViewPose {
+                    // The target zoom, not the collision-pulled arm (`cam+0x198`).
+                    distance: targets.rig.target_distance,
+                    pitch: cam.pitch,
+                    yaw: wrap_pi(cam.yaw - face_yaw),
+                },
+            );
+            write_slots.push(view);
+        }
+        CameraViewRequest::Reset(n) => {
+            let view = usize::from(n);
+            if targets.views.reset(view) {
+                apply(
+                    &mut targets.views,
+                    &mut targets.rig,
+                    &mut cam,
+                    face_yaw,
+                    view,
+                );
+            }
+            write_slots.push(view);
+        }
+        CameraViewRequest::Next | CameraViewRequest::Prev => {
+            let forward = request == CameraViewRequest::Next;
+            if let Some(view) = targets.views.step(forward) {
                 write_active |= apply(
                     &mut targets.views,
                     &mut targets.rig,
                     &mut cam,
                     face_yaw,
-                    usize::from(n),
-                );
-            }
-            CameraViewRequest::Save(n) => {
-                let view = usize::from(n);
-                targets.views.save(
                     view,
-                    ViewPose {
-                        // The target zoom, not the collision-pulled arm (`cam+0x198`).
-                        distance: targets.rig.target_distance,
-                        pitch: cam.pitch,
-                        yaw: wrap_pi(cam.yaw - face_yaw),
-                    },
                 );
-                write_slots.push(view);
             }
-            CameraViewRequest::Reset(n) => {
-                let view = usize::from(n);
-                if targets.views.reset(view) {
-                    apply(
-                        &mut targets.views,
-                        &mut targets.rig,
-                        &mut cam,
-                        face_yaw,
-                        view,
-                    );
-                }
-                write_slots.push(view);
-            }
-            CameraViewRequest::Next | CameraViewRequest::Prev => {
-                let forward = request == CameraViewRequest::Next;
-                if let Some(view) = targets.views.step(forward) {
-                    write_active |= apply(
-                        &mut targets.views,
-                        &mut targets.rig,
-                        &mut cam,
-                        face_yaw,
-                        view,
-                    );
-                }
-            }
-            CameraViewRequest::FlipYaw(degrees) => {
-                // `cam[+0x100] += arg * pi/180`. The reference keeps the flip in its own yaw field,
-                // added outside the follow channel, so it survives re-centring; the rig has one
-                // yaw, so auto-follow reels the flip back in on Smart and Always.
-                cam.yaw = wrap_pi(cam.yaw + degrees.to_radians());
-            }
+        }
+        CameraViewRequest::FlipYaw(degrees) => {
+            // `cam[+0x100] += arg * pi/180`. The reference keeps the flip in its own yaw field,
+            // added outside the follow channel, so it survives re-centring; the rig has one
+            // yaw, so auto-follow reels the flip back in on Smart and Always.
+            cam.yaw = wrap_pi(cam.yaw + degrees.to_radians());
         }
     }
 
@@ -393,13 +397,12 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Startup, load_saved_views.after(crate::cvars::CvarLoad))
         .add_systems(
             Update,
-            crate::ui_script::raises::then_fire(drain_view_requests)
+            drain_view_requests
                 // Ahead of the seat in the world update (`0x4fa5f0` -> `0x607b00` at `0x4fa7bc`),
-                // after the layer update, so a press's, an `OnUpdate`'s and the barber's view all
-                // move the camera this frame.
+                // after the layer update, so the barber's view moves the camera this frame.
                 .in_set(super::CameraSeatSet)
                 .before(super::controller::seat)
-                // Capture parks the camera itself; a queued view must not move it.
+                // Capture parks the camera itself; the barber's view must not move it.
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
         );
 }

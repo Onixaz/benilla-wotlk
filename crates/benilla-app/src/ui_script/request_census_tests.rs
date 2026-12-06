@@ -80,12 +80,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_camera_view_requests",
-        "player/camera_view.rs",
-        "drain_view_requests",
-        1392,
-    ),
-    (
         "take_cancel_aura_requests",
         "ui_aura.rs",
         "drain_aura_cancels",
@@ -119,13 +113,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "take_cursor_write",
         "cursor.rs",
         "drive_displayed_cursor",
-        1392,
-    ),
-    ("take_cvar_changes", "cvars/mod.rs", "sync_cvars", 1392),
-    (
-        "take_cvar_registrations",
-        "cvars/mod.rs",
-        "sync_cvars",
         1392,
     ),
     ("take_death_actions", "death/mod.rs", "drain_death", 1392),
@@ -172,7 +159,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "feed_actions",
         1369,
     ),
-    ("take_music", "sound/zone.rs", "lua_music", 1392),
     ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
     (
         "take_opening_cinematic_asks",
@@ -217,7 +203,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "drain_item_sends",
         1392,
     ),
-    ("take_restart_gx_asks", "video.rs", "drain_restart_gx", 1392),
     (
         "take_roll_requests",
         "ui_chat/input/mod.rs",
@@ -230,13 +215,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "drain_item_sends",
         1392,
     ),
-    (
-        "take_sound_restart",
-        "sound/ui.rs",
-        "drain_restart_request",
-        1392,
-    ),
-    ("take_sounds", "sound/ui.rs", "drain_ui_sounds", 1392),
     ("take_summon_answers", "ui_summon.rs", "drain_summon", 1392),
     (
         "take_temp_enchant_cancels",

@@ -195,9 +195,15 @@ fn mark_mat_anim(
 }
 
 /// Stamp a part or card with its kind's pick-population marker, which the mouseover pickers
-/// filter by.
-fn insert_pick_marker(child: &mut bevy::ecs::system::EntityCommands<'_>, kind: ModelKind) {
+/// filter by. A GameObject batch the trace skips in every mode (`hit_skip`, `0x81daf0`) gets
+/// none: Utgarde Pinnacle's mirror is two such batches, so native hovers nothing on it.
+fn insert_pick_marker(
+    child: &mut bevy::ecs::system::EntityCommands<'_>,
+    kind: ModelKind,
+    hit_skip: bool,
+) {
     match kind {
+        ModelKind::GameObject if hit_skip => {}
         ModelKind::GameObject => {
             child.insert(GoPickPart);
         }
@@ -326,7 +332,7 @@ pub(super) fn spawn_part(
     if let Some(group) = group {
         child.insert(group);
     }
-    insert_pick_marker(&mut child, dress.kind);
+    insert_pick_marker(&mut child, dress.kind, part.geometry.hit_skip);
     // Every part gets a tag, the instance slot and the live alpha: the slot is the instance's
     // identity (the tint reads it), not a skinning detail.
     child.insert(MeshTag(benilla_world::mesh_tag::spawn_tag(
@@ -445,7 +451,7 @@ fn spawn_billboard_part(
     ) {
         card.insert(sort);
     }
-    insert_pick_marker(&mut card, dress.kind);
+    insert_pick_marker(&mut card, dress.kind, part.geometry.hit_skip);
     // The unit's instance slot, though the card is never skinned: a tinted unit tints its cards.
     card.insert(MeshTag(benilla_world::mesh_tag::spawn_tag(
         dress.inst_slot,
@@ -797,6 +803,54 @@ mod tests {
             );
             assert_eq!(marked, by_kind, "marker set == kind set ({kind:?})");
             assert!(other.is_empty(), "never the other kind's marker ({kind:?})");
+        }
+    }
+
+    /// A batch the mouse trace skips in every mode (`0x81daf0`, batch flag `0x08`) joins no
+    /// GameObject pick: Utgarde Pinnacle's mirror is two such batches. A unit's keeps its marker.
+    #[test]
+    fn a_gameobject_batch_the_trace_skips_joins_no_pick() {
+        for (kind, picked) in [(ModelKind::GameObject, false), (ModelKind::Creature, true)] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Mesh>();
+            let unit = app.world_mut().spawn(Transform::default()).id();
+            let mut skipped = part(None, false);
+            std::sync::Arc::make_mut(&mut skipped.geometry).hit_skip = true;
+            let object = WorldObject {
+                kind,
+                label: String::new(),
+                id: 0,
+                detail: String::new(),
+            };
+            let empty: CharSkinMaterials = (None, None, None, (None, None));
+            let dress = PartDress {
+                unit,
+                kind,
+                char_mats: &empty,
+                object: &object,
+                inst_slot: 0,
+                rigged: false,
+                anchors: std::collections::HashMap::new(),
+                bake_center: Vec3::ZERO,
+                idle_aabb: None,
+                now: 0.0,
+                fade: JoinedFade::Steady,
+            };
+            let mut own = TestOwn::default();
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            {
+                let world = app.world();
+                let mut commands = Commands::new(&mut queue, world);
+                spawn_part(&mut commands, &skipped, 0, None, &dress, &mut own.lane());
+            }
+            queue.apply(app.world_mut());
+            let world = app.world_mut();
+            let marked = world
+                .query_filtered::<(), Or<(With<GoPickPart>, With<CreaturePickPart>)>>()
+                .iter(world)
+                .count();
+            assert_eq!(marked == 1, picked, "{kind:?}");
         }
     }
 

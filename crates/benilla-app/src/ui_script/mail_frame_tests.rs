@@ -40,9 +40,16 @@ impl benilla_ui::script::LiveState for MailView {
     }
 }
 
+/// The window's sounds as the app's host plays them, inside their call (`0x9858da`); any other
+/// call waits, so a sound never holds a mail packet behind it.
+fn play_sounds(_: &mlua::Lua, call: benilla_ui::script::ScriptCall) -> bool {
+    matches!(call, benilla_ui::script::ScriptCall::Sound(_))
+}
+
 /// `f` with a [`MailView`] lent; what it saw.
 fn with_mail(s: &mut UiScript, f: impl FnOnce(&mut UiScript)) -> MailView {
     let mut view = MailView::default();
+    benilla_ui::script::set_apply(s.lua(), play_sounds);
     s.with_live(&mut view, f);
     view
 }
@@ -300,6 +307,8 @@ fn the_stock_send_tab_attaches_by_bag_click_and_sends_both() {
     s.run("MailFrameTab_OnClick(nil, 2) UseContainerItem(0, 1) UseContainerItem(0, 2)")
         .unwrap();
     frame(&mut s);
+    // The tab and bag clicks' sounds, which wait as calls of their own where no host is lent.
+    s.take_sounds();
     let errors = mail_errors(s.take_errors());
     assert!(errors.is_empty(), "send tab errors: {errors:#?}");
     let sent = with_mail(&mut s, |s| {

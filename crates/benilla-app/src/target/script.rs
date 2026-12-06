@@ -78,7 +78,7 @@ impl ScriptSelect<'_, '_> {
                 match basis {
                     Some((basis, _)) => {
                         if self.commit.assist(basis, "AssistUnit", script) {
-                            script.queue_sound_kit("igCharacterSelect");
+                            script.play_sound_kit("igCharacterSelect");
                         }
                     }
                     None => {
@@ -100,7 +100,7 @@ impl ScriptSelect<'_, '_> {
                     "AssistByName",
                     script,
                 ) {
-                    script.queue_sound_kit("igCharacterSelect");
+                    script.play_sound_kit("igCharacterSelect");
                 }
             }
             // Through the shared helper. Empty memory is a no-op, unlike `TargetLastTarget`, which
@@ -121,14 +121,14 @@ impl ScriptSelect<'_, '_> {
     /// The shared helper's commit, with the unheld branch's `igCharacterSelect`.
     fn target_if_valid(&mut self, guid: u64, script: &mut UiScript) {
         if self.commit.target_if_valid(guid, script) {
-            script.queue_sound_kit("igCharacterSelect");
+            script.play_sound_kit("igCharacterSelect");
         }
     }
 
     /// `TargetUnit(name, exact)`, the stock `/target`, with the unheld branch's sound.
     pub(crate) fn target_by_name(&mut self, name: &str, exact: bool, script: &mut UiScript) {
         if by_name::target_named(&self.by_name, &mut self.commit, name, exact, script) {
-            script.queue_sound_kit("igCharacterSelect");
+            script.play_sound_kit("igCharacterSelect");
         }
     }
 
@@ -259,7 +259,7 @@ where
 /// The target setter's unheld branch sound (`0x524eef`).
 fn select_sound(script: Option<&mut UiScript>) {
     if let Some(script) = script {
-        script.queue_sound_kit("igCharacterSelect");
+        script.play_sound_kit("igCharacterSelect");
     }
 }
 

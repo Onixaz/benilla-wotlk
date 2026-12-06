@@ -286,6 +286,10 @@ pub struct RenderSubmesh {
     /// The mouse trace's doodad test takes this batch (`0x81daf0`, mode 1): material layer 0, batch
     /// flag `0x08` clear, and an opaque material or one flagged `0x20`. M2 only.
     pub hit_test: bool,
+    /// The mouse trace skips this batch in every mode (`0x81daf0`): a material layer above 0, or
+    /// batch flag `0x08`. An entity pick's modes 0 and 4 apply no blend filter, so this, not
+    /// [`Self::hit_test`], is all a GameObject's or unit's part is judged by. M2 only.
+    pub hit_skip: bool,
 }
 
 /// An M2 batch's place in the transparent order. The scene animate (`0x821a20`) fills each
@@ -480,6 +484,7 @@ impl Default for RenderSubmesh {
             uvs2: Vec::new(),
             sort: None,
             hit_test: false,
+            hit_skip: false,
         }
     }
 }
