@@ -315,9 +315,15 @@ fn activate_live_set(script: &mut UiScript) {
 
 /// The reference's binding save (`0x55f3d0`) at the UI shutdown: the account set saved writes both
 /// files, the character's empty unless it keeps a set of its own; the character set alone writes
-/// its file.
+/// its file. A slot still owed writes nothing (`0x55f3d0`, `jne 0x55f425`).
 pub(crate) fn save_to_account_data(world: &mut World) {
     use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
+    if world
+        .get_resource::<BindingSlotsOwed>()
+        .is_some_and(|owed| owed.0 != 0)
+    {
+        return;
+    }
     let Some(script) = world.get_non_send_resource::<UiScript>() else {
         return;
     };
@@ -1836,6 +1842,62 @@ mod tests {
             "let a = \"x\\\"y\"; // \"comment\"\nlet c = '\"'; let b = r#\"ToggleBackpack();\"#;",
         );
         assert_eq!(found, ["x\\\"y", "ToggleBackpack();"]);
+    }
+
+    /// The shutdown's binding save writes nothing while a slot is still owed (`0x55f3d0`,
+    /// `jne 0x55f425`), even with a set marked dirty; once both slots are in, the marked save writes.
+    #[test]
+    fn the_binding_save_writes_nothing_while_a_slot_is_owed() {
+        use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
+        use crate::account_data::AccountData;
+        let tmp = std::env::temp_dir().join(format!("benilla-bindsave-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let (account_dir, character_dir) = (tmp.join("ACC"), tmp.join("ACC/Realm/Probeone"));
+        let mut data = AccountData::default();
+        data.initialize(true, Some(account_dir.clone()));
+        data.initialize(false, Some(character_dir.clone()));
+        data.on_times(
+            &benilla_protocol::messages::AccountDataTimes {
+                server_time: 1,
+                flag: 1,
+                mask: 0xff,
+                times: [Some(0); 8],
+            },
+            &|_: &crate::account_data::SlotDef| false,
+        );
+        let mut world = World::new();
+        world.insert_resource(crate::cvars::Cvars::default());
+        world.insert_resource(data);
+        world.insert_resource(BindingSlotsOwed(0b10));
+        let mut script = UiScript::new().unwrap();
+        script.set_default_bindings(Vec::new());
+        slot_loaded(&mut world, &mut script, BINDINGS_ACCOUNT, b"");
+        script
+            .run(r#"SetBinding("F", "JUMP") SaveBindings(1)"#)
+            .unwrap();
+        assert_ne!(
+            script.binding_sets_dirty() & 0b110,
+            0,
+            "the save marked a set"
+        );
+        world.insert_non_send_resource(script);
+        let written = |dir: &std::path::Path| dir.join("bindings-cache.wtf").exists();
+
+        save_to_account_data(&mut world);
+        assert!(
+            !written(&account_dir) && !written(&character_dir),
+            "a slot is owed"
+        );
+
+        let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
+        slot_loaded(&mut world, &mut script, BINDINGS_CHARACTER, b"");
+        script
+            .run(r#"SetBinding("G", "JUMP") SaveBindings(1)"#)
+            .unwrap();
+        world.insert_non_send_resource(script);
+        save_to_account_data(&mut world);
+        assert!(written(&account_dir), "both slots in: the save writes");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// `0x564310` -> `0x562d60`: activating the live binding set once both slots are in fires
