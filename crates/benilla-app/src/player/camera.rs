@@ -2824,4 +2824,39 @@ mod tests {
             "the release edge restores the card, like the body parts"
         );
     }
+
+    /// A right click's release clears the turn channel (`0x5fa524`) before its default action
+    /// walks (`0x5fa68d`): the auto-move cancel reads the channel, not the look session the
+    /// controller ends later in the frame, so the walk the click arms stands; a held channel
+    /// cancels.
+    #[test]
+    fn the_auto_move_cancel_reads_the_turn_channel_not_the_ending_look() {
+        use bevy::ecs::system::RunSystemOnce;
+        for held in [false, true] {
+            let mut world = World::new();
+            let mut buttons = ButtonInput::<MouseButton>::default();
+            if held {
+                buttons.press(MouseButton::Right);
+            }
+            let mut rig = CameraControl {
+                look: Some(LookButton::Right),
+                ..CameraControl::default()
+            };
+            rig.world_mouse.held[LookButton::Right as usize] = true;
+            rig.world_mouse.update(&buttons, true);
+            buttons.clear();
+            world.insert_resource(buttons);
+            world.insert_resource(rig);
+            world.init_resource::<crate::bindings::BindingsState>();
+            world.init_resource::<super::super::view_subject::ViewSubject>();
+            world.init_resource::<super::super::Player>();
+            let cancels = world
+                .run_system_once(
+                    |input: super::super::follow::FollowInput,
+                     player: Res<super::super::Player>| input.cancels(&player),
+                )
+                .unwrap();
+            assert_eq!(cancels, held, "right button held {held}");
+        }
+    }
 }
