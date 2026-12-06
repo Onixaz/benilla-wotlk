@@ -650,7 +650,7 @@ pub(crate) fn snapshot(
 }
 
 /// The entry a unit's creature record is keyed by: the descriptor's `OBJECT_FIELD_ENTRY`
-/// (`unit+0xb30` is fetched by it, `0x72ceb0`), else the guid's entry slot before the fields stream.
+/// (`unit+0x964` is stored by it, `0x72cf0a`), else the guid's entry slot before the fields stream.
 pub(crate) fn record_entry(guid: u64, store: Option<&ObjectStore>) -> Option<u32> {
     store
         .and_then(|s| s.0.object_entry())
@@ -674,7 +674,7 @@ pub(crate) fn enrich_unit(
         return;
     }
     state.counter_hidden = crate::combat_log::entries::shown_guid(guid, names) != guid;
-    // The creature record (`unit+0xb30`) under the descriptor's `OBJECT_FIELD_ENTRY`, which a
+    // The creature record (`unit+0x964`) under the descriptor's `OBJECT_FIELD_ENTRY`, which a
     // script's entry swap moves (`0x72ceb0`); the guid's entry slot keeps the spawn's.
     let Some(entry) = record_entry(guid, Some(store)) else {
         return;

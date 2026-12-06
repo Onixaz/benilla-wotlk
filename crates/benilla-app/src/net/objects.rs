@@ -2186,8 +2186,8 @@ fn pet_number_watch(sc: &mut Scene, guid: u64) {
 /// The entry watch (`0x72ceb0`): the unit's creature record re-read under its new
 /// `OBJECT_FIELD_ENTRY`, asking on a miss, whose answer runs the record callback
 /// ([`crate::ui_tooltip::creature_landed`], `0x72cde0`). With the record cached: the nameplate
-/// released (`0x72cefa`), the unit-name update and `UNIT_CLASSIFICATION_CHANGED` to every token
-/// naming the guid (`0x72cf10`, `0x72cf1b`), then the totem slot it holds renamed (`0x72cf2b`).
+/// released (`0x72cf01`), the unit-name update and `UNIT_CLASSIFICATION_CHANGED` to every token
+/// naming the guid (`0x72cf10`, `0x72cf1e`), then the totem slot it holds renamed (`0x72cf2b`).
 /// A script's entry swap reaches this: Svala Sorrowgrave turns from a normal unit into an elite
 /// Val'kyr in Utgarde Pinnacle.
 fn entry_watch(sc: &mut Scene, guid: u64) {
