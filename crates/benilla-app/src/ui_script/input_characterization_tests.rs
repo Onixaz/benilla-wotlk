@@ -3,6 +3,7 @@
 //! engine, read off the observer's log and the `login_full` tap.
 
 use benilla_protocol::field::FIELD_PLAYER_BYTES_2;
+use benilla_protocol::SessionEvent;
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, OBJECT_TYPE_PLAYER};
@@ -127,6 +128,41 @@ fn two_sits_before_the_echo_both_send_sitting() {
         })
         .collect();
     assert_eq!(sent, [1, 1]);
+}
+
+/// A sit sent again before the echo, with the barber shop opened in between, leaves the shop open:
+/// the setter sends (`0x6dcb40`), but its local apply finds the client copy unchanged (`0x6e2b50`,
+/// `je 0x6e2bbb`) and skips the side effects, the barber close (`0x6e2bb6`) among them.
+#[test]
+fn a_repeated_sit_before_the_echo_keeps_the_barber_shop_open() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    stands(&rx);
+    lua(&mut rig, "SitStandOrDescendStart()");
+    rig.packets(vec![SessionEvent::EnableBarberShop], 1);
+    rig.take();
+    rx.try_iter().count();
+    let inside = lua(&mut rig, "SitStandOrDescendStart()");
+    let sent: Vec<u32> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::StandStateChange { state } => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1], "sent again, and no stand-up after a close");
+    assert_eq!(
+        pin(&inside, &["BARBER_SHOP_CLOSE"], &[]),
+        Vec::<String>::new()
+    );
+    let open = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<i64>("return select('#', GetBarberShopStyleInfo(2))")
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    assert_ne!(open, 0, "the shop is still open");
 }
 
 /// The stand state sends the tap saw.

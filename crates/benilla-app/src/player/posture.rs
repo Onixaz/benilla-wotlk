@@ -163,7 +163,8 @@ fn commit(
 }
 
 /// The stand-state setter past its gate (`0x6dcb40`), which compares nothing to the current state:
-/// it sends (`0x6dcc84`), then applies locally (`0x6dcc8f`), then runs the barber leg (`0x6e2bb6`).
+/// it sends (`0x6dcc84`), then applies locally (`0x6dcc8f`); the local apply's barber leg
+/// (`0x6e2bb6`) runs only on a change of the client copy (`0x6e2b50`, `je 0x6e2bbb`).
 #[allow(clippy::too_many_arguments)]
 fn send_and_apply(
     player: &mut Player,
@@ -180,8 +181,9 @@ fn send_and_apply(
     let _ = net.0.send(ClientCommand::StandStateChange {
         state: u32::from(s),
     });
-    apply_locally(player, s, stand_state, body, sheath);
-    if barber.stand_state_set(s)
+    let changed = apply_locally(player, s, stand_state, body, sheath);
+    if changed
+        && barber.stand_state_set(s)
         && s != 0
         && !state::stand_state_refused(reads_dead, player.move_flags(), 0)
     {
@@ -257,15 +259,15 @@ fn change_stand_state_now(
 /// send and from `SMSG_STANDSTATE_UPDATE`; it sends nothing. A change writes the prediction
 /// (`[player+0x1d68]`); any call stows a drawn weapon for a state but 0 or 2. Not built: its loot
 /// release and attack stop on a sit, movement re-run on a stand, and follow-camera re-acquire each
-/// call.
+/// call. Returns whether the state changed, the compare that gates the side effects (`0x6e2b50`).
 fn apply_locally(
     player: &mut Player,
     s: u8,
     stand_now: u8,
     body: &BodyQuery,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
-) {
-    predict(&mut player.stand_pending, s, stand_now);
+) -> bool {
+    let changed = predict(&mut player.stand_pending, s, stand_now);
     if s != 0 && s != 2 {
         if let Ok((e, _, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
             if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
@@ -277,6 +279,7 @@ fn apply_locally(
             }
         }
     }
+    changed
 }
 
 /// `SMSG_STANDSTATE_UPDATE`'s local apply in its handler (`0x73f57a`), ungated and with no packet
