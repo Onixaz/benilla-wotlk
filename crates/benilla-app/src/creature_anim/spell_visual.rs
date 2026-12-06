@@ -3503,10 +3503,17 @@ pub(crate) fn arm_aura_state_fx(
                 play: kit_anim_play(spells, &visuals.0, spell_id, &kit),
             });
         }
-        touched
-            .entry(entity)
-            .or_default()
-            .extend(super::KitAnim::of(&kit).map(|k| (spell_id, k)));
+        // A mount aura's kit plays with `0x800000`, which the base override skips (`0x745230`,
+        // `0x71e400`); its anim is never a dying one, so the store leaves it out.
+        let mount_aura = spells.catalog.get(spell_id).is_some_and(|d| {
+            d.effect_apply_aura
+                .contains(&benilla_formats::SPELL_AURA_MOUNTED)
+        });
+        touched.entry(entity).or_default().extend(
+            super::KitAnim::of(&kit)
+                .filter(|_| !mount_aura)
+                .map(|k| (spell_id, k)),
+        );
     }
     for &entity in &scanned {
         touched.entry(entity).or_default();
