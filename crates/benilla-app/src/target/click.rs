@@ -51,6 +51,9 @@ pub(crate) fn act_on_right_click(
 /// pick names the plate's unit, so a scripted one does nothing yet. A physical right-click arrives
 /// only here. Each click is its own setter step.
 pub(crate) fn select_on_plate_click(world: &mut World) {
+    if self_charmed(world) {
+        charmed_plate_left_click(world);
+    }
     while super::setter_system(world, plate_click_step) {}
     if super::setter_system(world, plate_right_click_step) {
         crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
@@ -64,6 +67,54 @@ fn self_charmed(world: &mut World) -> bool {
         .query_filtered::<&ObjectStore, With<SelfPlayer>>()
         .iter(world)
         .any(|store| store.0.unit_charmed_by().is_some())
+}
+
+/// A charmed player's left plate click takes the sky leg with no ray ahead of the plate focus
+/// (`0x4f78b8` -> `0x4f7a0e`, before `0x4f78be`), so it never selects: the sky's left button
+/// (`0x5278c0`) clears the cursor (`0x527990`) or asks to destroy a held bag item (`0x5279b9`), and
+/// deselects only from an empty cursor with `deselectOnClick` on (`0x5279c9`-`0x527a04`). A scripted
+/// plate click, with no press on the plate's unit, never reaches the world frame and does nothing.
+fn charmed_plate_left_click(world: &mut World) {
+    if !world
+        .run_system_cached(charmed_plate_left_step)
+        .unwrap_or(false)
+    {
+        return;
+    }
+    // The cursor as the sky leg finds it (`0x5278d5`), read before its clear.
+    let held = crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+        .unwrap_or(false);
+    crate::ui_script::safe_world::lend(world, |s| {
+        s.world_drop_click(benilla_ui::script::WorldPick::Nothing);
+    });
+    if !held {
+        super::setter_system(world, sky_deselect_step);
+    }
+}
+
+/// Take the left plate clicks; `true` when one was pressed on its unit, the world frame's.
+fn charmed_plate_left_step(
+    mut plate: ResMut<crate::vplates::PlateClicks>,
+    press: Res<PressPick>,
+) -> bool {
+    std::mem::take(&mut plate.left)
+        .into_iter()
+        .any(|e| press.hovered.target == Some(e))
+}
+
+/// The sky leg's deselect, with `deselectOnClick` on (`0x5279cf`, `0x527a04`).
+fn sky_deselect_step(
+    click_cfg: Res<ClickConfig>,
+    mut selection: ResMut<Selection>,
+    mut seam: crate::creature_anim::AttackSeam,
+    self_q: Query<Has<Engaged>, With<SelfPlayer>>,
+) -> bool {
+    if !click_cfg.deselect_on_click {
+        return false;
+    }
+    let engaged = self_q.single().unwrap_or(false);
+    deselect(&mut selection, &mut seam, engaged);
+    true
 }
 
 /// One left plate click's select; `true` while a left click is left.
@@ -4000,6 +4051,68 @@ mod tests {
                 "{leg}"
             );
             assert!(rx.try_iter().next().is_none(), "{leg}");
+        }
+    }
+
+    /// A charmed player's left plate click is the sky's with no ray, ahead of the plate focus
+    /// (`0x4f78b8` -> `0x4f7a0e`, before `0x4f78be`), so it never selects the plate's unit: from an
+    /// empty cursor it deselects (`0x5279c9`-`0x527a04`), a held spell is cleared (`0x527990`) and
+    /// the target kept, and a scripted click, with no press on the unit, does nothing. The control:
+    /// an uncharmed player's click selects the plate's unit.
+    #[test]
+    fn a_charmed_players_left_plate_click_never_selects() {
+        const F_CHARMEDBY: u16 = benilla_protocol::field::FIELD_UNIT_CHARMEDBY;
+        const OTHER: u64 = 0x0E7;
+        for (case, charm, held, pressed) in [
+            ("uncharmed", 0, false, true),
+            ("empty", 0x77, false, true),
+            ("spell", 0x77, true, true),
+            ("scripted", 0x77, false, false),
+        ] {
+            let (mut world, vendor, rx) = walking_world(Vec3::new(2.0, 0.0, 0.0), true);
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(&world)
+                .unwrap();
+            world.entity_mut(me).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (F_CHARMEDBY, charm),
+            ]));
+            hold_cursor(&mut world, held.then(spell_payload));
+            world.init_resource::<ClickConfig>();
+            world.init_resource::<crate::vplates::PlateClicks>();
+            world.init_resource::<crate::spell::SpellTargeting>();
+            world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
+            world.resource_mut::<Selection>().guid = Some(OTHER);
+            *world.resource_mut::<PressPick>() = PressPick {
+                hovered: Hovered {
+                    target: pressed.then_some(vendor),
+                    guid: pressed.then_some(VENDOR),
+                    distance: 3.0,
+                    ..Hovered::default()
+                },
+                ..PressPick::default()
+            };
+            world
+                .resource_mut::<crate::vplates::PlateClicks>()
+                .left
+                .push(vendor);
+            select_on_plate_click(&mut world);
+            let deselected = rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::SetSelection { guid: 0 }));
+            let guid = world.resource::<Selection>().guid;
+            match case {
+                "uncharmed" => assert_eq!(guid, Some(VENDOR), "{case}"),
+                "empty" => assert!(guid.is_none() && deselected, "{case}"),
+                _ => assert!(guid == Some(OTHER) && !deselected, "{case}"),
+            }
+            assert!(cursor_of(&world).is_none(), "{case}");
+            assert!(world
+                .resource::<crate::vplates::PlateClicks>()
+                .left
+                .is_empty());
         }
     }
 

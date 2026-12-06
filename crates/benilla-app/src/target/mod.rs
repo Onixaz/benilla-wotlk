@@ -266,6 +266,13 @@ impl PressPick {
         world_pick(&self.hovered, &self.object, &self.occlusion)
     }
 
+    /// The sky with no ray, the pick a charmed player's click acts on (`0x4f7a0e` -> `0x5278c0`).
+    pub(crate) fn as_sky(&mut self) {
+        self.hovered = Hovered::default();
+        self.object = HoveredObject::default();
+        self.occlusion = PickOcclusion::default();
+    }
+
     /// Whether the press named an object (a unit, a corpse, a refused unit or a GameObject), the
     /// default action's object leg (`0x4f79a7`), not terrain or nothing.
     pub(crate) fn over_object(&self) -> bool {
@@ -532,7 +539,9 @@ impl Plugin for TargetPlugin {
                         crate::ui_action::drop_item::drop_on_world_click,
                     )
                         .chain()
-                        .in_set(crate::ui_action::drop_item::DropSet),
+                        .in_set(crate::ui_action::drop_item::DropSet)
+                        // On the pick the click's settle leaves (`0x4f7880`).
+                        .after(crate::player::WorldClickSet),
                 )
                     .chain()
                     .in_set(crate::ui_script::UiPress)

@@ -549,3 +549,40 @@ fn mouselook_start_and_stop_against_the_latch() {
     let at_latch = w.resource::<CameraControl>().world_mouse.turn();
     assert_eq!((in_call, at_latch), (false, false));
 }
+
+/// A charmed player's left click is the sky's with no ray (`0x4f78b8` -> `0x4f7a0e` ->
+/// `0x5278c0`): the settle turns the press pick every left leg reads to the sky, so the click
+/// selects nothing; an uncharmed player's keeps the unit it pressed on.
+#[test]
+fn a_charmed_players_left_click_settles_on_the_sky() {
+    for charm in [0u32, 0x77] {
+        let mut w = world(false);
+        let unit = w.spawn_empty().id();
+        w.insert_resource(crate::target::PressPick {
+            hovered: crate::target::Hovered {
+                target: Some(unit),
+                guid: Some(0x7),
+                distance: 3.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        w.spawn((
+            crate::net::SelfPlayer,
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_CHARMEDBY,
+                charm,
+            )])),
+        ));
+        press(&mut w, MouseButton::Left);
+        frame(&mut w, 0.0);
+        w.resource_mut::<WorldClickTests>().left = Some(PressGesture::new(0.0));
+        release(&mut w, MouseButton::Left);
+        w.run_system_once(latch_world_mouse).unwrap();
+        assert_eq!(w.resource::<Messages<WorldClick>>().len(), 1, "{charm}");
+        let press = w.resource::<crate::target::PressPick>();
+        let expect = (charm == 0).then_some(unit);
+        assert_eq!(press.hovered.target, expect, "{charm}");
+        assert!(press.occlusion.distance.is_infinite(), "{charm}");
+    }
+}

@@ -1006,6 +1006,9 @@ fn latch_world_buttons(
     window: Single<&Window, With<PrimaryWindow>>,
     cover: Option<Res<crate::loading_screen::LoadingScreen>>,
     mut settle: ClickSettle,
+    // The default action's charm test, on the pick the left legs read (`0x4f78ac`-`0x4f78b8`).
+    press: Option<ResMut<crate::target::PressPick>>,
+    me: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
 ) -> Option<bool> {
     let Ok(camera) = cameras.single() else {
         return None;
@@ -1028,7 +1031,7 @@ fn latch_world_buttons(
         // A loading cover cancels a gesture in flight: its release would click the world we left.
         *settle.tests = WorldClickTests::default();
     }
-    settle_click_tests(
+    let settled = settle_click_tests(
         &rig,
         &mut settle.tests,
         settle.mouse_motion.delta,
@@ -1037,6 +1040,13 @@ fn latch_world_buttons(
         settle.time.elapsed_secs(),
         &mut settle.clicks,
     );
+    // A charmed player's left click is the sky's with no ray (`0x4f78b8` -> `0x4f7a0e` ->
+    // `0x5278c0`): every left leg reads the press pick, so it becomes the sky.
+    if settled == Some(LookButton::Left) && me.iter().any(|s| s.0.unit_charmed_by().is_some()) {
+        if let Some(mut press) = press {
+            press.as_sky();
+        }
+    }
     Some(rig.world_mouse.turn())
 }
 
@@ -1323,7 +1333,7 @@ pub(super) fn settle_click_tests(
         MessageWriter<WorldDropClick>,
         MessageWriter<WorldRightClick>,
     ),
-) {
+) -> Option<LookButton> {
     // A chord is a both-button run, never a select: the reference kills the pending click and arms
     // none while another primary's binding is held. A `MouselookStart` or `Stop` disarms it too,
     // ahead of the channel's move (the disarm stores mode 0 unguarded), so a stop's release, or the
@@ -1347,30 +1357,28 @@ pub(super) fn settle_click_tests(
         test.yaw_travel += dyaw;
         test.pitch_travel += dpitch;
     }
-    let Some(active) = rig.look else {
-        return;
-    };
+    let active = rig.look?;
     if rig.world_mouse.channel(active) {
-        return;
+        return None;
     }
     // The channel went down: settle its click test (a chord already cancelled both).
     let test = match active {
         LookButton::Left => tests.left.take(),
         LookButton::Right => tests.right.take(),
     };
-    if let Some(test) = test.filter(|t| t.is_click(now)) {
-        match active {
-            LookButton::Left if test.drop => {
-                world_drop_click.write(WorldDropClick);
-            }
-            LookButton::Left => {
-                world_click.write(WorldClick);
-            }
-            LookButton::Right => {
-                world_right_click.write(WorldRightClick);
-            }
+    let test = test.filter(|t| t.is_click(now))?;
+    match active {
+        LookButton::Left if test.drop => {
+            world_drop_click.write(WorldDropClick);
+        }
+        LookButton::Left => {
+            world_click.write(WorldClick);
+        }
+        LookButton::Right => {
+            world_right_click.write(WorldRightClick);
         }
     }
+    Some(active)
 }
 
 /// Hand the OS cursor back while the window is unfocused and take it again on focus, without

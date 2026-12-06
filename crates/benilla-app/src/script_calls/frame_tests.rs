@@ -796,6 +796,13 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
     }
     assert!(g.before(latch, "::act_on_right_click"));
     assert!(g.before("::act_on_right_click", Step::Tick.suffix()));
+    // The left legs read the pick the settle leaves, the sky for a charmed player (`0x4f78b8`).
+    for leg in ["::drop_item_on_unit", "::drop_on_world_click"] {
+        assert!(
+            g.before("::latch_world_mouse", leg),
+            "{leg} follows the settle"
+        );
+    }
     // The cursor commits read the press latch alone, after the gated select and before the tick, as 12340's input pass commits (`0x480410`) before the paint (`0x495320`).
     for leg in [
         "::commit_ground_cast_on_click",
