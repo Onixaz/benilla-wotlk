@@ -774,6 +774,9 @@ fn drive_unit(
         .copied()
         .filter(|&(id, _)| select::is_dead_or_dying(id, catalog));
     let dead = store_dead || !dying_kits.is_empty() || dying_recompute.is_some();
+    // The newest state kit's anim overrides the base pick (`0x71e400`); the effect list is
+    // newest-first and the store appends.
+    let kit_override = state_kits.and_then(|s| s.0.last()).map(|&(_, k)| k);
     if drv.dead != dead {
         drv.dead = dead;
     }
@@ -1708,6 +1711,7 @@ fn drive_unit(
             moving,
             relaxed,
             mounted,
+            kit_override,
             seat_pose,
             seat_once,
             looting: looting && !casting_over_movement,

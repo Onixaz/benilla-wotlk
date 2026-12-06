@@ -5737,6 +5737,8 @@ fn spawn_mortal(
         (40, 4.0, true),
         (132, 4.0, true),
         (230, 1.0, false),
+        (14, 4.0, true),
+        (193, 4.0, true),
     ];
     let handles: Vec<_> = rows
         .iter()
@@ -5810,6 +5812,42 @@ fn state_kit(anim_id: u16, play: u8) -> super::super::StateKitAnims {
             play: super::super::AnimPlayFlags(play),
         },
     )])
+}
+
+/// A live state kit's anim replaces the base pick (`0x71e400`): Svala under her transform's
+/// Stun (54140's state kit) stuns, and stands again when the aura goes.
+#[test]
+fn a_state_kits_anim_overrides_the_base_pick_until_it_ends() {
+    let mut app = app();
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "no kit: Stand");
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14), "the kit's Stun");
+    app.world_mut()
+        .entity_mut(unit)
+        .remove::<super::super::StateKitAnims>();
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the kit's end stands it");
+}
+
+/// The newest kit wins: the effect list is newest-first, the store oldest-first.
+#[test]
+fn the_newest_state_kit_overrides_the_base() {
+    use super::super::{KitAnim, StateKitAnims};
+    let mut app = app();
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    let kit = |anim_id| KitAnim {
+        anim_id,
+        play: super::super::AnimPlayFlags(0),
+    };
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(StateKitAnims(vec![(1, kit(193)), (2, kit(14))]));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
 }
 
 /// A living unit under a state kit with a dead anim reads dead to the pick and lies in Dead
