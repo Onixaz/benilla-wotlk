@@ -1726,7 +1726,6 @@ pub(crate) mod schedule_tests {
     /// by a suffix of the system's name, with the reason.
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
-        ("::sound::ui::feed_drivers", "a feed in the drain phase: the device list, after the restart chain that writes it"),
         ("::ui_companion::feed_companion_booth", "a feed in the drain phase: the booth's model, which no later drain writes"),
         ("::ui_honor::feed_pvp_name_strings", "a feed in the drain phase: the rank names, which no later drain writes"),
         ("::ui_models::sync_tiles", "a feed in the drain phase: the model tiles' state, which no later drain writes"),
@@ -1843,7 +1842,7 @@ pub(crate) mod schedule_tests {
         );
         // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 25,
+            own > 21,
             "the census found only {own} holders with their own step"
         );
     }
@@ -2044,8 +2043,6 @@ pub(crate) mod schedule_tests {
          "the selection setter's tail (`0x524f54`), run at the step of every writer that moved the selection"),
         ("net/handler_step_tests.rs", "both", Because::Deliberate,
          "a test's step that raises on both lists, run by `net::handlers::step` alone and never scheduled"),
-        ("sound/ui.rs", "feed_drivers", Because::MemoLatched,
-         "the device list rides a `VmMemo` seed, glue VM included, which a gate would starve; a `SOUND_DEVICE_UPDATE` taken before the interface is up is the reference's own drop, as the sound device-change handler signals only once the game UI is initialised"),
         ("ui_chat.rs", "end_session_chat", Because::Deliberate,
          "the session end in `OnExit(InWorld)`: it empties the chat log and clears the game VM's windows, publishing nothing a VM waits for"),
         ("ui_chat/recruitment.rs", "signal_chat_windows", Because::Deliberate,

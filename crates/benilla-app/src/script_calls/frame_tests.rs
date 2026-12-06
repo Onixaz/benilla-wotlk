@@ -3404,6 +3404,35 @@ fn an_auto_equip_is_locked_and_sent_inside_its_call() {
     );
 }
 
+/// A right-click's auto-equip holds the item with the setter's sound flag 0 (`0x6dff63`, skipped at
+/// `0x520858`), so the clear after the send plays the item's put-down alone (`0x6dfebd` -> `0x5192f9`).
+#[test]
+fn a_right_click_auto_equip_plays_the_put_down_alone() {
+    let mut rig = bag_rig!();
+    crate::sound::ui::played::take();
+    rig.lent("UseContainerItem(0, 2)");
+    assert!(
+        matches!(
+            rig.sent_but_names()[..],
+            [ClientCommand::AutoEquipItem {
+                bag_index: 255,
+                slot: 24
+            }]
+        ),
+        "the auto-equip went out"
+    );
+    assert_eq!(
+        crate::sound::ui::played::take(),
+        [format!("ItemPutDown({HELM})")]
+    );
+    rig.frame();
+    assert_eq!(
+        crate::sound::ui::played::take(),
+        Vec::<String>::new(),
+        "no pair follows on the frame"
+    );
+}
+
 /// `EquipCursorItem` on a slot the item does not fit falls to the auto-equip with the bind
 /// question off (`0x51a51a`), sent inside the call.
 #[test]

@@ -203,6 +203,7 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::spell::group_relation::publish_group_roster", "Net"),
     ("::query_statuses", "Net"),
     ("::ui_trade::answer_trade_request", "Net"),
+    ("::sound::engine::restart_on_lost_device", "Net"),
     ("::player::controller::control", "Idle/Movement"),
     ("::transport::tick_transports", "Idle/Movement"),
     ("::game_loop::run_idle", "Idle/Handlers"),
@@ -210,6 +211,7 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::ui_script::glue_mgr::drive_glue_mgr", "Paint/LayerUpdate"),
     ("::cinematic::send_opening_cinematic", "Paint/LayerUpdate"),
     ("::screenshot::ask_for_captures", "Paint/LayerUpdate"),
+    ("::cvars::fire_cvar_changes", "Paint/LayerUpdate"),
     ("::queries::update_current_area", "Paint/WorldUpdate"),
     (
         "::player::camera_view::drain_view_requests",

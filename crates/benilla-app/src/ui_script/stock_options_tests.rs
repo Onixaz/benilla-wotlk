@@ -563,7 +563,7 @@ fn the_sound_panels_device_pick_writes_the_index_and_restarts() {
     s.set_sound_output_drivers(Some(vec!["Speakers".into(), "Headphones".into()]));
     s.fire_event("PLAYER_ENTERING_WORLD", Vec::<ScriptValue>::new());
     let _ = s.take_cvar_changes();
-    assert!(!s.take_sound_restart());
+    assert_eq!(s.take_sound_restarts(), 0);
     s.run(
         "AudioOptionsFrame_Toggle() \
          ToggleDropDownMenu(1, nil, AudioOptionsSoundPanelHardwareDropDown)",
@@ -585,7 +585,7 @@ fn the_sound_panels_device_pick_writes_the_index_and_restarts() {
     );
     s.run("DropDownList1Button3:Click()").unwrap();
     assert_eq!(s.cvar("Sound_OutputDriverIndex").as_deref(), Some("2"));
-    assert!(s.take_sound_restart(), "a device pick restarts at once");
+    assert_eq!(s.take_sound_restarts(), 1, "a device pick restarts at once");
     assert_eq!(
         s.eval::<String>("return AudioOptionsSoundPanelHardwareDropDownText:GetText()")
             .unwrap(),
@@ -593,7 +593,11 @@ fn the_sound_panels_device_pick_writes_the_index_and_restarts() {
     );
     s.run("AudioOptionsFrameCancel:Click()").unwrap();
     assert_eq!(s.cvar("Sound_OutputDriverIndex").as_deref(), Some("0"));
-    assert!(s.take_sound_restart(), "Cancel restarts on the old device");
+    assert_eq!(
+        s.take_sound_restarts(),
+        1,
+        "Cancel restarts on the old device"
+    );
     let errors = options_errors(s.take_errors());
     assert!(errors.is_empty(), "errors: {errors:#?}");
 }

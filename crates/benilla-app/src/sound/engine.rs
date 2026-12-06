@@ -4,8 +4,7 @@
 //! once, in the sound interface's init (`0x4c82e0`) → the sound engine's init (`0x87c710`), and
 //! again only when the Sound panel calls `Sound_GameSystem_RestartSoundSystem` (`0x985d30`: a
 //! shutdown and an init). [`EngineSettings`] is that latch: [`boot_settings`] fills it from the
-//! stored config before the device opens, and [`restart_sound_system`] refills it from the live
-//! CVars. A restart stops every sound (`0x87ded0`), and the zone pump picks its music again.
+//! stored config before the device opens, and [`restart_now`] refills it from the live CVars. A restart stops every sound (`0x87ded0`), and the zone pump picks its music again.
 //!
 //! The output device list is the reference's cache: index 0 is "System Default", index `i` the
 //! host's device `i - 1`, enumerated at init and at each restart. The choice persists by name
@@ -114,19 +113,6 @@ pub(super) fn boot_settings() -> (OutputDrivers, EngineSettings) {
     (drivers, settings)
 }
 
-/// A request to restart the sound system, from the panel's `Sound_GameSystem_RestartSoundSystem`
-/// or a lost output device. Every stream owner stops its sounds on it.
-#[derive(Message, Clone, Copy, Debug)]
-pub(crate) struct SoundRestart;
-
-/// A lost device restarted the engine and the VM has not heard `SOUND_DEVICE_UPDATE` yet.
-#[derive(Resource, Default)]
-pub(crate) struct DeviceChanged(pub(super) bool);
-
-/// The restart's systems; a stream owner stops its sounds after it, in the same frame.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct RestartSet;
-
 /// The index CVar's handler (`0x4d0dd0`): an index write stores that entry's name in
 /// `Sound_OutputDriverName`; an index past the list stores `""`, as FMOD's failed name read leaves
 /// the zeroed buffer.
@@ -153,30 +139,51 @@ pub(super) fn write_back_driver(out: NonSend<SoundOutput>, mut cvars: ResMut<Cva
     cvars.set("Sound_OutputDriverIndex", &out.engine.driver.to_string());
 }
 
-/// A lost output device restarts: the device-change handler (`0x4c66b0`) → the driver check
-/// (`0x4c6560`) resets the index to 0 and restarts; the panel's own restart arrives through
-/// [`super::ui`].
-pub(super) fn restart_on_lost_device(
-    mut out: NonSendMut<SoundOutput>,
-    mut restarts: MessageWriter<SoundRestart>,
-) {
-    if out.mixer.as_mut().is_some_and(super::Mixer::take_fell_back) {
-        restarts.write(SoundRestart);
+/// A lost output device restarts at the network poll, as the device-change handler runs on its
+/// event (`0x4c66b0`, registered for event 7): the driver check (`0x4c6560`) resets the index to 0
+/// and restarts, then `SOUND_DEVICE_UPDATE` fires (`0x4c66e3`).
+pub(crate) fn restart_on_lost_device(world: &mut World) {
+    let fell_back = world
+        .get_non_send_resource_mut::<SoundOutput>()
+        .is_some_and(|mut out| out.mixer.as_mut().is_some_and(super::Mixer::take_fell_back));
+    if !fell_back {
+        return;
+    }
+    restart_now(world);
+    if game_ui_up(world) {
+        crate::ui_script::safe_world::lend(world, |script| {
+            script.fire_event("SOUND_DEVICE_UPDATE", Vec::new());
+        });
     }
 }
 
-/// The restart itself: re-enumerate the devices, re-read the latch from the live CVars, stop every
-/// kit channel and reopen the output. The streams' owners stop theirs on the same message.
-pub(super) fn restart_sound_system(
-    mut restarts: MessageReader<SoundRestart>,
+/// Whether the handler signals `SOUND_DEVICE_UPDATE`: only while the game UI is up (`0x4c66d3`),
+/// whose init sets the flag (`0x52ae45`) as it registers the UI idle (`0x52ae4f`) and whose shutdown
+/// clears it (`0x529034`) before unregistering the idle (`0x529112`); the glue screens get no event.
+fn game_ui_up(world: &World) -> bool {
+    world
+        .get_resource::<crate::game_loop::IdleList>()
+        .is_some_and(|list| list.order().contains(&crate::game_loop::IdleHandler::Ui))
+}
+
+/// The restart in its caller's step (`0x985d30`: the shutdown `0x4c6230`, then the init
+/// `0x4c82e0`): the engine's own part, then every stream owner stops its sounds (`0x87ded0`).
+pub(crate) fn restart_now(world: &mut World) {
+    #[cfg(test)]
+    super::ui::played::note("Restart".to_string());
+    use bevy::ecs::system::RunSystemOnce;
+    let _ = world.run_system_once(restart_sound_system);
+    super::zone::stop_for_restart(world);
+    super::glue::stop_for_restart(world);
+}
+
+/// The engine's part of a restart: re-enumerate the devices, re-read the latch from the live
+/// CVars, stop every kit channel and reopen the output.
+fn restart_sound_system(
     mut out: NonSendMut<SoundOutput>,
     mut drivers: ResMut<OutputDrivers>,
     mut cvars: ResMut<Cvars>,
-    mut device_changed: ResMut<DeviceChanged>,
 ) {
-    if restarts.read().count() == 0 {
-        return;
-    }
     let lost = out.mixer.is_some()
         && out.engine.driver != 0
         && !output::device_names()
@@ -203,14 +210,26 @@ pub(super) fn restart_sound_system(
         mixer.select_output(device);
     }
     out.engine = settings;
-    if lost {
-        device_changed.0 = true;
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The device-change handler signals only while the game UI's idle is registered (`0x4c66d3`).
+    #[test]
+    fn the_device_update_signals_only_with_the_game_ui_up() {
+        use crate::game_loop::{IdleHandler, IdleList};
+        let mut world = World::new();
+        assert!(!game_ui_up(&world), "no idle list");
+        world.init_resource::<IdleList>();
+        world.resource_mut::<IdleList>().register(IdleHandler::Glue);
+        assert!(!game_ui_up(&world), "the glue screens");
+        world.resource_mut::<IdleList>().register(IdleHandler::Ui);
+        assert!(game_ui_up(&world), "the game UI's init");
+        world.resource_mut::<IdleList>().unregister(IdleHandler::Ui);
+        assert!(!game_ui_up(&world), "its shutdown");
+    }
 
     fn drivers() -> OutputDrivers {
         OutputDrivers(vec!["Speakers".into(), "Headphones".into()])

@@ -215,7 +215,6 @@ pub(crate) struct ScriptItemUse<'w, 's> {
     aim: Local<'s, Option<crate::spell::cast_target::Aim>>,
     trade: Option<Res<'w, crate::ui_trade::TradeSession>>,
     self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    equip_sound: MessageWriter<'w, crate::sound::AutoEquipSound>,
     /// The read call's queue, which runs it with the world once the use returns.
     queue: Commands<'w, 's>,
     targeting: crate::spell::cast_target::CastTargeting<'w, 's>,
@@ -420,7 +419,6 @@ impl ScriptItemUse<'_, '_> {
             aim,
             trade: _,
             self_q,
-            equip_sound,
             queue,
             targeting,
             loot_latch,
@@ -494,7 +492,6 @@ impl ScriptItemUse<'_, '_> {
                     class: t.class,
                     has_text,
                     inventory_type: t.inventory_type,
-                    display_info_id: t.display_info_id,
                     start_quest: t.start_quest,
                     use_spell: t.use_spell.map(|u| u.spell_id),
                     unwraps_gift: t.unwraps_gift(inst_flags),
@@ -509,9 +506,8 @@ impl ScriptItemUse<'_, '_> {
         // (`[rec+0x1a8]`) is set. Everything below is the use dispatcher, in its own order.
         if let Some(c) = clicked.filter(|c| !direct && c.start_quest == 0 && c.inventory_type != 0)
         {
-            // This path never moves the cursor, so it plays the equip sound itself; a deferred
-            // equip plays none, as the reference's sound rides the arm that sends.
-            if auto_equip_item(
+            // The held item's silent set and the clear after the send play its put-down alone (`0x6dff63`, `0x6dfebd`).
+            auto_equip_item(
                 script,
                 gate,
                 &ladder.objects,
@@ -521,11 +517,7 @@ impl ScriptItemUse<'_, '_> {
                 wire_slot,
                 Some(c.guid),
                 false,
-            ) {
-                equip_sound.write(crate::sound::AutoEquipSound {
-                    display_id: c.display_info_id,
-                });
-            }
+            );
             return;
         }
         // A Glyph-class template (16) fires `USE_GLYPH` (`0x5d8ad3`), then the direct use runs after its listeners at its own step (`0x5d8ae3` -> `0x708c20`).
@@ -752,7 +744,7 @@ fn repair_step(
         return;
     }
     debug!("ui_items: repair lua bag {bag} slot {slot} (item {guid:#x})");
-    script.queue_sound_kit("ITEM_REPAIR");
+    script.play_sound_kit("ITEM_REPAIR");
     let _ = commands.0.send(ClientCommand::RepairItem {
         vendor,
         item_guid: guid,
@@ -773,7 +765,6 @@ struct Clicked {
     /// Instance `ITEM_FIELD_FLAGS & 0x200`, set on a letter copied from mail.
     has_text: bool,
     inventory_type: u32,
-    display_info_id: u32,
     start_quest: u32,
     /// The template's on-use spell, the key of the cast tail's in-flight guard.
     use_spell: Option<u32>,
@@ -1106,8 +1097,7 @@ mod tests {
     fn open_the_clam() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::sound::AutoEquipSound>()
-            .add_message::<crate::creature_anim::SheathRequest>()
+        app.add_message::<crate::creature_anim::SheathRequest>()
             .init_resource::<crate::ui_merchant::MerchantOpen>()
             .init_non_send_resource::<crate::ui_bank::BankOpen>()
             .init_resource::<crate::ui_item_text::ItemText>()
@@ -1205,8 +1195,8 @@ mod tests {
             .resource_mut::<crate::ui_merchant::MerchantOpen>()
             .vendor = Some(VENDOR);
         {
+            crate::sound::ui::played::take();
             let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
-            script.take_sounds();
             let mut bag = benilla_ui::script::ContainerState {
                 num_slots: 16,
                 ..Default::default()
@@ -1239,12 +1229,10 @@ mod tests {
             })
         ));
         assert!(rx.try_recv().is_err(), "the repair alone: no use or sale");
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        // The kit plays inside the click's step, ahead of its send (`0x5e88bc`).
         assert_eq!(
-            script.take_sounds(),
-            vec![benilla_ui::script::SoundRequest::KitName(
-                "ITEM_REPAIR".into()
-            )]
+            crate::sound::ui::played::take(),
+            [r#"KitName("ITEM_REPAIR")"#]
         );
     }
 
@@ -1272,8 +1260,8 @@ mod tests {
                 (head + 1, (HELM >> 32) as u32),
             ])));
         {
+            crate::sound::ui::played::take();
             let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
-            script.take_sounds();
             let mut slots: benilla_ui::script::InventorySlots = Default::default();
             slots[1] = Some(benilla_ui::script::InvSlotView {
                 item_id: 7,
@@ -1298,12 +1286,10 @@ mod tests {
                 guild_bank: false,
             })
         ));
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        // The kit plays inside the click's step, ahead of its send (`0x5e88bc`).
         assert_eq!(
-            script.take_sounds(),
-            vec![benilla_ui::script::SoundRequest::KitName(
-                "ITEM_REPAIR".into()
-            )]
+            crate::sound::ui::played::take(),
+            [r#"KitName("ITEM_REPAIR")"#]
         );
     }
 
@@ -1311,7 +1297,7 @@ mod tests {
     /// the message rows queued for their sound.
     struct RepairClick {
         sent: Vec<ClientCommand>,
-        sounds: Vec<benilla_ui::script::SoundRequest>,
+        sounds: Vec<String>,
         shown: Vec<String>,
         sounded: Vec<&'static str>,
     }
@@ -1339,8 +1325,8 @@ mod tests {
             .entity_mut(me)
             .insert(player(slot_field, money));
         {
+            crate::sound::ui::played::take();
             let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
-            script.take_sounds();
             record_errors(&script);
             script.set_merchant(Some(benilla_ui::script::MerchantState {
                 can_repair: true,
@@ -1374,10 +1360,10 @@ mod tests {
         }
         run_container_clicks(app.world_mut());
         let sounded = crate::ui_merchant::purse_fixture::sounded(app.world());
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        let script = app.world_mut().non_send_resource_mut::<UiScript>();
         RepairClick {
             sent: rx.try_iter().collect(),
-            sounds: script.take_sounds(),
+            sounds: crate::sound::ui::played::take(),
             shown: crate::ui_merchant::purse_fixture::shown(&script),
             sounded,
         }
@@ -1412,12 +1398,7 @@ mod tests {
             ),
             "{price} in the purse pays the {price}"
         );
-        assert_eq!(
-            exact.sounds,
-            vec![benilla_ui::script::SoundRequest::KitName(
-                "ITEM_REPAIR".into()
-            )]
-        );
+        assert_eq!(exact.sounds, [r#"KitName("ITEM_REPAIR")"#]);
         assert!(exact.shown.is_empty() && exact.sounded.is_empty());
     }
 
@@ -2700,8 +2681,7 @@ mod bind_confirm_tests {
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::sound::AutoEquipSound>()
-            .add_message::<crate::creature_anim::SheathRequest>()
+        app.add_message::<crate::creature_anim::SheathRequest>()
             .init_resource::<crate::ui_merchant::MerchantOpen>()
             .init_non_send_resource::<crate::ui_bank::BankOpen>()
             .init_resource::<crate::ui_item_text::ItemText>()

@@ -201,6 +201,21 @@ pub(crate) fn set_cursor_with(
     payload: CursorPayload,
     unlock: bool,
 ) {
+    set_cursor_full(model, payload, unlock, true);
+}
+
+/// The item setter with its sound flag clear, as the auto-equip calls it (`0x6dff63`): no pickup kit (`0x520858`).
+pub(crate) fn set_cursor_item_silent(model: &mut crate::script::ModelGuard<'_>, item: CursorItem) {
+    set_cursor_full(model, CursorPayload::Item(item), true, false);
+}
+
+/// A cursor setter; the item setter plays its pickup kit only with `sound` set (`0x520858` -> `0x520861`).
+fn set_cursor_full(
+    model: &mut crate::script::ModelGuard<'_>,
+    payload: CursorPayload,
+    unlock: bool,
+    sound: bool,
+) {
     clear_cursor_with(model, unlock, true);
     // What follows the payload's write: the bar's grid, the pet bar's, and the setter's own event.
     let (grid, event) = match &payload {
@@ -229,7 +244,11 @@ pub(crate) fn set_cursor_with(
             (None, Some("CURSOR_UPDATE"))
         }
     };
+    let sound = sound.then(|| grab_sound(model, &payload)).flatten();
     model.cursor = Some(payload);
+    if let Some(sound) = sound {
+        model.play(sound);
+    }
     if let Some(grid) = grid {
         model.raise(grid, Vec::new());
         model.cursor_grid_shown = true;
@@ -387,6 +406,80 @@ fn mode_of(payload: &CursorPayload) -> u8 {
     }
 }
 
+/// The kit a cursor setter plays as it takes `payload`: an item object's pickup (`0x520861`, none
+/// with no object), a vendor or virtual item's off its sound group (`0x520d9b`), the coin
+/// (`0x5208c8`, `0x520937`), else the generic grab (`0x520a2a`, `0x520b8c`, `0x520c2f`, `0x520d12`,
+/// `0x520e10`).
+fn grab_sound(model: &Model, payload: &CursorPayload) -> Option<super::SoundRequest> {
+    use super::SoundRequest;
+    match (payload, held_item(payload)) {
+        (CursorPayload::Item(item), _) => item_object_sound(model, item, false),
+        (_, Some(item_id)) => Some(SoundRequest::ItemPickup(item_id)),
+        (CursorPayload::Money(_) | CursorPayload::GuildBankMoney(_), _) => {
+            Some(SoundRequest::KitName(COIN_KIT.to_string()))
+        }
+        _ => Some(SoundRequest::KitName(
+            "INTERFACESOUND_CURSORGRABOBJECT".to_string(),
+        )),
+    }
+}
+
+/// An item object's pickup or put-down (`0x4d0020` with 0 or 1): a wrapped item's own kit
+/// (`0x4d006d`, `0x4d007c`), else its sound group's (`0x4d0057`); nothing with no item object.
+pub(crate) fn item_object_sound(
+    model: &Model,
+    item: &CursorItem,
+    put_down: bool,
+) -> Option<super::SoundRequest> {
+    use super::SoundRequest;
+    guid_at(model, item.bag, item.slot)?;
+    let wrapped =
+        super::container::live_slot(model, item.bag, item.slot).is_some_and(|s| s.flags & 0x8 != 0);
+    Some(match (wrapped, put_down) {
+        (true, true) => SoundRequest::KitName("(DONOTRENAME)WrappedItemDrop".to_string()),
+        (true, false) => SoundRequest::KitName("(DONOTRENAME)WrappedItemPickup".to_string()),
+        (false, true) => SoundRequest::ItemPutDown(item.item_id),
+        (false, false) => SoundRequest::ItemPickup(item.item_id),
+    })
+}
+
+/// The coin kit both money modes play on their set and their clear (`0x5208b3`, `0x519327`).
+const COIN_KIT: &str = "LOOTWINDOWCOINSOUND";
+
+/// The item a payload holds whose sound group its gestures play: modes 1, 5, 7 and 11.
+fn held_item(payload: &CursorPayload) -> Option<u32> {
+    match payload {
+        CursorPayload::Item(i) => Some(i.item_id),
+        CursorPayload::Merchant(m) => Some(m.item_id),
+        CursorPayload::GuildBankItem(g) => Some(g.item_id),
+        CursorPayload::Action(a) if mode_of(payload) == 7 => Some(a.action),
+        _ => None,
+    }
+}
+
+/// The kits the clear plays for the payload it drops, by mode (`0x5192aa`): an item its put-down
+/// when its object is still there (`0x5192f9`); coins the coin (`0x519332`, `0x519364`); a vendor
+/// row and a bar item their put-down then the generic drop (`0x5193a7`, `0x5193c6`); a guild bank
+/// item its put-down alone (`0x5193e8`); the rest the generic drop (`0x51943f`).
+fn drop_sounds(model: &Model, payload: &CursorPayload) -> Vec<super::SoundRequest> {
+    use super::SoundRequest;
+    let drop = || SoundRequest::KitName("INTERFACESOUND_CURSORDROPOBJECT".to_string());
+    match (mode_of(payload), payload) {
+        (1, CursorPayload::Item(i)) => item_object_sound(model, i, true).into_iter().collect(),
+        (2 | 12, _) => vec![SoundRequest::KitName(COIN_KIT.to_string())],
+        (5 | 7, _) => held_item(payload)
+            .map(SoundRequest::ItemPutDown)
+            .into_iter()
+            .chain([drop()])
+            .collect(),
+        (11, _) => held_item(payload)
+            .map(SoundRequest::ItemPutDown)
+            .into_iter()
+            .collect(),
+        _ => vec![drop()],
+    }
+}
+
 /// The cursor clear (`0x519280`): an armed gift wrap is cancelled; the payload's fields zero by its mode (an item's source unlocking first, only with `unlock`; coins signalling their frame, only with `signal`); a shown grid hides under the mode still standing; then the mode zeroes and `CURSOR_UPDATE` fires, on every call, an empty cursor included.
 pub(crate) fn clear_cursor_with(
     model: &mut crate::script::ModelGuard<'_>,
@@ -401,6 +494,14 @@ pub(crate) fn clear_cursor_with(
     }
     let held = model.cursor.clone();
     let mode = held.as_ref().map_or(0, mode_of);
+    let sounds = held
+        .as_ref()
+        .map(|p| drop_sounds(model, p))
+        .unwrap_or_default();
+    // The mode's kits play inside the clear; no listener reads a sound, so they lead its signals.
+    for sound in sounds {
+        model.play(sound);
+    }
     match held {
         // The item unlocks while the cursor still holds it (`0x5192c9`), then its fields zero (`0x519301`).
         Some(CursorPayload::Item(item)) if unlock => {

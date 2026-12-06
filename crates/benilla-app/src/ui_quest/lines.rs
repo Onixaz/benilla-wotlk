@@ -122,7 +122,7 @@ fn turn_in_lines(
         &mut sink,
         UiError::s("ERR_QUEST_COMPLETE_S", t.title.clone()),
     );
-    script.queue_sound_kit("igQuestListComplete");
+    script.play_sound_kit("igQuestListComplete");
     if c.xp != 0 {
         say(
             &mut script,
@@ -441,12 +441,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .take_sounds(),
-            [benilla_ui::script::SoundRequest::KitName(
-                "igQuestListComplete".into()
-            )]
+            crate::sound::ui::played::take(),
+            [r#"KitName("igQuestListComplete")"#]
         );
         assert_eq!(
             app.world().non_send_resource::<QuestGiver>().chosen_reward,
