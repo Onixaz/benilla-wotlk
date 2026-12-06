@@ -446,25 +446,6 @@ fn mouselook_stop_ends_a_right_drag_and_its_release_clicks_nothing() {
     assert_eq!(w.resource::<Messages<WorldRightClick>>().len(), 1);
 }
 
-/// `MouselookStart` disarms the pending click and raises the channel inside its call
-/// (`0x5fcc10`), before any latch: what the caller's next line or a frame's reader sees.
-#[test]
-fn mouselook_start_moves_the_channel_inside_its_call() {
-    let mut w = world(false);
-    frame(&mut w, 0.0);
-    w.resource_mut::<WorldClickTests>().right = Some(PressGesture::new(0.0));
-    lua(&mut w, "MouselookStart()");
-    let wm = &w.resource::<CameraControl>().world_mouse;
-    assert!(
-        wm.turn() && wm.rose() && wm.disarmed(),
-        "the channel moved in the call"
-    );
-    assert!(
-        w.resource::<WorldClickTests>().right.is_none(),
-        "the pending click disarmed in the call"
-    );
-}
-
 /// `MouselookStart` under a left drag sets the other primary channel: the both-button run, its
 /// rise, and the left click disarmed; the left release hands the session to the mouselook.
 #[test]
@@ -543,8 +524,8 @@ fn vehicle_facing_sync_clamps_camera_only_once_latched_inside_range() {
     );
 }
 
-/// Characterization: `MouselookStart` and `MouselookStop` move nothing in their call; the channel
-/// rises, and the pending click disarms, at the next latch, and the stop lands at the latch after.
+/// `MouselookStart` raises the channel and disarms the pending click inside its call (`0x5fcc10`),
+/// and `MouselookStop` drops it inside its call (`0x5fc890`): the latch after moves nothing.
 #[test]
 fn mouselook_start_and_stop_against_the_latch() {
     let mut w = world(false);
@@ -553,6 +534,7 @@ fn mouselook_start_and_stop_against_the_latch() {
     lua(&mut w, "MouselookStart()");
     let in_call = {
         let wm = &w.resource::<CameraControl>().world_mouse;
+        assert!(wm.rose() && wm.disarmed(), "the rise and the disarm");
         (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
     };
     w.run_system_once(latch_world_mouse).unwrap();
@@ -560,10 +542,10 @@ fn mouselook_start_and_stop_against_the_latch() {
         let wm = &w.resource::<CameraControl>().world_mouse;
         (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
     };
-    assert_eq!((in_call, at_latch), ((false, true), (true, false)));
+    assert_eq!((in_call, at_latch), ((true, false), (true, false)));
     lua(&mut w, "MouselookStop()");
     let in_call = w.resource::<CameraControl>().world_mouse.turn();
     w.run_system_once(latch_world_mouse).unwrap();
     let at_latch = w.resource::<CameraControl>().world_mouse.turn();
-    assert_eq!((in_call, at_latch), (true, false));
+    assert_eq!((in_call, at_latch), (false, false));
 }

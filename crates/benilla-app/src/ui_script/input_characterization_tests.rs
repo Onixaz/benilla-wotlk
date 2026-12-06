@@ -165,56 +165,6 @@ fn a_repeated_sit_before_the_echo_keeps_the_barber_shop_open() {
     assert_ne!(open, 0, "the shop is still open");
 }
 
-/// A lent call's binding functions move their bits inside the call: the ungated one-shots fire
-/// from a script's chunk, and a key's body (the binding execute, with the `World` lent as the
-/// binding pass lends it) sets its bit and edge with its Start (`0x5fa170`) and clears it with its
-/// Stop (`0x5fa450`), each before the call returns, with no frame run and no call left waiting.
-#[test]
-fn a_lent_binding_call_moves_its_bit_inside_the_call() {
-    use crate::bindings::{BindingsState, Input};
-    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
-        return;
-    };
-    rig.run(1);
-    lua(&mut rig, "ToggleSheath() CameraZoomIn(2)");
-    {
-        let state = rig.app.world().resource::<BindingsState>();
-        assert!(state.fired(Input::ToggleSheath));
-        assert!(state.fired(Input::CameraZoomIn));
-        assert_eq!(state.amount(Input::CameraZoomIn), 2.0);
-    }
-    let key = |rig: &mut Rig, down: bool| {
-        super::live::with_live_world(rig.app.world_mut(), |s| {
-            s.execute_binding("MOVEFORWARD", down)
-        })
-        .expect("a VM")
-        .expect("the body runs")
-    };
-    assert!(key(&mut rig, true));
-    {
-        let state = rig.app.world().resource::<BindingsState>();
-        assert!(state.pressed(Input::MoveForward), "the body's Start");
-        assert!(state.just_pressed(Input::MoveForward), "and its edge");
-        assert!(state.control_changed());
-    }
-    assert!(key(&mut rig, false));
-    assert!(
-        !rig.app
-            .world()
-            .resource::<BindingsState>()
-            .pressed(Input::MoveForward),
-        "the body's Stop cleared it in the call"
-    );
-    assert!(
-        rig.app
-            .world_mut()
-            .non_send_resource_mut::<benilla_ui::script::UiScript>()
-            .take_script_calls()
-            .is_empty(),
-        "no call left waiting"
-    );
-}
-
 /// The stand state sends the tap saw.
 fn stands(rx: &Receiver<ClientCommand>) -> usize {
     rx.try_iter()
@@ -276,8 +226,10 @@ fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update()
     );
 }
 
-/// Characterization: a lent call's binding functions only queue their input; the one-shots and a
-/// key body's Start and Stop reach the binding state at the next binding pass.
+/// A lent call's binding functions move their bits inside the call: the ungated one-shots fire
+/// from a script's chunk, and a key's body (the binding execute, with the `World` lent as the
+/// binding pass lends it) sets its bit and edge with its Start (`0x5fa170`) and clears it with its
+/// Stop (`0x5fa450`), each before the call returns, with no call left waiting.
 #[test]
 fn a_lent_binding_call_against_the_binding_pass() {
     use crate::bindings::{BindingsState, Input};
@@ -285,12 +237,13 @@ fn a_lent_binding_call_against_the_binding_pass() {
         return;
     };
     rig.run(1);
-    lua(&mut rig, "ToggleSheath()");
-    let in_call = rig
-        .app
-        .world()
-        .resource::<BindingsState>()
-        .fired(Input::ToggleSheath);
+    lua(&mut rig, "ToggleSheath() CameraZoomIn(2)");
+    let in_call = {
+        let state = rig.app.world().resource::<BindingsState>();
+        assert!(state.fired(Input::CameraZoomIn));
+        assert_eq!(state.amount(Input::CameraZoomIn), 2.0);
+        state.fired(Input::ToggleSheath)
+    };
     let key = |rig: &mut Rig, down: bool| {
         super::live::with_live_world(rig.app.world_mut(), |s| {
             s.execute_binding("MOVEFORWARD", down)
@@ -299,19 +252,25 @@ fn a_lent_binding_call_against_the_binding_pass() {
         .expect("the body runs")
     };
     assert!(key(&mut rig, true));
-    let start_in_call = rig
+    let start_in_call = {
+        let state = rig.app.world().resource::<BindingsState>();
+        assert!(state.just_pressed(Input::MoveForward), "the Start's edge");
+        assert!(state.control_changed());
+        state.pressed(Input::MoveForward)
+    };
+    assert!(key(&mut rig, false));
+    let stop_in_call = !rig
         .app
         .world()
         .resource::<BindingsState>()
         .pressed(Input::MoveForward);
-    rig.run(1);
-    let start_at_pass = rig
-        .app
-        .world()
-        .resource::<BindingsState>()
-        .pressed(Input::MoveForward);
-    assert_eq!(
-        (in_call, start_in_call, start_at_pass),
-        (false, false, true)
+    assert!(
+        rig.app
+            .world_mut()
+            .non_send_resource_mut::<benilla_ui::script::UiScript>()
+            .take_script_calls()
+            .is_empty(),
+        "no call left waiting"
     );
+    assert_eq!((in_call, start_in_call, stop_in_call), (true, true, true));
 }
