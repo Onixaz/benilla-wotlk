@@ -324,7 +324,8 @@ impl super::UiScript {
     }
 
     /// The item setter a bag item's auto-equip runs first (`0x6dfee0` -> `0x520770`): what was held
-    /// clears with its item unlocked, then the slot's item is held, unlocked, with no sound. An
+    /// clears with its item unlocked, then the slot's item is held, unlocked, with no pickup kit
+    /// (its sound flag is 0, `0x6dff63`). An
     /// empty slot only clears. Run with the item store lent: the clear unlocks through it.
     pub fn hold_bag_item(&mut self, bag: i64, slot: u32) {
         let mut model = self.model_mut();
@@ -343,11 +344,11 @@ impl super::UiScript {
             bar_placeable: s.bar_placeable,
             equip_slots: s.equip_slots.clone(),
         };
-        cursor::set_cursor(&mut model, CursorPayload::Item(item));
+        cursor::set_cursor_item_silent(&mut model, item);
     }
 
-    /// The auto-equip's clear once its send is out (`0x6dfebd`): the cursor empties and its item
-    /// stays locked until the answer.
+    /// The auto-equip's clear once its send is out (`0x6dfebd`): the cursor empties, playing the
+    /// item's put-down (`0x5192f9`), and its item stays locked until the answer.
     pub fn clear_cursor_after_equip(&mut self) {
         cursor::clear_cursor_with(&mut self.model_mut(), false, true);
     }
@@ -1090,7 +1091,7 @@ mod tests {
         ContainerMove, ContainerSlot, ContainerState, PendingWrap, SwapGate, UiCursorMode,
     };
     use crate::script::cursor::EQUIPMENT_BAG;
-    use crate::script::{MerchantItem, MerchantState, UiScript};
+    use crate::script::{MerchantItem, MerchantState, SoundRequest, UiScript};
     use std::collections::HashMap;
 
     fn backpack() -> ContainerState {
@@ -1959,7 +1960,15 @@ mod tests {
         assert_eq!(s.take_merchant_slot_buys(), vec![(0, 1, 1)]);
         assert!(s.cursor_payload().is_none());
         assert!(s.waiting_repairs().is_empty());
-        assert!(s.take_sounds().is_empty());
+        // The grab's pickup, then the clear's put-down and drop (`0x520d9b`, `0x5193a7`, `0x5193c6`).
+        assert_eq!(
+            s.take_sounds(),
+            [
+                SoundRequest::ItemPickup(159),
+                SoundRequest::ItemPutDown(159),
+                SoundRequest::KitName("INTERFACESOUND_CURSORDROPOBJECT".into()),
+            ]
+        );
 
         // The right-click clears the vendor row with no packet and repairs instead.
         s.run("PickupMerchantItem(1) UseContainerItem(0, 1)")
@@ -1992,7 +2001,14 @@ mod tests {
         );
         assert!(s.cursor_payload().is_none());
         assert!(s.waiting_repairs().is_empty());
-        assert!(s.take_sounds().is_empty());
+        // The pickup's kit, then the place's clear's put-down (`0x520861`, `0x5192f9`).
+        assert_eq!(
+            s.take_sounds(),
+            [
+                SoundRequest::ItemPickup(117),
+                SoundRequest::ItemPutDown(117)
+            ]
+        );
     }
 
     #[test]

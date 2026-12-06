@@ -874,13 +874,22 @@ mod tests {
         assert_eq!(text_px(NAME_H, 10_000.0), 32.0, "atlas-cell cap, raw law");
     }
 
-    /// An app with the registry, its per-frame sync and a bare VM, which the first update seeds.
+    /// An app with the registry, the apply of the calls made where no `World` was lent, the
+    /// engine writes' flush and a bare VM, which the first update's lend seeds.
     fn cvar_app() -> App {
         let mut app = App::new();
-        app.add_systems(Update, (crate::cvars::sync_cvars, read_plate_cvars).chain())
-            .init_resource::<crate::cvars::Cvars>()
-            .init_resource::<VPlateMode>()
-            .insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        app.add_systems(
+            Update,
+            (
+                crate::script_calls::apply_script_calls,
+                crate::cvars::fire_cvar_changes,
+                read_plate_cvars,
+            )
+                .chain(),
+        )
+        .init_resource::<crate::cvars::Cvars>()
+        .init_resource::<VPlateMode>()
+        .insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
         app.update();
         app
     }

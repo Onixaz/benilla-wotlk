@@ -43,11 +43,11 @@ mod probe;
 mod reverb;
 mod sheathe;
 mod spell;
-mod ui;
+pub(crate) mod ui;
 mod vocal;
 mod water;
 mod weather;
-mod zone;
+pub(crate) mod zone;
 pub(crate) use emote::EmoteSounds;
 /// First-play kit decodes so far, for the probe's tail line.
 pub(crate) fn kit_decodes() -> u32 {
@@ -58,7 +58,7 @@ pub(crate) use greeting::NpcGreetingRequest;
 pub(crate) use kit::SoundKits;
 pub(crate) use message::MessageSounds;
 pub(crate) use mixer::Mixer;
-pub(crate) use ui::{play_item_sound, AutoEquipSound, LootPickupSound};
+pub(crate) use ui::{play_item_sound, LootPickupSound};
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
 
@@ -81,9 +81,9 @@ pub(crate) struct SoundConfig {
     pub ambience: f32,
     /// `Sound_EnableSFX` (default "1", `0x4d1681`): the SFX category's own switch.
     pub sfx_enabled: bool,
-    /// `Sound_EnableMusic`/`Sound_EnableAmbience` (default "1", `0x4d16ed`/`0x4d16a7`). The
-    /// reference's music callback stops and re-picks the stream; benilla keeps it alive at zero
-    /// and resumes mid-track.
+    /// `Sound_EnableMusic`/`Sound_EnableAmbience` (default "1", `0x4d16ed`/`0x4d16a7`). A write
+    /// that leaves the group muted stops its streams inside the set ([`zone::on_enable_cvar`]),
+    /// and the zone selectors pick nothing while it is off ([`Self::music_on`]).
     pub music_enabled: bool,
     pub ambience_enabled: bool,
     /// `Sound_EnableErrorSpeech` (default "1", `0x4d16c7`): gates only your own character's refusal
@@ -105,15 +105,14 @@ pub(crate) struct SoundConfig {
     /// and the zone beds stay down, since the reference blocks on its world load; sounds already
     /// playing, such as the glue theme's fade tail, play out as the reference's do.
     pub world_hold: bool,
-    /// Not a CVar: set while a cinematic plays ([`feed_music_suppression`]), the reference's music
-    /// suppression flag. The cinematic start reaches the same setter as `EnableMusic 0`, which
-    /// stop-and-destroys the track, a cut, never a fade, and the music pump idles while it is set.
-    /// Ambience is untouched: the cinematic never writes its flag.
-    ///
-    /// Kept apart from [`Self::music_enabled`]: the CVar persists to `Config.wtf`, so asserting it
-    /// would save music off for a player who quits mid-cinematic. So the reference's restore latch,
-    /// needed there because its flag is the CVar itself, is not carried.
+    /// Not a CVar: the cinematic-in-progress flag `0xbd07fc` ([`feed_music_suppression`]), set at
+    /// the start (`0x528bd6`) and cleared at the end after its world wait (`0x51d8d7`). No zone
+    /// track starts while it is set (`0x4c9a5d`); a Lua `PlayMusic` still plays. Ambience is
+    /// untouched.
     pub music_suppressed: bool,
+    /// Not a CVar: the camera shot on screen, `(run, shot index)`; each new one runs stop-all-music
+    /// (`0x52648a` -> `0x4c93b0`).
+    pub cinematic_shot: Option<(u64, usize)>,
     /// Deviation: `SoundOutputLimiter`, not a 1.12 CVar, default on, so overlapping full-scale
     /// kits are limited rather than clipped. The reference has no headroom mechanism and clips at
     /// full scale, as kira's hard clamp would (see [`limiter`]).
@@ -136,6 +135,18 @@ pub(crate) struct SoundConfig {
 }
 
 impl SoundConfig {
+    /// The music selector's head (`0x4c88b0`), the same test as the music enable's mute
+    /// (`0x4d15b2`-`0x4d15c9`): all sound on, music on and no movie playing.
+    pub(crate) fn music_on(&self, in_movie: bool) -> bool {
+        self.enabled && self.music_enabled && !in_movie
+    }
+
+    /// The ambience selector's head (`0x4c86f0`), the same test as the ambience enable's mute
+    /// (`0x4d1552`-`0x4d1569`).
+    pub(crate) fn ambience_on(&self, in_movie: bool) -> bool {
+        self.enabled && self.ambience_enabled && !in_movie
+    }
+
     /// The category slider a channel multiplies in (the reference's category pick).
     pub(crate) fn category_amp(&self, cat: kit::SoundCategory) -> f32 {
         if !self.enabled {
@@ -167,6 +178,7 @@ impl Default for SoundConfig {
             reverb: false,
             world_hold: false,
             music_suppressed: false,
+            cinematic_shot: None,
             limiter: true,
             // The reference's registered defaults: "1", "1", "0".
             listener_at_character: true,
@@ -208,7 +220,8 @@ fn apply_focus_gate(
     }
 }
 
-/// Copy the cinematic's music stop into [`SoundConfig::music_suppressed`].
+/// Copy the cinematic flag and its shot into [`SoundConfig::music_suppressed`] and
+/// [`SoundConfig::cinematic_shot`].
 ///
 /// Runs in `WorldStage::Stream`, not `PreUpdate`: the cinematic starts in `Input`, and
 /// [`zone::zone_audio`] in `Present` must see the flag that same frame, or it starts a track (and
@@ -217,11 +230,16 @@ fn feed_music_suppression(
     mut config: ResMut<SoundConfig>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
 ) {
-    let playing = cinematic
-        .as_deref()
-        .is_some_and(crate::cinematic::Cinematic::is_playing);
-    if config.music_suppressed != playing {
-        config.music_suppressed = playing;
+    let cine = cinematic.as_deref();
+    let in_progress = cine.is_some_and(crate::cinematic::Cinematic::in_progress);
+    let shot = cine
+        .and_then(crate::cinematic::Cinematic::playing_shot)
+        .map(|(run, index, _)| (run, index));
+    if config.music_suppressed != in_progress {
+        config.music_suppressed = in_progress;
+    }
+    if config.cinematic_shot != shot {
+        config.cinematic_shot = shot;
     }
 }
 
@@ -443,8 +461,6 @@ impl Plugin for SoundPlugin {
             voice_filters: dsp::VoiceFilters::default(),
         })
         .insert_resource(drivers)
-        .init_resource::<engine::DeviceChanged>()
-        .add_message::<engine::SoundRestart>()
         .add_observer(engine::on_driver_index)
         .init_resource::<SoundConfig>()
         .init_resource::<AudioListener>()
@@ -457,19 +473,12 @@ impl Plugin for SoundPlugin {
                 load_voice_filters.after(crate::entities::setup_entities),
             ),
         )
+        // The device-change handler runs on the poll's event (`0x4c66b0`, the poll at `0x47f149`).
         .add_systems(
             Update,
-            (
-                crate::ui_script::raises::then_fire(ui::drain_restart_request),
-                engine::restart_on_lost_device,
-                engine::restart_sound_system,
-                ui::feed_drivers,
-            )
-                .chain()
-                // After the registry drains the panel's `SetCVar`, which the same click makes.
-                .in_set(crate::ui_script::UiDrain)
-                .after(crate::cvars::CvarSync)
-                .in_set(engine::RestartSet),
+            engine::restart_on_lost_device
+                .before(benilla_world::schedule::WorldStage::Net)
+                .in_set(crate::game_loop::GameLoop::Net),
         )
         .add_systems(PreUpdate, feed_world_hold)
         .add_systems(

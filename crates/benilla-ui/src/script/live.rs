@@ -127,6 +127,12 @@ pub trait LiveState {
     /// out (`0x6e29b5`) and cleared ahead of the 0 (`0x6e2a65`), which `HasFullControl` refuses on.
     fn far_sight(&self) -> bool;
 
+    /// The sound engine's cached output devices after its last init (`0x879290`, `0x8792b0`):
+    /// `None` with no engine.
+    fn sound_output_drivers(&self) -> Option<Vec<String>> {
+        None
+    }
+
     /// The game clock's hour and minute at the call (`0x608230` reads `0xd37f9c` and `0xd37f98`);
     /// `None` before the first time set, whose fields the clock's constructor left at -1 (`0x76c190`).
     fn game_time(&self) -> Option<(i32, i32)> {
@@ -2660,6 +2666,8 @@ pub(crate) struct TestView {
     pub units: std::collections::HashMap<u64, (u32, u32)>,
     /// The control flag; the default view has lost control.
     pub control: bool,
+    /// The sound engine's cached output devices; `None` with no engine.
+    pub sound_drivers: Option<Vec<String>>,
     /// Whether the view looks through a far-sight subject.
     pub far_sight: bool,
     /// Each held unit's `UNIT_DYNAMIC_FLAGS`, 0 when absent.
@@ -2987,6 +2995,10 @@ pub(crate) struct InstanceTestView {
 
 #[cfg(test)]
 impl LiveState for TestView {
+    fn sound_output_drivers(&self) -> Option<Vec<String>> {
+        self.sound_drivers.clone()
+    }
+
     fn threat_list(&self, mob: u64) -> Option<super::ThreatList> {
         self.threat.lists.get(&mob).cloned()
     }

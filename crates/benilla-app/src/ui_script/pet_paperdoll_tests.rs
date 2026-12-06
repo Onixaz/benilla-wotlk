@@ -228,6 +228,8 @@ fn summon_casts_the_selection_and_dismiss_sends_it_home() {
 
         s.run("CompanionButton_OnEnter(CompanionButton1)").unwrap();
         s.run("CompanionSummonButton:Click()").unwrap();
+        // The button's click sound waits as a call of its own where no host is lent.
+        s.take_sounds();
         assert_eq!(
             s.take_script_calls(),
             vec![ScriptCall::CastSpell {

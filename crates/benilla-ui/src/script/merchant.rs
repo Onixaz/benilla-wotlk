@@ -679,9 +679,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 row: row0,
                 texture: item.texture,
             });
-            // The grab's `CURSOR_UPDATE` signal; mode 5 skips the mode-7 `ACTIONBAR_SHOWGRID`
-            // branch.
+            // The grab's item pickup sound (`0x520d9b`) and `CURSOR_UPDATE` signal; mode 5 skips
+            // the mode-7 `ACTIONBAR_SHOWGRID` branch.
             model.cursor = Some(payload);
+            model.play(crate::script::SoundRequest::ItemPickup(item.item_id));
             crate::script::cursor::raise_cursor_update(&mut model);
             Ok(())
         })?,

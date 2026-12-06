@@ -822,11 +822,11 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         let speech = world
             .get_resource::<crate::sound::SoundConfig>()
             .is_none_or(|c| c.error_speech);
-        if let Some(mut script) = world
-            .get_non_send_resource_mut::<UiScript>()
-            .filter(|_| speech)
-        {
-            script.queue_sound_kit(PENDING_BAIL_KIT);
+        if speech {
+            crate::sound::ui::play_request(
+                world,
+                benilla_ui::script::SoundRequest::KitName(PENDING_BAIL_KIT.to_string()),
+            );
         }
         return;
     }

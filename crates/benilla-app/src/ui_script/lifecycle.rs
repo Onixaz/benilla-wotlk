@@ -84,18 +84,19 @@ fn install_glue_vm(world: &mut World, screen: super::glue::GlueScreen) -> bool {
     };
     script.set_glue_file_reader(Box::new(super::reference_ui::read));
     seat_raster_seam_for_load(world, &mut script);
-    // The CVar table before the files load: the options panels read their CVars in `OnLoad`, and
-    // this VM was born before `cvars::sync_cvars`'s per-VM seed.
-    match world.get_resource::<crate::cvars::Cvars>() {
-        Some(cvars) => {
-            script.seed_cvars(cvars.vm_seed());
-            // `GetSavedAccountName` (`0x4dd5d0`) reads the live CVar, which the remember-account
-            // checkbox's `OnLoad` asks for while the files load.
-            if let Some(saved) = cvars.get(crate::login::CVAR_ACCOUNT_NAME) {
-                script.set_glue_saved_account(saved);
-            }
-        }
-        None => script.register_cvars(crate::cvars::registered_pairs()),
+    // The CVar table before the files load: the options panels read their CVars in `OnLoad`.
+    crate::cvars::seed_vm(world, &script);
+    // `GetSavedAccountName` (`0x4dd5d0`) reads the live CVar, which the remember-account
+    // checkbox's `OnLoad` asks for while the files load.
+    if let Some(saved) = world
+        .get_resource::<crate::cvars::Cvars>()
+        .and_then(|cvars| {
+            cvars
+                .get(crate::login::CVAR_ACCOUNT_NAME)
+                .map(str::to_string)
+        })
+    {
+        script.set_glue_saved_account(&saved);
     }
     let start = std::time::Instant::now();
     let failures = super::live::lend_world(world, &mut script, super::glue::load_glue);
@@ -588,16 +589,8 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     }
     // The CVar table goes in before the UI loads: stock `UIOptionsFrame.xml`'s camera dropdowns
     // read `cameraSmoothStyle` and `cameraSmoothTrackingStyle` in their `OnLoad`, where a nil is a
-    // concat error (`UIOptionsFrame.lua:379-384`, `:501-506`), and this VM was born inside this
-    // call, before `cvars::sync_cvars`'s per-VM seed. Its order: the file's unclaimed entries
-    // first, so an addon's `RegisterCVar` starts at the player's value, then the live table.
-    match world.get_resource::<crate::cvars::Cvars>() {
-        Some(cvars) => {
-            script.set_cvar_saved_base(cvars.orphans());
-            script.seed_cvars(cvars.vm_seed());
-        }
-        None => script.register_cvars(crate::cvars::registered_pairs()),
-    }
+    // concat error (`UIOptionsFrame.lua:379-384`, `:501-506`).
+    crate::cvars::seed_vm(world, &script);
     // The realm before the load, since addons read `GetRealmName()` at file scope; the roster
     // carries the realm-list entry this session connected to.
     let realm = world
