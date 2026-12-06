@@ -141,6 +141,29 @@ struct WorldFoundation;
 
 impl Plugin for WorldFoundation {
     fn build(&self, app: &mut App) {
+        // Clock-only animation: `boot::tuned_default_plugins` disables `AnimationPlugin` so
+        // `animate_targets`, `thread_animation_graphs` and `trigger_untargeted_animation_events`
+        // never run (`rig_anim::pose::evaluate_rig_poses` poses every M2 rig directly).
+        if app.world().contains_resource::<AssetServer>() {
+            app.init_asset::<bevy::animation::AnimationClip>()
+                .init_asset::<bevy::animation::graph::AnimationGraph>()
+                .init_asset_loader::<bevy::animation::graph::AnimationGraphAssetLoader>();
+        } else {
+            app.init_asset::<bevy::animation::AnimationClip>()
+                .init_asset::<bevy::animation::graph::AnimationGraph>();
+        }
+        app.init_resource::<bevy::animation::graph::ThreadedAnimationGraphs>()
+            .add_systems(
+                PostUpdate,
+                (
+                    bevy::animation::transition::advance_transitions,
+                    bevy::animation::advance_animations,
+                    bevy::animation::transition::expire_completed_transitions,
+                )
+                    .chain()
+                    .in_set(bevy::app::AnimationSystems)
+                    .before(bevy::transform::TransformSystems::Propagate),
+            );
         // Bevy's light visibility serves its shadow maps, and the world spawns no Bevy light (its
         // lights are `WorldPointLight`s on the reference's model). With none, the pass still
         // queues a fresh `ViewVisibility` query state every frame (~0.1 ms matching this world's

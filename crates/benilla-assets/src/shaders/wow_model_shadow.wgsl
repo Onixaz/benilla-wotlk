@@ -10,7 +10,6 @@
 #import bevy_pbr::{
     mesh_functions,
     mesh_view_bindings::view,
-    pbr_bindings,
 }
 
 // Per-material uniforms at binding 100, wow_model.wgsl's `ModelParams`.
@@ -37,8 +36,15 @@ struct ModelParams {
     // The combiner's stage-1 texture transform: xy = its offset at t = 0, z/w = its UV-scroll and
     // affine rows of `wow_light.matanim`, 0 = identity.
     stage1: vec4<f32>,
+    // Linear base_color RGBA (`StandardMaterial::base_color.to_linear()`).
+    base_color: vec4<f32>,
+    // x = alpha-mask cutoff (>= 0.0 for AlphaMode::Mask, -1.0 otherwise),
+    // y = 1.0 when stage-0 texture is bound, else 0.0.
+    alpha_params: vec4<f32>,
 };
-@group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> m: ModelParams;
+@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> m: ModelParams;
+@group(#{MATERIAL_BIND_GROUP}) @binding(1) var wow_base_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(2) var wow_base_sampler: sampler;
 
 // The shared light buffer, wow_model.wgsl's `WowLight`.
 struct WowLight {
@@ -89,7 +95,7 @@ struct WowLight {
     water_clip: array<vec2<f32>, 2048>,
     palettes: array<vec4<f32>>,
 };
-@group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
+@group(#{MATERIAL_BIND_GROUP}) @binding(5) var<storage, read> wow_light: WowLight;
 
 // The M2 alpha-key reference, 224/255, the caster's alpha test as the main pass's.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
@@ -213,16 +219,18 @@ fn vertex(vertex: ShadowVertex) -> ShadowVsOut {
 // The alpha-key test, on an alpha-key batch or a fade twin of one (marker bit 10).
 fn alpha_test(in: ShadowVsOut) {
 #ifdef VERTEX_UVS_A
-    // Bevy's alpha-mode bits, `STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK`.
-    let alpha_mode = pbr_bindings::material.flags & (7u << 29u);
-    let cutout = (u32(m.clutter_fade.z) & 1024u) != 0u || alpha_mode == (1u << 29u);
+    let cutout = (u32(m.clutter_fade.z) & 1024u) != 0u || m.alpha_params.x >= 0.0;
     if (cutout) {
-        let a = textureSampleLevel(
-            pbr_bindings::base_color_texture,
-            pbr_bindings::base_color_sampler,
-            in.uv,
-            0.0,
-        ).a;
+        let a = select(
+            1.0,
+            textureSampleLevel(
+                wow_base_texture,
+                wow_base_sampler,
+                in.uv,
+                0.0,
+            ).a,
+            m.alpha_params.y > 0.5,
+        );
         if (a < VANILLA_ALPHA_KEY) {
             discard;
         }
