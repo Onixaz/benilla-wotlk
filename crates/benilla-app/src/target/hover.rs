@@ -2021,9 +2021,9 @@ mod tests {
     }
 
     /// A `UNIT_FLAG_NOT_SELECTABLE` unit in front of a GameObject takes the unit pick and is
-    /// refused, and the GameObject behind it does not act. The reference holds such a unit back
-    /// (`0x7207e0`) and resolves it only when nothing else hit (`0x4f9550`), so its pick is the
-    /// GameObject.
+    /// refused, and the GameObject behind it does not act. The reference's pick admits no such
+    /// unit: it fails the unit's highlight test (`0x71a390`, called at `0x4f9550`) unless it is the
+    /// player's own pet, so its pick is the GameObject.
     #[test]
     fn a_unit_that_is_not_selectable_holds_the_ground_before_a_gameobject() {
         const NOT_SELECTABLE: u32 = 1 << 25;
