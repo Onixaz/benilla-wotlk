@@ -52,14 +52,7 @@ pub(crate) fn act_on_right_click(
 /// only here. Each click is its own setter step.
 pub(crate) fn select_on_plate_click(world: &mut World) {
     while super::setter_system(world, plate_click_step) {}
-    if !self_charmed(world) {
-        super::setter_system(world, plate_right_click_step);
-        return;
-    }
-    // The charm test comes before the plate focus (`0x4f78b8`, `0x4f78be`): the sky's clear alone.
-    let press = world.resource::<PressPick>().hovered.target;
-    let right = std::mem::take(&mut world.resource_mut::<crate::vplates::PlateClicks>().right);
-    if right.into_iter().any(|e| press == Some(e)) {
+    if super::setter_system(world, plate_right_click_step) {
         crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
     }
 }
@@ -122,11 +115,13 @@ fn plate_click_step(
 
 /// A right plate click: with a plate focused the right button runs the right sprite click straight
 /// (`0x4f78be`, `0x4f78ea` -> `0x5277b0`), past the object leg's virtual-item clear (`0x527873`).
+/// The charm test comes first (`0x4f78b8`): `true` for a charmed player's, which only clears.
 fn plate_right_click_step(
     mut plate: ResMut<crate::vplates::PlateClicks>,
     press: Res<PressPick>,
     mut selection: ResMut<Selection>,
     mut dispatch: Dispatch,
+    me: Query<&ObjectStore, With<SelfPlayer>>,
 ) -> bool {
     if !std::mem::take(&mut plate.right)
         .into_iter()
@@ -134,8 +129,11 @@ fn plate_right_click_step(
     {
         return false;
     }
+    if me.iter().any(|store| store.0.unit_charmed_by().is_some()) {
+        return true;
+    }
     interact(&mut dispatch, &press, Select::First(&mut selection));
-    true
+    false
 }
 
 /// On a [`WorldClick`], select the press pick's unit or deselect on empty world, except on nothing
