@@ -452,5 +452,6 @@ means and records the difference here.
   then starts from whatever start the unit last kept: its Z at creation (`0x98c5fa`), from its last
   movement status (`0x988990`) or a jump arc's take-off (`0x98ce89`). A unit that has since moved
   up or down snaps to that old height first, or lands on the spot.
-- **benilla:** starts the drop from the unit's drawn Z when the path arrives; a created unit's
-  drop starts from its path's first point.
+- **benilla:** starts the drop from the unit's drawn Z when the path arrives (a created unit's
+  from its path's first point), and sets the unit falling until it lands, as the fall start means
+  to.

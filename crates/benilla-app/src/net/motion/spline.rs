@@ -220,6 +220,18 @@ impl Spline {
         self.fall_z(now).zip(end).is_some_and(|(z, end)| z > end)
     }
 
+    /// The vertical speed (yd/s, up, so negative) of a falling path still above its end: the
+    /// fall from rest (`0x986f00`), `g·t` up to terminal speed. `None` once landed or for any
+    /// other path.
+    pub(crate) fn fall_vertical_speed(&self, now: Instant) -> Option<f32> {
+        use crate::player::{GRAVITY, TERMINAL_VELOCITY};
+        if !self.falling_in_air(now) {
+            return None;
+        }
+        let t = now.saturating_duration_since(self.start).as_secs_f32();
+        Some(-(GRAVITY * t).min(TERMINAL_VELOCITY))
+    }
+
     /// The vertical speed (yd/s, up) while the arc flies, else `None`: the reference's in-air bit
     /// (`0x6e96c0`), which keeps the unit falling for the animation and off the terrain.
     pub(crate) fn airborne(&self, now: Instant) -> Option<f32> {
