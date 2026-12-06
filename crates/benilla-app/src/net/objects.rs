@@ -1051,8 +1051,12 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         cycle,
     } = ev
     {
-        let rooted = modes_of(guid, &sc.index, &sc.modes).rooted();
         // A rooted unit takes no path and keeps its relay state.
+        let rooted = root_refuses_path(
+            modes_of(guid, &sc.index, &sc.modes).rooted(),
+            falling,
+            arc.is_some(),
+        );
         if let Some(&e) = sc.index.0.get(&guid).filter(|_| !rooted) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
         }
@@ -1094,6 +1098,13 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.riders,
         );
     }
+}
+
+/// Whether a root refuses a path: the path wrapper lets a fall or a jump arc through one
+/// (`0x6eb6a1`-`0x6eb6b0`), and the install holds the root off as PENDING_ROOT for it
+/// (`0x98c825`), which refuses the same later paths the kept ROOT does.
+fn root_refuses_path(rooted: bool, falling: bool, arc: bool) -> bool {
+    rooted && !falling && !arc
 }
 
 fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
@@ -1704,7 +1715,8 @@ fn monster_move(
             crate::creature_anim::NockLatch,
             crate::creature_anim::RangedHold,
         )>();
-        // A rooted unit takes no path, the only route into the spline installer, returns on ROOT.
+        // A rooted unit takes no path but a fall or an arc: the only route into the spline
+        // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`).
         // Only the path is refused: the un-nock tail runs on every path, and the rest for a rooted
         // unit is untraced.
         if rooted {
@@ -1723,7 +1735,7 @@ fn monster_move(
             transport,
             arc,
             facing_fixed,
-            // A fall starts at the unit's own Z, not the packet's (`0x98c770` → `0x988370`).
+            // The unit's own Z; 12340 keeps an older fall start (`0x98838a`, DEVIATIONS.md).
             falling.then(|| drawn.map_or(start[2], |p| p[2])),
             facing,
             cycle,
@@ -4487,6 +4499,21 @@ mod tests {
                     "rooted={rooted}: a pinned body takes no path, an unpinned one does"
                 );
             }
+        }
+
+        /// A root refuses a walk but lets a fall or a jump arc through (`0x6eb6a1`-`0x6eb6b0`).
+        #[test]
+        fn a_root_lets_a_fall_or_an_arc_through() {
+            assert!(
+                root_refuses_path(true, false, false),
+                "a rooted walk is refused"
+            );
+            assert!(!root_refuses_path(true, true, false), "a rooted fall drops");
+            assert!(!root_refuses_path(true, false, true), "a rooted arc flies");
+            assert!(
+                !root_refuses_path(false, false, false),
+                "an unrooted walk walks"
+            );
         }
 
         /// A plain path takes the unit off the deck, where vmangos drops the passenger

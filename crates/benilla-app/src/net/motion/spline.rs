@@ -43,9 +43,10 @@ pub(crate) struct Spline {
     /// (`0x98cbd8`), so a knockback flies backwards.
     pub(crate) facing_fixed: bool,
     /// `SPLINEFLAG_FALLING` (`0x200`), with the Z the drop starts from: the unit's own Z when the
-    /// path lands (`0x98c770` → `0x988370`). Z drops from it by the fall curve from rest and stops
-    /// at the end's (`0x987d20`), the facing stays (`0x98ca00`), and the clamp waits for the
-    /// landing ([`Spline::falling_in_air`]).
+    /// path lands, where 12340 keeps an older fall start (`0x98838a`; `docs/DEVIATIONS.md`, "Bugs
+    /// in 12340"). Z drops from it by the fall curve from rest and stops at the end's
+    /// (`0x987d20`), the facing stays (`0x98ca00`), and the clamp waits for the landing
+    /// ([`Spline::falling_in_air`]).
     pub(crate) fall_from: Option<f32>,
     /// Catmull-Rom evaluation, else straight segments: `flags & 0x42000` (`0x6f15c3`, `0x98c7b0`).
     pub(crate) catmull_rom: bool,
@@ -439,9 +440,9 @@ pub(in crate::net) fn create_spline(spline: CreateSpline) -> Option<Spline> {
         deck: None,
         arc: spline.arc,
         facing_fixed: spline.facing_fixed,
-        // Deviation: the reference takes a created unit's fall start from its movement block,
-        // its Z plus the fall over the block's fall time (`0x988990`); the path's first point is
-        // where that drop began.
+        // Deviation: 12340 takes a created unit's fall start from its movement block, its Z plus
+        // the fall over the block's fall time (`0x988990`); the path's first point is where that
+        // drop began.
         fall_from,
         cycle,
     })
