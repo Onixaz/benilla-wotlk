@@ -388,9 +388,8 @@ fn strategy_is_default(type_id: i32) -> bool {
 }
 /// `GAMEOBJECT_TYPE_TEXT` (9), a readable book or plaque: the Inspect magnifier.
 pub(crate) const GO_TYPE_TEXT: i32 = 9;
-/// MAILBOX(19) shows Mail. RITUAL(18) shows Mail here, where the reference gives it the base
-/// cursor: its own vtable keeps.
-const GO_TYPE_RITUAL: i32 = 18;
+/// MAILBOX(19) shows Mail. RITUAL(18) keeps the base cursor in 3.3.5a (its type `0x712080`
+/// overrides only the use check), so a summoning stone shows the gear; 1.12 shared the mailbox's.
 pub(super) const GO_TYPE_MAILBOX: i32 = 19;
 /// `GAMEOBJECT_TYPE_GUILD_BANK` (34), a guild vault: 3.3.5a gives it a strategy of its own
 /// (`0x712ac0`), whose cursor is Buy, grayed out of reach (`0x70b910`).
@@ -635,7 +634,7 @@ fn go_lock_cursor(
 fn go_cursor_kind(type_id: i32, lock_cursor: Option<CursorKind>) -> CursorKind {
     match type_id {
         GO_TYPE_TEXT => CursorKind::Inspect,
-        GO_TYPE_RITUAL | GO_TYPE_MAILBOX => CursorKind::Mail,
+        GO_TYPE_MAILBOX => CursorKind::Mail,
         GO_TYPE_GUILD_BANK => CursorKind::Buy,
         _ => lock_cursor.unwrap_or(CursorKind::Interact),
     }
@@ -2037,9 +2036,15 @@ mod tests {
 
     #[test]
     fn go_cursor_kind_maps_type_then_lock() {
-        // MAILBOX(19) and RITUAL(18) take Mail; type 28 is the factory's `default:` (`0x7143e2`), never highlightable, so it takes no type cursor.
+        // MAILBOX(19) takes Mail; type 28 is the factory's `default:` (`0x7143e2`), never highlightable, so it takes no type cursor.
         assert_eq!(go_cursor_kind(19, None), CursorKind::Mail);
-        assert_eq!(go_cursor_kind(18, None), CursorKind::Mail);
+        // RITUAL keeps the base cursor (`0x70f9b0`): the gear, or its lock's (Utgarde Pinnacle's
+        // stasis generator, 188593).
+        assert_eq!(go_cursor_kind(18, None), CursorKind::Interact);
+        assert_eq!(
+            go_cursor_kind(18, Some(CursorKind::PickLock)),
+            CursorKind::PickLock
+        );
         assert_eq!(go_cursor_kind(9, None), CursorKind::Inspect); // TEXT
         assert_eq!(go_cursor_kind(34, None), CursorKind::Buy); // GUILD_BANK
         assert!(!strategy_is_default(GO_TYPE_GUILD_BANK));
