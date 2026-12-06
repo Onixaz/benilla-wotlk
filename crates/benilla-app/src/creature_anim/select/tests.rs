@@ -1711,3 +1711,22 @@ fn a_seated_passengers_swing_stays_on_the_torso() {
         "unseated, the same swing is full body"
     );
 }
+
+/// A special attack, forced onto the base afoot, moves to a seated passenger's torso, whose base
+/// holds the seat's lower anim (`0x738e47`); a death stays full body.
+#[test]
+fn a_seated_passengers_special_attack_moves_to_the_torso() {
+    let seated = SplitState {
+        seated_lower: true,
+        ..default()
+    };
+    for special in [57, 58, 118] {
+        assert_eq!(route_oneshot(special, special, &seated), Masked);
+        assert_eq!(
+            route_oneshot(special, special, &SplitState::default()),
+            FullBody,
+            "afoot, special {special} is full body"
+        );
+    }
+    assert_eq!(route_oneshot(1, 1, &seated), FullBody, "a death");
+}

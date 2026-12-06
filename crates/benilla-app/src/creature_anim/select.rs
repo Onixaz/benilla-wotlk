@@ -959,13 +959,15 @@ pub(super) fn is_dying(id: u16, catalog: Option<&benilla_formats::AnimDataCatalo
         .is_some_and(|b| matches!(b, 1 | 131 | 466 | 467))
 }
 
+/// The special attacks (`0x71d550`).
+fn is_special_attack(behavior: u16) -> bool {
+    matches!(behavior, 57 | 58 | 118)
+}
+
 /// The BehaviorIDs forced full-body whatever the state: dead or dying (`0x71dde0`) and the special
-/// attacks (`0x71d550`).
+/// attacks.
 fn is_forced_full_body(behavior: u16) -> bool {
-    matches!(
-        behavior,
-        1 | 6 | 131 | 132 | 466..=468 | 472 | 57 | 58 | 118
-    )
+    matches!(behavior, 1 | 6 | 131 | 132 | 466..=468 | 472) || is_special_attack(behavior)
 }
 
 /// EmoteEat, the `/eat` and `/drink` loop.
@@ -1025,6 +1027,11 @@ fn split_torso(behavior: u16, s: &SplitState) -> bool {
 pub(super) fn route_oneshot(id: u16, behavior: u16, state: &SplitState) -> OneShotRoute {
     let swimming_or_flying = state.flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
     if id == EMOTE_EAT || (id == EMOTE_WORK && swimming_or_flying) {
+        return OneShotRoute::Masked;
+    }
+    // A seated passenger's base is its seat's lower anim, so a special attack forced onto the
+    // base moves to the torso (`0x738e47`).
+    if state.seated_lower && is_special_attack(behavior) {
         return OneShotRoute::Masked;
     }
     if !is_forced_full_body(behavior) && split_torso(behavior, state) {
