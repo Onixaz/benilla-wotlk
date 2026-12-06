@@ -8,23 +8,27 @@ use super::*;
 /// The right-click payload leg of the reference's click router (clean clicks only): over terrain or
 /// nothing any payload clears, silently. Over a world object this keeps every payload; the
 /// reference's object leg there clears one that sets (mode 5 vendor row, mode 7 bar item, mode 9
-/// ammo).
-pub(super) fn world_right_click_payload(
-    mut right_clicks: MessageReader<WorldRightClick>,
-    // The press pick: this leg and [`act_on_right_click`] must classify the same pick.
-    press: Res<PressPick>,
-    mut script: crate::ui_script::InTurn,
+/// ammo). The terrain click runs in the input pass, inside the right button's binding body
+/// (`0x5fa68d` -> `0x4f7880` -> `0x527830`, the clear at `0x52784a`), so its `CURSOR_UPDATE` lands
+/// before the frame's `OnUpdate`.
+pub(crate) fn world_right_click_payload(
+    world: &mut World,
+    mut clicks: Local<bevy::ecs::message::MessageCursor<WorldRightClick>>,
 ) {
-    if right_clicks.read().last().is_none() {
-        return;
-    }
-    let Some(mut script) = script.turn() else {
+    let Some(messages) = world.get_resource::<Messages<WorldRightClick>>() else {
         return;
     };
-    if press.hovered.target.is_some() || press.object.target.is_some() {
+    if clicks.read(messages).last().is_none() {
         return;
     }
-    script.clear_cursor_payload();
+    // The press pick: this leg and [`act_on_right_click`] must classify the same pick.
+    let over_object = world
+        .get_resource::<PressPick>()
+        .is_some_and(|press| press.hovered.target.is_some() || press.object.target.is_some());
+    if over_object {
+        return;
+    }
+    crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
 }
 
 /// A plate click is a click on its unit. The left button carries the plate's unit, as a scripted

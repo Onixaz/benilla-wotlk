@@ -100,8 +100,9 @@ fn a_handlers_sit_goes_out() {
     assert_eq!((same_frame, next_frame), (0, 1));
 }
 
-/// A clean right click on empty world (the press pick names nothing) clears the cursor, whose
-/// `CURSOR_UPDATE` (`0x519280`) lands against the same frame's `OnUpdate`.
+/// A clean right click on empty world (the press pick names nothing) clears the cursor in the input
+/// pass (`0x527830`, the clear at `0x52784a`), so its `CURSOR_UPDATE` (`0x519280`) lands before the
+/// same frame's `OnUpdate`.
 #[test]
 fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -127,6 +128,6 @@ fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update()
     let seen = rig.take();
     assert_eq!(
         pin(&seen, &["ONUPDATE", "CURSOR_UPDATE"], &[]),
-        ["ONUPDATE", "CURSOR_UPDATE"]
+        ["CURSOR_UPDATE", "ONUPDATE"]
     );
 }

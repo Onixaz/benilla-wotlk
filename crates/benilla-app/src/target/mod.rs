@@ -466,7 +466,6 @@ impl Plugin for TargetPlugin {
             .add_systems(
                 Update,
                 (
-                    crate::ui_script::raises::then_fire(click::world_right_click_payload),
                     // The verb a walk owes runs at its stop, ahead of this frame's click.
                     (
                         click::act_on_arrival,
@@ -506,6 +505,8 @@ impl Plugin for TargetPlugin {
                 (
                     latch_press_pick,
                     click::select_on_plate_click,
+                    // The empty-world right click's cursor clear, in the input pass (`0x52784a`).
+                    click::world_right_click_payload,
                     click::select_on_click,
                     // After the gated select, which reads the mode a commit clears; each commit its own press, so its GCD reaches the frame's tick (`0x480410` before `0x495320`).
                     crate::spell::targeting::commit_ground_cast_on_click,

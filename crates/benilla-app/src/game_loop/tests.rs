@@ -192,6 +192,7 @@ const SLOTTED: &[(&str, &str)] = &[
         "Input",
     ),
     ("::ui_merchant::end_repair_mode_on_right_press", "Input"),
+    ("::target::click::world_right_click_payload", "Input"),
     ("::net::apply::apply_net_updates", "Net"),
     ("::char_select::publish_world_live", "Net"),
     ("::char_select::apply_roster_policy", "Net"),
