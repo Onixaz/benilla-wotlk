@@ -1113,6 +1113,9 @@ fn clamp_unit(
         .filter(|c| path.is_some() && c.path == path)
         .map(|c| (c.xz, c.y_written));
     s.cast += 1;
+    // A continuing walker was drawn at its floor plus the lift its memo kept: 0 when it was not
+    // hovering then.
+    let carried = kept_lift.unwrap_or(0.0);
     let (y, hit_ground) = if let Some((pxz, py)) = continuing {
         s.swept += 1;
         let half_h = Vec3::Y * (crate::player::CAPSULE_HEIGHT * 0.5);
@@ -1128,7 +1131,9 @@ fn clamp_unit(
             Duration::from_secs(1),
             crate::player::mover::Support {
                 rise: crate::player::CREATURE_STEP_UP_HEIGHT,
-                offset: if hover { height } else { 0.0 },
+                // The step starts from last frame's drawn Y, the floor plus the lift it carried,
+                // so it rests at that lift; the hover step then moves the lift.
+                offset: if hover { carried } else { 0.0 },
                 water,
                 // Per-frame state the memo does not keep; the path's next sample corrects a
                 // miss on a steep face.
@@ -1142,12 +1147,8 @@ fn clamp_unit(
             lift = kept_lift.unwrap_or(height);
             seat_y
         } else if hover {
-            let floor = g.center.y - half_h.y - height;
-            lift = hover_step(
-                kept_lift.unwrap_or((t.translation.y - floor).max(0.0)),
-                height,
-                dt,
-            );
+            let floor = g.center.y - half_h.y - carried;
+            lift = hover_step(carried, height, dt);
             floor + lift
         } else {
             g.center.y - half_h.y
@@ -1788,6 +1789,67 @@ mod under_floor {
         assert!((y_of(&app, npc) - (TERRAIN_Y + 3.0)).abs() < 1e-3);
         let memo = app.world().get::<GroundClamped>(npc).unwrap();
         assert!(!memo.climbing(), "settled: the gate may hold it again");
+    }
+
+    /// A hoverer walking a path while it sinks to a lower height moves by the hover step each
+    /// frame, never jumping: the step starts from the lift it carried. Svala Sorrowgrave sank
+    /// from 4.6 yd to 3 on a path and jumped ~3 yd a frame before.
+    #[test]
+    fn a_walking_hoverer_sinks_smoothly_to_a_lower_height() {
+        let (mut app, npc) = half_arrived_world();
+        let set_height = |app: &mut App, h: f32| {
+            app.world_mut().entity_mut(npc).insert((
+                crate::net::UnitMoveModes(crate::creature_anim::move_flags::HOVER),
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                    h.to_bits(),
+                )])),
+            ));
+        };
+        app.world_mut().entity_mut(npc).insert(super::Spline {
+            deck: None,
+            arc: None,
+            facing_fixed: false,
+            fall_from: None,
+            points: vec![[0.0, 0.0, 0.0], [30.0, 0.0, 0.0]],
+            start: std::time::Instant::now(),
+            duration: std::time::Duration::from_secs(600),
+            id: 9,
+            grounded: true,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            run_mode: true,
+            cycle: None,
+        });
+        set_height(&mut app, 6.0);
+        clamp_after(&mut app, 10.0);
+        clamp_after(&mut app, 10.0);
+        assert!(
+            (y_of(&app, npc) - (TERRAIN_Y + 6.0)).abs() < 1e-2,
+            "{}",
+            y_of(&app, npc)
+        );
+
+        set_height(&mut app, 3.0);
+        let dt = 1.0 / 60.0;
+        let mut last = y_of(&app, npc);
+        for frame in 0..90 {
+            // The path's sample moves the unit on and writes its Y, as the spline step does.
+            let mut t = app.world_mut().get_mut::<Transform>(npc).unwrap();
+            t.translation.x += 0.05;
+            t.translation.y = TERRAIN_Y;
+            clamp_after(&mut app, dt);
+            let y = y_of(&app, npc);
+            assert!(
+                (y - last).abs() <= 3.5 * dt + 1e-3,
+                "frame {frame}: {last} -> {y}"
+            );
+            last = y;
+        }
+        assert!(
+            (last - (TERRAIN_Y + 3.0)).abs() < 1e-2,
+            "settles at 3: {last}"
+        );
     }
 
     /// A hoverer with gravity off keeps the server's Z: the collide step takes the fly move and
