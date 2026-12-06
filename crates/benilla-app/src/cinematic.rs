@@ -84,6 +84,12 @@ impl Cinematic {
         self.playing.is_some()
     }
 
+    /// The cinematic-in-progress flag `0xbd07fc`: set at the start (`0x528bd6`) and cleared at the
+    /// end after its world wait (`0x51d876`, `0x51d8d7`), so it spans the settle black.
+    pub(crate) fn in_progress(&self) -> bool {
+        self.playing.is_some() || self.settling.is_some()
+    }
+
     /// A trigger waits on the world (`[0xc9eaac]`, `0x6e2f73`), read by the zone text's update
     /// (`0x520677`).
     pub(crate) fn is_waiting(&self) -> bool {
@@ -860,6 +866,17 @@ mod settling_under_black {
                 .is_black(),
             "and the world fades back in"
         );
+    }
+
+    /// The cinematic flag (`0xbd07fc`) clears at the end only after its world wait (`0x51d876`,
+    /// `0x51d8d7`), so it holds through the settle black and drops with the reveal.
+    #[test]
+    fn the_cinematic_flag_spans_the_settle_and_drops_with_the_reveal() {
+        let mut app = ended_at_black();
+        assert!(app.world().resource::<Cinematic>().in_progress());
+        app.insert_resource(world(true));
+        app.update();
+        assert!(!app.world().resource::<Cinematic>().in_progress());
     }
 
     #[test]

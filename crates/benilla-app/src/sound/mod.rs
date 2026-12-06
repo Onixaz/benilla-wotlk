@@ -105,15 +105,14 @@ pub(crate) struct SoundConfig {
     /// and the zone beds stay down, since the reference blocks on its world load; sounds already
     /// playing, such as the glue theme's fade tail, play out as the reference's do.
     pub world_hold: bool,
-    /// Not a CVar: set while a cinematic plays ([`feed_music_suppression`]), the reference's music
-    /// suppression flag. The cinematic start runs the stop `Sound_EnableMusic 0` runs, stop-all-music
-    /// (`0x52648a` -> `0x4c93b0`): the zone track is cut, the Lua track fades over 0.5 s and its flag
-    /// clears, and the music pump idles while it is set. Ambience is untouched.
-    ///
-    /// Kept apart from [`Self::music_enabled`]: the CVar persists to `Config.wtf`, so asserting it
-    /// would save music off for a player who quits mid-cinematic. So the reference's restore latch,
-    /// needed there because its flag is the CVar itself, is not carried.
+    /// Not a CVar: the cinematic-in-progress flag `0xbd07fc` ([`feed_music_suppression`]), set at
+    /// the start (`0x528bd6`) and cleared at the end after its world wait (`0x51d8d7`). No zone
+    /// track starts while it is set (`0x4c9a5d`); a Lua `PlayMusic` still plays. Ambience is
+    /// untouched.
     pub music_suppressed: bool,
+    /// Not a CVar: the camera shot on screen, `(run, shot index)`; each new one runs stop-all-music
+    /// (`0x52648a` -> `0x4c93b0`).
+    pub cinematic_shot: Option<(u64, usize)>,
     /// Deviation: `SoundOutputLimiter`, not a 1.12 CVar, default on, so overlapping full-scale
     /// kits are limited rather than clipped. The reference has no headroom mechanism and clips at
     /// full scale, as kira's hard clamp would (see [`limiter`]).
@@ -179,6 +178,7 @@ impl Default for SoundConfig {
             reverb: false,
             world_hold: false,
             music_suppressed: false,
+            cinematic_shot: None,
             limiter: true,
             // The reference's registered defaults: "1", "1", "0".
             listener_at_character: true,
@@ -220,7 +220,8 @@ fn apply_focus_gate(
     }
 }
 
-/// Copy the cinematic's music stop into [`SoundConfig::music_suppressed`].
+/// Copy the cinematic flag and its shot into [`SoundConfig::music_suppressed`] and
+/// [`SoundConfig::cinematic_shot`].
 ///
 /// Runs in `WorldStage::Stream`, not `PreUpdate`: the cinematic starts in `Input`, and
 /// [`zone::zone_audio`] in `Present` must see the flag that same frame, or it starts a track (and
@@ -229,11 +230,16 @@ fn feed_music_suppression(
     mut config: ResMut<SoundConfig>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
 ) {
-    let playing = cinematic
-        .as_deref()
-        .is_some_and(crate::cinematic::Cinematic::is_playing);
-    if config.music_suppressed != playing {
-        config.music_suppressed = playing;
+    let cine = cinematic.as_deref();
+    let in_progress = cine.is_some_and(crate::cinematic::Cinematic::in_progress);
+    let shot = cine
+        .and_then(crate::cinematic::Cinematic::playing_shot)
+        .map(|(run, index, _)| (run, index));
+    if config.music_suppressed != in_progress {
+        config.music_suppressed = in_progress;
+    }
+    if config.cinematic_shot != shot {
+        config.cinematic_shot = shot;
     }
 }
 

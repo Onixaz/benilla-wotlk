@@ -49,9 +49,6 @@ pub(crate) struct AreaSounds(pub(crate) AreaSoundCatalog);
 #[derive(Resource)]
 pub(crate) struct ExplorationSounds(pub(crate) benilla_formats::ExplorationSoundCatalog);
 
-/// How long after a cinematic ends the zone track comes back: `= tick + 0xbb8`.
-const CINEMATIC_MUSIC_RESUME_SECS: f64 = 3.0;
-
 fn phase(clock: &GameClock) -> usize {
     if (330..1260).contains(&clock.minute) {
         0
@@ -149,8 +146,10 @@ pub(super) struct ZoneAudio {
     next_track_at: Option<f64>,
     /// Music paths already warned about, so a retry every frame reports a bad file once.
     unplayable: std::collections::HashSet<String>,
-    /// Last frame's [`SoundConfig::music_suppressed`], for its edges.
-    music_suppressed: bool,
+    /// The camera shot last stopped for, as [`SoundConfig::cinematic_shot`]; a new one runs
+    /// stop-all-music. No teardown resets it: a restart or a cover must not replay the stop, and
+    /// every run's key is new.
+    cinematic_shot: Option<(u64, usize)>,
     /// The looping ambience kit last asked for (0 = none): the bed playing, or the one opening.
     ambience_kit: u32,
     /// The bed playing and its base volume.
@@ -185,7 +184,7 @@ impl Default for ZoneAudio {
             lua_music_watch: mixer::StreamWatch::new("Lua music"),
             next_track_at: None,
             unplayable: std::collections::HashSet::new(),
-            music_suppressed: false,
+            cinematic_shot: None,
             ambience_kit: 0,
             ambience: None,
             ambience_kit_vol: 1.0,
@@ -285,9 +284,9 @@ fn zone_audio(
     let in_movie = movie.as_deref().is_some_and(|m| m.is_playing());
     let music_on = config.music_on(in_movie);
 
-    // The cinematic's music stop: a cut, then a resume at +3.000 s; ambience is untouched.
-    // Ahead of the cover's hold arm, which returns, so the edge is not deferred to the reveal.
-    apply_music_suppression(zone, config.music_suppressed, now);
+    // Each camera shot's music stop; ambience is untouched. Ahead of the cover's hold arm, which
+    // returns, so the stop is not deferred to the reveal.
+    apply_cinematic_shot(zone, config.cinematic_shot, now);
 
     // The loading cover kills the world soundscape, as the reference's loading screen sits over
     // a torn-down world; resetting `area`/`interior` makes the reveal a fresh zone entry.
@@ -381,8 +380,9 @@ fn zone_audio(
         }
     }
     // The deadline passed: start the next track. Under the Lua flag the reference's update bails
-    // before the music transition (`0x4c9a16`); here the start is refused at the slot and the
-    // deadline stays armed, so the track starts once a stop clears the flag, the same outcome.
+    // before the music transition (`0x4c9a16`), and under a cinematic it skips it (`0x4c9a5d`); here
+    // the start is refused at the slot and the deadline stays armed, so the track starts once the
+    // flag clears or the cinematic ends, the same outcome.
     if zone.next_track_at.is_some_and(|t| now >= t) && zone.music.is_none() {
         let kit = zone_music_row(&areas.0, zone.zone_music).map(|m| m.sounds[phase]);
         pump_zone_music(zone, kit, |zone, kit| {
@@ -430,32 +430,19 @@ fn zone_audio(
     }
 }
 
-/// The two edges of [`SoundConfig::music_suppressed`] on the music slot. Down is the camera
-/// cinematic's stop-all-music (`0x52648a` -> `0x4c93b0`): the zone track is cut, the Lua track
-/// fades over 0.5 s and its flag clears (`0x4c93d1`, `0x4c93dc`), and the pump idles. Up resumes
-/// the zone music at +3.000 s.
-fn apply_music_suppression(zone: &mut ZoneAudio, suppressed: bool, now: f64) {
-    if suppressed == zone.music_suppressed {
+/// Each camera shot's start runs stop-all-music (`0x52648a` in `0x526370`, reached for the first
+/// shot at `0x527ff4` and for each next one at `0x52359f`), so a Lua track started mid-cinematic
+/// is stopped and its flag cleared at the next shot. The end writes no music deadline: the start
+/// stop-all-music left due fires once the cinematic flag stops refusing it (`0x4c9a5d`).
+fn apply_cinematic_shot(zone: &mut ZoneAudio, shot: Option<(u64, usize)>, now: f64) {
+    if shot == zone.cinematic_shot {
         return;
     }
-    zone.music_suppressed = suppressed;
-    if suppressed {
+    zone.cinematic_shot = shot;
+    if shot.is_some() {
         stop_all_music(zone, now);
-        info!("music: stopped for a cinematic");
-        zone.next_track_at = None;
-        return;
+        info!("music: stopped for a cinematic shot");
     }
-    // A `PlayMusic` made during the cinematic opened paused ([`open_lua_music`]); it holds the
-    // slot, so the zone music is not rearmed.
-    if zone.lua_slot_live() {
-        if let Some(h) = zone.lua_music.as_mut() {
-            h.resume(mixer::declick());
-            info!("Lua music: resumed");
-        }
-        return;
-    }
-    zone.next_track_at = Some(now + CINEMATIC_MUSIC_RESUME_SECS);
-    info!("zone music: resumes in {CINEMATIC_MUSIC_RESUME_SECS:.1}s");
 }
 
 fn zone_music_row(cat: &AreaSoundCatalog, _id: u32) -> Option<&benilla_formats::ZoneMusicEntry> {
@@ -559,8 +546,8 @@ fn start_music_stream(
     config: &SoundConfig,
     kit_id: u32,
 ) -> bool {
-    // Nothing opens the slot during a cinematic, whoever asks: the reference's pump dies at its
-    // first instruction. Refusing here also keeps an intro from being stamped as played.
+    // No zone track starts while a cinematic is in progress (`0x4c9a5d` reads `0xbd07fc`).
+    // Refusing here also keeps an intro from being stamped as played.
     if config.music_suppressed {
         return false;
     }
@@ -650,10 +637,9 @@ fn stop_lua_music(zone: &mut ZoneAudio) {
 }
 
 /// Open a Lua music stream on the override slot, by path and looping; [`lua_music`] reopens here at
-/// the natural end.
-///
-/// Opened paused under a cinematic: the reference still opens the file and gates only the deferred
-/// `_FSOUND_Stream_PlayEx`, starting it when music comes back.
+/// the natural end. A cinematic does not hold it: the play refuses only on all sound off, a movie
+/// (`0x4c9151`) or music off (`0x4c9192`), so a track started mid-cinematic plays until the next
+/// shot's stop-all-music.
 fn open_lua_music(
     zone: &mut ZoneAudio,
     out: &mut SoundOutput,
@@ -679,12 +665,8 @@ fn open_lua_music(
     };
     let start_amp = config.category_amp(SoundCategory::Music) * LUA_MUSIC_VOLUME;
     match mixer_ref.play_stream(data.volume(mixer::amp_to_db(start_amp))) {
-        Ok(mut h) => {
+        Ok(h) => {
             info!("Lua music: {path}");
-            if config.music_suppressed {
-                h.pause(mixer::fade(0));
-                info!("Lua music: held — a cinematic has music disabled");
-            }
             // Only the loop's reopen finds a stream here; the play already cut the old one.
             if let Some(mut outgoing) = zone.lua_music.replace(h) {
                 outgoing.stop(mixer::declick());
@@ -1154,8 +1136,6 @@ fn stop_world_soundscape(zone: &mut ZoneAudio, reason: &str) {
     zone.area = None;
     zone.interior = None;
     zone.was_underwater = false;
-    // Else the next entry sees a falling edge left from this session's cinematic.
-    zone.music_suppressed = false;
     if had {
         info!("sound: world soundscape stopped ({reason})");
     }
@@ -1224,9 +1204,9 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_music_suppression, begin_bed_open, begin_zone_music, first_unplayable, forced_bed,
+        apply_cinematic_shot, begin_bed_open, begin_zone_music, first_unplayable, forced_bed,
         open_bed, poll_bed_open, pump_zone_music, reap_stopped_bed, slot_holds, start_bed,
-        stop_lua_music, stop_world_soundscape, OpenedBed, ZoneAudio, CINEMATIC_MUSIC_RESUME_SECS,
+        stop_lua_music, stop_world_soundscape, OpenedBed, ZoneAudio,
     };
     use crate::sound::kit::SoundKits;
     use crate::sound::mixer;
@@ -1402,33 +1382,95 @@ mod tests {
         assert!(first_unplayable(&mut zone, "Sound\\Music\\b.mp3"));
     }
 
+    /// A `PlayMusic` that opened: the flag is the path (`0x4c9278`).
+    fn play(zone: &mut ZoneAudio) {
+        super::play_lua_music(zone, |z| {
+            z.lua_music_path = Some(r"Sound\Music\x.mp3".into());
+            true
+        });
+    }
+
+    /// Each camera shot's start runs stop-all-music (`0x52648a` in `0x526370`): the zone track is
+    /// cut and its next start falls due, which the cinematic flag holds (`0x4c9a5d`); the end
+    /// writes no deadline, so that start fires the frame the flag clears.
     #[test]
-    fn a_cinematic_cuts_the_music_and_brings_it_back_three_seconds_later() {
+    fn a_cinematic_shot_cuts_the_music_and_its_end_writes_no_deadline() {
+        let mut zone = ZoneAudio {
+            zone_music: 42,
+            music_kit: 8440,
+            next_track_at: Some(100.0),
+            ..ZoneAudio::default()
+        };
+        apply_cinematic_shot(&mut zone, Some((1, 0)), 10.0);
+        assert_eq!(zone.music_kit, 0, "the zone track is cut");
+        assert_eq!(
+            zone.next_track_at,
+            Some(10.0),
+            "its start is due, held by the flag"
+        );
+
+        apply_cinematic_shot(&mut zone, Some((1, 0)), 20.0);
+        assert_eq!(
+            zone.next_track_at,
+            Some(10.0),
+            "the same shot stops nothing again"
+        );
+
+        apply_cinematic_shot(&mut zone, None, 112.5);
+        assert_eq!(
+            zone.next_track_at,
+            Some(10.0),
+            "the end arms nothing of its own"
+        );
+        assert_eq!(zone.zone_music, 42, "the zone row is remembered");
+    }
+
+    /// A `PlayMusic` mid-cinematic plays (`0x4c9110` refuses only on a movie, `0x4c9151`, or music
+    /// off, `0x4c9192`) and sets the flag; the next shot's stop-all-music (`0x52359f` ->
+    /// `0x526370` -> `0x52648a`) stops it and clears the flag (`0x4c93dc`).
+    #[test]
+    fn the_next_shot_stops_a_lua_track_started_mid_cinematic() {
+        let mut zone = ZoneAudio {
+            zone_music: 42,
+            ..ZoneAudio::default()
+        };
+        apply_cinematic_shot(&mut zone, Some((1, 0)), 10.0);
+        play(&mut zone);
+        assert!(zone.lua_slot_live(), "the play set the flag");
+
+        apply_cinematic_shot(&mut zone, Some((1, 1)), 20.0);
+        assert!(!zone.lua_slot_live(), "the next shot cleared it");
+        assert_eq!(zone.next_track_at, Some(20.0));
+    }
+
+    /// Cinematic, a `PlayMusic` after its last shot, the end, then `StopMusic`: the flag held the
+    /// zone start (`0x4c9a16` reads `0xb4aaa4`); once `0x4c869b` clears it, the start the shot's
+    /// stop-all-music left due fires, with no deadline written by either edge.
+    #[test]
+    fn zone_music_comes_due_after_a_mid_cinematic_lua_track_is_stopped() {
         let mut zone = ZoneAudio {
             zone_music: 42,
             next_track_at: Some(100.0),
             ..ZoneAudio::default()
         };
+        apply_cinematic_shot(&mut zone, Some((1, 0)), 10.0);
+        play(&mut zone);
+        apply_cinematic_shot(&mut zone, None, 30.0);
+        assert!(zone.lua_slot_live(), "the end leaves the flag set");
+        let due = |z: &ZoneAudio, now: f64| {
+            z.next_track_at.is_some_and(|t| now >= t) && z.music.is_none() && !z.lua_slot_live()
+        };
+        assert!(!due(&zone, 31.0), "the flag holds the zone start");
 
-        apply_music_suppression(&mut zone, true, 10.0);
-        assert!(zone.music_suppressed);
-        assert_eq!(
-            zone.next_track_at, None,
-            "a suppressed pump must schedule nothing"
+        stop_lua_music(&mut zone);
+        assert!(
+            due(&zone, 40.0),
+            "the zone start comes due once StopMusic clears the flag"
         );
-
-        apply_music_suppression(&mut zone, true, 90.0);
-        assert_eq!(zone.next_track_at, None);
-
-        // Up: +3.000 s, and the zone row is remembered.
-        apply_music_suppression(&mut zone, false, 112.5);
-        assert!(!zone.music_suppressed);
-        assert_eq!(zone.next_track_at, Some(115.5));
-        assert_eq!(zone.zone_music, 42);
     }
 
-    /// The camera cinematic's start runs stop-all-music (`0x52648a` -> `0x4c93b0`), which stops
-    /// the Lua track and clears its flag (`0x4c93dc`); the zone music comes back at +3.000 s.
+    /// The first shot's stop-all-music (`0x527ff4` -> `0x526370` -> `0x52648a`) clears the flag
+    /// of a track that played before the cinematic (`0x4c93dc`).
     #[test]
     fn a_cinematic_stops_a_lua_music_track_and_clears_its_flag() {
         let mut zone = ZoneAudio {
@@ -1437,26 +1479,9 @@ mod tests {
             lua_music_path: Some(r"Sound\Music\x.mp3".into()),
             ..ZoneAudio::default()
         };
-
-        apply_music_suppression(&mut zone, true, 10.0);
-        assert!(zone.music_suppressed);
-        assert!(!zone.lua_slot_live(), "the cinematic cleared the Lua flag");
-        assert_eq!(
-            zone.next_track_at, None,
-            "the pump idles under the cinematic"
-        );
-
-        apply_music_suppression(&mut zone, false, 112.5);
-        assert_eq!(
-            zone.next_track_at,
-            Some(115.5),
-            "with the flag clear the zone music resumes at +3.000 s"
-        );
-    }
-
-    #[test]
-    fn the_resume_delay_is_the_references_own_third_number() {
-        assert!((CINEMATIC_MUSIC_RESUME_SECS - 3.0).abs() < f64::EPSILON);
+        apply_cinematic_shot(&mut zone, Some((7, 0)), 10.0);
+        assert!(!zone.lua_slot_live(), "the first shot cleared the Lua flag");
+        assert_eq!(zone.next_track_at, Some(10.0));
     }
 
     /// `StopMusic` (`0x4c8680`) fades the Lua slot and clears the flag (`0x4c869b`), and writes no
