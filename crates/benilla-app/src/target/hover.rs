@@ -609,6 +609,21 @@ pub(super) struct GoPickSet<'w, 's> {
 /// are single digits deep.
 const NET_WALK_HOPS: usize = 64;
 
+/// The sphere test's zero-radius cutoff (`0x81cff0`), 2⁻²² yards.
+const UNBOUNDED_RADIUS: f32 = 2.384_185_8e-7;
+
+/// The sequence a model's clock is playing: a state GameObject's main transition, else the
+/// loader-idle seed, which is all a stateless one ever plays.
+fn playing_clip<'a>(
+    anims: &'a ModelAnimations,
+    transitions: Option<&AnimationTransitions>,
+) -> Option<&'a benilla_assets::AnimClip> {
+    match transitions.and_then(AnimationTransitions::get_main_animation) {
+        Some(node) => anims.clips.iter().find(|c| c.node == node),
+        None => anims.idle_clip(),
+    }
+}
+
 /// A picked GameObject part's net entity, the one carrying its `Guid`. A mesh part is its child; a
 /// billboard card is a world root linked by [`BillboardCard::follows`] (a joint on a rigged host,
 /// else the mirror anchor), and the climb goes on from there. The reference's narrow phase walks
@@ -692,6 +707,7 @@ pub(super) fn update_hovered_object(
     self_q: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
     parts: PickParts,
     mut cache: GoPickSet,
+    clocks: Query<(&ModelAnimations, Option<&AnimationTransitions>)>,
 ) {
     *cache.frame = cache.frame.wrapping_add(1);
     let added_parts = &cache.added;
@@ -751,6 +767,29 @@ pub(super) fn update_hovered_object(
         return;
     };
     let self_store = self_q.single().ok();
+
+    // The sphere test's reject (`0x81cff0`): a model whose playing sequence authors no bounds radius
+    // never enters the hit list, so it neither takes the pick nor hides the one behind it. An open
+    // door whose Opened sequence is unbounded stops being hoverable the moment it settles.
+    let unbounded = |e: Entity| {
+        clocks
+            .get(resolve_net(e))
+            .ok()
+            .and_then(|(anims, tr)| playing_clip(anims, tr))
+            .is_some_and(|c| c.bounds_radius.abs() < UNBOUNDED_RADIUS)
+    };
+    let bounded: bevy::platform::collections::HashSet<Entity>;
+    let pickable: &bevy::platform::collections::HashSet<Entity> =
+        if pickable.iter().any(|&e| unbounded(e)) {
+            bounded = pickable
+                .iter()
+                .copied()
+                .filter(|&e| !unbounded(e))
+                .collect();
+            &bounded
+        } else {
+            &*pickable
+        };
 
     // The probe's census, once a second: where the pickable GameObjects are on screen, so a
     // headless miss tells a pick fault from a camera looking elsewhere.
@@ -1049,6 +1088,64 @@ mod tests {
         let (hover, _) = run(false, ZEPPELIN, true);
         assert_eq!(hover.object_ground, None, "the world leg passes the hull");
         assert_eq!(hover.point, Some(Vec3::new(1.0, 0.0, 2.0)));
+    }
+
+    /// The pick's sphere gate reads the sequence the clock plays: a state GameObject's main
+    /// transition (the mirror settled on its unbounded Opened), else the loader-idle seed.
+    #[test]
+    fn the_playing_clip_is_the_main_transition_else_the_idle() {
+        use benilla_assets::AnimClip;
+        use bevy::animation::graph::AnimationNodeIndex;
+        use std::time::Duration;
+
+        let clip = |anim_id: u16, node: u32, bounds_radius: f32| AnimClip {
+            anim_id,
+            seq_index: 0,
+            node: AnimationNodeIndex::new(node as usize),
+            looping: true,
+            duration: 1.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: Vec::new().into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        };
+        let anims = ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![clip(0, 1, 32.6), clip(148, 2, 32.6), clip(149, 3, 0.0)],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        };
+        assert_eq!(playing_clip(&anims, None).map(|c| c.anim_id), Some(0));
+
+        let mut player = AnimationPlayer::default();
+        let mut tr = AnimationTransitions::new();
+        tr.play(&mut player, AnimationNodeIndex::new(3), Duration::ZERO);
+        let opened = playing_clip(&anims, Some(&tr)).expect("a playing clip");
+        assert_eq!(opened.anim_id, 149);
+        assert!(
+            opened.bounds_radius.abs() < UNBOUNDED_RADIUS,
+            "Opened leaves the pick"
+        );
+
+        tr.play(&mut player, AnimationNodeIndex::new(2), Duration::ZERO);
+        let opening = playing_clip(&anims, Some(&tr)).expect("a playing clip");
+        assert_eq!(opening.anim_id, 148);
+        assert!(
+            opening.bounds_radius >= UNBOUNDED_RADIUS,
+            "Open still picks"
+        );
     }
 
     fn card(bone: u16, owner: Entity) -> BillboardCard {
