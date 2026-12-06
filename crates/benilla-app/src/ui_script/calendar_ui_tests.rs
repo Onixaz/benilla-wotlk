@@ -7,8 +7,19 @@ use std::collections::HashMap;
 use benilla_ui::script::{
     CalendarEventRowView, CalendarEventView, CalendarInviteRefView, CalendarInviteeView,
     CalendarName, CalendarPlayerView, CalendarRequest, CalendarSnapshotView, CalendarWire,
-    UiScript, WowTime,
+    ScriptCall, UiScript, WowTime,
 };
+
+/// The calendar sends among `calls`, each made inside its call.
+fn calendar_sends(calls: Vec<ScriptCall>) -> Vec<CalendarRequest> {
+    calls
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Calendar(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
 
 const ME: u64 = 0x10;
 const FRIEND: u64 = 0x20;
@@ -111,7 +122,9 @@ fn calendar() -> Option<UiScript> {
             },
         ),
     ]));
-    s.calendar_enter_world();
+    // The world entry asks the pending count (`0x5be2a0`), sent as the step runs.
+    let (_, entered) = s.record_calls(|s| s.calendar_enter_world());
+    assert!(calendar_sends(entered).contains(&CalendarRequest::GetNumPending));
     Some(s)
 }
 
@@ -158,18 +171,17 @@ fn the_stock_calendar_shows_the_month_and_opens_an_invite() {
         s.eval::<String>("return GameTimeFrame:GetText()").unwrap(),
         "25"
     );
-    assert!(s
-        .take_calendar_requests()
-        .contains(&CalendarRequest::GetNumPending));
 
-    s.run("ToggleCalendar()").unwrap();
-    frame(&mut s);
+    let (_, calls) = s.record_calls(|s| {
+        s.run("ToggleCalendar()").unwrap();
+        frame(s);
+    });
     let errors = calendar_errors(s.take_errors());
     assert!(errors.is_empty(), "window errors: {errors:#?}");
     assert!(s
         .eval::<bool>("return CalendarFrame:IsShown() == 1")
         .unwrap());
-    assert_eq!(s.take_calendar_requests(), [CalendarRequest::GetCalendar]);
+    assert_eq!(calendar_sends(calls), [CalendarRequest::GetCalendar]);
     assert_eq!(
         s.eval::<String>("return CalendarFrame.viewedMonth .. '/' .. CalendarFrame.viewedYear")
             .unwrap(),
@@ -194,9 +206,8 @@ fn the_stock_calendar_shows_the_month_and_opens_an_invite() {
     );
 
     // Clicking it opens the event, which the server answers.
-    s.run("CalendarOpenEvent(0, 28, 1)").unwrap();
     assert_eq!(
-        s.take_calendar_requests(),
+        calendar_sends(s.run_recording("CalendarOpenEvent(0, 28, 1)")),
         [CalendarRequest::GetEvent { event_id: 7 }]
     );
     s.calendar_packet(CalendarWire::SendEvent(Box::new(CalendarEventView {
@@ -240,12 +251,14 @@ fn the_stock_calendar_shows_the_month_and_opens_an_invite() {
     );
 
     // Accept answers the invite.
-    s.run("CalendarViewEventAcceptButton:Click()").unwrap();
-    frame(&mut s);
+    let (_, calls) = s.record_calls(|s| {
+        s.run("CalendarViewEventAcceptButton:Click()").unwrap();
+        frame(s);
+    });
     let errors = calendar_errors(s.take_errors());
     assert!(errors.is_empty(), "accept errors: {errors:#?}");
     assert_eq!(
-        s.take_calendar_requests(),
+        calendar_sends(calls),
         [CalendarRequest::Rsvp {
             event_id: 7,
             invite_id: 70,
@@ -271,7 +284,6 @@ fn the_stock_editor_creates_an_event() {
         ..Default::default()
     })));
     frame(&mut s);
-    let _ = s.take_calendar_requests();
     let _ = s.take_errors();
 
     // The 30th's button, then Create Event from its menu.
@@ -288,16 +300,18 @@ fn the_stock_editor_creates_an_event() {
     let invites: f64 = s.eval("return CalendarEventGetNumInvites()").unwrap();
     assert_eq!(invites, 1.0, "the creator is the first invitee");
 
-    s.run(
-        "CalendarCreateEventTitleEdit:SetText('Raid night') \
-         CalendarCreateEventTitleEdit:GetScript('OnTextChanged')(CalendarCreateEventTitleEdit) \
-         CalendarCreateEventCreateButton:Click()",
-    )
-    .unwrap();
-    frame(&mut s);
+    let (_, calls) = s.record_calls(|s| {
+        s.run(
+            "CalendarCreateEventTitleEdit:SetText('Raid night') \
+             CalendarCreateEventTitleEdit:GetScript('OnTextChanged')(CalendarCreateEventTitleEdit) \
+             CalendarCreateEventCreateButton:Click()",
+        )
+        .unwrap();
+        frame(s);
+    });
     let errors = calendar_errors(s.take_errors());
     assert!(errors.is_empty(), "create errors: {errors:#?}");
-    let requests = s.take_calendar_requests();
+    let requests = calendar_sends(calls);
     assert!(
         requests
             .iter()

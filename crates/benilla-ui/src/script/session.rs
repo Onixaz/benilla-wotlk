@@ -29,18 +29,6 @@ pub enum SessionRequest {
     StopCinematic,
 }
 
-impl super::UiScript {
-    /// The session verbs called with no host state lent to run them, in call order; the other
-    /// calls stay queued.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_session_requests(&mut self) -> Vec<SessionRequest> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::Session(request) => Some(*request),
-            _ => None,
-        })
-    }
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 

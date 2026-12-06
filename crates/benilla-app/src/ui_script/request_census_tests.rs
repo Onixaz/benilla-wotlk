@@ -531,7 +531,7 @@ fn drains_in(text: &str) -> BTreeSet<String> {
             continue;
         };
         let body = &text[open..close];
-        let drains = ["drain_field!(", "drain_option!(", "drain_set!("]
+        let drains = ["drain_field!(", "drain_set!("]
             .iter()
             .any(|m| body.contains(m))
             || (body.contains("model_mut()")

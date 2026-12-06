@@ -878,6 +878,10 @@ mod guild_tests;
 #[cfg(test)]
 mod lfg_characterization_tests;
 #[cfg(test)]
+mod model_booth_characterization_tests;
+#[cfg(test)]
+mod pet_doll_characterization_tests;
+#[cfg(test)]
 mod player_characterization_tests;
 #[cfg(test)]
 mod session_characterization_tests;

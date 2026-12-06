@@ -280,15 +280,6 @@ impl super::UiScript {
         })
     }
 
-    /// Take the `SpellStopCasting()` calls out of the call stream: whether there was one. The app
-    /// stops the auto-repeat first, else the in-flight cast, the reference's order.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_spell_stop(&mut self) -> bool {
-        !self
-            .take_calls_where(|c| matches!(c, ScriptCall::SpellStopCasting).then_some(()))
-            .is_empty()
-    }
-
     /// Take the `SpellStopTargeting()` calls, the ESC chain's rung (`UIParent.lua:1490`), out of
     /// the call stream: whether there was one. The app clears its targeting mode.
     #[cfg(any(test, feature = "fixtures"))]

@@ -683,12 +683,6 @@ impl super::UiScript {
             _ => None,
         })
     }
-
-    /// A fixture's multi-sell, taken.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_auction_multisell(&mut self) -> Option<AuctionMultiSell> {
-        drain_option!(self, auction_multisell)
-    }
 }
 
 /// A Lua number, or a numeric string as `lua_isnumber` accepts it.
@@ -1544,15 +1538,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 buyout,
                 minutes,
             };
-            let live = super::write_live(|l| l.auction_multisell_start(sell.clone()))
+            let live = super::write_live(|l| l.auction_multisell_start(sell))
                 .flatten()
                 .is_some();
-            #[cfg(any(test, feature = "fixtures"))]
-            if !live {
-                model.auction_multisell = Some(sell);
-            }
-            #[cfg(not(any(test, feature = "fixtures")))]
-            let _ = sell;
             let next = |model: &mut crate::script::ModelGuard<'_>| {
                 let step = if live {
                     super::write_live(|l| l.auction_sell_next()).flatten()

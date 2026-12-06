@@ -1,5 +1,21 @@
 use super::*;
-use crate::script::UiScript;
+use crate::script::{ScriptCall, UiScript};
+
+/// The dungeon finder sends among `calls`.
+fn lfg(calls: Vec<ScriptCall>) -> Vec<LfgRequest> {
+    calls
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Lfg(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The dungeon finder sends `src` makes, each inside its call.
+fn sends(s: &mut UiScript, src: &str) -> Vec<LfgRequest> {
+    lfg(s.run_recording(src))
+}
 
 const CLASSIC: i32 = 1;
 const WRATH_NORMAL: i32 = 4;
@@ -244,15 +260,15 @@ fn the_selection_and_collapse_states_live_in_their_cvars() {
 #[test]
 fn join_refuses_an_empty_selection_and_sends_a_valid_one() {
     let mut s = script(WARRIOR);
-    s.run("JoinLFG()").unwrap();
+    assert!(sends(&mut s, "JoinLFG()").is_empty());
     assert_eq!(s.take_shown(), ["ERR_LFG_NO_SLOTS_SELECTED"]);
-    s.run("SetLFGDungeon(261) JoinLFG()").unwrap();
+    assert!(sends(&mut s, "SetLFGDungeon(261) JoinLFG()").is_empty());
     assert_eq!(s.take_shown(), ["ERR_LFG_NO_ROLES_SELECTED"]);
-    assert!(s.take_lfg_requests().is_empty());
-    s.run("SetLFGRoles(false, true, false, false) JoinLFG() JoinLFG()")
-        .unwrap();
     assert_eq!(
-        s.take_lfg_requests(),
+        sends(
+            &mut s,
+            "SetLFGRoles(false, true, false, false) JoinLFG() JoinLFG()"
+        ),
         [LfgRequest::Join {
             roles: 0x2,
             no_partial_clear: false,
@@ -457,9 +473,8 @@ fn a_proposal_shows_once_and_answers() {
         .eval("local n, _, k = GetLFGProposalEncounter(1) return n, k")
         .unwrap();
     assert_eq!(boss, ("Prince Keleseth".into(), true));
-    s.run("AcceptProposal()").unwrap();
     assert_eq!(
-        s.take_lfg_requests(),
+        sends(&mut s, "AcceptProposal()"),
         [LfgRequest::ProposalResult {
             id: 7,
             accept: true
@@ -538,8 +553,9 @@ fn the_teleport_gates_on_the_player() {
     assert!(!s.eval::<bool>("return LFGTeleport(false)").unwrap());
     assert_eq!(s.take_shown(), ["ERR_NOT_IN_COMBAT"]);
     s.set_unit("player", Some(player(false)));
-    assert!(s.eval::<bool>("return LFGTeleport(true)").unwrap());
-    assert_eq!(s.take_lfg_requests(), [LfgRequest::Teleport(true)]);
+    let (sent, calls) = s.record_calls(|s| s.eval::<bool>("return LFGTeleport(true)").unwrap());
+    assert!(sent);
+    assert_eq!(lfg(calls), [LfgRequest::Teleport(true)]);
 }
 
 /// The join result picks its line from `0xacdda8`; result 6 keeps the party's locks.
@@ -634,11 +650,15 @@ fn the_raid_browser_shows_its_first_list_and_refreshes_later_ones() {
         .into(),
     );
     assert_eq!(s.arity("SearchLFGGetJoinedID()").unwrap(), 0);
-    s.run("SearchLFGJoin(2, 159)").unwrap();
-    assert_eq!(s.take_lfg_requests(), [LfgRequest::LfrJoin(NAXX_KEY)]);
+    assert_eq!(
+        sends(&mut s, "SearchLFGJoin(2, 159)"),
+        [LfgRequest::LfrJoin(NAXX_KEY)]
+    );
     assert_eq!(log(&mut s), ["UPDATE_LFG_LIST"]);
-    s.run("SearchLFGJoin(2, 159)").unwrap();
-    assert!(s.take_lfg_requests().is_empty(), "the joined key again");
+    assert!(
+        sends(&mut s, "SearchLFGJoin(2, 159)").is_empty(),
+        "the joined key again"
+    );
 
     s.lfr_list(LfrListView {
         lfg_type: 2,
@@ -705,8 +725,10 @@ fn the_raid_browser_shows_its_first_list_and_refreshes_later_ones() {
     });
     assert!(log(&mut s).is_empty());
 
-    s.run("SearchLFGLeave()").unwrap();
-    assert_eq!(s.take_lfg_requests(), [LfgRequest::LfrLeave(NAXX_KEY)]);
+    assert_eq!(
+        sends(&mut s, "SearchLFGLeave()"),
+        [LfgRequest::LfrLeave(NAXX_KEY)]
+    );
     assert_eq!(log(&mut s), ["UPDATE_LFG_LIST"]);
     assert_eq!(s.arity("SearchLFGGetResults(1)").unwrap(), 0);
 }

@@ -1,9 +1,10 @@
 //! The dungeon finder behind the stock `LFDFrame.lua`, `LFGFrame.lua` and `LFRFrame.lua`: the
 //! client's dungeon-finder code (`0x552850`-`0x55d440`). The app pushes the dungeon tables once
 //! ([`UiScript::set_lfg_catalog`]) and applies each server message through the `lfg_*` methods,
-//! which keep the reference's state and fire its events; the Lua verbs read that state and queue
-//! the sends ([`UiScript::take_lfg_requests`]). The state lives in the VM, so a `ReloadUI` drops
-//! it; the world-enter cascade that follows asks the server for the queue and the locks again.
+//! which keep the reference's state and fire its events; the Lua verbs read that state and make
+//! each send inside the call (the join's at `0x5572d0`). The state lives in the VM, so a
+//! `ReloadUI` drops it; the world-enter cascade that follows asks the server for the queue and the
+//! locks again.
 
 mod api;
 mod cvar_array;
@@ -564,15 +565,6 @@ impl super::UiScript {
     /// Seed the dungeon tables the instance, calendar and tooltip verbs read, once with the VM.
     pub fn seed_lfg_catalog(&mut self, catalog: Catalog) {
         self.model_mut().lfg_catalog = catalog;
-    }
-
-    /// The sends the verbs made with no view lent to apply them.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_lfg_requests(&mut self) -> Vec<LfgRequest> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::Lfg(request) => Some(request.clone()),
-            _ => None,
-        })
     }
 }
 

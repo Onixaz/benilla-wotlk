@@ -4,10 +4,42 @@
 use std::collections::HashMap;
 
 use benilla_ui::script::{
-    AuctionCategory, AuctionHighBidder, AuctionItemRow, AuctionListState, AuctionPacket,
-    AuctionQuery, AuctionState, ContainerSlot, ContainerState, ItemTemplateView, ScriptValue,
-    UiScript, BIDDER, LIST, OWNER,
+    AuctionCategory, AuctionHighBidder, AuctionItemRow, AuctionListState, AuctionMultiSell,
+    AuctionPacket, AuctionQuery, AuctionSellStep, AuctionState, ContainerSlot, ContainerState,
+    ItemTemplateView, ScriptValue, UiScript, BIDDER, LIST, OWNER,
 };
+
+/// The auction house a view lends to a sale: the multi-sell `StartAuction` hands it inside the
+/// call (`0x59fc92`), each next stack listed on its way.
+#[derive(Default)]
+struct SaleView {
+    sell: Option<AuctionMultiSell>,
+}
+
+impl benilla_ui::script::LiveState for SaleView {
+    fn unit_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+    fn unit_health(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+    fn active_player(&self) -> Option<u64> {
+        None
+    }
+    fn has_control(&self) -> bool {
+        true
+    }
+    fn far_sight(&self) -> bool {
+        false
+    }
+    fn auction_multisell_start(&mut self, sell: AuctionMultiSell) -> Option<()> {
+        self.sell = Some(sell);
+        Some(())
+    }
+    fn auction_sell_next(&mut self) -> Option<AuctionSellStep> {
+        Some(AuctionSellStep::Sent)
+    }
+}
 
 const LINEN: u32 = 2589;
 
@@ -317,10 +349,13 @@ fn a_two_stack_sale_runs_as_a_multisell() {
             .unwrap(),
         "two stacks of the 45 held validate"
     );
-    s.run("AuctionsCreateAuctionButton_OnClick()").unwrap();
-    let sell = s
-        .take_auction_multisell()
-        .expect("StartAuction's multi-sell");
+    let mut house = SaleView::default();
+    s.with_live(&mut house, |s| {
+        s.run("AuctionsCreateAuctionButton_OnClick()").unwrap()
+    });
+    let sell = house
+        .sell
+        .expect("StartAuction's multi-sell, handed to the house inside the call");
     assert_eq!(
         (
             sell.bid,

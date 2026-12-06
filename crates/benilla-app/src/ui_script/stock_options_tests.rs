@@ -150,22 +150,32 @@ fn the_game_menu_rungs_open_the_stock_windows() {
 /// Logout and Exit Game are the stock rungs' `Logout()` and `Quit()`.
 #[test]
 fn the_logout_and_exit_rungs_queue_their_session_requests() {
-    use benilla_ui::script::SessionRequest;
+    use benilla_ui::script::{ScriptCall, SessionRequest};
     benilla_formats::wow_data_or_skip!();
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _) = loaded("opt-exit");
-    let _ = s.take_session_requests();
-    s.run("ShowUIPanel(GameMenuFrame) GameMenuButtonLogout:Click()")
-        .unwrap();
-    assert_eq!(s.take_session_requests(), vec![SessionRequest::Logout]);
+    let session = |calls: Vec<ScriptCall>| -> Vec<SessionRequest> {
+        calls
+            .into_iter()
+            .filter_map(|c| match c {
+                ScriptCall::Session(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        session(s.run_recording("ShowUIPanel(GameMenuFrame) GameMenuButtonLogout:Click()")),
+        vec![SessionRequest::Logout]
+    );
     assert!(!s
         .eval::<bool>("return GameMenuFrame:IsShown() == 1")
         .unwrap());
-    s.run("ShowUIPanel(GameMenuFrame) GameMenuButtonQuit:Click()")
-        .unwrap();
-    assert_eq!(s.take_session_requests(), vec![SessionRequest::Quit]);
+    assert_eq!(
+        session(s.run_recording("ShowUIPanel(GameMenuFrame) GameMenuButtonQuit:Click()")),
+        vec![SessionRequest::Quit]
+    );
 }
 
 /// A panel's Okay writes its CVar through `SetCVar`: Auto Loot on the Controls panel.

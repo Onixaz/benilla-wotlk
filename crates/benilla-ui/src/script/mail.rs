@@ -431,15 +431,6 @@ impl super::UiScript {
         set_field!(self, mail_latest_senders, senders);
     }
 
-    #[cfg(any(test, feature = "fixtures"))]
-    /// The packets the mail verbs sent with no view lent, in call order.
-    pub fn take_mail_sent(&mut self) -> Vec<MailPacket> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::Mail(packet) => Some(packet.clone()),
-            _ => None,
-        })
-    }
-
     /// The mailbox opener (`0x56da60`) and `SMSG_SHOW_MAILBOX` (`0x56dbc0`): the mailbox opens, the
     /// form resets with its events, then `MAIL_SHOW`.
     pub fn open_mailbox(&mut self) {
@@ -1569,9 +1560,8 @@ fn send_slot_arg(lua: &Lua, v: Value) -> mlua::Result<Option<usize>> {
 /// The mark-as-read (`0x56fe30`) inside the call: an unread row turns read where the rows live,
 /// which sends the packet, and its signals fire: `UPDATE_PENDING_MAIL` when a sender dropped out
 /// (`0x56de00`) and when the waiting icon went out (`0x56ff23`), then `MAIL_INBOX_UPDATE`
-/// (`0x56ff31`). With no view lent, a fixture's row turns read and its packet waits in the call
-/// queue; a read one, or none, does nothing. The player build has no row to read there until every
-/// Lua entry lends the `World` (#1392).
+/// (`0x56ff31`). With no view lent, a fixture's unread row turns read, sending nothing; the player
+/// build has no row to read there until every Lua entry lends the `World` (#1392).
 fn mark_as_read(model: &mut crate::script::ModelGuard<'_>, index: usize) {
     let Some(i) = index.checked_sub(1) else {
         return;
@@ -1585,11 +1575,6 @@ fn mark_as_read(model: &mut crate::script::ModelGuard<'_>, index: usize) {
             .filter(|r| r.flags & flags::READ == 0)
         {
             r.flags |= flags::READ;
-            let id = r.message_id;
-            super::calls::queue_held(
-                model,
-                super::ScriptCall::Mail(MailPacket::MarkRead { message_id: id }),
-            );
         }
         return;
     };

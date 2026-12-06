@@ -34,18 +34,6 @@ pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-/// Drain an `Option` field whose payload has no `PartialEq`.
-#[cfg(any(test, feature = "fixtures"))]
-macro_rules! drain_option {
-    ($self:expr, $($field:ident).+) => {{
-        if $self.model_ref().$($field).+.is_none() {
-            None
-        } else {
-            $self.model_mut().$($field).+.take()
-        }
-    }};
-}
-
 /// Drain a set or map field into a `Vec`.
 #[cfg(any(test, feature = "fixtures"))]
 macro_rules! drain_set {
