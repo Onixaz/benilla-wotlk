@@ -18,8 +18,8 @@ use crate::net::{ClientCommand, NetCommands, ObjectStore};
 use crate::query_cache::QueryCache;
 
 /// The creature template's `type_flags` dword from `SMSG_CREATURE_QUERY_RESPONSE`, cached by the
-/// reference at `[unit+0xb30] + 0x14`. Adjacent bits mean unrelated things, and the reference gives
-/// each its own getter, so every consumer names the bit it reads:
+/// reference at `[unit+0x964] + 0xc` (`0x715d7a`). Adjacent bits mean unrelated things, and the
+/// reference gives each its own getter, so every consumer names the bit it reads:
 ///
 /// | bit | meaning |
 /// |---|---|

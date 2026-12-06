@@ -66,9 +66,8 @@ impl PetPersonality {
 pub struct PetPersonalities(HashMap<u32, PetPersonality>);
 
 impl PetPersonalities {
-    /// The row for personality `id`, or the client's fallback row. The reference keys this table by
-    /// `[[pet+0xb30]+0x24]`, a field of the cached creature-query record whose wire source is
-    /// untraced, so callers pass `None` and get row 1.
+    /// The row for personality `id`, or the client's fallback row. The reference's getter
+    /// (`0x71f390`) reads no creature record: a hunter's pet takes row 1, so callers pass `None`.
     pub fn for_pet(&self, id: Option<u32>) -> Option<&PetPersonality> {
         id.and_then(|i| self.0.get(&i))
             .or_else(|| self.0.get(&FALLBACK_PERSONALITY))

@@ -115,7 +115,7 @@ fn the_skinnable_line_reads_its_kind_and_a_player_has_none() {
 }
 
 /// A creature just seen: its descriptor fields are in, but the record fields (name, subtitle, type,
-/// rank, civilian) wait for the `SMSG_CREATURE_QUERY_RESPONSE` that fills unit `+0xb30`.
+/// rank, civilian) wait for the `SMSG_CREATURE_QUERY_RESPONSE` that fills unit `+0x964`.
 fn unqueried_wolf() -> UnitState {
     UnitState {
         exists: true,
@@ -131,7 +131,7 @@ fn unqueried_wolf() -> UnitState {
     }
 }
 
-/// The unit's name getter reads the name, as for `UnitName`, and every miss, a null unit `+0xb30`
+/// The unit's name getter reads the name, as for `UnitName`, and every miss, a null unit `+0x964`
 /// among them, ends at the GlobalString `UNKNOWNOBJECT`. The `"player"` fast path is the binding's.
 #[test]
 fn a_pending_name_titles_unknownobject_and_the_answer_replaces_it() {
