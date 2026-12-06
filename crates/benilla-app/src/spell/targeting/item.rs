@@ -16,6 +16,14 @@ use super::TargetingWants;
 #[derive(Resource, Default)]
 pub(crate) struct EnchantConfirmItem(Option<u64>);
 
+#[cfg(test)]
+impl EnchantConfirmItem {
+    /// A confirm popup standing over `guid`.
+    pub(crate) fn parked(guid: u64) -> Self {
+        Self(Some(guid))
+    }
+}
+
 /// The clicked item as the reference reads it: template type fields, the rest off the item object.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ClickedItem {
