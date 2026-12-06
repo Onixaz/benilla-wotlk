@@ -16,12 +16,12 @@ use benilla_ui::script::{
 };
 
 use crate::entities::ItemDisplays;
+use crate::game_loop::PaintStep;
 use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
 use crate::pending_item_ops::PendingItemOps;
 use crate::portrait::PaperDollBooth;
 use crate::ui_items::{find_equip_slot, item_link};
-use crate::ui_script::UiFeed;
 
 /// Equipment slots, 0-based (`EQUIPMENT_SLOT_*`): main hand, off hand, ranged.
 const SLOT_MAIN_HAND: u8 = 15;
@@ -115,7 +115,8 @@ pub(crate) struct UiCharPlugin;
 impl Plugin for UiCharPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SkillInfo>()
-            .add_systems(Update, sync_char_booth.in_set(UiFeed))
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
+            .add_systems(Update, sync_char_booth.in_set(PaintStep::Render))
             // After the UI shutdown's `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT` (`0x529160`: `0x528f00`, then `0x5291c2`).
             .add_systems(
                 OnExit(crate::char_select::ClientState::InWorld),
@@ -129,14 +130,18 @@ fn free_skills(mut list: ResMut<SkillInfo>) {
     *list = SkillInfo::default();
 }
 
-/// The yaw `CharacterModelFrame` draws onto the booth, read each frame as the model frame renders (`0x960240`), the facing its rotate buttons write (`0x9606e0`); written only on change, so the booth is not marked changed every frame.
-fn sync_char_booth(script: Option<NonSend<UiScript>>, mut booth: ResMut<PaperDollBooth>) {
+/// The yaw `CharacterModelFrame` draws onto the booth, read each frame as the shown model frame renders (`0x960240`; a hidden frame leaves the render, `0x49187b`), the facing its rotate buttons write (`0x9606e0`); written only on change, so the booth is not marked changed every frame.
+pub(crate) fn sync_char_booth(
+    script: Option<NonSend<UiScript>>,
+    mut booth: ResMut<PaperDollBooth>,
+) {
     let Some(script) = script else {
         return;
     };
-    let yaw = script.model_pane_facing("CharacterModelFrame");
-    if booth.yaw != yaw {
-        booth.yaw = yaw;
+    if let Some((_, yaw)) = script.shown_model_pane("CharacterModelFrame") {
+        if booth.yaw != yaw {
+            booth.yaw = yaw;
+        }
     }
 }
 

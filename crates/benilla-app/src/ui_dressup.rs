@@ -15,10 +15,10 @@ use bevy::ecs::system::{SystemParam, SystemState};
 use bevy::prelude::*;
 
 use crate::entities::equip_slot;
+use crate::game_loop::PaintStep;
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::net::{NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::portrait::{DressUpLook, DressUpPreview};
-use crate::ui_script::UiFeed;
 
 /// Every rendered equipment slot, the set [`equip_slot`] can map an item into.
 const LOOK_SLOTS: [u8; 14] = [0, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 18];
@@ -291,7 +291,8 @@ pub(crate) struct DressUpUiPlugin;
 impl Plugin for DressUpUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DressUpRooms>()
-            .add_systems(Update, sync_dressup_booth.in_set(UiFeed))
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
+            .add_systems(Update, sync_dressup_booth.in_set(PaintStep::Render))
             .add_systems(OnExit(crate::char_select::ClientState::InWorld), drop_rooms);
     }
 }
@@ -306,7 +307,7 @@ const BOOTH_PANES: [&str; 2] = ["DressUpModel", "AuctionDressUpModel"];
 
 /// The booth's render sync: the shown pane's model and facing, which 12340's model frame draws on
 /// every frame render (`0x960240`); it reads the pane's model and writes no game state.
-fn sync_dressup_booth(
+pub(crate) fn sync_dressup_booth(
     script: Option<NonSend<UiScript>>,
     rooms: Option<Res<DressUpRooms>>,
     mut preview: ResMut<DressUpPreview>,

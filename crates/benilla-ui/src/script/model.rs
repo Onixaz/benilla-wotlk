@@ -722,8 +722,6 @@ pub(crate) struct Model {
     pub(crate) auction_can_query: [bool; 3],
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) auction_can_get_all: bool,
-    #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) auction_multisell: Option<auction::AuctionMultiSell>,
     /// The Browse tab's class tree, pushed once per login.
     pub(crate) auction_item_classes: Vec<auction::AuctionCategory>,
     /// Each list's selected auction id, 0 for none (`0x59b2e0`).
@@ -1684,8 +1682,6 @@ impl Model {
             auction_can_query: [true; 3],
             #[cfg(any(test, feature = "fixtures"))]
             auction_can_get_all: true,
-            #[cfg(any(test, feature = "fixtures"))]
-            auction_multisell: None,
             auction_item_classes: Vec::new(),
             auction_selected: [0; 3],
             auction_tab_showing: false,

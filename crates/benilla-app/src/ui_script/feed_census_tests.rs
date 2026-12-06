@@ -16,22 +16,6 @@ const KEPT: &[(&str, &str)] = &[
         "benilla_app::screenshot::report_captures",
         "12340 fires SCREENSHOT_SUCCEEDED and SCREENSHOT_FAILED from the capture's callback, which the paint runs once the frame is captured (0x4a8ab0 -> 0x512e20), not from a packet or a verb; benilla's capture and write finish off the frame, and this exclusive system raises each outcome with the World lent at the first frame that holds it; so 12340 fires inside the capturing frame's paint, after that frame's Lua (0x4a8aaa -> 0x4a8ab0), where benilla fires at the UiFeed of a later frame, once the worker's write is done",
     ),
-    (
-        "benilla_app::ui_char::sync_char_booth",
-        "rendering, no event: 12340's model frame reads its facing on every frame render (0x960240), the facing its rotate buttons write (0x9606e0); the sheet's verbs read the player at the call and its events fire from the player's watches",
-    ),
-    (
-        "benilla_app::ui_dressup::sync_dressup_booth",
-        "rendering, no event: the DressUpModel verbs edit their pane's model inside their call through the live view, as 12340's do (0x597e90, 0x597ed0, 0x598830), a record miss asking in the call and landing by the pane's record callback (0x5980fa -> 0x5980b0); this system only mirrors the shown pane's model and facing into the booth, as the model frame draws them on every frame render (0x960240), reading the caches with no ask and writing no game state",
-    ),
-    (
-        "benilla_app::ui_pet_doll::sync_pet_booth",
-        "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
-    ),
-    (
-        "benilla_app::ui_tabard::sync_tabard_booth",
-        "rendering, no event: 12340's model frame reads its facing and model on every frame render (0x960240), the facing its rotate buttons write (0x9606e0)",
-    ),
 ];
 
 /// Every system in [`super::UiFeed`] that holds the VM or is exclusive, off the built `Update`

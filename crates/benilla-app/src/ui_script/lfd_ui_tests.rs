@@ -4,8 +4,19 @@
 
 use benilla_ui::script::{
     LfgDungeonRewardView, LfgProposalMemberView, LfgProposalView, LfgRequest, LfgRewardItemView,
-    LfgUpdateView, UiScript, UnitState,
+    LfgUpdateView, ScriptCall, UiScript, UnitState,
 };
+
+/// The dungeon finder sends among `calls`, each made inside its call.
+fn lfg_sends(calls: Vec<ScriptCall>) -> Vec<LfgRequest> {
+    calls
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Lfg(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
 
 /// Errors from the dungeon finder's own code; the production load carries unrelated 3.3.5a gaps.
 fn lfg_errors(errors: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -135,10 +146,11 @@ fn the_stock_dungeon_finder_lists_its_types_and_joins() {
 
     s.run("SetLFGRoles(false, false, false, true) LFG_UpdateRoleCheckboxes()")
         .unwrap();
-    s.run("LFDQueueFrameFindGroupButton:Click()").unwrap();
-    s.tick(0.0);
-    let joins: Vec<LfgRequest> = s
-        .take_lfg_requests()
+    let (_, calls) = s.record_calls(|s| {
+        s.run("LFDQueueFrameFindGroupButton:Click()").unwrap();
+        s.tick(0.0);
+    });
+    let joins: Vec<LfgRequest> = lfg_sends(calls)
         .into_iter()
         .filter(|r| matches!(r, LfgRequest::Join { .. }))
         .collect();
@@ -278,11 +290,12 @@ fn the_ready_popup_answers_a_proposal() {
     assert!(s
         .eval::<bool>("return LFDDungeonReadyDialog:IsShown() == 1")
         .unwrap());
-    s.run("LFDDungeonReadyDialogEnterDungeonButton:Click()")
-        .unwrap();
-    s.tick(0.0);
-    let answers: Vec<LfgRequest> = s
-        .take_lfg_requests()
+    let (_, calls) = s.record_calls(|s| {
+        s.run("LFDDungeonReadyDialogEnterDungeonButton:Click()")
+            .unwrap();
+        s.tick(0.0);
+    });
+    let answers: Vec<LfgRequest> = lfg_sends(calls)
         .into_iter()
         .filter(|r| matches!(r, LfgRequest::ProposalResult { .. }))
         .collect();

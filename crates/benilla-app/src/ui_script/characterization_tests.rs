@@ -10882,9 +10882,30 @@ fn a_mailbox_fires_from_its_handlers_with_the_inbox_read_at_the_call() {
         3,
     );
     rig.take();
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("GetInboxText(1)"))
-        .expect("a VM")
-        .expect("the text read runs");
+    // The mark-as-read (`0x56fe30`) sends only for a row whose read bit is clear (`0x56fe54`),
+    // inside the call: two reads of the unread letter send one packet, a read row none.
+    let marks = |rig: &mut Rig, chunk: &str| -> Vec<crate::net::ClientCommand> {
+        while rx.try_recv().is_ok() {}
+        super::live::with_live_world(rig.app.world_mut(), |s| s.run(chunk))
+            .expect("a VM")
+            .expect("the text read runs");
+        rx.try_iter()
+            .filter(|c| matches!(c, crate::net::ClientCommand::MailMarkAsRead { .. }))
+            .collect()
+    };
+    let first = marks(&mut rig, "GetInboxText(1) GetInboxText(1)");
+    assert!(
+        matches!(
+            first.as_slice(),
+            [crate::net::ClientCommand::MailMarkAsRead {
+                mailbox: MAILBOX,
+                mail_id: 11,
+            }]
+        ),
+        "one mark for two reads of the unread row, got {first:?}"
+    );
+    let again = marks(&mut rig, "GetInboxText(1)");
+    assert!(again.is_empty(), "a read row sends none, got {again:?}");
     rig.run(3);
     let read = rig.take();
     // `ReturnInboxItem` sends inside its call (`0x56f115`): the packet is out before it returns.

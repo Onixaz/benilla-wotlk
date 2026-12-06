@@ -48,11 +48,10 @@ fn the_capture_is_asked_for_silently_and_only_the_answer_speaks() {
     let mut s = harness();
     assert!(!shown(&s), "the status line starts hidden");
 
-    s.run("TakeScreenshot()").unwrap();
     assert_eq!(
-        s.take_screenshot_asks(),
-        1,
-        "the binding body reaches the engine verb"
+        s.run_recording("TakeScreenshot()"),
+        [benilla_ui::script::ScriptCall::Screenshot],
+        "the binding body reaches the engine verb, inside its call"
     );
     assert!(
         !shown(&s),
@@ -77,12 +76,12 @@ fn a_second_press_inside_the_fade_clears_the_line_before_capturing() {
     assert!(shown(&s), "half a second in, the line is still up");
     assert!(alpha(&s) < 1.0, "and already fading");
 
-    s.run("TakeScreenshot()").unwrap();
+    let calls = s.run_recording("TakeScreenshot()");
     assert!(
         !shown(&s),
         "hidden BEFORE the engine is asked, not after it answers"
     );
-    assert_eq!(s.take_screenshot_asks(), 1);
+    assert_eq!(calls, [benilla_ui::script::ScriptCall::Screenshot]);
 
     // The new answer restarts at full alpha (`WorldFrame.lua:60`).
     s.fire_event("SCREENSHOT_SUCCEEDED", Vec::new());

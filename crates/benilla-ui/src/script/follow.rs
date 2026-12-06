@@ -13,17 +13,6 @@ pub struct FollowRequest {
     pub exact: bool,
 }
 
-impl super::UiScript {
-    /// The follow calls queued with no view lent to apply them.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_follow_requests(&mut self) -> Vec<FollowRequest> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::Follow(request) => Some(request.clone()),
-            _ => None,
-        })
-    }
-}
-
 /// Register the follow globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // Argument 2 as a boolean, default false (`0x5224eb`); a nil first argument reads as the empty

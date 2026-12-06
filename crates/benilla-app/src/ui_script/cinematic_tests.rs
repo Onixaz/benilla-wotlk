@@ -71,15 +71,13 @@ fn escape_is_consumed_and_acted_on_rather_than_falling_through() {
     let mut s = ui_with_the_cinematic_frame();
     start_cinematic(&mut s);
 
+    let (consumed, calls) = s.record_calls(|s| s.frame_key_input("ESCAPE"));
+    assert!(consumed, "ESCAPE is consumed like any key");
     assert!(
-        s.frame_key_input("ESCAPE"),
-        "ESCAPE is consumed like any key"
-    );
-    assert!(
-        s.take_session_requests()
-            .iter()
-            .any(|r| matches!(r, benilla_ui::script::SessionRequest::StopCinematic)),
-        "and its handler asked the engine to stop the cinematic"
+        calls.contains(&benilla_ui::script::ScriptCall::Session(
+            benilla_ui::script::SessionRequest::StopCinematic
+        )),
+        "and its handler stopped the cinematic inside the call"
     );
 }
 
@@ -121,21 +119,25 @@ fn the_screenshot_key_is_handed_back_to_its_binding() {
         .expect("SCREENSHOT ships a default chord");
 
     start_cinematic(&mut s);
-    let _ = s.take_screenshot_asks();
+    let shots = |calls: &[benilla_ui::script::ScriptCall]| {
+        calls
+            .iter()
+            .filter(|c| **c == benilla_ui::script::ScriptCall::Screenshot)
+            .count()
+    };
 
-    assert!(
-        s.frame_key_input(&key),
-        "the frame consumes {key} like any other key"
-    );
+    let (consumed, calls) = s.record_calls(|s| s.frame_key_input(&key));
+    assert!(consumed, "the frame consumes {key} like any other key");
     assert_eq!(
-        s.take_screenshot_asks(),
+        shots(&calls),
         1,
         "the screenshot key must reach its binding's body through RunBinding"
     );
 
     // ESCAPE still skips, and asks for no screenshot.
-    assert!(s.frame_key_input("ESCAPE"));
-    assert_eq!(s.take_screenshot_asks(), 0);
+    let (consumed, calls) = s.record_calls(|s| s.frame_key_input("ESCAPE"));
+    assert!(consumed);
+    assert_eq!(shots(&calls), 0);
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 

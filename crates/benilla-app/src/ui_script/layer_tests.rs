@@ -341,12 +341,14 @@ fn the_layers_commands_are_slash_rows_and_convertraid_is_unknown() {
     assert!(failures.is_empty(), "load failures: {failures:#?}");
     assert!(s.eval::<bool>("return SubmitChatInput == nil").unwrap());
 
-    s.take_session_requests();
-    assert_eq!(type_line(&s, "/reload"), 0);
+    let (helps, calls) = s.record_calls(|s| type_line(s, "/reload"));
+    assert_eq!(helps, 0);
     assert_eq!(
-        s.take_session_requests(),
-        [benilla_ui::script::SessionRequest::ReloadUi],
-        "/reload is ReloadUI()"
+        calls,
+        [benilla_ui::script::ScriptCall::Session(
+            benilla_ui::script::SessionRequest::ReloadUi
+        )],
+        "/reload is ReloadUI(), applied inside the call"
     );
     assert!(
         s.take_chat_input().is_empty(),

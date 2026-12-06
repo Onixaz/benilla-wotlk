@@ -523,6 +523,47 @@ impl UiScript {
     }
 }
 
+/// A fixture's host for a VM outside the app: lent around a Lua call, it takes each script call
+/// inside the call that made it, as the app's applier does, and keeps it in call order.
+#[cfg(any(test, feature = "fixtures"))]
+#[derive(Default)]
+struct CallRecorder(Vec<ScriptCall>);
+
+#[cfg(any(test, feature = "fixtures"))]
+fn record(_lua: &mlua::Lua, call: ScriptCall) -> bool {
+    world_loan::with_lent::<CallRecorder, _>(|r| r.0.push(call)).is_some()
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+impl UiScript {
+    /// Run `f` with a [`CallRecorder`] lent as the host: `f`'s result and the script calls its Lua
+    /// made, each applied inside its call. Calls that waited before stay waiting, behind none of
+    /// these.
+    pub fn record_calls<R>(&mut self, f: impl FnOnce(&mut UiScript) -> R) -> (R, Vec<ScriptCall>) {
+        let lua = self.lua().clone();
+        let host = lua.app_data_ref::<HostApply>().map(|a| a.0);
+        let waiting = std::mem::take(&mut self.model_mut().script_calls);
+        set_apply(&lua, record);
+        let mut recorder = CallRecorder::default();
+        let out = world_loan::lend(&lua, &mut recorder, || f(self));
+        match host {
+            Some(apply) => set_apply(&lua, apply),
+            None => {
+                lua.remove_app_data::<HostApply>();
+            }
+        }
+        let mut model = self.model_mut();
+        let left = std::mem::replace(&mut model.script_calls, waiting);
+        model.script_calls.extend(left);
+        (out, recorder.0)
+    }
+
+    /// [`Self::record_calls`] over `src`, run as a chunk.
+    pub fn run_recording(&mut self, src: &str) -> Vec<ScriptCall> {
+        self.record_calls(|s| s.run(src).expect("the chunk runs")).1
+    }
+}
+
 /// A fixture's reads of the bag requests that wait in the call queue where no host is lent, one
 /// kind at a time, in call order, leaving the rest queued.
 #[cfg(any(test, feature = "fixtures"))]

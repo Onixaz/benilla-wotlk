@@ -808,9 +808,13 @@ impl Plugin for PortraitPlugin {
                     bump_model_revision,
                     test_bake::sync_test_portraits,
                     sync_portraits,
-                    sync_paperdoll,
+                    // After the character and tabard panes' facing is read as their model frames render.
+                    sync_paperdoll
+                        .after(crate::ui_char::sync_char_booth)
+                        .after(crate::ui_tabard::sync_tabard_booth),
                     sync_inspect_booth,
-                    sync_petdoll_booth,
+                    // After the page's facing and pet are read as its model frame renders.
+                    sync_petdoll_booth.after(crate::ui_pet_doll::sync_pet_booth),
                     // The stand-in must exist before the booth mirrors it.
                     sync_creature_standins,
                     sync_creature_booths,
@@ -824,7 +828,8 @@ impl Plugin for PortraitPlugin {
                     glue_booth::pillarbox_glue_scene,
                     // After the scene: the pet's seat and its light are the scene's to publish.
                     glue_booth::sync_glue_pet,
-                    dressup::sync_dressup_booth,
+                    // After the shown pane's model and facing are read as its model frame renders.
+                    dressup::sync_dressup_booth.after(crate::ui_dressup::sync_dressup_booth),
                     // After the syncs, the only writers of the yaw it spends.
                     booth::drive_booth_turn,
                     // Last: it reads the wake/pending state every sync above may have armed.
