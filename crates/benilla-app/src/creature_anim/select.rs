@@ -1092,6 +1092,23 @@ pub(crate) fn unify(
     } else {
         0
     };
+    // A falling path falls until it lands, as the fall start the install calls means to set
+    // (`0x98c872` -> `0x988370`: FALLING, swim/ascend/descend/fly cleared), though 12340 skips it
+    // there (`0x98838a`; docs/DEVIATIONS.md). A deck path is on a transport, which it refuses.
+    if let Some(s) = spline.filter(|s| s.fall_from.is_some() && s.deck.is_none()) {
+        let kept = granted
+            & !(move_flags::SWIMMING
+                | move_flags::ASCENDING
+                | move_flags::DESCENDING
+                | move_flags::FLYING);
+        let vz = s.fall_vertical_speed(std::time::Instant::now());
+        return MovementState {
+            vertical_speed: vz.unwrap_or(0.0),
+            flags: kept | if vz.is_some() { move_flags::FALLING } else { 0 },
+            flying,
+            ..default()
+        };
+    }
     // A parabolic spline in flight falls (`0x6e96c0`): a knockback (fixed facing) enters Fall 40
     // at once (`0x73eda7`), a jump JumpStart; its end stops the unit before the landing pick, so
     // a knockback lands in JumpEnd 39 (`0x6eb0b0`, `0x73d383`).

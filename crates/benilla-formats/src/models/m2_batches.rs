@@ -354,9 +354,13 @@ pub fn parse_m2_render_submeshes(
                         || uv.rot_seq.is_some()
                         || uv.scale_seq.is_some()
                 });
+            let (texture2, skin_slot2, _, _) = record
+                .map(|t| resolve_texture(t, dir, skins))
+                .unwrap_or((None, None, None, false));
             Combiner {
                 shader: effect.shader,
-                texture2: record.and_then(|t| resolve_texture(t, dir, skins).0),
+                texture2,
+                skin_slot2,
                 wrap2: record.map_or((true, true), |t| (t.wrap_x, t.wrap_y)),
                 stage0_t2: effect.stage0_t2,
                 stage1_env: effect.stage1_env,

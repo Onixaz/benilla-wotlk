@@ -442,3 +442,16 @@ means and records the difference here.
   first is lost.
 - **benilla:** fires `SCREENSHOT_FAILED` when the write fails, and names a second capture in the
   same second `_2`, a third `_3`.
+
+### Falling path: where the drop starts
+
+- **12340:** A path flagged `SPLINEFLAG_FALLING` (`0x200`), the server's corpse drop, takes its Z
+  from a kept fall start less the fall from rest (`0x987d20`). The path install sets the flags
+  (`0x98c77f`) and then calls the fall start (`0x98c872`), meant to set that start to the unit's
+  Z, but the fall start returns at once on a falling path (`0x98838a` -> `0x9883dc`). The drop
+  then starts from whatever start the unit last kept: its Z at creation (`0x98c5fa`), from its last
+  movement status (`0x988990`) or a jump arc's take-off (`0x98ce89`). A unit that has since moved
+  up or down snaps to that old height first, or lands on the spot.
+- **benilla:** starts the drop from the unit's drawn Z when the path arrives (a created unit's
+  from its path's first point), and sets the unit falling until it lands, as the fall start means
+  to.

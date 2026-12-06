@@ -366,6 +366,7 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
                 deck: None,
                 arc: None,
                 facing_fixed: false,
+                fall_from: None,
                 cycle: None,
             });
         }

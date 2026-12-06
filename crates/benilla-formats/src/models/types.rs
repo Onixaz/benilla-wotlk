@@ -351,6 +351,10 @@ pub struct Combiner {
     pub shader: CombinerShader,
     /// Stage 1's texture, `None` for one stage or an unfilled skin slot.
     pub texture2: Option<String>,
+    /// Stage 1's creature skin slot (`0/1/2` for `Monster1/2/3`), filled at spawn like
+    /// [`RenderSubmesh::skin_slot`]: each stage fetches its texture from the instance's filled
+    /// texture array (`0x81f450`).
+    pub skin_slot2: Option<u8>,
     /// Stage 1's address mode from its texture record's flags.
     pub wrap2: (bool, bool),
     /// Stage 0 reads the second UV set (`Diffuse_T2`).

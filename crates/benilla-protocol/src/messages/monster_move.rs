@@ -48,6 +48,7 @@ fn read_monster_move_spline(r: &mut &[u8], catmull_rom: bool) -> io::Result<Vec<
 
 /// 3.3.5a's `MoveSplineFlag` bits (AzerothCore `MoveSplineFlag.h`).
 mod wotlk_spline {
+    pub const FALLING: u32 = 0x200;
     pub const PARABOLIC: u32 = 0x800;
     pub const WALKMODE: u32 = 0x1000;
     pub const FLYING: u32 = 0x2000;
@@ -101,6 +102,7 @@ pub(super) fn read_monster_move_wotlk(
             run_mode: true,
             arc: None,
             facing_fixed: false,
+            falling: false,
             animation: None,
             cycle: None,
         });
@@ -168,6 +170,7 @@ pub(super) fn read_monster_move_wotlk(
         run_mode: spline_flags & wotlk_spline::WALKMODE == 0,
         arc,
         facing_fixed: spline_flags & wotlk_spline::ORIENTATION_FIXED != 0,
+        falling: spline_flags & wotlk_spline::FALLING != 0,
         animation,
         cycle,
     })
@@ -361,6 +364,31 @@ mod tests {
                 effect_start_ms: 0
             })
         );
+    }
+
+    /// A corpse's drop to the floor (`MotionMaster::MoveFall`): one point straight down with
+    /// `Falling`, which reads no arc block.
+    #[test]
+    fn a_3_3_5a_fall_reads_its_falling_bit() {
+        let mut b = head_wotlk(0x55, None, [1.0, 2.0, 10.0], 0);
+        b.extend_from_slice(&0x200u32.to_le_bytes());
+        b.extend_from_slice(&570u32.to_le_bytes()); // duration
+        b.extend_from_slice(&1u32.to_le_bytes());
+        for f in [1.0f32, 2.0, 8.5] {
+            b.extend_from_slice(&f.to_le_bytes());
+        }
+        let ServerPacket::MonsterMove {
+            path,
+            flying,
+            arc,
+            falling,
+            ..
+        } = parse_wotlk(opcode::SMSG_MONSTER_MOVE, &b)
+        else {
+            panic!("expected MonsterMove")
+        };
+        assert!(falling && !flying && arc.is_none());
+        assert_eq!((path[1].x, path[1].y, path[1].z), (1.0, 2.0, 8.5));
     }
 
     #[test]
