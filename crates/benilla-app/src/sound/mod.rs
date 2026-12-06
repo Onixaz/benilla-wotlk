@@ -81,9 +81,9 @@ pub(crate) struct SoundConfig {
     pub ambience: f32,
     /// `Sound_EnableSFX` (default "1", `0x4d1681`): the SFX category's own switch.
     pub sfx_enabled: bool,
-    /// `Sound_EnableMusic`/`Sound_EnableAmbience` (default "1", `0x4d16ed`/`0x4d16a7`). The
-    /// reference's music callback stops and re-picks the stream; benilla keeps it alive at zero
-    /// and resumes mid-track.
+    /// `Sound_EnableMusic`/`Sound_EnableAmbience` (default "1", `0x4d16ed`/`0x4d16a7`). A write
+    /// that leaves the group muted stops its streams inside the set ([`zone::on_enable_cvar`]),
+    /// and the zone selectors pick nothing while it is off ([`Self::music_on`]).
     pub music_enabled: bool,
     pub ambience_enabled: bool,
     /// `Sound_EnableErrorSpeech` (default "1", `0x4d16c7`): gates only your own character's refusal
@@ -136,6 +136,18 @@ pub(crate) struct SoundConfig {
 }
 
 impl SoundConfig {
+    /// The music selector's head (`0x4c88b0`), the same test as the music enable's mute
+    /// (`0x4d15b2`-`0x4d15c9`): all sound on, music on and no movie playing.
+    pub(crate) fn music_on(&self, in_movie: bool) -> bool {
+        self.enabled && self.music_enabled && !in_movie
+    }
+
+    /// The ambience selector's head (`0x4c86f0`), the same test as the ambience enable's mute
+    /// (`0x4d1552`-`0x4d1569`).
+    pub(crate) fn ambience_on(&self, in_movie: bool) -> bool {
+        self.enabled && self.ambience_enabled && !in_movie
+    }
+
     /// The category slider a channel multiplies in (the reference's category pick).
     pub(crate) fn category_amp(&self, cat: kit::SoundCategory) -> f32 {
         if !self.enabled {

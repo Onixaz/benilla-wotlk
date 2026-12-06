@@ -80,6 +80,9 @@ const MUSIC_FADE_OUT_MS: u64 = 4000;
 /// theme uses 0.8).
 const LUA_MUSIC_VOLUME: f32 = 1.0;
 
+/// The Lua slot's stop fade, 0.5 s (`0x4c8680`, `0x4c93bd`).
+const LUA_MUSIC_STOP_FADE_MS: u64 = 500;
+
 /// What either Lua music verb leaves on the zone pump's clock: now + 6.000 s. Unconditional, even
 /// from cold: the write sits between the reference's `test` and its `je`, so `StopMusic()` with
 /// nothing playing still pushes out a start that was due.
@@ -276,6 +279,7 @@ fn zone_audio(
     interior: Res<super::interior::CurrentInterior>,
     weather: Res<super::weather::WeatherAmbience>,
     self_store: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
         return;
@@ -283,6 +287,8 @@ fn zone_audio(
     let now = time.elapsed_secs_f64();
     let phase = phase(&clock);
     let zone = &mut *zone;
+    let in_movie = movie.as_deref().is_some_and(|m| m.is_playing());
+    let music_on = config.music_on(in_movie);
 
     // The cinematic's music stop: a cut, then a resume at +3.000 s; ambience is untouched.
     // Ahead of the cover's hold arm, which returns, so the edge is not deferred to the reveal.
@@ -323,7 +329,7 @@ fn zone_audio(
             }
             let kit = zone_music_row(&areas.0, music_row).map(|m| m.sounds[phase]);
             begin_zone_music(zone, intro, kit, now, |zone, kit| {
-                start_music_stream(zone, &mut out, &mut kits, &assets, &config, kit)
+                music_on && start_music_stream(zone, &mut out, &mut kits, &assets, &config, kit)
             });
         }
     }
@@ -334,7 +340,10 @@ fn zone_audio(
     let ghost = self_store
         .single()
         .is_ok_and(|store| store.0.player_is_ghost());
-    let desired = if let Some(bed) = forced_bed(&kits, ghost, world.submersion().is_water()) {
+    // The selector picks nothing while ambience is off (`0x4c86f0`), so the bed fades out.
+    let desired = if !config.ambience_on(in_movie) {
+        0
+    } else if let Some(bed) = forced_bed(&kits, ghost, world.submersion().is_water()) {
         bed
     } else if weather.0 != 0 && world.area_interior().is_none() {
         // With the zonetext indoor bit clear, the weather's SoundEntries is the bed; indoors the
@@ -382,8 +391,20 @@ fn zone_audio(
     if zone.next_track_at.is_some_and(|t| now >= t) && zone.music.is_none() {
         let kit = zone_music_row(&areas.0, zone.zone_music).map(|m| m.sounds[phase]);
         pump_zone_music(zone, kit, |zone, kit| {
-            start_music_stream(zone, &mut out, &mut kits, &assets, &config, kit)
+            music_on && start_music_stream(zone, &mut out, &mut kits, &assets, &config, kit)
         });
+    }
+    // With music off the selector picks nothing (`0x4c88b0`) and the update moves the slot to
+    // silence with its own 4.0 s fade (`0x4c9910`), unless a Lua track holds it; the track's end
+    // leaves the next start due at once.
+    if !music_on && !zone.lua_slot_live() {
+        if let Some(mut h) = zone.music.take() {
+            h.stop(mixer::fade(MUSIC_FADE_OUT_MS));
+            info!("zone music: faded out, music is off");
+            zone.music_watch.reset();
+            zone.music_kit = 0;
+            zone.next_track_at = Some(now);
+        }
     }
 
     // ---- per-frame volumes (sliders are live) ----
@@ -706,6 +727,69 @@ fn drop_lua_music(zone: &mut ZoneAudio) {
     zone.lua_music_watch.reset();
 }
 
+/// The music enable's stops (`0x4d15e4`-`0x4d15ee`): the zone slot goes at once, its kit is
+/// forgotten and the next start is due now (`0x4c93b0`); the Lua slot fades over 0.5 s
+/// (`0x4c8680`). The zone's own music row survives, so turning music back on starts it at once.
+fn stop_all_music(zone: &mut ZoneAudio, now: f64) {
+    if let Some(mut h) = zone.music.take() {
+        h.stop(mixer::declick());
+        info!("zone music: stopped, music is off");
+    }
+    zone.music_watch.reset();
+    zone.music_kit = 0;
+    zone.music_kit_vol = 1.0;
+    zone.next_track_at = Some(now);
+    if let Some(mut h) = zone.lua_music.take() {
+        h.stop(mixer::fade(LUA_MUSIC_STOP_FADE_MS));
+        info!("Lua music: stopped, music is off");
+    }
+    zone.lua_music_path = None;
+    zone.lua_music_watch.reset();
+}
+
+/// The ambience enable's stop (`0x4d1584` -> `0x4c85f0`): the bed goes at once and its kit is
+/// forgotten, so the selector opens it afresh when ambience is back on.
+fn stop_zone_ambience(zone: &mut ZoneAudio) {
+    if let Some(mut h) = zone.ambience.take() {
+        h.stop(mixer::declick());
+        info!("ambience: stopped, ambience is off");
+    }
+    zone.ambience_opening = None;
+    zone.ambience_watch.reset();
+    zone.ambience_kit = 0;
+    zone.ambience_kit_vol = 1.0;
+    zone.ambience_fade_in = None;
+}
+
+/// The music and ambience enables' callbacks, inside the set (`0x7668ec`): a write that leaves the
+/// group muted (all sound off, the group off or a movie playing) stops its streams before the set
+/// returns (`0x4d15e2`, `0x4d1582`).
+pub(super) fn on_enable_cvar(
+    ev: On<crate::cvars::CvarChanged>,
+    zone: Option<NonSendMut<ZoneAudio>>,
+    config: Res<SoundConfig>,
+    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    time: Res<Time>,
+) {
+    let music = ev.is("Sound_EnableMusic");
+    if !music && !ev.is("Sound_EnableAmbience") {
+        return;
+    }
+    let Some(mut zone) = zone else {
+        return;
+    };
+    let in_movie = movie.as_deref().is_some_and(|m| m.is_playing());
+    let mute = !ev.flag() || !config.enabled || in_movie;
+    if !mute {
+        return;
+    }
+    if music {
+        stop_all_music(&mut zone, time.elapsed_secs_f64());
+    } else {
+        stop_zone_ambience(&mut zone);
+    }
+}
+
 /// Crossfade the looping ambience bed to a new kit (0 = stop) over `fade_ms`. The new bed opens on
 /// the IO pool ([`open_bed`]) and both legs start the frame it lands ([`land_ambience`]), a frame
 /// or more after the swap, where the reference fades out and opens in the one call: a cold open can
@@ -908,6 +992,7 @@ fn play_music(
     config: Option<Res<SoundConfig>>,
     // The clock `zone_audio` reads `next_track_at` against.
     time: Res<Time>,
+    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
 ) {
     let (Some(mut zone), Some(mut out), Some(config)) = (zone, out, config) else {
         return;
@@ -919,6 +1004,12 @@ fn play_music(
             set_lua_music(&mut zone, &mut out, None, &config, None, now)
         }
         benilla_ui::script::MusicRequest::Play(path) => {
+            // All sound off or a movie playing (`0x4c9142`-`0x4c9157`), or music off
+            // (`0x4c9192`-`0x4c919c`): the play returns before it touches either slot.
+            if !config.music_on(movie.as_deref().is_some_and(|m| m.is_playing())) {
+                debug!("Lua music: {path} refused — music is off");
+                return;
+            }
             // Under the loading cover a start is dropped, not deferred: the reference's blocking
             // load plays nothing.
             let Some(assets) = assets.as_deref().filter(|_| !config.world_hold) else {
@@ -1117,6 +1208,7 @@ fn report_stream_voices(zone: NonSend<ZoneAudio>, mut out: NonSendMut<super::Sou
 pub(super) fn plugin(app: &mut App) {
     app.insert_non_send_resource(ZoneAudio::default())
         .add_systems(Startup, load_area_sounds.after(AssetSet::Open))
+        .add_observer(on_enable_cvar)
         .add_systems(
             Update,
             (server_sounds, zone_audio)
@@ -1777,5 +1869,121 @@ mod tests {
         assert!(reap_stopped_bed(&mut zone));
         assert!(zone.ambience.is_none());
         assert_eq!(zone.ambience_kit, 0, "the selection reopens it");
+    }
+
+    /// A mock device and a world holding a zone track, a Lua track and a bed, with the enables'
+    /// callback and the sound flags' observer installed as the plugins install them.
+    fn enable_rig() -> (
+        kira::AudioManager<kira::backend::mock::MockBackend>,
+        bevy::prelude::App,
+    ) {
+        use bevy::prelude::*;
+        use kira::backend::mock::{MockBackend, MockBackendSettings};
+        use kira::{AudioManager, AudioManagerSettings};
+        let mut manager = AudioManager::<MockBackend>::new(AudioManagerSettings {
+            backend_settings: MockBackendSettings {
+                sample_rate: 22_050,
+            },
+            ..Default::default()
+        })
+        .expect("mock backend");
+        let zone = ZoneAudio {
+            music: Some(manager.play(bed().unwrap()).unwrap()),
+            music_kit: 7,
+            zone_music: 3,
+            lua_music: Some(manager.play(bed().unwrap()).unwrap()),
+            lua_music_path: Some(r"Sound\Music\a.mp3".into()),
+            ambience: Some(manager.play(bed().unwrap()).unwrap()),
+            ambience_kit: 9,
+            ..Default::default()
+        };
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .init_resource::<crate::sound::SoundConfig>()
+            .insert_non_send_resource(zone)
+            .add_observer(crate::sound::on_cvar)
+            .add_observer(super::on_enable_cvar);
+        (manager, app)
+    }
+
+    fn set(app: &mut bevy::prelude::App, name: &str, new: &str) {
+        app.world_mut().trigger(crate::cvars::CvarChanged {
+            name: name.into(),
+            old: String::new(),
+            new: new.into(),
+            from_vm: true,
+        });
+    }
+
+    fn zone(app: &bevy::prelude::App) -> &ZoneAudio {
+        app.world().non_send_resource::<ZoneAudio>()
+    }
+
+    /// `Sound_EnableMusic 0` stops the zone track and the Lua track before the set returns
+    /// (`0x4d15e4` -> `0x4c93b0`, `0x4d15ee` -> `0x4c8680`), forgets the kit and leaves the next
+    /// start due now (`0x4c93b0`); the zone row and the bed stay.
+    #[test]
+    fn music_off_stops_both_music_slots_inside_the_set() {
+        let (_device, mut app) = enable_rig();
+        set(&mut app, "Sound_EnableMusic", "1");
+        assert!(
+            zone(&app).music.is_some(),
+            "a write that leaves music on stops nothing"
+        );
+        assert!(zone(&app).lua_music.is_some());
+
+        set(&mut app, "Sound_EnableMusic", "0");
+        let z = zone(&app);
+        assert!(z.music.is_none(), "the zone track stopped in the set");
+        assert!(z.lua_music.is_none(), "the Lua track stopped in the set");
+        assert!(
+            !z.lua_slot_live(),
+            "the Lua slot no longer holds the zone pump"
+        );
+        assert_eq!(z.music_kit, 0);
+        assert_eq!(z.next_track_at, Some(0.0), "the next start is due at once");
+        assert_eq!(z.zone_music, 3, "the zone's own row survives");
+        assert!(z.ambience.is_some(), "the bed is not the music's");
+    }
+
+    /// The mute test reads all sound too (`0x4d15b6`-`0x4d15c9`): music turned on while all sound
+    /// is off still stops the streams.
+    #[test]
+    fn music_on_under_all_sound_off_still_stops_the_streams() {
+        let (_device, mut app) = enable_rig();
+        set(&mut app, "Sound_EnableAllSound", "0");
+        assert!(zone(&app).music.is_some(), "all sound off only mutes");
+        set(&mut app, "Sound_EnableMusic", "1");
+        assert!(zone(&app).music.is_none());
+        assert!(zone(&app).lua_music.is_none());
+    }
+
+    /// `Sound_EnableAmbience 0` stops the bed before the set returns (`0x4d1584` -> `0x4c85f0`)
+    /// and forgets its kit, so the selector opens it afresh; the music plays on.
+    #[test]
+    fn ambience_off_stops_the_bed_inside_the_set() {
+        let (_device, mut app) = enable_rig();
+        set(&mut app, "Sound_EnableAmbience", "0");
+        let z = zone(&app);
+        assert!(z.ambience.is_none(), "the bed stopped in the set");
+        assert_eq!(z.ambience_kit, 0);
+        assert!(z.music.is_some() && z.lua_music.is_some());
+    }
+
+    /// The selectors' and `PlayMusic`'s one test (`0x4c88b0`, `0x4c86f0`, `0x4c9142`-`0x4c919c`):
+    /// all sound on, the group on and no movie playing.
+    #[test]
+    fn a_group_is_on_only_with_all_sound_on_and_no_movie() {
+        let mut c = crate::sound::SoundConfig::default();
+        assert!(c.music_on(false) && c.ambience_on(false));
+        assert!(
+            !c.music_on(true) && !c.ambience_on(true),
+            "a movie mutes both"
+        );
+        c.music_enabled = false;
+        assert!(!c.music_on(false) && c.ambience_on(false));
+        c.music_enabled = true;
+        c.enabled = false;
+        assert!(!c.music_on(false) && !c.ambience_on(false));
     }
 }
