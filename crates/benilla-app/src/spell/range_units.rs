@@ -178,6 +178,7 @@ mod tests {
             deck: None,
             arc: None,
             facing_fixed: false,
+            fall_from: None,
             cycle: None,
         }
     }

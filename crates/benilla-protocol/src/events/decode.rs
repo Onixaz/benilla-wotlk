@@ -1063,6 +1063,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             run_mode,
             arc,
             facing_fixed,
+            falling,
             animation,
             cycle,
         } => vec![SessionEvent::MonsterMove {
@@ -1079,6 +1080,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             run_mode,
             arc,
             facing_fixed,
+            falling,
             animation,
             cycle,
         }],
