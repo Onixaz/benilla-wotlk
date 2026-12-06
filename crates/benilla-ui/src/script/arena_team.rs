@@ -96,7 +96,8 @@ pub struct ArenaTeamSlotView {
     pub members: Vec<ArenaTeamMemberView>,
 }
 
-/// A captain's or member's send, the team id resolved from the slot (0 off the three).
+/// A captain's or member's send, the team id resolved from the slot (0 off the three), applied
+/// by the app inside the call ([`super::ScriptCall::ArenaTeam`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArenaTeamRequest {
     Roster { team_id: u32 },
@@ -121,7 +122,6 @@ pub(crate) struct ArenaTeams {
     sort: [(u32, bool); ROSTER_COLUMNS],
     /// The selected member (`0xc0f838`), a guid.
     selected: u64,
-    requests: Vec<ArenaTeamRequest>,
 }
 
 impl Default for ArenaTeams {
@@ -130,7 +130,6 @@ impl Default for ArenaTeams {
             show_offline: true,
             sort: std::array::from_fn(|i| (i as u32, false)),
             selected: 0,
-            requests: Vec::new(),
         }
     }
 }
@@ -239,9 +238,19 @@ pub(crate) fn rating_met(rating: u32, bracket: i32) -> bool {
 }
 
 impl super::UiScript {
+    /// The arena team calls made with no host lent to apply them.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_arena_team_requests(&mut self) -> Vec<ArenaTeamRequest> {
-        drain_field!(self, arena_teams.requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::ArenaTeam(request) => Some(request.clone()),
+            _ => None,
+        })
     }
+}
+
+/// An arena team verb's send, inside the call. The caller holds no model borrow.
+fn request(lua: &Lua, request: ArenaTeamRequest) {
+    super::calls::make(lua, super::ScriptCall::ArenaTeam(request));
 }
 
 fn read(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
@@ -554,12 +563,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let team =
                 (number_arg(lua, team, "Usage: ArenaTeamRoster(team)")? as u32).wrapping_sub(1);
             let team_id = team_id(team);
-            let mut model = crate::script::model_mut_of(lua);
-            if team_id != 0 && player_exists(&model) {
-                model
-                    .arena_teams
-                    .requests
-                    .push(ArenaTeamRequest::Roster { team_id });
+            let exists = player_exists(&read(lua));
+            if team_id != 0 && exists {
+                request(lua, ArenaTeamRequest::Roster { team_id });
             }
             Ok(())
         })?,
@@ -630,13 +636,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 checked_name(&who)?;
                 let team_id = team_id(team);
-                let mut model = crate::script::model_mut_of(lua);
-                let request = match kind {
+                let sent = match kind {
                     0 => ArenaTeamRequest::Invite { team_id, name: who },
                     1 => ArenaTeamRequest::Remove { team_id, name: who },
                     _ => ArenaTeamRequest::Leader { team_id, name: who },
                 };
-                model.arena_teams.requests.push(request);
+                request(lua, sent);
                 Ok(())
             })?,
         )?;
@@ -651,12 +656,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.create_function(move |lua, team: Value| {
                 let team = (number_arg(lua, team, usage)? as u32).wrapping_sub(1);
                 let team_id = team_id(team);
-                let mut model = crate::script::model_mut_of(lua);
-                model.arena_teams.requests.push(if disband {
-                    ArenaTeamRequest::Disband { team_id }
-                } else {
-                    ArenaTeamRequest::Leave { team_id }
-                });
+                request(
+                    lua,
+                    if disband {
+                        ArenaTeamRequest::Disband { team_id }
+                    } else {
+                        ArenaTeamRequest::Leave { team_id }
+                    },
+                );
                 Ok(())
             })?,
         )?;
@@ -667,13 +674,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, ()| {
-                let mut model = crate::script::model_mut_of(lua);
-                if player_exists(&model) {
-                    model.arena_teams.requests.push(if accept {
-                        ArenaTeamRequest::Accept
-                    } else {
-                        ArenaTeamRequest::Decline
-                    });
+                let exists = player_exists(&read(lua));
+                if exists {
+                    request(
+                        lua,
+                        if accept {
+                            ArenaTeamRequest::Accept
+                        } else {
+                            ArenaTeamRequest::Decline
+                        },
+                    );
                 }
                 Ok(())
             })?,

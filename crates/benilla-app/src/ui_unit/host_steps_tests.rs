@@ -3,7 +3,7 @@
 
 use benilla_protocol::messages::GroupMemberEntry;
 use benilla_protocol::ObjectFields;
-use benilla_ui::script::{DuelRequest, UiScript};
+use benilla_ui::script::UiScript;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use crossbeam_channel::Receiver;
@@ -94,21 +94,23 @@ fn type_lines(c: &mut Client, lines: &[&str]) {
         .expect("the drain runs as a one-shot system");
 }
 
-/// `/duel` reads the target and `/duel party1` the party slot at the line (`0x60abf0`).
+/// `/duel` reads the target and `/duel party1` the party slot at the line (`0x60abf0`), and each
+/// stores its match as the challenger inside the line's call (`0x5cf9a9`).
 #[test]
 fn a_typed_duel_resolves_its_token_against_the_world() {
     let mut c = client();
-    type_lines(&mut c, &["/duel", "/duel party1"]);
-    assert_eq!(
-        c.app
+    c.app
+        .world_mut()
+        .init_resource::<crate::ui_duel::DuelState>();
+    for (line, guid) in [("/duel", FOE), ("/duel party1", MATE)] {
+        type_lines(&mut c, &[line]);
+        let stored = c
+            .app
             .world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .take_duel_requests(),
-        vec![
-            DuelRequest::ChallengeGuid(FOE),
-            DuelRequest::ChallengeGuid(MATE)
-        ]
-    );
+            .resource_mut::<crate::ui_duel::DuelState>()
+            .take_challenger();
+        assert_eq!(stored, Some(guid), "{line}");
+    }
 }
 
 /// `/wave party1` emotes at the party slot's unit (`0x520190`), and a bare `/wave` at the

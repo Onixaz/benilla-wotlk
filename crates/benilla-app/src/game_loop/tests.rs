@@ -179,6 +179,7 @@ fn cross_slot_orders(f: &Frame) -> Vec<String> {
 /// and the slot each must be in. Each later PR adds the systems it slots.
 const SLOTTED: &[(&str, &str)] = &[
     ("::ui_party::ready_check_timer", "Timers"),
+    ("::ui_duel::tick_countdown", "Timers"),
     ("::ui_chat::idle::stamp_input", "Input"),
     ("::ui_chat::language::load_language_words", "Input"),
     ("::ui_script::input::feed_ui_input", "Input"),

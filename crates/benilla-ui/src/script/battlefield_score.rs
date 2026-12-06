@@ -276,9 +276,17 @@ impl super::UiScript {
         }
     }
 
-    /// `RequestBattlefieldScoreData()` calls since the last drain.
+    /// The `RequestBattlefieldScoreData()` calls made with no host lent to apply them.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_battlefield_score_requests(&mut self) -> u32 {
-        drain_field!(self, battlefield_score_requests)
+        self.take_calls_where(|c| {
+            matches!(
+                c,
+                super::ScriptCall::Battlefield(super::BattlefieldRequest::Score)
+            )
+            .then_some(())
+        })
+        .len() as u32
     }
 }
 
@@ -490,11 +498,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // The app sends an empty `MSG_PVP_LOG_DATA` under the client's throttle (`0x54ce30`).
+    // The app sends an empty `MSG_PVP_LOG_DATA` under the client's throttle inside the call
+    // (`0x54dca0` -> `0x54ce30`).
     g.set(
         "RequestBattlefieldScoreData",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua).battlefield_score_requests += 1;
+            super::calls::make(
+                lua,
+                super::ScriptCall::Battlefield(super::BattlefieldRequest::Score),
+            );
             Ok(())
         })?,
     )?;

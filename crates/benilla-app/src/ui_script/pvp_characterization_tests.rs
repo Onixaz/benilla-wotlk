@@ -42,9 +42,10 @@ fn queued_status() -> SessionEvent {
     })
 }
 
-/// Pin: `AcceptDuel` and `CancelDuel` send the held arbiter at the frame after their call.
+/// Pin: `AcceptDuel` and `CancelDuel` send the held arbiter inside their call (`0x5cfbd0`,
+/// `0x5cfc50`).
 #[test]
-fn the_duel_answers_go_out_after_the_call() {
+fn the_duel_answers_go_out_in_the_call() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -57,8 +58,6 @@ fn the_duel_answers_go_out_after_the_call() {
     );
     let rx = tap(&mut rig);
     call(&mut rig, "AcceptDuel() CancelDuel() return ''");
-    assert!(sent(&rx).is_empty(), "nothing inside the call");
-    rig.run(1);
     assert_eq!(
         sent(&rx),
         [
@@ -68,10 +67,11 @@ fn the_duel_answers_go_out_after_the_call() {
     );
 }
 
-/// Pin: the battlefield verbs' sends go out at the frame after their call, in call order by kind:
-/// the port, the leave, the hearth, the battle-manager request, then the score request.
+/// Pin: the battlefield verbs send inside their call, in call order: the score ask (`0x54ce30`),
+/// the battle-manager request (`0x54d4f0`), the hearth (`0x54c7d7`), the leave (`0x54c2af`) and
+/// the port answer (`0x54dc27`).
 #[test]
-fn the_battlefield_sends_go_out_after_the_call() {
+fn the_battlefield_sends_go_out_in_the_call() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -83,29 +83,25 @@ fn the_battlefield_sends_go_out_after_the_call() {
          LeaveBattlefield() return tostring(AcceptBattlefieldPort(1, 1))",
     );
     assert_eq!(answer, "1");
-    assert!(sent(&rx).is_empty(), "nothing inside the call");
-    rig.run(1);
-    let mut out = sent(&rx);
-    out.sort();
     assert_eq!(
-        out,
+        sent(&rx),
         [
+            "RequestBattlefieldScoreData".to_string(),
             "BattlefieldMgr(QueueRequest { queue_id: 5 })".to_string(),
+            "HearthAndResurrect".to_string(),
+            "LeaveBattlefield { queue: 0 }".to_string(),
             format!(
                 "BattlefieldPort {{ queue: {}, accept: true }}",
                 (2u64 << 16) | 0x80
             ),
-            "HearthAndResurrect".to_string(),
-            "LeaveBattlefield { queue: 0 }".to_string(),
-            "RequestBattlefieldScoreData".to_string(),
         ]
     );
 }
 
-/// Pin: `RequestBattlegroundInstanceInfo` and `JoinBattlefield` send at the frame after their
-/// call.
+/// Pin: `RequestBattlegroundInstanceInfo` (`0x54e6a0`) and `JoinBattlefield` (`0x54cc70`) send
+/// inside their call, in call order.
 #[test]
-fn the_list_and_join_go_out_after_the_call() {
+fn the_list_and_join_go_out_in_the_call() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -114,17 +110,15 @@ fn the_list_and_join_go_out_after_the_call() {
         &mut rig,
         "RequestBattlegroundInstanceInfo(1) JoinBattlefield(1) return ''",
     );
-    assert!(sent(&rx).is_empty(), "nothing inside the call");
-    rig.run(1);
     let out = sent(&rx);
     assert_eq!(out.len(), 2, "{out:?}");
-    assert!(out[0].starts_with("BattlemasterJoin {"), "{out:?}");
-    assert!(out[1].starts_with("BattlefieldList {"), "{out:?}");
+    assert!(out[0].starts_with("BattlefieldList {"), "{out:?}");
+    assert!(out[1].starts_with("BattlemasterJoin {"), "{out:?}");
 }
 
-/// Pin: `CloseBattlefield` drops the app's battlemaster at the frame after its call.
+/// Pin: `CloseBattlefield` drops the app's battlemaster inside its call (`0x549b40`).
 #[test]
-fn close_battlefield_drops_the_battlemaster_after_the_call() {
+fn close_battlefield_drops_the_battlemaster_in_the_call() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -144,15 +138,14 @@ fn close_battlefield_drops_the_battlemaster_after_the_call() {
     };
     assert_eq!(held(&rig), Some(BATTLEMASTER));
     call(&mut rig, "CloseBattlefield() return ''");
-    assert_eq!(held(&rig), Some(BATTLEMASTER), "kept inside the call");
-    rig.run(1);
     assert_eq!(held(&rig), None);
 }
 
-/// Pin: the arena team verbs send at the frame after their call; the roster ask goes through its
-/// 10 s throttle, which the login's team update armed (`0x5a3700`), so it sends nothing.
+/// Pin: the arena team verbs send inside their call (`0x515d9d`, `0x6d4840`, `0x515e7a`); the
+/// roster ask goes through its 10 s throttle (`0x5a3600`), which the login's team update armed
+/// (`0x5a3700`), so it sends nothing.
 #[test]
-fn the_arena_team_sends_go_out_after_the_call() {
+fn the_arena_team_sends_go_out_in_the_call() {
     let Some(mut rig) = Rig::login(&[
         OBJECT_TYPE_PLAYER,
         (FIELD_PLAYER_FIELD_ARENA_TEAM_INFO_1_1, 7),
@@ -165,8 +158,6 @@ fn the_arena_team_sends_go_out_after_the_call() {
         r#"ArenaTeamRoster(1) ArenaTeamRoster(1) ArenaTeamInviteByName(1, "Bob")
            AcceptArenaTeam() ArenaTeamLeave(1) return ''"#,
     );
-    assert!(sent(&rx).is_empty(), "nothing inside the call");
-    rig.run(1);
     assert_eq!(
         sent(&rx),
         [
@@ -175,4 +166,52 @@ fn the_arena_team_sends_go_out_after_the_call() {
             "ArenaTeam(Leave { team_id: 7 })",
         ]
     );
+}
+
+/// `StartDuel` by name matches a held player (`0x520190`), casts the book's duel spell at it
+/// through the cast entry inside the call (`0x5cf9a1`), then stores it as the challenger
+/// (`0x5cf9a9`).
+#[test]
+fn start_duel_casts_at_its_match_in_the_call_and_stores_it() {
+    const BOB: u64 = 0x0000_0000_0000_0042;
+    const DUEL: u32 = 7266;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            super::characterization_tests::player_create(BOB),
+            SessionEvent::PlayerName {
+                guid: BOB,
+                name: "Bob".into(),
+                realm: String::new(),
+                race: 1,
+                gender: 0,
+                class: 1,
+                declensions: None,
+            },
+            SessionEvent::SpellLearned { spell_id: DUEL },
+        ],
+        2,
+    );
+    let rx = tap(&mut rig);
+    call(&mut rig, "StartDuel('Bob') return ''");
+    let casts: Vec<_> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::CastSpell {
+                spell_id, target, ..
+            } => Some((spell_id, format!("{target:?}"))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(casts.len(), 1, "{casts:?}");
+    assert_eq!(casts[0].0, DUEL);
+    assert!(casts[0].1.contains(&BOB.to_string()), "{casts:?}");
+    let stored = rig
+        .app
+        .world_mut()
+        .resource_mut::<crate::ui_duel::DuelState>()
+        .take_challenger();
+    assert_eq!(stored, Some(BOB));
 }

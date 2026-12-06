@@ -444,6 +444,7 @@ impl CastTargeting<'_, '_> {
             CastAt::Unit(token) => {
                 Aim::Unit(tokens.resolve(token, &self.selection(), vm).map(|u| u.1))
             }
+            CastAt::Guid(guid) => Aim::Unit(Some(*guid)),
         }
     }
 }

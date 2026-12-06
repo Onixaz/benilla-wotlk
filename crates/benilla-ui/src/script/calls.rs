@@ -261,6 +261,15 @@ pub enum ScriptCall {
     Vehicle(super::VehicleRequest),
     /// A guild verb's send (`GuildRoster`, `GuildInvite`, `GuildControlSaveRank`, ...), inside its call.
     Guild(super::GuildRequest),
+    /// A duel verb's send or cast inside its call (`AcceptDuel` `0x5cfdb0`, `CancelDuel` `0x5cfdc0`,
+    /// `StartDuel` `0x5cf950`).
+    Duel(super::DuelRequest),
+    /// A battlefield verb's send or app-side step inside its call (`JoinBattlefield` `0x54d990`,
+    /// `AcceptBattlefieldPort` `0x54da10`, `LeaveBattlefield` `0x54c250`, ...).
+    Battlefield(super::BattlefieldRequest),
+    /// An arena team verb's send inside its call (`ArenaTeamRoster` `0x5a3cf0`,
+    /// `ArenaTeamInviteByName` `0x515cc0`, `AcceptArenaTeam` `0x51ac30`, ...).
+    ArenaTeam(super::ArenaTeamRequest),
     /// `DestroyTotem(slot)` behind a queued call, the 0-based slot (`0x5197d0`).
     DestroyTotem(u8),
     /// `UseContainerItem(bag, slot)` outside repair mode.
@@ -424,6 +433,9 @@ pub enum CastAt {
     /// it: `/target Bob` then `/cast [target=target] Heal` heals Bob. One naming nobody leaves
     /// guid `0xffffffff_fffffffe` (`0x60b00c`), which no object answers, so the cast binds no unit.
     Unit(String),
+    /// An object the verb found itself before its cast: `StartDuel`'s closest-object match, cast
+    /// at through `0x80da40` (`0x5cf984`, `0x5cf9a1`).
+    Guid(u64),
 }
 
 /// A cast verb's unit argument as `0x60abf0` reads it, `lua_tolstring` first (`0x84e0e0`): a

@@ -17,7 +17,6 @@ use benilla_ui::script::{ArenaTeamMemberRef, ArenaTeamRecordView, ArenaTeamReque
 use crate::net::{ArenaTeamCommand, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::query_cache::QueryCache;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 
 /// The roster query's throttle per slot (`0x5a3600`).
 const ROSTER_THROTTLE: Duration = Duration::from_secs(10);
@@ -335,44 +334,48 @@ fn event_line(e: ArenaTeamEvent, my_name: Option<&str>) -> (&'static str, Vec<St
     (key, strings)
 }
 
-/// The VM's sends; the roster ask goes through the throttle.
-fn drain_arena_teams(
-    mut script: crate::ui_script::InTurn,
-    mut throttle: ResMut<RosterThrottle>,
-    me: Query<&ObjectStore, With<SelfPlayer>>,
-    commands: Res<NetCommands>,
-) {
-    let Some(mut script) = script.turn() else {
+/// One arena team verb's send inside its call; the roster ask goes through the throttle
+/// (`0x5a3600`), with our player held (`0x5a361a`).
+pub(crate) fn run_request(world: &mut World, request: ArenaTeamRequest) {
+    let Some(commands) = world
+        .get_resource::<NetCommands>()
+        .map(|n| NetCommands(n.0.clone()))
+    else {
         return;
     };
-    let now = Instant::now();
-    let info = me.iter().next().and_then(|s| read_info(&s.0));
-    for r in script.take_arena_team_requests() {
-        let c = match r {
-            ArenaTeamRequest::Roster { team_id } => {
-                if let Some(info) = info.as_ref() {
-                    if let Some(i) = info.iter().position(|w| w[0] == team_id) {
-                        query_roster(i, info, &mut throttle, now, &commands);
-                    }
+    let c = match request {
+        ArenaTeamRequest::Roster { team_id } => {
+            let info = own_info(world);
+            let Some(mut throttle) = world.get_resource_mut::<RosterThrottle>() else {
+                return;
+            };
+            if let Some(info) = info.as_ref() {
+                if let Some(i) = info.iter().position(|w| w[0] == team_id) {
+                    query_roster(i, info, &mut throttle, Instant::now(), &commands);
                 }
-                continue;
             }
-            ArenaTeamRequest::Invite { team_id, name } => {
-                ArenaTeamCommand::Invite { team_id, name }
-            }
-            ArenaTeamRequest::Remove { team_id, name } => {
-                ArenaTeamCommand::Remove { team_id, name }
-            }
-            ArenaTeamRequest::Leader { team_id, name } => {
-                ArenaTeamCommand::Leader { team_id, name }
-            }
-            ArenaTeamRequest::Leave { team_id } => ArenaTeamCommand::Leave { team_id },
-            ArenaTeamRequest::Disband { team_id } => ArenaTeamCommand::Disband { team_id },
-            ArenaTeamRequest::Accept => ArenaTeamCommand::Accept,
-            ArenaTeamRequest::Decline => ArenaTeamCommand::Decline,
-        };
-        let _ = commands.0.send(ClientCommand::ArenaTeam(c));
-    }
+            return;
+        }
+        ArenaTeamRequest::Invite { team_id, name } => ArenaTeamCommand::Invite { team_id, name },
+        ArenaTeamRequest::Remove { team_id, name } => ArenaTeamCommand::Remove { team_id, name },
+        ArenaTeamRequest::Leader { team_id, name } => ArenaTeamCommand::Leader { team_id, name },
+        ArenaTeamRequest::Leave { team_id } => ArenaTeamCommand::Leave { team_id },
+        ArenaTeamRequest::Disband { team_id } => ArenaTeamCommand::Disband { team_id },
+        ArenaTeamRequest::Accept => ArenaTeamCommand::Accept,
+        ArenaTeamRequest::Decline => ArenaTeamCommand::Decline,
+    };
+    let _ = commands.0.send(ClientCommand::ArenaTeam(c));
+}
+
+/// Our arena team words, off our player's store by the active player's guid through the object
+/// lookup (`0x4d3790`, `0x4d4db0`).
+fn own_info(world: &World) -> Option<[[u32; 7]; 3]> {
+    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let entity = *world
+        .get_resource::<crate::net::GuidIndex>()?
+        .0
+        .get(&guid)?;
+    read_info(&world.get::<ObjectStore>(entity)?.0)
 }
 
 mod net {
@@ -527,11 +530,7 @@ impl Plugin for UiArenaTeamPlugin {
         app.init_resource::<ArenaTeams>()
             .init_resource::<RosterThrottle>()
             .init_resource::<crate::ui_inspect::InspectGuid>()
-            .init_resource::<crate::ui_inspect::InspectHonor>()
-            .add_systems(
-                Update,
-                crate::ui_script::raises::then_fire(drain_arena_teams).in_set(UiDrain),
-            );
+            .init_resource::<crate::ui_inspect::InspectHonor>();
     }
 }
 

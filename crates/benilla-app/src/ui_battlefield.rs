@@ -20,8 +20,8 @@ use benilla_protocol::messages::{
 };
 use benilla_ui::script::{
     BattlefieldInstance, BattlefieldJoin, BattlefieldListPush, BattlefieldQueueSlot,
-    BattlefieldRewardView, BattlegroundType, BattlemasterRow, ScriptValue, UiScript,
-    WorldPvpQueueView,
+    BattlefieldRequest, BattlefieldRewardView, BattlegroundType, BattlemasterRow, ScriptValue,
+    UiScript, WorldPvpQueueView,
 };
 
 use crate::names::NameCache;
@@ -29,7 +29,6 @@ use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 use crate::ui_session::NpcSession;
 use crate::world_state::WorldStates;
 
@@ -40,7 +39,7 @@ pub(crate) struct BattlemasterTable(pub(crate) BattlemasterCatalog);
 /// The random battleground, whose invitation names its real type in the joined queue word.
 const RANDOM_BATTLEGROUND: u32 = 32;
 
-/// `PLAYER_FLAGS` bit 25, experience gain off: the list request's second byte (`0x54e66a`).
+/// `PLAYER_FLAGS` bit 25, experience gain off: the list request's second byte (`0x54e686`).
 const PLAYER_FLAGS_NO_XP_GAIN: u32 = 0x0200_0000;
 
 /// `UNIT_FIELD_FLAGS` bit 11, the combat bit `AcceptBattlefieldPort` refuses on (`0x54dafc`).
@@ -701,79 +700,88 @@ fn cached_full_name(names: &NameCache, guid: u64) -> Option<String> {
     })
 }
 
-/// The VM's sends (`0x54cc70`, `0x54e5b0`, `0x54da10`, `0x54c250`).
-fn drain_battlefield(
-    mut script: crate::ui_script::InTurn,
-    mut state: ResMut<Battlefield>,
-    queue: Res<BattlefieldQueue>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    commands: Res<NetCommands>,
-) {
-    let Some(mut script) = script.turn() else {
+/// Our player's store by the active player's guid through the object lookup (`0x4d3790`,
+/// `0x4d4db0`).
+fn own_store(world: &World) -> Option<&ObjectStore> {
+    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let entity = *world
+        .get_resource::<crate::net::GuidIndex>()?
+        .0
+        .get(&guid)?;
+    world.get::<ObjectStore>(entity)
+}
+
+/// One battlefield verb inside its call: its send (`0x54cc70`, `0x54e5b0`, `0x54da10`,
+/// `0x54c250`, `0x54c7a0`, `0x54d4f0`) or the battlemaster's drop (`0x549b40`).
+pub(crate) fn run_request(world: &mut World, request: BattlefieldRequest) {
+    if let BattlefieldRequest::Close = request {
+        if let Some(mut state) = world.get_resource_mut::<Battlefield>() {
+            state.battlemaster = None;
+        }
+        return;
+    }
+    if let BattlefieldRequest::Score = request {
+        crate::ui_battlefield_score::request_score(world);
+        return;
+    }
+    let Some(net) = world.get_resource::<NetCommands>() else {
         return;
     };
     let send = |c| {
-        let _ = commands.0.send(c);
+        let _ = net.0.send(c);
     };
-    for join in script.take_battlefield_joins() {
-        send(match join {
-            BattlefieldJoin::Battleground {
-                battlemaster,
-                bg_type,
-                instance_id,
-                as_group,
-            } => ClientCommand::BattlemasterJoin {
-                battlemaster,
-                bg_type,
-                instance_id,
-                as_group,
-            },
-            BattlefieldJoin::Arena {
-                battlemaster,
-                slot,
-                as_group,
-                rated,
-            } => ClientCommand::BattlemasterJoinArena {
-                battlemaster,
-                slot,
-                as_group,
-                rated,
-            },
-        });
-    }
-    let store = self_q.iter().next();
-    for bg_type in script.take_battlefield_list_requests() {
-        let xp_disabled = store.is_some_and(|s| {
-            let f = &s.0;
-            f.unit_level() < f.player_max_level() && f.player_flags() & PLAYER_FLAGS_NO_XP_GAIN != 0
-        });
-        send(ClientCommand::BattlefieldList {
+    let queue = world.get_resource::<BattlefieldQueue>();
+    let store = own_store(world);
+    match request {
+        BattlefieldRequest::Join(BattlefieldJoin::Battleground {
+            battlemaster,
             bg_type,
-            xp_disabled,
-        });
-    }
-    for (slot, accept) in script.take_battlefield_port_requests() {
-        send(ClientCommand::BattlefieldPort {
-            queue: queue.queue_word(slot),
-            accept,
-        });
-    }
-    if script.take_battlefield_closes() > 0 {
-        state.battlemaster = None;
-    }
-    for _ in 0..script.take_battlefield_leave_requests() {
-        send(ClientCommand::LeaveBattlefield {
-            queue: queue.active_queue(),
-        });
-    }
-    for _ in 0..script.take_hearth_and_resurrect_requests() {
-        send(ClientCommand::HearthAndResurrect);
-    }
-    let mgr = script.take_battlefield_mgr_requests();
-    if store.is_some() {
-        for r in mgr {
-            send(ClientCommand::BattlefieldMgr(r));
+            instance_id,
+            as_group,
+        }) => send(ClientCommand::BattlemasterJoin {
+            battlemaster,
+            bg_type,
+            instance_id,
+            as_group,
+        }),
+        BattlefieldRequest::Join(BattlefieldJoin::Arena {
+            battlemaster,
+            slot,
+            as_group,
+            rated,
+        }) => send(ClientCommand::BattlemasterJoinArena {
+            battlemaster,
+            slot,
+            as_group,
+            rated,
+        }),
+        // The second byte: experience gain off below the level cap (`0x54e686`).
+        BattlefieldRequest::List { bg_type } => {
+            let xp_disabled = store.is_some_and(|s| {
+                let f = &s.0;
+                f.unit_level() < f.player_max_level()
+                    && f.player_flags() & PLAYER_FLAGS_NO_XP_GAIN != 0
+            });
+            send(ClientCommand::BattlefieldList {
+                bg_type,
+                xp_disabled,
+            });
         }
+        BattlefieldRequest::Port { slot, accept } => send(ClientCommand::BattlefieldPort {
+            queue: queue.map_or(0, |q| q.queue_word(slot)),
+            accept,
+        }),
+        BattlefieldRequest::Leave => send(ClientCommand::LeaveBattlefield {
+            queue: queue.map_or(0, BattlefieldQueue::active_queue),
+        }),
+        BattlefieldRequest::HearthAndResurrect => send(ClientCommand::HearthAndResurrect),
+        // With our player held (`0x54d509`).
+        BattlefieldRequest::Mgr(r) => {
+            if store.is_some() {
+                send(ClientCommand::BattlefieldMgr(r));
+            }
+        }
+        BattlefieldRequest::Close | BattlefieldRequest::Score => {}
     }
 }
 
@@ -1153,11 +1161,7 @@ impl Plugin for BattlefieldPlugin {
             .init_resource::<StatusRequestOwed>()
             .init_resource::<BattlefieldQueue>()
             .init_resource::<WorldPvp>()
-            .add_systems(Startup, load_battlemaster_list.after(AssetSet::Open))
-            .add_systems(
-                Update,
-                crate::ui_script::raises::then_fire(drain_battlefield).in_set(UiDrain),
-            );
+            .add_systems(Startup, load_battlemaster_list.after(AssetSet::Open));
     }
 }
 
