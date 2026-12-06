@@ -3,7 +3,6 @@
 //! engine, read off the observer's log and the `login_full` tap.
 
 use benilla_protocol::field::FIELD_PLAYER_BYTES_2;
-use benilla_protocol::SessionEvent;
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, OBJECT_TYPE_PLAYER};

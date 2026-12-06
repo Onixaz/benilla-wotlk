@@ -360,8 +360,6 @@ pub(crate) struct Model {
     pub(crate) chat_window_looks: Vec<chat_window::ChatWindowLook>,
     /// Chat-type colours: 94 fixed and 10 `CHANNELn`, overlaid by `chat-cache.txt`.
     pub(crate) chat_colors: Vec<super::chat_types::ChatTypeColor>,
-    /// A trade enchant slot ask: `false` the slot's click, `true` the replace popup's Accept.
-    pub(crate) trade_enchant_targets: Vec<bool>,
     /// `ChrClasses.dbc`'s rows in record order, which `FillLocalizedClassList` walks.
     pub(crate) class_names: Vec<super::class_list::ClassNames>,
     /// `Languages.dbc`'s `(ID, Name_lang)` rows in file order, whatever the character knows.
@@ -606,10 +604,6 @@ pub(crate) struct Model {
     /// A fixture's stand-in for the swap gate, by the put-down's `(bag, slot)`.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) swap_gates: HashMap<(i64, u32), container::SwapGate>,
-    /// Picked `(bag, slot)`s; a paper-doll click is `EQUIPMENT_BAG` and its 1-based inventory slot.
-    pub(crate) item_picks: Vec<(i64, u32)>,
-    /// `BindEnchant()` and `ReplaceEnchant()`, the enchant popups' answers.
-    pub(crate) enchant_confirms: Vec<cursor::EnchantConfirm>,
     /// The wrapping paper a right-click armed (cursor mode 2, no packet). Not a cursor payload: the
     /// reference sets only the cursor mode, so `CursorHasItem()` stays nil.
     pub(crate) pending_wrap: Option<container::PendingWrap>,
@@ -1523,7 +1517,6 @@ impl Model {
                 .map(chat_window::ChatWindowLook::stock)
                 .collect(),
             chat_colors: super::chat_types::seed(),
-            trade_enchant_targets: Vec::new(),
             class_names: Vec::new(),
             language_table: Vec::new(),
             channel_commands: Vec::new(),
@@ -1638,8 +1631,6 @@ impl Model {
             item_locks: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             swap_gates: HashMap::new(),
-            item_picks: Vec::new(),
-            enchant_confirms: Vec::new(),
             pending_wrap: None,
             ui_cursor: None,
             ui_cursor_dirty: false,

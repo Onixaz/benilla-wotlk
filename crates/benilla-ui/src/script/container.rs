@@ -994,7 +994,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "PickupContainerItem",
         lua.create_function(|lua, (bag, slot): (i64, u32)| {
             pickup_container_item(&mut crate::script::model_mut_of(lua), bag, slot);
-            crate::script::calls::press_item_picks(lua);
             Ok(())
         })?,
     )?;

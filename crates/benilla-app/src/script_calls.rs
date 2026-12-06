@@ -156,6 +156,11 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // The item seam's pick or a confirm's answer, its press inside the call (`0x5210d0`, `0x522f7f`, `0x5167c8`, `0x80c5f0`).
+    if let ScriptCall::ItemPick(pick) = call {
+        return with_world(|world| crate::spell::targeting::commit_item_pick(world, pick))
+            .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -249,7 +254,6 @@ fn press_verb(world: &mut World, verb: benilla_ui::script::VerbPress) {
         VerbPress::TradeSkill => crate::ui_tradeskill::press_trade_skill_casts(world),
         VerbPress::DropItemOnUnit => crate::ui_action::drop_item::press_dropped_tokens(world),
         VerbPress::Death => crate::death::drain_death(world),
-        VerbPress::ItemPicks => crate::spell::targeting::commit_item_cast_on_pick(world),
     }
 }
 
@@ -592,6 +596,7 @@ fn apply_one(
             // Applied by the caller, which holds no borrow for its view write.
             ScriptCall::DestroyTotem(_)
             | ScriptCall::Press(_)
+            | ScriptCall::ItemPick(_)
             | ScriptCall::Loot(_)
             | ScriptCall::Bag(_)
             | ScriptCall::Party(_)

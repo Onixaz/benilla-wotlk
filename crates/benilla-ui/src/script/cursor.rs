@@ -607,15 +607,13 @@ impl super::UiScript {
 // The targeting cursor's item pick and the enchant confirms
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 impl super::UiScript {
-    /// Drain the `(bag, slot)` picks since the last call; a paper-doll pick reports as
-    /// [`EQUIPMENT_BAG`] and its 1-based inventory slot.
-    pub fn take_item_picks(&mut self) -> Vec<(i64, u32)> {
-        drain_field!(self, item_picks)
-    }
-
-    /// Drain the enchant-confirm answers since the last call; both answer the pick the app parked.
-    pub fn take_enchant_confirms(&mut self) -> Vec<EnchantConfirm> {
-        drain_field!(self, enchant_confirms)
+    /// Take the item seam's steps left waiting where no host was lent, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_item_pick_calls(&mut self) -> Vec<super::ItemPick> {
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::ItemPick(p) => Some(*p),
+            _ => None,
+        })
     }
 }
 
@@ -750,10 +748,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, ()| {
-                crate::script::model_mut_of(lua)
-                    .enchant_confirms
-                    .push(answer);
-                crate::script::calls::press_item_picks(lua);
+                crate::script::calls::make(
+                    lua,
+                    crate::script::ScriptCall::ItemPick(crate::script::ItemPick::Confirm(answer)),
+                );
                 Ok(())
             })?,
         )?;

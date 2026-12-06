@@ -1122,7 +1122,6 @@ fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
     let g = graph_or_skip!();
     for press in [
         "::ui_tradeskill::drain_trade_skill",
-        "::targeting::item::commit_item_cast_on_pick",
         "::death::drain_death",
         "::commit_ground_cast_on_click",
         "::commit_object_cast_on_click",
@@ -1648,6 +1647,41 @@ fn an_item_pick_casts_inside_its_call() {
     );
     let gcd: f64 = rig.vm().eval("return GCD").unwrap();
     assert_eq!(gcd, 1.5, "the next line reads the press's GCD");
+}
+
+/// The refund-ending confirm's Yes, `EndRefund(1)` (`0x523370`), re-runs the parked item's
+/// enchant inside its call: the caller's next line reads the cursor down.
+#[test]
+fn an_end_refund_yes_casts_inside_its_call() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.water_in_the_backpack();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::spell::SpellTargeting>()
+        .enter(BOLT, crate::spell::CastCommit::Spell, 0x10);
+    rig.app
+        .world_mut()
+        .insert_resource(crate::spell::targeting::EnchantConfirmItem::parked(
+            WATER_GUID,
+        ));
+    rig.lua(TICK_DO);
+    rig.lua("TICK_DO = function() EndRefund(1) UP = SpellIsTargeting() end");
+    rig.frame();
+    assert!(
+        rig.sent().iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpellItem {
+                spell_id: BOLT,
+                item_guid: WATER_GUID,
+                ..
+            }
+        )),
+        "the cursor's spell went out at the parked item"
+    );
+    assert!(
+        !rig.vm().eval::<bool>("return UP == 1").unwrap(),
+        "the cursor was down by the next line"
+    );
 }
 
 /// `UNIT_SPELLCAST_SENT` fires before the start visuals and the GCD arm (`0x80b556`, `0x80b573`, `0x80b583`): its listener reads no cooldown, the code after the call reads the GCD.

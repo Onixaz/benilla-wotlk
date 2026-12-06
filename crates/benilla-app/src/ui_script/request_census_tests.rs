@@ -149,12 +149,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_enchant_confirms",
-        "spell/targeting/item.rs",
-        "commit_item_cast_on_pick",
-        1392,
-    ),
-    (
         "take_equipment_set_requests",
         "ui_action/equipment_sets.rs",
         "drain_equipment_sets",
@@ -176,12 +170,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "take_hearth_and_resurrect_requests",
         "ui_battlefield.rs",
         "drain_battlefield",
-        1392,
-    ),
-    (
-        "take_item_picks",
-        "spell/targeting/item.rs",
-        "commit_item_cast_on_pick",
         1392,
     ),
     (
@@ -283,12 +271,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
     ("take_trade_begin", "ui_trade/mod.rs", "drain_trade", 1392),
     ("take_trade_cancel", "ui_trade/mod.rs", "drain_trade", 1392),
     ("take_trade_close", "ui_trade/mod.rs", "drain_trade", 1392),
-    (
-        "take_trade_enchant_targets",
-        "spell/targeting/item.rs",
-        "commit_item_cast_on_pick",
-        1392,
-    ),
     (
         "take_trade_initiates",
         "ui_trade/mod.rs",
