@@ -1005,9 +1005,11 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
     // deck-local wire Z; in liquid the wire Z is the creature's swim depth.
     // An arc in flight keeps its own Z too (`0x75ee00`), and a fall until it lands.
     let now = Instant::now();
-    // A kept word with FLYING or SWIMMING holds its Z: the fall test skips it (`0x6eaba0`).
-    use crate::creature_anim::move_flags::{FLYING, SWIMMING};
-    let afloat = modes.is_some_and(|m| m.0 & (SWIMMING | FLYING) != 0);
+    // A kept word with FLYING, SWIMMING or gravity off holds its Z: the fall test skips it
+    // (`0x6eaba0`, `0x400` at `0x6eabd8`), and the collide step takes the fly move, never the
+    // hover climb (`0x762fb0` -> `0x75ee00`, `0x75edd8`).
+    use crate::creature_anim::move_flags::{FLYING, LEVITATING, SWIMMING};
+    let afloat = modes.is_some_and(|m| m.0 & (SWIMMING | FLYING | LEVITATING) != 0);
     // A flown path's end holds its Z until the next path ([`FlightRest`]).
     if spline.is_some_and(|s| {
         !s.grounded || s.deck.is_some() || s.airborne(now).is_some() || s.falling_in_air(now)
@@ -1669,6 +1671,42 @@ mod under_floor {
             y_of(&app, npc),
             TERRAIN_Y + height,
             "it climbs off a seat on the floor"
+        );
+    }
+
+    /// A hoverer with gravity off keeps the server's Z: the collide step takes the fly move and
+    /// never the hover climb (`0x75edd8`), and the fall test skips it (`0x6eabd8`). Svala
+    /// Sorrowgrave's intro in Utgarde Pinnacle grants hover and disables gravity together, and
+    /// she stays on the floor; with gravity back the climb returns.
+    #[test]
+    fn a_gravity_disabled_hoverer_keeps_the_servers_z() {
+        use crate::creature_anim::move_flags::{HOVER, LEVITATING};
+        let (mut app, npc) = half_arrived_world();
+        let height = 6.0_f32;
+        app.world_mut().entity_mut(npc).insert((
+            crate::net::UnitMoveModes(HOVER | LEVITATING),
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                height.to_bits(),
+            )])),
+        ));
+        app.world_mut()
+            .entity_mut(npc)
+            .get_mut::<Transform>()
+            .unwrap()
+            .translation
+            .y = TERRAIN_Y;
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y, "no lift with gravity off");
+
+        app.world_mut()
+            .entity_mut(npc)
+            .insert(crate::net::UnitMoveModes(HOVER));
+        clamp(&mut app);
+        assert_eq!(
+            y_of(&app, npc),
+            TERRAIN_Y + height,
+            "gravity back: it hovers"
         );
     }
 
