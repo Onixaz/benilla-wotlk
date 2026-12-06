@@ -10,7 +10,7 @@ use crate::net::ObjectStore;
 use crate::sound::EmoteSounds;
 
 use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, DEATH, STAND};
-use super::super::{move_flags, resolved, AnimDriver, CastHold, MovementState, Wielded};
+use super::super::{move_flags, resolved, AnimDriver, CastHold, KitAnim, MovementState, Wielded};
 use super::play::{
     apply_direction, enter_special, leave_special, oneshot_finished, play, play_clip, roll_loop,
 };
@@ -27,6 +27,8 @@ pub(super) struct Frame<'a> {
     pub(super) moving: bool,
     pub(super) relaxed: bool,
     pub(super) mounted: bool,
+    /// The newest live state kit's anim, which replaces the base pick (`0x71e400`).
+    pub(super) kit_override: Option<KitAnim>,
     /// A passenger's seat anim (`0x747b20`), pinned as the mounted rider's Mount is.
     pub(super) seat_pose: Option<u16>,
     /// That anim is a start or an exit's end, played once.
@@ -73,6 +75,7 @@ pub(super) fn run(
         moving,
         relaxed,
         mounted,
+        kit_override,
         seat_pose,
         seat_once,
         looting,
@@ -393,6 +396,19 @@ pub(super) fn run(
                 } else {
                     cands
                 };
+                // A live state kit's anim replaces the pick, flight's Hover included
+                // (`0x7385c0` through `0x71e400`): the newest kit whose play carried the state
+                // stage's `0x1000`, a mount aura's aside. Deviation: a mounted rider keeps Mount,
+                // where the reference also plays the id on the mount model.
+                let kit_cands;
+                let kit = kit_override.filter(|k| k.anim_id > 0 && !mounted);
+                let cands: &[u16] = match kit {
+                    Some(k) => {
+                        kit_cands = [k.anim_id, STAND];
+                        &kit_cands
+                    }
+                    None => cands,
+                };
                 // A live seated passenger's lower anim replaces the base pick (`0x7385c0`).
                 let seat_cands;
                 let cands: &[u16] = match seat_pose {
@@ -410,7 +426,10 @@ pub(super) fn run(
                         && cands.first()
                             == Some(&cast_start.unwrap_or(h.play.special(h.anim_id, wielded)))
                 });
-                let tier = if held_raw { 0 } else { anim_tier };
+                // So does a state kit flagged `0x4` or `0x8` (`0x71e400`).
+                let kit_raw = kit
+                    .is_some_and(|k| !k.play.tier_resolve() && cands.first() == Some(&k.anim_id));
+                let tier = if held_raw || kit_raw { 0 } else { anim_tier };
                 let mut tier_cands = [0u16; 8];
                 let cands: &[u16] = match catalog.filter(|_| tier != 0) {
                     Some(cat) => {

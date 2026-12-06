@@ -1214,6 +1214,7 @@ fn a_kept_flying_word_idles_and_strokes_as_a_swimmer() {
         deck: None,
         arc: None,
         facing_fixed: false,
+        fall_from: None,
         points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
         start: std::time::Instant::now(),
         duration: std::time::Duration::from_secs(10),
@@ -1256,6 +1257,7 @@ fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
         deck: None,
         arc: None,
         facing_fixed: false,
+        fall_from: None,
         points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
         start: Instant::now(),
         duration: Duration::from_secs(10),
@@ -1289,6 +1291,7 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
             effect_start_ms: 0,
         }),
         facing_fixed,
+        fall_from: None,
         points: vec![[0.0, 0.0, 0.0], [-8.0, 0.0, 0.0]],
         start: Instant::now() - Duration::from_secs_f32(frac),
         duration: Duration::from_secs(1),
@@ -1309,6 +1312,42 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
     let v = unify(None, None, Some(&arc(1.5, true)), false, None);
     assert_eq!(v.flags, 0);
     assert_eq!(jump_land_pick(v.flags), Some(39));
+}
+
+/// A falling path (a corpse's drop) reads FALLING with a falling speed until it lands, a flying
+/// word cleared; landed it stands still, not walking the rest of the path. The death pose pick
+/// reads the drop as a fall.
+#[test]
+fn unify_reads_a_falling_path_as_falling_until_it_lands() {
+    use std::time::{Duration, Instant};
+    let fall = |secs: f32| crate::net::Spline {
+        deck: None,
+        arc: None,
+        facing_fixed: false,
+        fall_from: Some(20.0),
+        points: vec![[0.0, 0.0, 20.0], [0.0, 0.0, 0.0]],
+        start: Instant::now() - Duration::from_secs_f32(secs),
+        duration: Duration::from_secs(2),
+        id: 1,
+        grounded: true,
+        catmull_rom: false,
+        end_facing: benilla_protocol::MonsterMoveFacing::None,
+        run_mode: true,
+        cycle: None,
+    };
+    let word = crate::net::UnitMoveModes(move_flags::FLYING | move_flags::WALK_MODE);
+    let v = unify(None, None, Some(&fall(0.5)), false, Some(&word));
+    assert_eq!(v.flags, move_flags::FALLING | move_flags::WALK_MODE);
+    assert!(v.vertical_speed < -9.0, "{}", v.vertical_speed);
+    assert_eq!(
+        choose_death_pose(v.flags, None, true, None),
+        Some(DEATH_START)
+    );
+    // 1.5 s in it has fallen 21.7 yd: on the floor, still and no longer falling.
+    let v = unify(None, None, Some(&fall(1.5)), false, None);
+    assert_eq!(v.flags, 0);
+    assert_eq!(v.vertical_speed, 0.0);
+    assert_eq!(choose_death_pose(v.flags, None, true, None), Some(472));
 }
 
 /// The play seam's Special remap from the held hands (`0x73870a`).
@@ -1352,6 +1391,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         deck: None,
         arc: None,
         facing_fixed: false,
+        fall_from: None,
         points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
         start: Instant::now(),
         duration: Duration::from_secs(10),

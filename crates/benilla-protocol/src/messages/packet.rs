@@ -253,6 +253,8 @@ pub enum ServerPacket {
         arc: Option<SplineArc>,
         /// `SPLINEFLAG_ORIENTATION_FIXED` (`0x4000`): the unit keeps its facing along the path.
         facing_fixed: bool,
+        /// `SPLINEFLAG_FALLING` (`0x200`): Z drops by the fall curve from the start, down to the end.
+        falling: bool,
         /// `SPLINEFLAG_ANIMATION`: the anim tier the unit takes along the path.
         animation: Option<SplineAnimation>,
         /// `SPLINEFLAG_CYCLIC`: the path loops.
