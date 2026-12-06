@@ -275,3 +275,43 @@ fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update()
         ["CURSOR_UPDATE", "ONUPDATE"]
     );
 }
+
+/// Characterization: a lent call's binding functions only queue their input; the one-shots and a
+/// key body's Start and Stop reach the binding state at the next binding pass.
+#[test]
+fn a_lent_binding_call_against_the_binding_pass() {
+    use crate::bindings::{BindingsState, Input};
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    lua(&mut rig, "ToggleSheath()");
+    let in_call = rig
+        .app
+        .world()
+        .resource::<BindingsState>()
+        .fired(Input::ToggleSheath);
+    let key = |rig: &mut Rig, down: bool| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.execute_binding("MOVEFORWARD", down)
+        })
+        .expect("a VM")
+        .expect("the body runs")
+    };
+    assert!(key(&mut rig, true));
+    let start_in_call = rig
+        .app
+        .world()
+        .resource::<BindingsState>()
+        .pressed(Input::MoveForward);
+    rig.run(1);
+    let start_at_pass = rig
+        .app
+        .world()
+        .resource::<BindingsState>()
+        .pressed(Input::MoveForward);
+    assert_eq!(
+        (in_call, start_in_call, start_at_pass),
+        (false, false, true)
+    );
+}

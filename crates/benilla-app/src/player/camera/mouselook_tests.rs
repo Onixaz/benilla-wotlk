@@ -542,3 +542,28 @@ fn vehicle_facing_sync_clamps_camera_only_once_latched_inside_range() {
         "body still clamps to -0.5"
     );
 }
+
+/// Characterization: `MouselookStart` and `MouselookStop` move nothing in their call; the channel
+/// rises, and the pending click disarms, at the next latch, and the stop lands at the latch after.
+#[test]
+fn mouselook_start_and_stop_against_the_latch() {
+    let mut w = world(false);
+    frame(&mut w, 0.0);
+    w.resource_mut::<WorldClickTests>().right = Some(PressGesture::new(0.0));
+    lua(&mut w, "MouselookStart()");
+    let in_call = {
+        let wm = &w.resource::<CameraControl>().world_mouse;
+        (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
+    };
+    w.run_system_once(latch_world_mouse).unwrap();
+    let at_latch = {
+        let wm = &w.resource::<CameraControl>().world_mouse;
+        (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
+    };
+    assert_eq!((in_call, at_latch), ((false, true), (true, false)));
+    lua(&mut w, "MouselookStop()");
+    let in_call = w.resource::<CameraControl>().world_mouse.turn();
+    w.run_system_once(latch_world_mouse).unwrap();
+    let at_latch = w.resource::<CameraControl>().world_mouse.turn();
+    assert_eq!((in_call, at_latch), (true, false));
+}
