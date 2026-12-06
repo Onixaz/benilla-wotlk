@@ -155,6 +155,7 @@ pub mod rig_rider;
 pub mod schedule;
 mod shaders;
 pub mod sky;
+pub mod sky_material;
 pub mod sky_order;
 pub mod skybox;
 pub mod static_gx;

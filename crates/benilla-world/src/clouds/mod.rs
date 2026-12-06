@@ -4,16 +4,14 @@
 //! Capture mode freezes the field's clock and rebuilds only when the density changes, so captures
 //! stay byte-identical whatever the frame timing.
 
-use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 
 use crate::lighting::WowLighting;
+use crate::sky_material::SkyPassMaterial;
 use benilla_assets::AssetSet;
 
 mod kernel;
 mod layer;
-
-pub use layer::CloudMaterial;
 mod tables;
 
 pub use kernel::{occ1_moon, occ1_sun};
@@ -52,8 +50,7 @@ pub struct CloudsPlugin;
 
 impl Plugin for CloudsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<layer::CloudMaterial>::default())
-            .init_resource::<CloudCoverage>()
+        app.init_resource::<CloudCoverage>()
             .add_systems(Startup, layer::setup_cloud_layer.after(AssetSet::Open))
             .add_systems(
                 Update,
@@ -87,7 +84,7 @@ fn tick_clouds(
     time: Res<Time>,
     clock: Option<Res<layer::CloudLayer>>,
     mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<layer::CloudMaterial>>,
+    mut materials: ResMut<Assets<SkyPassMaterial>>,
     underwater: Res<crate::liquid::Underwater>,
     mut was_submerged: Local<bool>,
 ) {

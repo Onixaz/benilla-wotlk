@@ -132,10 +132,7 @@ impl WorldCensus<'_, '_> {
         Self::count_churn::<WowModelMaterial>(app, "model");
         Self::count_churn::<benilla_assets::materials::WdlMaterial>(app, "wdl");
         Self::count_churn::<benilla_assets::materials::LiquidMaterial>(app, "liquid");
-        Self::count_churn::<crate::sky::SkyMaterial>(app, "sky");
-        Self::count_churn::<crate::sun::CelestialMaterial>(app, "celestial");
-        Self::count_churn::<crate::sun::StarMaterial>(app, "star");
-        Self::count_churn::<crate::clouds::CloudMaterial>(app, "cloud");
+        Self::count_churn::<crate::sky_material::SkyPassMaterial>(app, "sky");
     }
 
     /// Adds an asset type to the churn window under `label`, for a host's own materials; call it

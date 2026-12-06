@@ -17,8 +17,8 @@ use crate::wdl::WdlStreamer;
 use crate::wmo_portal::CameraInteriorClaim;
 use benilla_assets::AdtTile;
 
-use super::materials::{CelestialMaterial, StarMaterial};
 use super::{MoonPart, MoonSprite, StarDome, SunPart, SunSprite};
+use crate::sky_material::SkyPassMaterial;
 
 /// Every disc and glare is a unit quad at radius 12, 4.77° per world unit, so a billboard at
 /// distance `d` scales by `0.0833 × size × d`.
@@ -39,7 +39,7 @@ const SUN_FLARE_RISE: f32 = 4.0;
 const MOON_FLARE_RISE: f32 = f32::from_bits(0x4041_f07c); // ≈ 3.0303
 const FLARE_FALL: f32 = f32::from_bits(0x3fc1_f07c); // ≈ 1.5152
 
-/// A body's sprite rows; every disc and glare rides [`CelestialMaterial`].
+/// A body's sprite rows; every disc and glare rides [`SkyPassMaterial`].
 type BodySprites<'w, 's, T> = Query<
     'w,
     's,
@@ -47,7 +47,7 @@ type BodySprites<'w, 's, T> = Query<
         &'static mut Transform,
         &'static mut GlobalTransform,
         &'static T,
-        &'static MeshMaterial3d<CelestialMaterial>,
+        &'static MeshMaterial3d<SkyPassMaterial>,
     ),
     // Statically disjoint from the camera query in the same system (both touch GlobalTransform).
     Without<WorldCamera>,
@@ -261,7 +261,7 @@ pub(super) fn follow_sun(
     light: Res<WowLighting>,
     debug: Res<DebugState>,
     mut gate: FlareGate,
-    mut mats: ResMut<Assets<CelestialMaterial>>,
+    mut mats: ResMut<Assets<SkyPassMaterial>>,
     mut sprites: BodySprites<SunSprite>,
 ) {
     let Some((cam_gt, proj)) = cam.iter().next() else {
@@ -308,7 +308,7 @@ pub(super) fn follow_sun(
                     SUN_SIZE * light.sun_disc_scale
                 };
                 tf.scale = Vec3::splat(size * dist);
-                let color = Color::srgb(tint[0], tint[1], tint[2]);
+                let color = SkyPassMaterial::linear_color(Color::srgb(tint[0], tint[1], tint[2]));
                 let span = quant_span(disc_span(to_light.y, size));
                 // Above-band opacity: the 0xFF broadcast, or the weather seed.
                 let fade_w = benilla_assets::quantize(seed.unwrap_or(1.0), 255.0);
@@ -316,14 +316,14 @@ pub(super) fn follow_sun(
                     &mut mats,
                     &mat.0,
                     |m| {
-                        m.base.base_color != color
-                            || m.extension.span != span
-                            || m.extension.fade.w != fade_w
+                        m.params.base_color != color
+                            || m.params.span != span
+                            || m.params.fade.w != fade_w
                     },
                     |m| {
-                        m.base.base_color = color;
-                        m.extension.span = span;
-                        m.extension.fade.w = fade_w;
+                        m.params.base_color = color;
+                        m.params.span = span;
+                        m.params.fade.w = fade_w;
                     },
                 );
             }
@@ -336,12 +336,13 @@ pub(super) fn follow_sun(
                 // the reference's `[+0x1b] = floor(255·lerp·[+0x30])` on the seed byte.
                 let env =
                     benilla_assets::quantize((0.5 + 0.5 * f) * env30 * seed.unwrap_or(1.0), 255.0);
-                let color = Color::srgba(tint[0], tint[1], tint[2], env);
+                let color =
+                    SkyPassMaterial::linear_color(Color::srgba(tint[0], tint[1], tint[2], env));
                 benilla_assets::write_gated(
                     &mut mats,
                     &mat.0,
-                    |m| m.base.base_color != color,
-                    |m| m.base.base_color = color,
+                    |m| m.params.base_color != color,
+                    |m| m.params.base_color = color,
                 );
             }
         }
@@ -358,7 +359,7 @@ pub(super) fn follow_moons(
     light: Res<WowLighting>,
     debug: Res<DebugState>,
     mut gate: FlareGate,
-    mut mats: ResMut<Assets<CelestialMaterial>>,
+    mut mats: ResMut<Assets<SkyPassMaterial>>,
     mut sprites: BodySprites<MoonSprite>,
 ) {
     let Some((cam_gt, proj)) = cam.iter().next() else {
@@ -410,21 +411,21 @@ pub(super) fn follow_moons(
                     SUN_SIZE * 1.75 * light.moon_disc_scale
                 };
                 tf.scale = Vec3::splat(size * dist);
-                let color = Color::srgb(tint[0], tint[1], tint[2]);
+                let color = SkyPassMaterial::linear_color(Color::srgb(tint[0], tint[1], tint[2]));
                 let span = quant_span(disc_span(to_moon.y, size));
                 let fade_w = benilla_assets::quantize(seed.unwrap_or(1.0), 255.0);
                 benilla_assets::write_gated(
                     &mut mats,
                     &mat.0,
                     |m| {
-                        m.base.base_color != color
-                            || m.extension.span != span
-                            || m.extension.fade.w != fade_w
+                        m.params.base_color != color
+                            || m.params.span != span
+                            || m.params.fade.w != fade_w
                     },
                     |m| {
-                        m.base.base_color = color;
-                        m.extension.span = span;
-                        m.extension.fade.w = fade_w;
+                        m.params.base_color = color;
+                        m.params.span = span;
+                        m.params.fade.w = fade_w;
                     },
                 );
             }
@@ -444,10 +445,10 @@ pub(super) fn follow_moons(
                 benilla_assets::write_gated(
                     &mut mats,
                     &mat.0,
-                    |m| m.extension.span != span || m.extension.fade.w != fade_w,
+                    |m| m.params.span != span || m.params.fade.w != fade_w,
                     |m| {
-                        m.extension.span = span;
-                        m.extension.fade.w = fade_w;
+                        m.params.span = span;
+                        m.params.fade.w = fade_w;
                     },
                 );
             }
@@ -465,12 +466,13 @@ pub(super) fn follow_moons(
                 // × the weather seed on the glare's alpha byte.
                 let env =
                     benilla_assets::quantize((0.1 + 0.9 * f) * env30 * seed.unwrap_or(1.0), 255.0);
-                let color = Color::srgba(tint[0], tint[1], tint[2], env);
+                let color =
+                    SkyPassMaterial::linear_color(Color::srgba(tint[0], tint[1], tint[2], env));
                 benilla_assets::write_gated(
                     &mut mats,
                     &mat.0,
-                    |m| m.base.base_color != color,
-                    |m| m.base.base_color = color,
+                    |m| m.params.base_color != color,
+                    |m| m.params.base_color = color,
                 );
             }
         }
@@ -485,12 +487,12 @@ pub(super) fn follow_stars(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     light: Res<WowLighting>,
     debug: Res<DebugState>,
-    mut star_mats: ResMut<Assets<StarMaterial>>,
+    mut star_mats: ResMut<Assets<SkyPassMaterial>>,
     mut stars: Query<
         (
             &mut Transform,
             &mut GlobalTransform,
-            &MeshMaterial3d<StarMaterial>,
+            &MeshMaterial3d<SkyPassMaterial>,
             &StarDome,
         ),
         Without<WorldCamera>,
@@ -519,7 +521,7 @@ pub(super) fn follow_stars(
             *gt = GlobalTransform::from(*tf);
         }
         // The fade × the patch weight, in 1/255 steps, as the reference's vertex alpha is a byte.
-        let color = Color::srgba(
+        let color = Vec4::new(
             1.0,
             1.0,
             1.0,
@@ -528,8 +530,8 @@ pub(super) fn follow_stars(
         benilla_assets::write_gated(
             &mut star_mats,
             &mat.0,
-            |m| m.base.base_color != color,
-            |m| m.base.base_color = color,
+            |m| m.params.base_color != color,
+            |m| m.params.base_color = color,
         );
     }
 }
@@ -582,11 +584,8 @@ mod tests {
             ..default()
         });
         app.insert_resource(Assets::<AdtTile>::default());
-        let mut mats = Assets::<CelestialMaterial>::default();
-        let mat = mats.add(CelestialMaterial {
-            base: StandardMaterial::default(),
-            extension: super::super::materials::CelestialExt::default(),
-        });
+        let mut mats = Assets::<SkyPassMaterial>::default();
+        let mat = mats.add(SkyPassMaterial::default());
         app.insert_resource(mats);
         app.world_mut().spawn((
             crate::view::WorldCamera,

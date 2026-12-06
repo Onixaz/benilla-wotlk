@@ -10,12 +10,10 @@ use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
 
 use benilla_assets::materials::{LiquidMaterial, WowModelMaterial};
-use benilla_world::clouds::CloudMaterial;
 use benilla_world::model_render::{
     far_twin_of, model_material, skybox_order, zfill_material, MaterialCache, ShadeSel,
 };
-use benilla_world::sky::SkyMaterial;
-use benilla_world::sun::{CelestialMaterial, StarMaterial};
+use benilla_world::sky_material::{SkyPassMaterial, SkyPassMode};
 
 use super::WarmRig;
 
@@ -31,10 +29,7 @@ use super::WarmRig;
 /// `WowModelMaterial` keys, warmed with the model cross.
 #[derive(SystemParam)]
 pub(super) struct WarmLanes<'w> {
-    celestial: ResMut<'w, Assets<CelestialMaterial>>,
-    stars: ResMut<'w, Assets<StarMaterial>>,
-    clouds: ResMut<'w, Assets<CloudMaterial>>,
-    sky: ResMut<'w, Assets<SkyMaterial>>,
+    sky_pass: ResMut<'w, Assets<SkyPassMaterial>>,
     liquid: ResMut<'w, Assets<LiquidMaterial>>,
     /// For representatives of the on-demand nameplate and raid-mark materials.
     standard: ResMut<'w, Assets<StandardMaterial>>,
@@ -489,53 +484,52 @@ pub(super) fn spawn_menagerie(
     let posuv = meshes.add(warm_pos_uv_mesh());
     let liquid_mesh = meshes.add(warm_liquid_mesh(false));
     let liquid_color_mesh = meshes.add(warm_liquid_mesh(true));
-    // Celestial discs and glares (`sun::setup` quads: position, normal, UV).
-    for mat in lane_handles(&mut lanes.celestial) {
-        spawn_lane_rig(
-            commands,
-            cam,
-            None,
-            &plain_mesh,
-            plain_aabb.as_ref(),
-            mat,
-            &mut count,
-        );
-    }
-    // Stars: `Stars.m2` patches carry position and UV; the assetless fallback adds normals.
-    for mat in lane_handles(&mut lanes.stars) {
-        spawn_lane_rig(commands, cam, None, &posuv, None, mat.clone(), &mut count);
-        spawn_lane_rig(
-            commands,
-            cam,
-            None,
-            &plain_mesh,
-            plain_aabb.as_ref(),
-            mat,
-            &mut count,
-        );
-    }
-    // The cloud dome (position, normal, UV, colour) and the gradient dome (without colour).
-    for mat in lane_handles(&mut lanes.clouds) {
-        spawn_lane_rig(
-            commands,
-            cam,
-            None,
-            &colours_mesh,
-            colours_aabb.as_ref(),
-            mat,
-            &mut count,
-        );
-    }
-    for mat in lane_handles(&mut lanes.sky) {
-        spawn_lane_rig(
-            commands,
-            cam,
-            None,
-            &plain_mesh,
-            plain_aabb.as_ref(),
-            mat,
-            &mut count,
-        );
+    // Unified sky-pass lane: warm each mode with its production mesh layout.
+    let sky_handles: Vec<(Handle<SkyPassMaterial>, SkyPassMode)> =
+        lane_handles(&mut lanes.sky_pass)
+            .into_iter()
+            .filter_map(|mat| {
+                let mode = lanes.sky_pass.get(&mat)?.mode;
+                Some((mat, mode))
+            })
+            .collect();
+    for (mat, mode) in sky_handles {
+        match mode {
+            SkyPassMode::Gradient | SkyPassMode::Celestial => {
+                spawn_lane_rig(
+                    commands,
+                    cam,
+                    None,
+                    &plain_mesh,
+                    plain_aabb.as_ref(),
+                    mat,
+                    &mut count,
+                );
+            }
+            SkyPassMode::Star => {
+                spawn_lane_rig(commands, cam, None, &posuv, None, mat.clone(), &mut count);
+                spawn_lane_rig(
+                    commands,
+                    cam,
+                    None,
+                    &plain_mesh,
+                    plain_aabb.as_ref(),
+                    mat,
+                    &mut count,
+                );
+            }
+            SkyPassMode::Cloud => {
+                spawn_lane_rig(
+                    commands,
+                    cam,
+                    None,
+                    &colours_mesh,
+                    colours_aabb.as_ref(),
+                    mat,
+                    &mut count,
+                );
+            }
+        }
     }
     // Liquid: every material on both grid layouts. An interior WMO pool bakes `MOMT.diffColor`
     // into `ATTRIBUTE_COLOR`, read behind `#ifdef VERTEX_COLORS` (`liquid.wgsl:275`), a separate

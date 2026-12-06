@@ -184,20 +184,14 @@ fn the_sky_depth_is_pinned_at_the_vertex_and_nowhere_else() {
         "sky_vertex.wgsl no longer pins the far depth — every shell radius is deciding occlusion \
          again (sky_order.rs, \"The depth law\")"
     );
-    for (name, src) in [
-        ("sky.wgsl", include_str!("shaders/sky.wgsl")),
-        ("star.wgsl", include_str!("shaders/star.wgsl")),
-        ("cloud.wgsl", include_str!("shaders/cloud.wgsl")),
-        ("celestial.wgsl", include_str!("shaders/celestial.wgsl")),
-        // The WMO skybox draws on the shared model lane, whose `WOW_SKY_DEPTH` branch is held to
-        // the same law in `benilla_assets::materials`.
-    ] {
-        assert!(
-            !src.contains("@builtin(frag_depth)"),
-            "{name}: a sky fragment writes its depth again — the pin is the vertex stage's, and a \
-             fragment write costs the pipeline its early-Z (sky_order.rs, \"The depth law\")"
-        );
-    }
+    // The WMO skybox draws on the shared model lane, whose `WOW_SKY_DEPTH` branch is held to
+    // the same law in `benilla_assets::materials`.
+    let (name, src) = ("sky_pass.wgsl", include_str!("shaders/sky_pass.wgsl"));
+    assert!(
+        !src.contains("@builtin(frag_depth)"),
+        "{name}: a sky fragment writes its depth again — the pin is the vertex stage's, and a \
+         fragment write costs the pipeline its early-Z (sky_order.rs, \"The depth law\")"
+    );
     fn shared(name: &str, shader: ShaderRef) {
         match shader {
             ShaderRef::Path(p) => assert_eq!(
@@ -209,19 +203,7 @@ fn the_sky_depth_is_pinned_at_the_vertex_and_nowhere_else() {
         }
     }
     shared(
-        "SkyMaterial",
-        <crate::sky::SkyMaterial as Material>::vertex_shader(),
-    );
-    shared(
-        "CloudMaterial",
-        <crate::clouds::CloudMaterial as Material>::vertex_shader(),
-    );
-    shared(
-        "StarMaterial",
-        <crate::sun::StarMaterial as Material>::vertex_shader(),
-    );
-    shared(
-        "CelestialMaterial",
-        <crate::sun::CelestialMaterial as Material>::vertex_shader(),
+        "SkyPassMaterial",
+        <crate::sky_material::SkyPassMaterial as Material>::vertex_shader(),
     );
 }

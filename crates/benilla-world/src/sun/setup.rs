@@ -10,68 +10,65 @@ use benilla_assets::LockRecover;
 use benilla_assets::WorldAssets;
 use benilla_formats::load_m2_mesh;
 
-use super::materials::{CelestialExt, CelestialMaterial, StarExt, StarMaterial, DISC_HORIZON_FADE};
 use super::mesh::{quad_mesh, radial_sprite, star_field_mesh};
-use super::{MoonPart, MoonSprite, StarDome, SunPart, SunSprite};
+use super::{MoonPart, MoonSprite, StarDome, SunPart, SunSprite, DISC_HORIZON_FADE};
+use crate::sky_material::{SkyPassMaterial, SkyPassMode, SkyPassParams};
 use crate::sky_order;
 
 pub(super) fn setup_sun(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    mut disc_mats: ResMut<Assets<CelestialMaterial>>,
-    mut star_mats: ResMut<Assets<StarMaterial>>,
+    mut mats: ResMut<Assets<SkyPassMaterial>>,
     mut world_assets: Option<ResMut<WorldAssets>>,
 ) {
     let mesh = meshes.add(quad_mesh());
     // Discs take the reference's horizon clip and fade, keeping their colour's alpha `a_disc` above
     // the band; glares add gamma bytes with no clip. The follow systems rewrite every tint each
     // frame, so `base_color` here is only the first frame's.
-    let clip = |base: StandardMaterial, a_disc: f32| CelestialMaterial {
-        base,
-        extension: CelestialExt {
-            fade: Vec4::new(DISC_HORIZON_FADE, 1.0, 0.0, a_disc),
-            span: Vec4::new(1.0, 1.0, 0.0, 0.0), // first frame (elevated); the follows write it
-        },
+    let clip = |base_color: Color, texture: Handle<Image>, depth_bias: f32, a_disc: f32| {
+        SkyPassMaterial {
+            mode: SkyPassMode::Celestial,
+            alpha_mode: AlphaMode::Premultiplied, // gamma-correct blend (sky_pass.wgsl)
+            depth_bias,
+            params: SkyPassParams {
+                base_color: SkyPassMaterial::linear_color(base_color),
+                fade: Vec4::new(DISC_HORIZON_FADE, 1.0, 0.0, a_disc),
+                span: Vec4::new(1.0, 1.0, 0.0, 0.0), // first frame (elevated); the follows write it
+                ..default()
+            },
+            texture: Some(texture),
+        }
     };
-    let glare = |base: StandardMaterial| CelestialMaterial {
-        base,
-        extension: CelestialExt {
+    let glare = |texture: Handle<Image>| SkyPassMaterial {
+        mode: SkyPassMode::Celestial,
+        alpha_mode: AlphaMode::Add,
+        depth_bias: sky_order::GLARE_BIAS, // the frame's last render, over clouds and rain
+        params: SkyPassParams {
+            base_color: SkyPassMaterial::linear_color(Color::WHITE),
             fade: Vec4::new(0.0, 1.0, 1.0, 0.0), // .z = 1: additive glare mode
             span: Vec4::ZERO,                    // unused in glare mode
+            ..default()
         },
+        texture: Some(texture),
     };
     // The sun disc, `sunCenter.blp`, or a generated soft disc without assets.
     let sun_tex = world_assets
         .as_mut()
         .and_then(|a| a.sprite_texture("Textures\\sunCenter.blp", &mut images))
         .unwrap_or_else(|| images.add(radial_sprite(128, 0.55, 0.95)));
-    let disc = disc_mats.add(clip(
-        StandardMaterial {
-            base_color: Color::WHITE, // per-frame: the celestial diffuse band (follow_sun)
-            base_color_texture: Some(sun_tex),
-            unlit: true,
-            cull_mode: None,
-            alpha_mode: AlphaMode::Premultiplied, // gamma-correct blend (celestial.wgsl)
-            depth_bias: sky_order::SUN_DISC_BIAS, // second sky draw, under the moons and clouds
-            ..default()
-        },
-        1.0, // colour alpha 0xFF, the per-frame diffuse broadcast
+    let disc = mats.add(clip(
+        Color::WHITE,
+        sun_tex,
+        sky_order::SUN_DISC_BIAS, // second sky draw, under the moons and clouds
+        1.0,                      // colour alpha 0xFF, the per-frame diffuse broadcast
     ));
     // The sun glare, `sunGlare.blp`: dark texels on a huge quad keep the added light gentle.
     let glare_tex = world_assets
         .as_mut()
         .and_then(|a| a.sprite_texture("Textures\\sunGlare.blp", &mut images))
         .unwrap_or_else(|| images.add(radial_sprite(128, 0.0, 1.0)));
-    let glow = disc_mats.add(glare(StandardMaterial {
-        base_color: Color::WHITE, // per-frame: band tint × the lens-flare envelope (follow_sun)
-        base_color_texture: Some(glare_tex),
-        unlit: true,
-        cull_mode: None,
-        alpha_mode: AlphaMode::Add,
-        depth_bias: sky_order::GLARE_BIAS, // the frame's last render, over clouds and rain
-        ..default()
-    }));
+    let glow = mats.add(glare(glare_tex));
     commands.spawn((
         Mesh3d(mesh.clone()),
         MeshMaterial3d(disc),
@@ -93,17 +90,11 @@ pub(super) fn setup_sun(
         .as_mut()
         .and_then(|a| a.sprite_texture("textures\\moon.blp", &mut images))
         .unwrap_or_else(|| images.add(radial_sprite(128, 0.7, 0.97)));
-    let white_moon = disc_mats.add(clip(
-        StandardMaterial {
-            base_color: Color::WHITE, // per-frame: the celestial diffuse band (follow_moons)
-            base_color_texture: Some(moon_tex),
-            unlit: true,
-            cull_mode: None,
-            alpha_mode: AlphaMode::Premultiplied,
-            depth_bias: sky_order::WHITE_MOON_BIAS, // third sky draw, over the sun where they cross
-            ..default()
-        },
-        1.0, // colour alpha 0xFF, the per-frame diffuse broadcast
+    let white_moon = mats.add(clip(
+        Color::WHITE,
+        moon_tex,
+        sky_order::WHITE_MOON_BIAS, // third sky draw, over the sun where they cross
+        1.0,                        // colour alpha 0xFF, the per-frame diffuse broadcast
     ));
     commands.spawn((
         Mesh3d(mesh.clone()),
@@ -119,17 +110,11 @@ pub(super) fn setup_sun(
         .as_mut()
         .and_then(|a| a.sprite_texture("textures\\moon02.blp", &mut images))
         .unwrap_or_else(|| images.add(radial_sprite(128, 0.7, 0.97)));
-    let moon02 = disc_mats.add(clip(
-        StandardMaterial {
-            base_color: Color::BLACK, // the unwritten, BSS zero
-            base_color_texture: Some(moon02_tex),
-            unlit: true,
-            cull_mode: None,
-            alpha_mode: AlphaMode::Premultiplied,
-            depth_bias: sky_order::MOON02_BIAS, // fourth sky draw, the last disc
-            ..default()
-        },
-        0.0, // its colour's alpha is unwritten too
+    let moon02 = mats.add(clip(
+        Color::BLACK, // the unwritten, BSS zero
+        moon02_tex,
+        sky_order::MOON02_BIAS, // fourth sky draw, the last disc
+        0.0,                    // its colour's alpha is unwritten too
     ));
     commands.spawn((
         Mesh3d(mesh.clone()),
@@ -145,15 +130,7 @@ pub(super) fn setup_sun(
         .as_mut()
         .and_then(|a| a.sprite_texture("textures\\moonglare.blp", &mut images))
         .unwrap_or_else(|| images.add(radial_sprite(64, 0.0, 1.0)));
-    let white_glare = disc_mats.add(glare(StandardMaterial {
-        base_color: Color::WHITE, // per-frame: band tint × the envelope (follow_moons)
-        base_color_texture: Some(white_glare_tex),
-        unlit: true,
-        cull_mode: None,
-        alpha_mode: AlphaMode::Add,
-        depth_bias: sky_order::GLARE_BIAS, // the frame's last render, over clouds and rain
-        ..default()
-    }));
+    let white_glare = mats.add(glare(white_glare_tex));
     commands.spawn((
         Mesh3d(mesh.clone()),
         MeshMaterial3d(white_glare),
@@ -209,18 +186,16 @@ pub(super) fn setup_sun(
                 .as_ref()
                 .and_then(|a| a.seq(None).weight.as_ref())
                 .map_or(1.0, |w| w.sample(0.0));
-            let mat = star_mats.add(StarMaterial {
-                base: StandardMaterial {
-                    base_color: Color::srgba(1.0, 1.0, 1.0, 0.0), // alpha driven per-frame
-                    base_color_texture: tex.clone(),
-                    unlit: true,
-                    cull_mode: None,
-                    alpha_mode: AlphaMode::Premultiplied,
-                    // The first sky draw: everything else paints over the stars.
-                    depth_bias: sky_order::STARS_BIAS,
+            let mat = mats.add(SkyPassMaterial {
+                mode: SkyPassMode::Star,
+                alpha_mode: AlphaMode::Premultiplied,
+                // The first sky draw: everything else paints over the stars.
+                depth_bias: sky_order::STARS_BIAS,
+                params: SkyPassParams {
+                    base_color: Vec4::new(1.0, 1.0, 1.0, 0.0), // alpha driven per-frame
                     ..default()
                 },
-                extension: StarExt {},
+                texture: tex.clone(),
             });
             commands.spawn((
                 Mesh3d(meshes.add(mesh)),
@@ -232,17 +207,15 @@ pub(super) fn setup_sun(
     } else {
         // Without assets, the procedural dot field.
         let star_dot = images.add(radial_sprite(32, 0.2, 1.0));
-        let star_mat = star_mats.add(StarMaterial {
-            base: StandardMaterial {
-                base_color: Color::srgba(1.0, 1.0, 1.0, 0.0),
-                base_color_texture: Some(star_dot),
-                unlit: true,
-                cull_mode: None,
-                alpha_mode: AlphaMode::Premultiplied,
-                depth_bias: sky_order::STARS_BIAS, // first sky draw, as above
+        let star_mat = mats.add(SkyPassMaterial {
+            mode: SkyPassMode::Star,
+            alpha_mode: AlphaMode::Premultiplied,
+            depth_bias: sky_order::STARS_BIAS, // first sky draw, as above
+            params: SkyPassParams {
+                base_color: Vec4::new(1.0, 1.0, 1.0, 0.0),
                 ..default()
             },
-            extension: StarExt {},
+            texture: Some(star_dot),
         });
         commands.spawn((
             Mesh3d(meshes.add(star_field_mesh(350))),

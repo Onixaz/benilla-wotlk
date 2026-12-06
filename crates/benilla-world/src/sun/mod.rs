@@ -7,19 +7,20 @@
 //! (sub-3..6) through its feathered edge. Every body takes the sky's far-depth pin. The bodies are
 //! placed in plain world space, so they project through the camera's 54° fovy, the reference's.
 
-use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 
 use benilla_assets::AssetSet;
 
 mod follow;
-mod materials;
 mod mesh;
 mod setup;
 
 use follow::{follow_moons, follow_stars, follow_sun};
-pub use materials::{CelestialMaterial, StarMaterial};
 use setup::setup_sun;
+
+/// The discs' horizon ramp slope: the reference's `clamp(2.5·height, 0, 1)` at radius 12 is
+/// `clamp(30·dir.y, 0, 1)`, a soft edge over the bottom ~1.9° of elevation; at or below 0 it clips.
+pub(super) const DISC_HORIZON_FADE: f32 = 30.0;
 
 /// Which sun sprite: the disc or its additive lens-flare glare.
 #[derive(Clone, Copy)]
@@ -65,9 +66,7 @@ pub(crate) struct SunPlugin;
 
 impl Plugin for SunPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<CelestialMaterial>::default())
-            .add_plugins(MaterialPlugin::<StarMaterial>::default())
-            .add_systems(Startup, setup_sun.after(AssetSet::Open))
+        app.add_systems(Startup, setup_sun.after(AssetSet::Open))
             // After propagation, so the follows place from this frame's camera: a frame of lag is
             // ~1% of the glare's 12-unit distance, a visible swim.
             .add_systems(

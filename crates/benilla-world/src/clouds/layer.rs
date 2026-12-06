@@ -6,61 +6,15 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Projection;
 use bevy::image::Image;
-use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
-use bevy::pbr::{
-    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-};
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-    TextureDimension, TextureFormat,
-};
-use bevy::shader::ShaderRef;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::dev_state::DebugState;
-use crate::sky_order::{sky_pipeline_state, SKY_VERTEX_SHADER};
+use crate::sky_material::{SkyPassMaterial, SkyPassMode, SkyPassParams};
 use crate::view::WorldCamera;
 
 use super::kernel::COLS;
-
-/// The cloud dome material: the kernel's colored texels, blended premultiplied in gamma.
-pub type CloudMaterial = ExtendedMaterial<StandardMaterial, CloudExt>;
-
-/// The colored cloud texture. The color math is CPU-side as in the reference, so the texels are
-/// raw gamma bytes in a non-sRGB texture.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct CloudExt {
-    /// The colored tile, alpha the coverage, re-uploaded each regen.
-    #[texture(100)]
-    #[sampler(101)]
-    pub(crate) texels: Handle<Image>,
-}
-
-impl MaterialExtension for CloudExt {
-    /// The shared sky vertex stage, which pins every sky vertex to the far depth.
-    fn vertex_shader() -> ShaderRef {
-        SKY_VERTEX_SHADER.into()
-    }
-
-    fn fragment_shader() -> ShaderRef {
-        "embedded://benilla_world/shaders/cloud.wgsl".into()
-    }
-
-    /// The sky casts no shadow-map shadow (`ext_shadow`): it is no caster of the reference's.
-    fn enable_shadows() -> bool {
-        false
-    }
-
-    fn specialize(
-        _pipeline: &MaterialExtensionPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        sky_pipeline_state(descriptor);
-        Ok(())
-    }
-}
 
 #[derive(Component)]
 pub(super) struct CloudDome;
@@ -70,7 +24,7 @@ pub(super) struct CloudDome;
 #[derive(Resource)]
 pub(super) struct CloudLayer {
     pub(crate) image: Handle<Image>,
-    pub(crate) material: Handle<CloudMaterial>,
+    pub(crate) material: Handle<SkyPassMaterial>,
 }
 
 /// Ring co-latitudes in units of π, from the pole to the 45° rim.
@@ -135,7 +89,7 @@ fn cloud_dome_mesh() -> Mesh {
 pub(super) fn setup_cloud_layer(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<CloudMaterial>>,
+    mut materials: ResMut<Assets<SkyPassMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let image = images.add(Image::new(
@@ -150,18 +104,13 @@ pub(super) fn setup_cloud_layer(
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::default(),
     ));
-    let material = materials.add(CloudMaterial {
-        base: StandardMaterial {
-            unlit: true,
-            cull_mode: None, // viewed from inside
-            alpha_mode: AlphaMode::Premultiplied,
-            // The sky pass's last draw: over the discs, under the rain and the glare.
-            depth_bias: crate::sky_order::CLOUDS_BIAS,
-            ..default()
-        },
-        extension: CloudExt {
-            texels: image.clone(),
-        },
+    let material = materials.add(SkyPassMaterial {
+        mode: SkyPassMode::Cloud,
+        alpha_mode: AlphaMode::Premultiplied,
+        // The sky pass's last draw: over the discs, under the rain and the glare.
+        depth_bias: crate::sky_order::CLOUDS_BIAS,
+        params: SkyPassParams::default(),
+        texture: Some(image.clone()),
     });
     commands.spawn((
         Mesh3d(meshes.add(cloud_dome_mesh())),

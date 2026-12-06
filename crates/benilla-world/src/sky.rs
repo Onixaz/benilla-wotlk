@@ -10,83 +10,14 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Projection;
-use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
-use bevy::pbr::{
-    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-    MaterialPlugin,
-};
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-};
-use bevy::shader::ShaderRef;
 
 use crate::dev_state::DebugState;
 use crate::lighting::WowLighting;
+use crate::sky_material::{SkyPassMaterial, SkyPassMode, SkyPassParams};
 use crate::view::WorldCamera;
 use benilla_assets::AssetSet;
-
-/// The unlit gradient sky; the `StandardMaterial` shell only supplies `unlit` and no culling.
-pub type SkyMaterial = ExtendedMaterial<StandardMaterial, SkyExt>;
-
-/// The five sky stops, zenith to horizon, and the fog colour on one binding (100); `sky.wgsl`'s
-/// struct must match this field order.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct SkyExt {
-    /// `SkyColor0`: zenith (90°).
-    #[uniform(100)]
-    pub(crate) sky0: Vec4,
-    /// `SkyColor1`: 16.8°.
-    #[uniform(100)]
-    pub(crate) sky1: Vec4,
-    /// `SkyColor2`: 9.8°.
-    #[uniform(100)]
-    pub(crate) sky2: Vec4,
-    /// `SkyColor3`: 3.7°.
-    #[uniform(100)]
-    pub(crate) sky3: Vec4,
-    /// `SkyColor4`: 1.8°, the last sky ring.
-    #[uniform(100)]
-    pub(crate) sky4: Vec4,
-    /// Fog colour (LightIntBand row 7): the horizon (0°) and below.
-    #[uniform(100)]
-    pub(crate) fog: Vec4,
-    /// Dawn/dusk azimuthal warp: `x` the strength `S` (`WowLighting.sky_warp`, 0 for none), `y` the
-    /// sun azimuth `atan2(sun.z, sun.x)` in radians, `zw` reserved.
-    #[uniform(100)]
-    pub(crate) warp: Vec4,
-}
-
-impl MaterialExtension for SkyExt {
-    /// The shared sky vertex stage, which pins depth to the far plane ([`crate::sky_order`]).
-    fn vertex_shader() -> ShaderRef {
-        crate::sky_order::SKY_VERTEX_SHADER.into()
-    }
-
-    fn fragment_shader() -> ShaderRef {
-        "embedded://benilla_world/shaders/sky.wgsl".into()
-    }
-
-    /// The sky casts no shadow-map shadow (`ext_shadow`): it is no caster of the reference's.
-    fn enable_shadows() -> bool {
-        false
-    }
-
-    /// No depth write, as every sky element inherits from the sky render; the depth test stays on.
-    /// The glare quads are then occluded by world geometry only, never the dome.
-    fn specialize(
-        _pipeline: &MaterialExtensionPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.depth_write_enabled = false;
-        }
-        crate::sky_order::sky_pipeline_state(descriptor);
-        Ok(())
-    }
-}
 
 /// Marker for the sky-dome entity.
 #[derive(Component)]
@@ -98,8 +29,7 @@ pub(crate) struct SkyPlugin;
 
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<SkyMaterial>::default())
-            .add_systems(Startup, setup_sky.after(AssetSet::Open))
+        app.add_systems(Startup, setup_sky.after(AssetSet::Open))
             .add_systems(
                 Update,
                 (
@@ -170,18 +100,16 @@ fn dome_mesh() -> Mesh {
 fn setup_sky(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SkyMaterial>>,
+    mut materials: ResMut<Assets<SkyPassMaterial>>,
 ) {
     let mesh = meshes.add(dome_mesh());
     // Seeded with the neutral-day fallback; `update_sky_colors` overwrites from Light.dbc each
     // frame.
-    let material = materials.add(SkyMaterial {
-        base: StandardMaterial {
-            unlit: true,
-            cull_mode: None, // viewed from inside the dome
-            ..default()
-        },
-        extension: SkyExt {
+    let material = materials.add(SkyPassMaterial {
+        mode: SkyPassMode::Gradient,
+        alpha_mode: AlphaMode::Opaque,
+        depth_bias: 0.0,
+        params: SkyPassParams {
             sky0: col([0.30, 0.50, 0.85]),
             sky1: col([0.35, 0.58, 0.88]),
             sky2: col([0.55, 0.72, 0.92]),
@@ -189,7 +117,9 @@ fn setup_sky(
             sky4: col([0.78, 0.86, 0.95]),
             fog: col([0.55, 0.72, 0.92]),
             warp: Vec4::ZERO, // update_sky_colors fills S + sun azimuth each frame
+            ..default()
         },
+        texture: None,
     });
     commands.spawn((
         Mesh3d(mesh),
@@ -250,8 +180,8 @@ fn apply_sky_visibility(
 /// Push the time-of-day sky stops and fog colour (`WowLighting`) into the dome material.
 fn update_sky_colors(
     light: Res<WowLighting>,
-    dome: Query<&MeshMaterial3d<SkyMaterial>, With<Sky>>,
-    mut materials: ResMut<Assets<SkyMaterial>>,
+    dome: Query<&MeshMaterial3d<SkyPassMaterial>, With<Sky>>,
+    mut materials: ResMut<Assets<SkyPassMaterial>>,
 ) {
     let Ok(handle) = dome.single() else {
         return;
@@ -280,22 +210,22 @@ fn update_sky_colors(
         &mut materials,
         &handle.0,
         |m| {
-            m.extension.sky0 != sky[0]
-                || m.extension.sky1 != sky[1]
-                || m.extension.sky2 != sky[2]
-                || m.extension.sky3 != sky[3]
-                || m.extension.sky4 != sky[4]
-                || m.extension.fog != fog
-                || m.extension.warp != warp
+            m.params.sky0 != sky[0]
+                || m.params.sky1 != sky[1]
+                || m.params.sky2 != sky[2]
+                || m.params.sky3 != sky[3]
+                || m.params.sky4 != sky[4]
+                || m.params.fog != fog
+                || m.params.warp != warp
         },
         |m| {
-            m.extension.sky0 = sky[0];
-            m.extension.sky1 = sky[1];
-            m.extension.sky2 = sky[2];
-            m.extension.sky3 = sky[3];
-            m.extension.sky4 = sky[4];
-            m.extension.fog = fog;
-            m.extension.warp = warp;
+            m.params.sky0 = sky[0];
+            m.params.sky1 = sky[1];
+            m.params.sky2 = sky[2];
+            m.params.sky3 = sky[3];
+            m.params.sky4 = sky[4];
+            m.params.fog = fog;
+            m.params.warp = warp;
         },
     );
 }
