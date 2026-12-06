@@ -84,6 +84,26 @@ impl From<SplineCycle> for Cycle {
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct SplineStopped(pub(crate) u32);
 
+/// A unit we do not drive that holds a spline object. 12340 makes one on every monster move, a
+/// stop's snap included (`0x6eb680`, `0x6f11b0`), keeps it past the path's end (`0x6eae70` drops
+/// it only for the active mover), and drops it on a create or movement block without the spline
+/// flag (`0x6f1520`) or a relayed status (`0x6ed990`). While it lives the unit's step follows the
+/// spline, never the collide step (`0x6e9e20`), so `MOVEFLAG_HOVER` lifts nothing: the body keeps
+/// the server's Z. Only a unit that never had a path since its last such block climbs to its
+/// `UNIT_FIELD_HOVERHEIGHT` (`0x762980`).
+#[derive(Component, Debug, Clone, Copy)]
+#[component(storage = "SparseSet")]
+pub(crate) struct SplineHeld;
+
+/// The modes the clamp reads: a unit holding a spline object ([`SplineHeld`]) never hovers.
+fn clamp_modes(modes: Option<&crate::net::UnitMoveModes>, held: bool) -> crate::net::UnitMoveModes {
+    let mut m = modes.copied().unwrap_or_default();
+    if held {
+        m.0 &= !crate::creature_anim::move_flags::HOVER;
+    }
+    m
+}
+
 /// A unit whose last path flew and ended: it rests at that path's end Z. 12340 never grounds a
 /// unit it does not drive when its path stops (`0x6eae70` returns before the fall test for any
 /// mover but the active one), so a flyer set down above the floor stays there. Deviation: benilla
@@ -821,7 +841,8 @@ pub(in crate::net) fn ground_clamp_creatures(
         Has<benilla_world::rig_anim::AnimParked>,
         // `UNIT_FIELD_HOVERHEIGHT`, a hovering unit's clearance.
         Option<&ObjectStore>,
-        Has<FlightRest>,
+        // A resting flyer's end Z, and whether a spline object stops the hover lift.
+        (Has<FlightRest>, Has<SplineHeld>),
     )>,
     mut stats: Local<Parallel<ClampStats>>,
     mut inserts: Local<Parallel<Vec<(Entity, GroundClamped)>>>,
@@ -909,7 +930,7 @@ type ClampRow<'a> = (
     bool,
     bool,
     Option<&'a ObjectStore>,
-    bool,
+    (bool, bool),
 );
 
 /// What [`clamp_gate`] decides for a row before any probe.
@@ -928,8 +949,20 @@ enum ClampGate {
 /// The cheap half of one unit's clamp: whether its Z is ours to derive, and whether the last
 /// answer still stands.
 fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
-    let (_, net, spline, t, clamped, swimming, modes, embodied, relayed, parked, store, resting) =
-        row;
+    let (
+        _,
+        net,
+        spline,
+        t,
+        clamped,
+        swimming,
+        modes,
+        embodied,
+        relayed,
+        parked,
+        store,
+        (resting, held),
+    ) = row;
     if !ground_derived(
         net.kind,
         spline.is_some(),
@@ -960,7 +993,7 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
     // attach moves the epoch; the epoch-blind legacy gate holds only a hit.
     if let Some(c) = clamped.as_deref() {
         let xz = [t.translation.x, t.translation.z];
-        let granted = modes.copied().unwrap_or_default();
+        let granted = clamp_modes(*modes, *held);
         let same_question = if legacy {
             c.y_written == t.translation.y
         } else {
@@ -991,13 +1024,13 @@ fn clamp_unit(
     row: &mut ClampRow,
     s: &mut ClampStats,
 ) -> Option<(Entity, GroundClamped)> {
-    let (entity, net, spline, t, clamped, _, modes, _, _, _, store, _) = row;
-    let (entity, net, spline, modes) = (*entity, *net, *spline, *modes);
+    let (entity, net, spline, t, clamped, _, modes, _, _, _, store, (_, held)) = row;
+    let (entity, net, spline, modes, held) = (*entity, *net, *spline, *modes, *held);
     let height = hover_height(*store);
     let cost = clamp_cost_enabled();
     let xz = [t.translation.x, t.translation.z];
     // The granted modes change the ray's answer, so they join the cache gate.
-    let granted = modes.copied().unwrap_or_default();
+    let granted = clamp_modes(modes, held);
     // A Y other than the one our last clamp left was written by the unit's position owner and
     // is the new seat; with no memo, the spawn pose is the seat.
     let seat_y = match clamped.as_deref() {
@@ -1606,6 +1639,36 @@ mod under_floor {
             y_of(&app, npc),
             TERRAIN_Y + height,
             "it climbs off a seat on the floor"
+        );
+    }
+
+    /// A hoverer holding a spline object keeps the server's Z: its step follows the spline, never
+    /// the hover climb (`0x6e9e20`). Svala Sorrowgrave hovers through her intro and her fight in
+    /// Utgarde Pinnacle and stays on the floor; a block without a spline drops the object and the
+    /// climb comes back.
+    #[test]
+    fn a_hoverer_holding_a_spline_object_keeps_the_servers_z() {
+        let (mut app, npc) = half_arrived_world();
+        let height = 3.0_f32;
+        app.world_mut().entity_mut(npc).insert((
+            crate::net::UnitMoveModes(crate::creature_anim::move_flags::HOVER),
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
+                height.to_bits(),
+            )])),
+            super::SplineHeld,
+        ));
+        clamp(&mut app);
+        assert_eq!(y_of(&app, npc), TERRAIN_Y, "no lift under a spline object");
+
+        app.world_mut()
+            .entity_mut(npc)
+            .remove::<super::SplineHeld>();
+        clamp(&mut app);
+        assert_eq!(
+            y_of(&app, npc),
+            TERRAIN_Y + height,
+            "the object gone, the memo re-arms and it climbs"
         );
     }
 
