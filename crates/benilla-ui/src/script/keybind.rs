@@ -708,6 +708,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "LoadBindings",
         lua.create_function(|lua, set: u32| {
+            // A set past 2 is a usage error before the copy is reached (`0x564087`, `0x564092`).
+            if set >= 3 {
+                return Err(mlua::Error::RuntimeError(
+                    "Usage: LoadBindings(0||1||2)".into(),
+                ));
+            }
             if super::taint::lockdown_allows(lua) {
                 let mut model = crate::script::model_mut_of(lua);
                 model.keybinds.load(set);
@@ -957,6 +963,29 @@ mod tests {
         assert_eq!(s.current_binding_set(), 1);
         assert!(!s.character_bindings_exist());
         assert_eq!(s.binding_sets_dirty() & 0b110, 0b110, "both files are owed");
+    }
+
+    /// `LoadBindings` of a set past 2 is a usage error raised before the copy (`0x564087`,
+    /// `0x564092`): the live table, the dirty bits and the event listeners never hear of it.
+    #[test]
+    fn load_bindings_past_set_two_is_a_usage_error() {
+        let s = script();
+        s.run(
+            r#"HEARD = 0 local f = CreateFrame("Frame") f:RegisterEvent("UPDATE_BINDINGS")
+               f:SetScript("OnEvent", function() HEARD = HEARD + 1 end)
+               SetBinding("F", "JUMP")"#,
+        )
+        .unwrap();
+        s.run("HEARD = 0").unwrap();
+        let dirty = s.binding_sets_dirty();
+        let err = s.run("LoadBindings(3)").unwrap_err().to_string();
+        assert!(err.contains("Usage: LoadBindings(0||1||2)"), "{err}");
+        assert_eq!(s.eval::<i64>("return HEARD").unwrap(), 0);
+        assert_eq!(s.binding_sets_dirty(), dirty);
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("F")"#).unwrap(),
+            "JUMP"
+        );
     }
 
     #[test]
