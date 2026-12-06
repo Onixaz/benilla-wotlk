@@ -99,39 +99,37 @@ impl BindingsState {
             .fold(0, |w, b| w | b)
     }
 
-    /// Apply Lua's binding calls, in call order.
-    pub(super) fn apply_script_input(&mut self, inputs: Vec<BindingInput>) {
-        for input in inputs {
-            match input {
-                // The set helper early-outs on a bit already set, so a Start on a held bit is no
-                // new edge.
-                BindingInput::Start(held) => {
-                    let i = held_input(held);
-                    if !self.pressed(i) {
-                        self.just.push(i);
-                        self.held.push(i);
-                        self.control_changed = true;
-                    }
-                }
-                // The clear helper clears the bit whoever set it, so a second key still down on the
-                // same command stops too, and its release is a no-op second Stop. A Stop that
-                // clears its bit also hands the camera its keep-smoothing argument (`0x5fa450`),
-                // which the look's end reads.
-                BindingInput::Stop(held, keep_smoothing) => {
-                    let i = held_input(held);
-                    if self.pressed(i) {
-                        self.held.retain(|&h| h != i);
-                        self.control_changed = true;
-                        self.keep_smoothing = keep_smoothing;
-                    }
-                }
-                // A one-shot is its own press edge.
-                BindingInput::Fire(fired) => {
-                    let (i, amount) = fired_input(fired);
-                    self.fired.push(i);
+    /// Apply one of Lua's binding calls inside its call.
+    pub(crate) fn apply_script_input(&mut self, input: BindingInput) {
+        match input {
+            // The set helper early-outs on a bit already set, so a Start on a held bit is no
+            // new edge.
+            BindingInput::Start(held) => {
+                let i = held_input(held);
+                if !self.pressed(i) {
                     self.just.push(i);
-                    self.amounts.push((i, amount));
+                    self.held.push(i);
+                    self.control_changed = true;
                 }
+            }
+            // The clear helper clears the bit whoever set it, so a second key still down on the
+            // same command stops too, and its release is a no-op second Stop. A Stop that
+            // clears its bit also hands the camera its keep-smoothing argument (`0x5fa450`),
+            // which the look's end reads.
+            BindingInput::Stop(held, keep_smoothing) => {
+                let i = held_input(held);
+                if self.pressed(i) {
+                    self.held.retain(|&h| h != i);
+                    self.control_changed = true;
+                    self.keep_smoothing = keep_smoothing;
+                }
+            }
+            // A one-shot is its own press edge.
+            BindingInput::Fire(fired) => {
+                let (i, amount) = fired_input(fired);
+                self.fired.push(i);
+                self.just.push(i);
+                self.amounts.push((i, amount));
             }
         }
     }

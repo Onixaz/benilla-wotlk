@@ -80,12 +80,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_binding_input",
-        "bindings.rs",
-        "latch_and_dispatch",
-        1392,
-    ),
-    (
         "take_camera_view_requests",
         "player/camera_view.rs",
         "drain_view_requests",
@@ -177,12 +171,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "ui_action/feed.rs",
         "feed_actions",
         1369,
-    ),
-    (
-        "take_mouselook_calls",
-        "player/camera.rs",
-        "latch_world_mouse",
-        1392,
     ),
     ("take_music", "sound/zone.rs", "lua_music", 1392),
     ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),

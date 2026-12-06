@@ -78,8 +78,8 @@ fn stands(rx: &Receiver<ClientCommand>) -> usize {
         .count()
 }
 
-/// A handler's `SitStandOrDescendStart()`, whose posture arm passes no hardware gate (`0x51b1d0`):
-/// the frame whose packet ran the handler, or the next, sends the stand state.
+/// A handler's `SitStandOrDescendStart()`, whose posture arm passes no hardware gate (`0x51b1d0`),
+/// sits inside the call: the frame whose packet ran the handler sends the stand state.
 #[test]
 fn a_handlers_sit_goes_out() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -97,7 +97,7 @@ fn a_handlers_sit_goes_out() {
     let same_frame = stands(&rx);
     rig.run(1);
     let next_frame = stands(&rx);
-    assert_eq!((same_frame, next_frame), (0, 1));
+    assert_eq!((same_frame, next_frame), (1, 0));
 }
 
 /// A clean right click on empty world (the press pick names nothing) clears the cursor in the input

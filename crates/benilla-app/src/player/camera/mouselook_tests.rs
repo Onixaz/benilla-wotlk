@@ -113,6 +113,7 @@ fn frame(world: &mut World, dx: f32) {
     world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(dx, 0.0);
     world.run_system_once(latch_world_mouse).unwrap();
     world.run_system_once(look_frame).unwrap();
+    world.run_system_once(end_world_mouse_edges).unwrap();
     world.resource_mut::<ButtonInput<MouseButton>>().clear();
 }
 
@@ -134,8 +135,11 @@ fn pointer(world: &mut World) -> Option<Vec2> {
         .cursor_position()
 }
 
+/// Run `chunk` with the `World` lent, so its calls act inside it.
 fn lua(world: &mut World, chunk: &str) {
-    world.non_send_resource::<UiScript>().run(chunk).unwrap();
+    crate::ui_script::safe_world::lend(world, |s| s.run(chunk))
+        .expect("a VM")
+        .unwrap();
 }
 
 fn is_mouselooking(world: &World) -> bool {
@@ -440,6 +444,25 @@ fn mouselook_stop_ends_a_right_drag_and_its_release_clicks_nothing() {
     release(&mut w, MouseButton::Right);
     frame(&mut w, 0.0);
     assert_eq!(w.resource::<Messages<WorldRightClick>>().len(), 1);
+}
+
+/// `MouselookStart` disarms the pending click and raises the channel inside its call
+/// (`0x5fcc10`), before any latch: what the caller's next line or a frame's reader sees.
+#[test]
+fn mouselook_start_moves_the_channel_inside_its_call() {
+    let mut w = world(false);
+    frame(&mut w, 0.0);
+    w.resource_mut::<WorldClickTests>().right = Some(PressGesture::new(0.0));
+    lua(&mut w, "MouselookStart()");
+    let wm = &w.resource::<CameraControl>().world_mouse;
+    assert!(
+        wm.turn() && wm.rose() && wm.disarmed(),
+        "the channel moved in the call"
+    );
+    assert!(
+        w.resource::<WorldClickTests>().right.is_none(),
+        "the pending click disarmed in the call"
+    );
 }
 
 /// `MouselookStart` under a left drag sets the other primary channel: the both-button run, its

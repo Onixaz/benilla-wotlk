@@ -187,11 +187,18 @@ fn the_stock_camera_release_asks_the_sticky_camera_click() {
         );
     }
 
+    // Nothing is lent, so the binding calls wait in the call queue.
     let release = |s: &mut UiScript| {
-        let _ = s.take_binding_input();
+        let _ = s.take_script_calls();
         assert!(s.execute_binding("CAMERAORSELECTORMOVE", true).unwrap());
         assert!(s.execute_binding("CAMERAORSELECTORMOVE", false).unwrap());
-        s.take_binding_input()
+        s.take_script_calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                benilla_ui::script::ScriptCall::Binding(b) => Some(b),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
     };
     let stops = |sticky| {
         vec![

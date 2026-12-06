@@ -161,6 +161,19 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| crate::spell::targeting::commit_item_pick(world, pick))
             .is_some();
     }
+    // A binding function's bit, set or cleared inside its call (`0x5fa170`, `0x5fa450`).
+    if let ScriptCall::Binding(input) = call {
+        return with_world(|world| {
+            if let Some(mut state) = world.get_resource_mut::<crate::bindings::BindingsState>() {
+                state.apply_script_input(input);
+            }
+        })
+        .is_some();
+    }
+    // `MouselookStart` and `MouselookStop` disarm the pending click and move the channel inside the call (`0x5fcc10`, `0x5fc890`).
+    if let ScriptCall::Mouselook(on) = call {
+        return with_world(|world| crate::player::camera::mouselook_in_call(world, on)).is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -597,6 +610,8 @@ fn apply_one(
             ScriptCall::DestroyTotem(_)
             | ScriptCall::Press(_)
             | ScriptCall::ItemPick(_)
+            | ScriptCall::Binding(_)
+            | ScriptCall::Mouselook(_)
             | ScriptCall::Loot(_)
             | ScriptCall::Bag(_)
             | ScriptCall::Party(_)

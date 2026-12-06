@@ -209,6 +209,10 @@ impl Plugin for BindingsPlugin {
                         .in_set(crate::ui_script::UiPress)
                         .in_set(BindingSet)
                         .in_set(InWorldGated),
+                    // Ungated, so no edge outlives the session into the next one's first frame.
+                    clear_binding_edges
+                        .in_set(crate::game_loop::IdleStep::Movement)
+                        .after(benilla_world::schedule::WorldStage::Input),
                 ),
             );
     }
@@ -443,11 +447,6 @@ pub(crate) fn latch_and_dispatch(
             }
         }};
     }
-    p.state.just.clear();
-    p.state.fired.clear();
-    p.state.amounts.clear();
-    p.state.control_changed = false;
-
     // Deviation: latches die with the VM that made them, because a latch names a command of that
     // VM's table and releasing it against a new one would run another load's up-half. The
     // reference keeps a held key running through `ReloadUI`; here it re-latches on its next press.
@@ -469,10 +468,7 @@ pub(crate) fn latch_and_dispatch(
             .held
             .retain(|&i| matches!(i, Input::TurnOrAction | Input::CameraOrSelectOrMove));
     }
-    // Lua's binding calls made since the last pass, before this frame's keys.
     if let Some(s) = script.as_mut() {
-        let made = s.take_binding_input();
-        p.state.apply_script_input(made);
         // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
         s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
     }
@@ -629,13 +625,17 @@ pub(crate) fn latch_and_dispatch(
     for k in stuck {
         release!(k);
     }
+}
 
-    // The calls this pass's binding bodies made act this frame, as in the reference the bit has
-    // already moved when the body returns.
-    if let Some(s) = script.as_mut() {
-        let made = s.take_binding_input();
-        p.state.apply_script_input(made);
-    }
+/// End the frame's binding edges once the movement idle's readers (`control`, the follow cancel)
+/// have read them. A binding function moves its bit inside its call (`0x5fa170`, `0x5fa450`), but
+/// the mover's resync it owes runs in `control`, not in the call, so the edge lives until then;
+/// #1694 moves the resync into the call and this clear goes.
+pub(crate) fn clear_binding_edges(mut state: ResMut<BindingsState>) {
+    state.just.clear();
+    state.fired.clear();
+    state.amounts.clear();
+    state.control_changed = false;
 }
 
 /// Is this input physically down, per bevy's button planes? The stuck-latch sweep and the
@@ -797,9 +797,32 @@ mod tests {
             .init_resource::<BindingsState>()
             .init_resource::<BindingDispatch>()
             .init_resource::<LayoutNames>()
-            .add_systems(Update, latch_and_dispatch);
+            // The edges end ahead of the next pass here, the frame's readers being the tests.
+            .add_systems(
+                Update,
+                (
+                    clear_binding_edges,
+                    latch_and_dispatch,
+                    apply_waiting_binding_calls,
+                )
+                    .chain(),
+            );
         app.insert_non_send_resource(script);
         app
+    }
+
+    /// The frame's call apply after the pass, which this world has no appliers for but the
+    /// binding state's: a call that waits (made with nothing lent, or behind one that cannot
+    /// apply here) lands at the frame's end, its others dropped.
+    fn apply_waiting_binding_calls(
+        mut script: NonSendMut<UiScript>,
+        mut state: ResMut<BindingsState>,
+    ) {
+        for call in script.take_script_calls() {
+            if let benilla_ui::script::ScriptCall::Binding(input) = call {
+                state.apply_script_input(input);
+            }
+        }
     }
 
     /// A counter a binding body left in the VM; `0` when the body never ran.

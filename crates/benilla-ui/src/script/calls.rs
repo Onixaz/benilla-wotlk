@@ -292,6 +292,10 @@ pub enum ScriptCall {
     Press(VerbPress),
     /// A step of the item seam, its pick or a confirm's answer, run by the host inside the call.
     ItemPick(ItemPick),
+    /// A binding function's input, into the binding state by the host inside the call.
+    Binding(super::BindingInput),
+    /// `MouselookStart` (`true`) or `MouselookStop`: the host's look session and click disarm, inside the call.
+    Mouselook(bool),
     /// A loot verb, run by the host inside the call.
     Loot(LootVerb),
     /// A bag verb's send, run by the host inside the call at the verb's step.

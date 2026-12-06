@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn the_three_set_model_loads_saves_and_deletes_like_the_reference() {
-        let mut s = script();
+        let s = script();
         assert_eq!(s.current_binding_set(), 1);
         assert!(!s.character_bindings_exist());
         s.run(r#"SetBinding("F", "JUMP")"#).unwrap();

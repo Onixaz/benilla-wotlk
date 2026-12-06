@@ -364,12 +364,20 @@ impl Plugin for PlayerPlugin {
         // (`0x495320`).
         .add_systems(
             Update,
-            crate::ui_script::raises::then_fire(camera::latch_world_mouse)
+            camera::latch_world_mouse
                 .in_set(WorldClickSet)
                 .in_set(crate::ui_script::UiPress)
                 .after(crate::ui_script::PointerArbiter)
                 .after(crate::bindings::BindingSet)
                 .in_set(crate::char_select::InWorldGated),
+        )
+        // The world mouse's script edges end after the movement idle that reads them; ungated, so
+        // none outlives the session.
+        .add_systems(
+            Update,
+            camera::end_world_mouse_edges
+                .in_set(crate::game_loop::IdleStep::Movement)
+                .after(WorldStage::Input),
         )
         // The world's right mouse-down, off that latch in the input pass, as the world frame's
         // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
