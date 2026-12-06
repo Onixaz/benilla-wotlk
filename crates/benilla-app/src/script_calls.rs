@@ -161,10 +161,19 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| crate::spell::targeting::commit_item_pick(world, pick))
             .is_some();
     }
-    // A binding function's bit, set or cleared inside its call (`0x5fa170`, `0x5fa450`).
+    // A binding function's bit, set or cleared inside its call (`0x5fa170`, `0x5fa450`); the stand
+    // toggle's setter runs there too (`0x51b223`, `0x51b22f`).
     if let ScriptCall::Binding(input) = call {
         return with_world(|world| {
-            if let Some(mut state) = world.get_resource_mut::<crate::bindings::BindingsState>() {
+            if input
+                == benilla_ui::script::BindingInput::Fire(
+                    benilla_ui::script::FiredInput::SitOrStand,
+                )
+            {
+                in_call_step(world, crate::player::sit_or_stand);
+            } else if let Some(mut state) =
+                world.get_resource_mut::<crate::bindings::BindingsState>()
+            {
                 state.apply_script_input(input);
             }
         })

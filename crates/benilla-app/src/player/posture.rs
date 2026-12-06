@@ -48,12 +48,9 @@ pub(super) fn update(
         apply_locally(player, s, stand_now, body, sheath);
     }
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
-    // The queued asks (the `/sit` family) ran in the reference's message pass, before the X key
-    // is read; the last writer wins, and all land on the single commit below.
+    // The queued asks (the `/sit` family): the last writer wins, on the single commit below. The X
+    // key's toggle commits inside its call ([`sit_or_stand`]).
     let mut request_stand = asks.read().last().map(|r| r.state);
-    if binds.fired(crate::bindings::Input::SitOrStand) {
-        request_stand = Some(u8::from(stand_state == 0));
-    }
     // Movement stands us up, volunteered, as the server never does: translation, a keyboard turn
     // and jump reach the stand wrapper from any nonzero state; a left-drag orbit does not, nor a
     // right-drag turn (the reference skips its stand arm while the button is held), though a
@@ -173,11 +170,19 @@ fn commit(
 /// then [`commit`]. The UI idle's sit leg calls it (`0x52b31b`), so the change leaves in that
 /// idle's turn.
 pub(crate) fn change_stand_state(world: &mut World, s: u8) {
-    let _ = world.run_system_cached_with(change_stand_state_now, s);
+    let _ = world.run_system_cached_with(change_stand_state_now, Some(s));
 }
 
+/// `SitStandOrDescendStart`'s stand toggle inside its call (`0x51b1d0`): skipped while flying
+/// (`0x51b207`), else the setter to sitting from a stand state of 0 (`0x51b223`), else to
+/// standing (`0x51b22f`).
+pub(crate) fn sit_or_stand(world: &mut World) {
+    let _ = world.run_system_cached_with(change_stand_state_now, None);
+}
+
+/// The setter to `s`, or with `None` the stand toggle's pick off the committed state.
 fn change_stand_state_now(
-    In(s): In<u8>,
+    In(s): In<Option<u8>>,
     player: Option<ResMut<Player>>,
     body: BodyQuery,
     net: Option<Res<NetCommands>>,
@@ -200,6 +205,11 @@ fn change_stand_state_now(
         })
         .unwrap_or((0, false));
     let stand_state = player.committed_stand_state(stand_byte);
+    let s = match s {
+        Some(s) => s,
+        None if player.move_flags() & crate::creature_anim::move_flags::FLYING != 0 => return,
+        None => u8::from(stand_state == 0),
+    };
     if state::stand_state_refused(reads_dead, player.move_flags(), s) {
         move_trace::posture("REFUSED", s, stand_state, player.move_flags());
         return;

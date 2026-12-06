@@ -651,10 +651,10 @@ pub(crate) fn latch_and_dispatch(
     }
 }
 
-/// End the frame's binding edges once the movement idle's readers (`control`, the follow cancel)
-/// have read them. A binding function moves its bit inside its call (`0x5fa170`, `0x5fa450`), but
-/// the mover's resync it owes runs in `control`, not in the call, so the edge lives until then;
-/// #1694 moves the resync into the call and this clear goes.
+/// End the frame's binding edges once the movement idle's readers (`control`, posture, the follow
+/// cancel) have read them. Temporary: a binding function moves its bit inside its call (`0x5fa170`,
+/// `0x5fa450`), but the mover's resync it owes runs in `control` (#1694), and the sheath, zoom, jump
+/// and run toggles act off their edge there (#1710); this clear goes with both.
 pub(crate) fn clear_binding_edges(mut state: ResMut<BindingsState>) {
     state.just.clear();
     state.fired.clear();
@@ -1161,37 +1161,41 @@ mod tests {
     }
 
     /// The stock 3.3.5a `JUMP` and `SITORSTAND` on SPACE and X: the press starts its vertical half
-    /// with the jump or the stand toggle beside it, holding changes nothing, and the release stops
-    /// the half without a second jump; each bit change is a resync edge.
+    /// (SPACE with the jump beside it; X's stand toggle acts inside its call), holding changes
+    /// nothing, and the release stops the half without a second jump; each bit change is a resync
+    /// edge.
     #[test]
     fn space_and_x_hold_their_vertical_half_until_released() {
         let mut app = harness();
         for (key, half, one_shot) in [
-            (KeyCode::Space, Input::Ascend, Input::Jump),
-            (KeyCode::KeyX, Input::Descend, Input::SitOrStand),
+            (KeyCode::Space, Input::Ascend, Some(Input::Jump)),
+            (KeyCode::KeyX, Input::Descend, None),
         ] {
+            let fired = |app: &App| one_shot.is_some_and(|i| state(app).fired(i));
             press_key(&mut app, key);
             app.update();
             assert!(state(&app).pressed(half), "{half:?} starts on the press");
-            assert!(
-                state(&app).fired(one_shot),
+            assert_eq!(
+                fired(&app),
+                one_shot.is_some(),
                 "{one_shot:?} fires on the press"
             );
             assert!(state(&app).control_changed());
             app.update();
             assert!(state(&app).pressed(half), "held across frames");
-            assert!(!state(&app).fired(one_shot), "once per press");
+            assert!(!fired(&app), "once per press");
             assert!(!state(&app).control_changed());
             release_key(&mut app, key);
             app.update();
             assert!(!state(&app).pressed(half), "{half:?} stops on the release");
-            assert!(!state(&app).fired(one_shot), "the release fires nothing");
+            assert!(!fired(&app), "the release fires nothing");
             assert!(state(&app).control_changed());
         }
     }
 
     /// The ungated one-shots fire as the keys do: `CameraZoomIn(yards)` carries its amount to the
-    /// zoom (1.0 when absent), `SitStandOrDescendStart`'s stand toggle and `ToggleSheath` fire.
+    /// zoom (1.0 when absent) and `ToggleSheath` fires; `SitStandOrDescendStart`'s stand toggle
+    /// leaves no edge, as it acts inside its call.
     #[test]
     fn the_one_shot_functions_fire_their_inputs() {
         let mut app = harness();
@@ -1212,11 +1216,8 @@ mod tests {
             0.0,
             "one frame only"
         );
-        run(&mut app, "SitStandOrDescendStart()");
-        assert!(state(&app).fired(Input::SitOrStand));
         run(&mut app, "ToggleSheath()");
         assert!(state(&app).fired(Input::ToggleSheath));
-        assert!(!state(&app).fired(Input::SitOrStand));
     }
 
     /// Two keys on one command share its one bit: W and UP both run MOVEFORWARD's body, so the
@@ -1487,7 +1488,7 @@ mod tests {
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
-            !state(&app).fired(Input::SitOrStand),
+            !state(&app).pressed(Input::Descend),
             "typed keys are not bindings"
         );
         // Letting go still stops you, box focused or not.
@@ -1503,7 +1504,7 @@ mod tests {
         app.update();
         press_key(&mut app, KeyCode::KeyX);
         app.update();
-        assert!(state(&app).fired(Input::SitOrStand));
+        assert!(state(&app).pressed(Input::Descend));
     }
 
     /// A shown keyboard frame eating the key that closes it costs that key its binding and
@@ -1531,7 +1532,7 @@ mod tests {
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
-            !state(&app).fired(Input::SitOrStand),
+            !state(&app).pressed(Input::Descend),
             "the frame ate this key: its binding must not also fire"
         );
 
@@ -1542,7 +1543,7 @@ mod tests {
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
-            state(&app).fired(Input::SitOrStand),
+            state(&app).pressed(Input::Descend),
             "consumption is per key, not per frame"
         );
         assert!(

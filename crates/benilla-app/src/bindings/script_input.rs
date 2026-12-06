@@ -39,8 +39,6 @@ pub(crate) enum Input {
     ToggleRun,
     /// `ToggleAutoRun()`.
     ToggleAutoRun,
-    /// `SitStandOrDescendStart()`'s stand toggle.
-    SitOrStand,
     /// `ToggleSheath()`.
     ToggleSheath,
     /// `CameraZoomIn([yards])`, its yards in [`BindingsState::amount`].
@@ -65,17 +63,18 @@ fn held_input(input: HeldInput) -> Input {
     }
 }
 
-/// The one-shot a fire names, and its amount: a zoom's yards, else 1.0.
-fn fired_input(input: FiredInput) -> (Input, f32) {
-    match input {
+/// The one-shot a fire leaves as an edge, and its amount: a zoom's yards, else 1.0. The stand
+/// toggle leaves none: it acts inside its call ([`crate::player::sit_or_stand`]).
+fn fired_input(input: FiredInput) -> Option<(Input, f32)> {
+    Some(match input {
         FiredInput::Jump => (Input::Jump, 1.0),
         FiredInput::ToggleRun => (Input::ToggleRun, 1.0),
         FiredInput::ToggleAutoRun => (Input::ToggleAutoRun, 1.0),
-        FiredInput::SitOrStand => (Input::SitOrStand, 1.0),
+        FiredInput::SitOrStand => return None,
         FiredInput::ToggleSheath => (Input::ToggleSheath, 1.0),
         FiredInput::CameraZoomIn(yards) => (Input::CameraZoomIn, yards),
         FiredInput::CameraZoomOut(yards) => (Input::CameraZoomOut, yards),
-    }
+    })
 }
 
 impl BindingsState {
@@ -126,7 +125,9 @@ impl BindingsState {
             }
             // A one-shot is its own press edge.
             BindingInput::Fire(fired) => {
-                let (i, amount) = fired_input(fired);
+                let Some((i, amount)) = fired_input(fired) else {
+                    return;
+                };
                 self.fired.push(i);
                 self.just.push(i);
                 self.amounts.push((i, amount));

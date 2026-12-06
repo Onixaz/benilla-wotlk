@@ -90,6 +90,21 @@ fn the_world_entry_and_a_reload_signal_update_bindings_to_the_loaded_files() {
     assert_eq!(pin(&rig.take(), &order, &[]), order);
 }
 
+/// `SitStandOrDescendStart()` from a script sends the stand state inside its call: the setter
+/// `0x6dcb40`, called at `0x51b223`, sends before the call returns, with no frame run.
+#[test]
+fn a_scripts_sit_sends_its_stand_state_inside_the_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    stands(&rx);
+    lua(&mut rig, "SitStandOrDescendStart()");
+    assert_eq!(stands(&rx), 1, "sent inside the call");
+    rig.run(1);
+    assert_eq!(stands(&rx), 0, "and never again from a frame");
+}
+
 /// The stand state sends the tap saw.
 fn stands(rx: &Receiver<ClientCommand>) -> usize {
     rx.try_iter()
@@ -98,7 +113,7 @@ fn stands(rx: &Receiver<ClientCommand>) -> usize {
 }
 
 /// A handler's `SitStandOrDescendStart()`, whose posture arm passes no hardware gate (`0x51b1d0`),
-/// sits inside the call: the frame whose packet ran the handler sends the stand state.
+/// sits inside the call (`0x51b223`): the frame whose packet ran the handler sends the stand state.
 #[test]
 fn a_handlers_sit_goes_out() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
