@@ -105,6 +105,30 @@ fn a_scripts_sit_sends_its_stand_state_inside_the_call() {
     assert_eq!(stands(&rx), 0, "and never again from a frame");
 }
 
+/// The toggle picks off the echoed `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local
+/// prediction, and the setter compares nothing to the current state (`0x6dcb40`): two calls before
+/// the echo both send sitting.
+#[test]
+fn two_sits_before_the_echo_both_send_sitting() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    stands(&rx);
+    lua(
+        &mut rig,
+        "SitStandOrDescendStart() SitStandOrDescendStart()",
+    );
+    let sent: Vec<u32> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::StandStateChange { state } => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1, 1]);
+}
+
 /// The stand state sends the tap saw.
 fn stands(rx: &Receiver<ClientCommand>) -> usize {
     rx.try_iter()

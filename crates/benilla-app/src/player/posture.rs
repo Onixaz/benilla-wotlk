@@ -134,8 +134,8 @@ pub(super) fn update(
     stand_now
 }
 
-/// The setter's commit past its gate: a change sends, then applies locally, then runs the barber
-/// leg (`0x6e2bb6`), whose close stands us up through the same change (`0x52ea5f`).
+/// The queued asks' commit: a change only, through the setter past its gate ([`send_and_apply`]).
+/// 12340 calls the setter in each caller's turn with no compare; #1712 moves them.
 #[allow(clippy::too_many_arguments)]
 fn commit(
     player: &mut Player,
@@ -150,6 +150,31 @@ fn commit(
     if s == stand_state {
         return;
     }
+    send_and_apply(
+        player,
+        s,
+        stand_state,
+        reads_dead,
+        body,
+        net,
+        sheath,
+        barber,
+    );
+}
+
+/// The stand-state setter past its gate (`0x6dcb40`), which compares nothing to the current state:
+/// it sends (`0x6dcc84`), then applies locally (`0x6dcc8f`), then runs the barber leg (`0x6e2bb6`).
+#[allow(clippy::too_many_arguments)]
+fn send_and_apply(
+    player: &mut Player,
+    s: u8,
+    stand_state: u8,
+    reads_dead: bool,
+    body: &BodyQuery,
+    net: &NetCommands,
+    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    barber: &mut crate::ui_barber::BarberStand,
+) {
     move_trace::posture("commit", s, stand_state, player.move_flags());
     // The reference sends, then calls the local apply.
     let _ = net.0.send(ClientCommand::StandStateChange {
@@ -174,13 +199,15 @@ pub(crate) fn change_stand_state(world: &mut World, s: u8) {
 }
 
 /// `SitStandOrDescendStart`'s stand toggle inside its call (`0x51b1d0`): skipped while flying
-/// (`0x51b207`), else the setter to sitting from a stand state of 0 (`0x51b223`), else to
-/// standing (`0x51b22f`).
+/// (`0x51b207`), else the setter to sitting from an echoed stand byte of 0 (`0x51b216`,
+/// `0x51b223`), else to standing (`0x51b22f`).
 pub(crate) fn sit_or_stand(world: &mut World) {
     let _ = world.run_system_cached_with(change_stand_state_now, None);
 }
 
-/// The setter to `s`, or with `None` the stand toggle's pick off the committed state.
+/// The setter to `s` (`0x6dcb40`), or with `None` the stand toggle's pick off the echoed
+/// `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local prediction; the setter sends with no
+/// compare to the current state, so two sits before the echo send twice.
 fn change_stand_state_now(
     In(s): In<Option<u8>>,
     player: Option<ResMut<Player>>,
@@ -208,13 +235,13 @@ fn change_stand_state_now(
     let s = match s {
         Some(s) => s,
         None if player.move_flags() & crate::creature_anim::move_flags::FLYING != 0 => return,
-        None => u8::from(stand_state == 0),
+        None => u8::from(stand_byte == 0),
     };
     if state::stand_state_refused(reads_dead, player.move_flags(), s) {
         move_trace::posture("REFUSED", s, stand_state, player.move_flags());
         return;
     }
-    commit(
+    send_and_apply(
         &mut player,
         s,
         stand_state,

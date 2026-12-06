@@ -4,7 +4,9 @@
 //! `0x47f12d`), the network poll (`0x47dc20` at `0x47f149`), the posted events (`0x480bd0`), the
 //! idle (`0x47dbc0` at `0x47f15b`) and the paint (`0x47dc50` at `0x47f163`).
 
-use benilla_protocol::field::{FIELD_PLAYER_BYTES_2, FIELD_PLAYER_FIELD_COINAGE};
+use benilla_protocol::field::{
+    FIELD_PLAYER_BYTES_2, FIELD_PLAYER_FIELD_COINAGE, FIELD_UNIT_BYTES_1,
+};
 use benilla_protocol::SessionEvent;
 use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
 use bevy::input::ButtonState;
@@ -595,7 +597,8 @@ fn an_on_updates_camera_cvar_reaches_the_camera_in_the_same_frame() {
 
 /// The UI idle's sit leg sends its stand-state change inside the idle's call (`0x52b31b` ->
 /// `0x6dcb40`), ahead of the AFK mark's `/afk` (`0x52b349`), both in the frame the idle reaches
-/// five minutes; read off the tap.
+/// five minutes; read off the tap. The leg reads the echoed stand byte (`0x52b2ea`) and the setter
+/// compares nothing to the current state, so each idle sends again until the echo lands.
 #[test]
 fn the_idle_sit_leaves_in_the_ui_idles_turn() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -632,9 +635,20 @@ fn the_idle_sit_leaves_in_the_ui_idles_turn() {
         .expect("the idle legs ran");
     assert_eq!(frames[first], ["stand 1", "afk"], "{frames:?}");
     assert!(
-        frames[first + 1..].iter().all(Vec::is_empty),
-        "nothing owed to a later frame: {frames:?}"
+        frames[first + 1..].iter().all(|f| f == &["stand 1"]),
+        "the sit again each idle before the echo, the AFK once: {frames:?}"
     );
+    rig.packets(vec![self_values(&[(FIELD_UNIT_BYTES_1, 1)])], 1);
+    rx.try_iter().count();
+    rig.run(2);
+    assert_eq!(stands_sent(&rx), 0, "the echo ends the leg");
+}
+
+/// The stand-state sends the tap saw.
+fn stands_sent(rx: &Receiver<ClientCommand>) -> usize {
+    rx.try_iter()
+        .filter(|c| matches!(c, ClientCommand::StandStateChange { .. }))
+        .count()
 }
 
 /// Hearthstone: a 10 s cast its caster's movement interrupts.
