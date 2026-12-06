@@ -216,8 +216,8 @@ impl ZoneAudio {
         x
     }
 
-    /// Whether a Lua `PlayMusic` track holds the override slot; asked of the path, not the handle,
-    /// so it stays true across the loop's restart gap.
+    /// The Lua music flag (`0xb4aaa4`, tested at `0x4c9a16`); asked of the path, not the handle, so
+    /// it stays true across the loop's restart gap and a sound restart.
     fn lua_slot_live(&self) -> bool {
         self.lua_music_path.is_some()
     }
@@ -1187,13 +1187,25 @@ fn stop_world_soundscape(zone: &mut ZoneAudio, reason: &str) {
     }
 }
 
-/// A sound-system restart stops the music, the Lua track and the bed (`0x87ded0`); the scheduler
-/// starts cold and picks the zone's music and bed again.
+/// A sound-system restart stops the music, the Lua track and the bed (`0x87ded0`) and the scheduler
+/// starts cold: the bed comes back (`0x4c99f4` runs before the flag test), but the Lua music flag
+/// (`0xb4aaa4`) survives, so zone music stays off (`0x4c9a16`) until a stop clears it.
 pub(super) fn stop_for_restart(world: &mut World) {
     if let Some(mut zone) = world.get_non_send_resource_mut::<ZoneAudio>() {
         stop_world_soundscape(&mut zone, "sound restart");
-        drop_lua_music(&mut zone);
+        stop_lua_stream_keep_flag(&mut zone);
     }
+}
+
+/// Stop the Lua stream and keep its path, the flag `0xb4aaa4`: the restart writes the flag nowhere
+/// (only `0x4c9278` sets it, `0x4c869b` and `0x4c93dc` clear it), and with no handle the loop does
+/// not reopen the stream.
+fn stop_lua_stream_keep_flag(zone: &mut ZoneAudio) {
+    if let Some(mut h) = zone.lua_music.take() {
+        h.stop(mixer::declick());
+        info!("Lua music: stopped by a sound restart, the zone music stays off");
+    }
+    zone.lua_music_watch.reset();
 }
 
 /// Report this module's live stream voices into the global budget, recounted from the held
@@ -1944,6 +1956,42 @@ mod tests {
         assert_eq!(z.next_track_at, Some(0.0), "the next start is due at once");
         assert_eq!(z.zone_music, 3, "the zone's own row survives");
         assert!(z.ambience.is_some(), "the bed is not the music's");
+    }
+
+    /// A sound restart stops the Lua stream but never writes the Lua music flag (`0xb4aaa4`: set only
+    /// at `0x4c9278`, cleared only at `0x4c869b` and `0x4c93dc`), so the zone update's flag test
+    /// (`0x4c9a16`) keeps zone music off until `StopMusic` clears it; the bed is picked again first.
+    #[test]
+    fn a_sound_restart_keeps_the_lua_music_flag_and_zone_music_off() {
+        let (_device, mut app) = enable_rig();
+        super::stop_for_restart(app.world_mut());
+        let z = zone(&app);
+        assert!(z.lua_music.is_none(), "the restart stopped the Lua stream");
+        assert!(
+            z.music.is_none() && z.ambience.is_none(),
+            "and every other channel"
+        );
+        assert!(
+            z.lua_slot_live(),
+            "the flag survives the restart, so the zone pump stays off"
+        );
+        assert_eq!(z.ambience_kit, 0, "the bed is selected afresh");
+
+        // The music-off stop (`0x4c93dc`) clears it too; `StopMusic` (`0x4c869b`) below.
+        let mut z = std::mem::take(
+            app.world_mut()
+                .non_send_resource_mut::<ZoneAudio>()
+                .into_inner(),
+        );
+        let mut off = ZoneAudio {
+            lua_music_path: z.lua_music_path.clone(),
+            ..ZoneAudio::default()
+        };
+        super::stop_all_music(&mut off, 0.0);
+        assert!(!off.lua_slot_live(), "stop-all-music clears the flag");
+        take_lua_music_slot(&mut z, 50.0);
+        assert!(!z.lua_slot_live(), "StopMusic clears the flag");
+        assert_eq!(z.next_track_at, Some(56.0), "and rearms the zone pump");
     }
 
     /// The mute test reads all sound too (`0x4d15b6`-`0x4d15c9`): music turned on while all sound
