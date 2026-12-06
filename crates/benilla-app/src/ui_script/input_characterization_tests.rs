@@ -22,7 +22,8 @@ fn lua(rig: &mut Rig, chunk: &str) -> Vec<Seen> {
     .collect()
 }
 
-/// The binding setters' signal: `SetBinding` signals `UPDATE_BINDINGS` once per change.
+/// The binding setters' signal: each successful bind signals `UPDATE_BINDINGS` inside its own call
+/// (`0x5635a0` in `SetBinding`; the command setters share the tail, `0x5635e0` to `0x563940`).
 #[test]
 fn a_binding_setters_update_bindings() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -38,13 +39,13 @@ fn a_binding_setters_update_bindings() {
     let after = rig.take();
     assert_eq!(
         pin(&inside, &["UPDATE_BINDINGS"], &[]),
-        Vec::<String>::new()
+        ["UPDATE_BINDINGS", "UPDATE_BINDINGS"]
     );
-    assert_eq!(pin(&after, &["UPDATE_BINDINGS"], &[]), ["UPDATE_BINDINGS"]);
+    assert_eq!(pin(&after, &["UPDATE_BINDINGS"], &[]), Vec::<String>::new());
 }
 
-/// `LoadBindings` of a set into the live one signals `UPDATE_BINDINGS`; an override does not
-/// (`0x563a90`).
+/// `LoadBindings` of a set into the live one signals `UPDATE_BINDINGS` inside its call (the copy
+/// `0x562b80`, called at `0x5640a8`); an override does not (`0x563a90`).
 #[test]
 fn load_bindings_and_an_override_update_bindings() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -55,11 +56,8 @@ fn load_bindings_and_an_override_update_bindings() {
     let inside = lua(&mut rig, "LoadBindings(0)");
     rig.run(2);
     let after = rig.take();
-    assert_eq!(
-        pin(&inside, &["UPDATE_BINDINGS"], &[]),
-        Vec::<String>::new()
-    );
-    assert_eq!(pin(&after, &["UPDATE_BINDINGS"], &[]), ["UPDATE_BINDINGS"]);
+    assert_eq!(pin(&inside, &["UPDATE_BINDINGS"], &[]), ["UPDATE_BINDINGS"]);
+    assert_eq!(pin(&after, &["UPDATE_BINDINGS"], &[]), Vec::<String>::new());
     let inside = lua(
         &mut rig,
         r#"SetOverrideBinding(UIParent, false, "F9", "JUMP")"#,

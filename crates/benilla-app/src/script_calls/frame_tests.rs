@@ -134,8 +134,7 @@ macro_rules! graph_or_skip {
 enum Step {
     /// The pointer and key feed into the UI: a button's `OnClick`.
     UiInput,
-    /// The binding table's derivation, then the key dispatch: a binding's body.
-    BindingSync,
+    /// The key dispatch, deriving the binding table as it probes: a binding's body.
     BindingDispatch,
     /// The script calls in call order: where a press's cast goes out and its GCD is armed.
     ScriptCalls,
@@ -151,7 +150,6 @@ impl Step {
     fn suffix(self) -> &'static str {
         match self {
             Step::UiInput => "::input::feed_ui_input",
-            Step::BindingSync => "::bindings::sync_dispatch",
             Step::BindingDispatch => "::bindings::latch_and_dispatch",
             Step::ScriptCalls => "::script_calls::apply_script_calls",
             Step::WorldSelect => "::click::select_on_click",
@@ -162,7 +160,6 @@ impl Step {
     fn add(self, schedule: &mut Schedule) {
         match self {
             Step::UiInput => schedule.add_systems(crate::ui_script::feed_ui_input.in_set(self)),
-            Step::BindingSync => schedule.add_systems(crate::bindings::sync_dispatch.in_set(self)),
             Step::BindingDispatch => {
                 schedule.add_systems(crate::bindings::latch_and_dispatch.in_set(self))
             }
@@ -637,7 +634,6 @@ fn in_frame(log: &[String], frame: u32) -> Vec<String> {
 fn a_key_a_focused_box_ate_never_reaches_its_binding() {
     let g = graph_or_skip!();
     assert!(g.before(Step::UiInput.suffix(), Step::BindingDispatch.suffix()));
-    assert!(g.before(Step::BindingSync.suffix(), Step::BindingDispatch.suffix()));
 }
 
 /// A click's and a key's script calls are applied in the frame the press is made.
@@ -821,12 +817,7 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
 /// second press after the first one settled sends again.
 #[test]
 fn a_bound_key_sends_one_cast_per_press() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::ScriptCalls,
-        Step::Tick,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.press();
@@ -942,7 +933,7 @@ fn a_click_handler_reads_the_world_through_the_input_pass() {
 /// it calls reads the client's state both times.
 #[test]
 fn a_binding_reads_the_world_on_its_press_and_its_release() {
-    let mut rig = rig_or_skip!(&[Step::UiInput, Step::BindingSync, Step::BindingDispatch]);
+    let mut rig = rig_or_skip!(&[Step::UiInput, Step::BindingDispatch]);
     ride_and_install_live_taxi(&mut rig);
     rig.vm().register_addon_bindings(
         "ProbeAddon",
@@ -981,12 +972,7 @@ fn a_world_click_selects_before_a_cast_a_script_makes_after_it() {
 /// A bound key pressed the frame after a world click casts at the unit the click selected.
 #[test]
 fn a_key_pressed_after_a_world_click_casts_at_the_clicked_unit() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::WorldSelect,
-        Step::ScriptCalls,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::WorldSelect, Step::ScriptCalls,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.world_click();
@@ -1001,7 +987,7 @@ fn a_key_pressed_after_a_world_click_casts_at_the_clicked_unit() {
 /// target, once.
 #[test]
 fn a_macros_target_then_cast_casts_at_the_new_target() {
-    let mut rig = rig_or_skip!(&[Step::BindingSync, Step::BindingDispatch, Step::ScriptCalls]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls]);
     // `ChatFrame1`'s `EXECUTE_CHAT_LINE` handler (`ChatFrame.lua:1343`) sends each line through the
     // edit box; this one runs it as Lua, which is all the order needs.
     rig.lua(
@@ -1035,12 +1021,7 @@ fn a_macros_target_then_cast_casts_at_the_new_target() {
 /// sweeping it by the frame after the press's at the latest.
 #[test]
 fn a_pet_bar_press_reaches_the_pet_and_its_bar() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::ScriptCalls,
-        Step::Tick,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
     rig.lua("function PROBE_PRESS() CastPetAction(1) end");
     rig.frame();
     rig.key(true);
@@ -1073,12 +1054,7 @@ fn a_pet_bar_press_reaches_the_pet_and_its_bar() {
 /// reaches the action bar by the frame after the press at the latest.
 #[test]
 fn a_bag_item_use_is_sent_once_and_its_gcd_reaches_the_bar() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::ScriptCalls,
-        Step::Tick,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
     rig.water_in_the_backpack();
     rig.lua("function PROBE_PRESS() UseContainerItem(0, 1) end");
     rig.frame();
@@ -1146,12 +1122,7 @@ fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
 /// `GetActionCooldown`.
 #[test]
 fn a_pressed_cast_shows_its_gcd_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::ScriptCalls,
-        Step::Tick,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1174,12 +1145,7 @@ fn a_pressed_cast_shows_its_gcd_in_the_frame_of_the_press() {
 /// from the history at the call in the frame's `OnUpdate` (`0x809000`).
 #[test]
 fn a_pressed_cast_shows_its_gcd_on_the_spellbook_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::ScriptCalls,
-        Step::Tick,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1201,12 +1167,7 @@ fn a_pressed_cast_shows_its_gcd_on_the_spellbook_in_the_frame_of_the_press() {
 /// `OnUpdate`, which reads the sweep from `GetPetActionCooldown`.
 #[test]
 fn a_pet_bar_press_shows_the_pets_gcd_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::ScriptCalls,
-        Step::Tick,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
     rig.lua("function PROBE_PRESS() CastPetAction(1) end");
     rig.frame();
     rig.log();
@@ -1230,12 +1191,7 @@ fn a_pet_bar_press_shows_the_pets_gcd_in_the_frame_of_the_press() {
 /// elapsed time and never fully dark.
 #[test]
 fn a_running_cooldown_set_again_in_the_press_frame_draws_at_its_elapsed_time() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::ScriptCalls,
-        Step::Tick,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1290,12 +1246,7 @@ fn a_running_cooldown_set_again_in_the_press_frame_draws_at_its_elapsed_time() {
 /// after it. 12340 takes the two in the order the OS queued them (`0x480410`).
 #[test]
 fn a_key_and_a_world_click_in_one_frame_cast_before_the_click_selects() {
-    let mut rig = rig_or_skip!(&[
-        Step::BindingSync,
-        Step::BindingDispatch,
-        Step::ScriptCalls,
-        Step::WorldSelect,
-    ]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::WorldSelect,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.key(true);

@@ -173,12 +173,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_keybind_requests",
-        "bindings.rs",
-        "drain_binding_requests",
-        1392,
-    ),
-    (
         "take_message_sounds",
         "ui_action/feed.rs",
         "feed_actions",

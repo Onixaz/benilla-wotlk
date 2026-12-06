@@ -2036,8 +2036,6 @@ pub(crate) mod schedule_tests {
     const EXEMPT: &[(&str, &str, Because, &str)] = &[
         ("ui_chat/input/mod.rs", "drain_chat_input", Because::FilledByVm,
          "it takes only the VM's own queued verb asks and the lines typed or probed into it, which exist only once the interface runs"),
-        ("bindings.rs", "sync_dispatch", Because::MemoLatched,
-         "`seen_generation` is a `VmMemo`: a new VM reads `None`, rebuilds and re-fires UPDATE_BINDINGS"),
         ("ui_duel.rs", "on_requested", Because::Deliberate,
          "runs in the challenge packet's handler turn, as 12340's handler fires `DUEL_REQUESTED` (`0x5cfd8b`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_unit.rs", "target_set_tail", Because::Deliberate,

@@ -12,13 +12,6 @@ use mlua::{Lua, MultiValue, Value};
 
 use crate::bindings_xml::Binding;
 
-/// A host request queued by Lua. `Save(set)` persists set 1 or 2 under `benilla-config/bindings/`;
-/// `Save(1)` also deletes the character set's file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum KeybindRequest {
-    Save(u32),
-}
-
 /// One key of a set: the chord and the command name it runs, as `SetBinding` stored it.
 pub type KeyBinding = (String, String);
 
@@ -125,7 +118,7 @@ enum Row {
     Command(usize),
 }
 
-/// The commands, the key sets and the queued host requests; lives in [`Model`].
+/// The commands and the key sets; lives in [`Model`].
 #[derive(Default)]
 pub(crate) struct KeybindState {
     entries: Vec<Entry>,
@@ -144,7 +137,9 @@ pub(crate) struct KeybindState {
     /// Bumped by every change to the live table or the commands: the app's signal to re-derive
     /// dispatch.
     generation: u64,
-    requests: Vec<KeybindRequest>,
+    /// The sets a copy wrote since the load, bit `1 << set` (`0x562b80`); the UI shutdown's save
+    /// writes the files they name (`0x55f3d0`).
+    dirty_sets: u8,
     /// The `<ModifiedClick>` table, whose sets load and save with the keys.
     pub(crate) clicks: super::modified_click::ModifiedClicks,
 }
@@ -269,7 +264,11 @@ impl KeybindState {
         }
         self.clicks.save(which);
         self.current_set = which;
-        self.requests.push(KeybindRequest::Save(which));
+        // Each copy marks its set (`0x564109`; the account's into the character's `0x564118`).
+        self.dirty_sets |= 1 << which;
+        if which == 1 {
+            self.dirty_sets |= 1 << 2;
+        }
     }
 
     /// Append one parsed `Bindings.xml`, as the loader does: a foreign `platform` skips the node; a
@@ -360,9 +359,12 @@ impl super::UiScript {
         }
     }
 
-    /// Host-side `LoadBindings` (world entry: character set if it exists, else account).
+    /// The load's finish (`0x562d60`): no set owes its file, then `set` (the character's if it
+    /// exists, else the account's) copied into the live one.
     pub fn load_binding_set(&mut self, set: u32) {
-        self.model_mut().keybinds.load(set);
+        let mut model = self.model_mut();
+        model.keybinds.dirty_sets = 0;
+        model.keybinds.load(set);
     }
 
     /// The live keys as `(chord, command)` in bind order, for dispatch.
@@ -400,9 +402,10 @@ impl super::UiScript {
         self.model_ref().keybinds.generation
     }
 
-    /// Drain the queued host requests.
-    pub fn take_keybind_requests(&mut self) -> Vec<KeybindRequest> {
-        drain_field!(self, keybinds.requests)
+    /// The sets a `SaveBindings` wrote since the load, bit `1 << set`, which the UI shutdown's
+    /// save reads (`0x55f3d0`: `0x55f3e8` the account's, `0x55f410` the character's).
+    pub fn binding_sets_dirty(&self) -> u8 {
+        self.model_ref().keybinds.dirty_sets
     }
 
     /// Which set the live table edits: 1 account, 2 character.
@@ -472,7 +475,11 @@ fn set_command(lua: &Lua, key: &str, command: &str) -> mlua::Result<Option<i64>>
         return Ok(None);
     }
     let mut model = crate::script::model_mut_of(lua);
-    Ok(model.keybinds.set_binding(key, Some(command)).then_some(1))
+    let bound = model.keybinds.set_binding(key, Some(command));
+    if bound {
+        model.raise("UPDATE_BINDINGS", Vec::new());
+    }
+    Ok(bound.then_some(1))
 }
 
 /// A chord and its modifier reductions in the reference's reduced-binding order (`0x5622e0`): up to
@@ -547,6 +554,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             let mut model = crate::script::model_mut_of(lua);
             let ok = model.keybinds.set_binding(&key, command.as_deref());
+            // The bound key's signal, inside the call (`0x5635a0`).
+            if ok {
+                model.raise("UPDATE_BINDINGS", Vec::new());
+            }
             Ok(if ok { Some(1) } else { None })
         })?,
     )?;
@@ -698,7 +709,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "LoadBindings",
         lua.create_function(|lua, set: u32| {
             if super::taint::lockdown_allows(lua) {
-                crate::script::model_mut_of(lua).keybinds.load(set);
+                let mut model = crate::script::model_mut_of(lua);
+                model.keybinds.load(set);
+                model.keybinds.dirty_sets |= 1;
+                // The copy into the live set signals and marks it (`0x562b80` at `0x5640a8`).
+                model.raise("UPDATE_BINDINGS", Vec::new());
             }
             Ok(())
         })?,
@@ -728,7 +743,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_bindings_wtf, reduced_keys, KeybindRequest};
+    use super::{parse_bindings_wtf, reduced_keys};
     use crate::bindings_xml::parse;
     use crate::script::UiScript;
 
@@ -915,7 +930,11 @@ mod tests {
         s.run("SaveBindings(2)").unwrap();
         assert_eq!(s.current_binding_set(), 2);
         assert!(s.character_bindings_exist());
-        assert_eq!(s.take_keybind_requests(), vec![KeybindRequest::Save(2)]);
+        assert_eq!(
+            s.binding_sets_dirty(),
+            1 << 2,
+            "the character's file is owed"
+        );
         // Reset To Default keeps the character set current.
         s.run("LoadBindings(0)").unwrap();
         assert_eq!(
@@ -937,7 +956,7 @@ mod tests {
         s.run("SaveBindings(1)").unwrap();
         assert_eq!(s.current_binding_set(), 1);
         assert!(!s.character_bindings_exist());
-        assert_eq!(s.take_keybind_requests(), vec![KeybindRequest::Save(1)]);
+        assert_eq!(s.binding_sets_dirty() & 0b110, 0b110, "both files are owed");
     }
 
     #[test]
@@ -1292,7 +1311,7 @@ mod addon_persistence_tests {
                 "TaintTest|SaveBindings()",
             ]
         );
-        assert!(s.take_keybind_requests().is_empty(), "no save was copied");
+        assert_eq!(s.binding_sets_dirty(), 0, "no save was copied");
         assert_eq!(
             s.current_binding_set(),
             2,

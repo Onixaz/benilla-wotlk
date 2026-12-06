@@ -27,7 +27,6 @@ use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::input::ButtonState;
 use bevy::prelude::*;
 
-use benilla_ui::script::keybind::KeybindRequest;
 use benilla_ui::script::UiScript;
 
 use crate::char_select::InWorldGated;
@@ -57,6 +56,35 @@ pub(crate) struct BindingDispatch {
 }
 
 impl BindingDispatch {
+    /// Re-derive the maps when the engine table moved (a rebind, a set switch, the seed, a load):
+    /// the reference's dispatch reads the live table itself (`0x5622e0`), so each probe sees every
+    /// change made before it. No event: the setters signal `UPDATE_BINDINGS` in their calls.
+    fn refresh(&mut self, script: &UiScript) {
+        let overrides = script.override_generation();
+        if *self.seen_overrides.get(script) != Some(overrides) {
+            *self.seen_overrides.get(script) = Some(overrides);
+            self.overrides = script
+                .override_bindings()
+                .into_iter()
+                .filter_map(|(key, command)| Some((Chord::parse(&key)?, command)))
+                .collect();
+        }
+        let generation = script.keybinds_generation();
+        if *self.seen_generation.get(script) == Some(generation) {
+            return;
+        }
+        *self.seen_generation.get(script) = Some(generation);
+        self.map.clear();
+        for (key, command) in script.binding_keys() {
+            match Chord::parse(&key) {
+                Some(ch) => {
+                    self.map.insert(ch, command);
+                }
+                None => warn!("bindings: {command}: unpressable chord '{key}' (unknown token)"),
+            }
+        }
+    }
+
     /// Resolve a press as the reference's binding dispatch does (`0x5622e0`): the chord and each
     /// modifier reduction, a key's override before its binding.
     ///
@@ -159,14 +187,6 @@ impl BindingsState {
     }
 }
 
-/// Which files this session's bindings live in: written by [`seed_bindings_for_vm`], read by the
-/// save.
-#[derive(Resource, Default)]
-struct BindingFiles {
-    /// `SaveBindings` since the load: bit 1 the account set, bit 2 the character's (`0x55f3d0`).
-    dirty: u8,
-}
-
 /// This module's systems inside [`crate::ui_script::UiPress`]. The UI key feed runs before it, so
 /// a key a focused box consumed is already in the capture gate when dispatch runs.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -179,25 +199,16 @@ impl Plugin for BindingsPlugin {
         app.add_plugins(layout::plugin)
             .init_resource::<BindingDispatch>()
             .init_resource::<BindingsState>()
-            .init_resource::<BindingFiles>()
             .add_systems(
                 Update,
                 (
                     // The key sets are seeded at the VM's birth, not here: `seed_bindings_for_vm`
                     // runs in `load_ingame_ui_on_world_entry`, before FrameXML and every addon;
                     // the commands come with the load.
-                    (
-                        crate::ui_script::raises::then_fire(sync_dispatch),
-                        latch_and_dispatch,
-                    )
-                        .chain()
+                    latch_and_dispatch
                         .in_set(crate::ui_script::UiPress)
                         .in_set(BindingSet)
                         .in_set(InWorldGated),
-                    // After the tick: the requests are Lua's own (`SaveBindings`), queued by
-                    // handlers the tick dispatched, and a save must not wait a frame.
-                    crate::ui_script::raises::then_fire(drain_binding_requests)
-                        .in_set(crate::ui_script::UiDrain),
                 ),
             );
     }
@@ -267,9 +278,6 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
     } else {
         script.load_binding_set(1);
     }
-    if let Some(mut files) = world.get_resource_mut::<BindingFiles>() {
-        files.dirty = 0;
-    }
     // `0x562d60` copies the chosen set into the live set, which fires `UPDATE_BINDINGS` so action
     // buttons repaint their hotkeys once a deferred slot lands after FrameXML loaded.
     crate::ui_script::live::lend_world(world, script, |script| {
@@ -277,42 +285,20 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
     });
 }
 
-/// Drain the VM's binding requests: `SaveBindings` copies the live table into its set in the VM
-/// and owes the files at the UI shutdown.
-fn drain_binding_requests(mut script: crate::ui_script::InTurn, mut files: ResMut<BindingFiles>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for req in script.take_keybind_requests() {
-        let KeybindRequest::Save(which) = req;
-        files.dirty |= match which {
-            1 => 1,
-            2 => 2,
-            _ => 0,
-        };
-    }
-}
-
 /// The reference's binding save (`0x55f3d0`) at the UI shutdown: the account set saved writes both
 /// files, the character's empty unless it keeps a set of its own; the character set alone writes
 /// its file.
 pub(crate) fn save_to_account_data(world: &mut World) {
     use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
-    if let Some(mut script) = world.get_non_send_resource_mut::<UiScript>() {
-        let requests = script.take_keybind_requests();
-        if let Some(mut files) = world.get_resource_mut::<BindingFiles>() {
-            for KeybindRequest::Save(which) in requests {
-                files.dirty |= if which == 1 { 1 } else { 2 };
-            }
-        }
-    }
-    let dirty = world.get_resource::<BindingFiles>().map_or(0, |f| f.dirty);
-    if dirty == 0 {
-        return;
-    }
     let Some(script) = world.get_non_send_resource::<UiScript>() else {
         return;
     };
+    // The sets a copy marked since the load: the account's (`0x55f3e8`) writes both files, else
+    // the character's (`0x55f410`) its own.
+    let dirty = script.binding_sets_dirty();
+    if dirty & 0b110 == 0 {
+        return;
+    }
     let defaults = script.default_bindings();
     let file = |set: u32| -> Vec<u8> {
         match script.stored_binding_set(set) {
@@ -326,51 +312,11 @@ pub(crate) fn save_to_account_data(world: &mut World) {
         }
     };
     let mut slots = Vec::new();
-    if dirty & 1 != 0 {
+    if dirty & 0b10 != 0 {
         slots.push((BINDINGS_ACCOUNT, file(1)));
     }
     slots.push((BINDINGS_CHARACTER, file(2)));
     crate::account_data::save_slots(world, &slots);
-    if let Some(mut files) = world.get_resource_mut::<BindingFiles>() {
-        files.dirty = 0;
-    }
-}
-
-/// Rebuild the dispatch map when the engine table moved (a rebind, a set switch, the seed, a
-/// load), and fire `UPDATE_BINDINGS` so the Lua consumers (the action bar's hotkey corners)
-/// repaint.
-pub(crate) fn sync_dispatch(
-    mut script: crate::ui_script::InTurn,
-    mut dispatch: ResMut<BindingDispatch>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    // No `UPDATE_BINDINGS` for an override (`0x563480`).
-    let overrides = script.override_generation();
-    if *dispatch.seen_overrides.get(&script) != Some(overrides) {
-        *dispatch.seen_overrides.get(&script) = Some(overrides);
-        dispatch.overrides = script
-            .override_bindings()
-            .into_iter()
-            .filter_map(|(key, command)| Some((Chord::parse(&key)?, command)))
-            .collect();
-    }
-    let generation = script.keybinds_generation();
-    if *dispatch.seen_generation.get(&script) == Some(generation) {
-        return;
-    }
-    *dispatch.seen_generation.get(&script) = Some(generation);
-    dispatch.map.clear();
-    for (key, command) in script.binding_keys() {
-        match Chord::parse(&key) {
-            Some(ch) => {
-                dispatch.map.insert(ch, command);
-            }
-            None => warn!("bindings: {command}: unpressable chord '{key}' (unknown token)"),
-        }
-    }
-    script.fire_event("UPDATE_BINDINGS", vec![]);
 }
 
 /// A wheel delta in lines (notches), whatever unit the OS reported: a trackpad's `Pixel` deltas
@@ -421,7 +367,7 @@ pub(crate) struct DispatchInputs<'w, 's> {
     hover: Res<'w, PlayerUiHover>,
     // The chrome flag; only the wheel branch reads it.
     over_ui: Res<'w, PointerOverUiPanel>,
-    dispatch: Res<'w, BindingDispatch>,
+    dispatch: ResMut<'w, BindingDispatch>,
     state: ResMut<'w, BindingsState>,
     focus_lost: MessageReader<'w, 's, bevy::input::keyboard::KeyboardFocusLost>,
     cover: Option<Res<'w, crate::loading_screen::LoadingScreen>>,
@@ -452,6 +398,15 @@ pub(crate) fn latch_and_dispatch(
         .get_resource::<crate::player::Player>()
         .is_some_and(|p| p.autorun);
     let mut p = inputs.get_mut(world);
+    // A chord against the live table as it stands now.
+    macro_rules! resolve {
+        ($chord:expr, $dev:expr) => {{
+            if let Some(s) = script.as_ref() {
+                p.dispatch.refresh(s);
+            }
+            p.dispatch.resolve($chord, $dev)
+        }};
+    }
     // One binding body, down or up, with the `World` lent.
     macro_rules! run {
         ($command:expr, $down:expr) => {{
@@ -593,7 +548,7 @@ pub(crate) fn latch_and_dispatch(
                     shift,
                     key: BindKey::Key(name),
                 };
-                if let Some(command) = p.dispatch.resolve(chord, dev_plane).map(str::to_owned) {
+                if let Some(command) = resolve!(chord, dev_plane).map(str::to_owned) {
                     press!(command, Held::Key(key));
                 }
             }
@@ -624,7 +579,7 @@ pub(crate) fn latch_and_dispatch(
                 shift,
                 key: BindKey::Mouse(b),
             };
-            if let Some(command) = p.dispatch.resolve(chord, false).map(str::to_owned) {
+            if let Some(command) = resolve!(chord, false).map(str::to_owned) {
                 press!(command, Held::Mouse(b));
             }
         }
@@ -653,7 +608,7 @@ pub(crate) fn latch_and_dispatch(
             shift,
             key,
         };
-        if let Some(command) = p.dispatch.resolve(chord, false).map(str::to_owned) {
+        if let Some(command) = resolve!(chord, false).map(str::to_owned) {
             for _ in 0..steps.unsigned_abs() {
                 press!(command.clone(), Held::Wheel);
                 release!(Held::Wheel);
@@ -831,8 +786,8 @@ mod tests {
         </Binding>
     </Bindings>"#;
 
-    /// The with-VM harness: a real engine table with the real [`sync_dispatch`] chained before
-    /// [`latch_and_dispatch`], so the map's derivation is under test too.
+    /// The with-VM harness: a real engine table under the real [`latch_and_dispatch`], whose
+    /// probes derive the map, so the derivation is under test too.
     fn vm_harness(script: UiScript) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
@@ -842,7 +797,7 @@ mod tests {
             .init_resource::<BindingsState>()
             .init_resource::<BindingDispatch>()
             .init_resource::<LayoutNames>()
-            .add_systems(Update, (sync_dispatch, latch_and_dispatch).chain());
+            .add_systems(Update, latch_and_dispatch);
         app.insert_non_send_resource(script);
         app
     }
@@ -1416,6 +1371,7 @@ mod tests {
             .world_mut()
             .remove_resource::<BindingDispatch>()
             .expect("synced");
+        dispatch.refresh(app.world().non_send_resource::<UiScript>());
         let plane_p = Chord::parse("CTRL-SHIFT-P").expect("parses");
         // Ctrl+Shift+P is the perf HUD's; off the plane it falls back onto SHIFT-P...
         assert_eq!(

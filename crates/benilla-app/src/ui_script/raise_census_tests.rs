@@ -8,8 +8,6 @@ use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
 /// fails; one gone is struck from here. `scripts/census-owners.sh` fails while an owner is closed.
 const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("area.rs", "feed_zone_events", 1392),
-    ("bindings.rs", "drain_binding_requests", 1392),
-    ("bindings.rs", "sync_dispatch", 1392),
     ("cinematic.rs", "feed_ui", 1392),
     ("cinematic.rs", "send_opening_cinematic", 1392),
     ("cvars/mod.rs", "sync_cvars", 1392),
@@ -58,7 +56,7 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
 ];
 
 /// The raise steps: the four after the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 33;
+const RAISE_STEPS: usize = 31;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {
