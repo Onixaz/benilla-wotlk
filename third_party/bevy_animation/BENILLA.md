@@ -17,3 +17,9 @@ In `advance_animations`:
 - Early-return when `player.active_animations.is_empty()` before looking up the `AnimationGraph`.
 - Iterate `active_animations.iter_mut()` directly and look up `animation_graph.get(node_index)`
   instead of scanning every node in the graph.
+
+## Patch — `src/transition.rs`
+
+In `advance_transitions` and `expire_completed_transitions`:
+- Skip idle entities whose `transitions` list is empty (writing `main_animation.weight = 1.0` only
+  when it is not already `1.0`), avoiding redundant mutable touches on steady-state units.
