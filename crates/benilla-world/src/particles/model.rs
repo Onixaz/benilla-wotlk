@@ -82,7 +82,9 @@ pub(super) fn update_model_particles(
         let want = emitter.particles.len().min(MAX_INSTANCES);
         while emitter.model_instances.len() < want {
             let stat_forms = forms.slices(&geometry).stat;
-            let tint_slot = mat_anim.alloc();
+            let tint_slot = (!model.submeshes.is_empty())
+                .then(|| mat_anim.alloc())
+                .flatten();
             let meshes = model
                 .submeshes
                 .iter()
