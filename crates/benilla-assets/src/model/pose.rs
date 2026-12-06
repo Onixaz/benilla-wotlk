@@ -63,9 +63,22 @@ impl<T: Animatable + Clone> PoseTrack<T> {
         if t >= times[last] {
             return Some(self.values[last].clone());
         }
-        // `t` is strictly inside `(times[0], times[last])`, so `partition_point` lands in `1..=last`
+        // Fast path for 2-key tracks (`times[0] < t < times[1]` is already guaranteed).
+        if len == 2 {
+            let s = (t - times[0]) / (times[1] - times[0]);
+            return Some(T::interpolate(&self.values[0], &self.values[1], s));
+        }
+        // `t` is strictly inside `(times[0], times[last])`, so the search lands in `1..=last`
         // with `times[i - 1] <= t < times[i]` and no `partial_cmp().unwrap()` branch.
-        let i = times.partition_point(|&pt| pt <= t);
+        let i = if len <= 12 {
+            let mut idx = 1;
+            while times[idx] <= t {
+                idx += 1;
+            }
+            idx
+        } else {
+            times.partition_point(|&pt| pt <= t)
+        };
         let t0 = times[i - 1];
         if t == t0 {
             return Some(self.values[i - 1].clone());

@@ -285,15 +285,11 @@ fn evaluate_rig_poses(
     let dt = time.delta_secs();
     // Parallel: a rig reads shared clips and writes only its own pose.
     rigs.par_iter_mut()
-        .for_each(|(player, anims, mut rig, key_bones)| {
-            let src = &anims.pose;
-            // The contributing animations in node order, in one scratch per worker thread.
-            thread_local! {
-                static ACTIVE: std::cell::RefCell<Vec<Active>> =
-                    const { std::cell::RefCell::new(Vec::new()) };
-            }
-            ACTIVE.with(|cell| {
-                let mut active = cell.borrow_mut();
+        .batching_strategy(bevy::ecs::batching::BatchingStrategy::fixed(32))
+        .for_each_init(
+            || Vec::<Active>::with_capacity(4),
+            |active, (player, anims, mut rig, key_bones)| {
+                let src = &anims.pose;
                 active.clear();
                 for (&node, anim) in player.playing_animations() {
                     // Bevy's exact gate: a weight of literal 0.0 skips the node (paused does not).
@@ -344,55 +340,55 @@ fn evaluate_rig_poses(
                         blend_rig(src, many, &mut rig);
                     }
                 }
-            });
-            // Per-key-bone overrides (`0x756f80`) layer onto their key bone's subtree.
-            if let Some(mut key_bones) = key_bones {
-                for slot in &mut key_bones.slots {
-                    slot.prev_elapsed = slot.elapsed;
-                    if slot.looping {
-                        if slot.duration > 0.0 {
-                            slot.elapsed = (slot.elapsed + dt) % slot.duration;
+                // Per-key-bone overrides (`0x756f80`) layer onto their key bone's subtree.
+                if let Some(mut key_bones) = key_bones {
+                    for slot in &mut key_bones.slots {
+                        slot.prev_elapsed = slot.elapsed;
+                        if slot.looping {
+                            if slot.duration > 0.0 {
+                                slot.elapsed = (slot.elapsed + dt) % slot.duration;
+                            }
+                        } else if !slot.finished {
+                            slot.elapsed += dt;
+                            if slot.elapsed >= slot.duration {
+                                slot.elapsed = slot.duration;
+                                slot.finished = true;
+                            }
                         }
-                    } else if !slot.finished {
-                        slot.elapsed += dt;
-                        if slot.elapsed >= slot.duration {
-                            slot.elapsed = slot.duration;
-                            slot.finished = true;
-                        }
-                    }
-                    if slot.finished && !slot.looping {
-                        continue;
-                    }
-                    let (Some(root), Some(clip)) =
-                        (src.key_bone(slot.key_bone), src.clips.get(slot.clip))
-                    else {
-                        slot.finished = !slot.looping;
-                        continue;
-                    };
-                    let root = usize::from(root);
-                    let rig = &mut *rig;
-                    for pb in &clip.bones {
-                        let bone = usize::from(pb.bone);
-                        if !in_rig_subtree(&rig.parents, bone, root) {
+                        if slot.finished && !slot.looping {
                             continue;
                         }
-                        let Some(tf) = rig.locals.get_mut(bone) else {
+                        let (Some(root), Some(clip)) =
+                            (src.key_bone(slot.key_bone), src.clips.get(slot.clip))
+                        else {
+                            slot.finished = !slot.looping;
                             continue;
                         };
-                        rig.pose_dirty = true;
-                        if let Some(v) = pb.translation.sample(slot.elapsed) {
-                            tf.translation = v;
-                        }
-                        if let Some(v) = pb.rotation.sample(slot.elapsed) {
-                            tf.rotation = v;
-                        }
-                        if let Some(v) = pb.scale.sample(slot.elapsed) {
-                            tf.scale = v;
+                        let root = usize::from(root);
+                        let rig = &mut *rig;
+                        for pb in &clip.bones {
+                            let bone = usize::from(pb.bone);
+                            if !in_rig_subtree(&rig.parents, bone, root) {
+                                continue;
+                            }
+                            let Some(tf) = rig.locals.get_mut(bone) else {
+                                continue;
+                            };
+                            rig.pose_dirty = true;
+                            if let Some(v) = pb.translation.sample(slot.elapsed) {
+                                tf.translation = v;
+                            }
+                            if let Some(v) = pb.rotation.sample(slot.elapsed) {
+                                tf.rotation = v;
+                            }
+                            if let Some(v) = pb.scale.sample(slot.elapsed) {
+                                tf.scale = v;
+                            }
                         }
                     }
                 }
-            }
-        });
+            },
+        );
 }
 
 /// Several animations: merge-walk the bone-sorted clips, folding each property in node order.
