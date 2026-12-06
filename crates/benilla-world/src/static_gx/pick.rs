@@ -219,6 +219,7 @@ mod tests {
         let mut gx = StaticGx::default();
         let solid = Arc::new(RenderSubmesh {
             hit_test: true,
+            hit_skip: false,
             ..(*tri([0.0; 3])).clone()
         });
         let leaf = tri([0.0, 0.0, 2.0]); // WoW z 2 is Bevy y 2, between the ray and the rack
