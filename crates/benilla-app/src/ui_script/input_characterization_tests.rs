@@ -194,9 +194,9 @@ fn a_handlers_sit_goes_out() {
     assert_eq!((same_frame, next_frame), (1, 0));
 }
 
-/// A clean right click on empty world (the press pick names nothing) clears the cursor in the input
-/// pass (`0x527830`, the clear at `0x52784a`), so its `CURSOR_UPDATE` (`0x519280`) lands before the
-/// same frame's `OnUpdate`.
+/// A clean right click on empty world (the press pick names nothing and has no ray) takes the sky's
+/// leg (`0x4f79f6` -> `0x5278c0`), which with no ray to walk clears the cursor in the input pass
+/// (`0x527990`), so its `CURSOR_UPDATE` (`0x519280`) lands before the same frame's `OnUpdate`.
 #[test]
 fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -223,6 +223,76 @@ fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update()
     assert_eq!(
         pin(&seen, &["ONUPDATE", "CURSOR_UPDATE"], &[]),
         ["CURSOR_UPDATE", "ONUPDATE"]
+    );
+}
+
+/// With Click to Move on and an empty cursor, a right click on the sky walks along the ray
+/// (`0x527951`) and returns before the clear: no `CURSOR_UPDATE`. A held payload refuses the walk
+/// (`0x5278d5`, `0x52791b`) and the clear runs (`0x527990`), before the frame's `OnUpdate`.
+#[test]
+fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"SetCVar("AutoInteract", "1")
+           local f = CreateFrame("Frame")
+           f:SetScript("OnUpdate", function()
+               if CHARZ_TICK then
+                   CHARZ_TICK = nil
+                   CHARZ_LOG[#CHARZ_LOG + 1] = "ONUPDATE		"
+               end
+           end)"#,
+    );
+    rig.run(1);
+    let mut seen = Vec::new();
+    for held in [false, true] {
+        rig.take();
+        if held {
+            rig.app
+                .world_mut()
+                .non_send_resource_mut::<benilla_ui::script::UiScript>()
+                .set_cursor_for_test(benilla_ui::script::CursorPayload::Spell(
+                    benilla_ui::script::CursorSpell {
+                        book_slot: 1,
+                        book_type: "spell".into(),
+                        spell_id: 133,
+                        texture: None,
+                        passive: false,
+                    },
+                ));
+        }
+        lua(&mut rig, "CHARZ_TICK = true");
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::target::PressPick>()
+            .occlusion = crate::target::PickOcclusion {
+            ray: bevy::math::Dir3::new(bevy::math::Vec3::new(0.0, 0.3, -1.0)).ok(),
+            ..Default::default()
+        };
+        rig.app
+            .world_mut()
+            .write_message(benilla_world::interact::WorldRightClick);
+        rig.run(1);
+        let walking = rig
+            .app
+            .world()
+            .resource::<crate::player::Approach>()
+            .active();
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::player::Approach>()
+            .stop();
+        let events = pin(&rig.take(), &["ONUPDATE", "CURSOR_UPDATE"], &[]);
+        seen.push((held, walking, events));
+    }
+    assert_eq!(
+        seen,
+        [
+            (false, true, vec!["ONUPDATE".to_string()]),
+            (true, false, vec!["CURSOR_UPDATE".into(), "ONUPDATE".into()]),
+        ]
     );
 }
 

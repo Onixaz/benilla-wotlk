@@ -601,8 +601,8 @@ impl super::UiScript {
         take_cursor_item_for_sale(&mut self.model_mut())
     }
 
-    /// `ClearCursor()` from Rust, which the app calls on a right-click over empty world: both
-    /// reference legs there run the cursor clear (`0x519280`).
+    /// `ClearCursor()` from Rust (`0x519280`), which the app calls on a right-click over terrain
+    /// (`0x52784a`) and over the sky when it does not walk (`0x527990`).
     pub fn clear_cursor_payload(&mut self) {
         clear_cursor(&mut self.model_mut());
     }
@@ -621,8 +621,8 @@ impl super::UiScript {
     }
 
     /// Test-only: set the payload directly, bypassing the Lua bindings.
-    #[cfg(test)]
-    pub(crate) fn set_cursor_for_test(&mut self, payload: CursorPayload) {
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn set_cursor_for_test(&mut self, payload: CursorPayload) {
         set_field!(self, cursor, Some(payload));
     }
 }
