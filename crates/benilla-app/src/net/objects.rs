@@ -18,8 +18,7 @@ use benilla_world::vis_chain::VisChainOnly;
 
 use super::motion::{
     create_spline, gameobject_rotation, monster_move_spline, pose_transform, resolve_facing,
-    trace_create_spline, trace_move_snap, wire_yaw, write_pose, SplineHeld, SplineStopped,
-    ROOT_APPLY_WIPE,
+    trace_create_spline, trace_move_snap, wire_yaw, write_pose, SplineStopped, ROOT_APPLY_WIPE,
 };
 use super::parked::{self, ParkedObjects, ALLOC_EXPIRE, PARK_EXPIRE};
 use super::{
@@ -531,13 +530,6 @@ fn apply_mover(
         }
     }
     trace_create_spline(guid, spline.as_ref());
-    // A block with the spline flag makes the unit's spline object; one without drops it
-    // (`0x6f1520`).
-    if spline.is_some() {
-        commands.entity(e).insert(SplineHeld);
-    } else {
-        commands.entity(e).remove::<SplineHeld>();
-    }
     match spline.and_then(create_spline) {
         Some(s) => {
             commands.entity(e).insert(s);
@@ -1456,9 +1448,8 @@ fn unit_move(
         return;
     };
     {
-        // The server's pose supersedes a stale spline, and a relayed status drops the spline
-        // object (`0x6ed990`).
-        commands.entity(e).remove::<(Spline, SplineHeld)>();
+        // The server's pose supersedes a stale spline.
+        commands.entity(e).remove::<Spline>();
         if let Ok(mut rm) = remote_motion.get_mut(e) {
             // The chain reads the state before this move applies, as the reference times the
             // packet off the live `[esi+0x44]`/`[esi+0x140]`.
@@ -1749,19 +1740,15 @@ fn monster_move(
             facing,
             cycle,
         ) {
-            // A path and a stop's snap both make the spline object (`0x6eb680`, `0x6f11b0`).
             Some(spline) => {
-                commands
-                    .entity(e)
-                    .insert((spline, SplineHeld))
-                    .remove::<SplineStopped>();
+                commands.entity(e).insert(spline).remove::<SplineStopped>();
             }
             // A stop keeps the id, which the server awaits back for a player-driven unit.
             None => {
                 commands
                     .entity(e)
                     .remove::<Spline>()
-                    .insert((SplineStopped(spline_id), SplineHeld));
+                    .insert(SplineStopped(spline_id));
             }
         }
     }
