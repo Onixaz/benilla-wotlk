@@ -71,6 +71,25 @@ fn load_bindings_and_an_override_update_bindings() {
     assert_eq!(pin(&after, &["UPDATE_BINDINGS"], &[]), Vec::<String>::new());
 }
 
+/// The world entry's bindings load runs after the addons and their saved variables (`0x52adec`,
+/// after `0x52add5`): with both slots in, its finish signals `UPDATE_BINDINGS` (`0x562d4f`) to the
+/// loaded files, ahead of `PLAYER_LOGIN`; a `/reload` loads them again and signals again.
+#[test]
+fn the_world_entry_and_a_reload_signal_update_bindings_to_the_loaded_files() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let order = ["VARIABLES_LOADED", "UPDATE_BINDINGS", "PLAYER_LOGIN"];
+    assert_eq!(pin(&rig.take(), &order, &[]), order);
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    assert_eq!(pin(&rig.take(), &order, &[]), order);
+}
+
 /// The stand state sends the tap saw.
 fn stands(rx: &Receiver<ClientCommand>) -> usize {
     rx.try_iter()

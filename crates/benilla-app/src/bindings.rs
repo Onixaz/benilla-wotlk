@@ -227,7 +227,8 @@ impl Plugin for BindingsPlugin {
 ///
 /// Deviation: the reference loads the sets after the addons (`0x52adec`), so a load-time
 /// `GetBindingKey` answers nil there; here, when both slots are already ready (such as `/reload`),
-/// they seat before the files run. On a fresh login slot 3 waits for the character's times, and
+/// they seat before the files run, silently, and [`signal_seeded_load`] signals the load's finish
+/// at the reference's step. On a fresh login slot 3 waits for the character's times, and
 /// [`slot_loaded`] activates the live set and fires `UPDATE_BINDINGS` then.
 pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
     use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
@@ -239,10 +240,25 @@ pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
             Some(mut data) => data.load(slot),
             None => Some(Vec::new()),
         };
-        if let Some(bytes) = bytes {
-            slot_loaded(world, script, slot, &bytes);
+        if bytes.is_some_and(|bytes| seat_slot(world, script, slot, &bytes)) {
+            activate_live_set(script);
         }
     }
+}
+
+/// The bindings' load step after the addons (`0x52adec`): when [`seed_bindings_for_vm`] already
+/// seated both slots, the finish's `UPDATE_BINDINGS` (`0x562d4f`) fires now, so the loaded files'
+/// listeners hear it; a slot still owed fires it from [`slot_loaded`] when it lands.
+pub(crate) fn signal_seeded_load(world: &mut World, script: &mut UiScript) {
+    if world
+        .get_resource::<BindingSlotsOwed>()
+        .is_none_or(|owed| owed.0 != 0)
+    {
+        return;
+    }
+    crate::ui_script::live::lend_world(world, script, |script| {
+        script.fire_event("UPDATE_BINDINGS", vec![]);
+    });
 }
 
 /// The binding slots the load still waits on (`0xbeadd4`), one bit per slot.
@@ -252,6 +268,19 @@ pub(crate) struct BindingSlotsOwed(u8);
 /// One binding slot in (`0x564310`): its keys into its stored set; once both are in, the
 /// character's set goes live when it holds anything, else the account's (`0x562d60`).
 pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]) {
+    if !seat_slot(world, script, slot, bytes) {
+        return;
+    }
+    activate_live_set(script);
+    // `0x562d60` copies the chosen set into the live set, which fires `UPDATE_BINDINGS` so action
+    // buttons repaint their hotkeys once a deferred slot lands after FrameXML loaded.
+    crate::ui_script::live::lend_world(world, script, |script| {
+        script.fire_event("UPDATE_BINDINGS", vec![]);
+    });
+}
+
+/// One slot's keys into its stored set (`0x564310`); true once no slot is owed.
+fn seat_slot(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]) -> bool {
     use crate::account_data::store::BINDINGS_ACCOUNT;
     let defaults = script.default_bindings();
     let text = String::from_utf8_lossy(bytes);
@@ -268,25 +297,20 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
         script.seed_binding_set(set, Some(keys));
         script.seed_modified_click_set(set, Some(clicks));
     }
-    let owed = {
-        let mut owed = world.get_resource_or_init::<BindingSlotsOwed>();
-        owed.0 &= !bit;
-        owed.0
-    };
-    if owed != 0 {
-        return;
-    }
+    let mut owed = world.get_resource_or_init::<BindingSlotsOwed>();
+    owed.0 &= !bit;
+    owed.0 == 0
+}
+
+/// The load's finish (`0x562d60`): the character's set goes live when it holds anything, else the
+/// account's.
+fn activate_live_set(script: &mut UiScript) {
     if script.character_bindings_exist() {
         script.load_binding_set(2);
         info!("bindings: character-specific set loaded");
     } else {
         script.load_binding_set(1);
     }
-    // `0x562d60` copies the chosen set into the live set, which fires `UPDATE_BINDINGS` so action
-    // buttons repaint their hotkeys once a deferred slot lands after FrameXML loaded.
-    crate::ui_script::live::lend_world(world, script, |script| {
-        script.fire_event("UPDATE_BINDINGS", vec![]);
-    });
 }
 
 /// The reference's binding save (`0x55f3d0`) at the UI shutdown: the account set saved writes both
