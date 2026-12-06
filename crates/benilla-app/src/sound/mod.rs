@@ -106,9 +106,9 @@ pub(crate) struct SoundConfig {
     /// playing, such as the glue theme's fade tail, play out as the reference's do.
     pub world_hold: bool,
     /// Not a CVar: set while a cinematic plays ([`feed_music_suppression`]), the reference's music
-    /// suppression flag. The cinematic start reaches the same setter as `EnableMusic 0`, which
-    /// stop-and-destroys the track, a cut, never a fade, and the music pump idles while it is set.
-    /// Ambience is untouched: the cinematic never writes its flag.
+    /// suppression flag. The cinematic start runs the stop `Sound_EnableMusic 0` runs, stop-all-music
+    /// (`0x52648a` -> `0x4c93b0`): the zone track is cut, the Lua track fades over 0.5 s and its flag
+    /// clears, and the music pump idles while it is set. Ambience is untouched.
     ///
     /// Kept apart from [`Self::music_enabled`]: the CVar persists to `Config.wtf`, so asserting it
     /// would save music off for a player who quits mid-cinematic. So the reference's restore latch,

@@ -8,8 +8,9 @@
 //! did (`0x9859f4`, `0x985994`).
 //!
 //! The music pair drives its own slot: the reference gives Lua a stream of its own beside the zone
-//! track's, one of the client's two endlessly looping streams. `StopMusic` is the music play with a
-//! null name, so a [`MusicRequest`] is the argument, not the verb.
+//! track's, one of the client's two endlessly looping streams. `PlayMusic` plays on it
+//! (`0x98598f` -> `0x4c9110`) and `StopMusic` fades it out (`0x985a10` -> `0x4c8680`), both
+//! through one [`MusicRequest`] applier.
 
 use mlua::{Lua, Value};
 
@@ -38,7 +39,7 @@ pub enum SoundRequest {
 pub enum MusicRequest {
     /// `PlayMusic("path")`: start the caller's looping stream.
     Play(String),
-    /// `StopMusic()`: the reference's music play with no name.
+    /// `StopMusic()`: fade the caller's stream out and clear its flag (`0x4c8680`).
     Stop,
 }
 
