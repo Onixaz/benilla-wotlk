@@ -133,6 +133,7 @@ fn remap_submesh(
             uvs2: Vec::new(),
             sort: None,
             hit_test: false,
+            hit_skip: false,
         },
         globals,
     )

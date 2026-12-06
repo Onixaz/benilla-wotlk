@@ -78,8 +78,13 @@ pub fn tuned_default_plugins(primary_window: Window) -> PluginGroupBuilder {
         .disable::<bevy::gltf::GltfPlugin>()
         // No bevy AA: no Fxaa/TAA/SMAA/CAS component anywhere (MSAA is core render, unaffected).
         .disable::<bevy::anti_alias::AntiAliasPlugin>()
-        // No gamepad input; 1.12's bindings are keyboard/mouse.
+        // No gamepad input; 3.3.5a's bindings are keyboard/mouse.
         .disable::<bevy::gilrs::GilrsPlugin>()
+        // M2 bones are posed directly by `rig_anim::pose::evaluate_rig_poses`; `WorldFoundation`
+        // registers only the clock/transition systems (`advance_transitions`, `advance_animations`,
+        // `expire_completed_transitions`) without `animate_targets`, `thread_animation_graphs` or
+        // `trigger_untargeted_animation_events`.
+        .disable::<bevy::animation::AnimationPlugin>()
 }
 
 /// The IO, async-compute and compute pools' thread counts on `cores`, with an optional compute
