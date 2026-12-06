@@ -60,6 +60,20 @@ impl Default for MatAnimTable {
 }
 
 impl MatAnimTable {
+    /// Number of unallocated slots remaining (slot 0 excluded).
+    pub fn free_slots(&self) -> usize {
+        (MAX_MAT_ANIM_SLOTS - self.next as usize) + self.free.len()
+    }
+
+    /// Allocate a slot only while strictly more than `reserve` slots remain free, so lower-priority
+    /// callers (such as pooled model-particle tints) fall back instead of starving world animations.
+    pub fn alloc_with_reserve(&mut self, reserve: usize) -> Option<u16> {
+        if self.free_slots() <= reserve {
+            return None;
+        }
+        self.alloc()
+    }
+
     /// Allocate a slot, never 0; on `None` the caller does not register and the batch stays at its
     /// seed.
     pub fn alloc(&mut self) -> Option<u16> {
@@ -207,5 +221,18 @@ mod tests {
         assert!(t.alloc().is_none());
         t.free(slots[7]);
         assert_eq!(t.alloc(), Some(slots[7]));
+    }
+
+    #[test]
+    fn alloc_with_reserve_leaves_headroom_for_world_anims() {
+        let mut t = MatAnimTable::default();
+        let reserve = 512;
+        let capped: Vec<u16> = std::iter::from_fn(|| t.alloc_with_reserve(reserve)).collect();
+        assert_eq!(capped.len(), MAX_MAT_ANIM_SLOTS - 1 - reserve);
+        assert_eq!(t.free_slots(), reserve);
+        assert!(t.alloc_with_reserve(reserve).is_none());
+        // World animations (`alloc`) can still draw from the reserved headroom.
+        assert!(t.alloc().is_some());
+        assert_eq!(t.free_slots(), reserve - 1);
     }
 }

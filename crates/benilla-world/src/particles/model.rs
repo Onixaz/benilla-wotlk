@@ -19,6 +19,9 @@ use super::{ChildDraw, GeometryEmitter, ParticleEmitter};
 
 /// Cap on one emitter's instances (the corpus stays under ~25/s × 3 s); the rest don't draw.
 const MAX_INSTANCES: usize = 128;
+/// Headroom reserved in [`crate::mat_anim_table::MatAnimTable`] for doodad UV/tint and spell
+/// animations; pooled model-particle tints fall back to `write_gated` past this floor.
+const MODEL_PARTICLE_TINT_RESERVE: usize = 512;
 
 /// Frees a model particle's [`crate::mat_anim_table::MatAnimTable`] tint slot on despawn.
 #[derive(Component)]
@@ -83,7 +86,7 @@ pub(super) fn update_model_particles(
         while emitter.model_instances.len() < want {
             let stat_forms = forms.slices(&geometry).stat;
             let tint_slot = (!model.submeshes.is_empty())
-                .then(|| mat_anim.alloc())
+                .then(|| mat_anim.alloc_with_reserve(MODEL_PARTICLE_TINT_RESERVE))
                 .flatten();
             let meshes = model
                 .submeshes
