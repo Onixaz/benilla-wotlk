@@ -39,6 +39,7 @@ fn walk(to: [f32; 3]) -> CreateSpline {
         run_mode: true,
         arc: None,
         facing_fixed: false,
+        falling: false,
         final_facing: MonsterMoveFacing::None,
         catmull_rom: false,
     }

@@ -42,6 +42,11 @@ pub(crate) struct Spline {
     /// `SPLINEFLAG_ORIENTATION_FIXED` (`0x4000`): the facing is not taken from the path tangent
     /// (`0x98cbd8`), so a knockback flies backwards.
     pub(crate) facing_fixed: bool,
+    /// `SPLINEFLAG_FALLING` (`0x200`), with the Z the drop starts from: the unit's own Z when the
+    /// path lands (`0x98c770` → `0x988370`). Z drops from it by the fall curve from rest and stops
+    /// at the end's (`0x987d20`), the facing stays (`0x98ca00`), and the clamp waits for the
+    /// landing ([`Spline::falling_in_air`]).
+    pub(crate) fall_from: Option<f32>,
     /// Catmull-Rom evaluation, else straight segments: `flags & 0x42000` (`0x6f15c3`, `0x98c7b0`).
     pub(crate) catmull_rom: bool,
     /// The facing the unit takes when the walk ends (`0x6eb0b0`'s done branch).
@@ -194,6 +199,26 @@ impl Spline {
         self.duration.as_secs_f32() - arc.effect_start_ms as f32 * 0.001
     }
 
+    /// A falling path's Z at `now` (`0x987d20`): the fall start's Z less the fall from rest
+    /// ([`fall_distance`]), never below the end's; the path's own Z at the first instant and past
+    /// the end, as the reference returns its input there. `None` for any other path.
+    fn fall_z(&self, now: Instant) -> Option<f32> {
+        let from = self.fall_from?;
+        let last = self.points.last()?;
+        let t = now.saturating_duration_since(self.start);
+        if t.is_zero() || t >= self.duration {
+            return None;
+        }
+        Some((from - fall_distance(t.as_secs_f32())).max(last[2]))
+    }
+
+    /// Whether a falling path is still above its end: the reference marks the path done once Z
+    /// meets the end (`0x98ca00`), so the ground clamp takes the unit back only then.
+    pub(crate) fn falling_in_air(&self, now: Instant) -> bool {
+        let end = self.points.last().map(|p| p[2]);
+        self.fall_z(now).zip(end).is_some_and(|(z, end)| z > end)
+    }
+
     /// The vertical speed (yd/s, up) while the arc flies, else `None`: the reference's in-air bit
     /// (`0x6e96c0`), which keeps the unit falling for the animation and off the terrain.
     pub(crate) fn airborne(&self, now: Instant) -> Option<f32> {
@@ -247,8 +272,12 @@ impl Spline {
                     catmull_rom(pts, ends, i, t)
                 };
                 let (dx, dy, dz) = (dir[0], dir[1], dir[2]);
-                let facing = (!self.facing_fixed && dx * dx + dy * dy > 1e-6).then(|| dy.atan2(dx));
-                let pos = [pos[0], pos[1], pos[2] + self.arc_height(now)];
+                // A falling path keeps the facing, as a fixed one does (`0x98ca00`).
+                let facing =
+                    (!self.facing_fixed && self.fall_from.is_none() && dx * dx + dy * dy > 1e-6)
+                        .then(|| dy.atan2(dx));
+                let z = self.fall_z(now).unwrap_or(pos[2] + self.arc_height(now));
+                let pos = [pos[0], pos[1], z];
                 let dlen = (dx * dx + dy * dy + dz * dz).sqrt();
                 let pitch = if dlen > f32::EPSILON {
                     (dz / dlen).clamp(-1.0, 1.0).asin()
@@ -291,6 +320,17 @@ impl Spline {
         };
         (pitch, bank)
     }
+}
+
+/// How far a body falls from rest in `t` seconds (`0x986f00` with no start speed): `g/2·t²` up to
+/// terminal speed, then linear at it.
+fn fall_distance(t: f32) -> f32 {
+    use crate::player::{GRAVITY, TERMINAL_VELOCITY};
+    if GRAVITY * t > TERMINAL_VELOCITY {
+        let accel = TERMINAL_VELOCITY / GRAVITY;
+        return TERMINAL_VELOCITY * (t - accel) + 0.5 * GRAVITY * accel * accel;
+    }
+    0.5 * GRAVITY * t * t
 }
 
 /// Uniform Catmull-Rom position and tangent on `pts[i] → pts[i+1]`; a missing end control doubles.
@@ -338,6 +378,7 @@ pub(in crate::net) fn monster_move_spline(
     deck: Option<u64>,
     arc: Option<SplineArc>,
     facing_fixed: bool,
+    fall_from: Option<f32>,
     end_facing: MonsterMoveFacing,
     cycle: Option<SplineCycle>,
 ) -> Option<Spline> {
@@ -357,6 +398,7 @@ pub(in crate::net) fn monster_move_spline(
         deck,
         arc,
         facing_fixed,
+        fall_from,
         cycle: cycle.map(Cycle::from),
     })
 }
@@ -373,6 +415,7 @@ pub(in crate::net) fn create_spline(spline: CreateSpline) -> Option<Spline> {
         return None;
     }
     let passed = Duration::from_millis(u64::from(spline.time_passed_ms));
+    let fall_from = spline.falling.then(|| spline.path[0][2]);
     let cycle = spline.cyclic.then_some(Cycle {
         enter: spline.enter_cycle,
         lead: Some(spline.phantoms[0]),
@@ -396,6 +439,10 @@ pub(in crate::net) fn create_spline(spline: CreateSpline) -> Option<Spline> {
         deck: None,
         arc: spline.arc,
         facing_fixed: spline.facing_fixed,
+        // Deviation: the reference takes a created unit's fall start from its movement block,
+        // its Z plus the fall over the block's fall time (`0x988990`); the path's first point is
+        // where that drop began.
+        fall_from,
         cycle,
     })
 }
@@ -447,6 +494,7 @@ pub(in crate::net) fn trace_move_snap(
     duration_ms: u32,
     arc: Option<SplineArc>,
     facing_fixed: bool,
+    falling: bool,
 ) {
     if !benilla_assets::trace::enabled() {
         return;
@@ -458,7 +506,7 @@ pub(in crate::net) fn trace_move_snap(
     benilla_assets::trace::line(
         "mmv",
         &format!(
-            "{guid:#x} {snap} start=[{:.2},{:.2},{:.2}] dur={duration_ms}{}{}{}",
+            "{guid:#x} {snap} start=[{:.2},{:.2},{:.2}] dur={duration_ms}{}{}{}{}",
             start[0],
             start[1],
             start[2],
@@ -468,6 +516,7 @@ pub(in crate::net) fn trace_move_snap(
                 a.vertical_acceleration, a.effect_start_ms
             )),
             if facing_fixed { " fixed" } else { "" },
+            if falling { " fall" } else { "" },
         ),
     );
 }
@@ -941,14 +990,15 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
     }
     // A flying path is authoritative on Z; a deck path has no terrain under the deck and a
     // deck-local wire Z; in liquid the wire Z is the creature's swim depth.
-    // An arc in flight keeps its own Z too (`0x75ee00`).
+    // An arc in flight keeps its own Z too (`0x75ee00`), and a fall until it lands.
     let now = Instant::now();
     // A kept word with FLYING or SWIMMING holds its Z: the fall test skips it (`0x6eaba0`).
     use crate::creature_anim::move_flags::{FLYING, SWIMMING};
     let afloat = modes.is_some_and(|m| m.0 & (SWIMMING | FLYING) != 0);
     // A flown path's end holds its Z until the next path ([`FlightRest`]).
-    if spline.is_some_and(|s| !s.grounded || s.deck.is_some() || s.airborne(now).is_some())
-        || (spline.is_none() && *resting)
+    if spline.is_some_and(|s| {
+        !s.grounded || s.deck.is_some() || s.airborne(now).is_some() || s.falling_in_air(now)
+    }) || (spline.is_none() && *resting)
         || *swimming
         || afloat
     {
@@ -1735,6 +1785,7 @@ mod under_floor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::{GRAVITY, TERMINAL_VELOCITY};
 
     /// A hoverer rests at its own `UNIT_FIELD_HOVERHEIGHT` above the floor, raised off a seat
     /// the server put on the floor (the Utgarde Keep proto-drake, height 3) as well as lowered
@@ -1797,6 +1848,7 @@ mod tests {
             deck: None,
             arc: None,
             facing_fixed: false,
+            fall_from: None,
             points,
             start: Instant::now() - Duration::from_secs_f32(10.0 * frac),
             duration: Duration::from_secs(10),
@@ -1836,6 +1888,45 @@ mod tests {
         let (s, now) = knockback(1.0);
         assert_eq!(s.airborne(now), None, "landed");
         assert_eq!(s.sample(now).0[2], 0.0);
+    }
+
+    /// A corpse's drop (`MoveFall`, `SPLINEFLAG_FALLING`): Z falls from rest, not along the chord,
+    /// stops at the end's, keeps the facing, and the clamp waits only while it is in the air.
+    #[test]
+    fn a_falling_path_drops_by_the_fall_curve_and_lands_on_its_end() {
+        let fall = |frac| {
+            let (mut s, now) = spline_at(vec![[0.0, 0.0, 20.0], [1.0, 0.0, 0.0]], true, frac);
+            s.fall_from = Some(20.0);
+            (s, now)
+        };
+        // 0.5 s in: g/2·t² = 2.41 yd down, where the chord would be 1 yd down.
+        let (s, now) = fall(0.05);
+        let (pos, facing, _) = s.sample(now);
+        assert!(
+            (pos[2] - (20.0 - 0.5 * GRAVITY * 0.25)).abs() < 0.05,
+            "{pos:?}"
+        );
+        assert_eq!(facing, None, "the facing stays");
+        assert!(s.falling_in_air(now));
+        // 2 s in it would have fallen 38.6 yd: it rests on the end.
+        let (s, now) = fall(0.2);
+        assert_eq!(s.sample(now).0[2], 0.0);
+        assert!(!s.falling_in_air(now), "landed: the clamp takes it back");
+        // An unflagged path walks the chord and is never in the air.
+        let (mut s, now) = fall(0.05);
+        s.fall_from = None;
+        assert!((s.sample(now).0[2] - 19.0).abs() < 0.05);
+        assert!(!s.falling_in_air(now));
+    }
+
+    /// The fall from rest (`0x986f00`) is `g/2·t²`, then linear at terminal speed, and continuous.
+    #[test]
+    fn the_fall_distance_caps_at_terminal_speed() {
+        assert!((fall_distance(1.0) - 9.645_553).abs() < 1e-4);
+        let knee = TERMINAL_VELOCITY / GRAVITY;
+        assert!((fall_distance(knee - 1e-4) - fall_distance(knee + 1e-4)).abs() < 0.02);
+        let one_more = fall_distance(knee + 2.0) - fall_distance(knee + 1.0);
+        assert!((one_more - TERMINAL_VELOCITY).abs() < 1e-3);
     }
 
     /// An arc's effect start keeps the path on the ground until it passes.
@@ -1917,6 +2008,7 @@ mod tests {
             run_mode: true,
             arc: None,
             facing_fixed: false,
+            falling: false,
             final_facing: MonsterMoveFacing::Angle(2.0),
             catmull_rom: true,
         })
@@ -2034,6 +2126,7 @@ mod tests {
             run_mode: true,
             arc: None,
             facing_fixed: false,
+            falling: false,
             final_facing: MonsterMoveFacing::None,
             catmull_rom: true,
         })
@@ -2136,6 +2229,7 @@ mod tests {
             run_mode: true,
             arc: None,
             facing_fixed: false,
+            falling: false,
             final_facing: benilla_protocol::MonsterMoveFacing::None,
             catmull_rom: false,
         })
@@ -2165,6 +2259,7 @@ mod tests {
             run_mode: true,
             arc: None,
             facing_fixed: false,
+            falling: false,
             final_facing: benilla_protocol::MonsterMoveFacing::None,
             catmull_rom: false,
         };
@@ -2385,6 +2480,7 @@ mod server_moved_players {
             deck: None,
             arc: None,
             facing_fixed: false,
+            fall_from: None,
             points: vec![RIM_A, RIM_B],
             start: Instant::now(),
             duration: Duration::from_secs(4),
@@ -2460,6 +2556,38 @@ mod server_moved_players {
         }
     }
 
+    /// A corpse dropping to the floor (`SPLINEFLAG_FALLING`) keeps its falling Z until it lands; the
+    /// clamp grounds it only then.
+    #[test]
+    fn a_falling_unit_is_left_in_the_air_until_it_lands() {
+        let (mut app, body) = hollow(EntityKind::Unit);
+        let fall = |started: Duration| Spline {
+            deck: None,
+            arc: None,
+            facing_fixed: false,
+            fall_from: Some(RIM_Z + 2.0),
+            points: vec![[0.0, 0.0, RIM_Z + 2.0], [0.0, 0.0, FLOOR_Y]],
+            start: Instant::now() - started,
+            duration: Duration::from_secs(4),
+            id: 78,
+            grounded: true,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            run_mode: true,
+            cycle: None,
+        };
+        app.world_mut()
+            .entity_mut(body)
+            .insert(fall(Duration::from_millis(100)));
+        clamp(&mut app);
+        assert_eq!(y_of(&app, body), RIM_Z, "in the air: the fall's Z stands");
+        app.world_mut()
+            .entity_mut(body)
+            .insert(fall(Duration::from_secs(1)));
+        clamp(&mut app);
+        assert_grounded(&app, body, "landed: the clamp takes it back");
+    }
+
     /// A flying path keeps its own Z for a player too: the reference reads the flags, not the kind.
     #[test]
     fn a_flying_path_is_left_alone() {
@@ -2468,6 +2596,7 @@ mod server_moved_players {
             deck: None,
             arc: None,
             facing_fixed: false,
+            fall_from: None,
             points: vec![RIM_A, RIM_B],
             start: Instant::now(),
             duration: Duration::from_secs(4),
@@ -2828,6 +2957,7 @@ mod inside_a_hull {
             deck: None,
             arc: None,
             facing_fixed: false,
+            fall_from: None,
             points: vec![a, b],
             start: Instant::now(),
             duration: Duration::from_secs(secs),

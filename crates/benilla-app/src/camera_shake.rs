@@ -695,6 +695,7 @@ mod tests {
             deck: None,
             arc: None,
             facing_fixed: false,
+            fall_from: None,
             points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
             start: std::time::Instant::now(),
             duration: std::time::Duration::from_secs(1),

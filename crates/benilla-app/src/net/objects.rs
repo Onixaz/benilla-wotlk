@@ -1046,6 +1046,7 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         run_mode,
         arc,
         facing_fixed,
+        falling,
         animation,
         cycle,
     } = ev
@@ -1084,6 +1085,7 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             run_mode,
             arc,
             facing_fixed,
+            falling,
             cycle,
             rooted,
             &mut sc.commands,
@@ -1594,6 +1596,7 @@ fn monster_move(
     run_mode: bool,
     arc: Option<benilla_protocol::SplineArc>,
     facing_fixed: bool,
+    falling: bool,
     cycle: Option<benilla_protocol::SplineCycle>,
     rooted: bool,
     commands: &mut Commands,
@@ -1602,19 +1605,21 @@ fn monster_move(
     riders: &mut Query<&mut crate::transport::TransportRider>,
 ) {
     if let Some(&e) = index.0.get(&guid) {
+        // Where we draw the unit, in the packet's frame: a deck packet's `start` is deck-local.
+        let drawn = match transport {
+            Some(_) => riders.get(e).ok().map(|r| r.local_pos),
+            None => transforms.get(e).ok().map(|t| bevy_to_wow(t.translation)),
+        };
         // The desync readout: the gap between where we draw the unit and where its path begins.
         trace_move_snap(
             guid,
-            // Both sides in one frame: a deck packet's `start` is compared to the local pose.
-            match transport {
-                Some(_) => riders.get(e).ok().map(|r| r.local_pos),
-                None => transforms.get(e).ok().map(|t| bevy_to_wow(t.translation)),
-            },
+            drawn,
             start,
             stop,
             duration_ms,
             arc,
             facing_fixed,
+            falling,
         );
         // Transport membership, settled before any pose is read, and above the root gate, which
         // refuses only the path. An `Angle` facing is deck-local (`MoveSplineInit.cpp:87`); a
@@ -1718,6 +1723,8 @@ fn monster_move(
             transport,
             arc,
             facing_fixed,
+            // A fall starts at the unit's own Z, not the packet's (`0x98c770` → `0x988370`).
+            falling.then(|| drawn.map_or(start[2], |p| p[2])),
             facing,
             cycle,
         ) {
@@ -4463,6 +4470,7 @@ mod tests {
                             true,
                             None,
                             false,
+                            false,
                             None,
                             rooted,
                             &mut commands,
@@ -4523,6 +4531,7 @@ mod tests {
                         true,
                         None,
                         false,
+                        false,
                         None,
                         false,
                         &mut commands,
@@ -4573,6 +4582,7 @@ mod tests {
                         false,
                         true,
                         None,
+                        false,
                         false,
                         None,
                         false,
