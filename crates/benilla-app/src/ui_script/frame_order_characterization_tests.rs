@@ -993,6 +993,11 @@ fn the_melee_enter_clears_the_auto_ranged_reason() {
     );
 }
 
+/// `UnitGUID`'s string for `guid`.
+fn guid_text(guid: u64) -> String {
+    format!("0x{guid:016X}")
+}
+
 /// The selection, the greeting and the stand state the tap saw, in send order.
 fn click_sends(rx: &Receiver<ClientCommand>) -> Vec<&'static str> {
     rx.try_iter()
@@ -1062,6 +1067,7 @@ fn a_right_click_on_an_npc_against_the_frames_on_update() {
     };
     assert_eq!(
         (saw.as_str(), sends),
-        ("nil", vec!["stand", "select", "hello"]),
+        (guid_text(BANKER).as_str(), vec!["select", "hello", "stand"]),
+        "the OnUpdate reads the clicked NPC, and the click's sends lead its own"
     );
 }

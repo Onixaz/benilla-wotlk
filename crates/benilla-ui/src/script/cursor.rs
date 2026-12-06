@@ -190,6 +190,17 @@ pub(crate) fn raise_cursor_update(model: &mut crate::script::ModelGuard<'_>) {
     model.raise("CURSOR_UPDATE", Vec::new());
 }
 
+/// Whether `payload` went up through the virtual-item setter, which writes its item (`0x520d62`):
+/// a vendor row (`0x58547e`), a guild bank item (`0x5a6367`, `0x5a6799`) or a bar slot's item, mode
+/// 7 (`0x5ab2f9`, `0x5abf3b`).
+pub(crate) fn holds_virtual_item(payload: &CursorPayload) -> bool {
+    match payload {
+        CursorPayload::Merchant(_) | CursorPayload::GuildBankItem(_) => true,
+        CursorPayload::Action(a) => a.kind & 0xf0 == super::action::ACTION_KIND_ITEM,
+        _ => false,
+    }
+}
+
 /// A cursor setter (`0x520770`, `0x520880`, `0x5208f0`, `0x520960`, `0x520a80`, `0x520be0`, `0x520c60`, `0x520d30`, `0x520dc0`): the clear with both flags, then the payload, then its own signals.
 pub(crate) fn set_cursor(model: &mut crate::script::ModelGuard<'_>, payload: CursorPayload) {
     set_cursor_with(model, payload, true);
@@ -594,6 +605,19 @@ impl super::UiScript {
     /// reference legs there run the cursor clear (`0x519280`).
     pub fn clear_cursor_payload(&mut self) {
         clear_cursor(&mut self.model_mut());
+    }
+
+    /// The object click's clear (`0x527870`): only a virtual item clears (`0x527873` ->
+    /// `0x527880`), any other payload stays.
+    pub fn clear_virtual_item_cursor(&mut self) {
+        if self
+            .model_ref()
+            .cursor
+            .as_ref()
+            .is_some_and(holds_virtual_item)
+        {
+            clear_cursor(&mut self.model_mut());
+        }
     }
 
     /// Test-only: set the payload directly, bypassing the Lua bindings.
@@ -1438,5 +1462,63 @@ mod tests {
             "{log:?}"
         );
         assert!(s.cursor_payload().is_none());
+    }
+
+    /// The object click clears only a virtual item (`0x527873` -> `0x527880`): a vendor row, a guild
+    /// bank item and a bar slot's item clear; a spell, a bar slot's spell and a bag item stay.
+    #[test]
+    fn the_object_click_clears_only_a_virtual_item() {
+        let action = |kind| {
+            CursorPayload::Action(CursorAction {
+                src_slot: 1,
+                kind,
+                action: 6948,
+                texture: None,
+            })
+        };
+        let merchant = CursorPayload::Merchant(super::CursorMerchantItem {
+            item_id: 159,
+            row: 0,
+            texture: None,
+        });
+        let bank = CursorPayload::GuildBankItem(super::CursorGuildBankItem {
+            tab: 0,
+            slot: 0,
+            item_id: 159,
+            texture: None,
+            link: None,
+            split: None,
+        });
+        let spell = CursorPayload::Spell(CursorSpell {
+            book_slot: 1,
+            book_type: "spell".into(),
+            spell_id: 133,
+            texture: None,
+            passive: false,
+        });
+        let item = CursorPayload::Item(CursorItem {
+            bag: 0,
+            slot: 1,
+            item_id: 159,
+            texture: None,
+            link: None,
+            count: None,
+            quality: None,
+            equip_slots: Vec::new(),
+            bar_placeable: true,
+        });
+        for (payload, clears) in [
+            (merchant, true),
+            (bank, true),
+            (action(0x80), true),
+            (action(0x00), false),
+            (spell, false),
+            (item, false),
+        ] {
+            let mut s = UiScript::new().unwrap();
+            s.set_cursor_for_test(payload.clone());
+            s.clear_virtual_item_cursor();
+            assert_eq!(s.cursor_payload().is_none(), clears, "{payload:?}");
+        }
     }
 }

@@ -265,6 +265,12 @@ impl PressPick {
     pub(crate) fn world_pick(&self) -> benilla_ui::script::WorldPick {
         world_pick(&self.hovered, &self.object, &self.occlusion)
     }
+
+    /// Whether the press named an object (a unit, a corpse, a refused unit or a GameObject), the
+    /// default action's object leg (`0x4f79a7`), not terrain or nothing.
+    pub(crate) fn over_object(&self) -> bool {
+        self.hovered.any().is_some() || self.hovered.refused || self.object.target.is_some()
+    }
 }
 
 /// The reference's one pick out of our two: a nearer GameObject, an object hit, a ray hit, the sky.
@@ -466,13 +472,8 @@ impl Plugin for TargetPlugin {
             .add_systems(
                 Update,
                 (
-                    // The verb a walk owes runs at its stop, ahead of this frame's click.
-                    (
-                        click::act_on_arrival,
-                        click::act_on_right_click,
-                        click::act_on_interact,
-                    )
-                        .chain(),
+                    // The verb a walk owes runs at its stop, then a crate's interaction.
+                    (click::act_on_arrival, click::act_on_interact).chain(),
                     // The loot close's guid-scoped deselect.
                     click::clear_target_requests,
                     // The chat layer's by-name asks: `/target` and `/assist` commit through
@@ -505,8 +506,9 @@ impl Plugin for TargetPlugin {
                 (
                     latch_press_pick,
                     click::select_on_plate_click,
-                    // The empty-world right click's cursor clear, in the input pass (`0x52784a`).
-                    click::world_right_click_payload,
+                    // The right click's default action, whole in the input pass (`0x5fa68d` ->
+                    // `0x4f7880`): its payload clear, then the object click or the walk.
+                    click::act_on_right_click,
                     click::select_on_click,
                     // After the gated select, which reads the mode a commit clears; each commit its own press, so its GCD reaches the frame's tick (`0x480410` before `0x495320`).
                     crate::spell::targeting::commit_ground_cast_on_click,

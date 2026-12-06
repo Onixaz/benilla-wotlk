@@ -776,8 +776,9 @@ fn raw_input_is_stamped_before_the_ui_input_feed() {
 /// The world clicks resolve against the press's pick: the click tests settle in the press pass,
 /// the press latch follows the settle and the select follows the latch, all before the tick, as
 /// 12340's input pass selects (`0x480410`) before the paint's `OnUpdate` walk (`0x495320`); the
-/// hover pick follows player control, and every later click leg (the cursor commits, Click to
-/// Move's arrival, the right click and a crate's interaction) follows both picks.
+/// hover pick follows player control; the right click's default action and the cursor commits
+/// read the press latch alone, in the input pass (`0x5fa68d` -> `0x4f7880`), and Click to Move's
+/// arrival and a crate's interaction follow both picks.
 #[test]
 fn the_world_clicks_resolve_against_this_frames_pick() {
     let g = graph_or_skip!();
@@ -789,14 +790,12 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
     // The hover pick runs in the tick's walk, the world frame's slot (`0x4fa13a`).
     assert!(g.before("::controller::control", Step::Tick.suffix()));
     for pick in [latch, Step::Tick.suffix()] {
-        for leg in [
-            "::act_on_arrival",
-            "::act_on_right_click",
-            "::act_on_interact",
-        ] {
+        for leg in ["::act_on_arrival", "::act_on_interact"] {
             assert!(g.before(pick, leg), "{leg} follows {pick}");
         }
     }
+    assert!(g.before(latch, "::act_on_right_click"));
+    assert!(g.before("::act_on_right_click", Step::Tick.suffix()));
     // The cursor commits read the press latch alone, after the gated select and before the tick, as 12340's input pass commits (`0x480410`) before the paint (`0x495320`).
     for leg in [
         "::commit_ground_cast_on_click",

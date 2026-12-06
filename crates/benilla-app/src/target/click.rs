@@ -5,13 +5,12 @@ use super::lock::GoLockInputs;
 use super::use_range;
 use super::*;
 
-/// The right-click payload leg of the reference's click router (clean clicks only): over terrain or
-/// nothing any payload clears, silently. Over a world object this keeps every payload; the
-/// reference's object leg there clears one that sets (mode 5 vendor row, mode 7 bar item, mode 9
-/// ammo). The terrain click runs in the input pass, inside the right button's binding body
-/// (`0x5fa68d` -> `0x4f7880` -> `0x527830`, the clear at `0x52784a`), so its `CURSOR_UPDATE` lands
-/// before the frame's `OnUpdate`.
-pub(crate) fn world_right_click_payload(
+/// A clean right click, whole in the input pass (`0x5fa68d` -> `0x4f7880`, from `0x480410`), so its
+/// select, its interact's packets and its `CURSOR_UPDATE` land before the frame's `OnUpdate`. The
+/// payload first: over terrain or nothing any payload clears (`0x527830`, the clear at `0x52784a`);
+/// over an object only a virtual item does (`0x527870`, `0x527873` -> `0x527880`). Then the object
+/// click selects and interacts (`0x4f79a7` -> `0x527870` -> `0x5277b0`), or the walk on terrain.
+pub(crate) fn act_on_right_click(
     world: &mut World,
     mut clicks: Local<bevy::ecs::message::MessageCursor<WorldRightClick>>,
 ) {
@@ -21,14 +20,18 @@ pub(crate) fn world_right_click_payload(
     if clicks.read(messages).last().is_none() {
         return;
     }
-    // The press pick: this leg and [`act_on_right_click`] must classify the same pick.
+    // The press pick: this leg and [`right_click_step`] classify the same pick.
     let over_object = world
         .get_resource::<PressPick>()
-        .is_some_and(|press| press.hovered.target.is_some() || press.object.target.is_some());
-    if over_object {
-        return;
-    }
-    crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+        .is_some_and(PressPick::over_object);
+    crate::ui_script::safe_world::lend(world, |script| {
+        if over_object {
+            script.clear_virtual_item_cursor();
+        } else {
+            script.clear_cursor_payload();
+        }
+    });
+    super::setter_system(world, right_click_step);
 }
 
 /// A plate click is a click on its unit. The left button carries the plate's unit, as a scripted
@@ -1120,26 +1123,18 @@ fn talk_step(
     dispatch.talk_past_the_form(entity, guid, in_reach, walk);
 }
 
-/// On a clean right-click, the INTERACT leg on the press pick: select it, then [`interact`], a setter step.
-pub(crate) fn act_on_right_click(world: &mut World) {
-    super::setter_system(world, right_click_step);
-}
-
-/// [`act_on_right_click`]'s write.
+/// [`act_on_right_click`]'s write, on the press pick: the router's other legs, else select it,
+/// then [`interact`].
 fn right_click_step(
-    mut clicks: MessageReader<WorldRightClick>,
     // The press pick: the reference picks once, on the down edge.
     press: Res<PressPick>,
     mut selection: ResMut<Selection>,
     mut dispatch: Dispatch,
     payload_held: Res<crate::ui_script::CursorPayloadHeld>,
 ) -> bool {
-    if clicks.read().last().is_none() {
-        return false;
-    }
     // The router's other legs: the world hit walks there, and nothing walks along the ray when the
     // cursor is empty.
-    if press.hovered.any().is_none() && !press.hovered.refused && press.object.target.is_none() {
+    if !press.over_object() {
         match (press.occlusion.point, press.occlusion.ray) {
             (Some(at), _) => {
                 dispatch.auto.walk_to_ground(at);
