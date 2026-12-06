@@ -15,8 +15,6 @@ mod lifecycle;
 
 use std::collections::HashMap;
 
-use benilla_assets::bone_target_id;
-use bevy::animation::AnimatedBy;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
@@ -197,16 +195,20 @@ pub(crate) fn attach_effect_visuals(
             }
         })
         .collect();
-    let (joints, armed) = arm_effect_rig(commands, root, dm, preferred_anim, stage);
+    let (mut pose, armed) = arm_effect_rig(commands, root, dm, preferred_anim, stage);
     // The bodies' reserve is not an effect's to take: past it the effect draws its static mesh.
-    let rig_slot = match (&dm.inverse_bindposes, joints.is_empty()) {
-        (Some(ibp), false) if palettes.room_beyond_bodies() => {
-            benilla_world::rig_palette::RigSkin::allocate(palettes, joints.clone(), ibp.clone())
-                .map_or(0, |rig| {
-                    let slot = rig.slot;
-                    commands.entity(root).insert(rig);
-                    slot
-                })
+    let rig_slot = match (&dm.inverse_bindposes, pose.as_ref()) {
+        (Some(ibp), Some(p)) if palettes.room_beyond_bodies() => {
+            benilla_world::rig_palette::RigSkin::allocate_bones(
+                palettes,
+                p.locals.len() as u32,
+                ibp.clone(),
+            )
+            .map_or(0, |rig| {
+                let slot = rig.slot;
+                commands.entity(root).insert(rig);
+                slot
+            })
         }
         _ => 0,
     };
@@ -279,8 +281,11 @@ pub(crate) fn attach_effect_visuals(
         let Some(info) = &part.billboard else {
             continue;
         };
-        let card = match joints.get(info.bone as usize) {
-            Some(&j) => benilla_world::billboard::BillboardCard::following_joint(info, j),
+        let card = match pose
+            .as_mut()
+            .and_then(|p| p.anchor_for(commands, root, info.bone))
+        {
+            Some(j) => benilla_world::billboard::BillboardCard::following_joint(info, j),
             None => benilla_world::billboard::BillboardCard::following(info, root),
         };
         let mut spawned = commands.spawn((
@@ -326,8 +331,11 @@ pub(crate) fn attach_effect_visuals(
         let Some(quad) = part.ground_quad.filter(|_| is_ground_decal(part)) else {
             continue;
         };
-        let (joint, ibp) = match joints.get(quad.bone as usize) {
-            Some(&j) => (
+        let (joint, ibp) = match pose
+            .as_mut()
+            .and_then(|p| p.anchor_for(commands, root, quad.bone))
+        {
+            Some(j) => (
                 j,
                 binds
                     .and_then(|b| b.get(quad.bone as usize))
@@ -367,9 +375,10 @@ pub(crate) fn attach_effect_visuals(
         }
     }
     for em in &dm.emitters {
-        let owner = joints
-            .get(em.def.bone as usize)
-            .map_or((root, [0.0; 3]), |&j| (j, em.bone_pivot));
+        let owner = pose
+            .as_mut()
+            .and_then(|p| p.anchor_for(commands, root, em.def.bone))
+            .map_or((root, [0.0; 3]), |j| (j, em.bone_pivot));
         particles::spawn_emitter(
             commands,
             em,
@@ -393,9 +402,10 @@ pub(crate) fn attach_effect_visuals(
         );
     }
     for rb in &dm.ribbons {
-        let (owner, use_pivot) = joints
-            .get(rb.def.bone as usize)
-            .map_or((root, false), |&j| (j, true));
+        let (owner, use_pivot) = pose
+            .as_mut()
+            .and_then(|p| p.anchor_for(commands, root, rb.def.bone))
+            .map_or((root, false), |j| (j, true));
         benilla_world::ribbons::spawn_ribbon(
             commands,
             rb,
@@ -411,10 +421,15 @@ pub(crate) fn attach_effect_visuals(
             None,
         );
     }
+    // Insert `RigPose` last so every `anchor_for` above is already registered in it.
+    if let Some(pose) = pose {
+        commands.entity(root).insert(pose);
+    }
     true
 }
 
-/// Arm an effect instance's rig under `root`, returning the joints and whether a player was armed.
+/// Arm an effect instance's rig under `root`, returning its [`RigPose`] (before insertion so the
+/// caller can register anchors with [`RigPose::anchor_for`]) and whether a player was armed.
 /// The clip plays even with constant keys, unlike the doodad gate (`ModelAnimations::first_seq`),
 /// because emitters read the posed joints.
 pub(super) fn arm_effect_rig(
@@ -423,16 +438,11 @@ pub(super) fn arm_effect_rig(
     dm: &DisplayModel,
     preferred_anim: Option<u16>,
     stage: Option<FxStage>,
-) -> (Vec<Entity>, bool) {
+) -> (Option<benilla_world::rig_anim::RigPose>, bool) {
     if dm.skeleton.joints.is_empty() {
-        return (Vec::new(), false);
+        return (None, false);
     }
-    let joints = benilla_world::rig_palette::spawn_joints(commands, root, root, &dm.skeleton);
-    // Billboard bones face the camera at the palette level, their children inheriting.
-    if let Some(bb) = benilla_world::billboard::BillboardJointRig::new(&dm.skeleton, &joints, root)
-    {
-        commands.entity(root).insert(bb);
-    }
+    let pose = benilla_world::rig_anim::RigPose::new(root, &dm.skeleton);
     let mut armed = false;
     if let Some(anims) = dm.animations.as_ref() {
         // The caller's sequence (a thrown weapon's InFlight), else the bootstrap's `Stand`.
@@ -440,28 +450,26 @@ pub(super) fn arm_effect_rig(
             let mut player = AnimationPlayer::default();
             // The stage owns the repeat policy (the re-arm stages repeat a clamping precast).
             let life = FxAnimLife::arm(&mut player, clip, stage.unwrap_or(FxStage::OneShot));
-            commands
-                .entity(root)
-                .insert((player, AnimationGraphHandle(anims.graph.clone())));
+            commands.entity(root).insert((
+                player,
+                AnimationGraphHandle(anims.graph.clone()),
+                anims.clone(),
+            ));
             // The lifecycle watcher, on a kit effect only.
             if stage.is_some() {
-                commands.entity(root).insert((life, anims.clone()));
-            }
-            for (i, &j) in joints.iter().enumerate() {
-                commands
-                    .entity(j)
-                    .insert((bone_target_id(i as u16), AnimatedBy(root)));
+                commands.entity(root).insert(life);
             }
             armed = true;
         }
-        if let Some(drive) =
-            benilla_world::rig_anim::GlobalSeqDrive::new(&anims.global_bones, &joints)
-        {
+        if let Some(drive) = benilla_world::rig_anim::GlobalSeqDrive::new_rig(
+            &anims.global_bones,
+            dm.skeleton.joints.len(),
+        ) {
             // Fresh per play: the reference makes a model per cast, so global sequences open at 0.
             commands.entity(root).insert(drive);
         }
     }
-    (joints, armed)
+    (Some(pose), armed)
 }
 
 /// One live (or pending) effect-model instance on a unit.
@@ -2052,5 +2060,149 @@ mod tests {
             app.world().get_entity(plant).is_err(),
             "and runs out on its own clock"
         );
+    }
+
+    /// An armed effect model poses through `RigPose` and moves its bone anchors even when Bevy's
+    /// `AnimationPlugin` is disabled (clock-only animation systems + `RigAnimPlugin`).
+    #[test]
+    fn armed_effect_rig_poses_without_animation_plugin() {
+        use benilla_assets::{
+            AnimClip, ModelAnimations, ModelJoint, ModelSkeleton, PoseBone, PoseClip, PoseSource,
+            PoseTrack,
+        };
+        use bevy::animation::graph::{AnimationGraph, AnimationNodeIndex};
+        use bevy::animation::AnimationClip;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::transform::TransformPlugin,
+            benilla_world::rig_anim::plugin,
+        ));
+        app.init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_resource::<bevy::animation::graph::ThreadedAnimationGraphs>()
+            .add_systems(
+                PostUpdate,
+                (
+                    bevy::animation::transition::advance_transitions,
+                    bevy::animation::advance_animations,
+                    bevy::animation::transition::expire_completed_transitions,
+                )
+                    .chain()
+                    .in_set(bevy::app::AnimationSystems)
+                    .before(bevy::transform::TransformSystems::Propagate),
+            );
+
+        let mut clip = AnimationClip::default();
+        clip.set_duration(1.0);
+        let clip_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(clip);
+        let (graph, node) = AnimationGraph::from_clip(clip_handle);
+        let graph_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationGraph>>()
+            .add(graph);
+        let mut pose_src = PoseSource::default();
+        pose_src.bone_masks.push(0);
+        pose_src.clips.push(PoseClip {
+            bones: vec![PoseBone {
+                bone: 0,
+                translation: PoseTrack::new(&[(0.0, Vec3::ZERO), (1.0, Vec3::new(10.0, 0.0, 0.0))]),
+                rotation: PoseTrack::default(),
+                scale: PoseTrack::default(),
+            }],
+        });
+        pose_src.set_node(node, 0, 0);
+        let dm = DisplayModel {
+            skeleton: ModelSkeleton {
+                joints: vec![ModelJoint {
+                    parent: -1,
+                    local_translation: Vec3::ZERO,
+                    billboard: None,
+                    parent_arm: None,
+                }],
+                head_bone: None,
+                spine_bone: None,
+                wheel_bones: [None; 8],
+            },
+            animations: Some(ModelAnimations {
+                graph: graph_handle,
+                clips: vec![AnimClip {
+                    anim_id: 0,
+                    seq_index: 0,
+                    node,
+                    looping: true,
+                    duration: 1.0,
+                    move_speed: 0.0,
+                    blend_time: 0.0,
+                    bounds_center: Vec3::ZERO,
+                    bounds_radius: 0.0,
+                    bounds_min: Vec3::ZERO,
+                    bounds_max: Vec3::ZERO,
+                    events: Vec::new().into(),
+                    arm_nodes: None,
+                    upper_node: None,
+                    frequency: 0,
+                    replay: (0, 0),
+                    poses_bones: true,
+                }],
+                hand_close: [None, None],
+                playable_animation_lookup: Vec::new(),
+                animation_lookup: Vec::new(),
+                global_bones: Vec::new(),
+                first_seq: None,
+                pose: std::sync::Arc::new(pose_src),
+            }),
+            ..crate::entities::display::empty_shell()
+        };
+
+        let root = app
+            .world_mut()
+            .spawn((Transform::default(), Visibility::default()))
+            .id();
+        let anchor = {
+            let mut commands = app.world_mut().commands();
+            let (mut pose, armed) = arm_effect_rig(&mut commands, root, &dm, None, None);
+            assert!(armed);
+            let mut p = pose.take().expect("1-bone skeleton yields a RigPose");
+            let a = p.anchor_for(&mut commands, root, 0).expect("bone 0 anchor");
+            commands.entity(root).insert(p);
+            a
+        };
+        app.world_mut().flush();
+
+        // First update initialises TimePlugin (dt=0); second advances by 0.2 s (under Virtual
+        // time's 0.25 s max_delta clamp) through PostUpdate (clock -> evaluate_rig_poses -> compose).
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        app.update();
+        app.update();
+
+        let rig = app
+            .world()
+            .entity(root)
+            .get::<benilla_world::rig_anim::RigPose>()
+            .expect("RigPose on effect root");
+        assert!(
+            (rig.locals[0].translation.x - 2.0).abs() < 0.01,
+            "expected bone 0 at x≈2.0, got {:?}",
+            rig.locals[0].translation
+        );
+        let anchor_tf = app
+            .world()
+            .entity(anchor)
+            .get::<Transform>()
+            .expect("anchor Transform");
+        assert!(
+            (anchor_tf.translation.x - 2.0).abs() < 0.01,
+            "expected anchor at x≈2.0, got {:?}",
+            anchor_tf.translation
+        );
+        assert_eq!(node, AnimationNodeIndex::new(1));
     }
 }
