@@ -63,7 +63,7 @@ pub struct AdtTile {
     pub chunks: Vec<ChunkMesh>,
     /// The map's WDT big-alpha bit: the layers blend as a weighted sum, not one over another.
     pub big_alpha: bool,
-    /// Pre-built 4×4 cell meshes (`ADT_CELLS_PER_TILE` slots), taken once as the furnisher paces
+    /// Pre-built 8×8 cell meshes (`ADT_CELLS_PER_TILE` slots), taken once as the furnisher paces
     /// GPU uploads on the main thread.
     prebuilt_cells: Mutex<Vec<Option<PrebuiltCell>>>,
 }

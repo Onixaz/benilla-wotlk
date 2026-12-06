@@ -18,8 +18,9 @@
 //! The rect is a scale and offset on clip space, and [`Frustum::from_clip_from_world`] extracts
 //! the same planes the reference bilerps from its corner rays.
 //!
-//! Terrain is tagged per 33.333 yd MCNK cell, the reference's chunk grain. The far band keeps its
-//! whole-tile box.
+//! Deviation: terrain is tagged and culled per 8×8 MCNK cell (266⅔ yd, `ADT_CELL_SPAN = 8`) rather
+//! than the reference's 33.333 yd MCNK chunk grain, cutting terrain draw and cull counts in cities;
+//! its admitted set is a superset of the reference's. The far band keeps its whole-tile box.
 //!
 //! A doodad placement has no root entity here, so each of its parts takes the placement's sphere
 //! ([`crate::model_fade::DoodadFade::sphere`]) and the placement draws whole. Deviation: the

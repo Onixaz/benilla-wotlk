@@ -18,8 +18,8 @@ const CHUNKS_PER_TILE: i32 = 16;
 const CHUNK_MAX: i32 = 64 * CHUNKS_PER_TILE - 1;
 /// The outer window's floor in chunks: `max(r + 2, 8)`.
 const OUTER_FLOOR_CHUNKS: i32 = 8;
-/// Chunks the outer window grows by for the release test only (one 4×4 terrain cell of hysteresis,
-/// 133⅓ yd, so pacing across a tile border never drops and rebuilds an ADT tile).
+/// Chunks the outer window grows by for the release test only (4 chunks / 133⅓ yd of hysteresis,
+/// so pacing across a tile border never drops and rebuilds an ADT tile).
 pub const KEEP_BAND_CHUNKS: i32 = 4;
 
 /// The two nested windows around one focus chunk, in chunk units on the tile-grid axes.

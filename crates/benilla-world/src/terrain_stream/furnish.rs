@@ -11,13 +11,14 @@ use bevy::prelude::*;
 
 use super::TerrainStreamer;
 
-/// Chunks furnished per frame while live (four cells): paced so GPU mesh uploads spread across
+/// Chunks furnished per frame while live (one 8×8 cell): paced so GPU mesh uploads spread across
 /// frames even though the CPU cell meshes are pre-built off-thread in `AdtLoader`.
 const CELL_SPAWN_CAP: usize = 64;
 
-/// A tile's 16×16 chunks furnish as 4×4 cells of 4×4 chunks, one mesh and one draw each: every
-/// per-chunk fact is baked per vertex and the material is the tile's. The 133⅓-yd cell matches
-/// `static_gx` and the merge lanes.
+/// A tile's 16×16 chunks furnish as 2×2 cells of 8×8 chunks (266⅔ yd), one mesh and one draw each:
+/// every per-chunk fact is baked per vertex and the material is the tile's. Deviation from 3.3.5a's
+/// 33⅓-yd MCNK draws (and `static_gx`'s 133⅓-yd cells): coarser terrain cells cut terrain draws 4×
+/// in Dalaran.
 const CELL_SPAN: usize = ADT_CELL_SPAN;
 const CELLS_PER_TILE: usize = ADT_CELLS_PER_TILE;
 const CHUNKS_PER_CELL: usize = CELL_SPAN * CELL_SPAN;
