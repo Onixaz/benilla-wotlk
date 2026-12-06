@@ -10,10 +10,6 @@
 // per-group authored colour.
 
 #import bevy_pbr::{
-    pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::alpha_discard,
-    pbr_bindings,
-    forward_io::VertexOutput,
     mesh_view_bindings::view,
     mesh_functions,
 }
@@ -54,11 +50,19 @@ struct ModelParams {
     // The combiner's stage-1 texture transform: xy = its offset at t = 0, z/w = its UV-scroll and
     // affine rows of `wow_light.matanim`, 0 = identity.
     stage1: vec4<f32>,
+    // Linear base_color RGBA (`StandardMaterial::base_color.to_linear()`).
+    base_color: vec4<f32>,
+    // x = alpha-mask cutoff (>= 0.0 for AlphaMode::Mask, -1.0 otherwise),
+    // y = 1.0 when stage-0 texture is bound, else 0.0.
+    alpha_params: vec4<f32>,
 };
-@group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> m: ModelParams;
+@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> m: ModelParams;
+// Stage-0 base colour texture (fallback white where none).
+@group(#{MATERIAL_BIND_GROUP}) @binding(1) var wow_base_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(2) var wow_base_sampler: sampler;
 // The combiner's stage-1 texture (white where none).
-@group(#{MATERIAL_BIND_GROUP}) @binding(101) var wow_texture2: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(102) var wow_sampler2: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var wow_texture2: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(4) var wow_sampler2: sampler;
 
 // The shared light buffer (`lighting::global_light`, rows as packed there), updated once per
 // frame; terrain.wgsl mirrors the prefix, so a tree and the ground under it fog alike.
@@ -110,7 +114,7 @@ struct WowLight {
     water_clip: array<vec2<f32>, 2048>,
     palettes: array<vec4<f32>>,
 };
-@group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
+@group(#{MATERIAL_BIND_GROUP}) @binding(5) var<storage, read> wow_light: WowLight;
 
 // The M2 cutout alpha-test reference, 224/255; in sync with `materials::VANILLA_ALPHA_KEY_REF`.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
@@ -549,7 +553,7 @@ fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
 }
 
 @fragment
-fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
+fn fragment(in: WowVsOut) -> WowFragOut {
     // The UI model tile's cell clip: the reference gives each `<Model>` pane its widget rect as the
     // viewport; our panes share an atlas, so the tile passes its cell as a mat-anim row
     // (`anim_slots.w`, `[min.x, min.y, max.x, max.y]` in atlas texels) and this is the scissor.
@@ -584,54 +588,39 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         }
     }
 #endif
-    // Rebuild Bevy's `VertexOutput` with the M2 texture transform (in sync with
-    // `tex_anim::uv_transform`): uv' = R((uv + t − p) ⊙ s) + p, p = (½, ½), t = `sun_scale.zw`
-    // plus its mat-anim delta, R and s from the affine row `[cos − 1, sin, sx − 1, sy − 1]`.
-    var vo: VertexOutput;
-    vo.position = in.position;
-    vo.world_position = in.world_position;
-    vo.world_normal = in.world_normal;
+    // M2 texture transform (in sync with `tex_anim::uv_transform`):
+    // uv' = R((uv + t − p) ⊙ s) + p, p = (½, ½), t = `sun_scale.zw` plus its mat-anim delta,
+    // R and s from the affine row `[cos − 1, sin, sx − 1, sy − 1]`.
 #ifdef VERTEX_UVS_A
     // An env-mapped coordinate takes no UV animation: the reference excludes an env stage from
     // `textureTransform`.
+    var uv0: vec2<f32>;
     if ((u32(m.clutter_fade.z) & 4096u) != 0u) {
-        vo.uv = in.uv;
+        uv0 = in.uv;
     } else {
         let uv_t = in.uv + m.sun_scale.zw + wow_light.matanim[u32(m.anim_slots.x)].xy;
         let affine = wow_light.matanim[u32(m.anim_slots.z)];
         let d = (uv_t - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.0 + affine.z, 1.0 + affine.w);
         let c = 1.0 + affine.x;
-        vo.uv = vec2<f32>(0.5 + d.x * c - d.y * affine.y, 0.5 + d.x * affine.y + d.y * c);
+        uv0 = vec2<f32>(0.5 + d.x * c - d.y * affine.y, 0.5 + d.x * affine.y + d.y * c);
     }
-#endif
-#ifdef VERTEX_UVS_B
-    vo.uv_b = in.uv_b;
-#endif
-#ifdef VERTEX_COLORS
-    vo.color = in.color;
-#endif
-#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
-    vo.instance_index = in.instance_index;
-#endif
-    var pbr_input = pbr_input_from_standard_material(vo, is_front);
-    var base_color = pbr_input.material.base_color;
-    // WMO MOCV alpha is lighting data (the TRANS lerp, the INT glow mask), and the reference's WMO
-    // output alpha is tex.a alone. Bevy folds the vertex alpha into base_color, so re-sample the
-    // texel alpha: dividing the fold back out loses everything where MOCV.a ≈ 0.
-#ifdef VERTEX_COLORS
-    if (m.model_flags.x > 0.5) {
-#ifdef VERTEX_UVS_A
-        base_color.a = textureSampleBias(
-            pbr_bindings::base_color_texture,
-            pbr_bindings::base_color_sampler,
-            vo.uv,
-            // The colour's LOD: `pbr_input_from_standard_material` applies `view.mip_bias`, and
-            // coverage from another mip erodes out of step with the art.
-            view.mip_bias,
-        ).a;
+    let lod_bias = select(view.mip_bias, view.mip_bias + DETAIL_DOODAD_LOD_BIAS, m.clutter_fade.w > 0.5);
+    let tex0 = select(
+        vec4<f32>(1.0),
+        textureSampleBias(wow_base_texture, wow_base_sampler, uv0, lod_bias),
+        m.alpha_params.y > 0.5,
+    );
 #else
-        base_color.a = 1.0;
+    let tex0 = vec4<f32>(1.0);
 #endif
+    var base_color = m.base_color * tex0;
+#ifdef VERTEX_COLORS
+    // WMO MOCV alpha is lighting data (the TRANS lerp, the INT glow mask), and the reference's WMO
+    // output alpha is tex.a alone.
+    if (m.model_flags.x > 0.5) {
+        base_color = vec4<f32>(base_color.rgb * in.color.rgb, base_color.a);
+    } else {
+        base_color = base_color * in.color;
     }
 #endif
     // The MeshTag (mesh_tag.rs): bit 31 = highlight, bit 30 = interior fog; payload bits 0-5 = the
@@ -657,12 +646,6 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let combined = m.combiner.x > 0.5;
 #ifdef VERTEX_UVS_A
     if (combined) {
-        let t0 = textureSampleBias(
-            pbr_bindings::base_color_texture,
-            pbr_bindings::base_color_sampler,
-            vo.uv,
-            view.mip_bias,
-        );
         // Stage 1's own texture transform (the texture setup, `0x81f450`), the stage-0 law on the
         // second coordinate; a sphere-map stage takes none.
         var uv1 = in.uv2;
@@ -676,33 +659,14 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         let t1 = textureSampleBias(wow_texture2, wow_sampler2, uv1, view.mip_bias);
         var p0 = vec3<f32>(1.0);
 #ifdef VERTEX_COLORS
-        p0 = vo.color.rgb;
+        p0 = in.color.rgb;
 #endif
-        let c = wow_combine(u32(m.combiner.x) - 1u, t0, t1, obj_fade);
+        let c = wow_combine(u32(m.combiner.x) - 1u, tex0, t1, obj_fade);
         base_color = vec4<f32>(p0 * c.mul, c.a);
         combine_add = c.add;
         alpha_has_fade = c.has_pa;
     }
 #endif
-    // The detail-doodad LOD bias: on the atlases whose alpha pyramid is binary below
-    // mip 0 it keeps every fragment below full alpha, so the fade erodes per pixel, not per leaf.
-    // wgpu has no sampler LOD bias and the sampler is shared with unbiased batches, so it goes on
-    // this sample. Clutter's tint is white and its vertex colour the MCSH grey, so `* vo.color`
-    // reproduces Bevy's fold.
-    if (m.clutter_fade.w > 0.5) {
-#ifdef VERTEX_UVS_A
-        var biased = textureSampleBias(
-            pbr_bindings::base_color_texture,
-            pbr_bindings::base_color_sampler,
-            vo.uv,
-            view.mip_bias + DETAIL_DOODAD_LOD_BIAS,
-        );
-#ifdef VERTEX_COLORS
-        biased = biased * vo.color;
-#endif
-        base_color = biased;
-#endif
-    }
     // The clutter distance fade, the reference's stage-1 ramp: u = (z_eye − 52.5)/17.5 by a
     // camera-space texgen, so the boundary is a view plane, not a sphere; the ramp is
     // a bilinear read of the 64-texel table `4·(63 − col)`. It multiplies the alpha
@@ -739,7 +703,13 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // depth. No early return: naga's MSL backend miscompiles the dead tail ("redefinition of
     // '_tmp'").
     let faded_alpha = select(base_color.a * obj_fade, base_color.a, alpha_has_fade);
-    let base = alpha_discard(pbr_input.material, base_color);
+    var base = base_color;
+    if (m.alpha_params.x >= 0.0) {
+        if (base.a < m.alpha_params.x) {
+            discard;
+        }
+        base.a = 1.0;
+    }
 
     // A unified TRANS batch's two passes (below), kept apart so each takes its own fog: the lit
     // pass and the MOHD-ambient pass, weighted by MOCV.a (`trans_w`) and 1 − MOCV.a.
@@ -765,11 +735,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // --- Lighting --------------------------------------------------------------------------------
     let is_clutter = m.clutter_fade.w > 0.5;
     let L = -normalize(wow_light.light_sun.xyz);
-    // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
-    let n_m2 = wow_normalize(pbr_input.world_normal);
-    // Bevy negates `world_normal` on back faces of double-sided materials (foliage, every WMO
-    // face); the reference never enables GL_LIGHT_MODEL_TWO_SIDE, so undo it.
-    let n_lit = select(-n_m2, n_m2, is_front);
+    // `wow_normalize`: an authored zero normal reaches here on the unskinned lane. The reference
+    // never enables GL_LIGHT_MODEL_TWO_SIDE, so `in.world_normal` is used unflipped on back faces.
+    let n_lit = wow_normalize(in.world_normal);
     // The normal's terms fade toward an authored zero normal (`normal_w`): linear in the weight,
     // as the reference's per-vertex colours interpolate. 1.0 everywhere on a fully normalled mesh.
     let n_w = in.normal_w;
@@ -979,17 +947,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         var tex_u = base.rgb;
 #ifdef VERTEX_COLORS
         mocv = in.color;
-        // Bevy folded M into the colour and M is often 0 here, so the texel is re-sampled.
-#ifdef VERTEX_UVS_A
-        tex_u = textureSampleBias(
-            pbr_bindings::base_color_texture,
-            pbr_bindings::base_color_sampler,
-            vo.uv,
-            view.mip_bias,
-        ).rgb;
-#else
-        tex_u = vec3<f32>(1.0);
-#endif
+        tex_u = tex0.rgb;
 #endif
         let k = 127.0 / 255.0;
         let e = 0.5 * (m.sidn.rgb * wow_light.grade.x + highlight);

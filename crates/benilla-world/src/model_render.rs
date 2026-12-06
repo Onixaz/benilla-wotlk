@@ -4,7 +4,6 @@
 use benilla_formats::{ModelBlend, WmoBatchClass};
 use bevy::asset::AssetId;
 use bevy::mesh::MeshTag;
-use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Buffer, Face};
 
@@ -280,7 +279,7 @@ pub fn model_material(
     };
     let handle = lazy::defer(
         materials,
-        ExtendedMaterial {
+        WowModelMaterial {
             base,
             extension: WowModelExt {
                 // x, y, w are the clutter fade (0 here); z packs the markers `specialize` keys on.
@@ -519,7 +518,7 @@ pub fn zfill_material(
     };
     let handle = lazy::defer(
         materials,
-        ExtendedMaterial {
+        WowModelMaterial {
             base,
             extension: WowModelExt {
                 clutter_fade: Vec4::new(
