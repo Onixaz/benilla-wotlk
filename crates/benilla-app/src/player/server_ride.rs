@@ -279,6 +279,7 @@ mod tests {
                     deck: None,
                     arc: None,
                     facing_fixed: false,
+                    fall_from: None,
                     points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
                     start: Instant::now(),
                     duration: Duration::from_secs(600), // far from ending during the test

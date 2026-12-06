@@ -58,6 +58,8 @@ pub struct CreateSpline {
     pub arc: Option<crate::messages::SplineArc>,
     /// `MoveSplineFlag::OrientationFixed`: the unit keeps its facing along the path.
     pub facing_fixed: bool,
+    /// `MoveSplineFlag::Falling`, as on `MonsterMove`.
+    pub falling: bool,
     /// The facing taken when the walk ends (`0x4f4b71`..`0x4f4ba0`), as on `MonsterMove`.
     pub final_facing: crate::messages::MonsterMoveFacing,
     /// Catmull-Rom over the nodes, else straight lines: `flags & 0x42000` (`0x6f15c3`), which

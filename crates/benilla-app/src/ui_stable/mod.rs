@@ -327,9 +327,9 @@ impl StableView<'_, '_> {
 }
 
 /// Point the model pane at the pet `GetSelectedStablePet()` names, as the reference's
-/// `SetPetStablePaperdoll` does: the summoned pet shows its live body (`[unit+0xb30]`), and
-/// anything else, or a failed live resolve, shows the row's creature display, whose late cache
-/// answer re-points the pane.
+/// `SetPetStablePaperdoll` does: the summoned pet shows its live body once its record is cached
+/// (`[unit+0x964]`, `0x5a1602`), and anything else, or a failed live resolve, shows the row's
+/// creature display, whose late cache answer re-points the pane.
 fn feed_stable_booth(
     script: Option<NonSendMut<UiScript>>,
     stable: Option<Res<StableOpen>>,

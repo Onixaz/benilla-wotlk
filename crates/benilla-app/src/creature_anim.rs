@@ -779,8 +779,9 @@ impl AnimPlayFlags {
 
 /// A state kit's `AnimID`: both field-4 callers pass stage 2, which the kit player diverts, and a
 /// mismatch with the armed id recomputes the base, playing the id first only when it is dead or
-/// dying (`0x73b32b`). So it mostly cuts: Charge's Knockdown (121) falls to Stand, since the base
-/// selector never yields its Stun (14). An in-place aura refresh emits nothing.
+/// dying (`0x73b32b`). So it cuts: Charge's Knockdown (121) gives way to the recomputed base,
+/// which the kit's own [`StateKitAnims`] entry overrides to its Stun (14). An in-place aura
+/// refresh emits nothing.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct BaseAnimRecompute {
     pub(crate) entity: Entity,
@@ -817,8 +818,9 @@ impl KitAnim {
     }
 }
 
-/// The anims of the unit's live state kits by spell: a state kit's play adds an anim effect when
-/// no model carries the kit (`0x73b30d`); a model-borne one is the effect instances'.
+/// The anims of the unit's live state kits by spell, oldest first: a state kit's play adds an anim
+/// effect when no model carries the kit (`0x73b30d`); a model-borne one is the effect instances'.
+/// The newest overrides the base pick (`0x71e400`); a mount aura's is left out.
 #[derive(Component, Default, Clone, Debug)]
 #[component(storage = "SparseSet")]
 pub(crate) struct StateKitAnims(pub(crate) Vec<(u32, KitAnim)>);

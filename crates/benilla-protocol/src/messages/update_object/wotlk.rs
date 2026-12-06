@@ -28,6 +28,7 @@ const UPDATE_FLAG_POSITION: u16 = 0x0100;
 const UPDATE_FLAG_ROTATION: u16 = 0x0200;
 
 /// 3.3.5a's `MoveSplineFlag` bits (AzerothCore `MoveSplineFlag.h`).
+const SPLINE_FLAG_FALLING: u32 = 0x200;
 const SPLINE_FLAG_PARABOLIC: u32 = 0x800;
 const SPLINE_FLAG_WALKMODE: u32 = 0x1000;
 const SPLINE_FLAG_FLYING: u32 = 0x2000;
@@ -248,6 +249,7 @@ fn read_create_spline(r: &mut impl Read) -> io::Result<Option<CreateSpline>> {
             effect_start_ms,
         }),
         facing_fixed: spline_flags & SPLINE_FLAG_ORIENTATION_FIXED != 0,
+        falling: spline_flags & SPLINE_FLAG_FALLING != 0,
         final_facing,
         catmull_rom: spline_flags & (SPLINE_FLAG_CATMULLROM | SPLINE_FLAG_FLYING) != 0,
     }))
