@@ -1956,4 +1956,148 @@ mod tests {
             "a body with no geometry of its own still offers what it holds"
         );
     }
+
+    /// A GameObject at `at` with one drawn pick box a yard around it. No store: the picker admits
+    /// and publishes an object whose fields have not streamed.
+    fn object_at(world: &mut World, guid: u64, at: Vec3) -> Entity {
+        use bevy::camera::visibility::SetViewVisibility;
+        let at = GlobalTransform::from_translation(at);
+        let object = world.spawn((Guid(guid), at)).id();
+        let mut part = world.spawn((
+            ChildOf(object),
+            GoPickPart,
+            benilla_world::interact::PickBox,
+            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+            at,
+            ViewVisibility::HIDDEN,
+        ));
+        part.get_mut::<ViewVisibility>()
+            .expect("just spawned")
+            .set_visible();
+        object
+    }
+
+    /// [`unit_pick_world`] with what the GameObject picker reads beside it.
+    fn both_picks_world() -> World {
+        let mut world = unit_pick_world();
+        world.init_resource::<HoveredObject>();
+        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::net::GuidIndex>();
+        world
+    }
+
+    /// One frame's two picks outside targeting, in their order: the unit pick, then the
+    /// GameObject pick that reads it.
+    fn both_picks(world: &mut World) -> (Hovered, HoveredObject) {
+        let hovered = pick_under(world, None);
+        world
+            .run_system_cached(update_hovered_object)
+            .expect("the GameObject pick runs");
+        (hovered, *world.resource::<HoveredObject>())
+    }
+
+    /// A unit and a GameObject on one ray: each picker publishes its own, and the nearer one is
+    /// what a click acts on ([`super::super::go_is_nearest`]), where the reference's one pick
+    /// (`0x4f9550`) names the nearer alone.
+    #[test]
+    fn a_unit_and_a_gameobject_on_one_ray_are_both_published_and_the_nearer_acts() {
+        for (what, unit_z, object_z, go_acts) in [
+            ("the unit in front", 5.0, 0.0, false),
+            ("the GameObject in front", 0.0, 5.0, true),
+        ] {
+            let mut world = both_picks_world();
+            let unit = unit_at(&mut world, 10, unit_z, foe());
+            let object = object_at(&mut world, 20, Vec3::new(0.0, 0.0, object_z));
+            let (hovered, go) = both_picks(&mut world);
+            assert_eq!(hovered.target, Some(unit), "{what}");
+            assert_eq!(go.target, Some(object), "{what}");
+            assert_eq!(go.guid, Some(20), "{what}");
+            assert_eq!(
+                super::super::go_is_nearest(&hovered, &go),
+                go_acts,
+                "{what}"
+            );
+        }
+    }
+
+    /// A `UNIT_FLAG_NOT_SELECTABLE` unit in front of a GameObject takes the unit pick and is
+    /// refused, and the GameObject behind it does not act. The reference's pick admits no such
+    /// unit: it fails the unit's highlight test (`0x71a390`, called at `0x4f9550`) unless it is the
+    /// player's own pet, so its pick is the GameObject.
+    #[test]
+    fn a_unit_that_is_not_selectable_holds_the_ground_before_a_gameobject() {
+        const NOT_SELECTABLE: u32 = 1 << 25;
+        let mut world = both_picks_world();
+        unit_at(&mut world, 10, 5.0, unit_store(2, NOT_SELECTABLE, 100));
+        let object = object_at(&mut world, 20, Vec3::ZERO);
+        let (hovered, go) = both_picks(&mut world);
+        assert_eq!(hovered.target, None);
+        assert!(hovered.refused, "the grader refuses the winner");
+        assert_eq!(go.target, Some(object));
+        assert!(
+            !super::super::go_is_nearest(&hovered, &go),
+            "the refused unit is nearer, so the GameObject does not act"
+        );
+    }
+
+    /// The GameObject halo (pass 2) opens only when nothing hit exactly, units included: a unit
+    /// under the cursor keeps it shut, and with no unit the halo picks the object beside the ray.
+    #[test]
+    fn the_gameobject_halo_opens_only_when_no_unit_is_hovered() {
+        // A yard box centred 1.5 yards off the ray: the ray misses it and its halo does not.
+        let beside = Vec3::new(1.5, 0.0, 0.0);
+        let mut world = both_picks_world();
+        let object = object_at(&mut world, 20, beside);
+        let (hovered, go) = both_picks(&mut world);
+        assert_eq!(hovered.target, None);
+        assert_eq!(go.target, Some(object), "the halo takes it");
+
+        let mut world = both_picks_world();
+        let unit = unit_at(&mut world, 10, 5.0, foe());
+        object_at(&mut world, 20, beside);
+        let (hovered, go) = both_picks(&mut world);
+        assert_eq!(hovered.target, Some(unit));
+        assert_eq!(go.target, None, "a hovered unit keeps the halo shut");
+    }
+
+    /// The world hit filters each pick's winner after the fact: an exact hit behind it is dropped,
+    /// and it has already kept the halo shut for an object in front of the world. The reference
+    /// ends the segment at the world hit before the pick (`0x4f9930`), so its pass 2 runs there.
+    #[test]
+    fn an_exact_hit_behind_the_world_shuts_the_halo_in_front_of_it() {
+        let mut world = both_picks_world();
+        // Behind the world hit and on the ray; in front of it and beside the ray.
+        object_at(&mut world, 20, Vec3::new(0.0, 0.0, -5.0));
+        object_at(&mut world, 21, Vec3::new(1.5, 0.0, 5.0));
+        // The camera is 10 yards up; the world hit is at the origin.
+        world.resource_mut::<PickOcclusion>().distance = 10.0;
+        let (hovered, go) = both_picks(&mut world);
+        assert_eq!(hovered.target, None);
+        assert_eq!(go.target, None, "the hidden hit is dropped and no halo ran");
+
+        // The control: with nothing behind the world, the halo picks the one in front.
+        let mut world = both_picks_world();
+        let front = object_at(&mut world, 21, Vec3::new(1.5, 0.0, 5.0));
+        world.resource_mut::<PickOcclusion>().distance = 10.0;
+        assert_eq!(both_picks(&mut world).1.target, Some(front));
+    }
+
+    /// Each picker keeps its own last pick, which outranks the nearer candidate in its own halo
+    /// only: of two GameObjects in the halo the held one stays. The reference's held pick is one
+    /// guid across types (`0x4f6400`).
+    #[test]
+    fn the_gameobject_pickers_last_pick_holds_its_own_halo() {
+        let mut world = both_picks_world();
+        let far = object_at(&mut world, 20, Vec3::new(1.5, 0.0, 0.0));
+        assert_eq!(both_picks(&mut world).1.target, Some(far));
+        // A second object in the halo, nearer the camera: the held one keeps the pick.
+        object_at(&mut world, 21, Vec3::new(-1.5, 0.0, 5.0));
+        assert_eq!(both_picks(&mut world).1.target, Some(far), "held");
+
+        // The control: with no held pick the nearer of the two wins.
+        let mut world = both_picks_world();
+        object_at(&mut world, 20, Vec3::new(1.5, 0.0, 0.0));
+        let near = object_at(&mut world, 21, Vec3::new(-1.5, 0.0, 5.0));
+        assert_eq!(both_picks(&mut world).1.target, Some(near));
+    }
 }
