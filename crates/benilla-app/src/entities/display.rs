@@ -449,6 +449,17 @@ pub(super) fn build_parts(
                     // The authored batch order (index + 1) biases the transparent sort, so coplanar
                     // transparent batches draw in file order instead of flipping a tie each frame.
                     let order = u16::try_from(pi + 1).unwrap_or(u16::MAX);
+                    let filled;
+                    let sub = match resolve_skin2(sub, &dm.dir, &dm.skins, asset_server) {
+                        Some(texture2) => {
+                            filled = ModelSubmesh {
+                                texture2: Some(texture2),
+                                ..sub.clone()
+                            };
+                            &filled
+                        }
+                        None => sub,
+                    };
                     let v = mats.entity_variants(sub, texture, order, uv);
                     let v = v.expect("light buffer checked at entry");
                     EntityPart {
@@ -606,6 +617,32 @@ fn resolve_skin(
     }
 }
 
+/// A two-stage combiner's stage-1 texture where it is a creature skin slot the load left unfilled:
+/// the display's variation for that slot, as stage 0's. 12340 fetches every stage from the
+/// instance's filled texture array (`0x81f450`), so Svala's Val'kyr body (`Mod_Add`, the skin in
+/// both stages) samples it twice; left empty, the stage binds white and the body draws opaque.
+fn resolve_skin2(
+    sub: &ModelSubmesh,
+    dir: &str,
+    skins: &[Option<String>; 3],
+    asset_server: &AssetServer,
+) -> Option<Handle<Image>> {
+    if sub.texture2.is_some() {
+        return None;
+    }
+    let name = stage1_skin(sub.geometry.combiner.as_ref(), skins)?;
+    Some(asset_server.load(skin_url(dir, name)))
+}
+
+/// The variation name a combiner's stage-1 skin slot draws, `None` without a slot or a name.
+fn stage1_skin<'a>(
+    combiner: Option<&benilla_formats::Combiner>,
+    skins: &'a [Option<String>; 3],
+) -> Option<&'a str> {
+    let slot = combiner?.skin_slot2?;
+    skins.get(slot as usize)?.as_deref()
+}
+
 /// `Creature\Kobold\Kobold.mdx` → `Creature\Kobold`, where the skin variations live.
 fn model_dir(model_path: &str) -> &str {
     model_path
@@ -617,6 +654,39 @@ fn model_dir(model_path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A combiner whose stage 1 is a creature skin slot (Svala's Val'kyr body, `Mod_Add` on the
+    /// skin twice) draws that slot's variation, as stage 0 does (`0x81f450`); with no slot, or no
+    /// variation in it, nothing is filled.
+    #[test]
+    fn a_stage1_skin_slot_draws_the_displays_variation() {
+        use benilla_formats::{Combiner, CombinerOp, CombinerShader};
+        let combiner = |skin_slot2| Combiner {
+            shader: CombinerShader::Two(CombinerOp::Mod, CombinerOp::Add),
+            texture2: None,
+            skin_slot2,
+            wrap2: (false, false),
+            stage0_t2: false,
+            stage1_env: false,
+            uv1: None,
+        };
+        let skins = [
+            Some("ValkierFemaleSkinBlack".to_owned()),
+            Some("ValkierFemaleHairBlack".to_owned()),
+            None,
+        ];
+        assert_eq!(
+            stage1_skin(Some(&combiner(Some(0))), &skins),
+            Some("ValkierFemaleSkinBlack")
+        );
+        assert_eq!(
+            stage1_skin(Some(&combiner(Some(1))), &skins),
+            Some("ValkierFemaleHairBlack")
+        );
+        assert_eq!(stage1_skin(Some(&combiner(Some(2))), &skins), None);
+        assert_eq!(stage1_skin(Some(&combiner(None)), &skins), None);
+        assert_eq!(stage1_skin(None, &skins), None);
+    }
 
     /// Both kinds carry the same empty `parts` once built, so only the handle tells a display that
     /// named no model from one whose model draws nothing.
