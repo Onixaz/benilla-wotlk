@@ -476,7 +476,7 @@ pub use pvp::{
 };
 pub use quest::{
     QuestActOutcome, QuestAction, QuestItemRecord, QuestItemView, QuestPanel, QuestRewardExtras,
-    QuestRewardSpell, QuestSelect, QuestState,
+    QuestRewardSpell, QuestSelect, QuestSend, QuestState,
 };
 pub use quest_log::{
     carry_collapse_filter, fold_quest_log, remap_selection, QuestLogDetail, QuestLogEntryView,

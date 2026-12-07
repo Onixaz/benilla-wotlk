@@ -3863,7 +3863,8 @@ fn the_queue_zero_arm_clears_the_active_instance_before_its_event() {
 #[test]
 fn close_and_accept_finish_the_window_inside_their_call() {
     use benilla_protocol::messages::QuestDetails;
-    let Some(mut rig) = Rig::login(&[]) else {
+    // The accept looks our player up with the player mask (`0x58cd47`, `0x58cd53`), so the create carries the type.
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     const NPC: u64 = 0xF130_0000_0100_0001;

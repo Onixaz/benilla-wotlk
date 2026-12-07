@@ -13,7 +13,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{
     QuestActOutcome, QuestAction, QuestItemView, QuestPanel, QuestRewardSpell, QuestSelect,
-    QuestState,
+    QuestSend, QuestState,
 };
 
 use crate::entities::ItemDisplays;
@@ -668,11 +668,12 @@ fn teardown(giver: &mut QuestGiver, npc: u64, commands: &NetCommands) -> QuestAc
     }
 }
 
-/// `SelectAvailableQuest` (`0x58cc20`) and `SelectActiveQuest` (`0x58ccb0`) inside their call: the greeting row's send, refused while the already-acted latch is set (`0x58cc2f`, `0x58ccbf`).
+/// `SelectAvailableQuest` (`0x58cc20`) and `SelectActiveQuest` (`0x58ccb0`) inside their call: the greeting row's send, refused while the already-acted latch is set (`0x58cc2f`, `0x58ccbf`) and without our player (`0x58cc57`, `0x58cce8`).
 pub(crate) fn select(
     giver: &mut QuestGiver,
     sel: QuestSelect,
     commands: &NetCommands,
+    own_player: bool,
 ) -> QuestActOutcome {
     let none = QuestActOutcome::default();
     let (Some(npc), Some(QuestView::Greeting(list))) = (giver.npc, giver.view.as_ref()) else {
@@ -691,29 +692,53 @@ pub(crate) fn select(
         debug!("ui_quest: greeting select {sel:?} out of range — ignored");
         return none;
     };
-    if giver.acted {
+    if giver.acted || !own_player {
         return none;
     }
-    // `SelectActiveQuest` always sends COMPLETE_QUEST, after its tutorial (`0x58ccea`); `SelectAvailableQuest` does too for a one-click row, else QUERY_QUEST.
-    let cmd = if sel.active || row_is_one_click(icon) {
+    // `SelectActiveQuest` triggers its tutorial, then sends COMPLETE_QUEST and sets the latch (`0x58ccea`, `0x58cd08`, `0x58cd0d`).
+    if sel.active {
+        return turn_in(QuestSend::Complete { quest });
+    }
+    // `SelectAvailableQuest` sends COMPLETE_QUEST for a one-click row, else QUERY_QUEST, with no tutorial (`0x58cc76`, `0x58cc94`).
+    let cmd = if row_is_one_click(icon) {
         ClientCommand::QuestgiverComplete { npc, quest }
     } else {
         ClientCommand::QuestgiverQuery { npc, quest }
     };
     let _ = commands.0.send(cmd);
     giver.acted = true;
+    none
+}
+
+/// A turn-in verb past its gates: tutorial `0x21` first, its send owed after it (`0x58ccea`, `0x58cf74`, `0x58d00b`).
+fn turn_in(send: QuestSend) -> QuestActOutcome {
     QuestActOutcome {
-        tutorial: sel.active.then_some(crate::tutorial::id::QUEST_TURN_IN),
+        tutorial: Some(crate::tutorial::id::QUEST_TURN_IN),
+        send: Some(send),
         ..Default::default()
     }
 }
 
-/// A panel button inside its call: `AcceptQuest` (`0x58cd20`), `DeclineQuest` (`0x58ce00`), `CloseQuest` (`0x58d35a` -> `0x58ca70`), `CompleteQuest` (`0x58cf40`) and `GetQuestReward` (`0x58cfa0`); `npc_flags` is the giver's live `UNIT_NPC_FLAGS`, `None` when it is not held.
+/// A turn-in verb's send after its tutorial's listeners, to the giver as it then stands, zero once a close took it (`0x58cb6b`), and the acted latch after it (`0x58cd08`, `0x58cd0d`; `0x58cf8b`, `0x58cf90`; `0x58d02f`, `0x58d03a`).
+pub(crate) fn send(giver: &mut QuestGiver, send: QuestSend, commands: &NetCommands) {
+    let npc = giver.npc.unwrap_or(0);
+    let _ = commands.0.send(match send {
+        QuestSend::Complete { quest } => ClientCommand::QuestgiverComplete { npc, quest },
+        QuestSend::RequestReward { quest } => ClientCommand::QuestgiverRequestReward { npc, quest },
+        QuestSend::ChooseReward { quest, choice } => {
+            ClientCommand::QuestgiverChooseReward { npc, quest, choice }
+        }
+    });
+    giver.acted = true;
+}
+
+/// A panel button inside its call: `AcceptQuest` (`0x58cd20`), `DeclineQuest` (`0x58ce00`), `CloseQuest` (`0x58d35a` -> `0x58ca70`), `CompleteQuest` (`0x58cf40`) and `GetQuestReward` (`0x58cfa0`); `npc_flags` is the giver's live `UNIT_NPC_FLAGS`, `None` when it is not held, and `own_player` whether the active guid finds our player, which the accept and the two turn-ins need (`0x58cd53`, `0x58cf72`, `0x58cfd3`).
 pub(crate) fn act(
     giver: &mut QuestGiver,
     action: QuestAction,
     commands: &NetCommands,
     npc_flags: Option<u32>,
+    own_player: bool,
 ) -> QuestActOutcome {
     let none = QuestActOutcome::default();
     let Some(npc) = giver.npc else {
@@ -750,7 +775,9 @@ pub(crate) fn act(
         }
         // Refused while the already-acted latch is set, and off the detail panel (`0x58cd26`).
         QuestAction::Accept => {
-            let Some(QuestView::Detail(d)) = giver.view.as_ref().filter(|_| !giver.acted) else {
+            let Some(QuestView::Detail(d)) =
+                giver.view.as_ref().filter(|_| own_player && !giver.acted)
+            else {
                 return none;
             };
             let Some(quest) = quest else {
@@ -773,44 +800,39 @@ pub(crate) fn act(
                 ..Default::default()
             }
         }
-        // Each sends once per panel, from its own panel, after its tutorial (`0x58cf40`, `0x58cf76`).
+        // Once per panel, from the progress panel, with our player: the tutorial, then the send (`0x58cf40`, `0x58cf49`, `0x58cf72`, `0x58cf76`).
         QuestAction::Continue => {
-            if giver.acted || !matches!(giver.view, Some(QuestView::Progress(_))) {
+            if giver.acted || !own_player || !matches!(giver.view, Some(QuestView::Progress(_))) {
                 return none;
             }
-            let Some(quest) = quest else {
-                return none;
-            };
-            giver.acted = true;
-            let _ = commands
-                .0
-                .send(ClientCommand::QuestgiverRequestReward { npc, quest });
-            QuestActOutcome {
-                tutorial: Some(crate::tutorial::id::QUEST_TURN_IN),
-                ..Default::default()
+            match quest {
+                Some(quest) => turn_in(QuestSend::RequestReward { quest }),
+                None => none,
             }
         }
-        // `0x58cfa3`, the tutorial at `0x58d00d`.
+        // From the reward panel, with our player, once (`0x58cfa3`, `0x58cfd3`, `0x58cfd5`).
         QuestAction::Reward(choice) => {
-            let Some(QuestView::Reward(o)) = giver.view.as_ref().filter(|_| !giver.acted) else {
+            let Some(QuestView::Reward(o)) =
+                giver.view.as_ref().filter(|_| own_player && !giver.acted)
+            else {
                 return none;
             };
             let Some(quest) = quest else {
                 return none;
             };
-            // The chosen row's item is latched when the panel offers a choice.
-            let chosen = o.choices.get(choice as usize).map(|it| it.item_id);
-            giver.acted = true;
-            if let Some(item) = chosen {
-                giver.chosen_reward = item;
+            // With choices offered, one out of range is refused and the chosen row's item latched ahead of the tutorial (`0x58cff1`-`0x58cff9`, `0x58d005`).
+            if !o.choices.is_empty() {
+                let Some(row) = usize::try_from(choice).ok().and_then(|i| o.choices.get(i)) else {
+                    return QuestActOutcome {
+                        invalid: true,
+                        ..Default::default()
+                    };
+                };
+                giver.chosen_reward = row.item_id;
             }
-            let _ = commands
-                .0
-                .send(ClientCommand::QuestgiverChooseReward { npc, quest, choice });
-            QuestActOutcome {
-                tutorial: Some(crate::tutorial::id::QUEST_TURN_IN),
-                ..Default::default()
-            }
+            // The wire takes the choice floored at 0 (`0x58d01c`).
+            let choice = choice.max(0) as u32;
+            turn_in(QuestSend::ChooseReward { quest, choice })
         }
     }
 }
@@ -1149,7 +1171,7 @@ mod tests {
         drain_view(giver, npc_flags, close_on_cancel, view, lua)
     }
 
-    /// [`drain_world`] on any panel.
+    /// [`drain_world`] on any panel, our player held.
     fn drain_view(
         giver: u64,
         npc_flags: Option<u32>,
@@ -1157,10 +1179,44 @@ mod tests {
         view: QuestView,
         lua: &str,
     ) -> (App, Vec<ClientCommand>) {
+        drain_view_as(giver, npc_flags, close_on_cancel, view, true, lua)
+    }
+
+    /// [`drain_view`] with or without our player: the active guid's object, held with the player type (`0x4d3790`, `0x4d4db0`, mask `0x10`).
+    fn drain_view_as(
+        giver: u64,
+        npc_flags: Option<u32>,
+        close_on_cancel: u32,
+        view: QuestView,
+        own_player: bool,
+        lua: &str,
+    ) -> (App, Vec<ClientCommand>) {
+        let (mut app, rx) = rig_view(giver, npc_flags, close_on_cancel, view, own_player);
+        // The verbs send and close inside the chunk's own calls.
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
+        let sent = rx.try_iter().collect();
+        (app, sent)
+    }
+
+    /// The world [`drain_view_as`] runs its chunk on, and the wire's far end.
+    fn rig_view(
+        giver: u64,
+        npc_flags: Option<u32>,
+        close_on_cancel: u32,
+        view: QuestView,
+        own_player: bool,
+    ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
+        const ME: u64 = 0x2A;
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.insert_resource(NetCommands(tx));
         app.init_resource::<GuidIndex>();
+        if own_player {
+            let fields = benilla_protocol::ObjectFields::from_pairs(&[(2, 0x19)]);
+            let me = app.world_mut().spawn(ObjectStore(fields)).id();
+            app.insert_resource(crate::net::SelfGuid(Some(ME)));
+            app.world_mut().resource_mut::<GuidIndex>().0.insert(ME, me);
+        }
         app.insert_resource(crate::tutorial::Tutorials::banked_for_test());
         if let Some(flags) = npc_flags {
             // 147 = `UNIT_NPC_FLAGS` (the descriptor index `unit_npc_flags()` reads).
@@ -1180,10 +1236,12 @@ mod tests {
         quest.close_on_cancel = close_on_cancel;
         app.insert_non_send_resource(quest);
         app.insert_non_send_resource(UiScript::new().unwrap());
-        // The verbs send and close inside the chunk's own calls.
-        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
-        let sent = rx.try_iter().collect();
-        (app, sent)
+        (app, rx)
+    }
+
+    /// The sends as their debug text, in order.
+    fn wire(sent: &[ClientCommand]) -> Vec<String> {
+        sent.iter().map(|c| format!("{c:?}")).collect()
     }
 
     /// The tutorials the calls triggered inside them, by bank A's bits (`0x530840`, `0x5308c5`).
@@ -1265,6 +1323,198 @@ mod tests {
             [ClientCommand::QuestgiverChooseReward { .. }]
         ));
         assert_eq!(tutorials(&mut app), [QUEST_TURN_IN]);
+    }
+
+    fn progress_view() -> QuestView {
+        QuestView::Progress(QuestRequestItems {
+            npc: NPC,
+            quest_id: 1,
+            is_complete: true,
+            ..Default::default()
+        })
+    }
+
+    fn reward_view(choices: &[u32]) -> QuestView {
+        QuestView::Reward(benilla_protocol::messages::QuestOfferReward {
+            npc: NPC,
+            quest_id: 1,
+            choices: choices.iter().map(|&id| triple(id)).collect(),
+            ..Default::default()
+        })
+    }
+
+    fn greeting_view() -> QuestView {
+        use benilla_protocol::messages::{QuestGiverList, QuestListEntry};
+        let row = |quest_id, icon| QuestListEntry {
+            quest_id,
+            icon,
+            ..Default::default()
+        };
+        QuestView::Greeting(QuestGiverList {
+            npc: NPC,
+            quests: vec![row(5, 3), row(6, 8)],
+            ..Default::default()
+        })
+    }
+
+    /// A listener of the turn-in tutorial that sends a tutorial flag, so the wire shows where the event stood.
+    const FLAG_AT_THE_TUTORIAL: &str =
+        "local f = CreateFrame('Frame') f:RegisterEvent('TUTORIAL_TRIGGER') \
+         f:SetScript('OnEvent', function() FlagTutorial(5) end) ";
+
+    /// The three turn-in verbs trigger tutorial `0x21` and run its listeners before their send (`0x58ccea` then `0x58cd08`; `0x58cf76` then `0x58cf8b`; `0x58d00d` then `0x58d02f`).
+    #[test]
+    fn a_turn_in_verbs_tutorial_listener_runs_ahead_of_its_send() {
+        for (view, verb, send) in [
+            (
+                greeting_view(),
+                "SelectActiveQuest(1)",
+                ClientCommand::QuestgiverComplete { npc: NPC, quest: 5 },
+            ),
+            (
+                progress_view(),
+                "CompleteQuest()",
+                ClientCommand::QuestgiverRequestReward { npc: NPC, quest: 1 },
+            ),
+            (
+                reward_view(&[]),
+                "GetQuestReward(0)",
+                ClientCommand::QuestgiverChooseReward {
+                    npc: NPC,
+                    quest: 1,
+                    choice: 0,
+                },
+            ),
+        ] {
+            let lua = format!("{FLAG_AT_THE_TUTORIAL}{verb}");
+            let (mut app, sent) = drain_view(NPC, Some(0), 0, view, &lua);
+            assert_eq!(
+                wire(&sent),
+                wire(&[ClientCommand::TutorialFlag { id: 4 }, send]),
+                "{verb}"
+            );
+            assert!(app.world_mut().non_send_resource::<QuestGiver>().acted);
+        }
+    }
+
+    /// With `showTutorials` off the trigger flags the tutorial and sends the flag, still ahead of the verb's send (`0x530884`-`0x53088d`, then `0x58cf8b`).
+    #[test]
+    fn with_tutorials_off_the_flag_leaves_ahead_of_the_turn_in() {
+        let (mut app, rx) = rig_view(NPC, Some(0), 0, progress_view(), true);
+        app.world_mut()
+            .resource_mut::<crate::tutorial::Tutorials>()
+            .mute_for_test();
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.run("CompleteQuest()").unwrap()
+        });
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert_eq!(
+            wire(&sent),
+            wire(&[
+                ClientCommand::TutorialFlag { id: 0x21 },
+                ClientCommand::QuestgiverRequestReward { npc: NPC, quest: 1 },
+            ])
+        );
+    }
+
+    /// The acted latch is set after the send (`0x58cf90`, `0x58d03a`), so a tutorial listener's own call passes the latch's test and sends too (`0x58cf49`); the chosen row's item is latched with the call (`0x58d005`).
+    #[test]
+    fn the_acted_latch_is_set_after_the_send_not_at_the_gate() {
+        let again = "N = 0 local f = CreateFrame('Frame') f:RegisterEvent('TUTORIAL_TRIGGER')              f:SetScript('OnEvent', function() N = N + 1 if N == 1 then CompleteQuest() end end)              CompleteQuest() CompleteQuest()";
+        let (_, sent) = drain_view(NPC, Some(0), 0, progress_view(), again);
+        let send = || ClientCommand::QuestgiverRequestReward { npc: NPC, quest: 1 };
+        assert_eq!(
+            wire(&sent),
+            wire(&[send(), send()]),
+            "the nested call, then the outer; the third is latched out"
+        );
+
+        let (mut app, sent) =
+            drain_view(NPC, Some(0), 0, reward_view(&[70, 71]), "GetQuestReward(2)");
+        assert!(matches!(
+            sent.as_slice(),
+            [ClientCommand::QuestgiverChooseReward { choice: 1, .. }]
+        ));
+        let giver = app.world_mut().non_send_resource::<QuestGiver>();
+        assert_eq!(giver.chosen_reward, 71);
+    }
+
+    /// Without our player the accept, the selects and the turn-ins do nothing: no tutorial, no send, no latch (`0x58cd53`, `0x58cc57`, `0x58cce8`, `0x58cf72`, `0x58cfd3`); the close needs none (`0x58ca70`).
+    #[test]
+    fn the_questgiver_verbs_need_our_player_object() {
+        let detail = || {
+            QuestView::Detail(QuestDetails {
+                npc: NPC,
+                quest_id: 1,
+                ..Default::default()
+            })
+        };
+        for (view, verb) in [
+            (detail(), "AcceptQuest()"),
+            (greeting_view(), "SelectActiveQuest(1)"),
+            (greeting_view(), "SelectAvailableQuest(1)"),
+            (progress_view(), "CompleteQuest()"),
+            (reward_view(&[70]), "GetQuestReward(1)"),
+            (reward_view(&[70]), "GetQuestReward(5)"),
+        ] {
+            let (mut app, sent) = drain_view_as(NPC, Some(0), 0, view, false, verb);
+            assert!(sent.is_empty(), "{verb}: {sent:?}");
+            assert!(tutorials(&mut app).is_empty(), "{verb}");
+            let giver = app.world_mut().non_send_resource::<QuestGiver>();
+            assert!(!giver.acted && giver.is_open(), "{verb}");
+            assert_eq!(giver.chosen_reward, 0, "{verb}");
+        }
+        let (mut app, _) = drain_view_as(NPC, Some(0), 0, detail(), false, "CloseQuest()");
+        assert!(!app.world_mut().non_send_resource::<QuestGiver>().is_open());
+    }
+
+    /// A choice out of range raises only past the panel, player and latch tests, with choices offered (`0x58cfa3`, `0x58cfd3`, `0x58cfd5`, `0x58cff1`-`0x58cff9`, `0x58d65c`); it triggers and sends nothing.
+    #[test]
+    fn a_reward_choice_out_of_range_raises_only_past_the_gates() {
+        let raises = |view, own_player, lua: &str| {
+            let chunk = format!("OK = pcall(function() {lua} end)");
+            let (mut app, sent) = drain_view_as(NPC, Some(0), 0, view, own_player, &chunk);
+            let raised = crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+                !s.eval::<bool>("return OK").unwrap()
+            })
+            .unwrap();
+            (raised, sent.len(), tutorials(&mut app))
+        };
+        for bad in ["GetQuestReward()", "GetQuestReward(0)", "GetQuestReward(3)"] {
+            assert_eq!(
+                raises(reward_view(&[70, 71]), true, bad),
+                (true, 0, vec![]),
+                "{bad}"
+            );
+            assert_eq!(
+                raises(reward_view(&[70, 71]), false, bad),
+                (false, 0, vec![]),
+                "{bad}"
+            );
+            assert_eq!(
+                raises(progress_view(), true, bad),
+                (false, 0, vec![]),
+                "{bad}"
+            );
+        }
+        // Latched by the first call, the second's bad choice is not looked at.
+        let (raised, sent, _) = raises(
+            reward_view(&[70, 71]),
+            true,
+            "GetQuestReward(1) GetQuestReward(3)",
+        );
+        assert_eq!((raised, sent), (false, 1));
+        // No choices offered: any choice passes, floored at 0 on the wire (`0x58cfec`, `0x58d01c`).
+        let (_, sent) = drain_view(NPC, Some(0), 0, reward_view(&[]), "GetQuestReward(7)");
+        assert!(matches!(
+            sent.as_slice(),
+            [ClientCommand::QuestgiverChooseReward { choice: 6, .. }]
+        ));
+        let (_, sent) = drain_view(NPC, Some(0), 0, reward_view(&[]), "GetQuestReward()");
+        assert!(matches!(
+            sent.as_slice(),
+            [ClientCommand::QuestgiverChooseReward { choice: 0, .. }]
+        ));
     }
 
     /// A GameObject's decline re-uses the object through its right-click and keeps the window
