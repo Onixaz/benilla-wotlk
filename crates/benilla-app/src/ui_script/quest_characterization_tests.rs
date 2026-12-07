@@ -131,22 +131,54 @@ fn abandon_quest_sends_in_the_call_and_keeps_its_mark() {
     );
 }
 
-/// `AbandonQuest` and `QuestLogPushQuest` send only with our player object held, the active guid
-/// looked up with the player mask (`0x5e0cdc`, `0x5e0ce6`; `0x5e4f43`, `0x5e4f72`): a body the
-/// lookup does not take as a player sends neither.
+/// `AbandonQuest` and `QuestLogPushQuest` look our player up inside the call, with the log's rows
+/// and the abandon mark already standing: the active guid through the player mask (`0x5e0cc9`,
+/// `0x5e0cdc`; `0x5e4f43`), and send nothing when the lookup comes back empty (`0x5e0ce6`,
+/// `0x5e4f72`). With the player back the same calls send.
 #[test]
 fn the_abandon_and_the_push_need_our_player_object() {
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     rig.packets(vec![party_we_lead(), answer(template(0)), accept()], 3);
     let rx = tap(&mut rig);
-    call(
-        &mut rig,
-        "SelectQuestLogEntry(2) SetAbandonQuest() AbandonQuest() QuestLogPushQuest(2)",
+    call(&mut rig, "SelectQuestLogEntry(2) SetAbandonQuest()");
+    const VERBS: &str = "AbandonQuest() QuestLogPushQuest(2)";
+    // No active guid.
+    let guid = rig
+        .app
+        .world_mut()
+        .resource_mut::<crate::net::SelfGuid>()
+        .0
+        .take();
+    assert_eq!(guid, Some(ME));
+    call(&mut rig, VERBS);
+    assert!(sent(&rx, VERB_SENDS).is_empty(), "no active guid");
+    rig.app.world_mut().resource_mut::<crate::net::SelfGuid>().0 = guid;
+    // The active guid names no held object.
+    let entity = rig
+        .app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .remove(&ME)
+        .expect("our player is held");
+    call(&mut rig, VERBS);
+    assert!(sent(&rx, VERB_SENDS).is_empty(), "no object for the guid");
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(ME, entity);
+    // The rows and the mark stood all along: the same calls send with the player held.
+    call(&mut rig, VERBS);
+    assert_eq!(
+        sent(&rx, VERB_SENDS),
+        [
+            "QuestlogRemove { slot: 0 }".to_string(),
+            format!("PushQuestToParty {{ quest: {QUEST} }}"),
+        ]
     );
-    rig.run(1);
-    assert!(sent(&rx, VERB_SENDS).is_empty());
 }
 
 /// `QuestLogPushQuest` (`0x5e4ed0`) and `QueryQuestsCompleted` (`0x5b1bb0`) send inside their
@@ -294,6 +326,89 @@ fn a_turn_in_line_listener_sends_ahead_of_the_reward_items_query() {
             format!("ItemQuery {{ entry: {REWARD}, guid: 0 }}"),
         ]
     );
+}
+
+/// The turn-in reads the chosen reward's latch only when its line comes up (`0x6d1061`), after the
+/// title, XP and fixed-reward lines and their listeners, and zeroes it after that line
+/// (`0x6d10bc`): a listener of an earlier line that picks a reward (`GetQuestReward`, the latch's
+/// write at `0x58d005`) has its item printed by this turn-in and the latch cleared.
+#[test]
+fn a_reward_picked_at_an_earlier_turn_in_line_prints_and_clears_the_latch() {
+    const NPC: u64 = 0xF130_0000_0100_0001;
+    const CHOICE: u32 = 6002;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let choice = |item_id| benilla_protocol::messages::QuestRewardItem {
+        item_id,
+        count: 1,
+        display_id: 0,
+    };
+    rig.packets(
+        vec![
+            answer(template(0)),
+            accept(),
+            SessionEvent::ItemTemplate {
+                entry: CHOICE,
+                info: Some(Box::new(crate::items::test_template("Charz Prize"))),
+            },
+            SessionEvent::QuestOffer(benilla_protocol::messages::QuestOfferReward {
+                npc: NPC,
+                quest_id: QUEST,
+                title: "Charz".into(),
+                offer_text: "Thanks.".into(),
+                choices: vec![choice(6001), choice(CHOICE)],
+                ..Default::default()
+            }),
+        ],
+        3,
+    );
+    let latch = |rig: &Rig| {
+        rig.app
+            .world()
+            .non_send_resource::<crate::ui_quest::QuestGiver>()
+            .chosen_reward
+    };
+    assert_eq!(latch(&rig), 0);
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('CHAT_MSG_SYSTEM')
+             f:SetScript('OnEvent', function(_, _, line)
+                 if tostring(line):find('Experience gained', 1, true) then GetQuestReward(2) end
+             end)",
+        )
+        .unwrap();
+    let rx = tap(&mut rig);
+    let seen = rig.packets(
+        vec![SessionEvent::QuestComplete(QuestComplete {
+            quest_id: QUEST,
+            xp: 100,
+            ..Default::default()
+        })],
+        2,
+    );
+    assert_eq!(
+        sent(&rx, &["QuestgiverChooseReward"]),
+        [format!(
+            "QuestgiverChooseReward {{ npc: {NPC}, quest: {QUEST}, choice: 1 }}"
+        )],
+        "the listener's pick went out"
+    );
+    let lines: Vec<&str> = seen
+        .iter()
+        .filter(|s| s.event == "CHAT_MSG_SYSTEM")
+        .map(|s| s.args.as_str())
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].starts_with("Charz completed."), "{lines:?}");
+    assert!(lines[1].starts_with("Experience gained: 100."), "{lines:?}");
+    assert!(
+        lines[2].starts_with("Received item: ") && lines[2].contains("[Charz Prize]"),
+        "{lines:?}"
+    );
+    assert_eq!(latch(&rig), 0, "zeroed after its line");
 }
 
 /// The collected item in the backpack's first slot, its record cached, and its push to us.

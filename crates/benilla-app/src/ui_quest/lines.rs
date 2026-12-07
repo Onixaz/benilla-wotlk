@@ -84,14 +84,11 @@ pub(crate) fn quest_landed(world: &mut World, quest_id: u32) {
     }
 }
 
-/// The turn-in (`0x6d0e10`): its lines, each shown as the handler reaches it (`0x6d0e66`-`0x6d10b4`), the chosen reward's latch read and zeroed (`0x6d1061`, `0x6d10bc`), then the window closes unless the quest chains on (`0x6d10ca`, `0x6d10d4`).
+/// The turn-in (`0x6d0e10`): its lines, each shown as the handler reaches it (`0x6d0e66`-`0x6d10b4`), then the window closes unless the quest chains on (`0x6d10ca`, `0x6d10d4`).
 pub(crate) fn turn_in(world: &mut World, c: QuestComplete) {
-    let chosen = world
-        .get_non_send_resource_mut::<QuestGiver>()
-        .map_or(0, |mut g| std::mem::take(&mut g.chosen_reward));
     // What the handler queued so far fires ahead of the lines.
     crate::ui_script::live::fire_handler_events(world);
-    if let Some(chained) = turn_in_lines(world, c, chosen) {
+    if let Some(chained) = turn_in_lines(world, c) {
         super::giver_finished(world, chained, c.quest_id, false);
     }
 }
@@ -127,7 +124,7 @@ fn say_number(
 }
 
 /// The turn-in's lines in 12340's order (`0x6d0e66`-`0x6d10b4`), each at its own step with the `World` lent, so a line's listeners run before the next line's reads; whether the quest chains on, `None` with no template.
-fn turn_in_lines(world: &mut World, c: QuestComplete, chosen: u32) -> Option<bool> {
+fn turn_in_lines(world: &mut World, c: QuestComplete) -> Option<bool> {
     let t = {
         let log = world.get_resource::<QuestLog>()?;
         let commands = world.get_resource::<NetCommands>()?;
@@ -205,35 +202,46 @@ fn turn_in_lines(world: &mut World, c: QuestComplete, chosen: u32) -> Option<boo
         );
         text(world, &mut vm, "ARENA_POINTS_GAINED", c.arena_points);
     }
-    // The template's fixed rewards, then the chosen one with no count, each record read as its line comes up (`0x6d1018`-`0x6d10b4`).
-    let rewards = t
-        .rewards
-        .iter()
-        .filter(|&&(item, _)| item as i32 > 0)
-        .copied()
-        .chain((chosen != 0).then_some((chosen, 0)));
-    for (item, count) in rewards {
-        let line = {
-            let items = world.get_resource::<Items>()?;
-            let commands = world.get_resource::<NetCommands>()?;
-            match items.template(item, 0, commands) {
-                Some(it) => Some(crate::ui_items::item_link(item, &it.name, it.quality)),
-                None if items.template_answered_unknown(item) => continue,
-                None => None,
-            }
-        };
-        match line {
-            Some(link) => say(world, &mut vm, reward_item_line(&link, count)),
-            None => {
-                if let Some(mut waits) =
-                    world.get_non_send_resource_mut::<crate::items::RecordWaits>()
-                {
-                    waits.wait(item, crate::items::RecordWait::QuestReward(count), false);
-                }
-            }
+    // The template's fixed rewards, each record read as its line comes up (`0x6d1018`-`0x6d1051`).
+    for (item, count) in t.rewards.iter().copied() {
+        if item as i32 > 0 {
+            reward_line(world, &mut vm, item, count)?;
+        }
+    }
+    // The chosen reward's latch, read only now, after every line above and its listeners (`0x6d1061`), and zeroed after its own line (`0x6d10bc`).
+    let chosen = world
+        .get_non_send_resource::<QuestGiver>()
+        .map_or(0, |g| g.chosen_reward);
+    if chosen != 0 {
+        reward_line(world, &mut vm, chosen, 0)?;
+        if let Some(mut giver) = world.get_non_send_resource_mut::<QuestGiver>() {
+            giver.chosen_reward = 0;
         }
     }
     Some(chained)
+}
+
+/// One reward item's line with its record cached (`0x6d1051`, `0x6d10b4`), else its wait on the answer (`0x6d103b`, `0x6d107c`); `None` with no item cache.
+fn reward_line(world: &mut World, vm: &mut UiScript, item: u32, count: u32) -> Option<()> {
+    let link = {
+        let items = world.get_resource::<Items>()?;
+        let commands = world.get_resource::<NetCommands>()?;
+        match items.template(item, 0, commands) {
+            Some(it) => Some(crate::ui_items::item_link(item, &it.name, it.quality)),
+            None if items.template_answered_unknown(item) => return Some(()),
+            None => None,
+        }
+    };
+    match link {
+        Some(link) => say(world, vm, reward_item_line(&link, count)),
+        None => {
+            if let Some(mut waits) = world.get_non_send_resource_mut::<crate::items::RecordWaits>()
+            {
+                waits.wait(item, crate::items::RecordWait::QuestReward(count), false);
+            }
+        }
+    }
+    Some(())
 }
 
 /// The accept callback's process-wide count (`0x6df46d`).
@@ -254,35 +262,28 @@ pub(crate) fn accept_line(world: &mut World, quest_id: u32) {
         return;
     };
     say(world, &mut vm, UiError::s("ERR_QUEST_ACCEPTED_S", title));
+    // A type 1 quest triggers Group Quest then Groups (`0x6df450`, `0x6df457`; the answer's `0x6df309`, `0x6df310`).
+    if quest_type == 1 {
+        crate::tutorial::trigger_now(world, crate::tutorial::id::GROUP_QUEST);
+        crate::tutorial::trigger_now(world, crate::tutorial::id::GROUPS);
+    }
+    // The Quest Log tutorial's flag is tested only now, after those two's listeners (`0x6df461`; the answer's `0x6df318`).
     let flagged = world
         .get_resource::<crate::tutorial::Tutorials>()
         .is_some_and(|t| t.is_flagged(crate::tutorial::id::QUEST_LOG));
-    let tutorials = {
-        let mut accepts = world.get_resource_or_init::<AcceptCount>();
-        accept_tutorials(quest_type, flagged, &mut accepts.0)
-    };
-    // Each at the callback's step, after the line (`0x6df448`-`0x6df481`).
-    for tutorial in tutorials {
-        crate::tutorial::trigger_now(world, tutorial);
+    let due = quest_log_due(flagged, &mut world.get_resource_or_init::<AcceptCount>().0);
+    if due {
+        crate::tutorial::trigger_now(world, crate::tutorial::id::QUEST_LOG);
     }
 }
 
-/// The accept callback's tutorials (`0x6df448`-`0x6df481`): a quest of type 1 raises Group Quest
-/// then Groups, and from the fourth accept on the Quest Log one; the count stops once the Quest Log
-/// tutorial is acknowledged.
-fn accept_tutorials(quest_type: u32, quest_log_flagged: bool, accepts: &mut u32) -> Vec<u32> {
-    use crate::tutorial::id;
-    let mut out = Vec::new();
-    if quest_type == 1 {
-        out.extend([id::GROUP_QUEST, id::GROUPS]);
+/// Whether this accept triggers the Quest Log tutorial (`0x6df46b`-`0x6df47d`): unflagged, the count goes up and triggers from the fourth accept on; flagged, it stands.
+fn quest_log_due(quest_log_flagged: bool, accepts: &mut u32) -> bool {
+    if quest_log_flagged {
+        return false;
     }
-    if !quest_log_flagged {
-        *accepts = accepts.saturating_add(1);
-        if *accepts >= 4 {
-            out.push(id::QUEST_LOG);
-        }
-    }
-    out
+    *accepts = accepts.wrapping_add(1);
+    *accepts >= 4
 }
 
 /// The turn-in's coin string, 12340's `0x7e7d80`: each paid denomination through its
@@ -757,20 +758,47 @@ mod tests {
         );
     }
 
+    /// The Quest Log tutorial's flag is tested after the two group tutorials were triggered
+    /// (`0x6df450`, `0x6df457`, then `0x6df461`): a listener of either that flags it stops the
+    /// count (`0x6df46d`) and the Quest Log trigger (`0x6df481`) of the same accept.
+    #[test]
+    fn a_group_tutorials_listener_flagging_the_quest_log_one_stops_this_accepts_count() {
+        use crate::tutorial::id;
+        let (mut app, _rx) = app();
+        app.insert_resource(crate::tutorial::Tutorials::banked_for_test());
+        app.world()
+            .non_send_resource::<UiScript>()
+            .run(&format!(
+                "Triggered = {{}} local t = CreateFrame('Frame') t:RegisterEvent('TUTORIAL_TRIGGER')
+                 t:SetScript('OnEvent', function(_, _, n)
+                     Triggered[#Triggered + 1] = n
+                     if n == {} then FlagTutorial({}) end
+                 end)",
+                id::GROUPS + 1,
+                id::QUEST_LOG + 1
+            ))
+            .unwrap();
+        let mut group = template(9, "Group Quest", 0);
+        group.quest_type = 1;
+        app.world_mut()
+            .resource_mut::<QuestLog>()
+            .insert_template(group);
+        app.world_mut().insert_resource(AcceptCount(3));
+        accept_line(app.world_mut(), 9);
+        assert_eq!(triggered(&mut app), [id::GROUP_QUEST, id::GROUPS]);
+        assert_eq!(app.world().resource::<AcceptCount>().0, 3);
+    }
+
     #[test]
     fn an_acknowledged_quest_log_tutorial_stops_the_count() {
-        use crate::tutorial::id;
         let mut n = 0;
         for _ in 0..3 {
-            assert!(accept_tutorials(0, false, &mut n).is_empty());
+            assert!(!quest_log_due(false, &mut n));
         }
-        assert!(
-            accept_tutorials(0, true, &mut n).is_empty(),
-            "flagged: no count"
-        );
+        assert!(!quest_log_due(true, &mut n), "flagged: no count");
         assert_eq!(n, 3);
-        assert_eq!(accept_tutorials(0, false, &mut n), [id::QUEST_LOG]);
-        assert_eq!(accept_tutorials(0, false, &mut n), [id::QUEST_LOG]);
+        assert!(quest_log_due(false, &mut n));
+        assert!(quest_log_due(false, &mut n));
     }
 
     fn words(key: &str) -> String {
