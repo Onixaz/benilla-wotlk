@@ -293,8 +293,9 @@ fn trade_status(status: TradeStatus, trade: &mut TradeSession, commands: &NetCom
                 let _ = commands.0.send(ClientCommand::CancelTrade);
             }
         }
-        // The three that close the window, each through the partner setter, whose close ends on `CMSG_CANCEL_TRADE` whether a window stood or not (`0x587116` -> `0x704040`).
+        // The three that close the window: the packet's arm empties both offers (`0x704584`, `0x7045d3`), then each goes through the partner setter, whose close ends on `CMSG_CANCEL_TRADE` whether a window stood or not (`0x587116` -> `0x704040`).
         TradeStatus::Canceled | TradeStatus::Complete | TradeStatus::CloseWindow { .. } => {
+            trade.empty_offers();
             trade.close_window();
             let _ = commands.0.send(ClientCommand::CancelTrade);
             trade.clear_pending();
@@ -317,9 +318,9 @@ fn trade_status(status: TradeStatus, trade: &mut TradeSession, commands: &NetCom
         | TradeStatus::YouLogout
         | TradeStatus::TargetLogout
         | TradeStatus::TrialAccount => trade.clear_pending(),
-        // Code 13 shares the cancel's packet arm (`0x704584`): the coins zero, then the tail's clear.
+        // Code 13 shares the cancel's packet arm (`0x7044dd` -> `0x704584`): both offers' stored slots and coins empty, the window's arm the bare epilogue (`0x5874aa`), then the tail's clear.
         TradeStatus::Unknown13 => {
-            trade.zero_gold();
+            trade.empty_offers();
             trade.clear_pending();
         }
         // The accept flags are the window's (`0x586390`, `0x586930`); past `0x16`, the bare epilogue.
@@ -525,6 +526,63 @@ mod tests {
             .map(TradeStatus::code)
             .collect();
         assert_eq!(closes, vec![3, 8, 12]);
+    }
+
+    /// The packet arm of codes 3 and 13 (`0x704584`) and of 8 and 12 (`0x7045d3`) empties both offers' stored slots (`0x704594`, `0x7045e3`) and coins and writes nothing else: the trade id, both states and the enchant spells stand, and code 13 leaves the window and our offered items too (`0x5874aa`).
+    #[test]
+    fn the_closing_arms_and_code_13_empty_both_offers_and_keep_the_rest() {
+        let close = TradeStatus::CloseWindow {
+            result: 0,
+            target: false,
+            item: 0,
+        };
+        for status in [
+            TradeStatus::Canceled,
+            TradeStatus::Complete,
+            close,
+            TradeStatus::Unknown13,
+        ] {
+            let (commands, _rx) = sink();
+            let mut trade = TradeSession::default();
+            trade.initiate(0x7, false);
+            trade.open_window(9);
+            trade.offer_from(2, 0, 5);
+            trade.own_change_sent();
+            for their_window in [false, true] {
+                let mut slots = [None; 7];
+                slots[1] = Some(super::lock_tests::wire_item(118));
+                let ext = TradeStatusExtended {
+                    their_window,
+                    trade_id: 9,
+                    state_index: 2,
+                    side_state: 4,
+                    gold: 40,
+                    enchant_spell_id: 77,
+                    slots,
+                };
+                assert_eq!(trade.set_offer(&ext), OfferUpdate::Applied);
+                if !their_window {
+                    trade.mirror_own(&ext);
+                }
+            }
+            trade_status(status, &mut trade, &commands);
+            assert!(trade.our.slots.iter().all(Option::is_none), "{status:?}");
+            assert!(trade.their.slots.iter().all(Option::is_none), "{status:?}");
+            assert_eq!(trade.own_mirror, [false; 7], "{status:?}");
+            assert_eq!((trade.our.gold, trade.their.gold), (0, 0), "{status:?}");
+            assert_eq!(
+                (trade.trade_id, trade.own_state, trade.their_state()),
+                (9, 2, 4),
+                "{status:?}"
+            );
+            assert_eq!(trade.cells().enchant_spells, [77, 77], "{status:?}");
+            assert_eq!(trade.our_sources[1], Some((0, 5)), "{status:?}");
+            assert_eq!(
+                trade.is_open(),
+                status == TradeStatus::Unknown13,
+                "{status:?}"
+            );
+        }
     }
 
     /// The tail's clear set minus the three closing codes.
@@ -826,7 +884,7 @@ mod lock_tests {
         assert!(locked(&mut app, 1) && locked(&mut app, 2));
     }
 
-    fn wire_item(entry: u32) -> TradeItem {
+    pub(super) fn wire_item(entry: u32) -> TradeItem {
         TradeItem {
             entry,
             display_id: 1,
@@ -892,6 +950,21 @@ mod lock_tests {
         snapshot(&mut app, false, 5, &[(0, 2589)]);
         assert_eq!(log(&mut app), "");
         assert!(locked(&mut app, 2));
+    }
+
+    /// Code 13 empties both offers' stored slots (`0x704594`): the next own snapshot leaving a slot empty finds nothing stored and denies nothing (`0x704802`, `0x70486d`), and its offer update finds the partner's stored slot emptied against the window's copy and signals it (`0x7048b2` -> `0x586f96`).
+    #[test]
+    fn code_13_empties_the_stored_slots_the_next_snapshot_compares() {
+        let (mut app, _rx) = offered();
+        spy(&mut app, &["TRADE_TARGET_ITEM_CHANGED"]);
+        snapshot(&mut app, false, 5, &[(0, 2589), (2, 2770)]);
+        snapshot(&mut app, true, 5, &[(1, 118)]);
+        assert_eq!(log(&mut app), "TRADE_TARGET_ITEM_CHANGED:2");
+        status(&mut app, TradeStatus::Unknown13);
+        assert_eq!(log(&mut app), "", "the window's arm does nothing");
+        snapshot(&mut app, false, 6, &[(0, 2589)]);
+        assert_eq!(log(&mut app), "TRADE_TARGET_ITEM_CHANGED:2");
+        assert!(locked(&mut app, 1) && locked(&mut app, 2), "nothing denied");
     }
 
     /// `0x586fb6`, `0x5870d5`: the enchanting item unlocks when the partner's seventh slot changes and when a status closes the window.

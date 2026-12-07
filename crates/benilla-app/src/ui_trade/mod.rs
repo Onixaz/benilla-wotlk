@@ -27,15 +27,14 @@ struct TradeOffer {
     enchant_spell_id: u32,
 }
 
-/// The trade's network cells, which [`net`] fills and the verbs read at the call; cleared on a
-/// close and on disconnect.
+/// The trade's network cells, which [`net`] fills and the verbs read at the call.
 #[derive(Resource, Default)]
 pub(crate) struct TradeSession {
     /// The pending trade's guid (`0xca0fe8`): written by our initiate (`0x703da7`) and by an incoming `BEGIN_TRADE` with no initiate latched (`0x704507`), cleared by the status handler's tail (`0x70462e`) and with the session (`0x7048ea`), by nothing else.
     pending: Option<u64>,
-    /// The window's partner, taken from [`Self::pending`] at `OPEN_WINDOW` (`0x5874c4` -> `0x5874cb`) and zeroed at each close.
+    /// The window's partner (`0xbfa658`), taken from [`Self::pending`] at `OPEN_WINDOW` (`0x5874c4` -> `0x5874cb`) and zeroed at each close.
     partner: Option<u64>,
-    /// Where each of our offered items sits, in the cursor's space.
+    /// Where each of our offered items sits, in the cursor's space (`0xbfa620`): zeroed by an open and by the world entry, never by a close.
     our_sources: [Option<(i64, u32)>; TRADE_SLOT_COUNT],
     /// An incoming `BEGIN_TRADE` [`answer_trade_request`] has yet to answer; the reference answers inside the handler (`0x5873f9`) and has no such cell, so #1742 removes it.
     request: Option<u64>,
@@ -185,7 +184,15 @@ impl TradeSession {
         self.partner.is_some() && self.our_sources.contains(&Some((bag, slot)))
     }
 
-    /// The partner offer state our `CMSG_ACCEPT_TRADE` carries.
+    /// The 1-based trade slot our item at `(bag, slot)` was offered from, as the stack watch's refresh walks the seven (`0x5863d2`-`0x5863ee`): no partner test, so a closed trade's offer still answers.
+    fn offered_slot(&self, bag: i64, slot: u32) -> Option<i64> {
+        self.our_sources
+            .iter()
+            .position(|&s| s == Some((bag, slot)))
+            .map(|i| i as i64 + 1)
+    }
+
+    /// The partner offer state our `CMSG_ACCEPT_TRADE` carries (`0xca0b70`, read at `0x703f80`).
     pub(crate) fn their_state(&self) -> u32 {
         self.their_state
     }
@@ -280,21 +287,26 @@ impl TradeSession {
         self.initiated.then_some(self.pending).flatten()
     }
 
-    /// Close the window, the reference's trade-partner reset to `(0, 0)`, from `CANCELED`,
-    /// `COMPLETE`, `CLOSE_WINDOW`, the interaction close or the local `CloseTrade`: the window's
-    /// cells and the offers go, while the pending guid, the latch and the cursor flag stay for the
-    /// status handler's tail ([`Self::clear_pending`]), as do the request gate's stamp and
-    /// [`Self::named_lines`].
+    /// The window's close as each closer writes it (`0x587102`, `0x5879b0`, `0x58811f`): the partner zeroes and nothing else, so our offered items stand until the next open (`0x587233`) or the world entry (`0x5860a0`), and the trade id, both states and the enchant spells until the next `OPEN_WINDOW` (`0x704517`).
     pub(crate) fn close_window(&mut self) {
-        *self = TradeSession {
-            pending: self.pending,
-            request: self.request,
-            initiated: self.initiated,
-            use_cursor: self.use_cursor,
-            next_request_ms: self.next_request_ms,
-            named_lines: std::mem::take(&mut self.named_lines),
-            ..Default::default()
-        };
+        self.partner = None;
+        self.open = false;
+    }
+
+    /// The packet arm of codes 3 and 13 (`0x704584`) and of 8 and 12 (`0x7045d3`): both offers' stored slots empty in one clear (`0x704594`, `0x7045e3`) and both offers' coins zero; the trade id, the states and the enchant spells stand.
+    pub(crate) fn empty_offers(&mut self) {
+        self.our.slots = [None; TRADE_SLOT_COUNT];
+        self.their.slots = [None; TRADE_SLOT_COUNT];
+        self.own_mirror = [false; TRADE_SLOT_COUNT];
+        self.our.gold = 0;
+        self.their.gold = 0;
+    }
+
+    /// The world entry zeroes our offered items with the window's other cells (`0x5860a0`).
+    pub(crate) fn enter_world(&mut self) {
+        self.partner = None;
+        self.open = false;
+        self.our_sources = [None; TRADE_SLOT_COUNT];
     }
 
     /// The status handler's tail (`0x704628`, `0x70462e`): clear the initiate latch and the pending
@@ -304,12 +316,6 @@ impl TradeSession {
         self.initiated = false;
         self.pending = None;
         self.request = None;
-    }
-
-    /// Code 13's packet arm (`0x704584`): both offers' coins zero.
-    pub(crate) fn zero_gold(&mut self) {
-        self.our.gold = 0;
-        self.their.gold = 0;
     }
 
     /// `ONLY_CONJURED` and `NOT_ELIGIBLE` (cases 22 and 23, `0x587727`/`0x587742` → `0x586410`):
@@ -327,9 +333,12 @@ impl TradeSession {
         }
     }
 
-    /// Disconnect: a full reset (the cells' init, `0x7048de`-`0x7048f0`), owed signals included; a session teardown is not a trade event.
+    /// Disconnect, as the next game init and world entry leave the cells: the latch, the cursor flag and the pending guid zero (`0x7048de`-`0x7048f0`), the window's partner and our offered items with them (`0x5860a0`), the owed lines dropped; the trade id, the states, the stored slots and the coins are written by no init and stand.
     pub(crate) fn clear_session(&mut self) {
-        *self = TradeSession::default();
+        self.clear_pending();
+        self.use_cursor = false;
+        self.enter_world();
+        self.named_lines.clear();
     }
 
     #[cfg(test)]
@@ -417,6 +426,9 @@ pub(crate) fn enter_world(world: &mut World) {
     if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
         ui.write(benilla_ui::script::UiScript::enter_trade_world);
     }
+    if let Some(mut trade) = world.get_resource_mut::<TradeSession>() {
+        trade.enter_world();
+    }
 }
 
 /// Stack-count watch trade-window refresh (`0x7077f6` -> `0x5863c0`): if `item_guid` is offered in
@@ -435,11 +447,7 @@ pub(crate) fn update_player_item(world: &mut World, item_guid: u64) {
             let me = me.single().ok()?;
             let (bag, slot, _) =
                 crate::ui_items::find_carried_at(&me.0, &objects, |g| g == item_guid)?;
-            trade
-                .our_sources
-                .iter()
-                .position(|&s| s == Some((bag, slot)))
-                .map(|i| i as i64 + 1)
+            trade.offered_slot(bag, slot)
         },
         item_guid,
     )
@@ -1030,6 +1038,45 @@ mod tests {
         let empty = snapshot_of(false, 0, [None; TRADE_SLOT_COUNT]);
         assert_eq!(s.set_offer(&empty), OfferUpdate::Applied);
         assert!(s.mirror_own(&empty).is_empty());
+    }
+
+    /// A close zeroes the partner alone (`0x587102`, `0x5879b0`, `0x58811f`): our offered items stand for the stack watch's walk (`0x5863d2`) while the offered-item test answers no (`0x5864d3`), `AcceptTrade` still carries the partner's state (`0x703f80`), and a snapshot with the kept trade id is applied where another's is cancelled (`0x7046ae`, `0x7046b6`); the world entry zeroes the offered items (`0x5860a0`).
+    #[test]
+    fn a_close_zeroes_the_partner_and_nothing_else() {
+        let mut s = TradeSession::default();
+        s.initiate(0x7, false);
+        assert!(s.open_window(9));
+        s.offer_from(2, 0, 5);
+        s.own_change_sent();
+        let mut theirs = snapshot_of(true, 40, [None; TRADE_SLOT_COUNT]);
+        theirs.trade_id = 9;
+        theirs.side_state = 4;
+        theirs.enchant_spell_id = 77;
+        assert_eq!(s.set_offer(&theirs), OfferUpdate::Applied);
+
+        s.close_window();
+        assert_eq!((s.partner, s.is_open(), s.npc()), (None, false, None));
+        assert!(!s.offers(0, 5), "no partner, nothing offered");
+        assert_eq!(s.offered_slot(0, 5), Some(2), "the offered items stand");
+        assert_eq!((s.trade_id, s.own_state, s.their_state()), (9, 2, 4));
+        assert_eq!(s.cells().enchant_spells, [0, 77]);
+        assert_eq!(s.cells().target_gold, 40, "a local close writes no coins");
+
+        assert_eq!(s.set_offer(&theirs), OfferUpdate::Applied);
+        theirs.trade_id = 8;
+        assert_eq!(s.set_offer(&theirs), OfferUpdate::OtherTrade);
+
+        s.enter_world();
+        assert_eq!(s.offered_slot(0, 5), None);
+        assert_eq!(s.trade_id, 9, "the network cells are not the window's");
+
+        // The game init writes the latch, the cursor flag and the pending guid alone (`0x7048de`-`0x7048f0`).
+        s.initiate(0x7, true);
+        s.offer_from(2, 0, 5);
+        s.clear_session();
+        assert!(!s.target_set() && !s.initiated && !s.use_cursor);
+        assert_eq!(s.offered_slot(0, 5), None);
+        assert_eq!((s.trade_id, s.own_state, s.their_state()), (9, 2, 4));
     }
 
     /// The closes only send (`0x5879c4`, `0x587116`) and never write the request: an unanswered one stays for the ladder, which in 12340 has already answered inside the handler (`0x5873f9`).
