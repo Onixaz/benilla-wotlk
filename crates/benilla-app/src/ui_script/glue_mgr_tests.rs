@@ -986,7 +986,7 @@ fn a_realm_split_answer_fires_the_split_notice() {
 
 /// An app with the manager, the native login's glue asks and the stock glue VM on the login
 /// screen. Returns it, the credentials channel and the abandon generation.
-fn stock_app() -> (
+pub(super) fn stock_app() -> (
     App,
     crossbeam_channel::Receiver<LoginRequest>,
     Arc<AtomicU64>,
@@ -1040,12 +1040,12 @@ fn stock_app() -> (
     (app, rx, abandon)
 }
 
-fn vm(app: &App) -> &UiScript {
+pub(super) fn vm(app: &App) -> &UiScript {
     app.world().non_send_resource::<UiScript>()
 }
 
 /// The dialog the stock `GlueDialog` shows: its type and text, or `None` when hidden.
-fn dialog(app: &App) -> Option<(String, String)> {
+pub(super) fn dialog(app: &App) -> Option<(String, String)> {
     let (shown, which, text) = vm(app)
         .eval::<(bool, String, String)>(
             "return GlueDialog:IsShown() == 1, GlueDialog.which or '', GlueDialogText:GetText() or ''",
@@ -1066,7 +1066,7 @@ fn accept_agreements(app: &mut App) {
     app.update();
 }
 
-fn type_and_login(app: &mut App) {
+pub(super) fn type_and_login(app: &mut App) {
     vm(app)
         .run(
             "AccountLoginAccountEdit:SetText('probe') AccountLoginPasswordEdit:SetText('secret') \
@@ -1305,7 +1305,10 @@ fn pump(
 
 /// The stock login screen, agreements accepted, over the IO thread's cycle and a fake realmd
 /// listing `realms`; `realm_name` is the persisted `realmName`.
-fn live_app(realms: impl FnOnce(&str) -> Vec<FakeRealm>, realm_name: &str) -> (App, fake::Realmd) {
+pub(super) fn live_app(
+    realms: impl FnOnce(&str) -> Vec<FakeRealm>,
+    realm_name: &str,
+) -> (App, fake::Realmd) {
     let (app, realmd, _) = live_app_with(realms, realm_name, &[]);
     (app, realmd)
 }
@@ -1407,7 +1410,7 @@ fn area_row(name: &str) -> benilla_formats::AreaTableRow {
 }
 
 /// Run frames, the VM's own tick between them, until `done` holds.
-fn until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+pub(super) fn until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
     let deadline = std::time::Instant::now() + fake::WAIT;
     while !done(app) {
         if std::time::Instant::now() >= deadline {
@@ -1444,7 +1447,7 @@ fn log_in(app: &mut App) {
     app.update();
 }
 
-fn shown(app: &App, frame: &str) -> bool {
+pub(super) fn shown(app: &App, frame: &str) -> bool {
     vm(app)
         .eval::<bool>(&format!("return {frame}:IsShown() == 1"))
         .unwrap()
@@ -1602,7 +1605,7 @@ fn an_empty_realm_list_asks_again_and_shows_it() {
 
 /// Three characters: a living night elf druid in Teldrassil, a ghost human warrior in Elwynn, and
 /// a gnome mage in a zone `AreaTable` has no row for.
-fn roster3() -> Vec<benilla_protocol::Character> {
+pub(super) fn roster3() -> Vec<benilla_protocol::Character> {
     let mut alpha = crate::char_select::test_character(0x11, "Alpha");
     (
         alpha.race,
@@ -1625,7 +1628,7 @@ fn roster3() -> Vec<benilla_protocol::Character> {
 /// `GetNumAddOns` is the add-on list's verb, which this screen's `OnShow` reaches first
 /// (`UpdateAddonButton`, `AddonList.lua:4`) and which the glue VM does not have yet; the test
 /// defines it empty, or the show raises there and never asks for the list.
-fn char_select_app(
+pub(super) fn char_select_app(
     roster: &[benilla_protocol::Character],
     last: &str,
     chosen: bool,
@@ -1674,7 +1677,7 @@ fn char_select_app_on(
 }
 
 /// How many times the listener saw `event`.
-fn seen(app: &App, event: &str) -> usize {
+pub(super) fn seen(app: &App, event: &str) -> usize {
     vm(app)
         .eval::<usize>(&format!(
             "local n = 0 for _, e in ipairs(EVENTS) do \

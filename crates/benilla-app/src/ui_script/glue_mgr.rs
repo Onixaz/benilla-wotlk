@@ -2430,3 +2430,7 @@ pub(super) fn seat_glue_vm(world: &mut World, script: &mut UiScript) {
 #[cfg(test)]
 #[path = "glue_mgr_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "glue_characterization_tests.rs"]
+mod characterization;
