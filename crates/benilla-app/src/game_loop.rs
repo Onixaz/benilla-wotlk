@@ -263,6 +263,7 @@ pub(crate) fn run_idle(world: &mut World) {
 }
 
 /// A client timer (`0x403370`) on the event timers' queue, by its callback.
+/// The area-trigger check (`0x6dbe30`) and the account-data save (`0x6b9340`) join it in #1736.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientTimer {
     /// `0x573670`, the ready check's 30 s close, armed for the initiator (`0x57486b`).

@@ -279,6 +279,44 @@ fn the_client_timers_due_in_one_frame_run_earliest_first() {
     }
 }
 
+/// A ready check started in the `/partytest` sandbox runs both steps of the server's echo: the arm
+/// (`0x574d50`) and the initiator-name step (`0x5747d0`), whose `READY_CHECK` (`0x574808`) is
+/// followed by the initiator's 30 s timer (`0x57486b`); its run (`0x573670`) closes the check.
+#[test]
+fn a_sandbox_ready_check_arms_the_initiators_timer_and_closes() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![party_we_lead()], 1);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_party::GroupState>()
+        .test = true;
+    rig.take();
+    let rx = tap(&mut rig);
+    call(&mut rig, "DoReadyCheck() return ''");
+    rig.run(1);
+    assert!(
+        !sent(&rx).iter().any(|c| c.contains("ReadyCheck")),
+        "the sandbox answers for the server"
+    );
+    let events: Vec<String> = rig.take().into_iter().map(|s| s.event).collect();
+    assert!(events.iter().any(|e| e == "READY_CHECK"), "{events:?}");
+    fn script(rig: &mut Rig) -> bevy::prelude::Mut<'_, benilla_ui::script::UiScript> {
+        rig.app
+            .world_mut()
+            .non_send_resource_mut::<benilla_ui::script::UiScript>()
+    }
+    let due = script(&mut rig)
+        .ready_check_timer_due()
+        .expect("the initiator's timer (`0x57486b`)");
+    script(&mut rig).set_now(due + 1.0);
+    rig.run(1);
+    let lines = system_lines(&mut rig);
+    assert!(lines.iter().any(|l| l.contains("Away")), "{lines:?}");
+    assert_eq!(script(&mut rig).ready_check_timer_due(), None);
+}
+
 /// `StartDuel` by name matches a held player (`0x520190`), casts the book's duel spell at it
 /// through the cast entry inside the call (`0x5cf9a1`), then stores it as the challenger
 /// (`0x5cf9a9`).
