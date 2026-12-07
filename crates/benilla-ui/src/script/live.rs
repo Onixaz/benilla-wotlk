@@ -2219,7 +2219,7 @@ pub trait LiveState {
     /// `CMSG_GOSSIP_SELECT_OPTION` for option `slot` (0-based) to the held NPC, then the menu emptied (`0x58b040`, `0x58b045`).
     fn select_gossip_option(&mut self, _slot: usize, _code: Option<String>) {}
 
-    /// The questgiver send for quest row `row` (0-based, whole menu) to the held NPC (`0x58b070`, `0x58b130`).
+    /// The questgiver send for quest row `row` (0-based, whole menu) to the held NPC (`0x58b070`, `0x58b120`).
     fn select_gossip_quest(&mut self, _row: usize) {}
 
     /// `CloseGossip`'s zero set (`0x58a550`): how many `GOSSIP_CLOSED`s it fires, 0 with no NPC held.

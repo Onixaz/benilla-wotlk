@@ -3484,7 +3484,8 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn select_gossip_quest(&mut self, row: usize) {
-        self.gossip.select_quest(row);
+        let own_player = self.me().is_some();
+        self.gossip.select_quest(row, own_player);
     }
 
     fn item_text(&self) -> Option<benilla_ui::script::ItemTextRead> {
