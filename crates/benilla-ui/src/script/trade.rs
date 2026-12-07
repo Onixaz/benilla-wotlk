@@ -296,11 +296,16 @@ fn put_down_sound(model: &mut crate::script::ModelGuard<'_>, item: &CursorItem) 
     }
 }
 
-/// One send of our offer's slot setter: `id` the 1-based trade slot, `bag` and `slot` in the cursor's space.
+/// One send of our offer's slot setter: `id` the 1-based trade slot, `bag` and `slot` in the cursor's space, `guid` the item the slot's cell takes (`0xbfa620`), 0 with no item store lent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TradeItemSend {
     /// `CMSG_SET_TRADE_ITEM` (`0x7040b0`).
-    Set { id: u32, bag: i64, slot: u32 },
+    Set {
+        id: u32,
+        bag: i64,
+        slot: u32,
+        guid: u64,
+    },
     /// `CMSG_CLEAR_TRADE_ITEM` (`0x7041a0`).
     Clear { id: u32 },
 }
@@ -402,6 +407,7 @@ fn set_own_item(
                 id,
                 bag: item.bag,
                 slot: item.slot,
+                guid,
             })));
             if i == 6 {
                 // Bound, and not bound for the trade (`0x586a16`, `0x586a22`).
@@ -557,6 +563,7 @@ fn open_with_cursor(model: &mut crate::script::ModelGuard<'_>) {
         id: i as u32 + 1,
         bag: item.bag,
         slot: item.slot,
+        guid,
     })));
     cursor::clear_cursor_with(model, false, true);
     model.trade_own_items[i] = Some(TradeOwnItem { guid, item });
@@ -1523,7 +1530,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 1,
                 bag: 0,
-                slot: 1
+                slot: 1,
+                guid: 0x4000_0000_0000_0001,
             }]
         );
         assert!(s.cursor_payload().is_none() && locked(&s, 1) && s.trade_offers_slot(0));
@@ -1549,7 +1557,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 7,
                 bag: 0,
-                slot: 2
+                slot: 2,
+                guid: 0x4000_0000_0000_0002,
             }]
         );
         assert!(s.trade_offers_slot(6) && !s.trade_offers_slot(0) && locked(&s, 2));
@@ -1666,7 +1675,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 2,
                 bag: 0,
-                slot: 1
+                slot: 1,
+                guid: 0x4000_0000_0000_0001,
             }]
         );
         assert!(s.cursor_payload().is_none());
@@ -1718,7 +1728,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 1,
                 bag: 0,
-                slot: 2
+                slot: 2,
+                guid: 0x4000_0000_0000_0002,
             }],
             "the placement alone goes out"
         );
@@ -1994,7 +2005,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 2,
                 bag: 0,
-                slot: 2
+                slot: 2,
+                guid: 0x4000_0000_0000_0002,
             }]
         );
         assert_eq!(

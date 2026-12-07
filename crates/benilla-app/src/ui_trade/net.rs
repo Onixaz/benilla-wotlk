@@ -546,7 +546,7 @@ mod tests {
             let mut trade = TradeSession::default();
             trade.initiate(0x7, false);
             trade.open_window(9);
-            trade.offer_from(2, 0, 5);
+            trade.offer_item(2, 0x45);
             trade.own_change_sent();
             for their_window in [false, true] {
                 let mut slots = [None; 7];
@@ -576,7 +576,7 @@ mod tests {
                 "{status:?}"
             );
             assert_eq!(trade.cells().enchant_spells, [77, 77], "{status:?}");
-            assert_eq!(trade.our_sources[1], Some((0, 5)), "{status:?}");
+            assert_eq!(trade.our_items[1], 0x45, "{status:?}");
             assert_eq!(
                 trade.is_open(),
                 status == TradeStatus::Unknown13,
@@ -632,7 +632,7 @@ mod tests {
         {
             let (commands, _rx) = sink();
             let mut trade = open_trade();
-            trade.offer_from(2, 0, 5);
+            trade.offer_item(2, 0x45);
             trade.set_own_gold(700);
             trade_status(TradeStatus::OnlyConjured { slot }, &mut trade, &commands);
             assert!(trade.is_open(), "slot {slot}: the window stays up");
@@ -837,6 +837,62 @@ mod lock_tests {
             run(&mut app, "CloseTrade()");
             assert_eq!(log(&mut app), coins, "{closing:?}");
         }
+    }
+
+    /// The stack watch's refresh compares the changed item's guid with each slot's (`0x5863d9`, `0x5863e4`), and a close leaves the slots standing (`0x587102`): after a cancel the offered item signals its slot wherever it now sits, and a stack put where it sat signals nothing.
+    #[test]
+    fn a_closed_trades_offer_answers_the_stack_watch_by_guid() {
+        let (mut app, _rx) = offered();
+        let offered_in = |app: &App| app.world().resource::<TradeSession>().our_items;
+        assert_eq!(
+            offered_in(&app),
+            [0x4000_0000_0000_0001, 0, 0x4000_0000_0000_0002, 0, 0, 0, 0],
+            "each placement wrote its item's guid (`0x586a4e`)"
+        );
+        status(&mut app, TradeStatus::Canceled);
+        log(&mut app);
+        // The first offered item leaves the pack and another stack takes its slot.
+        const STRANGER: u64 = 0x4000_0000_0000_0009;
+        let mut slots = std::collections::HashMap::new();
+        slots.insert(
+            1,
+            ContainerSlot {
+                guid: STRANGER,
+                item_id: 2589,
+                count: 3,
+                ..Default::default()
+            },
+        );
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .set_container(
+                0,
+                Some(ContainerState {
+                    bag_family: 0,
+                    name: None,
+                    num_slots: 16,
+                    slots,
+                }),
+            );
+        let changed = |app: &mut App, guid: u64| {
+            super::super::update_player_item(app.world_mut(), guid);
+            crate::ui_script::live::fire_handler_events(app.world_mut());
+            log(app)
+        };
+        assert_eq!(changed(&mut app, STRANGER), "", "no slot holds its guid");
+        assert_eq!(
+            changed(&mut app, 0x4000_0000_0000_0001),
+            "TRADE_PLAYER_ITEM_CHANGED:1"
+        );
+        assert_eq!(
+            changed(&mut app, 0x4000_0000_0000_0002),
+            "TRADE_PLAYER_ITEM_CHANGED:3"
+        );
+        // A zero guid is no item (`0x5863cd`), though four slots hold zero.
+        assert_eq!(changed(&mut app, 0), "");
+        // The world entry zeroes the slots (`0x5860a0`).
+        super::super::enter_world(app.world_mut());
+        assert_eq!(changed(&mut app, 0x4000_0000_0000_0001), "");
     }
 
     /// The completed trade's items leave before or after its status: an item gone first is out of the offer and unlocks nothing (`0x70b0df` -> `0x586aa0`), one still held unlocks at the status (`0x5864b3`).

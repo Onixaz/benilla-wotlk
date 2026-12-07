@@ -34,8 +34,8 @@ pub(crate) struct TradeSession {
     pending: Option<u64>,
     /// The window's partner (`0xbfa658`), taken from [`Self::pending`] at `OPEN_WINDOW` (`0x5874c4` -> `0x5874cb`) and zeroed at each close.
     partner: Option<u64>,
-    /// Where each of our offered items sits, in the cursor's space (`0xbfa620`): zeroed by an open and by the world entry, never by a close.
-    our_sources: [Option<(i64, u32)>; TRADE_SLOT_COUNT],
+    /// Each of our offered items' guid, 0 for none (`0xbfa620`, written at `0x587391` and `0x586a4e`): zeroed by an open and by the world entry, never by a close.
+    our_items: [u64; TRADE_SLOT_COUNT],
     /// An incoming `BEGIN_TRADE` [`answer_trade_request`] has yet to answer; the reference answers inside the handler (`0x5873f9`) and has no such cell, so #1742 removes it.
     request: Option<u64>,
     /// Our `CMSG_INITIATE_TRADE` is live: the initiate latch (`0xca0fe0`), set only as it goes out
@@ -141,7 +141,7 @@ impl TradeSession {
         self.their = TradeOffer::default();
         self.own_mirror = [false; TRADE_SLOT_COUNT];
         if self.open {
-            self.our_sources = [None; TRADE_SLOT_COUNT];
+            self.our_items = [0; TRADE_SLOT_COUNT];
         }
         self.open
     }
@@ -179,16 +179,19 @@ impl TradeSession {
         self.their.slots[6].as_ref().map(|i| i.perm_enchant)
     }
 
-    /// Whether our offer holds the item at `(bag, slot)` (`0x5864d0`): never with no partner (`0x5864d3`-`0x5864de`).
-    pub(crate) fn offers(&self, bag: i64, slot: u32) -> bool {
-        self.partner.is_some() && self.our_sources.contains(&Some((bag, slot)))
+    /// Whether our offer holds the item `guid` (`0x5864d0`, the guid compare at `0x5864f6`-`0x586502`): never with no partner (`0x5864d3`-`0x5864de`). Deviation: a zero guid answers no, where the reference's walk would match an empty slot.
+    pub(crate) fn offers(&self, guid: u64) -> bool {
+        guid != 0 && self.partner.is_some() && self.our_items.contains(&guid)
     }
 
-    /// The 1-based trade slot our item at `(bag, slot)` was offered from, as the stack watch's refresh walks the seven (`0x5863d2`-`0x5863ee`): no partner test, so a closed trade's offer still answers.
-    fn offered_slot(&self, bag: i64, slot: u32) -> Option<i64> {
-        self.our_sources
+    /// The 1-based trade slot holding the item `guid`, as the stack watch's refresh walks the seven guids (`0x5863d2`-`0x5863ee`, the compare at `0x5863d9` and `0x5863e4`): none for a zero guid (`0x5863cd`), and no partner test, so a closed trade's offer still answers wherever the item now sits.
+    fn offered_slot(&self, guid: u64) -> Option<i64> {
+        if guid == 0 {
+            return None;
+        }
+        self.our_items
             .iter()
-            .position(|&s| s == Some((bag, slot)))
+            .position(|&g| g == guid)
             .map(|i| i as i64 + 1)
     }
 
@@ -197,13 +200,13 @@ impl TradeSession {
         self.their_state
     }
 
-    /// Our item at `(bag, slot)` went out to trade slot `id_1based` (`0x7040b0`).
-    pub(crate) fn offer_from(&mut self, id_1based: u32, bag: i64, slot: u32) {
+    /// Our item `guid` went out to trade slot `id_1based` (`0x7040b0`; the slot's guid written at `0x587391`, `0x586a4e`).
+    pub(crate) fn offer_item(&mut self, id_1based: u32, guid: u64) {
         if let Some(source) = id_1based
             .checked_sub(1)
-            .and_then(|i| self.our_sources.get_mut(i as usize))
+            .and_then(|i| self.our_items.get_mut(i as usize))
         {
-            *source = Some((bag, slot));
+            *source = guid;
         }
     }
 
@@ -211,9 +214,9 @@ impl TradeSession {
     pub(crate) fn clear_own_item(&mut self, id_1based: u32) {
         if let Some(source) = id_1based
             .checked_sub(1)
-            .and_then(|i| self.our_sources.get_mut(i as usize))
+            .and_then(|i| self.our_items.get_mut(i as usize))
         {
-            *source = None;
+            *source = 0;
         }
     }
 
@@ -257,7 +260,7 @@ impl TradeSession {
         for (i, slot) in ext.slots.iter().enumerate() {
             if self.own_mirror[i] && slot.is_none() {
                 denied.push(i as u8);
-                self.our_sources[i] = None;
+                self.our_items[i] = 0;
             }
             self.own_mirror[i] = slot.is_some();
         }
@@ -306,7 +309,7 @@ impl TradeSession {
     pub(crate) fn enter_world(&mut self) {
         self.partner = None;
         self.open = false;
-        self.our_sources = [None; TRADE_SLOT_COUNT];
+        self.our_items = [0; TRADE_SLOT_COUNT];
     }
 
     /// The status handler's tail (`0x704628`, `0x70462e`): clear the initiate latch and the pending
@@ -329,7 +332,7 @@ impl TradeSession {
             self.our.gold = 0;
         } else if let Some(cell) = self.our.slots.get_mut(usize::from(slot)) {
             *cell = None;
-            self.our_sources[usize::from(slot)] = None;
+            self.our_items[usize::from(slot)] = 0;
         }
     }
 
@@ -360,16 +363,16 @@ impl TradeSession {
         std::mem::take(&mut self.named_lines)
     }
 
-    /// Our first trade slot offered from `(bag, slot)`.
+    /// Our first trade slot holding the item `guid`.
     #[cfg(test)]
-    pub(crate) fn offer_from_for_test(&mut self, bag: i64, slot: u32) {
-        self.our_sources[0] = Some((bag, slot));
+    pub(crate) fn offer_item_for_test(&mut self, guid: u64) {
+        self.our_items[0] = guid;
     }
 
-    /// Our own offer as `(gold, which slots are offered from a bag)`.
+    /// Our own offer as `(gold, which slots hold an item)`.
     #[cfg(test)]
     pub(crate) fn own_offer_for_test(&self) -> (u32, [bool; TRADE_SLOT_COUNT]) {
-        (self.our.gold, self.our_sources.map(|s| s.is_some()))
+        (self.our.gold, self.our_items.map(|g| g != 0))
     }
 }
 
@@ -431,28 +434,12 @@ pub(crate) fn enter_world(world: &mut World) {
     }
 }
 
-/// Stack-count watch trade-window refresh (`0x7077f6` -> `0x5863c0`): if `item_guid` is offered in
-/// one of our seven trade slots, fires `TRADE_PLAYER_ITEM_CHANGED` with that 1-based slot.
+/// Stack-count watch trade-window refresh (`0x7077f6` -> `0x5863c0`): if the guid `item_guid` is in
+/// one of our seven trade slots (`0x5863d9`, `0x5863e4`), fires `TRADE_PLAYER_ITEM_CHANGED` with that 1-based slot, wherever the item sits.
 pub(crate) fn update_player_item(world: &mut World, item_guid: u64) {
-    if item_guid == 0 {
-        return;
-    }
-    let slot = bevy::ecs::system::RunSystemOnce::run_system_once_with(
-        &mut *world,
-        |In(item_guid): In<u64>,
-         trade: Option<Res<TradeSession>>,
-         me: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
-         objects: crate::net::Objects| {
-            let trade = trade?;
-            let me = me.single().ok()?;
-            let (bag, slot, _) =
-                crate::ui_items::find_carried_at(&me.0, &objects, |g| g == item_guid)?;
-            trade.offered_slot(bag, slot)
-        },
-        item_guid,
-    )
-    .ok()
-    .flatten();
+    let slot = world
+        .get_resource::<TradeSession>()
+        .and_then(|trade| trade.offered_slot(item_guid));
     if let (Some(slot), Some(mut ui)) = (
         slot,
         world.get_resource_mut::<crate::ui_script::live::UiEvents>(),
@@ -741,7 +728,12 @@ pub(crate) fn run_request(world: &mut World, request: TradeRequest) {
             trade.own_change_sent();
         }
         // A placement (`0x7040b0`): the UI id is 1-based, the wire slot 0-based, and the cursor's bag and slot map to the wire position; counted (`0x70415f`).
-        TradeRequest::Item(TradeItemSend::Set { id, bag, slot }) => {
+        TradeRequest::Item(TradeItemSend::Set {
+            id,
+            bag,
+            slot,
+            guid,
+        }) => {
             let Some((wire_bag, wire_slot)) = crate::ui_items::wire_pos(bag, slot) else {
                 info!(target: "trade", "set item: slot {id} <- bag {bag}/{slot} has no wire position — dropped");
                 return;
@@ -749,7 +741,7 @@ pub(crate) fn run_request(world: &mut World, request: TradeRequest) {
             let Some(trade_slot) = id.checked_sub(1).and_then(|n| u8::try_from(n).ok()) else {
                 return;
             };
-            trade.offer_from(id, bag, slot);
+            trade.offer_item(id, guid);
             info!(target: "trade", "set item: slot {id} <- bag {bag}/{slot} (wire {wire_bag}/{wire_slot}); sending CMSG_SET_TRADE_ITEM");
             let _ = net.0.send(ClientCommand::SetTradeItem {
                 trade_slot,
@@ -885,6 +877,9 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An offered item's guid.
+    const ITEM: u64 = 0x45;
     use benilla_protocol::messages::{TradeStatus, TradeStatusExtended};
     use benilla_protocol::SessionEvent;
 
@@ -1013,28 +1008,24 @@ mod tests {
         let mut s = TradeSession::default();
         s.initiate(0x7, false);
         assert!(s.open_window(0));
-        s.offer_from(1, 0, 5);
+        s.offer_item(1, ITEM);
         let mut slots = [None; TRADE_SLOT_COUNT];
         slots[0] = Some(wire_item(100));
         let filled = snapshot_of(false, 0, slots);
         assert_eq!(s.set_offer(&filled), OfferUpdate::Applied);
         assert!(s.mirror_own(&filled).is_empty());
-        assert!(s.offers(0, 5));
+        assert!(s.offers(ITEM));
 
         // The tail cleared the pending guid; the open with none closes.
         s.clear_pending();
         assert!(!s.open_window(0));
-        assert!(!s.offers(0, 5), "no partner, nothing offered");
-        assert_eq!(
-            s.our_sources[0],
-            Some((0, 5)),
-            "the close zeroes the partner alone"
-        );
+        assert!(!s.offers(ITEM), "no partner, nothing offered");
+        assert_eq!(s.our_items[0], ITEM, "the close zeroes the partner alone");
 
         // The next trade's offer starts empty and its first empty own snapshot denies nothing.
         s.initiate(0x8, false);
         assert!(s.open_window(0));
-        assert!(!s.offers(0, 5));
+        assert!(!s.offers(ITEM));
         let empty = snapshot_of(false, 0, [None; TRADE_SLOT_COUNT]);
         assert_eq!(s.set_offer(&empty), OfferUpdate::Applied);
         assert!(s.mirror_own(&empty).is_empty());
@@ -1046,7 +1037,7 @@ mod tests {
         let mut s = TradeSession::default();
         s.initiate(0x7, false);
         assert!(s.open_window(9));
-        s.offer_from(2, 0, 5);
+        s.offer_item(2, ITEM);
         s.own_change_sent();
         let mut theirs = snapshot_of(true, 40, [None; TRADE_SLOT_COUNT]);
         theirs.trade_id = 9;
@@ -1056,8 +1047,8 @@ mod tests {
 
         s.close_window();
         assert_eq!((s.partner, s.is_open(), s.npc()), (None, false, None));
-        assert!(!s.offers(0, 5), "no partner, nothing offered");
-        assert_eq!(s.offered_slot(0, 5), Some(2), "the offered items stand");
+        assert!(!s.offers(ITEM), "no partner, nothing offered");
+        assert_eq!(s.offered_slot(ITEM), Some(2), "the offered items stand");
         assert_eq!((s.trade_id, s.own_state, s.their_state()), (9, 2, 4));
         assert_eq!(s.cells().enchant_spells, [0, 77]);
         assert_eq!(s.cells().target_gold, 40, "a local close writes no coins");
@@ -1067,15 +1058,15 @@ mod tests {
         assert_eq!(s.set_offer(&theirs), OfferUpdate::OtherTrade);
 
         s.enter_world();
-        assert_eq!(s.offered_slot(0, 5), None);
+        assert_eq!(s.offered_slot(ITEM), None);
         assert_eq!(s.trade_id, 9, "the network cells are not the window's");
 
         // The game init writes the latch, the cursor flag and the pending guid alone (`0x7048de`-`0x7048f0`).
         s.initiate(0x7, true);
-        s.offer_from(2, 0, 5);
+        s.offer_item(2, ITEM);
         s.clear_session();
         assert!(!s.target_set() && !s.initiated && !s.use_cursor);
-        assert_eq!(s.offered_slot(0, 5), None);
+        assert_eq!(s.offered_slot(ITEM), None);
         assert_eq!((s.trade_id, s.own_state, s.their_state()), (9, 2, 4));
     }
 
@@ -1244,18 +1235,18 @@ mod tests {
         );
     }
 
-    /// Our offer's sources follow the sends: a placement records where the item sits, a clear forgets it (`0x5864d0` reads them).
+    /// Our offer's items follow the sends: a placement records the item's guid, a clear forgets it (`0x5864d0` reads them).
     #[test]
     fn own_offer_sources_follow_the_sends() {
         let mut s = TradeSession::default();
         s.begin(0x7);
         s.open_window(0);
-        s.offer_from(2, 0, 5);
-        assert!(s.offers(0, 5));
+        s.offer_item(2, ITEM);
+        assert!(s.offers(ITEM));
         s.set_own_gold(500);
         assert_eq!(s.our.gold, 500);
         s.clear_own_item(2);
-        assert!(!s.offers(0, 5), "clearing forgets the source");
+        assert!(!s.offers(ITEM), "clearing forgets the item");
     }
 
     #[test]
@@ -1926,6 +1917,7 @@ mod tests {
             slots.insert(
                 1,
                 benilla_ui::script::ContainerSlot {
+                    guid: ITEM,
                     item_id: 2589,
                     count: 1,
                     ..Default::default()
@@ -1965,6 +1957,6 @@ mod tests {
             ),
             "clearing our filled UI slot 1 ships CMSG_CLEAR_TRADE_ITEM for wire slot 0"
         );
-        assert!(!app.world().resource::<TradeSession>().offers(0, 1));
+        assert!(!app.world().resource::<TradeSession>().offers(ITEM));
     }
 }
