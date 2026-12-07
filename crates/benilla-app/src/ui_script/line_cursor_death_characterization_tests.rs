@@ -1,0 +1,259 @@
+//! Characterization of a displayed line's sound against its event, of the cursor verbs' write and
+//! of the death verbs' sends (#1392 batch 9, #1369), through whole frames with the stock UI. The
+//! sound's side is read off the UI sound record ([`crate::sound::ui::played`]), the packets off the
+//! `login_full` tap.
+
+use benilla_protocol::SessionEvent;
+use crossbeam_channel::Receiver;
+
+use super::characterization_tests::{Rig, OBJECT_TYPE_PLAYER};
+use crate::net::ClientCommand;
+use crate::sound::ui::played;
+use crate::target::CursorKind;
+use crate::ui_action::{CastFail, UiError};
+
+/// A sounding row of the message catalog: an error line with a speech tag.
+const VOICED: &str = "ERR_NOT_ENOUGH_MONEY";
+/// A spell of the shipped catalog, for a cast refusal.
+const FIREBALL: u32 = 133;
+/// The cast failure whose line is `ERR_GENERIC_NO_TARGET`, a row with a speech tag.
+const NO_TARGET: u8 = 0x09;
+
+/// Run `chunk` with the `World` lent, as a click's script call runs.
+fn lua(rig: &mut Rig, chunk: &str) {
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run(chunk))
+        .expect("a VM")
+        .expect("the chunk runs");
+}
+
+/// A listener that plays a kit of its own at each red line, so the sound record orders the
+/// line's event against the line's sound; the login's sounds are taken.
+fn listen(rig: &mut Rig) {
+    lua(
+        rig,
+        r#"local f = CreateFrame("Frame")
+           f:RegisterEvent("UI_ERROR_MESSAGE")
+           f:SetScript("OnEvent", function() PlaySound("igMainMenuOpen") end)"#,
+    );
+    rig.run(1);
+    played::take();
+}
+
+/// The listener's own play, as the record names it.
+const LISTENER: &str = r#"KitName("igMainMenuOpen")"#;
+
+/// A short name for each command the death verbs send, in the order sent; the rest are dropped.
+fn sent(rx: &Receiver<ClientCommand>) -> Vec<String> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::RepopRequest { automatic } => Some(format!("repop {automatic}")),
+            ClientCommand::ReclaimCorpse { corpse } => Some(format!("reclaim {corpse:#x}")),
+            ClientCommand::ResurrectResponse { caster, accept } => {
+                Some(format!("resurrect {caster:#x} {accept}"))
+            }
+            ClientCommand::SpiritHealerActivate { npc } => Some(format!("healer {npc:#x}")),
+            ClientCommand::SelfRes => Some("self res".into()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One frame with the loading cover down, which the headless rig never lifts: under it the cursor
+/// is the plain arrow whatever was written.
+fn frame(rig: &mut Rig) {
+    rig.app
+        .world_mut()
+        .insert_resource(crate::loading_screen::LoadingScreen::default());
+    rig.run(1);
+}
+
+/// The displayed cursor's kind and its unable half.
+fn cursor(rig: &Rig) -> (CursorKind, bool) {
+    let shown = rig
+        .app
+        .world()
+        .resource::<crate::cursor::DisplayedCursor>()
+        .0;
+    (shown.kind, shown.unable)
+}
+
+/// A line the VM's display shows (`0x5216f0`): its sound against its event's listener.
+#[test]
+fn a_vm_lines_sound_against_its_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    listen(&mut rig);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.show_line(VOICED)).expect("a VM");
+    assert_eq!(
+        played::take(),
+        [LISTENER],
+        "the event's listener ran in the call; the line's own sound waits"
+    );
+    rig.run(1);
+    assert_eq!(
+        played::take(),
+        [format!("Message({VOICED})")],
+        "the line's sound starts in the frame's drain, behind its event"
+    );
+}
+
+/// A line an app-side step shows in a handler's turn: its sound against its event's listener.
+#[test]
+fn a_handlers_lines_sound_against_its_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    listen(&mut rig);
+    let world = rig.app.world_mut();
+    super::live::in_turn(world, |world| {
+        crate::ui_action::show_line_in_world(world, "pin", UiError::key(VOICED));
+    });
+    super::live::fire_handler_events(world);
+    assert_eq!(
+        played::take(),
+        [LISTENER],
+        "the event fired in the handler's turn; the line's own sound waits"
+    );
+    rig.run(1);
+    assert_eq!(
+        played::take(),
+        [format!("Message({VOICED})")],
+        "the line's sound starts in the frame's drain, behind its event"
+    );
+}
+
+/// A cast refusal's line (`0x808200` -> `0x5216f0`): its sound against its event's listener.
+#[test]
+fn a_cast_refusals_sound_against_its_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    listen(&mut rig);
+    let world = rig.app.world_mut();
+    super::live::in_turn(world, |world| {
+        crate::ui_action::show_refusal(world, CastFail::local(FIREBALL, NO_TARGET));
+    });
+    super::live::fire_handler_events(world);
+    assert_eq!(
+        played::take(),
+        [LISTENER],
+        "the event fired in the refusal's turn; the line's own sound waits"
+    );
+    rig.run(1);
+    assert_eq!(
+        played::take(),
+        ["Message(ERR_GENERIC_NO_TARGET)"],
+        "the line's sound starts in the frame's drain, behind its event"
+    );
+}
+
+/// The death verbs with nothing pending: what each sends inside its call.
+#[test]
+fn the_death_verbs_send_inside_their_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    sent(&rx);
+    lua(&mut rig, "RepopMe()");
+    assert_eq!(sent(&rx), ["repop false"]);
+    lua(&mut rig, "RetrieveCorpse()");
+    assert_eq!(sent(&rx), ["reclaim 0x0"]);
+    // No offer, no healer and no self-res spell or stone: each returns having sent nothing.
+    lua(
+        &mut rig,
+        "AcceptResurrect() DeclineResurrect() AcceptXPLoss() UseSoulstone()",
+    );
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    rig.run(1);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "the frame sends no more");
+}
+
+/// A resurrect offer's answers: the accept inside its call, once; a second answer finds no offer.
+#[test]
+fn a_resurrect_offers_answer_sends_inside_its_call() {
+    const CASTER: u64 = 0x0000_0000_0000_0888;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let offer = || SessionEvent::ResurrectRequest {
+        caster: CASTER,
+        name: "Healer".into(),
+        sickness: false,
+        has_timer: false,
+    };
+    rig.packets(vec![offer()], 2);
+    sent(&rx);
+    lua(&mut rig, "AcceptResurrect() DeclineResurrect()");
+    assert_eq!(sent(&rx), ["resurrect 0x888 true"]);
+    // `RetrieveCorpse` over a held offer.
+    rig.packets(vec![offer()], 2);
+    sent(&rx);
+    lua(&mut rig, "RetrieveCorpse()");
+    assert_eq!(sent(&rx), ["reclaim 0x0"]);
+    lua(&mut rig, "DeclineResurrect()");
+    assert_eq!(
+        sent(&rx),
+        ["resurrect 0x888 false"],
+        "the offer was still held"
+    );
+}
+
+/// `SetCursor` and `ResetCursor` from a script call between frames, the pointer over no frame:
+/// when the displayed cursor takes the write.
+#[test]
+fn a_cursor_verbs_write_reaches_the_displayed_cursor() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    frame(&mut rig);
+    assert_eq!(cursor(&rig), (CursorKind::Point, false));
+    lua(&mut rig, r#"SetCursor("BUY_CURSOR")"#);
+    assert_eq!(
+        cursor(&rig),
+        (CursorKind::Point, false),
+        "the write waits for the frame's driver"
+    );
+    frame(&mut rig);
+    assert_eq!(
+        cursor(&rig),
+        (CursorKind::Buy, false),
+        "taken by the driver"
+    );
+    frame(&mut rig);
+    assert_eq!(
+        cursor(&rig),
+        (CursorKind::Point, false),
+        "the world's cursor is back a frame later"
+    );
+    lua(&mut rig, r#"SetCursor("BUY_ERROR_CURSOR")"#);
+    frame(&mut rig);
+    assert_eq!(cursor(&rig), (CursorKind::Buy, true));
+    lua(&mut rig, r#"SetCursor("INSPECT_CURSOR") ResetCursor()"#);
+    frame(&mut rig);
+    assert_eq!(
+        cursor(&rig),
+        (CursorKind::Point, false),
+        "the last write of the call stands"
+    );
+}
+
+/// `SetCursor` from an `OnUpdate`, the pointer over no frame: the cursor each frame ends on.
+#[test]
+fn an_on_update_cursor_write_stands_at_the_frames_end() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"CursorPin = CreateFrame("Frame")
+           CursorPin:SetScript("OnUpdate", function() SetCursor("BUY_CURSOR") end)"#,
+    );
+    frame(&mut rig);
+    assert_eq!(cursor(&rig), (CursorKind::Buy, false));
+    frame(&mut rig);
+    assert_eq!(cursor(&rig), (CursorKind::Buy, false));
+    lua(&mut rig, r#"CursorPin:SetScript("OnUpdate", nil)"#);
+    frame(&mut rig);
+    assert_eq!(cursor(&rig), (CursorKind::Point, false));
+}
