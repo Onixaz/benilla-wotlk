@@ -586,10 +586,13 @@ pub trait LiveState {
         None
     }
 
-    /// A questgiver button's call (`0x58cd20`, `0x58ce00`, `0x58d350`, `0x58cf40`, `0x58cfa0`): its send and the window's close inside the call; `None` where no view lends the giver.
+    /// A questgiver button's call (`0x58cd20`, `0x58ce00`, `0x58d350`, `0x58cf40`, `0x58cfa0`): its gates, its send or the turn-in send it owes, and the window's close inside the call; `None` where no view lends the giver.
     fn quest_action(&mut self, _action: super::QuestAction) -> Option<super::QuestActOutcome> {
         None
     }
+
+    /// A turn-in verb's send after its tutorial, then the acted latch (`0x58cd08`, `0x58cd0d`; `0x58cf8b`, `0x58cf90`; `0x58d02f`, `0x58d03a`).
+    fn quest_send(&mut self, _send: super::QuestSend) {}
 
     /// `SelectAvailableQuest` (`0x58cc20`) or `SelectActiveQuest` (`0x58ccb0`) inside the call; `None` where no view lends the giver.
     fn quest_select(&mut self, _select: super::QuestSelect) -> Option<super::QuestActOutcome> {
@@ -2216,7 +2219,7 @@ pub trait LiveState {
     /// `CMSG_GOSSIP_SELECT_OPTION` for option `slot` (0-based) to the held NPC, then the menu emptied (`0x58b040`, `0x58b045`).
     fn select_gossip_option(&mut self, _slot: usize, _code: Option<String>) {}
 
-    /// The questgiver send for quest row `row` (0-based, whole menu) to the held NPC (`0x58b070`, `0x58b130`).
+    /// The questgiver send for quest row `row` (0-based, whole menu) to the held NPC (`0x58b070`, `0x58b120`).
     fn select_gossip_quest(&mut self, _row: usize) {}
 
     /// `CloseGossip`'s zero set (`0x58a550`): how many `GOSSIP_CLOSED`s it fires, 0 with no NPC held.
@@ -2703,6 +2706,8 @@ pub(crate) struct TestView {
     /// The questgiver calls made, in order, and the outcome each answers.
     pub quest_calls: Vec<Result<super::QuestAction, super::QuestSelect>>,
     pub quest_outcome: super::QuestActOutcome,
+    /// The turn-in sends made, each with the tutorials triggered before it.
+    pub quest_sends: Vec<(super::QuestSend, usize)>,
     /// The open banker and whether the interact target is it.
     pub banker: Option<u64>,
     pub bank_interacting: bool,
@@ -3817,6 +3822,10 @@ impl LiveState for TestView {
     fn quest_select(&mut self, select: super::QuestSelect) -> Option<super::QuestActOutcome> {
         self.quest_calls.push(Err(select));
         Some(self.quest_outcome)
+    }
+
+    fn quest_send(&mut self, send: super::QuestSend) {
+        self.quest_sends.push((send, self.notices.triggered.len()));
     }
 
     fn honor(&self) -> Option<super::HonorState> {

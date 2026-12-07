@@ -180,11 +180,22 @@ fn row(spells: &[TrackingSpell], class_mask: u32, index: i64) -> Option<Row<'_>>
 /// The tracking-info load (`0x57e070`): the town type into the global and `minimapTrackedInfo`,
 /// then `MINIMAP_UPDATE_TRACKING` queued with the frame's unique signals (`0x57e0ed`).
 fn load_town(lua: &Lua, town: Option<usize>) {
-    let mut model = super::model_mut_of(lua);
-    model.minimap_tracking.town = town;
-    let token = town.map_or("", |t| TOWN_TYPES[t].token);
-    super::cvars::set_from_engine(&mut model, "minimapTrackedInfo", token.to_string());
-    super::live::unique_signal(&mut model, "MINIMAP_UPDATE_TRACKING");
+    let trivial =
+        |t: Option<usize>| t.is_some_and(|i| TOWN_TYPES[i].kind == TownKind::TrivialQuests);
+    let was = {
+        let mut model = super::model_mut_of(lua);
+        let was = trivial(model.minimap_tracking.town);
+        model.minimap_tracking.town = town;
+        let token = town.map_or("", |t| TOWN_TYPES[t].token);
+        super::cvars::set_from_engine(&mut model, "minimapTrackedInfo", token.to_string());
+        was
+    };
+    // The low-level quest type coming or going refreshes every visible object's marker inside the load (`0x57e0d4`, `0x57e0e0`), ahead of the signal.
+    if was != trivial(town) {
+        let request = super::QuestRequest::TrivialTracking(trivial(town));
+        super::calls::make(lua, ScriptCall::Quest(request));
+    }
+    super::live::unique_signal(&mut super::model_mut_of(lua), "MINIMAP_UPDATE_TRACKING");
 }
 
 fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {

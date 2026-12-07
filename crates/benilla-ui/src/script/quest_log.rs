@@ -283,6 +283,21 @@ pub fn fold_quest_log(rows: &mut [QuestLogRow], filter: i32) {
     rows.sort_by_key(|e| (e.hidden, e.sort_index, !e.is_header));
 }
 
+/// A quest verb's step, applied by the app inside the call ([`super::ScriptCall::Quest`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuestRequest {
+    /// `AbandonQuest()`: the marked quest's log slot in `CMSG_QUESTLOG_REMOVE_QUEST` (`0x5e0d19` -> `0x6d4f80`).
+    Abandon { quest: u32, slot: u8 },
+    /// `QuestLogPushQuest()`: the quest in `CMSG_PUSHQUESTTOPARTY` (`0x5e4f97` -> `0x6d4f00`).
+    Push { quest: u32 },
+    /// `ConfirmAcceptQuest()`: the held confirm's quest in `CMSG_QUEST_CONFIRM_ACCEPT` (`0x58c955`).
+    ConfirmAccept,
+    /// `QueryQuestsCompleted()`: the empty `CMSG_QUERY_QUESTS_COMPLETED` (`0x5b1be7`).
+    QueryCompleted,
+    /// The tracking load's flip of the low-level quest type: every visible object's marker is refreshed inside the load (`0x57e0d4`, `0x57e0e0`).
+    TrivialTracking(bool),
+}
+
 /// A rebuild's rows before the fold, and the sort types it carries the collapse filter between (`0x5e6940`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QuestLogPlan {
@@ -497,9 +512,22 @@ impl super::UiScript {
         self.set_quest_log_rows(rows);
     }
 
-    /// Drain the `QueryQuestsCompleted()` calls as a count.
+    /// The quest calls made with no host lent to apply them.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_quest_requests(&mut self) -> Vec<QuestRequest> {
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Quest(request) => Some(*request),
+            _ => None,
+        })
+    }
+
+    /// The `QueryQuestsCompleted()` calls made with no host lent, as a count.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_quests_completed_queries(&mut self) -> u32 {
-        drain_field!(self, quests_completed_queries)
+        self.take_calls_where(|c| {
+            matches!(c, super::ScriptCall::Quest(QuestRequest::QueryCompleted)).then_some(())
+        })
+        .len() as u32
     }
 
     /// Replace the completed-quest list with an answer's ids.
@@ -535,22 +563,31 @@ impl super::UiScript {
         }
     }
 
-    /// Drain the abandons, quest ids marked by `SetAbandonQuest` and confirmed by
-    /// `AbandonQuest()`; the app sends each slot's `CMSG_QUESTLOG_REMOVE_QUEST`.
+    /// The `AbandonQuest()` calls made with no host lent, as quest ids.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_quest_log_abandons(&mut self) -> Vec<u32> {
-        drain_field!(self, quest_log_abandons)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Quest(QuestRequest::Abandon { quest, .. }) => Some(*quest),
+            _ => None,
+        })
     }
 
-    /// Drain the shares `QuestLogPushQuest()` queued, as quest ids; the app sends one
-    /// `CMSG_PUSHQUESTTOPARTY` each.
+    /// The `QuestLogPushQuest()` calls made with no host lent, as quest ids.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_quest_log_pushes(&mut self) -> Vec<u32> {
-        drain_field!(self, quest_log_pushes)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Quest(QuestRequest::Push { quest }) => Some(*quest),
+            _ => None,
+        })
     }
 
-    /// Drain the `ConfirmAcceptQuest()` calls as a count: the verb carries no quest id, so the app
-    /// answers the confirm it holds.
+    /// The `ConfirmAcceptQuest()` calls made with no host lent, as a count.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_quest_confirms(&mut self) -> u32 {
-        drain_field!(self, quest_confirms)
+        self.take_calls_where(|c| {
+            matches!(c, super::ScriptCall::Quest(QuestRequest::ConfirmAccept)).then_some(())
+        })
+        .len() as u32
     }
 
     /// Set the selection, re-pointed by the app at the same quest when a rebuild shifts the rows.
@@ -678,13 +715,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|_, ()| Ok(i64::from(daily_completed())))?,
     )?;
     g.set("GetMaxDailyQuests", lua.create_function(|_, ()| Ok(25i64))?)?;
-    // `QueryQuestsCompleted()` (`0x5b1bb0`) sends the empty request; the answer fires
-    // `QUEST_QUERY_COMPLETE`.
+    // `QueryQuestsCompleted()` (`0x5b1bb0`) sends the empty request inside the call (`0x5b1be7`);
+    // the answer fires `QUEST_QUERY_COMPLETE`.
     g.set(
         "QueryQuestsCompleted",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model.quests_completed_queries += 1;
+            super::calls::make(lua, super::ScriptCall::Quest(QuestRequest::QueryCompleted));
             Ok(())
         })?,
     )?;
@@ -1095,17 +1131,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })
         })?,
     )?;
-    // The popup's Yes: the reference searches every row, folded ones included, for the marked id; a
-    // hit sends and clears the mark, a miss keeps it.
+    // The popup's Yes (`0x5e4060` -> `0x5e0cc0`): the rows, folded ones included, are searched for
+    // the marked id (`0x5e0cf6`), and a hit sends its slot inside the call (`0x5e0d19`). The mark
+    // stays either way: only `SetAbandonQuest` (`0x5df0d5`) and the log's init (`0x5e71b8`) write it.
     g.set(
         "AbandonQuest",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            let mark = model.quest_log_abandon_mark;
-            let in_log = mark != 0 && quest_row_of(&model, mark).is_some();
-            if in_log {
-                model.quest_log_abandon_mark = 0;
-                model.quest_log_abandons.push(mark);
+            let hit = {
+                let model = crate::script::model_mut_of(lua);
+                let mark = model.quest_log_abandon_mark;
+                (mark != 0)
+                    .then(|| quest_row_of(&model, mark).map(|row| (mark, row.slot)))
+                    .flatten()
+            };
+            if let Some((quest, slot)) = hit {
+                let request = QuestRequest::Abandon { quest, slot };
+                super::calls::make(lua, super::ScriptCall::Quest(request));
             }
             Ok(())
         })?,
@@ -1323,8 +1364,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .filter(|e| e.pushable)
                     .map(|e| e.quest_id)
             };
-            if let Some(id) = id {
-                crate::script::model_mut_of(lua).quest_log_pushes.push(id);
+            // The share goes out inside the call (`0x5e4f97` -> `0x6d4f00`).
+            if let Some(quest) = id {
+                let request = QuestRequest::Push { quest };
+                super::calls::make(lua, super::ScriptCall::Quest(request));
             }
             Ok(())
         })?,
@@ -1799,8 +1842,9 @@ mod tests {
         s.run("SelectQuestLogEntry(1); AbandonQuest()").unwrap();
         assert_eq!(s.take_quest_log_abandons(), vec![7]);
         assert!(s.take_quest_log_abandons().is_empty(), "drained");
+        // 12340 keeps the mark (`0x5e0cc0` reads it, only `0x5df0d5` and `0x5e71b8` write it).
         s.run("AbandonQuest()").unwrap();
-        assert!(s.take_quest_log_abandons().is_empty());
+        assert_eq!(s.take_quest_log_abandons(), vec![7]);
     }
 
     #[test]

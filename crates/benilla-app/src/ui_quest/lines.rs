@@ -1,7 +1,6 @@
 //! The quest chat lines the reference raises from its packet and field handlers: the accept line
 //! from the quest-slot watch ([`accept_line`]), and the turn-in's lines ([`turn_in`], `0x6d0e10`), run by the complete handler with its template cached or by the template's answer.
 
-use crate::ui_chat::ChatSink as _;
 use benilla_protocol::messages::QuestComplete;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
@@ -11,9 +10,7 @@ use benilla_ui::script::{ScriptValue, UiScript};
 use super::QuestGiver;
 use crate::items::Items;
 use crate::net::{NetCommands, NetHandlerApp};
-use crate::ui_action::{
-    show_in_turn, show_messages, ui_error_text, FillArg, MessageSink, Shown, UiError,
-};
+use crate::ui_action::{show_in_turn, ui_error_text, FillArg, UiError};
 use crate::ui_quest_log::QuestLog;
 use crate::ui_script::live::UiEvents;
 
@@ -87,184 +84,206 @@ pub(crate) fn quest_landed(world: &mut World, quest_id: u32) {
     }
 }
 
-/// The turn-in (`0x6d0e10`): its lines, each added in turn as the handler reaches it (`0x6d0e66`-`0x6d10b4`), the chosen reward's latch read and zeroed (`0x6d1061`, `0x6d10bc`), then the window closes unless the quest chains on (`0x6d10ca`, `0x6d10d4`).
+/// The turn-in (`0x6d0e10`): its lines, each shown as the handler reaches it (`0x6d0e66`-`0x6d10b4`), then the window closes unless the quest chains on (`0x6d10ca`, `0x6d10d4`).
 pub(crate) fn turn_in(world: &mut World, c: QuestComplete) {
-    let chosen = world
-        .get_non_send_resource_mut::<QuestGiver>()
-        .map_or(0, |mut g| std::mem::take(&mut g.chosen_reward));
-    if let Some(Some(chained)) = crate::net::handlers::step(world, turn_in_lines, (c, chosen)) {
+    // What the handler queued so far fires ahead of the lines.
+    crate::ui_script::live::fire_handler_events(world);
+    if let Some(chained) = turn_in_lines(world, c) {
         super::giver_finished(world, chained, c.quest_id, false);
     }
 }
 
-/// Show one line through the VM's own strings.
-fn say(script: &mut UiScript, sink: &mut MessageSink, msg: UiError) {
-    let get = |key: &str| benilla_ui::strings::global(script.lua(), key);
-    let shown = ui_error_text(&msg, &get).map(|text| Shown::keyed(msg.key, text));
-    show_messages(script, sink, "ui_quest", shown);
+/// The VM's handle for a step that shows lines; `None` with no VM.
+fn vm_of(world: &World) -> Option<UiScript> {
+    world
+        .get_non_send_resource::<UiScript>()
+        .map(UiScript::share)
 }
 
-/// The turn-in's lines in 12340's order (`0x6d0e66`-`0x6d10b4`); whether the quest chains on, `None` with no template.
-fn turn_in_lines(
-    In((c, chosen)): In<(QuestComplete, u32)>,
-    mut vm: crate::ui_script::InTurn,
-    mut waits: Option<NonSendMut<crate::items::RecordWaits>>,
-    (quest_log, items, commands): (Res<QuestLog>, Res<Items>, Res<NetCommands>),
-    mut sink: MessageSink,
-) -> Option<bool> {
-    let t = quest_log.template(c.quest_id, &commands)?;
+/// Show one line at this step, the `World` lent around its listeners (`0x5216f0`).
+fn say(world: &mut World, vm: &mut UiScript, msg: UiError) {
+    crate::ui_action::show_line_with_vm(world, vm, "ui_quest", msg);
+}
+
+/// One chat line on `kind` from a `%d` template, added at this step (`0x509dd0`).
+fn say_number(
+    world: &mut World,
+    vm: &UiScript,
+    key: &'static str,
+    n: u32,
+    kind: crate::ui_chat::ChatEventKind,
+) {
+    let msg = UiError::args(key, vec![FillArg::D(i64::from(n))]);
+    let line = ui_error_text(&msg, &|key: &str| {
+        benilla_ui::strings::global(vm.lua(), key)
+    });
+    if let Some(line) = line {
+        let event = crate::ui_chat::ChatEvent::text_only(kind, line);
+        crate::ui_chat::add_now(world, crate::ui_chat::ChatLine::Event(event));
+    }
+}
+
+/// The turn-in's lines in 12340's order (`0x6d0e66`-`0x6d10b4`), each at its own step with the `World` lent, so a line's listeners run before the next line's reads; whether the quest chains on, `None` with no template.
+fn turn_in_lines(world: &mut World, c: QuestComplete) -> Option<bool> {
+    let t = {
+        let log = world.get_resource::<QuestLog>()?;
+        let commands = world.get_resource::<NetCommands>()?;
+        log.template(c.quest_id, commands)?.clone()
+    };
     let chained = t.next_quest_in_chain != 0;
-    let Some(mut script) = vm.turn() else {
+    let Some(mut vm) = vm_of(world) else {
         return Some(chained);
     };
     say(
-        &mut script,
-        &mut sink,
+        world,
+        &mut vm,
         UiError::s("ERR_QUEST_COMPLETE_S", t.title.clone()),
     );
-    script.play_sound_kit("igQuestListComplete");
+    // The fanfare, played by the handler itself (`0x6d0e7f`).
+    crate::sound::ui::play_request(
+        world,
+        benilla_ui::script::SoundRequest::KitName("igQuestListComplete".into()),
+    );
     if c.xp != 0 {
         say(
-            &mut script,
-            &mut sink,
+            world,
+            &mut vm,
             UiError::args("ERR_QUEST_REWARD_EXP_I", vec![FillArg::D(i64::from(c.xp))]),
         );
     }
     // Signed tests from here on (`0x6d0ea3`, `0x6d0ed5`, `0x6d0f60`, `0x6d0fb1`).
     if c.money as i32 > 0 {
         let coins = {
-            let get = |k: &str| benilla_ui::strings::global(script.lua(), k).unwrap_or_default();
+            let get = |k: &str| benilla_ui::strings::global(vm.lua(), k).unwrap_or_default();
             coin_text(c.money, &get)
         };
         say(
-            &mut script,
-            &mut sink,
+            world,
+            &mut vm,
             UiError::s("ERR_QUEST_REWARD_MONEY_S", coins),
         );
     }
-    // The combat text at its step, in turn with the lines around it (`0x74d4f0`).
-    let text = |script: &mut UiScript, message_type: &'static str, n: u32| {
+    // The combat text at its step, with the lines around it (`0x74d4f0`).
+    let text = |world: &mut World, vm: &mut UiScript, message_type: &'static str, n: u32| {
         let args = vec![ScriptValue::Int(i64::from(n))];
         let text = crate::ui_unit::CombatText { message_type, args };
-        script.fire_event("COMBAT_TEXT_UPDATE", text.into_args());
+        crate::ui_script::safe_world::lend_to(world, vm, |s| {
+            s.fire_event("COMBAT_TEXT_UPDATE", text.into_args());
+        });
     };
-    // The honor, a tenth of the wire's: `COMBATLOG_HONORAWARD` and `HONOR_GAINED` (`0x6d0edb`-`0x6d0f55`).
+    // The honor, a tenth of the wire's: `COMBATLOG_HONORAWARD`, then `HONOR_GAINED` whether or not the line showed (`0x6d0edb`-`0x6d0f55`).
     if c.honor as i32 > 0 {
         let honor = c.honor / 10;
-        // The line, then the combat text whether or not the line showed (`0x6d0edb`-`0x6d0f55`).
-        script.push_pvp_credit(honor as i32, 0, 0, false);
-        text(&mut script, "HONOR_GAINED", honor);
+        crate::ui_chat::add_now(
+            world,
+            crate::ui_chat::ChatLine::HonorGain {
+                victim: 0,
+                honor: honor as i32,
+                rank: 0,
+                combat_text: false,
+            },
+        );
+        text(world, &mut vm, "HONOR_GAINED", honor);
     }
     // `LEVEL_UP_CHAR_POINTS` as a `CHAT_MSG_MONEY` line (`0x6d0f5d`-`0x6d0fa6`).
     if c.talents as i32 > 0 {
-        let msg = UiError::args(
-            "LEVEL_UP_CHAR_POINTS",
-            vec![FillArg::D(i64::from(c.talents))],
-        );
-        let line = ui_error_text(&msg, &|key: &str| {
-            benilla_ui::strings::global(script.lua(), key)
-        });
-        if let Some(line) = line {
-            script.push_event(crate::ui_chat::ChatEvent::text_only(
-                crate::ui_chat::ChatEventKind::Money,
-                line,
-            ));
-        }
+        let kind = crate::ui_chat::ChatEventKind::Money;
+        say_number(world, &vm, "LEVEL_UP_CHAR_POINTS", c.talents, kind);
     }
     // `COMBATLOG_ARENAPOINTSAWARD` as a type `0x32` line (`0x6d0fae`-`0x6d0ff7`), whose event has no name, then the combat text (`0x6d1005`).
     if c.arena_points as i32 > 0 {
-        let msg = UiError::args(
+        let kind = crate::ui_chat::ChatEventKind::ArenaPoints;
+        say_number(
+            world,
+            &vm,
             "COMBATLOG_ARENAPOINTSAWARD",
-            vec![FillArg::D(i64::from(c.arena_points))],
+            c.arena_points,
+            kind,
         );
-        let line = ui_error_text(&msg, &|key: &str| {
-            benilla_ui::strings::global(script.lua(), key)
-        });
-        if let Some(line) = line {
-            script.push_event(crate::ui_chat::ChatEvent::text_only(
-                crate::ui_chat::ChatEventKind::ArenaPoints,
-                line,
-            ));
-        }
-        text(&mut script, "ARENA_POINTS_GAINED", c.arena_points);
+        text(world, &mut vm, "ARENA_POINTS_GAINED", c.arena_points);
     }
-    // The template's fixed rewards, then the chosen one with no count (`0x6d1018`-`0x6d10b4`).
-    let rewards: Vec<(u32, u32)> = t
-        .rewards
-        .iter()
-        .filter(|&&(item, _)| item as i32 > 0)
-        .copied()
-        .chain((chosen != 0).then_some((chosen, 0)))
-        .collect();
-    for (item, count) in rewards {
-        match items.template(item, 0, &commands) {
-            Some(it) => {
-                let link = crate::ui_items::item_link(item, &it.name, it.quality);
-                say(&mut script, &mut sink, reward_item_line(&link, count));
-            }
-            None if items.template_answered_unknown(item) => {}
-            None => {
-                if let Some(waits) = waits.as_deref_mut() {
-                    waits.wait(item, crate::items::RecordWait::QuestReward(count), false);
-                }
-            }
+    // The template's fixed rewards, each record read as its line comes up (`0x6d1018`-`0x6d1051`).
+    for (item, count) in t.rewards.iter().copied() {
+        if item as i32 > 0 {
+            reward_line(world, &mut vm, item, count)?;
+        }
+    }
+    // The chosen reward's latch, read only now, after every line above and its listeners (`0x6d1061`), and zeroed after its own line (`0x6d10bc`).
+    let chosen = world
+        .get_non_send_resource::<QuestGiver>()
+        .map_or(0, |g| g.chosen_reward);
+    if chosen != 0 {
+        reward_line(world, &mut vm, chosen, 0)?;
+        if let Some(mut giver) = world.get_non_send_resource_mut::<QuestGiver>() {
+            giver.chosen_reward = 0;
         }
     }
     Some(chained)
 }
 
-/// The accept's line and tutorials, its template cached (`0x6df440`-`0x6df481`, the answer's `0x6df2f9`-`0x6df343`).
-#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
-pub(crate) fn accept_line(
-    In(quest_id): In<u32>,
-    mut script: crate::ui_script::InTurn,
-    quest_log: Res<QuestLog>,
-    commands: Res<NetCommands>,
-    mut sink: MessageSink,
-    tutorial_bank: Option<Res<crate::tutorial::Tutorials>>,
-    // The accept callback's process-wide count (`0x6df46d`).
-    mut accepts: Local<u32>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let Some(t) = quest_log.template(quest_id, &commands) else {
-        return;
-    };
-    let get = |key: &str| benilla_ui::strings::global(script.lua(), key);
-    let msg = UiError::s("ERR_QUEST_ACCEPTED_S", t.title.clone());
-    let shown: Vec<Shown> = ui_error_text(&msg, &get)
-        .map(|text| Shown::keyed(msg.key, text))
-        .into_iter()
-        .collect();
-    show_messages(&mut script, &mut sink, "ui_quest", shown);
-    let flagged = tutorial_bank
-        .as_deref()
-        .is_some_and(|t| t.is_flagged(crate::tutorial::id::QUEST_LOG));
-    // Each at the callback's step, in turn with its line (`0x6df448`-`0x6df481`).
-    for tutorial in accept_tutorials(t.quest_type, flagged, &mut accepts) {
-        if let Some(queue) = script.queue() {
-            crate::tutorial::queue_trigger(queue, tutorial);
+/// One reward item's line with its record cached (`0x6d1051`, `0x6d10b4`), else its wait on the answer (`0x6d103b`, `0x6d107c`); `None` with no item cache.
+fn reward_line(world: &mut World, vm: &mut UiScript, item: u32, count: u32) -> Option<()> {
+    let link = {
+        let items = world.get_resource::<Items>()?;
+        let commands = world.get_resource::<NetCommands>()?;
+        match items.template(item, 0, commands) {
+            Some(it) => Some(crate::ui_items::item_link(item, &it.name, it.quality)),
+            None if items.template_answered_unknown(item) => return Some(()),
+            None => None,
         }
+    };
+    match link {
+        Some(link) => say(world, vm, reward_item_line(&link, count)),
+        None => {
+            if let Some(mut waits) = world.get_non_send_resource_mut::<crate::items::RecordWaits>()
+            {
+                waits.wait(item, crate::items::RecordWait::QuestReward(count), false);
+            }
+        }
+    }
+    Some(())
+}
+
+/// The accept callback's process-wide count (`0x6df46d`).
+#[derive(Resource, Default)]
+struct AcceptCount(u32);
+
+/// The accept's line and tutorials at their steps, its template cached (`0x6df440`-`0x6df481`, the answer's `0x6df2f9`-`0x6df343`): each tutorial is triggered after the line's listeners ran.
+pub(crate) fn accept_line(world: &mut World, quest_id: u32) {
+    let Some(mut vm) = vm_of(world) else {
+        return;
+    };
+    let cached = world
+        .get_resource::<QuestLog>()
+        .zip(world.get_resource::<NetCommands>())
+        .and_then(|(log, commands)| log.template(quest_id, commands))
+        .map(|t| (t.title.clone(), t.quest_type));
+    let Some((title, quest_type)) = cached else {
+        return;
+    };
+    say(world, &mut vm, UiError::s("ERR_QUEST_ACCEPTED_S", title));
+    // A type 1 quest triggers Group Quest then Groups (`0x6df450`, `0x6df457`; the answer's `0x6df309`, `0x6df310`).
+    if quest_type == 1 {
+        crate::tutorial::trigger_now(world, crate::tutorial::id::GROUP_QUEST);
+        crate::tutorial::trigger_now(world, crate::tutorial::id::GROUPS);
+    }
+    // The Quest Log tutorial's flag is tested only now, after those two's listeners (`0x6df461`; the answer's `0x6df318`).
+    let flagged = world
+        .get_resource::<crate::tutorial::Tutorials>()
+        .is_some_and(|t| t.is_flagged(crate::tutorial::id::QUEST_LOG));
+    let due = quest_log_due(flagged, &mut world.get_resource_or_init::<AcceptCount>().0);
+    if due {
+        crate::tutorial::trigger_now(world, crate::tutorial::id::QUEST_LOG);
     }
 }
 
-/// The accept callback's tutorials (`0x6df448`-`0x6df481`): a quest of type 1 raises Group Quest
-/// then Groups, and from the fourth accept on the Quest Log one; the count stops once the Quest Log
-/// tutorial is acknowledged.
-fn accept_tutorials(quest_type: u32, quest_log_flagged: bool, accepts: &mut u32) -> Vec<u32> {
-    use crate::tutorial::id;
-    let mut out = Vec::new();
-    if quest_type == 1 {
-        out.extend([id::GROUP_QUEST, id::GROUPS]);
+/// Whether this accept triggers the Quest Log tutorial (`0x6df46b`-`0x6df47d`): unflagged, the count goes up and triggers from the fourth accept on; flagged, it stands.
+fn quest_log_due(quest_log_flagged: bool, accepts: &mut u32) -> bool {
+    if quest_log_flagged {
+        return false;
     }
-    if !quest_log_flagged {
-        *accepts = accepts.saturating_add(1);
-        if *accepts >= 4 {
-            out.push(id::QUEST_LOG);
-        }
-    }
-    out
+    *accepts = accepts.wrapping_add(1);
+    *accepts >= 4
 }
 
 /// The turn-in's coin string, 12340's `0x7e7d80`: each paid denomination through its
@@ -724,10 +743,7 @@ mod tests {
         }
         let mut seen = Vec::new();
         for q in [1, 2, 3, 9] {
-            app.world_mut()
-                .run_system_cached_with(accept_line, q)
-                .unwrap();
-            crate::ui_script::raises::fire_raises(app.world_mut());
+            accept_line(app.world_mut(), q);
             app.update();
             seen.push(triggered(&mut app));
         }
@@ -742,20 +758,47 @@ mod tests {
         );
     }
 
+    /// The Quest Log tutorial's flag is tested after the two group tutorials were triggered
+    /// (`0x6df450`, `0x6df457`, then `0x6df461`): a listener of either that flags it stops the
+    /// count (`0x6df46d`) and the Quest Log trigger (`0x6df481`) of the same accept.
+    #[test]
+    fn a_group_tutorials_listener_flagging_the_quest_log_one_stops_this_accepts_count() {
+        use crate::tutorial::id;
+        let (mut app, _rx) = app();
+        app.insert_resource(crate::tutorial::Tutorials::banked_for_test());
+        app.world()
+            .non_send_resource::<UiScript>()
+            .run(&format!(
+                "Triggered = {{}} local t = CreateFrame('Frame') t:RegisterEvent('TUTORIAL_TRIGGER')
+                 t:SetScript('OnEvent', function(_, _, n)
+                     Triggered[#Triggered + 1] = n
+                     if n == {} then FlagTutorial({}) end
+                 end)",
+                id::GROUPS + 1,
+                id::QUEST_LOG + 1
+            ))
+            .unwrap();
+        let mut group = template(9, "Group Quest", 0);
+        group.quest_type = 1;
+        app.world_mut()
+            .resource_mut::<QuestLog>()
+            .insert_template(group);
+        app.world_mut().insert_resource(AcceptCount(3));
+        accept_line(app.world_mut(), 9);
+        assert_eq!(triggered(&mut app), [id::GROUP_QUEST, id::GROUPS]);
+        assert_eq!(app.world().resource::<AcceptCount>().0, 3);
+    }
+
     #[test]
     fn an_acknowledged_quest_log_tutorial_stops_the_count() {
-        use crate::tutorial::id;
         let mut n = 0;
         for _ in 0..3 {
-            assert!(accept_tutorials(0, false, &mut n).is_empty());
+            assert!(!quest_log_due(false, &mut n));
         }
-        assert!(
-            accept_tutorials(0, true, &mut n).is_empty(),
-            "flagged: no count"
-        );
+        assert!(!quest_log_due(true, &mut n), "flagged: no count");
         assert_eq!(n, 3);
-        assert_eq!(accept_tutorials(0, false, &mut n), [id::QUEST_LOG]);
-        assert_eq!(accept_tutorials(0, false, &mut n), [id::QUEST_LOG]);
+        assert!(quest_log_due(false, &mut n));
+        assert!(quest_log_due(false, &mut n));
     }
 
     fn words(key: &str) -> String {

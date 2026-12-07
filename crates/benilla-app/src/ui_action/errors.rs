@@ -354,6 +354,12 @@ pub(crate) fn show_line_with_vm(
     else {
         return;
     };
+    show_at_step(world, vm, who, shown);
+}
+
+/// Show a resolved line at an exclusive step: its row's sound queued, then the display with the
+/// `World` lent, so its listeners run before the step goes on (`0x5216f0`: `0x52183c`, `0x521863`).
+pub(crate) fn show_at_step(world: &mut World, vm: &mut UiScript, who: &'static str, shown: Shown) {
     if let (Some(record), Some(mut sounds)) =
         (shown.record, world.get_resource_mut::<MessageSounds>())
     {

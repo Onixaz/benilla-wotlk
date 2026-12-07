@@ -1,4 +1,4 @@
-//! The quest log's app side: the template cache, the row table the rebuild writes into the VM ([`rows`]) and the per-row answers the verbs compute at the call. The progress lines and `QUEST_WATCH_UPDATE` come from the packets ([`progress`]). Abandons and shares drain from here.
+//! The quest log's app side: the template cache, the row table the rebuild writes into the VM ([`rows`]) and the per-row answers the verbs compute at the call. The progress lines and `QUEST_WATCH_UPDATE` come from the packets ([`progress`]). The log's verbs send inside their call ([`run_request`]).
 
 mod progress;
 pub(crate) mod rows;
@@ -15,7 +15,7 @@ use benilla_protocol::messages::{quest_slot_state, QuestLogSlot, QuestObjective,
 use benilla_protocol::ObjectFields;
 #[cfg(test)]
 use benilla_ui::script::carry_collapse_filter;
-use benilla_ui::script::{QuestItemView, QuestLogDetail, QuestLogObjectiveView};
+use benilla_ui::script::{QuestItemView, QuestLogDetail, QuestLogObjectiveView, QuestRequest};
 use benilla_ui::strings::{fill, Arg};
 
 use crate::entities::ItemDisplays;
@@ -24,7 +24,6 @@ use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands};
 use crate::query_cache::QueryCache;
 use crate::ui_action::Spells;
-use crate::ui_script::UiDrain;
 use rows::QuestAsk;
 
 /// Marks a GameObject objective's entry on the wire (vmangos `Quest.cpp:512-516`).
@@ -287,15 +286,6 @@ impl Plugin for UiQuestLogPlugin {
                     crate::ui_quest::rewards::load_quest_reward_tables,
                 )
                     .after(benilla_assets::AssetSet::Open),
-            )
-            .add_systems(
-                Update,
-                (
-                    crate::ui_script::raises::then_fire(drain_quest_log_abandons).in_set(UiDrain),
-                    crate::ui_script::raises::then_fire(drain_quest_log_pushes).in_set(UiDrain),
-                    crate::ui_script::raises::then_fire(progress::drain_quest_progress_sends)
-                        .in_set(UiDrain),
-                ),
             );
     }
 }
@@ -932,29 +922,80 @@ fn load_quest_tag_names(mut commands: Commands, assets: Option<Res<benilla_asset
     }
 }
 
-/// `QuestLogPushQuest()`: the quest id taken at the click goes out; the server finds the party.
-fn drain_quest_log_pushes(mut script: crate::ui_script::InTurn, commands: Res<NetCommands>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for quest in script.take_quest_log_pushes() {
-        debug!("ui_quest_log: sharing quest {quest} with the party");
-        let _ = commands.0.send(ClientCommand::PushQuestToParty { quest });
+/// Our player's guid and descriptor by the active player's guid looked up with the player mask (`0x4d3790`, `0x4d4db0`, mask `0x10`).
+pub(crate) fn own_player(world: &World) -> Option<(u64, &ObjectFields)> {
+    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let entity = *world
+        .get_resource::<crate::net::GuidIndex>()?
+        .0
+        .get(&guid)?;
+    let store = world.get::<crate::net::ObjectStore>(entity)?;
+    is_player(store).then_some((guid, &store.0))
+}
+
+/// The player type mask's test on a held object (`0x4d4db0`, mask `0x10`).
+fn is_player(store: &crate::net::ObjectStore) -> bool {
+    matches!(
+        store.0.object_type(),
+        Some(benilla_protocol::messages::ObjectType::Player)
+    )
+}
+
+/// Our player as a system reads it: the active player's guid looked up with the player mask at the read (`0x4d3790`, `0x4d4db0`, mask `0x10`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct OwnPlayer<'w, 's> {
+    guid: Option<Res<'w, crate::net::SelfGuid>>,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
+}
+
+impl OwnPlayer<'_, '_> {
+    /// Our player's descriptor and guid, `None` while the manager holds no player for the active guid.
+    pub(crate) fn get(&self) -> Option<(&crate::net::ObjectStore, u64)> {
+        let guid = self.guid.as_ref()?.0?;
+        let store = self.stores.get(*self.index.as_ref()?.0.get(&guid)?).ok()?;
+        is_player(store).then_some((store, guid))
+    }
+
+    /// Our player as a text macro's subject, once its name is known.
+    pub(crate) fn identity(
+        &self,
+        names: &NameCache,
+        commands: &NetCommands,
+    ) -> Option<crate::npc_text::Subject> {
+        let (store, guid) = self.get()?;
+        Some(crate::npc_text::Subject {
+            name: names.resolve(guid, commands)?.to_string(),
+            race: store.0.unit_race().unwrap_or(0),
+            class: store.0.unit_class().unwrap_or(0),
+            gender: store.0.unit_gender().unwrap_or(0),
+        })
     }
 }
 
-fn drain_quest_log_abandons(mut script: crate::ui_script::InTurn, commands: Res<NetCommands>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for quest in script.take_quest_log_abandons() {
-        match script.quest_log_slot(quest) {
-            Some(slot) => {
-                debug!("ui_quest_log: abandon quest {quest} → slot {slot}");
-                let _ = commands.0.send(ClientCommand::QuestlogRemove { slot });
-            }
-            None => debug!("ui_quest_log: abandon quest {quest} is not in the log — ignored"),
+/// One quest verb inside its call: the abandon's slot (`0x5e0d19` -> `0x6d4f80`) and the share (`0x5e4f97` -> `0x6d4f00`), each only with our player held (`0x5e0ce6`, `0x5e4f72`); the escort confirm's answer (`0x58c955`); the completed-quest query (`0x5b1be7`); the tracking load's marker state (`0x57e0e0`).
+pub(crate) fn run_request(world: &mut World, request: QuestRequest) {
+    let send = |world: &World, command: ClientCommand| {
+        if let Some(net) = world.get_resource::<NetCommands>() {
+            let _ = net.0.send(command);
         }
+    };
+    match request {
+        QuestRequest::Abandon { quest, slot } => {
+            if own_player(world).is_some() {
+                debug!("ui_quest_log: abandon quest {quest}, slot {slot}");
+                send(world, ClientCommand::QuestlogRemove { slot });
+            }
+        }
+        QuestRequest::Push { quest } => {
+            if own_player(world).is_some() {
+                debug!("ui_quest_log: sharing quest {quest} with the party");
+                send(world, ClientCommand::PushQuestToParty { quest });
+            }
+        }
+        QuestRequest::ConfirmAccept => crate::ui_quest_share::confirm_accept(world),
+        QuestRequest::QueryCompleted => send(world, ClientCommand::QueryQuestsCompleted),
+        QuestRequest::TrivialTracking(on) => crate::ui_quest::set_trivial_tracking(world, on),
     }
 }
 
@@ -1504,13 +1545,23 @@ mod tests {
             .init_resource::<QuestLogMarks>()
             .init_non_send_resource::<rows::RebuildMarks>()
             .init_non_send_resource::<QuestExpiries>();
-        app.world_mut().spawn((
-            ObjectStore(ObjectFields::from_pairs(&pairs)),
-            Guid(0x2A),
-            SelfPlayer,
-        ));
+        // Our player as the object lookup finds it: the active guid, held with the player type (`0x4d3790`, `0x4d4db0`).
+        pairs.push((2, 0x19));
+        let me = app
+            .world_mut()
+            .spawn((
+                ObjectStore(ObjectFields::from_pairs(&pairs)),
+                Guid(0x2A),
+                SelfPlayer,
+            ))
+            .id();
+        app.insert_resource(crate::net::SelfGuid(Some(0x2A)));
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(0x2A, me);
         app.insert_non_send_resource(UiScript::new().unwrap());
-        app.add_systems(Update, (rows::rebuild, drain_quest_log_abandons).chain());
+        app.add_systems(Update, rows::rebuild);
         let run = |app: &mut App, lua: &str| {
             app.world_mut()
                 .non_send_resource_mut::<UiScript>()
@@ -1529,8 +1580,10 @@ mod tests {
         // With the popup up, fold Z1: B moves to row 3, C takes row 4 and A sorts last.
         run(&mut app, "CollapseQuestHeader(1)");
         app.update();
-        run(&mut app, "AbandonQuest()");
-        app.update();
+        // The abandon sends inside its call (`0x5e0d19`), with the `World` lent as a click lends it.
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run("AbandonQuest()"))
+            .expect("a VM")
+            .expect("the verb runs");
 
         let sent: Vec<_> = rx
             .try_iter()
@@ -1885,6 +1938,12 @@ mod tests {
             .world_mut()
             .spawn((ObjectStore(store_of(quests)), Guid(0x2A), SelfPlayer))
             .id();
+        // The object lookup finds our player by the active guid (`0x4d3790`, `0x4d4db0`).
+        app.insert_resource(crate::net::SelfGuid(Some(0x2A)));
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(0x2A, player);
         app.insert_non_send_resource(UiScript::new().unwrap());
         app.add_systems(Update, rows::rebuild);
         (app, player, rx)
@@ -1897,15 +1956,15 @@ mod tests {
 
     fn store_of(quests: &[(u8, u32, i32)]) -> ObjectFields {
         use benilla_protocol::messages::field::FIELD_PLAYER_QUEST_LOG_1_1;
-        let pairs: Vec<(u16, u32)> = quests
-            .iter()
-            .map(|&(slot, id, _)| {
+        // Held with the player type, as the lookup's mask asks (`0x4d4db0`, mask `0x10`).
+        let pairs: Vec<(u16, u32)> = std::iter::once((2, 0x19))
+            .chain(quests.iter().map(|&(slot, id, _)| {
                 (
                     FIELD_PLAYER_QUEST_LOG_1_1
                         + benilla_protocol::messages::QUEST_LOG_SLOT_FIELDS * u16::from(slot),
                     id,
                 )
-            })
+            }))
             .collect();
         ObjectFields::from_pairs(&pairs)
     }
@@ -2262,6 +2321,7 @@ mod tests {
         app.world_mut()
             .entity_mut(player)
             .insert(ObjectStore(ObjectFields::from_pairs(&[
+                (2, 0x19),
                 (FIELD_PLAYER_QUEST_LOG_1_1, 201),
                 (FIELD_PLAYER_QUEST_LOG_1_1 + 4, 1_000_900),
             ])));

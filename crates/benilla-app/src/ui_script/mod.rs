@@ -892,6 +892,8 @@ mod player_characterization_tests;
 #[cfg(test)]
 mod pvp_characterization_tests;
 #[cfg(test)]
+mod quest_characterization_tests;
+#[cfg(test)]
 mod session_characterization_tests;
 #[cfg(test)]
 mod trade_bank_socket_characterization_tests;

@@ -1121,6 +1121,7 @@ impl LiveState for LiveView<'_, '_> {
         &mut self,
         action: benilla_ui::script::QuestAction,
     ) -> Option<benilla_ui::script::QuestActOutcome> {
+        let own_player = self.me().is_some();
         let Self {
             index,
             stores,
@@ -1134,7 +1135,7 @@ impl LiveState for LiveView<'_, '_> {
             .and_then(|npc| index.as_ref()?.0.get(&npc).copied())
             .and_then(|e| stores.get(e).ok())
             .map(|s| s.0.unit_npc_flags());
-        let out = crate::ui_quest::act(giver, action, net.as_deref()?, npc_flags);
+        let out = crate::ui_quest::act(giver, action, net.as_deref()?, npc_flags, own_player);
         // A finish with no gossip menu held clears the interact target on the old giver (`0x58cb83`-`0x58cb8a`, `0x58cdb7`-`0x58cde4`).
         if let (true, Some(npc), None) = (out.finished, held, self.gossip.npc()) {
             if let Some(t) = self.tabard.target_mut() {
@@ -1156,12 +1157,21 @@ impl LiveState for LiveView<'_, '_> {
         &mut self,
         select: benilla_ui::script::QuestSelect,
     ) -> Option<benilla_ui::script::QuestActOutcome> {
+        let own_player = self.me().is_some();
         let Self { net, lent, .. } = self;
         Some(crate::ui_quest::select(
             lent.giver.as_deref_mut()?,
             select,
             net.as_deref()?,
+            own_player,
         ))
+    }
+
+    fn quest_send(&mut self, send: benilla_ui::script::QuestSend) {
+        let Self { net, lent, .. } = self;
+        if let (Some(giver), Some(net)) = (lent.giver.as_deref_mut(), net.as_deref()) {
+            crate::ui_quest::send(giver, send, net);
+        }
     }
 
     fn carried_quest_item(&self, item_id: u32) -> Option<u32> {
@@ -3474,7 +3484,8 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn select_gossip_quest(&mut self, row: usize) {
-        self.gossip.select_quest(row);
+        let own_player = self.me().is_some();
+        self.gossip.select_quest(row, own_player);
     }
 
     fn item_text(&self) -> Option<benilla_ui::script::ItemTextRead> {

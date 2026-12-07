@@ -19,7 +19,7 @@ use super::{
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, ObjectStore, SelfPlayer};
+use crate::net::{NetCommands, ObjectStore};
 use crate::ui_action::Spells;
 use crate::ui_items::{count_of, InventoryScope};
 use crate::ui_script::live::{UiEvents, UniqueSignals};
@@ -130,7 +130,7 @@ impl RebuildMarks {
 /// What the per-row verbs read at the call: our slots, the caches and the bags, none sampled.
 #[derive(SystemParam)]
 pub(crate) struct QuestRowLive<'w, 's> {
-    me: Query<'w, 's, (&'static ObjectStore, &'static Guid), With<SelfPlayer>>,
+    me: super::OwnPlayer<'w, 's>,
     quest_log: Option<Res<'w, QuestLog>>,
     objects: Option<crate::net::Objects<'w, 's>>,
     items: Option<Res<'w, Items>>,
@@ -157,7 +157,7 @@ impl QuestRowLive<'_, '_> {
     /// Our quest-item count of `item` at the call, 0 before our create (`0x58cbd5`).
     pub(crate) fn carried(&self, item: u32) -> Option<u32> {
         let objects = self.objects.as_ref()?;
-        Some(self.me.iter().next().map_or(0, |(store, _)| {
+        Some(self.me.get().map_or(0, |(store, _)| {
             count_of(&store.0, objects, item, InventoryScope::QUEST_ITEMS)
         }))
     }
@@ -167,8 +167,7 @@ impl QuestRowLive<'_, '_> {
         if !w.marks.reask_due(std::time::Instant::now()) {
             return None;
         }
-        let (Some((store, _)), Some(objects)) = (self.me.iter().next(), self.objects.as_ref())
-        else {
+        let (Some((store, _)), Some(objects)) = (self.me.get(), self.objects.as_ref()) else {
             return None;
         };
         plan(PlanInputs {
@@ -217,7 +216,7 @@ impl QuestRowLive<'_, '_> {
             self.items.as_deref()?,
             self.names.as_deref()?,
         );
-        let Some((store, _)) = self.me.iter().next() else {
+        let Some((store, _)) = self.me.get() else {
             return Some(None);
         };
         let Some(log_slot) = store
@@ -257,7 +256,7 @@ impl QuestRowLive<'_, '_> {
                 &default_states
             }
         };
-        let player = crate::npc_text::player_identity(&self.me, names, net);
+        let player = self.me.identity(names, net);
         let macros = crate::npc_text::MacroContext {
             subject: player.as_ref(),
             states,
@@ -352,7 +351,7 @@ impl QuestRowLive<'_, '_> {
             self.items.as_deref()?,
             self.names.as_deref()?,
         );
-        let Some((store, _)) = self.me.iter().next() else {
+        let Some((store, _)) = self.me.get() else {
             return Some(None);
         };
         if store
@@ -374,7 +373,7 @@ impl QuestRowLive<'_, '_> {
                 &default_states
             }
         };
-        let player = crate::npc_text::player_identity(&self.me, names, net);
+        let player = self.me.identity(names, net);
         let macros = crate::npc_text::MacroContext {
             subject: player.as_ref(),
             states,
@@ -409,7 +408,7 @@ impl QuestRowLive<'_, '_> {
 
     /// The daily-quest fields holding a quest (`0x58db30`), `None` before our create.
     pub(crate) fn daily_completed(&self) -> Option<u32> {
-        let (store, _) = self.me.iter().next()?;
+        let (store, _) = self.me.get()?;
         Some(store.0.player_daily_quests_completed())
     }
 }
@@ -543,7 +542,7 @@ fn plan(p: PlanInputs) -> Option<QuestLogPlan> {
 /// [`plan`] over the `World`'s resources.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 fn plan_rows(
-    me: Query<&ObjectStore, With<SelfPlayer>>,
+    me: super::OwnPlayer,
     quest_log: Res<QuestLog>,
     mut marks: NonSendMut<RebuildMarks>,
     mut expiries: NonSendMut<QuestExpiries>,
@@ -555,7 +554,7 @@ fn plan_rows(
     mut signals: NonSendMut<UniqueSignals>,
 ) -> Option<QuestLogPlan> {
     plan(PlanInputs {
-        store: me.iter().next()?,
+        store: me.get()?.0,
         quest_log: &quest_log,
         marks: &mut marks,
         expiries: &mut expiries,
@@ -644,7 +643,7 @@ pub(crate) fn slot_watch(world: &mut World, edges: Vec<SlotEdge>) {
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 fn auto_complete(
     In(quest_id): In<u32>,
-    me: Query<(&Guid, &ObjectStore), With<SelfPlayer>>,
+    me: super::OwnPlayer,
     quest_log: Res<QuestLog>,
     marks: NonSend<RebuildMarks>,
     expiries: NonSend<QuestExpiries>,
@@ -652,7 +651,7 @@ fn auto_complete(
     objects: crate::net::Objects,
     rewards: crate::ui_quest::rewards::RewardInputs,
 ) {
-    let Some((guid, store)) = me.iter().next() else {
+    let Some((store, guid)) = me.get() else {
         return;
     };
     let Some(t) = quest_log.template(quest_id, &net) else {
@@ -677,18 +676,23 @@ fn auto_complete(
     if quest_complete(t, &slot, expiries.is_expired(quest_id), &inputs) {
         debug!("ui_quest_log: quest {quest_id} auto-completes from its slot");
         let _ = net.0.send(crate::net::ClientCommand::QuestgiverComplete {
-            npc: guid.0,
+            npc: guid,
             quest: quest_id,
         });
     }
 }
 
+/// The item push's auto-complete tail (`0x6d7d1b`-`0x6d7d59`), the slot watch's test on the same quest.
+pub(super) fn auto_complete_now(world: &mut World, quest_id: u32) {
+    if let Err(e) = world.run_system_cached_with(auto_complete, quest_id) {
+        warn!("ui_quest_log: the item push's auto-complete did not run: {e}");
+    }
+}
+
 /// The accept's line and tutorials, then `QUEST_ACCEPTED` with the quest's row (`0x6df440`-`0x6df49c`).
 pub(crate) fn announce_accept(world: &mut World, quest_id: u32) {
-    if let Err(e) = world.run_system_cached_with(crate::ui_quest::lines::accept_line, quest_id) {
-        warn!("ui_quest_log: the accept line did not run: {e}");
-    }
     crate::ui_script::live::fire_handler_events(world);
+    crate::ui_quest::lines::accept_line(world, quest_id);
     crate::ui_script::live::with_live_world(world, |script| {
         let index = script.quest_log_index(quest_id) as i64;
         script.fire_event("QUEST_ACCEPTED", vec![ScriptValue::Int(index)]);

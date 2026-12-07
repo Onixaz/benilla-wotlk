@@ -206,7 +206,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| quest_rows(lua, true))?,
     )?;
 
-    // A select's index is 1-based within its own list (`0x58b070`, `0x58b130`); the app sends for the row at its place in the whole menu, inside the call.
+    // A select's index is 1-based within its own list (`0x58b070`, `0x58b120`); the app sends for the row at its place in the whole menu, inside the call.
     fn select_quest(active: bool, index: i32) {
         let Some(nth) = usize::try_from(index.wrapping_sub(1)).ok() else {
             return;

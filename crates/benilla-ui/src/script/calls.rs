@@ -270,6 +270,10 @@ pub enum ScriptCall {
     /// An arena team verb's send inside its call (`ArenaTeamRoster` `0x5a3cf0`,
     /// `ArenaTeamInviteByName` `0x515cc0`, `AcceptArenaTeam` `0x51ac30`, ...).
     ArenaTeam(super::ArenaTeamRequest),
+    /// A quest verb's send inside its call (`AbandonQuest` `0x5e4060`, `QuestLogPushQuest`
+    /// `0x5e4ed0`, `ConfirmAcceptQuest` `0x58c910`, `QueryQuestsCompleted` `0x5b1bb0`), or the
+    /// tracking load's marker refresh (`0x57e070`).
+    Quest(super::QuestRequest),
     /// `DestroyTotem(slot)` behind a queued call, the 0-based slot (`0x5197d0`).
     DestroyTotem(u8),
     /// `UseContainerItem(bag, slot)` outside repair mode.

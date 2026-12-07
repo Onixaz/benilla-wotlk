@@ -150,8 +150,8 @@ pub enum QuestAction {
     Accept,
     /// Progress panel Continue → `CMSG_QUESTGIVER_REQUEST_REWARD`.
     Continue,
-    /// Reward panel Complete → `CMSG_QUESTGIVER_CHOOSE_REWARD` with the 0-based choice.
-    Reward(u32),
+    /// Reward panel Complete → `CMSG_QUESTGIVER_CHOOSE_REWARD`; the 0-based choice as the verb read it, -1 for none (`0x58d62b`).
+    Reward(i32),
     /// `DeclineQuest()`: the detail panel's Decline and the progress and reward panels' Cancel. Its
     /// binding re-opens the giver: `CMSG_GOSSIP_HELLO` for a gossip unit, `CMSG_QUESTGIVER_HELLO`
     /// for another unit, the teardown for an item or a player, a GameObject's interact call. The
@@ -189,25 +189,38 @@ fn read_record(it: &mut QuestItemView) {
     }
 }
 
-/// What a questgiver call did beyond its send: the window's close owing `QUEST_FINISHED` (`0x58cb98`, `0x58cded`), the tutorial it triggers first (`0x58ccea`, `0x58cf76`, `0x58d00d`), the GameObject source it uses (`0x58ceb2`).
+/// A turn-in verb's send, owed after its tutorial with the quest its gates read: the row's complete (`0x58cd08`), the reward's request (`0x58cf8b`), the reward's choice floored at 0 (`0x58d01c`, `0x58d02f`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuestSend {
+    Complete { quest: u32 },
+    RequestReward { quest: u32 },
+    ChooseReward { quest: u32, choice: u32 },
+}
+
+/// What a questgiver call did beyond its gates: the window's close owing `QUEST_FINISHED` (`0x58cb98`, `0x58cded`), the tutorial a turn-in verb triggers and the send that follows it (`0x58ccea`, `0x58cf76`, `0x58d00d`), the GameObject source it uses (`0x58ceb2`), a reward choice out of range (`0x58d042`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuestActOutcome {
     pub finished: bool,
     pub tutorial: Option<u32>,
+    pub send: Option<QuestSend>,
     pub use_object: Option<u64>,
+    pub invalid: bool,
 }
 
-/// Run a questgiver call through the lent view, then its tail inside the call: the tutorial, the GameObject's use, and with the window closed the giver's unit gone and `QUEST_FINISHED` fired.
+/// Run a questgiver call through the lent view, then its tail inside the call: the tutorial with its listeners, then the turn-in's send and the acted latch (`0x58cf76` then `0x58cf8b`, `0x58cf90`), the GameObject's use, and with the window closed the giver's unit gone and `QUEST_FINISHED` fired.
 fn quest_call(
     lua: &Lua,
     call: impl FnOnce(&mut dyn super::LiveState) -> Option<QuestActOutcome>,
-) -> mlua::Result<()> {
+) -> mlua::Result<QuestActOutcome> {
     let Some(out) = super::write_live(call).flatten() else {
-        return Ok(());
+        return Ok(QuestActOutcome::default());
     };
     {
         if let Some(id) = out.tutorial {
             super::tutorial::trigger(lua, id);
+        }
+        if let Some(send) = out.send {
+            super::write_live(|l| l.quest_send(send));
         }
         let mut model = crate::script::model_mut_of(lua);
         if let Some(guid) = out.use_object {
@@ -224,7 +237,7 @@ fn quest_call(
     if out.finished {
         super::tick::fire_event_into(lua, "QUEST_FINISHED", Vec::new());
     }
-    Ok(())
+    Ok(out)
 }
 
 impl super::UiScript {
@@ -664,7 +677,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.create_function(move |lua, i: u32| {
                 quest_call(lua, |l| {
                     l.quest_select(super::QuestSelect { active, index: i })
-                })
+                })?;
+                Ok(())
             })?,
         )
     }
@@ -674,7 +688,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     fn install_action(lua: &Lua, name: &str, action: super::QuestAction) -> mlua::Result<()> {
         lua.globals().set(
             name,
-            lua.create_function(move |lua, ()| quest_call(lua, |l| l.quest_action(action)))?,
+            lua.create_function(move |lua, ()| {
+                quest_call(lua, |l| l.quest_action(action))?;
+                Ok(())
+            })?,
         )
     }
     install_action(lua, "AcceptQuest", super::QuestAction::Accept)?;
@@ -725,41 +742,34 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // ConfirmAcceptQuest(): the escort confirm's Yes (`StaticPopup.lua:731-733`). It takes no quest
-    // id, as the client answers the confirm it holds, so calls are counted and the app adds the id.
+    // ConfirmAcceptQuest() (`0x58c910`): the escort confirm's Yes (`StaticPopup.lua:731-733`). It
+    // takes no quest id: the held confirm's quest goes out inside the call (`0x58c940`, `0x58c955`).
     g.set(
         "ConfirmAcceptQuest",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model.quest_confirms += 1;
+            let request = super::QuestRequest::ConfirmAccept;
+            super::calls::make(lua, super::ScriptCall::Quest(request));
             Ok(())
         })?,
     )?;
 
-    // GetQuestReward(choice): stock passes the 1-based row (`QuestFrame.lua:100`), and the wire
-    // takes it less one, floored at 0, as in the reference; vmangos indexes `RewChoiceItemId` with
-    // it.
+    // `GetQuestReward(choice)` (`0x58d620`): stock passes the 1-based row (`QuestFrame.lua:100`); a missing or non-number choice reads -1 (`0x58d62b`), and the call's refusal of a choice out of range raises (`0x58d65c`).
     g.set(
         "GetQuestReward",
         lua.create_function(|lua, choice: Option<Value>| {
-            // A missing or non-number choice reads -1 (`0x58d62b`); with choices on the reward
-            // panel, one out of range raises (`0x58cff1`-`0x58cff9`, `0x58d65c`).
             let index = match choice {
-                Some(v) => lua.coerce_number(v)?.map_or(-1, |n| n as i64 - 1),
+                Some(v) => lua
+                    .coerce_number(v)?
+                    .map_or(-1, |n| (n as i32).wrapping_sub(1)),
                 None => -1,
             };
-            let choices = crate::script::model_mut_of(lua)
-                .quest
-                .as_ref()
-                .filter(|q| q.panel == QuestPanel::Reward)
-                .map_or(0, |q| q.choices.len() as i64);
-            if choices > 0 && !(0..choices).contains(&index) {
+            let action = super::QuestAction::Reward(index);
+            if quest_call(lua, |l| l.quest_action(action))?.invalid {
                 return Err(mlua::Error::RuntimeError(
                     "Invalid reward choice in GetQuestReward([choice])".into(),
                 ));
             }
-            let action = super::QuestAction::Reward(index.max(0) as u32);
-            quest_call(lua, |l| l.quest_action(action))
+            Ok(())
         })?,
     )?;
 
@@ -1130,35 +1140,55 @@ mod tests {
         assert!(s.eval::<bool>("return IsQuestCompletable()").unwrap());
     }
 
-    /// `0x58cff1`-`0x58cff9`: with choices on the reward panel, a choice out of range, or none,
-    /// raises; a panel with no choices takes any.
+    /// The verb passes the choice as read, -1 for none or a non-number (`0x58d62b`, `0x58d64c`), and raises when the call refuses it (`0x58d658`, `0x58d65c`); with no view lent nothing is refused.
     #[test]
-    fn get_quest_reward_refuses_a_choice_out_of_range() {
+    fn get_quest_reward_raises_what_the_call_refuses() {
         let mut s = UiScript::new().unwrap();
-        s.set_quest(Some(QuestState {
-            panel: QuestPanel::Reward,
-            choices: vec![QuestItemView::default(), QuestItemView::default()],
-            ..QuestState::default()
-        }));
-        for bad in ["GetQuestReward()", "GetQuestReward(0)", "GetQuestReward(3)"] {
-            let err = s.run(bad).unwrap_err().to_string();
-            assert!(
-                err.contains("Invalid reward choice in GetQuestReward([choice])"),
-                "{bad}: {err}"
-            );
-        }
         assert_eq!(
-            calls(&mut s, "GetQuestReward(2)"),
-            vec![Ok(QuestAction::Reward(1))]
+            calls(
+                &mut s,
+                "GetQuestReward() GetQuestReward('x') GetQuestReward(0) GetQuestReward(2)"
+            ),
+            vec![
+                Ok(QuestAction::Reward(-1)),
+                Ok(QuestAction::Reward(-1)),
+                Ok(QuestAction::Reward(-1)),
+                Ok(QuestAction::Reward(1)),
+            ]
         );
-        s.set_quest(Some(QuestState {
-            panel: QuestPanel::Reward,
-            ..QuestState::default()
-        }));
-        assert_eq!(
-            calls(&mut s, "GetQuestReward()"),
-            vec![Ok(QuestAction::Reward(0))]
+        let mut view = crate::script::live::TestView {
+            quest_outcome: super::super::QuestActOutcome {
+                invalid: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let err = s.with_live(&mut view, |s| {
+            s.run("GetQuestReward(3)").unwrap_err().to_string()
+        });
+        assert!(
+            err.contains("Invalid reward choice in GetQuestReward([choice])"),
+            "{err}"
         );
+        s.run("GetQuestReward(3)").unwrap();
+    }
+
+    /// A turn-in's send goes to the view after its tutorial's trigger, inside the call (`0x58cf76` then `0x58cf8b`).
+    #[test]
+    fn a_turn_in_send_follows_its_tutorial_inside_the_call() {
+        let mut s = UiScript::new().unwrap();
+        let send = super::super::QuestSend::RequestReward { quest: 9 };
+        let mut view = crate::script::live::TestView {
+            quest_outcome: super::super::QuestActOutcome {
+                tutorial: Some(0x21),
+                send: Some(send),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        s.with_live(&mut view, |s| s.run("CompleteQuest()").unwrap());
+        assert_eq!(view.notices.triggered, vec![0x21]);
+        assert_eq!(view.quest_sends, vec![(send, 1)]);
     }
 
     /// The questgiver calls `chunk` makes through a lent view, in order.
@@ -1180,13 +1210,13 @@ mod tests {
         assert_eq!(
             calls(
                 &mut s,
-                // Row 2 (1-based) is wire choice 1; a no-choice quest takes 0.
+                // Row 2 (1-based) is choice 1; none reads -1, floored at 0 on the wire.
                 "CompleteQuest() GetQuestReward(2) GetQuestReward() DeclineQuest() CloseQuest()"
             ),
             vec![
                 Ok(QuestAction::Continue),
                 Ok(QuestAction::Reward(1)),
-                Ok(QuestAction::Reward(0)),
+                Ok(QuestAction::Reward(-1)),
                 Ok(QuestAction::Decline),
                 Ok(QuestAction::Close),
             ]
@@ -1217,6 +1247,7 @@ mod tests {
                 finished: true,
                 tutorial: Some(10),
                 use_object: Some(7),
+                ..Default::default()
             },
             ..Default::default()
         };
