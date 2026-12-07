@@ -712,7 +712,8 @@ fn own_store(world: &World) -> Option<&ObjectStore> {
 }
 
 /// One battlefield verb inside its call: its send (`0x54cc70`, `0x54e5b0`, `0x54da10`,
-/// `0x54c250`, `0x54c7a0`, `0x54d4f0`) or the battlemaster's drop (`0x549b40`).
+/// `0x54c250`, `0x54c7a0`, the battle-manager four `0x54d4f0`, `0x54d590`, `0x54d630`, `0x54d6d0`)
+/// or the battlemaster's drop (`0x549b40`).
 pub(crate) fn run_request(world: &mut World, request: BattlefieldRequest) {
     if let BattlefieldRequest::Close = request {
         if let Some(mut state) = world.get_resource_mut::<Battlefield>() {
@@ -775,7 +776,7 @@ pub(crate) fn run_request(world: &mut World, request: BattlefieldRequest) {
             queue: queue.map_or(0, BattlefieldQueue::active_queue),
         }),
         BattlefieldRequest::HearthAndResurrect => send(ClientCommand::HearthAndResurrect),
-        // With our player held (`0x54d509`).
+        // With our player held (`0x54d509`, `0x54d5a9`, `0x54d649`, `0x54d6e9`).
         BattlefieldRequest::Mgr(r) => {
             if store.is_some() {
                 send(ClientCommand::BattlefieldMgr(r));

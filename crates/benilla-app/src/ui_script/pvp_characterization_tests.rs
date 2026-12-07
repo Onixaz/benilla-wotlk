@@ -68,7 +68,7 @@ fn the_duel_answers_go_out_in_the_call() {
 }
 
 /// Pin: the battlefield verbs send inside their call, in call order: the score ask (`0x54ce30`),
-/// the battle-manager request (`0x54d4f0`), the hearth (`0x54c7d7`), the leave (`0x54c2af`) and
+/// the battle-manager queue request (`0x54d590`), the hearth (`0x54c7d7`), the leave (`0x54c2af`) and
 /// the port answer (`0x54dc27`).
 #[test]
 fn the_battlefield_sends_go_out_in_the_call() {
@@ -166,6 +166,27 @@ fn the_arena_team_sends_go_out_in_the_call() {
             "ArenaTeam(Leave { team_id: 7 })",
         ]
     );
+}
+
+/// With the throttle clear, `ArenaTeamRoster` sends its slot's team inside the call (`0x5a3d45`
+/// -> `0x5a3600`, sent at `0x5a36b0`), off our player's team words (`0x5a361a`), and a second ask
+/// inside 10 s is held (`0x5a3673`).
+#[test]
+fn the_arena_roster_ask_goes_out_in_the_call_and_arms_its_throttle() {
+    let Some(mut rig) = Rig::login(&[
+        OBJECT_TYPE_PLAYER,
+        (FIELD_PLAYER_FIELD_ARENA_TEAM_INFO_1_1, 7),
+    ]) else {
+        return;
+    };
+    *rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_arena_team::RosterThrottle>() = Default::default();
+    let rx = tap(&mut rig);
+    call(&mut rig, "ArenaTeamRoster(1) return ''");
+    assert_eq!(sent(&rx), ["ArenaTeam(Roster { team_id: 7 })"]);
+    call(&mut rig, "ArenaTeamRoster(1) ArenaTeamRoster(2) return ''");
+    assert_eq!(sent(&rx), [] as [&str; 0], "held, and slot 2 has no team");
 }
 
 /// `StartDuel` by name matches a held player (`0x520190`), casts the book's duel spell at it
