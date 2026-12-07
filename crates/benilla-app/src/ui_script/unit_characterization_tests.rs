@@ -1758,7 +1758,11 @@ fn a_right_click_fires_player_target_changed_inside_its_step() {
     let log = at_the_write(&mut rig, |world| {
         press_on(world, Some(other), Some(OTHER));
         world.write_message(benilla_world::interact::WorldRightClick);
-        crate::target::click::act_on_right_click(world);
+        bevy::ecs::system::RunSystemOnce::run_system_once(
+            world,
+            crate::target::click::act_on_right_click,
+        )
+        .unwrap();
     });
     assert_eq!(
         log,

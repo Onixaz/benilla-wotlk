@@ -1684,3 +1684,49 @@ fn the_dead_pose_follows_the_model_and_the_movement() {
     assert!(is_dead_or_dying(6, cat) && !is_dying(6, cat));
     assert!(is_dying(131, cat) && !is_dead_or_dying(0, cat));
 }
+
+/// A seated passenger whose seat has a ride lower anim swings on the torso only, even standing,
+/// fighting and turning: the split test's first arm (`0x723e30`). The Utgarde Keep Proto-Drake
+/// Rider (seat 1561, Mount 91) stood up in the saddle on every swing without it.
+#[test]
+fn a_seated_passengers_swing_stays_on_the_torso() {
+    let seated = SplitState {
+        seated_lower: true,
+        ..default()
+    };
+    assert_eq!(route_oneshot(17, 17, &seated), Masked, "a standing swing");
+    let fighting_turn = SplitState {
+        flags: move_flags::TURN_LEFT,
+        attacking: true,
+        ..seated
+    };
+    assert_eq!(
+        route_oneshot(17, 17, &fighting_turn),
+        Masked,
+        "over the turn clear"
+    );
+    assert_eq!(
+        route_oneshot(17, 17, &SplitState::default()),
+        FullBody,
+        "unseated, the same swing is full body"
+    );
+}
+
+/// A special attack, forced onto the base afoot, moves to a seated passenger's torso, whose base
+/// holds the seat's lower anim (`0x738e47`); a death stays full body.
+#[test]
+fn a_seated_passengers_special_attack_moves_to_the_torso() {
+    let seated = SplitState {
+        seated_lower: true,
+        ..default()
+    };
+    for special in [57, 58, 118] {
+        assert_eq!(route_oneshot(special, special, &seated), Masked);
+        assert_eq!(
+            route_oneshot(special, special, &SplitState::default()),
+            FullBody,
+            "afoot, special {special} is full body"
+        );
+    }
+    assert_eq!(route_oneshot(1, 1, &seated), FullBody, "a death");
+}

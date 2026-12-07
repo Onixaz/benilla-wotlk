@@ -1207,6 +1207,7 @@ fn drive_unit(
         cast_anim: cast_hold.is_some(),
         channeling: store.is_some_and(|s| s.0.unit_channel_spell() != 0),
         attacking: engaged,
+        seated_lower: seat.is_some_and(|p| p.seated_lower),
     };
     // ── This frame's one-shots, each routed per play from live state (`route_oneshot`): masked
     // onto the SpineLow overlay beside `mode`, or full-body on the base track. A wound is a

@@ -218,6 +218,33 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // The item seam's pick or a confirm's answer, its press inside the call (`0x5210d0`, `0x522f7f`, `0x5167c8`, `0x80c5f0`).
+    if let ScriptCall::ItemPick(pick) = call {
+        return with_world(|world| crate::spell::targeting::commit_item_pick(world, pick))
+            .is_some();
+    }
+    // A binding function's bit, set or cleared inside its call (`0x5fa170`, `0x5fa450`); the stand
+    // toggle's setter runs there too (`0x51b223`, `0x51b22f`).
+    if let ScriptCall::Binding(input) = call {
+        return with_world(|world| {
+            if input
+                == benilla_ui::script::BindingInput::Fire(
+                    benilla_ui::script::FiredInput::SitOrStand,
+                )
+            {
+                in_call_step(world, crate::player::sit_or_stand);
+            } else if let Some(mut state) =
+                world.get_resource_mut::<crate::bindings::BindingsState>()
+            {
+                state.apply_script_input(input);
+            }
+        })
+        .is_some();
+    }
+    // `MouselookStart` and `MouselookStop` disarm the pending click and move the channel inside the call (`0x5fcc10`, `0x5fc890`).
+    if let ScriptCall::Mouselook(on) = call {
+        return with_world(|world| crate::player::camera::mouselook_in_call(world, on)).is_some();
+    }
     // A UI sound and a music verb play inside the call (`0x9858da`, `0x98591b`, `0x9859ef`, `0x98598f`, `0x985a10`).
     if let ScriptCall::Sound(sound) = call {
         return with_world(|world| crate::sound::ui::play_request(world, sound)).is_some();
@@ -332,7 +359,6 @@ fn press_verb(world: &mut World, verb: benilla_ui::script::VerbPress) {
         VerbPress::TradeSkill => crate::ui_tradeskill::press_trade_skill_casts(world),
         VerbPress::DropItemOnUnit => crate::ui_action::drop_item::press_dropped_tokens(world),
         VerbPress::Death => crate::death::drain_death(world),
-        VerbPress::ItemPicks => crate::spell::targeting::commit_item_cast_on_pick(world),
     }
 }
 
@@ -665,6 +691,9 @@ fn apply_one(
             // Applied by the caller, which holds no borrow for its view write.
             ScriptCall::DestroyTotem(_)
             | ScriptCall::Press(_)
+            | ScriptCall::ItemPick(_)
+            | ScriptCall::Binding(_)
+            | ScriptCall::Mouselook(_)
             | ScriptCall::Loot(_)
             | ScriptCall::Bag(_)
             | ScriptCall::Party(_)

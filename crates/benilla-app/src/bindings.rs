@@ -27,7 +27,6 @@ use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::input::ButtonState;
 use bevy::prelude::*;
 
-use benilla_ui::script::keybind::KeybindRequest;
 use benilla_ui::script::UiScript;
 
 use crate::char_select::InWorldGated;
@@ -57,6 +56,35 @@ pub(crate) struct BindingDispatch {
 }
 
 impl BindingDispatch {
+    /// Re-derive the maps when the engine table moved (a rebind, a set switch, the seed, a load):
+    /// the reference's dispatch reads the live table itself (`0x5622e0`), so each probe sees every
+    /// change made before it. No event: the setters signal `UPDATE_BINDINGS` in their calls.
+    fn refresh(&mut self, script: &UiScript) {
+        let overrides = script.override_generation();
+        if *self.seen_overrides.get(script) != Some(overrides) {
+            *self.seen_overrides.get(script) = Some(overrides);
+            self.overrides = script
+                .override_bindings()
+                .into_iter()
+                .filter_map(|(key, command)| Some((Chord::parse(&key)?, command)))
+                .collect();
+        }
+        let generation = script.keybinds_generation();
+        if *self.seen_generation.get(script) == Some(generation) {
+            return;
+        }
+        *self.seen_generation.get(script) = Some(generation);
+        self.map.clear();
+        for (key, command) in script.binding_keys() {
+            match Chord::parse(&key) {
+                Some(ch) => {
+                    self.map.insert(ch, command);
+                }
+                None => warn!("bindings: {command}: unpressable chord '{key}' (unknown token)"),
+            }
+        }
+    }
+
     /// Resolve a press as the reference's binding dispatch does (`0x5622e0`): the chord and each
     /// modifier reduction, a key's override before its binding.
     ///
@@ -159,14 +187,6 @@ impl BindingsState {
     }
 }
 
-/// Which files this session's bindings live in: written by [`seed_bindings_for_vm`], read by the
-/// save.
-#[derive(Resource, Default)]
-struct BindingFiles {
-    /// `SaveBindings` since the load: bit 1 the account set, bit 2 the character's (`0x55f3d0`).
-    dirty: u8,
-}
-
 /// This module's systems inside [`crate::ui_script::UiPress`]. The UI key feed runs before it, so
 /// a key a focused box consumed is already in the capture gate when dispatch runs.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -179,25 +199,20 @@ impl Plugin for BindingsPlugin {
         app.add_plugins(layout::plugin)
             .init_resource::<BindingDispatch>()
             .init_resource::<BindingsState>()
-            .init_resource::<BindingFiles>()
             .add_systems(
                 Update,
                 (
                     // The key sets are seeded at the VM's birth, not here: `seed_bindings_for_vm`
                     // runs in `load_ingame_ui_on_world_entry`, before FrameXML and every addon;
                     // the commands come with the load.
-                    (
-                        crate::ui_script::raises::then_fire(sync_dispatch),
-                        latch_and_dispatch,
-                    )
-                        .chain()
+                    latch_and_dispatch
                         .in_set(crate::ui_script::UiPress)
                         .in_set(BindingSet)
                         .in_set(InWorldGated),
-                    // After the tick: the requests are Lua's own (`SaveBindings`), queued by
-                    // handlers the tick dispatched, and a save must not wait a frame.
-                    crate::ui_script::raises::then_fire(drain_binding_requests)
-                        .in_set(crate::ui_script::UiDrain),
+                    // Ungated, so no edge outlives the session into the next one's first frame.
+                    clear_binding_edges
+                        .in_set(crate::game_loop::IdleStep::Movement)
+                        .after(benilla_world::schedule::WorldStage::Input),
                 ),
             );
     }
@@ -212,7 +227,8 @@ impl Plugin for BindingsPlugin {
 ///
 /// Deviation: the reference loads the sets after the addons (`0x52adec`), so a load-time
 /// `GetBindingKey` answers nil there; here, when both slots are already ready (such as `/reload`),
-/// they seat before the files run. On a fresh login slot 3 waits for the character's times, and
+/// they seat before the files run, silently, and [`signal_seeded_load`] signals the load's finish
+/// at the reference's step. On a fresh login slot 3 waits for the character's times, and
 /// [`slot_loaded`] activates the live set and fires `UPDATE_BINDINGS` then.
 pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
     use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
@@ -224,10 +240,25 @@ pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
             Some(mut data) => data.load(slot),
             None => Some(Vec::new()),
         };
-        if let Some(bytes) = bytes {
-            slot_loaded(world, script, slot, &bytes);
+        if bytes.is_some_and(|bytes| seat_slot(world, script, slot, &bytes)) {
+            activate_live_set(script);
         }
     }
+}
+
+/// The bindings' load step after the addons (`0x52adec`): when [`seed_bindings_for_vm`] already
+/// seated both slots, the finish's `UPDATE_BINDINGS` (`0x562d4f`) fires now, so the loaded files'
+/// listeners hear it; a slot still owed fires it from [`slot_loaded`] when it lands.
+pub(crate) fn signal_seeded_load(world: &mut World, script: &mut UiScript) {
+    if world
+        .get_resource::<BindingSlotsOwed>()
+        .is_none_or(|owed| owed.0 != 0)
+    {
+        return;
+    }
+    crate::ui_script::live::lend_world(world, script, |script| {
+        script.fire_event("UPDATE_BINDINGS", vec![]);
+    });
 }
 
 /// The binding slots the load still waits on (`0xbeadd4`), one bit per slot.
@@ -237,6 +268,19 @@ pub(crate) struct BindingSlotsOwed(u8);
 /// One binding slot in (`0x564310`): its keys into its stored set; once both are in, the
 /// character's set goes live when it holds anything, else the account's (`0x562d60`).
 pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]) {
+    if !seat_slot(world, script, slot, bytes) {
+        return;
+    }
+    activate_live_set(script);
+    // `0x562d60` copies the chosen set into the live set, which fires `UPDATE_BINDINGS` so action
+    // buttons repaint their hotkeys once a deferred slot lands after FrameXML loaded.
+    crate::ui_script::live::lend_world(world, script, |script| {
+        script.fire_event("UPDATE_BINDINGS", vec![]);
+    });
+}
+
+/// One slot's keys into its stored set (`0x564310`); true once no slot is owed.
+fn seat_slot(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]) -> bool {
     use crate::account_data::store::BINDINGS_ACCOUNT;
     let defaults = script.default_bindings();
     let text = String::from_utf8_lossy(bytes);
@@ -253,66 +297,42 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
         script.seed_binding_set(set, Some(keys));
         script.seed_modified_click_set(set, Some(clicks));
     }
-    let owed = {
-        let mut owed = world.get_resource_or_init::<BindingSlotsOwed>();
-        owed.0 &= !bit;
-        owed.0
-    };
-    if owed != 0 {
-        return;
-    }
+    let mut owed = world.get_resource_or_init::<BindingSlotsOwed>();
+    owed.0 &= !bit;
+    owed.0 == 0
+}
+
+/// The load's finish (`0x562d60`): the character's set goes live when it holds anything, else the
+/// account's.
+fn activate_live_set(script: &mut UiScript) {
     if script.character_bindings_exist() {
         script.load_binding_set(2);
         info!("bindings: character-specific set loaded");
     } else {
         script.load_binding_set(1);
     }
-    if let Some(mut files) = world.get_resource_mut::<BindingFiles>() {
-        files.dirty = 0;
-    }
-    // `0x562d60` copies the chosen set into the live set, which fires `UPDATE_BINDINGS` so action
-    // buttons repaint their hotkeys once a deferred slot lands after FrameXML loaded.
-    crate::ui_script::live::lend_world(world, script, |script| {
-        script.fire_event("UPDATE_BINDINGS", vec![]);
-    });
-}
-
-/// Drain the VM's binding requests: `SaveBindings` copies the live table into its set in the VM
-/// and owes the files at the UI shutdown.
-fn drain_binding_requests(mut script: crate::ui_script::InTurn, mut files: ResMut<BindingFiles>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    for req in script.take_keybind_requests() {
-        let KeybindRequest::Save(which) = req;
-        files.dirty |= match which {
-            1 => 1,
-            2 => 2,
-            _ => 0,
-        };
-    }
 }
 
 /// The reference's binding save (`0x55f3d0`) at the UI shutdown: the account set saved writes both
 /// files, the character's empty unless it keeps a set of its own; the character set alone writes
-/// its file.
+/// its file. A slot still owed writes nothing (`0x55f3d0`, `jne 0x55f425`).
 pub(crate) fn save_to_account_data(world: &mut World) {
     use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
-    if let Some(mut script) = world.get_non_send_resource_mut::<UiScript>() {
-        let requests = script.take_keybind_requests();
-        if let Some(mut files) = world.get_resource_mut::<BindingFiles>() {
-            for KeybindRequest::Save(which) in requests {
-                files.dirty |= if which == 1 { 1 } else { 2 };
-            }
-        }
-    }
-    let dirty = world.get_resource::<BindingFiles>().map_or(0, |f| f.dirty);
-    if dirty == 0 {
+    if world
+        .get_resource::<BindingSlotsOwed>()
+        .is_some_and(|owed| owed.0 != 0)
+    {
         return;
     }
     let Some(script) = world.get_non_send_resource::<UiScript>() else {
         return;
     };
+    // The sets a copy marked since the load: the account's (`0x55f3e8`) writes both files, else
+    // the character's (`0x55f410`) its own.
+    let dirty = script.binding_sets_dirty();
+    if dirty & 0b110 == 0 {
+        return;
+    }
     let defaults = script.default_bindings();
     let file = |set: u32| -> Vec<u8> {
         match script.stored_binding_set(set) {
@@ -326,51 +346,11 @@ pub(crate) fn save_to_account_data(world: &mut World) {
         }
     };
     let mut slots = Vec::new();
-    if dirty & 1 != 0 {
+    if dirty & 0b10 != 0 {
         slots.push((BINDINGS_ACCOUNT, file(1)));
     }
     slots.push((BINDINGS_CHARACTER, file(2)));
     crate::account_data::save_slots(world, &slots);
-    if let Some(mut files) = world.get_resource_mut::<BindingFiles>() {
-        files.dirty = 0;
-    }
-}
-
-/// Rebuild the dispatch map when the engine table moved (a rebind, a set switch, the seed, a
-/// load), and fire `UPDATE_BINDINGS` so the Lua consumers (the action bar's hotkey corners)
-/// repaint.
-pub(crate) fn sync_dispatch(
-    mut script: crate::ui_script::InTurn,
-    mut dispatch: ResMut<BindingDispatch>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    // No `UPDATE_BINDINGS` for an override (`0x563480`).
-    let overrides = script.override_generation();
-    if *dispatch.seen_overrides.get(&script) != Some(overrides) {
-        *dispatch.seen_overrides.get(&script) = Some(overrides);
-        dispatch.overrides = script
-            .override_bindings()
-            .into_iter()
-            .filter_map(|(key, command)| Some((Chord::parse(&key)?, command)))
-            .collect();
-    }
-    let generation = script.keybinds_generation();
-    if *dispatch.seen_generation.get(&script) == Some(generation) {
-        return;
-    }
-    *dispatch.seen_generation.get(&script) = Some(generation);
-    dispatch.map.clear();
-    for (key, command) in script.binding_keys() {
-        match Chord::parse(&key) {
-            Some(ch) => {
-                dispatch.map.insert(ch, command);
-            }
-            None => warn!("bindings: {command}: unpressable chord '{key}' (unknown token)"),
-        }
-    }
-    script.fire_event("UPDATE_BINDINGS", vec![]);
 }
 
 /// A wheel delta in lines (notches), whatever unit the OS reported: a trackpad's `Pixel` deltas
@@ -421,7 +401,7 @@ pub(crate) struct DispatchInputs<'w, 's> {
     hover: Res<'w, PlayerUiHover>,
     // The chrome flag; only the wheel branch reads it.
     over_ui: Res<'w, PointerOverUiPanel>,
-    dispatch: Res<'w, BindingDispatch>,
+    dispatch: ResMut<'w, BindingDispatch>,
     state: ResMut<'w, BindingsState>,
     focus_lost: MessageReader<'w, 's, bevy::input::keyboard::KeyboardFocusLost>,
     cover: Option<Res<'w, crate::loading_screen::LoadingScreen>>,
@@ -452,6 +432,15 @@ pub(crate) fn latch_and_dispatch(
         .get_resource::<crate::player::Player>()
         .is_some_and(|p| p.autorun);
     let mut p = inputs.get_mut(world);
+    // A chord against the live table as it stands now.
+    macro_rules! resolve {
+        ($chord:expr, $dev:expr) => {{
+            if let Some(s) = script.as_ref() {
+                p.dispatch.refresh(s);
+            }
+            p.dispatch.resolve($chord, $dev)
+        }};
+    }
     // One binding body, down or up, with the `World` lent.
     macro_rules! run {
         ($command:expr, $down:expr) => {{
@@ -488,11 +477,6 @@ pub(crate) fn latch_and_dispatch(
             }
         }};
     }
-    p.state.just.clear();
-    p.state.fired.clear();
-    p.state.amounts.clear();
-    p.state.control_changed = false;
-
     // Deviation: latches die with the VM that made them, because a latch names a command of that
     // VM's table and releasing it against a new one would run another load's up-half. The
     // reference keeps a held key running through `ReloadUI`; here it re-latches on its next press.
@@ -514,10 +498,7 @@ pub(crate) fn latch_and_dispatch(
             .held
             .retain(|&i| matches!(i, Input::TurnOrAction | Input::CameraOrSelectOrMove));
     }
-    // Lua's binding calls made since the last pass, before this frame's keys.
     if let Some(s) = script.as_mut() {
-        let made = s.take_binding_input();
-        p.state.apply_script_input(made);
         // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
         s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
     }
@@ -593,7 +574,7 @@ pub(crate) fn latch_and_dispatch(
                     shift,
                     key: BindKey::Key(name),
                 };
-                if let Some(command) = p.dispatch.resolve(chord, dev_plane).map(str::to_owned) {
+                if let Some(command) = resolve!(chord, dev_plane).map(str::to_owned) {
                     press!(command, Held::Key(key));
                 }
             }
@@ -624,7 +605,7 @@ pub(crate) fn latch_and_dispatch(
                 shift,
                 key: BindKey::Mouse(b),
             };
-            if let Some(command) = p.dispatch.resolve(chord, false).map(str::to_owned) {
+            if let Some(command) = resolve!(chord, false).map(str::to_owned) {
                 press!(command, Held::Mouse(b));
             }
         }
@@ -653,7 +634,7 @@ pub(crate) fn latch_and_dispatch(
             shift,
             key,
         };
-        if let Some(command) = p.dispatch.resolve(chord, false).map(str::to_owned) {
+        if let Some(command) = resolve!(chord, false).map(str::to_owned) {
             for _ in 0..steps.unsigned_abs() {
                 press!(command.clone(), Held::Wheel);
                 release!(Held::Wheel);
@@ -674,13 +655,17 @@ pub(crate) fn latch_and_dispatch(
     for k in stuck {
         release!(k);
     }
+}
 
-    // The calls this pass's binding bodies made act this frame, as in the reference the bit has
-    // already moved when the body returns.
-    if let Some(s) = script.as_mut() {
-        let made = s.take_binding_input();
-        p.state.apply_script_input(made);
-    }
+/// End the frame's binding edges once the movement idle's readers (`control`, posture, the follow
+/// cancel) have read them. Temporary: a binding function moves its bit inside its call (`0x5fa170`,
+/// `0x5fa450`), but the mover's resync it owes runs in `control` (#1694), and the sheath, zoom, jump
+/// and run toggles act off their edge there (#1710); this clear goes with both.
+pub(crate) fn clear_binding_edges(mut state: ResMut<BindingsState>) {
+    state.just.clear();
+    state.fired.clear();
+    state.amounts.clear();
+    state.control_changed = false;
 }
 
 /// Is this input physically down, per bevy's button planes? The stuck-latch sweep and the
@@ -831,8 +816,8 @@ mod tests {
         </Binding>
     </Bindings>"#;
 
-    /// The with-VM harness: a real engine table with the real [`sync_dispatch`] chained before
-    /// [`latch_and_dispatch`], so the map's derivation is under test too.
+    /// The with-VM harness: a real engine table under the real [`latch_and_dispatch`], whose
+    /// probes derive the map, so the derivation is under test too.
     fn vm_harness(script: UiScript) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
@@ -842,9 +827,32 @@ mod tests {
             .init_resource::<BindingsState>()
             .init_resource::<BindingDispatch>()
             .init_resource::<LayoutNames>()
-            .add_systems(Update, (sync_dispatch, latch_and_dispatch).chain());
+            // The edges end ahead of the next pass here, the frame's readers being the tests.
+            .add_systems(
+                Update,
+                (
+                    clear_binding_edges,
+                    latch_and_dispatch,
+                    apply_waiting_binding_calls,
+                )
+                    .chain(),
+            );
         app.insert_non_send_resource(script);
         app
+    }
+
+    /// The frame's call apply after the pass, which this world has no appliers for but the
+    /// binding state's: a call that waits (made with nothing lent, or behind one that cannot
+    /// apply here) lands at the frame's end, its others dropped.
+    fn apply_waiting_binding_calls(
+        mut script: NonSendMut<UiScript>,
+        mut state: ResMut<BindingsState>,
+    ) {
+        for call in script.take_script_calls() {
+            if let benilla_ui::script::ScriptCall::Binding(input) = call {
+                state.apply_script_input(input);
+            }
+        }
     }
 
     /// A counter a binding body left in the VM; `0` when the body never ran.
@@ -1159,37 +1167,41 @@ mod tests {
     }
 
     /// The stock 3.3.5a `JUMP` and `SITORSTAND` on SPACE and X: the press starts its vertical half
-    /// with the jump or the stand toggle beside it, holding changes nothing, and the release stops
-    /// the half without a second jump; each bit change is a resync edge.
+    /// (SPACE with the jump beside it; X's stand toggle acts inside its call), holding changes
+    /// nothing, and the release stops the half without a second jump; each bit change is a resync
+    /// edge.
     #[test]
     fn space_and_x_hold_their_vertical_half_until_released() {
         let mut app = harness();
         for (key, half, one_shot) in [
-            (KeyCode::Space, Input::Ascend, Input::Jump),
-            (KeyCode::KeyX, Input::Descend, Input::SitOrStand),
+            (KeyCode::Space, Input::Ascend, Some(Input::Jump)),
+            (KeyCode::KeyX, Input::Descend, None),
         ] {
+            let fired = |app: &App| one_shot.is_some_and(|i| state(app).fired(i));
             press_key(&mut app, key);
             app.update();
             assert!(state(&app).pressed(half), "{half:?} starts on the press");
-            assert!(
-                state(&app).fired(one_shot),
+            assert_eq!(
+                fired(&app),
+                one_shot.is_some(),
                 "{one_shot:?} fires on the press"
             );
             assert!(state(&app).control_changed());
             app.update();
             assert!(state(&app).pressed(half), "held across frames");
-            assert!(!state(&app).fired(one_shot), "once per press");
+            assert!(!fired(&app), "once per press");
             assert!(!state(&app).control_changed());
             release_key(&mut app, key);
             app.update();
             assert!(!state(&app).pressed(half), "{half:?} stops on the release");
-            assert!(!state(&app).fired(one_shot), "the release fires nothing");
+            assert!(!fired(&app), "the release fires nothing");
             assert!(state(&app).control_changed());
         }
     }
 
     /// The ungated one-shots fire as the keys do: `CameraZoomIn(yards)` carries its amount to the
-    /// zoom (1.0 when absent), `SitStandOrDescendStart`'s stand toggle and `ToggleSheath` fire.
+    /// zoom (1.0 when absent) and `ToggleSheath` fires; `SitStandOrDescendStart`'s stand toggle
+    /// leaves no edge, as it acts inside its call.
     #[test]
     fn the_one_shot_functions_fire_their_inputs() {
         let mut app = harness();
@@ -1210,11 +1222,8 @@ mod tests {
             0.0,
             "one frame only"
         );
-        run(&mut app, "SitStandOrDescendStart()");
-        assert!(state(&app).fired(Input::SitOrStand));
         run(&mut app, "ToggleSheath()");
         assert!(state(&app).fired(Input::ToggleSheath));
-        assert!(!state(&app).fired(Input::SitOrStand));
     }
 
     /// Two keys on one command share its one bit: W and UP both run MOVEFORWARD's body, so the
@@ -1416,6 +1425,7 @@ mod tests {
             .world_mut()
             .remove_resource::<BindingDispatch>()
             .expect("synced");
+        dispatch.refresh(app.world().non_send_resource::<UiScript>());
         let plane_p = Chord::parse("CTRL-SHIFT-P").expect("parses");
         // Ctrl+Shift+P is the perf HUD's; off the plane it falls back onto SHIFT-P...
         assert_eq!(
@@ -1484,7 +1494,7 @@ mod tests {
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
-            !state(&app).fired(Input::SitOrStand),
+            !state(&app).pressed(Input::Descend),
             "typed keys are not bindings"
         );
         // Letting go still stops you, box focused or not.
@@ -1500,7 +1510,7 @@ mod tests {
         app.update();
         press_key(&mut app, KeyCode::KeyX);
         app.update();
-        assert!(state(&app).fired(Input::SitOrStand));
+        assert!(state(&app).pressed(Input::Descend));
     }
 
     /// A shown keyboard frame eating the key that closes it costs that key its binding and
@@ -1528,7 +1538,7 @@ mod tests {
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
-            !state(&app).fired(Input::SitOrStand),
+            !state(&app).pressed(Input::Descend),
             "the frame ate this key: its binding must not also fire"
         );
 
@@ -1539,7 +1549,7 @@ mod tests {
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
-            state(&app).fired(Input::SitOrStand),
+            state(&app).pressed(Input::Descend),
             "consumption is per key, not per frame"
         );
         assert!(
@@ -1832,6 +1842,62 @@ mod tests {
             "let a = \"x\\\"y\"; // \"comment\"\nlet c = '\"'; let b = r#\"ToggleBackpack();\"#;",
         );
         assert_eq!(found, ["x\\\"y", "ToggleBackpack();"]);
+    }
+
+    /// The shutdown's binding save writes nothing while a slot is still owed (`0x55f3d0`,
+    /// `jne 0x55f425`), even with a set marked dirty; once both slots are in, the marked save writes.
+    #[test]
+    fn the_binding_save_writes_nothing_while_a_slot_is_owed() {
+        use crate::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
+        use crate::account_data::AccountData;
+        let tmp = std::env::temp_dir().join(format!("benilla-bindsave-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let (account_dir, character_dir) = (tmp.join("ACC"), tmp.join("ACC/Realm/Probeone"));
+        let mut data = AccountData::default();
+        data.initialize(true, Some(account_dir.clone()));
+        data.initialize(false, Some(character_dir.clone()));
+        data.on_times(
+            &benilla_protocol::messages::AccountDataTimes {
+                server_time: 1,
+                flag: 1,
+                mask: 0xff,
+                times: [Some(0); 8],
+            },
+            &|_: &crate::account_data::SlotDef| false,
+        );
+        let mut world = World::new();
+        world.insert_resource(crate::cvars::Cvars::default());
+        world.insert_resource(data);
+        world.insert_resource(BindingSlotsOwed(0b10));
+        let mut script = UiScript::new().unwrap();
+        script.set_default_bindings(Vec::new());
+        slot_loaded(&mut world, &mut script, BINDINGS_ACCOUNT, b"");
+        script
+            .run(r#"SetBinding("F", "JUMP") SaveBindings(1)"#)
+            .unwrap();
+        assert_ne!(
+            script.binding_sets_dirty() & 0b110,
+            0,
+            "the save marked a set"
+        );
+        world.insert_non_send_resource(script);
+        let written = |dir: &std::path::Path| dir.join("bindings-cache.wtf").exists();
+
+        save_to_account_data(&mut world);
+        assert!(
+            !written(&account_dir) && !written(&character_dir),
+            "a slot is owed"
+        );
+
+        let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
+        slot_loaded(&mut world, &mut script, BINDINGS_CHARACTER, b"");
+        script
+            .run(r#"SetBinding("G", "JUMP") SaveBindings(1)"#)
+            .unwrap();
+        world.insert_non_send_resource(script);
+        save_to_account_data(&mut world);
+        assert!(written(&account_dir), "both slots in: the save writes");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// `0x564310` -> `0x562d60`: activating the live binding set once both slots are in fires

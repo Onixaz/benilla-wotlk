@@ -33,7 +33,12 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
             .is_some_and(|s| s.item_id != 0)
             && !is_inventory_item_locked(model, id);
         if usable && picking {
-            model.item_picks.push((EQUIPMENT_BAG, id));
+            model.call(crate::script::ScriptCall::ItemPick(
+                crate::script::ItemPick::Slot {
+                    bag: EQUIPMENT_BAG,
+                    slot: id,
+                },
+            ));
         } else if usable && (1..=19).contains(&id) {
             // The worn item's repair, sent inside the call (`0x5e88cc`).
             model.call(crate::script::ScriptCall::Bag(
@@ -302,7 +307,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(false);
             };
             let repaint = pickup_inventory_item(&mut crate::script::model_mut_of(lua), id);
-            crate::script::calls::press_item_picks(lua);
             Ok(repaint)
         })?,
     )?;
@@ -957,6 +961,17 @@ mod tests {
         assert!(s.run("EquipCursorItem('x')").is_err());
     }
 
+    /// The targeting cursor's item picks left waiting with no host lent, as `(bag, slot)`.
+    fn slot_picks(s: &mut UiScript) -> Vec<(i64, u32)> {
+        s.take_item_pick_calls()
+            .into_iter()
+            .filter_map(|p| match p {
+                crate::script::ItemPick::Slot { bag, slot } => Some((bag, slot)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The held-payload test runs first in both seams, the bag's and the doll's; only the doll's click binds an armed spell's item.
     #[test]
     fn the_armed_item_half_reroutes_bag_and_doll_clicks() {
@@ -968,37 +983,34 @@ mod tests {
             // Unarmed, both seams do their ordinary gesture and queue nothing.
             assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
             assert!(s.cursor_item().is_some());
-            assert!(s.take_item_picks().is_empty());
+            assert!(slot_picks(&mut s).is_empty());
 
             // Armed but holding: the payload wins.
             s.set_item_pick_armed(true);
             s.run("PickupContainerItem(0, 1)").unwrap();
             assert!(
-                s.take_item_picks().is_empty(),
+                slot_picks(&mut s).is_empty(),
                 "a click while carrying an item is a place, not a bind"
             );
 
             // Armed with an empty cursor: the doll binds and leaves the cursor empty. A fresh pair of items: the place left its two locked (`0x5d82af`, `0x6dfc0d`), and a locked item does not bind (`0x5e882c`).
             assert!(s.cursor_item().is_none());
             assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
-            assert!(
-                s.take_item_picks().is_empty(),
-                "a locked item does not bind"
-            );
+            assert!(slot_picks(&mut s).is_empty(), "a locked item does not bind");
             let mut s = UiScript::new().unwrap();
             s.set_inventory_slots(doll_slots());
             s.set_container(0, Some(one_fitting_bag_item()));
             s.set_item_pick_armed(true);
             assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
             assert_eq!(
-                s.take_item_picks(),
+                slot_picks(&mut s),
                 vec![(EQUIPMENT_BAG, 1)],
                 "the doll's click binds its item (`0x5e884f`)"
             );
             assert!(s.cursor_item().is_none(), "a bind never stages a payload");
             // The bag's click binds nothing: it takes the item up as on any empty cursor (`0x5d8228`); the stock button routes a targeting click to `UseContainerItem` (`0x5d874c`).
             s.run("PickupContainerItem(0, 1)").unwrap();
-            assert!(s.take_item_picks().is_empty());
+            assert!(slot_picks(&mut s).is_empty());
             assert!(s.cursor_item().is_some_and(|i| (i.bag, i.slot) == (0, 1)));
         });
     }

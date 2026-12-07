@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use crate::net::{Embodied, GuidIndex, ObjectStore, UnitSpeeds};
 
 use super::approach::{self, Approach};
-use super::camera::{CameraControl, LookButton};
+use super::camera::CameraControl;
 use super::state::{MoveSpeed, Player};
 
 /// Inside this many radians of the bearing, an auto-move stops turning.
@@ -124,9 +124,8 @@ pub(super) struct FollowInput<'w, 's> {
     buttons: Res<'w, ButtonInput<MouseButton>>,
     /// The movement commands' press edges, wherever bound; typing in chat does not reach them.
     binds: Res<'w, crate::bindings::BindingsState>,
-    /// The mouse-look level, read a frame behind `control`, so its cancel lands a frame after the
-    /// reference's; the world's mouse buttons are current ([`super::camera::latch_world_mouse`]
-    /// runs first).
+    /// The world's mouse buttons and the turn channel, current
+    /// ([`super::camera::latch_world_mouse`] runs first).
     rig: Res<'w, CameraControl>,
     /// The mover's descriptor block, for the cancel terms that are state: health and stun.
     mover: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::Embodied>>,
@@ -164,7 +163,9 @@ impl FollowInput<'_, '_> {
             // value.
             self.buttons.just_pressed(MouseButton::Forward) && !player.autorun,
             both_engaged,
-            self.rig.look == Some(LookButton::Right),
+            // The turn channel's bit, current: a right click's release clears it (`0x5fa524`)
+            // before its default action walks (`0x5fa68d`), so the walk it arms stands.
+            self.rig.world_mouse.turn(),
             // The teardown leg, or the body handed to a server spline; the ride term is not one of
             // the reference's conjuncts, and its reference side is untraced.
             self.input_torn_down(player.modes.rooted, player.foreign_mover.is_none())

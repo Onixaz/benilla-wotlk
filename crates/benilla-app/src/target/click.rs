@@ -5,37 +5,119 @@ use super::lock::GoLockInputs;
 use super::use_range;
 use super::*;
 
-/// The right-click payload leg of the reference's click router (clean clicks only): over terrain or
-/// nothing any payload clears, silently. Over a world object this keeps every payload; the
-/// reference's object leg there clears one that sets (mode 5 vendor row, mode 7 bar item, mode 9
-/// ammo).
-pub(super) fn world_right_click_payload(
-    mut right_clicks: MessageReader<WorldRightClick>,
-    // The press pick: this leg and [`act_on_right_click`] must classify the same pick.
-    press: Res<PressPick>,
-    mut script: crate::ui_script::InTurn,
+/// A clean right click, whole in the input pass (`0x5fa68d` -> `0x4f7880`, from `0x480410`), so its
+/// select, its interact's packets and its `CURSOR_UPDATE` land before the frame's `OnUpdate`. The
+/// pick kind picks the leg (the table at `0x4f7a3c`): an object clears only a virtual item
+/// (`0x527870`, `0x527873` -> `0x527880`), then selects and interacts (`0x4f79a7` -> `0x5277b0`);
+/// terrain clears any payload (`0x527830`, `0x52784a`), then walks there; the sky walks along the
+/// ray with an empty cursor (`0x5278c0`, the walk at `0x527951`), else clears (`0x527990`). A
+/// charmed player's click takes the sky's leg with no ray (`0x4f78ac`-`0x4f78b8`).
+pub(crate) fn act_on_right_click(
+    world: &mut World,
+    mut clicks: Local<bevy::ecs::message::MessageCursor<WorldRightClick>>,
 ) {
-    if right_clicks.read().last().is_none() {
-        return;
-    }
-    let Some(mut script) = script.turn() else {
+    let Some(messages) = world.get_resource::<Messages<WorldRightClick>>() else {
         return;
     };
-    if press.hovered.target.is_some() || press.object.target.is_some() {
+    if clicks.read(messages).last().is_none() {
         return;
     }
-    script.clear_cursor_payload();
+    // The press pick: every leg classifies the same pick.
+    let Some(press) = world.get_resource::<PressPick>() else {
+        return;
+    };
+    let (over_object, on_terrain) = (press.over_object(), press.occlusion.point.is_some());
+    if self_charmed(world) {
+        crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+    } else if over_object {
+        crate::ui_script::safe_world::lend(world, |script| script.clear_virtual_item_cursor());
+        super::setter_system(world, right_click_step);
+    } else if on_terrain {
+        crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+        super::setter_system(world, walk_to_ground_step);
+    } else {
+        // The walk only with an empty cursor (`0x5278d5`, `0x52791b`), read live at the click.
+        let held =
+            crate::ui_script::safe_world::lend(world, |script| script.cursor_payload().is_some())
+                .unwrap_or(false);
+        if held || !super::setter_system(world, walk_toward_sky_step) {
+            crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+        }
+    }
 }
 
 /// A plate click is a click on its unit. The left button carries the plate's unit, as a scripted
-/// `plate:Click()` (pfUI, `nameplates.lua:1228`) has no cursor; the right replays
-/// [`WorldRightClick`] only when the press pick names it, so a scripted one does nothing yet. A
-/// physical right-click arrives only here. Each left click is its own setter step.
+/// `plate:Click()` (pfUI, `nameplates.lua:1228`) has no cursor; the right acts only when the press
+/// pick names the plate's unit, so a scripted one does nothing yet. A physical right-click arrives
+/// only here. Each click is its own setter step.
 pub(crate) fn select_on_plate_click(world: &mut World) {
+    if self_charmed(world) {
+        charmed_plate_left_click(world);
+    }
     while super::setter_system(world, plate_click_step) {}
+    if super::setter_system(world, plate_right_click_step) {
+        crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+    }
 }
 
-/// One left plate click's select, else the right clicks; `true` while a left click is left.
+/// A charmed player's click is the sky's with no ray, which only clears (`0x4f78ac`-`0x4f78b8` ->
+/// `0x4f7a0e`).
+fn self_charmed(world: &mut World) -> bool {
+    world
+        .query_filtered::<&ObjectStore, With<SelfPlayer>>()
+        .iter(world)
+        .any(|store| store.0.unit_charmed_by().is_some())
+}
+
+/// A charmed player's left plate click takes the sky leg with no ray ahead of the plate focus
+/// (`0x4f78b8` -> `0x4f7a0e`, before `0x4f78be`), so it never selects: the sky's left button
+/// (`0x5278c0`) clears the cursor (`0x527990`) or asks to destroy a held bag item (`0x5279b9`), and
+/// deselects only from an empty cursor with `deselectOnClick` on (`0x5279c9`-`0x527a04`). A scripted
+/// plate click, with no press on the plate's unit, never reaches the world frame and does nothing.
+fn charmed_plate_left_click(world: &mut World) {
+    if !world
+        .run_system_cached(charmed_plate_left_step)
+        .unwrap_or(false)
+    {
+        return;
+    }
+    // The cursor as the sky leg finds it (`0x5278d5`), read before its clear.
+    let held = crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+        .unwrap_or(false);
+    crate::ui_script::safe_world::lend(world, |s| {
+        s.world_drop_click(benilla_ui::script::WorldPick::Nothing);
+    });
+    if !held {
+        super::setter_system(world, sky_deselect_step);
+    }
+}
+
+/// Take the left plate clicks; `true` when one was pressed on its unit, the world frame's.
+fn charmed_plate_left_step(
+    mut plate: ResMut<crate::vplates::PlateClicks>,
+    press: Res<PressPick>,
+) -> bool {
+    std::mem::take(&mut plate.left)
+        .into_iter()
+        .any(|e| press.hovered.target == Some(e))
+}
+
+/// The sky leg's deselect, with `deselectOnClick` on (`0x5279cf`, `0x527a04`).
+fn sky_deselect_step(
+    click_cfg: Res<ClickConfig>,
+    mut selection: ResMut<Selection>,
+    mut seam: crate::creature_anim::AttackSeam,
+    self_q: Query<Has<Engaged>, With<SelfPlayer>>,
+) -> bool {
+    if !click_cfg.deselect_on_click {
+        return false;
+    }
+    let engaged = self_q.single().unwrap_or(false);
+    deselect(&mut selection, &mut seam, engaged);
+    true
+}
+
+/// One left plate click's select; `true` while a left click is left.
 fn plate_click_step(
     mut plate: ResMut<crate::vplates::PlateClicks>,
     press: Res<PressPick>,
@@ -44,7 +126,6 @@ fn plate_click_step(
     mut seam: crate::creature_anim::AttackSeam,
     self_q: Query<(&Guid, Has<Engaged>), With<SelfPlayer>>,
     mut greeting: MessageWriter<crate::sound::NpcGreetingRequest>,
-    mut right_clicks: MessageWriter<WorldRightClick>,
     units: Query<(&Guid, Option<&ObjectStore>)>,
     mut signals: crate::ui_action::signals::QueuedSignals,
 ) -> bool {
@@ -57,35 +138,52 @@ fn plate_click_step(
         .single()
         .map(|(g, e)| (Some(g.0), e))
         .unwrap_or((None, false));
-    if !plate.left.is_empty() {
-        let entity = plate.left.remove(0);
-        let Ok((guid, store)) = units.get(entity) else {
-            return true; // the unit left between the click and this frame
-        };
-        // The greeting fires on the select, plate or body, before the target is set.
-        greeting.write(crate::sound::NpcGreetingRequest { npc: entity });
-        // Attack-classified only when the press was on this unit: a scripted click has no cursor.
-        let attack = press.attack() && press.hovered.target == Some(entity);
-        scan::commit(
-            &mut selection,
-            &mut seam,
-            entity,
-            guid.0,
-            store,
-            engaged,
-            self_guid,
-            attack,
-            &mut signals,
-        );
-        signals.flush(&mut seam.ecs);
-        return true;
+    if plate.left.is_empty() {
+        return false;
     }
-    if std::mem::take(&mut plate.right)
+    let entity = plate.left.remove(0);
+    let Ok((guid, store)) = units.get(entity) else {
+        return true; // the unit left between the click and this frame
+    };
+    // The greeting fires on the select, plate or body, before the target is set.
+    greeting.write(crate::sound::NpcGreetingRequest { npc: entity });
+    // Attack-classified only when the press was on this unit: a scripted click has no cursor.
+    let attack = press.attack() && press.hovered.target == Some(entity);
+    scan::commit(
+        &mut selection,
+        &mut seam,
+        entity,
+        guid.0,
+        store,
+        engaged,
+        self_guid,
+        attack,
+        &mut signals,
+    );
+    signals.flush(&mut seam.ecs);
+    true
+}
+
+/// A right plate click: with a plate focused the right button runs the right sprite click straight
+/// (`0x4f78be`, `0x4f78ea` -> `0x5277b0`), past the object leg's virtual-item clear (`0x527873`).
+/// The charm test comes first (`0x4f78b8`): `true` for a charmed player's, which only clears.
+fn plate_right_click_step(
+    mut plate: ResMut<crate::vplates::PlateClicks>,
+    press: Res<PressPick>,
+    mut selection: ResMut<Selection>,
+    mut dispatch: Dispatch,
+    me: Query<&ObjectStore, With<SelfPlayer>>,
+) -> bool {
+    if !std::mem::take(&mut plate.right)
         .into_iter()
         .any(|e| press.hovered.target == Some(e))
     {
-        right_clicks.write(WorldRightClick);
+        return false;
     }
+    if me.iter().any(|store| store.0.unit_charmed_by().is_some()) {
+        return true;
+    }
+    interact(&mut dispatch, &press, Select::First(&mut selection));
     false
 }
 
@@ -1116,39 +1214,33 @@ fn talk_step(
     dispatch.talk_past_the_form(entity, guid, in_reach, walk);
 }
 
-/// On a clean right-click, the INTERACT leg on the press pick: select it, then [`interact`], a setter step.
-pub(crate) fn act_on_right_click(world: &mut World) {
-    super::setter_system(world, right_click_step);
-}
-
-/// [`act_on_right_click`]'s write.
+/// [`act_on_right_click`]'s object leg, on the press pick: select it, then [`interact`]
+/// (`0x5277b0`).
 fn right_click_step(
-    mut clicks: MessageReader<WorldRightClick>,
     // The press pick: the reference picks once, on the down edge.
     press: Res<PressPick>,
     mut selection: ResMut<Selection>,
     mut dispatch: Dispatch,
-    payload_held: Res<crate::ui_script::CursorPayloadHeld>,
 ) -> bool {
-    if clicks.read().last().is_none() {
-        return false;
-    }
-    // The router's other legs: the world hit walks there, and nothing walks along the ray when the
-    // cursor is empty.
-    if press.hovered.any().is_none() && !press.hovered.refused && press.object.target.is_none() {
-        match (press.occlusion.point, press.occlusion.ray) {
-            (Some(at), _) => {
-                dispatch.auto.walk_to_ground(at);
-            }
-            (None, Some(ray)) if !payload_held.0 => {
-                dispatch.auto.walk_toward_sky(*ray);
-            }
-            _ => {}
-        }
-        return true;
-    }
     interact(&mut dispatch, &press, Select::First(&mut selection));
     true
+}
+
+/// [`act_on_right_click`]'s terrain leg: the walk to the hit (`0x527360`).
+fn walk_to_ground_step(press: Res<PressPick>, mut dispatch: Dispatch) -> bool {
+    press
+        .occlusion
+        .point
+        .is_some_and(|at| dispatch.auto.walk_to_ground(at))
+}
+
+/// [`act_on_right_click`]'s sky leg: the walk along a non-zero ray when the player can
+/// auto-interact (`0x527929`-`0x527943`, `0x527951`); `true` when it walks.
+fn walk_toward_sky_step(press: Res<PressPick>, mut dispatch: Dispatch) -> bool {
+    press
+        .occlusion
+        .ray
+        .is_some_and(|ray| dispatch.auto.walk_toward_sky(*ray))
 }
 
 /// Where [`interact`] selects its unit, if it does: the world click's entry selects first, whatever
@@ -3494,9 +3586,7 @@ mod tests {
     fn a_ground_right_click_walks_there_only_with_click_to_move_on() {
         for (walk, held) in [(true, false), (true, true), (false, false)] {
             let (mut world, vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), walk);
-            world
-                .resource_mut::<crate::ui_script::CursorPayloadHeld>()
-                .0 = held;
+            hold_cursor(&mut world, held.then(spell_payload));
             // The reference returns without deselecting: the vendor stays the target.
             let vendor_guid = world.get::<Guid>(vendor).unwrap().0;
             let mut selection = world.resource_mut::<Selection>();
@@ -3517,7 +3607,44 @@ mod tests {
             }
             assert!(rx.try_iter().next().is_none());
             assert_eq!(world.resource::<Selection>().guid, Some(vendor_guid));
+            assert!(
+                cursor_of(&world).is_none(),
+                "the terrain clear (`0x52784a`)"
+            );
         }
+    }
+
+    /// A VM on `world` holding `payload` on its cursor.
+    fn hold_cursor(world: &mut World, payload: Option<benilla_ui::script::CursorPayload>) {
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        if let Some(payload) = payload {
+            script.set_cursor_for_test(payload);
+        }
+        world.insert_non_send_resource(script);
+    }
+
+    fn cursor_of(world: &World) -> Option<benilla_ui::script::CursorPayload> {
+        world
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .cursor_payload()
+    }
+
+    fn spell_payload() -> benilla_ui::script::CursorPayload {
+        benilla_ui::script::CursorPayload::Spell(benilla_ui::script::CursorSpell {
+            book_slot: 1,
+            book_type: "spell".into(),
+            spell_id: 133,
+            texture: None,
+            passive: false,
+        })
+    }
+
+    fn merchant_payload() -> benilla_ui::script::CursorPayload {
+        benilla_ui::script::CursorPayload::Merchant(benilla_ui::script::CursorMerchantItem {
+            item_id: 159,
+            row: 0,
+            texture: None,
+        })
     }
 
     fn attack_wolf_at(at: Vec3, reach: f32) -> (World, crossbeam_channel::Receiver<ClientCommand>) {
@@ -3794,27 +3921,198 @@ mod tests {
             .any(|c| matches!(c, ClientCommand::AttackSwing { guid: WOLF })));
     }
 
-    /// A right-click on nothing walks along the ray, but not with a payload held, which that click
-    /// only drops.
+    /// A right-click on the sky (`0x5278c0`) walks along the ray with an empty cursor and Click to
+    /// Move on (`0x527951`) and returns past the clear; a held payload (`0x5278d5`, `0x52791b`),
+    /// Click to Move off or no ray take the clear (`0x527990`) and no walk.
     #[test]
-    fn a_sky_right_click_walks_along_the_ray_with_an_empty_cursor() {
-        for held in [false, true] {
-            let (mut world, _vendor, _rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), true);
-            world
-                .resource_mut::<crate::ui_script::CursorPayloadHeld>()
-                .0 = held;
+    fn a_sky_right_click_walks_along_the_ray_only_with_an_empty_cursor() {
+        let ray = Dir3::new(Vec3::new(0.0, 0.3, -1.0)).ok();
+        for (walk, held, ray, walks) in [
+            (true, false, ray, true),
+            (true, true, ray, false),
+            (false, true, ray, false),
+            (false, false, ray, false),
+            (true, false, None, false),
+        ] {
+            let label = format!("Click to Move {walk}, held {held}, ray {}", ray.is_some());
+            let (mut world, _vendor, _rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), walk);
+            hold_cursor(&mut world, held.then(spell_payload));
             right_click_world_at(
                 &mut world,
                 PickOcclusion {
-                    ray: Dir3::new(Vec3::new(0.0, 0.3, -1.0)).ok(),
+                    ray,
                     ..PickOcclusion::default()
                 },
             );
             assert_eq!(
                 world.resource::<crate::player::Approach>().active(),
-                !held,
-                "payload held {held}"
+                walks,
+                "{label}"
             );
+            assert!(cursor_of(&world).is_none(), "{label}");
+        }
+    }
+
+    /// The object leg clears only a virtual item (`0x527873` -> `0x527880`); a plate's right click
+    /// runs the right sprite click straight (`0x4f78ea` -> `0x5277b0`) and keeps it.
+    #[test]
+    fn a_plate_right_click_keeps_a_virtual_item_the_object_leg_clears() {
+        for plate in [false, true] {
+            let (mut world, boar) = right_click_world();
+            hold_cursor(&mut world, Some(merchant_payload()));
+            *world.resource_mut::<PressPick>() = PressPick {
+                hovered: Hovered {
+                    target: Some(boar),
+                    guid: Some(BOAR),
+                    distance: 0.0,
+                    ..Hovered::default()
+                },
+                ..PressPick::default()
+            };
+            if plate {
+                world.init_resource::<crate::vplates::PlateClicks>();
+                world.init_resource::<crate::spell::SpellTargeting>();
+                world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
+                world
+                    .resource_mut::<crate::vplates::PlateClicks>()
+                    .right
+                    .push(boar);
+                select_on_plate_click(&mut world);
+            } else {
+                world
+                    .resource_mut::<Messages<WorldRightClick>>()
+                    .write(WorldRightClick);
+                world.run_system_once(act_on_right_click).unwrap();
+            }
+            assert_eq!(
+                world.resource::<Selection>().guid,
+                Some(BOAR),
+                "plate {plate}"
+            );
+            assert_eq!(cursor_of(&world).is_some(), plate, "plate {plate}");
+        }
+    }
+
+    /// A charmed player's right click is the sky's with no ray (`0x4f78b8` -> `0x4f7a0e`): the
+    /// clear (`0x527990`), no select and no walk, on a unit, on its plate and on the ground.
+    #[test]
+    fn a_charmed_players_right_click_only_clears() {
+        const F_CHARMEDBY: u16 = benilla_protocol::field::FIELD_UNIT_CHARMEDBY;
+        for leg in ["unit", "plate", "ground"] {
+            let (mut world, vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), true);
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(&world)
+                .unwrap();
+            world.entity_mut(me).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (F_CHARMEDBY, 0x77),
+            ]));
+            hold_cursor(&mut world, Some(spell_payload()));
+            *world.resource_mut::<PressPick>() = match leg {
+                "ground" => PressPick {
+                    occlusion: PickOcclusion {
+                        distance: 10.0,
+                        point: Some(Vec3::new(0.0, 0.0, -10.0)),
+                        ..PickOcclusion::default()
+                    },
+                    ..PressPick::default()
+                },
+                _ => PressPick {
+                    hovered: Hovered {
+                        target: Some(vendor),
+                        guid: Some(VENDOR),
+                        distance: 3.0,
+                        ..Hovered::default()
+                    },
+                    ..PressPick::default()
+                },
+            };
+            if leg == "plate" {
+                world.init_resource::<crate::vplates::PlateClicks>();
+                world.init_resource::<crate::spell::SpellTargeting>();
+                world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
+                world
+                    .resource_mut::<crate::vplates::PlateClicks>()
+                    .right
+                    .push(vendor);
+                select_on_plate_click(&mut world);
+            } else {
+                world
+                    .resource_mut::<Messages<WorldRightClick>>()
+                    .write(WorldRightClick);
+                world.run_system_once(act_on_right_click).unwrap();
+            }
+            assert!(cursor_of(&world).is_none(), "{leg}");
+            assert_eq!(world.resource::<Selection>().guid, None, "{leg}");
+            assert!(
+                !world.resource::<crate::player::Approach>().active(),
+                "{leg}"
+            );
+            assert!(rx.try_iter().next().is_none(), "{leg}");
+        }
+    }
+
+    /// A charmed player's left plate click is the sky's with no ray, ahead of the plate focus
+    /// (`0x4f78b8` -> `0x4f7a0e`, before `0x4f78be`), so it never selects the plate's unit: from an
+    /// empty cursor it deselects (`0x5279c9`-`0x527a04`), a held spell is cleared (`0x527990`) and
+    /// the target kept, and a scripted click, with no press on the unit, does nothing. The control:
+    /// an uncharmed player's click selects the plate's unit.
+    #[test]
+    fn a_charmed_players_left_plate_click_never_selects() {
+        const F_CHARMEDBY: u16 = benilla_protocol::field::FIELD_UNIT_CHARMEDBY;
+        const OTHER: u64 = 0x0E7;
+        for (case, charm, held, pressed) in [
+            ("uncharmed", 0, false, true),
+            ("empty", 0x77, false, true),
+            ("spell", 0x77, true, true),
+            ("scripted", 0x77, false, false),
+        ] {
+            let (mut world, vendor, rx) = walking_world(Vec3::new(2.0, 0.0, 0.0), true);
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(&world)
+                .unwrap();
+            world.entity_mut(me).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (F_CHARMEDBY, charm),
+            ]));
+            hold_cursor(&mut world, held.then(spell_payload));
+            world.init_resource::<ClickConfig>();
+            world.init_resource::<crate::vplates::PlateClicks>();
+            world.init_resource::<crate::spell::SpellTargeting>();
+            world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
+            world.resource_mut::<Selection>().guid = Some(OTHER);
+            *world.resource_mut::<PressPick>() = PressPick {
+                hovered: Hovered {
+                    target: pressed.then_some(vendor),
+                    guid: pressed.then_some(VENDOR),
+                    distance: 3.0,
+                    ..Hovered::default()
+                },
+                ..PressPick::default()
+            };
+            world
+                .resource_mut::<crate::vplates::PlateClicks>()
+                .left
+                .push(vendor);
+            select_on_plate_click(&mut world);
+            let deselected = rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::SetSelection { guid: 0 }));
+            let guid = world.resource::<Selection>().guid;
+            match case {
+                "uncharmed" => assert_eq!(guid, Some(VENDOR), "{case}"),
+                "empty" => assert!(guid.is_none() && deselected, "{case}"),
+                _ => assert!(guid == Some(OTHER) && !deselected, "{case}"),
+            }
+            assert!(cursor_of(&world).is_none(), "{case}");
+            assert!(world
+                .resource::<crate::vplates::PlateClicks>()
+                .left
+                .is_empty());
         }
     }
 

@@ -87,7 +87,7 @@ use camera::{model_pivot_height, run_look_session, CollisionArm, FlyCam, LookBut
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use movement_net::heartbeat_now;
-pub(crate) use posture::change_stand_state;
+pub(crate) use posture::{change_stand_state, sit_or_stand};
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
 pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};
@@ -364,12 +364,20 @@ impl Plugin for PlayerPlugin {
         // (`0x495320`).
         .add_systems(
             Update,
-            crate::ui_script::raises::then_fire(camera::latch_world_mouse)
+            camera::latch_world_mouse
                 .in_set(WorldClickSet)
                 .in_set(crate::ui_script::UiPress)
                 .after(crate::ui_script::PointerArbiter)
                 .after(crate::bindings::BindingSet)
                 .in_set(crate::char_select::InWorldGated),
+        )
+        // The world mouse's script edges end after the movement idle that reads them; ungated, so
+        // none outlives the session.
+        .add_systems(
+            Update,
+            camera::end_world_mouse_edges
+                .in_set(crate::game_loop::IdleStep::Movement)
+                .after(WorldStage::Input),
         )
         // The world's right mouse-down, off that latch in the input pass, as the world frame's
         // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
