@@ -28,10 +28,11 @@ pub(crate) struct DuelState {
     countdown: Option<Countdown>,
 }
 
-/// The duel countdown timer (`0x5cf870`): the seconds its next line shows.
+/// The duel countdown timer (`0x5cf870`): the seconds its next line shows (`[0xc22b68]`) and
+/// when it comes due on the timer clock.
 struct Countdown {
     remaining: u32,
-    tick: Timer,
+    due: f64,
 }
 
 impl DuelState {
@@ -183,13 +184,18 @@ pub(crate) mod net {
         }
     }
 
-    fn on_countdown(
-        In(ev): In<SessionEvent>,
-        mut duel: ResMut<DuelState>,
-        mut ui: ResMut<UiEvents>,
-    ) {
+    /// Exclusive for the timer clock, which the VM holds: the handler arms its timer on it.
+    fn on_countdown(In(ev): In<SessionEvent>, world: &mut World) {
         if let SessionEvent::DuelCountdown { seconds } = ev {
-            countdown(&mut duel, &mut ui, seconds);
+            let now = crate::game_loop::timer_clock_now(world);
+            world.resource_scope(|world, mut duel: Mut<DuelState>| {
+                countdown(
+                    &mut duel,
+                    &mut world.resource_mut::<UiEvents>(),
+                    seconds,
+                    now,
+                );
+            });
         }
     }
 
@@ -275,15 +281,16 @@ pub(crate) mod net {
     }
 
     /// `SMSG_DUEL_COUNTDOWN` (`0x5cfa50`); deviation: zero arms nothing, where 12340's `dec` wraps and re-arms forever.
-    pub(crate) fn countdown(duel: &mut DuelState, ui: &mut UiEvents, seconds: u32) {
+    pub(crate) fn countdown(duel: &mut DuelState, ui: &mut UiEvents, seconds: u32, now: f64) {
         duel.countdown = None;
         if seconds == 0 {
             return;
         }
         countdown_line(ui, seconds);
+        // The next line's timer, 1000 ms from here (`0x5cf8e2`).
         duel.countdown = (seconds > 1).then(|| Countdown {
             remaining: seconds - 1,
-            tick: Timer::from_seconds(1.0, TimerMode::Repeating),
+            due: now + COUNTDOWN_STEP,
         });
     }
 
@@ -297,21 +304,28 @@ pub(crate) mod net {
     }
 }
 
-/// The countdown timer (`0x5cf870`), a client timer the event timers run (`0x481100`): one
-/// `DUEL_COUNTDOWN` line a second after the handler's, shown at its step.
-fn tick_countdown(world: &mut World) {
-    let delta = world.resource::<Time>().delta();
+/// The countdown timer's period, `0x3e8` ms (`0x5cf8dd`).
+const COUNTDOWN_STEP: f64 = 1.0;
+
+/// When the countdown's timer comes due, `None` with none armed.
+pub(crate) fn countdown_due(world: &World) -> Option<f64> {
+    Some(world.get_resource::<DuelState>()?.countdown.as_ref()?.due)
+}
+
+/// The countdown timer's callback (`0x5cf870`), run by the event timers
+/// ([`crate::game_loop::run_timers`]): its `DUEL_COUNTDOWN` line, shown at its step, then the next
+/// one's timer 1000 ms from this run (`0x5cf8e2`) unless the count ran out (`0x5cf8d4`).
+pub(crate) fn tick_countdown(world: &mut World) {
+    let now = crate::game_loop::timer_clock_now(world);
     let Some(mut duel) = world.get_resource_mut::<DuelState>() else {
         return;
     };
     let Some(countdown) = duel.countdown.as_mut() else {
         return;
     };
-    if !countdown.tick.tick(delta).just_finished() {
-        return;
-    }
     let remaining = countdown.remaining;
     countdown.remaining -= 1;
+    countdown.due = now + COUNTDOWN_STEP;
     if countdown.remaining == 0 {
         duel.countdown = None;
     }
@@ -401,14 +415,7 @@ pub(crate) struct UiDuelPlugin;
 impl Plugin for UiDuelPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_resource::<DuelState>().add_systems(
-            Update,
-            // A client timer (`0x403370`) the event timers run one at a time (`0x481100`); the
-            // ready check's touches none of its state, so their order is only declared.
-            tick_countdown
-                .in_set(crate::game_loop::GameLoop::Timers)
-                .after(crate::ui_party::ready_check_timer),
-        );
+        app.init_resource::<DuelState>();
     }
 }
 
@@ -493,7 +500,7 @@ mod tests {
     #[test]
     fn completion_is_gated_on_holding_an_arbiter() {
         let mut duel = DuelState::default();
-        net::countdown(&mut duel, &mut UiEvents::default(), 3);
+        net::countdown(&mut duel, &mut UiEvents::default(), 3, 0.0);
         let mut ui = UiEvents::default();
         net::complete(&mut duel, &mut ui, false);
         assert!(ui.is_empty(), "no duel held: silent");
@@ -532,11 +539,15 @@ mod tests {
     fn the_countdown_shows_its_first_line_from_the_handler() {
         let mut duel = DuelState::default();
         let mut ui = UiEvents::default();
-        net::countdown(&mut duel, &mut ui, 0);
+        net::countdown(&mut duel, &mut ui, 0, 0.0);
         assert!(duel.countdown.is_none() && ui.is_empty());
-        net::countdown(&mut duel, &mut ui, 3);
+        net::countdown(&mut duel, &mut ui, 3, 10.0);
         assert_eq!(ui.names(), ["DUEL_COUNTDOWN"]);
-        assert_eq!(duel.countdown.as_ref().map(|c| c.remaining), Some(2));
+        assert_eq!(
+            duel.countdown.as_ref().map(|c| (c.remaining, c.due)),
+            Some((2, 11.0)),
+            "the next line a second on (`0x5cf8e2`)"
+        );
     }
 
     /// 7266 "Duel", which every character starts with, carries `SPELL_EFFECT_DUEL`, so a starting
@@ -557,6 +568,10 @@ mod tests {
             None,
             "no summon-friend spell"
         );
+        // `StartDuel` at our own name, which its walk matches: the cast entry's target test refuses
+        // the caster under `AttributesEx & 0x80000` (`0x80bdbe`), so the cast stays targeting.
+        let duel = spells.catalog.get(7266).expect("the duel spell");
+        assert_ne!(duel.attributes_ex & 0x0008_0000, 0);
     }
 
     /// Against the shipped `GlobalStrings.lua`: the retreat template names the loser first.

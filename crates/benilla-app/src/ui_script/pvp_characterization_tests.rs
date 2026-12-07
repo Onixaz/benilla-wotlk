@@ -6,7 +6,7 @@ use benilla_protocol::field::FIELD_PLAYER_FIELD_ARENA_TEAM_INFO_1_1;
 use benilla_protocol::messages::{BattlefieldList, BattlefieldStatus};
 use benilla_protocol::SessionEvent;
 
-use super::characterization_tests::{Rig, OBJECT_TYPE_PLAYER};
+use super::characterization_tests::{Rig, ME, OBJECT_TYPE_PLAYER};
 use crate::net::ClientCommand;
 
 const ARBITER: u64 = 0xF110_0000_0000_0001;
@@ -187,6 +187,96 @@ fn the_arena_roster_ask_goes_out_in_the_call_and_arms_its_throttle() {
     assert_eq!(sent(&rx), ["ArenaTeam(Roster { team_id: 7 })"]);
     call(&mut rig, "ArenaTeamRoster(1) ArenaTeamRoster(2) return ''");
     assert_eq!(sent(&rx), [] as [&str; 0], "held, and slot 2 has no team");
+}
+
+/// A party we lead with one member.
+fn party_we_lead() -> SessionEvent {
+    SessionEvent::GroupList {
+        group_type: 0,
+        own_flags: 0,
+        own_roles: 0,
+        members: vec![benilla_protocol::messages::GroupMemberEntry {
+            name: "Mate".into(),
+            guid: 0x42,
+            status: 1,
+            flags: 0,
+            roles: 0,
+        }],
+        leader: ME,
+        loot: None,
+        difficulties: None,
+        lfg_restricted: false,
+        lfg_status: 0,
+        lfg_slot: 0,
+        battleground: false,
+        group_guid: 0,
+        counter: 0,
+    }
+}
+
+/// The system lines added since the last take.
+fn system_lines(rig: &mut Rig) -> Vec<String> {
+    rig.take()
+        .into_iter()
+        .filter(|s| s.event == "CHAT_MSG_SYSTEM")
+        .map(|s| s.args)
+        .collect()
+}
+
+/// Two client timers due in one frame run earliest due first, whichever was armed first: the
+/// event timers read the clock once (`0x48113c`) and run their queue's head while it is due
+/// (`0x481163`, `0x4811a4`). The ready check's close (`0x573670`, due 30 s after its arm) and the
+/// duel countdown's next line (`0x5cf870`, due 1 s after its last) are the two.
+#[test]
+fn the_client_timers_due_in_one_frame_run_earliest_first() {
+    for countdown_first in [true, false] {
+        let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        let set_clock = |rig: &mut Rig, at: f64| {
+            rig.app
+                .world_mut()
+                .non_send_resource_mut::<benilla_ui::script::UiScript>()
+                .set_now(at);
+        };
+        let check_due = |rig: &Rig| {
+            rig.app
+                .world()
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .ready_check_timer_due()
+        };
+        let mut armed = vec![
+            party_we_lead(),
+            SessionEvent::ReadyCheckStarted { initiator: ME },
+        ];
+        let due = if countdown_first {
+            // The countdown's timer comes due a second on, the check's thirty.
+            armed.push(SessionEvent::DuelCountdown { seconds: 3 });
+            rig.packets(armed, 1);
+            check_due(&rig).expect("the initiator's timer (`0x57486b`)")
+        } else {
+            // The countdown starts half a second before the check's timer is due, so its own
+            // comes due half a second after it.
+            rig.packets(armed, 1);
+            let due = check_due(&rig).expect("the initiator's timer (`0x57486b`)");
+            set_clock(&mut rig, due - 0.5);
+            rig.packets(vec![SessionEvent::DuelCountdown { seconds: 3 }], 1);
+            assert_eq!(check_due(&rig), Some(due), "not yet run");
+            due
+        };
+        set_clock(&mut rig, due + 10.0);
+        rig.take();
+        rig.run(1);
+        let lines = system_lines(&mut rig);
+        let at = |needle: &str| lines.iter().position(|l| l.contains(needle));
+        let (countdown, close) = (at("Duel starting: 2"), at("Away"));
+        assert!(countdown.is_some() && close.is_some(), "{lines:?}");
+        assert_eq!(
+            countdown < close,
+            countdown_first,
+            "countdown first: {countdown_first}, {lines:?}"
+        );
+    }
 }
 
 /// `StartDuel` by name matches a held player (`0x520190`), casts the book's duel spell at it

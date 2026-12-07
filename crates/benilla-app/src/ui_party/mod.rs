@@ -41,14 +41,7 @@ impl Plugin for UiPartyPlugin {
             .init_resource::<crate::sound::MessageSounds>()
             // The leave paths owe `CANCEL_SUMMON`, which the summon feed fires.
             .init_resource::<crate::ui_summon::SummonState>()
-            .add_systems(
-                Update,
-                (
-                    difficulty::feed_instance_difficulty.in_set(UiFeed),
-                    // A client timer (`0x403370`), run with the event timers (`0x481100`).
-                    ready_check_timer.in_set(crate::game_loop::GameLoop::Timers),
-                ),
-            );
+            .add_systems(Update, difficulty::feed_instance_difficulty.in_set(UiFeed));
     }
 }
 
@@ -61,15 +54,11 @@ pub(crate) fn decline_at_leave_world(held: bool, net: Option<&crate::net::NetCom
 }
 
 /// The ready check's 30 s client timer, armed for the initiator as `READY_CHECK` fires
-/// (`0x57486b`), whose callback (`0x573670`) runs the time check (`0x573390`): past the deadline
-/// the check closes with its line and its finish send.
+/// (`0x57486b`) and run by the event timers ([`crate::game_loop::run_timers`]): its callback
+/// (`0x573670`) runs the time check (`0x573390`), which closes the check with its line and its
+/// finish send.
 pub(crate) fn ready_check_timer(world: &mut World) {
-    let due = world
-        .get_non_send_resource::<benilla_ui::script::UiScript>()
-        .is_some_and(|s| s.ready_check_due());
-    if due {
-        crate::ui_script::safe_world::lend(world, |s| s.ready_check_tick());
-    }
+    crate::ui_script::safe_world::lend(world, |s| s.ready_check_tick());
 }
 
 /// One name callback a missed lookup registered.

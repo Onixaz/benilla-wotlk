@@ -357,8 +357,9 @@ impl super::UiScript {
                 model.ready_check.deadline = None;
                 model.ready_check.initiator = 0;
             }
-            // `0x5749bf`: the event fires before the timer is killed.
+            // `0x5749bf`: the event fires before the timer is killed (`0x5749e7`).
             self.fire_event("READY_CHECK_FINISHED", vec![ScriptValue::Bool(true)]);
+            self.model_mut().ready_check.timer = None;
             return;
         }
         let closed = {
@@ -426,22 +427,32 @@ impl super::UiScript {
 
     /// The initiator's name landed (`0x5747d0`): `READY_CHECK(name, secondsLeft)` on every client
     /// (`0x574808`); anyone but the initiator then shows `ERR_RAID_LEADER_READY_CHECK_START_S`
-    /// through the message display (`0x57482e`).
+    /// through the message display (`0x57482e`), and the initiator's client arms the 30 s timer in
+    /// place of any it held (`0x574839`-`0x57486b`).
     pub fn ready_check_initiated(&mut self, name: &str) {
         let lua = &self.lua().clone();
         let now = clock(lua);
-        let shown = {
+        {
             let mut model = self.model_mut();
-            let own = model.group_cells().own_guid;
             let check = &mut model.ready_check;
             let left = check.deadline.map_or(0, |d| (d - now).max(0.0) as i64);
             check.events.push((
                 "READY_CHECK",
                 vec![ScriptValue::Str(name.to_string()), ScriptValue::Int(left)],
             ));
-            own == 0 || own != check.initiator
-        };
+        }
         self.fire_ready_check_events();
+        // The initiator is compared after the event (`0x574810`-`0x574826`).
+        let armed_at = clock(lua);
+        let shown = {
+            let mut model = self.model_mut();
+            let own = model.group_cells().own_guid;
+            let shown = own == 0 || own != model.ready_check.initiator;
+            if !shown {
+                model.ready_check.timer = Some(armed_at + READY_CHECK_SECONDS);
+            }
+            shown
+        };
         if shown {
             let key = "ERR_RAID_LEADER_READY_CHECK_START_S";
             let text = global_text(lua, key).replacen("%s", name, 1);
@@ -516,26 +527,21 @@ impl super::UiScript {
         self.fire_ready_check_events();
     }
 
-    /// Whether the ready-check deadline has passed, so [`Self::ready_check_tick`] has a close to run.
-    pub fn ready_check_due(&self) -> bool {
-        let now = clock(self.lua());
-        self.model_ref()
-            .ready_check
-            .deadline
-            .is_some_and(|d| now >= d)
+    /// When the initiator's 30 s timer comes due on the `GetTime` clock (`[0xbeb628]`'s timer,
+    /// armed at `0x57486b`), `None` with no timer.
+    pub fn ready_check_timer_due(&self) -> Option<f64> {
+        self.model_ref().ready_check.timer
     }
 
-    /// The initiator's 30 s timer (`0x573670`): once the deadline passes the check closes.
+    /// The initiator's 30 s timer's callback (`0x573670`): the timer is gone, then the time check
+    /// (`0x573390`) closes the check if its deadline passed.
     pub fn ready_check_tick(&mut self) {
         let lua = &self.lua().clone();
         let now = clock(lua);
         let closed = {
             let mut model = self.model_mut();
-            if model.ready_check.deadline.is_some_and(|d| now >= d) {
-                ready_check_time(lua, &mut model, now)
-            } else {
-                None
-            }
+            model.ready_check.timer = None;
+            ready_check_time(lua, &mut model, now)
         };
         if let Some(line) = closed {
             self.add_chat_text(0, line);
@@ -1472,12 +1478,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 const READY_CHECK_SECONDS: f64 = 30.0;
 
 /// The ready-check state: the armed deadline (`[0xbeb61c]`), the initiator (`[0xbeb620]`), the
-/// members' pending flags and ready bytes (a raid row's `+0x320`/`+0x324`, a party slot's
+/// close timer, the members' pending flags and ready bytes (a raid row's `+0x320`/`+0x324`, a party slot's
 /// `0x572450`/`0x572470`), and the lines and events not yet handed out. Outside [`PartyState`]
 /// because a roster push replaces that and this survives it.
 #[derive(Debug, Default)]
 pub(crate) struct ReadyCheckState {
     pub(crate) deadline: Option<f64>,
+    /// When the initiator's close timer comes due (`[0xbeb628]`), `None` with none armed.
+    pub(crate) timer: Option<f64>,
     pub(crate) initiator: u64,
     pub(crate) pending: Vec<u64>,
     /// The members whose last ready byte was non-zero.
@@ -1553,6 +1561,8 @@ fn ready_check_time(lua: &Lua, model: &mut Model, now: f64) -> Option<String> {
     }
     let members = roster(model);
     let check = &mut model.ready_check;
+    // The close kills its timer (`0x5733fe`), then disarms (`0x573416`).
+    check.timer = None;
     check.deadline = None;
     // A pending member whose name is not cached is skipped.
     let names: Vec<&str> = members
@@ -2864,12 +2874,15 @@ mod tests {
         s.set_party(raid_we_lead(&s));
         s.set_now(100.0);
         added(&mut s, |s| s.ready_check_armed(0x5E1F));
+        assert_eq!(s.ready_check_timer_due(), None, "armed at the raise");
+        s.set_now(101.0);
+        added(&mut s, |s| s.ready_check_initiated("Probefour"));
+        assert_eq!(s.ready_check_timer_due(), Some(131.0), "`0x57486b`");
         s.ready_check_confirmed(0xA11CE, true);
         s.set_now(129.0);
-        assert!(!s.ready_check_due());
         assert!(added(&mut s, UiScript::ready_check_tick).is_empty());
+        assert_eq!(s.ready_check_timer_due(), None, "one shot (`0x573670`)");
         s.set_now(130.0);
-        assert!(s.ready_check_due());
         assert_eq!(
             added(&mut s, UiScript::ready_check_tick),
             ["The following players are Away: Bob"]
