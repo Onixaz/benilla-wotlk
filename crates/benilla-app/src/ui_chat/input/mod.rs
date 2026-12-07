@@ -627,13 +627,9 @@ fn chat_arm(
                 }
             }
         }
-        // The duel verbs join the intent queue `StartDuel` and `CancelDuel` feed: the stock
-        // handlers are one-line calls to them, and `StartDuel` reads no name as the target.
-        // Run with the `World` lent by the drain.
-        ParsedChat::Duel { .. } => {}
-        ParsedChat::Forfeit => {
-            script.queue_duel_request(benilla_ui::script::DuelRequest::Cancel);
-        }
+        // The duel lines run in the drain with the `World`, as `StartDuel` and `CancelDuel` act
+        // inside their calls.
+        ParsedChat::Duel { .. } | ParsedChat::Forfeit => {}
         // `crate::target`'s resolver commits through the one SetSelection path. A bare
         // `/target` takes `GetSlashCmdTarget`'s fallback: a no-op re-select of a player target,
         // nothing for a creature.
@@ -1221,6 +1217,11 @@ pub(crate) fn drain_chat_input(world: &mut World) {
                 crate::ui_script::safe_world::lend(world, |s| {
                     s.start_duel(name.as_deref().unwrap_or(""));
                 });
+            }
+            // `SlashCmdList["DUEL_CANCEL"]` is `CancelDuel()`, whose send goes out in the line's
+            // turn (`0x5cfdc0` -> `0x5cfc50`, sent at `0x5cfc9c`).
+            ParsedChat::Forfeit => {
+                crate::ui_duel::run_request(world, benilla_ui::script::DuelRequest::Cancel);
             }
             ParsedChat::Channel(cmd) => {
                 if let Some(vm) = world

@@ -585,6 +585,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                 &mut signals,
                 &req,
                 self_guid,
+                self_name.as_deref(),
                 selection.guid,
             )
         {
@@ -877,6 +878,7 @@ fn test_apply_local(
     signals: &mut Option<NonSendMut<crate::ui_script::live::UniqueSignals>>,
     req: &PartyRequest,
     self_guid: Option<u64>,
+    self_name: Option<&str>,
     target_guid: Option<u64>,
 ) -> bool {
     let was_raid = group.group_type == GROUPTYPE_RAID;
@@ -887,7 +889,21 @@ fn test_apply_local(
     match req {
         PartyRequest::ReadyCheckStart => {
             let initiator = self_guid.unwrap_or(0);
-            ui.write(move |s| s.ready_check_armed(initiator));
+            // The echo's two steps: the arm (`0x574d50`), then the initiator-name step
+            // (`0x5747d0`), whose `READY_CHECK` (`0x574808`) is followed by the 30 s timer
+            // (`0x57486b`); it waits on the name as the packet's does (`0x574edb`).
+            let name = self_name.map(str::to_string);
+            if name.is_none() && initiator != 0 {
+                group
+                    .name_waits
+                    .push((initiator, super::NameWait::ReadyCheck));
+            }
+            ui.write(move |s| {
+                s.ready_check_armed(initiator);
+                if let Some(name) = name {
+                    s.ready_check_initiated(&name);
+                }
+            });
         }
         PartyRequest::RequestRaidInfo => ui.fire("UPDATE_INSTANCE_INFO", Vec::new()),
         _ => {}

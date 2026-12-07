@@ -21,7 +21,6 @@ use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands};
 use crate::ui_battlefield::BattlefieldQueue;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 use crate::world_state_ui::WorldStateUiRes;
 
 /// `RequestBattlefieldScoreData`'s throttle (`0x54ce30`).
@@ -129,29 +128,29 @@ fn board_log(log: PvpLogData) -> BattlefieldScores {
     }
 }
 
-/// The score request (`0x54ce30`): once asked, a finished match's or an arena's board is not
-/// asked again; otherwise once per 5000 ms.
-fn drain_battlefield_score(
-    script: Option<NonSendMut<UiScript>>,
-    mut clock: ResMut<ScoreRequestClock>,
-    board: Res<BattlefieldScoreboard>,
-    queue: Res<BattlefieldQueue>,
-    commands: Res<NetCommands>,
-) {
-    let Some(mut script) = script else {
+/// `RequestBattlefieldScoreData` inside its call (`0x54dca0` -> `0x54ce30`): once asked, a
+/// finished match's or an arena's board is not asked again; otherwise once per 5000 ms.
+pub(crate) fn request_score(world: &mut World) {
+    // The arena test reads the instance type (`0x54ce4d`).
+    let settled = world
+        .get_resource::<BattlefieldScoreboard>()
+        .is_some_and(|b| b.ended)
+        || world
+            .get_resource::<BattlefieldQueue>()
+            .is_some_and(BattlefieldQueue::in_arena);
+    let Some(net) = world.get_resource::<NetCommands>().map(|n| n.0.clone()) else {
         return;
     };
-    if script.take_battlefield_score_requests() == 0 {
+    let Some(mut clock) = world.get_resource_mut::<ScoreRequestClock>() else {
         return;
-    }
-    // The arena test reads the instance type (`0x54ce4d`).
-    if clock.0.is_some() && (board.ended || queue.in_arena()) {
+    };
+    if clock.0.is_some() && settled {
         return;
     }
     let now = Instant::now();
     if clock.0.is_none_or(|t| now >= t) {
         clock.0 = Some(now + REQUEST_THROTTLE);
-        let _ = commands.0.send(ClientCommand::RequestBattlefieldScoreData);
+        let _ = net.send(ClientCommand::RequestBattlefieldScoreData);
     }
 }
 
@@ -276,8 +275,7 @@ impl Plugin for BattlefieldScorePlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         app.init_resource::<BattlefieldScoreboard>()
-            .init_resource::<ScoreRequestClock>()
-            .add_systems(Update, drain_battlefield_score.in_set(UiDrain));
+            .init_resource::<ScoreRequestClock>();
     }
 }
 

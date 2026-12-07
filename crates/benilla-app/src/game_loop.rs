@@ -37,8 +37,8 @@ use benilla_world::schedule::WorldStage;
 /// input pass its events), and `PostUpdate` and the render sub-app after it, as the paint's tail.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GameLoop {
-    /// The event timers (`0x481100` at `0x47f113`): the client timers that came due, such as the
-    /// ready check's countdown (`0x403370`).
+    /// The event timers (`0x481100` at `0x47f113`): the client timers (`0x403370`) that came due,
+    /// earliest first ([`run_timers`]).
     Timers,
     /// The input pass (`0x480410` at `0x47f12d`): every key and click of the frame, in arrival
     /// order, to the keyboard frames, the click handlers and the bindings, before any packet.
@@ -262,6 +262,72 @@ pub(crate) fn run_idle(world: &mut World) {
     }
 }
 
+/// A client timer (`0x403370`) on the event timers' queue, by its callback.
+/// The area-trigger check (`0x6dbe30`) and the account-data save (`0x6b9340`) join it in #1736.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientTimer {
+    /// `0x573670`, the ready check's 30 s close, armed for the initiator (`0x57486b`).
+    ReadyCheck,
+    /// `0x5cf870`, the duel countdown's next line, armed 1 s out by its own run (`0x5cf8e2`).
+    DuelCountdown,
+}
+
+impl ClientTimer {
+    const ALL: [ClientTimer; 2] = [ClientTimer::ReadyCheck, ClientTimer::DuelCountdown];
+
+    /// When it comes due on the timer clock, `None` while it is not armed.
+    fn due(self, world: &World) -> Option<f64> {
+        match self {
+            ClientTimer::ReadyCheck => world
+                .get_non_send_resource::<benilla_ui::script::UiScript>()?
+                .ready_check_timer_due(),
+            ClientTimer::DuelCountdown => crate::ui_duel::countdown_due(world),
+        }
+    }
+
+    /// Its callback, with the `World` lent around its raises.
+    fn run(self, world: &mut World) {
+        match self {
+            ClientTimer::ReadyCheck => crate::ui_party::ready_check_timer(world),
+            ClientTimer::DuelCountdown => crate::ui_duel::tick_countdown(world),
+        }
+    }
+}
+
+/// The clock a client timer is armed and tested on (`0x86ae20`, the one `GetTime` reads at
+/// `0x6081f4`): the VM's, which a world with no VM stands in for with the real time it is seeded
+/// from.
+pub(crate) fn timer_clock_now(world: &World) -> f64 {
+    match world.get_non_send_resource::<benilla_ui::script::UiScript>() {
+        Some(script) => script.get_time(),
+        None => world
+            .get_resource::<Time<bevy::time::Real>>()
+            .map_or(0.0, |t| t.elapsed_secs_f64()),
+    }
+}
+
+/// The event timers' dispatch (`0x481100`): the clock is read once (`0x48113c`), then the queue's
+/// head, its earliest timer (`0x481163`), runs while it is due at that read (`0x4811a4`-`0x4811ab`),
+/// off the queue before its callback (`0x4811ce`). One a callback arms is due after the read.
+pub(crate) fn run_timers(world: &mut World) {
+    let now = timer_clock_now(world);
+    loop {
+        let head = ClientTimer::ALL
+            .into_iter()
+            .filter_map(|t| t.due(world).map(|due| (due, t)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((due, timer)) = head.filter(|h| h.0 <= now) else {
+            break;
+        };
+        timer.run(world);
+        // A timer is off the queue once run: one whose callback left it armed as it was is done.
+        if timer.due(world) == Some(due) {
+            warn!("client timers: {timer:?} stayed due after its run");
+            break;
+        }
+    }
+}
+
 /// Declares the loop's order and puts every set into its slot.
 pub(crate) struct GameLoopPlugin;
 
@@ -319,7 +385,13 @@ impl Plugin for GameLoopPlugin {
                     .in_set(GameLoop::Paint),
             ),
         );
-        app.add_systems(Update, run_idle.in_set(IdleStep::Handlers));
+        app.add_systems(
+            Update,
+            (
+                run_timers.in_set(GameLoop::Timers),
+                run_idle.in_set(IdleStep::Handlers),
+            ),
+        );
         map_sets(app);
     }
 }

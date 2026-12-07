@@ -13,7 +13,6 @@ use crate::net::{ClientCommand, NetCommands};
 use crate::target::{NameMatch, PlayerLookup};
 use crate::ui_action::{show_in_turn, Spells, UiError};
 use crate::ui_script::live::{LineArg, UiEvents};
-use crate::ui_script::UiDrain;
 
 /// The `Effect[0]` that marks the duel spell: the spell-learned walk keeps such a spell in
 /// `[0xbe7d90]` (`0x5420ac`), which `StartDuel` casts (`0x5cf9a1`).
@@ -29,10 +28,11 @@ pub(crate) struct DuelState {
     countdown: Option<Countdown>,
 }
 
-/// The duel countdown timer (`0x5cf870`): the seconds its next line shows.
+/// The duel countdown timer (`0x5cf870`): the seconds its next line shows (`[0xc22b68]`) and
+/// when it comes due on the timer clock.
 struct Countdown {
     remaining: u32,
-    tick: Timer,
+    due: f64,
 }
 
 impl DuelState {
@@ -184,13 +184,16 @@ pub(crate) mod net {
         }
     }
 
-    fn on_countdown(
-        In(ev): In<SessionEvent>,
-        mut duel: ResMut<DuelState>,
-        mut ui: ResMut<UiEvents>,
-    ) {
+    /// `SMSG_DUEL_COUNTDOWN` (`0x5cfa50`): the count in whole seconds (`0x5cfa6f`), then the timer's callback for the first line (`0x5cfa75`).
+    /// Two fixes to 12340, both in `docs/DEVIATIONS.md`: zero shows and arms nothing, and a countdown still running is dropped.
+    fn on_countdown(In(ev): In<SessionEvent>, world: &mut World) {
         if let SessionEvent::DuelCountdown { seconds } = ev {
-            countdown(&mut duel, &mut ui, seconds);
+            if let Some(mut duel) = world.get_resource_mut::<DuelState>() {
+                duel.countdown = None;
+            }
+            if seconds != 0 {
+                show_countdown(world, seconds);
+            }
         }
     }
 
@@ -275,19 +278,6 @@ pub(crate) mod net {
         );
     }
 
-    /// `SMSG_DUEL_COUNTDOWN` (`0x5cfa50`); deviation: zero arms nothing, where 12340's `dec` wraps and re-arms forever.
-    pub(crate) fn countdown(duel: &mut DuelState, ui: &mut UiEvents, seconds: u32) {
-        duel.countdown = None;
-        if seconds == 0 {
-            return;
-        }
-        countdown_line(ui, seconds);
-        duel.countdown = (seconds > 1).then(|| Countdown {
-            remaining: seconds - 1,
-            tick: Timer::from_seconds(1.0, TimerMode::Repeating),
-        });
-    }
-
     /// Each packet fires its event and nothing else (`0x5cf910`, `0x5cf930`).
     pub(crate) fn bounds(ui: &mut UiEvents, outside: bool) {
         if outside {
@@ -298,121 +288,123 @@ pub(crate) mod net {
     }
 }
 
-/// The countdown timer (`0x5cf870`): one `DUEL_COUNTDOWN` line a second after the handler's.
-fn tick_countdown(
-    time: Res<Time>,
-    mut duel: ResMut<DuelState>,
-    mut ui: ResMut<UiEvents>,
-    mut commands: Commands,
-) {
-    let Some(countdown) = duel.countdown.as_mut() else {
-        return;
-    };
-    if !countdown.tick.tick(time.delta()).just_finished() {
-        return;
-    }
-    let remaining = countdown.remaining;
-    countdown.remaining -= 1;
-    if countdown.remaining == 0 {
-        duel.countdown = None;
-    }
-    countdown_line(&mut ui, remaining);
-    commands.queue(crate::ui_script::live::fire_handler_events);
+/// The countdown timer's period, `0x3e8` ms (`0x5cf8dd`).
+const COUNTDOWN_STEP: f64 = 1.0;
+
+/// When the countdown's timer comes due, `None` with none armed.
+pub(crate) fn countdown_due(world: &World) -> Option<f64> {
+    Some(world.get_resource::<DuelState>()?.countdown.as_ref()?.due)
 }
 
-/// Drain the duel verbs' intents into their sends.
-fn drain_duel(
-    mut script: crate::ui_script::InTurn,
-    duel: Res<DuelState>,
-    spells: Option<Res<Spells>>,
-    actions: Res<crate::ui_action::PlayerActions>,
-    players: PlayerLookup,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
-    mut pending: ResMut<crate::spell::PendingCast>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let requests = script.take_duel_requests();
-    if requests.is_empty() {
-        return;
+/// The countdown timer's callback (`0x5cf870`), run by the event timers
+/// ([`crate::game_loop::run_timers`]) with its timer off their queue (`0x4811ce`).
+pub(crate) fn tick_countdown(world: &mut World) {
+    let armed = world
+        .get_resource_mut::<DuelState>()
+        .and_then(|mut duel| duel.countdown.take());
+    if let Some(countdown) = armed {
+        show_countdown(world, countdown.remaining);
     }
-    for req in requests {
-        match req {
-            // `AcceptDuel` and `CancelDuel` send the held arbiter, whatever it is (`0x5cfbd0`,
-            // `0x5cfc50`).
-            DuelRequest::Accept => {
-                let _ = commands.0.send(ClientCommand::DuelAccepted {
-                    arbiter: duel.arbiter,
-                });
+}
+
+/// The callback's body (`0x5cf870`): the `DUEL_COUNTDOWN` line, shown at its step (`0x5cf8c5`), the
+/// count down by one (`0x5cf8cd`), then, unless it ran out (`0x5cf8d4`), the next line's timer
+/// `0x3e8` ms from the clock read inside the arm (`0x5cf8e2`, read at `0x481455`), after the line.
+fn show_countdown(world: &mut World, seconds: u32) {
+    countdown_line(&mut world.resource_mut::<UiEvents>(), seconds);
+    crate::ui_script::live::fire_handler_events(world);
+    let due = crate::game_loop::timer_clock_now(world) + COUNTDOWN_STEP;
+    if let Some(mut duel) = world.get_resource_mut::<DuelState>() {
+        duel.countdown = (seconds > 1).then_some(Countdown {
+            remaining: seconds - 1,
+            due,
+        });
+    }
+}
+
+/// `StartDuel`'s match, for the cast and the store after it (`0x5cf9a1`, `0x5cf9a9`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Challenge {
+    /// The matched player.
+    pub(crate) guid: u64,
+    /// The duel spell the book holds (`[0xbe7d90]`), `None` with none learned.
+    pub(crate) spell_id: Option<u32>,
+}
+
+/// One duel verb inside its call: `AcceptDuel` and `CancelDuel` send the held arbiter, whatever it
+/// is (`0x5cfbd0`, `0x5cfc50`); `StartDuel` answers its match for the caller's cast.
+pub(crate) fn run_request(world: &mut World, request: DuelRequest) -> Option<Challenge> {
+    let arbiter = world.get_resource::<DuelState>().map_or(0, |d| d.arbiter);
+    let send = |world: &World, command: ClientCommand| {
+        if let Some(net) = world.get_resource::<NetCommands>() {
+            let _ = net.0.send(command);
+        }
+    };
+    let guid = match request {
+        DuelRequest::Accept => {
+            send(world, ClientCommand::DuelAccepted { arbiter });
+            return None;
+        }
+        DuelRequest::Cancel => {
+            send(world, ClientCommand::DuelCancelled { arbiter });
+            return None;
+        }
+        DuelRequest::ChallengeGuid(guid) => Some(guid),
+        // The name walk with typemask `0x10`, any distance (`0x5cf953`).
+        DuelRequest::ChallengeName { name, exact } => {
+            let mode = if exact {
+                NameMatch::ExactOnly
+            } else {
+                NameMatch::PrefixOk
+            };
+            let guid = world
+                .run_system_cached_with(find_player, (name.clone(), mode))
+                .ok()
+                .flatten();
+            if guid.is_none() {
+                info!(target: "duel", "StartDuel({name:?}): no player matches; nothing cast");
             }
-            DuelRequest::Cancel => {
-                let _ = commands.0.send(ClientCommand::DuelCancelled {
-                    arbiter: duel.arbiter,
-                });
-            }
-            DuelRequest::ChallengeGuid(guid) => {
-                challenge(Some(guid), &spells, &actions, &commands, &mut pending);
-            }
-            // The name walk with typemask `0x10`, any distance (`0x5cf953`).
-            DuelRequest::ChallengeName { name, exact } => {
-                let mode = if exact {
-                    NameMatch::ExactOnly
-                } else {
-                    NameMatch::PrefixOk
-                };
-                let guid = players.find_as(&names, &name, mode).map(|(_, g)| g);
-                if guid.is_none() {
-                    info!(target: "duel", "StartDuel({name:?}): no player matches; nothing cast");
-                }
-                challenge(guid, &spells, &actions, &commands, &mut pending);
-            }
+            guid
+        }
+    }?;
+    // Deviation: with no duel spell learned nothing is cast, where the reference casts spell 0,
+    // which its own cast check refuses.
+    let spell_id = world.get_resource::<Spells>().and_then(|s| {
+        let actions = world.get_resource::<crate::ui_action::PlayerActions>()?;
+        s.learned_with_effect(&actions.spells, SPELL_EFFECT_DUEL)
+    });
+    match spell_id {
+        Some(id) => info!(target: "duel", "StartDuel at {guid:#x}: casting duel spell {id}"),
+        None => {
+            info!(target: "duel", "StartDuel at {guid:#x}: no duel spell learned; nothing cast")
         }
     }
+    Some(Challenge { guid, spell_id })
 }
 
-/// Cast the duel spell at `guid`, a plain spell cast as `StartDuel` makes it (`0x5cf9a1`), not a
-/// duel opcode. Deviation: with no duel spell learned nothing is sent, where the reference casts
-/// spell 0, which its own cast check refuses.
-fn challenge(
-    guid: Option<u64>,
-    spells: &Option<Res<Spells>>,
-    actions: &crate::ui_action::PlayerActions,
-    commands: &NetCommands,
-    pending: &mut crate::spell::PendingCast,
-) {
-    let Some(guid) = guid else {
-        return;
-    };
-    let Some(spell_id) = spells
-        .as_deref()
-        .and_then(|s| s.learned_with_effect(&actions.spells, SPELL_EFFECT_DUEL))
-    else {
-        info!(target: "duel", "StartDuel at {guid:#x}: no duel spell learned; nothing cast");
-        return;
-    };
-    info!(target: "duel", "StartDuel at {guid:#x}: casting duel spell {spell_id}");
-    let _ = commands.0.send(ClientCommand::CastSpell {
-        count: pending.take_count(),
-        spell_id,
-        target: Some(guid),
-    });
+/// `StartDuel`'s store of its match as the challenger, after the cast (`0x5cf9a9`).
+pub(crate) fn store_challenge(world: &mut World, guid: u64) {
+    if let Some(mut duel) = world.get_resource_mut::<DuelState>() {
+        duel.dueler = Some(guid);
+    }
 }
 
-/// Duels: the wire session, the countdown tick, the events and the outbound intents.
+/// The player `StartDuel`'s name walk finds (`0x520190`).
+fn find_player(
+    In((name, mode)): In<(String, NameMatch)>,
+    players: PlayerLookup,
+    names: Res<NameCache>,
+) -> Option<u64> {
+    players.find_as(&names, &name, mode).map(|(_, g)| g)
+}
+
+/// Duels: the wire session, the countdown tick and the events.
 pub(crate) struct UiDuelPlugin;
 
 impl Plugin for UiDuelPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_resource::<DuelState>().add_systems(
-            Update,
-            (
-                tick_countdown.after(benilla_world::schedule::WorldStage::Net),
-                crate::ui_script::raises::then_fire(drain_duel).in_set(UiDrain),
-            ),
-        );
+        app.init_resource::<DuelState>();
     }
 }
 
@@ -496,8 +488,13 @@ mod tests {
     /// Only a held arbiter finishes, an unstarted duel cancelled; the countdown ends either way (`0x5cfa90`).
     #[test]
     fn completion_is_gated_on_holding_an_arbiter() {
-        let mut duel = DuelState::default();
-        net::countdown(&mut duel, &mut UiEvents::default(), 3);
+        let mut duel = DuelState {
+            countdown: Some(Countdown {
+                remaining: 2,
+                due: 1.0,
+            }),
+            ..Default::default()
+        };
         let mut ui = UiEvents::default();
         net::complete(&mut duel, &mut ui, false);
         assert!(ui.is_empty(), "no duel held: silent");
@@ -531,18 +528,6 @@ mod tests {
         );
     }
 
-    /// The countdown's first line comes from the handler (`0x5cfa50` -> `0x5cf870`); zero arms nothing.
-    #[test]
-    fn the_countdown_shows_its_first_line_from_the_handler() {
-        let mut duel = DuelState::default();
-        let mut ui = UiEvents::default();
-        net::countdown(&mut duel, &mut ui, 0);
-        assert!(duel.countdown.is_none() && ui.is_empty());
-        net::countdown(&mut duel, &mut ui, 3);
-        assert_eq!(ui.names(), ["DUEL_COUNTDOWN"]);
-        assert_eq!(duel.countdown.as_ref().map(|c| c.remaining), Some(2));
-    }
-
     /// 7266 "Duel", which every character starts with, carries `SPELL_EFFECT_DUEL`, so a starting
     /// book resolves the duel spell to it.
     #[test]
@@ -561,6 +546,10 @@ mod tests {
             None,
             "no summon-friend spell"
         );
+        // `StartDuel` at our own name, which its walk matches: the cast entry's target test refuses
+        // the caster under `AttributesEx & 0x80000` (`0x80bdbe`), so the cast stays targeting.
+        let duel = spells.catalog.get(7266).expect("the duel spell");
+        assert_ne!(duel.attributes_ex & 0x0008_0000, 0);
     }
 
     /// Against the shipped `GlobalStrings.lua`: the retreat template names the loser first.

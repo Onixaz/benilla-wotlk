@@ -100,6 +100,45 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A duel verb inside the call: the answers' sends (`0x5cfbd0`, `0x5cfc50`), `StartDuel`'s
+    // cast through the cast entry at its match (`0x5cf9a1` -> `0x80da40`), then the match stored
+    // as the challenger (`0x5cf9a9`).
+    if let ScriptCall::Duel(request) = call {
+        let Some(challenge) =
+            with_world(|world| in_call_step(world, |w| crate::ui_duel::run_request(w, request)))
+        else {
+            return false;
+        };
+        if let Some(challenge) = challenge {
+            if let Some(spell_id) = challenge.spell_id {
+                apply_call_in_call(
+                    lua,
+                    ScriptCall::CastSpell {
+                        spell_id,
+                        at: benilla_ui::script::CastAt::Guid(challenge.guid),
+                        via_book: false,
+                    },
+                );
+            }
+            with_world(|world| crate::ui_duel::store_challenge(world, challenge.guid));
+        }
+        return true;
+    }
+    // A battlefield verb's send or battlemaster drop inside the call (`0x54cc70`, `0x54dc27`,
+    // `0x54c2af`, `0x54c7d7`, `0x54ce30`, `0x549b40`).
+    if let ScriptCall::Battlefield(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_battlefield::run_request(w, request))
+        })
+        .is_some();
+    }
+    // An arena team verb's send inside the call (`0x5a3600`, `0x515d9d`, `0x515e7a`, `0x6d4840`).
+    if let ScriptCall::ArenaTeam(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_arena_team::run_request(w, request))
+        })
+        .is_some();
+    }
     // `FollowUnit`'s arm, its lines and its events inside the call (`0x5224c0`).
     if let ScriptCall::Follow(request) = call {
         return with_world(|world| {
@@ -661,6 +700,9 @@ fn apply_one(
             | ScriptCall::Social(_)
             | ScriptCall::Lfg(_)
             | ScriptCall::Guild(_)
+            | ScriptCall::Duel(_)
+            | ScriptCall::Battlefield(_)
+            | ScriptCall::ArenaTeam(_)
             | ScriptCall::Follow(_)
             | ScriptCall::Vehicle(_)
             | ScriptCall::Session(_)

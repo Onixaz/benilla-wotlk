@@ -279,6 +279,26 @@ means and records the difference here.
   table (`0x65c2ae`), so 12340 faults writing that log line.
 - **benilla:** writes an empty name. Every language a server sends in chat has its record.
 
+### Duel countdown: a zero count
+
+- **12340:** The countdown packet's handler (`0x5cfa50`) stores the count in whole seconds
+  (`0x5cfa6f`) and calls the countdown's timer callback without testing it (`0x5cfa75`). The callback
+  (`0x5cf870`) adds its line, takes one off the count (`0x5cf8cd`) and arms its next run a second on
+  unless the count is now zero (`0x5cf8d4`). A packet under 1000 ms stores zero, so 12340 shows
+  "Duel starting: 0", wraps the count below zero and shows a line every second (-1, -2, ...) until
+  the duel completes or the world is left.
+- **benilla:** shows no line and arms no timer for a zero count. A server sends 3000 ms.
+
+### Duel countdown: a second packet while one runs
+
+- **12340:** The handler (`0x5cfa50`) does not kill a countdown timer already armed, and the
+  callback's arm only overwrites the stored handle (`0x5cf8e7`), so both timers stay queued and
+  share the one count. The interleaved lines run it down twice as fast; the timer that takes it to
+  zero stops (`0x5cf8d4`) and the other then shows 0 and counts on below zero as above. The duel's
+  end kills only the timer whose handle is stored (`0x5cfae0`-`0x5cfaf4`).
+- **benilla:** drops the running countdown when a new one arrives, so one timer counts the new
+  packet's seconds down.
+
 ### `GetTradeSkillCooldown` across a clock tick
 
 - **12340:** The cooldown history keeps a record whose time left, read against the OS clock

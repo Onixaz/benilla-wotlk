@@ -314,8 +314,8 @@ pub use barber::{BarberRead, BarberStyle};
 pub use battlefield_positions::{BattlefieldFlagLive, BattlefieldPositionLive};
 pub use battlefield_queue::{
     BattlefieldInstance, BattlefieldJoin, BattlefieldListPush, BattlefieldMgrRequest,
-    BattlefieldQueueSlot, BattlefieldRewardView, BattlegroundType, BattlemasterRow,
-    WorldPvpQueueView, INSTANCE_TYPE_ARENA, RANDOM_BATTLEGROUND,
+    BattlefieldQueueSlot, BattlefieldRequest, BattlefieldRewardView, BattlegroundType,
+    BattlemasterRow, WorldPvpQueueView, INSTANCE_TYPE_ARENA, RANDOM_BATTLEGROUND,
 };
 pub use battlefield_score::{
     BattlefieldScoreRow, BattlefieldScores, BattlefieldStatColumn, BattlefieldTeamView, ScoreName,
@@ -471,8 +471,7 @@ pub use pet::{
     PetActionView, PetBarLive, PetLatch, PetMenuOutcome, PetMenuVerb, PetStats, PossessView,
 };
 pub use pvp::{
-    pvp_name_global_keys, HonorState, InspectArenaTeamWords, InspectHonorData, RankTitle,
-    PLAYER_FLAGS_PVP_TIMER,
+    HonorState, InspectArenaTeamWords, InspectHonorData, RankTitle, PLAYER_FLAGS_PVP_TIMER,
 };
 pub use quest::{
     QuestActOutcome, QuestAction, QuestItemRecord, QuestItemView, QuestPanel, QuestRewardExtras,

@@ -3,7 +3,7 @@
 
 use benilla_protocol::messages::GroupMemberEntry;
 use benilla_protocol::ObjectFields;
-use benilla_ui::script::{DuelRequest, UiScript};
+use benilla_ui::script::UiScript;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use crossbeam_channel::Receiver;
@@ -69,11 +69,13 @@ fn client() -> Client {
     Client { app, rx }
 }
 
-/// Type `lines` through the chat drain, with `/duel` and `/wave` (`WAVE`, 101) in the table.
+/// Type `lines` through the chat drain, with `/duel`, `/forfeit` and `/wave` (`WAVE`, 101) in the
+/// table.
 fn type_lines(c: &mut Client, lines: &[&str]) {
     let table = crate::ui_chat::commands::SlashCommands::build(
         |key| match key {
             "SLASH_DUEL1" => Some("/duel".into()),
+            "SLASH_DUEL_CANCEL1" => Some("/forfeit".into()),
             "EMOTE1_CMD1" => Some("/wave".into()),
             "EMOTE1_TOKEN" => Some("WAVE".into()),
             _ => None,
@@ -94,21 +96,47 @@ fn type_lines(c: &mut Client, lines: &[&str]) {
         .expect("the drain runs as a one-shot system");
 }
 
-/// `/duel` reads the target and `/duel party1` the party slot at the line (`0x60abf0`).
+/// `/duel` reads the target and `/duel party1` the party slot at the line (`0x60abf0`), and each
+/// stores its match as the challenger inside the line's call (`0x5cf9a9`).
 #[test]
 fn a_typed_duel_resolves_its_token_against_the_world() {
     let mut c = client();
-    type_lines(&mut c, &["/duel", "/duel party1"]);
-    assert_eq!(
-        c.app
+    c.app
+        .world_mut()
+        .init_resource::<crate::ui_duel::DuelState>();
+    for (line, guid) in [("/duel", FOE), ("/duel party1", MATE)] {
+        type_lines(&mut c, &[line]);
+        let stored = c
+            .app
             .world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .take_duel_requests(),
-        vec![
-            DuelRequest::ChallengeGuid(FOE),
-            DuelRequest::ChallengeGuid(MATE)
-        ]
-    );
+            .resource_mut::<crate::ui_duel::DuelState>()
+            .take_challenger();
+        assert_eq!(stored, Some(guid), "{line}");
+    }
+}
+
+/// `/forfeit` is `CancelDuel()`: the held arbiter's cancel is sent by the time the line's drain
+/// returns (`0x5cfdc0` -> `0x5cfc50`, sent at `0x5cfc9c`), with no later frame's apply.
+#[test]
+fn a_typed_forfeit_cancels_inside_the_lines_turn() {
+    const ARBITER: u64 = 0xF110_0000_0000_0001;
+    let mut c = client();
+    c.app
+        .world_mut()
+        .init_resource::<crate::ui_duel::DuelState>();
+    c.app
+        .world_mut()
+        .resource_mut::<crate::ui_duel::DuelState>()
+        .arbiter = ARBITER;
+    type_lines(&mut c, &["/forfeit"]);
+    let cancels: Vec<u64> =
+        c.rx.try_iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::DuelCancelled { arbiter } => Some(arbiter),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(cancels, [ARBITER]);
 }
 
 /// `/wave party1` emotes at the party slot's unit (`0x520190`), and a bare `/wave` at the
