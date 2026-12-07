@@ -119,9 +119,10 @@ pub(crate) struct Selection {
     pub(crate) last: Option<u64>,
 }
 
-/// This frame's character-model pick, by [`hover::update_hover`]. At most one slot is set: the
-/// reference makes one pick over all objects and switches on type at the end, and a corpse is not a
-/// unit, so it never answers as `target`.
+/// This frame's pick when it is a unit, player or corpse, by [`hover::update_hover`]. At most one
+/// slot is set: the reference makes one pick over all objects and switches on type at the end, and
+/// a corpse is not a unit, so it never answers as `target`. Empty while [`HoveredObject`] holds
+/// the pick.
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct Hovered {
     /// The hovered unit or player, the selectable slot.
@@ -163,13 +164,14 @@ impl Hovered {
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MouseoverGuid(pub(crate) Option<u64>);
 
-/// The GameObject under the cursor this frame, by [`hover::update_hovered_object`]: usable, never
-/// selected. It acts only when nearer than the character pick ([`go_is_nearest`]).
+/// This frame's pick when it is a GameObject, by [`hover::update_hover`]: usable, never selected.
+/// Empty while [`Hovered`] holds the pick. A plate hover is not a world pick, so a press latched
+/// across frames still asks [`go_is_nearest`].
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct HoveredObject {
     pub(crate) target: Option<Entity>,
     pub(crate) guid: Option<u64>,
-    /// World-space ray distance, compared against [`Hovered::distance`].
+    /// World-space ray distance to the pick.
     pub(crate) distance: f32,
 }
 
@@ -280,7 +282,7 @@ impl PressPick {
     }
 }
 
-/// The reference's one pick out of our two: a nearer GameObject, an object hit, a ray hit, the sky.
+/// The reference's one pick as the script sees it: a GameObject, an object hit, a ray hit, the sky.
 pub(crate) fn world_pick(
     hovered: &Hovered,
     object: &HoveredObject,
@@ -326,9 +328,10 @@ pub(crate) fn latch_press_pick(
     };
 }
 
-/// Whether the hovered GameObject, not the character pick, is what a click acts on. The reference
-/// makes one pick over all objects; benilla makes two and keeps the GameObject only when strictly
-/// nearer. A corpse or a refused pick holds the ground as a unit does.
+/// Whether the pick is a GameObject, so a click acts on it. The reference makes one pick over all
+/// objects and so does [`hover::update_hover`], which fills one of the two readings; given both, as
+/// a caller's own pair can be, the GameObject acts only when strictly nearer, and a corpse or a
+/// refused pick holds the ground as a unit does.
 pub(crate) fn go_is_nearest(character: &Hovered, go: &HoveredObject) -> bool {
     match (character.any().is_some() || character.refused, go.target) {
         (true, Some(_)) => go.distance < character.distance,
@@ -450,7 +453,6 @@ impl Plugin for TargetPlugin {
                 (
                     hover::update_pick_occlusion,
                     hover::update_hover,
-                    hover::update_hovered_object,
                     cursor_mode::classify_cursor,
                     // Overwrites the classifier's verdict while the targeting cursor is up, as the
                     // reference's dispatcher runs this branch before the object classifier.

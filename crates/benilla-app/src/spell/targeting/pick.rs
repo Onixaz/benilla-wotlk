@@ -24,6 +24,8 @@ use crate::target::Factions;
 /// Flags `0x8` and `0x10`, which the pick's unit and player arms test and the flag builder sets
 /// together (`or esi,0x18`) for a word with unit bits.
 const UNITS: u32 = 0x18;
+/// Flag `0x4`, which the pick's GameObject arm tests (`0x4f7530`).
+const OBJECTS: u32 = 0x4;
 /// The relation flags, the party test, the assist check and the attack check, of which the
 /// candidate filter needs one.
 const PARTY: u32 = 0x1_0000;
@@ -39,14 +41,16 @@ const LIVENESS: u32 = ALIVE | DEAD;
 /// reference refuses while targeting.
 const UNIT_FLAG_IMMUNE_TO_PLAYER: u32 = 0x100;
 
-/// The unit-shaped bits of the pick flags the reference builds from the standing word. The terrain
-/// (`0x3`), GameObject (`0x4`), self (`0x20`) and corpse (`0x40`) bits belong to their own arms.
+/// The unit-shaped bits of the pick flags the reference builds from the standing word, and the
+/// GameObject bit. The terrain (`0x3`), self (`0x20`) and corpse (`0x40`) bits belong to their own
+/// arms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PickFlags(u32);
 
 impl PickFlags {
-    /// The reference's targeting arm over the word:
+    /// The reference's targeting arm over the word (`0x4f7650`):
     ///
+    /// - GameObjects (`0x4`) for a word in `0x4800` (`0x7fd730`);
     /// - units and players (`0x18`) for a word in `0x878e`, and inside that arm the relation flags
     ///   for a word in `0x40c` (party), `0x500` (assist) and `0x480` (enemy), then the liveness
     ///   flag: dead for a word in `0x8600` (with the corpse flag, `0x200040`), else alive
@@ -55,6 +59,9 @@ impl PickFlags {
     ///   `0x200` the attack flag (`0x20040`, `0x40040`).
     pub(crate) fn of(word: u32) -> Self {
         let mut flags = 0;
+        if word & 0x4800 != 0 {
+            flags |= OBJECTS;
+        }
         if word & 0x878e != 0 {
             flags |= UNITS;
             if word & 0x040c != 0 {
@@ -75,6 +82,11 @@ impl PickFlags {
             flags |= ATTACK;
         }
         Self(flags)
+    }
+
+    /// Whether GameObjects are candidates of the pick under this word.
+    pub(crate) fn takes_objects(self) -> bool {
+        self.0 & OBJECTS != 0
     }
 
     /// Whether a unit or player is a candidate of the pick: the pick's arms need the unit flags,
@@ -153,6 +165,14 @@ pub(crate) struct PickChecks<'w, 's> {
 }
 
 impl PickChecks<'_, '_> {
+    /// Whether GameObjects are candidates of the pick: always outside targeting, whose flags carry
+    /// `0x4`, otherwise under a word in `0x4800` only, so a unit word reaches the unit behind a
+    /// chest. The reference then asks each object whether the spell takes it (`0x7fff20`), which
+    /// this does not.
+    pub(crate) fn admits_objects(&self) -> bool {
+        self.pick.flags.is_none_or(PickFlags::takes_objects)
+    }
+
     /// Whether this unit or player is a candidate of the pick: always outside targeting,
     /// otherwise [`PickFlags::admits`]. `store` is its descriptor, if streamed.
     pub(crate) fn admits_unit(&self, entity: Entity, store: Option<&ObjectStore>) -> bool {
@@ -272,11 +292,18 @@ mod tests {
     fn the_word_builds_the_flags_as_the_chooser_does() {
         let flags = |word| PickFlags::of(word).0;
         assert_eq!(flags(0), 0, "no word, no unit flag");
-        for word in [0x0010, 0x0020, 0x0040, 0x4000, 0x0800, 0x4800] {
+        for word in [0x0010, 0x0020, 0x0040] {
             assert_eq!(
                 flags(word),
                 0,
                 "{word:#06x} has no unit bit: no unit is picked"
+            );
+        }
+        for word in [0x4000, 0x0800, 0x4800] {
+            assert_eq!(
+                flags(word),
+                OBJECTS,
+                "{word:#06x} takes GameObjects and no unit"
             );
         }
         assert_eq!(flags(UNIT), UNITS | ALIVE);
