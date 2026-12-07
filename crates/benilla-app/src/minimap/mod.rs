@@ -279,6 +279,7 @@ impl Default for MinimapZoom {
 }
 
 /// One extracted Minimap widget: its rect (y-down logical px), paint key and live state.
+#[derive(PartialEq)]
 pub(crate) struct MinimapSlot {
     pub(crate) rect: Rect,
     pub(crate) z: u64,
