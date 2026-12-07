@@ -2243,7 +2243,8 @@ pub(crate) fn drive_glue_mgr(world: &mut World) {
 }
 
 /// Send the asks made so far: the login engine's, and the park requests in the order they were
-/// made, the realm requests stamped with the abandon generation as they go.
+/// made, the realm requests stamped with the abandon generation as they go. The login engine reads
+/// its asks later in the frame, where 12340 starts the logon in the call (`0x4d8b2a`, #1752).
 fn send_asks(world: &mut World, mgr: &mut GlueMgr) {
     let (logins, park_asks) = mgr.take_asks();
     if !logins.is_empty() {
@@ -2405,7 +2406,8 @@ fn glue_create_catalog(
     }
 }
 
-/// The glue VM's slots, from the manager's state.
+/// The glue VM's slots, from the manager's state: a copy 12340 has none of, until the verbs read
+/// the manager through the lent view (#1752).
 fn seed(mgr: &mut GlueMgr, script: &mut UiScript, realms: Option<&crate::realm_select::Realms>) {
     for notice in GlueNotice::ALL {
         let want = mgr.notice(notice);

@@ -427,6 +427,16 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "the inline module's cursor driver: reads the payload's icon off the model",
     ),
     (
+        "ui_script/glue_mgr.rs",
+        "head",
+        "the glue idle's head: reads the agreements' CVars and seats tables on a new glue VM; every raise is `drive_glue_mgr`'s, with the `World` lent",
+    ),
+    (
+        "ui_script/glue_scene.rs",
+        "feed_stock_glue_preview",
+        "reads the shown glue pane and the select cells off the model for the booth",
+    ),
+    (
         "ui_script/extract/mod.rs",
         "paint_measure",
         "measures the strings written since the tick; the resolve runs with the `World` lent",
