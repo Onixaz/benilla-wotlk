@@ -2342,6 +2342,56 @@ fn a_book_forms_drop_listener_sends_before_the_cancel() {
     assert_eq!(form_leave_wire(&rig), ["select", "cancel"]);
 }
 
+/// While our early form cancel stands (`[unit+0x9f4]`), the form's own aura no longer reads active (`0x802e16`, `0x802e22`): the action slot's icon leaves the active one (`0x5a995c`, `0x5a9968`) inside the cancelling chunk, and a press of the slot casts the form instead of cancelling again (`0x80dae0`).
+#[test]
+fn a_cancelled_form_reads_not_active_before_the_server_answers() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    in_bear_form(&mut rig);
+    {
+        let mut spells = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui_action::Spells>();
+        let bear = SpellDisplay {
+            name: "Bear Form".into(),
+            icon: Some("BearIcon".into()),
+            active_icon_id: 7,
+            active_icon: Some("BearActiveIcon".into()),
+            shapeshift_form: Some(5),
+            effects: [6, 0, 0],
+            effect_apply_aura: [36, 0, 0],
+            ..Default::default()
+        };
+        spells.catalog = SpellCatalog::from_displays(HashMap::from([(BEAR, bear)]));
+    }
+    rig.lua(TICK_DO);
+    rig.lua(
+        r#"TICK_DO = function()
+            BEFORE = GetActionTexture(1)
+            CancelShapeshiftForm()
+            AFTER = GetActionTexture(1)
+            UseAction(1)
+            TICK_DO = nil
+        end"#,
+    );
+    rig.frame();
+    let read: (String, String) = rig
+        .vm()
+        .eval("return BEFORE, AFTER")
+        .expect("the chunk ran");
+    assert_eq!(read, ("BearActiveIcon".to_string(), "BearIcon".to_string()));
+    let wire: Vec<&str> = rig
+        .sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::CancelAura { spell_id: BEAR } => Some("cancel"),
+            ClientCommand::CastSpell { spell_id: BEAR, .. } => Some("cast"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wire, ["cancel", "cast"]);
+}
+
 /// `CancelUnitBuff` on our form's aura (`0x804306` -> `0x802f80`): the cancel inside the call sends after the drop's listeners (`0x80324d` before `0x803458`).
 #[test]
 fn a_buff_cancels_drop_listener_sends_before_the_cancel() {

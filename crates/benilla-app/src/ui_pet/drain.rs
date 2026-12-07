@@ -160,7 +160,12 @@ impl PetPress<'_, '_> {
             .is_spell()
             .then(|| spells.as_ref().and_then(|s| s.catalog.get(entry.action())))
             .flatten();
-        if let Some(spell_id) = active_aura_press(entry, pet.auras(pet_guid), display) {
+        let active = |id: u32, d: &benilla_formats::SpellDisplay| {
+            spells
+                .as_ref()
+                .is_some_and(|s| pet.spell_active(pet_guid, id, d, &s.catalog))
+        };
+        if let Some(spell_id) = active_aura_press(entry, display, active) {
             let secure = cvars
                 .as_ref()
                 .and_then(|c| c.num("secureAbilityToggle"))

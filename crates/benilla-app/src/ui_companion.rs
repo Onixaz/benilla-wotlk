@@ -3,7 +3,6 @@
 use bevy::prelude::*;
 
 use benilla_formats::{CompanionKind, SpellCatalog, SummonPropertiesCatalog, SPELL_AURA_MOUNTED};
-use benilla_protocol::ObjectFields;
 use benilla_ui::script::{CompanionType, CompanionView, ScriptValue, UiScript};
 
 use crate::names::{NameCache, NameKey};
@@ -468,23 +467,14 @@ pub(crate) fn companion_view(
     catalog: &SpellCatalog,
     summons: &SummonPropertiesCatalog,
     name_of: &dyn Fn(u32) -> Option<String>,
-    me: Option<(&ObjectFields, Option<&UnitAuras>)>,
-    own_vehicle: Option<u32>,
+    me: Option<crate::ui_action::toggle::ActiveUnit>,
 ) -> Option<CompanionView> {
     let d = catalog.get(spell_id)?;
     d.companion_kind(summons)?;
     let creature_id = d.companion_creature();
     // The click paths' own test on the active player (`0x53e3d3`); with no player it answers false (`0x802cbf`).
-    let active = me.is_some_and(|(fields, auras)| {
-        crate::ui_action::toggle::is_active_spell(
-            spell_id,
-            d,
-            auras,
-            catalog,
-            summons,
-            fields.unit_critter(),
-            own_vehicle,
-        )
+    let active = me.is_some_and(|me| {
+        crate::ui_action::toggle::is_active_spell(spell_id, d, me, catalog, summons)
     });
     let icon = if active {
         d.active_icon.clone().or_else(|| d.icon.clone())
@@ -539,22 +529,37 @@ impl CompanionLive<'_, '_> {
                 .flatten()
                 .map(str::to_string)
         };
-        let me = self.me.iter().next();
-        let own_vehicle = me.and_then(|(s, _)| {
-            let seat = self.seat.iter().next()?;
-            let vehicle = self.index.as_ref()?.0.get(&seat.vehicle)?;
-            let vehicle = self.stores.get(*vehicle).ok().map(|v| &v.0);
-            crate::ui_action::toggle::own_vehicle(vehicle, s.0.object_guid())
-        });
-        let me = me.map(|(s, a)| (&s.0, a));
         companion_view(
             spell_id,
             &spells.catalog,
             &summons.0,
             &name_of,
-            me,
-            own_vehicle,
+            self.active_unit(),
         )
+    }
+
+    /// The active player as the active test reads it (`0x802cb0`), `None` with no player object (`0x802cbf`).
+    pub(crate) fn active_unit(&self) -> Option<crate::ui_action::toggle::ActiveUnit<'_>> {
+        let (store, auras) = self.me.iter().next()?;
+        let own_vehicle = self.seat.iter().next().and_then(|seat| {
+            let vehicle = self.index.as_ref()?.0.get(&seat.vehicle)?;
+            let vehicle = self.stores.get(*vehicle).ok().map(|v| &v.0);
+            crate::ui_action::toggle::own_vehicle(vehicle, store.0.object_guid())
+        });
+        Some(crate::ui_action::toggle::ActiveUnit::player(
+            &store.0,
+            auras,
+            own_vehicle,
+        ))
+    }
+
+    /// The active test of spell `d` on the active player (`0x802cb0`).
+    pub(crate) fn is_active_spell(&self, spell_id: u32, d: &benilla_formats::SpellDisplay) -> bool {
+        let (Some(unit), Some(spells)) = (self.active_unit(), self.spells.as_deref()) else {
+            return false;
+        };
+        let summons = self.summons.as_deref().map_or(&*EMPTY_SUMMONS, |s| &s.0);
+        crate::ui_action::toggle::is_active_spell(spell_id, d, unit, &spells.catalog, summons)
     }
 }
 

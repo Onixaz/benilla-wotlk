@@ -493,6 +493,31 @@ fn an_aura_cancel_press_with_no_unit_aura_effect_sends_nothing() {
     assert!(rig.frame().is_empty());
 }
 
+/// The press asks the whole active test of the pet unit (`0x5d42fa` -> `0x802cb0`), not only `ActiveIconID` and the aura: a spell with no active icon whose first aura is `MOUNTED` passes the gate by the companion test (`0x802cd6`), and its flagged aura on the pet cancels (`0x5d4325`).
+#[test]
+fn a_press_takes_the_whole_active_test_on_the_pet() {
+    let ride = || SpellDisplay {
+        active_icon_id: 0,
+        effect_apply_aura: [benilla_formats::SPELL_AURA_MOUNTED, 0, 0],
+        effect_misc_value: [800, 0, 0],
+        ..cower()
+    };
+    let mut rig = rig(vec![(COWER, ride())], &[COWER], Some(owned_pet_with(&[])));
+    pet_running(&mut rig, COWER);
+
+    rig.press(1);
+
+    let sent = rig.sent();
+    assert_eq!(pet_actions(&sent), 0, "the cancel sends no pet action");
+    assert!(sent.iter().any(|c| matches!(
+        c,
+        ClientCommand::PetCancelAura {
+            spell_id: COWER,
+            ..
+        }
+    )));
+}
+
 /// What a press latched: the mode word, its signal count and the attack latch.
 pub(super) fn latched(rig: &Rig) -> (u32, u32, bool) {
     let bar = rig.app.world().resource::<PetBar>();

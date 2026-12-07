@@ -1171,7 +1171,7 @@ pub trait LiveState {
             .clone()
     }
 
-    /// A player book spell's selected test at the call (`0x53d350`): the open trade-skill line's
+    /// A book spell's selected test at the call, the pet book's too (`0x53d350`): the open trade-skill line's
     /// spell, or a shapeshift into the player's current form.
     fn spell_selected(&self, _spell_id: u32) -> bool {
         false

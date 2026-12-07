@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use benilla_formats::{SpellCatalog, SpellDisplay, SummonPropertiesCatalog};
 use benilla_protocol::ObjectFields;
 
+use crate::ui_action::toggle::ActiveUnit;
+
 use super::*;
 
 /// A slot-5 summon row and a guardian row.
@@ -269,13 +271,12 @@ fn the_active_flag_reads_the_critter_guid_and_the_mount_auras() {
             &catalog,
             &summons(),
             &name_of,
-            Some((&store.0, Some(&auras))),
-            None,
+            Some(ActiveUnit::player(&store.0, Some(&auras), None)),
         )
         .is_some_and(|c| c.active)
     };
     assert_eq!([10, 11, 20, 21].map(active), [true, false, true, false]);
-    let view = companion_view(10, &catalog, &summons(), &name_of, None, None).unwrap();
+    let view = companion_view(10, &catalog, &summons(), &name_of, None).unwrap();
     assert_eq!(
         (
             view.creature_id,
@@ -306,8 +307,7 @@ fn the_active_flag_walks_the_three_effects_ahead_of_the_auras() {
             &catalog,
             &summons(),
             &name_of,
-            Some((&store.0, Some(&auras))),
-            vehicle,
+            Some(ActiveUnit::player(&store.0, Some(&auras), vehicle)),
         )
         .unwrap()
         .active

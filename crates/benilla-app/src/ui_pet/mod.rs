@@ -135,6 +135,9 @@ pub(crate) struct PetUnit<'w, 's> {
     self_guid: Res<'w, crate::net::SelfGuid>,
     /// Our seat, whose vehicle is the transport the predicate asks after.
     seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<crate::net::SelfPlayer>>,
+    /// The pet's own seat and `SummonProperties.dbc`, the active test's reads (`0x802ce8`, `0x802d6e`).
+    seats: Query<'w, 's, &'static crate::vehicle::Passenger>,
+    summons: Option<Res<'w, crate::spell::SummonSlots>>,
 }
 
 impl PetUnit<'_, '_> {
@@ -148,6 +151,31 @@ impl PetUnit<'_, '_> {
     pub(crate) fn auras(&self, pet_guid: u64) -> Option<&crate::unit_auras::UnitAuras> {
         let e = *self.index.0.get(&pet_guid)?;
         self.auras.get(e).ok()
+    }
+
+    /// The active test on the pet unit (`0x5d42fa`, `0x5d4ff0` -> `0x802cb0`): false while its object is not streamed (`0x802cbf`), and never the early form cancel, the active player's alone (`0x802e0e`).
+    pub(crate) fn spell_active(
+        &self,
+        pet_guid: u64,
+        spell_id: u32,
+        d: &benilla_formats::SpellDisplay,
+        catalog: &benilla_formats::SpellCatalog,
+    ) -> bool {
+        use crate::ui_action::toggle::{is_active_spell, own_vehicle, ActiveUnit};
+        let Some(&e) = self.index.0.get(&pet_guid) else {
+            return false;
+        };
+        let Ok(store) = self.stores.get(e) else {
+            return false;
+        };
+        let vehicle = self.seats.get(e).ok().and_then(|p| self.store(p.vehicle));
+        let vehicle = own_vehicle(vehicle.map(|v| &v.0), self.self_guid.0);
+        let unit = ActiveUnit::other(&store.0, self.auras.get(e).ok(), vehicle);
+        let summons = self
+            .summons
+            .as_deref()
+            .map_or(&*crate::ui_companion::EMPTY_SUMMONS, |s| &s.0);
+        is_active_spell(spell_id, d, unit, catalog, summons)
     }
 
     /// The active player's descriptor, `None` while its object is not streamed: the lookup the

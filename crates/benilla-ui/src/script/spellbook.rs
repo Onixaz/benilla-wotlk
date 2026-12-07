@@ -622,8 +622,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // IsSelectedSpell(id, bookType) (`0x5412c0` -> `0x53d350`): the player book's slot through the
-    // selected test at the call; the pet book's per-slot verdict, `SpellSlotView::current`.
+    // IsSelectedSpell(id, bookType) (`0x5412c0` -> `0x53d350`): the slot's spell, from the pet's
+    // table (`0x53d380`) or the player's (`0x53d395`), through the one selected test at the call.
     g.set(
         "IsSelectedSpell",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
@@ -633,12 +633,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .expect("model app_data");
             let slot = book_slot(&model, id, &book_type).map(std::borrow::Cow::into_owned);
             drop(model);
-            let current = match slot {
-                Some(s) if !is_pet_book(&book_type) => {
-                    super::read_live(|l| l.spell_selected(s.spell_id)).unwrap_or(s.current)
-                }
-                s => s.is_some_and(|s| s.current),
-            };
+            let current = slot.is_some_and(|s| {
+                super::read_live(|l| l.spell_selected(s.spell_id)).unwrap_or(s.current)
+            });
             // 1 or nil, never false, as the reference's bindings answer.
             match current {
                 true => Ok(Value::Integer(1)),
@@ -1144,6 +1141,37 @@ mod tests {
         assert!(s
             .eval::<bool>("return IsSelectedSpell(99, BOOKTYPE_SPELL) == nil")
             .unwrap());
+    }
+
+    /// A pet book slot's spell (`0x53d380`) goes through the same selected test as the player's (`0x53d3c4`-`0x53d480`): the slot's own aura on the pet answers nothing.
+    #[test]
+    fn is_selected_spell_asks_the_one_test_of_a_pet_slot() {
+        crate::script::live::lending(&mut crate::script::live::TestView::default(), || {
+            let mut s = UiScript::new().unwrap();
+            let mut b = book();
+            b.slots[0].current = true;
+            s.set_spellbook(b);
+            let slot = |spell_id, current| SpellSlotView {
+                spell_id,
+                current,
+                ..Default::default()
+            };
+            let _book = s.set_pet_book(PetBookState {
+                token: Some("PET".into()),
+                slots: vec![slot(133, false), slot(17253, true)],
+            });
+            assert_eq!(
+                s.eval::<i64>("return IsSelectedSpell(1, BOOKTYPE_PET)")
+                    .unwrap(),
+                1,
+                "the selected test's answer for the slot's spell"
+            );
+            assert!(
+                s.eval::<bool>("return IsSelectedSpell(2, BOOKTYPE_PET) == nil")
+                    .unwrap(),
+                "the test says no: the slot's own flag is not read"
+            );
+        });
     }
 
     #[test]
