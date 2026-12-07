@@ -509,6 +509,11 @@ fn install_probe_log(script: &benilla_ui::script::UiScript) {
     }
     match script.lua().create_function(|_, text: String| {
         info!("probe-log: {text}");
+        // On the trace's clock too (`WOW_MOVE_TRACE_TAGS=plog`), to order a listener against a step.
+        if benilla_assets::trace::enabled_for("plog") {
+            let us = benilla_assets::trace::micros();
+            benilla_assets::trace::line("plog", &format!("{text} us={us}"));
+        }
         Ok(())
     }) {
         Ok(f) => {

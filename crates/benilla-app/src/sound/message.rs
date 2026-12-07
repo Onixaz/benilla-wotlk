@@ -122,6 +122,7 @@ fn play_message_sounds(
         }
     }
     for record in records {
+        note_start(record.key);
         if record.type_tag == NO_SPEECH_TAG {
             let Some(name) = record.sound else {
                 continue; // a silent row; the generator folds `"NONE"` into `None`
@@ -152,6 +153,17 @@ fn play_message_sounds(
             listener.pos,
             filter,
         );
+    }
+}
+
+/// A displayed line's sound starts: on the tests' record of plays, and on the trace
+/// (`WOW_MOVE_TRACE_TAGS=msg`) with its microsecond, to order it against the line's event.
+fn note_start(key: &str) {
+    #[cfg(test)]
+    super::ui::played::note(format!("Message({key})"));
+    if benilla_assets::trace::enabled_for("msg") {
+        let us = benilla_assets::trace::micros();
+        benilla_assets::trace::line("msg", &format!("sound {key} us={us}"));
     }
 }
 
