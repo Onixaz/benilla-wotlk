@@ -2260,6 +2260,7 @@ fn in_bear_form(rig: &mut Rig) {
     let bear = SpellDisplay {
         name: "Bear Form".into(),
         shapeshift_form: Some(FORM),
+        effects: [6, 0, 0],
         effect_apply_aura: [36, 0, 0],
         ..Default::default()
     };
@@ -2420,6 +2421,7 @@ fn an_item_uses_form_drop_listener_sends_before_the_cancel_and_the_use() {
     let bear = SpellDisplay {
         name: "Bear Form".into(),
         shapeshift_form: Some(5),
+        effects: [6, 0, 0],
         effect_apply_aura: [36, 0, 0],
         ..Default::default()
     };
