@@ -337,7 +337,8 @@ fn span_bounds(spans: &[u32], i: usize) -> (usize, usize) {
 }
 
 /// Whether an entry's conversion writes only quads, or its side channels idempotently: the splice
-/// keeps last frame's link spans, minimap slot, booth panes and tile requests.
+/// keeps last frame's link spans, booth panes and tile requests, and the minimap slot unless the
+/// `<Minimap>` itself changed.
 fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
     match &eq.content {
         QuadContent::Frame
@@ -358,11 +359,13 @@ fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
     }
 }
 
-/// Re-run the full conversion and log the first quad or span where the spliced list differs; of
-/// the side channels only `booths.panes` is written, and re-adding its tokens is idempotent.
+/// Re-run the full conversion and log the first quad or span where the spliced list differs, or a
+/// parked minimap slot that does; of the side channels only `booths.panes` is written, and
+/// re-adding its tokens is idempotent.
 fn verify_splice(
     prev: &GateInputs,
     quads: &UiQuads,
+    parked: &Option<crate::minimap::MinimapSlot>,
     s: f32,
     w: f32,
     h: f32,
@@ -398,6 +401,12 @@ fn verify_splice(
             movie,
         );
         spans.push(check.len() as u32);
+    }
+    if slot != *parked {
+        eprintln!(
+            "[ui-splice] VERIFY FAIL: the parked minimap slot differs from the full conversion's"
+        );
+        return;
     }
     if spans != prev.spans {
         let at = spans
@@ -491,6 +500,8 @@ pub(crate) struct TickLocals {
     // The `scale_factor` measures were last answered under; 0 until the first frame.
     last_dpi: f32,
     error_tally: super::VmMemo<super::ScriptErrorTally>,
+    // The "are we created" query [`ui_layer_painted`] asks each frame, built once.
+    me: Option<QueryState<(), With<crate::net::SelfPlayer>>>,
 }
 
 /// One frame's window and clock reads: width, height, DPI, delta, anchor, cost wanted, UI scale.
@@ -561,10 +572,15 @@ pub(crate) fn tick_script(
 /// and turns see-through only inside our create (`0x6e81c9` -> `0x407ea0`); until then the paint
 /// gives the hidden UI layer no update (`0x4a88b7`), so no `OnUpdate` runs between the UI load and
 /// `PLAYER_LOGIN`, nor while a worldport waits for our create again.
-pub(crate) fn ui_layer_painted(world: &mut World) -> bool {
+///
+/// `me` is the caller's across frames: a fresh query matches every archetype in the world.
+pub(crate) fn ui_layer_painted(
+    world: &mut World,
+    me: &mut Option<QueryState<(), With<crate::net::SelfPlayer>>>,
+) -> bool {
     !crate::ui_script::ingame_ui_up_in(world)
-        || world
-            .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        || me
+            .get_or_insert_with(|| world.query_filtered())
             .iter(world)
             .next()
             .is_some()
@@ -578,7 +594,7 @@ fn tick_lent(
     locals: &mut TickLocals,
     (w, h, dpi, delta, anchor, cost_wanted, ui_scale): TickRead,
 ) -> Option<(super::UiPassState, f64)> {
-    let painted = ui_layer_painted(world);
+    let painted = ui_layer_painted(world, &mut locals.me);
     crate::ui_script::safe_world::lend(world, |script| {
         // The client's root is 768 units tall at every aspect (`f(screenH) = 768`, the caret's
         // `H_px/192`). The VM lives in it: quads scale ×s out, and the mouse and the measures ÷s in.
@@ -1090,12 +1106,28 @@ fn paint_extract(
         if changed.is_empty() && align.dropped.is_empty() {
             no_splice!("no entry differs (a comparison razor slipped)");
         }
-        // Departing entries too: the splice cannot un-park a departing minimap slot.
+        // The one `<Minimap>` changing in place re-parks its slot, as a turn does every frame; one
+        // coming, going or sharing the list takes the full path, where the list's last one parks.
+        let is_minimap = |eq: &benilla_ui::script::ExtractedQuad| {
+            matches!(eq.content, QuadContent::Minimap { .. })
+        };
+        let minimap_moved = changed.iter().any(|&j| is_minimap(&extracted[j]))
+            || align
+                .dropped
+                .iter()
+                .any(|&i| is_minimap(&prev.extracted[i]));
+        if minimap_moved
+            && (extracted.iter().filter(|eq| is_minimap(eq)).count() != 1
+                || prev.extracted.iter().filter(|eq| is_minimap(eq)).count() != 1)
+        {
+            no_splice!("a minimap entry came or went");
+        }
+        // Departing entries too: the splice keeps what their conversion wrote beside the quads.
         if let Some(eq) = changed
             .iter()
             .map(|&j| &extracted[j])
             .chain(align.dropped.iter().map(|&i| &prev.extracted[i]))
-            .find(|eq| !splice_simple(eq))
+            .find(|eq| !splice_simple(eq) && !is_minimap(eq))
         {
             no_splice!(
                 "a {} entry ({}) is not spliceable",
@@ -1129,8 +1161,11 @@ fn paint_extract(
             );
             scratch_ranges.push(at..scratch.len());
         }
-        if !scratch_links.is_empty() || scratch_slot.is_some() {
+        if !scratch_links.is_empty() || (scratch_slot.is_some() && !minimap_moved) {
             no_splice!("a re-converted entry wrote a side channel");
+        }
+        if minimap_moved {
+            parked_minimap.0 = scratch_slot;
         }
         // In place: nothing inserted or removed, and each changed entry keeps its quad count.
         let identity = prev.extracted.len() == extracted.len()
@@ -1221,6 +1256,7 @@ fn paint_extract(
             verify_splice(
                 prev,
                 &quads,
+                &parked_minimap.0,
                 s,
                 w,
                 h,
@@ -2808,6 +2844,112 @@ mod extract_gate_tests {
         );
     }
 
+    /// The pass's own housekeeping takes the model mutably every frame (the clock, the hover
+    /// re-pick, the resolve, the log switches) and changes nothing drawn: the mutation count
+    /// stands, which is what lets a quiet frame skip the walk and a paint write patch the held list.
+    #[test]
+    fn a_quiet_frame_leaves_the_mutation_count_standing_through_both_halves() {
+        let mut app = app_with_marker();
+        app.update();
+        app.update();
+        let settled = app.world().non_send_resource::<UiScript>().visual_epoch();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().non_send_resource::<UiScript>().visual_epoch(),
+            settled,
+            "a host borrow moved the count on a frame that drew nothing new"
+        );
+    }
+
+    /// A turn moves the `<Minimap>`'s own entry and its player arrow's every frame (`0x57bcc0`):
+    /// they splice, the parked slot follows and the other quads stand, as the full conversion
+    /// leaves them.
+    #[test]
+    fn a_turning_minimap_splices_and_reparks_its_slot() {
+        let lua = r#"
+            local plain = CreateFrame("Frame", "Plain")
+            plain:SetPoint("TOPLEFT", 0, 0)
+            plain:SetWidth(50); plain:SetHeight(50)
+            marker = plain:CreateTexture(nil, "ARTWORK")
+            marker:SetTexture(1, 0, 0)
+            marker:SetAllPoints()
+            local map = CreateFrame("Minimap", "Map")
+            map:SetPoint("TOPRIGHT", 0, 0)
+            map:SetWidth(140); map:SetHeight(140)
+        "#;
+        // The camera follows a subject facing `yaw`, which the minimap's layer update reads.
+        let face = |app: &mut App, yaw: f32| {
+            let entity = app.world_mut().spawn_empty().id();
+            app.insert_resource(crate::player::Player::default());
+            app.insert_resource(crate::player::ViewSubject {
+                remote: Some(crate::player::RemoteView {
+                    entity,
+                    feet: Vec3::ZERO,
+                    pivot_height: 0.0,
+                    facing: yaw,
+                }),
+            });
+        };
+        let slot_facing = |app: &App| {
+            app.world()
+                .resource::<crate::minimap::MinimapWidget>()
+                .0
+                .as_ref()
+                .map(|slot| slot.facing)
+        };
+        let mut app = app_from_script(lua);
+        app.world_mut()
+            .resource_mut::<crate::ui_script::UiCostWanted>()
+            .0 = true;
+        face(&mut app, 0.5);
+        app.update();
+        app.update();
+        assert_eq!(slot_facing(&app), Some(0.5), "the full conversion parks it");
+        app.world_mut().resource_mut::<UiQuads>().dirty = false;
+
+        face(&mut app, 2.0);
+        app.update();
+        let cost = app.world().resource::<crate::ui_script::UiFrameCost>();
+        assert_eq!(
+            (cost.skipped, cost.spliced),
+            (false, 2),
+            "the turn splices the Minimap's entry and its player arrow's pane"
+        );
+        assert_eq!(slot_facing(&app), Some(2.0), "and re-parks its slot");
+        assert!(
+            !app.world().resource::<UiQuads>().dirty,
+            "no quad moved, so the mesh stands"
+        );
+
+        let mut reference = app_from_script(lua);
+        face(&mut reference, 2.0);
+        reference.update();
+        reference.update();
+        assert!(
+            app.world().resource::<UiQuads>().quads
+                == reference.world().resource::<UiQuads>().quads,
+            "spliced output equals the full conversion of the same model"
+        );
+        assert!(
+            app.world().resource::<crate::minimap::MinimapWidget>().0
+                == reference
+                    .world()
+                    .resource::<crate::minimap::MinimapWidget>()
+                    .0,
+            "and so does the parked slot"
+        );
+
+        // Hidden, its entry leaves the list: the full path un-parks the slot.
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("Map:Hide()")
+            .unwrap();
+        app.update();
+        assert_eq!(slot_facing(&app), None, "a hidden Minimap parks nothing");
+    }
+
     /// The held quads were rasterized under the old seam, so a resize takes the full path.
     #[test]
     fn a_resize_takes_the_full_path_not_the_splice() {
@@ -2847,18 +2989,20 @@ mod layer_tests {
     #[test]
     fn the_ui_layer_is_hidden_from_the_ui_load_until_our_create() {
         let mut world = World::new();
+        // One query across the frames, as the tick holds it.
+        let mut held = None;
         world.insert_resource(State::new(ClientState::CharSelect));
-        assert!(ui_layer_painted(&mut world), "the glue paints");
+        assert!(ui_layer_painted(&mut world, &mut held), "the glue paints");
         world.insert_resource(State::new(ClientState::InWorld));
         assert!(
-            !ui_layer_painted(&mut world),
+            !ui_layer_painted(&mut world, &mut held),
             "behind the cover, before our create"
         );
         let me = world.spawn(crate::net::SelfPlayer).id();
-        assert!(ui_layer_painted(&mut world), "our create");
+        assert!(ui_layer_painted(&mut world, &mut held), "our create");
         world.entity_mut(me).despawn();
         assert!(
-            !ui_layer_painted(&mut world),
+            !ui_layer_painted(&mut world, &mut held),
             "a worldport waiting for our create again"
         );
     }
