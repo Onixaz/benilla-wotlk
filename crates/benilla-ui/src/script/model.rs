@@ -8,7 +8,7 @@ use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 
 use super::{
     auction, backdrop, calendar, char_stats, chat_window, colorselect, container, cursor, death,
-    duel, guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp, quest, quest_log,
+    guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp, quest, quest_log,
     simplehtml, skills, slider, social, stable, trade, unit_menu, weapon_enchant, FontObject,
     RegionData, ScriptValue, UnitState, UnitTokenParse,
 };
@@ -407,8 +407,6 @@ pub(crate) struct Model {
     /// `LoggingChat` and `LoggingCombat`'s flags (`0xb759d0`).
     pub(crate) logging_chat: bool,
     pub(crate) logging_combat: bool,
-    /// `AcceptDuel`, `CancelDuel` and `StartDuel` calls; Lua sees duels only through events.
-    pub(crate) duel_requests: Vec<duel::DuelRequest>,
     /// The glue core's slots and request queue; empty in an in-game VM.
     pub(crate) glue: super::glue_core::GlueCore,
     /// The frame each held key's press went to (`m_keydownCapture`, `0x4943c0`), which its release
@@ -522,9 +520,7 @@ pub(crate) struct Model {
     // ── The dialog engine's verbs ──
     /// The battleground scoreboard: pushed rows, faction filter, sort order.
     pub(crate) battlefield_board: super::battlefield_score::ScoreBoard,
-    /// `RequestBattlefieldScoreData()` calls.
-    pub(crate) battlefield_score_requests: u32,
-    /// The battlefield queue mirror: types, list, selection, slots and the sends.
+    /// The battlefield queue mirror: types, list, selection and the battlemaster.
     pub(crate) battlefield: super::battlefield_queue::BattlefieldInfo,
 
     /// The stand-in stance bar, in bar order, and form byte, for a VM with no live view.
@@ -1507,7 +1503,6 @@ impl Model {
             chat_records: Default::default(),
             logging_chat: false,
             logging_combat: false,
-            duel_requests: Vec::new(),
             glue: Default::default(),
             movie_host: None,
             key_capture: Default::default(),
@@ -1560,7 +1555,6 @@ impl Model {
             macro_item_icon_source: None,
             achievement: Default::default(),
             battlefield_board: Default::default(),
-            battlefield_score_requests: 0,
             battlefield: Default::default(),
             #[cfg(any(test, feature = "fixtures"))]
             shapeshift_forms: Vec::new(),

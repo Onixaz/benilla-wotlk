@@ -225,7 +225,7 @@ pub(crate) fn name_shown(cfg: NameConfig, s: &NameSubject) -> bool {
 /// The a1-a3 prefix slots, the player's AFK (`0x6dc8d0`), DND (`0x6dc940`) and GM (`0x6dc980`)
 /// tags: each `PLAYER_FLAGS` bit reads its global, a missing one no tag; a unit's slots are stubs.
 /// The own player's AFK slot also reads the client-side mirror ([`drive_nameplates`]).
-pub(crate) const FLAG_TAG_KEYS: [(u32, &str); 3] = [
+const FLAG_TAG_KEYS: [(u32, &str); 3] = [
     (0x2, "CHAT_FLAG_AFK"),
     (0x4, "CHAT_FLAG_DND"),
     (0x8, "CHAT_FLAG_GM"),
@@ -235,14 +235,18 @@ pub(crate) const FLAG_TAG_KEYS: [(u32, &str); 3] = [
 /// GM tag (`0x6dc996`).
 const PLAYER_FLAGS_DEVELOPER: u32 = 0x8000;
 
+/// A global string as the name build reads it off the VM at its step (`0x819d40`, from the tags'
+/// `0x6dc90f`, `0x6dc95d`), `None` where the VM defines none.
+pub(crate) type NameGlobal<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 /// The name-line prefix for a player's `PLAYER_FLAGS`, the four slots glued with no separator;
 /// empty when unflagged.
-fn flag_prefix(player_flags: u32, strings: &PvpNameStrings) -> String {
+fn flag_prefix(player_flags: u32, global: NameGlobal) -> String {
     let dev = player_flags & PLAYER_FLAGS_DEVELOPER != 0;
     let mut out: String = FLAG_TAG_KEYS
         .iter()
         .filter(|&&(bit, _)| player_flags & bit != 0 && !(bit == 0x8 && dev))
-        .filter_map(|(_, key)| strings.strings.get(*key).map(String::as_str))
+        .filter_map(|(_, key)| global(key))
         .collect();
     if dev {
         out.push_str("<Dev>");
@@ -250,31 +254,27 @@ fn flag_prefix(player_flags: u32, strings: &PvpNameStrings) -> String {
     out
 }
 
-/// What the a1-a4 slots resolve: `CharTitles.dbc`'s rows, the `PVP_MEDAL<n>` and flag-tag
-/// strings, which the honor feed reads off each VM once ([`crate::ui_honor`]): the world-text pass
-/// runs without the VM.
+/// What the a4 slot resolves beside the VM's strings, which the build reads at its step
+/// ([`NameGlobal`]): `CharTitles.dbc`'s rows, and the VM session the live lines were built under.
 #[derive(Resource, Default)]
 pub(crate) struct PvpNameStrings {
-    /// The VM session the strings were read from; `None` before the first VM.
+    /// The VM session the live lines were built under; `None` before the first VM.
     session: Option<u64>,
-    /// Moves when the strings or the rows change, so a line built from the old ones rebuilds.
+    /// Moves when the VM or the rows change, so a line built from the old ones rebuilds.
     generation: u64,
-    strings: HashMap<String, String>,
     rows: Vec<TitleRow>,
 }
 
 impl PvpNameStrings {
-    /// The VM session the strings were read from; `None` before the first VM.
+    /// The VM session the live lines were built under; `None` before the first VM.
     pub(crate) fn session(&self) -> Option<u64> {
         self.session
     }
 
-    /// A VM's strings, every key it defines; a missing one is the builder's own miss. The
-    /// generation moves only when they differ, so a new VM with the same strings rebuilds no plate.
-    pub(crate) fn set(&mut self, session: u64, strings: HashMap<String, String>) {
-        self.session = Some(session);
-        if strings != self.strings {
-            self.strings = strings;
+    /// A new VM's session: its strings may differ, so the live lines rebuild under it.
+    pub(crate) fn set_session(&mut self, session: Option<u64>) {
+        if session != self.session {
+            self.session = session;
             self.generation += 1;
         }
     }
@@ -287,21 +287,15 @@ impl PvpNameStrings {
         }
     }
 
-    /// One held string, for the feed's tests.
-    #[cfg(test)]
-    pub(crate) fn get(&self, key: &str) -> Option<&str> {
-        self.strings.get(key).map(String::as_str)
-    }
-
     /// The chosen-title name for `key`; `None` for no title, where the plain name shows.
-    fn decorated(&self, key: TitleKey, name: &str) -> Option<String> {
+    fn decorated(&self, key: TitleKey, name: &str, global: NameGlobal) -> Option<String> {
         benilla_ui::script::chosen_title_name(
             |mask| benilla_ui::script::title_row(&self.rows, mask).cloned(),
             key.chosen,
             key.female,
             key.medal,
             name,
-            |global| self.strings.get(global).cloned(),
+            global,
         )
     }
 }
@@ -343,11 +337,17 @@ fn title_key(
 
 /// The reference's main name line: the a1-a3 flag tags glued on with no separator, then the a4
 /// slot, the chosen-title name where `key` is on and resolves, else the plain name.
-fn name_line(flags: u32, key: Option<TitleKey>, strings: &PvpNameStrings, name: &str) -> String {
+fn name_line(
+    flags: u32,
+    key: Option<TitleKey>,
+    strings: &PvpNameStrings,
+    global: NameGlobal,
+    name: &str,
+) -> String {
     let decorated = key
         .filter(|key| key.on)
-        .and_then(|key| strings.decorated(key, name));
-    let mut line = flag_prefix(flags, strings);
+        .and_then(|key| strings.decorated(key, name, global));
+    let mut line = flag_prefix(flags, global);
     line.push_str(decorated.as_deref().unwrap_or(name));
     line
 }
@@ -554,8 +554,8 @@ pub(crate) fn drive_nameplates(
         crate::ui_arena::ArenaInstance,
         // The UnitName* CVar mask.
         Res<NameConfig>,
-        // The title rows and medal strings ([`PvpNameStrings`]).
-        Res<PvpNameStrings>,
+        // The title rows and the VM the build reads its strings off.
+        crate::ui_honor::NameStrings,
         // A controller guid to its unit, for the player-controlled arm.
         Res<crate::net::GuidIndex>,
         // The seats units ride, for the driver leg.
@@ -595,7 +595,7 @@ pub(crate) fn drive_nameplates(
         social,
         arena,
         name_cfg,
-        pvp_strings,
+        mut name_strings,
         index,
         passengers,
         auras,
@@ -606,6 +606,8 @@ pub(crate) fn drive_nameplates(
         .single()
         .map_or((None, None), |(g, s)| (Some(g.0), Some(s)));
     let in_arena = arena.active();
+    // A new VM may define other strings: the live lines rebuild under it.
+    name_strings.sync_session();
     let (Ok(cam_tf), Some(atlas)) = (camera.single(), atlas.as_mut()) else {
         return;
     };
@@ -820,7 +822,7 @@ pub(crate) fn drive_nameplates(
         };
 
         seen.insert(entity);
-        let key = title_key(&name_cfg, &pvp_strings, line_net, line_store);
+        let key = title_key(&name_cfg, &name_strings.held, line_net, line_store);
         match plates.live.get(&entity) {
             // The steady frame compares the inputs in place, allocating nothing; a rebuild from
             // these inputs is the stack `LiveName` holds.
@@ -836,7 +838,8 @@ pub(crate) fn drive_nameplates(
                         e.despawn();
                     }
                 }
-                let mut lines = vec![name_line(flags, key, &pvp_strings, name)];
+                let global = |key: &str| name_strings.global(key);
+                let mut lines = vec![name_line(flags, key, &name_strings.held, &global, name)];
                 if let Some(bracketed) = bracketed {
                     lines.push(format!("<{bracketed}>"));
                 }
@@ -1092,38 +1095,35 @@ mod tests {
         assert!(height_scale(4.1) > 0.2, "past the knee: the jump is real");
     }
 
-    /// The stock tags, as a VM defining `GlobalStrings.lua`'s three hands them over.
-    fn tag_strings() -> PvpNameStrings {
-        strings_of(
-            1,
-            &[
-                ("CHAT_FLAG_AFK", "<AFK>"),
-                ("CHAT_FLAG_DND", "<DND>"),
-                ("CHAT_FLAG_GM", "<GM>"),
-            ],
-        )
+    /// The stock tags, as a VM defining `GlobalStrings.lua`'s three answers them.
+    fn tag_strings() -> HashMap<String, String> {
+        set_of(&[
+            ("CHAT_FLAG_AFK", "<AFK>"),
+            ("CHAT_FLAG_DND", "<DND>"),
+            ("CHAT_FLAG_GM", "<GM>"),
+        ])
     }
 
     /// Bare concatenation in slot order AFK, DND, GM, Dev; other bits ignored.
     #[test]
     fn flag_prefix_matches_the_slot_law() {
         let s = tag_strings();
-        assert_eq!(flag_prefix(0, &s), "");
-        assert_eq!(flag_prefix(0x8, &s), "<GM>");
-        assert_eq!(flag_prefix(0x2, &s), "<AFK>");
-        assert_eq!(flag_prefix(0x4, &s), "<DND>");
+        assert_eq!(flag_prefix(0, &lookup(&s)), "");
+        assert_eq!(flag_prefix(0x8, &lookup(&s)), "<GM>");
+        assert_eq!(flag_prefix(0x2, &lookup(&s)), "<AFK>");
+        assert_eq!(flag_prefix(0x4, &lookup(&s)), "<DND>");
         assert_eq!(
-            flag_prefix(0x8 | 0x2, &s),
+            flag_prefix(0x8 | 0x2, &lookup(&s)),
             "<AFK><GM>",
             "slot order, a1 first"
         );
         assert_eq!(
-            flag_prefix(0x2 | 0x4 | 0x8, &s),
+            flag_prefix(0x2 | 0x4 | 0x8, &lookup(&s)),
             "<AFK><DND><GM>",
             "all three stack — the client enforces no exclusivity"
         );
         assert_eq!(
-            flag_prefix(0x10 | 0x20 | 0x1, &s),
+            flag_prefix(0x10 | 0x20 | 0x1, &lookup(&s)),
             "",
             "ghost/resting/leader don't decorate"
         );
@@ -1133,16 +1133,16 @@ mod tests {
     #[test]
     fn the_developer_bit_writes_dev_and_clears_gm() {
         let s = tag_strings();
-        assert_eq!(flag_prefix(0x8000, &s), "<Dev>");
-        assert_eq!(flag_prefix(0x8000 | 0x8, &s), "<Dev>");
-        assert_eq!(flag_prefix(0x8000 | 0x8 | 0x2, &s), "<AFK><Dev>");
+        assert_eq!(flag_prefix(0x8000, &lookup(&s)), "<Dev>");
+        assert_eq!(flag_prefix(0x8000 | 0x8, &lookup(&s)), "<Dev>");
+        assert_eq!(flag_prefix(0x8000 | 0x8 | 0x2, &lookup(&s)), "<AFK><Dev>");
     }
 
     /// The tags are the VM's globals: a localized one is read as is, an undefined one is no tag.
     #[test]
     fn the_tags_read_the_vms_strings() {
-        let s = strings_of(1, &[("CHAT_FLAG_AFK", "<ABS>"), ("CHAT_FLAG_DND", "")]);
-        assert_eq!(flag_prefix(0x2 | 0x4 | 0x8, &s), "<ABS>");
+        let s = set_of(&[("CHAT_FLAG_AFK", "<ABS>"), ("CHAT_FLAG_DND", "")]);
+        assert_eq!(flag_prefix(0x2 | 0x4 | 0x8, &lookup(&s)), "<ABS>");
     }
 
     /// The install's Mirror Image images carry 58836, whose effect applies aura 279, so the
@@ -1250,16 +1250,21 @@ mod tests {
         );
     }
 
-    /// The strings a VM defining `pairs` hands over, as the honor feed sets them, and two rows.
-    fn strings_of(session: u64, pairs: &[(&str, &str)]) -> PvpNameStrings {
+    /// The held side under VM `session`, with one row.
+    fn strings_of(session: u64) -> PvpNameStrings {
         let mut strings = PvpNameStrings::default();
-        strings.set(session, set_of(pairs));
+        strings.set_session(Some(session));
         strings.set_rows(vec![TitleRow {
             mask_id: 46,
             name: "%s the Explorer".into(),
             name1: "%s the Exploress".into(),
         }]);
         strings
+    }
+
+    /// A VM's globals as the build's lookup answers them.
+    fn lookup(map: &HashMap<String, String>) -> impl Fn(&str) -> Option<String> + '_ {
+        |key| map.get(key).cloned()
     }
 
     fn set_of(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -1292,7 +1297,7 @@ mod tests {
     #[test]
     fn title_key_reads_the_chosen_title_the_sex_and_the_cvar() {
         let cfg = NameConfig::default();
-        let strings = strings_of(1, &[]);
+        let strings = strings_of(1);
         let (net, human) = unit(
             EntityKind::Player,
             &[
@@ -1327,12 +1332,15 @@ mod tests {
     /// a4 title slot with no separator; the CVar off, no title or a creature keep the plain name.
     #[test]
     fn the_name_line_glues_the_flag_tags_onto_the_titled_name() {
-        let strings = strings_of(1, &[("PVP_MEDAL1", "Guardian"), ("CHAT_FLAG_AFK", "<AFK>")]);
+        let strings = strings_of(1);
+        let globals = set_of(&[("PVP_MEDAL1", "Guardian"), ("CHAT_FLAG_AFK", "<AFK>")]);
+        let global = lookup(&globals);
         let line = |cfg: &NameConfig, (net, store): &(NetEntity, ObjectStore), flags, name| {
             name_line(
                 flags,
                 title_key(cfg, &strings, net, Some(store)),
                 &strings,
+                &global,
                 name,
             )
         };
@@ -1362,20 +1370,27 @@ mod tests {
     }
 
     /// The strings and rows move the key the plate cache compares only when they differ: the
-    /// same strings from a new VM rebuild nothing, and a renamed title reaches the line.
+    /// new VM moves it too, so the live lines rebuild reading its strings, and a renamed title
+    /// reaches the line.
     #[test]
     fn a_changed_title_set_moves_the_key_and_reaches_the_line() {
         let (net, store) = unit(EntityKind::Player, &[HUMAN_MALE, EXPLORER]);
         let cfg = NameConfig::default();
         let built = |strings: &PvpNameStrings| {
             let key = title_key(&cfg, strings, &net, Some(&store));
-            (key, name_line(0, key, strings, "Bob"))
+            (key, name_line(0, key, strings, &|_: &str| None, "Bob"))
         };
-        let mut strings = strings_of(1, &[]);
+        let mut strings = strings_of(1);
         let (boot_key, boot_line) = built(&strings);
         assert_eq!(boot_line, "Bob the Explorer");
-        strings.set(2, set_of(&[]));
-        assert!(built(&strings).0 == boot_key, "a new VM, the same strings");
+        strings.set_session(Some(1));
+        assert!(built(&strings).0 == boot_key, "the same VM");
+        strings.set_session(Some(2));
+        let boot_key = built(&strings).0;
+        assert!(
+            boot_key != title_key(&cfg, &strings_of(1), &net, Some(&store)),
+            "a new VM"
+        );
         strings.set_rows(vec![TitleRow {
             mask_id: 46,
             name: "%s der Entdecker".into(),

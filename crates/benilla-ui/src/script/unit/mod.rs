@@ -228,7 +228,7 @@ pub struct UnitState {
     /// [`HonorState`](super::HonorState); [`super::pvp`] converts to the `-4..=14` visual scale.
     pub pvp_rank: u8,
     /// The city-protector title, `PLAYER_BYTES_3` byte 2 (0 none): `UnitPVPName` appends the
-    /// `PVP_MEDAL<n>` line under a chosen title for a non-zero one (`0x72a35d`).
+    /// `PVP_MEDAL<n>` line under a chosen title for a non-zero one (`0x72a3f5`).
     pub pvp_medal: u8,
     /// A player's `PLAYER_CHOSEN_TITLE`, a `CharTitles.dbc` mask id, 0 for none.
     pub chosen_title: i32,

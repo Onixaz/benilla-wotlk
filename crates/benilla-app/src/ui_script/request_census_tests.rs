@@ -32,54 +32,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_arena_team_requests",
-        "ui_arena_team.rs",
-        "drain_arena_teams",
-        1392,
-    ),
-    (
-        "take_battlefield_closes",
-        "ui_battlefield.rs",
-        "drain_battlefield",
-        1392,
-    ),
-    (
-        "take_battlefield_joins",
-        "ui_battlefield.rs",
-        "drain_battlefield",
-        1392,
-    ),
-    (
-        "take_battlefield_leave_requests",
-        "ui_battlefield.rs",
-        "drain_battlefield",
-        1392,
-    ),
-    (
-        "take_battlefield_list_requests",
-        "ui_battlefield.rs",
-        "drain_battlefield",
-        1392,
-    ),
-    (
-        "take_battlefield_mgr_requests",
-        "ui_battlefield.rs",
-        "drain_battlefield",
-        1392,
-    ),
-    (
-        "take_battlefield_port_requests",
-        "ui_battlefield.rs",
-        "drain_battlefield",
-        1392,
-    ),
-    (
-        "take_battlefield_score_requests",
-        "ui_battlefield_score.rs",
-        "drain_battlefield_score",
-        1392,
-    ),
-    (
         "take_channel_commands",
         "ui_chat/input/mod.rs",
         "engine_verbs",
@@ -110,7 +62,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "press_dropped_tokens",
         1392,
     ),
-    ("take_duel_requests", "ui_duel.rs", "drain_duel", 1392),
     (
         "take_emote_requests",
         "ui_chat/input/mod.rs",
@@ -127,12 +78,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "take_guild_bank_requests",
         "ui_guild_bank/mod.rs",
         "drain_guild_bank",
-        1392,
-    ),
-    (
-        "take_hearth_and_resurrect_requests",
-        "ui_battlefield.rs",
-        "drain_battlefield",
         1392,
     ),
     (

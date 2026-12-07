@@ -3005,7 +3005,7 @@ fn a_cancelled_duel_shows_its_line_before_it_finishes() {
 }
 
 /// A held player of `guid`, as a stream create sends it.
-fn player_create(guid: u64) -> SessionEvent {
+pub(super) fn player_create(guid: u64) -> SessionEvent {
     player_create_with(guid, &[])
 }
 

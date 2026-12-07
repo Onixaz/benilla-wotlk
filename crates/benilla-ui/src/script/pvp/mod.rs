@@ -269,13 +269,6 @@ pub(super) fn format_two_strings(fmt: &str, a: &str, b: &str) -> String {
     out
 }
 
-/// The install keys the overhead name's title slot can resolve beside `CharTitles.dbc`: the
-/// `PVP_MEDAL<n>` line under a chosen title, for every value of `PLAYER_BYTES_3` byte 2
-/// (`0x72a35d`). The world-text pass, which runs without the VM, reads them off each VM once.
-pub fn pvp_name_global_keys() -> Vec<String> {
-    (1..=u8::MAX).map(|n| format!("PVP_MEDAL{n}")).collect()
-}
-
 /// The unit's chosen title (`0x72a290`) with titles on, the name `UnitPVPName` and the unit
 /// tooltip's first line (`0x6219a0`) show: a player's chosen title filled with `name`, else `name`.
 pub(super) fn pvp_name(lua: &Lua, u: &super::UnitState, name: &str) -> String {

@@ -14,6 +14,12 @@ impl super::UiScript {
         self.model_ref().now
     }
 
+    /// `GetTime()` as a call reads it now (`0x6081f0`): the clock a client timer is armed and
+    /// tested on.
+    pub fn get_time(&self) -> f64 {
+        now(self.lua())
+    }
+
     /// Start this VM's `GetTime()` clock at `secs`, so a rebuilt VM (a relog, a `ReloadUI`) keeps
     /// the process's clock. The reference's `GetTime` is `GetTickCount` scaled by 0.001, an OS
     /// clock that never restarts, which stock `Cooldown.lua` relies on (`start > 0`). Set once, at

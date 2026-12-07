@@ -1726,7 +1726,6 @@ pub(crate) mod schedule_tests {
     /// by a suffix of the system's name, with the reason.
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
-        ("::ui_honor::feed_pvp_name_strings", "a feed in the drain phase: the rank names, which no later drain writes"),
         ("::ui_models::sync_tiles", "a feed in the drain phase: the model tiles' state, which no later drain writes"),
         ("::ui_quest::read_trivial_tracking", "a feed in the drain phase: the trivial-quest CVar, which no later drain writes"),
         ("::ui_world_map::feed_world_map", "a feed in the drain phase: the map's zone, which no later drain writes"),
@@ -1841,7 +1840,7 @@ pub(crate) mod schedule_tests {
         );
         // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 13,
+            own > 10,
             "the census found only {own} holders with their own step"
         );
     }

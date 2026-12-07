@@ -890,6 +890,8 @@ mod pet_doll_characterization_tests;
 #[cfg(test)]
 mod player_characterization_tests;
 #[cfg(test)]
+mod pvp_characterization_tests;
+#[cfg(test)]
 mod session_characterization_tests;
 #[cfg(test)]
 mod unit_characterization_tests;

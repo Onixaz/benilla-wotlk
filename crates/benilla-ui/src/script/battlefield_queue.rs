@@ -135,6 +135,28 @@ pub enum BattlefieldJoin {
     },
 }
 
+/// A battlefield verb's step, applied by the app inside the call
+/// ([`super::ScriptCall::Battlefield`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BattlefieldRequest {
+    /// `JoinBattlefield`'s send past its gates (`0x54cc70`).
+    Join(BattlefieldJoin),
+    /// `RequestBattlegroundInstanceInfo`'s `CMSG_BATTLEFIELD_LIST` for the type (`0x54e6a0`).
+    List { bg_type: u32 },
+    /// `AcceptBattlefieldPort`'s `CMSG_BATTLEFIELD_PORT` for the 0-based slot (`0x54dc27`).
+    Port { slot: u8, accept: bool },
+    /// `CloseBattlefield`'s battlemaster drop (`0x549b40`).
+    Close,
+    /// `LeaveBattlefield`'s send of the active slot's queue word (`0x54c2af`).
+    Leave,
+    /// `HearthAndResurrectFromArea`'s send (`0x54c7d7`).
+    HearthAndResurrect,
+    /// A battle-manager verb's send (`0x54e160`-`0x54e200`).
+    Mgr(BattlefieldMgrRequest),
+    /// `RequestBattlefieldScoreData`'s send under its throttle (`0x54dca0` -> `0x54ce30`).
+    Score,
+}
+
 /// A battle-manager (Wintergrasp) send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BattlefieldMgrRequest {
@@ -161,16 +183,6 @@ pub(crate) struct BattlefieldInfo {
     allow_join: bool,
     holiday: BattlefieldRewardView,
     random: BattlefieldRewardView,
-    joins: Vec<BattlefieldJoin>,
-    /// `RequestBattlegroundInstanceInfo`'s sends: the type asked.
-    list_requests: Vec<u32>,
-    /// `(slot, accept)`, 0-based.
-    port_requests: Vec<(u8, bool)>,
-    /// `CloseBattlefield()` calls: the app drops the battlemaster's interaction.
-    closes: u32,
-    leaves: u32,
-    hearth_requests: u32,
-    mgr_requests: Vec<BattlefieldMgrRequest>,
 }
 
 impl Default for BattlefieldInfo {
@@ -184,13 +196,6 @@ impl Default for BattlefieldInfo {
             allow_join: true,
             holiday: Default::default(),
             random: Default::default(),
-            joins: Vec::new(),
-            list_requests: Vec::new(),
-            port_requests: Vec::new(),
-            closes: 0,
-            leaves: 0,
-            hearth_requests: 0,
-            mgr_requests: Vec::new(),
         }
     }
 }
@@ -322,37 +327,43 @@ impl super::UiScript {
         bf.instances.clear();
     }
 
+    /// The battlefield calls made with no host lent to apply them, those `pick` takes.
+    #[cfg(any(test, feature = "fixtures"))]
+    fn take_battlefield_where<T>(
+        &mut self,
+        mut pick: impl FnMut(&BattlefieldRequest) -> Option<T>,
+    ) -> Vec<T> {
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Battlefield(request) => pick(request),
+            _ => None,
+        })
+    }
+
+    /// The `JoinBattlefield` sends made with no host lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_battlefield_joins(&mut self) -> Vec<BattlefieldJoin> {
-        drain_field!(self, battlefield.joins)
+        self.take_battlefield_where(|r| match r {
+            BattlefieldRequest::Join(join) => Some(join.clone()),
+            _ => None,
+        })
     }
 
-    /// `RequestBattlegroundInstanceInfo` sends: the battleground type for `CMSG_BATTLEFIELD_LIST`.
+    /// The `RequestBattlegroundInstanceInfo` sends made with no host lent: the type asked.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_battlefield_list_requests(&mut self) -> Vec<u32> {
-        drain_field!(self, battlefield.list_requests)
+        self.take_battlefield_where(|r| match r {
+            BattlefieldRequest::List { bg_type } => Some(*bg_type),
+            _ => None,
+        })
     }
 
-    /// `AcceptBattlefieldPort` sends: `(slot, accept)`, 0-based.
+    /// The `AcceptBattlefieldPort` sends made with no host lent: `(slot, accept)`, 0-based.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_battlefield_port_requests(&mut self) -> Vec<(u8, bool)> {
-        drain_field!(self, battlefield.port_requests)
-    }
-
-    /// `CloseBattlefield()` calls since the last drain.
-    pub fn take_battlefield_closes(&mut self) -> u32 {
-        drain_field!(self, battlefield.closes)
-    }
-
-    /// `LeaveBattlefield()` calls since the last drain.
-    pub fn take_battlefield_leave_requests(&mut self) -> u32 {
-        drain_field!(self, battlefield.leaves)
-    }
-
-    /// `HearthAndResurrectFromArea()` calls since the last drain.
-    pub fn take_hearth_and_resurrect_requests(&mut self) -> u32 {
-        drain_field!(self, battlefield.hearth_requests)
-    }
-
-    pub fn take_battlefield_mgr_requests(&mut self) -> Vec<BattlefieldMgrRequest> {
-        drain_field!(self, battlefield.mgr_requests)
+        self.take_battlefield_where(|r| match r {
+            BattlefieldRequest::Port { slot, accept } => Some((*slot, *accept)),
+            _ => None,
+        })
     }
 }
 
@@ -365,6 +376,11 @@ fn reward(r: &BattlefieldRewardView) -> MultiValue {
         n(r.loss_honor),
         Value::Number(0.0),
     ])
+}
+
+/// A battlefield verb's step, inside the call. The caller holds no model borrow.
+fn request(lua: &Lua, request: BattlefieldRequest) {
+    super::calls::make(lua, super::ScriptCall::Battlefield(request));
 }
 
 fn read(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
@@ -470,7 +486,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let index = index0(number_arg(lua, index, "Usage: JoinBattlefield(index)")?);
                 let as_group = bool_or_default(as_group.as_ref(), false);
                 let rated = bool_or_default(rated.as_ref(), false);
-                let mut model = crate::script::model_mut_of(lua);
+                let model = crate::script::model_mut_of(lua);
                 if !model.battlefield.allow_join {
                     return Ok(());
                 }
@@ -520,7 +536,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         as_group,
                     }
                 };
-                model.battlefield.joins.push(join);
+                drop(model);
+                request(lua, BattlefieldRequest::Join(join));
                 Ok(())
             },
         )?,
@@ -535,9 +552,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if held != 0 && super::write_live(|l| l.clear_interact_target(held)).unwrap_or(false) {
                 super::tick::fire_event_into(lua, "BATTLEFIELDS_CLOSED", Vec::new());
             }
-            let mut model = crate::script::model_mut_of(lua);
-            model.battlefield.battlemaster = 0;
-            model.battlefield.closes += 1;
+            crate::script::model_mut_of(lua).battlefield.battlemaster = 0;
+            request(lua, BattlefieldRequest::Close);
             Ok(())
         })?,
     )?;
@@ -667,7 +683,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let accept = bool_or_default(accept.as_ref(), false);
-            let mut model = crate::script::model_mut_of(lua);
+            let model = crate::script::model_mut_of(lua);
             if accept {
                 // The fatigue leg reads the mirror timer table last (`0x54dbab`).
                 let fatigued = super::read_live(|l| l.mirror_timer(0))
@@ -683,9 +699,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(Value::Nil);
                 }
             }
-            model.battlefield.port_requests.push((index as u8, accept));
             let closed = !accept && slot.bg_type == model.battlefield.bg_type;
             drop(model);
+            // The send (`0x54dc27`), then a decline's `BATTLEFIELDS_CLOSED` (`0x54dc4a`).
+            request(
+                lua,
+                BattlefieldRequest::Port {
+                    slot: index as u8,
+                    accept,
+                },
+            );
             if closed {
                 super::tick::fire_event_into(lua, "BATTLEFIELDS_CLOSED", Vec::new());
             }
@@ -697,7 +720,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "LeaveBattlefield",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua).battlefield.leaves += 1;
+            request(lua, BattlefieldRequest::Leave);
             Ok(())
         })?,
     )?;
@@ -754,17 +777,25 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 index,
                 "Usage: RequestBattlegroundInstanceInfo(index)",
             )?);
-            let mut model = crate::script::model_mut_of(lua);
+            let model = crate::script::model_mut_of(lua);
             if !player_exists(&model) {
                 return Ok(());
             }
-            let bf = &mut model.battlefield;
-            let Some(id) = bf.order(types()).get(index as usize).copied() else {
+            let Some(id) = model
+                .battlefield
+                .order(types())
+                .get(index as usize)
+                .copied()
+            else {
                 return Ok(());
             };
-            bf.list_requests.push(id);
-            bf.instances.clear();
-            bf.bg_type = id;
+            drop(model);
+            // The send (`0x54e6a0`), then the list's clear and the type's write (`0x54e6ad`,
+            // `0x54e6b4`).
+            request(lua, BattlefieldRequest::List { bg_type: id });
+            let mut model = crate::script::model_mut_of(lua);
+            model.battlefield.instances.clear();
+            model.battlefield.bg_type = id;
             Ok(())
         })?,
     )?;
@@ -824,10 +855,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         2 => BattlefieldMgrRequest::QueueRequest { queue_id },
                         _ => BattlefieldMgrRequest::ExitRequest { queue_id },
                     };
-                    crate::script::model_mut_of(lua)
-                        .battlefield
-                        .mgr_requests
-                        .push(request);
+                    self::request(lua, BattlefieldRequest::Mgr(request));
                     Ok(())
                 },
             )?,
@@ -837,7 +865,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "HearthAndResurrectFromArea",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua).battlefield.hearth_requests += 1;
+            request(lua, BattlefieldRequest::HearthAndResurrect);
             Ok(())
         })?,
     )?;
