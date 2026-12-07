@@ -475,3 +475,15 @@ means and records the difference here.
 - **benilla:** starts the drop from the unit's drawn Z when the path arrives (a created unit's
   from its path's first point), and sets the unit falling until it lands, as the fall start means
   to.
+
+### `SelectAvailableQuest` and `SelectActiveQuest`: the row past the last
+
+- **12340:** Both verbs take the 1-based row less one and refuse it only when it is above the
+  greeting's row count (`0x58cc27`, `0x58cc2d`; `0x58ccb7`, `0x58ccbd`), where the title getters
+  refuse it at the count (`0x58be6f`, `0x58be78`). Row count + 1 so passes: the verb reads the row
+  after the last, which the greeting's clear left zeroed (`0x58b720`), sends
+  `CMSG_QUESTGIVER_QUERY_QUEST` or `CMSG_QUESTGIVER_COMPLETE_QUEST` for quest 0 and sets the
+  already-acted latch (`0x58cc99`, `0x58cd0d`), so the panel's real rows are refused until the next
+  panel.
+- **benilla:** refuses a row past the last as it refuses every other one out of range: nothing is
+  sent and the latch stays clear.
