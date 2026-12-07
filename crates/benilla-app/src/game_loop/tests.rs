@@ -268,7 +268,6 @@ const WORLD_FRAME_WORK: &[&str] = &[
     "::spell::targeting::pick::publish_unit_pick",
     "::target::hover::update_pick_occlusion",
     "::target::hover::update_hover",
-    "::target::hover::update_hovered_object",
     "::target::cursor_mode::classify_cursor",
     "::spell::targeting::cursor::drive_targeting_cursor",
     "::target::reticle::update_reticle",

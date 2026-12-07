@@ -1,5 +1,6 @@
-//! The mouseover picks, each frame: the unit under the cursor into [`super::Hovered`] and the
-//! GameObject into [`super::HoveredObject`], as the reference's pick finds them.
+//! The mouseover pick, each frame: the one object under the cursor, a unit or corpse into
+//! [`super::Hovered`] or a GameObject into [`super::HoveredObject`], as the reference's pick
+//! finds it.
 
 use std::collections::HashSet;
 
@@ -26,7 +27,7 @@ use super::{Hovered, HoveredObject, PickOcclusion};
 /// Trace this frame's world hit, the world leg of the world frame's hit test (flags `0x1000124`):
 /// the [`PickOccluder`] colliders (terrain, WMO faces), then the drawn doodads nearer than that
 /// ([`DoodadOccluders`]). Net entities are the object trace, not occluders, so a chest never
-/// occludes itself. The picks run unbounded and compare against it after. Aimed as the picks are:
+/// occludes itself. The object pick ends its segment there. Aimed as the pick is:
 /// the OS pointer, else the hover probe's aim. While a location is wanted, the ground leg also
 /// traces GameObject hulls ([`super::ObjectGround`]).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
@@ -39,19 +40,23 @@ pub(super) fn update_pick_occlusion(
     targeting: Option<Res<crate::spell::SpellTargeting>>,
     parents: Query<&ChildOf>,
     objects: PickObjects,
+    transforms: Query<&GlobalTransform>,
     mut occlusion: ResMut<PickOcclusion>,
 ) {
     *occlusion = PickOcclusion::default();
     let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
         return;
     };
-    // The probe's aim as the GameObject pick published it last frame: steady for a fixed point
-    // and a held lock.
-    let Some(cursor) = window.cursor_position().or_else(|| {
-        super::hover_probe::armed()
-            .then(super::hover_probe::now)
-            .flatten()
-    }) else {
+    // The probe's aim for a cursorless window, stepped and published here, where the frame first
+    // aims: the object pick reads the same point, so both cast one ray.
+    let probe_aim = super::hover_probe::armed()
+        .then(|| {
+            super::hover_probe::aim_frame(camera, cam_tf, window, |e| {
+                transforms.get(e).ok().copied()
+            })
+        })
+        .flatten();
+    let Some(cursor) = window.cursor_position().or(probe_aim) else {
         return;
     };
     let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
@@ -265,14 +270,9 @@ impl TargetHoverState<'_, '_> {
 /// hidden: first person hides them ([`crate::player::apply_self_model_fade`] at alpha 0), where the
 /// reference's camera fade clears its player-visible flag and the render test refuses the active
 /// player, so it is never picked.
-#[allow(clippy::type_complexity)] // the picker's own part query, borrowed as-is
 fn posed_parts<'a>(
     kids: &Children,
-    parts: &'a Query<(
-        &Mesh3d,
-        &benilla_world::rig_palette::RigPart,
-        Option<&InheritedVisibility>,
-    )>,
+    parts: &'a PosedParts,
     is_self: bool,
 ) -> Vec<(&'a Mesh3d, &'a benilla_world::rig_palette::RigPart)> {
     kids.iter()
@@ -282,327 +282,227 @@ fn posed_parts<'a>(
         .collect()
 }
 
-/// The unit under the cursor, as the reference's pick finds it. Broad phase: the ray against the
-/// playing sequence's bounds sphere. Pass 1: the ray against the posed render mesh, nearest wins.
-/// Pass 2, the mouse pick's retry when pass 1 hit nothing anywhere: every vertex pushed 1 model
-/// unit along its skinned normal, a halo of about a yard, won by last frame's pick, else the higher
-/// priority (alive 3, dead 2), else the nearer. Every model chained to a unit is its geometry
-/// ([`pick_model_roots`]); a unit with no skinned parts takes a box test at pass-1 level. Inert
-/// while mouse-looking or over the UI.
-#[allow(clippy::type_complexity)]
-pub(super) fn update_hover(
-    camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
-    window: Query<&Window, With<PrimaryWindow>>,
-    rig: Res<CameraControl>,
-    pointer_over_ui: Res<PointerOverUi>,
-    occlusion: Res<PickOcclusion>,
-    // The unit whose plate holds the pointer, as of last frame's plate layout.
-    plate_hover: Res<crate::vplates::PlateHover>,
-    mut hovered: ResMut<Hovered>,
-    mesh_assets: Res<Assets<Mesh>>,
-    pose: PickPose,
-    // Our own body joins the pick only while a targeting word takes it.
-    target_state: TargetHoverState,
-    // Last frame's pick, which outranks everything in pass 2 (the reference's anti-flicker cache).
-    mut last_pick: Local<Option<Entity>>,
-    // Unit roots. An undrawn body is not in the reference's draw list, so it takes no mouseover,
-    // cursor or click.
-    roots: Query<
+/// The unit roots the pick reads. An undrawn body is not in the reference's draw list, so it takes
+/// no mouseover, cursor or click.
+type UnitRoots<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Has<SelfPlayer>,
+        &'static GlobalTransform,
+        &'static NetEntity,
+        Option<&'static ModelAnimations>,
+        Option<&'static AnimDriver>,
+        Option<&'static ObjectStore>,
+        Option<&'static Children>,
+        Option<&'static crate::entities::mount::MountChild>,
+        Option<&'static InheritedVisibility>,
+        Option<&'static HeldAttached>,
+    ),
+    With<Guid>,
+>;
+
+/// A skinned part of a pick model root: its mesh, its rig link and whether it is drawn.
+type PosedParts<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Mesh3d,
+        &'static benilla_world::rig_palette::RigPart,
+        Option<&'static InheritedVisibility>,
+    ),
+>;
+
+/// One model of a unit, player or corpse in the hit list: every model chained to a unit is its
+/// geometry ([`pick_model_roots`]), each one a candidate that resolves to the unit.
+struct UnitCandidate {
+    unit: Entity,
+    /// The pass-2 group: alive 3, dead 2, a corpse 2 when lootable, else 0. Deviation: the
+    /// reference's group (`0x4f6270`) gives a dead unit 2 only when it can be looted, else 0, so a
+    /// dead unit with no loot outranks a usable GameObject here and ranks under it there.
+    group: u32,
+    /// Its bounds sphere was tested against the segment, which is all that ties a halo hit to it.
+    sphered: bool,
+    meshes: Vec<AssetId<Mesh>>,
+    /// The posed joint palette the meshes skin with.
+    palette: Vec<Mat4>,
+}
+
+/// The units, players and corpses of the pick as one [`SystemParam`] (the picker is at Bevy's
+/// 16-param limit).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct HitUnits<'w, 's> {
+    roots: UnitRoots<'w, 's>,
+    /// The part children of every pick model root: body, worn items and mount.
+    child_sets: Query<'w, 's, &'static Children>,
+    parts: PosedParts<'w, 's>,
+    /// The box fallback: every `CreaturePickPart`, the fallback cube included.
+    boxes: Query<
+        'w,
+        's,
         (
-            Entity,
-            Has<SelfPlayer>,
-            &GlobalTransform,
-            &NetEntity,
-            Option<&ModelAnimations>,
-            Option<&AnimDriver>,
-            Option<&ObjectStore>,
-            Option<&Children>,
-            Option<&crate::entities::mount::MountChild>,
-            Option<&InheritedVisibility>,
-            Option<&HeldAttached>,
-        ),
-        With<Guid>,
-    >,
-    // The part children of every pick model root: body, worn items and mount.
-    child_sets: Query<&Children>,
-    parts: Query<(
-        &Mesh3d,
-        &benilla_world::rig_palette::RigPart,
-        Option<&InheritedVisibility>,
-    )>,
-    // The box fallback: every `CreaturePickPart`, the fallback cube included.
-    meshes: Query<
-        (
-            &ChildOf,
-            &Aabb,
-            &GlobalTransform,
-            Option<&InheritedVisibility>,
+            &'static ChildOf,
+            &'static Aabb,
+            &'static GlobalTransform,
+            Option<&'static InheritedVisibility>,
         ),
         With<CreaturePickPart>,
     >,
-    // The pick's guid and kind; the kind decides which slot of `Hovered` a hit lands in.
-    units: Query<(&Guid, &NetEntity)>,
-) {
-    hovered.target = None;
-    hovered.guid = None;
-    hovered.corpse = None;
-    hovered.corpse_guid = None;
-    hovered.distance = f32::MAX;
-    hovered.refused = false;
-    // A plate under the pointer is the mouseover, read before the UI gate below, which the plate
-    // itself trips: the reference's plate OnEnter publishes ungraded, with no world pick behind it.
-    // Freelook wins, as the plates hand the mouse back.
-    if !rig.is_looking() {
-        if let Some(entity) = plate_hover.0 {
-            hovered.target = Some(entity);
-            hovered.guid = units.get(entity).ok().map(|(g, _)| g.0);
-            hovered.distance = 0.0; // topmost UI: it beats any world GameObject at a tie
-            *last_pick = Some(entity);
-            return;
-        }
-    }
-    if rig.is_looking() || pointer_over_ui.0 {
-        *last_pick = None;
-        return;
-    }
-    let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
-        return;
-    };
-    let Some(cursor) = window.cursor_position().or_else(|| {
-        super::hover_probe::armed()
-            .then(super::hover_probe::now)
-            .flatten()
-    }) else {
-        return;
-    };
-    let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
-        return;
-    };
-    let (origin, dir) = (ray.origin, *ray.direction);
-    let limit = occlusion.distance;
-
-    // ── Broad phase, then pass 1 and pass 2 ──
-    // A candidate: the unit, its pass-2 priority, its parts' mesh ids and its posed joint palette.
-    let mut candidates: Vec<(Entity, u8, Vec<AssetId<Mesh>>, Vec<Mat4>)> = Vec::new();
-    // Units with skinned parts: out of the box fallback even when the broad phase rejects them.
-    let mut faithful: HashSet<Entity> = HashSet::new();
-    for (entity, is_self, gt, net, anims, drv, store, children, mount_child, drawn, held) in &roots
-    {
-        // Units, players and corpses: the reference picks every object in one trace and switches on
-        // type at the end, below.
-        if !target_state.is_candidate(entity, net.kind, is_self, store) {
-            continue;
-        }
-        // Not drawn, not clickable. Checked before `faithful.insert`, so an undrawn unit is out by
-        // this rule, not by its exclusion from the box fallback.
-        if !drawn.is_none_or(|v| v.get()) {
-            continue;
-        }
-        let Some(children) = children else { continue };
-        let worn = held.map_or(&[][..], |h| h.spawned_slots().as_slice());
-        // Membership in `faithful` is decided before the broad phase rejects; the parts are
-        // collected below, for the survivors only.
-        if !children.iter().any(|c| parts.contains(c)) && worn.iter().all(Option::is_none) {
-            continue; // static/cube unit → the AABB fallback below
-        }
-        faithful.insert(entity);
-        // Broad phase: the playing sequence's bounds sphere in the model's drawn frame, as
-        // `0x81cff0` takes each model's own matrix, so a passenger's sphere rides its seat. An
-        // unauthored radius passes (the reference uses the header sphere), as does a mounted unit
-        // (the reference sizes it from the mount's box).
-        let clip = match (anims, drv) {
-            (Some(a), Some(d)) => d.active_anim().and_then(|id| a.find(id)),
-            _ => None,
-        };
-        let frame = pose.model_frame(entity).unwrap_or(gt);
-        if let Some(c) = clip.filter(|c| c.bounds_radius > 0.0 && mount_child.is_none()) {
-            let centre = frame.transform_point(c.bounds_center);
-            let radius = c.bounds_radius * frame.scale().max_element();
-            // Reject when the ray's closest approach exceeds the radius; a centre behind the
-            // origin clamps to t = 0, so a unit we stand inside stays clickable.
-            let along = (centre - origin).dot(dir).max(0.0);
-            if (centre - origin - dir * along).length_squared() > radius * radius {
-                continue;
-            }
-        }
-        // The skinning matrices of one skeleton's parts, as of last frame's propagated pose.
-        let palette_of =
-            |sk: &[(&Mesh3d, &benilla_world::rig_palette::RigPart)]| -> Option<Vec<Mat4>> {
-                sk.first().and_then(|(_, part)| pose.palette(part.0))
-            };
-        // The pass-2 ladder: alive 3, dead 2, a corpse 2 when `CORPSE_DYNFLAG_LOOTABLE`, else 0. A
-        // corpse has no UNIT block, so `unit_is_dead()` would answer alive for it.
-        let priority = if net.kind == EntityKind::Corpse {
-            u8::from(store.is_some_and(|s| s.0.corpse_lootable())) * 2
-        } else if store.is_some_and(|s| s.0.unit_is_dead()) {
-            2
-        } else {
-            3
-        };
-        // One candidate per model instance, all resolving to this unit. A partless body is no
-        // reason to stop: a trigger creature's whole visible self can be what it wears.
-        for root in pick_model_roots(entity, worn, mount_child.map(|mc| mc.0)) {
-            let Ok(kids) = child_sets.get(root) else {
-                continue;
-            };
-            let sk = posed_parts(kids, &parts, is_self);
-            let Some(palette) = palette_of(&sk) else {
-                continue;
-            };
-            candidates.push((
-                entity,
-                priority,
-                sk.iter().map(|(m, _)| m.id()).collect(),
-                palette,
-            ));
-        }
-    }
-
-    // Pass 1: the exact posed mesh, nearest wins, unbounded as in the reference; occlusion is one
-    // compare on the result, below.
-    let mut best: Option<(f32, Entity)> = None;
-    for (entity, _, mesh_ids, palette) in &candidates {
-        for id in mesh_ids {
-            let Some(t) = ray_posed_mesh(&mesh_assets, *id, palette, origin, dir, false) else {
-                continue;
-            };
-            if best.is_none_or(|(bt, _)| t < bt) {
-                best = Some((t, *entity));
-            }
-        }
-    }
-
-    // ── The box fallback, for skinless units only ──
-    // The nearest part per parent is the union's hit; `dir` is normalized, so `t` is a world
-    // distance like the hits above.
-    for (child_of, aabb, gt, drawn) in &meshes {
-        // Not drawn, not clickable: a part inherits its root's visibility.
-        if !drawn.is_none_or(|v| v.get()) {
-            continue;
-        }
-        let parent = child_of.parent();
-        if faithful.contains(&parent) {
-            continue; // posed-mesh-tested above
-        }
-        // The same candidates as the posed pick. A bone pile lands here: its corpse model has no
-        // skeleton, so only this box test can pick it.
-        let Ok((_, parent_net)) = units.get(parent) else {
-            continue;
-        };
-        let root = roots.get(parent).ok();
-        let is_self = root.as_ref().is_some_and(|root| root.1);
-        let store = root.and_then(|root| root.6);
-        if !target_state.is_candidate(parent, parent_net.kind, is_self, store) {
-            continue;
-        }
-        if let Some(t) = ray_mesh_bounds(origin, dir, aabb, gt) {
-            if best.is_none_or(|(bt, _)| t < bt) {
-                best = Some((t, parent));
-            }
-        }
-    }
-
-    // Pass 2, when nothing hit exactly: the halo, won by the priority ladder, not distance.
-    if best.is_none() {
-        let mut best2: Option<(f32, u32, Entity)> = None;
-        for (entity, priority, mesh_ids, palette) in &candidates {
-            let hit = mesh_ids
-                .iter()
-                .filter_map(|id| ray_posed_mesh(&mesh_assets, *id, palette, origin, dir, true))
-                .min_by(f32::total_cmp);
-            let Some(t) = hit else { continue };
-            let prio = if *last_pick == Some(*entity) {
-                u32::MAX // the sticky-hover cache outranks everything
-            } else {
-                *priority as u32
-            };
-            let wins = best2.is_none_or(|(bt, bp, _)| prio > bp || (prio == bp && t < bt));
-            if wins {
-                best2 = Some((t, prio, *entity));
-            }
-        }
-        best = best2.map(|(t, _, e)| (t, e));
-    }
-
-    // Occlusion: a strictly nearer world hit drops the pick, a tie keeps it.
-    if best.is_some_and(|(t, _)| limit < t) {
-        best = None;
-    }
-    // Switch on type at the end, as the reference does: the one pick lands in the unit slot or the
-    // corpse slot, and a unit the selectable grader refuses in neither.
-    if let Some((t, entity)) = best {
-        if let Ok((guid, net)) = units.get(entity) {
-            if net.kind == EntityKind::Corpse {
-                hovered.corpse = Some(entity);
-                hovered.corpse_guid = Some(guid.0);
-            } else if selectable_pick(entity, &roots, target_state.self_guid.0) {
-                hovered.target = Some(entity);
-                hovered.guid = Some(guid.0);
-            } else {
-                hovered.refused = true;
-            }
-        } else if selectable_pick(entity, &roots, target_state.self_guid.0) {
-            hovered.target = Some(entity);
-        } else {
-            hovered.refused = true;
-        }
-        // Set on every arm, the refusal included (`Hovered::refused`).
-        hovered.distance = t;
-    }
-    *last_pick = best.map(|(_, e)| e);
+    /// The pick's guid and kind; the kind decides which slot of `Hovered` a hit lands in.
+    kinds: Query<'w, 's, (&'static Guid, &'static NetEntity)>,
 }
 
-/// The hover grader's selectable test: the reference calls vtable slot 21 (the predicate the
-/// selection set runs), and a refusal jumps to the mouseover clear and `ResetCursor`, past the
-/// publisher: no tooltip, cursor, brighten or click.
-///
-/// It grades the winner and filters no candidate: the pick reads no unit field, so a refused unit
-/// in front of a chest still takes the pick ([`Hovered::refused`]). A corpse's slot 21 is the
-/// corpse object's, so only the unit arms run this. A plate hover skips the grader, but the plate
-/// gate already refuses the same units. Graded at the publish, so [`Hovered`] is never readable
-/// ungraded.
-#[allow(clippy::type_complexity)] // the picker's own root query, borrowed as-is
-fn selectable_pick(
-    entity: Entity,
-    roots: &Query<
-        (
-            Entity,
-            Has<SelfPlayer>,
-            &GlobalTransform,
-            &NetEntity,
-            Option<&ModelAnimations>,
-            Option<&AnimDriver>,
-            Option<&ObjectStore>,
-            Option<&Children>,
-            Option<&crate::entities::mount::MountChild>,
-            Option<&InheritedVisibility>,
-            Option<&HeldAttached>,
-        ),
-        With<Guid>,
-    >,
-    self_guid: Option<u64>,
-) -> bool {
-    let store = roots.get(entity).ok().and_then(|r| r.6);
-    super::relations::is_selectable(store, self_guid)
+impl HitUnits<'_, '_> {
+    /// The posed candidates along the segment of `len` yards, past the sphere test, and every unit
+    /// that has skinned parts: those are out of the box fallback even when the sphere test rejects
+    /// them.
+    fn candidates(
+        &self,
+        state: &TargetHoverState,
+        pose: &PickPose,
+        origin: Vec3,
+        dir: Vec3,
+        len: f32,
+    ) -> (Vec<UnitCandidate>, HashSet<Entity>) {
+        let mut candidates = Vec::new();
+        let mut faithful = HashSet::new();
+        for (entity, is_self, gt, net, anims, drv, store, children, mount_child, drawn, held) in
+            &self.roots
+        {
+            if !state.is_candidate(entity, net.kind, is_self, store) {
+                continue;
+            }
+            // Not drawn, not clickable. Checked before `faithful.insert`, so an undrawn unit is out
+            // by this rule, not by its exclusion from the box fallback.
+            if !drawn.is_none_or(|v| v.get()) {
+                continue;
+            }
+            let Some(children) = children else { continue };
+            let worn = held.map_or(&[][..], |h| h.spawned_slots().as_slice());
+            // Membership in `faithful` is decided before the sphere test rejects; the parts are
+            // collected below, for the survivors only.
+            if !children.iter().any(|c| self.parts.contains(c)) && worn.iter().all(Option::is_none)
+            {
+                continue; // static/cube unit → the box fallback
+            }
+            faithful.insert(entity);
+            // The sphere test: the playing sequence's bounds sphere in the model's drawn frame, as
+            // `0x81cff0` takes each model's own matrix, so a passenger's sphere rides its seat. An
+            // unauthored radius passes (the reference uses the header sphere), as does a mounted
+            // unit (the reference sizes it from the mount's box).
+            let clip = match (anims, drv) {
+                (Some(a), Some(d)) => d.active_anim().and_then(|id| a.find(id)),
+                _ => None,
+            };
+            let frame = pose.model_frame(entity).unwrap_or(gt);
+            let sphere = clip.filter(|c| c.bounds_radius > 0.0 && mount_child.is_none());
+            if let Some(c) = sphere {
+                let centre = frame.transform_point(c.bounds_center);
+                let radius = c.bounds_radius * frame.scale().max_element();
+                if !sphere_on_segment(centre, radius, origin, dir, len) {
+                    continue;
+                }
+            }
+            // A corpse has no UNIT block, so `unit_is_dead()` would answer alive for it.
+            let group = if net.kind == EntityKind::Corpse {
+                u32::from(store.is_some_and(|s| s.0.corpse_lootable())) * 2
+            } else if store.is_some_and(|s| s.0.unit_is_dead()) {
+                2
+            } else {
+                3
+            };
+            // One candidate per model instance, all resolving to this unit. A partless body is no
+            // reason to stop: a trigger creature's whole visible self can be what it wears.
+            for root in pick_model_roots(entity, worn, mount_child.map(|mc| mc.0)) {
+                let Ok(kids) = self.child_sets.get(root) else {
+                    continue;
+                };
+                let sk = posed_parts(kids, &self.parts, is_self);
+                // The skinning matrices of one skeleton's parts, as of last frame's propagated pose.
+                let Some(palette) = sk.first().and_then(|(_, part)| pose.palette(part.0)) else {
+                    continue;
+                };
+                candidates.push(UnitCandidate {
+                    unit: entity,
+                    group,
+                    sphered: sphere.is_some(),
+                    meshes: sk.iter().map(|(m, _)| m.id()).collect(),
+                    palette,
+                });
+            }
+        }
+        (candidates, faithful)
+    }
+
+    /// The box fallback, for the units outside `faithful`: the nearest drawn pick box of a
+    /// candidate. A bone pile lands here: its corpse model has no skeleton, so only this box test
+    /// can pick it. `dir` is normalized, so the distance is a world distance like a posed hit's.
+    fn box_hit(
+        &self,
+        state: &TargetHoverState,
+        faithful: &HashSet<Entity>,
+        origin: Vec3,
+        dir: Vec3,
+    ) -> Option<(f32, Entity)> {
+        let mut best: Option<(f32, Entity)> = None;
+        for (child_of, aabb, gt, drawn) in &self.boxes {
+            // Not drawn, not clickable: a part inherits its root's visibility.
+            if !drawn.is_none_or(|v| v.get()) {
+                continue;
+            }
+            let parent = child_of.parent();
+            if faithful.contains(&parent) {
+                continue; // posed-mesh-tested
+            }
+            let Ok((_, parent_net)) = self.kinds.get(parent) else {
+                continue;
+            };
+            let root = self.roots.get(parent).ok();
+            let is_self = root.as_ref().is_some_and(|root| root.1);
+            let store = root.and_then(|root| root.6);
+            if !state.is_candidate(parent, parent_net.kind, is_self, store) {
+                continue;
+            }
+            if let Some(t) = ray_mesh_bounds(origin, dir, aabb, gt) {
+                if best.is_none_or(|(bt, _)| t < bt) {
+                    best = Some((t, parent));
+                }
+            }
+        }
+        best
+    }
+
+    /// The hover grader's selectable test: the reference calls vtable slot 21 (the predicate the
+    /// selection set runs), and a refusal jumps to the mouseover clear and `ResetCursor`, past the
+    /// publisher: no tooltip, cursor, brighten or click.
+    ///
+    /// It grades the winner and filters no candidate: a refused unit in front of a chest still
+    /// takes the pick ([`Hovered::refused`]). A corpse's slot 21 is the corpse object's, so only
+    /// the unit arms run this. A plate hover skips the grader, but the plate gate already refuses
+    /// the same units. Graded at the publish, so [`Hovered`] is never readable ungraded.
+    fn selectable(&self, entity: Entity, self_guid: Option<u64>) -> bool {
+        let store = self.roots.get(entity).ok().and_then(|r| r.6);
+        super::relations::is_selectable(store, self_guid)
+    }
 }
 
-/// The GameObject picker's state as one [`SystemParam`] (the picker is at Bevy's 16-param limit):
-/// the pick-set cache and the stream edges that rebuild it, the sticky pick and the probe's locals.
+/// The picker's state as one [`SystemParam`] (the picker is at Bevy's 16-param limit): the
+/// GameObject pick-set cache and the stream edges that rebuild it, the held pick and the probe's
+/// report.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct GoPickSet<'w, 's> {
     added: Query<'w, 's, (), Added<GoPickPart>>,
     removed: RemovedComponents<'w, 's, GoPickPart>,
     cache: Local<'s, bevy::platform::collections::HashSet<Entity>>,
-    /// Last frame's pick by net entity, which outranks everything in pass 2.
+    /// Last frame's pick by net entity, of any type, which outranks everything in pass 2.
     last_pick: Local<'s, Option<Entity>>,
     /// Every billboard card, for [`net_entity_of`]'s first hop.
     cards: Query<'w, 's, &'static BillboardCard>,
-    /// The headless probe's frame counter and say-once report ([`super::hover_probe`]), idle in
+    /// The headless probe's census cadence and say-once report ([`super::hover_probe`]), idle in
     /// a player run.
     frame: Local<'s, u64>,
     report: Local<'s, super::hover_probe::ProbeReport>,
-    /// `WOW_HOVER_PROBE=lock`'s held target, where the probe rests its aim for the rest of the run.
-    lock: Local<'s, super::hover_probe::LockedAim>,
 }
 
 /// The most `ChildOf` hops [`net_entity_of`] climbs: a malformed-data guard, as real joint chains
@@ -611,6 +511,14 @@ const NET_WALK_HOPS: usize = 64;
 
 /// The sphere test's zero-radius cutoff (`0x81cff0`), 2⁻²² yards.
 const UNBOUNDED_RADIUS: f32 = 2.384_185_8e-7;
+
+/// The sphere test's segment tie (`0x81cff0`): whether a bounds sphere touches the segment of `len`
+/// yards from `origin` along `dir`. A centre behind the origin is measured from the origin, so a
+/// model we stand inside stays in, and one past the end from the end.
+fn sphere_on_segment(centre: Vec3, radius: f32, origin: Vec3, dir: Vec3, len: f32) -> bool {
+    let along = (centre - origin).dot(dir).clamp(0.0, len.max(0.0));
+    (centre - origin - dir * along).length_squared() <= radius * radius
+}
 
 /// The sequence a model's clock is playing: a state GameObject's main transition, else the
 /// loader-idle seed, which is all a stateless one ever plays.
@@ -690,24 +598,68 @@ impl GoGateInputs<'_, '_> {
     }
 }
 
-pub(super) fn update_hovered_object(
+/// The GameObjects of the pick as one [`SystemParam`] (the picker is at Bevy's 16-param limit).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct HitObjects<'w, 's> {
+    go_parts: Query<'w, 's, Entity, With<GoPickPart>>,
+    child_of: Query<'w, 's, &'static ChildOf>,
+    guids: Query<'w, 's, &'static Guid>,
+    stores: Query<'w, 's, &'static ObjectStore>,
+    gate: GoGateInputs<'w, 's>,
+    self_q: Query<'w, 's, &'static ObjectStore, With<crate::net::SelfPlayer>>,
+    parts: PickParts<'w, 's>,
+    clocks: Query<
+        'w,
+        's,
+        (
+            &'static ModelAnimations,
+            Option<&'static AnimationTransitions>,
+            &'static GlobalTransform,
+        ),
+    >,
+}
+
+/// What the object pick resolved to: a unit, player or corpse by its net entity, or a GameObject
+/// by the part the ray hit.
+#[derive(Clone, Copy)]
+enum Pick {
+    Unit(Entity),
+    Object(Entity),
+}
+
+/// The object under the cursor, as the reference's one object pick finds it (`0x4f9550`): units,
+/// players, corpses and GameObjects in one hit list, resolved together (`0x81df10`), published
+/// into [`Hovered`] or [`HoveredObject`] by the winner's type, so at most one of the two is set.
+///
+/// A nameplate under the pointer comes first and has no world pick behind it. The segment ends at
+/// the world hit ([`PickOcclusion`], `0x4f9930`). Pass 1: the ray against the exact geometry, a
+/// unit's posed render mesh and a GameObject's resident one, nearest wins, and nothing past the
+/// segment's end is hit. Pass 2, when pass 1 hit nothing anywhere: every vertex pushed 1 model
+/// unit along its normal, a halo of about a yard that makes a wispy herb clickable around its
+/// leaves, won by last frame's pick (`0x4f6400`), else the higher group (a living unit 3, a dead
+/// one or a lootable corpse 2, a usable GameObject 1, else 0; the dead unit's 2 deviates, see
+/// [`UnitCandidate::group`]), else the nearer. The halo's first hit takes no distance check
+/// (`0x81d510`): what ties it to the segment is the sphere test (`0x81cff0`), so the halo of a
+/// herb on a slope is hit just past the ground it grows from. A unit with no skinned parts takes
+/// a box test at pass-1 level. Inert while mouse-looking or over the UI.
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
+pub(super) fn update_hover(
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     window: Query<&Window, With<PrimaryWindow>>,
     rig: Res<CameraControl>,
     pointer_over_ui: Res<PointerOverUi>,
     occlusion: Res<PickOcclusion>,
-    // The unit pick, earlier in the chain: a unit hover keeps the GameObject halo shut.
-    unit_hovered: Res<Hovered>,
-    mut hovered: ResMut<HoveredObject>,
-    go_parts: Query<Entity, With<GoPickPart>>,
-    child_of: Query<&ChildOf>,
-    guids: Query<&Guid>,
-    stores: Query<&ObjectStore>,
-    go_gate: GoGateInputs,
-    self_q: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
-    parts: PickParts,
+    // The unit whose plate holds the pointer, as of last frame's plate layout.
+    plate_hover: Res<crate::vplates::PlateHover>,
+    mut hovered: ResMut<Hovered>,
+    mut hovered_object: ResMut<HoveredObject>,
+    mesh_assets: Res<Assets<Mesh>>,
+    pose: PickPose,
+    // Our own body joins the pick only while a targeting word takes it.
+    target_state: TargetHoverState,
+    units: HitUnits,
+    objects: HitObjects,
     mut cache: GoPickSet,
-    clocks: Query<(&ModelAnimations, Option<&AnimationTransitions>)>,
 ) {
     *cache.frame = cache.frame.wrapping_add(1);
     let added_parts = &cache.added;
@@ -715,72 +667,94 @@ pub(super) fn update_hovered_object(
     let pickable = &mut *cache.cache;
     let last_pick = &mut *cache.last_pick;
     let cards = &cache.cards;
-    let resolve_net = |e: Entity| net_entity_of(e, cards, &guids, &child_of);
-    // The pick set, rebuilt only on GameObject-part stream edges (a type id never changes after
-    // create). Maintained before any early return: an `Added` edge shows only on its own frame, so
-    // a rebuild behind the cursor gates would drop parts streamed in while the pointer sat on UI.
-    // A part despawned between edges misses at the caster.
+    let resolve_net = |e: Entity| net_entity_of(e, cards, &objects.guids, &objects.child_of);
+    // The GameObject pick set, rebuilt only on GameObject-part stream edges (a type id never
+    // changes after create). Maintained before any early return: an `Added` edge shows only on its
+    // own frame, so a rebuild behind the cursor gates would drop parts streamed in while the
+    // pointer sat on UI. A part despawned between edges misses at the caster.
     //
     // Transports (TRANSPORT 11, MAP_OBJECT 14, MO_TRANSPORT 15) never join: the reference's model
     // resolver gives them no pick geometry and their interaction predicates are constant false, so
     // a ship's hull never swallows the pick of an NPC on deck.
     if removed_parts.read().next().is_some() || !added_parts.is_empty() {
         pickable.clear();
-        pickable.extend(go_parts.iter().filter(|&e| {
+        pickable.extend(objects.go_parts.iter().filter(|&e| {
             // Through the hit's own resolver, so a card and its mesh siblings agree.
-            !stores
+            !objects
+                .stores
                 .get(resolve_net(e))
                 .is_ok_and(|s| matches!(s.0.gameobject_type_id(), 11 | 14 | 15))
         }));
     }
     hovered.target = None;
     hovered.guid = None;
+    hovered.corpse = None;
+    hovered.corpse_guid = None;
     hovered.distance = f32::MAX;
-    // The sticky pick drops the moment the pointer is not ours.
-    let yielded = rig.is_looking() || pointer_over_ui.0;
-    if yielded {
-        *last_pick = None;
+    hovered.refused = false;
+    hovered_object.target = None;
+    hovered_object.guid = None;
+    hovered_object.distance = f32::MAX;
+
+    // The aim: the OS pointer, else the probe's for a cursorless window, as the world trace
+    // published it this frame, so the segment's end and the pick share one ray.
+    let view = camera.single().ok().zip(window.single().ok());
+    let probing = super::hover_probe::armed();
+    let probe_aim = probing.then(super::hover_probe::now).flatten();
+
+    // A plate under the pointer is the mouseover, read before the UI gate below, which the plate
+    // itself trips: the reference's plate OnEnter publishes ungraded, with no world pick behind it.
+    // Freelook wins, as the plates hand the mouse back.
+    if !rig.is_looking() {
+        if let Some(entity) = plate_hover.0 {
+            hovered.target = Some(entity);
+            hovered.guid = units.kinds.get(entity).ok().map(|(g, _)| g.0);
+            hovered.distance = 0.0;
+            *last_pick = Some(entity);
+            return;
+        }
     }
-    let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
+    // The held pick drops the moment the pointer is not ours.
+    if rig.is_looking() || pointer_over_ui.0 {
+        *last_pick = None;
+        return;
+    }
+    let Some(((camera, cam_tf), window)) = view else {
         return;
     };
-    // The aim: the OS pointer, else the probe's for a cursorless window. Published before the
-    // yield, as the UI mouse feed reads it as its pointer: skipping it would drop `PointerOverUi`
-    // and flicker the UI the probe rests on.
-    let probing = super::hover_probe::armed();
-    let probe_aim = cache
-        .lock
-        .point(camera, cam_tf, |e| parts.get(e).ok().map(|(_, gt, ..)| *gt))
-        .or_else(|| super::hover_probe::point(window, *cache.frame));
-    super::hover_probe::publish(probe_aim);
-    if yielded {
-        return;
-    }
     let Some(cursor) = window.cursor_position().or(probe_aim) else {
         return;
     };
-    if pickable.is_empty() {
-        *last_pick = None;
-        return;
-    }
     let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
         return;
     };
-    let self_store = self_q.single().ok();
+    let (origin, dir) = (ray.origin, *ray.direction);
+    // The segment's end: a hit past the world hit is no hit, and one at it is.
+    let reaches = |t: f32| t <= occlusion.distance;
+    let self_store = objects.self_q.single().ok();
+
+    // ── The hit list ──
+    let (candidates, faithful) =
+        units.candidates(&target_state, &pose, origin, dir, occlusion.distance);
 
     // The sphere test's reject (`0x81cff0`): a model whose playing sequence authors no bounds radius
     // never enters the hit list, so it neither takes the pick nor hides the one behind it. An open
     // door whose Opened sequence is unbounded stops being hoverable the moment it settles.
     let unbounded = |e: Entity| {
-        clocks
+        objects
+            .clocks
             .get(resolve_net(e))
             .ok()
-            .and_then(|(anims, tr)| playing_clip(anims, tr))
+            .and_then(|(anims, tr, _)| playing_clip(anims, tr))
             .is_some_and(|c| c.bounds_radius.abs() < UNBOUNDED_RADIUS)
     };
     let bounded: bevy::platform::collections::HashSet<Entity>;
     let pickable: &bevy::platform::collections::HashSet<Entity> =
-        if pickable.iter().any(|&e| unbounded(e)) {
+        if !target_state.units.admits_objects() {
+            // The type filter (`0x4f7530`): a word outside `0x4800` puts no GameObject in the pick.
+            bounded = default();
+            &bounded
+        } else if pickable.iter().any(|&e| unbounded(e)) {
             bounded = pickable
                 .iter()
                 .copied()
@@ -797,7 +771,7 @@ pub(super) fn update_hovered_object(
         let rows: Vec<String> = pickable
             .iter()
             .filter_map(|&e| {
-                let (_, gt, vis, ..) = parts.get(e).ok()?;
+                let (_, gt, vis, ..) = objects.parts.get(e).ok()?;
                 let world = gt.translation();
                 let screen = camera.world_to_viewport(cam_tf, world).ok();
                 Some(format!(
@@ -821,113 +795,200 @@ pub(super) fn update_hovered_object(
         );
     }
 
-    // The hit list's admission (`0x4f96c4`-`0x4f96e0`): an object its highlight test refuses
-    // (`vtbl+0xa4`, the type's `CanHighlight`) never enters either pass, so it neither takes the
-    // pick nor hides the one behind it. A store not yet streamed is admitted.
+    // A GameObject's admission to the hit list (`0x4f96c4`-`0x4f96e0`): one its highlight test
+    // refuses (vtable `+0xa4`) never enters either pass, so it neither takes the pick nor hides the
+    // one behind it. A store not yet streamed is admitted.
     let admitted = |net: Entity| {
-        let Ok(store) = stores.get(net) else {
+        let Ok(store) = objects.stores.get(net) else {
             return true;
         };
-        let guid = guids.get(net).ok().map(|g| g.0);
+        let guid = objects.guids.get(net).ok().map(|g| g.0);
         crate::target::cursor_mode::mouseover_eligible(
             store.0.gameobject_type_id(),
             store.0.gameobject_flags(),
             store.0.gameobject_dynamic_flags(),
-            guid.and_then(|g| go_gate.templates.get(g))
-                .map(|t| t.mouseover_column(go_gate.destructibles.as_deref())),
+            guid.and_then(|g| objects.gate.templates.get(g))
+                .map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
             crate::target::cursor_mode::go_reaction(
-                go_gate.factions.as_deref(),
+                objects.gate.factions.as_deref(),
                 store.0.gameobject_faction(),
                 self_store,
             ),
-            go_gate.overrides(store, guid, self_store),
+            objects.gate.overrides(store, guid, self_store),
         )
     };
 
-    // Pass 1: the exact resident geometry, the nearest admitted object wins. The front hit alone
-    // first; the whole list only when the front object is refused.
-    let nearest = |all_hits| {
-        benilla_world::interact::cast_pick_ray(ray, pickable, &parts, all_hits)
+    // ── Pass 1: the exact geometry, the nearest hit of any type wins ──
+    let mut best: Option<(f32, Pick)> = None;
+    let mut offer = |t: f32, pick: Pick| {
+        if reaches(t) && best.is_none_or(|(bt, _)| t < bt) {
+            best = Some((t, pick));
+        }
+    };
+    for c in &candidates {
+        for id in &c.meshes {
+            if let Some(t) = ray_posed_mesh(&mesh_assets, *id, &c.palette, origin, dir, false) {
+                offer(t, Pick::Unit(c.unit));
+            }
+        }
+    }
+    if let Some((t, unit)) = units.box_hit(&target_state, &faithful, origin, dir) {
+        offer(t, Pick::Unit(unit));
+    }
+    // The nearest admitted GameObject: the front hit alone first, the whole list only when the
+    // front object is refused.
+    let front = benilla_world::interact::cast_pick_ray(ray, pickable, &objects.parts, false);
+    let object = match front.first() {
+        Some((e, h)) if admitted(resolve_net(*e)) => Some((h.distance, *e)),
+        Some(_) => benilla_world::interact::cast_pick_ray(ray, pickable, &objects.parts, true)
             .into_iter()
             .find(|&(e, _)| admitted(resolve_net(e)))
-            .map(|(e, h)| (h.distance, e))
-    };
-    let front = benilla_world::interact::cast_pick_ray(ray, pickable, &parts, false);
-    let mut best: Option<(f32, Entity)> = match front.first() {
-        Some((e, h)) if admitted(resolve_net(*e)) => Some((h.distance, *e)),
-        Some(_) => nearest(true),
+            .map(|(e, h)| (h.distance, e)),
         None => None,
     };
+    if let Some((t, part)) = object {
+        offer(t, Pick::Object(part));
+    }
 
-    // Pass 2, only when nothing hit anywhere, units included (one resolve in the reference): the
-    // geometry pushed 1 model unit along its normals, a halo of about a yard that makes a wispy
-    // herb clickable around its leaves. Every unit outranks every GameObject on that ladder, so a
-    // unit hover keeps it shut. The reference's sticky pick is cross-type and can hold a
-    // GameObject over a unit's halo; here the unit wins that frame.
+    // ── Pass 2, when nothing hit exactly: the halo, won by the group ladder, not distance ──
     if best.is_none() {
-        if unit_hovered.target.is_some() {
-            *last_pick = None;
-            return;
+        // A GameObject's sphere test: the playing sequence's bounds sphere in the model's frame.
+        let sphered = |net: Entity| {
+            objects.clocks.get(net).is_ok_and(|(anims, tr, gt)| {
+                playing_clip(anims, tr).is_some_and(|c| {
+                    sphere_on_segment(
+                        gt.transform_point(c.bounds_center),
+                        c.bounds_radius * gt.scale().max_element(),
+                        origin,
+                        dir,
+                        occlusion.distance,
+                    )
+                })
+            })
+        };
+        let mut halo: Option<(f32, u32, Pick)> = None;
+        // `on_segment`: the candidate's sphere touches the segment, which admits its halo hit
+        // past the world hit too. Deviation: one with no authored sphere keeps the segment's end
+        // as a cap on the hit itself, where the reference tests the model header's sphere.
+        let mut offer = |t: f32, on_segment: bool, net: Entity, group: u32, pick: Pick| {
+            if !on_segment && !reaches(t) {
+                return;
+            }
+            // The held pick outranks everything, whatever its type.
+            let group = if *last_pick == Some(net) {
+                u32::MAX
+            } else {
+                group
+            };
+            if halo.is_none_or(|(bt, bg, _)| group > bg || (group == bg && t < bt)) {
+                halo = Some((t, group, pick));
+            }
+        };
+        for c in &candidates {
+            let hit = c
+                .meshes
+                .iter()
+                .filter_map(|id| ray_posed_mesh(&mesh_assets, *id, &c.palette, origin, dir, true))
+                .min_by(f32::total_cmp);
+            if let Some(t) = hit {
+                offer(t, c.sphered, c.unit, c.group, Pick::Unit(c.unit));
+            }
         }
-        let mut best2: Option<(f32, u32, Entity)> = None;
-        for (part, hit) in benilla_world::interact::cast_pick_ray_inflated(ray, pickable, &parts) {
+        for (part, hit) in
+            benilla_world::interact::cast_pick_ray_inflated(ray, pickable, &objects.parts)
+        {
             let net = resolve_net(part);
             if !admitted(net) {
                 continue;
             }
-            let prio = if *last_pick == Some(net) {
-                u32::MAX // the sticky-hover cache outranks everything
-            } else {
-                // Highlightable 1, else 0. A store not yet streamed reads highlightable, the
-                // eligibility gate's own default.
-                stores.get(net).map_or(1, |s| {
-                    let reaction = crate::target::cursor_mode::go_reaction(
-                        go_gate.factions.as_deref(),
-                        s.0.gameobject_faction(),
-                        self_store,
-                    );
-                    let go_guid = guids.get(net).ok().map(|g| g.0);
-                    let overrides = go_gate.overrides(s, go_guid, self_store);
-                    u32::from(crate::target::cursor_mode::go_highlightable(
-                        s, reaction, overrides,
-                    ))
-                })
-            };
-            let wins =
-                best2.is_none_or(|(bt, bp, _)| prio > bp || (prio == bp && hit.distance < bt));
-            if wins {
-                best2 = Some((hit.distance, prio, part));
-            }
+            // Usable 1, else 0. A store not yet streamed reads usable, the admission's own default.
+            let group = objects.stores.get(net).map_or(1, |s| {
+                let reaction = crate::target::cursor_mode::go_reaction(
+                    objects.gate.factions.as_deref(),
+                    s.0.gameobject_faction(),
+                    self_store,
+                );
+                let go_guid = objects.guids.get(net).ok().map(|g| g.0);
+                let overrides = objects.gate.overrides(s, go_guid, self_store);
+                u32::from(crate::target::cursor_mode::go_highlightable(
+                    s, reaction, overrides,
+                ))
+            });
+            offer(
+                hit.distance,
+                reaches(hit.distance) || sphered(net),
+                net,
+                group,
+                Pick::Object(part),
+            );
         }
-        best = best2.map(|(t, _, e)| (t, e));
+        best = halo.map(|(t, _, pick)| (t, pick));
     }
 
-    // Occlusion: a strictly nearer world hit drops the pick, a tie keeps it.
-    if best.is_some_and(|(t, _)| occlusion.distance < t) {
-        best = None;
-    }
-    let picked = best.map(|(t, e)| (t, resolve_net(e)));
-    *last_pick = picked.map(|(_, net)| net);
-    let Some((distance, net_entity)) = picked else {
-        if probing {
-            cache.report.say(format!(
-                "aim {cursor:?} — no GameObject hit (pickable {})",
-                pickable.len()
-            ));
+    *last_pick = best.map(|(_, pick)| match pick {
+        Pick::Unit(unit) => unit,
+        Pick::Object(part) => resolve_net(part),
+    });
+    // Switch on type at the end, as the reference does.
+    let (distance, part) = match best {
+        Some((t, Pick::Object(part))) => (t, part),
+        Some((t, Pick::Unit(entity))) => {
+            // The one pick lands in the unit slot or the corpse slot, and a unit the selectable
+            // grader refuses in neither.
+            let kind = units.kinds.get(entity).ok();
+            if kind.is_some_and(|(_, net)| net.kind == EntityKind::Corpse) {
+                hovered.corpse = Some(entity);
+                hovered.corpse_guid = kind.map(|(guid, _)| guid.0);
+            } else if units.selectable(entity, target_state.self_guid.0) {
+                hovered.target = Some(entity);
+                hovered.guid = kind.map(|(guid, _)| guid.0);
+            } else {
+                hovered.refused = true;
+            }
+            // Set on every arm, the refusal included (`Hovered::refused`).
+            hovered.distance = t;
+            if probing {
+                cache.report.say(format!(
+                    "guid {:#x} at {t:.1} yd — a {}{} (occlusion {:.1})",
+                    kind.map_or(0, |(guid, _)| guid.0),
+                    if hovered.corpse.is_some() {
+                        "corpse"
+                    } else {
+                        "unit"
+                    },
+                    if hovered.refused {
+                        ", refused by the selectable test"
+                    } else {
+                        ", published"
+                    },
+                    occlusion.distance,
+                ));
+            }
+            return;
         }
-        return;
+        None => {
+            if probing {
+                cache.report.say(format!(
+                    "aim {cursor:?} — no hit (pickable GameObjects {})",
+                    pickable.len()
+                ));
+            }
+            return;
+        }
     };
-    let Ok(guid) = guids.get(net_entity) else {
+    let net_entity = resolve_net(part);
+    let Ok(guid) = objects.guids.get(net_entity) else {
         return;
     };
     // The mouseover-eligibility gate (vtable `+0x54`): an ineligible object publishes the null
-    // mouseover, so no tooltip, brighten or cursor; the reference reaches the tooltip, the brighten
-    // and the cursor only past it. Its null mouseover also hides a unit behind the object, which
-    // our split picks leave hoverable.
-    if let Ok(store) = stores.get(net_entity) {
-        let tmpl = go_gate.templates.get(guid.0);
+    // mouseover, so no tooltip, brighten or cursor; the reference reaches those only past it.
+    // Deviation: the admission above runs this same test, where the reference's is the highlight
+    // test (`+0xa4`), so an object this gate would refuse never wins the pick here, and what stands
+    // behind it is hovered; the reference lets it win and publishes nothing.
+    if let Ok(store) = objects.stores.get(net_entity) {
+        let tmpl = objects.gate.templates.get(guid.0);
         let reaction = crate::target::cursor_mode::go_reaction(
-            go_gate.factions.as_deref(),
+            objects.gate.factions.as_deref(),
             store.0.gameobject_faction(),
             self_store,
         );
@@ -935,9 +996,9 @@ pub(super) fn update_hovered_object(
             store.0.gameobject_type_id(),
             store.0.gameobject_flags(),
             store.0.gameobject_dynamic_flags(),
-            tmpl.map(|t| t.mouseover_column(go_gate.destructibles.as_deref())),
+            tmpl.map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
             reaction,
-            go_gate.overrides(store, Some(guid.0), self_store),
+            objects.gate.overrides(store, Some(guid.0), self_store),
         ) {
             if probing {
                 cache.report.say(format!(
@@ -946,7 +1007,7 @@ pub(super) fn update_hovered_object(
                     guid.0,
                     store.0.gameobject_type_id(),
                     tmpl.map(|t| t.name.as_str()),
-                    tmpl.map(|t| t.mouseover_column(go_gate.destructibles.as_deref())),
+                    tmpl.map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
                 ));
             }
             return;
@@ -958,23 +1019,21 @@ pub(super) fn update_hovered_object(
                 guid.0,
                 store.0.gameobject_type_id(),
                 tmpl.map(|t| t.name.as_str()),
-                tmpl.map(|t| t.mouseover_column(go_gate.destructibles.as_deref())),
+                tmpl.map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
                 occlusion.distance,
             ));
             // `lock` holds only an object past the eligibility gate, the hit kept in the part's
             // frame so the aim survives the camera and the object moving.
             if super::hover_probe::locks() {
-                if let Some((t, part)) = best {
-                    if let Ok((_, gt, ..)) = parts.get(part) {
-                        cache.lock.hold(part, gt, ray.origin + *ray.direction * t);
-                    }
+                if let Ok((_, gt, ..)) = objects.parts.get(part) {
+                    super::hover_probe::hold(part, gt, ray.origin + *ray.direction * distance);
                 }
             }
         }
     }
-    hovered.target = Some(net_entity);
-    hovered.guid = Some(guid.0);
-    hovered.distance = distance;
+    hovered_object.target = Some(net_entity);
+    hovered_object.guid = Some(guid.0);
+    hovered_object.distance = distance;
 }
 
 #[cfg(test)]
@@ -1233,12 +1292,7 @@ mod tests {
         let shown = part(&mut world, InheritedVisibility::VISIBLE);
         part(&mut world, InheritedVisibility::HIDDEN);
         let count = move |is_self: bool| {
-            move |kids: Query<&Children>,
-                  parts: Query<(
-                &Mesh3d,
-                &benilla_world::rig_palette::RigPart,
-                Option<&InheritedVisibility>,
-            )>| {
+            move |kids: Query<&Children>, parts: PosedParts| {
                 posed_parts(kids.get(root).expect("the parts"), &parts, is_self).len()
             }
         };
@@ -1278,6 +1332,9 @@ mod tests {
         });
         world.init_resource::<crate::vplates::PlateHover>();
         world.init_resource::<Hovered>();
+        world.init_resource::<HoveredObject>();
+        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::net::GuidIndex>();
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<benilla_world::rig_palette::RigPalettes>();
         world.insert_resource(crate::net::SelfGuid(Some(1)));
@@ -1304,18 +1361,9 @@ mod tests {
         world.spawn((window, PrimaryWindow));
     }
 
-    /// What the cursor's ray down the Z axis picks of one skinned unit whose root stands at `root`
-    /// while its rig is drawn at `seat`, as [`crate::vehicle`] reseats a passenger: a one-bone body
-    /// whose single triangle spans a yard around its model origin, playing a sequence whose bounds
-    /// sphere is a 1.5-yard ball there.
-    fn pick_seated(root: Vec3, seat: Vec3) -> Option<Entity> {
-        use benilla_assets::{
-            AnimClip, ModelAnimations, ModelJoint, ModelSkeleton, ATTRIBUTE_WOW_JOINT_INDEX,
-            ATTRIBUTE_WOW_JOINT_WEIGHT,
-        };
-        use bevy::asset::RenderAssetUsages;
+    /// [`unit_pick_world`] in an app that composes rig palettes, for a unit with a posed mesh.
+    fn skinned_app() -> App {
         use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
-        use bevy::mesh::{Indices, PrimitiveTopology};
 
         let mut app = App::new();
         app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
@@ -1332,7 +1380,23 @@ mod tests {
             GlobalTransform::from_translation(Vec3::new(50.0, 0.0, 0.0)),
             fx::caster(1.5),
         ));
+        app
+    }
 
+    /// One skinned unit whose root stands at `root` while its rig is drawn at `seat`, as
+    /// [`crate::vehicle`] reseats a passenger: a one-bone body whose single triangle spans a yard
+    /// around its model origin, its normals along +X so its halo is the triangle a yard that way,
+    /// playing a sequence whose bounds sphere is a 1.5-yard ball there.
+    fn skinned_unit(app: &mut App, root: Vec3, seat: Vec3) -> Entity {
+        use benilla_assets::{
+            AnimClip, ModelAnimations, ModelJoint, ModelSkeleton, ATTRIBUTE_WOW_JOINT_INDEX,
+            ATTRIBUTE_WOW_JOINT_WEIGHT,
+        };
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+        use bevy::mesh::{Indices, PrimitiveTopology};
+
+        let world = app.world_mut();
         let skeleton = ModelSkeleton {
             joints: vec![ModelJoint {
                 parent: -1,
@@ -1350,6 +1414,7 @@ mod tests {
             Mesh::ATTRIBUTE_POSITION,
             vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
         );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[1.0f32, 0.0, 0.0]; 3]);
         mesh.insert_attribute(
             ATTRIBUTE_WOW_JOINT_INDEX,
             bevy::mesh::VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
@@ -1433,6 +1498,13 @@ mod tests {
         ));
         // The palette is written from the joints' globals, as each frame's compose leaves them.
         app.update();
+        unit
+    }
+
+    /// What the cursor's ray down the Z axis picks of [`skinned_unit`].
+    fn pick_seated(root: Vec3, seat: Vec3) -> Option<Entity> {
+        let mut app = skinned_app();
+        skinned_unit(&mut app, root, seat);
         pick_under(app.world_mut(), None).target
     }
 
@@ -1977,117 +2049,178 @@ mod tests {
         object
     }
 
-    /// [`unit_pick_world`] with what the GameObject picker reads beside it.
-    fn both_picks_world() -> World {
-        let mut world = unit_pick_world();
-        world.init_resource::<HoveredObject>();
-        world.init_resource::<crate::go_templates::GameObjectTemplates>();
-        world.init_resource::<crate::net::GuidIndex>();
-        world
-    }
-
-    /// One frame's two picks outside targeting, in their order: the unit pick, then the
-    /// GameObject pick that reads it.
+    /// One frame's pick outside targeting, as both of its readings.
     fn both_picks(world: &mut World) -> (Hovered, HoveredObject) {
         let hovered = pick_under(world, None);
-        world
-            .run_system_cached(update_hovered_object)
-            .expect("the GameObject pick runs");
         (hovered, *world.resource::<HoveredObject>())
     }
 
-    /// A unit and a GameObject on one ray: each picker publishes its own, and the nearer one is
-    /// what a click acts on ([`super::super::go_is_nearest`]), where the reference's one pick
-    /// (`0x4f9550`) names the nearer alone.
+    /// A unit and a GameObject on one ray: the one pick (`0x4f9550`) names the nearer alone, so
+    /// one reading is set and the other empty.
     #[test]
-    fn a_unit_and_a_gameobject_on_one_ray_are_both_published_and_the_nearer_acts() {
-        for (what, unit_z, object_z, go_acts) in [
-            ("the unit in front", 5.0, 0.0, false),
-            ("the GameObject in front", 0.0, 5.0, true),
-        ] {
-            let mut world = both_picks_world();
-            let unit = unit_at(&mut world, 10, unit_z, foe());
-            let object = object_at(&mut world, 20, Vec3::new(0.0, 0.0, object_z));
-            let (hovered, go) = both_picks(&mut world);
-            assert_eq!(hovered.target, Some(unit), "{what}");
-            assert_eq!(go.target, Some(object), "{what}");
-            assert_eq!(go.guid, Some(20), "{what}");
-            assert_eq!(
-                super::super::go_is_nearest(&hovered, &go),
-                go_acts,
-                "{what}"
-            );
-        }
+    fn of_a_unit_and_a_gameobject_on_one_ray_the_nearer_alone_is_picked() {
+        let mut world = unit_pick_world();
+        let unit = unit_at(&mut world, 10, 5.0, foe());
+        object_at(&mut world, 20, Vec3::ZERO);
+        let (hovered, go) = both_picks(&mut world);
+        assert_eq!(hovered.target, Some(unit), "the unit in front");
+        assert_eq!(go.target, None, "the GameObject behind it is not hovered");
+        assert!(!super::super::go_is_nearest(&hovered, &go));
+
+        let mut world = unit_pick_world();
+        unit_at(&mut world, 10, 0.0, foe());
+        let object = object_at(&mut world, 20, Vec3::new(0.0, 0.0, 5.0));
+        let (hovered, go) = both_picks(&mut world);
+        assert_eq!(hovered.any(), None, "the unit behind it is not hovered");
+        assert_eq!(go.target, Some(object), "the GameObject in front");
+        assert_eq!(go.guid, Some(20));
+        assert!(super::super::go_is_nearest(&hovered, &go));
     }
 
-    /// A `UNIT_FLAG_NOT_SELECTABLE` unit in front of a GameObject takes the unit pick and is
-    /// refused, and the GameObject behind it does not act. The reference's pick admits no such
-    /// unit: it fails the unit's highlight test (`0x71a390`, called at `0x4f9550`) unless it is the
+    /// A `UNIT_FLAG_NOT_SELECTABLE` unit in front of a GameObject takes the pick and is refused,
+    /// and the GameObject behind it is not hovered. The reference's pick admits no such unit: it
+    /// fails the unit's highlight test (`0x71a390`, called at `0x4f9550`) unless it is the
     /// player's own pet, so its pick is the GameObject.
     #[test]
     fn a_unit_that_is_not_selectable_holds_the_ground_before_a_gameobject() {
         const NOT_SELECTABLE: u32 = 1 << 25;
-        let mut world = both_picks_world();
+        let mut world = unit_pick_world();
         unit_at(&mut world, 10, 5.0, unit_store(2, NOT_SELECTABLE, 100));
-        let object = object_at(&mut world, 20, Vec3::ZERO);
+        object_at(&mut world, 20, Vec3::ZERO);
         let (hovered, go) = both_picks(&mut world);
         assert_eq!(hovered.target, None);
         assert!(hovered.refused, "the grader refuses the winner");
-        assert_eq!(go.target, Some(object));
-        assert!(
-            !super::super::go_is_nearest(&hovered, &go),
-            "the refused unit is nearer, so the GameObject does not act"
-        );
+        assert_eq!(go.target, None, "the pick is the unit's");
+        assert!(!super::super::go_is_nearest(&hovered, &go));
     }
 
-    /// The GameObject halo (pass 2) opens only when nothing hit exactly, units included: a unit
-    /// under the cursor keeps it shut, and with no unit the halo picks the object beside the ray.
+    /// The halo (pass 2) opens only when nothing hit exactly, of any type (`0x81df10`): an exact
+    /// hit on a unit keeps it shut for a GameObject beside the ray, and an exact hit on a
+    /// GameObject keeps it shut for one beside the ray too.
     #[test]
-    fn the_gameobject_halo_opens_only_when_no_unit_is_hovered() {
+    fn the_halo_opens_only_when_nothing_is_hit_exactly() {
         // A yard box centred 1.5 yards off the ray: the ray misses it and its halo does not.
         let beside = Vec3::new(1.5, 0.0, 0.0);
-        let mut world = both_picks_world();
+        let mut world = unit_pick_world();
         let object = object_at(&mut world, 20, beside);
         let (hovered, go) = both_picks(&mut world);
         assert_eq!(hovered.target, None);
         assert_eq!(go.target, Some(object), "the halo takes it");
 
-        let mut world = both_picks_world();
+        let mut world = unit_pick_world();
         let unit = unit_at(&mut world, 10, 5.0, foe());
         object_at(&mut world, 20, beside);
         let (hovered, go) = both_picks(&mut world);
         assert_eq!(hovered.target, Some(unit));
-        assert_eq!(go.target, None, "a hovered unit keeps the halo shut");
+        assert_eq!(go.target, None, "an exact unit hit keeps the halo shut");
+
+        // The halo's object is nearer the camera than the exact hit, and still loses.
+        let mut world = unit_pick_world();
+        let exact = object_at(&mut world, 20, Vec3::ZERO);
+        object_at(&mut world, 21, Vec3::new(1.5, 0.0, 5.0));
+        let (_, go) = both_picks(&mut world);
+        assert_eq!(
+            go.target,
+            Some(exact),
+            "an exact GameObject hit keeps it shut"
+        );
     }
 
-    /// The world hit filters each pick's winner after the fact: an exact hit behind it is dropped,
-    /// and it has already kept the halo shut for an object in front of the world. The reference
-    /// ends the segment at the world hit before the pick (`0x4f9930`), so its pass 2 runs there.
+    /// The segment ends at the world hit before the pick (`0x4f9930`): geometry behind the world
+    /// is not hit exactly, so it neither takes the pick nor keeps the halo shut for an object in
+    /// front of the world. A hit at the world hit's own distance is kept.
     #[test]
-    fn an_exact_hit_behind_the_world_shuts_the_halo_in_front_of_it() {
-        let mut world = both_picks_world();
+    fn the_world_hit_ends_the_segment_before_the_pick() {
+        let mut world = unit_pick_world();
         // Behind the world hit and on the ray; in front of it and beside the ray.
         object_at(&mut world, 20, Vec3::new(0.0, 0.0, -5.0));
-        object_at(&mut world, 21, Vec3::new(1.5, 0.0, 5.0));
+        let front = object_at(&mut world, 21, Vec3::new(1.5, 0.0, 5.0));
+        unit_at(&mut world, 10, -8.0, foe());
         // The camera is 10 yards up; the world hit is at the origin.
         world.resource_mut::<PickOcclusion>().distance = 10.0;
         let (hovered, go) = both_picks(&mut world);
-        assert_eq!(hovered.target, None);
-        assert_eq!(go.target, None, "the hidden hit is dropped and no halo ran");
+        assert_eq!(hovered.any(), None, "the unit behind the world is not hit");
+        assert!(!hovered.refused);
+        assert_eq!(
+            go.target,
+            Some(front),
+            "the halo runs in front of the world"
+        );
 
-        // The control: with nothing behind the world, the halo picks the one in front.
-        let mut world = both_picks_world();
-        let front = object_at(&mut world, 21, Vec3::new(1.5, 0.0, 5.0));
+        // A box whose near face is the world hit's distance: a tie keeps the pick.
+        let mut world = unit_pick_world();
+        let at = object_at(&mut world, 20, Vec3::new(0.0, 0.0, -1.0));
         world.resource_mut::<PickOcclusion>().distance = 10.0;
-        assert_eq!(both_picks(&mut world).1.target, Some(front));
+        assert_eq!(both_picks(&mut world).1.target, Some(at));
     }
 
-    /// Each picker keeps its own last pick, which outranks the nearer candidate in its own halo
-    /// only: of two GameObjects in the halo the held one stays. The reference's held pick is one
-    /// guid across types (`0x4f6400`).
+    /// A model animation set whose one sequence, the idle, authors a bounds sphere of `radius`
+    /// about the model's origin.
+    fn sphere_of(radius: f32) -> ModelAnimations {
+        ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node: bevy::animation::graph::AnimationNodeIndex::new(1),
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: radius,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: false,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// The halo's first hit takes no distance check (`0x81d510`); the sphere test alone ties a
+    /// model to the segment (`0x81cff0`). So a herb on a slope, its inflated leaf just past the
+    /// ground under the cursor, is picked when its bounds sphere touches the segment, and not when
+    /// the sphere ends short of it.
     #[test]
-    fn the_gameobject_pickers_last_pick_holds_its_own_halo() {
-        let mut world = both_picks_world();
+    fn a_halo_hit_just_past_the_world_hit_is_taken_by_its_sphere() {
+        // Beside the ray, its halo entered 8.5 yards down it; the ground is hit at 8, and the
+        // segment's end is 2.9 yards from the object's origin.
+        let beside = Vec3::new(1.5, 0.0, -0.5);
+        let pick = |radius: Option<f32>| {
+            let mut world = unit_pick_world();
+            let object = object_at(&mut world, 20, beside);
+            if let Some(radius) = radius {
+                world.entity_mut(object).insert(sphere_of(radius));
+            }
+            world.resource_mut::<PickOcclusion>().distance = 8.0;
+            (both_picks(&mut world).1.target, object)
+        };
+        let (picked, object) = pick(Some(3.0));
+        assert_eq!(picked, Some(object), "the sphere reaches the segment");
+        assert_eq!(pick(Some(2.5)).0, None, "the sphere ends short of it");
+        assert_eq!(
+            pick(None).0,
+            None,
+            "no authored sphere: the world hit caps the halo hit itself"
+        );
+    }
+
+    /// Last frame's pick outranks every group in the halo, whatever its type (`0x4f6400`): a held
+    /// GameObject keeps the pick from a nearer one, and from a unit whose halo the ray then
+    /// enters, which would win on its group.
+    #[test]
+    fn the_held_pick_keeps_the_halo_across_types() {
+        let mut world = unit_pick_world();
         let far = object_at(&mut world, 20, Vec3::new(1.5, 0.0, 0.0));
         assert_eq!(both_picks(&mut world).1.target, Some(far));
         // A second object in the halo, nearer the camera: the held one keeps the pick.
@@ -2095,9 +2228,59 @@ mod tests {
         assert_eq!(both_picks(&mut world).1.target, Some(far), "held");
 
         // The control: with no held pick the nearer of the two wins.
-        let mut world = both_picks_world();
+        let mut world = unit_pick_world();
         object_at(&mut world, 20, Vec3::new(1.5, 0.0, 0.0));
         let near = object_at(&mut world, 21, Vec3::new(-1.5, 0.0, 5.0));
         assert_eq!(both_picks(&mut world).1.target, Some(near));
+
+        // A skinned unit a yard off the ray, where only its halo is hit, beside a held GameObject.
+        let unit_at = Vec3::new(-1.0, 0.0, 0.0);
+        let mut app = skinned_app();
+        let held = object_at(app.world_mut(), 20, Vec3::new(1.5, 0.0, 0.0));
+        assert_eq!(both_picks(app.world_mut()).1.target, Some(held));
+        skinned_unit(&mut app, unit_at, unit_at);
+        let (hovered, go) = both_picks(app.world_mut());
+        assert_eq!(
+            hovered.any(),
+            None,
+            "the unit's group loses to the held pick"
+        );
+        assert_eq!(go.target, Some(held), "held across types");
+
+        // The control: with nothing held the living unit's group beats the nearer GameObject's.
+        let mut app = skinned_app();
+        object_at(app.world_mut(), 20, Vec3::new(1.5, 0.0, 0.0));
+        let unit = skinned_unit(&mut app, unit_at, unit_at);
+        let (hovered, go) = both_picks(app.world_mut());
+        assert_eq!(
+            hovered.target,
+            Some(unit),
+            "a living unit outranks a GameObject"
+        );
+        assert_eq!(go.target, None);
+    }
+
+    /// While a word stands, GameObjects are candidates only under one in `0x4800` (`0x7fd730`, the
+    /// type filter `0x4f7530`): an enemy word reaches the foe behind a chest, and a lock word picks
+    /// the chest.
+    #[test]
+    fn a_word_that_takes_no_gameobject_reaches_the_unit_behind_one() {
+        const ENEMY: u32 = 0x0080;
+        const LOCK: u32 = 0x4800;
+        let mut world = unit_pick_world();
+        let unit = unit_at(&mut world, 10, 0.0, foe());
+        let chest = object_at(&mut world, 20, Vec3::new(0.0, 0.0, 5.0));
+
+        let hovered = pick_under(&mut world, Some(ENEMY));
+        assert_eq!(hovered.target, Some(unit), "the chest is no candidate");
+        assert_eq!(world.resource::<HoveredObject>().target, None);
+
+        let hovered = pick_under(&mut world, Some(LOCK));
+        assert_eq!(hovered.any(), None, "a lock word puts no unit in the pick");
+        assert_eq!(world.resource::<HoveredObject>().target, Some(chest));
+
+        let hovered = pick_under(&mut world, None);
+        assert_eq!(hovered.any(), None, "outside targeting the nearer wins");
+        assert_eq!(world.resource::<HoveredObject>().target, Some(chest));
     }
 }
