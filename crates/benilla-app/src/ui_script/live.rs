@@ -2289,11 +2289,7 @@ impl LiveState for LiveView<'_, '_> {
                     let d = spells.catalog.get(entry.spell)?;
                     let active =
                         crate::ui_spell_info::active_spell(entry.spell, d, &now, &spells.catalog);
-                    let texture = if active {
-                        d.active_icon.clone().or_else(|| d.icon.clone())
-                    } else {
-                        d.icon.clone()
-                    };
+                    let texture = crate::ui_action::toggle::shown_icon(d, active);
                     Some(benilla_ui::script::ShapeshiftFormView {
                         spell_id: entry.spell,
                         texture,

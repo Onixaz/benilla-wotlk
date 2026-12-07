@@ -476,11 +476,7 @@ pub(crate) fn companion_view(
     let active = me.is_some_and(|me| {
         crate::ui_action::toggle::is_active_spell(spell_id, d, me, catalog, summons)
     });
-    let icon = if active {
-        d.active_icon.clone().or_else(|| d.icon.clone())
-    } else {
-        d.icon.clone()
-    };
+    let icon = crate::ui_action::toggle::shown_icon(d, active);
     Some(CompanionView {
         creature_id,
         name: name_of(creature_id),

@@ -30,6 +30,15 @@ pub(crate) fn macro_icon_active(
         })
 }
 
+/// The icon the active test's callers draw (`0x5a9968`, `0x5d4ffc`, `0x53df8f`, `0x53e3e2`): the `ActiveIconID` row's while active and that id is nonzero, else the spell's own, and none when the row does not resolve.
+pub(crate) fn shown_icon(d: &SpellDisplay, active: bool) -> Option<String> {
+    if active && d.active_icon_id != 0 {
+        d.active_icon.clone()
+    } else {
+        d.icon.clone()
+    }
+}
+
 /// The unit the active test reads (`0x802cb0`'s second argument).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ActiveUnit<'a> {
@@ -277,6 +286,24 @@ mod tests {
             &catalog,
             &none
         ));
+    }
+
+    /// Active with no `ActiveIconID` draws the spell's own icon (`0x5d5004` -> `0x5d5006`); a nonzero id whose row does not resolve draws none (`0x5d5019`).
+    #[test]
+    fn the_shown_icon_falls_back_on_a_zero_active_icon_alone() {
+        let d = |active_icon_id, active_icon: Option<&str>| SpellDisplay {
+            icon: Some("own".into()),
+            active_icon_id,
+            active_icon: active_icon.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(shown_icon(&d(7, Some("lit")), true).as_deref(), Some("lit"));
+        assert_eq!(
+            shown_icon(&d(7, Some("lit")), false).as_deref(),
+            Some("own")
+        );
+        assert_eq!(shown_icon(&d(0, None), true).as_deref(), Some("own"));
+        assert_eq!(shown_icon(&d(7, None), true), None);
     }
 
     fn mount(creature: i32) -> SpellDisplay {

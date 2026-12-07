@@ -231,13 +231,8 @@ pub(super) fn slot_paint(
     PetActionView {
         name: Some(spell.name.clone()),
         subtext: spell.rank.clone(),
-        // A running spell draws its `ActiveIconID`, with no fallback: the reference pushes nil when
-        // that icon does not resolve.
-        texture: if showing_active {
-            spell.active_icon.clone()
-        } else {
-            spell.icon.clone()
-        },
+        // A running spell draws its nonzero `ActiveIconID` (`0x5d4ffc`), nil when that row does not resolve (`0x5d502a`).
+        texture: crate::ui_action::toggle::shown_icon(spell, showing_active),
         is_token: false,
         spell_id: Some(action),
         // Nil on every spell path: `isActive` is a token's, `autoCast*` a spell's.
