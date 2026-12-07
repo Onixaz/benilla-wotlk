@@ -348,6 +348,7 @@ fn the_duel_countdown_arms_its_next_line_after_showing_this_one() {
 /// The two fixes to 12340's countdown (`docs/DEVIATIONS.md`): a zero shows and arms nothing, where
 /// 12340 shows 0, wraps the count (`0x5cf8cd`) and re-arms every second; a second packet drops the
 /// running timer, where 12340 only overwrites its handle (`0x5cf8e7`) and both run on one count.
+/// Each line's timer is due exactly one period, `0x3e8` ms (`0x5cf8dd`), from its arm.
 #[test]
 fn a_zero_countdown_shows_nothing_and_a_second_one_replaces_the_first() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -360,14 +361,41 @@ fn a_zero_countdown_shows_nothing_and_a_second_one_replaces_the_first() {
     );
     assert_eq!(countdown_due(&rig), None);
 
-    packet_lines(&mut rig, SessionEvent::DuelCountdown { seconds: 3 });
-    let mut shown = packet_lines(&mut rig, SessionEvent::DuelCountdown { seconds: 2 });
+    // On a held clock each arm is due one period, `0x3e8` ms (`0x5cf8dd`), from a clock read
+    // inside its frame: the packet handler's arm and the callback's own (`0x5cf8e2`).
+    let mut armed = 0;
+    let mut framed = |rig: &mut Rig, ev: Option<SessionEvent>| -> Vec<String> {
+        let before = vm(rig).get_time();
+        rig.take();
+        if let Some(ev) = ev {
+            rig.send(ev);
+        }
+        rig.run(1);
+        let after = vm(rig).get_time();
+        assert!(after - before < 0.5, "one frame: {before} to {after}");
+        if let Some(due) = countdown_due(rig) {
+            assert!(
+                (before + 1.0..=after + 1.0).contains(&due),
+                "due {due}, the frame ran {before} to {after}"
+            );
+            armed += 1;
+        }
+        system_lines(rig)
+    };
+    framed(&mut rig, Some(SessionEvent::DuelCountdown { seconds: 3 }));
+    let first = countdown_due(&rig).expect("armed by the handler");
+    vm(&mut rig).set_now(first + 0.01);
+    let second = framed(&mut rig, None);
+    assert!(
+        second.iter().any(|l| l.contains("Duel starting: 2")),
+        "{second:?}"
+    );
+    let mut shown = framed(&mut rig, Some(SessionEvent::DuelCountdown { seconds: 2 }));
     while let Some(due) = countdown_due(&rig) {
         vm(&mut rig).set_now(due + 0.01);
-        rig.take();
-        rig.run(1);
-        shown.extend(system_lines(&mut rig));
+        shown.extend(framed(&mut rig, None));
     }
+    assert_eq!(armed, 3, "two arms by the handler and one by the callback");
     // Past the last line nothing is left to run.
     let now = vm(&mut rig).get_time();
     vm(&mut rig).set_now(now + 5.0);
