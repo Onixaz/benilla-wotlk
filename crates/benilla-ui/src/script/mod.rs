@@ -1649,16 +1649,23 @@ impl UiScript {
 
     /// Replace the hyperlink spans `(frame, y-up rect, link, markup)` the app rasterized this
     /// frame; a release inside one fires `OnHyperlinkClick` on its frame ([`pointer`]).
+    ///
+    /// They are the conversion's output and the pointer's input alone, so the mutation count
+    /// stands ([`Self::visual_epoch`]): the frame after a full conversion can skip its walk.
     pub fn set_link_spans(&mut self, spans: Vec<(FrameHandle, Rect, String, String)>) {
-        let mut model = self.model_mut();
-        model.link_spans.clear();
-        for (fh, rect, link, markup) in spans {
-            model
-                .link_spans
-                .entry(fh)
-                .or_default()
-                .push((rect, link, markup));
+        let quiet = self.visual_epoch();
+        {
+            let mut model = self.model_mut();
+            model.link_spans.clear();
+            for (fh, rect, link, markup) in spans {
+                model
+                    .link_spans
+                    .entry(fh)
+                    .or_default()
+                    .push((rect, link, markup));
+            }
         }
+        self.restore_epoch(quiet);
     }
 
     /// The centre of the first hyperlink span whose link holds `text`, for a probe's click.

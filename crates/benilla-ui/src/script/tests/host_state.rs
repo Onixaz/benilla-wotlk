@@ -302,4 +302,14 @@ fn an_idle_frame_leaves_the_mutation_count_standing() {
     );
     s.set_calendar_player(None);
     assert_eq!(s.visual_epoch(), settled, "an equal calendar player");
+    // The host states the taint log's switch every frame (`taintLog`, read at `0x52a930`).
+    s.set_taint_log(false);
+    assert_eq!(s.visual_epoch(), settled, "an equal taint-log switch");
+    s.set_taint_log(true);
+    let on = s.visual_epoch();
+    s.set_taint_log(true);
+    assert_eq!(s.visual_epoch(), on, "and an equal one again, switched on");
+    // The paint hands back the link spans it rasterized: the pointer's input, not the extract's.
+    s.set_link_spans(Vec::new());
+    assert_eq!(s.visual_epoch(), on, "the frame's link spans");
 }
