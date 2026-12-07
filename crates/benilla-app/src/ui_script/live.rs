@@ -449,8 +449,7 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
         now.attacking = !self.engaged.is_empty();
         now.trade_line = self.trade.as_deref().and_then(|t| t.line());
         now.race_class = crate::spell::race_class(store);
-        now.critter = store.and_then(|s| s.0.unit_critter());
-        now.auras = me.and_then(|(e, _)| self.auras.get(e).ok());
+        now.unit = self.companions.active_unit();
         now.guid = store.and_then(|s| s.0.object_guid()).unwrap_or(0);
         if let Some(actions) = self.actions.as_deref() {
             now.known = &actions.spells;
@@ -1397,6 +1396,12 @@ impl LiveState for LiveView<'_, '_> {
         self.pets.creature_family(self.unit(guid)?)
     }
 
+    fn creature_record_cached(&self, entry: u32) -> bool {
+        self.names
+            .as_deref()
+            .is_some_and(|n| n.creature_record(entry).is_some())
+    }
+
     fn possess(&self) -> Option<benilla_ui::script::PossessView> {
         self.possess.view()
     }
@@ -2286,25 +2291,15 @@ impl LiveState for LiveView<'_, '_> {
         let caches = self.usable.as_deref()?;
         let spells = self.spells.as_deref()?;
         let now = self.cast_now();
-        let player = self.me().is_some();
         Some(
             caches
                 .stances
                 .iter()
                 .filter_map(|entry| {
                     let d = spells.catalog.get(entry.spell)?;
-                    let active = player
-                        && crate::ui_spell_info::active_spell(
-                            entry.spell,
-                            d,
-                            &now,
-                            &spells.catalog,
-                        );
-                    let texture = if active {
-                        d.active_icon.clone().or_else(|| d.icon.clone())
-                    } else {
-                        d.icon.clone()
-                    };
+                    let active =
+                        crate::ui_spell_info::active_spell(entry.spell, d, &now, &spells.catalog);
+                    let texture = crate::ui_action::toggle::shown_icon(d, active);
                     Some(benilla_ui::script::ShapeshiftFormView {
                         spell_id: entry.spell,
                         texture,

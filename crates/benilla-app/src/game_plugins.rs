@@ -1107,7 +1107,7 @@ pub(crate) mod schedule_tests {
     ///   `CastLadder` drain (+9): a press reads the area under the player a frame late at worst.
     /// - The cast attempt's place legs (`0x739650`) read `PlayerPlace` against `feed_zone_events`
     ///   from the two click commits (+2), and the player's book for Cold Weather Flying against
-    ///   `drain_action_sets` and `drain_equipment_sets` from the other `CastLadder` drains (+10):
+    ///   `drain_action_sets` from the other `CastLadder` drains (+10):
     ///   a press reads the place or a slot write a frame late at worst, and neither drain changes
     ///   which spells the book holds.
     /// - The display swap's carry (#1043) adds 3 net: `refresh_live_display` reads the swapped
@@ -1726,7 +1726,6 @@ pub(crate) mod schedule_tests {
     /// by a suffix of the system's name, with the reason.
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
-        ("::ui_companion::feed_companion_booth", "a feed in the drain phase: the booth's model, which no later drain writes"),
         ("::ui_models::sync_tiles", "a feed in the drain phase: the model tiles' state, which no later drain writes"),
         ("::ui_world_map::feed_world_map", "a feed in the drain phase: the map's zone, which no later drain writes"),
         ("::ui_script::glue_mgr::drive_glue_mgr", "the glue screen's driver: no in-world drain runs beside it"),
@@ -1840,7 +1839,7 @@ pub(crate) mod schedule_tests {
         );
         // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 11,
+            own > 7,
             "the census found only {own} holders with their own step"
         );
     }

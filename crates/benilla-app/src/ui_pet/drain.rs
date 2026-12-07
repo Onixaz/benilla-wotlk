@@ -160,7 +160,12 @@ impl PetPress<'_, '_> {
             .is_spell()
             .then(|| spells.as_ref().and_then(|s| s.catalog.get(entry.action())))
             .flatten();
-        if let Some(spell_id) = active_aura_press(entry, pet.auras(pet_guid), display) {
+        let active = |id: u32, d: &benilla_formats::SpellDisplay| {
+            spells
+                .as_ref()
+                .is_some_and(|s| pet.spell_active(pet_guid, id, d, &s.catalog))
+        };
+        if let Some(spell_id) = active_aura_press(entry, display, active) {
             let secure = cvars
                 .as_ref()
                 .and_then(|c| c.num("secureAbilityToggle"))
@@ -174,10 +179,15 @@ impl PetPress<'_, '_> {
                 debug!("ui_pet: slot {slot} (spell {spell_id}) was just cast — the aura stays");
                 return PetCast::Done;
             }
-            debug!("ui_pet: slot {slot} cancels its own aura (spell {spell_id}) — no PetAction");
-            let _ = commands
-                .0
-                .send(ClientCommand::PetCancelAura { pet_guid, spell_id });
+            // The cancel's arm for a unit that is not the active player sends only for an effect id that puts an aura on a unit (`0x803489`, `0x803493`), and the press ends either way (`0x5d432d`).
+            if display.is_some_and(benilla_formats::SpellDisplay::has_unit_aura_effect) {
+                debug!(
+                    "ui_pet: slot {slot} cancels its own aura (spell {spell_id}) — no PetAction"
+                );
+                let _ = commands
+                    .0
+                    .send(ClientCommand::PetCancelAura { pet_guid, spell_id });
+            }
             return PetCast::Done;
         }
         // The spell arm leaves without a `Spell.dbc` record (`0x5d42b4`).

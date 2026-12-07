@@ -509,10 +509,14 @@ impl super::UiScript {
         ids
     }
 
-    /// Drain the queued cancels, one `CMSG_CANCEL_AURA` per spell id: the server cancels by spell,
-    /// never by slot.
+    /// Take the aura cancels left waiting where no host state was lent, as spell ids in call
+    /// order, leaving the rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_cancel_aura_requests(&mut self) -> Vec<u32> {
-        drain_field!(self, cancel_aura_requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::CancelAura(spell_id) => Some(*spell_id),
+            _ => None,
+        })
     }
 }
 
@@ -547,10 +551,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // CancelUnitBuff("unit", [index] or ["name", "rank"][, "filter"]) (`0x804220`), the stock
     // buff button's right-click (`BuffFrame.lua:272`): only the player's own auras cancel
-    // (`0x80427c`), those flagged cancelable or of a channeled spell (`0x8042ec`-`0x8042f7`), by
-    // queueing the spell id for `CMSG_CANCEL_AURA` (`0x802f80`). Anything else is a silent no-op,
-    // with no return. The reference's other arm, leaving a vehicle the player controls by its
-    // `0xec` aura (`0x804322`), is not modelled.
+    // (`0x80427c`), those flagged cancelable or of a channeled spell (`0x8042ec`-`0x8042f7`),
+    // through the aura cancel inside the call (`0x804306` -> `0x802f80`). Anything else is a silent
+    // no-op, with no return. The reference's other arm, leaving a vehicle the player controls by
+    // its `0xec` aura (`0x804322`), is not modelled (#1734).
     g.set(
         "CancelUnitBuff",
         lua.create_function(|lua, args: MultiValue| {
@@ -561,13 +565,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         .into(),
                 ));
             };
-            let mut model = crate::script::model_mut_of(lua);
-            let player = model.player_guid();
-            if player == 0 || q.guid(&model) != Some(player) {
-                return Ok(());
-            }
-            if let Some(a) = find(&model, &q).filter(|a| a.cancelable || a.channeled) {
-                model.cancel_aura_requests.push(a.spell_id);
+            let found = {
+                let model = crate::script::model_mut_of(lua);
+                let player = model.player_guid();
+                if player == 0 || q.guid(&model) != Some(player) {
+                    return Ok(());
+                }
+                find(&model, &q).filter(|a| a.cancelable || a.channeled)
+            };
+            if let Some(a) = found {
+                crate::script::calls::make(lua, crate::script::ScriptCall::CancelAura(a.spell_id));
             }
             Ok(())
         })?,

@@ -422,6 +422,11 @@ impl PetAnswersExt for UiScript {
 pub(crate) struct View;
 
 impl LiveState for View {
+    /// Every creature record counts as cached, so `SetCreature` takes the pane.
+    fn creature_record_cached(&self, _: u32) -> bool {
+        true
+    }
+
     fn unit_flags(&self, _: u64) -> Option<u32> {
         None
     }

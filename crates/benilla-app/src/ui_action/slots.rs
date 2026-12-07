@@ -446,26 +446,20 @@ pub(crate) fn critter_changed(world: &mut World, critter: u32) {
 }
 
 /// A spell slot's icon, by the reference's resolver in order (`0x5a97f0`): the auto-attack faces
-/// ([`super::weapon_icon::auto_attack_icon`]), then `ActiveIconID` while the spell's own aura is
-/// live and cancelable ([`super::toggle::active_action_toggle`]), then the spell's icon. The
-/// spellbook's `GetSpellTexture` never serves `ActiveIconID`.
+/// ([`super::weapon_icon::auto_attack_icon`]), then `ActiveIconID` while `active`, the active test
+/// on the player (`0x5a995c`, [`super::toggle::is_active_spell`]), and that id is nonzero
+/// (`0x5a9968`), else the spell's icon. The spellbook's `GetSpellTexture` never serves `ActiveIconID`.
 #[allow(clippy::too_many_arguments)] // the resolver's reads, each at the call
 pub(crate) fn spell_icon(
-    spell_id: u32,
     d: &benilla_formats::SpellDisplay,
+    active: bool,
     spells: &Spells,
     store: Option<&ObjectStore>,
-    auras: Option<&crate::unit_auras::UnitAuras>,
     objects: &Objects,
     items: &Items,
     icons: Option<&crate::entities::ItemDisplays>,
     commands: &NetCommands,
 ) -> Option<String> {
     super::weapon_icon::auto_attack_icon(d, store, &spells.forms, objects, items, icons, commands)
-        .or_else(|| {
-            super::toggle::active_action_toggle(spell_id, d, auras)
-                .then(|| d.active_icon.clone())
-                .flatten()
-        })
-        .or_else(|| d.icon.clone())
+        .or_else(|| super::toggle::shown_icon(d, active))
 }

@@ -56,13 +56,6 @@ impl CompanionState {
     }
 }
 
-/// What a companion verb asks of the app beyond a cast.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CompanionIntent {
-    /// `DismissCompanion`: cancel this active companion's aura (`0x802f80`).
-    Dismiss(u32),
-}
-
 /// The live list's slot holding `spell_id` (`0x53d990`); nothing with no view lent.
 pub(crate) fn find(spell_id: u32) -> Option<(CompanionType, usize)> {
     super::read_live(|l| {
@@ -79,13 +72,6 @@ pub(crate) fn find(spell_id: u32) -> Option<(CompanionType, usize)> {
 /// List `ty`'s spell at `slot`, read live.
 fn spell_at(ty: CompanionType, slot: usize) -> Option<u32> {
     super::read_live(|l| l.companion_spells(ty).get(slot).copied()).flatten()
-}
-
-impl super::UiScript {
-    /// Take the queued dismissals and random summons, in call order.
-    pub fn take_companion_intents(&mut self) -> Vec<CompanionIntent> {
-        drain_field!(self, companion_intents)
-    }
 }
 
 /// The type parse (`0x53b600`): argument 1 through `lua_tolstring`, matched to a token
@@ -221,24 +207,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // DismissCompanion(type) (`0x53e6b0`): every active companion of the list is cancelled.
+    // DismissCompanion(type) (`0x53e6b0`): each active companion of the list, in list order, goes through the aura cancel inside the call (`0x53e7a9` -> `0x802f80`).
     g.set(
         "DismissCompanion",
         lua.create_function(|lua, ty: Value| {
             let Some(ty) = companion_type(lua, &ty) else {
                 return Err(mlua::Error::runtime("Usage: DismissCompanion(type)"));
             };
-            let active: Vec<u32> = super::read_live(|l| {
-                (0..l.companion_spells(ty).len())
-                    .filter_map(|i| l.companion(ty, i))
-                    .filter(|c| c.active)
-                    .map(|c| c.spell_id)
-                    .collect()
-            })
-            .unwrap_or_default();
-            crate::script::model_mut_of(lua)
-                .companion_intents
-                .extend(active.into_iter().map(CompanionIntent::Dismiss));
+            let count = super::read_live(|l| l.companion_spells(ty).len()).unwrap_or(0);
+            for slot in 0..count {
+                // The active test reads after the cancels before it.
+                let active = super::read_live(|l| l.companion(ty, slot))
+                    .flatten()
+                    .filter(|c| c.active);
+                if let Some(c) = active {
+                    super::calls::make(lua, ScriptCall::CancelAura(c.spell_id));
+                }
+            }
             Ok(())
         })?,
     )?;
@@ -417,10 +402,7 @@ mod tests {
             );
             s.run("DismissCompanion('CRITTER') DismissCompanion('MOUNT') SummonRandomCritter()")
                 .unwrap();
-            assert_eq!(
-                s.take_companion_intents(),
-                vec![CompanionIntent::Dismiss(10673)]
-            );
+            assert_eq!(s.take_cancel_aura_requests(), vec![10673]);
             assert_eq!(
                 s.take_script_calls(),
                 vec![ScriptCall::CastSpell {

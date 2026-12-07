@@ -270,6 +270,35 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // Our aura's cancel inside the call (`0x802f80`): the critter's dismiss, the form drop and its listeners, then `CMSG_CANCEL_AURA` (`0x80306b`, `0x80324d`, `0x803458`).
+    if let ScriptCall::CancelAura(spell_id) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_aura::cancel_own_aura(w, spell_id))
+        })
+        .is_some();
+    }
+    // `CMSG_CANCEL_TEMP_ENCHANTMENT` inside the call (`0x80224a` -> `0x6d7120`).
+    if let ScriptCall::CancelTempEnchant(slot) = call {
+        return with_world(|world| crate::ui_aura::cancel_temp_enchant(world, slot)).is_some();
+    }
+    // An equipment manager send inside the call (`0x5adfe1`, `0x5ae31e`, `0x5addd0`), the bar's copy following the manager's list.
+    if let ScriptCall::EquipmentSet(request) = call {
+        let held = UiScript::in_call(lua).equipment_sets();
+        return with_world(|world| {
+            crate::ui_action::equipment_sets::run_request(world, request, held)
+        })
+        .is_some();
+    }
+    // A pet menu verb through the lent view, then what its outcome raises (`0x5d4900`, `0x5d46f0`, `0x5d5670`).
+    if let ScriptCall::PetMenu(verb) = call {
+        if with_world(|_| ()).is_none() {
+            return false;
+        }
+        if !benilla_ui::script::run_pet_menu(lua, &verb) {
+            warn!("a pet menu verb found no view to take it");
+        }
+        return true;
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -727,7 +756,11 @@ fn apply_one(
             | ScriptCall::CameraView(_)
             | ScriptCall::CvarSet { .. }
             | ScriptCall::CvarRegister { .. }
-            | ScriptCall::RestartGx => {}
+            | ScriptCall::RestartGx
+            | ScriptCall::CancelAura(_)
+            | ScriptCall::CancelTempEnchant(_)
+            | ScriptCall::EquipmentSet(_)
+            | ScriptCall::PetMenu(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

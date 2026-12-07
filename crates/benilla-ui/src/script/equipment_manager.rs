@@ -47,7 +47,7 @@ pub struct EquipmentSetView {
     pub items: [u64; EQUIPMENT_SET_SLOTS],
 }
 
-/// A send the app makes for the equipment manager.
+/// A send the equipment manager makes inside its verb's call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EquipmentSetRequest {
     /// `CMSG_EQUIPMENT_SET_SAVE`.
@@ -155,9 +155,14 @@ impl super::UiScript {
         self.model_ref().equipment_manager.sets.clone()
     }
 
-    /// Take the queued saves, deletes and swaps, in call order.
+    /// Take the saves, deletes and swaps left waiting where no host state was lent, in call order,
+    /// leaving the rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_equipment_set_requests(&mut self) -> Vec<EquipmentSetRequest> {
-        drain_field!(self, equipment_set_requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::EquipmentSet(request) => Some(request.clone()),
+            _ => None,
+        })
     }
 }
 
@@ -310,9 +315,9 @@ fn contains_locked(model: &super::Model, set: &EquipmentSetView) -> bool {
 
 /// The set save (`0x5ade50`): the name, the icon and each slot's equipped item, or
 /// [`IGNORED_SLOT`]; a set still waiting for its guid takes nothing. The bar's slots naming the set
-/// signal (`0x5adf28`), then it queues the save and fires `EQUIPMENT_SETS_CHANGED`.
+/// signal (`0x5adf28`), then the save goes out (`0x5adfe1`) and `EQUIPMENT_SETS_CHANGED` fires (`0x5adfec`).
 fn save_set(lua: &Lua, index: usize, name: &str, icon: &str) {
-    let saved_id = {
+    let saved = {
         let mut model = super::model_mut_of(lua);
         let items: [u64; EQUIPMENT_SET_SLOTS] = std::array::from_fn(|s| {
             if model.equipment_manager.ignored[s] {
@@ -331,16 +336,15 @@ fn save_set(lua: &Lua, index: usize, name: &str, icon: &str) {
         set.name = name.to_owned();
         set.icon = icon.to_owned();
         set.items = items;
-        let saved = set.clone();
-        let id = saved.id;
-        model
-            .equipment_set_requests
-            .push(EquipmentSetRequest::Save(saved));
-        id
+        set.clone()
     };
-    for action in set_slots(lua, saved_id) {
+    for action in set_slots(lua, saved.id) {
         super::action_slots::signal(lua, action);
     }
+    super::calls::make(
+        lua,
+        super::ScriptCall::EquipmentSet(EquipmentSetRequest::Save(saved)),
+    );
     super::tick::fire_event_into(lua, "EQUIPMENT_SETS_CHANGED", Vec::new());
 }
 
@@ -390,7 +394,7 @@ fn scrub_name(name: &str) -> Option<String> {
 
 /// The set use (`0x5ada20`): each slot's item and where it is; in combat only the weapon slots
 /// swap, and the first other slot that would move warns once. A missing item warns once and leaves
-/// its slot. Queues the send and fires `EQUIPMENT_SWAP_PENDING`.
+/// its slot. The swap goes out (`0x5addd0`), then `EQUIPMENT_SWAP_PENDING` fires (`0x5addef`).
 fn use_set(lua: &Lua, set: &EquipmentSetView) -> bool {
     // A warning shows where the walk meets it (`0x5216f0`), the model released around the call.
     let warn_s = |model: super::ModelGuard<'_>, key: &'static str| {
@@ -440,9 +444,12 @@ fn use_set(lua: &Lua, set: &EquipmentSetView) -> bool {
                 }
             }
         }
-        model
-            .equipment_set_requests
-            .push(EquipmentSetRequest::Use(wire));
+        drop(model);
+        super::calls::make(
+            lua,
+            super::ScriptCall::EquipmentSet(EquipmentSetRequest::Use(wire)),
+        );
+        let mut model = super::model_mut_of(lua);
         model.equipment_manager.swap_pending = true;
         model.equipment_manager.pending_set = set.id;
     }
@@ -557,8 +564,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // DeleteEquipmentSet(name) (`0x5ae800` → `0x5ae260`): the set and its bar slots go, and
-    // `CMSG_EQUIPMENT_SET_DELETE` names its guid.
+    // DeleteEquipmentSet(name) (`0x5ae800` → `0x5ae260`): the set and its bar slots go,
+    // `CMSG_EQUIPMENT_SET_DELETE` names its guid inside the call (`0x5ae31e`), then
+    // `EQUIPMENT_SETS_CHANGED` fires (`0x5ae329`).
     g.set(
         "DeleteEquipmentSet",
         lua.create_function(|lua, name: Value| {
@@ -574,13 +582,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     super::action_slots::signal(lua, action);
                 }
             }
-            {
-                let mut model = super::model_mut_of(lua);
-                model.equipment_manager.sets.retain(|s| s.id != set.id);
-                model
-                    .equipment_set_requests
-                    .push(EquipmentSetRequest::Delete(set.guid));
-            }
+            super::model_mut_of(lua)
+                .equipment_manager
+                .sets
+                .retain(|s| s.id != set.id);
+            super::calls::make(
+                lua,
+                super::ScriptCall::EquipmentSet(EquipmentSetRequest::Delete(set.guid)),
+            );
             super::tick::fire_event_into(lua, "EQUIPMENT_SETS_CHANGED", Vec::new());
             Ok(())
         })?,

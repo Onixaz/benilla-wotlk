@@ -45,9 +45,8 @@ pub(crate) struct CastNow<'a> {
     /// The open trade-skill line (`[0xc235a4]`); a linked book is never open here.
     pub(crate) trade_line: Option<u32>,
     pub(crate) race_class: (u8, u8),
-    pub(crate) critter: Option<u64>,
-    /// The player's auras.
-    pub(crate) auras: Option<&'a crate::unit_auras::UnitAuras>,
+    /// The player as the active test reads it (`0x802cb0`), `None` with no player object.
+    pub(crate) unit: Option<crate::ui_action::toggle::ActiveUnit<'a>>,
     /// The player's guid and known spells, a trade link's reads.
     pub(crate) guid: u64,
     pub(crate) known: &'a BTreeSet<u32>,
@@ -68,8 +67,7 @@ impl CastNow<'_> {
             attacking: false,
             trade_line: None,
             race_class: (0, 0),
-            critter: None,
-            auras: None,
+            unit: None,
             guid: 0,
             known: &NO_SPELLS,
             summons: &crate::ui_companion::EMPTY_SUMMONS,
@@ -135,37 +133,16 @@ const EFFECT_ATTACK: u32 = 78;
 /// `SPELL_AURA_MOD_SHAPESHIFT`.
 const AURA_SHAPESHIFT: u32 = 36;
 
-/// The active-spell test (`0x802cb0`) for the player: a critter summon while its creature is out,
-/// a spell whose own cancelable aura (flag `0x10`) is up, or a mount while any `MOUNTED` aura rides
-/// its creature; a spell with no `ActiveIconID` that summons no companion is never active.
+/// The active test (`0x802cb0`) on the player, false with none (`0x802cbf`).
 pub(crate) fn active_spell(
     spell_id: u32,
     d: &benilla_formats::SpellDisplay,
     now: &CastNow,
     catalog: &benilla_formats::SpellCatalog,
 ) -> bool {
-    let kind = d.companion_kind(now.summons);
-    if d.active_icon.is_none() && kind.is_none() {
-        return false;
-    }
-    if kind == Some(benilla_formats::CompanionKind::Critter) {
-        let entry = now.critter.map(|g| ((g >> 24) & 0x0fff_ffff) as i32);
-        return entry == Some(d.effect_misc_value[0]);
-    }
-    let auras = || now.auras.into_iter().flat_map(|a| a.iter());
-    if auras().any(|a| {
-        a.spell_id == spell_id
-            && a.flags & benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE != 0
-    }) {
-        return true;
-    }
-    d.effect_apply_aura[0] == benilla_formats::SPELL_AURA_MOUNTED
-        && auras().any(|a| {
-            catalog.get(a.spell_id).is_some_and(|m| {
-                m.effect_apply_aura[0] == benilla_formats::SPELL_AURA_MOUNTED
-                    && m.effect_misc_value[0] == d.effect_misc_value[0]
-            })
-        })
+    now.unit.is_some_and(|unit| {
+        crate::ui_action::toggle::is_active_spell(spell_id, d, unit, catalog, now.summons)
+    })
 }
 
 impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {

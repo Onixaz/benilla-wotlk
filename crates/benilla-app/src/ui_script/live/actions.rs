@@ -379,11 +379,10 @@ impl<'w, 's> LiveView<'w, 's> {
                 let d = spells.catalog.get(button.action)?;
                 let me = self.me();
                 crate::ui_action::slots::spell_icon(
-                    button.action,
                     d,
+                    self.companions.is_active_spell(button.action, d),
                     spells,
                     me.map(|(_, s)| s),
-                    me.and_then(|(e, _)| self.auras.get(e).ok()),
                     objects,
                     items,
                     containers.icons(),
@@ -435,8 +434,8 @@ impl<'w, 's> LiveView<'w, 's> {
     }
 
     /// The icon a question-mark macro shows for what it is bound to (`0x566ac0`): the item's art,
-    /// or the spell's icon, its `ActiveIconID` while its own cancelable aura is up; `Some(None)`
-    /// for a macro bound to neither.
+    /// or the spell's icon, its `ActiveIconID` while its own aura with flag `0x10` is up, by the
+    /// macro's own walk (`0x566c38`, `0x566c48`); `Some(None)` for a macro bound to neither.
     pub(super) fn bound_icon(&self, index: u32) -> Option<Option<String>> {
         use crate::ui_macro::BoundSpell;
         Some(match self.bound.as_deref()?.0.get(&index) {
@@ -447,7 +446,7 @@ impl<'w, 's> LiveView<'w, 's> {
                 .and_then(|s| s.catalog.get(spell))
                 .and_then(|d| {
                     let auras = self.me().and_then(|(e, _)| self.auras.get(e).ok());
-                    crate::ui_action::toggle::active_action_toggle(spell, d, auras)
+                    crate::ui_action::toggle::macro_icon_active(spell, d, auras)
                         .then(|| d.active_icon.clone())
                         .flatten()
                         .or_else(|| d.icon.clone())

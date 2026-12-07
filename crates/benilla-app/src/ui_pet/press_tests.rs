@@ -81,6 +81,7 @@ pub(super) fn cower() -> SpellDisplay {
     SpellDisplay {
         name: "Cower".into(),
         active_icon_id: 122,
+        effects: [6, 0, 0],
         ..claw()
     }
 }
@@ -471,6 +472,50 @@ fn an_aura_cancel_press_starts_no_pet_gcd() {
     let mut rig = self::rig(vec![(COWER, cower())], &[COWER], Some(owned_pet()));
     rig.press(1);
     assert_eq!(rig.pet_reads(COWER, &cower()).1, 1500);
+}
+
+/// The cancel's arm for a unit that is not the active player tests the effect ids before it builds `CMSG_PET_CANCEL_AURA` (`0x803489` -> `0x7fdf20`, out at `0x803493`): an active toggle with no unit-aura effect sends nothing, and the press still ends without a pet action (`0x5d432d`).
+#[test]
+fn an_aura_cancel_press_with_no_unit_aura_effect_sends_nothing() {
+    // A persistent area aura naming an aura: effect 27 is outside the table at `0x76be40`.
+    let area = || SpellDisplay {
+        effects: [27, 0, 0],
+        effect_apply_aura: [4, 0, 0],
+        ..cower()
+    };
+    let mut rig = rig(vec![(COWER, area())], &[COWER], Some(owned_pet_with(&[])));
+    pet_running(&mut rig, COWER);
+
+    rig.press(1);
+
+    assert!(rig.sent().is_empty(), "{:?}", rig.sent());
+    assert!(rig.pet_list_untouched());
+    assert!(rig.frame().is_empty());
+}
+
+/// The press asks the whole active test of the pet unit (`0x5d42fa` -> `0x802cb0`), not only `ActiveIconID` and the aura: a spell with no active icon whose first aura is `MOUNTED` passes the gate by the companion test (`0x802cd6`), and its flagged aura on the pet cancels (`0x5d4325`).
+#[test]
+fn a_press_takes_the_whole_active_test_on_the_pet() {
+    let ride = || SpellDisplay {
+        active_icon_id: 0,
+        effect_apply_aura: [benilla_formats::SPELL_AURA_MOUNTED, 0, 0],
+        effect_misc_value: [800, 0, 0],
+        ..cower()
+    };
+    let mut rig = rig(vec![(COWER, ride())], &[COWER], Some(owned_pet_with(&[])));
+    pet_running(&mut rig, COWER);
+
+    rig.press(1);
+
+    let sent = rig.sent();
+    assert_eq!(pet_actions(&sent), 0, "the cancel sends no pet action");
+    assert!(sent.iter().any(|c| matches!(
+        c,
+        ClientCommand::PetCancelAura {
+            spell_id: COWER,
+            ..
+        }
+    )));
 }
 
 /// What a press latched: the mode word, its signal count and the attack latch.

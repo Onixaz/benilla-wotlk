@@ -32,7 +32,6 @@ pub(crate) fn book_live(
     (anchor, ui_now): (Instant, f64),
 ) -> PetBookState {
     let now = Instant::now();
-    let pet_auras = pet.auras(bar.spells.pet_guid);
     let mut book = PetBookState {
         // `HasPetSpells`'s token is the player's class, not the pet's (`player.fields + 0x79`), named by `ChrClasses.dbc` field 4.
         token: pet.player_store().and_then(|s| {
@@ -49,7 +48,7 @@ pub(crate) fn book_live(
         };
         if d.in_pet_book() {
             book.slots
-                .push(slot_view(entry, d, bar, pet_auras, now, anchor, ui_now));
+                .push(slot_view(entry, d, bar, now, anchor, ui_now));
         }
     }
     book.slots
@@ -62,7 +61,6 @@ fn slot_view(
     entry: PetActionEntry,
     d: &SpellDisplay,
     bar: &PetBar,
-    pet_auras: Option<&crate::unit_auras::UnitAuras>,
     now: Instant,
     anchor: Instant,
     ui_now: f64,
@@ -74,9 +72,8 @@ fn slot_view(
         rank: d.rank.clone(),
         texture: d.icon.clone(),
         passive: d.passive,
-        // `IsSelectedSpell`'s pet arm: lit while the spell's aura is on the pet
-        // (`[pet.fields + 0xa4]`), the bar's own predicate.
-        current: crate::ui_action::toggle::active_action_toggle(spell_id, d, pet_auras),
+        // `IsSelectedSpell` reads the selected test at the call for either book (`0x53d350`).
+        current: false,
         // The pet's own cooldown store, the one `GetPetActionCooldown` reads.
         cooldown: bar
             .cooldowns

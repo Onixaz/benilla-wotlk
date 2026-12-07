@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use benilla_formats::{SpellCatalog, SpellDisplay, SummonPropertiesCatalog};
 use benilla_protocol::ObjectFields;
 
+use crate::ui_action::toggle::ActiveUnit;
+
 use super::*;
 
 /// A slot-5 summon row and a guardian row.
@@ -269,7 +271,7 @@ fn the_active_flag_reads_the_critter_guid_and_the_mount_auras() {
             &catalog,
             &summons(),
             &name_of,
-            Some((&store.0, Some(&auras))),
+            Some(ActiveUnit::player(&store.0, Some(&auras), None)),
         )
         .is_some_and(|c| c.active)
     };
@@ -284,6 +286,39 @@ fn the_active_flag_reads_the_critter_guid_and_the_mount_auras() {
         ),
         (700, None, Some("Icon_Zebra Cat"), false)
     );
+}
+
+/// `GetCompanionInfo`'s active flag is the click paths' test (`0x53e3d3` -> `0x802cb0`): a mount whose `EffectMiscValueB[0]` names a slot-5 row answers from the critter through a `SUMMON` in its second effect (`0x802d20`, `0x802d7d`, `0x802dcc`), ahead of its auras, and a summon of the vehicle we created and sit in is active (`0x802d4e`).
+#[test]
+fn the_active_flag_walks_the_three_effects_ahead_of_the_auras() {
+    let riding_summoner = SpellDisplay {
+        effects: [6, 28, 0],
+        effect_misc_value: [800, 700, 0],
+        effect_misc_value_b: [COMPANION_ROW as i32, 0, 0],
+        ..mount("Howdah", 800)
+    };
+    let catalog = SpellCatalog::from_displays(HashMap::from([(40, riding_summoner)]));
+    let auras = UnitAuras::of(1, &[(0, 40, 0)]);
+    let name_of = |_: u32| None;
+    let active = |critter: Option<u64>, vehicle: Option<u32>| {
+        let store = self_store(critter, 0, 0);
+        companion_view(
+            40,
+            &catalog,
+            &summons(),
+            &name_of,
+            Some(ActiveUnit::player(&store.0, Some(&auras), vehicle)),
+        )
+        .unwrap()
+        .active
+    };
+    assert!(active(Some(critter_guid(700)), None));
+    assert!(
+        !active(Some(critter_guid(701)), None),
+        "the mount aura is up, yet the critter answers"
+    );
+    assert!(!active(None, None));
+    assert!(active(None, Some(700)), "our own vehicle of that creature");
 }
 
 /// The aura cancel (`0x802f80`): the critter out goes home by `CMSG_DISMISS_CRITTER` with its guid,
@@ -316,6 +351,78 @@ fn a_dismissal_sends_the_critter_home_or_cancels_the_mount() {
 
     let charmed = self_store(Some(out), 0, 0xF130_0000_0000_0099);
     assert!(dismiss(10, &cat, &summons(), &charmed, None).is_empty());
+}
+
+/// The critter walk covers all three effects (`0x802fe0`-`0x803088`): each `SUMMON` effect (`0x802fe0`) whose `EffectMiscValue[i]` is the critter guid's entry (`0x803031`) sends `CMSG_DISMISS_CRITTER` (`0x80306b`), once per effect, while the slot-5 row is always `EffectMiscValueB[0]`'s (`0x802fed`).
+#[test]
+fn the_critter_dismiss_walks_all_three_effects() {
+    let spell = |effects: [u32; 3], creatures: [i32; 3], rows: [i32; 3]| SpellDisplay {
+        effects,
+        effect_misc_value: creatures,
+        effect_misc_value_b: rows,
+        ..SpellDisplay::default()
+    };
+    let (row, other) = (COMPANION_ROW as i32, GUARDIAN_ROW as i32);
+    let cat = SpellCatalog::from_displays(HashMap::from([
+        // The summon in the second and in the third effect.
+        (1, spell([3, 28, 0], [0, 700, 0], [row, 0, 0])),
+        (2, spell([3, 0, 28], [0, 0, 700], [row, 0, 0])),
+        // Two summons of the critter out: one send each.
+        (3, spell([28, 28, 0], [700, 700, 0], [row, 0, 0])),
+        // The row is read from the first effect alone, whichever effect summons.
+        (4, spell([3, 28, 0], [0, 700, 0], [other, row, 0])),
+        (5, spell([3, 28, 0], [0, 700, 0], [row, other, 0])),
+        // Another creature's summon beside the one out.
+        (6, spell([28, 28, 0], [701, 700, 0], [row, 0, 0])),
+    ]));
+    let out = critter_guid(700);
+    let store = self_store(Some(out), 0, 0);
+    let dismissals = |id: u32| {
+        let sends = dismiss(id, &cat, &summons(), &store, None);
+        assert!(
+            sends
+                .iter()
+                .all(|c| matches!(c, ClientCommand::DismissCritter { guid } if *guid == out)),
+            "{sends:?}"
+        );
+        sends.len()
+    };
+    assert_eq!([1, 2, 3, 4, 5, 6].map(dismissals), [1, 1, 2, 0, 1, 1]);
+}
+
+/// The cancel's aura-effect gate reads the three `Effect` ids, never the aura names (`0x80308f` -> `0x7fdf20`, the table at `0x76be40`): 6, 35, 65, 119, 128, 129 and 143 go on to `CMSG_CANCEL_AURA` (`0x803458`), every other id ends it (`0x803099`).
+#[test]
+fn the_cancel_gate_reads_the_effect_ids() {
+    let spell = |effects: [u32; 3], auras: [u32; 3]| SpellDisplay {
+        effects,
+        effect_apply_aura: auras,
+        ..SpellDisplay::default()
+    };
+    let mut displays: HashMap<u32, SpellDisplay> = HashMap::new();
+    // A persistent area aura naming an aura; an apply-aura effect naming none; no effect at all.
+    displays.insert(1, spell([27, 0, 0], [3, 0, 0]));
+    displays.insert(2, spell([0, 6, 0], [0, 0, 0]));
+    displays.insert(3, spell([0, 0, 0], [0, 0, 0]));
+    const UNIT_AURA: [u32; 7] = [6, 35, 65, 119, 128, 129, 143];
+    for id in 4..=150 {
+        displays.insert(1000 + id, spell([0, 0, id], [0, 0, 4]));
+    }
+    let cat = SpellCatalog::from_displays(displays);
+    let store = self_store(None, 0, 0);
+    let cancels = |id: u32| {
+        let sends = dismiss(id, &cat, &summons(), &store, None);
+        match sends.as_slice() {
+            [] => false,
+            [ClientCommand::CancelAura { spell_id }] if *spell_id == id => true,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!cancels(1), "an aura name under effect 27");
+    assert!(cancels(2), "effect 6 with no aura name");
+    assert!(!cancels(3));
+    for id in 4..=150 {
+        assert_eq!(cancels(1000 + id), UNIT_AURA.contains(&id), "effect {id}");
+    }
 }
 
 /// A mount ridden through another spell of the same creature cancels that spell's aura

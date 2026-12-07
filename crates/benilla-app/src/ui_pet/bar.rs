@@ -231,13 +231,8 @@ pub(super) fn slot_paint(
     PetActionView {
         name: Some(spell.name.clone()),
         subtext: spell.rank.clone(),
-        // A running spell draws its `ActiveIconID`, with no fallback: the reference pushes nil when
-        // that icon does not resolve.
-        texture: if showing_active {
-            spell.active_icon.clone()
-        } else {
-            spell.icon.clone()
-        },
+        // A running spell draws its nonzero `ActiveIconID` (`0x5d4ffc`), nil when that row does not resolve (`0x5d502a`).
+        texture: crate::ui_action::toggle::shown_icon(spell, showing_active),
         is_token: false,
         spell_id: Some(action),
         // Nil on every spell path: `isActive` is a token's, `autoCast*` a spell's.
@@ -251,19 +246,18 @@ pub(super) fn slot_paint(
     }
 }
 
-/// The spell id when the slot shows active, the pet-side twin of the action bar's
-/// ([`crate::ui_action::toggle::active_action_toggle`]). It tests `ActiveIconID != 0` first, so a
-/// press on a spell without one re-casts rather than cancels.
+/// The spell id when the slot shows active: `active` is the active test on the pet unit
+/// (`0x5d42fa`, `0x5d4ff0`, [`PetUnit::spell_active`]), asked of a spell word with a record alone.
 pub(super) fn active_aura_press(
     entry: PetActionEntry,
-    pet: Option<&crate::unit_auras::UnitAuras>,
     spell: Option<&benilla_formats::SpellDisplay>,
+    active: impl FnOnce(u32, &benilla_formats::SpellDisplay) -> bool,
 ) -> Option<u32> {
     if !entry.is_spell() || entry.is_empty() {
         return None;
     }
     let spell_id = entry.action();
-    crate::ui_action::toggle::active_action_toggle(spell_id, spell?, pet).then_some(spell_id)
+    active(spell_id, spell?).then_some(spell_id)
 }
 
 /// The bar-wide answers at the call: `PetHasActionBar`, the usability predicate, the drag's gate, the attacking global and the expiry's tick difference (`0x5d3185`-`0x5d31a5`).
@@ -313,14 +307,17 @@ pub(crate) fn action_live(
             .info(entry.action(), 0, Some(d), now)
             .ui_triple(anchor, ui_now)
     });
-    let auras = pet.and_then(|p| p.auras(bar.spells.pet_guid));
+    let active = |id: u32, d: &benilla_formats::SpellDisplay| {
+        pet.zip(spells)
+            .is_some_and(|(p, s)| p.spell_active(bar.spells.pet_guid, id, d, &s.catalog))
+    };
     let mut view = slot_view(
         entry,
         &bar.spells,
         display,
         cooldown,
         bar.attacking,
-        active_aura_press(entry, auras, display).is_some(),
+        active_aura_press(entry, display, active).is_some(),
     );
     let usable = pet.is_some_and(|p| p.actions_usable(bar));
     let uncontrolled = pet.and_then(|p| p.usable_pet_with(bar, true));

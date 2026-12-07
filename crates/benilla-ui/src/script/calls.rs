@@ -351,6 +351,14 @@ pub enum ScriptCall {
     /// A bar verb's slot write no bar stored in its call (`0x5aae80`): the 0-based slot and its
     /// packed word, 0 a clear.
     ActionWord { slot: u32, word: u32 },
+    /// Our own aura's cancel by spell, inside the call (`0x802f80`): `CancelUnitBuff`'s (`0x804306`), `SetTracking`'s (`0x57f444`, `0x57f4b8`) and `DismissCompanion`'s (`0x53e7a9`).
+    CancelAura(u32),
+    /// `CancelItemTempEnchantment`'s `CMSG_CANCEL_TEMP_ENCHANTMENT` for an inventory slot, inside the call (`0x80224a` -> `0x6d7120`).
+    CancelTempEnchant(u32),
+    /// An equipment manager send inside the call: the save's (`0x5adfe1`), the delete's (`0x5ae31e`) or the swap's (`0x5addd0`).
+    EquipmentSet(super::EquipmentSetRequest),
+    /// A pet menu verb, run by the host inside the call: `PetAbandon` (`0x5d4900`), `PetDismiss` (`0x5d46f0`) or `PetRename` (`0x5d5670`).
+    PetMenu(super::PetMenuCall),
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the
