@@ -279,6 +279,111 @@ fn the_client_timers_due_in_one_frame_run_earliest_first() {
     }
 }
 
+/// The countdown's timer, as the event timers hold it.
+fn countdown_due(rig: &Rig) -> Option<f64> {
+    crate::ui_duel::countdown_due(rig.app.world())
+}
+
+/// The system lines one packet adds in its frame.
+fn packet_lines(rig: &mut Rig, ev: SessionEvent) -> Vec<String> {
+    rig.take();
+    rig.send(ev);
+    rig.run(1);
+    system_lines(rig)
+}
+
+/// The VM, for its clock.
+fn vm(rig: &mut Rig) -> bevy::prelude::Mut<'_, benilla_ui::script::UiScript> {
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+}
+
+/// The countdown's callback (`0x5cf870`) adds its line (`0x5cf8c5`) before it arms the next one
+/// (`0x5cf8e2`), and the arm reads the clock itself (`0x481455`), so the next line is due a second
+/// after this line's handlers return, from the packet handler (`0x5cfa75`) and from the timer.
+#[test]
+fn the_duel_countdown_arms_its_next_line_after_showing_this_one() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    vm(&mut rig).set_live_clock(true);
+    // A listener that holds each countdown line for 30 ms of the clock and notes when it let go.
+    call(
+        &mut rig,
+        "local f = CreateFrame('Frame') f:RegisterEvent('CHAT_MSG_SYSTEM')          f:SetScript('OnEvent', function(_, _, text)            if not strfind(text, 'Duel starting') then return end            local t = GetTime() while GetTime() - t < 0.03 do end            DUEL_LINE_DONE = GetTime() end) return ''",
+    );
+    let done = |rig: &mut Rig| -> f64 {
+        call(rig, "return tostring(DUEL_LINE_DONE)")
+            .parse()
+            .expect("the listener ran")
+    };
+    let lines = packet_lines(&mut rig, SessionEvent::DuelCountdown { seconds: 3 });
+    assert!(
+        lines.iter().any(|l| l.contains("Duel starting: 3")),
+        "{lines:?}"
+    );
+    let (first_done, first_due) = (done(&mut rig), countdown_due(&rig).expect("armed"));
+    assert!(
+        first_due >= first_done + 1.0,
+        "the handler's arm: due {first_due}, line done {first_done}"
+    );
+
+    vm(&mut rig).set_now(first_due + 0.01);
+    rig.take();
+    rig.run(1);
+    let lines = system_lines(&mut rig);
+    assert!(
+        lines.iter().any(|l| l.contains("Duel starting: 2")),
+        "{lines:?}"
+    );
+    let (second_done, second_due) = (done(&mut rig), countdown_due(&rig).expect("re-armed"));
+    assert!(second_done > first_done, "the second line's listener ran");
+    assert!(
+        second_due >= second_done + 1.0,
+        "the callback's arm: due {second_due}, line done {second_done}"
+    );
+}
+
+/// The two fixes to 12340's countdown (`docs/DEVIATIONS.md`): a zero shows and arms nothing, where
+/// 12340 shows 0, wraps the count (`0x5cf8cd`) and re-arms every second; a second packet drops the
+/// running timer, where 12340 only overwrites its handle (`0x5cf8e7`) and both run on one count.
+#[test]
+fn a_zero_countdown_shows_nothing_and_a_second_one_replaces_the_first() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let lines = packet_lines(&mut rig, SessionEvent::DuelCountdown { seconds: 0 });
+    assert!(
+        !lines.iter().any(|l| l.contains("Duel starting")),
+        "{lines:?}"
+    );
+    assert_eq!(countdown_due(&rig), None);
+
+    packet_lines(&mut rig, SessionEvent::DuelCountdown { seconds: 3 });
+    let mut shown = packet_lines(&mut rig, SessionEvent::DuelCountdown { seconds: 2 });
+    while let Some(due) = countdown_due(&rig) {
+        vm(&mut rig).set_now(due + 0.01);
+        rig.take();
+        rig.run(1);
+        shown.extend(system_lines(&mut rig));
+    }
+    // Past the last line nothing is left to run.
+    let now = vm(&mut rig).get_time();
+    vm(&mut rig).set_now(now + 5.0);
+    rig.run(2);
+    shown.extend(system_lines(&mut rig));
+    let shown: Vec<&String> = shown
+        .iter()
+        .filter(|l| l.contains("Duel starting"))
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(
+        shown[0].contains(": 2") && shown[1].contains(": 1"),
+        "{shown:?}"
+    );
+}
+
 /// A ready check started in the `/partytest` sandbox runs both steps of the server's echo: the arm
 /// (`0x574d50`) and the initiator-name step (`0x5747d0`), whose `READY_CHECK` (`0x574808`) is
 /// followed by the initiator's 30 s timer (`0x57486b`); its run (`0x573670`) closes the check.

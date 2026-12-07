@@ -184,18 +184,16 @@ pub(crate) mod net {
         }
     }
 
-    /// Exclusive for the timer clock, which the VM holds: the handler arms its timer on it.
+    /// `SMSG_DUEL_COUNTDOWN` (`0x5cfa50`): the count in whole seconds (`0x5cfa6f`), then the timer's callback for the first line (`0x5cfa75`).
+    /// Two fixes to 12340, both in `docs/DEVIATIONS.md`: zero shows and arms nothing, and a countdown still running is dropped.
     fn on_countdown(In(ev): In<SessionEvent>, world: &mut World) {
         if let SessionEvent::DuelCountdown { seconds } = ev {
-            let now = crate::game_loop::timer_clock_now(world);
-            world.resource_scope(|world, mut duel: Mut<DuelState>| {
-                countdown(
-                    &mut duel,
-                    &mut world.resource_mut::<UiEvents>(),
-                    seconds,
-                    now,
-                );
-            });
+            if let Some(mut duel) = world.get_resource_mut::<DuelState>() {
+                duel.countdown = None;
+            }
+            if seconds != 0 {
+                show_countdown(world, seconds);
+            }
         }
     }
 
@@ -280,20 +278,6 @@ pub(crate) mod net {
         );
     }
 
-    /// `SMSG_DUEL_COUNTDOWN` (`0x5cfa50`); deviation: zero arms nothing, where 12340's `dec` wraps and re-arms forever.
-    pub(crate) fn countdown(duel: &mut DuelState, ui: &mut UiEvents, seconds: u32, now: f64) {
-        duel.countdown = None;
-        if seconds == 0 {
-            return;
-        }
-        countdown_line(ui, seconds);
-        // The next line's timer, 1000 ms from here (`0x5cf8e2`).
-        duel.countdown = (seconds > 1).then(|| Countdown {
-            remaining: seconds - 1,
-            due: now + COUNTDOWN_STEP,
-        });
-    }
-
     /// Each packet fires its event and nothing else (`0x5cf910`, `0x5cf930`).
     pub(crate) fn bounds(ui: &mut UiEvents, outside: bool) {
         if outside {
@@ -313,24 +297,29 @@ pub(crate) fn countdown_due(world: &World) -> Option<f64> {
 }
 
 /// The countdown timer's callback (`0x5cf870`), run by the event timers
-/// ([`crate::game_loop::run_timers`]): its `DUEL_COUNTDOWN` line, shown at its step, then the next
-/// one's timer 1000 ms from this run (`0x5cf8e2`) unless the count ran out (`0x5cf8d4`).
+/// ([`crate::game_loop::run_timers`]) with its timer off their queue (`0x4811ce`).
 pub(crate) fn tick_countdown(world: &mut World) {
-    let now = crate::game_loop::timer_clock_now(world);
-    let Some(mut duel) = world.get_resource_mut::<DuelState>() else {
-        return;
-    };
-    let Some(countdown) = duel.countdown.as_mut() else {
-        return;
-    };
-    let remaining = countdown.remaining;
-    countdown.remaining -= 1;
-    countdown.due = now + COUNTDOWN_STEP;
-    if countdown.remaining == 0 {
-        duel.countdown = None;
+    let armed = world
+        .get_resource_mut::<DuelState>()
+        .and_then(|mut duel| duel.countdown.take());
+    if let Some(countdown) = armed {
+        show_countdown(world, countdown.remaining);
     }
-    countdown_line(&mut world.resource_mut::<UiEvents>(), remaining);
+}
+
+/// The callback's body (`0x5cf870`): the `DUEL_COUNTDOWN` line, shown at its step (`0x5cf8c5`), the
+/// count down by one (`0x5cf8cd`), then, unless it ran out (`0x5cf8d4`), the next line's timer
+/// `0x3e8` ms from the clock read inside the arm (`0x5cf8e2`, read at `0x481455`), after the line.
+fn show_countdown(world: &mut World, seconds: u32) {
+    countdown_line(&mut world.resource_mut::<UiEvents>(), seconds);
     crate::ui_script::live::fire_handler_events(world);
+    let due = crate::game_loop::timer_clock_now(world) + COUNTDOWN_STEP;
+    if let Some(mut duel) = world.get_resource_mut::<DuelState>() {
+        duel.countdown = (seconds > 1).then_some(Countdown {
+            remaining: seconds - 1,
+            due,
+        });
+    }
 }
 
 /// `StartDuel`'s match, for the cast and the store after it (`0x5cf9a1`, `0x5cf9a9`).
@@ -499,8 +488,13 @@ mod tests {
     /// Only a held arbiter finishes, an unstarted duel cancelled; the countdown ends either way (`0x5cfa90`).
     #[test]
     fn completion_is_gated_on_holding_an_arbiter() {
-        let mut duel = DuelState::default();
-        net::countdown(&mut duel, &mut UiEvents::default(), 3, 0.0);
+        let mut duel = DuelState {
+            countdown: Some(Countdown {
+                remaining: 2,
+                due: 1.0,
+            }),
+            ..Default::default()
+        };
         let mut ui = UiEvents::default();
         net::complete(&mut duel, &mut ui, false);
         assert!(ui.is_empty(), "no duel held: silent");
@@ -531,22 +525,6 @@ mod tests {
         assert_eq!(
             ui.names(),
             ["DUEL_OUTOFBOUNDS", "DUEL_OUTOFBOUNDS", "DUEL_INBOUNDS"]
-        );
-    }
-
-    /// The countdown's first line comes from the handler (`0x5cfa50` -> `0x5cf870`); zero arms nothing.
-    #[test]
-    fn the_countdown_shows_its_first_line_from_the_handler() {
-        let mut duel = DuelState::default();
-        let mut ui = UiEvents::default();
-        net::countdown(&mut duel, &mut ui, 0, 0.0);
-        assert!(duel.countdown.is_none() && ui.is_empty());
-        net::countdown(&mut duel, &mut ui, 3, 10.0);
-        assert_eq!(ui.names(), ["DUEL_COUNTDOWN"]);
-        assert_eq!(
-            duel.countdown.as_ref().map(|c| (c.remaining, c.due)),
-            Some((2, 11.0)),
-            "the next line a second on (`0x5cf8e2`)"
         );
     }
 
