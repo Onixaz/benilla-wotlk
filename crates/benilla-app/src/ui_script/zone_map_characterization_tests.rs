@@ -68,6 +68,49 @@ fn the_first_zone_selects_the_players_map() {
     );
 }
 
+/// The area's late write, for [`the_first_selection_reads_the_zone_its_feedback_wrote`].
+#[derive(bevy::prelude::Resource, Default)]
+struct LateArea(Option<u32>);
+
+/// The first selection keys on the zone the feedback wrote in the same pass (`0x5204e4`, then
+/// `0x5204f9` whose lookup reads it at `0x547850`): an area the world update resolves after the
+/// layer update still selects its zone's map, not the bare continent.
+#[test]
+fn the_first_selection_reads_the_zone_its_feedback_wrote() {
+    use bevy::prelude::*;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // The area lands where the world update writes it: after the layer update's Lua.
+    rig.app.init_resource::<LateArea>().add_systems(
+        Update,
+        (|mut late: ResMut<LateArea>,
+          mut area: ResMut<benilla_world::terrain_stream::CurrentArea>| {
+            if let Some(id) = late.0.take() {
+                area.0 = Some(id);
+            }
+        })
+        .after(crate::ui_script::UiDrain)
+        .before(crate::area::ZoneEventsSet),
+    );
+    rig.app
+        .world_mut()
+        .insert_resource(benilla_world::terrain_stream::CurrentArea(None));
+    rig.run(2);
+    rig.take();
+    rig.app.world_mut().resource_mut::<LateArea>().0 = Some(12);
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        pin(&seen, EVENTS, &["zone", "mapcont", "mapzone"]),
+        vec![
+            "WORLD_MAP_UPDATE | zone= mapcont=2 mapzone=10",
+            "WORLD_MAP_UPDATE | zone=Elwynn Forest mapcont=2 mapzone=10",
+            "ZONE_CHANGED_NEW_AREA | zone=Elwynn Forest mapcont=2 mapzone=10",
+        ]
+    );
+}
+
 /// The zone event's place in its frame, against an `OnUpdate`.
 #[test]
 fn a_zone_event_against_the_frames_on_update() {
@@ -118,7 +161,7 @@ fn an_explored_zone_refreshes_the_map() {
     );
 }
 
-/// A gossip point refreshes the map in its handler (`0x58a8e0` -> `0x7f4870` -> `0x50f490`), ahead
+/// A gossip point refreshes the map in its handler (`0x58a870` -> `0x58a8e0` -> `0x7f4870`, set at `0x7f490f` -> `0x546310`), ahead
 /// of the next packet's event.
 #[test]
 fn a_gossip_point_refreshes_the_map() {

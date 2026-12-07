@@ -7,7 +7,7 @@
 //! - [`feed_world_map`], every frame: the world positions the engine projects when Lua asks and
 //!   the WMO group under the player its floor lookup keys on (`0x5439e0`), with the discovery bits
 //!   and the guard marker seated for a VM that missed their handlers. It raises nothing: the bits'
-//!   watch (`0x5470d0`), the gossip point's handler (`0x58a8e0`) and the zone feedback's first
+//!   watch (`0x5470d0`), the gossip point's handler (`0x58a870`, set at `0x7f490f`) and the zone feedback's first
 //!   selection (`0x5204f9`) signal from their own steps. 12340 reads all of it live at the verb
 //!   (#1748).
 //! - [`dev_map_jump`]: Alt+click the map to go there.

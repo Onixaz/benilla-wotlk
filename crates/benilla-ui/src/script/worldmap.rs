@@ -1047,7 +1047,7 @@ impl super::UiScript {
         model.worldmap.refresh();
     }
 
-    /// The gossip point's handler (`0x58a8e0` -> `0x7f4870`): the marker stands, then the map refreshes over its current cells and signals `WORLD_MAP_UPDATE` (`0x50f490`, `0x546310`).
+    /// The gossip point's handler (`0x58a870`, calling `0x7f4870` at `0x58a8e0`): the marker stands, then the map is set again over its current cells (`0x7f490f` -> `0x546310`), which signals `WORLD_MAP_UPDATE`.
     pub fn world_map_gossip_poi_set(&mut self, marker: WorldMapPoiView) {
         self.model_mut().worldmap.marker = Some(marker);
         self.refresh_world_map();
@@ -1112,10 +1112,14 @@ impl super::UiScript {
     }
 
     /// The zone feedback's call with no cached zone (`0x5204f9` into `0x547170`): the player's map
-    /// set, its `WORLD_MAP_UPDATE` signalled before the setter returns (`0x546310`).
-    pub fn sync_world_map_to_player_zone(&mut self) {
+    /// set, its `WORLD_MAP_UPDATE` signalled before the setter returns (`0x546310`). The lookup
+    /// keys on `zone`, the id the feedback wrote just before (`0x5204e4`, read at `0x547850`).
+    pub fn sync_world_map_to_player_zone(&mut self, zone: u32) {
         {
             let mut model = self.model_mut();
+            if let Some(player) = model.worldmap.feed.player.as_mut() {
+                player.zone = zone;
+            }
             let (c, z, d) = model.worldmap.current_zone();
             model.worldmap.set_map(c, z, d);
         }

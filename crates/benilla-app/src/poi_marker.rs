@@ -128,7 +128,7 @@ fn on_gossip_poi(
             current_map.as_ref().map_or(0, |m| m.0),
             real_clock.elapsed_secs_f64(),
         );
-        // The handler's tail refreshes the world map over the new point (`0x58a8e0` -> `0x7f4870` -> `0x50f490`).
+        // The handler's tail refreshes the world map over the new point (`0x58a870` -> `0x58a8e0` -> `0x7f4870`, set at `0x7f490f` -> `0x546310`).
         if let Some(view) = marker.poi.as_ref().map(crate::ui_world_map::marker_view) {
             ui.write(move |script| script.world_map_gossip_poi_set(view));
         }

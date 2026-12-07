@@ -221,8 +221,9 @@ pub(crate) struct ZoneEventsSet;
 
 /// What one resolve leaves for the zone feedback's turn.
 struct ZoneStep {
-    /// No zone was cached: the feedback selects the player's map first (`0x5204cd`, `0x5204f9`).
-    select_map: bool,
+    /// No zone was cached: the feedback selects the player's map first (`0x5204cd`, `0x5204f9`),
+    /// by the zone it just wrote (`0x5204e4`).
+    select_map: Option<u32>,
     /// The texts, the chat's zone update and the elected event; `None` where nothing moved.
     feedback: Option<ZoneFeedback>,
 }
@@ -249,8 +250,8 @@ fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<
     let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, fresh_vm) else {
         return;
     };
-    if step.select_map {
-        crate::ui_script::safe_world::lend(world, |s| s.sync_world_map_to_player_zone());
+    if let Some(zone) = step.select_map {
+        crate::ui_script::safe_world::lend(world, |s| s.sync_world_map_to_player_zone(zone));
     }
     let Some(feedback) = step.feedback else {
         return;
@@ -302,7 +303,7 @@ fn resolve_zone(
     };
     let now = ZoneIds { zone, area: leaf };
     // The cached zone's zero test, ahead of the ids' write (`0x5204cd`, `0x5204e4`).
-    let select_map = ids.zone == 0;
+    let select_map = (ids.zone == 0).then_some(zone);
     if *ids != now {
         *ids = now;
     }
