@@ -139,6 +139,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A quest verb's send inside the call (`0x5e0d19`, `0x5e4f97`, `0x58c955`, `0x5b1be7`), or the tracking load's marker state (`0x57e0e0`).
+    if let ScriptCall::Quest(request) = call {
+        return with_world(|world| crate::ui_quest_log::run_request(world, request)).is_some();
+    }
     // `FollowUnit`'s arm, its lines and its events inside the call (`0x5224c0`).
     if let ScriptCall::Follow(request) = call {
         return with_world(|world| {
@@ -732,6 +736,7 @@ fn apply_one(
             | ScriptCall::Duel(_)
             | ScriptCall::Battlefield(_)
             | ScriptCall::ArenaTeam(_)
+            | ScriptCall::Quest(_)
             | ScriptCall::Follow(_)
             | ScriptCall::Vehicle(_)
             | ScriptCall::Session(_)

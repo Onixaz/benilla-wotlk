@@ -259,6 +259,12 @@ impl Tutorials {
         t
     }
 
+    /// `showTutorials` off, as its change callback leaves it.
+    #[cfg(test)]
+    pub(crate) fn mute_for_test(&mut self) {
+        self.muted = true;
+    }
+
     /// Bank A's set ids in id order, then bank A cleared.
     #[cfg(test)]
     pub(crate) fn take_shown_for_test(&mut self) -> Vec<u32> {

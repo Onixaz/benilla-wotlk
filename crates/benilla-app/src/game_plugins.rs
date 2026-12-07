@@ -1727,7 +1727,6 @@ pub(crate) mod schedule_tests {
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
         ("::ui_models::sync_tiles", "a feed in the drain phase: the model tiles' state, which no later drain writes"),
-        ("::ui_quest::read_trivial_tracking", "a feed in the drain phase: the trivial-quest CVar, which no later drain writes"),
         ("::ui_world_map::feed_world_map", "a feed in the drain phase: the map's zone, which no later drain writes"),
         ("::ui_script::glue_mgr::drive_glue_mgr", "the glue screen's driver: no in-world drain runs beside it"),
     ];
@@ -1840,7 +1839,7 @@ pub(crate) mod schedule_tests {
         );
         // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 10,
+            own > 7,
             "the census found only {own} holders with their own step"
         );
     }

@@ -758,15 +758,8 @@ pub(crate) struct Model {
     /// `ProcessQuestLogRewardFactions` (`0x58d050`).
     pub(crate) quest_reward_factions: Vec<(u32, i32)>,
     pub(crate) quest_log_abandon_mark: u32,
-    pub(crate) quest_log_abandons: Vec<u32>,
-    /// `QuestLogPushQuest()` quest ids, resolved at the click so a log change cannot retarget one.
-    pub(crate) quest_log_pushes: Vec<u32>,
-    /// `ConfirmAcceptQuest()` calls, the escort confirm; the app holds the pending quest.
-    pub(crate) quest_confirms: u32,
     /// The world map's quest POI lines and icon spacing.
     pub(crate) quest_poi: super::quest_poi::QuestPoiState,
-    /// `QueryQuestsCompleted()` calls, one `CMSG_QUERY_QUESTS_COMPLETED` each.
-    pub(crate) quests_completed_queries: u32,
     /// The last `SMSG_QUERY_QUESTS_COMPLETED_RESPONSE`'s ids, which `GetQuestsCompleted` keys.
     pub(crate) quests_completed: Vec<u32>,
     /// A test's or a capture fixture's item records, read where the cache misses one.
@@ -1675,11 +1668,7 @@ impl Model {
             quest_log_selection: 0,
             quest_reward_factions: Vec::new(),
             quest_log_abandon_mark: 0,
-            quest_log_abandons: Vec::new(),
-            quest_log_pushes: Vec::new(),
-            quest_confirms: 0,
             quest_poi: Default::default(),
-            quests_completed_queries: 0,
             quests_completed: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             item_templates: HashMap::new(),

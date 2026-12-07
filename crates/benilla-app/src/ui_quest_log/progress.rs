@@ -12,14 +12,14 @@ use benilla_ui::script::{ScriptValue, UiScript};
 use benilla_ui::strings::{fill, Arg};
 use bevy::prelude::*;
 
-use super::{
-    quest_complete, CompletionInputs, QuestExpiries, QuestLog, QuestLogMarks, GO_OBJECTIVE_BIT,
-};
+use super::{QuestExpiries, QuestLog, QuestLogMarks, GO_OBJECTIVE_BIT};
 use crate::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, Guid, NetCommands, NetHandlerApp, ObjectStore, SelfPlayer};
-use crate::ui_action::{show_messages, MessageSink, Shown};
+#[cfg(test)]
+use crate::net::ClientCommand;
+use crate::net::{NetCommands, NetHandlerApp};
+use crate::ui_action::Shown;
 use crate::ui_script::live::UiEvents;
 
 /// One progress packet, announced in its handler's turn by [`announce_notices`].
@@ -68,11 +68,7 @@ pub(super) fn register(app: &mut App) {
 
 /// Announce the queued notices in the calling handler's turn: the line and `QUEST_WATCH_UPDATE` fire from the packet (`0x6d82e9`, `0x6d8241`), ahead of the frame's `QUEST_LOG_UPDATE`.
 fn announce_in_turn(ui: &mut UiEvents) {
-    ui.world(|world| {
-        if let Err(e) = world.run_system_cached(announce_notices) {
-            warn!("ui_quest_log: the progress lines were not shown: {e}");
-        }
-    });
+    ui.world(announce_notices);
 }
 
 fn on_template_landed(
@@ -150,15 +146,15 @@ fn on_quests_completed(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
     }
 }
 
-/// Only a push to the player itself reaches the quest-item check (`0x6d7de8`).
+/// Only a push to the player itself reaches the quest-item check: its object's guid against the active player's (`0x6d7df3`, `0x6d7df8`).
 fn on_item_push(
     In(ev): In<SessionEvent>,
     mut log: ResMut<QuestLogMarks>,
-    me: Query<&Guid, With<SelfPlayer>>,
+    me: super::OwnPlayer,
     mut ui: ResMut<UiEvents>,
 ) {
     if let SessionEvent::ItemPushResult(p) = ev {
-        if me.iter().next().is_some_and(|g| g.0 == p.player_guid) {
+        if me.get().is_some_and(|(_, guid)| guid == p.player_guid) {
             log.notices.push(item_push(&p));
             announce_in_turn(&mut ui);
         }
@@ -180,11 +176,6 @@ pub(super) struct Lookups<'a> {
     pub(super) gos: Option<&'a GameObjectTemplates>,
     pub(super) items: &'a Items,
     pub(super) commands: &'a NetCommands,
-    /// The bags and standings an auto-complete's completion test reads.
-    pub(super) carried: &'a dyn Fn(u32) -> u32,
-    pub(super) standing: &'a dyn Fn(u32) -> i32,
-    /// The player's guid, which an auto-complete names as its questgiver (`0x6d7d41`).
-    pub(super) player_guid: u64,
 }
 
 impl Lookups<'_> {
@@ -203,13 +194,15 @@ impl Lookups<'_> {
     }
 }
 
-/// One line the announce shows, then the watch row it signals, if any.
+/// One line the announce shows, then the watch row it signals, if any, then the auto-complete it tests.
 #[derive(Debug, PartialEq)]
 pub(super) struct Announce {
     pub(super) key: &'static str,
     pub(super) args: Vec<AnnounceArg>,
     /// `QUEST_WATCH_UPDATE`'s quest, whose row the event carries.
     pub(super) watch: Option<u32>,
+    /// An auto-complete quest (`0x6d7d1b`), whose completion test and send follow the line and its event (`0x6d7d35`, `0x6d7d59`).
+    pub(super) complete: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -219,7 +212,12 @@ pub(super) enum AnnounceArg {
 }
 
 fn line(key: &'static str, args: Vec<AnnounceArg>, watch: Option<u32>) -> Announce {
-    Announce { key, args, watch }
+    Announce {
+        key,
+        args,
+        watch,
+        complete: None,
+    }
 }
 
 /// Resolve the queued notices into lines, in order. A notice whose quest-item check waits on a
@@ -359,7 +357,7 @@ pub(super) fn resolve(
                     match log.template(quest_id, w.commands) {
                         Some(t) => {
                             let push = Push { item, count, total };
-                            if quest_item_loot(t, push, Some((log_slot, false)), w, &mut out) {
+                            if quest_item_loot(t, push, w, &mut out) {
                                 break;
                             }
                         }
@@ -380,10 +378,7 @@ pub(super) fn resolve(
                 total,
             } => match log.template(quest_id, w.commands) {
                 Some(t) => {
-                    let entry = w
-                        .slot_of(quest_id)
-                        .map(|s| (s, expiries.is_expired(quest_id)));
-                    quest_item_loot(t, Push { item, count, total }, entry, w, &mut out);
+                    quest_item_loot(t, Push { item, count, total }, w, &mut out);
                 }
                 None if log.template_answered_unknown(quest_id) => {}
                 None => held.push(QuestNotice::ItemPushFor {
@@ -412,13 +407,11 @@ struct Push {
 }
 
 /// `0x6d7c30`: whether `template` collects `item`, which ends the slot walk, and its line when the
-/// push carried the count past what the bags held; then an auto-complete quest (`0x10000`) whose
-/// log row, `entry` as its slot and expiry mark, passes the completion test is completed toward
-/// the player itself (`0x6d7d1b` -> `0x6d4d40`). An uncached item shows nothing.
+/// push carried the count past what the bags held, marked for the auto-complete test that follows
+/// it on a quest flagged `0x10000` (`0x6d7d1b`). An uncached item shows nothing.
 fn quest_item_loot(
     template: &QuestTemplate,
     Push { item, count, total }: Push,
-    entry: Option<(QuestLogSlot, bool)>,
     w: &Lookups<'_>,
     out: &mut Vec<Announce>,
 ) -> bool {
@@ -439,52 +432,80 @@ fn quest_item_loot(
     if total as i32 - count as i32 >= required as i32 {
         return true;
     }
-    out.push(line(
-        "ERR_QUEST_ADD_ITEM_SII",
-        vec![
-            AnnounceArg::S(name),
-            AnnounceArg::D(total.min(required)),
-            AnnounceArg::D(required),
-        ],
-        Some(template.quest_id),
-    ));
-    if template.flags & quest_flags::AUTO_COMPLETE != 0 {
-        if let (Some((slot, expired)), Some(store)) = (entry, w.store) {
-            let inputs = CompletionInputs {
-                carried: w.carried,
-                standing: w.standing,
-                money: u64::from(store.player_money().unwrap_or(0)),
-            };
-            if quest_complete(template, &slot, expired, &inputs) {
-                debug!("ui_quest_log: quest {} auto-completes", template.quest_id);
-                let _ = w.commands.0.send(ClientCommand::QuestgiverComplete {
-                    npc: w.player_guid,
-                    quest: template.quest_id,
-                });
-            }
-        }
-    }
+    let auto = template.flags & quest_flags::AUTO_COMPLETE != 0;
+    out.push(Announce {
+        complete: auto.then_some(template.quest_id),
+        ..line(
+            "ERR_QUEST_ADD_ITEM_SII",
+            vec![
+                AnnounceArg::S(name),
+                AnnounceArg::D(total.min(required)),
+                AnnounceArg::D(required),
+            ],
+            Some(template.quest_id),
+        )
+    });
     true
 }
 
-/// `QueryQuestsCompleted()`'s requests, sent after the tick that made them.
-pub(super) fn drain_quest_progress_sends(
-    mut script: crate::ui_script::InTurn,
-    commands: Res<NetCommands>,
-) {
-    let Some(mut script) = script.turn() else {
+/// Announce the queued notices at the handler's step, each resolved as it comes up and its line shown with the `World` lent; a notice whose quest-item check waits on a template stays queued for that template's answer. With no VM the notices wait.
+fn announce_notices(world: &mut World) {
+    let Some(mut vm) = world
+        .get_non_send_resource::<UiScript>()
+        .map(UiScript::share)
+    else {
         return;
     };
-    for _ in 0..script.take_quests_completed_queries() {
-        let _ = commands.0.send(ClientCommand::QueryQuestsCompleted);
+    let notices = world
+        .get_resource_mut::<QuestLogMarks>()
+        .map(|mut marks| std::mem::take(&mut marks.notices))
+        .unwrap_or_default();
+    for notice in notices {
+        let lines = match world.run_system_cached_with(resolve_notice, notice) {
+            Ok(lines) => lines,
+            Err(e) => {
+                warn!("ui_quest_log: a progress notice was not resolved: {e}");
+                continue;
+            }
+        };
+        for line in lines {
+            // One line (`0x6d7cfb`, `0x6d82e9`), then its `QUEST_WATCH_UPDATE` with the quest's log row read at the raise (`0x6d7d03`, `0x6d7d13`), then an auto-complete quest's completion test and send (`0x6d7d35`, `0x6d7d59`): each at its own step, after the listeners of the one before.
+            let args: Vec<Arg<'_>> = line
+                .args
+                .iter()
+                .map(|x| match x {
+                    AnnounceArg::S(s) => Arg::S(s),
+                    AnnounceArg::D(d) => Arg::D(i64::from(*d)),
+                })
+                .collect();
+            let text = vm
+                .lua()
+                .globals()
+                .get::<String>(line.key)
+                .ok()
+                .map(|t| fill(&t, &args))
+                .filter(|t| !t.is_empty());
+            if let Some(text) = text {
+                let shown = Shown::keyed(line.key, text);
+                crate::ui_action::show_at_step(world, &mut vm, "ui_quest_log", shown);
+            }
+            if let Some(quest_id) = line.watch {
+                crate::ui_script::safe_world::lend_to(world, &mut vm, |s| {
+                    let index = s.quest_log_index(quest_id);
+                    s.fire_event("QUEST_WATCH_UPDATE", vec![ScriptValue::Int(index as i64)]);
+                });
+            }
+            if let Some(quest_id) = line.complete {
+                super::rows::auto_complete_now(world, quest_id);
+            }
+        }
     }
 }
 
-/// Announce the queued notices in the handler's turn; a notice whose quest-item check waits on a template stays queued for that template's answer.
-#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
-fn announce_notices(
-    mut vm: crate::ui_script::InTurn,
-    self_q: Query<(&ObjectStore, &Guid), With<SelfPlayer>>,
+/// One notice resolved against the caches and our slots as they stand at its step; what waits on a template goes back on the queue.
+fn resolve_notice(
+    In(notice): In<QuestNotice>,
+    me: super::OwnPlayer,
     (log, mut marks, mut expiries): (
         Res<QuestLog>,
         ResMut<QuestLogMarks>,
@@ -494,72 +515,17 @@ fn announce_notices(
     gos: Option<Res<GameObjectTemplates>>,
     items: Res<Items>,
     commands: Res<NetCommands>,
-    mut sink: MessageSink,
-    // The auto-complete's completion test: the bag walk and the standings.
-    (objects, rewards): (crate::net::Objects, crate::ui_quest::rewards::RewardInputs),
-) {
-    let Some(mut script) = vm.turn() else {
-        return;
-    };
-
-    if marks.notices.is_empty() {
-        return;
-    }
-    let me = self_q.iter().next();
-    let store = me.map(|(s, _)| &s.0);
-    let carried = |id: u32| {
-        store.map_or(0, |s| {
-            crate::ui_items::count_of(
-                s,
-                &objects,
-                id,
-                crate::ui_items::InventoryScope::QUEST_ITEMS,
-            )
-        })
-    };
-    let standing = |faction: u32| store.map_or(0, |s| rewards.standing(s, faction));
+) -> Vec<Announce> {
     let lookups = Lookups {
-        store,
+        store: me.get().map(|(s, _)| &s.0),
         names: &names,
         gos: gos.as_deref(),
         items: &items,
         commands: &commands,
-        carried: &carried,
-        standing: &standing,
-        player_guid: me.map_or(0, |(_, g)| g.0),
     };
-    let notices = std::mem::take(&mut marks.notices);
-    let (resolved, held) = resolve(&log, &mut expiries, notices, &lookups);
-    marks.notices = held;
-    show_announces(&mut script, &mut sink, resolved);
-}
-
-/// Each line, then its `QUEST_WATCH_UPDATE` with the quest's log row.
-fn show_announces(script: &mut UiScript, sink: &mut MessageSink, lines: Vec<Announce>) {
-    for a in lines {
-        let args: Vec<Arg<'_>> = a
-            .args
-            .iter()
-            .map(|x| match x {
-                AnnounceArg::S(s) => Arg::S(s),
-                AnnounceArg::D(d) => Arg::D(i64::from(*d)),
-            })
-            .collect();
-        let text = script
-            .lua()
-            .globals()
-            .get::<String>(a.key)
-            .ok()
-            .map(|t| fill(&t, &args))
-            .filter(|t| !t.is_empty());
-        if let Some(text) = text {
-            show_messages(script, sink, "ui_quest_log", [Shown::keyed(a.key, text)]);
-        }
-        if let Some(quest_id) = a.watch {
-            let index = script.quest_log_index(quest_id);
-            script.fire_event("QUEST_WATCH_UPDATE", vec![ScriptValue::Int(index as i64)]);
-        }
-    }
+    let (resolved, held) = resolve(&log, &mut expiries, vec![notice], &lookups);
+    marks.notices.extend(held);
+    resolved
 }
 
 #[cfg(test)]
@@ -619,9 +585,6 @@ mod tests {
             gos: None,
             items: &items,
             commands: &commands,
-            carried: &|_| 0,
-            standing: &|_| 0,
-            player_guid: 0x2A,
         };
         let mut expiries = QuestExpiries::default();
         let (out, held) = resolve(&log, &mut expiries, notices, &w);
@@ -776,11 +739,10 @@ mod tests {
         );
     }
 
-    /// `0x6d7c30`: an auto-complete quest the push completes is completed toward the player's own
-    /// guid; one still short, or without the flag, sends nothing.
+    /// `0x6d7c30`: a collected item's line on an auto-complete quest (`0x6d7d1b`) carries the quest for the completion test that follows it; without the flag it carries none, and neither sends from the resolve.
     #[test]
-    fn an_item_push_completes_an_auto_complete_quest_toward_the_player() {
-        let complete_sent = |flags: u32, in_bags: u32| {
+    fn an_item_push_marks_an_auto_complete_quest_for_its_test() {
+        let marked = |flags: u32| {
             let mut log = QuestLog::default();
             let mut t = QuestTemplate {
                 quest_id: QUEST,
@@ -796,37 +758,29 @@ mod tests {
             items.insert_template(750, Some(crate::items::test_template("Tough Wolf Meat")));
             let (tx, rx) = crossbeam_channel::unbounded();
             let commands = NetCommands(tx);
-            let carried = move |id: u32| if id == 750 { in_bags } else { 0 };
             let w = Lookups {
                 store: Some(&store),
                 names: &names,
                 gos: None,
                 items: &items,
                 commands: &commands,
-                carried: &carried,
-                standing: &|_| 0,
-                player_guid: 0x2A,
             };
             let push = QuestNotice::ItemPush {
                 item: 750,
                 count: 1,
-                total: in_bags,
+                total: 8,
             };
             let (out, _) = resolve(&log, &mut QuestExpiries::default(), vec![push], &w);
             assert_eq!(out.len(), 1, "the line shows either way");
-            rx.try_iter()
-                .filter_map(|c| match c {
-                    ClientCommand::QuestgiverComplete { npc, quest } => Some((npc, quest)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
+            assert!(
+                !rx.try_iter()
+                    .any(|c| matches!(c, ClientCommand::QuestgiverComplete { .. })),
+                "the completion waits for the line's listeners"
+            );
+            out[0].complete
         };
-        assert_eq!(
-            complete_sent(quest_flags::AUTO_COMPLETE, 8),
-            [(0x2A, QUEST)]
-        );
-        assert!(complete_sent(quest_flags::AUTO_COMPLETE, 7).is_empty());
-        assert!(complete_sent(0, 8).is_empty());
+        assert_eq!(marked(quest_flags::AUTO_COMPLETE), Some(QUEST));
+        assert_eq!(marked(0), None);
     }
 
     /// `GetQuestTimers`' expiry inside the call: the mark and the status re-ask once (`0x5e634a`, `0x5e582a`), the cached title for the line; an uncached template is asked and its answer owes the line (`0x5e635c`).
@@ -872,9 +826,6 @@ mod tests {
             gos: None,
             items: &items,
             commands: &commands,
-            carried: &|_| 0,
-            standing: &|_| 0,
-            player_guid: 0x2A,
         };
         let (out, held) = resolve(
             &log,

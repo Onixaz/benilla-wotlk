@@ -392,6 +392,7 @@ pub use petition::{
     PetitionVendorItem, PetitionVendorState, GUILD_REGISTRAR_CLOSED_EVENT,
     PETITION_VENDOR_CLOSED_EVENT,
 };
+pub use quest_log::QuestRequest;
 pub use tabard::{emblem_mask_path, EMBLEM_MASK_TOKEN, TABARD_COUNTS, TABARD_CREATION_COST};
 pub use tooltip_quest::{QuestRecord, QuestTooltipRead, QuestTooltipView};
 pub use unit_cast::UnitCast;
@@ -476,7 +477,7 @@ pub use pvp::{
 };
 pub use quest::{
     QuestActOutcome, QuestAction, QuestItemRecord, QuestItemView, QuestPanel, QuestRewardExtras,
-    QuestRewardSpell, QuestSelect, QuestState,
+    QuestRewardSpell, QuestSelect, QuestSend, QuestState,
 };
 pub use quest_log::{
     carry_collapse_filter, fold_quest_log, remap_selection, QuestLogDetail, QuestLogEntryView,

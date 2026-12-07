@@ -373,14 +373,17 @@ impl GossipView<'_, '_> {
         g.clear_menu();
     }
 
-    /// A quest row's send to the held NPC (`0x58b070`, `0x58b130`): an active row, or an available one with its one-click flag, is a turn-in; else a query.
-    pub(crate) fn select_quest(&self, row: usize) {
+    /// A quest row's send to the held NPC (`0x58b070`, `0x58b120`): an active row, or an available one with its one-click flag, is a turn-in; else a query. Nothing leaves unless the active guid finds our player (`0x58b0c0`, `0x58b16a`).
+    pub(crate) fn select_quest(&self, row: usize, own_player: bool) {
         let Some(g) = self.gossip.as_deref() else {
             return;
         };
         let Some(q) = g.quests.get(row) else {
             return;
         };
+        if !own_player {
+            return;
+        }
         let npc = g.npc.unwrap_or(0);
         let quest = q.quest_id;
         let cmd = if row_is_active(q.icon) || row_is_one_click(q.icon) {
@@ -463,6 +466,61 @@ const QUEST_FLAG_DAILY: u32 = 0x1000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sends of both gossip quest selects on a menu of one available and one active row, with or without our player (the active guid's object, `0x4d3790`, `0x4d4db0`, mask `0x10`).
+    fn quest_selects(own_player: bool) -> Vec<ClientCommand> {
+        const ME: u64 = 0x2A;
+        const NPC: u64 = 0xF130_0000_0000_0001;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.insert_resource(NetCommands(tx));
+        app.init_resource::<GuidIndex>();
+        if own_player {
+            let fields = benilla_protocol::ObjectFields::from_pairs(&[(2, 0x19)]);
+            let me = app.world_mut().spawn(ObjectStore(fields)).id();
+            app.insert_resource(crate::net::SelfGuid(Some(ME)));
+            app.world_mut().resource_mut::<GuidIndex>().0.insert(ME, me);
+        }
+        let row = |quest_id, icon| QuestOption {
+            quest_id,
+            icon,
+            level: 1,
+            flags: 0,
+            repeatable: false,
+            title: String::new(),
+        };
+        let mut g = GossipState {
+            npc: Some(NPC),
+            ..Default::default()
+        };
+        g.read_menu(WireMenu {
+            npc: NPC,
+            menu_id: 7,
+            text_id: 1,
+            options: Vec::new(),
+            quests: vec![row(11, 2), row(12, 4)],
+        });
+        app.insert_resource(g);
+        app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.run("SelectGossipAvailableQuest(1) SelectGossipActiveQuest(1)")
+                .unwrap()
+        });
+        rx.try_iter().collect()
+    }
+
+    /// Both gossip selects look the active guid up with the player mask (`0x58b0a1`/`0x58b0b4`, `0x58b14d`/`0x58b160`) and send nothing when it finds no object (`0x58b0c0`, `0x58b16a`).
+    #[test]
+    fn the_gossip_quest_selects_need_our_player_object() {
+        let sent: Vec<String> = quest_selects(true)
+            .iter()
+            .map(|c| format!("{c:?}"))
+            .collect();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent[0].starts_with("QuestgiverQuery") && sent[0].contains("quest: 11"));
+        assert!(sent[1].starts_with("QuestgiverComplete") && sent[1].contains("quest: 12"));
+        assert!(quest_selects(false).is_empty());
+    }
 
     /// The one type in [`GOSSIP_ICON_TYPES`] with no art in the install.
     const GOSSIP_ICON_TYPE_UNSHIPPED: &str = "auctioneer";
