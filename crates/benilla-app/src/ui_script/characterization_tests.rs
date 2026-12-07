@@ -369,6 +369,9 @@ local VERBS = {
     { "tutreset", function() return CanResetTutorials() end },
     { "tutflag55", function() return IsTutorialFlagged(55) end },
     { "sets", function() return GetNumEquipmentSets() end },
+    { "mapcont", function() return GetCurrentMapContinent() end },
+    { "mapzone", function() return GetCurrentMapZone() end },
+    { "incin", function() return InCinematic() end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
             if TaxiNodeName(i) == "Sentinel Hill, Westfall" then return TaxiNodeCost(i) end

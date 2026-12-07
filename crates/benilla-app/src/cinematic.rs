@@ -930,3 +930,54 @@ mod opening_cinematic {
         );
     }
 }
+
+/// The cinematic's edges into the VM: `CINEMATIC_START` and `CINEMATIC_STOP`, with what
+/// `InCinematic()` answers inside each.
+#[cfg(test)]
+mod ui_edges {
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Cinematic>();
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"SEEN = {}
+                   local f = CreateFrame("Frame")
+                   f:RegisterEvent("CINEMATIC_START")
+                   f:RegisterEvent("CINEMATIC_STOP")
+                   f:SetScript("OnEvent", function(_, e)
+                       SEEN[#SEEN + 1] = e .. " " .. tostring(InCinematic())
+                   end)"#,
+            )
+            .unwrap();
+        app.insert_non_send_resource(script);
+        app.add_systems(Update, crate::ui_script::raises::then_fire(feed_ui));
+        app
+    }
+
+    fn seen(app: &mut App) -> Vec<String> {
+        app.world()
+            .non_send_resource::<UiScript>()
+            .eval::<Vec<String>>("local t = SEEN; SEEN = {}; return t")
+            .unwrap()
+    }
+
+    /// A start and an end each fire once, on the frame the state moved, and a VM that never saw a
+    /// cinematic fires no stop.
+    #[test]
+    fn the_edges_fire_once_each() {
+        let mut app = app();
+        app.update();
+        assert_eq!(seen(&mut app), Vec::<String>::new(), "no unedged stop");
+        *app.world_mut().resource_mut::<Cinematic>() = Cinematic::playing_for_test();
+        app.update();
+        app.update();
+        assert_eq!(seen(&mut app), ["CINEMATIC_START 1"]);
+        *app.world_mut().resource_mut::<Cinematic>() = Cinematic::default();
+        app.update();
+        app.update();
+        assert_eq!(seen(&mut app), ["CINEMATIC_STOP nil"]);
+    }
+}

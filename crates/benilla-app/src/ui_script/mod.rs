@@ -867,6 +867,8 @@ mod enchant_confirm_tests;
 mod friends_tests;
 
 #[cfg(test)]
+mod chat_characterization_tests;
+#[cfg(test)]
 mod follow_characterization_tests;
 #[cfg(test)]
 mod frame_order_characterization_tests;
@@ -899,6 +901,8 @@ mod session_characterization_tests;
 mod unit_characterization_tests;
 #[cfg(test)]
 mod vehicle_characterization_tests;
+#[cfg(test)]
+mod zone_map_characterization_tests;
 
 /// The GM help window and its ticket toast, over a pushed `GMTicketCategory.dbc` catalog.
 #[cfg(test)]
