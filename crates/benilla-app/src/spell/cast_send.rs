@@ -212,15 +212,10 @@ impl CastLadder<'_, '_> {
         let none = benilla_formats::SummonPropertiesCatalog::default();
         let summons = self.summons.as_ref().map_or(&none, |s| &s.0);
         let critter = store.and_then(|s| s.0.unit_critter());
-        // The seat's vehicle (`0x747ff0`), when its `UNIT_FIELD_CREATEDBY` is us (`0x802d42`).
         let me = store.and_then(|s| s.0.object_guid());
-        let own_vehicle = self
-            .seat
-            .single()
-            .ok()
-            .and_then(|p| self.objects.object(p.vehicle))
-            .filter(|v| me.is_some() && v.unit_created_by() == me)
-            .and_then(|v| v.object_entry());
+        let vehicle = self.seat.single().ok();
+        let vehicle = vehicle.and_then(|p| self.objects.object(p.vehicle));
+        let own_vehicle = crate::ui_action::toggle::own_vehicle(vehicle, me);
         crate::ui_action::toggle::is_active_spell(
             spell_id,
             d,

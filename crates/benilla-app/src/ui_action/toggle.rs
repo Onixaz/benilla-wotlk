@@ -6,8 +6,7 @@
 //! a shipped toggle and is not built.
 
 use benilla_formats::{
-    CompanionKind, ShapeshiftForm, SpellCatalog, SpellDisplay, SummonPropertiesCatalog,
-    SPELL_AURA_MOUNTED,
+    ShapeshiftForm, SpellCatalog, SpellDisplay, SummonPropertiesCatalog, SPELL_AURA_MOUNTED,
 };
 
 use crate::unit_auras::UnitAuras;
@@ -28,6 +27,43 @@ pub(crate) fn active_action_toggle(
         })
 }
 
+/// The entry of the vehicle our seat names (`[unit+0xf60]` -> `0x747ff0`) when its `UNIT_FIELD_CREATEDBY` is us (`0x802d42`).
+pub(crate) fn own_vehicle(
+    vehicle: Option<&benilla_protocol::ObjectFields>,
+    me: Option<u64>,
+) -> Option<u32> {
+    vehicle
+        .filter(|v| me.is_some() && v.unit_created_by() == me)
+        .and_then(|v| v.object_entry())
+}
+
+/// The active test's walk of the three effects (`0x802d20`-`0x802d94`): the first `SUMMON` effect that summons our own vehicle's creature is active (`0x802d29`-`0x802d4e`), else, while the row `EffectMiscValueB[0]` names is slot 5 (`0x802d5c`, `0x802d7d`), it answers whether the critter guid's entry is its `EffectMiscValue` (`0x802dcc`-`0x802de9`), a zero guid included; `None` goes on to the auras.
+pub(crate) fn summon_walk(
+    d: &SpellDisplay,
+    summons: &SummonPropertiesCatalog,
+    critter: Option<u64>,
+    own_vehicle: Option<u32>,
+) -> Option<bool> {
+    let slot_5 = u32::try_from(d.effect_misc_value_b[0])
+        .ok()
+        .and_then(|row| summons.slot(row))
+        == Some(5);
+    let out = crate::ui_companion::critter_entry(critter.unwrap_or(0));
+    for i in 0..3 {
+        if d.effects[i] != SPELL_EFFECT_SUMMON {
+            continue;
+        }
+        let creature = u32::try_from(d.effect_misc_value[i]).ok();
+        if own_vehicle.is_some() && creature == own_vehicle {
+            return Some(true);
+        }
+        if slot_5 {
+            return Some(creature == Some(out));
+        }
+    }
+    None
+}
+
 /// The click-spell active test (`0x802cb0`). `own_vehicle` is the entry of the vehicle the unit is seated in (`[unit+0xf60]` -> `0x747ff0`) when the active player created it.
 pub(crate) fn is_active_spell(
     spell_id: u32,
@@ -38,22 +74,12 @@ pub(crate) fn is_active_spell(
     critter: Option<u64>,
     own_vehicle: Option<u32>,
 ) -> bool {
-    let kind = d.companion_kind(summons);
-    if d.active_icon_id == 0 && kind.is_none() {
+    // A nonzero `ActiveIconID` or a companion opens the walk (`0x802ccc`, `0x8009b0`).
+    if d.active_icon_id == 0 && !d.is_companion(summons) {
         return false;
     }
-    // A summon of our own vehicle's creature, ahead of the effect's slot-5 arm (`0x802d20`-`0x802d4e`, active at `0x802dc3`).
-    if let Some(entry) = own_vehicle {
-        let summons_it = (0..3).any(|i| {
-            d.effects[i] == SPELL_EFFECT_SUMMON
-                && u32::try_from(d.effect_misc_value[i]).ok() == Some(entry)
-        });
-        if summons_it {
-            return true;
-        }
-    }
-    if kind == Some(CompanionKind::Critter) {
-        return critter.map(crate::ui_companion::critter_entry) == Some(d.companion_creature());
+    if let Some(active) = summon_walk(d, summons, critter, own_vehicle) {
+        return active;
     }
     let Some(auras) = auras else {
         return false;
@@ -156,7 +182,7 @@ mod tests {
     }
 
     /// A flying mount has no `ActiveIconID` and its aura need not carry the cancelable bit:
-    /// `WillSummonCritter` still opens the walk, and any `MOUNTED` aura of that creature is active.
+    /// the companion test (`0x8009b0`) still opens the walk, and any `MOUNTED` aura of that creature is active.
     #[test]
     fn a_mount_with_no_active_icon_is_still_an_active_spell() {
         let gryphon = mount(27655);
@@ -230,5 +256,47 @@ mod tests {
         );
         assert!(!active(Some(29646)), "another creature's vehicle");
         assert!(!active(None), "no vehicle, or one someone else created");
+    }
+
+    /// The walk covers the three effects in order (`0x802d20`-`0x802d94`): the slot-5 row is `EffectMiscValueB[0]`'s whichever effect summons (`0x802d5c`), the first `SUMMON` effect answers from the critter guid's entry against its own `EffectMiscValue` (`0x802d81`, `0x802dcc`), a zero guid compares as entry 0, and each effect's own-vehicle arm runs ahead of its critter arm (`0x802d29`).
+    #[test]
+    fn the_active_test_walks_all_three_effects() {
+        let spell = |effects: [u32; 3], creatures: [i32; 3], rows: [i32; 3]| SpellDisplay {
+            active_icon_id: 9,
+            effects,
+            effect_misc_value: creatures,
+            effect_misc_value_b: rows,
+            ..Default::default()
+        };
+        let slots = SummonPropertiesCatalog::from_slots([(41, 5), (61, 1)]);
+        let catalog = SpellCatalog::from_displays([].into());
+        let guid = |entry: u64| 0xF130_0000_0000_0000 | (entry << 24) | 7;
+        // The spell's own cancelable aura is up throughout: only the walk can answer false.
+        let own = UnitAuras::of(1, &[(0, 1, AURA_UPDATE_FLAG_CANCELABLE | 1)]);
+        let active = |d: &SpellDisplay, out: Option<u64>, vehicle: Option<u32>| {
+            is_active_spell(1, d, Some(&own), &catalog, &slots, out, vehicle)
+        };
+        let second = spell([3, 28, 0], [0, 700, 0], [41, 0, 0]);
+        let third = spell([3, 0, 28], [0, 0, 700], [41, 0, 0]);
+        for d in [&second, &third] {
+            assert!(active(d, Some(guid(700)), None));
+            assert!(!active(d, Some(guid(701)), None), "another critter is out");
+            assert!(!active(d, None, None), "nothing is out");
+        }
+        // The first summon decides: a later one of the critter out is never reached.
+        let two = spell([28, 28, 0], [701, 700, 0], [41, 0, 0]);
+        assert!(!active(&two, Some(guid(700)), None));
+        assert!(active(&two, Some(guid(701)), None));
+        // A slot-5 row in another effect's `EffectMiscValueB` is not read: the auras answer.
+        let elsewhere = spell([3, 28, 0], [0, 700, 0], [61, 41, 0]);
+        assert!(active(&elsewhere, Some(guid(701)), None));
+        // No zero-guid test: a summon of creature 0 is active with nothing out, its own aura absent.
+        let zero = spell([3, 28, 0], [0, 0, 0], [41, 0, 0]);
+        let bare = |out| is_active_spell(2, &zero, None, &catalog, &slots, out, None);
+        assert!(bare(None));
+        assert!(!bare(Some(guid(700))));
+        // Effect 0's critter arm answers before effect 1's own-vehicle arm; within one effect the vehicle is first.
+        assert!(!active(&two, Some(guid(700)), Some(700)));
+        assert!(active(&two, Some(guid(700)), Some(701)));
     }
 }

@@ -270,11 +270,12 @@ fn the_active_flag_reads_the_critter_guid_and_the_mount_auras() {
             &summons(),
             &name_of,
             Some((&store.0, Some(&auras))),
+            None,
         )
         .is_some_and(|c| c.active)
     };
     assert_eq!([10, 11, 20, 21].map(active), [true, false, true, false]);
-    let view = companion_view(10, &catalog, &summons(), &name_of, None).unwrap();
+    let view = companion_view(10, &catalog, &summons(), &name_of, None, None).unwrap();
     assert_eq!(
         (
             view.creature_id,
@@ -284,6 +285,40 @@ fn the_active_flag_reads_the_critter_guid_and_the_mount_auras() {
         ),
         (700, None, Some("Icon_Zebra Cat"), false)
     );
+}
+
+/// `GetCompanionInfo`'s active flag is the click paths' test (`0x53e3d3` -> `0x802cb0`): a mount whose `EffectMiscValueB[0]` names a slot-5 row answers from the critter through a `SUMMON` in its second effect (`0x802d20`, `0x802d7d`, `0x802dcc`), ahead of its auras, and a summon of the vehicle we created and sit in is active (`0x802d4e`).
+#[test]
+fn the_active_flag_walks_the_three_effects_ahead_of_the_auras() {
+    let riding_summoner = SpellDisplay {
+        effects: [6, 28, 0],
+        effect_misc_value: [800, 700, 0],
+        effect_misc_value_b: [COMPANION_ROW as i32, 0, 0],
+        ..mount("Howdah", 800)
+    };
+    let catalog = SpellCatalog::from_displays(HashMap::from([(40, riding_summoner)]));
+    let auras = UnitAuras::of(1, &[(0, 40, 0)]);
+    let name_of = |_: u32| None;
+    let active = |critter: Option<u64>, vehicle: Option<u32>| {
+        let store = self_store(critter, 0, 0);
+        companion_view(
+            40,
+            &catalog,
+            &summons(),
+            &name_of,
+            Some((&store.0, Some(&auras))),
+            vehicle,
+        )
+        .unwrap()
+        .active
+    };
+    assert!(active(Some(critter_guid(700)), None));
+    assert!(
+        !active(Some(critter_guid(701)), None),
+        "the mount aura is up, yet the critter answers"
+    );
+    assert!(!active(None, None));
+    assert!(active(None, Some(700)), "our own vehicle of that creature");
 }
 
 /// The aura cancel (`0x802f80`): the critter out goes home by `CMSG_DISMISS_CRITTER` with its guid,

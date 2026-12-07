@@ -1,4 +1,4 @@
-//! The companion lists behind `GetNumCompanions` (`0x53c2a0`), `GetCompanionInfo` (`0x53e2c0`), `GetCompanionCooldown` (`0x53e490`), `CallCompanion` (`0x53e5e0`), `DismissCompanion` (`0x53e6b0`) and `SummonRandomCritter` (`0x53e7e0`), filled by the spell handlers' known-spell add (`0x5426a5`) with spell ids the verbs resolve when called and sorted by creature name once no record is pending (`0x53cec0`); each event fires from the handler that causes it, and the active test's own-vehicle arm (`0x802cf3`) is #1070's.
+//! The companion lists behind `GetNumCompanions` (`0x53c2a0`), `GetCompanionInfo` (`0x53e2c0`), `GetCompanionCooldown` (`0x53e490`), `CallCompanion` (`0x53e5e0`), `DismissCompanion` (`0x53e6b0`) and `SummonRandomCritter` (`0x53e7e0`), filled by the spell handlers' known-spell add (`0x5426a5`) with spell ids the verbs resolve when called and sorted by creature name once no record is pending (`0x53cec0`); each event fires from the handler that causes it, and the active flag is the click paths' own test (`0x802cb0`).
 
 use bevy::prelude::*;
 
@@ -462,31 +462,6 @@ pub(crate) fn critter_entry(guid: u64) -> u32 {
     ((guid >> 24) & 0x0fff_ffff) as u32
 }
 
-/// The active-spell test (`0x802cb0`) for a companion: a slot-5 summon is active while the critter
-/// out is its creature (`0x802dcc`, the guid's entry bits); a mount while an aura of its spell is
-/// up, or any `MOUNTED` aura riding the same creature (the walk's tail).
-fn companion_active(
-    spell_id: u32,
-    d: &benilla_formats::SpellDisplay,
-    kind: CompanionKind,
-    catalog: &SpellCatalog,
-    critter: Option<u64>,
-    auras: Option<&UnitAuras>,
-) -> bool {
-    match kind {
-        CompanionKind::Critter => critter.map(critter_entry) == Some(d.companion_creature()),
-        CompanionKind::Mount => auras.is_some_and(|auras| {
-            auras.iter().any(|a| {
-                a.spell_id == spell_id
-                    || catalog.get(a.spell_id).is_some_and(|m| {
-                        m.effect_apply_aura[0] == SPELL_AURA_MOUNTED
-                            && m.effect_misc_value[0] == d.effect_misc_value[0]
-                    })
-            })
-        }),
-    }
-}
-
 /// One companion as `GetCompanionInfo` reads it when called: the creature's cached name, the active icon while active (`0x53e3d3`), and the active test against our own fields and auras.
 pub(crate) fn companion_view(
     spell_id: u32,
@@ -494,18 +469,23 @@ pub(crate) fn companion_view(
     summons: &SummonPropertiesCatalog,
     name_of: &dyn Fn(u32) -> Option<String>,
     me: Option<(&ObjectFields, Option<&UnitAuras>)>,
+    own_vehicle: Option<u32>,
 ) -> Option<CompanionView> {
     let d = catalog.get(spell_id)?;
-    let kind = d.companion_kind(summons)?;
+    d.companion_kind(summons)?;
     let creature_id = d.companion_creature();
-    let active = companion_active(
-        spell_id,
-        d,
-        kind,
-        catalog,
-        me.and_then(|(f, _)| f.unit_critter()),
-        me.and_then(|(_, a)| a),
-    );
+    // The click paths' own test on the active player (`0x53e3d3`); with no player it answers false (`0x802cbf`).
+    let active = me.is_some_and(|(fields, auras)| {
+        crate::ui_action::toggle::is_active_spell(
+            spell_id,
+            d,
+            auras,
+            catalog,
+            summons,
+            fields.unit_critter(),
+            own_vehicle,
+        )
+    });
     let icon = if active {
         d.active_icon.clone().or_else(|| d.icon.clone())
     } else {
@@ -529,6 +509,10 @@ pub(crate) struct CompanionLive<'w, 's> {
     names: Option<Res<'w, NameCache>>,
     commands: Option<Res<'w, NetCommands>>,
     me: Query<'w, 's, (&'static ObjectStore, Option<&'static UnitAuras>), With<SelfPlayer>>,
+    seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
+    /// The vehicle our seat names, the active test's own-vehicle arm (`0x802cf3`).
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    stores: Query<'w, 's, &'static ObjectStore>,
 }
 
 impl CompanionLive<'_, '_> {
@@ -555,8 +539,22 @@ impl CompanionLive<'_, '_> {
                 .flatten()
                 .map(str::to_string)
         };
-        let me = self.me.iter().next().map(|(s, a)| (&s.0, a));
-        companion_view(spell_id, &spells.catalog, &summons.0, &name_of, me)
+        let me = self.me.iter().next();
+        let own_vehicle = me.and_then(|(s, _)| {
+            let seat = self.seat.iter().next()?;
+            let vehicle = self.index.as_ref()?.0.get(&seat.vehicle)?;
+            let vehicle = self.stores.get(*vehicle).ok().map(|v| &v.0);
+            crate::ui_action::toggle::own_vehicle(vehicle, s.0.object_guid())
+        });
+        let me = me.map(|(s, a)| (&s.0, a));
+        companion_view(
+            spell_id,
+            &spells.catalog,
+            &summons.0,
+            &name_of,
+            me,
+            own_vehicle,
+        )
     }
 }
 
