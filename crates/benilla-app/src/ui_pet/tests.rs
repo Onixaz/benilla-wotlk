@@ -649,30 +649,39 @@ fn toggle_spell() -> benilla_formats::SpellDisplay {
 
 #[test]
 fn a_pet_spell_shows_active_only_while_it_is_a_live_cancelable_aura_on_the_pet() {
+    use crate::ui_action::toggle::{is_active_spell, ActiveUnit};
     let slot = packed(2645, benilla_protocol::messages::PET_TYPE_SPELL);
     let running = pet_running(2645, true);
     let d = toggle_spell();
+    let catalog = benilla_formats::SpellCatalog::from_displays([].into());
+    let summons = benilla_formats::SummonPropertiesCatalog::default();
+    // The active test on the pet unit (`0x5d42fa`); no pet object answers false (`0x802cbf`).
+    let press = |slot, auras: Option<&crate::unit_auras::UnitAuras>, d: &_| {
+        active_aura_press(slot, Some(d), |id, d| {
+            auras.is_some_and(|auras| {
+                let unit = ActiveUnit {
+                    auras: Some(auras),
+                    ..Default::default()
+                };
+                is_active_spell(id, d, unit, &catalog, &summons)
+            })
+        })
+    };
 
-    assert_eq!(
-        active_aura_press(slot, Some(&running), Some(&d)),
-        Some(2645)
-    );
+    assert_eq!(press(slot, Some(&running), &d), Some(2645));
 
     // No ActiveIconID: never active, so a press re-casts.
     let plain = spell("Growl", None);
-    assert_eq!(active_aura_press(slot, Some(&running), Some(&plain)), None);
+    assert_eq!(press(slot, Some(&running), &plain), None);
     // Live but not cancelable.
     let uncancelable = pet_running(2645, false);
-    assert_eq!(active_aura_press(slot, Some(&uncancelable), Some(&d)), None);
+    assert_eq!(press(slot, Some(&uncancelable), &d), None);
     // A different spell's aura, and no pet descriptor at all.
-    assert_eq!(
-        active_aura_press(slot, Some(&pet_running(768, true)), Some(&d)),
-        None
-    );
-    assert_eq!(active_aura_press(slot, None, Some(&d)), None);
+    assert_eq!(press(slot, Some(&pet_running(768, true)), &d), None);
+    assert_eq!(press(slot, None, &d), None);
     // A command slot with the same action: the type decides.
     assert_eq!(
-        active_aura_press(packed(2645, PET_ACT_COMMAND), Some(&running), Some(&d)),
+        press(packed(2645, PET_ACT_COMMAND), Some(&running), &d),
         None
     );
 }

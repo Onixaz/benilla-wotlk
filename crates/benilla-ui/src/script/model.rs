@@ -297,9 +297,6 @@ pub(crate) struct Model {
     /// fixture's ([`super::UiScript::set_unit_guids`]).
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) unit_fixture: Option<super::UnitGuids>,
-    /// Spell ids the cancel verbs queued (`CancelUnitBuff`, `SetTracking`, …), one
-    /// `CMSG_CANCEL_AURA` each.
-    pub(crate) cancel_aura_requests: Vec<u32>,
     /// The minimap's tracking spell and town type, behind the tracking verbs.
     pub(crate) minimap_tracking: super::tracking::TrackingModel,
     /// The calls that touch the selection, the cast or the targeting cursor, in call order.
@@ -372,8 +369,6 @@ pub(crate) struct Model {
     pub(crate) guild_recruitment_mode: i32,
     /// `DoEmote` calls queued.
     pub(crate) emote_requests: Vec<super::chat_misc::EmoteRequest>,
-    /// `CancelItemTempEnchantment` calls queued, as inventory slots.
-    pub(crate) temp_enchant_cancels: Vec<u32>,
     /// The override bindings (`[0xbeadd8]`), filed by frame.
     pub(crate) override_bindings: super::binding_commands::OverrideBindings,
     /// A macro is running (`[0xbeaf4c]`); `StopMacro` clears it.
@@ -487,8 +482,6 @@ pub(crate) struct Model {
     pub(crate) currency_collapsed: HashMap<u32, bool>,
     /// The equipment manager's saved sets and swap state.
     pub(crate) equipment_manager: super::equipment_manager::EquipmentManager,
-    /// Equipment set sends, for the app.
-    pub(crate) equipment_set_requests: Vec<super::equipment_manager::EquipmentSetRequest>,
     /// Every line the display showed, for the tests.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) shown_lines: Vec<(&'static str, Option<String>)>,
@@ -505,9 +498,6 @@ pub(crate) struct Model {
     pub(crate) action_bar_page: u8,
     /// Catalog keys of lines a verb displayed inline, whose sound the app plays.
     pub(crate) message_sounds: Vec<&'static str>,
-
-    /// `DismissCompanion` and `SummonRandomCritter` asks, in call order, for the app.
-    pub(crate) companion_intents: Vec<super::companion::CompanionIntent>,
     /// The player's macros, owned here as 1.12 macros have no server side; the app persists them.
     pub(crate) macros: macros::MacroState,
     /// A script changed the macros: the UI shutdown owes their save (`0x566a30`).
@@ -559,12 +549,6 @@ pub(crate) struct Model {
     /// A fixture's vehicle state, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) vehicles: super::vehicle::VehicleView,
-
-    /// `PetAbandon()` and `PetDismiss()` calls, counted apart though both end at one opcode.
-    pub(crate) pet_abandons: u32,
-    pub(crate) pet_dismisses: u32,
-    /// Names `PetRename` queued, from the `PETRENAMECONFIRM` popup.
-    pub(crate) pet_renames: Vec<String>,
 
     /// Bag contents by API bag id (0 is the backpack).
     pub(crate) containers: HashMap<i64, container::ContainerState>,
@@ -1463,7 +1447,6 @@ impl Model {
             focus: 0,
             #[cfg(any(test, feature = "fixtures"))]
             unit_fixture: None,
-            cancel_aura_requests: Vec::new(),
             minimap_tracking: Default::default(),
             script_calls: Vec::new(),
             cvar_sets: 0,
@@ -1516,7 +1499,6 @@ impl Model {
             attribute_changes_allowed: HashSet::new(),
             joystick_enabled: HashSet::new(),
             addon_memory: Vec::new(),
-            temp_enchant_cancels: Vec::new(),
             console_lines: Vec::new(),
             chat_records: Default::default(),
             logging_chat: false,
@@ -1553,7 +1535,6 @@ impl Model {
             token_slots: None,
             currency_collapsed: HashMap::new(),
             equipment_manager: Default::default(),
-            equipment_set_requests: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             shown_lines: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
@@ -1564,7 +1545,6 @@ impl Model {
             temp_action_bar: 0,
             action_bar_page: 0,
             message_sounds: Vec::new(),
-            companion_intents: Vec::new(),
             macros: macros::MacroState::default(),
             macros_dirty: false,
             macros_generation: 0,
@@ -1591,9 +1571,6 @@ impl Model {
             spell_info: None,
             #[cfg(any(test, feature = "fixtures"))]
             vehicles: Default::default(),
-            pet_abandons: 0,
-            pet_dismisses: 0,
-            pet_renames: Vec::new(),
             containers: HashMap::new(),
             container_cooldowns: HashMap::new(),
             has_key: false,

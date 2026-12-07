@@ -1,17 +1,15 @@
-//! The companion lists behind `GetNumCompanions` (`0x53c2a0`), `GetCompanionInfo` (`0x53e2c0`), `GetCompanionCooldown` (`0x53e490`), `CallCompanion` (`0x53e5e0`), `DismissCompanion` (`0x53e6b0`) and `SummonRandomCritter` (`0x53e7e0`), filled by the spell handlers' known-spell add (`0x5426a5`) with spell ids the verbs resolve when called and sorted by creature name once no record is pending (`0x53cec0`); each event fires from the handler that causes it, and the active test's own-vehicle arm (`0x802cf3`) is #1070's.
+//! The companion lists behind `GetNumCompanions` (`0x53c2a0`), `GetCompanionInfo` (`0x53e2c0`), `GetCompanionCooldown` (`0x53e490`), `CallCompanion` (`0x53e5e0`), `DismissCompanion` (`0x53e6b0`) and `SummonRandomCritter` (`0x53e7e0`), filled by the spell handlers' known-spell add (`0x5426a5`) with spell ids the verbs resolve when called and sorted by creature name once no record is pending (`0x53cec0`); each event fires from the handler that causes it, and the active flag is the click paths' own test (`0x802cb0`).
 
 use bevy::prelude::*;
 
 use benilla_formats::{CompanionKind, SpellCatalog, SummonPropertiesCatalog, SPELL_AURA_MOUNTED};
-use benilla_protocol::ObjectFields;
-use benilla_ui::script::{CompanionIntent, CompanionType, CompanionView, ScriptValue};
+use benilla_ui::script::{CompanionType, CompanionView, ScriptValue, UiScript};
 
 use crate::names::{NameCache, NameKey};
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::spell::SummonSlots;
 use crate::ui_action::{Spells, UiError};
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 use crate::unit_auras::UnitAuras;
 
 /// `SkillLine.dbc` "Companion Pets": `SummonRandomCritter`'s pool (`0x6e7bc4`).
@@ -23,15 +21,12 @@ impl Plugin for UiCompanionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CompanionLists>()
             .init_resource::<KnownSpellBuffer>()
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             .add_systems(
                 Update,
-                (
-                    crate::ui_script::raises::then_fire(drain_companions).in_set(UiDrain),
-                    // After the VM ticks: a click's `SetCreature` lands in `UiPress`, before it. Before the display build that loads its model and the booth that draws it.
-                    feed_companion_booth
-                        .in_set(UiDrain)
-                        .in_set(crate::portrait::CreatureBoothFeed),
-                ),
+                sync_companion_booth
+                    .in_set(crate::game_loop::PaintStep::Render)
+                    .run_if(crate::ui_script::ingame_ui_up),
             );
         net::register(app);
     }
@@ -466,55 +461,22 @@ pub(crate) fn critter_entry(guid: u64) -> u32 {
     ((guid >> 24) & 0x0fff_ffff) as u32
 }
 
-/// The active-spell test (`0x802cb0`) for a companion: a slot-5 summon is active while the critter
-/// out is its creature (`0x802dcc`, the guid's entry bits); a mount while an aura of its spell is
-/// up, or any `MOUNTED` aura riding the same creature (the walk's tail).
-fn companion_active(
-    spell_id: u32,
-    d: &benilla_formats::SpellDisplay,
-    kind: CompanionKind,
-    catalog: &SpellCatalog,
-    critter: Option<u64>,
-    auras: Option<&UnitAuras>,
-) -> bool {
-    match kind {
-        CompanionKind::Critter => critter.map(critter_entry) == Some(d.companion_creature()),
-        CompanionKind::Mount => auras.is_some_and(|auras| {
-            auras.iter().any(|a| {
-                a.spell_id == spell_id
-                    || catalog.get(a.spell_id).is_some_and(|m| {
-                        m.effect_apply_aura[0] == SPELL_AURA_MOUNTED
-                            && m.effect_misc_value[0] == d.effect_misc_value[0]
-                    })
-            })
-        }),
-    }
-}
-
 /// One companion as `GetCompanionInfo` reads it when called: the creature's cached name, the active icon while active (`0x53e3d3`), and the active test against our own fields and auras.
 pub(crate) fn companion_view(
     spell_id: u32,
     catalog: &SpellCatalog,
     summons: &SummonPropertiesCatalog,
     name_of: &dyn Fn(u32) -> Option<String>,
-    me: Option<(&ObjectFields, Option<&UnitAuras>)>,
+    me: Option<crate::ui_action::toggle::ActiveUnit>,
 ) -> Option<CompanionView> {
     let d = catalog.get(spell_id)?;
-    let kind = d.companion_kind(summons)?;
+    d.companion_kind(summons)?;
     let creature_id = d.companion_creature();
-    let active = companion_active(
-        spell_id,
-        d,
-        kind,
-        catalog,
-        me.and_then(|(f, _)| f.unit_critter()),
-        me.and_then(|(_, a)| a),
-    );
-    let icon = if active {
-        d.active_icon.clone().or_else(|| d.icon.clone())
-    } else {
-        d.icon.clone()
-    };
+    // The click paths' own test on the active player (`0x53e3d3`); with no player it answers false (`0x802cbf`).
+    let active = me.is_some_and(|me| {
+        crate::ui_action::toggle::is_active_spell(spell_id, d, me, catalog, summons)
+    });
+    let icon = crate::ui_action::toggle::shown_icon(d, active);
     Some(CompanionView {
         creature_id,
         name: name_of(creature_id),
@@ -533,6 +495,10 @@ pub(crate) struct CompanionLive<'w, 's> {
     names: Option<Res<'w, NameCache>>,
     commands: Option<Res<'w, NetCommands>>,
     me: Query<'w, 's, (&'static ObjectStore, Option<&'static UnitAuras>), With<SelfPlayer>>,
+    seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
+    /// The vehicle our seat names, the active test's own-vehicle arm (`0x802cf3`).
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    stores: Query<'w, 's, &'static ObjectStore>,
 }
 
 impl CompanionLive<'_, '_> {
@@ -559,8 +525,37 @@ impl CompanionLive<'_, '_> {
                 .flatten()
                 .map(str::to_string)
         };
-        let me = self.me.iter().next().map(|(s, a)| (&s.0, a));
-        companion_view(spell_id, &spells.catalog, &summons.0, &name_of, me)
+        companion_view(
+            spell_id,
+            &spells.catalog,
+            &summons.0,
+            &name_of,
+            self.active_unit(),
+        )
+    }
+
+    /// The active player as the active test reads it (`0x802cb0`), `None` with no player object (`0x802cbf`).
+    pub(crate) fn active_unit(&self) -> Option<crate::ui_action::toggle::ActiveUnit<'_>> {
+        let (store, auras) = self.me.iter().next()?;
+        let own_vehicle = self.seat.iter().next().and_then(|seat| {
+            let vehicle = self.index.as_ref()?.0.get(&seat.vehicle)?;
+            let vehicle = self.stores.get(*vehicle).ok().map(|v| &v.0);
+            crate::ui_action::toggle::own_vehicle(vehicle, store.0.object_guid())
+        });
+        Some(crate::ui_action::toggle::ActiveUnit::player(
+            &store.0,
+            auras,
+            own_vehicle,
+        ))
+    }
+
+    /// The active test of spell `d` on the active player (`0x802cb0`).
+    pub(crate) fn is_active_spell(&self, spell_id: u32, d: &benilla_formats::SpellDisplay) -> bool {
+        let (Some(unit), Some(spells)) = (self.active_unit(), self.spells.as_deref()) else {
+            return false;
+        };
+        let summons = self.summons.as_deref().map_or(&*EMPTY_SUMMONS, |s| &s.0);
+        crate::ui_action::toggle::is_active_spell(spell_id, d, unit, &spells.catalog, summons)
     }
 }
 
@@ -621,8 +616,8 @@ pub(crate) mod net {
 }
 
 /// The aura cancel (`0x802f80`) on our own player for one companion: nothing while charmed;
-/// a slot-5 summon whose creature is out sends `CMSG_DISMISS_CRITTER` with the critter's guid
-/// (`0x80303d`); an aura spell cancels its aura, a mount ridden through another spell of the same
+/// each of the three effects that is a slot-5 summon of the critter out sends `CMSG_DISMISS_CRITTER`
+/// with its guid (`0x802fe0`, `0x80303d`); an aura spell cancels its aura, a mount ridden through another spell of the same
 /// creature that one (`0x8030bc`).
 pub(crate) fn dismiss(
     spell_id: u32,
@@ -638,14 +633,15 @@ pub(crate) fn dismiss(
         return Vec::new();
     }
     let mut sends = Vec::new();
-    if d.companion_kind(summons) == Some(CompanionKind::Critter) {
-        if let Some(guid) = store.0.unit_critter() {
-            if critter_entry(guid) == d.companion_creature() {
-                sends.push(ClientCommand::DismissCritter { guid });
-            }
+    // One send per `SUMMON` effect whose creature is the critter out (`0x803031`, `0x80306b`).
+    let guid = store.0.unit_critter().unwrap_or(0);
+    for creature in d.dismissed_critters(summons) {
+        if i64::from(critter_entry(guid)) == i64::from(creature) {
+            sends.push(ClientCommand::DismissCritter { guid });
         }
     }
-    if d.effect_apply_aura.iter().all(|&a| a == 0) {
+    // No effect id that puts an aura on a unit ends the cancel here (`0x80308f`, `0x803099`).
+    if !d.has_unit_aura_effect() {
         return sends;
     }
     let ridden = (store.0.unit_mount_display_id() > 0
@@ -666,53 +662,22 @@ pub(crate) fn dismiss(
     sends
 }
 
-/// The dismissals `DismissCompanion` queued.
-fn drain_companions(
-    mut script: crate::ui_script::InTurn,
-    spells: Option<Res<Spells>>,
-    summons: Res<SummonSlots>,
-    commands: Res<NetCommands>,
-    self_q: Query<(&ObjectStore, Option<&UnitAuras>), With<SelfPlayer>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let intents = script.take_companion_intents();
-    if intents.is_empty() {
-        return;
-    }
-    let (Some(spells), Some((store, auras))) = (spells.as_deref(), self_q.iter().next()) else {
-        return;
-    };
-    for CompanionIntent::Dismiss(spell_id) in intents {
-        for send in dismiss(spell_id, &spells.catalog, &summons.0, store, auras) {
-            debug!("ui_companion: dismiss {spell_id} — {send:?}");
-            let _ = commands.0.send(send);
-        }
-    }
-}
-
-/// Point the preview booth at the pane's `SetCreature` creature by its cached record's display
-/// (`0x597960`, the record's first display id), asking for a record not yet cached. The pane's
-/// rotate buttons own the yaw.
-fn feed_companion_booth(
-    mut script: crate::ui_script::InTurn,
+/// The booth `CompanionModelFrame` draws, read each frame as the model frame renders (`0x960240`): its facing, which the rotate buttons write (`0x9606e0`), and the first display of the cached record `SetCreature` gave it (`0x5979f0`).
+pub(crate) fn sync_companion_booth(
+    script: Option<NonSend<UiScript>>,
     names: Res<NameCache>,
-    commands: Res<NetCommands>,
     mut booth: ResMut<crate::portrait::CompanionBooth>,
 ) {
-    let Some(script) = script.turn() else {
+    let Some(script) = script else {
         return;
     };
     let pane = script.model_pane("CompanionModelFrame");
     let yaw = pane.as_ref().map_or(0.61, |m| m.facing);
-    let display = pane.and_then(|m| m.creature).and_then(|entry| {
-        let record = names.creature_record(entry);
-        if record.is_none() {
-            names.resolve_creature(entry, 0, &commands);
-        }
-        record.map(|r| r.display_id).filter(|&d| d != 0)
-    });
+    let display = pane
+        .and_then(|m| m.creature)
+        .and_then(|entry| names.creature_record(entry))
+        .map(|r| r.display_id)
+        .filter(|&d| d != 0);
     if booth.yaw != yaw {
         booth.yaw = yaw;
     }

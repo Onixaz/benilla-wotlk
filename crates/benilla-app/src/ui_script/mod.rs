@@ -884,6 +884,8 @@ mod media_characterization_tests;
 #[cfg(test)]
 mod model_booth_characterization_tests;
 #[cfg(test)]
+mod pet_aura_set_characterization_tests;
+#[cfg(test)]
 mod pet_doll_characterization_tests;
 #[cfg(test)]
 mod player_characterization_tests;

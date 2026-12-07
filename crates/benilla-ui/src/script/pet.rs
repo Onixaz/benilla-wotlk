@@ -50,11 +50,24 @@ pub enum PetMenuOutcome {
     Refused(&'static str),
 }
 
-/// A menu verb run inside the call when no earlier script call waits, as 12340's are done when they return; false leaves it to the queue behind that call.
-fn menu_in_call(lua: &Lua, verb: PetMenuVerb<'_>) -> bool {
-    if !crate::script::calls::none_waiting(lua) {
-        return false;
-    }
+/// A pet menu verb as its call made it, the rename owning its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PetMenuCall {
+    /// `PetAbandon()` (`0x5d4900`).
+    Abandon,
+    /// `PetDismiss()` (`0x5d46f0`).
+    Dismiss,
+    /// `PetRename(name)` (`0x5d5670`).
+    Rename(String),
+}
+
+/// Run a pet menu verb through the lent view, as 12340's is done when its call returns: its send (`0x5d495c`, `0x5d48be`, `0x5d57f7`), then what its outcome raises; false where no view takes it, and the call waits.
+pub fn run_pet_menu(lua: &Lua, call: &PetMenuCall) -> bool {
+    let verb = match call {
+        PetMenuCall::Abandon => PetMenuVerb::Abandon,
+        PetMenuCall::Dismiss => PetMenuVerb::Dismiss,
+        PetMenuCall::Rename(name) => PetMenuVerb::Rename(name),
+    };
     let Some(outcome) = super::live::write_live(|l| l.pet_menu_verb(verb)).flatten() else {
         return false;
     };
@@ -195,24 +208,27 @@ impl super::UiScript {
         })
     }
 
-    /// Drain the `PetAbandon()` and `PetDismiss()` call counts, as `(abandons, dismisses)`.
+    /// Take the `PetAbandon()` and `PetDismiss()` calls left waiting where no host state was lent,
+    /// counted as `(abandons, dismisses)`, leaving the rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pet_gives_up(&mut self) -> (u32, u32) {
-        {
-            let m = self.model_ref();
-            if m.pet_abandons == 0 && m.pet_dismisses == 0 {
-                return (0, 0);
-            }
-        }
-        let m = &mut *self.model_mut();
-        (
-            std::mem::replace(&mut m.pet_abandons, 0),
-            std::mem::replace(&mut m.pet_dismisses, 0),
-        )
+        let taken = self.take_calls_where(|c| match c {
+            super::ScriptCall::PetMenu(PetMenuCall::Abandon) => Some(true),
+            super::ScriptCall::PetMenu(PetMenuCall::Dismiss) => Some(false),
+            _ => None,
+        });
+        let abandons = taken.iter().filter(|&&a| a).count() as u32;
+        (abandons, taken.len() as u32 - abandons)
     }
 
-    /// Drain the names `PetRename(name)` queued, in order.
+    /// Take the names of the `PetRename(name)` calls left waiting where no host state was lent, in
+    /// call order, leaving the rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pet_renames(&mut self) -> Vec<String> {
-        drain_field!(self, pet_renames)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::PetMenu(PetMenuCall::Rename(name)) => Some(name.clone()),
+            _ => None,
+        })
     }
 }
 
@@ -622,9 +638,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PetAbandon",
         lua.create_function(|lua, ()| {
-            if !menu_in_call(lua, PetMenuVerb::Abandon) {
-                crate::script::model_mut_of(lua).pet_abandons += 1;
-            }
+            crate::script::calls::make(lua, super::ScriptCall::PetMenu(PetMenuCall::Abandon));
             Ok(())
         })?,
     )?;
@@ -633,16 +647,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PetDismiss",
         lua.create_function(|lua, ()| {
-            if !menu_in_call(lua, PetMenuVerb::Dismiss) {
-                crate::script::model_mut_of(lua).pet_dismisses += 1;
-            }
+            crate::script::calls::make(lua, super::ScriptCall::PetMenu(PetMenuCall::Dismiss));
             Ok(())
         })?,
     )?;
 
-    // A number coerces, as `lua_tostring` does. Every call is queued, a missing name as an empty
-    // one: `PetRename 0x5d5670` checks the pet before the name, and shows `ERR_NAME_NO_NAME` for
-    // either, so the app runs both checks.
+    // A number coerces, as `lua_tostring` does. Every call reaches the host, a missing name as an
+    // empty one: `PetRename 0x5d5670` checks the pet before the name, and shows `ERR_NAME_NO_NAME`
+    // for either, so the app runs both checks.
     g.set(
         "PetRename",
         lua.create_function(|lua, name: Option<mlua::String>| {
@@ -650,9 +662,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some(name) => name.to_str()?.to_string(),
                 None => String::new(),
             };
-            if !menu_in_call(lua, PetMenuVerb::Rename(&name)) {
-                crate::script::model_mut_of(lua).pet_renames.push(name);
-            }
+            crate::script::calls::make(lua, super::ScriptCall::PetMenu(PetMenuCall::Rename(name)));
             Ok(())
         })?,
     )?;

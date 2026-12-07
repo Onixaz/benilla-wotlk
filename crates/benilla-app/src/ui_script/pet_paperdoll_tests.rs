@@ -4,8 +4,8 @@
 
 use super::test_live::PetAnswersExt;
 use benilla_ui::script::{
-    CastAt, CompanionIntent, CompanionState, CompanionView, PetStats, ScriptCall, ScriptValue,
-    UiScript, UnitCombatStats, UnitState,
+    CastAt, CompanionState, CompanionView, PetStats, ScriptCall, ScriptValue, UiScript,
+    UnitCombatStats, UnitState,
 };
 
 /// The production load; every failure naming the pet page is a test failure.
@@ -251,10 +251,7 @@ fn summon_casts_the_selection_and_dismiss_sends_it_home() {
         );
         assert!(shown(&mut s, "CompanionButton1ActiveTexture"));
         s.run("CompanionSummonButton:Click()").unwrap();
-        assert_eq!(
-            s.take_companion_intents(),
-            vec![CompanionIntent::Dismiss(10673)]
-        );
+        assert_eq!(s.take_cancel_aura_requests(), vec![10673]);
         assert_eq!(errors(&mut s), Vec::<String>::new());
     });
 }

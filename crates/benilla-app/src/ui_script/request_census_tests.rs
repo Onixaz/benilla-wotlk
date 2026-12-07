@@ -32,12 +32,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_cancel_aura_requests",
-        "ui_aura.rs",
-        "drain_aura_cancels",
-        1392,
-    ),
-    (
         "take_channel_commands",
         "ui_chat/input/mod.rs",
         "engine_verbs",
@@ -47,12 +41,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "take_chat_input",
         "ui_chat/input/mod.rs",
         "take_chat_lines",
-        1392,
-    ),
-    (
-        "take_companion_intents",
-        "ui_companion.rs",
-        "drain_companions",
         1392,
     ),
     (
@@ -81,12 +69,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_equipment_set_requests",
-        "ui_action/equipment_sets.rs",
-        "drain_equipment_sets",
-        1392,
-    ),
-    (
         "take_glue_requests",
         "ui_script/glue_mgr.rs",
         "drive_glue_mgr",
@@ -111,13 +93,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "send_opening_cinematic",
         1392,
     ),
-    (
-        "take_pet_gives_up",
-        "ui_pet/menu.rs",
-        "drain_pet_menu",
-        1392,
-    ),
-    ("take_pet_renames", "ui_pet/menu.rs", "drain_pet_menu", 1392),
     (
         "take_quest_confirms",
         "ui_quest_share.rs",
@@ -161,12 +136,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     ("take_summon_answers", "ui_summon.rs", "drain_summon", 1392),
-    (
-        "take_temp_enchant_cancels",
-        "ui_aura.rs",
-        "drain_aura_cancels",
-        1392,
-    ),
     (
         "take_trade_accept_sends",
         "ui_trade/mod.rs",

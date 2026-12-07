@@ -209,27 +209,17 @@ impl CastLadder<'_, '_> {
         let Some(d) = spells.catalog.get(spell_id) else {
             return false;
         };
+        // No player object answers false (`0x802cbf`).
+        let Some(store) = store else {
+            return false;
+        };
         let none = benilla_formats::SummonPropertiesCatalog::default();
         let summons = self.summons.as_ref().map_or(&none, |s| &s.0);
-        let critter = store.and_then(|s| s.0.unit_critter());
-        // The seat's vehicle (`0x747ff0`), when its `UNIT_FIELD_CREATEDBY` is us (`0x802d42`).
-        let me = store.and_then(|s| s.0.object_guid());
-        let own_vehicle = self
-            .seat
-            .single()
-            .ok()
-            .and_then(|p| self.objects.object(p.vehicle))
-            .filter(|v| me.is_some() && v.unit_created_by() == me)
-            .and_then(|v| v.object_entry());
-        crate::ui_action::toggle::is_active_spell(
-            spell_id,
-            d,
-            auras,
-            &spells.catalog,
-            summons,
-            critter,
-            own_vehicle,
-        )
+        let vehicle = self.seat.single().ok();
+        let vehicle = vehicle.and_then(|p| self.objects.object(p.vehicle));
+        let own_vehicle = crate::ui_action::toggle::own_vehicle(vehicle, store.0.object_guid());
+        let unit = crate::ui_action::toggle::ActiveUnit::player(&store.0, auras, own_vehicle);
+        crate::ui_action::toggle::is_active_spell(spell_id, d, unit, &spells.catalog, summons)
     }
 
     /// Our aura cancel (`0x802f80`): the early form drop at the press's step, `CMSG_CANCEL_AURA` after its listeners (`0x80324d`, `0x803458`).

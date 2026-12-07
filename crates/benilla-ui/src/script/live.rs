@@ -827,6 +827,11 @@ pub trait LiveState {
         None
     }
 
+    /// Whether creature `entry`'s record is cached, a miss asking nothing: the cache read with no callback (`0x5979d5`).
+    fn creature_record_cached(&self, _entry: u32) -> bool {
+        false
+    }
+
     /// The possess spell `[0xc234e0]`'s record when called, `None` while none is held.
     fn possess(&self) -> Option<super::PossessView> {
         None
@@ -1166,7 +1171,7 @@ pub trait LiveState {
             .clone()
     }
 
-    /// A player book spell's selected test at the call (`0x53d350`): the open trade-skill line's
+    /// A book spell's selected test at the call, the pet book's too (`0x53d350`): the open trade-skill line's
     /// spell, or a shapeshift into the player's current form.
     fn spell_selected(&self, _spell_id: u32) -> bool {
         false
@@ -3899,6 +3904,12 @@ impl LiveState for TestView {
         (self.player != Some(guid) && self.units.contains_key(&guid))
             .then(|| self.pet_stats.1.family.clone())
             .flatten()
+    }
+
+    fn creature_record_cached(&self, entry: u32) -> bool {
+        // A companion row is named off its creature's record.
+        let named = |c: &super::CompanionView| c.creature_id == entry && c.name.is_some();
+        self.companions.critters.iter().any(named) || self.companions.mounts.iter().any(named)
     }
 
     fn possess(&self) -> Option<super::PossessView> {

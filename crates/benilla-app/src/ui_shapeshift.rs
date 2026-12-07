@@ -133,11 +133,13 @@ pub(crate) fn cast_form(cast: &mut crate::spell::ScriptCast, spell_id: u32) {
         .spells
         .as_ref()
         .and_then(|s| s.forms.get(&u32::from(form_byte)));
-    // The force-admit arm uses `form_active`'s predicate, so a lit button always cancels.
+    // A force-admitted spell takes the click's active test (`0x53c168` -> `0x80dae0`).
     let disposition = d.and_then(|d| {
         if d.shapeshift_form.unwrap_or(0) == 0 {
             let auras = targeting.self_auras.iter().next();
-            crate::ui_action::toggle::active_action_toggle(spell_id, d, auras).then_some(true)
+            ladder
+                .is_active_spell(spell_id, store, auras)
+                .then_some(true)
         } else {
             crate::ui_action::toggle::form_recast_disposition(d, form_byte, row)
         }
