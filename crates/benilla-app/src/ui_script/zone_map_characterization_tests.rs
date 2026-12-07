@@ -1,6 +1,6 @@
-//! Characterization of the zone update's and the world map's events (#1392, batch 8): the first
-//! zone's map selection against its zone event, the explored bits' and the gossip point's map
-//! refresh against the next packet's event, and the zone event's place in the frame.
+//! The zone update's and the world map's events (#1392, batch 8): the first zone's map selection
+//! inside the zone feedback, the explored bits' and the gossip point's map refresh in their own
+//! packets' turns, and the zone event's place in the frame.
 
 use benilla_protocol::field::{FIELD_PLAYER_EXPLORED_ZONES_1, FIELD_PLAYER_FIELD_COINAGE};
 use benilla_protocol::SessionEvent;
@@ -21,7 +21,8 @@ fn stand_in(rig: &mut Rig, area: u32) {
         .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(area)));
 }
 
-/// The first zone the client resolves selects the player's map, then fires its zone event.
+/// The zone feedback selects the player's map while no zone is cached (`0x5204cd`, `0x5204f9`),
+/// ahead of the texts and its zone event.
 #[test]
 fn the_first_zone_selects_the_players_map() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -50,6 +51,19 @@ fn the_first_zone_selects_the_players_map() {
         vec![
             "WORLD_MAP_UPDATE | zone=Stormwind City",
             "ZONE_CHANGED_NEW_AREA | zone=Stormwind City",
+        ]
+    );
+    // With the cached zone zeroed the next feedback selects again, the old texts still standing.
+    *rig.app.world_mut().resource_mut::<crate::area::ZoneIds>() = Default::default();
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    let seen = rig.take();
+    assert_eq!(
+        pin(&seen, EVENTS, &["zone"]),
+        vec![
+            "WORLD_MAP_UPDATE | zone=Stormwind City",
+            "WORLD_MAP_UPDATE | zone=Elwynn Forest",
+            "ZONE_CHANGED_NEW_AREA | zone=Elwynn Forest",
         ]
     );
 }
@@ -82,7 +96,8 @@ fn a_zone_event_against_the_frames_on_update() {
     );
 }
 
-/// A moved explored word refreshes the map; a packet behind it in the frame fires its event.
+/// A moved explored word refreshes the map in its packet's turn, the words' watch (`0x5470d0` ->
+/// `0x546310`), ahead of the next packet's event.
 #[test]
 fn an_explored_zone_refreshes_the_map() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -99,11 +114,12 @@ fn an_explored_zone_refreshes_the_map() {
     );
     assert_eq!(
         pin(&seen, EVENTS, &["money"]),
-        vec!["PLAYER_MONEY | money=77", "WORLD_MAP_UPDATE | money=77"]
+        vec!["WORLD_MAP_UPDATE | money=0", "PLAYER_MONEY | money=77"]
     );
 }
 
-/// A gossip point refreshes the map; a packet behind it in the frame fires its event.
+/// A gossip point refreshes the map in its handler (`0x58a8e0` -> `0x7f4870` -> `0x50f490`), ahead
+/// of the next packet's event.
 #[test]
 fn a_gossip_point_refreshes_the_map() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -124,6 +140,6 @@ fn a_gossip_point_refreshes_the_map() {
     );
     assert_eq!(
         pin(&seen, EVENTS, &["money"]),
-        vec!["PLAYER_MONEY | money=77", "WORLD_MAP_UPDATE | money=77"]
+        vec!["WORLD_MAP_UPDATE | money=0", "PLAYER_MONEY | money=77"]
     );
 }

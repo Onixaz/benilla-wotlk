@@ -442,7 +442,6 @@ fn map_sets(app: &mut App) {
                 UiDrain,
                 crate::target::TargetUpdate,
                 crate::cvars::CvarSync,
-                crate::ui_chat::ChatDrain,
                 crate::ui_barber::BarberDrain,
             )
                 .in_set(PaintStep::LayerUpdate),

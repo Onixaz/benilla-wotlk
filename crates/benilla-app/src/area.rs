@@ -219,45 +219,97 @@ fn territory_visible(realm_pvp: bool, zone_flags: u32) -> bool {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ZoneEventsSet;
 
-/// Resolves the texts and PvP info, pushes the zone caches, then fires the elected zone event.
-fn feed_zone_events(
-    mut vm: crate::ui_script::InTurn,
+/// What one resolve leaves for the zone feedback's turn.
+struct ZoneStep {
+    /// No zone was cached: the feedback selects the player's map first (`0x5204cd`, `0x5204f9`).
+    select_map: bool,
+    /// The texts, the chat's zone update and the elected event; `None` where nothing moved.
+    feedback: Option<ZoneFeedback>,
+}
+
+/// The zone feedback's writes and raises, in its order.
+struct ZoneFeedback {
+    texts: benilla_ui::script::ZoneTexts,
+    chat_zone_update: bool,
+    event: Option<&'static str>,
+}
+
+/// The zone update (`0x6d7bb0`) and its feedback (`0x5204c0`), with the `World` lent to each raise:
+/// the map's first selection (`0x5204f9`), the texts, the chat's zone update (`0x520680`), the zone
+/// event (`0x5206a6`), then the usable update (`0x5206d9`). 12340 runs it from the client idle
+/// (`0x403352`); it stays in the render until the area resolves there (#1683).
+fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<()>>) {
+    // A new VM is a new session: the ids and the text cache start zeroed (`0x52928a`).
+    let Some(fresh_vm) = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .map(|script| seen.get_reset(script).1)
+    else {
+        return;
+    };
+    let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, fresh_vm) else {
+        return;
+    };
+    if step.select_map {
+        crate::ui_script::safe_world::lend(world, |s| s.sync_world_map_to_player_zone());
+    }
+    let Some(feedback) = step.feedback else {
+        return;
+    };
+    crate::ui_script::safe_world::lend(world, |s| s.set_zone_texts(feedback.texts));
+    if feedback.chat_zone_update {
+        crate::ui_chat::zone_update_step(world);
+        crate::ui_script::live::fire_handler_events(world);
+    }
+    if let Some(event) = feedback.event {
+        crate::ui_script::safe_world::raise(world, event, Vec::new());
+    }
+    // The feedback ends in the usable update, which reads the place written by the resolve.
+    crate::ui_action::usable_cache::step(crate::ui_action::usable_cache::Pass::Full)(world);
+    crate::ui_script::live::fire_handler_events(world);
+}
+
+/// Resolves the ids, the place, the texts and the PvP info, and elects the zone event; `None`
+/// where the zone update does not run.
+fn resolve_zone(
+    In(fresh_vm): In<bool>,
     world: benilla_world::world_point::WorldPoint,
     areas: Option<Res<AreaTableRes>>,
     factions: Option<Res<Factions>>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     movers: Query<(), With<crate::net::ActiveMover>>,
     roster: Option<Res<crate::char_select::Roster>>,
-    mut cache: Local<crate::ui_script::VmMemo<ZoneCache>>,
+    mut cache: Local<ZoneCache>,
     mut place: ResMut<PlayerPlace>,
     mut ids: ResMut<ZoneIds>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
-) {
-    let (Some(mut script), Some(areas)) = (vm.turn(), areas) else {
-        return;
-    };
-    let (cache, fresh_vm) = cache.get_reset(&script);
+) -> Option<ZoneStep> {
     if fresh_vm {
+        *cache = ZoneCache::default();
         *ids = ZoneIds::default();
     }
+    let areas = areas?;
     // The zone update skips with neither the active mover (`0x6d7be2`) nor the active player (`0x6d7c01`) held (`0x6d7c0b`).
     if movers.is_empty() && self_store.is_empty() {
-        return;
+        return None;
     }
-    let Some(leaf) = world.area() else { return };
-    let Some(leaf_row) = areas.0.get(leaf) else {
-        // An unknown id keeps the last state, as the resolver does for areaId 0.
-        return;
-    };
+    let leaf = world.area()?;
+    // An unknown id keeps the last state, as the resolver does for areaId 0.
+    let leaf_row = areas.0.get(leaf)?;
     let zone = if leaf_row.zone_id == 0 {
         leaf
     } else {
         leaf_row.zone_id
     };
     let now = ZoneIds { zone, area: leaf };
+    // The cached zone's zero test, ahead of the ids' write (`0x5204cd`, `0x5204e4`).
+    let select_map = ids.zone == 0;
     if *ids != now {
         *ids = now;
     }
+    let quiet = Some(ZoneStep {
+        select_map,
+        feedback: None,
+    });
     let real_zone_text = areas.0.name(zone).unwrap_or_default().to_string();
     let indoor = world.area_interior().is_some();
     let fresh = PlayerPlace {
@@ -287,7 +339,7 @@ fn feed_zone_events(
             && k.group_area_id != 0
             && (cache.wmo_id, cache.wmo_group) == (k.wmo_id, wmo_group)
         {
-            return;
+            return quiet;
         }
         cache.wmo_id = k.wmo_id;
         // The whole-WMO -1 row. An unnamed one with `AreaTableID` 0 takes the leaf's name, which
@@ -332,10 +384,10 @@ fn feed_zone_events(
         signal.subzone_text.clone()
     };
 
-    let event = elect_event(cache, &signal);
+    let event = elect_event(&cache, &signal);
     let minimap_changed = cache.minimap_text != minimap_text;
     if event.is_none() && !minimap_changed {
-        return;
+        return quiet;
     }
 
     // GetZonePVPInfo (`0x51ba50`): the subzone's flags when there is one, else the zone's, name a
@@ -396,7 +448,7 @@ fn feed_zone_events(
     if zone_update {
         cache.real_zone_text = real_zone_text.clone();
     }
-    script.set_zone_texts(benilla_ui::script::ZoneTexts {
+    let texts = benilla_ui::script::ZoneTexts {
         zone: signal.zone_text.clone(),
         real_zone: real_zone_text,
         subzone: signal.subzone_text.clone(),
@@ -408,19 +460,15 @@ fn feed_zone_events(
             .map(str::to_string),
         pvp_subzone,
         pvp_poi: leaf_row.flags & 0x8000 != 0,
-    });
+    };
 
     let flags = self_store.single().ok().map(|s| s.0.unit_flags());
     let (running, waiting) = cinematic
         .as_deref()
         .map_or((false, false), |c| (c.is_playing(), c.is_waiting()));
-    if zone_update && crate::ui_chat::zone_text_runs_zone_update(flags, running, waiting) {
-        if let Some(ui) = script.queue() {
-            ui.world(crate::ui_chat::zone_update_step);
-        }
-    }
+    let chat_zone_update =
+        zone_update && crate::ui_chat::zone_text_runs_zone_update(flags, running, waiting);
     if let Some(event) = event {
-        script.fire_event(event, vec![]);
         debug!(
             "area: {event} → zone {:?} / sub {:?} ({pvp_type})",
             signal.zone_text, signal.subzone_text
@@ -429,19 +477,20 @@ fn feed_zone_events(
     if minimap_changed {
         debug!("area: minimap zone text → {minimap_text:?}");
     }
-    // The zone feedback ends in the usable update (`0x5206d9`), a step in turn after its events:
-    // it reads the place written above.
-    if let Some(ui) = script.queue() {
-        ui.world(crate::ui_action::usable_cache::step(
-            crate::ui_action::usable_cache::Pass::Full,
-        ));
-    }
     cache.zone_id = Some(signal.zone_id);
     cache.zone_text = signal.zone_text;
     cache.subzone_text = signal.subzone_text;
     cache.minimap_text = minimap_text;
     cache.indoor = signal.indoor;
     cache.wmo_group = wmo_group;
+    Some(ZoneStep {
+        select_map,
+        feedback: Some(ZoneFeedback {
+            texts,
+            chat_zone_update,
+            event,
+        }),
+    })
 }
 
 /// The shared area catalog and the zone-event feed.
@@ -459,7 +508,7 @@ impl Plugin for AreaPlugin {
                 Update,
                 // After the leaf authority: leaf, indoor bit and names must come from one frame, as
                 // in the client's single-pass resolve, or a stale leaf fires a spurious splash.
-                crate::ui_script::raises::then_fire(feed_zone_events)
+                feed_zone_events
                     .in_set(crate::ui_script::UiPaint)
                     .in_set(ZoneEventsSet),
             )

@@ -168,7 +168,8 @@ impl Plugin for CinematicPlugin {
             // `0x51d7d8`).
             .add_systems(
                 Update,
-                crate::ui_script::raises::then_fire(feed_ui.run_if(crate::ui_script::ingame_ui_up))
+                feed_ui
+                    .run_if(crate::ui_script::ingame_ui_up)
                     .in_set(crate::ui_script::UiPaint),
             )
             // The cursor and the bars, after the driver settled this frame's state.
@@ -177,13 +178,6 @@ impl Plugin for CinematicPlugin {
                 drive_letterbox
                     .in_set(crate::player::CameraSeatSet)
                     .after(drive),
-            )
-            // `OpeningCinematic()` sends in its call (`0x5166f0` at `0x516727`); the asks the frame's
-            // calls queued go out in the drains after the tick (#1392).
-            .add_systems(
-                Update,
-                crate::ui_script::raises::then_fire(send_opening_cinematic)
-                    .in_set(crate::ui_script::UiDrain),
             )
             // Leaving the world drops a cinematic with no ack, as the reference's teardown does
             // (it clears the flag and sends no `CMSG_COMPLETE_CINEMATIC`).
@@ -569,57 +563,41 @@ fn abandon_on_leaving_world(
     fade.clear();
 }
 
-/// Fire the `CINEMATIC_START`/`CINEMATIC_STOP` edges and keep `InCinematic()` current. The memo
-/// is per VM, so a `/reload` mid-cinematic re-fires `CINEMATIC_START` into the rebuilt tree.
-fn feed_ui(
-    cine: Res<Cinematic>,
-    mut script: crate::ui_script::InTurn,
-    mut published: Local<crate::ui_script::VmMemo<Option<bool>>>,
-) {
-    let Some(mut script) = script.turn() else {
+/// Fire the `CINEMATIC_START`/`CINEMATIC_STOP` edges with the `World` lent and keep `InCinematic()`
+/// current (`0x527fec`, `0x51d7d8`). The memo is per VM, so a `/reload` mid-cinematic re-fires
+/// `CINEMATIC_START` into the rebuilt tree.
+fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Option<bool>>>) {
+    let Some(playing) = world.get_resource::<Cinematic>().map(Cinematic::is_playing) else {
         return;
     };
-    let playing = cine.is_playing();
-    // VM-scoped: a plain `Local` would leave ESC dead after a mid-cinematic `/reload`.
-    let published = published.get(&script);
-    if *published == Some(playing) {
-        return;
-    }
-    // A fresh VM is already out of a cinematic: seed the memo rather than fire a `CINEMATIC_STOP`
-    // the reference never sends unedged.
-    if published.is_none() && !playing {
-        *published = Some(false);
-        return;
-    }
-    *published = Some(playing);
-    script.set_in_cinematic(playing);
-    script.fire_event(
-        if playing {
-            "CINEMATIC_START"
-        } else {
-            "CINEMATIC_STOP"
-        },
-        vec![],
-    );
+    let edge = crate::ui_script::safe_world::lend(world, |script| {
+        // VM-scoped: a plain `Local` would leave ESC dead after a mid-cinematic `/reload`.
+        let published = published.get(script);
+        if *published == Some(playing) {
+            return false;
+        }
+        // A fresh VM is already out of a cinematic: seed the memo rather than fire a
+        // `CINEMATIC_STOP` the reference never sends unedged.
+        if published.is_none() && !playing {
+            *published = Some(false);
+            return false;
+        }
+        *published = Some(playing);
+        script.set_in_cinematic(playing);
+        script.fire_event(
+            if playing {
+                "CINEMATIC_START"
+            } else {
+                "CINEMATIC_STOP"
+            },
+            vec![],
+        );
+        true
+    });
     // The end's chat zone update follows its event (`0x51d7d8`, `0x51d915`).
-    if !playing {
-        if let Some(ui) = script.queue() {
-            ui.world(crate::ui_chat::zone_update_after_cinematic);
-        }
-    }
-}
-
-/// Each Lua `OpeningCinematic()` is one empty `CMSG_OPENING_CINEMATIC`; the server answers, if at
-/// all, with the `SMSG_TRIGGER_CINEMATIC` [`take_trigger`] plays.
-fn send_opening_cinematic(mut script: crate::ui_script::InTurn, net: Option<Res<NetCommands>>) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let asks = script.take_opening_cinematic_asks();
-    if let Some(net) = net {
-        for _ in 0..asks {
-            let _ = net.0.send(ClientCommand::OpeningCinematic);
-        }
+    if edge == Some(true) && !playing {
+        crate::ui_chat::zone_update_after_cinematic(world);
+        crate::ui_script::live::fire_handler_events(world);
     }
 }
 
@@ -895,42 +873,6 @@ mod settling_under_black {
     }
 }
 
-/// Lua's `OpeningCinematic()` reaches the wire as one empty `CMSG_OPENING_CINEMATIC` per call.
-#[cfg(test)]
-mod opening_cinematic {
-    use super::*;
-
-    #[test]
-    fn each_call_sends_one_opening_cinematic() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut app = App::new();
-        app.insert_resource(NetCommands(tx));
-        app.insert_non_send_resource(UiScript::new().unwrap());
-        app.add_systems(Update, send_opening_cinematic);
-        app.world()
-            .non_send_resource::<UiScript>()
-            .run("OpeningCinematic() OpeningCinematic()")
-            .unwrap();
-        app.update();
-        let sent = rx
-            .try_iter()
-            .filter(|c| matches!(c, ClientCommand::OpeningCinematic))
-            .count();
-        assert_eq!(sent, 2);
-        app.update();
-        assert_eq!(rx.try_iter().count(), 0, "drained once");
-        // The opcode the reference sends.
-        assert_eq!(
-            benilla_protocol::messages::opcode::CMSG_OPENING_CINEMATIC,
-            0xf9
-        );
-        assert_eq!(
-            benilla_protocol::messages::opcode_name(0xf9),
-            Some("CMSG_OPENING_CINEMATIC")
-        );
-    }
-}
-
 /// The cinematic's edges into the VM: `CINEMATIC_START` and `CINEMATIC_STOP`, with what
 /// `InCinematic()` answers inside each.
 #[cfg(test)]
@@ -953,7 +895,7 @@ mod ui_edges {
             )
             .unwrap();
         app.insert_non_send_resource(script);
-        app.add_systems(Update, crate::ui_script::raises::then_fire(feed_ui));
+        app.add_systems(Update, feed_ui);
         app
     }
 

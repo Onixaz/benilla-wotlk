@@ -117,9 +117,13 @@ pub enum ChannelCommand {
 }
 
 impl super::UiScript {
-    /// Channel verbs called since the last drain, in call order.
+    /// The channel verbs left waiting where no host was lent, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_channel_commands(&mut self) -> Vec<ChannelCommand> {
-        drain_field!(self, channel_commands)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Channel(cmd) => Some(cmd.clone()),
+            _ => None,
+        })
     }
 
     /// The guild-recruitment latch (`[0xac7a3c]`): `1` AUTO, any other value STANDARD.
@@ -155,27 +159,23 @@ impl super::UiScript {
     }
 }
 
-/// The pane's selection asks (`0x4fe530`), queued under its model borrow, sent on the host inside
-/// the same call once it lets go; with no host lent they stay recorded.
+/// The pane's selection asks (`0x4fe530`), noted under its model borrow, sent on the host inside
+/// the same call once it lets go.
 pub(super) fn send_queued(lua: &Lua) {
-    if !super::world_loan::lent() {
-        return;
-    }
-    let queued = std::mem::take(&mut crate::script::model_mut_of(lua).channel_commands);
-    for cmd in queued {
+    let noted = std::mem::take(&mut crate::script::model_mut_of(lua).channel_commands);
+    for cmd in noted {
         push(lua, cmd);
     }
 }
 
-/// A channel verb's send, made on the host inside the call; with no host lent the VM records it,
-/// which only its tests read. The caller holds no model borrow. `false` when the verb returned
-/// before its work.
+/// A channel verb's send, made on the host inside the call; with no host lent it waits in the
+/// call queue. The caller holds no model borrow. `false` when the verb returned before its work.
 fn push(lua: &Lua, cmd: ChannelCommand) -> bool {
     match super::calls::ask_host(lua, &super::HostAsk::Channel(cmd.clone())) {
         Some(super::HostAnswer::Declined) => false,
         Some(_) => true,
         None => {
-            crate::script::model_mut_of(lua).channel_commands.push(cmd);
+            super::calls::make(lua, super::ScriptCall::Channel(cmd));
             true
         }
     }

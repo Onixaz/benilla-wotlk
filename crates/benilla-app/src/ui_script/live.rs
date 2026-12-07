@@ -794,6 +794,9 @@ impl LiveState for LiveView<'_, '_> {
                 V::ShowingHelm(show) => C::ShowingHelm { show },
                 V::ShowingCloak(show) => C::ShowingCloak { show },
                 V::ActionBarToggles(toggles) => C::SetActionBarToggles { toggles },
+                // `MSG_RANDOM_ROLL` (`0x5166bb`) and the empty `CMSG_OPENING_CINEMATIC` (`0x516727`).
+                V::RandomRoll { min, max } => C::RandomRoll { min, max },
+                V::OpeningCinematic => C::OpeningCinematic,
             });
         }
         true

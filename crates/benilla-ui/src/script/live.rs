@@ -24,6 +24,10 @@ pub enum VerbSend {
     ShowingCloak(bool),
     /// `SetActionBarToggles` (`0x5a8290`): `CMSG_SET_ACTIONBAR_TOGGLES` with its four bits.
     ActionBarToggles(u8),
+    /// `RandomRoll` (`0x516610`): `CMSG_RANDOM_ROLL` with its bounds (`0x5166bb`).
+    RandomRoll { min: u32, max: u32 },
+    /// `OpeningCinematic` (`0x5166f0`): the empty `CMSG_OPENING_CINEMATIC` (`0x516727`).
+    OpeningCinematic,
 }
 
 /// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.

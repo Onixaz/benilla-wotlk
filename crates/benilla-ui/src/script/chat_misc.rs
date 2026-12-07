@@ -1,6 +1,6 @@
 //! The engine verbs stock `ChatFrame.lua`'s slash handlers call that are not sends, channels or
 //! window state: `DoEmote`, `RandomRoll`, `AssistByName`, `ConsoleExec`, `LoggingChat` and
-//! `LoggingCombat`. Each is a queue or a flag the app drains.
+//! `LoggingCombat`. Each acts on the host inside its call.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -27,25 +27,24 @@ pub enum EmoteTarget {
 /// The `none` token's guid (`0x60afc9`), which resolves and names no object.
 const NONE_TOKEN_GUID: u64 = u64::MAX;
 
-/// The reference's `lua_tonumber` coercion: a number or a numeric string; anything else is 0.
-fn to_u32(v: &Value) -> u32 {
+/// An argument as `lua_tolstring` reads it (`0x516646`): a string, or a number's text.
+fn arg_text(v: &Value) -> Option<String> {
     match v {
-        Value::Integer(i) => u32::try_from(*i).unwrap_or(0),
-        Value::Number(n) if n.is_finite() && *n >= 0.0 => *n as u32,
-        Value::String(s) => s
-            .to_str()
-            .ok()
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .filter(|n| n.is_finite() && *n >= 0.0)
-            .map_or(0, |n| n as u32),
-        _ => 0,
+        Value::String(s) => Some(s.to_string_lossy()),
+        Value::Integer(i) => Some(i.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
     }
 }
 
 impl super::UiScript {
-    /// `DoEmote` calls since the last drain.
+    /// The `DoEmote` calls left waiting where no host state was lent, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_emote_requests(&mut self) -> Vec<EmoteRequest> {
-        drain_field!(self, emote_requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Emote(e) => Some(e.clone()),
+            _ => None,
+        })
     }
 
     /// `DoEmote`'s second argument through the resolver (`0x520190`, typemask `0x10`, filter 0): the
@@ -71,14 +70,22 @@ impl super::UiScript {
         }
     }
 
-    /// `RandomRoll(min, max)` calls since the last drain, each a `CMSG_RANDOM_ROLL`.
+    /// The `RandomRoll` sends left waiting where no view took them, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_roll_requests(&mut self) -> Vec<(u32, u32)> {
-        drain_field!(self, roll_requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Send(super::VerbSend::RandomRoll { min, max }) => Some((*min, *max)),
+            _ => None,
+        })
     }
 
-    /// `ConsoleExec` lines that write no CVar: the app's console commands (`reloadui`, …).
+    /// The `ConsoleExec` lines that write no CVar, left waiting where no host state was lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_console_lines(&mut self) -> Vec<String> {
-        drain_field!(self, console_lines)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Console(line) => Some(line.clone()),
+            _ => None,
+        })
     }
 
     /// `(chat, combat)`, as `LoggingChat` and `LoggingCombat` last set them.
@@ -99,7 +106,7 @@ impl super::UiScript {
 pub(super) fn install_console_exec(lua: &Lua) -> mlua::Result<()> {
     // `ConsoleExec("name value")`: a registered CVar with a value is written at once, as `SetCVar`
     // writes it; anything else, a bare CVar name included (the reference answers it with
-    // `CVar "%s" is "%s"`), goes to the app's command registry.
+    // `CVar "%s" is "%s"`), runs on the host's command registry inside the call.
     lua.globals().set(
         "ConsoleExec",
         lua.create_function(|lua, line: Option<String>| {
@@ -121,9 +128,8 @@ pub(super) fn install_console_exec(lua: &Lua) -> mlua::Result<()> {
                     value.to_string(),
                 );
             } else {
-                crate::script::model_mut_of(lua)
-                    .console_lines
-                    .push(line.clone());
+                // The console runs the line inside the call (`0x6082a9`).
+                super::calls::make(lua, super::ScriptCall::Console(line));
             }
             Ok(())
         })?,
@@ -136,21 +142,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "DoEmote",
-        lua.create_function(|lua, (token, target): (Option<String>, Value)| {
-            let Some(token) = token.filter(|t| !t.is_empty()) else {
-                return Ok(());
+        lua.create_function(|lua, (token, target): (Value, Value)| {
+            // A first argument that is no string raises (`0x500997` -> `0x500ac2`); a token no
+            // emote row names returns (`0x500a3d`).
+            let Some(token) = arg_text(&token) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: DoEmote(\"emote\"[, \"target\"])",
+                ));
             };
-            let mut model = crate::script::model_mut_of(lua);
-            model.emote_requests.push(EmoteRequest {
+            if token.is_empty() {
+                return Ok(());
+            }
+            let request = EmoteRequest {
                 token: token.to_ascii_uppercase(),
-                target: match target {
-                    Value::String(s) => Some(s.to_string_lossy()),
-                    Value::Integer(i) => Some(i.to_string()),
-                    Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                }
-                .filter(|t| !t.is_empty()),
-            });
+                target: arg_text(&target).filter(|t| !t.is_empty()),
+            };
+            // The emote's gates and its send inside the call (`0x500ab4` -> `0x6dd9e0`).
+            super::calls::make(lua, super::ScriptCall::Emote(request));
             Ok(())
         })?,
     )?;
@@ -180,12 +188,31 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // RandomRoll(min, max) (`0x516610`): both arguments read as integers; a roll of 0 to 0, a
+    // negative low bound, a high bound under the low or over 1000000 sends nothing
+    // (`0x516669`-`0x516687`); the rest send `CMSG_RANDOM_ROLL` inside the call (`0x5166bb`).
     g.set(
         "RandomRoll",
         lua.create_function(|lua, (min, max): (Value, Value)| {
-            let (min, max) = (to_u32(&min), to_u32(&max));
-            let mut model = crate::script::model_mut_of(lua);
-            model.roll_requests.push((min, max));
+            let (Some(min), Some(max)) = (arg_text(&min), arg_text(&max)) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: RandomRoll(\"max\") or RandomRoll(\"min\", \"max\")",
+                ));
+            };
+            let (min, max) = (
+                super::cvars::sstr_to_int(&min),
+                super::cvars::sstr_to_int(&max),
+            );
+            if (min == 0 && max == 0) || min < 0 || max < min || max > 1_000_000 {
+                return Ok(());
+            }
+            super::live::send_in_call(
+                lua,
+                super::VerbSend::RandomRoll {
+                    min: min as u32,
+                    max: max as u32,
+                },
+            );
             Ok(())
         })?,
     )?;
@@ -271,8 +298,11 @@ mod tests {
     #[test]
     fn do_emote_queues_the_uppercased_token_and_a_non_empty_target() {
         let mut s = UiScript::new().unwrap();
-        s.run("DoEmote('wave', 'Bob') DoEmote('DANCE', '') DoEmote('') DoEmote()")
+        s.run("DoEmote('wave', 'Bob') DoEmote('DANCE', '') DoEmote('')")
             .unwrap();
+        // No string to read is the usage error (`0x500ac2`).
+        let e = s.run("DoEmote()").unwrap_err().to_string();
+        assert!(e.contains("Usage: DoEmote(\"emote\"[, \"target\"])"), "{e}");
         assert_eq!(
             s.take_emote_requests(),
             vec![
@@ -339,12 +369,50 @@ mod tests {
         );
     }
 
+    /// The bounds are read as integers and gated before the send (`0x516669`-`0x516687`): 0 to 0,
+    /// a negative low bound, a high bound under the low one or over 1000000 send nothing, and an
+    /// argument that is no string raises the usage (`0x5166d3`).
     #[test]
-    fn random_roll_coerces_the_strings_the_stock_handler_passes() {
+    fn random_roll_reads_gates_and_sends_its_bounds() {
         let mut s = UiScript::new().unwrap();
-        s.run("RandomRoll('1', '100') RandomRoll(5, 10) RandomRoll('x', nil)")
-            .unwrap();
-        assert_eq!(s.take_roll_requests(), vec![(1, 100), (5, 10), (0, 0)]);
+        s.run(
+            "RandomRoll('1', '100') RandomRoll(5, 10) RandomRoll('x', 'y') RandomRoll(0, 0) \
+             RandomRoll(7, 3) RandomRoll('-1', '5') RandomRoll(0, 1000001) RandomRoll(0, 1000000) \
+             RandomRoll(3, 3)",
+        )
+        .unwrap();
+        assert_eq!(
+            s.take_roll_requests(),
+            vec![(1, 100), (5, 10), (0, 1_000_000), (3, 3)]
+        );
+        let e = s.run("RandomRoll('1', nil)").unwrap_err().to_string();
+        assert!(
+            e.contains("Usage: RandomRoll(\"max\") or RandomRoll(\"min\", \"max\")"),
+            "{e}"
+        );
+        assert!(s.take_roll_requests().is_empty());
+    }
+
+    /// With a host lent, the roll, the emote and the console line each reach it inside their call,
+    /// in call order.
+    #[test]
+    fn the_roll_the_emote_and_the_console_line_reach_the_host_inside_their_calls() {
+        let mut s = UiScript::new().unwrap();
+        let calls = s.run_recording("RandomRoll(1, 100) DoEmote('wave') ConsoleExec('reloadui')");
+        assert_eq!(
+            calls,
+            [
+                crate::script::ScriptCall::Send(crate::script::VerbSend::RandomRoll {
+                    min: 1,
+                    max: 100
+                }),
+                crate::script::ScriptCall::Emote(EmoteRequest {
+                    token: "WAVE".into(),
+                    target: None
+                }),
+                crate::script::ScriptCall::Console("reloadui".into()),
+            ]
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! Characterization of the chat verbs' timing (#1392, batch 8): `DoEmote`, `RandomRoll`,
-//! `ConsoleExec`, `OpeningCinematic`, a channel verb and a submitted line, each verb's packet and
-//! line read off the `login_full` tap and the observer.
+//! The chat verbs' timing (#1392, batch 8): `DoEmote`, `RandomRoll`, `ConsoleExec`,
+//! `OpeningCinematic`, a channel verb and a submitted line each act before their call returns, as
+//! 12340's do; each verb's packet and line is read off the `login_full` tap and the observer.
 
 use crossbeam_channel::Receiver;
 
@@ -44,7 +44,7 @@ fn system_lines(seen: &[Seen]) -> Vec<String> {
     pin(seen, &["CHAT_MSG_SYSTEM"], &[])
 }
 
-/// `DoEmote("WAVE")` sends its `CMSG_TEXT_EMOTE`.
+/// `DoEmote("WAVE")` sends its `CMSG_TEXT_EMOTE` before it returns (`0x500980`, sent `0x500ab4`).
 #[test]
 fn do_emote_sends_its_text_emote() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -53,12 +53,13 @@ fn do_emote_sends_its_text_emote() {
     rig.run(1);
     sent(&rx);
     lua(&mut rig, r#"DoEmote("WAVE")"#);
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued for the drain");
+    assert_eq!(sent(&rx), ["emote at 0x0"], "sent inside the call");
     rig.run(2);
-    assert_eq!(sent(&rx), ["emote at 0x0"], "sent by the frame's drain");
+    assert_eq!(sent(&rx), Vec::<String>::new(), "sent once");
 }
 
-/// `RandomRoll` sends its `CMSG_RANDOM_ROLL`, whatever its bounds.
+/// `RandomRoll` sends its `MSG_RANDOM_ROLL` before it returns (`0x5166bb`); a roll of nothing, a
+/// low bound over the high one and a high bound past a million send nothing (`0x516669`-`0x516687`).
 #[test]
 fn random_roll_sends_its_roll() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -68,14 +69,14 @@ fn random_roll_sends_its_roll() {
     sent(&rx);
     lua(
         &mut rig,
-        "RandomRoll(1, 100) RandomRoll(0, 0) RandomRoll(7, 3)",
+        r#"RandomRoll("1", "100") RandomRoll("0", "0") RandomRoll("7", "3") RandomRoll("1", "1000001")"#,
     );
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued for the drain");
+    assert_eq!(sent(&rx), ["roll 1 100"], "sent inside the call");
     rig.run(2);
-    assert_eq!(sent(&rx), ["roll 1 100", "roll 0 0", "roll 7 3"]);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "sent once");
 }
 
-/// `ConsoleExec` on a bare CVar name prints the CVar's line.
+/// `ConsoleExec` on a bare CVar name prints the CVar's line before it returns (`0x6082a9`).
 #[test]
 fn console_exec_prints_a_bare_cvars_line() {
     let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -83,18 +84,17 @@ fn console_exec_prints_a_bare_cvars_line() {
     };
     rig.run(1);
     rig.take();
-    let inside = lua(&mut rig, r#"ConsoleExec("autoDismount")"#);
-    assert_eq!(system_lines(&inside), Vec::<String>::new(), "queued");
-    rig.run(2);
-    let later = rig.take();
-    let later = system_lines(&later);
+    let inside = system_lines(&lua(&mut rig, r#"ConsoleExec("autoDismount")"#));
     assert!(
-        matches!(later.as_slice(), [line] if line.starts_with(r#"CHAT_MSG_SYSTEM CVar "autoDismount" is "1""#)),
-        "{later:?}"
+        matches!(inside.as_slice(), [line] if line.starts_with(r#"CHAT_MSG_SYSTEM CVar "autoDismount" is "1""#)),
+        "{inside:?}"
     );
+    rig.run(2);
+    assert_eq!(system_lines(&rig.take()), Vec::<String>::new(), "once");
 }
 
-/// `OpeningCinematic()` sends its empty `CMSG_OPENING_CINEMATIC`, once a call.
+/// `OpeningCinematic()` sends its empty `CMSG_OPENING_CINEMATIC` before it returns, once a call
+/// (`0x5166f0`, sent `0x516727`).
 #[test]
 fn opening_cinematic_sends_its_ask() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -103,13 +103,13 @@ fn opening_cinematic_sends_its_ask() {
     rig.run(1);
     sent(&rx);
     lua(&mut rig, "OpeningCinematic() OpeningCinematic()");
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued for the drain");
-    rig.run(2);
     assert_eq!(sent(&rx), ["opening cinematic", "opening cinematic"]);
+    rig.run(2);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "sent once each");
 }
 
-/// A channel verb sends inside its call (`0x507a80`), and an emote and a roll around it keep the
-/// call order on the wire.
+/// A roll, a channel join and an emote each send inside their call, so the wire keeps the call
+/// order (`0x5166bb`, `0x507a80`, `0x500ab4`).
 #[test]
 fn a_join_between_a_roll_and_an_emote() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -119,37 +119,39 @@ fn a_join_between_a_roll_and_an_emote() {
     sent(&rx);
     lua(
         &mut rig,
-        r#"RandomRoll(1, 100) JoinChannelByName("charzpin") DoEmote("WAVE")"#,
+        r#"RandomRoll("1", "100") JoinChannelByName("charzpin") DoEmote("WAVE")"#,
     );
-    assert_eq!(
-        sent(&rx),
-        ["join charzpin"],
-        "the join alone is in its call"
-    );
+    assert_eq!(sent(&rx), ["roll 1 100", "join charzpin", "emote at 0x0"]);
     rig.run(2);
-    assert_eq!(sent(&rx), ["emote at 0x0", "roll 1 100"]);
+    assert_eq!(sent(&rx), Vec::<String>::new());
 }
 
-/// A line a probe submits (`/played`, `/chatlist`, a line with no slash) runs in a frame after it.
+/// A line submitted with the `World` lent runs where it is submitted, in submit order; a probe's,
+/// submitted with none lent, runs at the next apply of the waiting calls.
 #[test]
-fn a_submitted_line_runs_in_the_next_frame() {
+fn a_submitted_line_runs_where_it_is_submitted() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     rig.run(1);
     sent(&rx);
-    for line in ["/played", "/chatlist charzpin", ".gm on"] {
-        rig.app
-            .world_mut()
-            .non_send_resource_mut::<benilla_ui::script::UiScript>()
-            .push_chat_input(line.into());
-    }
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        for line in ["/played", ".gm on", "/chatlist charzpin"] {
+            s.push_chat_input(line.into());
+        }
+    })
+    .expect("a VM");
+    assert_eq!(sent(&rx), ["played true", "say .gm on", "list charzpin"]);
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .push_chat_input("/played".into());
     assert_eq!(sent(&rx), Vec::<String>::new());
     rig.run(1);
-    assert_eq!(sent(&rx), ["say .gm on", "played true", "list charzpin"]);
+    assert_eq!(sent(&rx), ["played true"]);
 }
 
-/// A dev instrument's `SlashCmdList` row (`/chattest`) prints its lines.
+/// A dev instrument's `SlashCmdList` row (`/chattest`) prints its lines inside the row's call.
 #[test]
 fn a_dev_instruments_slash_row_prints_its_lines() {
     if !crate::run_mode::dev_affordances() {
@@ -161,12 +163,9 @@ fn a_dev_instruments_slash_row_prints_its_lines() {
     rig.run(1);
     rig.take();
     let inside = lua(&mut rig, r#"SlashCmdList["BENILLA_CHATTEST"]("")"#);
-    assert_eq!(system_lines(&inside).len(), 0, "queued for the drain");
-    rig.run(2);
-    let later = rig.take();
     assert!(
-        !pin(&later, &["CHAT_MSG_SAY"], &[]).is_empty(),
+        !pin(&inside, &["CHAT_MSG_SAY"], &[]).is_empty(),
         "the battery's lines: {:?}",
-        later.iter().map(|s| s.event.clone()).collect::<Vec<_>>()
+        inside.iter().map(|s| s.event.clone()).collect::<Vec<_>>()
     );
 }

@@ -367,8 +367,6 @@ pub(crate) struct Model {
     /// The recruitment auto-join latch, the chat's guild-recruitment mode: 0 `STANDARD`, 1 `AUTO`.
     /// Boots at 1, as the reference writes `AUTO` for an untouched option.
     pub(crate) guild_recruitment_mode: i32,
-    /// `DoEmote` calls queued.
-    pub(crate) emote_requests: Vec<super::chat_misc::EmoteRequest>,
     /// The override bindings (`[0xbeadd8]`), filed by frame.
     pub(crate) override_bindings: super::binding_commands::OverrideBindings,
     /// A macro is running (`[0xbeaf4c]`); `StopMacro` clears it.
@@ -398,12 +396,8 @@ pub(crate) struct Model {
     pub(crate) joystick_enabled: HashSet<FrameHandle>,
     /// Bytes per tag at the last `UpdateAddOnMemoryUsage`.
     pub(crate) addon_memory: Vec<usize>,
-    /// `RandomRoll` calls queued.
-    pub(crate) roll_requests: Vec<(u32, u32)>,
     /// The recorded chat lines and the complaints filed from them.
     pub(crate) chat_records: super::chat_record::ChatRecords,
-    /// `ConsoleExec` lines that were not CVar writes.
-    pub(crate) console_lines: Vec<String>,
     /// `LoggingChat` and `LoggingCombat`'s flags (`0xb759d0`).
     pub(crate) logging_chat: bool,
     pub(crate) logging_combat: bool,
@@ -862,9 +856,6 @@ pub(crate) struct Model {
     /// The skill list the verbs read where no view lends the game's, a test's rebuild.
     pub(crate) skill_list: skills::SkillList,
 
-    /// Lines for the app's slash-command parser: a probe's, or a host `SlashCmdList` row's.
-    pub(crate) chat_input: Vec<String>,
-
     /// The world map's pushed catalog and feed, and its selection.
     pub(crate) worldmap: super::worldmap::WorldMapState,
     /// Nameplate `Button`s under `WorldFrame`, never shrunk, visible to `GetChildren()`.
@@ -883,8 +874,6 @@ pub(crate) struct Model {
     /// The live zoom indices `[outdoor, indoor]` where no lent view holds them (a bare VM): the
     /// statics' stand-in, 3 as in `.data` (`0xaf4e4c`, `0xaf4e50`).
     pub(crate) minimap_zoom: [u8; 2],
-    /// `OpeningCinematic()` calls, one empty `CMSG_OPENING_CINEMATIC` each.
-    pub(crate) opening_cinematic_asks: u32,
     /// `GetRealmName()`: `""` until pushed, never nil, since addons index tables with it at load.
     pub(crate) realm_name: String,
     /// The local player record, seeded at world entry before addons load, then kept by `"player"`
@@ -1477,8 +1466,6 @@ impl Model {
             language_table: Vec::new(),
             channel_commands: Vec::new(),
             guild_recruitment_mode: 1,
-            emote_requests: Vec::new(),
-            roll_requests: Vec::new(),
             override_bindings: Default::default(),
             macro_running: false,
             macro_actions: u32::MAX,
@@ -1492,7 +1479,6 @@ impl Model {
             attribute_changes_allowed: HashSet::new(),
             joystick_enabled: HashSet::new(),
             addon_memory: Vec::new(),
-            console_lines: Vec::new(),
             chat_records: Default::default(),
             logging_chat: false,
             logging_combat: false,
@@ -1698,7 +1684,6 @@ impl Model {
             cursor_walked: false,
             minimap_facing: 0.0,
             minimap_zoom: [crate::widget::MINIMAP_DEFAULT_ZOOM; 2],
-            opening_cinematic_asks: 0,
             realm_name: String::new(),
             player_record: super::PlayerRecord::default(),
             #[cfg(any(test, feature = "fixtures"))]
@@ -1750,7 +1735,6 @@ impl Model {
             world_frame_made: false,
             #[cfg(any(test, feature = "fixtures"))]
             unit_reach: HashMap::new(),
-            chat_input: Vec::new(),
             skill_list: skills::SkillList::default(),
         }
     }

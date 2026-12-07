@@ -4,7 +4,6 @@
 use benilla_protocol::messages::GroupMemberEntry;
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::UiScript;
-use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use crossbeam_channel::Receiver;
 
@@ -87,13 +86,8 @@ fn type_lines(c: &mut Client, lines: &[&str]) {
     benilla_world::world_point::init_world_point_resources(world);
     world.insert_resource(table);
     for line in lines {
-        world
-            .non_send_resource_mut::<UiScript>()
-            .push_chat_input((*line).into());
+        crate::ui_chat::input::run_chat_line(world, line);
     }
-    world
-        .run_system_once(crate::ui_chat::drain_chat_input)
-        .expect("the drain runs as a one-shot system");
 }
 
 /// `/duel` reads the target and `/duel party1` the party slot at the line (`0x60abf0`), and each

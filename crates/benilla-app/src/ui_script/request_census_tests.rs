@@ -32,24 +32,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_channel_commands",
-        "ui_chat/input/mod.rs",
-        "engine_verbs",
-        1392,
-    ),
-    (
-        "take_chat_input",
-        "ui_chat/input/mod.rs",
-        "take_chat_lines",
-        1392,
-    ),
-    (
-        "take_console_lines",
-        "ui_chat/input/mod.rs",
-        "engine_verbs",
-        1392,
-    ),
-    (
         "take_cursor_write",
         "cursor.rs",
         "drive_displayed_cursor",
@@ -60,12 +42,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "take_drop_item_on_unit",
         "ui_action/drop_item.rs",
         "press_dropped_tokens",
-        1392,
-    ),
-    (
-        "take_emote_requests",
-        "ui_chat/input/mod.rs",
-        "engine_verbs",
         1392,
     ),
     (
@@ -88,21 +64,9 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
     ),
     ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
     (
-        "take_opening_cinematic_asks",
-        "cinematic.rs",
-        "send_opening_cinematic",
-        1392,
-    ),
-    (
         "take_refund_sends",
         "ui_socket.rs",
         "drain_item_sends",
-        1392,
-    ),
-    (
-        "take_roll_requests",
-        "ui_chat/input/mod.rs",
-        "engine_verbs",
         1392,
     ),
     (

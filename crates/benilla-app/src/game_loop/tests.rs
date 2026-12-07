@@ -212,7 +212,6 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::game_loop::run_idle", "Idle/Handlers"),
     ("::ui_script::extract::tick_script", "Paint/LayerUpdate"),
     ("::ui_script::glue_mgr::drive_glue_mgr", "Paint/LayerUpdate"),
-    ("::cinematic::send_opening_cinematic", "Paint/LayerUpdate"),
     ("::screenshot::ask_for_captures", "Paint/LayerUpdate"),
     ("::cvars::fire_cvar_changes", "Paint/LayerUpdate"),
     ("::queries::update_current_area", "Paint/WorldUpdate"),

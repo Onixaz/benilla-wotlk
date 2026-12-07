@@ -359,6 +359,14 @@ pub enum ScriptCall {
     EquipmentSet(super::EquipmentSetRequest),
     /// A pet menu verb, run by the host inside the call: `PetAbandon` (`0x5d4900`), `PetDismiss` (`0x5d46f0`) or `PetRename` (`0x5d5670`).
     PetMenu(super::PetMenuCall),
+    /// `DoEmote`: the token's emote, its gates and `CMSG_TEXT_EMOTE` (`0x500980` -> `0x6dd9e0`).
+    Emote(super::EmoteRequest),
+    /// `ConsoleExec` on a line that writes no CVar: the console's command run (`0x6082a9`).
+    Console(String),
+    /// A submitted chat line a host command or a probe makes: parsed and run as the edit box's.
+    ChatLine(String),
+    /// A channel verb made where no host was lent (`0x507a80`, `0x5096d0`, `0x50dae0`).
+    Channel(super::ChannelCommand),
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

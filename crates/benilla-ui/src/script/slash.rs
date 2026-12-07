@@ -34,9 +34,9 @@ impl super::UiScript {
     }
 
     /// Register a host command as a `SlashCmdList` row, as an addon registers one: `SLASH_<key><n>`
-    /// for each alias (with its `/`) and a handler that queues `"<first alias> <msg>"` on the chat
-    /// input the host drains ([`Self::take_chat_input`]). A no-op before `ChatFrame.lua` has
-    /// declared `SlashCmdList`.
+    /// for each alias (with its `/`) and a handler that submits `"<first alias> <msg>"` to the host
+    /// inside its call, as a `SlashCmdList` handler runs its command. A no-op before
+    /// `ChatFrame.lua` has declared `SlashCmdList`.
     pub fn register_host_slash_command(&self, key: &str, aliases: &[&str]) -> mlua::Result<()> {
         let globals = self.lua.globals();
         let Ok(list) = globals.get::<Table>("SlashCmdList") else {
@@ -51,7 +51,7 @@ impl super::UiScript {
         let first = first.to_string();
         let handler = self.lua.create_function(move |lua, msg: Option<String>| {
             let line = format!("{first} {}", msg.unwrap_or_default());
-            crate::script::model_mut_of(lua).chat_input.push(line);
+            super::calls::make(lua, super::ScriptCall::ChatLine(line));
             Ok(())
         })?;
         list.set(key, handler)

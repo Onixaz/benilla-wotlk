@@ -5,8 +5,6 @@
 
 use bevy::prelude::*;
 
-use crate::ui_script::UiDrain;
-
 #[cfg(test)]
 mod ace_gate_tests;
 #[cfg(test)]
@@ -29,8 +27,6 @@ mod frames;
 /// The idle handler: the 5-minute auto-sit and auto-AFK, and the 30-minute camp.
 pub(crate) mod idle;
 pub(crate) mod input;
-#[cfg(test)]
-pub(crate) use input::drain_chat_input;
 /// The language gate: the exemptions and fluency lookup behind the chat garble.
 mod language;
 pub(crate) use language::{language_skill, ChatLanguages};
@@ -83,11 +79,6 @@ pub(crate) use recruitment::{
 pub(crate) use settings::restore_chat_looks;
 
 pub(crate) struct UiChatPlugin;
-
-/// The chat line drain, whose `DoEmote` arm writes the local [`crate::creature_anim::EmoteAnim`]:
-/// the animation chain runs after it, so the same frame's driver sees the play.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ChatDrain;
 
 impl Plugin for UiChatPlugin {
     fn build(&self, app: &mut App) {
@@ -146,13 +137,6 @@ impl Plugin for UiChatPlugin {
                 away::movement_clears_afk
                     .in_set(crate::ui_script::UiPress)
                     .after(crate::bindings::BindingSet)
-                    .in_set(crate::char_select::InWorldGated),
-            )
-            .add_systems(
-                Update,
-                input::drain_chat_input
-                    .in_set(ChatDrain)
-                    .in_set(UiDrain)
                     .in_set(crate::char_select::InWorldGated),
             )
             // A dead socket ends the channel session; the zone update's walk runs in its callers'

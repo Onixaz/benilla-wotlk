@@ -1727,7 +1727,6 @@ pub(crate) mod schedule_tests {
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
         ("::ui_models::sync_tiles", "a feed in the drain phase: the model tiles' state, which no later drain writes"),
-        ("::ui_world_map::feed_world_map", "a feed in the drain phase: the map's zone, which no later drain writes"),
         ("::ui_script::glue_mgr::drive_glue_mgr", "the glue screen's driver: no in-world drain runs beside it"),
     ];
 
@@ -1839,7 +1838,7 @@ pub(crate) mod schedule_tests {
         );
         // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 7,
+            own > 3,
             "the census found only {own} holders with their own step"
         );
     }
@@ -2028,8 +2027,8 @@ pub(crate) mod schedule_tests {
     /// Every one-shot VM consumer not gated on `ingame_ui_up` (read off the schedule) and not a
     /// memo-diffed `fire_event`, keyed `(path under src/, fn)`, with the reason it is safe.
     const EXEMPT: &[(&str, &str, Because, &str)] = &[
-        ("ui_chat/input/mod.rs", "drain_chat_input", Because::FilledByVm,
-         "it takes only the VM's own queued verb asks and the lines typed or probed into it, which exist only once the interface runs"),
+        ("ui_chat/input/mod.rs", "run_parsed", Because::FilledByVm,
+         "it runs inside a chat verb's call or a submitted line's, which exist only once the interface runs"),
         ("ui_duel.rs", "on_requested", Because::Deliberate,
          "runs in the challenge packet's handler turn, as 12340's handler fires `DUEL_REQUESTED` (`0x5cfd8b`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_unit.rs", "target_set_tail", Because::Deliberate,
