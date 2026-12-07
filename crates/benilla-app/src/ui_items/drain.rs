@@ -2079,6 +2079,9 @@ mod bind_confirm_tests {
     fn a_slotted_accept_refuses_an_item_in_our_trade_offer() {
         let (mut app, rx) = a_filed_slotted_equip();
         let mut trade = crate::ui_trade::TradeSession::default();
+        // The offered test needs a partner (`0x5864d3`).
+        trade.begin(0x7);
+        trade.open_window(0);
         trade.offer_from_for_test(0, 1);
         app.insert_resource(trade);
         let log = crate::ui_script::live::with_live_world(app.world_mut(), |script| {

@@ -131,7 +131,7 @@ impl TradeSession {
         self.initiated && self.use_cursor
     }
 
-    /// `OPEN_WINDOW` (`0x704517`): both offers empty, both states 1, the trade id kept; the partner setter follows in the window with the pending guid (`0x5874c4`, `0x5874cb`), and a zero guid is its close (`0x5870ad` not taken, `0x587102`). Whether the window opened.
+    /// `OPEN_WINDOW` (`0x704517`): both offers and the stored own slots empty (`0x704536`), both states 1, the trade id kept; the partner setter follows in the window with the pending guid (`0x5874c4`, `0x5874cb`), whose open zeroes our offered items (`0x587233`-`0x58727a`) and whose close on a zero guid zeroes the partner alone (`0x5870ad` not taken, `0x587102`). Whether the window opened.
     pub(crate) fn open_window(&mut self, trade_id: u32) -> bool {
         self.partner = self.pending.filter(|guid| *guid != 0);
         self.open = self.partner.is_some();
@@ -140,6 +140,10 @@ impl TradeSession {
         self.their_state = 1;
         self.our = TradeOffer::default();
         self.their = TradeOffer::default();
+        self.own_mirror = [false; TRADE_SLOT_COUNT];
+        if self.open {
+            self.our_sources = [None; TRADE_SLOT_COUNT];
+        }
         self.open
     }
 
@@ -176,9 +180,9 @@ impl TradeSession {
         self.their.slots[6].as_ref().map(|i| i.perm_enchant)
     }
 
-    /// Whether our offer holds the item at `(bag, slot)` (`0x5864d0`).
+    /// Whether our offer holds the item at `(bag, slot)` (`0x5864d0`): never with no partner (`0x5864d3`-`0x5864de`).
     pub(crate) fn offers(&self, bag: i64, slot: u32) -> bool {
-        self.our_sources.contains(&Some((bag, slot)))
+        self.partner.is_some() && self.our_sources.contains(&Some((bag, slot)))
     }
 
     /// The partner offer state our `CMSG_ACCEPT_TRADE` carries.
@@ -415,7 +419,7 @@ pub(crate) fn enter_world(world: &mut World) {
     }
 }
 
-/// Stack-count watch trade-window refresh (`0x7077f6` -> `0x586950`): if `item_guid` is offered in
+/// Stack-count watch trade-window refresh (`0x7077f6` -> `0x5863c0`): if `item_guid` is offered in
 /// one of our seven trade slots, fires `TRADE_PLAYER_ITEM_CHANGED` with that 1-based slot.
 pub(crate) fn update_player_item(world: &mut World, item_guid: u64) {
     if item_guid == 0 {
@@ -993,6 +997,39 @@ mod tests {
         assert_eq!(s.npc(), Some(0x7));
         assert!(!s.open_window(5));
         assert_eq!((s.npc(), s.partner), (None, None));
+    }
+
+    /// With no partner the offered-item test answers no (`0x5864d3`-`0x5864de`), though the zero-guid close leaves our offered items standing (`0x587102` zeroes the partner alone); the next open zeroes them (`0x587233`-`0x58727a`), and every `OPEN_WINDOW` empties the stored own slots the snapshot compare reads (`0x704536`, `0x704802`, `0x70486d`).
+    #[test]
+    fn an_open_forgets_the_last_trades_own_offer() {
+        let mut s = TradeSession::default();
+        s.initiate(0x7, false);
+        assert!(s.open_window(0));
+        s.offer_from(1, 0, 5);
+        let mut slots = [None; TRADE_SLOT_COUNT];
+        slots[0] = Some(wire_item(100));
+        let filled = snapshot_of(false, 0, slots);
+        assert_eq!(s.set_offer(&filled), OfferUpdate::Applied);
+        assert!(s.mirror_own(&filled).is_empty());
+        assert!(s.offers(0, 5));
+
+        // The tail cleared the pending guid; the open with none closes.
+        s.clear_pending();
+        assert!(!s.open_window(0));
+        assert!(!s.offers(0, 5), "no partner, nothing offered");
+        assert_eq!(
+            s.our_sources[0],
+            Some((0, 5)),
+            "the close zeroes the partner alone"
+        );
+
+        // The next trade's offer starts empty and its first empty own snapshot denies nothing.
+        s.initiate(0x8, false);
+        assert!(s.open_window(0));
+        assert!(!s.offers(0, 5));
+        let empty = snapshot_of(false, 0, [None; TRADE_SLOT_COUNT]);
+        assert_eq!(s.set_offer(&empty), OfferUpdate::Applied);
+        assert!(s.mirror_own(&empty).is_empty());
     }
 
     /// The closes only send (`0x5879c4`, `0x587116`) and never write the request: an unanswered one stays for the ladder, which in 12340 has already answered inside the handler (`0x5873f9`).
