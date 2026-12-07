@@ -8,9 +8,7 @@ use std::time::{Duration, Instant};
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::{AdtTile, M2Model, WdtIndex, WmoModel};
 use benilla_formats::{Doodad, WmoInstance};
-use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
-use bevy::render::render_resource::Face;
 
 use crate::clutter::{scatter_tile_clutter, ClutterConfig, GroundClutter};
 use crate::collision::{walk_layers, GroundDecalSurface, PickOccluder, WalkGround};
@@ -22,7 +20,7 @@ use crate::schedule::WorldStage;
 use crate::view::WorldCamera;
 use crate::vis_chain::VisChainOnly;
 use crate::world_map::CurrentMap;
-use benilla_assets::materials::{TerrainExtension, TerrainMaterial};
+use benilla_assets::materials::TerrainMaterial;
 use benilla_assets::MapCatalogRes;
 use benilla_assets::RenderConfig;
 use benilla_assets::{m2_url, wmo_url};
@@ -751,21 +749,18 @@ fn stream_terrain(
         let Some(adt) = tiles.get(&tile.handle) else {
             continue; // not loaded yet, or missing
         };
-        let material = materials.add(ExtendedMaterial {
-            base: terrain_base_material(),
-            extension: TerrainExtension {
-                layer_array: adt.layer_array.clone(),
-                alpha_array: adt.alpha_array.clone(),
-                shadow_array: adt.shadow_array.clone(),
-                env_cubes: adt.env_cubes.clone(),
-                params: Vec4::new(
-                    benilla_formats::TERRAIN_LAYER_TILES,
-                    f32::from(u8::from(adt.big_alpha)),
-                    f32::from(u8::from(adt.has_env_cubes)),
-                    0.0,
-                ),
-                light_buf: shared_light.0.clone(),
-            },
+        let material = materials.add(TerrainMaterial {
+            layer_array: adt.layer_array.clone(),
+            alpha_array: adt.alpha_array.clone(),
+            shadow_array: adt.shadow_array.clone(),
+            env_cubes: adt.env_cubes.clone(),
+            params: Vec4::new(
+                benilla_formats::TERRAIN_LAYER_TILES,
+                f32::from(u8::from(adt.big_alpha)),
+                f32::from(u8::from(adt.has_env_cubes)),
+                0.0,
+            ),
+            light_buf: shared_light.0.clone(),
         });
         // One static trimesh per tile from the drawn chunks, built off-thread, riding the root.
         let collider_data = terrain_collider_data(&adt.chunks);
@@ -1338,16 +1333,6 @@ fn release_probe_slots(commands: &mut Commands, slots: Vec<u16>) {
 /// reference: its terrain pass never sets render state `0x14` and keeps the device baseline cull
 /// on; only the liquid passes and the WDL mesh clear it. Front faces point up only while the
 /// winding tests `terrain_fans_wind_ccw_seen_from_above` and `transform_is_a_proper_rotation` hold.
-fn terrain_base_material() -> StandardMaterial {
-    StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 1.0,
-        double_sided: false,
-        cull_mode: Some(Face::Back),
-        ..default()
-    }
-}
-
 #[cfg(test)]
 mod focus_tests {
     use super::*;

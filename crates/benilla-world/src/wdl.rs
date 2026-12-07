@@ -7,13 +7,12 @@ use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
-use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 
 use crate::view::WorldCamera;
 use crate::world_map::CurrentMap;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_assets::materials::{WdlExt, WdlMaterial};
+use benilla_assets::materials::WdlMaterial;
 use benilla_assets::LockRecover;
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, RenderConfig, WorldAssets};
@@ -95,16 +94,8 @@ fn setup_wdl(
     };
     // Reads the shared global light, whose fog `build_light_data` packs before the first draw.
     // Opaque: depth-LEQUAL with depth write and no blend, as the reference draws it.
-    let material = materials.add(ExtendedMaterial {
-        base: StandardMaterial {
-            base_color: Color::WHITE,
-            unlit: true,
-            cull_mode: None,
-            ..default()
-        },
-        extension: WdlExt {
-            light_buf: world_assets.shared_light.clone(),
-        },
+    let material = materials.add(WdlMaterial {
+        light_buf: world_assets.shared_light.clone(),
     });
     commands.insert_resource(WdlStreamer {
         wdl,

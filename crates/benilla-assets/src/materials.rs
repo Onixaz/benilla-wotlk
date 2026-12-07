@@ -8,10 +8,7 @@ use bevy::ecs::system::lifetimeless::SRes;
 use bevy::ecs::system::SystemParamItem;
 use bevy::image::Image;
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{
-    ExtendedMaterial, Material, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-    MaterialPipeline, MaterialPipelineKey, MeshPipelineKey,
-};
+use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MeshPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
@@ -51,9 +48,6 @@ pub const WDL_WGSL: &str = include_str!("shaders/wdl.wgsl");
 /// table, `{0, 224, 1, 1, 1, 1, 1, 0, 0, 0, 0}`. Must stay in sync with `VANILLA_ALPHA_KEY` in
 /// `shaders/wow_model.wgsl`.
 pub const VANILLA_ALPHA_KEY_REF: f32 = 224.0 / 255.0;
-
-/// `StandardMaterial` plus the per-tile layer-blend extension.
-pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExtension>;
 
 /// World models (doodads, WMOs, creatures, GameObjects) lit in gamma space like terrain, not by
 /// PBR. Implements [`Material`] directly with 6 bindings (1 uniform buffer, 2 textures/samplers,
@@ -600,38 +594,48 @@ fn specialize_shadow_caster(
 
 /// Distant low-detail terrain (WDL), the horizon hills beyond the streamed tiles: opaque white
 /// geometry under the scene fog colour at the hull pass's own start 0 and end 1.0.
-pub type WdlMaterial = ExtendedMaterial<StandardMaterial, WdlExt>;
-
-/// WDL has no per-material input: its whole colour is the scene fog, off the shared global light.
+/// Direct [`Material`] with 1 binding (shared global light buffer) instead of a 38-binding
+/// `StandardMaterial` shell.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct WdlExt {
+pub struct WdlMaterial {
     /// The shared global light, rows 4/5 only (scene fog colour, farclip wall).
     #[storage(90, read_only, buffer)]
     pub light_buf: Buffer,
 }
 
-impl MaterialExtension for WdlExt {
+impl Material for WdlMaterial {
     fn vertex_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/wdl.wgsl".into()
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/wdl.wgsl".into()
     }
+    fn enable_prepass() -> bool {
+        false
+    }
     /// The horizon hills cast nothing: the reference's caster query walks the loaded chunks and
     /// map objects only (`0x7bd200`).
     fn enable_shadows() -> bool {
         false
     }
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
 }
 
 /// Liquid surfaces, one `liquid.wgsl` arm per reference liquid renderer: ADT MCLQ (the
 /// `ocean0_s.bls` combine), WMO exterior and interior water, and magma and slime.
-pub type LiquidMaterial = ExtendedMaterial<StandardMaterial, LiquidExt>;
-
-/// Liquid inputs: the animated frames and the per-material lanes; all light comes off the shared
-/// global light. The `Vec4` uniforms pack into binding 102, in the WGSL struct's field order.
+/// Direct [`Material`] with 4 bindings instead of a 38-binding `StandardMaterial` shell.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct LiquidExt {
+pub struct LiquidMaterial {
+    pub alpha_mode: AlphaMode,
+    pub depth_bias: f32,
     /// The kind's animated frames (`lake_a`, `fast_a`, `ocean_h`): RGB near-black, alpha ripple.
     #[texture(100, dimension = "2d_array", visibility(fragment))]
     #[sampler(101, visibility(fragment))]
@@ -656,12 +660,21 @@ pub struct LiquidExt {
     pub light_buf: Buffer,
 }
 
-impl MaterialExtension for LiquidExt {
+impl Material for LiquidMaterial {
     fn vertex_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/liquid.wgsl".into()
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/liquid.wgsl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        self.alpha_mode
+    }
+    fn depth_bias(&self) -> f32 {
+        self.depth_bias
+    }
+    fn enable_prepass() -> bool {
+        false
     }
     /// Water casts no shadow: no liquid is among the reference's casters (`0x7bd200`).
     fn enable_shadows() -> bool {
@@ -672,11 +685,12 @@ impl MaterialExtension for LiquidExt {
     /// constant it would move the waterline, by an amount that doubles at every float exponent
     /// boundary, so neighbouring triangles' shorelines would disagree.
     fn specialize(
-        _pipeline: &MaterialExtensionPipeline,
+        _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
+        _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
             ds.bias.constant = 0;
         }
@@ -689,8 +703,9 @@ impl MaterialExtension for LiquidExt {
 ///
 /// One repeating sampler (105) serves every array, to stay under Metal's 16 fragment samplers;
 /// `terrain.wgsl` insets the alpha UVs by half a texel so they do not wrap at a chunk edge.
+/// Direct [`Material`] with 7 bindings instead of a 38-binding `StandardMaterial` shell.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct TerrainExtension {
+pub struct TerrainMaterial {
     #[texture(100, dimension = "2d_array", visibility(fragment))]
     #[sampler(105, visibility(fragment))]
     pub layer_array: Handle<Image>,
@@ -714,13 +729,16 @@ pub struct TerrainExtension {
     pub light_buf: Buffer,
 }
 
-impl MaterialExtension for TerrainExtension {
+impl Material for TerrainMaterial {
     // The sun specular is per vertex.
     fn vertex_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/terrain.wgsl".into()
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/terrain.wgsl".into()
+    }
+    fn enable_prepass() -> bool {
+        false
     }
 
     /// Terrain casts no shadow-map shadow: the reference's caster pass draws map-object groups and
@@ -733,10 +751,10 @@ impl MaterialExtension for TerrainExtension {
     /// A vertex-colour map's cells carry MCCV: appended to whichever layout the pass built, at
     /// location 14, which only `terrain.wgsl`'s `TERRAIN_MCCV` path reads.
     fn specialize(
-        _pipeline: &MaterialExtensionPipeline,
+        _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
+        _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         if layout.0.contains(crate::adt::ATTRIBUTE_TERRAIN_MCCV) {
             descriptor.vertex.shader_defs.push("TERRAIN_MCCV".into());

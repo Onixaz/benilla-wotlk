@@ -8,7 +8,6 @@ use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
-use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 
 use super::query::{wet_footprint, FoamPatch, LiquidSource, WmoPool};
@@ -17,7 +16,7 @@ use crate::lighting::WATER_SHININESS;
 use crate::terrain_stream::{build_collider_task, PendingCollider};
 use avian3d::prelude::{Collider, RigidBody};
 use benilla_assets::coords::wow_to_bevy;
-use benilla_assets::materials::{LiquidExt, LiquidMaterial};
+use benilla_assets::materials::LiquidMaterial;
 use benilla_assets::LockRecover;
 use benilla_assets::{liquid_frame_array, LiquidTables, RenderConfig, WorldAssets};
 use benilla_formats::{
@@ -601,48 +600,39 @@ impl SheetBuilder<'_> {
         .into_iter()
         .flat_map(|p| scroll_lanes.iter().map(move |s| (p, s)))
         {
-            let material = self.materials.add(ExtendedMaterial {
-                base: StandardMaterial {
-                    // The shader does the WoW lighting.
-                    unlit: true,
-                    alpha_mode,
-                    cull_mode: None,
-                    double_sided: true,
-                    // Water takes the water-pass slot of the reference's interleave
-                    // (`sky_order::WATER_BIAS`); the opaque kinds take no rung.
-                    depth_bias: if kind.is_fullbright() {
+            let material = self.materials.add(LiquidMaterial {
+                alpha_mode,
+                // Water takes the water-pass slot of the reference's interleave
+                // (`sky_order::WATER_BIAS`); the opaque kinds take no rung.
+                depth_bias: if kind.is_fullbright() {
+                    0.0
+                } else {
+                    crate::sky_order::WATER_BIAS
+                },
+                frames: frames.clone(),
+                // x = fullbright (the sheet as body, still fogged); y = the ocean swatch;
+                // z = the interior fog block; w = water's sun-sheen exponent.
+                kind: Vec4::new(
+                    if kind.is_fullbright() { 1.0 } else { 0.0 },
+                    if kind == LiquidKind::Ocean { 1.0 } else { 0.0 },
+                    if path.interior_fog() { 1.0 } else { 0.0 },
+                    WATER_SHININESS,
+                ),
+                // Which of the reference's three liquid renderers `liquid.wgsl` runs.
+                path: Vec4::new(path.shader_id(), 0.0, 0.0, 0.0),
+                // x reserved; y = frame count; z = scroll; w = clock enable (0 on a
+                // deterministic run: frame 0, scroll 0).
+                anim: Vec4::new(
+                    0.0,
+                    frame_count as f32,
+                    if scroll { 1.0 } else { 0.0 },
+                    if crate::dev_state::deterministic_run() {
                         0.0
                     } else {
-                        crate::sky_order::WATER_BIAS
+                        1.0
                     },
-                    ..default()
-                },
-                extension: LiquidExt {
-                    frames: frames.clone(),
-                    // x = fullbright (the sheet as body, still fogged); y = the ocean swatch;
-                    // z = the interior fog block; w = water's sun-sheen exponent.
-                    kind: Vec4::new(
-                        if kind.is_fullbright() { 1.0 } else { 0.0 },
-                        if kind == LiquidKind::Ocean { 1.0 } else { 0.0 },
-                        if path.interior_fog() { 1.0 } else { 0.0 },
-                        WATER_SHININESS,
-                    ),
-                    // Which of the reference's three liquid renderers `liquid.wgsl` runs.
-                    path: Vec4::new(path.shader_id(), 0.0, 0.0, 0.0),
-                    // x reserved; y = frame count; z = scroll; w = clock enable (0 on a
-                    // deterministic run: frame 0, scroll 0).
-                    anim: Vec4::new(
-                        0.0,
-                        frame_count as f32,
-                        if scroll { 1.0 } else { 0.0 },
-                        if crate::dev_state::deterministic_run() {
-                            0.0
-                        } else {
-                            1.0
-                        },
-                    ),
-                    light_buf: self.world_assets.shared_light.clone(),
-                },
+                ),
+                light_buf: self.world_assets.shared_light.clone(),
             });
             assets.materials.insert(
                 LiquidKey {
