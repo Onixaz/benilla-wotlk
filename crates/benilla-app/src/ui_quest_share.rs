@@ -7,27 +7,19 @@
 //! `ConfirmAcceptQuest()` and No sends nothing. Both handlers read the member's name from the name cache with no callback (`0x6e3a61`, `0x58bc85`): a miss asks for it and shows nothing.
 
 use benilla_protocol::messages::{QuestConfirmAccept, QuestShareMsg};
-use benilla_ui::script::{ScriptValue, UiScript};
+use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands};
 use crate::ui_action::{show_in_turn, UiError};
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 
 /// The share state: the quest the last escort confirm named.
 #[derive(Resource, Default)]
 pub(crate) struct QuestShare {
-    /// The quest `ConfirmAcceptQuest()` answers, latched by the confirm's handler before its name lookup (`0x58bc5d`): the verb takes no argument (`StaticPopup.lua:731-733`).
-    confirm_quest: Option<u32>,
-}
-
-impl QuestShare {
-    /// On disconnect: the server's latch went with the session.
-    pub(crate) fn clear_session(&mut self) {
-        self.confirm_quest = None;
-    }
+    /// The quest `ConfirmAcceptQuest()` answers, latched by the confirm's handler before its name lookup (`0x58bc5d`), its only writer: 0 before the first confirm, and kept across sessions. The verb takes no argument (`StaticPopup.lua:731-733`).
+    confirm_quest: u32,
 }
 
 /// The `ERR_QUEST_PUSH_*` key a verdict shows. 12340's `0x276` arm maps 0..=11 onto messages
@@ -62,8 +54,7 @@ mod net {
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;
         app.net_handler(K::QuestPushResult, on_push_result)
-            .net_handler(K::QuestConfirmAccept, on_confirm_accept)
-            .net_handler(K::Disconnected, on_session_end);
+            .net_handler(K::QuestConfirmAccept, on_confirm_accept);
     }
 
     /// `MSG_QUEST_PUSH_RESULT` (`0x6e3a31`): the member's name from the cache, then the verdict's line (`0x6e3a72`); a name not cached shows nothing.
@@ -111,7 +102,7 @@ mod net {
             return;
         };
         debug!("net: quest confirm accept — quest {quest_id} ({title:?}) from {sender:#x}");
-        share.confirm_quest = Some(quest_id);
+        share.confirm_quest = quest_id;
         if let Some(name) = names.resolve(sender, &commands).map(str::to_string) {
             ui.fire(
                 "QUEST_ACCEPT_CONFIRM",
@@ -119,39 +110,25 @@ mod net {
             );
         }
     }
-
-    fn on_session_end(In(_): In<SessionEvent>, mut share: ResMut<QuestShare>) {
-        share.clear_session();
-    }
 }
 
-/// Owns [`QuestShare`] and its drain; nothing here is bound to the questgiver window.
+/// Owns [`QuestShare`]; nothing here is bound to the questgiver window.
 pub(crate) struct QuestSharePlugin;
 
 impl Plugin for QuestSharePlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        // After the input pass, so Yes goes out the frame it is clicked.
-        app.init_resource::<QuestShare>()
-            .add_systems(Update, drain_quest_share.in_set(UiDrain));
+        app.init_resource::<QuestShare>();
     }
 }
 
-/// `ConfirmAcceptQuest()`, the popup's Yes, answered with the latched quest id.
-fn drain_quest_share(
-    script: Option<NonSendMut<UiScript>>,
-    share: Res<QuestShare>,
-    commands: Res<NetCommands>,
-) {
-    let Some(mut script) = script else {
-        return;
-    };
-    for _ in 0..script.take_quest_confirms() {
-        let Some(quest) = share.confirm_quest else {
-            debug!("ui_quest_share: ConfirmAcceptQuest with no confirm held — ignored");
-            continue;
-        };
-        let _ = commands.0.send(ClientCommand::QuestConfirmAccept { quest });
+/// `ConfirmAcceptQuest()` inside its call (`0x58c910`): the latched quest goes out, whatever it is (`0x58c940`, `0x58c955`).
+pub(crate) fn confirm_accept(world: &mut World) {
+    let quest = world
+        .get_resource::<QuestShare>()
+        .map_or(0, |share| share.confirm_quest);
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::QuestConfirmAccept { quest });
     }
 }
 

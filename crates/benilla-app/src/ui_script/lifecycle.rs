@@ -564,6 +564,8 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // The game CVars' registration (`0x52ab2d` -> `0x51d9b0`), after the guild's game init: it runs
     // `guildShowOffline`'s callback with the CVar's value (`0x768038`, `0x768190` -> `0x512730`).
     crate::ui_guild::show_offline_from_cvar(world);
+    // The minimap's game init tracks no town type (`0x583849`), ahead of the tracked-state load.
+    crate::ui_quest::set_trivial_tracking(world, false);
     let Some(mut script) = world.remove_non_send_resource::<UiScript>() else {
         warn!("ui_script: entering the world with no VM — the in-game UI will not load");
         return;

@@ -725,13 +725,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // ConfirmAcceptQuest(): the escort confirm's Yes (`StaticPopup.lua:731-733`). It takes no quest
-    // id, as the client answers the confirm it holds, so calls are counted and the app adds the id.
+    // ConfirmAcceptQuest() (`0x58c910`): the escort confirm's Yes (`StaticPopup.lua:731-733`). It
+    // takes no quest id: the held confirm's quest goes out inside the call (`0x58c940`, `0x58c955`).
     g.set(
         "ConfirmAcceptQuest",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model.quest_confirms += 1;
+            let request = super::QuestRequest::ConfirmAccept;
+            super::calls::make(lua, super::ScriptCall::Quest(request));
             Ok(())
         })?,
     )?;

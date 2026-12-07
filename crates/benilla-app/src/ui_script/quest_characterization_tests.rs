@@ -9,7 +9,7 @@ use benilla_protocol::messages::{
 };
 use benilla_protocol::{ObjectFields, SessionEvent};
 
-use super::characterization_tests::{self_values, Rig, ME};
+use super::characterization_tests::{self_values, Rig, ME, OBJECT_TYPE_PLAYER};
 use crate::net::ClientCommand;
 
 const QUEST: u32 = 7;
@@ -107,11 +107,12 @@ fn listen(rig: &mut Rig, event: &str, text: &str) {
         .unwrap();
 }
 
-/// Pin: `AbandonQuest` (`0x5e4060`) sends the marked quest's slot at the frame after its call and
-/// clears the mark, so a second call sends nothing.
+/// `AbandonQuest` (`0x5e4060` -> `0x5e0cc0`) sends the marked quest's slot inside its call
+/// (`0x5e0d19` -> `0x6d4f80`) and keeps the mark, which only `SetAbandonQuest` (`0x5df0d5`) and the
+/// log's init (`0x5e71b8`) write: a second call sends again while the row stands.
 #[test]
-fn abandon_quest_sends_after_the_call_and_clears_its_mark() {
-    let Some(mut rig) = Rig::login(&[]) else {
+fn abandon_quest_sends_in_the_call_and_keeps_its_mark() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     rig.packets(vec![answer(template(0)), accept()], 3);
@@ -120,51 +121,69 @@ fn abandon_quest_sends_after_the_call_and_clears_its_mark() {
         &mut rig,
         "SelectQuestLogEntry(2) SetAbandonQuest() AbandonQuest()",
     );
-    assert!(sent(&rx, VERB_SENDS).is_empty(), "nothing inside the call");
-    rig.run(1);
     assert_eq!(sent(&rx, VERB_SENDS), ["QuestlogRemove { slot: 0 }"]);
     call(&mut rig, "AbandonQuest()");
+    assert_eq!(sent(&rx, VERB_SENDS), ["QuestlogRemove { slot: 0 }"]);
     rig.run(1);
     assert!(
         sent(&rx, VERB_SENDS).is_empty(),
-        "the mark went with the hit"
+        "nothing waits for a frame"
     );
 }
 
-/// Pin: `QuestLogPushQuest` (`0x5e4ed0`) and `QueryQuestsCompleted` (`0x5b1bb0`) send at the frame
-/// after their call.
+/// `AbandonQuest` and `QuestLogPushQuest` send only with our player object held, the active guid
+/// looked up with the player mask (`0x5e0cdc`, `0x5e0ce6`; `0x5e4f43`, `0x5e4f72`): a body the
+/// lookup does not take as a player sends neither.
 #[test]
-fn the_push_and_the_completed_query_send_after_the_call() {
+fn the_abandon_and_the_push_need_our_player_object() {
     let Some(mut rig) = Rig::login(&[]) else {
         return;
     };
     rig.packets(vec![party_we_lead(), answer(template(0)), accept()], 3);
     let rx = tap(&mut rig);
-    call(&mut rig, "QuestLogPushQuest(2) QueryQuestsCompleted()");
-    assert!(sent(&rx, VERB_SENDS).is_empty(), "nothing inside the call");
+    call(
+        &mut rig,
+        "SelectQuestLogEntry(2) SetAbandonQuest() AbandonQuest() QuestLogPushQuest(2)",
+    );
     rig.run(1);
-    let mut out = sent(&rx, VERB_SENDS);
-    out.sort();
+    assert!(sent(&rx, VERB_SENDS).is_empty());
+}
+
+/// `QuestLogPushQuest` (`0x5e4ed0`) and `QueryQuestsCompleted` (`0x5b1bb0`) send inside their
+/// call, in call order (`0x5e4f97` -> `0x6d4f00`, `0x5b1be7`).
+#[test]
+fn the_push_and_the_completed_query_send_in_the_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![party_we_lead(), answer(template(0)), accept()], 3);
+    let rx = tap(&mut rig);
+    call(&mut rig, "QuestLogPushQuest(2) QueryQuestsCompleted()");
     assert_eq!(
-        out,
+        sent(&rx, VERB_SENDS),
         [
             format!("PushQuestToParty {{ quest: {QUEST} }}"),
             "QueryQuestsCompleted".to_string(),
         ]
     );
+    rig.run(1);
+    assert!(
+        sent(&rx, VERB_SENDS).is_empty(),
+        "nothing waits for a frame"
+    );
 }
 
-/// Pin: `ConfirmAcceptQuest` (`0x58c910`) answers the held escort confirm at the frame after its
-/// call, and with none held sends nothing.
+/// `ConfirmAcceptQuest` (`0x58c910`) sends the held confirm's quest inside its call (`0x58c940`,
+/// `0x58c955`), whatever it is: 0 before any confirm, as only the confirm's handler writes it
+/// (`0x58bc5d`).
 #[test]
-fn confirm_accept_quest_sends_after_the_call_and_nothing_with_none_held() {
+fn confirm_accept_quest_sends_the_held_quest_in_the_call() {
     let Some(mut rig) = Rig::login(&[]) else {
         return;
     };
     let rx = tap(&mut rig);
     call(&mut rig, "ConfirmAcceptQuest()");
-    rig.run(1);
-    assert!(sent(&rx, VERB_SENDS).is_empty(), "no confirm held");
+    assert_eq!(sent(&rx, VERB_SENDS), ["QuestConfirmAccept { quest: 0 }"]);
     rig.packets(
         vec![SessionEvent::QuestConfirmAccept(QuestConfirmAccept {
             quest_id: QUEST,
@@ -175,19 +194,22 @@ fn confirm_accept_quest_sends_after_the_call_and_nothing_with_none_held() {
     );
     sent(&rx, VERB_SENDS);
     call(&mut rig, "ConfirmAcceptQuest()");
-    assert!(sent(&rx, VERB_SENDS).is_empty(), "nothing inside the call");
-    rig.run(1);
     assert_eq!(
         sent(&rx, VERB_SENDS),
         [format!("QuestConfirmAccept {{ quest: {QUEST} }}")]
     );
+    rig.run(1);
+    assert!(
+        sent(&rx, VERB_SENDS).is_empty(),
+        "nothing waits for a frame"
+    );
 }
 
-/// Pin: the accept's line (`0x6df440`) fires ahead of `QUEST_ACCEPTED` (`0x6df49c`), both with the
+/// The accept's line (`0x6df440`) fires ahead of `QUEST_ACCEPTED` (`0x6df49c`), both with the
 /// quest's row already in the log.
 #[test]
 fn the_accept_line_fires_ahead_of_quest_accepted() {
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let seen = rig.packets(vec![answer(template(0)), accept()], 3);
@@ -216,13 +238,13 @@ fn the_accept_line_fires_ahead_of_quest_accepted() {
     );
 }
 
-/// Pin: the turn-in's lines (`0x6d0e10`) fire in their order, and a listener's own send at the
-/// first line goes out behind the reward item's query, which the handler made before any line
-/// fired.
+/// The turn-in's lines (`0x6d0e10`) fire in their order, each inside the handler as it reaches it:
+/// a listener's own send at the first line (`0x6d0e72`) goes out ahead of the reward item's record
+/// ask, which the handler makes when that reward's line comes up (`0x6d103b`).
 #[test]
-fn a_turn_in_line_listener_sends_behind_the_reward_items_query() {
+fn a_turn_in_line_listener_sends_ahead_of_the_reward_items_query() {
     const REWARD: u32 = 6000;
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let mut t = template(0);
@@ -268,8 +290,8 @@ fn a_turn_in_line_listener_sends_behind_the_reward_items_query() {
     assert_eq!(
         sent(&rx, &["ItemQuery", "PlayedTime"]),
         [
-            format!("ItemQuery {{ entry: {REWARD}, guid: 0 }}"),
             "PlayedTime { show: true }".to_string(),
+            format!("ItemQuery {{ entry: {REWARD}, guid: 0 }}"),
         ]
     );
 }
@@ -310,12 +332,13 @@ fn collect_the_item() -> Vec<SessionEvent> {
     ]
 }
 
-/// Pin: an item push that finishes an auto-complete quest (`0x6d7c30`) sends the completion
-/// toward ourselves ahead of its progress line, so a listener's own send at the line goes out
-/// behind it.
+/// An item push that finishes an auto-complete quest (`0x6d7c30`) shows its progress line
+/// (`0x6d7cfb`) and fires `QUEST_WATCH_UPDATE` (`0x6d7d13`) before it tests the completion
+/// (`0x6d7d35`) and sends it toward ourselves (`0x6d7d59`): a listener's own send at the line goes
+/// out ahead of it.
 #[test]
-fn an_item_push_auto_completes_ahead_of_its_lines_listener() {
-    let Some(mut rig) = Rig::login(&[]) else {
+fn an_item_push_auto_completes_after_its_lines_listener() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let mut t = template(quest_flags::AUTO_COMPLETE);
@@ -336,16 +359,17 @@ fn an_item_push_auto_completes_ahead_of_its_lines_listener() {
     assert_eq!(
         sent(&rx, &["QuestgiverComplete", "PlayedTime"]),
         [
-            format!("QuestgiverComplete {{ npc: {ME}, quest: {QUEST} }}"),
             "PlayedTime { show: true }".to_string(),
+            format!("QuestgiverComplete {{ npc: {ME}, quest: {QUEST} }}"),
         ]
     );
 }
 
-/// Pin: `SetTracking` on the low-level quest row (`0x57f380`) reaches the markers' tracking state
-/// at the frame after its call.
+/// `SetTracking` on the low-level quest row (`0x57f380`) reaches the markers' tracking state
+/// inside its call: the tracking load re-picks every visible object's marker when the low-level
+/// quest type comes or goes (`0x57e0d4`, `0x57e0e0`).
 #[test]
-fn set_tracking_reaches_the_markers_after_the_call() {
+fn set_tracking_reaches_the_markers_in_the_call() {
     let Some(mut rig) = Rig::login(&[]) else {
         return;
     };
@@ -363,11 +387,9 @@ fn set_tracking_reaches_the_markers_after_the_call() {
              if texture and texture:find('TrivialQuests', 1, true) then SetTracking(i) end
          end",
     );
-    assert!(!tracking(&rig), "nothing inside the call");
+    assert!(tracking(&rig));
     rig.run(1);
     assert!(tracking(&rig));
     call(&mut rig, "SetTracking()");
-    assert!(tracking(&rig), "nothing inside the call");
-    rig.run(1);
     assert!(!tracking(&rig));
 }

@@ -1183,7 +1183,7 @@ fn flight_start_and_end_with_the_flags_ahead_of_the_control_update() {
 
 #[test]
 fn quest_accept_and_complete() {
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let events = &[
@@ -1232,7 +1232,7 @@ fn quest_accept_and_complete() {
 /// An accept whose template is not cached waits for its answer (`0x6df429`), its rebuild counting the miss and still signalling (`0x5e6a98`, `0x5e6cb9`); the answer rebuilds the rows first, its ask made first (`0x6df3bb`, `0x5de921`), so `QUEST_ACCEPTED` names the quest's row (`0x6df49c`).
 #[test]
 fn an_accept_waiting_on_its_template_names_the_rebuilt_row() {
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let events = &["QUEST_LOG_UPDATE", "QUEST_ACCEPTED"];
@@ -1726,7 +1726,7 @@ fn a_required_items_create_and_destroy_signal_the_log_and_reask_the_givers() {
     use benilla_protocol::field::{FIELD_ITEM_OWNER, FIELD_OBJECT_ENTRY};
     const ITEM: u32 = 5100;
     const LATE: u32 = 5101;
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let mut t = benilla_protocol::messages::QuestTemplate {
@@ -1813,7 +1813,7 @@ fn the_slot_watch_reasks_then_auto_completes_a_finished_quest() {
     use crate::net::ClientCommand;
     use benilla_protocol::messages::{quest_flags, QuestTemplate, QUEST_LOG_SLOT_FIELDS};
     const PLAIN: u32 = QUEST + 1;
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let template = |quest_id: u32, flags: u32| {
@@ -1953,7 +1953,7 @@ fn the_poi_and_time_responses_signal_in_wire_order() {
 /// The quest-slot watch rebuilds the log (`0x6df3bb`), queueing `QUEST_LOG_UPDATE` (`0x5e6cb9`) from the update handler, so it keeps wire order with a POI response's `QUEST_POI_UPDATE` (`0x5e7628`) at the flush (`0x614760`).
 #[test]
 fn the_slot_watch_and_the_poi_response_signal_in_wire_order() {
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let events = &["QUEST_POI_UPDATE", "QUEST_LOG_UPDATE"];
@@ -2002,7 +2002,7 @@ fn the_time_response_updates_the_log_with_the_reset_already_read() {
 fn accept_with_the_source_item(same_frame: bool) -> Option<(Rig, Vec<Seen>)> {
     const ITEM: u32 = 5000;
     const ITEM_GUID: u64 = 0x4000_0000_0000_0100;
-    let mut rig = Rig::login(&[])?;
+    let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER])?;
     let mut info = crate::items::test_template("Charz Relic");
     info.use_spell = Some(benilla_protocol::messages::ItemUseSpell {
         spell_id: 1000,
@@ -2084,7 +2084,7 @@ const PROGRESS_EVENTS: &[&str] = &[
 /// A kill's progress, the counter word and the add-kill line in either wire order: what fires and what the leaderboard reads at each event, pinned ahead of the progress move (#1276).
 #[test]
 fn quest_progress_in_both_packet_orders() {
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     rig.packets(
@@ -2256,7 +2256,7 @@ fn quest_dialogs_and_the_escort_confirm() {
 #[test]
 fn a_dialog_and_a_slot_update_in_one_frame_fire_the_log_update_last() {
     use benilla_protocol::messages::QuestDetails;
-    let Some(mut rig) = Rig::login(&[]) else {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let detail = || {

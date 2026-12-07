@@ -392,6 +392,7 @@ pub use petition::{
     PetitionVendorItem, PetitionVendorState, GUILD_REGISTRAR_CLOSED_EVENT,
     PETITION_VENDOR_CLOSED_EVENT,
 };
+pub use quest_log::QuestRequest;
 pub use tabard::{emblem_mask_path, EMBLEM_MASK_TOKEN, TABARD_COUNTS, TABARD_CREATION_COST};
 pub use tooltip_quest::{QuestRecord, QuestTooltipRead, QuestTooltipView};
 pub use unit_cast::UnitCast;

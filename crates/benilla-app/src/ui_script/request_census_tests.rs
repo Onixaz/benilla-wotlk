@@ -149,30 +149,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
     ),
     ("take_pet_renames", "ui_pet/menu.rs", "drain_pet_menu", 1392),
     (
-        "take_quest_confirms",
-        "ui_quest_share.rs",
-        "drain_quest_share",
-        1392,
-    ),
-    (
-        "take_quest_log_abandons",
-        "ui_quest_log.rs",
-        "drain_quest_log_abandons",
-        1392,
-    ),
-    (
-        "take_quest_log_pushes",
-        "ui_quest_log.rs",
-        "drain_quest_log_pushes",
-        1392,
-    ),
-    (
-        "take_quests_completed_queries",
-        "ui_quest_log/progress.rs",
-        "drain_quest_progress_sends",
-        1392,
-    ),
-    (
         "take_refund_sends",
         "ui_socket.rs",
         "drain_item_sends",

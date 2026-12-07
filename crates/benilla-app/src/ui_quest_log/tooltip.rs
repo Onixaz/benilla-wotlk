@@ -13,7 +13,7 @@ use super::{QuestLog, GO_OBJECTIVE_BIT, NAME_PLACEHOLDER};
 use crate::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, ObjectStore, SelfPlayer};
+use crate::net::NetCommands;
 
 /// The standing a required amount reaches (`0x5e1460`), `FACTION_STANDING_LABEL`'s index.
 fn standing_rank(amount: i32) -> u32 {
@@ -134,7 +134,7 @@ pub(crate) struct QuestTooltipLive<'w, 's> {
     factions: Option<Res<'w, crate::target::Factions>>,
     commands: Option<Res<'w, NetCommands>>,
     states: Option<Res<'w, crate::world_state::WorldStates>>,
-    self_q: Query<'w, 's, (&'static ObjectStore, &'static Guid), With<SelfPlayer>>,
+    me: super::OwnPlayer<'w, 's>,
 }
 
 impl QuestTooltipLive<'_, '_> {
@@ -158,7 +158,7 @@ impl QuestTooltipLive<'_, '_> {
                 .collect();
             return Some(QuestTooltipRead { view: None, waits });
         };
-        let player = crate::npc_text::player_identity(&self.self_q, names, commands);
+        let player = self.me.identity(names, commands);
         let macros = crate::npc_text::MacroContext {
             subject: player.as_ref(),
             states,

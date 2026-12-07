@@ -23,7 +23,6 @@ use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfP
 #[cfg(test)]
 use crate::ui_action::ui_error_text;
 use crate::ui_action::{Spells, UiError};
-use crate::ui_script::UiDrain;
 use crate::ui_session::NpcSession;
 
 /// The wire packet that opened the current panel.
@@ -260,23 +259,20 @@ impl Plugin for UiQuestPlugin {
         lines::register(app);
         app.init_non_send_resource::<QuestGiver>()
             .init_resource::<QuestStatuses>()
-            .init_resource::<TrivialQuestTracking>()
-            .add_systems(Update, read_trivial_tracking.in_set(UiDrain));
+            .init_resource::<TrivialQuestTracking>();
     }
 }
 
 /// Whether the minimap tracks low-level quests (`0x57bf30`), which shows the low-level quest
-/// markers over their givers.
+/// markers over their givers: the engine's own state, written inside the tracking load.
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct TrivialQuestTracking(pub(crate) bool);
 
-/// Read the tracking choice a `SetTracking` in the tick made.
-pub(crate) fn read_trivial_tracking(
-    mut script: crate::ui_script::InTurn,
-    mut tracking: ResMut<TrivialQuestTracking>,
-) {
-    let on = script.turn().is_some_and(|s| s.tracking_trivial_quests());
-    tracking.set_if_neq(TrivialQuestTracking(on));
+/// The tracking load's flip of the low-level quest type (`0x57e0d4`), which re-picks every visible object's marker (`0x57e0e0` -> `0x745da0`); the minimap's game init clears it with no walk (`0x583849`).
+pub(crate) fn set_trivial_tracking(world: &mut World, on: bool) {
+    if let Some(mut tracking) = world.get_resource_mut::<TrivialQuestTracking>() {
+        tracking.set_if_neq(TrivialQuestTracking(on));
+    }
 }
 
 impl NpcSession for QuestGiver {

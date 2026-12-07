@@ -532,9 +532,7 @@ impl Plugin for QuestMarkersPlugin {
                     .in_set(crate::game_loop::GameLoop::Net)
                     .before(crate::ui_unit::UnitFeed),
                 // After the UI's calls land, as the booths: the markers draw what the tick read.
-                sync_markers
-                    .after(crate::ui_quest::read_trivial_tracking)
-                    .after(crate::ui_script::UiDrain),
+                sync_markers.after(crate::ui_script::UiDrain),
                 build_markers,
                 pose_markers,
                 bake_seat_scale,
