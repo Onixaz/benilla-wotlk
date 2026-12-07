@@ -641,7 +641,8 @@ pub(crate) fn dismiss(
             }
         }
     }
-    if d.effect_apply_aura.iter().all(|&a| a == 0) {
+    // No effect id that puts an aura on a unit ends the cancel here (`0x80308f`, `0x803099`).
+    if !d.has_unit_aura_effect() {
         return sends;
     }
     let ridden = (store.0.unit_mount_display_id() > 0

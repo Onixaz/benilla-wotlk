@@ -318,6 +318,41 @@ fn a_dismissal_sends_the_critter_home_or_cancels_the_mount() {
     assert!(dismiss(10, &cat, &summons(), &charmed, None).is_empty());
 }
 
+/// The cancel's aura-effect gate reads the three `Effect` ids, never the aura names (`0x80308f` -> `0x7fdf20`, the table at `0x76be40`): 6, 35, 65, 119, 128, 129 and 143 go on to `CMSG_CANCEL_AURA` (`0x803458`), every other id ends it (`0x803099`).
+#[test]
+fn the_cancel_gate_reads_the_effect_ids() {
+    let spell = |effects: [u32; 3], auras: [u32; 3]| SpellDisplay {
+        effects,
+        effect_apply_aura: auras,
+        ..SpellDisplay::default()
+    };
+    let mut displays: HashMap<u32, SpellDisplay> = HashMap::new();
+    // A persistent area aura naming an aura; an apply-aura effect naming none; no effect at all.
+    displays.insert(1, spell([27, 0, 0], [3, 0, 0]));
+    displays.insert(2, spell([0, 6, 0], [0, 0, 0]));
+    displays.insert(3, spell([0, 0, 0], [0, 0, 0]));
+    const UNIT_AURA: [u32; 7] = [6, 35, 65, 119, 128, 129, 143];
+    for id in 4..=150 {
+        displays.insert(1000 + id, spell([0, 0, id], [0, 0, 4]));
+    }
+    let cat = SpellCatalog::from_displays(displays);
+    let store = self_store(None, 0, 0);
+    let cancels = |id: u32| {
+        let sends = dismiss(id, &cat, &summons(), &store, None);
+        match sends.as_slice() {
+            [] => false,
+            [ClientCommand::CancelAura { spell_id }] if *spell_id == id => true,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!cancels(1), "an aura name under effect 27");
+    assert!(cancels(2), "effect 6 with no aura name");
+    assert!(!cancels(3));
+    for id in 4..=150 {
+        assert_eq!(cancels(1000 + id), UNIT_AURA.contains(&id), "effect {id}");
+    }
+}
+
 /// A mount ridden through another spell of the same creature cancels that spell's aura
 /// (`0x8030bc`).
 #[test]

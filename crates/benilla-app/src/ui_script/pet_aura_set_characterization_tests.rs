@@ -208,6 +208,44 @@ fn a_charmed_players_buff_cancel_sends_nothing() {
     assert_eq!(sent(&rx), Vec::<String>::new());
 }
 
+/// `CancelUnitBuff` on a listed aura whose spell has no effect id that puts an aura on a unit
+/// sends nothing, though the spell names an aura: the cancel tests the three effect ids against
+/// its table (`0x80308f` -> `0x7fdf20`, the table at `0x76be40`) and returns (`0x803099`).
+#[test]
+fn a_buff_with_no_unit_aura_effect_sends_no_cancel() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // The lowest such spell the aura list shows.
+    let spell = rig
+        .app
+        .world()
+        .resource::<crate::ui_action::Spells>()
+        .catalog
+        .iter()
+        .filter(|(_, d)| {
+            !d.has_unit_aura_effect()
+                && d.effect_apply_aura.iter().any(|&a| a != 0)
+                && d.shows_aura(false)
+                && !d.only_visible_to_caster()
+                && d.required_aura_vision == 0
+        })
+        .map(|(id, _)| id)
+        .min()
+        .expect("a spell naming an aura under another effect");
+    rig.packets(vec![own_auras(&[(0, spell)])], 2);
+    sent(&rx);
+    let listed = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<i64>(r#"return select(11, UnitAura("player", 1))"#)
+    })
+    .expect("a VM")
+    .expect("the read runs");
+    assert_eq!(listed, i64::from(spell), "the aura is listed and found");
+    lua(&mut rig, r#"CancelUnitBuff("player", 1)"#);
+    rig.run(2);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "spell {spell}");
+}
+
 /// `CancelItemTempEnchantment` on an enchanted main hand, then `CancelUnitBuff`, in one call: each
 /// sends inside its own call, so the packets leave in call order (`0x80224a`, `0x804306`).
 #[test]

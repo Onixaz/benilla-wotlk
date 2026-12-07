@@ -838,6 +838,13 @@ impl SpellDisplay {
         u32::try_from(self.effect_misc_value_b[effect]).ok()
     }
 
+    /// Whether any of the three `Effect` ids puts an aura on a unit (`0x7fdf20`): the byte table at `0x76be40` answers for 6, 35, 65, 119, 128, 129 and 143 alone, whatever the aura names say.
+    pub fn has_unit_aura_effect(&self) -> bool {
+        self.effects
+            .iter()
+            .any(|e| matches!(e, 6 | 35 | 65 | 119 | 128 | 129 | 143))
+    }
+
     /// The creature a companion spell summons or rides, `EffectMiscValue[0]`, which
     /// `GetCompanionInfo` (`0x53e2c0`) returns first and names through the creature cache.
     pub fn companion_creature(&self) -> u32 {
