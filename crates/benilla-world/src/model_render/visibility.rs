@@ -55,38 +55,50 @@ pub(super) fn apply_model_visibility(
     // `projectedTextures`, and the effect roots that draw their projected batches regardless.
     projected: Res<crate::view::ProjectedTextures>,
     forced_roots: Query<(), With<super::ForcedProjection>>,
-    // Active parts (unparked, or parked with dynamic `MatAnim` / `BillboardCard` state) are judged
-    // every frame. Static parked parts (~18k in a city) are already `Visibility::Hidden` and need
-    // re-judging only when camera, farclip, portal PVS, exterior windows, or debug toggles move,
-    // or when the part itself moved.
-    mut active_parts: Query<
+    // Dynamic parts (`MatAnim` / `BillboardCard`) are judged every frame because their alpha or
+    // owner visibility can change under a still camera. Static parts (both parked and unparked)
+    // only need re-judging when camera, farclip, portal PVS, exterior windows, far-side twins, or
+    // debug toggles change, or when the part itself changed.
+    mut dynamic_parts: Query<
         PartRow,
         Or<(
-            Without<super::park::ParkedMesh>,
             With<crate::doodad_anim::MatAnim>,
             With<crate::billboard::BillboardCard>,
         )>,
     >,
-    mut parked_static: Query<
-        PartRow,
-        (
-            With<super::park::ParkedMesh>,
-            Without<crate::doodad_anim::MatAnim>,
-            Without<crate::billboard::BillboardCard>,
-        ),
-    >,
-    // Parked static parts that moved this frame: a doodad riding a transport parks while the ship
-    // is far off and must unpark as it sails in under a still camera.
-    moved_parked: Query<
-        Entity,
-        (
-            With<super::park::ParkedMesh>,
-            Without<crate::doodad_anim::MatAnim>,
-            Without<crate::billboard::BillboardCard>,
-            Changed<GlobalTransform>,
-        ),
-    >,
-    changed_instances: Query<(), Changed<WmoPortalInstance>>,
+    // Static parts (both parked and unparked): `p0` is the full set (judged on scene/camera
+    // changes), `p1` is the dirty subset (judged directly when the camera is stationary, avoiding
+    // both `B0001` conflicts and per-entity `get_mut` lookups).
+    mut static_set: ParamSet<(
+        Query<
+            PartRow,
+            (
+                Without<crate::doodad_anim::MatAnim>,
+                Without<crate::billboard::BillboardCard>,
+            ),
+        >,
+        Query<
+            PartRow,
+            (
+                Without<crate::doodad_anim::MatAnim>,
+                Without<crate::billboard::BillboardCard>,
+                Or<(
+                    Added<ModelPart>,
+                    Changed<ModelPart>,
+                    Changed<GlobalTransform>,
+                    Changed<crate::model_fade::DoodadFade>,
+                    Changed<WmoGroupVis>,
+                    Changed<super::FarSideOfWater>,
+                    Changed<MeshTag>,
+                    Changed<Visibility>,
+                )>,
+            ),
+        >,
+    )>,
+    (changed_instances, mut removed_far_side): (
+        Query<(), Changed<WmoPortalInstance>>,
+        RemovedComponents<super::FarSideOfWater>,
+    ),
     mut last_static_key: Local<Option<(Option<Vec3>, Option<Vec3>, f32)>>,
     // A building's MLIQ surfaces: a `WmoGroupVis` but no `ModelPart`, so none of the submesh
     // rules. A query here rather than a second writer, so a culled room's water goes with it.
@@ -273,20 +285,27 @@ pub(super) fn apply_model_visibility(
             }
         }
     };
-    active_parts.par_iter_mut().for_each(&judge);
+    dynamic_parts.par_iter_mut().for_each(&judge);
     let static_key = (cam_pos, cam_fwd, view.farclip);
     let static_dirty = *last_static_key != Some(static_key)
         || windows.is_changed()
         || debug.is_changed()
         || projected.is_changed()
         || claim.is_changed()
+        || far_twins.is_changed()
         || !changed_instances.is_empty();
     if static_dirty {
         *last_static_key = Some(static_key);
-        parked_static.par_iter_mut().for_each(&judge);
+        // Drain removals so they do not accumulate for the next stationary frame.
+        let _ = removed_far_side.read().count();
+        static_set.p0().par_iter_mut().for_each(&judge);
     } else {
-        for e in &moved_parked {
-            if let Ok(row) = parked_static.get_mut(e) {
+        for row in &mut static_set.p1() {
+            judge(row);
+        }
+        let mut all_static = static_set.p0();
+        for e in removed_far_side.read() {
+            if let Ok(row) = all_static.get_mut(e) {
                 judge(row);
             }
         }
