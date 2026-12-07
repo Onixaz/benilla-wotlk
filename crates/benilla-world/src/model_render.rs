@@ -636,14 +636,25 @@ pub(crate) fn classify_water_side(
     mut materials: ResMut<Assets<WowModelMaterial>>,
     mut near_edits: MessageReader<AssetEvent<WowModelMaterial>>,
     mut commands: Commands,
-    // A ParamSet: the `Changed` query would conflict with the walk's `&mut`.
+    // A ParamSet: the single combined dirty query (`p0`) would conflict with the walk's `&mut`
+    // (`p1`). Combining material, transform, layer, and billboard changes into one query avoids
+    // scanning all unparked `WowModelMaterial` archetypes multiple times per frame.
     mut set: ParamSet<(
         Query<
-            Entity,
+            (
+                Entity,
+                Option<&crate::billboard::BillboardCard>,
+                Ref<MeshMaterial3d<WowModelMaterial>>,
+            ),
             (
                 With<GlobalTransform>,
-                Changed<MeshMaterial3d<WowModelMaterial>>,
                 Without<park::ParkedMesh>,
+                Or<(
+                    Changed<MeshMaterial3d<WowModelMaterial>>,
+                    Changed<GlobalTransform>,
+                    Changed<bevy::camera::visibility::RenderLayers>,
+                    Changed<crate::billboard::BillboardCard>,
+                )>,
             ),
         >,
         Query<
@@ -661,20 +672,18 @@ pub(crate) fn classify_water_side(
             Without<crate::straddle::StraddleTwinOf>,
         >,
     )>,
-    moved: Query<
-        Entity,
+    // Cards whose `BillboardCard` or `RenderLayers` changed (rotation-only `GlobalTransform`
+    // updates on stationary cards are skipped unless `tracks_translation()` or material changed).
+    card_replaced: Query<
+        (),
         (
-            With<MeshMaterial3d<WowModelMaterial>>,
-            Without<crate::billboard::BillboardCard>,
-            // A parked part is undrawn; its unpark re-classifies it below.
-            Without<park::ParkedMesh>,
+            With<crate::billboard::BillboardCard>,
             Or<(
-                Changed<GlobalTransform>,
+                Changed<crate::billboard::BillboardCard>,
                 Changed<bevy::camera::visibility::RenderLayers>,
             )>,
         ),
     >,
-    cards: CardMoves,
     reclaimed: Query<Entity, Changed<crate::wmo_portal::UnitWmoRoom>>,
     // An instance entering or leaving its water band re-classifies its whole subtree.
     rebanded: Query<Entity, Changed<crate::straddle::ModelWaterBand>>,
@@ -686,9 +695,9 @@ pub(crate) fn classify_water_side(
         RemovedComponents<park::ParkedMesh>,
     ),
     time: Res<bevy::time::Time>,
-    mut eye_was_submerged: Local<Option<bool>>,
-    mut gc_due: Local<Option<f32>>,
+    mut state: Local<(Option<bool>, Option<f32>, Vec<Entity>, Vec<Entity>)>,
 ) {
+    let (eye_was_submerged, gc_due, dirty_buf, stack_buf) = &mut *state;
     // Mirror a near-asset edit into its live twin. Animation needs none (the twin's clone shares
     // the table slot), and twin writes touch only far ids, so this cannot feed back.
     let edited: Vec<AssetId<WowModelMaterial>> = near_edits
@@ -753,10 +762,17 @@ pub(crate) fn classify_water_side(
         }
     } else {
         // Only the changed set; an entity dirty on two legs classifies twice, the second a no-op.
-        let handle_dirty: Vec<Entity> = set.p0().iter().chain(unparked.read()).collect();
-        let moved_cards: Vec<Entity> = cards.moved();
+        dirty_buf.clear();
+        for (e, card, mat_ref) in &set.p0() {
+            if card.is_none_or(|c| {
+                mat_ref.is_changed() || c.tracks_translation() || card_replaced.contains(e)
+            }) {
+                dirty_buf.push(e);
+            }
+        }
+        dirty_buf.extend(unparked.read());
         let mut parts = set.p1();
-        for e in moved.iter().chain(moved_cards).chain(handle_dirty) {
+        for &e in dirty_buf.iter() {
             if let Ok(item) = parts.get_mut(e) {
                 classify_part(
                     &interleave,
@@ -771,10 +787,11 @@ pub(crate) fn classify_water_side(
         }
         // A changed room claim or straddle band re-classifies the holder's subtree: both live on
         // the unit root, above its batches, and a claim can change with the unit standing still.
-        let mut stack: Vec<Entity> = reclaimed.iter().chain(rebanded.iter()).collect();
-        while let Some(e) = stack.pop() {
+        stack_buf.clear();
+        stack_buf.extend(reclaimed.iter().chain(rebanded.iter()));
+        while let Some(e) = stack_buf.pop() {
             if let Ok(ch) = children.get(e) {
-                stack.extend(ch.iter());
+                stack_buf.extend(ch.iter());
             }
             if let Ok(item) = parts.get_mut(e) {
                 classify_part(
@@ -806,51 +823,6 @@ type PartItem<'a> = (
 
 /// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
 /// reactive path passes `None`.
-/// The billboard cards [`classify_water_side`] re-classifies: a card moves with its owner
-/// (`BillboardCard::re_place`, a card write) or along its own translation track; its scale pulse
-/// changes the transform without moving it, and re-classifies nothing.
-#[derive(bevy::ecs::system::SystemParam)]
-#[allow(clippy::type_complexity)] // the two card queries, commented inline
-pub(crate) struct CardMoves<'w, 's> {
-    changed: Query<
-        'w,
-        's,
-        (Entity, &'static crate::billboard::BillboardCard),
-        (
-            With<MeshMaterial3d<WowModelMaterial>>,
-            Without<park::ParkedMesh>,
-            Or<(
-                Changed<crate::billboard::BillboardCard>,
-                Changed<GlobalTransform>,
-                Changed<bevy::camera::visibility::RenderLayers>,
-            )>,
-        ),
-    >,
-    replaced: Query<
-        'w,
-        's,
-        (),
-        (
-            With<crate::billboard::BillboardCard>,
-            Or<(
-                Changed<crate::billboard::BillboardCard>,
-                Changed<bevy::camera::visibility::RenderLayers>,
-            )>,
-        ),
-    >,
-}
-
-impl CardMoves<'_, '_> {
-    /// The cards that moved this frame.
-    fn moved(&self) -> Vec<Entity> {
-        self.changed
-            .iter()
-            .filter(|(e, card)| card.tracks_translation() || self.replaced.contains(*e))
-            .map(|(e, _)| e)
-            .collect()
-    }
-}
-
 fn classify_part(
     interleave: &crate::particles::WaterInterleave,
     clips: &crate::straddle::WaterClips,

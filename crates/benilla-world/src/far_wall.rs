@@ -17,7 +17,7 @@ use bevy::pbr::{
     MaterialExtractEntitiesNeedingSpecializationSystems, MaterialExtractionSystems,
     PreparedMaterial, RenderMaterialInstances,
 };
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::sync_world::MainEntity;
@@ -40,6 +40,9 @@ const WALL_MARGIN: f32 = 0.1;
 #[derive(Resource, Default)]
 pub struct FarWallTwins {
     twins: HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
+    /// Visible materials already checked and found ineligible (`!takes_twin`), so stationary and
+    /// turning frames do not re-fetch them from `Assets<WowModelMaterial>` every frame.
+    skipped: HashSet<AssetId<WowModelMaterial>>,
 }
 
 impl FarWallTwins {
@@ -99,6 +102,7 @@ fn mint_far_wall_twins(
     for ev in edits.read() {
         match ev {
             AssetEvent::Modified { id } => {
+                twins.skipped.remove(id);
                 if let (Some(base), Some(twin)) = (materials.get(*id), twins.twins.get(id)) {
                     let (twin_id, value) = (twin.id(), twin_of(base));
                     // Cannot fail: the map holds the twin's strong handle.
@@ -109,6 +113,7 @@ fn mint_far_wall_twins(
             }
             AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
                 twins.twins.remove(id);
+                twins.skipped.remove(id);
             }
             _ => {}
         }
@@ -119,13 +124,14 @@ fn mint_far_wall_twins(
                 continue;
             };
             let id = mat.id();
-            if twins.twins.contains_key(&id) {
+            if twins.twins.contains_key(&id) || twins.skipped.contains(&id) {
                 continue;
             }
             let Some(base) = materials.get(id) else {
                 continue;
             };
             if !takes_twin(base) {
+                twins.skipped.insert(id);
                 continue;
             }
             let value = twin_of(base);
