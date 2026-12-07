@@ -1,6 +1,7 @@
 //! The equipment manager's wire: the server's list and replies into the VM, which owns the sets as
-//! 12340's equipment manager does, and the VM's saves, deletes and swaps out. The action bar's set
-//! slots read the VM's list back through [`PlayerActions::equipment_sets`].
+//! 12340's equipment manager does, and its saves, deletes and swaps, each sent inside its verb's
+//! call. The action bar's set slots read the VM's list back through
+//! [`PlayerActions::equipment_sets`].
 
 use benilla_protocol::messages::{EquipmentSet, EquipmentSetUseSlot};
 use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -9,7 +10,6 @@ use bevy::prelude::*;
 
 use super::PlayerActions;
 use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
-use crate::ui_script::VmMemo;
 
 pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::EquipmentSetList, on_equipment_set_list)
@@ -17,7 +17,20 @@ pub(super) fn register(app: &mut App) {
         .net_handler(
             SessionEventKind::EquipmentSetUseResult,
             on_equipment_set_use_result,
-        );
+        )
+        .net_handler(SessionEventKind::LoggedOut, on_game_end)
+        .net_handler(SessionEventKind::Disconnected, on_game_end);
+}
+
+/// Leaving the world frees the sets and clears the loaded flag (`0x52923a` -> `0x5ae1b0`), so the next character's list is never skipped against them (`0x5af490`).
+fn on_game_end(In(ev): In<SessionEvent>, mut actions: ResMut<PlayerActions>) {
+    if matches!(
+        ev,
+        SessionEvent::LoggedOut | SessionEvent::Disconnected { .. }
+    ) {
+        actions.equipment_sets.clear();
+        actions.equipment_sets_listed = false;
+    }
 }
 
 fn view(set: &EquipmentSet) -> EquipmentSetView {
@@ -103,40 +116,69 @@ fn on_equipment_set_use_result(In(ev): In<SessionEvent>, world: &mut World) {
     });
 }
 
-/// A new VM starts from the held list; then the VM's sends go out and the bar follows its edits.
-pub(super) fn drain_equipment_sets(
-    mut vm: crate::ui_script::InTurn,
-    mut actions: ResMut<PlayerActions>,
-    commands: Res<NetCommands>,
-    mut memory: Local<VmMemo<()>>,
+/// A new VM starts from the list the manager holds: the sets outlive a UI reload, cleared only as the game ends (`0x52923a` -> `0x5ae1b0`); the manager's other state still dies with the VM (#1735).
+pub(crate) fn seed_equipment_sets_for_vm(world: &World, script: &mut UiScript) {
+    let Some(actions) = world.get_resource::<PlayerActions>() else {
+        return;
+    };
+    if actions.equipment_sets_listed {
+        script.set_equipment_set_list(actions.equipment_sets.iter().map(view).collect());
+    }
+}
+
+/// An equipment manager send inside its verb's call: the save (`0x5adfe1`), the delete (`0x5ae31e`) or the swap (`0x5addd0`); the bar's copy then follows `held`, the manager's list as the verb left it.
+pub(crate) fn run_request(
+    world: &mut World,
+    request: EquipmentSetRequest,
+    held: Vec<EquipmentSetView>,
 ) {
-    let Some(mut script) = vm.turn() else {
-        return;
+    let command = match request {
+        EquipmentSetRequest::Save(set) => {
+            debug!("ui_action: save equipment set {} ({})", set.id, set.name);
+            ClientCommand::EquipmentSetSave(wire(set))
+        }
+        EquipmentSetRequest::Delete(guid) => ClientCommand::EquipmentSetDelete { guid },
+        EquipmentSetRequest::Use(slots) => ClientCommand::EquipmentSetUse {
+            slots: slots.map(|(item, bag, slot)| EquipmentSetUseSlot { item, bag, slot }),
+        },
     };
-    let (_, vm_reset) = memory.get_reset(&script);
-    let listed = {
-        (vm_reset && actions.equipment_sets_listed)
-            .then(|| actions.equipment_sets.iter().map(view).collect())
-    };
-    if let Some(list) = listed {
-        script.set_equipment_set_list(list);
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(command);
     }
-    let requests = script.take_equipment_set_requests();
-    if requests.is_empty() {
-        return;
-    }
-    for request in requests {
-        let command = match request {
-            EquipmentSetRequest::Save(set) => {
-                debug!("ui_action: save equipment set {} ({})", set.id, set.name);
-                ClientCommand::EquipmentSetSave(wire(set))
-            }
-            EquipmentSetRequest::Delete(guid) => ClientCommand::EquipmentSetDelete { guid },
-            EquipmentSetRequest::Use(slots) => ClientCommand::EquipmentSetUse {
-                slots: slots.map(|(item, bag, slot)| EquipmentSetUseSlot { item, bag, slot }),
-            },
+    sync_bar(world, held.into_iter().map(wire).collect());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// The game's end frees the sets and the loaded flag (`0x52923a` -> `0x5ae1b0`); any other packet leaves them.
+    #[test]
+    fn the_games_end_frees_the_sets() {
+        let mut world = World::new();
+        let held = PlayerActions {
+            equipment_sets: vec![EquipmentSet {
+                guid: 0x500,
+                id: 0,
+                name: "Tank".into(),
+                icon: String::new(),
+                items: [0; 19],
+            }],
+            equipment_sets_listed: true,
+            ..Default::default()
         };
-        let _ = commands.0.send(command);
+        world.insert_resource(held);
+        let end = |world: &mut World, ev: SessionEvent| {
+            world.run_system_once_with(on_game_end, ev).unwrap();
+            let actions = world.resource::<PlayerActions>();
+            (actions.equipment_sets.len(), actions.equipment_sets_listed)
+        };
+        let kept = end(
+            &mut world,
+            SessionEvent::EquipmentSetUseResult { result: 0 },
+        );
+        assert_eq!(kept, (1, true));
+        assert_eq!(end(&mut world, SessionEvent::LoggedOut), (0, false));
     }
-    sync_bar_to(held_sets(&script), &mut actions);
 }

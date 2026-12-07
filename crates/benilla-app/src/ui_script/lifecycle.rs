@@ -635,6 +635,8 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // `ActionButton_OnLoad` paints the hotkeys) and the language table a
     // file-scope `SendChatMessage` names its tongue from.
     crate::bindings::seed_bindings_for_vm(world, &mut script);
+    // The equipment manager's sets, which a reload keeps (`0x52b03e` shuts the UI down, not the game).
+    crate::ui_action::equipment_sets::seed_equipment_sets_for_vm(world, &mut script);
     crate::ui_unit::seed_language_table(world, &mut script);
     // The world map's continent and zone lists: static DBC data in the reference, read at file
     // scope (Astrolabe builds its whole zone table from `GetMapContinents`/`GetMapZones` there).

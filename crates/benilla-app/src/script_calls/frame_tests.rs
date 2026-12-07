@@ -2341,7 +2341,7 @@ fn a_book_forms_drop_listener_sends_before_the_cancel() {
     assert_eq!(form_leave_wire(&rig), ["select", "cancel"]);
 }
 
-/// `CancelUnitBuff` on our form's aura (`0x802f80`): its drain sends after the drop's listeners (`0x80324d` before `0x803458`).
+/// `CancelUnitBuff` on our form's aura (`0x804306` -> `0x802f80`): the cancel inside the call sends after the drop's listeners (`0x80324d` before `0x803458`).
 #[test]
 fn a_buff_cancels_drop_listener_sends_before_the_cancel() {
     let mut rig = rig_or_skip!(&[Step::Tick]);
@@ -2358,11 +2358,6 @@ fn a_buff_cancels_drop_listener_sends_before_the_cancel() {
     rig.lua(TICK_DO);
     rig.lua(r#"TICK_DO = function() CancelUnitBuff("player", 1) TICK_DO = nil end"#);
     rig.frame();
-    let mut drain = Schedule::default();
-    drain.add_systems(crate::ui_script::raises::then_fire(
-        crate::ui_aura::drain_aura_cancels,
-    ));
-    drain.run(rig.app.world_mut());
     assert_eq!(form_leave_wire(&rig), ["select", "cancel"]);
 }
 

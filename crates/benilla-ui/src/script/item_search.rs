@@ -298,9 +298,14 @@ fn equip_slot(lua: &Lua, model: &Model, slot: &Value) -> mlua::Result<u32> {
 }
 
 impl super::UiScript {
-    /// Drain the inventory slots `CancelItemTempEnchantment` named.
+    /// Take the temporary-enchant cancels left waiting where no host state was lent, as inventory
+    /// slots in call order, leaving the rest queued.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_temp_enchant_cancels(&mut self) -> Vec<u32> {
-        drain_field!(self, temp_enchant_cancels)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::CancelTempEnchant(slot) => Some(*slot),
+            _ => None,
+        })
     }
 }
 
@@ -471,7 +476,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // CancelItemTempEnchantment(slot) (`0x8021d0`): 1 the main hand, 2 the off hand, each with a
-    // temporary enchant.
+    // temporary enchant, whose cancel goes out inside the call (`0x80224a`).
     g.set(
         "CancelItemTempEnchantment",
         lua.create_function(|lua, slot: Value| {
@@ -481,12 +486,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime(USAGE));
             }
             let inv_slot = n as u32 - 1 + 15;
-            let mut model = crate::script::model_mut_of(lua);
-            let enchanted = model
+            let enchanted = crate::script::model_mut_of(lua)
                 .worn_slot(inv_slot as usize + 1)
                 .is_some_and(|s| s.enchants.iter().any(|e| e.slot == 1 && e.id != 0));
             if enchanted {
-                model.temp_enchant_cancels.push(inv_slot);
+                crate::script::calls::make(
+                    lua,
+                    crate::script::ScriptCall::CancelTempEnchant(inv_slot),
+                );
             }
             Ok(())
         })?,

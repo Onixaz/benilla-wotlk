@@ -11,7 +11,6 @@ use benilla_protocol::messages::PetSpells;
 
 use crate::net::{GuidIndex, ObjectStore};
 use crate::spell::Cooldowns;
-use crate::ui_script::UiDrain;
 
 mod bar;
 mod drain;
@@ -29,7 +28,6 @@ pub(crate) use drain::{
     plain_press_word, press_plain, send_pet_action, stop_pet_attack, toggle_slot_autocast, PetCast,
     PetPress,
 };
-use menu::drain_pet_menu;
 #[cfg(test)]
 pub(crate) use menu::PET_FLAG_ABANDON;
 pub(crate) use menu::{menu_predicates, run_menu_verb, summon_bars_dismiss, MenuCx};
@@ -118,17 +116,10 @@ impl Plugin for UiPetPlugin {
             .init_resource::<possess::WorldEntryPetStep>()
             .add_systems(
                 Update,
-                (
-                    // The old-target clear after the press pass whose selects move the target, in the input pass.
-                    pet_stop_on_old_target_clear
-                        .in_set(crate::game_loop::GameLoop::Input)
-                        .after(crate::ui_script::UiPress),
-                    // The menu verbs a queued script call held back, once the interface is up.
-                    crate::ui_script::raises::then_fire(
-                        drain_pet_menu.run_if(crate::ui_script::ingame_ui_up),
-                    )
-                    .in_set(UiDrain),
-                ),
+                // The old-target clear after the press pass whose selects move the target, in the input pass.
+                pet_stop_on_old_target_clear
+                    .in_set(crate::game_loop::GameLoop::Input)
+                    .after(crate::ui_script::UiPress),
             );
     }
 }

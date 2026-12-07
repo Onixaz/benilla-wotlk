@@ -412,7 +412,7 @@ pub use calendar::{
     CalendarPlayerView, CalendarRequest, CalendarResetView, CalendarSnapshotView,
     CalendarStatusView, CalendarWire, WowTime,
 };
-pub use companion::{CompanionIntent, CompanionState, CompanionType, CompanionView};
+pub use companion::{CompanionState, CompanionType, CompanionView};
 pub use currency::{
     CurrencyCatalogView, CurrencyCategoryView, CurrencyFolds, CurrencyHoldings, CurrencyTypeView,
 };
@@ -468,7 +468,8 @@ pub use party::{
     RaidMemberInfo, SavedInstanceInfo,
 };
 pub use pet::{
-    PetActionView, PetBarLive, PetLatch, PetMenuOutcome, PetMenuVerb, PetStats, PossessView,
+    run_pet_menu, PetActionView, PetBarLive, PetLatch, PetMenuCall, PetMenuOutcome, PetMenuVerb,
+    PetStats, PossessView,
 };
 pub use pvp::{
     pvp_name_global_keys, HonorState, InspectArenaTeamWords, InspectHonorData, RankTitle,

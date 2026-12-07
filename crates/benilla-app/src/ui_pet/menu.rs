@@ -1,13 +1,12 @@
-//! The pet frame's right-click menu (`UnitPopup.lua:796-810`): its predicates, and its verbs, which act inside their call when no script call waits ahead of them ([`run_menu_verb`]).
+//! The pet frame's right-click menu (`UnitPopup.lua:796-810`): its predicates, and its verbs, which act inside their call ([`run_menu_verb`]).
 
 use bevy::prelude::*;
 
 use benilla_formats::{SpellCatalog, SummonPropertiesCatalog};
 use benilla_protocol::messages::{PET_ACT_COMMAND, PET_COMMAND_DISMISS};
-use benilla_ui::script::{PetMenuOutcome, PetMenuVerb, ScriptValue};
+use benilla_ui::script::{PetMenuOutcome, PetMenuVerb};
 
 use crate::net::{ClientCommand, NetCommands};
-use crate::ui_action::UiError;
 
 use super::{PetBar, PetUnit};
 
@@ -17,8 +16,6 @@ const PET_FLAG_RENAME: u8 = 0x01;
 pub(crate) const PET_FLAG_ABANDON: u8 = 0x02;
 /// `SummonProperties.dbc` flag that keeps a summon from being dismissed (`0x5d3881`, `0x5d484c`).
 const SUMMON_FLAG_NO_DISMISS: u32 = 0x20;
-/// `PET_DISMISS_START`'s argument, the dismiss cast in ms (`0x5d48c3`).
-const PET_DISMISS_MS: i64 = 10_000;
 
 /// `(PetCanBeAbandoned, PetCanBeRenamed)` off `UNIT_FIELD_BYTES_2` byte 2.
 pub(crate) fn menu_predicates(pet_flags: u8) -> (bool, bool) {
@@ -42,7 +39,7 @@ pub(crate) fn summon_bars_dismiss(
         .is_some_and(|flags| flags & SUMMON_FLAG_NO_DISMISS != 0)
 }
 
-/// What a menu verb reads and sends through, inside its call or from the queue behind a script call.
+/// What a menu verb reads and sends through, inside its call.
 pub(crate) struct MenuCx<'a, 'w, 's> {
     pub(crate) bar: &'a PetBar,
     pub(crate) pet: &'a PetUnit<'w, 's>,
@@ -123,68 +120,4 @@ fn rename(cx: &MenuCx, name: &str) -> PetMenuOutcome {
         name: name.to_string(),
     });
     PetMenuOutcome::Done
-}
-
-/// The menu verbs a script call queued ahead of them, run in turn once that call applied.
-pub(super) fn drain_pet_menu(
-    mut vm: crate::ui_script::InTurn,
-    stable: Option<Res<crate::ui_stable::StableOpen>>,
-    bar: Option<Res<PetBar>>,
-    commands: Res<NetCommands>,
-    pet: PetUnit,
-    spells: Option<Res<crate::ui_action::Spells>>,
-    summons: Option<Res<crate::spell::SummonSlots>>,
-    mover: Query<&crate::net::Guid, With<crate::net::ActiveMover>>,
-    mut commands_out: Commands,
-) {
-    let Some(mut script) = vm.turn() else {
-        return;
-    };
-    let (abandons, dismisses) = script.take_pet_gives_up();
-    let renames = script.take_pet_renames();
-    if abandons == 0 && dismisses == 0 && renames.is_empty() {
-        return;
-    }
-    let Some(bar) = bar.as_deref() else {
-        return;
-    };
-    let stable_master = stable
-        .as_deref()
-        .and_then(crate::ui_session::NpcSession::npc);
-    let cx = MenuCx {
-        bar,
-        pet: &pet,
-        spells: spells.as_deref(),
-        summons: summons.as_deref(),
-        commands: &commands,
-        stable_master,
-        mover: mover.iter().next().map(|g| g.0),
-    };
-    let verbs = std::iter::repeat_n(PetMenuVerb::Abandon, abandons as usize).chain(
-        std::iter::repeat_n(PetMenuVerb::Dismiss, dismisses as usize),
-    );
-    let mut outcomes: Vec<PetMenuOutcome> = verbs.map(|v| run_menu_verb(&cx, v)).collect();
-    outcomes.extend(
-        renames
-            .iter()
-            .map(|n| run_menu_verb(&cx, PetMenuVerb::Rename(n))),
-    );
-    for outcome in outcomes {
-        match outcome {
-            PetMenuOutcome::Done => {}
-            PetMenuOutcome::DismissStart => {
-                script.fire_event("PET_DISMISS_START", vec![ScriptValue::Int(PET_DISMISS_MS)]);
-            }
-            // The dismiss's exit request (`0x5d46f0`), sent as the drain's commands apply.
-            PetMenuOutcome::VehicleExit => {
-                commands_out.queue(|world: &mut World| {
-                    crate::vehicle::run_request(world, benilla_ui::script::VehicleRequest::Exit)
-                });
-            }
-            // The refusal shows inside the verb's turn, in order with the menu's other events.
-            PetMenuOutcome::Refused(key) => {
-                crate::ui_action::signals::SignalSink::line(&mut *script, UiError::key(key));
-            }
-        }
-    }
 }

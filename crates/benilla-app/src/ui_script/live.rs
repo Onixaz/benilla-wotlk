@@ -1387,6 +1387,12 @@ impl LiveState for LiveView<'_, '_> {
         self.pets.creature_family(self.unit(guid)?)
     }
 
+    fn creature_record_cached(&self, entry: u32) -> bool {
+        self.names
+            .as_deref()
+            .is_some_and(|n| n.creature_record(entry).is_some())
+    }
+
     fn possess(&self) -> Option<benilla_ui::script::PossessView> {
         self.possess.view()
     }

@@ -13,19 +13,14 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("hover_log.rs", "record", 1392),
     ("probe_shield.rs", "drive_shield", 1392),
     ("ui_action/cast_refusal.rs", "show_refusal_now", 1392),
-    ("ui_action/equipment_sets.rs", "drain_equipment_sets", 1392),
     ("ui_action/errors.rs", "show_line_now", 1392),
     ("ui_action/feed.rs", "feed_actions", 1369),
     ("ui_arena_team.rs", "drain_arena_teams", 1392),
-    ("ui_aura.rs", "drain_aura_cancels", 1392),
     ("ui_battlefield.rs", "drain_battlefield", 1392),
-    ("ui_companion.rs", "drain_companions", 1392),
-    ("ui_companion.rs", "feed_companion_booth", 1392),
     ("ui_duel.rs", "drain_duel", 1392),
     ("ui_guild_bank/mod.rs", "drain_guild_bank", 1392),
     ("ui_honor.rs", "feed_pvp_name_strings", 1392),
     ("ui_models/mod.rs", "sync_tiles", 1392),
-    ("ui_pet/menu.rs", "drain_pet_menu", 1392),
     ("ui_quest/lines.rs", "accept_line", 1392),
     ("ui_quest/lines.rs", "turn_in_lines", 1392),
     ("ui_quest/mod.rs", "read_trivial_tracking", 1392),
@@ -46,7 +41,7 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
 ];
 
 /// The raise steps: the four after the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 22;
+const RAISE_STEPS: usize = 18;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

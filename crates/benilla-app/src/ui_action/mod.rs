@@ -18,7 +18,7 @@ pub(crate) mod bonus;
 pub(crate) mod cast_fail;
 mod cast_refusal;
 mod drain;
-mod equipment_sets;
+pub(crate) mod equipment_sets;
 // A `UseAction` press, applied in call order by `crate::script_calls`.
 pub(crate) use drain::{attack_nearest_probe, use_action, ActionPress, AttackPress, UseOutcome};
 #[cfg(test)]
@@ -490,8 +490,6 @@ impl Plugin for UiActionPlugin {
                         .in_set(ActionRanks)
                         .after(benilla_world::schedule::WorldStage::Net),
                     feed::feed_actions.in_set(UnitFeed).in_set(SlotIdentityFeed),
-                    crate::ui_script::raises::then_fire(equipment_sets::drain_equipment_sets)
-                        .in_set(UiDrain),
                     // The target chain queues the openers earlier in the frame.
                     drain::drain_go_openers.in_set(UiDrain),
                     // The latches must be current before the target chain's cursor reads them.

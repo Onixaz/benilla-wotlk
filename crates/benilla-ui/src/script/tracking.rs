@@ -266,21 +266,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, index: Value| {
             let index = index_arg(lua, &index)?;
             let Some(index) = index else {
-                {
+                let spell = super::model_mut_of(lua).minimap_tracking.spell();
+                if spell != 0 {
+                    // The aura's cancel inside the call (`0x57f4b8`), then the spell's clear (`0x57f4c2`).
+                    super::calls::make(lua, ScriptCall::CancelAura(spell));
                     let mut model = super::model_mut_of(lua);
-                    let spell = model.minimap_tracking.spell();
                     model.minimap_tracking.set_spell(0);
-                    if spell != 0 {
-                        model.cancel_aura_requests.push(spell);
-                        // Queued with the frame's unique signals (`0x57f4cc`).
-                        super::live::unique_signal(&mut model, "MINIMAP_UPDATE_TRACKING");
-                    }
+                    // Queued with the frame's unique signals (`0x57f4cc`).
+                    super::live::unique_signal(&mut model, "MINIMAP_UPDATE_TRACKING");
                 }
                 load_town(lua, None);
                 return Ok(());
             };
             let town = {
-                let mut model = super::model_mut_of(lua);
+                let model = super::model_mut_of(lua);
                 let book = live_spells();
                 let picked = match row(&book.tracking, live_class_mask(), index) {
                     None => return Ok(()),
@@ -303,8 +302,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     }
                     Ok(i) => {
                         let spell = model.minimap_tracking.spell();
+                        drop(model);
                         if spell != 0 {
-                            model.cancel_aura_requests.push(spell);
+                            // The tracking aura's cancel inside the call (`0x57f444`), ahead of the type's load (`0x57f458`).
+                            super::calls::make(lua, ScriptCall::CancelAura(spell));
                         }
                         i
                     }

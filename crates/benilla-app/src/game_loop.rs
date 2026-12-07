@@ -362,7 +362,7 @@ fn map_sets(app: &mut App) {
             )
                 .in_set(IdleStep::Movement),
             // The layer update: the `OnUpdate` tick, the drains of what its calls asked, the target
-            // clicks and selection writers, the booth feeds. `CvarSync` is no 12340 step: it fires
+            // clicks and selection writers. `CvarSync` is no 12340 step: it fires
             // the engine's own writes' callbacks, which 12340 runs inside the set (`0x7668ec`), until
             // each writer fires its own (#1707).
             (
@@ -372,7 +372,6 @@ fn map_sets(app: &mut App) {
                 crate::cvars::CvarSync,
                 crate::ui_chat::ChatDrain,
                 crate::ui_barber::BarberDrain,
-                crate::portrait::CreatureBoothFeed,
             )
                 .in_set(PaintStep::LayerUpdate),
             // The world update: the camera (`0x607b00`), the world at the camera and the terrain

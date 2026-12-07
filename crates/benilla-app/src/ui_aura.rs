@@ -15,19 +15,14 @@ use crate::char_select::ClientState;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, Reputations};
 use crate::target::{is_friendly, Factions};
 use crate::ui_action::Spells;
-use crate::ui_script::UiDrain;
 use crate::unit_auras::{UnitAura, UnitAuras};
 
-/// Adds the `CancelUnitBuff`/`SetTracking` cancel drain and the session's tracking reset.
+/// Adds the session's tracking reset.
 pub(crate) struct UiAuraPlugin;
 
 impl Plugin for UiAuraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            crate::ui_script::raises::then_fire(drain_aura_cancels).in_set(UiDrain),
-        )
-        .add_systems(OnExit(ClientState::InWorld), end_session_tracking);
+        app.add_systems(OnExit(ClientState::InWorld), end_session_tracking);
     }
 }
 
@@ -541,32 +536,52 @@ fn end_session_tracking(tracking: Option<ResMut<crate::unit_auras::TrackingSpell
     }
 }
 
-/// A `CMSG_CANCEL_AURA` per queued `CancelUnitBuff` or `SetTracking`, naming the spell, not the
-/// slot.
-pub(crate) fn drain_aura_cancels(mut script: crate::ui_script::InTurn, net: Res<NetCommands>) {
-    let Some(mut script) = script.turn() else {
-        return;
+/// Our aura cancel on the active player (`0x802f80`), inside the call that asked: nothing with no spell record or while charmed (`0x802fbf`); a slot-5 summon whose creature is out sends `CMSG_DISMISS_CRITTER` at once (`0x80306b`); a spell with no aura effect ends there (`0x803099`); a mount ridden through another spell of its creature cancels that one (`0x803231`); then the early form drop, whose listeners run before `CMSG_CANCEL_AURA` (`0x80324d`, `0x803458`); its other arms are not built (#1734).
+pub(crate) fn cancel_own_aura(world: &mut World, spell_id: u32) {
+    let sends = {
+        let me = world
+            .get_resource::<crate::net::SelfGuid>()
+            .and_then(|g| g.0)
+            .and_then(|guid| world.get_resource::<GuidIndex>()?.0.get(&guid).copied());
+        let Some(me) = me else {
+            return;
+        };
+        let (Some(store), Some(spells)) =
+            (world.get::<ObjectStore>(me), world.get_resource::<Spells>())
+        else {
+            return;
+        };
+        let none = benilla_formats::SummonPropertiesCatalog::default();
+        let summons = world
+            .get_resource::<crate::spell::SummonSlots>()
+            .map_or(&none, |s| &s.0);
+        crate::ui_companion::dismiss(
+            spell_id,
+            &spells.catalog,
+            summons,
+            store,
+            world.get::<UnitAuras>(me),
+        )
     };
-    for spell_id in script.take_cancel_aura_requests() {
-        // The aura cancel's form drop at its step, its send after the drop's listeners (`0x80324d`, `0x803458`).
-        match script.queue() {
-            Some(queue) => {
-                queue.world(move |w| crate::ui_shapeshift::cancel_aura_step(w, spell_id))
+    for send in sends {
+        match send {
+            ClientCommand::CancelAura { spell_id } => {
+                crate::ui_shapeshift::cancel_aura_step(world, spell_id);
             }
-            None => {
-                let _ = net.0.send(ClientCommand::CancelAura { spell_id });
+            send => {
+                debug!("ui_aura: cancel {spell_id} — {send:?}");
+                if let Some(net) = world.get_resource::<NetCommands>() {
+                    let _ = net.0.send(send);
+                }
             }
         }
     }
-    for slot in script.take_temp_enchant_cancels() {
-        let cmd = ClientCommand::CancelTempEnchantment { slot };
-        // Behind the aura cancels queued before it.
-        match script.queue() {
-            Some(queue) => queue.world(move |w| crate::ui_shapeshift::send_after_raises(w, cmd)),
-            None => {
-                let _ = net.0.send(cmd);
-            }
-        }
+}
+
+/// `CMSG_CANCEL_TEMP_ENCHANTMENT` for an inventory slot, inside `CancelItemTempEnchantment`'s call (`0x6d7120`).
+pub(crate) fn cancel_temp_enchant(world: &mut World, slot: u32) {
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::CancelTempEnchantment { slot });
     }
 }
 

@@ -1,6 +1,6 @@
 //! Characterization of the aura cancels', the companion dismiss's, the equipment sets' and the pet
-//! menu's timing (#1392, batch 5): in which frame each verb's packet goes out, read off the
-//! `login_full` tap, the events its call raises, and what the companion page's booth holds.
+//! menu's timing (#1392, batch 5): each verb's packet goes out inside its call, read off the
+//! `login_full` tap, with the events the call raises and what the companion page's booth holds.
 
 use benilla_protocol::field::{
     FIELD_ITEM_ENCHANTMENT_1_1, FIELD_ITEM_OWNER, FIELD_OBJECT_ENTRY, FIELD_PLAYER_INV_SLOT_HEAD,
@@ -173,7 +173,8 @@ fn pet_spells() -> SessionEvent {
     }))
 }
 
-/// `CancelUnitBuff` on a cancelable buff of ours: when `CMSG_CANCEL_AURA` goes out.
+/// `CancelUnitBuff` on a cancelable buff of ours sends `CMSG_CANCEL_AURA` inside the call
+/// (`0x804306`, the send at `0x803458`), once.
 #[test]
 fn cancel_unit_buff_sends_its_cancel() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -182,15 +183,33 @@ fn cancel_unit_buff_sends_its_cancel() {
     rig.packets(vec![own_auras(&[(0, MARK)])], 2);
     sent(&rx);
     lua(&mut rig, r#"CancelUnitBuff("player", 1)"#);
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["cancel 1126"], "sent by the frame's drain");
-    rig.run(1);
+    assert_eq!(sent(&rx), ["cancel 1126"], "sent inside the call");
+    rig.run(2);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "and never from a frame");
+}
+
+/// A charmed player's `CancelUnitBuff` sends nothing: the cancel returns at its charm gate
+/// (`0x802fbf`).
+#[test]
+fn a_charmed_players_buff_cancel_sends_nothing() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            own_auras(&[(0, MARK)]),
+            self_values(&[(benilla_protocol::field::FIELD_UNIT_CHARMEDBY, 0x77)]),
+        ],
+        2,
+    );
+    sent(&rx);
+    lua(&mut rig, r#"CancelUnitBuff("player", 1)"#);
+    rig.run(2);
     assert_eq!(sent(&rx), Vec::<String>::new());
 }
 
-/// `CancelItemTempEnchantment` on an enchanted main hand, then `CancelUnitBuff`, in one call: when
-/// each goes out and in which order.
+/// `CancelItemTempEnchantment` on an enchanted main hand, then `CancelUnitBuff`, in one call: each
+/// sends inside its own call, so the packets leave in call order (`0x80224a`, `0x804306`).
 #[test]
 fn a_temp_enchant_cancel_and_a_buff_cancel_in_one_call() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -204,16 +223,16 @@ fn a_temp_enchant_cancel_and_a_buff_cancel_in_one_call() {
         &mut rig,
         r#"CancelItemTempEnchantment(1) CancelUnitBuff("player", 1)"#,
     );
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
     assert_eq!(
         sent(&rx),
-        ["cancel 1126", "unenchant 15"],
-        "the drain sends the aura cancels ahead of the enchant cancels"
+        ["unenchant 15", "cancel 1126"],
+        "sent inside the calls, in call order"
     );
+    rig.run(2);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "and never from a frame");
 }
 
-/// `SetTracking()` with a tracking spell up: when its aura cancel goes out.
+/// `SetTracking()` with a tracking spell up cancels its aura inside the call (`0x57f4b8`).
 #[test]
 fn set_tracking_with_no_argument_cancels_the_tracking_aura() {
     const FIND_MINERALS: u32 = 2580;
@@ -227,12 +246,12 @@ fn set_tracking_with_no_argument_cancels_the_tracking_aura() {
         .0 = FIND_MINERALS;
     sent(&rx);
     lua(&mut rig, "SetTracking()");
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["cancel 2580"]);
+    assert_eq!(sent(&rx), ["cancel 2580"], "sent inside the call");
+    rig.run(2);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "and never from a frame");
 }
 
-/// `DismissCompanion("MOUNT")` while riding: when the mount's aura cancel goes out.
+/// `DismissCompanion("MOUNT")` while riding cancels the mount's aura inside the call (`0x53e7a9`).
 #[test]
 fn dismiss_companion_cancels_the_ridden_mount() {
     let book = SessionEvent::SpellBook {
@@ -251,11 +270,9 @@ fn dismiss_companion_cancels_the_ridden_mount() {
     );
     sent(&rx);
     lua(&mut rig, r#"DismissCompanion("MOUNT")"#);
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["cancel 458"]);
-    rig.run(1);
-    assert_eq!(sent(&rx), Vec::<String>::new());
+    assert_eq!(sent(&rx), ["cancel 458"], "sent inside the call");
+    rig.run(2);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "and never from a frame");
 }
 
 /// The server's set list, one set named by the server.
@@ -271,8 +288,8 @@ fn set_list() -> SessionEvent {
     }])
 }
 
-/// The equipment manager's save, use and delete: when each packet goes out, against the events its
-/// call raises.
+/// The equipment manager's save, use and delete each send inside the call, ahead of the event the
+/// call raises (`0x5adfe1` then `0x5adfec`, `0x5addd0` then `0x5addef`, `0x5ae31e` then `0x5ae329`).
 #[test]
 fn the_equipment_set_verbs_send_their_packets() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -292,15 +309,11 @@ fn the_equipment_set_verbs_send_their_packets() {
 
     let inside = lua(&mut rig, r#"SaveEquipmentSet("Tank", 1)"#);
     assert_eq!(pin(&inside, events, &[]), ["EQUIPMENT_SETS_CHANGED"]);
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["save Tank"]);
+    assert_eq!(sent(&rx), ["save Tank"], "sent inside the call");
 
     let inside = lua(&mut rig, r#"UseEquipmentSet("Tank")"#);
     assert_eq!(pin(&inside, events, &[]), ["EQUIPMENT_SWAP_PENDING"]);
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["use"]);
+    assert_eq!(sent(&rx), ["use"], "sent inside the call");
     let seen = rig.packets(vec![SessionEvent::EquipmentSetUseResult { result: 0 }], 1);
     assert_eq!(
         pin(&seen, events, &[]),
@@ -309,12 +322,14 @@ fn the_equipment_set_verbs_send_their_packets() {
 
     let inside = lua(&mut rig, r#"DeleteEquipmentSet("Tank")"#);
     assert_eq!(pin(&inside, events, &[]), ["EQUIPMENT_SETS_CHANGED"]);
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["delete 0x500"]);
+    assert_eq!(sent(&rx), ["delete 0x500"], "sent inside the call");
+    rig.run(2);
+    assert_eq!(sent(&rx), Vec::<String>::new(), "and never from a frame");
 }
 
-/// The sets a `/reload`'s new VM holds: the list the server sent before it.
+/// A `/reload`'s new VM holds the server's sets from its load, so `PLAYER_LOGIN` reads them: the
+/// reload's interface shutdown (`0x52b03e`) leaves the sets, which only the game's end clears
+/// (`0x52923a`).
 #[test]
 fn a_reload_keeps_the_equipment_sets() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -343,11 +358,7 @@ fn a_reload_keeps_the_equipment_sets() {
         .filter(|s| s.event == "PLAYER_LOGIN")
         .map(|s| s.verbs.get("sets").cloned().unwrap_or_default())
         .collect();
-    assert_eq!(
-        at_login,
-        ["0"],
-        "PLAYER_LOGIN runs ahead of the drain's reseed"
-    );
+    assert_eq!(at_login, ["1"], "PLAYER_LOGIN reads the kept sets");
     assert_eq!(sets(&mut rig), "1 Tank");
 }
 
@@ -420,7 +431,8 @@ fn the_companion_booth_follows_set_creature() {
     );
 }
 
-/// `SetCreature` naming a creature with no cached record, over a pane showing a cached one.
+/// `SetCreature` naming a creature with no cached record changes nothing and asks nothing: the
+/// cache read carries no callback (`0x5979d5`) and a miss leaves the frame as it was (`0x5979dc`).
 #[test]
 fn set_creature_with_no_cached_record() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -434,12 +446,11 @@ fn set_creature_with_no_cached_record() {
     rig.run(1);
     assert_eq!(booth(&rig).0, Some(2404));
     sent(&rx);
-    lua(&mut rig, "CompanionModelFrame:SetCreature(7385)");
-    rig.run(2);
-    assert_eq!(booth(&rig).0, None, "the pane drops the horse");
-    assert_eq!(
-        sent(&rx),
-        [format!("ask creature {UNCACHED_CREATURE}")],
-        "the booth's feed asks for the record"
+    lua(
+        &mut rig,
+        &format!("CompanionModelFrame:SetCreature({UNCACHED_CREATURE})"),
     );
+    rig.run(2);
+    assert_eq!(booth(&rig).0, Some(2404), "the pane keeps the horse");
+    assert_eq!(sent(&rx), Vec::<String>::new(), "a miss asks nothing");
 }

@@ -4,14 +4,13 @@ use bevy::prelude::*;
 
 use benilla_formats::{CompanionKind, SpellCatalog, SummonPropertiesCatalog, SPELL_AURA_MOUNTED};
 use benilla_protocol::ObjectFields;
-use benilla_ui::script::{CompanionIntent, CompanionType, CompanionView, ScriptValue};
+use benilla_ui::script::{CompanionType, CompanionView, ScriptValue, UiScript};
 
 use crate::names::{NameCache, NameKey};
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::spell::SummonSlots;
 use crate::ui_action::{Spells, UiError};
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 use crate::unit_auras::UnitAuras;
 
 /// `SkillLine.dbc` "Companion Pets": `SummonRandomCritter`'s pool (`0x6e7bc4`).
@@ -23,15 +22,12 @@ impl Plugin for UiCompanionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CompanionLists>()
             .init_resource::<KnownSpellBuffer>()
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             .add_systems(
                 Update,
-                (
-                    crate::ui_script::raises::then_fire(drain_companions).in_set(UiDrain),
-                    // After the VM ticks: a click's `SetCreature` lands in `UiPress`, before it. Before the display build that loads its model and the booth that draws it.
-                    feed_companion_booth
-                        .in_set(UiDrain)
-                        .in_set(crate::portrait::CreatureBoothFeed),
-                ),
+                sync_companion_booth
+                    .in_set(crate::game_loop::PaintStep::Render)
+                    .run_if(crate::ui_script::ingame_ui_up),
             );
         net::register(app);
     }
@@ -666,53 +662,22 @@ pub(crate) fn dismiss(
     sends
 }
 
-/// The dismissals `DismissCompanion` queued.
-fn drain_companions(
-    mut script: crate::ui_script::InTurn,
-    spells: Option<Res<Spells>>,
-    summons: Res<SummonSlots>,
-    commands: Res<NetCommands>,
-    self_q: Query<(&ObjectStore, Option<&UnitAuras>), With<SelfPlayer>>,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let intents = script.take_companion_intents();
-    if intents.is_empty() {
-        return;
-    }
-    let (Some(spells), Some((store, auras))) = (spells.as_deref(), self_q.iter().next()) else {
-        return;
-    };
-    for CompanionIntent::Dismiss(spell_id) in intents {
-        for send in dismiss(spell_id, &spells.catalog, &summons.0, store, auras) {
-            debug!("ui_companion: dismiss {spell_id} — {send:?}");
-            let _ = commands.0.send(send);
-        }
-    }
-}
-
-/// Point the preview booth at the pane's `SetCreature` creature by its cached record's display
-/// (`0x597960`, the record's first display id), asking for a record not yet cached. The pane's
-/// rotate buttons own the yaw.
-fn feed_companion_booth(
-    mut script: crate::ui_script::InTurn,
+/// The booth `CompanionModelFrame` draws, read each frame as the model frame renders (`0x960240`): its facing, which the rotate buttons write (`0x9606e0`), and the first display of the cached record `SetCreature` gave it (`0x5979f0`).
+pub(crate) fn sync_companion_booth(
+    script: Option<NonSend<UiScript>>,
     names: Res<NameCache>,
-    commands: Res<NetCommands>,
     mut booth: ResMut<crate::portrait::CompanionBooth>,
 ) {
-    let Some(script) = script.turn() else {
+    let Some(script) = script else {
         return;
     };
     let pane = script.model_pane("CompanionModelFrame");
     let yaw = pane.as_ref().map_or(0.61, |m| m.facing);
-    let display = pane.and_then(|m| m.creature).and_then(|entry| {
-        let record = names.creature_record(entry);
-        if record.is_none() {
-            names.resolve_creature(entry, 0, &commands);
-        }
-        record.map(|r| r.display_id).filter(|&d| d != 0)
-    });
+    let display = pane
+        .and_then(|m| m.creature)
+        .and_then(|entry| names.creature_record(entry))
+        .map(|r| r.display_id)
+        .filter(|&d| d != 0);
     if booth.yaw != yaw {
         booth.yaw = yaw;
     }

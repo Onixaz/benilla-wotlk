@@ -135,11 +135,6 @@ pub(crate) fn model_pane_booth(name: &str) -> Option<&'static str> {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GluePreviewFeed;
 
-/// The systems that point a creature booth at its subject ([`CompanionBooth`]); the booths read
-/// it after them, the same frame.
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct CreatureBoothFeed;
-
 /// World is layer 0, the UI pass layer 1; each portrait slot gets its own layer from here up.
 const PORTRAIT_LAYER_BASE: usize = 2;
 /// The paper-doll booth's layer, the first past the portrait slots.
@@ -815,8 +810,9 @@ impl Plugin for PortraitPlugin {
                     sync_inspect_booth,
                     // After the page's facing and pet are read as its model frame renders.
                     sync_petdoll_booth.after(crate::ui_pet_doll::sync_pet_booth),
-                    // The stand-in must exist before the booth mirrors it.
-                    sync_creature_standins,
+                    // After the companion pane's creature and facing are read as its model frame
+                    // renders; the stand-in must exist before the booth mirrors it.
+                    sync_creature_standins.after(crate::ui_companion::sync_companion_booth),
                     sync_creature_booths,
                     // The scene before the character standing in it: they commit as one pair
                     // (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
@@ -837,7 +833,6 @@ impl Plugin for PortraitPlugin {
                 )
                     .chain()
                     .after(GluePreviewFeed)
-                    .after(CreatureBoothFeed)
                     // After the UI's calls land: model frames draw in the paint (`0x47f163`).
                     .after(crate::ui_script::UiDrain),
             )

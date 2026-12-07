@@ -424,10 +424,6 @@ fn each_exit_alone_stops_the_menus_dismiss() {
         rig.frame();
 
         ui(&mut rig, |s| s.run("PetDismiss()").unwrap());
-        rig.app
-            .world_mut()
-            .run_system_once(super::menu::drain_pet_menu)
-            .expect("the drain runs");
 
         let went = rig
             .sent()
@@ -864,10 +860,6 @@ fn an_abandon_at_a_stable_master_lists_the_stable_again() {
         }
         rig.frame();
         ui(&mut rig, |s| s.run("PetAbandon()").unwrap());
-        rig.app
-            .world_mut()
-            .run_system_once(super::menu::drain_pet_menu)
-            .expect("the drain runs");
         let sent = rig.sent();
         assert!(sent
             .iter()
