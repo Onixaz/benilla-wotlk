@@ -1,0 +1,346 @@
+//! Characterization of the binding verbs' and the input calls' timing (#1392, batch 2): when a
+//! binding setter's `UPDATE_BINDINGS` fires, and in which frame a handler's input call reaches the
+//! engine, read off the observer's log and the `login_full` tap.
+
+use benilla_protocol::field::FIELD_PLAYER_BYTES_2;
+use benilla_protocol::SessionEvent;
+use crossbeam_channel::Receiver;
+
+use super::characterization_tests::{pin, self_values, Rig, Seen, OBJECT_TYPE_PLAYER};
+use crate::net::ClientCommand;
+
+/// Run `chunk` with the `World` lent, as a script call between frames runs, and what the observer
+/// saw inside it.
+fn lua(rig: &mut Rig, chunk: &str) -> Vec<Seen> {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(chunk)?;
+        s.eval::<Vec<String>>("local t = CHARZ_LOG or {}; CHARZ_LOG = {}; return t")
+    })
+    .expect("a VM")
+    .expect("the chunk runs")
+    .iter()
+    .map(|l| Seen::parse(l))
+    .collect()
+}
+
+/// The binding setters' signal: each successful bind signals `UPDATE_BINDINGS` inside its own call
+/// (`0x5635a0` in `SetBinding`; the command setters share the tail, `0x5635e0` to `0x563940`).
+#[test]
+fn a_binding_setters_update_bindings() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    rig.take();
+    let inside = lua(
+        &mut rig,
+        r#"SetBinding("F7", "JUMP") SetBindingSpell("F8", "Sprint")"#,
+    );
+    rig.run(2);
+    let after = rig.take();
+    assert_eq!(
+        pin(&inside, &["UPDATE_BINDINGS"], &[]),
+        ["UPDATE_BINDINGS", "UPDATE_BINDINGS"]
+    );
+    assert_eq!(pin(&after, &["UPDATE_BINDINGS"], &[]), Vec::<String>::new());
+}
+
+/// `LoadBindings` of a set into the live one signals `UPDATE_BINDINGS` inside its call (the copy
+/// `0x562b80`, called at `0x5640a8`); an override does not (`0x563a90`).
+#[test]
+fn load_bindings_and_an_override_update_bindings() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    rig.take();
+    let inside = lua(&mut rig, "LoadBindings(0)");
+    rig.run(2);
+    let after = rig.take();
+    assert_eq!(pin(&inside, &["UPDATE_BINDINGS"], &[]), ["UPDATE_BINDINGS"]);
+    assert_eq!(pin(&after, &["UPDATE_BINDINGS"], &[]), Vec::<String>::new());
+    let inside = lua(
+        &mut rig,
+        r#"SetOverrideBinding(UIParent, false, "F9", "JUMP")"#,
+    );
+    rig.run(2);
+    let after = rig.take();
+    assert_eq!(
+        pin(&inside, &["UPDATE_BINDINGS"], &[]),
+        Vec::<String>::new()
+    );
+    assert_eq!(pin(&after, &["UPDATE_BINDINGS"], &[]), Vec::<String>::new());
+}
+
+/// The world entry's bindings load runs after the addons and their saved variables (`0x52adec`,
+/// after `0x52add5`): with both slots in, its finish signals `UPDATE_BINDINGS` (`0x562d4f`) to the
+/// loaded files, ahead of `PLAYER_LOGIN`; a `/reload` loads them again and signals again.
+#[test]
+fn the_world_entry_and_a_reload_signal_update_bindings_to_the_loaded_files() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let order = ["VARIABLES_LOADED", "UPDATE_BINDINGS", "PLAYER_LOGIN"];
+    assert_eq!(pin(&rig.take(), &order, &[]), order);
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .run("ReloadUI()")
+        .unwrap();
+    rig.run(4);
+    assert_eq!(pin(&rig.take(), &order, &[]), order);
+}
+
+/// `SitStandOrDescendStart()` from a script sends the stand state inside its call: the setter
+/// `0x6dcb40`, called at `0x51b223`, sends before the call returns, with no frame run.
+#[test]
+fn a_scripts_sit_sends_its_stand_state_inside_the_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    stands(&rx);
+    lua(&mut rig, "SitStandOrDescendStart()");
+    assert_eq!(stands(&rx), 1, "sent inside the call");
+    rig.run(1);
+    assert_eq!(stands(&rx), 0, "and never again from a frame");
+}
+
+/// The toggle picks off the echoed `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local
+/// prediction, and the setter compares nothing to the current state (`0x6dcb40`): two calls before
+/// the echo both send sitting.
+#[test]
+fn two_sits_before_the_echo_both_send_sitting() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    stands(&rx);
+    lua(
+        &mut rig,
+        "SitStandOrDescendStart() SitStandOrDescendStart()",
+    );
+    let sent: Vec<u32> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::StandStateChange { state } => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1, 1]);
+}
+
+/// A sit sent again before the echo, with the barber shop opened in between, leaves the shop open:
+/// the setter sends (`0x6dcb40`), but its local apply finds the client copy unchanged (`0x6e2b50`,
+/// `je 0x6e2bbb`) and skips the side effects, the barber close (`0x6e2bb6`) among them.
+#[test]
+fn a_repeated_sit_before_the_echo_keeps_the_barber_shop_open() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    stands(&rx);
+    lua(&mut rig, "SitStandOrDescendStart()");
+    rig.packets(vec![SessionEvent::EnableBarberShop], 1);
+    rig.take();
+    rx.try_iter().count();
+    let inside = lua(&mut rig, "SitStandOrDescendStart()");
+    let sent: Vec<u32> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::StandStateChange { state } => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1], "sent again, and no stand-up after a close");
+    assert_eq!(
+        pin(&inside, &["BARBER_SHOP_CLOSE"], &[]),
+        Vec::<String>::new()
+    );
+    let open = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<i64>("return select('#', GetBarberShopStyleInfo(2))")
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    assert_ne!(open, 0, "the shop is still open");
+}
+
+/// The stand state sends the tap saw.
+fn stands(rx: &Receiver<ClientCommand>) -> usize {
+    rx.try_iter()
+        .filter(|c| matches!(c, ClientCommand::StandStateChange { .. }))
+        .count()
+}
+
+/// A handler's `SitStandOrDescendStart()`, whose posture arm passes no hardware gate (`0x51b1d0`),
+/// sits inside the call (`0x51b223`): the frame whose packet ran the handler sends the stand state.
+#[test]
+fn a_handlers_sit_goes_out() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+           f:RegisterEvent("PLAYERBANKBAGSLOTS_CHANGED")
+           f:SetScript("OnEvent", function() SitStandOrDescendStart() end)"#,
+    );
+    rig.run(1);
+    stands(&rx);
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_BYTES_2, 1 << 16)])], 1);
+    let same_frame = stands(&rx);
+    rig.run(1);
+    let next_frame = stands(&rx);
+    assert_eq!((same_frame, next_frame), (1, 0));
+}
+
+/// A clean right click on empty world (the press pick names nothing and has no ray) takes the sky's
+/// leg (`0x4f79f6` -> `0x5278c0`), which with no ray to walk clears the cursor in the input pass
+/// (`0x527990`), so its `CURSOR_UPDATE` (`0x519280`) lands before the same frame's `OnUpdate`.
+#[test]
+fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+           f:SetScript("OnUpdate", function()
+               if CHARZ_TICK then
+                   CHARZ_TICK = nil
+                   CHARZ_LOG[#CHARZ_LOG + 1] = "ONUPDATE\t\t"
+               end
+           end)"#,
+    );
+    rig.run(1);
+    rig.take();
+    lua(&mut rig, "CHARZ_TICK = true");
+    rig.app
+        .world_mut()
+        .write_message(benilla_world::interact::WorldRightClick);
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        pin(&seen, &["ONUPDATE", "CURSOR_UPDATE"], &[]),
+        ["CURSOR_UPDATE", "ONUPDATE"]
+    );
+}
+
+/// With Click to Move on and an empty cursor, a right click on the sky walks along the ray
+/// (`0x527951`) and returns before the clear: no `CURSOR_UPDATE`. A held payload refuses the walk
+/// (`0x5278d5`, `0x52791b`) and the clear runs (`0x527990`), before the frame's `OnUpdate`.
+#[test]
+fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"SetCVar("AutoInteract", "1")
+           local f = CreateFrame("Frame")
+           f:SetScript("OnUpdate", function()
+               if CHARZ_TICK then
+                   CHARZ_TICK = nil
+                   CHARZ_LOG[#CHARZ_LOG + 1] = "ONUPDATE		"
+               end
+           end)"#,
+    );
+    rig.run(1);
+    let mut seen = Vec::new();
+    for held in [false, true] {
+        rig.take();
+        if held {
+            rig.app
+                .world_mut()
+                .non_send_resource_mut::<benilla_ui::script::UiScript>()
+                .set_cursor_for_test(benilla_ui::script::CursorPayload::Spell(
+                    benilla_ui::script::CursorSpell {
+                        book_slot: 1,
+                        book_type: "spell".into(),
+                        spell_id: 133,
+                        texture: None,
+                        passive: false,
+                    },
+                ));
+        }
+        lua(&mut rig, "CHARZ_TICK = true");
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::target::PressPick>()
+            .occlusion = crate::target::PickOcclusion {
+            ray: bevy::math::Dir3::new(bevy::math::Vec3::new(0.0, 0.3, -1.0)).ok(),
+            ..Default::default()
+        };
+        rig.app
+            .world_mut()
+            .write_message(benilla_world::interact::WorldRightClick);
+        rig.run(1);
+        let walking = rig
+            .app
+            .world()
+            .resource::<crate::player::Approach>()
+            .active();
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::player::Approach>()
+            .stop();
+        let events = pin(&rig.take(), &["ONUPDATE", "CURSOR_UPDATE"], &[]);
+        seen.push((held, walking, events));
+    }
+    assert_eq!(
+        seen,
+        [
+            (false, true, vec!["ONUPDATE".to_string()]),
+            (true, false, vec!["CURSOR_UPDATE".into(), "ONUPDATE".into()]),
+        ]
+    );
+}
+
+/// A lent call's binding functions move their bits inside the call: the ungated one-shots fire
+/// from a script's chunk, and a key's body (the binding execute, with the `World` lent as the
+/// binding pass lends it) sets its bit and edge with its Start (`0x5fa170`) and clears it with its
+/// Stop (`0x5fa450`), each before the call returns, with no call left waiting.
+#[test]
+fn a_lent_binding_call_against_the_binding_pass() {
+    use crate::bindings::{BindingsState, Input};
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    lua(&mut rig, "ToggleSheath() CameraZoomIn(2)");
+    let in_call = {
+        let state = rig.app.world().resource::<BindingsState>();
+        assert!(state.fired(Input::CameraZoomIn));
+        assert_eq!(state.amount(Input::CameraZoomIn), 2.0);
+        state.fired(Input::ToggleSheath)
+    };
+    let key = |rig: &mut Rig, down: bool| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.execute_binding("MOVEFORWARD", down)
+        })
+        .expect("a VM")
+        .expect("the body runs")
+    };
+    assert!(key(&mut rig, true));
+    let start_in_call = {
+        let state = rig.app.world().resource::<BindingsState>();
+        assert!(state.just_pressed(Input::MoveForward), "the Start's edge");
+        assert!(state.control_changed());
+        state.pressed(Input::MoveForward)
+    };
+    assert!(key(&mut rig, false));
+    let stop_in_call = !rig
+        .app
+        .world()
+        .resource::<BindingsState>()
+        .pressed(Input::MoveForward);
+    assert!(
+        rig.app
+            .world_mut()
+            .non_send_resource_mut::<benilla_ui::script::UiScript>()
+            .take_script_calls()
+            .is_empty(),
+        "no call left waiting"
+    );
+    assert_eq!((in_call, start_in_call, stop_in_call), (true, true, true));
+}

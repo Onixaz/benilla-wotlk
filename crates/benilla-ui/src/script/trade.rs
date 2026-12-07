@@ -795,13 +795,6 @@ impl super::UiScript {
 }
 
 /// Register the trade globals.
-impl super::UiScript {
-    /// Drain the partner's enchant slot asks: `false` the click, `true` the replace Accept.
-    pub fn take_trade_enchant_targets(&mut self) -> Vec<bool> {
-        drain_field!(self, trade_enchant_targets)
-    }
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -1070,10 +1063,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let coins = cursor::money::cursor_money(&model) != 0;
             cursor::money::add_trade_money(&mut model);
             if !coins && id == 7 {
-                model.trade_enchant_targets.push(false);
+                model.call(crate::script::ScriptCall::ItemPick(
+                    crate::script::ItemPick::TradeSlot { accepted: false },
+                ));
             }
-            drop(model);
-            crate::script::calls::press_item_picks(lua);
             Ok(())
         })?,
     )?;
@@ -1082,10 +1075,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ReplaceTradeEnchant",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua)
-                .trade_enchant_targets
-                .push(true);
-            crate::script::calls::press_item_picks(lua);
+            crate::script::calls::make(
+                lua,
+                crate::script::ScriptCall::ItemPick(crate::script::ItemPick::TradeSlot {
+                    accepted: true,
+                }),
+            );
             Ok(())
         })?,
     )?;

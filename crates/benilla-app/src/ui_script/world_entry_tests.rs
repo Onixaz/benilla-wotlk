@@ -1531,7 +1531,6 @@ BindProbeSet = SetBinding(\"J\", \"TOGGLEWORLDMAP\")
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_addon("bindprobe", "BindProbe", TOC, LUA);
-    // No `BindingFiles` planted: the seed takes it as optional.
     let mut world = booted_world();
 
     log_in_as(&mut world, "Onewarrior", 1);

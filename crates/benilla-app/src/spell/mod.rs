@@ -134,10 +134,6 @@ impl Plugin for SpellPlugin {
                     group_relation::publish_group_roster
                         .in_set(crate::game_loop::GameLoop::Net)
                         .after(WorldStage::Net),
-                    // The item-target commit in the press pass after the clicks, outside the target chain, so its GCD reaches the frame's tick (`0x480410` before `0x495320`).
-                    targeting::commit_item_cast_on_pick
-                        .in_set(crate::ui_script::UiPress)
-                        .after(crate::script_calls::apply_script_calls),
                 ),
             )
             .add_systems(OnEnter(ClientState::InWorld), mods::clear_on_world_enter)

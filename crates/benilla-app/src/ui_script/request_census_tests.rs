@@ -80,12 +80,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_binding_input",
-        "bindings.rs",
-        "latch_and_dispatch",
-        1392,
-    ),
-    (
         "take_cancel_aura_requests",
         "ui_aura.rs",
         "drain_aura_cancels",
@@ -136,12 +130,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_enchant_confirms",
-        "spell/targeting/item.rs",
-        "commit_item_cast_on_pick",
-        1392,
-    ),
-    (
         "take_equipment_set_requests",
         "ui_action/equipment_sets.rs",
         "drain_equipment_sets",
@@ -166,28 +154,10 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_item_picks",
-        "spell/targeting/item.rs",
-        "commit_item_cast_on_pick",
-        1392,
-    ),
-    (
-        "take_keybind_requests",
-        "bindings.rs",
-        "drain_binding_requests",
-        1392,
-    ),
-    (
         "take_message_sounds",
         "ui_action/feed.rs",
         "feed_actions",
         1369,
-    ),
-    (
-        "take_mouselook_calls",
-        "player/camera.rs",
-        "latch_world_mouse",
-        1392,
     ),
     ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
     (
@@ -261,12 +231,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
     ("take_trade_begin", "ui_trade/mod.rs", "drain_trade", 1392),
     ("take_trade_cancel", "ui_trade/mod.rs", "drain_trade", 1392),
     ("take_trade_close", "ui_trade/mod.rs", "drain_trade", 1392),
-    (
-        "take_trade_enchant_targets",
-        "spell/targeting/item.rs",
-        "commit_item_cast_on_pick",
-        1392,
-    ),
     (
         "take_trade_initiates",
         "ui_trade/mod.rs",

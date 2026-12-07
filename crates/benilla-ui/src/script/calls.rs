@@ -287,6 +287,12 @@ pub enum ScriptCall {
     PetOrder(u32),
     /// A verb whose press the host runs inside the call, off the intents it queued.
     Press(VerbPress),
+    /// A step of the item seam, its pick or a confirm's answer, run by the host inside the call.
+    ItemPick(ItemPick),
+    /// A binding function's input, into the binding state by the host inside the call.
+    Binding(super::BindingInput),
+    /// `MouselookStart` (`true`) or `MouselookStop`: the host's look session and click disarm, inside the call.
+    Mouselook(bool),
     /// A loot verb, run by the host inside the call.
     Loot(LootVerb),
     /// A bag verb's send, run by the host inside the call at the verb's step.
@@ -388,26 +394,24 @@ pub enum VerbPress {
     DropItemOnUnit,
     /// `RepopMe`, `RetrieveCorpse`, `AcceptResurrect`, `DeclineResurrect`, `AcceptXPLoss` and `UseSoulstone`, each sending or using its item inside the call (`0x51aab3`, `0x51ae6d`).
     Death,
-    /// An item pick of the targeting cursor (`SpellTargetItem` `0x8008a5` -> `0x5210d0`), the enchant confirms (`0x522f7f`, `0x5167c8`) and the trade slot's (`0x80c5f0`).
-    ItemPicks,
+}
+
+/// A step of the item seam the host runs inside the verb's call, each its own press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemPick {
+    /// The targeting cursor's pick of the item at `(bag, slot)` (`SpellTargetItem` `0x8008a5` ->
+    /// `0x5210d0`, the doll's click): a paper-doll pick is [`super::cursor::EQUIPMENT_BAG`] and
+    /// its 1-based inventory slot.
+    Slot { bag: i64, slot: u32 },
+    /// A confirm popup's Yes on the parked item (`0x522f7f`, `0x5167c8`, `0x52345b`).
+    Confirm(super::EnchantConfirm),
+    /// The trade window's not-traded slot (`0x80c5f0`): its click, or the replace popup's Accept.
+    TradeSlot { accepted: bool },
 }
 
 /// Press `verb` inside this call where the host's state is lent (else it waits, in call order). The caller holds no model borrow.
 pub(crate) fn press(lua: &mlua::Lua, verb: VerbPress) {
     make(lua, ScriptCall::Press(verb));
-}
-
-/// [`press`] the item picks when a pick, an enchant confirm or a trade slot's is queued.
-pub(crate) fn press_item_picks(lua: &mlua::Lua) {
-    let queued = {
-        let model = super::model_mut_of(lua);
-        !model.item_picks.is_empty()
-            || !model.enchant_confirms.is_empty()
-            || !model.trade_enchant_targets.is_empty()
-    };
-    if queued {
-        press(lua, VerbPress::ItemPicks);
-    }
 }
 
 /// The unit a cast verb aims at, the guid its target argument leaves for the cast

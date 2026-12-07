@@ -876,6 +876,8 @@ mod guild_characterization_tests;
 #[cfg(test)]
 mod guild_tests;
 #[cfg(test)]
+mod input_characterization_tests;
+#[cfg(test)]
 mod lfg_characterization_tests;
 #[cfg(test)]
 mod media_characterization_tests;

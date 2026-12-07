@@ -245,9 +245,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let mut model = crate::script::model_mut_of(lua);
             match kind as i64 as i32 {
-                1 => model
-                    .enchant_confirms
-                    .push(super::cursor::EnchantConfirm::Bind),
+                1 => model.call(super::ScriptCall::ItemPick(super::ItemPick::Confirm(
+                    super::cursor::EnchantConfirm::Bind,
+                ))),
                 2 => socket::accept(&mut model),
                 _ => {}
             }
@@ -264,19 +264,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let kind =
                 super::binding_abi::string_arg(lua, kind, "Usage: EndBoundTradeable(\"type\")")?;
             let mut model = crate::script::model_mut_of(lua);
+            let confirm = |answer| super::ScriptCall::ItemPick(super::ItemPick::Confirm(answer));
             if kind.eq_ignore_ascii_case("itemenchant") {
-                model
-                    .enchant_confirms
-                    .push(super::cursor::EnchantConfirm::Bind);
+                model.call(confirm(super::cursor::EnchantConfirm::Bind));
             } else if kind.eq_ignore_ascii_case("gem") {
                 socket::accept(&mut model);
             } else if kind.eq_ignore_ascii_case("spellenchant") {
-                model
-                    .enchant_confirms
-                    .push(super::cursor::EnchantConfirm::SpellEnchant);
+                model.call(confirm(super::cursor::EnchantConfirm::SpellEnchant));
             }
-            drop(model);
-            super::calls::press_item_picks(lua);
             Ok(())
         })?,
     )?;

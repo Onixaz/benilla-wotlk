@@ -82,15 +82,11 @@ pub enum BindingInput {
 /// The VM's half of the binding functions.
 #[derive(Default)]
 pub(crate) struct InputState {
-    /// The calls made since the app last drained them.
-    queue: Vec<BindingInput>,
     /// How many binding bodies are running: the hardware-event gate's.
     binding_depth: u32,
     /// `[InputControl+4] & 1`, the TurnOrAction channel `IsMouselooking` tests, as the app pushed
     /// it or a `MouselookStart`/`Stop` since moved it.
     turn_or_action: bool,
-    /// The `MouselookStart` (`true`) and `MouselookStop` calls since the app last drained them.
-    mouselook: Vec<bool>,
     /// `[InputControl+4]` as the app pushed it at the input pass ([`UiScript::set_control_word`])
     /// and the calls since moved it: the set helper's change test (`0x5fa170`) a verb's cast abort
     /// waits on.
@@ -98,11 +94,6 @@ pub(crate) struct InputState {
 }
 
 impl UiScript {
-    /// Take the binding calls queued since the last call, in call order.
-    pub fn take_binding_input(&mut self) -> Vec<BindingInput> {
-        drain_field!(self, input.queue)
-    }
-
     /// Run a binding body as the binding executor's command run does: the movement functions'
     /// hardware-event gate passes while it runs.
     pub fn run_binding(&self, chunk: &str) -> mlua::Result<()> {
@@ -137,12 +128,6 @@ impl UiScript {
         let look = u32::from(self.model_ref().input.turn_or_action);
         set_field!(self, input.control, word | look);
     }
-
-    /// Take the `MouselookStart` (`true`) and `MouselookStop` calls made since the last call, in
-    /// call order, for the app's look session.
-    pub fn take_mouselook_calls(&mut self) -> Vec<bool> {
-        drain_field!(self, input.mouselook)
-    }
 }
 
 /// The hardware-event gate: inside a binding body.
@@ -154,8 +139,8 @@ pub(super) fn in_binding(lua: &Lua) -> bool {
 }
 
 fn push(lua: &Lua, input: BindingInput) {
-    let mut model = crate::script::model_mut_of(lua);
-    model.input.queue.push(input);
+    // The set and clear helpers move the bit inside the call (`0x5fa170`, `0x5fa450`).
+    super::calls::make(lua, super::ScriptCall::Binding(input));
 }
 
 fn push_call(lua: &Lua, call: ScriptCall) {
@@ -379,8 +364,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // `MouselookStart`/`MouselookStop` pass no gate: each disarms the pending world click and sets
     // or clears the TurnOrAction channel (`(1, set, now, 0)`), the bit the held right button
-    // drives. The bit moves at the call, so `IsMouselooking` answers it at once; the app's look
-    // session applies the call. A start then files the mouselook overrides, a stop clears them
+    // drives. The bit moves at the call, so `IsMouselooking` answers it at once, and the app's look
+    // session takes the call inside it. A start then files the mouselook overrides, a stop clears them
     // (`0x5fcc10`, `0x5fc890`); the held right button goes through neither.
     for (name, on) in [("MouselookStart", true), ("MouselookStop", false)] {
         g.set(
@@ -398,13 +383,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 {
                     let mut model = crate::script::model_mut_of(lua);
                     model.input.turn_or_action = on;
-                    model.input.mouselook.push(on);
                     if on {
                         model.override_bindings.start_mouselook();
                     } else {
                         model.override_bindings.stop_mouselook();
                     }
                 }
+                // The look session and the pending click's disarm, inside the call.
+                super::calls::make(lua, ScriptCall::Mouselook(on));
                 if cancels {
                     cancel_by_movement(lua, false);
                 }
@@ -594,6 +580,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 mod tests {
     use super::*;
 
+    /// The binding calls waiting in the call queue, nothing being lent to apply them.
+    fn binding_input(s: &mut UiScript) -> Vec<BindingInput> {
+        s.take_calls_where(|c| match c {
+            ScriptCall::Binding(b) => Some(*b),
+            _ => None,
+        })
+    }
+
     /// The binding functions, each a callable global that answers without raising.
     const NAMES: [&str; 50] = [
         "JumpOrAscendStart",
@@ -664,7 +658,7 @@ mod tests {
     /// The cast aborts one chunk's binding calls made, in call order.
     fn aborts(s: &mut UiScript, chunk: &str) -> Vec<bool> {
         s.run_binding(chunk).unwrap();
-        s.take_binding_input();
+        binding_input(s);
         s.take_calls_where(|c| match c {
             ScriptCall::CancelByMovement { unless_afloat } => Some(*unless_afloat),
             _ => None,
@@ -728,7 +722,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            s.take_binding_input(),
+            binding_input(&mut s),
             vec![
                 BindingInput::Stop(HeldInput::CameraOrSelectOrMove, false),
                 BindingInput::Stop(HeldInput::CameraOrSelectOrMove, true),
@@ -745,11 +739,11 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.run("MoveForwardStart() StrafeLeftStop() JumpOrAscendStart() ToggleRun()")
             .unwrap();
-        assert!(s.take_binding_input().is_empty());
+        assert!(binding_input(&mut s).is_empty());
         s.run_binding("MoveForwardStart() StrafeLeftStop() JumpOrAscendStart() ToggleRun()")
             .unwrap();
         assert_eq!(
-            s.take_binding_input(),
+            binding_input(&mut s),
             vec![
                 BindingInput::Start(HeldInput::MoveForward),
                 BindingInput::Stop(HeldInput::StrafeLeft, false),
@@ -761,11 +755,11 @@ mod tests {
         // The gate closes again after the body, and after a body that raised.
         assert!(s.run_binding("error('boom')").is_err());
         s.run("TurnLeftStart()").unwrap();
-        assert!(s.take_binding_input().is_empty());
+        assert!(binding_input(&mut s).is_empty());
         s.run("SitStandOrDescendStart() ToggleSheath() CameraZoomIn()")
             .unwrap();
         assert_eq!(
-            s.take_binding_input(),
+            binding_input(&mut s),
             vec![
                 BindingInput::Fire(FiredInput::SitOrStand),
                 BindingInput::Fire(FiredInput::ToggleSheath),
@@ -799,11 +793,11 @@ mod tests {
             assert_eq!(s.arity(name).unwrap(), 0, "{name} returns nothing");
         }
         // The arity probe ran each call once; its queued inputs are not the edges under test.
-        s.take_binding_input();
+        binding_input(&mut s);
         let edge = |s: &mut UiScript, body: &str, keystate: &str| {
             s.run_binding(&format!("local keystate = {keystate:?} {body}"))
                 .unwrap();
-            s.take_binding_input()
+            binding_input(s)
         };
         assert_eq!(
             edge(&mut s, JUMP, "down"),
@@ -844,7 +838,7 @@ mod tests {
         s.run(r#"CameraZoomIn(2.5) CameraZoomOut("4") CameraZoomIn("far") CameraZoomOut(0/0)"#)
             .unwrap();
         assert_eq!(
-            s.take_binding_input(),
+            binding_input(&mut s),
             vec![
                 BindingInput::Fire(FiredInput::CameraZoomIn(2.5)),
                 BindingInput::Fire(FiredInput::CameraZoomOut(4.0)),
@@ -869,14 +863,14 @@ mod tests {
         );
     }
 
-    /// `MouselookStart`/`Stop` pass no gate, queue for the look session in call order, and move the
+    /// `MouselookStart`/`Stop` pass no gate, make the look session's call in call order, and move the
     /// channel at the call, so `IsMouselooking` answers them at once.
     #[test]
     fn mouselook_start_and_stop_move_the_channel_from_any_caller() {
         let mut s = UiScript::new().unwrap();
         assert_eq!(s.arity("MouselookStart()").unwrap(), 0);
         s.run("MouselookStop()").unwrap();
-        s.take_mouselook_calls();
+        s.take_script_calls();
         let looking = |s: &UiScript| s.eval::<Option<i64>>("return IsMouselooking()").unwrap();
         s.run("MouselookStart()").unwrap();
         assert_eq!(
@@ -887,10 +881,10 @@ mod tests {
         s.run("MouselookStop() MouselookStart() MouselookStop()")
             .unwrap();
         assert_eq!(looking(&s), None);
-        assert_eq!(s.take_mouselook_calls(), vec![true, false, true, false]);
-        assert!(s.take_mouselook_calls().is_empty(), "drained");
-        assert!(
-            s.take_binding_input().is_empty(),
+        // Nothing is lent, so the calls wait in the queue, in call order.
+        assert_eq!(
+            s.take_script_calls(),
+            [true, false, true, false].map(ScriptCall::Mouselook),
             "not a movement-binding call"
         );
         // The app's push is the channel's truth from then on: a right release ended it.

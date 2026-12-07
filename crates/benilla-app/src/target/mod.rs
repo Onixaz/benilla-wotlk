@@ -265,6 +265,19 @@ impl PressPick {
     pub(crate) fn world_pick(&self) -> benilla_ui::script::WorldPick {
         world_pick(&self.hovered, &self.object, &self.occlusion)
     }
+
+    /// The sky with no ray, the pick a charmed player's click acts on (`0x4f7a0e` -> `0x5278c0`).
+    pub(crate) fn as_sky(&mut self) {
+        self.hovered = Hovered::default();
+        self.object = HoveredObject::default();
+        self.occlusion = PickOcclusion::default();
+    }
+
+    /// Whether the press named an object (a unit, a corpse, a refused unit or a GameObject), the
+    /// default action's object leg (`0x4f79a7`), not terrain or nothing.
+    pub(crate) fn over_object(&self) -> bool {
+        self.hovered.any().is_some() || self.hovered.refused || self.object.target.is_some()
+    }
 }
 
 /// The reference's one pick out of our two: a nearer GameObject, an object hit, a ray hit, the sky.
@@ -285,9 +298,9 @@ pub(crate) fn world_pick(
     }
 }
 
-/// Latch the frame's pick as a press begins. It must run at the head of the target chain: input has
-/// already engaged the look session on the press frame, and [`hover::update_hover`] is about to
-/// clear the hover, so what stands here is last frame's pick at the same cursor, the press's.
+/// Latch the frame's pick as a press begins, in the press pass after the legs of the click the
+/// frame settled and before [`hover::update_hover`] re-picks, so what stands here is last frame's
+/// pick at the same cursor, the press's.
 pub(crate) fn latch_press_pick(
     buttons: Res<ButtonInput<MouseButton>>,
     hovered: Res<Hovered>,
@@ -466,14 +479,8 @@ impl Plugin for TargetPlugin {
             .add_systems(
                 Update,
                 (
-                    crate::ui_script::raises::then_fire(click::world_right_click_payload),
-                    // The verb a walk owes runs at its stop, ahead of this frame's click.
-                    (
-                        click::act_on_arrival,
-                        click::act_on_right_click,
-                        click::act_on_interact,
-                    )
-                        .chain(),
+                    // The verb a walk owes runs at its stop, then a crate's interaction.
+                    (click::act_on_arrival, click::act_on_interact).chain(),
                     // The loot close's guid-scoped deselect.
                     click::clear_target_requests,
                     // The chat layer's by-name asks: `/target` and `/assist` commit through
@@ -498,18 +505,23 @@ impl Plugin for TargetPlugin {
             )
             // The world click's select, in the press pass after the click tests settle and after
             // the frame's keys cast, and before the frame's `OnUpdate` scripts, as 12340's input
-            // pass selects (`0x480410`) before the paint's walk runs them (`0x495320`). The latch
-            // first: it reads last frame's pick, the press's; then a plate click replayed as a
-            // click, then the select that reads it.
+            // pass selects (`0x480410`) before the paint's walk runs them (`0x495320`). A plate
+            // click replayed as a click, then the select that reads the press pick.
             .add_systems(
                 Update,
                 (
-                    latch_press_pick,
                     click::select_on_plate_click,
+                    // The right click's default action, whole in the input pass (`0x5fa68d` ->
+                    // `0x4f7880`): its payload clear, then the object click or the walk.
+                    click::act_on_right_click,
                     click::select_on_click,
                     // After the gated select, which reads the mode a commit clears; each commit its own press, so its GCD reaches the frame's tick (`0x480410` before `0x495320`).
                     crate::spell::targeting::commit_ground_cast_on_click,
                     crate::spell::targeting::commit_object_cast_on_click,
+                    // This frame's press latches after every leg of the click it settled, as a
+                    // button-up's default action runs whole (`0x5fa68d` -> `0x4f7880`) before the
+                    // next button-down is taken; a press never settles in its own frame.
+                    latch_press_pick,
                 )
                     .chain()
                     .in_set(crate::ui_script::UiPress)
@@ -529,7 +541,9 @@ impl Plugin for TargetPlugin {
                         crate::ui_action::drop_item::drop_on_world_click,
                     )
                         .chain()
-                        .in_set(crate::ui_action::drop_item::DropSet),
+                        .in_set(crate::ui_action::drop_item::DropSet)
+                        // On the pick the click's settle leaves (`0x4f7880`).
+                        .after(crate::player::WorldClickSet),
                 )
                     .chain()
                     .in_set(crate::ui_script::UiPress)

@@ -48,12 +48,9 @@ pub(super) fn update(
         apply_locally(player, s, stand_now, body, sheath);
     }
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
-    // The queued asks (the `/sit` family) ran in the reference's message pass, before the X key
-    // is read; the last writer wins, and all land on the single commit below.
+    // The queued asks (the `/sit` family): the last writer wins, on the single commit below. The X
+    // key's toggle commits inside its call ([`sit_or_stand`]).
     let mut request_stand = asks.read().last().map(|r| r.state);
-    if binds.fired(crate::bindings::Input::SitOrStand) {
-        request_stand = Some(u8::from(stand_state == 0));
-    }
     // Movement stands us up, volunteered, as the server never does: translation, a keyboard turn
     // and jump reach the stand wrapper from any nonzero state; a left-drag orbit does not, nor a
     // right-drag turn (the reference skips its stand arm while the button is held), though a
@@ -137,8 +134,8 @@ pub(super) fn update(
     stand_now
 }
 
-/// The setter's commit past its gate: a change sends, then applies locally, then runs the barber
-/// leg (`0x6e2bb6`), whose close stands us up through the same change (`0x52ea5f`).
+/// The queued asks' commit: a change only, through the setter past its gate ([`send_and_apply`]).
+/// 12340 calls the setter in each caller's turn with no compare; #1712 moves them.
 #[allow(clippy::too_many_arguments)]
 fn commit(
     player: &mut Player,
@@ -153,13 +150,40 @@ fn commit(
     if s == stand_state {
         return;
     }
+    send_and_apply(
+        player,
+        s,
+        stand_state,
+        reads_dead,
+        body,
+        net,
+        sheath,
+        barber,
+    );
+}
+
+/// The stand-state setter past its gate (`0x6dcb40`), which compares nothing to the current state:
+/// it sends (`0x6dcc84`), then applies locally (`0x6dcc8f`); the local apply's barber leg
+/// (`0x6e2bb6`) runs only on a change of the client copy (`0x6e2b50`, `je 0x6e2bbb`).
+#[allow(clippy::too_many_arguments)]
+fn send_and_apply(
+    player: &mut Player,
+    s: u8,
+    stand_state: u8,
+    reads_dead: bool,
+    body: &BodyQuery,
+    net: &NetCommands,
+    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    barber: &mut crate::ui_barber::BarberStand,
+) {
     move_trace::posture("commit", s, stand_state, player.move_flags());
     // The reference sends, then calls the local apply.
     let _ = net.0.send(ClientCommand::StandStateChange {
         state: u32::from(s),
     });
-    apply_locally(player, s, stand_state, body, sheath);
-    if barber.stand_state_set(s)
+    let changed = apply_locally(player, s, stand_state, body, sheath);
+    if changed
+        && barber.stand_state_set(s)
         && s != 0
         && !state::stand_state_refused(reads_dead, player.move_flags(), 0)
     {
@@ -173,11 +197,21 @@ fn commit(
 /// then [`commit`]. The UI idle's sit leg calls it (`0x52b31b`), so the change leaves in that
 /// idle's turn.
 pub(crate) fn change_stand_state(world: &mut World, s: u8) {
-    let _ = world.run_system_cached_with(change_stand_state_now, s);
+    let _ = world.run_system_cached_with(change_stand_state_now, Some(s));
 }
 
+/// `SitStandOrDescendStart`'s stand toggle inside its call (`0x51b1d0`): skipped while flying
+/// (`0x51b207`), else the setter to sitting from an echoed stand byte of 0 (`0x51b216`,
+/// `0x51b223`), else to standing (`0x51b22f`).
+pub(crate) fn sit_or_stand(world: &mut World) {
+    let _ = world.run_system_cached_with(change_stand_state_now, None);
+}
+
+/// The setter to `s` (`0x6dcb40`), or with `None` the stand toggle's pick off the echoed
+/// `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local prediction; the setter sends with no
+/// compare to the current state, so two sits before the echo send twice.
 fn change_stand_state_now(
-    In(s): In<u8>,
+    In(s): In<Option<u8>>,
     player: Option<ResMut<Player>>,
     body: BodyQuery,
     net: Option<Res<NetCommands>>,
@@ -200,11 +234,16 @@ fn change_stand_state_now(
         })
         .unwrap_or((0, false));
     let stand_state = player.committed_stand_state(stand_byte);
+    let s = match s {
+        Some(s) => s,
+        None if player.move_flags() & crate::creature_anim::move_flags::FLYING != 0 => return,
+        None => u8::from(stand_byte == 0),
+    };
     if state::stand_state_refused(reads_dead, player.move_flags(), s) {
         move_trace::posture("REFUSED", s, stand_state, player.move_flags());
         return;
     }
-    commit(
+    send_and_apply(
         &mut player,
         s,
         stand_state,
@@ -220,15 +259,15 @@ fn change_stand_state_now(
 /// send and from `SMSG_STANDSTATE_UPDATE`; it sends nothing. A change writes the prediction
 /// (`[player+0x1d68]`); any call stows a drawn weapon for a state but 0 or 2. Not built: its loot
 /// release and attack stop on a sit, movement re-run on a stand, and follow-camera re-acquire each
-/// call.
+/// call. Returns whether the state changed, the compare that gates the side effects (`0x6e2b50`).
 fn apply_locally(
     player: &mut Player,
     s: u8,
     stand_now: u8,
     body: &BodyQuery,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
-) {
-    predict(&mut player.stand_pending, s, stand_now);
+) -> bool {
+    let changed = predict(&mut player.stand_pending, s, stand_now);
     if s != 0 && s != 2 {
         if let Ok((e, _, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
             if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
@@ -240,6 +279,7 @@ fn apply_locally(
             }
         }
     }
+    changed
 }
 
 /// `SMSG_STANDSTATE_UPDATE`'s local apply in its handler (`0x73f57a`), ungated and with no packet

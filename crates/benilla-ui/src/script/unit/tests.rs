@@ -574,7 +574,7 @@ fn target_unit_reads_a_name_past_the_tokens() {
 fn target_nearest_queues_its_mode_and_reverse_flag() {
     use crate::script::NearestMode::{Enemy, Friend, PartyMember, RaidMember};
     let mut s = UiScript::new().unwrap();
-    assert!(s.take_target_nearest_requests().is_empty());
+    assert!(nearest_calls(&mut s).is_empty());
     s.eval::<()>("TargetNearestFriend()").unwrap();
     s.eval::<()>("TargetNearestFriend(1)").unwrap();
     s.eval::<()>("TargetNearestFriend(true)").unwrap();
@@ -585,7 +585,7 @@ fn target_nearest_queues_its_mode_and_reverse_flag() {
     s.eval::<()>("TargetNearestPartyMember()").unwrap();
     s.eval::<()>("TargetNearestRaidMember(1)").unwrap();
     assert_eq!(
-        s.take_target_nearest_requests(),
+        nearest_calls(&mut s),
         vec![
             (Friend, false),
             (Friend, true),
@@ -598,7 +598,7 @@ fn target_nearest_queues_its_mode_and_reverse_flag() {
             (RaidMember, true),
         ]
     );
-    assert!(s.take_target_nearest_requests().is_empty());
+    assert!(nearest_calls(&mut s).is_empty());
 }
 
 #[test]
@@ -1212,7 +1212,7 @@ fn unit_affecting_combat_raises_on_a_bad_argument() {
 #[test]
 fn target_by_name_queues_the_name_and_the_exact_flag() {
     let mut s = UiScript::new().unwrap();
-    assert!(s.take_target_by_name_requests().is_empty());
+    assert!(by_name_calls(&mut s).is_empty());
 
     s.run(r#"TargetByName("Rag")"#).unwrap();
     s.run(r#"TargetByName("Ragnaros", 1)"#).unwrap();
@@ -1220,7 +1220,7 @@ fn target_by_name_queues_the_name_and_the_exact_flag() {
     s.run(r#"TargetByName("Ragnaros", true)"#).unwrap();
     s.run("TargetByName(5)").unwrap(); // a number stringifies, as the reference does
     assert_eq!(
-        s.take_target_by_name_requests(),
+        by_name_calls(&mut s),
         vec![
             ("Rag".to_string(), false),
             ("Ragnaros".to_string(), true),
@@ -1229,7 +1229,7 @@ fn target_by_name_queues_the_name_and_the_exact_flag() {
             ("5".to_string(), false),
         ]
     );
-    assert!(s.take_target_by_name_requests().is_empty());
+    assert!(by_name_calls(&mut s).is_empty());
 
     // A missing name raises: the gate call fails.
     let err = s.eval::<mlua::Value>("return TargetByName()").unwrap_err();
@@ -2962,4 +2962,26 @@ fn the_npc_token_reads_the_interact_target_at_the_call() {
         Some("Brog Hamfist"),
         "no view lent: the pushed snapshot"
     );
+}
+
+/// The `TargetNearest*` calls left waiting with no host lent, in call order.
+fn nearest_calls(s: &mut UiScript) -> Vec<(crate::script::NearestMode, bool)> {
+    s.take_script_calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            crate::script::ScriptCall::TargetNearest { mode, reverse } => Some((mode, reverse)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `TargetByName` calls left waiting with no host lent, in call order.
+fn by_name_calls(s: &mut UiScript) -> Vec<(String, bool)> {
+    s.take_script_calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            crate::script::ScriptCall::TargetByName { name, exact } => Some((name, exact)),
+            _ => None,
+        })
+        .collect()
 }

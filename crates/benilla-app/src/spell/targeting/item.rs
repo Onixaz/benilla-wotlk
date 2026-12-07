@@ -16,6 +16,14 @@ use super::TargetingWants;
 #[derive(Resource, Default)]
 pub(crate) struct EnchantConfirmItem(Option<u64>);
 
+#[cfg(test)]
+impl EnchantConfirmItem {
+    /// A confirm popup standing over `guid`.
+    pub(crate) fn parked(guid: u64) -> Self {
+        Self(Some(guid))
+    }
+}
+
 /// The clicked item as the reference reads it: template type fields, the rest off the item object.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ClickedItem {
@@ -126,87 +134,67 @@ pub(crate) fn item_bind_verdict(
     ItemBind::Bind
 }
 
-/// The bag and paper-doll click commit: resolve the clicked slot's item, run [`item_bind_verdict`]
-/// and on a pass bind it for the cast send (`CMSG_CAST_SPELL` for an enchant, `CMSG_USE_ITEM` for a
-/// poison bottle). It also takes both popups' answers: `BindEnchant` re-runs confirmed,
-/// `ReplaceEnchant` calls directly. An empty slot (the reference's null-item guard), a refusal or a
-/// confirm keeps the mode.
-pub(crate) fn commit_item_cast_on_pick(world: &mut World) {
+/// The item seam's step inside the verb's call that made it, each its own press: the bag and
+/// paper-doll pick resolves the clicked slot's item, runs [`item_bind_verdict`] and on a pass binds
+/// it for the cast send (`CMSG_CAST_SPELL` for an enchant, `CMSG_USE_ITEM` for a poison bottle);
+/// `BindEnchant` re-runs the gate confirmed, `ReplaceEnchant` binds outright, and the trade
+/// window's not-traded slot (`0x5198a0`) raises the replace popup over an enchant, whose Accept
+/// casts (`0x80c5f0`). An empty slot (the reference's null-item guard), a refusal or a confirm keeps
+/// the mode.
+pub(crate) fn commit_item_pick(world: &mut World, pick: benilla_ui::script::ItemPick) {
     use crate::script_calls::press_step;
-    use crate::ui_script::safe_world::lend;
-    // The trade window's not-traded slot (`0x5198a0`): a click over an enchant raises the replace
-    // popup, whose Accept casts (`0x80c5f0`).
-    for accepted in lend(world, |s| s.take_trade_enchant_targets()).unwrap_or_default() {
-        press_step(world, item_leg, PickLeg::TradeSlot(accepted));
-    }
-    // Fresh clicks, then the bind popup's Yes, go through the gate; the replace popup's Yes does not.
-    let picks = lend(world, |s| s.take_item_picks()).unwrap_or_default();
-    let mut asks: Vec<(u64, bool)> = world
-        .run_system_cached_with(pick_guids, picks)
-        .unwrap_or_default();
-    let mut bind_outright: Vec<u64> = Vec::new();
-    // A parked imbue's raise waits for the VM; with nothing to raise there is no press.
-    let imbue_raise = world
-        .get_resource::<crate::ui_socket::SpellEnchantConfirm>()
-        .is_some_and(|c| c.raise);
-    if imbue_raise && world.contains_non_send::<benilla_ui::script::UiScript>() {
-        press_step(world, item_leg, PickLeg::ImbueRaise);
-    }
-    for answer in lend(world, |s| s.take_enchant_confirms()).unwrap_or_default() {
-        if answer == benilla_ui::script::EnchantConfirm::SpellEnchant {
-            press_step(world, item_leg, PickLeg::SpellEnchant);
-            continue;
+    use benilla_ui::script::{EnchantConfirm, ItemPick};
+    let leg = match pick {
+        ItemPick::TradeSlot { accepted } => PickLeg::TradeSlot(accepted),
+        ItemPick::Slot { bag, slot } => {
+            let Some(guid) = world
+                .run_system_cached_with(pick_guid, (bag, slot))
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            PickLeg::Ask(guid, false)
         }
-        let Some(guid) = world.resource::<EnchantConfirmItem>().0 else {
-            continue;
-        };
-        match answer {
-            benilla_ui::script::EnchantConfirm::Bind => asks.push((guid, true)),
-            benilla_ui::script::EnchantConfirm::Replace => bind_outright.push(guid),
-            benilla_ui::script::EnchantConfirm::SpellEnchant => {}
+        // `0x52345b`: the parked imbue at the parked item.
+        ItemPick::Confirm(EnchantConfirm::SpellEnchant) => PickLeg::SpellEnchant,
+        ItemPick::Confirm(answer) => {
+            let Some(guid) = world.get_resource::<EnchantConfirmItem>().and_then(|p| p.0) else {
+                return;
+            };
+            match answer {
+                EnchantConfirm::Bind => PickLeg::Ask(guid, true),
+                _ => PickLeg::Outright(guid),
+            }
         }
-    }
-    // Each pick is its own press, its raises fired before the next.
-    for (item_guid, confirmed) in asks {
-        press_step(world, item_leg, PickLeg::Ask(item_guid, confirmed));
-    }
-    // `ReplaceEnchant`: bind the parked guid with no gate re-run.
-    for item_guid in bind_outright {
-        press_step(world, item_leg, PickLeg::Outright(item_guid));
-    }
+    };
+    press_step(world, item_leg, leg);
 }
 
-/// One leg of [`commit_item_cast_on_pick`], run as its own press.
+/// One leg of [`commit_item_pick`], run as its own press.
 #[derive(Clone, Copy, Debug)]
 enum PickLeg {
     TradeSlot(bool),
-    ImbueRaise,
     SpellEnchant,
     Ask(u64, bool),
     Outright(u64),
 }
 
-/// The picked slots' item guids; an empty slot keeps the mode.
-fn pick_guids(
-    In(picks): In<Vec<(i64, u32)>>,
+/// The picked slot's item guid; an empty slot keeps the mode.
+fn pick_guid(
+    In((bag, slot)): In<(i64, u32)>,
     self_q: Query<&crate::net::ObjectStore, With<SelfPlayer>>,
     objects: crate::net::Objects,
-) -> Vec<(u64, bool)> {
-    let mut asks = Vec::new();
-    for (bag, slot) in picks {
-        let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
-        match self_q
-            .iter()
-            .next()
-            .and_then(|store| crate::ui_items::slot_guid(&store.0, bag, slot0, &objects))
-        {
-            Some(guid) => asks.push((guid, false)),
-            None => {
-                debug!("ui_action: item pick on an empty slot (bag {bag} slot {slot}) — mode kept")
-            }
-        }
+) -> Option<u64> {
+    let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
+    let guid = self_q
+        .iter()
+        .next()
+        .and_then(|store| crate::ui_items::slot_guid(&store.0, bag, slot0, &objects));
+    if guid.is_none() {
+        debug!("ui_action: item pick on an empty slot (bag {bag} slot {slot}) — mode kept");
     }
-    asks
+    guid
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -264,17 +252,6 @@ fn item_leg(
                         commit,
                         crate::spell::cast_send::TargetedBind::TradeItem,
                     ),
-                }
-            }
-            PickLeg::ImbueRaise => {
-                // A weapon imbue parked at its trade-window confirm raises it here, where the VM is.
-                if let Some(confirm) = ladder.spell_enchant.as_deref_mut() {
-                    if std::mem::take(&mut confirm.raise) {
-                        script.fire_event(
-                            "END_BOUND_TRADEABLE",
-                            vec![benilla_ui::script::ScriptValue::Str("spellenchant".into())],
-                        );
-                    }
                 }
             }
             PickLeg::SpellEnchant => {
