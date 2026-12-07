@@ -845,6 +845,20 @@ impl SpellDisplay {
             .any(|e| matches!(e, 6 | 35 | 65 | 119 | 128 | 129 | 143))
     }
 
+    /// The creatures the aura cancel's critter walk tests (`0x802fe0`): `EffectMiscValue[i]` of every `SUMMON` effect, while the row `EffectMiscValueB[0]` names (`0x802fed`, always the first) is slot 5 (`0x803012`).
+    pub fn dismissed_critters<'a>(
+        &'a self,
+        summons: &crate::SummonPropertiesCatalog,
+    ) -> impl Iterator<Item = i32> + 'a {
+        let slot_5 = u32::try_from(self.effect_misc_value_b[0])
+            .ok()
+            .and_then(|row| summons.slot(row))
+            == Some(5);
+        (0..3)
+            .filter(move |&i| slot_5 && self.effects[i] == SPELL_EFFECT_SUMMON)
+            .map(|i| self.effect_misc_value[i])
+    }
+
     /// The creature a companion spell summons or rides, `EffectMiscValue[0]`, which
     /// `GetCompanionInfo` (`0x53e2c0`) returns first and names through the creature cache.
     pub fn companion_creature(&self) -> u32 {

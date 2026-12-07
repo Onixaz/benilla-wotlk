@@ -617,8 +617,8 @@ pub(crate) mod net {
 }
 
 /// The aura cancel (`0x802f80`) on our own player for one companion: nothing while charmed;
-/// a slot-5 summon whose creature is out sends `CMSG_DISMISS_CRITTER` with the critter's guid
-/// (`0x80303d`); an aura spell cancels its aura, a mount ridden through another spell of the same
+/// each of the three effects that is a slot-5 summon of the critter out sends `CMSG_DISMISS_CRITTER`
+/// with its guid (`0x802fe0`, `0x80303d`); an aura spell cancels its aura, a mount ridden through another spell of the same
 /// creature that one (`0x8030bc`).
 pub(crate) fn dismiss(
     spell_id: u32,
@@ -634,11 +634,11 @@ pub(crate) fn dismiss(
         return Vec::new();
     }
     let mut sends = Vec::new();
-    if d.companion_kind(summons) == Some(CompanionKind::Critter) {
-        if let Some(guid) = store.0.unit_critter() {
-            if critter_entry(guid) == d.companion_creature() {
-                sends.push(ClientCommand::DismissCritter { guid });
-            }
+    // One send per `SUMMON` effect whose creature is the critter out (`0x803031`, `0x80306b`).
+    let guid = store.0.unit_critter().unwrap_or(0);
+    for creature in d.dismissed_critters(summons) {
+        if i64::from(critter_entry(guid)) == i64::from(creature) {
+            sends.push(ClientCommand::DismissCritter { guid });
         }
     }
     // No effect id that puts an aura on a unit ends the cancel here (`0x80308f`, `0x803099`).

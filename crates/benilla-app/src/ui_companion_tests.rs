@@ -318,6 +318,43 @@ fn a_dismissal_sends_the_critter_home_or_cancels_the_mount() {
     assert!(dismiss(10, &cat, &summons(), &charmed, None).is_empty());
 }
 
+/// The critter walk covers all three effects (`0x802fe0`-`0x803088`): each `SUMMON` effect (`0x802fe0`) whose `EffectMiscValue[i]` is the critter guid's entry (`0x803031`) sends `CMSG_DISMISS_CRITTER` (`0x80306b`), once per effect, while the slot-5 row is always `EffectMiscValueB[0]`'s (`0x802fed`).
+#[test]
+fn the_critter_dismiss_walks_all_three_effects() {
+    let spell = |effects: [u32; 3], creatures: [i32; 3], rows: [i32; 3]| SpellDisplay {
+        effects,
+        effect_misc_value: creatures,
+        effect_misc_value_b: rows,
+        ..SpellDisplay::default()
+    };
+    let (row, other) = (COMPANION_ROW as i32, GUARDIAN_ROW as i32);
+    let cat = SpellCatalog::from_displays(HashMap::from([
+        // The summon in the second and in the third effect.
+        (1, spell([3, 28, 0], [0, 700, 0], [row, 0, 0])),
+        (2, spell([3, 0, 28], [0, 0, 700], [row, 0, 0])),
+        // Two summons of the critter out: one send each.
+        (3, spell([28, 28, 0], [700, 700, 0], [row, 0, 0])),
+        // The row is read from the first effect alone, whichever effect summons.
+        (4, spell([3, 28, 0], [0, 700, 0], [other, row, 0])),
+        (5, spell([3, 28, 0], [0, 700, 0], [row, other, 0])),
+        // Another creature's summon beside the one out.
+        (6, spell([28, 28, 0], [701, 700, 0], [row, 0, 0])),
+    ]));
+    let out = critter_guid(700);
+    let store = self_store(Some(out), 0, 0);
+    let dismissals = |id: u32| {
+        let sends = dismiss(id, &cat, &summons(), &store, None);
+        assert!(
+            sends
+                .iter()
+                .all(|c| matches!(c, ClientCommand::DismissCritter { guid } if *guid == out)),
+            "{sends:?}"
+        );
+        sends.len()
+    };
+    assert_eq!([1, 2, 3, 4, 5, 6].map(dismissals), [1, 1, 2, 0, 1, 1]);
+}
+
 /// The cancel's aura-effect gate reads the three `Effect` ids, never the aura names (`0x80308f` -> `0x7fdf20`, the table at `0x76be40`): 6, 35, 65, 119, 128, 129 and 143 go on to `CMSG_CANCEL_AURA` (`0x803458`), every other id ends it (`0x803099`).
 #[test]
 fn the_cancel_gate_reads_the_effect_ids() {
