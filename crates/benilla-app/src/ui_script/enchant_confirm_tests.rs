@@ -20,6 +20,17 @@ fn setup() -> UiScript {
     s
 }
 
+/// The confirms' answers left waiting with no host lent, in call order.
+fn confirms(s: &mut UiScript) -> Vec<EnchantConfirm> {
+    s.take_item_pick_calls()
+        .into_iter()
+        .filter_map(|p| match p {
+            benilla_ui::script::ItemPick::Confirm(answer) => Some(answer),
+            _ => None,
+        })
+        .collect()
+}
+
 /// `BIND_ENCHANT` (event 402) has no args; Yes re-enters the gate, sending nothing.
 #[test]
 #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
@@ -37,7 +48,7 @@ fn the_bind_confirm_shows_and_its_okay_queues_bind_enchant() {
         "Enchanting this item will bind it to you."
     );
     s.run("StaticPopup_OnClick(StaticPopup1, 1)").unwrap();
-    assert_eq!(s.take_enchant_confirms(), vec![EnchantConfirm::Bind]);
+    assert_eq!(confirms(&mut s), vec![EnchantConfirm::Bind]);
     assert!(!s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
 }
 
@@ -60,7 +71,7 @@ fn the_replace_confirm_names_the_old_enchant_first() {
         "Do you want to replace \"Crusader\" with \"Agility +15\"?"
     );
     s.run("StaticPopup_OnClick(StaticPopup1, 1)").unwrap();
-    assert_eq!(s.take_enchant_confirms(), vec![EnchantConfirm::Replace]);
+    assert_eq!(confirms(&mut s), vec![EnchantConfirm::Replace]);
 }
 
 /// The gate returned before the target bind, so declining sends nothing and the cursor stays up.
@@ -71,14 +82,14 @@ fn declining_either_confirm_queues_nothing() {
     let mut s = setup();
     s.fire_event("BIND_ENCHANT", vec![]);
     s.run("StaticPopup_OnClick(StaticPopup1, 2)").unwrap();
-    assert_eq!(s.take_enchant_confirms(), vec![]);
+    assert_eq!(confirms(&mut s), vec![]);
 
     s.fire_event(
         "REPLACE_ENCHANT",
         vec![ScriptValue::Str("a".into()), ScriptValue::Str("b".into())],
     );
     s.run("ToggleGameMenu()").unwrap();
-    assert_eq!(s.take_enchant_confirms(), vec![]);
+    assert_eq!(confirms(&mut s), vec![]);
     assert!(!s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
 }
 
@@ -91,7 +102,7 @@ fn a_changed_pending_cast_dismisses_both() {
     s.fire_event("BIND_ENCHANT", vec![]);
     s.fire_event("CURRENT_SPELL_CAST_CHANGED", vec![]);
     assert!(!s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
-    assert_eq!(s.take_enchant_confirms(), vec![]);
+    assert_eq!(confirms(&mut s), vec![]);
 
     s.fire_event(
         "REPLACE_ENCHANT",
@@ -99,5 +110,5 @@ fn a_changed_pending_cast_dismisses_both() {
     );
     s.fire_event("CURRENT_SPELL_CAST_CHANGED", vec![]);
     assert!(!s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
-    assert_eq!(s.take_enchant_confirms(), vec![]);
+    assert_eq!(confirms(&mut s), vec![]);
 }

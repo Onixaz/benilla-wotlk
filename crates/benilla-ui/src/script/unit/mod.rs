@@ -6,7 +6,7 @@
 use mlua::Lua;
 
 #[cfg(any(test, feature = "fixtures"))]
-use super::{NearestMode, ScriptCall};
+use super::ScriptCall;
 
 /// A selection ask from Lua, queued in call order for the app to resolve and commit. The reference
 /// routes `TargetUnit`, `AssistUnit` and `TargetLastEnemy` through one helper (else the group
@@ -509,33 +509,6 @@ impl super::UiScript {
             ScriptCall::Select(r) => Some(r.clone()),
             _ => None,
         })
-    }
-
-    /// Take the `TargetNearest*([reverse])` calls out of the call stream, `true` for reverse. They
-    /// name no unit: the reference runs the TAB cycler straight into `SetSelection`.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_target_nearest_requests(&mut self) -> Vec<(NearestMode, bool)> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::TargetNearest { mode, reverse } => Some((*mode, *reverse)),
-            _ => None,
-        })
-    }
-
-    /// Take the `TargetByName(name, exactMatch)` calls out of the call stream.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_target_by_name_requests(&mut self) -> Vec<(String, bool)> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::TargetByName { name, exact } => Some((name.clone(), *exact)),
-            _ => None,
-        })
-    }
-
-    /// Take the `ClearTarget()` calls out of the call stream: whether there was one.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_target_clear(&mut self) -> bool {
-        !self
-            .take_calls_where(|c| matches!(c, ScriptCall::ClearTarget).then_some(()))
-            .is_empty()
     }
 
     /// Drain `DropItemOnUnit`'s tokens; on the pet the app casts the learned Feed Pet spell at the

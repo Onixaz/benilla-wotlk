@@ -324,8 +324,8 @@ pub use bind_confirm::PendingEquipAnswer;
 pub use calendar::scrub as scrub_text;
 pub use calls::{
     apply_queued, set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt,
-    GuildBankVerdict, HostAnswer, HostAsk, LootVerb, MinimapTrackAsk, NearestMode, ScriptCall,
-    VerbPress,
+    GuildBankVerdict, HostAnswer, HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode,
+    ScriptCall, VerbPress,
 };
 pub use camera_view::{
     CameraViewRequest, CAMERA_USER_VIEW_MAX, CAMERA_USER_VIEW_MIN, CAMERA_VIEW_COUNT,

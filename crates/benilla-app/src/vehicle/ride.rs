@@ -64,6 +64,9 @@ pub(crate) struct SeatPose {
     pub(crate) end: Option<u16>,
     /// The seat plays the end even falling, swimming or flying (`flags & 0x200000`).
     pub(crate) end_forced: bool,
+    /// Seated (state 3) with a ride lower anim: every one-shot then plays on the torso, so the
+    /// legs keep the seat's pose (`0x723e30`'s first test).
+    pub(crate) seated_lower: bool,
 }
 
 /// On a vehicle: the whole-model ride loops seated passengers' `0x20000` seats play on it
@@ -114,6 +117,8 @@ pub(crate) fn seat_pose(seat: &VehicleSeatRec, state: u8, exit_anims: bool) -> O
             } else {
                 [None; 2]
             },
+            seated_lower: seat.flags & 0x2 != 0
+                && (seat_anim(a[2]).is_some() || seat_anim(a[3]).is_some()),
             upper: if seat.flags & 0x4 != 0 {
                 pair(a[4], a[5])
             } else {

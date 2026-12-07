@@ -181,8 +181,8 @@ pub(crate) fn idle_handler(world: &mut World) {
         crate::ui_logout::character_logout(world, false, false);
     }
     if action.sit {
-        // The setter inside the idle's call (`0x52b31b` -> `0x6dcb40`): it refuses a swimmer and
-        // skips a state equal to its pending one, so one `CMSG_STANDSTATECHANGE` goes out, now.
+        // The setter inside the idle's call (`0x52b31b` -> `0x6dcb40`): it refuses a swimmer, and
+        // past its gate one `CMSG_STANDSTATECHANGE` goes out, now.
         crate::player::change_stand_state(world, 1);
     }
     if action.afk {

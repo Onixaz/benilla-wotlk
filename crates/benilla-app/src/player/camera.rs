@@ -956,8 +956,6 @@ impl WorldMouse {
     /// Latch this frame; `world_press` says whether a down edge belongs to the world. A held bit
     /// rides to its release, including a cover's emptying of the button planes.
     fn update(&mut self, buttons: &ButtonInput<MouseButton>, world_press: bool) {
-        self.scripted_rise = false;
-        self.disarmed = false;
         for b in [LookButton::Right, LookButton::Left] {
             let i = b as usize;
             self.down[i] = world_press && buttons.just_pressed(b.button());
@@ -982,8 +980,19 @@ impl WorldMouse {
 /// Decide once per frame which mouse buttons the world owns: a press in the viewport off the UI,
 /// or any press while a look session owns the cursor (a chord's second button). Its own system,
 /// ahead of `/follow`'s both-button cancel ([`super::follow::steer_follow`]), which runs before
-/// the controller and would otherwise read it a frame late.
-pub(super) fn latch_world_mouse(
+/// the controller and would otherwise read it a frame late. Exclusive: the channel goes to the VM
+/// with the `World` lent.
+pub(super) fn latch_world_mouse(world: &mut World) {
+    let Ok(Some(turn)) = world.run_system_cached(latch_world_buttons) else {
+        return;
+    };
+    // `IsMouselooking` reads `[input+4] & 1`, the TurnOrAction channel.
+    crate::ui_script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
+}
+
+/// [`latch_world_mouse`]'s latch and settle; the TurnOrAction channel it leaves, `None` with no
+/// camera.
+fn latch_world_buttons(
     buttons: Res<ButtonInput<MouseButton>>,
     // The raw flag: a press on a nameplate is the plate's, so dragging from a plate never turns the
     // camera, as in 1.12. The reference hands a mouse-down to one frame, and a key binding executes
@@ -995,25 +1004,19 @@ pub(super) fn latch_world_mouse(
     mut rig: ResMut<CameraControl>,
     cameras: Query<&Camera, With<FlyCam>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    mut script: crate::ui_script::InTurn,
     cover: Option<Res<crate::loading_screen::LoadingScreen>>,
     mut settle: ClickSettle,
-) {
-    let calls = script
-        .turn()
-        .map(|mut s| s.take_mouselook_calls())
-        .unwrap_or_default();
+    // The default action's charm test, on the pick the left legs read (`0x4f78ac`-`0x4f78b8`).
+    press: Option<ResMut<crate::target::PressPick>>,
+    me: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+) -> Option<bool> {
     let Ok(camera) = cameras.single() else {
-        return;
+        return None;
     };
     let over_ui = pointer_over_ui.0;
     let world_press = rig.look.is_some() || (cursor_in_viewport(&window, camera) && !over_ui);
     let wm = &mut rig.world_mouse;
     wm.update(&buttons, world_press);
-    // The script's calls, made since the last latch, before this frame's release.
-    for on in calls {
-        wm.mouselook(on);
-    }
     // The right button's release ends a scripted channel too, wherever its press went: in freelook
     // every button event goes to the `WorldFrame`, whose TURNORACTION up runs `TurnOrActionStop`.
     if buttons.just_released(MouseButton::Right) {
@@ -1028,7 +1031,7 @@ pub(super) fn latch_world_mouse(
         // A loading cover cancels a gesture in flight: its release would click the world we left.
         *settle.tests = WorldClickTests::default();
     }
-    settle_click_tests(
+    let settled = settle_click_tests(
         &rig,
         &mut settle.tests,
         settle.mouse_motion.delta,
@@ -1037,10 +1040,34 @@ pub(super) fn latch_world_mouse(
         settle.time.elapsed_secs(),
         &mut settle.clicks,
     );
-    // `IsMouselooking` reads `[input+4] & 1`, the TurnOrAction channel.
-    if let Some(mut script) = script.turn() {
-        script.set_turn_or_action_held(rig.world_mouse.turn());
+    // A charmed player's left click is the sky's with no ray (`0x4f78b8` -> `0x4f7a0e` ->
+    // `0x5278c0`): every left leg reads the press pick, so it becomes the sky.
+    if settled == Some(LookButton::Left) && me.iter().any(|s| s.0.unit_charmed_by().is_some()) {
+        if let Some(mut press) = press {
+            press.as_sky();
+        }
     }
+    Some(rig.world_mouse.turn())
+}
+
+/// `MouselookStart` (`on`) or `MouselookStop` inside its call (`0x5fcc10`, `0x5fc890`): the pending
+/// click disarmed, then the channel moved.
+pub(crate) fn mouselook_in_call(world: &mut World, on: bool) {
+    if let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() {
+        tests.left = None;
+        tests.right = None;
+    }
+    if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
+        rig.world_mouse.mouselook(on);
+    }
+}
+
+/// End the frame's scripted rise and disarm once the movement idle's readers (the look session,
+/// the both-button run and its follow cancel) have read them; a call after them keeps its edge
+/// for the next frame's. #1694 moves those readers' work into the call and this clear goes.
+pub(crate) fn end_world_mouse_edges(mut rig: ResMut<CameraControl>) {
+    rig.world_mouse.scripted_rise = false;
+    rig.world_mouse.disarmed = false;
 }
 
 /// The right button's down edge in the world, before the press is judged a click or a drag: the
@@ -1306,7 +1333,7 @@ pub(super) fn settle_click_tests(
         MessageWriter<WorldDropClick>,
         MessageWriter<WorldRightClick>,
     ),
-) {
+) -> Option<LookButton> {
     // A chord is a both-button run, never a select: the reference kills the pending click and arms
     // none while another primary's binding is held. A `MouselookStart` or `Stop` disarms it too,
     // ahead of the channel's move (the disarm stores mode 0 unguarded), so a stop's release, or the
@@ -1330,30 +1357,28 @@ pub(super) fn settle_click_tests(
         test.yaw_travel += dyaw;
         test.pitch_travel += dpitch;
     }
-    let Some(active) = rig.look else {
-        return;
-    };
+    let active = rig.look?;
     if rig.world_mouse.channel(active) {
-        return;
+        return None;
     }
     // The channel went down: settle its click test (a chord already cancelled both).
     let test = match active {
         LookButton::Left => tests.left.take(),
         LookButton::Right => tests.right.take(),
     };
-    if let Some(test) = test.filter(|t| t.is_click(now)) {
-        match active {
-            LookButton::Left if test.drop => {
-                world_drop_click.write(WorldDropClick);
-            }
-            LookButton::Left => {
-                world_click.write(WorldClick);
-            }
-            LookButton::Right => {
-                world_right_click.write(WorldRightClick);
-            }
+    let test = test.filter(|t| t.is_click(now))?;
+    match active {
+        LookButton::Left if test.drop => {
+            world_drop_click.write(WorldDropClick);
+        }
+        LookButton::Left => {
+            world_click.write(WorldClick);
+        }
+        LookButton::Right => {
+            world_right_click.write(WorldRightClick);
         }
     }
+    Some(active)
 }
 
 /// Hand the OS cursor back while the window is unfocused and take it again on focus, without
@@ -2806,5 +2831,40 @@ mod tests {
             alpha_bits(1.0),
             "the release edge restores the card, like the body parts"
         );
+    }
+
+    /// A right click's release clears the turn channel (`0x5fa524`) before its default action
+    /// walks (`0x5fa68d`): the auto-move cancel reads the channel, not the look session the
+    /// controller ends later in the frame, so the walk the click arms stands; a held channel
+    /// cancels.
+    #[test]
+    fn the_auto_move_cancel_reads_the_turn_channel_not_the_ending_look() {
+        use bevy::ecs::system::RunSystemOnce;
+        for held in [false, true] {
+            let mut world = World::new();
+            let mut buttons = ButtonInput::<MouseButton>::default();
+            if held {
+                buttons.press(MouseButton::Right);
+            }
+            let mut rig = CameraControl {
+                look: Some(LookButton::Right),
+                ..CameraControl::default()
+            };
+            rig.world_mouse.held[LookButton::Right as usize] = true;
+            rig.world_mouse.update(&buttons, true);
+            buttons.clear();
+            world.insert_resource(buttons);
+            world.insert_resource(rig);
+            world.init_resource::<crate::bindings::BindingsState>();
+            world.init_resource::<super::super::view_subject::ViewSubject>();
+            world.init_resource::<super::super::Player>();
+            let cancels = world
+                .run_system_once(
+                    |input: super::super::follow::FollowInput,
+                     player: Res<super::super::Player>| input.cancels(&player),
+                )
+                .unwrap();
+            assert_eq!(cancels, held, "right button held {held}");
+        }
     }
 }

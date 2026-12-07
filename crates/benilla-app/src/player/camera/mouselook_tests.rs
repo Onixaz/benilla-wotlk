@@ -113,6 +113,7 @@ fn frame(world: &mut World, dx: f32) {
     world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(dx, 0.0);
     world.run_system_once(latch_world_mouse).unwrap();
     world.run_system_once(look_frame).unwrap();
+    world.run_system_once(end_world_mouse_edges).unwrap();
     world.resource_mut::<ButtonInput<MouseButton>>().clear();
 }
 
@@ -134,8 +135,11 @@ fn pointer(world: &mut World) -> Option<Vec2> {
         .cursor_position()
 }
 
+/// Run `chunk` with the `World` lent, so its calls act inside it.
 fn lua(world: &mut World, chunk: &str) {
-    world.non_send_resource::<UiScript>().run(chunk).unwrap();
+    crate::ui_script::safe_world::lend(world, |s| s.run(chunk))
+        .expect("a VM")
+        .unwrap();
 }
 
 fn is_mouselooking(world: &World) -> bool {
@@ -518,4 +522,67 @@ fn vehicle_facing_sync_clamps_camera_only_once_latched_inside_range() {
         (w.resource::<Hand>().face_yaw - (-0.5)).abs() < 1e-5,
         "body still clamps to -0.5"
     );
+}
+
+/// `MouselookStart` raises the channel and disarms the pending click inside its call (`0x5fcc10`),
+/// and `MouselookStop` drops it inside its call (`0x5fc890`): the latch after moves nothing.
+#[test]
+fn mouselook_start_and_stop_against_the_latch() {
+    let mut w = world(false);
+    frame(&mut w, 0.0);
+    w.resource_mut::<WorldClickTests>().right = Some(PressGesture::new(0.0));
+    lua(&mut w, "MouselookStart()");
+    let in_call = {
+        let wm = &w.resource::<CameraControl>().world_mouse;
+        assert!(wm.rose() && wm.disarmed(), "the rise and the disarm");
+        (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
+    };
+    w.run_system_once(latch_world_mouse).unwrap();
+    let at_latch = {
+        let wm = &w.resource::<CameraControl>().world_mouse;
+        (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
+    };
+    assert_eq!((in_call, at_latch), ((true, false), (true, false)));
+    lua(&mut w, "MouselookStop()");
+    let in_call = w.resource::<CameraControl>().world_mouse.turn();
+    w.run_system_once(latch_world_mouse).unwrap();
+    let at_latch = w.resource::<CameraControl>().world_mouse.turn();
+    assert_eq!((in_call, at_latch), (false, false));
+}
+
+/// A charmed player's left click is the sky's with no ray (`0x4f78b8` -> `0x4f7a0e` ->
+/// `0x5278c0`): the settle turns the press pick every left leg reads to the sky, so the click
+/// selects nothing; an uncharmed player's keeps the unit it pressed on.
+#[test]
+fn a_charmed_players_left_click_settles_on_the_sky() {
+    for charm in [0u32, 0x77] {
+        let mut w = world(false);
+        let unit = w.spawn_empty().id();
+        w.insert_resource(crate::target::PressPick {
+            hovered: crate::target::Hovered {
+                target: Some(unit),
+                guid: Some(0x7),
+                distance: 3.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        w.spawn((
+            crate::net::SelfPlayer,
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_CHARMEDBY,
+                charm,
+            )])),
+        ));
+        press(&mut w, MouseButton::Left);
+        frame(&mut w, 0.0);
+        w.resource_mut::<WorldClickTests>().left = Some(PressGesture::new(0.0));
+        release(&mut w, MouseButton::Left);
+        w.run_system_once(latch_world_mouse).unwrap();
+        assert_eq!(w.resource::<Messages<WorldClick>>().len(), 1, "{charm}");
+        let press = w.resource::<crate::target::PressPick>();
+        let expect = (charm == 0).then_some(unit);
+        assert_eq!(press.hovered.target, expect, "{charm}");
+        assert!(press.occlusion.distance.is_infinite(), "{charm}");
+    }
 }

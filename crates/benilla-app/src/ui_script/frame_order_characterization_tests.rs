@@ -4,7 +4,9 @@
 //! `0x47f12d`), the network poll (`0x47dc20` at `0x47f149`), the posted events (`0x480bd0`), the
 //! idle (`0x47dbc0` at `0x47f15b`) and the paint (`0x47dc50` at `0x47f163`).
 
-use benilla_protocol::field::{FIELD_PLAYER_BYTES_2, FIELD_PLAYER_FIELD_COINAGE};
+use benilla_protocol::field::{
+    FIELD_PLAYER_BYTES_2, FIELD_PLAYER_FIELD_COINAGE, FIELD_UNIT_BYTES_1,
+};
 use benilla_protocol::SessionEvent;
 use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
 use bevy::input::ButtonState;
@@ -595,7 +597,8 @@ fn an_on_updates_camera_cvar_reaches_the_camera_in_the_same_frame() {
 
 /// The UI idle's sit leg sends its stand-state change inside the idle's call (`0x52b31b` ->
 /// `0x6dcb40`), ahead of the AFK mark's `/afk` (`0x52b349`), both in the frame the idle reaches
-/// five minutes; read off the tap.
+/// five minutes; read off the tap. The leg reads the echoed stand byte (`0x52b2ea`) and the setter
+/// compares nothing to the current state, so each idle sends again until the echo lands.
 #[test]
 fn the_idle_sit_leaves_in_the_ui_idles_turn() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -632,9 +635,20 @@ fn the_idle_sit_leaves_in_the_ui_idles_turn() {
         .expect("the idle legs ran");
     assert_eq!(frames[first], ["stand 1", "afk"], "{frames:?}");
     assert!(
-        frames[first + 1..].iter().all(Vec::is_empty),
-        "nothing owed to a later frame: {frames:?}"
+        frames[first + 1..].iter().all(|f| f == &["stand 1"]),
+        "the sit again each idle before the echo, the AFK once: {frames:?}"
     );
+    rig.packets(vec![self_values(&[(FIELD_UNIT_BYTES_1, 1)])], 1);
+    rx.try_iter().count();
+    rig.run(2);
+    assert_eq!(stands_sent(&rx), 0, "the echo ends the leg");
+}
+
+/// The stand-state sends the tap saw.
+fn stands_sent(rx: &Receiver<ClientCommand>) -> usize {
+    rx.try_iter()
+        .filter(|c| matches!(c, ClientCommand::StandStateChange { .. }))
+        .count()
 }
 
 /// Hearthstone: a 10 s cast its caster's movement interrupts.
@@ -976,5 +990,84 @@ fn the_melee_enter_clears_the_auto_ranged_reason() {
         lines(&seen),
         ["UI_ERROR_MESSAGE Must have a Ranged Weapon equipped"],
         "the melee enter cleared the kept reason"
+    );
+}
+
+/// `UnitGUID`'s string for `guid`.
+fn guid_text(guid: u64) -> String {
+    format!("0x{guid:016X}")
+}
+
+/// The selection, the greeting and the stand state the tap saw, in send order.
+fn click_sends(rx: &Receiver<ClientCommand>) -> Vec<&'static str> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::SetSelection { .. } => Some("select"),
+            ClientCommand::GossipHello { .. } => Some("hello"),
+            ClientCommand::StandStateChange { .. } => Some("stand"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A right click on a gossip NPC against the same frame's `OnUpdate`, which reads the target and
+/// sends a stand state inside its call: what the `OnUpdate` reads, then the sends in tap order.
+fn right_click_on_a_gossiper() -> Option<(String, Vec<&'static str>)> {
+    let (mut rig, rx) = Rig::login_around_tapped(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER],
+        vec![npc_create(
+            BANKER,
+            super::characterization_tests::GOSSIP_NPC,
+        )],
+    )?;
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+           f:SetScript("OnUpdate", function()
+               if CHARZ_CLICK then
+                   CHARZ_CLICK = nil
+                   CHARZ_SAW = UnitGUID("target") or "nil"
+                   SitStandOrDescendStart()
+               end
+           end)"#,
+    );
+    rig.run(1);
+    click_sends(&rx);
+    let world = rig.app.world_mut();
+    let npc = world.resource::<crate::net::GuidIndex>().0[&BANKER];
+    world.insert_resource(crate::target::PressPick {
+        hovered: crate::target::Hovered {
+            target: Some(npc),
+            guid: Some(BANKER),
+            distance: 4.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    world.write_message(benilla_world::interact::WorldRightClick);
+    lua(&mut rig, "CHARZ_CLICK = true");
+    rig.run(1);
+    let saw = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>("return CHARZ_SAW or 'unrun'")
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    Some((saw, click_sends(&rx)))
+}
+
+/// A right click on an NPC: the binding's default action runs whole in the input pass (`0x5fa68d`
+/// -> `0x4f7880`, from `0x480410` at `0x47f12d`), the object click selecting and greeting in one
+/// call (`0x4f79a7` -> `0x527870` -> `0x5277b0`), before the paint's layer update runs the
+/// `OnUpdate` (`0x47f163` -> `0x495320`).
+#[test]
+fn a_right_click_on_an_npc_against_the_frames_on_update() {
+    let Some((saw, sends)) = right_click_on_a_gossiper() else {
+        return;
+    };
+    assert_eq!(
+        (saw.as_str(), sends),
+        (guid_text(BANKER).as_str(), vec!["select", "hello", "stand"]),
+        "the OnUpdate reads the clicked NPC, and the click's sends lead its own"
     );
 }

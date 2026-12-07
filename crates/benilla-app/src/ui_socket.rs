@@ -91,11 +91,10 @@ pub(crate) fn bound_tradeable(
 }
 
 /// A weapon imbue held at the trade-window confirm (`0x80cafe`): the spell and the bound item it
-/// would end the window of, and whether `END_BOUND_TRADEABLE` is still to fire.
+/// would end the window of.
 #[derive(Resource, Default)]
 pub(crate) struct SpellEnchantConfirm {
     pub(crate) parked: Option<(u32, u64)>,
-    pub(crate) raise: bool,
 }
 
 pub(crate) struct UiSocketPlugin;

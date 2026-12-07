@@ -1132,7 +1132,7 @@ pub(crate) fn fire_armed_player_login(script: &mut UiScript) {
 /// [`finish_ui_load`] with its host seam, in the UI init's order after the addons: the saved
 /// variables (`0x52add5`), the placed frames (`0x52ade2`), the account variables (`0x52ade7`,
 /// [`crate::account_data::load_account_variables`]), whose join fires `VARIABLES_LOADED` once both
-/// CVar slots are in, the macros (`0x52adf6`), then `between`: the chat
+/// CVar slots are in, the bindings (`0x52adec`), the macros (`0x52adf6`), then `between`: the chat
 /// windows' load (`0x52adfb`), whose `UPDATE_CHAT_WINDOWS` + `UPDATE_CHAT_COLOR` burst comes before
 /// `PLAYER_LOGIN`, and the root's scale. On a fresh login the character's slots wait for the
 /// server's times, which the login brings, so `VARIABLES_LOADED`, the character's macros, the
@@ -1150,10 +1150,12 @@ pub(crate) fn finish_ui_load_with(
         script.set_instruction_budget(addons::LOAD_INSTRUCTION_BUDGET);
         crate::ui_saved::load_saved_variables(script, identity);
     });
-    // The placed frames (`0x52ade2`), the account variables, then the macros (`0x52adf6`): each
-    // slot now, or owed to the packet that frees it.
+    // The placed frames (`0x52ade2`), the account variables, the bindings, then the macros
+    // (`0x52adf6`): each slot now, or owed to the packet that frees it.
     crate::ui_layout::load_placed_frames(world, script);
     crate::account_data::load_account_variables(world, script);
+    // The bindings' load (`0x52adec`): a set seated at the VM's birth signals its finish here.
+    crate::bindings::signal_seeded_load(world, script);
     crate::ui_macro::load_macros(world, script);
     between(world, script);
     // `0x52a9e6`: the one-shot the world entry fires and clears.

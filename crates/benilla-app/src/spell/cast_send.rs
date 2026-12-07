@@ -1021,7 +1021,12 @@ fn send_spell_cast(
         if bound_trade(item) {
             debug!("ui_action: cast {spell_id} on {item:#x} ends its trade window — confirm first");
             confirm.parked = Some((spell_id, item));
-            confirm.raise = true;
+            // Its signal inside the cast, after the pending cast's release (`0x80cb0f`, `0x80cb23`).
+            crate::ui_action::signals::SignalSink::fire(
+                press,
+                "END_BOUND_TRADEABLE",
+                vec![benilla_ui::script::ScriptValue::Str("spellenchant".into())],
+            );
             return;
         }
     }
