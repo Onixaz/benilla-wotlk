@@ -190,7 +190,7 @@ fn the_socketing_window_places_a_gem_and_accepts_it() {
     assert!(errors.is_empty(), "socketing window errors: {errors:#?}");
 }
 
-/// `AcceptSockets`' call sends `CMSG_SOCKET_GEMS` where the host applies it, inside the call (`0x5c50ab`): no frame's drain stands between the verb and the wire.
+/// `AcceptSockets`' call, applied as the host applies it, sends `CMSG_SOCKET_GEMS` with the item and its placed gems (`0x5c50ab`); that it leaves inside the call is the rig's pin, `accept_sockets_sends_its_gems`.
 #[test]
 fn the_accept_sends_its_gems_where_the_call_applies() {
     benilla_formats::wow_data_or_skip!();

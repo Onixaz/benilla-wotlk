@@ -1,5 +1,5 @@
-//! Characterization of the trade verbs', the guild bank verbs', the purchase refund's and the
-//! summon answers' timing (#1392, batch 7): each verb's packet goes out inside its call, as the
+//! Characterization of the trade verbs', the guild bank verbs', the socket accept's, the purchase
+//! refund's and the summon answers' timing (#1392, batch 7): each verb's packet goes out inside its call, as the
 //! reference's senders run inside theirs, read off the `login_full` tap with the events the call
 //! raises.
 
@@ -51,6 +51,7 @@ fn sent(rx: &Receiver<ClientCommand>) -> Vec<String> {
         .filter_map(|c| match c {
             ClientCommand::InitiateTrade { target } => Some(format!("initiate {target:#x}")),
             ClientCommand::BeginTrade => Some("begin".into()),
+            ClientCommand::BusyTrade => Some("busy".into()),
             ClientCommand::CancelTrade => Some("cancel".into()),
             ClientCommand::AcceptTrade { their_state } => Some(format!("accept {their_state}")),
             ClientCommand::UnacceptTrade => Some("unaccept".into()),
@@ -71,6 +72,10 @@ fn sent(rx: &Receiver<ClientCommand>) -> Vec<String> {
                     Some(format!("bank withdraw {copper}"))
                 }
                 GuildBankSend::BuyTab { tab, .. } => Some(format!("bank buy {tab}")),
+                GuildBankSend::UpdateTab { tab, name, .. } => {
+                    Some(format!("bank tab info {tab} {name}"))
+                }
+                GuildBankSend::SetText { tab, text } => Some(format!("bank text {tab} {text}")),
                 _ => None,
             },
             ClientCommand::SocketGems { item, gems } => Some(format!("socket {item:#x} {gems:x?}")),
@@ -103,7 +108,7 @@ fn with_partner(rig: &mut Rig) {
     selection.guid = Some(PARTNER);
 }
 
-/// The trade window open with the partner, as the ladder's accept and the server's open leave it.
+/// The trade window open with the partner, as the request's packet, the ladder's accept and the server's open leave it.
 fn open_window(rig: &mut Rig) {
     rig.app
         .world_mut()
@@ -113,6 +118,32 @@ fn open_window(rig: &mut Rig) {
         vec![SessionEvent::TradeStatus {
             status: TradeStatus::OpenWindow { trade_id: 1 },
         }],
+        2,
+    );
+}
+
+/// The guild bank open at a banker beside us, two tabs bought.
+fn open_vault(rig: &mut Rig) {
+    rig.packets(vec![npc_create(VAULT, 0x80_0000)], 2);
+    {
+        let world = rig.app.world_mut();
+        let net = crate::net::NetCommands(world.resource::<crate::net::NetCommands>().0.clone());
+        world
+            .non_send_resource_mut::<crate::ui_guild_bank::GuildBankState>()
+            .talk(VAULT, &net);
+    }
+    let tab = |name: &str| GuildBankTab {
+        name: name.into(),
+        icon: "INV_Misc_Bag_10".into(),
+    };
+    rig.packets(
+        vec![SessionEvent::GuildBankList(GuildBankList {
+            money: 1234,
+            tab: 0,
+            withdrawals_remaining: 5,
+            tabs: Some(vec![tab("Mats"), tab("Ore")]),
+            slots: Vec::new(),
+        })],
         2,
     );
 }
@@ -301,28 +332,7 @@ fn the_guild_bank_verbs_send() {
     else {
         return;
     };
-    rig.packets(vec![npc_create(VAULT, 0x80_0000)], 2);
-    {
-        let world = rig.app.world_mut();
-        let net = crate::net::NetCommands(world.resource::<crate::net::NetCommands>().0.clone());
-        world
-            .non_send_resource_mut::<crate::ui_guild_bank::GuildBankState>()
-            .talk(VAULT, &net);
-    }
-    let tab = |name: &str| GuildBankTab {
-        name: name.into(),
-        icon: "INV_Misc_Bag_10".into(),
-    };
-    rig.packets(
-        vec![SessionEvent::GuildBankList(GuildBankList {
-            money: 1234,
-            tab: 0,
-            withdrawals_remaining: 5,
-            tabs: Some(vec![tab("Mats"), tab("Ore")]),
-            slots: Vec::new(),
-        })],
-        2,
-    );
+    open_vault(&mut rig);
     sent(&rx);
     lua(
         &mut rig,
@@ -340,6 +350,128 @@ fn the_guild_bank_verbs_send() {
     );
     rig.run(1);
     assert_eq!(sent(&rx), Vec::<String>::new());
+}
+
+/// The guild bank's tab verbs: the tab's name and icon, its text and the next tab's purchase go out inside their calls (`0x5a5ac6`, `0x5a5ca5`, `0x5a5082`).
+#[test]
+fn the_guild_bank_tab_verbs_send() {
+    const RICH: (u16, u32) = (FIELD_PLAYER_FIELD_COINAGE, 900_000_000);
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN, RICH])
+    else {
+        return;
+    };
+    open_vault(&mut rig);
+    sent(&rx);
+    lua(
+        &mut rig,
+        r#"SetGuildBankTabInfo(1, "Gems", 1) SetGuildBankText(2, "Ask first") BuyGuildBankTab()"#,
+    );
+    assert_eq!(
+        sent(&rx),
+        [
+            "bank tab info 0 Gems",
+            "bank text 1 Ask first",
+            "bank buy 2"
+        ],
+        "sent inside the calls, in call order"
+    );
+    rig.run(1);
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "nothing waits for the frame"
+    );
+}
+
+/// Coins taken off the purse and added to our offer, then some taken back: each `CMSG_SET_TRADE_GOLD` goes out inside its call with the new offer (`0x7042d8`, `0x704382`).
+#[test]
+fn the_cursor_coins_send_the_offer() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN, PURSE])
+    else {
+        return;
+    };
+    with_partner(&mut rig);
+    open_window(&mut rig);
+    sent(&rx);
+    lua(&mut rig, "PickupPlayerMoney(5) AddTradeMoney()");
+    assert_eq!(sent(&rx), ["gold 5"], "the add, inside the call");
+    lua(&mut rig, "PickupTradeMoney(3)");
+    assert_eq!(sent(&rx), ["gold 2"], "the pickup, inside the call");
+    assert_eq!(rig.live_now().verbs["pgold"], "2");
+    rig.run(1);
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "nothing waits for the frame"
+    );
+}
+
+/// A gem placed in a socketed item of ours: `AcceptSockets` sends `CMSG_SOCKET_GEMS` inside its call (`0x5c50ab`).
+#[test]
+fn accept_sockets_sends_its_gems() {
+    const GEM: u64 = 0x4000_0000_0000_0602;
+    const GEM_ENTRY: u32 = 40_102;
+    let (mut before, pack) = cloth_in_the_pack();
+    let mut armor = crate::items::test_template("Charz Chestguard");
+    armor.socket_colors = [2, 0, 0];
+    before[0] = SessionEvent::ItemTemplate {
+        entry: CLOTH_ENTRY,
+        info: Some(Box::new(armor)),
+    };
+    let mut gem = crate::items::test_template("Charz Gem");
+    gem.gem_properties = 1;
+    before.push(SessionEvent::ItemTemplate {
+        entry: GEM_ENTRY,
+        info: Some(Box::new(gem)),
+    });
+    before.push(SessionEvent::ItemCreate {
+        guid: GEM,
+        container: false,
+        fields: ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_ENTRY, GEM_ENTRY),
+            (FIELD_ITEM_OWNER, ME as u32),
+            (FIELD_ITEM_OWNER + 1, (ME >> 32) as u32),
+            (FIELD_ITEM_CONTAINED, ME as u32),
+            (FIELD_ITEM_CONTAINED + 1, (ME >> 32) as u32),
+            (FIELD_ITEM_STACK_COUNT, 1),
+        ])
+        .into_created(ObjectType::Item),
+    });
+    let Some((mut rig, rx)) = Rig::login_tapped(
+        before,
+        &[
+            OBJECT_TYPE_PLAYER,
+            HUMAN,
+            pack[0],
+            pack[1],
+            (FIELD_PLAYER_PACK_SLOT_1 + 2, GEM as u32),
+            (FIELD_PLAYER_PACK_SLOT_1 + 3, (GEM >> 32) as u32),
+        ],
+    ) else {
+        return;
+    };
+    sent(&rx);
+    lua(
+        &mut rig,
+        "SocketContainerItem(0, 1) PickupContainerItem(0, 2) ClickSocketButton(1)",
+    );
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "a placed gem sends nothing"
+    );
+    lua(&mut rig, "AcceptSockets()");
+    assert_eq!(
+        sent(&rx),
+        ["socket 0x4000000000000601 [4000000000000602, 0, 0]"],
+        "sent inside the call"
+    );
+    rig.run(1);
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "nothing waits for the frame"
+    );
 }
 
 /// A refundable purchase at an open vendor: `ContainerRefundItemPurchase` sends inside its call (`0x5d92b3`).
