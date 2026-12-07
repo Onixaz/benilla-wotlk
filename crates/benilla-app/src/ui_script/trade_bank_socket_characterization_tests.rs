@@ -474,6 +474,63 @@ fn accept_sockets_sends_its_gems() {
     );
 }
 
+/// `CloseTrade()` and `InitiateTrade` in one chunk: the close only sends (`0x5879c4`), so the pending guid stands and the initiate shows `ERR_ALREADY_TRADING` with no packet (`0x703cf3`, `0x703d08`), until the server's cancel runs the status tail (`0x70462e`).
+#[test]
+fn an_initiate_after_a_close_waits_for_the_status_tail() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN]) else {
+        return;
+    };
+    with_partner(&mut rig);
+    open_window(&mut rig);
+    sent(&rx);
+    rig.take();
+    let seen = lua(&mut rig, r#"CloseTrade() InitiateTrade("target")"#);
+    let packets = sent(&rx);
+    assert!(
+        !packets.is_empty() && packets.iter().all(|c| c == "cancel"),
+        "the close's cancel and no initiate: {packets:?}"
+    );
+    assert_eq!(pin(&seen, &["UI_ERROR_MESSAGE"], &[]).len(), 1, "{seen:?}");
+    rig.packets(
+        vec![SessionEvent::TradeStatus {
+            status: TradeStatus::Canceled,
+        }],
+        2,
+    );
+    sent(&rx);
+    lua(&mut rig, r#"InitiateTrade("target")"#);
+    assert_eq!(sent(&rx), ["initiate 0x777"], "the tail cleared the guid");
+}
+
+/// A player's request arriving over our own pending initiate is answered busy in its handler (`0x7044ef`, `0x7044f7`), and our initiate stands.
+#[test]
+fn a_request_over_our_initiate_is_answered_busy() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN]) else {
+        return;
+    };
+    with_partner(&mut rig);
+    lua(&mut rig, r#"InitiateTrade("target")"#);
+    sent(&rx);
+    rig.packets(
+        vec![SessionEvent::TradeStatus {
+            status: TradeStatus::BeginTrade { partner: 0x888 },
+        }],
+        2,
+    );
+    assert_eq!(sent(&rx), ["busy"]);
+    rig.packets(
+        vec![SessionEvent::TradeStatus {
+            status: TradeStatus::OpenWindow { trade_id: 1 },
+        }],
+        2,
+    );
+    assert_eq!(
+        rig.live_now().verbs["npcname"],
+        "Grubbis",
+        "our own trade opens"
+    );
+}
+
 /// A refundable purchase at an open vendor: `ContainerRefundItemPurchase` sends inside its call (`0x5d92b3`).
 #[test]
 fn a_purchase_refund_sends() {

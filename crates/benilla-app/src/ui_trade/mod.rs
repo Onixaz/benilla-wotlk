@@ -31,15 +31,17 @@ struct TradeOffer {
 /// close and on disconnect.
 #[derive(Resource, Default)]
 pub(crate) struct TradeSession {
-    /// Set at our initiate or the ladder's accept, since `OPEN_WINDOW` carries no guid.
+    /// The pending trade's guid (`0xca0fe8`): written by our initiate (`0x703da7`) and by an incoming `BEGIN_TRADE` with no initiate latched (`0x704507`), cleared by the status handler's tail (`0x70462e`) and with the session (`0x7048ea`), by nothing else.
+    pending: Option<u64>,
+    /// The window's partner, taken from [`Self::pending`] at `OPEN_WINDOW` (`0x5874c4` -> `0x5874cb`) and zeroed at each close.
     partner: Option<u64>,
     /// Where each of our offered items sits, in the cursor's space.
     our_sources: [Option<(i64, u32)>; TRADE_SLOT_COUNT],
-    /// An unanswered incoming `BEGIN_TRADE`, the initiator's guid; not yet a trade.
+    /// An incoming `BEGIN_TRADE` [`answer_trade_request`] has yet to answer; the reference answers inside the handler (`0x5873f9`) and has no such cell, so #1742 removes it.
     request: Option<u64>,
-    /// Our `CMSG_INITIATE_TRADE` is live: the reference's initiate latch, set only as it goes out
-    /// and cleared by the status handler's tail, which codes 1, 2, 4, 7, 9 and 22 skip, so it
-    /// survives `OPEN_WINDOW` for the life of a trade we opened.
+    /// Our `CMSG_INITIATE_TRADE` is live: the initiate latch (`0xca0fe0`), set only as it goes out
+    /// (`0x703dac`) and cleared by the status handler's tail (`0x704628`), which codes 1, 2, 4, 7, 9,
+    /// 22 and 23 skip, so it survives `OPEN_WINDOW` for the life of a trade we opened.
     initiated: bool,
     /// Our initiate asked the open to take what the cursor holds (`0xca0fe4`, written at `0x703d90`).
     use_cursor: bool,
@@ -83,21 +85,21 @@ pub(crate) struct NamedLine {
 }
 
 impl TradeSession {
-    /// Our `CMSG_INITIATE_TRADE` goes out (`0x703cf0`): a fresh session with the target as partner, and whether the open takes the cursor's payload (`0x703d90`).
+    /// Our `CMSG_INITIATE_TRADE` went out (`0x703cf0`): the cursor flag, the pending guid and the latch, nothing else (`0x703d90`, `0x703da7`, `0x703dac`).
     pub(crate) fn initiate(&mut self, target: u64, use_cursor: bool) {
-        *self = TradeSession {
-            partner: Some(target),
-            initiated: true,
-            use_cursor,
-            next_request_ms: self.next_request_ms,
-            named_lines: std::mem::take(&mut self.named_lines),
-            ..Default::default()
-        };
+        self.use_cursor = use_cursor;
+        self.pending = Some(target);
+        self.initiated = true;
     }
 
-    /// The pending trade's guid cell is set (`0xca0fe8`, read at `0x703cf3`): our initiate's or an incoming request's partner.
+    /// The pending trade's guid cell is set (`0xca0fe8`, read at `0x703cf3`).
     fn target_set(&self) -> bool {
-        self.partner.is_some() || self.request.is_some()
+        self.pending.is_some()
+    }
+
+    /// An incoming `BEGIN_TRADE` under our own initiate's latch is answered busy and its initiator not stored (`0x7044ef`, `0x7044f7`); the window's leg then returns (`0x5873fe`).
+    pub(crate) fn answers_busy(&self) -> bool {
+        self.initiated
     }
 
     /// The initiate's one-second gate (`0x703d14`-`0x703d2a`): closed while the frame clock is behind the stamp, as a signed difference; a pass stamps a second ahead (`0x703d30`, `0x703d3d`).
@@ -109,9 +111,9 @@ impl TradeSession {
         true
     }
 
-    /// `BEGIN_TRADE`: record the request beside any live session, unanswered;
-    /// [`answer_trade_request`] replies, and only [`Self::begin`] resets the session.
+    /// `BEGIN_TRADE` with no initiate latched: the initiator becomes the pending guid (`0x704507`), and the request waits for [`answer_trade_request`].
     pub(crate) fn request(&mut self, initiator: u64) {
+        self.pending = Some(initiator);
         self.request = Some(initiator);
     }
 
@@ -119,19 +121,9 @@ impl TradeSession {
         self.request
     }
 
-    /// Spend the pending request alone: refusing an offer does not cancel the trade you are in.
-    pub(crate) fn refuse_request(&mut self) {
+    /// The ladder answered the request: a refusal (`0x58741e`, `0x5874b8`, `0x58748b`) and the begin (`0x5874ae`) alike only send, so the pending guid stays for the status handler's tail.
+    pub(crate) fn answer_request(&mut self) {
         self.request = None;
-    }
-
-    /// Accept the pending request as a fresh session; the server then opens both windows.
-    pub(crate) fn begin(&mut self, partner: u64) {
-        *self = TradeSession {
-            partner: Some(partner),
-            next_request_ms: self.next_request_ms,
-            named_lines: std::mem::take(&mut self.named_lines),
-            ..Default::default()
-        };
     }
 
     /// The open's cursor test (`0x703c30`): our own initiate stands and it asked for the cursor.
@@ -139,8 +131,9 @@ impl TradeSession {
         self.initiated && self.use_cursor
     }
 
-    /// `OPEN_WINDOW` (`0x704517`): both offers empty, both states 1, the trade id kept; the partner setter's open follows in the window (`0x5874cb`).
+    /// `OPEN_WINDOW` (`0x704517`): both offers empty, both states 1, the trade id kept; the partner setter's open follows in the window with the pending guid (`0x5874c4`, `0x5874cb`).
     pub(crate) fn open_window(&mut self, trade_id: u32) {
+        self.partner = self.pending;
         self.open = true;
         self.trade_id = trade_id;
         self.own_state = 1;
@@ -279,31 +272,33 @@ impl TradeSession {
     /// `IGNORE_YOU` to both sides (`TradeHandler.cpp:46`). The live-object guard is
     /// [`unit_name_line`]'s caller's.
     pub(crate) fn line_names(&self) -> Option<u64> {
-        self.initiated.then_some(self.partner).flatten()
+        self.initiated.then_some(self.pending).flatten()
     }
 
     /// Close the window, the reference's trade-partner reset to `(0, 0)`, from `CANCELED`,
-    /// `COMPLETE`, `CLOSE_WINDOW` or the local `CloseTrade`: a full reset, a superset of
-    /// [`Self::clear_pending`], keeping the lines the reference raises before it,
+    /// `COMPLETE`, `CLOSE_WINDOW`, the interaction close or the local `CloseTrade`: the window's
+    /// cells and the offers go, while the pending guid, the latch and the cursor flag stay for the
+    /// status handler's tail ([`Self::clear_pending`]), as do the request gate's stamp and
     /// [`Self::named_lines`].
     pub(crate) fn close_window(&mut self) {
         *self = TradeSession {
+            pending: self.pending,
+            request: self.request,
+            initiated: self.initiated,
+            use_cursor: self.use_cursor,
             next_request_ms: self.next_request_ms,
             named_lines: std::mem::take(&mut self.named_lines),
             ..Default::default()
         };
     }
 
-    /// The status handler's tail: clear the initiate latch and the pending guid, on every code but
-    /// 1, 2, 4, 7, 9 and 22, after the arm has read them. It never touches the window. `partner`
-    /// stands for the pending guid only while the window is shut; once open it is the window
-    /// partner, which stays.
+    /// The status handler's tail (`0x704628`, `0x70462e`): clear the initiate latch and the pending
+    /// guid, on every code but 1, 2, 4, 7, 9, 22 and 23, after the arm has read them. It never
+    /// touches the window or its partner.
     pub(crate) fn clear_pending(&mut self) {
         self.initiated = false;
+        self.pending = None;
         self.request = None;
-        if !self.open {
-            self.partner = None;
-        }
     }
 
     /// Code 13's packet arm (`0x704584`): both offers' coins zero.
@@ -327,7 +322,7 @@ impl TradeSession {
         }
     }
 
-    /// Disconnect: a full reset, owed signals included; a session teardown is not a trade event.
+    /// Disconnect: a full reset (the cells' init, `0x7048de`-`0x7048f0`), owed signals included; a session teardown is not a trade event.
     pub(crate) fn clear_session(&mut self) {
         *self = TradeSession::default();
     }
@@ -338,6 +333,13 @@ impl TradeSession {
     }
 
     // ── Test accessors, for `net`'s tests ──
+
+    /// An incoming request answered with the begin, as the packet and the ladder leave it.
+    #[cfg(test)]
+    pub(crate) fn begin(&mut self, initiator: u64) {
+        self.request(initiator);
+        self.answer_request();
+    }
 
     #[cfg(test)]
     pub(crate) fn take_named_lines_for_test(&mut self) -> Vec<NamedLine> {
@@ -609,8 +611,9 @@ fn streamed_player<'a>(
     index.0.get(&guid).and_then(|e| stores.get(*e).ok())
 }
 
-/// Answer an incoming trade request with the reference's eight-leg ladder; only leg 8 prints, so
-/// the order is behaviour. A system, not a packet handler, because leg 8 may wait on a name query.
+/// Answer an incoming trade request with the reference's ladder (`0x5873f9`), whose latched leg the
+/// packet arm answered (`0x7044f7`); only leg 8 prints, so the order is behaviour. A system until
+/// #1742 runs it in the status handler, where the reference does.
 /// There is no consent step: 1.12 registers `TRADE_REQUEST` (event `0x11d`) and never signals it,
 /// so the stock `TRADE` popup never shows and a request that passes opens the window unasked.
 fn answer_trade_request(
@@ -633,28 +636,19 @@ fn answer_trade_request(
         return;
     };
 
-    // Legs 1 and 3 send nothing: our own initiate is live, or the initiator is no streamed player.
-    // Leg 3 is asked before leg 2 here, while the reference asks the ignore list first; the two
-    // differ for an ignored, unstreamed initiator.
-    let initiator_store = streamed_player(&index, &stores, initiator);
-    if trade.initiated || initiator_store.is_none() {
-        info!(
-            target: "trade",
-            "BEGIN_TRADE from {initiator:#x} dropped without a reply (own initiate in flight: {}, \
-             initiator resolved: {})",
-            trade.initiated,
-            initiator_store.is_some(),
-        );
-        trade.refuse_request();
-        return;
-    }
-
-    // Leg 2, the ignore list: `CMSG_IGNORE_TRADE`, read by the initiator as "is ignoring you";
-    // vmangos has no such check (`TradeHandler.cpp:567`).
+    // The ignore list first (`0x587415`): `CMSG_IGNORE_TRADE` (`0x58741e`), read by the initiator as "is ignoring you".
     if social.is_ignored(initiator) {
         info!(target: "trade", "BEGIN_TRADE from an ignored {initiator:#x}; sending CMSG_IGNORE_TRADE");
         let _ = commands.0.send(ClientCommand::IgnoreTrade);
-        trade.refuse_request();
+        trade.answer_request();
+        return;
+    }
+
+    // An initiator who is no held player gets no reply (`0x58743b`, `0x587447`); our own latched initiate was answered busy at the packet (`0x7044f7`).
+    let initiator_store = streamed_player(&index, &stores, initiator);
+    if initiator_store.is_none() {
+        info!(target: "trade", "BEGIN_TRADE from {initiator:#x} dropped without a reply: no held player");
+        trade.answer_request();
         return;
     }
 
@@ -669,7 +663,7 @@ fn answer_trade_request(
     {
         info!(target: "trade", "BEGIN_TRADE from {initiator:#x} refused silently; sending CMSG_BUSY_TRADE");
         let _ = commands.0.send(ClientCommand::BusyTrade);
-        trade.refuse_request();
+        trade.answer_request();
         return;
     }
 
@@ -678,7 +672,7 @@ fn answer_trade_request(
     if block_trades.0 {
         info!(target: "trade", "BEGIN_TRADE from {initiator:#x} refused by BlockTrades; sending CMSG_BUSY_TRADE");
         let _ = commands.0.send(ClientCommand::BusyTrade);
-        trade.refuse_request();
+        trade.answer_request();
         // One error raise of `(0xbb, name)` (`0x5874a1`); catalog row `0xbb` makes it a chat line.
         signals.line(unit_name_line(
             "ERR_TRADE_BLOCKED_S",
@@ -696,7 +690,7 @@ fn answer_trade_request(
 
     // Nothing refuses it: accept, the bottom of the ladder.
     info!(target: "trade", "BEGIN_TRADE from {initiator:#x} accepted; sending CMSG_BEGIN_TRADE");
-    trade.begin(initiator);
+    trade.answer_request();
     let _ = commands.0.send(ClientCommand::BeginTrade);
 }
 
@@ -800,6 +794,9 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
         let entity = *world.get_resource::<GuidIndex>()?.0.get(&guid)?;
         world.get::<ObjectStore>(entity)
     }
+    let (no_reputations, no_group) = Default::default();
+    let reputations = world.get_resource::<crate::net::Reputations>();
+    let group = world.get_resource::<crate::ui_party::GroupState>();
     let refusal = {
         let Some(own) = store_of(world, me) else {
             return;
@@ -810,15 +807,18 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
         else {
             return;
         };
-        // Dead or a ghost (`0x52267d`), ourselves (`0x52269e`), then the cooperation test (`0x5226c2`).
+        // Dead or a ghost (`0x52267d`), ourselves (`0x52269e`), then the cooperation test, which ends on the attack test's refusal (`0x5226c2`, `0x729bb5`).
         if own.0.is_dead_or_ghost() {
             Some("ERR_PLAYER_DEAD")
         } else if target == me {
             Some("ERR_TRADE_SELF")
-        } else if !crate::target::ring::can_cooperate_with_player(
+        } else if !crate::target::ring::cooperates_with_player(
             world.get_resource::<crate::target::ring::Factions>(),
+            reputations.unwrap_or(&no_reputations),
+            group.unwrap_or(&no_group),
             Some(theirs),
             Some(own),
+            true,
         ) {
             Some("ERR_PLAYER_WRONG_FACTION")
         } else {
@@ -957,18 +957,42 @@ mod tests {
         assert!(!s.is_open());
 
         s.initiate(0x1234, false);
-        assert_eq!(s.partner, Some(0x1234));
+        assert_eq!((s.pending, s.partner), (Some(0x1234), None));
         assert!(!s.is_open());
         assert_eq!(s.npc(), None);
 
         s.open_window(0);
         assert!(s.is_open());
-        assert_eq!(s.npc(), Some(0x1234));
+        assert_eq!(s.npc(), Some(0x1234), "the open takes the pending guid");
 
         s.close_window();
         assert!(!s.is_open());
         assert_eq!(s.partner, None);
         assert_eq!(s.npc(), None);
+    }
+
+    /// The pending guid and the latch have four writers (`0x703da7`, `0x704507`, `0x70462e`, `0x7048ea`): a close of the window and the ladder's answer leave them, the status tail clears them with the window still open.
+    #[test]
+    fn the_pending_guid_outlives_the_close_and_the_answer() {
+        let mut s = TradeSession::default();
+        s.initiate(0x7, true);
+        s.open_window(0);
+        s.close_window();
+        assert!(s.target_set() && s.initiated && s.opens_with_cursor());
+        assert_eq!(s.line_names(), Some(0x7));
+        s.clear_pending();
+        assert!(!s.target_set() && !s.initiated);
+
+        s.request(0x9);
+        s.answer_request();
+        assert!(s.target_set(), "a refusal only sends");
+        s.open_window(0);
+        s.clear_pending();
+        assert!(!s.target_set(), "the tail clears under an open window");
+        assert_eq!(s.npc(), Some(0x9), "and leaves the window's partner");
+        s.request(0x9);
+        s.clear_session();
+        assert!(!s.target_set());
     }
 
     #[test]
@@ -982,21 +1006,14 @@ mod tests {
     }
 
     #[test]
-    fn accepting_a_request_promotes_the_initiator_to_partner() {
+    fn an_accepted_request_opens_with_its_initiator() {
         let mut s = TradeSession::default();
         s.request(0xABCD);
-        s.begin(0xABCD);
-        assert_eq!(s.partner, Some(0xABCD));
+        s.answer_request();
         assert_eq!(s.pending_request(), None, "the request is spent");
         assert!(!s.is_open(), "the window waits for OPEN_WINDOW");
-    }
-
-    #[test]
-    fn closing_clears_a_pending_request() {
-        let mut s = TradeSession::default();
-        s.request(0xABCD);
-        s.close_window();
-        assert_eq!(s.pending_request(), None);
+        s.open_window(0);
+        assert_eq!(s.npc(), Some(0xABCD));
     }
 
     #[test]
@@ -1005,12 +1022,14 @@ mod tests {
         s.initiate(0x1, false);
         s.open_window(0);
 
+        assert!(s.answers_busy(), "under our latch a request is not stored");
+        s.clear_pending();
         s.request(0x2);
         assert_eq!(s.pending_request(), Some(0x2));
         assert_eq!(s.partner, Some(0x1), "the live trade is untouched");
         assert!(s.is_open());
 
-        s.refuse_request();
+        s.answer_request();
         assert_eq!(s.pending_request(), None);
         assert_eq!(s.partner, Some(0x1), "refusing an offer is not cancelling");
         assert!(s.is_open());
@@ -1164,8 +1183,13 @@ mod tests {
 
     /// Our own player's `field` set to `value`.
     fn set_own(app: &mut App, field: u16, value: u32) {
+        set_field(app, ME, field, value);
+    }
+
+    /// The held player `guid`'s `field` set to `value`.
+    fn set_field(app: &mut App, guid: u64, field: u16, value: u32) {
         let world = app.world_mut();
-        let me = world.resource::<GuidIndex>().0[&ME];
+        let me = world.resource::<GuidIndex>().0[&guid];
         world.get_mut::<ObjectStore>(me).unwrap().0.merge(
             benilla_protocol::ObjectFields::from_pairs(&[(field, value)]),
         );
@@ -1204,8 +1228,112 @@ mod tests {
             "the request, then the ask for the name its line fills (`0x703db6`)"
         );
         let trade = app.world().resource::<TradeSession>();
-        assert_eq!(trade.partner, Some(0x7));
+        assert_eq!(trade.pending, Some(0x7));
         assert!(trade.initiated && !trade.opens_with_cursor());
+    }
+
+    /// The cooperation test ends on the attack test's refusal (`0x729bb5`): a player of our own side we can attack, both of us flagged free-for-all, gets `ERR_PLAYER_WRONG_FACTION` and no packet (`0x5226cb`); a template row we do not hold skips the mask compare (`0x729ba3`, `0x729ba7`).
+    #[test]
+    fn the_initiate_refuses_a_same_side_player_we_can_attack() {
+        use benilla_protocol::field::{FIELD_UNIT_BYTES_2, FIELD_UNIT_FLAGS};
+        let (mut app, rx) = drain_app();
+        stand(&mut app, &[(0x7, 1), (0x8, 99)]);
+        let ask = |app: &mut App, guid: u64| {
+            run_request(app.world_mut(), TradeRequest::Initiate(guid));
+            crate::ui_script::live::fire_handler_events(app.world_mut());
+            (lines(), rx.try_iter().count())
+        };
+        assert_eq!(
+            ask(&mut app, 0x8),
+            (vec![], 2),
+            "no row to compare, and not attackable: the request and its name query"
+        );
+        app.world_mut()
+            .resource_mut::<TradeSession>()
+            .clear_pending();
+        tick(&mut app, 5_000);
+        for guid in [ME, 0x7] {
+            set_field(&mut app, guid, FIELD_UNIT_FLAGS, 0x8);
+            set_field(&mut app, guid, FIELD_UNIT_BYTES_2, 0x400);
+        }
+        assert_eq!(ask(&mut app, 0x7), (vec!["ERR_PLAYER_WRONG_FACTION"], 0));
+        set_field(&mut app, 0x7, FIELD_UNIT_BYTES_2, 0);
+        assert_eq!(ask(&mut app, 0x7).0, ["ERR_INITIATE_TRADE_S"]);
+    }
+
+    /// The pending guid stands through our own `CloseTrade` (`0x5879c4` only sends) and through a refused incoming request (`0x5874b8`), so the next initiate shows `ERR_ALREADY_TRADING` (`0x703cf3`) until a status tail clears it (`0x70462e`).
+    #[test]
+    fn the_initiate_waits_for_the_status_tail_after_a_close_or_a_refusal() {
+        let (mut app, rx) = drain_app();
+        stand(&mut app, &[(0x7, 1)]);
+        tick(&mut app, 10_000);
+        let ask = |app: &mut App| {
+            run_request(app.world_mut(), TradeRequest::Initiate(0x7));
+            crate::ui_script::live::fire_handler_events(app.world_mut());
+            let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+            (lines(), sent)
+        };
+        let status = |app: &mut App, status| {
+            crate::net::handlers::dispatch(
+                app.world_mut(),
+                vec![SessionEvent::TradeStatus { status }],
+            );
+            rx.try_iter().count();
+            lines();
+        };
+        assert_eq!(ask(&mut app).0, ["ERR_INITIATE_TRADE_S"]);
+        status(&mut app, TradeStatus::OpenWindow { trade_id: 1 });
+        run_request(app.world_mut(), TradeRequest::Close);
+        tick(&mut app, 5_000);
+        assert_eq!(
+            ask(&mut app),
+            (vec!["ERR_ALREADY_TRADING"], vec!["CancelTrade".to_string()]),
+            "the close sent its cancel and left the guid"
+        );
+        status(&mut app, TradeStatus::Canceled);
+        assert_eq!(ask(&mut app).0, ["ERR_INITIATE_TRADE_S"], "the tail ran");
+        status(&mut app, TradeStatus::Busy);
+
+        // An incoming request the ladder answered: the guid stays until a tail.
+        status(&mut app, TradeStatus::BeginTrade { partner: 0x7 });
+        app.world_mut()
+            .resource_mut::<TradeSession>()
+            .answer_request();
+        tick(&mut app, 5_000);
+        assert_eq!(ask(&mut app), (vec!["ERR_ALREADY_TRADING"], vec![]));
+        status(&mut app, TradeStatus::Canceled);
+        assert_eq!(ask(&mut app).0, ["ERR_INITIATE_TRADE_S"]);
+    }
+
+    /// An incoming `BEGIN_TRADE` under our own initiate's latch is answered with the busy packet in its handler and its initiator not stored (`0x7044ef`, `0x7044f7`); with no latch it becomes the pending guid (`0x704507`).
+    #[test]
+    fn a_request_over_our_own_initiate_is_answered_busy() {
+        let (mut app, rx) = drain_app();
+        stand(&mut app, &[(0x7, 1)]);
+        run_request(app.world_mut(), TradeRequest::Initiate(0x7));
+        rx.try_iter().count();
+        let begin = |app: &mut App| {
+            crate::net::handlers::dispatch(
+                app.world_mut(),
+                vec![SessionEvent::TradeStatus {
+                    status: TradeStatus::BeginTrade { partner: 0x9 },
+                }],
+            );
+            rx.try_iter().map(|c| format!("{c:?}")).collect::<Vec<_>>()
+        };
+        assert_eq!(begin(&mut app), ["BusyTrade"]);
+        let trade = app.world().resource::<TradeSession>();
+        assert_eq!((trade.pending, trade.pending_request()), (Some(0x7), None));
+
+        app.world_mut()
+            .resource_mut::<TradeSession>()
+            .clear_pending();
+        assert_eq!(begin(&mut app), Vec::<String>::new());
+        let trade = app.world().resource::<TradeSession>();
+        assert_eq!(
+            (trade.pending, trade.pending_request()),
+            (Some(0x9), Some(0x9))
+        );
     }
 
     /// The verb's gates in the reference's order (`0x52267d`, `0x52269e`, `0x5226c2`), then the request's (`0x703cf3`): each shows its line and sends nothing; a guid we hold no player for answers nothing (`0x52266d`).
@@ -1242,7 +1370,7 @@ mod tests {
             "the pending trade's guid stands"
         );
         assert_eq!(
-            app.world().resource::<TradeSession>().partner,
+            app.world().resource::<TradeSession>().pending,
             Some(0x7),
             "and the refused ask leaves it"
         );
@@ -1258,10 +1386,10 @@ mod tests {
             run_request(app.world_mut(), TradeRequest::Initiate(0x7));
             crate::ui_script::live::fire_handler_events(app.world_mut());
             let out = (lines().len(), rx.try_iter().count());
-            // The refusal's status tail: the pending guid cleared.
+            // The refusal's status tail: the pending guid cleared (`0x70462e`).
             app.world_mut()
                 .resource_mut::<TradeSession>()
-                .close_window();
+                .clear_pending();
             out
         };
         assert_eq!(ask(&mut app), (1, 1));
@@ -1418,7 +1546,7 @@ mod tests {
             "nothing refused it, so the client answers — the server opens both windows"
         );
         let trade = app.world().resource::<TradeSession>();
-        assert_eq!(trade.partner, Some(0x7));
+        assert_eq!(trade.pending, Some(0x7));
         assert_eq!(trade.pending_request(), None, "the request is spent");
         assert!(
             !trade.initiated,
@@ -1539,7 +1667,7 @@ mod tests {
     }
 
     #[test]
-    fn two_legs_answer_with_no_packet_at_all() {
+    fn an_initiator_we_hold_no_player_for_gets_no_packet_at_all() {
         let answered = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
             rx.try_iter().any(|c| {
                 matches!(
@@ -1552,27 +1680,7 @@ mod tests {
             })
         };
 
-        // Leg 1: we asked somebody else first, and the request arrives over it.
-        let (mut app, rx) = request_app(false, false, true);
-        {
-            let mut trade = app.world_mut().resource_mut::<TradeSession>();
-            trade.initiate(0x9, false);
-            trade.request(0x7);
-        }
-        app.update();
-        assert!(
-            !answered(&rx),
-            "an initiate of our own in flight drops the request in silence"
-        );
-        let trade = app.world().resource::<TradeSession>();
-        assert_eq!(
-            trade.pending_request(),
-            None,
-            "…and spends it, so it is not retried every frame"
-        );
-        assert_eq!(trade.partner, Some(0x9), "…and our own trade survives it");
-
-        // Leg 3: nothing of that guid is streamed.
+        // Nothing of that guid is streamed (`0x587447`).
         let (mut app, rx) = request_app(false, false, true);
         app.world_mut().resource_mut::<GuidIndex>().0.remove(&0x7);
         app.world_mut().resource_mut::<TradeSession>().request(0x7);

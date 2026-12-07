@@ -51,7 +51,7 @@ fn on_trade_status(
     use crate::ui_session::NpcSession;
     // The partner setter takes the interact target on the open (`0x5874cb` -> `0x587124`) and clears it on the close (`0x5870f7`).
     let partner = match status {
-        TradeStatus::OpenWindow { .. } => trade.partner,
+        TradeStatus::OpenWindow { .. } => trade.pending,
         TradeStatus::Canceled | TradeStatus::Complete | TradeStatus::CloseWindow { .. } => {
             trade.npc()
         }
@@ -273,18 +273,23 @@ fn on_session_end(In(_): In<SessionEvent>, mut trade: ResMut<TradeSession>) {
 
 /// `SMSG_TRADE_STATUS`'s network side, arm for arm the reference's 23-case dispatcher: only
 /// `CANCELED`, `COMPLETE` and `CLOSE_WINDOW` close the window, and the handler's tail then clears the
-/// network cells ([`TradeSession::clear_pending`]). `BEGIN_TRADE` only records the request for
-/// [`super::answer_trade_request`]. The window's side, the events and the lines, is
+/// network cells ([`TradeSession::clear_pending`]). `BEGIN_TRADE` answers busy under our own latch,
+/// else records the request for [`super::answer_trade_request`]. The window's side, the events and the lines, is
 /// [`on_trade_status`]'s.
 fn trade_status(status: TradeStatus, trade: &mut TradeSession, commands: &NetCommands) {
     bevy::log::info!(target: "trade", "SMSG_TRADE_STATUS {status:?}");
     match status {
+        // Under our own initiate's latch the request is answered busy and its initiator not stored (`0x7044ef`, `0x7044f7` -> `0x703ea7`); else it becomes the pending guid (`0x704507`).
+        TradeStatus::BeginTrade { .. } if trade.answers_busy() => {
+            let _ = commands.0.send(ClientCommand::BusyTrade);
+        }
         TradeStatus::BeginTrade { partner } => trade.request(partner),
         TradeStatus::OpenWindow { trade_id } => trade.open_window(trade_id),
         // The three that close the window, each through the partner setter, whose close ends on `CMSG_CANCEL_TRADE` whether a window stood or not (`0x587116` -> `0x704040`).
         TradeStatus::Canceled | TradeStatus::Complete | TradeStatus::CloseWindow { .. } => {
             trade.close_window();
             let _ = commands.0.send(ClientCommand::CancelTrade);
+            trade.clear_pending();
         }
         // The placement is bounced, not the window.
         TradeStatus::OnlyConjured { slot } | TradeStatus::NotEligible { slot } => {
@@ -1074,7 +1079,8 @@ mod lock_tests {
             app.insert_resource(names).insert_resource(index);
             if !initiated {
                 let mut trade = app.world_mut().resource_mut::<TradeSession>();
-                trade.request(0x7);
+                // A trade the other side asked for: the latch clear, the guid stored by the packet (`0x704507`).
+                trade.clear_pending();
                 trade.begin(0x7);
             }
             run(

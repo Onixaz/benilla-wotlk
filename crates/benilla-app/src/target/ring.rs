@@ -961,6 +961,42 @@ pub(crate) fn can_cooperate_with_player(
     resolved.unwrap_or(false)
 }
 
+/// The whole cooperation test from the local player (`0x729b30`): never with itself (`0x729b36`), never with either side charmed (`0x729b4a`, `0x729b58`), never across faction-group masks when both template rows are held (`0x729b9f`-`0x729baf`), and then only a unit the attack test refuses (`0x729bb5`).
+pub(crate) fn cooperates_with_player(
+    factions: Option<&Factions>,
+    reputations: &Reputations,
+    party: &dyn GroupMembers,
+    target_store: Option<&ObjectStore>,
+    self_store: Option<&ObjectStore>,
+    target_is_player: bool,
+) -> bool {
+    let (Some(target), Some(own)) = (target_store, self_store) else {
+        return false;
+    };
+    if std::ptr::eq(target, own) {
+        return false;
+    }
+    if target.0.unit_charmed_by().is_some_and(|g| g != 0)
+        || own.0.unit_charmed_by().is_some_and(|g| g != 0)
+    {
+        return false;
+    }
+    let mask = |store| faction_group_mask(factions, Some(store));
+    if let (Some(theirs), Some(ours)) = (mask(target), mask(own)) {
+        if theirs != ours {
+            return false;
+        }
+    }
+    !can_attack_from_player(
+        factions,
+        reputations,
+        party,
+        target_store,
+        self_store,
+        target_is_player,
+    )
+}
+
 /// The V-plate category: `true` is the friendly bucket (Shift-V, bit `0x8`), `false` the enemy one
 /// (V, bit `0x1`). A unit is friendly when the attack check refuses it, and a player only when the
 /// cooperation check also passes; no reaction rank takes part.
