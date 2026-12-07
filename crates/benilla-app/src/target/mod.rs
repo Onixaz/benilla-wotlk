@@ -21,7 +21,7 @@ mod highlight;
 pub(crate) mod hover;
 mod hover_probe;
 
-/// The hover probe's aim for a cursorless window, as this frame's pick published it.
+/// The hover probe's aim for a cursorless window, as this frame's world trace published it.
 pub(crate) fn hover_probe_point() -> Option<bevy::math::Vec2> {
     hover_probe::now()
 }

@@ -67,8 +67,8 @@ pub(super) fn armed() -> bool {
     aim().is_some()
 }
 
-/// The point to pick from this frame; the caller uses it only where the real cursor is absent.
-pub(super) fn point(window: &Window, frame: u64) -> Option<Vec2> {
+/// The grid's point on frame `frame`, where no lock is held.
+fn point(window: &Window, frame: u64) -> Option<Vec2> {
     let (w, h) = (window.width(), window.height());
     match aim()? {
         Aim::Centre => Some(Vec2::new(w / 2.0, h / 2.0)),
@@ -92,15 +92,46 @@ pub(super) fn locks() -> bool {
     matches!(aim(), Some(Aim::Lock))
 }
 
-/// This frame's aim, published once by the pick so the UI mouse feed and the tooltip's
-/// cursor-seated arm agree with it about where the pointer is. A process global, like the env var
-/// behind it: its readers are systems already at Bevy's parameter ceiling.
+/// This frame's aim, published once by the world trace so the pick, the UI mouse feed and the
+/// tooltip's cursor-seated arm agree with it about where the pointer is. A process global, like
+/// the env var behind it: its readers are systems already at Bevy's parameter ceiling.
 static AIM_NOW: std::sync::Mutex<Option<Vec2>> = std::sync::Mutex::new(None);
 
-/// Called by the pick before its own gates: a frame that skipped the pick still reports a pointer,
-/// or the UI feed would drop it and unlatch the gate that skipped it.
-pub(super) fn publish(point: Option<Vec2>) {
+/// The frames aimed so far, which steps the grid.
+static FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `lock`'s held target, where the probe rests its aim for the rest of the run.
+static LOCK: std::sync::Mutex<LockedAim> = std::sync::Mutex::new(LockedAim { held: None });
+
+fn publish(point: Option<Vec2>) {
     *AIM_NOW.lock().unwrap_or_else(|e| e.into_inner()) = point;
+}
+
+/// Steps the probe one frame and publishes its aim: the held lock re-projected, else the grid's
+/// next point. Called once a frame by the world trace, the first system to aim, and before any
+/// pick gate: the trace and the pick then cast one ray, and a frame that skips the pick still
+/// reports a pointer, or the UI feed would drop it and unlatch the gate that skipped it.
+pub(super) fn aim_frame(
+    camera: &Camera,
+    cam_tf: &GlobalTransform,
+    window: &Window,
+    transform_of: impl Fn(Entity) -> Option<GlobalTransform>,
+) -> Option<Vec2> {
+    let frame = FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let aim = LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .point(camera, cam_tf, transform_of)
+        .or_else(|| point(window, frame));
+    publish(aim);
+    aim
+}
+
+/// `lock` takes the first eligible hit for the rest of the run.
+pub(super) fn hold(part: Entity, gt: &GlobalTransform, hit_world: Vec3) {
+    LOCK.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .hold(part, gt, hit_world);
 }
 
 /// This frame's published aim.
@@ -110,14 +141,14 @@ pub(super) fn now() -> Option<Vec2> {
 
 /// `lock`'s held target: the part first picked, and the hit point in that part's own frame.
 #[derive(Default)]
-pub(super) struct LockedAim {
+struct LockedAim {
     held: Option<(Entity, Vec3)>,
 }
 
 impl LockedAim {
     /// The held point on screen now; `None` while nothing is held or it is off-camera, and the grid
     /// searches.
-    pub(super) fn point(
+    fn point(
         &self,
         camera: &Camera,
         cam_tf: &GlobalTransform,
@@ -132,7 +163,7 @@ impl LockedAim {
 
     /// Holds the first hit and never another. The caller gates on the mode, which keeps this
     /// testable without the env var.
-    pub(super) fn hold(&mut self, part: Entity, gt: &GlobalTransform, hit_world: Vec3) {
+    fn hold(&mut self, part: Entity, gt: &GlobalTransform, hit_world: Vec3) {
         if self.held.is_some() {
             return;
         }

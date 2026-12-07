@@ -1,10 +1,12 @@
-//! The world pick's unit and player filter while a word stands. The pick flags come from the word
-//! alone (the flag builder's targeting arm), and each unit and player the trace finds meets them
-//! in the candidate filter, where the pick's unit and player arms send it. A unit the spell cannot
-//! take is no candidate, so the cursor and the click reach the one behind it.
+//! The world pick's unit, player and GameObject filter while a word stands. The pick flags come
+//! from the word alone (the flag builder's targeting arm), and each unit and player the trace
+//! finds meets them in the candidate filter, where the pick's unit and player arms send it. A unit
+//! the spell cannot take is no candidate, so the cursor and the click reach the one behind it, and
+//! a word that takes no GameObject puts none in the pick at all.
 //!
-//! - [`PickFlags`]: the unit-shaped bits of the flags, [`PickFlags::of`], and the legs of the
-//!   reference's candidate filter they switch on, [`PickFlags::admits`].
+//! - [`PickFlags`]: the unit-shaped bits of the flags and the GameObject bit, [`PickFlags::of`],
+//!   the legs of the reference's candidate filter the unit bits switch on, [`PickFlags::admits`],
+//!   and the whole GameObject pick the other one gates, [`PickFlags::takes_objects`].
 //! - [`UnitPick`]: the flags as the frame began, [`publish_unit_pick`], beside
 //!   [`super::PicksSelf`] (flag `0x20`) and [`super::CorpsePick`] (flag `0x40`), which own the
 //!   other two bits the flags carry for these arms.
@@ -129,8 +131,9 @@ impl PickFlags {
     }
 }
 
-/// The unit pick's flags as the frame began, which [`crate::target`]'s hover reads: `None`
-/// outside targeting, where they carry `0x5c` and the filter's three legs never run. The press
+/// The pick's flags as the frame began, for its units, players and GameObjects, which
+/// [`crate::target`]'s hover reads: `None` outside targeting, where they carry `0x5c`, so every
+/// GameObject is a candidate and the filter's three legs never run. The press
 /// latches the hover's pick, so both read this.
 #[derive(Resource, Default)]
 pub(crate) struct UnitPick {
@@ -148,8 +151,9 @@ pub(crate) fn publish_unit_pick(targeting: Res<SpellTargeting>, mut pick: ResMut
     }
 }
 
-/// What the hover asks of a unit or player candidate while a word stands: the bind's relation
-/// checks over the same inputs, and the party leg.
+/// What the hover asks while a word stands: of a unit or player candidate the bind's relation
+/// checks over the same inputs and the party leg, and of the GameObjects whether the word takes
+/// any.
 #[derive(SystemParam)]
 pub(crate) struct PickChecks<'w, 's> {
     pick: Res<'w, UnitPick>,

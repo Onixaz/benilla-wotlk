@@ -40,19 +40,23 @@ pub(super) fn update_pick_occlusion(
     targeting: Option<Res<crate::spell::SpellTargeting>>,
     parents: Query<&ChildOf>,
     objects: PickObjects,
+    transforms: Query<&GlobalTransform>,
     mut occlusion: ResMut<PickOcclusion>,
 ) {
     *occlusion = PickOcclusion::default();
     let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
         return;
     };
-    // The probe's aim as the object pick published it last frame: steady for a fixed point and a
-    // held lock.
-    let Some(cursor) = window.cursor_position().or_else(|| {
-        super::hover_probe::armed()
-            .then(super::hover_probe::now)
-            .flatten()
-    }) else {
+    // The probe's aim for a cursorless window, stepped and published here, where the frame first
+    // aims: the object pick reads the same point, so both cast one ray.
+    let probe_aim = super::hover_probe::armed()
+        .then(|| {
+            super::hover_probe::aim_frame(camera, cam_tf, window, |e| {
+                transforms.get(e).ok().copied()
+            })
+        })
+        .flatten();
+    let Some(cursor) = window.cursor_position().or(probe_aim) else {
         return;
     };
     let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
@@ -314,8 +318,12 @@ type PosedParts<'w, 's> = Query<
 /// geometry ([`pick_model_roots`]), each one a candidate that resolves to the unit.
 struct UnitCandidate {
     unit: Entity,
-    /// The pass-2 group: alive 3, dead 2, a corpse 2 when lootable, else 0.
+    /// The pass-2 group: alive 3, dead 2, a corpse 2 when lootable, else 0. Deviation: the
+    /// reference's group (`0x4f6270`) gives a dead unit 2 only when it can be looted, else 0, so a
+    /// dead unit with no loot outranks a usable GameObject here and ranks under it there.
     group: u32,
+    /// Its bounds sphere was tested against the segment, which is all that ties a halo hit to it.
+    sphered: bool,
     meshes: Vec<AssetId<Mesh>>,
     /// The posed joint palette the meshes skin with.
     palette: Vec<Mat4>,
@@ -346,14 +354,16 @@ pub(super) struct HitUnits<'w, 's> {
 }
 
 impl HitUnits<'_, '_> {
-    /// The posed candidates along the ray, past the sphere test, and every unit that has skinned
-    /// parts: those are out of the box fallback even when the sphere test rejects them.
+    /// The posed candidates along the segment of `len` yards, past the sphere test, and every unit
+    /// that has skinned parts: those are out of the box fallback even when the sphere test rejects
+    /// them.
     fn candidates(
         &self,
         state: &TargetHoverState,
         pose: &PickPose,
         origin: Vec3,
         dir: Vec3,
+        len: f32,
     ) -> (Vec<UnitCandidate>, HashSet<Entity>) {
         let mut candidates = Vec::new();
         let mut faithful = HashSet::new();
@@ -386,13 +396,11 @@ impl HitUnits<'_, '_> {
                 _ => None,
             };
             let frame = pose.model_frame(entity).unwrap_or(gt);
-            if let Some(c) = clip.filter(|c| c.bounds_radius > 0.0 && mount_child.is_none()) {
+            let sphere = clip.filter(|c| c.bounds_radius > 0.0 && mount_child.is_none());
+            if let Some(c) = sphere {
                 let centre = frame.transform_point(c.bounds_center);
                 let radius = c.bounds_radius * frame.scale().max_element();
-                // Reject when the ray's closest approach exceeds the radius; a centre behind the
-                // origin clamps to t = 0, so a unit we stand inside stays clickable.
-                let along = (centre - origin).dot(dir).max(0.0);
-                if (centre - origin - dir * along).length_squared() > radius * radius {
+                if !sphere_on_segment(centre, radius, origin, dir, len) {
                     continue;
                 }
             }
@@ -418,6 +426,7 @@ impl HitUnits<'_, '_> {
                 candidates.push(UnitCandidate {
                     unit: entity,
                     group,
+                    sphered: sphere.is_some(),
                     meshes: sk.iter().map(|(m, _)| m.id()).collect(),
                     palette,
                 });
@@ -480,7 +489,7 @@ impl HitUnits<'_, '_> {
 
 /// The picker's state as one [`SystemParam`] (the picker is at Bevy's 16-param limit): the
 /// GameObject pick-set cache and the stream edges that rebuild it, the held pick and the probe's
-/// locals.
+/// report.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct GoPickSet<'w, 's> {
     added: Query<'w, 's, (), Added<GoPickPart>>,
@@ -490,12 +499,10 @@ pub(super) struct GoPickSet<'w, 's> {
     last_pick: Local<'s, Option<Entity>>,
     /// Every billboard card, for [`net_entity_of`]'s first hop.
     cards: Query<'w, 's, &'static BillboardCard>,
-    /// The headless probe's frame counter and say-once report ([`super::hover_probe`]), idle in
+    /// The headless probe's census cadence and say-once report ([`super::hover_probe`]), idle in
     /// a player run.
     frame: Local<'s, u64>,
     report: Local<'s, super::hover_probe::ProbeReport>,
-    /// `WOW_HOVER_PROBE=lock`'s held target, where the probe rests its aim for the rest of the run.
-    lock: Local<'s, super::hover_probe::LockedAim>,
 }
 
 /// The most `ChildOf` hops [`net_entity_of`] climbs: a malformed-data guard, as real joint chains
@@ -504,6 +511,14 @@ const NET_WALK_HOPS: usize = 64;
 
 /// The sphere test's zero-radius cutoff (`0x81cff0`), 2⁻²² yards.
 const UNBOUNDED_RADIUS: f32 = 2.384_185_8e-7;
+
+/// The sphere test's segment tie (`0x81cff0`): whether a bounds sphere touches the segment of `len`
+/// yards from `origin` along `dir`. A centre behind the origin is measured from the origin, so a
+/// model we stand inside stays in, and one past the end from the end.
+fn sphere_on_segment(centre: Vec3, radius: f32, origin: Vec3, dir: Vec3, len: f32) -> bool {
+    let along = (centre - origin).dot(dir).clamp(0.0, len.max(0.0));
+    (centre - origin - dir * along).length_squared() <= radius * radius
+}
 
 /// The sequence a model's clock is playing: a state GameObject's main transition, else the
 /// loader-idle seed, which is all a stateless one ever plays.
@@ -599,6 +614,7 @@ pub(super) struct HitObjects<'w, 's> {
         (
             &'static ModelAnimations,
             Option<&'static AnimationTransitions>,
+            &'static GlobalTransform,
         ),
     >,
 }
@@ -616,13 +632,16 @@ enum Pick {
 /// into [`Hovered`] or [`HoveredObject`] by the winner's type, so at most one of the two is set.
 ///
 /// A nameplate under the pointer comes first and has no world pick behind it. The segment ends at
-/// the world hit ([`PickOcclusion`], `0x4f9930`), so nothing past it is hit in either pass. Pass
-/// 1: the ray against the exact geometry, a unit's posed render mesh and a GameObject's resident
-/// one, nearest wins. Pass 2, when pass 1 hit nothing anywhere: every vertex pushed 1 model unit
-/// along its normal, a halo of about a yard that makes a wispy herb clickable around its leaves,
-/// won by last frame's pick (`0x4f6400`), else the higher group (a living unit 3, a dead one or a
-/// lootable corpse 2, a usable GameObject 1, else 0), else the nearer. A unit with no skinned
-/// parts takes a box test at pass-1 level. Inert while mouse-looking or over the UI.
+/// the world hit ([`PickOcclusion`], `0x4f9930`). Pass 1: the ray against the exact geometry, a
+/// unit's posed render mesh and a GameObject's resident one, nearest wins, and nothing past the
+/// segment's end is hit. Pass 2, when pass 1 hit nothing anywhere: every vertex pushed 1 model
+/// unit along its normal, a halo of about a yard that makes a wispy herb clickable around its
+/// leaves, won by last frame's pick (`0x4f6400`), else the higher group (a living unit 3, a dead
+/// one or a lootable corpse 2, a usable GameObject 1, else 0; the dead unit's 2 deviates, see
+/// [`UnitCandidate::group`]), else the nearer. The halo's first hit takes no distance check
+/// (`0x81d510`): what ties it to the segment is the sphere test (`0x81cff0`), so the halo of a
+/// herb on a slope is hit just past the ground it grows from. A unit with no skinned parts takes
+/// a box test at pass-1 level. Inert while mouse-looking or over the UI.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_hover(
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
@@ -677,22 +696,11 @@ pub(super) fn update_hover(
     hovered_object.guid = None;
     hovered_object.distance = f32::MAX;
 
-    // The aim: the OS pointer, else the probe's for a cursorless window. Published before the
-    // yield, as the UI mouse feed reads it as its pointer: skipping it would drop `PointerOverUi`
-    // and flicker the UI the probe rests on.
+    // The aim: the OS pointer, else the probe's for a cursorless window, as the world trace
+    // published it this frame, so the segment's end and the pick share one ray.
     let view = camera.single().ok().zip(window.single().ok());
     let probing = super::hover_probe::armed();
-    let probe_aim = view.and_then(|((camera, cam_tf), window)| {
-        cache
-            .lock
-            .point(camera, cam_tf, |e| {
-                objects.parts.get(e).ok().map(|(_, gt, ..)| *gt)
-            })
-            .or_else(|| super::hover_probe::point(window, *cache.frame))
-    });
-    if view.is_some() {
-        super::hover_probe::publish(probe_aim);
-    }
+    let probe_aim = probing.then(super::hover_probe::now).flatten();
 
     // A plate under the pointer is the mouseover, read before the UI gate below, which the plate
     // itself trips: the reference's plate OnEnter publishes ungraded, with no world pick behind it.
@@ -726,7 +734,8 @@ pub(super) fn update_hover(
     let self_store = objects.self_q.single().ok();
 
     // ── The hit list ──
-    let (candidates, faithful) = units.candidates(&target_state, &pose, origin, dir);
+    let (candidates, faithful) =
+        units.candidates(&target_state, &pose, origin, dir, occlusion.distance);
 
     // The sphere test's reject (`0x81cff0`): a model whose playing sequence authors no bounds radius
     // never enters the hit list, so it neither takes the pick nor hides the one behind it. An open
@@ -736,7 +745,7 @@ pub(super) fn update_hover(
             .clocks
             .get(resolve_net(e))
             .ok()
-            .and_then(|(anims, tr)| playing_clip(anims, tr))
+            .and_then(|(anims, tr, _)| playing_clip(anims, tr))
             .is_some_and(|c| c.bounds_radius.abs() < UNBOUNDED_RADIUS)
     };
     let bounded: bevy::platform::collections::HashSet<Entity>;
@@ -843,9 +852,26 @@ pub(super) fn update_hover(
 
     // ── Pass 2, when nothing hit exactly: the halo, won by the group ladder, not distance ──
     if best.is_none() {
+        // A GameObject's sphere test: the playing sequence's bounds sphere in the model's frame.
+        let sphered = |net: Entity| {
+            objects.clocks.get(net).is_ok_and(|(anims, tr, gt)| {
+                playing_clip(anims, tr).is_some_and(|c| {
+                    sphere_on_segment(
+                        gt.transform_point(c.bounds_center),
+                        c.bounds_radius * gt.scale().max_element(),
+                        origin,
+                        dir,
+                        occlusion.distance,
+                    )
+                })
+            })
+        };
         let mut halo: Option<(f32, u32, Pick)> = None;
-        let mut offer = |t: f32, net: Entity, group: u32, pick: Pick| {
-            if !reaches(t) {
+        // `on_segment`: the candidate's sphere touches the segment, which admits its halo hit
+        // past the world hit too. Deviation: one with no authored sphere keeps the segment's end
+        // as a cap on the hit itself, where the reference tests the model header's sphere.
+        let mut offer = |t: f32, on_segment: bool, net: Entity, group: u32, pick: Pick| {
+            if !on_segment && !reaches(t) {
                 return;
             }
             // The held pick outranks everything, whatever its type.
@@ -865,7 +891,7 @@ pub(super) fn update_hover(
                 .filter_map(|id| ray_posed_mesh(&mesh_assets, *id, &c.palette, origin, dir, true))
                 .min_by(f32::total_cmp);
             if let Some(t) = hit {
-                offer(t, c.unit, c.group, Pick::Unit(c.unit));
+                offer(t, c.sphered, c.unit, c.group, Pick::Unit(c.unit));
             }
         }
         for (part, hit) in
@@ -888,7 +914,13 @@ pub(super) fn update_hover(
                     s, reaction, overrides,
                 ))
             });
-            offer(hit.distance, net, group, Pick::Object(part));
+            offer(
+                hit.distance,
+                reaches(hit.distance) || sphered(net),
+                net,
+                group,
+                Pick::Object(part),
+            );
         }
         best = halo.map(|(t, _, pick)| (t, pick));
     }
@@ -949,8 +981,10 @@ pub(super) fn update_hover(
         return;
     };
     // The mouseover-eligibility gate (vtable `+0x54`): an ineligible object publishes the null
-    // mouseover, so no tooltip, brighten or cursor, and nothing behind it is hovered either; the
-    // reference reaches the tooltip, the brighten and the cursor only past it.
+    // mouseover, so no tooltip, brighten or cursor; the reference reaches those only past it.
+    // Deviation: the admission above runs this same test, where the reference's is the highlight
+    // test (`+0xa4`), so an object this gate would refuse never wins the pick here, and what stands
+    // behind it is hovered; the reference lets it win and publishes nothing.
     if let Ok(store) = objects.stores.get(net_entity) {
         let tmpl = objects.gate.templates.get(guid.0);
         let reaction = crate::target::cursor_mode::go_reaction(
@@ -992,9 +1026,7 @@ pub(super) fn update_hover(
             // frame so the aim survives the camera and the object moving.
             if super::hover_probe::locks() {
                 if let Ok((_, gt, ..)) = objects.parts.get(part) {
-                    cache
-                        .lock
-                        .hold(part, gt, ray.origin + *ray.direction * distance);
+                    super::hover_probe::hold(part, gt, ray.origin + *ray.direction * distance);
                 }
             }
         }
@@ -2095,10 +2127,10 @@ mod tests {
     }
 
     /// The segment ends at the world hit before the pick (`0x4f9930`): geometry behind the world
-    /// is not hit at all, so it neither takes the pick nor keeps the halo shut for an object in
+    /// is not hit exactly, so it neither takes the pick nor keeps the halo shut for an object in
     /// front of the world. A hit at the world hit's own distance is kept.
     #[test]
-    fn the_world_hit_ends_the_segment_before_either_pass() {
+    fn the_world_hit_ends_the_segment_before_the_pick() {
         let mut world = unit_pick_world();
         // Behind the world hit and on the ray; in front of it and beside the ray.
         object_at(&mut world, 20, Vec3::new(0.0, 0.0, -5.0));
@@ -2120,6 +2152,67 @@ mod tests {
         let at = object_at(&mut world, 20, Vec3::new(0.0, 0.0, -1.0));
         world.resource_mut::<PickOcclusion>().distance = 10.0;
         assert_eq!(both_picks(&mut world).1.target, Some(at));
+    }
+
+    /// A model animation set whose one sequence, the idle, authors a bounds sphere of `radius`
+    /// about the model's origin.
+    fn sphere_of(radius: f32) -> ModelAnimations {
+        ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node: bevy::animation::graph::AnimationNodeIndex::new(1),
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: radius,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: false,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// The halo's first hit takes no distance check (`0x81d510`); the sphere test alone ties a
+    /// model to the segment (`0x81cff0`). So a herb on a slope, its inflated leaf just past the
+    /// ground under the cursor, is picked when its bounds sphere touches the segment, and not when
+    /// the sphere ends short of it.
+    #[test]
+    fn a_halo_hit_just_past_the_world_hit_is_taken_by_its_sphere() {
+        // Beside the ray, its halo entered 8.5 yards down it; the ground is hit at 8, and the
+        // segment's end is 2.9 yards from the object's origin.
+        let beside = Vec3::new(1.5, 0.0, -0.5);
+        let pick = |radius: Option<f32>| {
+            let mut world = unit_pick_world();
+            let object = object_at(&mut world, 20, beside);
+            if let Some(radius) = radius {
+                world.entity_mut(object).insert(sphere_of(radius));
+            }
+            world.resource_mut::<PickOcclusion>().distance = 8.0;
+            (both_picks(&mut world).1.target, object)
+        };
+        let (picked, object) = pick(Some(3.0));
+        assert_eq!(picked, Some(object), "the sphere reaches the segment");
+        assert_eq!(pick(Some(2.5)).0, None, "the sphere ends short of it");
+        assert_eq!(
+            pick(None).0,
+            None,
+            "no authored sphere: the world hit caps the halo hit itself"
+        );
     }
 
     /// Last frame's pick outranks every group in the halo, whatever its type (`0x4f6400`): a held
