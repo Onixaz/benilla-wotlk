@@ -683,6 +683,12 @@ pub trait LiveState {
         None
     }
 
+    /// The cinematic-in-progress flag when called (`[0xbd07fc]`, read at `0x516763`); `None` where
+    /// the host holds no cinematic state.
+    fn in_cinematic(&self) -> Option<bool> {
+        None
+    }
+
     /// Our arena-team slot's seven field words when called, zeros without them.
     fn arena_team_info(&self, _slot: usize) -> [u32; 7] {
         [0; 7]

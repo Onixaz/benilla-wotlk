@@ -55,6 +55,8 @@ pub(crate) struct Cinematic {
     /// A skip not yet paid: `StopCinematic` runs the cinematic end as its fade-out's completion, so
     /// [`stop`] sets this and [`drive`] pays it at full black.
     skip: bool,
+    /// The latched trigger was taken and its fade-out runs: the flag stands from here (`0x528bd6`).
+    arming: bool,
 }
 
 /// One cinematic in flight.
@@ -84,10 +86,11 @@ impl Cinematic {
         self.playing.is_some()
     }
 
-    /// The cinematic-in-progress flag `0xbd07fc`: set at the start (`0x528bd6`) and cleared at the
-    /// end after its world wait (`0x51d876`, `0x51d8d7`), so it spans the settle black.
+    /// The cinematic-in-progress flag `0xbd07fc`: set at the trigger's start (`0x528bd6`), ahead
+    /// of the fade whose end raises `CINEMATIC_START` (`0x527fec`), and cleared at the end after
+    /// its world wait (`0x51d876`, `0x51d8d7`), behind `CINEMATIC_STOP` (`0x51d7d8`).
     pub(crate) fn in_progress(&self) -> bool {
-        self.playing.is_some() || self.settling.is_some()
+        (self.arming && self.pending.is_some()) || self.playing.is_some() || self.settling.is_some()
     }
 
     /// A trigger waits on the world (`[0xc9eaac]`, `0x6e2f73`), read by the zone text's update
@@ -120,6 +123,7 @@ impl Cinematic {
             }),
             settling: None,
             skip: false,
+            arming: false,
         }
     }
 }
@@ -330,6 +334,7 @@ fn relinquish(cine: &mut Cinematic, net: Option<&NetCommands>, why: &str) {
         info!("cinematic: {id} {why} before it started");
         ack(net);
     }
+    cine.arming = false;
 }
 
 /// Start a latched cinematic once the world is actually up.
@@ -355,9 +360,11 @@ fn start_pending(
     // every can't-play return, so a failed start never darkens the screen.
     if !fade.is_black() {
         fade.fade_out(crate::screen_fade::CINEMATIC);
+        cine.arming = true;
         return;
     }
     cine.pending = None;
+    cine.arming = false;
 
     let rows: Vec<_> = catalog.0.shots(id).into_iter().cloned().collect();
     let mut chain = assets.chain.lock_recover();
@@ -557,14 +564,15 @@ fn abandon_on_leaving_world(
         info!("cinematic: {} abandoned (left the world)", play.sequence_id);
     }
     cine.pending = None;
+    cine.arming = false;
     cine.skip = false;
     cine.settling = None;
     // Clear any fade: the glue comes up next and must not sit behind our black.
     fade.clear();
 }
 
-/// Fire the `CINEMATIC_START`/`CINEMATIC_STOP` edges with the `World` lent and keep `InCinematic()`
-/// current (`0x527fec`, `0x51d7d8`). The memo is per VM, so a `/reload` mid-cinematic re-fires
+/// Fire the `CINEMATIC_START`/`CINEMATIC_STOP` edges with the `World` lent (`0x527fec`,
+/// `0x51d7d8`); `InCinematic()` reads the flag at its call. The memo is per VM, so a `/reload` mid-cinematic re-fires
 /// `CINEMATIC_START` into the rebuilt tree.
 fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Option<bool>>>) {
     let Some(playing) = world.get_resource::<Cinematic>().map(Cinematic::is_playing) else {
@@ -583,7 +591,6 @@ fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Opti
             return false;
         }
         *published = Some(playing);
-        script.set_in_cinematic(playing);
         script.fire_event(
             if playing {
                 "CINEMATIC_START"
@@ -907,7 +914,9 @@ mod ui_edges {
     }
 
     /// A start and an end each fire once, on the frame the state moved, and a VM that never saw a
-    /// cinematic fires no stop.
+    /// cinematic fires no stop. `InCinematic()` reads the flag at the call (`0x516763`): it stands
+    /// through `CINEMATIC_STOP` (`0x51d7d8`) until the world wait's end clears it (`0x51d8d7`),
+    /// and from the trigger's start (`0x528bd6`), ahead of `CINEMATIC_START` (`0x527fec`).
     #[test]
     fn the_edges_fire_once_each() {
         let mut app = app();
@@ -917,9 +926,30 @@ mod ui_edges {
         app.update();
         app.update();
         assert_eq!(seen(&mut app), ["CINEMATIC_START 1"]);
-        *app.world_mut().resource_mut::<Cinematic>() = Cinematic::default();
+        {
+            let mut cine = app.world_mut().resource_mut::<Cinematic>();
+            cine.playing = None;
+            cine.settling = Some(SETTLE_BUDGET);
+        }
         app.update();
         app.update();
-        assert_eq!(seen(&mut app), ["CINEMATIC_STOP nil"]);
+        assert_eq!(seen(&mut app), ["CINEMATIC_STOP 1"]);
+        let answer = |app: &mut App| {
+            crate::ui_script::safe_world::lend(app.world_mut(), |s| {
+                s.eval::<Option<f64>>("return InCinematic()").unwrap()
+            })
+            .unwrap()
+        };
+        assert_eq!(answer(&mut app), Some(1.0), "the world wait holds the flag");
+        app.world_mut().resource_mut::<Cinematic>().settling = None;
+        assert_eq!(answer(&mut app), None, "cleared at the wait's end");
+        // The trigger's start, its fade still running and no `CINEMATIC_START` yet.
+        {
+            let mut cine = app.world_mut().resource_mut::<Cinematic>();
+            cine.pending = Some(41);
+            cine.arming = true;
+        }
+        assert_eq!(answer(&mut app), Some(1.0));
+        assert_eq!(seen(&mut app), Vec::<String>::new());
     }
 }

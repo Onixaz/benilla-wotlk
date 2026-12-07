@@ -25,6 +25,7 @@ pub(crate) struct LiveView<'w, 's> {
     battlefield: crate::ui_battlefield::BattlefieldView<'w, 's>,
     score: crate::ui_battlefield_score::ScoreView<'w>,
     arena: Option<Res<'w, crate::ui_arena::ArenaOpponents>>,
+    cinematic: Option<Res<'w, crate::cinematic::Cinematic>>,
     honor: crate::ui_honor::HonorView<'w>,
     arena_teams: crate::ui_arena_team::ArenaTeamView<'w>,
     positions: crate::ui_battlefield_positions::PositionsView<'w, 's>,
@@ -1232,6 +1233,10 @@ impl LiveState for LiveView<'_, '_> {
     fn pvp_toggle_timer(&self) -> Option<i32> {
         let me = self.unit(self.active_player()?)?;
         Some(self.honor.toggle_timer(me))
+    }
+
+    fn in_cinematic(&self) -> Option<bool> {
+        self.cinematic.as_deref().map(|c| c.in_progress())
     }
 
     fn arena_team_info(&self, slot: usize) -> [u32; 7] {
