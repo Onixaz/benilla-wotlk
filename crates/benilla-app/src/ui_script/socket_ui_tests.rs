@@ -190,6 +190,34 @@ fn the_socketing_window_places_a_gem_and_accepts_it() {
     assert!(errors.is_empty(), "socketing window errors: {errors:#?}");
 }
 
+/// `AcceptSockets`' call sends `CMSG_SOCKET_GEMS` where the host applies it, inside the call (`0x5c50ab`): no frame's drain stands between the verb and the wire.
+#[test]
+fn the_accept_sends_its_gems_where_the_call_applies() {
+    benilla_formats::wow_data_or_skip!();
+    let _l = crate::local_state::test_env::ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut s, _load_failures) =
+        super::layer_tests::production_load_with("socketing", false, "", |_| {});
+    push_items(&mut s);
+    s.run("SocketContainerItem(0, 1) PickupContainerItem(0, 2) ClickSocketButton(1)")
+        .unwrap();
+    s.tick(0.0);
+    s.run("AcceptSockets()").unwrap();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut world = bevy::prelude::World::new();
+    world.insert_resource(crate::net::NetCommands(tx));
+    world.insert_non_send_resource(s);
+    crate::script_calls::apply_script_calls(&mut world);
+    let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+    assert_eq!(
+        sent,
+        [format!(
+            "SocketGems {{ item: {ARMOR}, gems: [{RED_GEM}, 0, 0] }}"
+        )]
+    );
+}
+
 /// The socketed item's enchants changing re-reads the window: the placed gem's object going empties
 /// its socket, and the new socket enchant shows as the existing gem.
 #[test]

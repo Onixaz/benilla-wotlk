@@ -295,6 +295,39 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         }
         return true;
     }
+    // A trade verb's gates and send inside the call (`0x522638`, `0x703cf0`, `0x703f50`, `0x7043c0`, `0x7040b0`, `0x704040`).
+    if let ScriptCall::Trade(request) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_trade::run_request(w, request))
+        })
+        .is_some();
+    }
+    // A guild bank verb's gates and send inside the call (`0x5a5886`, `0x5a5910`, `0x5a5b66`); a swap no host answered settles off its verdict (`0x5a53d3`, `0x5a5688`).
+    if let ScriptCall::GuildBank(request) = call {
+        let Some(verdict) = with_world(|world| {
+            world
+                .run_system_cached_with(crate::ui_guild_bank::decide, request)
+                .ok()
+        }) else {
+            return false;
+        };
+        // With no bank state the gates leave nothing, and the verb still settles.
+        let verdict = verdict.unwrap_or(benilla_ui::script::GuildBankVerdict::Nothing);
+        UiScript::in_call(lua).settle_guild_bank(verdict);
+        return true;
+    }
+    // `CMSG_SOCKET_GEMS` inside `AcceptSockets` (`0x5c50ab`).
+    if let ScriptCall::SocketGems { item, gems } = call {
+        return with_world(|world| crate::ui_socket::send_socket_gems(world, item, gems)).is_some();
+    }
+    // `CMSG_ITEM_REFUND` inside `ContainerRefundItemPurchase` (`0x5d92b3`).
+    if let ScriptCall::ItemRefund(item) = call {
+        return with_world(|world| crate::ui_socket::send_refund(world, item)).is_some();
+    }
+    // `CMSG_SUMMON_RESPONSE` inside `ConfirmSummon` (`0x51b0f1`) or `CancelSummon` (`0x51b17a`).
+    if let ScriptCall::SummonAnswer(agree) = call {
+        return with_world(|world| crate::ui_summon::answer(world, agree)).is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -755,7 +788,12 @@ fn apply_one(
             | ScriptCall::CancelAura(_)
             | ScriptCall::CancelTempEnchant(_)
             | ScriptCall::EquipmentSet(_)
-            | ScriptCall::PetMenu(_) => {}
+            | ScriptCall::PetMenu(_)
+            | ScriptCall::Trade(_)
+            | ScriptCall::GuildBank(_)
+            | ScriptCall::SocketGems { .. }
+            | ScriptCall::ItemRefund(_)
+            | ScriptCall::SummonAnswer(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

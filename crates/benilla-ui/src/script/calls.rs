@@ -355,6 +355,16 @@ pub enum ScriptCall {
     EquipmentSet(super::EquipmentSetRequest),
     /// A pet menu verb, run by the host inside the call: `PetAbandon` (`0x5d4900`), `PetDismiss` (`0x5d46f0`) or `PetRename` (`0x5d5670`).
     PetMenu(super::PetMenuCall),
+    /// A trade verb's send inside its call (`InitiateTrade` `0x522600`, `AcceptTrade` `0x5866e0`, `SetTradeMoney` `0x586870`, `ClickTradeButton` `0x5879d0`, `CloseTrade` `0x587940`, `BeginTrade` `0x5109d0`, `CancelTrade` `0x5109e0`).
+    Trade(super::TradeRequest),
+    /// A guild bank verb's send inside its call (`0x5a5886`, `0x5a5910`, `0x5a5082`, `0x5a5ac6`, `0x5a5b66`, `0x5a5c06`, `0x5a5ca5`), or a swap no host answered in its call (`0x5a53ca`, `0x5a567f`, `0x5a65b9`).
+    GuildBank(super::GuildBankRequest),
+    /// `AcceptSockets`' `CMSG_SOCKET_GEMS` inside the call (`0x5c50ab`): the item and a gem guid per socket.
+    SocketGems { item: u64, gems: [u64; 3] },
+    /// `ContainerRefundItemPurchase`'s `CMSG_ITEM_REFUND` inside the call (`0x5d92b3`), the item's guid.
+    ItemRefund(u64),
+    /// `ConfirmSummon` (`true`, `0x51b0f1`) or `CancelSummon` (`0x51b17a`): `CMSG_SUMMON_RESPONSE` inside the call.
+    SummonAnswer(bool),
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

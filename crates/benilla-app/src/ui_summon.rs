@@ -20,16 +20,14 @@
 //! so no stale or zero guid reaches the server. The reference never clears the guid or zone, only
 //! the deadline, so its answers send whatever is left.
 
-use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use crate::area::AreaTableRes;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 
 /// The latched question, the reference's four globals: written by [`net::request`], read by the
-/// getters through [`SummonView`] and by [`drain_summon`].
+/// getters through [`SummonView`] and by [`answer`].
 #[derive(Resource, Default)]
 pub(crate) struct SummonState {
     /// Echoed by the answers; 0 when nothing has asked this session.
@@ -131,42 +129,32 @@ fn may_accept(player: Option<&ObjectStore>) -> bool {
     player.is_some_and(|p| !p.0.is_dead_or_ghost() && p.0.unit_flags() & REFUSING == 0)
 }
 
-/// Turn each answer into `CMSG_SUMMON_RESPONSE`, gated on a latched summoner, never the deadline:
-/// an Accept also on [`may_accept`], a Cancel on nothing more (`0x51b110`).
-fn drain_summon(
-    script: Option<NonSendMut<UiScript>>,
-    summon: Res<SummonState>,
-    commands: Res<NetCommands>,
-    self_guid: Res<SelfGuid>,
-    index: Res<GuidIndex>,
-    stores: Query<&ObjectStore>,
-) {
-    let Some(mut script) = script else {
-        return;
-    };
-    let answers = script.take_summon_answers();
-    if answers.is_empty() {
-        return;
-    }
-    let Some(summoner) = summon.pending() else {
+/// One answer's `CMSG_SUMMON_RESPONSE` inside its call (`0x51b0f1`, `0x51b17a`), gated on a latched summoner, never the deadline: an Accept also on [`may_accept`], a Cancel on nothing more (`0x51b110`).
+pub(crate) fn answer(world: &mut World, agree: bool) {
+    let Some(summoner) = world
+        .get_resource::<SummonState>()
+        .and_then(SummonState::pending)
+    else {
         debug!("ui_summon: a summon answer with nothing latched — nothing to answer with");
         return;
     };
-    let player = self_guid
-        .0
-        .and_then(|g| index.0.get(&g))
-        .and_then(|e| stores.get(*e).ok());
-    for agree in answers {
-        if agree && !may_accept(player) {
-            continue;
-        }
-        if benilla_assets::trace::enabled_for("summon") {
-            benilla_assets::trace::line(
-                "summon",
-                &format!("SEND CMSG_SUMMON_RESPONSE summoner={summoner:#x} agree={agree}"),
-            );
-        }
-        let _ = commands
+    // Our player by the active player's guid through the object lookup (`0x4d3790`, `0x4d4db0`).
+    let player = world
+        .get_resource::<SelfGuid>()
+        .and_then(|g| g.0)
+        .and_then(|g| world.get_resource::<GuidIndex>()?.0.get(&g).copied())
+        .and_then(|e| world.get::<ObjectStore>(e));
+    if agree && !may_accept(player) {
+        return;
+    }
+    if benilla_assets::trace::enabled_for("summon") {
+        benilla_assets::trace::line(
+            "summon",
+            &format!("SEND CMSG_SUMMON_RESPONSE summoner={summoner:#x} agree={agree}"),
+        );
+    }
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net
             .0
             .send(ClientCommand::SummonResponse { summoner, agree });
     }
@@ -313,8 +301,7 @@ pub(crate) struct UiSummonPlugin;
 impl Plugin for UiSummonPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_resource::<SummonState>()
-            .add_systems(Update, drain_summon.in_set(UiDrain));
+        app.init_resource::<SummonState>();
     }
 }
 

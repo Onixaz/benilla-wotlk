@@ -1,5 +1,5 @@
 //! The socketing and purchase-refund round trips. The VM's socketing engine and refund verbs
-//! ([`benilla_ui::script`]) queue sends; here they go out, `SMSG_SOCKET_GEMS_RESULT` writes the
+//! ([`benilla_ui::script`]) send inside their calls through here, `SMSG_SOCKET_GEMS_RESULT` writes the
 //! socketed item's enchants (`0x7081b0`), the refund records (`item+0x3d4`) are asked and kept for the verbs to read at the call, and `SMSG_ITEM_REFUND_RESULT` prints its lines in its handler (`0x6d9b40`).
 
 use std::collections::{HashMap, HashSet};
@@ -19,7 +19,6 @@ use crate::net::{
 };
 use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 
 /// The template flag that marks a purchase with a refund record (`template+0x18 & 0x1000`).
 pub(crate) const ITEM_FLAG_REFUNDABLE: u32 = 0x1000;
@@ -109,8 +108,7 @@ impl Plugin for UiSocketPlugin {
             .net_handler(K::ItemRefundResult, on_refund_result)
             .net_handler(K::VendorInventory, on_vendor_inventory)
             .net_handler(K::ObjectDestroyed, on_object_destroyed)
-            .net_handler(K::Disconnected, on_session_end)
-            .add_systems(Update, drain_item_sends.in_set(UiDrain));
+            .net_handler(K::Disconnected, on_session_end);
     }
 }
 
@@ -233,18 +231,19 @@ fn on_session_end(In(_): In<SessionEvent>, records: Option<NonSendMut<RefundReco
     }
 }
 
-/// The VM's socketing accepts and refund sends.
-fn drain_item_sends(script: Option<NonSendMut<UiScript>>, commands: Res<NetCommands>) {
-    let Some(mut script) = script else {
-        return;
-    };
-    for (item, gems) in script.take_socket_sends() {
-        debug!("ui_socket: socket gems into {item:#x}: {gems:x?}");
-        let _ = commands.0.send(ClientCommand::SocketGems { item, gems });
+/// `AcceptSockets`' `CMSG_SOCKET_GEMS`, sent inside the call (`0x5c4ff0`, at `0x5c50ab`).
+pub(crate) fn send_socket_gems(world: &mut World, item: u64, gems: [u64; 3]) {
+    debug!("ui_socket: socket gems into {item:#x}: {gems:x?}");
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::SocketGems { item, gems });
     }
-    for item in script.take_refund_sends() {
-        debug!("ui_socket: refund {item:#x}");
-        let _ = commands.0.send(ClientCommand::ItemRefund { item });
+}
+
+/// `ContainerRefundItemPurchase`'s `CMSG_ITEM_REFUND`, sent inside the call (`0x5d91b0`, at `0x5d92b3`).
+pub(crate) fn send_refund(world: &mut World, item: u64) {
+    debug!("ui_socket: refund {item:#x}");
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::ItemRefund { item });
     }
 }
 

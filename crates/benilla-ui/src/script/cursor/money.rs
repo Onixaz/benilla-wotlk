@@ -71,8 +71,10 @@ pub(crate) fn add_trade_money(model: &mut crate::script::ModelGuard<'_>) -> bool
     if u64::from(total) > crate::script::live::money(model) {
         return false;
     }
-    model.trade_set_money.push(total);
     model.trade_offer_gold = total;
+    model.call(crate::script::ScriptCall::Trade(
+        crate::script::TradeRequest::Gold(total),
+    ));
     // `ClearCursor(1, 0)`: no PLAYER_MONEY, the clear's own CURSOR_UPDATE.
     super::clear_cursor_with(model, true, false);
     true
@@ -85,8 +87,10 @@ pub(crate) fn pickup_trade_money(model: &mut crate::script::ModelGuard<'_>, amou
         return false;
     }
     let left = (offer - amount) as u32;
-    model.trade_set_money.push(left);
     model.trade_offer_gold = left;
+    model.call(crate::script::ScriptCall::Trade(
+        crate::script::TradeRequest::Gold(left),
+    ));
     install_money(model, amount as u32);
     true
 }

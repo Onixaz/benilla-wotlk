@@ -1,6 +1,7 @@
 //! Characterization of the trade verbs', the guild bank verbs', the purchase refund's and the
-//! summon answers' timing (#1392, batch 7): in which frame each verb's packet goes out, read off
-//! the `login_full` tap, and the events its call raises.
+//! summon answers' timing (#1392, batch 7): each verb's packet goes out inside its call, as the
+//! reference's senders run inside theirs, read off the `login_full` tap with the events the call
+//! raises.
 
 use benilla_protocol::field::{
     FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
@@ -144,8 +145,9 @@ fn cloth_in_the_pack() -> (Vec<SessionEvent>, [(u16, u32); 2]) {
     )
 }
 
-/// `InitiateTrade("target")` at a named player: when `CMSG_INITIATE_TRADE` goes out and when its
-/// line shows.
+/// `InitiateTrade("target")` at a named player: `CMSG_INITIATE_TRADE` goes out inside the call
+/// (`0x5226e5` -> `0x703d78`) and its line shows there (`0x703dc5`); a second ask with that one
+/// pending shows `ERR_ALREADY_TRADING` and sends nothing (`0x703cf3`, `0x703d08`).
 #[test]
 fn initiate_trade_sends_its_request_and_says_so() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN]) else {
@@ -155,27 +157,34 @@ fn initiate_trade_sends_its_request_and_says_so() {
     sent(&rx);
     rig.take();
     let seen = lua(&mut rig, r#"InitiateTrade("target")"#);
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    assert_eq!(pin(&seen, &["CHAT_MSG_SYSTEM"], &[]), Vec::<String>::new());
-    rig.run(1);
-    assert_eq!(sent(&rx), ["initiate 0x777"], "sent by the frame's drain");
-    let lines: Vec<String> = pin(&rig.take(), &["CHAT_MSG_SYSTEM"], &[])
+    assert_eq!(sent(&rx), ["initiate 0x777"], "sent inside the call");
+    let lines: Vec<String> = pin(&seen, &["CHAT_MSG_SYSTEM"], &[])
         .into_iter()
         .filter(|l| l.contains("Grubbis"))
         .collect();
-    assert_eq!(
-        lines.len(),
-        1,
-        "the request's line, from the drain: {lines:?}"
-    );
-    // A second request a frame later goes out again and names the partner again.
-    lua(&mut rig, r#"InitiateTrade("target")"#);
+    assert_eq!(lines.len(), 1, "the request's line, in the call: {lines:?}");
     rig.run(1);
-    assert_eq!(sent(&rx), ["initiate 0x777"]);
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "nothing waits for the frame"
+    );
+    assert_eq!(
+        pin(&rig.take(), &["CHAT_MSG_SYSTEM"], &[]),
+        Vec::<String>::new()
+    );
+    // A second request with the first pending: the already-trading line, and no packet.
+    let seen = lua(&mut rig, r#"InitiateTrade("target")"#);
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    assert_eq!(pin(&seen, &["UI_ERROR_MESSAGE"], &[]).len(), 1, "{seen:?}");
+    // Ourselves: the self line, and no packet (`0x52269e`, `0x5226ab`).
+    let seen = lua(&mut rig, r#"InitiateTrade("player")"#);
+    assert_eq!(sent(&rx), Vec::<String>::new());
+    assert_eq!(pin(&seen, &["UI_ERROR_MESSAGE"], &[]).len(), 1, "{seen:?}");
 }
 
-/// The accept verbs with a window open: `TRADE_ACCEPT_UPDATE` in the call, and when the sends go
-/// out.
+/// The accept verbs with a window open: `TRADE_ACCEPT_UPDATE` in the call, then each send inside
+/// it (`0x58671a` -> `0x703f95`, `0x58676b` -> `0x704007`).
 #[test]
 fn the_accept_verbs_signal_in_the_call_and_send() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN]) else {
@@ -189,14 +198,12 @@ fn the_accept_verbs_signal_in_the_call_and_send() {
         pin(&seen, &["TRADE_ACCEPT_UPDATE"], &[]),
         ["TRADE_ACCEPT_UPDATE 1 0", "TRADE_ACCEPT_UPDATE 0 0"]
     );
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["accept 1", "unaccept"]);
+    assert_eq!(sent(&rx), ["accept 1", "unaccept"], "sent inside the call");
     rig.run(1);
     assert_eq!(sent(&rx), Vec::<String>::new());
 }
 
-/// Coins, an accept, the popup's No and Yes in one call: the order their packets reach the wire.
+/// Coins, an accept, the popup's No and Yes in one call: each packet goes out inside its own verb, so in call order (`0x704463`, `0x703f95`, `0x704077`, `0x703e37`).
 #[test]
 fn one_calls_trade_verbs_reach_the_wire_in_an_order() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN, PURSE])
@@ -210,16 +217,20 @@ fn one_calls_trade_verbs_reach_the_wire_in_an_order() {
         &mut rig,
         "SetTradeMoney(5) AcceptTrade() CancelTrade() BeginTrade()",
     );
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
+    assert_eq!(
+        sent(&rx),
+        ["gold 5", "accept 1", "cancel", "begin"],
+        "each verb's packet inside its call, in call order"
+    );
     rig.run(1);
     assert_eq!(
         sent(&rx),
-        ["accept 1", "gold 5", "begin", "cancel"],
-        "the drain sends by kind: accepts, coins, the begin, the cancel"
+        Vec::<String>::new(),
+        "nothing waits for the frame"
     );
 }
 
-/// `CloseTrade()` with a window open: `TRADE_CLOSED` in the call, and when the cancel goes out.
+/// `CloseTrade()` with a window open: `TRADE_CLOSED` (`0x5879bc`), then the cancel inside the call (`0x5879c4` -> `0x704077`).
 #[test]
 fn close_trade_closes_in_the_call_and_sends_its_cancel() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN]) else {
@@ -230,29 +241,28 @@ fn close_trade_closes_in_the_call_and_sends_its_cancel() {
     sent(&rx);
     let seen = lua(&mut rig, "CloseTrade()");
     assert_eq!(pin(&seen, &["TRADE_CLOSED"], &[]), ["TRADE_CLOSED"]);
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    assert!(
-        rig.app
-            .world()
-            .resource::<crate::ui_trade::TradeSession>()
-            .is_open(),
-        "the session stays open until the drain"
-    );
-    rig.run(1);
     let cancels = sent(&rx);
     assert!(
         !cancels.is_empty() && cancels.iter().all(|c| c == "cancel"),
-        "the drain's cancel: {cancels:?}"
+        "the cancel inside the call: {cancels:?}"
     );
-    assert!(!rig
-        .app
-        .world()
-        .resource::<crate::ui_trade::TradeSession>()
-        .is_open());
+    assert!(
+        !rig.app
+            .world()
+            .resource::<crate::ui_trade::TradeSession>()
+            .is_open(),
+        "the session closes with it"
+    );
+    rig.run(1);
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "nothing waits for the frame"
+    );
 }
 
 /// A held item placed on our first trade slot, then picked back up: `TRADE_PLAYER_ITEM_CHANGED` in
-/// the call, and when the placement and the clear go out.
+/// the call, with the placement (`0x70416d`) and the clear (`0x7041ea`) sent inside it.
 #[test]
 fn a_trade_slots_placement_and_clear_send() {
     let (before, pack) = cloth_in_the_pack();
@@ -269,20 +279,22 @@ fn a_trade_slots_placement_and_clear_send() {
         pin(&seen, &["TRADE_PLAYER_ITEM_CHANGED"], &[]),
         ["TRADE_PLAYER_ITEM_CHANGED 1"]
     );
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["item 0 <- 255/23"]);
+    assert_eq!(sent(&rx), ["item 0 <- 255/23"], "sent inside the call");
     let seen = lua(&mut rig, "ClickTradeButton(1)");
     assert_eq!(
         pin(&seen, &["TRADE_PLAYER_ITEM_CHANGED"], &[]),
         ["TRADE_PLAYER_ITEM_CHANGED 1"]
     );
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
+    assert_eq!(sent(&rx), ["clear 0"], "sent inside the call");
     rig.run(1);
-    assert_eq!(sent(&rx), ["clear 0"]);
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "nothing waits for the frame"
+    );
 }
 
-/// The guild bank open at a banker: when the tab query, the log query and the deposit go out.
+/// The guild bank open at a banker: the log query, the deposit, the tab query and the withdrawal go out inside their calls (`0x5a5910`, `0x5a5b66`, `0x5a5886`, `0x5a5c06`).
 #[test]
 fn the_guild_bank_verbs_send() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN, PURSE])
@@ -316,8 +328,6 @@ fn the_guild_bank_verbs_send() {
         &mut rig,
         "QueryGuildBankLog(1) DepositGuildBankMoney(5) QueryGuildBankTab(2) WithdrawGuildBankMoney(7)",
     );
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
     assert_eq!(
         sent(&rx),
         [
@@ -326,13 +336,13 @@ fn the_guild_bank_verbs_send() {
             "bank tab 1",
             "bank withdraw 7"
         ],
-        "sent by the frame's drain, in call order"
+        "sent inside the calls, in call order"
     );
     rig.run(1);
     assert_eq!(sent(&rx), Vec::<String>::new());
 }
 
-/// A refundable purchase at an open vendor: when `ContainerRefundItemPurchase` sends.
+/// A refundable purchase at an open vendor: `ContainerRefundItemPurchase` sends inside its call (`0x5d92b3`).
 #[test]
 fn a_purchase_refund_sends() {
     let (mut before, pack) = cloth_in_the_pack();
@@ -371,14 +381,16 @@ fn a_purchase_refund_sends() {
     assert_eq!(rig.live_now().verbs["refund01"], "2000");
     sent(&rx);
     lua(&mut rig, "ContainerRefundItemPurchase(0, 1)");
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["refund 0x4000000000000601"]);
+    assert_eq!(
+        sent(&rx),
+        ["refund 0x4000000000000601"],
+        "sent inside the call"
+    );
     rig.run(1);
     assert_eq!(sent(&rx), Vec::<String>::new());
 }
 
-/// A summon asked of us: when `ConfirmSummon` and `CancelSummon` answer.
+/// A summon asked of us: `CancelSummon` and `ConfirmSummon` answer inside their calls (`0x51b17a`, `0x51b0f1`).
 #[test]
 fn the_summon_answers_send() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, HUMAN]) else {
@@ -394,9 +406,11 @@ fn the_summon_answers_send() {
     );
     sent(&rx);
     lua(&mut rig, "CancelSummon() ConfirmSummon()");
-    assert_eq!(sent(&rx), Vec::<String>::new(), "queued by the call");
-    rig.run(1);
-    assert_eq!(sent(&rx), ["summon 0x777 false", "summon 0x777 true"]);
+    assert_eq!(
+        sent(&rx),
+        ["summon 0x777 false", "summon 0x777 true"],
+        "sent inside the calls"
+    );
     rig.run(1);
     assert_eq!(sent(&rx), Vec::<String>::new());
 }

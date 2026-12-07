@@ -1004,9 +1004,7 @@ pub(crate) mod schedule_tests {
     /// that commutes by construction belongs in [`Classes`].
     ///
     /// The guild bank (#203): `ui_guild_bank::close_guild_bank_out_of_range` against the motion
-    /// and booth writers of `Transform`, as the bank's watchdog; `ui_guild_bank::drain_guild_bank`,
-    /// an `.after(UiInput)` drain of the VM's own sends, against the sound and nameplate readers
-    /// and `finish_colliders`, as the other such drains pair.
+    /// and booth writers of `Transform`, as the bank's watchdog.
     /// - `vplates::read_plate_cvars` against the `Cvars` writers `persist_last_character`,
     ///   `drive_game_tip` and `drain_view_requests`: it reads only the two plate rows, which none of
     ///   them writes, and only when the registry moved.
@@ -1061,9 +1059,6 @@ pub(crate) mod schedule_tests {
     ///   add 3 net: `arm_go_loot_fx`, `play_delayed_area_kits` and `stamp_model_scales` write
     ///   messages or `Commands` against `finish_colliders`, and the area kit reads the caster's
     ///   `GlobalTransform` against `publish_camera_pose`, as the other such spawners pair.
-    /// - Socketing and refunds (#202, #206) add 1: `ui_socket::drain_item_sends`, an
-    ///   `.after(UiInput)` drain of the VM's own sends, against `finish_colliders`, as the other
-    ///   such drains pair; the refund feed's pairs left when its verbs began reading the records at the call (#1278).
     /// - The small notices (#641) add 1: `ui_notices::drain_level_grant`, an `.after(UiInput)`
     ///   drain, against `finish_colliders`, as the other such drains pair; `ui_notices::feed_notices`'
     ///   pairs left when the item verbs (#1278) and the spell tooltip (#1281) began reading the
@@ -1840,7 +1835,7 @@ pub(crate) mod schedule_tests {
         );
         // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 10,
+            own > 8,
             "the census found only {own} holders with their own step"
         );
     }

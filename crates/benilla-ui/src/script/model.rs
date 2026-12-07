@@ -344,8 +344,6 @@ pub(crate) struct Model {
     pub(crate) fixture_guild: guild::GuildState,
     /// The rank editor's control rank and staged flags (`0xad07a8`, `0xad07b8`).
     pub(crate) guild_control: guild::GuildRankEdit,
-    /// Guild bank sends, queued for the app.
-    pub(crate) guild_bank_requests: Vec<super::guild_bank::GuildBankRequest>,
     /// A test's charter window, read where the lent view does not answer it.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) petition: petition::PetitionState,
@@ -530,15 +528,11 @@ pub(crate) struct Model {
     pub(crate) shapeshift_form_byte: u8,
     /// The socketing window's engine.
     pub(crate) socket_info: super::socket::SocketInfo,
-    /// `AcceptSockets` sends, the item and a gem guid per socket, for the app.
-    pub(crate) socket_sends: Vec<(u64, [u64; 3])>,
     /// The purchase refund records by item guid, the reference's `item+0x3d4`.
     pub(crate) refund_records: HashMap<u64, super::refund::RefundView>,
     /// A bound-but-tradeable item's `ITEM_FIELD_CREATE_PLAYED_TIME`, by guid, for an item the player
     /// owns with `ITEM_FIELD_FLAGS & 0x100` and no binding enchant.
     pub(crate) bound_trade_stamps: HashMap<u64, u32>,
-    /// `ContainerRefundItemPurchase` sends, item guids, for the app.
-    pub(crate) refund_sends: Vec<u64>,
     /// A fixture's looted object, 0 with none, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) loot_source: u64,
@@ -720,21 +714,10 @@ pub(crate) struct Model {
     /// A fixture's stand-in for the trade's network cells, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) trade_cells: trade::TradeCells,
-    pub(crate) trade_initiates: Vec<String>,
-    /// The accept sends in call order: `true` `CMSG_ACCEPT_TRADE`, `false` `CMSG_UNACCEPT_TRADE`.
-    pub(crate) trade_accept_sends: Vec<bool>,
     /// Our accept flag and the partner's (`0xbfa660`, `0xbfa664`).
     pub(crate) trade_accepts: (bool, bool),
     /// Our offered coins (`0xca0b74`), kept whether a window stands or not.
     pub(crate) trade_offer_gold: u32,
-    pub(crate) trade_close: bool,
-    /// `BeginTrade()` and `CancelTrade()` calls.
-    pub(crate) trade_begin: bool,
-    pub(crate) trade_cancel: bool,
-    /// The coin offers the money verbs sent, in call order.
-    pub(crate) trade_set_money: Vec<u32>,
-    /// Our slots' placements and clears, in the order the calls made them.
-    pub(crate) trade_item_sends: Vec<trade::TradeItemSend>,
     /// Our offer's slots as the clicks wrote them (`0xbfa620`), zeroed at the window's open.
     pub(crate) trade_own_items: [Option<trade::TradeOwnItem>; trade::TRADE_SLOTS],
     /// The enchanting item, locked while it aims at the partner's seventh slot (`0xbfa680`).
@@ -901,9 +884,6 @@ pub(crate) struct Model {
     /// A test's or a capture fixture's bind point name, read where no view is lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) bind_location: String,
-    /// `ConfirmSummon()` (true) and `CancelSummon()` (false) calls in order, one
-    /// `CMSG_SUMMON_RESPONSE` each; the app holds the summoner.
-    pub(crate) summon_answers: Vec<bool>,
     /// `(shift, ctrl, alt)` for `Is*KeyDown`, pushed before the frame's mouse events.
     pub(crate) modifiers: (bool, bool, bool),
     /// The six modifier keys by side, for `IsLeft*KeyDown`/`IsRight*KeyDown`: the reference's key
@@ -1469,7 +1449,6 @@ impl Model {
             fixture_social: social::SocialState::default(),
             fixture_guild: guild::GuildState::default(),
             guild_control: guild::GuildRankEdit::default(),
-            guild_bank_requests: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             petition: petition::PetitionState::default(),
             #[cfg(any(test, feature = "fixtures"))]
@@ -1561,10 +1540,8 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             shapeshift_form_byte: 0,
             socket_info: Default::default(),
-            socket_sends: Vec::new(),
             refund_records: HashMap::new(),
             bound_trade_stamps: HashMap::new(),
-            refund_sends: Vec::new(),
             #[cfg(any(test, feature = "fixtures"))]
             loot_source: 0,
             title_throttle: Default::default(),
@@ -1655,15 +1632,8 @@ impl Model {
             trade_last_money: [0; 2],
             #[cfg(any(test, feature = "fixtures"))]
             trade_cells: Default::default(),
-            trade_initiates: Vec::new(),
-            trade_accept_sends: Vec::new(),
             trade_accepts: (false, false),
             trade_offer_gold: 0,
-            trade_close: false,
-            trade_begin: false,
-            trade_cancel: false,
-            trade_set_money: Vec::new(),
-            trade_item_sends: Vec::new(),
             trade_own_items: Default::default(),
             trade_enchanting_item: None,
             trade_completed: false,
@@ -1714,7 +1684,6 @@ impl Model {
             player_record: super::PlayerRecord::default(),
             #[cfg(any(test, feature = "fixtures"))]
             bind_location: String::new(),
-            summon_answers: Vec::new(),
             modifiers: (false, false, false),
             modifier_keys: 0,
             click_button: None,

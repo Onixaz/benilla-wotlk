@@ -1,21 +1,18 @@
 //! The trade window: [`net`] folds the two status packets into [`TradeSession`], the network
 //! cells (`0xca0b68`-`0xca0ff8`), and makes the window's own writes and signals (`0xbfa400`-`0xbfa684`,
-//! the VM's) at each packet's step; the verbs read both at the call; [`drain_trade`] sends the Lua
-//! intents, and [`answer_trade_request`] answers an incoming request.
+//! the VM's) at each packet's step; the verbs read both at the call and send inside it
+//! ([`run_request`]), and [`answer_trade_request`] answers an incoming request.
 
 use benilla_protocol::messages::{TradeItem, TradeStatusExtended, TRADE_SLOT_COUNT};
 #[cfg(test)]
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
-use benilla_ui::script::{TradeCells, TradeTargetItem};
+use benilla_ui::script::{TradeCells, TradeItemSend, TradeRequest, TradeTargetItem};
 
 use crate::names::NameCache;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
-use crate::target::Selection;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_party::GroupState;
-use crate::ui_script::UiDrain;
 use crate::ui_session::NpcSession;
 
 mod net;
@@ -58,6 +55,8 @@ pub(crate) struct TradeSession {
     their: TradeOffer,
     /// The own-window slots the server's last snapshot filled (`0xca0b80`), which a snapshot missing one denies (`0x704810`, `0x704873`).
     own_mirror: [bool; TRADE_SLOT_COUNT],
+    /// When the next `CMSG_INITIATE_TRADE` may go out (`0xca0ff8`), on the frame clock in ms; 0 before the first.
+    next_request_ms: u32,
     /// Lines whose `%s` names a player not yet in the name cache, shown from its answer
     /// ([`net`]'s name handler): `ERR_INITIATE_TRADE_S`'s callback (`0x703c60`). They survive
     /// [`Self::close_window`], since that callback hangs off the name query, not the trade.
@@ -90,9 +89,24 @@ impl TradeSession {
             partner: Some(target),
             initiated: true,
             use_cursor,
+            next_request_ms: self.next_request_ms,
             named_lines: std::mem::take(&mut self.named_lines),
             ..Default::default()
         };
+    }
+
+    /// The pending trade's guid cell is set (`0xca0fe8`, read at `0x703cf3`): our initiate's or an incoming request's partner.
+    fn target_set(&self) -> bool {
+        self.partner.is_some() || self.request.is_some()
+    }
+
+    /// The initiate's one-second gate (`0x703d14`-`0x703d2a`): closed while the frame clock is behind the stamp, as a signed difference; a pass stamps a second ahead (`0x703d30`, `0x703d3d`).
+    fn request_gate(&mut self, now_ms: u32) -> bool {
+        if self.next_request_ms != 0 && (now_ms.wrapping_sub(self.next_request_ms) as i32) < 0 {
+            return false;
+        }
+        self.next_request_ms = now_ms.wrapping_add(1000);
+        true
     }
 
     /// `BEGIN_TRADE`: record the request beside any live session, unanswered;
@@ -114,6 +128,8 @@ impl TradeSession {
     pub(crate) fn begin(&mut self, partner: u64) {
         *self = TradeSession {
             partner: Some(partner),
+            next_request_ms: self.next_request_ms,
+            named_lines: std::mem::take(&mut self.named_lines),
             ..Default::default()
         };
     }
@@ -272,6 +288,7 @@ impl TradeSession {
     /// [`Self::named_lines`].
     pub(crate) fn close_window(&mut self) {
         *self = TradeSession {
+            next_request_ms: self.next_request_ms,
             named_lines: std::mem::take(&mut self.named_lines),
             ..Default::default()
         };
@@ -476,22 +493,6 @@ pub(crate) fn unit_name_line(
     }
 }
 
-/// `ERR_INITIATE_TRADE_S` off the name cache at the initiate (`0x703db6`, `0x703dc5`), or, on a
-/// miss, owed to the name's callback (`0x703c60`, [`net`]'s name handler).
-pub(crate) fn initiate_line(
-    who: u64,
-    trade: &mut TradeSession,
-    names: &NameCache,
-    commands: &NetCommands,
-    sink: &mut dyn SignalSink,
-) {
-    const KEY: &str = "ERR_INITIATE_TRADE_S";
-    match names.resolve(who, commands).map(str::to_string) {
-        Some(name) => sink.line(crate::ui_action::UiError::s(KEY, name)),
-        None => trade.owe_named_line(NamedLine { key: KEY, who }),
-    }
-}
-
 /// `ITEM_FIELD_FLAGS`' trade-window bit (`0x708b66`).
 const ITEM_FLAG_BOP_TRADEABLE: u32 = 0x100;
 
@@ -584,10 +585,7 @@ impl Plugin for UiTradePlugin {
             )
             .add_systems(
                 Update,
-                (
-                    answer_trade_request.in_set(crate::game_loop::GameLoop::Net),
-                    crate::ui_script::raises::then_fire(drain_trade).in_set(UiDrain),
-                ),
+                answer_trade_request.in_set(crate::game_loop::GameLoop::Net),
             );
     }
 }
@@ -702,105 +700,173 @@ fn answer_trade_request(
     let _ = commands.0.send(ClientCommand::BeginTrade);
 }
 
-/// Drain the Lua intents into the trade `CMSG`s. `CloseTrade` clears the session and sends
-/// `CMSG_CANCEL_TRADE`.
-fn drain_trade(
-    mut script: crate::ui_script::InTurn,
-    mut trade: ResMut<TradeSession>,
-    commands: Res<NetCommands>,
-    selection: Res<Selection>,
-    group: Res<GroupState>,
-    names: Res<NameCache>,
-) {
-    let Some(mut script) = script.turn() else {
+/// One trade verb's step inside its call: `InitiateTrade`'s gates and request, or a send with the network cells it moves, whatever the window's state.
+pub(crate) fn run_request(world: &mut World, request: TradeRequest) {
+    let Some(net) = world
+        .get_resource::<NetCommands>()
+        .map(|n| NetCommands(n.0.clone()))
+    else {
         return;
     };
-
-    for token in script.take_trade_initiates() {
-        match resolve_trade_target(&token, &selection, &group) {
-            Some(guid) => {
-                info!(target: "trade", "initiate: {token:?} -> {guid:#x}; sending CMSG_INITIATE_TRADE");
-                // `InitiateTrade` asks for no cursor (`0x5226e1`); the drop on a player does (#1382).
-                trade.initiate(guid, false);
-                let _ = commands
-                    .0
-                    .send(ClientCommand::InitiateTrade { target: guid });
-                initiate_line(guid, &mut trade, &names, &commands, &mut *script);
-            }
-            None => {
-                info!(target: "trade", "initiate: {token:?} did not resolve to a player guid — nothing sent");
-            }
-        }
+    if let TradeRequest::Initiate(target) = request {
+        initiate_trade(world, target, &net);
+        return;
     }
-
-    // The accept verbs' sends in call order, whatever the window's state (`0x58671a` -> `0x703f50`, `0x58676b` -> `0x703fd0`), and our accept's drop in an offer update (`0x58696b`).
-    for accept in script.take_trade_accept_sends() {
-        if accept {
-            let _ = commands.0.send(ClientCommand::AcceptTrade {
+    let mut trade = world.get_resource_or_init::<TradeSession>();
+    match request {
+        TradeRequest::Initiate(_) => {}
+        // The accept carries the partner offer's state (`0x703f50`); the drop is bare (`0x703fd0`).
+        TradeRequest::Accept(true) => {
+            info!(target: "trade", "accept; sending CMSG_ACCEPT_TRADE");
+            let _ = net.0.send(ClientCommand::AcceptTrade {
                 their_state: trade.their_state(),
             });
-        } else {
-            let _ = commands.0.send(ClientCommand::UnacceptTrade);
         }
-    }
-    // Each money offer sends `CMSG_SET_TRADE_GOLD` whatever the window's state (`0x7043c0`, `0x704220`, `0x704320`); the server sends it to the partner only, so our own gold is set here.
-    for copper in script.take_trade_money_sends() {
-        trade.set_own_gold(copper);
-        info!(target: "trade", "set gold: {copper} copper; sending CMSG_SET_TRADE_GOLD");
-        let _ = commands.0.send(ClientCommand::SetTradeGold { copper });
-        trade.own_change_sent();
-    }
-    // Placements and clears, sent whatever the window's state (`0x7040b0`, `0x7041a0`): the UI id is 1-based, the wire slot 0-based, and the cursor's bag and slot map to the wire position.
-    for send in script.take_trade_item_sends() {
-        match send {
-            benilla_ui::script::TradeItemSend::Set { id, bag, slot } => {
-                let Some((wire_bag, wire_slot)) = crate::ui_items::wire_pos(bag, slot) else {
-                    info!(target: "trade", "set item: slot {id} <- bag {bag}/{slot} has no wire position — dropped");
-                    continue;
-                };
-                let Some(trade_slot) = id.checked_sub(1).and_then(|n| u8::try_from(n).ok()) else {
-                    continue;
-                };
-                trade.offer_from(id, bag, slot);
-                info!(target: "trade", "set item: slot {id} <- bag {bag}/{slot} (wire {wire_bag}/{wire_slot}); sending CMSG_SET_TRADE_ITEM");
-                let _ = commands.0.send(ClientCommand::SetTradeItem {
-                    trade_slot,
-                    bag: wire_bag,
-                    slot: wire_slot,
-                });
-                trade.own_change_sent();
-            }
-            benilla_ui::script::TradeItemSend::Clear { id } => {
-                let Some(trade_slot) = id.checked_sub(1).and_then(|n| u8::try_from(n).ok()) else {
-                    continue;
-                };
-                trade.clear_own_item(id);
-                info!(target: "trade", "clear item: slot {id}; sending CMSG_CLEAR_TRADE_ITEM");
-                let _ = commands
-                    .0
-                    .send(ClientCommand::ClearTradeItem { trade_slot });
-                trade.own_change_sent();
-            }
+        TradeRequest::Accept(false) => {
+            info!(target: "trade", "unaccept; sending CMSG_UNACCEPT_TRADE");
+            let _ = net.0.send(ClientCommand::UnacceptTrade);
         }
-    }
-    if script.take_trade_close() {
+        // `CMSG_SET_TRADE_GOLD` (`0x704463`, `0x7042d8`, `0x704382`), counted (`0x70444f`); the server sends it to the partner only, so our own gold is set here (`0x70445d`).
+        TradeRequest::Gold(copper) => {
+            trade.set_own_gold(copper);
+            info!(target: "trade", "set gold: {copper} copper; sending CMSG_SET_TRADE_GOLD");
+            let _ = net.0.send(ClientCommand::SetTradeGold { copper });
+            trade.own_change_sent();
+        }
+        // A placement (`0x7040b0`): the UI id is 1-based, the wire slot 0-based, and the cursor's bag and slot map to the wire position; counted (`0x70415f`).
+        TradeRequest::Item(TradeItemSend::Set { id, bag, slot }) => {
+            let Some((wire_bag, wire_slot)) = crate::ui_items::wire_pos(bag, slot) else {
+                info!(target: "trade", "set item: slot {id} <- bag {bag}/{slot} has no wire position — dropped");
+                return;
+            };
+            let Some(trade_slot) = id.checked_sub(1).and_then(|n| u8::try_from(n).ok()) else {
+                return;
+            };
+            trade.offer_from(id, bag, slot);
+            info!(target: "trade", "set item: slot {id} <- bag {bag}/{slot} (wire {wire_bag}/{wire_slot}); sending CMSG_SET_TRADE_ITEM");
+            let _ = net.0.send(ClientCommand::SetTradeItem {
+                trade_slot,
+                bag: wire_bag,
+                slot: wire_slot,
+            });
+            trade.own_change_sent();
+        }
+        // A clear (`0x7041a0`), counted (`0x7041dc`).
+        TradeRequest::Item(TradeItemSend::Clear { id }) => {
+            let Some(trade_slot) = id.checked_sub(1).and_then(|n| u8::try_from(n).ok()) else {
+                return;
+            };
+            trade.clear_own_item(id);
+            info!(target: "trade", "clear item: slot {id}; sending CMSG_CLEAR_TRADE_ITEM");
+            let _ = net.0.send(ClientCommand::ClearTradeItem { trade_slot });
+            trade.own_change_sent();
+        }
         // The cancel goes out whatever the window's state (`0x5879c4` -> `0x704040`); the verb cleared the interact target in its call (`0x5879a5`).
-        let _ = commands.0.send(ClientCommand::CancelTrade);
-        trade.close_window();
-    }
-    // The `TRADE` popup's verbs: an empty `0x117` or `0x11C` and no local teardown; the status
-    // reply drives the window.
-    if script.take_trade_begin() {
-        let _ = commands.0.send(ClientCommand::BeginTrade);
-    }
-    if script.take_trade_cancel() {
-        let _ = commands.0.send(ClientCommand::CancelTrade);
+        TradeRequest::Close => {
+            info!(target: "trade", "close; sending CMSG_CANCEL_TRADE");
+            let _ = net.0.send(ClientCommand::CancelTrade);
+            trade.close_window();
+        }
+        // The `TRADE` popup's verbs: an empty packet and no local teardown (`0x703e00`, `0x704040`); the status reply drives the window.
+        TradeRequest::Begin => {
+            info!(target: "trade", "begin; sending CMSG_BEGIN_TRADE");
+            let _ = net.0.send(ClientCommand::BeginTrade);
+        }
+        TradeRequest::Cancel => {
+            info!(target: "trade", "cancel; sending CMSG_CANCEL_TRADE");
+            let _ = net.0.send(ClientCommand::CancelTrade);
+        }
     }
 }
 
-/// The player guid a UnitPopup token names, through [`crate::ui_unit::player_token_guid`].
-fn resolve_trade_target(token: &str, selection: &Selection, group: &GroupState) -> Option<u64> {
-    crate::ui_unit::player_token_guid(token, selection, group)
+/// The frame clock in ms (`[0xcd76ac]`), as the initiate's gate reads it.
+fn frame_ms(world: &World) -> u32 {
+    world
+        .get_resource::<Time<Real>>()
+        .map_or(0, |t| t.elapsed().as_millis() as u32)
+}
+
+/// `InitiateTrade`'s body past its token (`0x522638`-`0x5226e5`), then the request (`0x703cf0`).
+fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
+    use crate::ui_action::{show_in_turn, UiError};
+    // Our player by the active player's guid, and the target as a held player (`0x52264b`, `0x522660`): either missing answers nothing (`0x52266d`, `0x522671`).
+    let Some(me) = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0)
+    else {
+        return;
+    };
+    fn store_of(world: &World, guid: u64) -> Option<&ObjectStore> {
+        let entity = *world.get_resource::<GuidIndex>()?.0.get(&guid)?;
+        world.get::<ObjectStore>(entity)
+    }
+    let refusal = {
+        let Some(own) = store_of(world, me) else {
+            return;
+        };
+        let Some(theirs) = benilla_protocol::guid::is_player(target)
+            .then(|| store_of(world, target))
+            .flatten()
+        else {
+            return;
+        };
+        // Dead or a ghost (`0x52267d`), ourselves (`0x52269e`), then the cooperation test (`0x5226c2`).
+        if own.0.is_dead_or_ghost() {
+            Some("ERR_PLAYER_DEAD")
+        } else if target == me {
+            Some("ERR_TRADE_SELF")
+        } else if !crate::target::ring::can_cooperate_with_player(
+            world.get_resource::<crate::target::ring::Factions>(),
+            Some(theirs),
+            Some(own),
+        ) {
+            Some("ERR_PLAYER_WRONG_FACTION")
+        } else {
+            None
+        }
+    };
+    let now = frame_ms(world);
+    // A trade already pending or open shows its line (`0x703cf3`, `0x703d08`).
+    let refusal = refusal.or_else(|| {
+        world
+            .get_resource_or_init::<TradeSession>()
+            .target_set()
+            .then_some("ERR_ALREADY_TRADING")
+    });
+    if let Some(key) = refusal {
+        info!(target: "trade", "initiate at {target:#x} refused: {key}");
+        let mut ui = world.get_resource_or_init::<crate::ui_script::live::UiEvents>();
+        show_in_turn(&mut ui, "ui_trade", UiError::key(key));
+        return;
+    }
+    {
+        let mut trade = world.resource_mut::<TradeSession>();
+        // Less than a second after the last request: nothing, silently (`0x703d2a`).
+        if !trade.request_gate(now) {
+            return;
+        }
+        // `InitiateTrade` asks for no cursor (`0x5226e1`); the drop on a player does (#1382).
+        trade.initiate(target, false);
+    }
+    info!(target: "trade", "initiate: {target:#x}; sending CMSG_INITIATE_TRADE");
+    let _ = net.0.send(ClientCommand::InitiateTrade { target });
+    // The line off the name cache, or owed to the name's callback (`0x703db6`, `0x703dc5`, `0x703c60`).
+    let name = world
+        .get_resource::<NameCache>()
+        .and_then(|names| names.resolve(target, net).map(str::to_string));
+    const KEY: &str = "ERR_INITIATE_TRADE_S";
+    match name {
+        Some(name) => {
+            let mut ui = world.get_resource_or_init::<crate::ui_script::live::UiEvents>();
+            show_in_turn(&mut ui, "ui_trade", UiError::s(KEY, name));
+        }
+        None => world
+            .resource_mut::<TradeSession>()
+            .owe_named_line(NamedLine {
+                key: KEY,
+                who: target,
+            }),
+    }
 }
 
 #[cfg(test)]
@@ -1052,79 +1118,175 @@ mod tests {
     }
 
     #[test]
-    fn resolve_target_reads_the_selection_and_roster() {
-        // "player" is yourself, and there is no roster for "party3".
-        let sel = Selection::default();
-        let group = GroupState::default();
-        assert_eq!(resolve_trade_target("player", &sel, &group), None);
-        assert_eq!(resolve_trade_target("party3", &sel, &group), None);
-    }
-
-    #[test]
     fn status_codes_are_stable() {
         assert_eq!(TradeStatus::OpenWindow { trade_id: 0 }.code(), 2);
         assert_eq!(TradeStatus::Accept.code(), 4);
         assert_eq!(TradeStatus::BackToTrade.code(), 7);
     }
 
-    #[test]
-    fn drain_initiate_resolves_the_selection_and_ships_the_cmsg() {
-        use bevy::ecs::system::RunSystemOnce;
+    /// The players a trade's gates read: us (`ME`) and `them`, each a held player of faction template `template`, with a faction table whose templates 1 and 2 sit on opposite sides.
+    const ME: u64 = 0x5;
+    fn stand(app: &mut App, them: &[(u64, u32)]) {
+        use benilla_formats::{FactionCatalog, FactionTemplate};
+        use benilla_protocol::field::*;
+        use benilla_protocol::ObjectFields;
+        let tpl = |faction, group_mask| FactionTemplate {
+            faction,
+            group_mask,
+            friend_group_mask: 0,
+            enemy_group_mask: 0,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        let world = app.world_mut();
+        world.insert_resource(crate::target::Factions::from_catalog(
+            FactionCatalog::from_rows(
+                std::collections::HashMap::from([(1, tpl(1, 2)), (2, tpl(2, 4))]),
+                std::collections::HashMap::new(),
+            ),
+        ));
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<GuidIndex>();
+        for &(guid, template) in [(ME, 1)].iter().chain(them) {
+            if world.resource::<GuidIndex>().0.contains_key(&guid) {
+                continue;
+            }
+            let entity = world
+                .spawn(ObjectStore(ObjectFields::from_pairs(&[
+                    (FIELD_UNIT_FACTIONTEMPLATE, template),
+                    (FIELD_UNIT_HEALTH, 100),
+                    (FIELD_UNIT_MAXHEALTH, 100),
+                ])))
+                .id();
+            world.resource_mut::<GuidIndex>().0.insert(guid, entity);
+        }
+    }
 
+    /// Our own player's `field` set to `value`.
+    fn set_own(app: &mut App, field: u16, value: u32) {
+        let world = app.world_mut();
+        let me = world.resource::<GuidIndex>().0[&ME];
+        world.get_mut::<ObjectStore>(me).unwrap().0.merge(
+            benilla_protocol::ObjectFields::from_pairs(&[(field, value)]),
+        );
+    }
+
+    /// The frame clock moved on by `ms`.
+    fn tick(app: &mut App, ms: u64) {
+        app.world_mut()
+            .get_resource_or_init::<Time<Real>>()
+            .advance_by(std::time::Duration::from_millis(ms));
+    }
+
+    /// The verbs `lua` runs with no host, then their calls applied as the host applies them inside a call.
+    fn run_verbs(app: &mut App, lua: &str) {
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(lua)
+            .unwrap();
+        crate::script_calls::apply_script_calls(app.world_mut());
+    }
+
+    /// `InitiateTrade`'s request sends `CMSG_INITIATE_TRADE` at the named guid and latches it as the pending trade (`0x703d78`, `0x703d90`).
+    #[test]
+    fn the_initiate_sends_its_request_and_latches_the_partner() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.init_resource::<TradeSession>()
-            .init_resource::<GroupState>()
             .init_resource::<NameCache>()
-            .init_resource::<GuidIndex>()
-            .insert_resource(NetCommands(tx))
-            .insert_resource(Selection {
-                target: None,
-                guid: Some(0x7), // high 16 bits 0: a player guid
-                ..Default::default()
-            });
-        app.insert_non_send_resource(UiScript::new().unwrap());
+            .insert_resource(NetCommands(tx));
+        stand(&mut app, &[(0x7, 1)]);
+        run_request(app.world_mut(), TradeRequest::Initiate(0x7));
+        let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        assert_eq!(
+            sent,
+            ["InitiateTrade { target: 7 }", "NameQuery { guid: 7 }"],
+            "the request, then the ask for the name its line fills (`0x703db6`)"
+        );
+        let trade = app.world().resource::<TradeSession>();
+        assert_eq!(trade.partner, Some(0x7));
+        assert!(trade.initiated && !trade.opens_with_cursor());
+    }
 
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .run("InitiateTrade('target')")
-            .unwrap();
-
-        app.world_mut().run_system_once(drain_trade).unwrap();
-
-        assert!(
-            matches!(
-                rx.try_recv(),
-                Ok(ClientCommand::InitiateTrade { target: 0x7 })
-            ),
-            "the drain ships CMSG_INITIATE_TRADE against the resolved target guid"
+    /// The verb's gates in the reference's order (`0x52267d`, `0x52269e`, `0x5226c2`), then the request's (`0x703cf3`): each shows its line and sends nothing; a guid we hold no player for answers nothing (`0x52266d`).
+    #[test]
+    fn the_initiate_refuses_the_dead_ourselves_the_other_side_and_a_second_trade() {
+        use benilla_protocol::field::FIELD_UNIT_HEALTH;
+        let (mut app, rx) = drain_app();
+        stand(&mut app, &[(0x7, 1), (0x8, 2)]);
+        let ask = |app: &mut App, guid: u64| {
+            run_request(app.world_mut(), TradeRequest::Initiate(guid));
+            crate::ui_script::live::fire_handler_events(app.world_mut());
+            (lines(), rx.try_iter().count())
+        };
+        assert_eq!(ask(&mut app, 0x9), (vec![], 0), "no such player held");
+        assert_eq!(
+            ask(&mut app, 0xF130_0000_0000_0007),
+            (vec![], 0),
+            "a creature"
+        );
+        set_own(&mut app, FIELD_UNIT_HEALTH, 0);
+        assert_eq!(
+            ask(&mut app, ME),
+            (vec!["ERR_PLAYER_DEAD"], 0),
+            "dead first"
+        );
+        set_own(&mut app, FIELD_UNIT_HEALTH, 100);
+        assert_eq!(ask(&mut app, ME), (vec!["ERR_TRADE_SELF"], 0));
+        assert_eq!(ask(&mut app, 0x8), (vec!["ERR_PLAYER_WRONG_FACTION"], 0));
+        assert_eq!(ask(&mut app, 0x7), (vec!["ERR_INITIATE_TRADE_S"], 1));
+        tick(&mut app, 5_000);
+        assert_eq!(
+            ask(&mut app, 0x7),
+            (vec!["ERR_ALREADY_TRADING"], 0),
+            "the pending trade's guid stands"
         );
         assert_eq!(
             app.world().resource::<TradeSession>().partner,
             Some(0x7),
-            "the initiator records the partner so OPEN_WINDOW can name it"
+            "and the refused ask leaves it"
         );
+    }
+
+    /// A request less than a second after the last sends nothing and says nothing (`0x703d14`-`0x703d2a`); the gate outlives the trade it asked for.
+    #[test]
+    fn the_initiate_is_held_for_a_second_after_the_last() {
+        let (mut app, rx) = drain_app();
+        stand(&mut app, &[(0x7, 1)]);
+        tick(&mut app, 10_000);
+        let ask = |app: &mut App| {
+            run_request(app.world_mut(), TradeRequest::Initiate(0x7));
+            crate::ui_script::live::fire_handler_events(app.world_mut());
+            let out = (lines().len(), rx.try_iter().count());
+            // The refusal's status tail: the pending guid cleared.
+            app.world_mut()
+                .resource_mut::<TradeSession>()
+                .close_window();
+            out
+        };
+        assert_eq!(ask(&mut app), (1, 1));
+        tick(&mut app, 999);
+        assert_eq!(ask(&mut app), (0, 0), "inside the second: silent");
+        tick(&mut app, 1);
+        assert_eq!(ask(&mut app), (1, 1), "the second over");
     }
 
     /// The accept verbs' sends go out in call order, and the coins', with no window standing (`0x58671a` -> `0x703f50`, `0x58676b` -> `0x703fd0`, `0x7043c0`).
     #[test]
-    fn the_drain_sends_the_accepts_and_the_coins_with_no_window() {
-        use bevy::ecs::system::RunSystemOnce;
-
+    fn the_accepts_and_the_coins_send_with_no_window() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.init_resource::<TradeSession>()
-            .init_resource::<GroupState>()
             .init_resource::<NameCache>()
             .init_resource::<GuidIndex>()
-            .init_resource::<Selection>()
             .insert_resource(NetCommands(tx));
         let mut vm = UiScript::new().unwrap();
         vm.set_money(1_000);
-        vm.run("CancelTradeAccept() AcceptTrade() CancelTradeAccept() SetTradeMoney(500)")
-            .unwrap();
         app.insert_non_send_resource(vm);
-        app.world_mut().run_system_once(drain_trade).unwrap();
+        run_verbs(
+            &mut app,
+            "CancelTradeAccept() AcceptTrade() CancelTradeAccept() SetTradeMoney(500)",
+        );
         let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
         assert_eq!(
             sent,
@@ -1139,14 +1301,13 @@ mod tests {
         assert_eq!(trade.our.gold, 500);
     }
 
-    /// An app running [`drain_trade`] with a live VM, the trade's handlers, and `0x7` named in the cache.
+    /// An app with a live VM, the trade's handlers, and `0x7` named in the cache.
     fn drain_app() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         let mut names = NameCache::default();
         names.insert_player(0x7, "Grubbis".to_string(), None);
         app.init_resource::<TradeSession>()
-            .init_resource::<GroupState>()
             .init_resource::<GuidIndex>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::ui_chat::ChatLog>()
@@ -1161,18 +1322,20 @@ mod tests {
         (app, rx)
     }
 
-    /// Initiate `guid` through the verb and the drain.
+    /// The keys of the lines the steps since the last take showed in turn.
+    fn lines() -> Vec<&'static str> {
+        crate::ui_action::take_lines_in_turn()
+            .into_iter()
+            .map(|l| l.key)
+            .collect()
+    }
+
+    /// Initiate `guid`, a held player of our side, past the last request's second.
     fn initiate(app: &mut App, guid: u64) {
-        use bevy::ecs::system::RunSystemOnce;
-        app.insert_resource(Selection {
-            guid: Some(guid),
-            ..Default::default()
-        });
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .run("InitiateTrade('target')")
-            .unwrap();
-        app.world_mut().run_system_once(drain_trade).unwrap();
+        stand(app, &[(guid, 1)]);
+        tick(app, 2_000);
+        run_request(app.world_mut(), TradeRequest::Initiate(guid));
+        crate::ui_script::live::fire_handler_events(app.world_mut());
     }
 
     /// The system lines a handler's display added to the chat log (`0x509dd0`).
@@ -1188,12 +1351,14 @@ mod tests {
             .take_shown_keys()
     }
 
-    /// The initiate shows its line off the name cache at the send (`0x703db6`, `0x703dc5`); row `0xb9` is chat.
+    /// The initiate shows its line off the name cache at the send (`0x703db6`, `0x703dc5`); row `0xc8` is chat.
     #[test]
     fn initiating_a_trade_says_so() {
         let (mut app, _rx) = drain_app();
+        lines();
         initiate(&mut app, 0x7);
-        assert_eq!(shown(&mut app), ["ERR_INITIATE_TRADE_S"]);
+        assert_eq!(lines(), ["ERR_INITIATE_TRADE_S"]);
+        assert_eq!(chat(&app), ["You have requested to trade with Grubbis."]);
         assert_eq!(
             benilla_ui::messages::kind_of("ERR_INITIATE_TRADE_S"),
             benilla_ui::messages::MsgKind::Chat,
@@ -1466,17 +1631,13 @@ mod tests {
 
     /// `SetTradeMoney`'s send asks for no window (`0x586870` -> `0x7043c0`: the purse test `0x70441e`, then the send `0x704463`).
     #[test]
-    fn drain_money_ships_set_trade_gold_with_or_without_a_window() {
-        use bevy::ecs::system::RunSystemOnce;
-
+    fn the_coins_send_with_or_without_a_window() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.init_resource::<TradeSession>()
-            .init_resource::<GroupState>()
             .init_resource::<NameCache>()
             .init_resource::<GuidIndex>()
-            .insert_resource(NetCommands(tx))
-            .insert_resource(Selection::default());
+            .insert_resource(NetCommands(tx));
         let mut vm = UiScript::new().unwrap();
         vm.set_money(20_000); // the purse `SetTradeMoney` is gated on
         app.insert_non_send_resource(vm);
@@ -1485,7 +1646,7 @@ mod tests {
             .non_send_resource_mut::<UiScript>()
             .run("SetTradeMoney(500)")
             .unwrap();
-        app.world_mut().run_system_once(drain_trade).unwrap();
+        crate::script_calls::apply_script_calls(app.world_mut());
         assert!(
             matches!(
                 rx.try_recv(),
@@ -1503,7 +1664,7 @@ mod tests {
             .non_send_resource_mut::<UiScript>()
             .run("SetTradeMoney(12345)")
             .unwrap();
-        app.world_mut().run_system_once(drain_trade).unwrap();
+        crate::script_calls::apply_script_calls(app.world_mut());
         assert!(
             matches!(
                 rx.try_recv(),
@@ -1514,17 +1675,13 @@ mod tests {
     }
 
     #[test]
-    fn drain_item_clear_ships_clear_trade_item_zero_based() {
-        use bevy::ecs::system::RunSystemOnce;
-
+    fn a_slots_clear_sends_its_wire_slot_zero_based() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.init_resource::<TradeSession>()
-            .init_resource::<GroupState>()
             .init_resource::<NameCache>()
             .init_resource::<GuidIndex>()
-            .insert_resource(NetCommands(tx))
-            .insert_resource(Selection::default());
+            .insert_resource(NetCommands(tx));
         app.insert_non_send_resource(UiScript::new().unwrap());
         {
             let mut trade = app.world_mut().resource_mut::<TradeSession>();
@@ -1561,7 +1718,7 @@ mod tests {
                 "the slot's item is back on the cursor"
             );
         }
-        app.world_mut().run_system_once(drain_trade).unwrap();
+        crate::script_calls::apply_script_calls(app.world_mut());
         // The placement, then the clear, in call order (`0x7040b0`, `0x7041a0`).
         assert!(matches!(
             rx.try_recv(),

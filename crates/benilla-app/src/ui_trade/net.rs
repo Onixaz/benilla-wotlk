@@ -714,6 +714,14 @@ mod lock_tests {
         );
         assert!(locked(&mut app, 1) && locked(&mut app, 2));
         log(&mut app);
+        // Each placement went out inside its click (`0x70416d`).
+        assert_eq!(
+            sent(&rx),
+            [
+                "SetTradeItem { trade_slot: 0, bag: 255, slot: 23 }",
+                "SetTradeItem { trade_slot: 2, bag: 255, slot: 24 }"
+            ]
+        );
         (app, rx)
     }
 
@@ -1002,7 +1010,7 @@ mod lock_tests {
     /// `TRADE_ACCEPT` and `REJECTED` write the partner's flag and signal it when it moves (`0x5874d9`, `0x5874e7` -> `0x586390`); `BACK_TO_TRADE` drops ours with the unaccept send, then theirs, each signalled (`0x5874f3` -> `0x586959`-`0x586996`).
     #[test]
     fn the_accept_codes_write_the_windows_flags_at_their_step() {
-        let (mut app, _rx) = rig();
+        let (mut app, rx) = rig();
         spy(&mut app, &["TRADE_ACCEPT_UPDATE"]);
         status(&mut app, TradeStatus::Accept);
         status(&mut app, TradeStatus::Accept);
@@ -1014,11 +1022,10 @@ mod lock_tests {
             log(&mut app),
             "TRADE_ACCEPT_UPDATE:0,1 TRADE_ACCEPT_UPDATE:0,0"
         );
+        // The accept inside its verb (`0x703f95`), the unaccept inside the handler (`0x704007`).
         assert_eq!(
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .take_trade_accept_sends(),
-            [true, false]
+            sent(&rx),
+            ["AcceptTrade { their_state: 1 }", "UnacceptTrade"]
         );
         status(&mut app, TradeStatus::Rejected);
         assert_eq!(log(&mut app), "", "the partner's flag is already down");
