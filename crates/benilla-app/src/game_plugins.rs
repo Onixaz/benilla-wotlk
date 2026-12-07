@@ -1012,8 +1012,7 @@ pub(crate) mod schedule_tests {
     ///   them writes, and only when the registry moved.
     /// - the sound-system restart (`sound::engine::restart_sound_system`) against the `Cvars`
     ///   writers and readers `persist_last_character`, `blood_spurts`, `drain_view_requests`,
-    ///   `apply_script_calls`, `drive_glue_mgr` and
-    ///   `read_plate_cvars`: it writes only the two `Sound_OutputDriver*` rows, which none of them
+    ///   `apply_script_calls` and `read_plate_cvars`: it writes only the two `Sound_OutputDriver*` rows, which none of them
     ///   touches; and the restart's `.after(UiInput)` drains and the stream owners' stops against
     ///   `finish_colliders`, as the other such drains pair.
     /// - The relation colours (#83) add 14: the nameplate, ring, flash, cursor and last-enemy
@@ -1023,8 +1022,8 @@ pub(crate) mod schedule_tests {
     ///   side of a roster change gives the same colour a frame late, and nothing else they touch is
     ///   written by those drains.
     /// - The zone PvP answer (#689) adds 6: `area::feed_zone_events` reads the character
-    ///   `Roster` for the realm's PvP type against its six writers in `char_select` and
-    ///   `drive_glue_mgr`, which change it only at character select, where no zone feeds.
+    ///   `Roster` for the realm's PvP type against its writers in `char_select`, which
+    ///   change it only at character select, where no zone feeds.
     /// - The vehicle seats (#632) add 15: `vehicle::ride::ride_seats` re-roots a passenger's rig in
     ///   the entity-visuals chain right after `reseat_mounts`, as a mount re-seat does, and shares
     ///   its unordered `RigPose` readers (the nameplate, overhead mark, combat-text and anim-event
@@ -1727,7 +1726,6 @@ pub(crate) mod schedule_tests {
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
         ("::ui_models::sync_tiles", "a feed in the drain phase: the model tiles' state, which no later drain writes"),
-        ("::ui_script::glue_mgr::drive_glue_mgr", "the glue screen's driver: no in-world drain runs beside it"),
     ];
 
     /// A press or a drain raises at its step in 12340 (`0x81b530` runs the listeners in the
@@ -1838,7 +1836,7 @@ pub(crate) mod schedule_tests {
         );
         // A sanity floor that falls with each holder converted to fire inside its call.
         assert!(
-            own > 3,
+            own > 2,
             "the census found only {own} holders with their own step"
         );
     }
@@ -2049,8 +2047,12 @@ pub(crate) mod schedule_tests {
          "never scheduled: our create's step and the UI init's end run it with the in-game UI up (`0x6e8186`, `0x52ae84`), as 12340's UI init always precedes the create"),
         ("ui_script/extract/mod.rs", "paint_extract", Because::Deliberate,
          "per-frame paint and cost state, not a queue; run by `paint_script`"),
-        ("ui_script/glue_mgr.rs", "drive_glue_mgr", Because::Deliberate,
-         "acts on the glue VM alone, which the lifecycle installs with its GlueXML loaded and seated, so there is no frameless window; its takes are the manager's own flags and outbox"),
+        ("ui_script/glue_mgr.rs", "fire", Because::Deliberate,
+         "a step of the glue idle, a glue verb's call or a glue packet's handler (`0x4dab40`): one outbox entry raised into the seated glue VM"),
+        ("ui_script/glue_mgr.rs", "head", Because::Deliberate,
+         "the glue idle's head, run by `drive_glue_mgr`: it seats the glue VM and takes the manager's own flags"),
+        ("ui_script/glue_mgr.rs", "scripted_pick", Because::Deliberate,
+         "the glue idle's tail, run by `drive_glue_mgr` once the roster loaded into the seated glue VM"),
     ];
 
     /// `ui_chat/feed.rs` → `ui_chat::feed`; `target/mod.rs` → `target`; `lib.rs` → ``.

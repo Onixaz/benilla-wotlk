@@ -1191,11 +1191,11 @@ mod tests {
     #[test]
     fn get_character_list_update_clears_and_asks_the_host() {
         let mut s = vm(three());
-        s.take_glue_requests();
+        s.take_glue_asks();
         s.run("GetCharacterListUpdate()").unwrap();
         assert_eq!(s.eval::<f64>("return GetNumCharacters()").unwrap(), 0.0);
         assert!(matches!(
-            s.take_glue_requests().as_slice(),
+            s.take_glue_asks().as_slice(),
             [GlueRequest::GetCharacterList]
         ));
         assert!(fired(&s).is_empty(), "the clear fires nothing");
@@ -1285,7 +1285,7 @@ mod tests {
             .eval::<Option<f64>>("return RenameCharacter(1, 'Zulu')")
             .unwrap()
             .is_none());
-        assert!(s.take_glue_requests().is_empty(), "record 1 is not flagged");
+        assert!(s.take_glue_asks().is_empty(), "record 1 is not flagged");
         assert!(s
             .eval::<Option<f64>>("return RenameCharacter(2, 'bravo')")
             .unwrap()
@@ -1306,14 +1306,14 @@ mod tests {
                 "CHAR_NAME_INVALID_CHARACTER"
             ]
         );
-        assert!(s.take_glue_requests().is_empty());
+        assert!(s.take_glue_asks().is_empty());
         assert_eq!(
             s.eval::<Option<f64>>("return RenameCharacter(2, 'Zulu')")
                 .unwrap(),
             Some(1.0)
         );
         assert!(matches!(
-            &s.take_glue_requests()[..],
+            &s.take_glue_asks()[..],
             [GlueRequest::RenameCharacter { guid: 2, name }] if name == "Zulu"
         ));
         assert!(s.eval::<()>("RenameCharacter('x', 'Zulu')").is_err());
@@ -1333,14 +1333,14 @@ mod tests {
             .eval::<Option<f64>>("return DeclineCharacter(3, 'a', 'b', 'c', 'd', 'e')")
             .unwrap()
             .is_none());
-        assert!(s.take_glue_requests().is_empty());
+        assert!(s.take_glue_asks().is_empty());
         assert_eq!(
             s.eval::<Option<f64>>("return DeclineCharacter(1, 'a', 'b', 'c', 'd', 'e')")
                 .unwrap(),
             Some(1.0)
         );
         assert!(matches!(
-            &s.take_glue_requests()[..],
+            &s.take_glue_asks()[..],
             [GlueRequest::DeclineCharacter { guid: 1, name, cases }]
                 if name == "Alpha" && cases[4] == "e"
         ));

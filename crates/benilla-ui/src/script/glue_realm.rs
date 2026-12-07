@@ -2,7 +2,7 @@
 //! `CMD_REALM_LIST` parser fills, the client Region's categories, the sort and the two selection
 //! cells. The host's glue manager seeds the holder and runs the rebuild where the reference's glue
 //! update does; the verbs that only read or re-sort the list answer here, firing their events as
-//! they return, and the ones that reach the network queue a [`GlueRequest`].
+//! they return, and the ones that reach the network make a [`GlueRequest`] the host acts on in the call.
 //!
 //! Every category argument that crosses the Lua boundary is a 1-based ordinal over the categories
 //! holding a realm, mapped to the stored index, which has no sentinel: an ordinal past the last
@@ -887,7 +887,7 @@ mod tests {
         assert_eq!(fired(&s), ["OPEN_REALM_LIST nil nil"]);
         s.set_glue_realm_characters(0);
         s.run("ChangeRealm(1, 1)").unwrap();
-        let _ = s.take_glue_requests();
+        let _ = s.take_glue_asks();
         s.rebuild_glue_realms();
         assert_eq!(fired(&s), ["OPEN_REALM_LIST nil nil"], "a choice was made");
     }
@@ -1104,7 +1104,7 @@ mod tests {
         ]);
         s.rebuild_glue_realms();
         s.run("ChangeRealm(2, 7)").unwrap();
-        assert!(s.take_glue_requests().is_empty(), "no realm, no connect");
+        assert!(s.take_glue_asks().is_empty(), "no realm, no connect");
         assert_eq!(
             s.glue_realm_cells().category,
             1,
@@ -1114,7 +1114,7 @@ mod tests {
         assert_eq!(s.eval::<f64>("return GetSelectedCategory()").unwrap(), 2.0);
         s.run("ChangeRealm(2, 1)").unwrap();
         assert!(matches!(
-            s.take_glue_requests().as_slice(),
+            s.take_glue_asks().as_slice(),
             [GlueRequest::ChangeRealm(n)] if n == "Oz"
         ));
         assert_eq!(s.cvar("realmName").as_deref(), Some("Oz"));
@@ -1149,7 +1149,7 @@ mod tests {
         s.run("RequestRealmList() RequestRealmList(1) CancelRealmListQuery()")
             .unwrap();
         assert!(matches!(
-            s.take_glue_requests().as_slice(),
+            s.take_glue_asks().as_slice(),
             [
                 GlueRequest::RequestRealmList { dialog: false },
                 GlueRequest::RequestRealmList { dialog: true },
@@ -1159,13 +1159,13 @@ mod tests {
         s.run("SetCurrentScreen('charselect') RealmListDialogCancelled()")
             .unwrap();
         assert!(
-            s.take_glue_requests().is_empty(),
+            s.take_glue_asks().is_empty(),
             "a no-op off the login screen"
         );
         s.run("SetCurrentScreen('LOGIN') RealmListDialogCancelled()")
             .unwrap();
         assert!(matches!(
-            s.take_glue_requests().as_slice(),
+            s.take_glue_asks().as_slice(),
             [GlueRequest::CancelLogon]
         ));
     }

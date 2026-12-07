@@ -16,8 +16,8 @@ use super::{mixer, SoundConfig, SoundOutput};
 /// (`[0x9ebbc4]`), linear in amplitude.
 const GLUE_MUSIC_FADE_OUT_MS: u64 = 3000;
 
-/// The stock glue screens' music verbs, which drive the theme.
-#[derive(Message, Clone, Debug, PartialEq)]
+/// The stock glue screens' music verbs, which drive the theme, each run inside its call.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GlueMusicRequest {
     /// `PlayGlueMusic(name)` (`0x4dc070` → `0x9861c0`): the same kit still streaming plays on; the
     /// remembered name is kept (its poll restarts it); another name cuts the old kit and starts.
@@ -210,63 +210,69 @@ fn play_action(name: &str, remembered: &str, same_kit_streaming: bool) -> PlayAc
     }
 }
 
-/// The stock glue screens' music verbs.
-fn drive_glue_music_requests(
-    mut requests: MessageReader<GlueMusicRequest>,
+/// A glue music verb inside its call (`0x4dc070`, `0x4dc1a0`, `0x4dc0c0`, `0x4dc130`); a world
+/// with no sound engine plays nothing.
+pub(crate) fn run_request(world: &mut World, request: GlueMusicRequest) {
+    if world.run_system_cached_with(play_request, request).is_err() {
+        debug!("glue music: no sound engine takes the verb");
+    }
+}
+
+/// [`run_request`]'s step over the theme and the mixer.
+fn play_request(
+    In(request): In<GlueMusicRequest>,
     mut music: NonSendMut<GlueMusic>,
     mut out: NonSendMut<SoundOutput>,
     assets: Option<Res<WorldAssets>>,
     mut kits: Option<ResMut<SoundKits>>,
     config: Res<SoundConfig>,
 ) {
-    for request in requests.read() {
-        match request {
-            GlueMusicRequest::Play(name) => {
-                let asked = kits
-                    .as_deref()
-                    .and_then(|k| k.catalog().by_name(name))
-                    .map(|k| k.id);
-                let streaming = music.handle.is_some() && !music.fading;
-                let same = streaming && asked.is_some() && asked == music.kit;
-                if play_action(name, &music.track, same) == PlayAction::Switch {
-                    fade_glue_music(&mut music, glue_cut());
-                    music.track = name.clone();
-                    open_glue_music(
-                        &mut music,
-                        &mut out,
-                        assets.as_deref(),
-                        kits.as_deref_mut(),
-                        &config,
-                        name,
-                    );
-                }
-            }
-            GlueMusicRequest::Stop => {
-                music.track.clear();
+    match &request {
+        GlueMusicRequest::Play(name) => {
+            let asked = kits
+                .as_deref()
+                .and_then(|k| k.catalog().by_name(name))
+                .map(|k| k.id);
+            let streaming = music.handle.is_some() && !music.fading;
+            let same = streaming && asked.is_some() && asked == music.kit;
+            if play_action(name, &music.track, same) == PlayAction::Switch {
                 fade_glue_music(&mut music, glue_cut());
-            }
-            GlueMusicRequest::Ambience { name, fade } => {
-                let asked = kits
-                    .as_deref()
-                    .and_then(|k| k.catalog().by_name(name))
-                    .map(|k| k.id);
-                if asked.is_some() && asked == music.ambience_kit && music.ambience.is_some() {
-                    continue;
-                }
-                fade_glue_ambience(&mut music, mixer::fade(GLUE_AMBIENCE_SWITCH_FADE_MS));
-                open_glue_ambience(
+                music.track = name.clone();
+                open_glue_music(
                     &mut music,
                     &mut out,
                     assets.as_deref(),
                     kits.as_deref_mut(),
                     &config,
                     name,
-                    *fade,
                 );
             }
-            GlueMusicRequest::StopAmbience => {
-                fade_glue_ambience(&mut music, mixer::fade(STOP_GLUE_AMBIENCE_FADE_MS));
+        }
+        GlueMusicRequest::Stop => {
+            music.track.clear();
+            fade_glue_music(&mut music, glue_cut());
+        }
+        GlueMusicRequest::Ambience { name, fade } => {
+            let asked = kits
+                .as_deref()
+                .and_then(|k| k.catalog().by_name(name))
+                .map(|k| k.id);
+            if asked.is_some() && asked == music.ambience_kit && music.ambience.is_some() {
+                return;
             }
+            fade_glue_ambience(&mut music, mixer::fade(GLUE_AMBIENCE_SWITCH_FADE_MS));
+            open_glue_ambience(
+                &mut music,
+                &mut out,
+                assets.as_deref(),
+                kits.as_deref_mut(),
+                &config,
+                name,
+                *fade,
+            );
+        }
+        GlueMusicRequest::StopAmbience => {
+            fade_glue_ambience(&mut music, mixer::fade(STOP_GLUE_AMBIENCE_FADE_MS));
         }
     }
 }
@@ -376,15 +382,10 @@ fn report_stream_voices(music: NonSend<GlueMusic>, mut out: NonSendMut<super::So
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_message::<GlueMusicRequest>()
-        .insert_non_send_resource(GlueMusic::default())
+    app.insert_non_send_resource(GlueMusic::default())
         .add_systems(
             Update,
             (
-                // The stock screens' `PlayGlueMusic`/`StopGlueMusic`.
-                drive_glue_music_requests
-                    .after(crate::ui_script::glue_mgr::drive_glue_mgr)
-                    .before(watch_glue_music),
                 // No run condition: the theme plays into `InWorld`, and the entry load burst is
                 // the window the watch exists for.
                 hand_off_glue_music,

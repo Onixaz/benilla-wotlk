@@ -367,6 +367,8 @@ pub enum ScriptCall {
     ChatLine(String),
     /// A channel verb made where no host was lent (`0x507a80`, `0x5096d0`, `0x50dae0`).
     Channel(super::ChannelCommand),
+    /// A glue verb's act on the glue manager, inside the call: the login (`0x4dc260` -> `0x4d8a30`), the status dialog's button (`0x4d98d0`), the world entry (`0x4d9bd0`) and their siblings.
+    Glue(super::GlueRequest),
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

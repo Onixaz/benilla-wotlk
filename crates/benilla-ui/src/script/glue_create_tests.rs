@@ -319,10 +319,10 @@ fn create_checks_the_name_then_asks_the_host() {
     )
     .unwrap();
     assert_eq!(s.eval::<String>("return SHOWN").unwrap(), "OKAY:Too short");
-    assert!(s.take_glue_requests().is_empty());
+    assert!(s.take_glue_asks().is_empty());
     s.run("CreateCharacter('Aldous')").unwrap();
     let look = s.glue_create_look().unwrap();
-    let requests = s.take_glue_requests();
+    let requests = s.take_glue_asks();
     match requests.as_slice() {
         [GlueRequest::CreateCharacter(c)] => {
             assert_eq!(c.name, "Aldous");

@@ -337,7 +337,8 @@ pub(crate) fn marker_view(poi: &AreaPoi) -> WorldMapPoiView {
     }
 }
 
-/// The frame's positions, bits and marker seated on the VM, which raises nothing.
+/// The frame's positions, bits and marker seated on the VM, which raises nothing. No 12340 step:
+/// its verbs read all of it at the call, and #1748 deletes this.
 fn feed_world_map(world: &mut World) {
     let Ok(Some((feed, explored, marker))) = world.run_system_cached(world_map_feed) else {
         return;
@@ -496,8 +497,8 @@ impl Plugin for WorldMapUiPlugin {
             Update,
             (
                 feed_world_map.in_set(UiDrain),
-                // After the script tick, so the jump hit-tests this tick's frame rects.
-                // A dev affordance compiled into every build, so gated at run time.
+                // benilla's own dev affordance, with no 12340 counterpart: after the script tick,
+                // so the jump hit-tests this tick's frame rects; gated at run time.
                 dev_map_jump
                     .run_if(crate::run_mode::dev_affordances)
                     .in_set(UiDrain),

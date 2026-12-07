@@ -319,6 +319,15 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A glue verb's act on the glue manager, its events fired before the verb returns (`0x4d8a30`, `0x4d98d0`, `0x4d9bd0`).
+    if let ScriptCall::Glue(request) = call {
+        return with_world(|world| {
+            own_turn(world, |w| {
+                crate::ui_script::glue_mgr::run_request(w, request);
+            })
+        })
+        .is_some();
+    }
     // A channel verb made where no `World` was lent: its send as the call runs it (`0x507a80`, `0x5096d0`).
     if let ScriptCall::Channel(cmd) = call {
         return answer_in_call(lua, &benilla_ui::script::HostAsk::Channel(cmd)).is_some();
@@ -798,7 +807,8 @@ fn apply_one(
             | ScriptCall::Emote(_)
             | ScriptCall::Console(_)
             | ScriptCall::ChatLine(_)
-            | ScriptCall::Channel(_) => {}
+            | ScriptCall::Channel(_)
+            | ScriptCall::Glue(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

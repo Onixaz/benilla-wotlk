@@ -211,7 +211,8 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::player::camera::end_world_mouse_edges", "Idle/Movement"),
     ("::game_loop::run_idle", "Idle/Handlers"),
     ("::ui_script::extract::tick_script", "Paint/LayerUpdate"),
-    ("::ui_script::glue_mgr::drive_glue_mgr", "Paint/LayerUpdate"),
+    ("::ui_world_map::feed_world_map", "Paint/LayerUpdate"),
+    ("::ui_world_map::dev_map_jump", "Paint/LayerUpdate"),
     ("::screenshot::ask_for_captures", "Paint/LayerUpdate"),
     ("::cvars::fire_cvar_changes", "Paint/LayerUpdate"),
     ("::queries::update_current_area", "Paint/WorldUpdate"),
@@ -245,6 +246,7 @@ const SLOTTED: &[(&str, &str)] = &[
 
 /// The idle handlers' work, by a suffix of each system's name.
 const IDLE_WORK: &[(&str, IdleHandler)] = &[
+    ("::ui_script::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
     ("::ui_script::lifecycle::send_owed_login", IdleHandler::Glue),
     (
         "::ui_script::lifecycle::run_pending_entry_load",

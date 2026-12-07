@@ -3,8 +3,8 @@
 //! [`crate::login`]'s policy still do the network; this maps their messages onto the reference's
 //! screen states and fires the glue events the stock GlueXML answers: the status dialog
 //! (`OPEN_STATUS_DIALOG`, `UPDATE_STATUS_DIALOG`, `CLOSE_STATUS_DIALOG`), `SET_GLUE_SCREEN` and
-//! `DISCONNECTED_FROM_SERVER`, and it serves the glue core's verbs
-//! ([`benilla_ui::script::GlueRequest`]).
+//! `DISCONNECTED_FROM_SERVER`, each at its arm of the glue idle (`0x4dab40`), and it serves the
+//! glue core's verbs ([`benilla_ui::script::GlueRequest`]) inside their calls.
 //!
 //! The login, in the reference's order:
 //!
@@ -519,8 +519,8 @@ impl Default for LoginCells {
 #[derive(Resource, Default)]
 pub(crate) struct GlueMgr {
     pub(crate) state: ScreenState,
-    /// A rename's or a declension's success for this guid, which enters the world when it is the
-    /// selected record (`0x4da090`, `0x4da190`).
+    /// A rename's or a declension's success for this guid, which enters the world from its handler
+    /// when it is the selected record (`0x4da17b`, `0x4da22e`).
     enter_after: Option<u64>,
     /// Rows a character service's answer changed, for the app's roster ([`crate::char_select`]).
     changed_rows: Vec<Character>,
@@ -565,8 +565,8 @@ pub(crate) struct GlueMgr {
     realm_cells: GlueRealmCells,
     /// The manager moved [`Self::realm_cells`], for the next seed.
     cells_moved: bool,
-    /// Realm and character requests for the IO thread in the order they were made, sent at the end
-    /// of the frame on its one ordered channel.
+    /// Realm and character requests for the IO thread in the order they were made, sent as the
+    /// step that made them ends, on its one ordered channel.
     park_out: Vec<ParkRequest>,
     /// Asks of the login engine the per-frame arms made, sent with the verbs' own.
     login_out: Vec<GlueLogin>,
@@ -575,7 +575,7 @@ pub(crate) struct GlueMgr {
     /// The text a finished fetch left for the next frame (`alertReady`, and the buffer past its
     /// prefix).
     alert_ready: Option<String>,
-    /// The index `EnterWorld` writes to `lastCharacterIndex`, for the host's CVar registry.
+    /// The index `EnterWorld` writes to `lastCharacterIndex` before it returns.
     last_character: Option<i32>,
     /// The scripted run's character (`WOW_CHAR` or its `.probe-identity` entry), picked once on
     /// the stock screen as a player would: its row selected, then the screen's Enter World.
@@ -594,6 +594,17 @@ pub(crate) struct GlueMgr {
 }
 
 impl GlueMgr {
+    /// Read the cells the VM's verbs move: the realm list's, the select screen's and the current
+    /// screen's name. A VM not yet seated holds none of the manager's.
+    fn pull(&mut self, script: &UiScript) {
+        if self.vm != Some(script.session()) {
+            return;
+        }
+        self.screen = script.glue_screen();
+        self.realm_cells = script.glue_realm_cells();
+        self.select_cells = script.glue_select_cells();
+    }
+
     /// The record the last character list reply carried for `guid`: what the scene drive builds the
     /// selected character from (the reference reads the select record's own copy).
     pub(crate) fn roster_character(&self, guid: u64) -> Option<&Character> {
@@ -1620,19 +1631,27 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::DeclinedNamesResult, on_char_service);
 }
 
-/// The paid character services' answers, read on the parked link.
-pub(crate) fn on_char_service(
-    In(ev): In<benilla_protocol::SessionEvent>,
-    mut mgr: ResMut<GlueMgr>,
-) {
+/// The paid character services' answers, read on the parked link: each raises in the packet's turn,
+/// and a rename's or a declension's success for the selected record enters the world from the
+/// handler (`0x4da17b`, `0x4da22e`).
+pub(crate) fn on_char_service(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
     use benilla_protocol::SessionEvent;
-    match ev {
-        SessionEvent::CharRename(r) => mgr.on_rename(r),
-        SessionEvent::CharCustomize(r) => mgr.on_change(r, false),
-        SessionEvent::CharFactionChange(r) => mgr.on_change(r, true),
-        SessionEvent::DeclinedNamesResult(r) => mgr.on_declined(r),
-        _ => {}
-    }
+    step(world, |world, mgr, _| {
+        match ev {
+            SessionEvent::CharRename(r) => mgr.on_rename(r),
+            SessionEvent::CharCustomize(r) => mgr.on_change(r, false),
+            SessionEvent::CharFactionChange(r) => mgr.on_change(r, true),
+            SessionEvent::DeclinedNamesResult(r) => mgr.on_declined(r),
+            _ => {}
+        }
+        if let Some(mut script) = glue_vm(world) {
+            if let Some(guid) = mgr.enter_after.take() {
+                if script.glue_selected_guid() == Some(guid) {
+                    enter_world_step(world, mgr, &mut script);
+                }
+            }
+        }
+    });
 }
 
 /// A renamed character's local state moves with it (`0x4e2870`): its
@@ -1662,11 +1681,12 @@ fn move_character_state(realm: Option<&RealmInfo>, old: &str, new: &str) {
     }
 }
 
-/// `SMSG_REALM_SPLIT` (`0x4d8200`), read on the parked link, fires its glue event.
-pub(crate) fn on_realm_split(In(ev): In<benilla_protocol::SessionEvent>, mut mgr: ResMut<GlueMgr>) {
+/// `SMSG_REALM_SPLIT` (`0x4d8200`), read on the parked link, fires its glue event in the packet's
+/// turn (`0x4d8258`).
+pub(crate) fn on_realm_split(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
     if let benilla_protocol::SessionEvent::RealmSplit(s) = ev {
         debug!("glue: realm split {s:?}");
-        mgr.outbox.push(Outgoing::SplitNotice(s));
+        step(world, |_, mgr, _| mgr.outbox.push(Outgoing::SplitNotice(s)));
     }
 }
 
@@ -1685,54 +1705,46 @@ pub(crate) struct LoginNews<'w, 's> {
     char_login_failures: MessageReader<'w, 's, crate::net::CharacterLoginFailedMessage>,
 }
 
-/// What the manager asks of the rest of the app.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct GlueAsks<'w> {
-    login: MessageWriter<'w, GlueLogin>,
-    music: MessageWriter<'w, crate::sound::GlueMusicRequest>,
-    launch: MessageWriter<'w, super::server_alert::LaunchUrl>,
-    realm: Option<Res<'w, crate::net::RealmChoice>>,
-    abandon: Option<Res<'w, crate::net::LoginAbandon>>,
-    /// The roster whose pending pick names the entering character to the in-world files.
-    roster: Option<ResMut<'w, crate::char_select::Roster>>,
-    /// `accountName`, the remembered login, and Enter World's `Config.wtf` save.
-    cvars: Option<ResMut<'w, crate::cvars::Cvars>>,
-    save_config: Option<ResMut<'w, Messages<crate::cvars::SaveConfig>>>,
-    /// Enter World's commit: the cover, the world, the UI, then the login.
-    entries: Option<ResMut<'w, Messages<crate::char_select::WorldEntryCommitted>>>,
-}
-
 /// The scripted run's pick on the stock screen, once its roster has loaded: the named row's
 /// `CharacterSelect_SelectCharacter` and the screen's own `CharacterSelect_EnterWorld`, the calls
-/// a click on the row and on Enter World make. A name off the roster leaves the screen up.
-fn scripted_pick(mgr: &mut GlueMgr, script: &mut UiScript) {
-    let Some(name) = mgr.scripted_pick.clone() else {
+/// a click on the row and on Enter World make, run with the `World` lent. A name off the roster
+/// leaves the screen up.
+fn scripted_pick(world: &mut World) {
+    let chunk = with_mgr(world, |_, mgr| {
+        if !std::mem::take(&mut mgr.roster_loaded) {
+            return None;
+        }
+        let name = mgr.scripted_pick.take()?;
+        let Some(row) = mgr
+            .roster
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(&name))
+        else {
+            warn!("glue: WOW_CHAR={name} not on this account — showing the roster");
+            return None;
+        };
+        info!(
+            "glue: WOW_CHAR={name} — picking row {} on the stock screen",
+            row + 1
+        );
+        Some(format!(
+            "CharacterSelect_SelectCharacter({}) CharacterSelect_EnterWorld()",
+            row + 1
+        ))
+    })
+    .flatten();
+    let Some(chunk) = chunk else {
         return;
     };
-    let Some(row) = mgr
-        .roster
-        .iter()
-        .position(|c| c.name.eq_ignore_ascii_case(&name))
-    else {
-        warn!("glue: WOW_CHAR={name} not on this account — showing the roster");
-        mgr.scripted_pick = None;
+    if glue_vm(world).is_none() {
         return;
-    };
-    mgr.scripted_pick = None;
-    info!(
-        "glue: WOW_CHAR={name} — picking row {} on the stock screen",
-        row + 1
-    );
-    let chunk = format!(
-        "CharacterSelect_SelectCharacter({}) CharacterSelect_EnterWorld()",
-        row + 1
-    );
-    // The clicks run at the raise step after the manager, with the `World` lent.
-    benilla_ui::script::world_loan::in_turn_or_now(script, move |s| {
+    }
+    crate::ui_script::safe_world::lend(world, |s| {
         if let Err(e) = s.run(&chunk) {
             warn!("glue: the scripted pick raised: {e}");
         }
     });
+    settle(world);
 }
 
 /// What `EnterWorld` did ([`GlueMgr::enter_world`]).
@@ -1756,33 +1768,271 @@ fn notice_cvar(notice: GlueNotice) -> &'static str {
     }
 }
 
-/// The glue manager's frame: the VM's requests, the native login's news, the per-frame arms, then
-/// the events into the glue VM and its slots seeded. Runs under the stock glue screens only.
+/// The glue VM while there is one: another handle on it, for a step that runs no Lua.
+fn glue_vm(world: &World) -> Option<UiScript> {
+    world
+        .get_non_send_resource::<UiScript>()
+        .filter(|s| s.vm_kind() == VmKind::Glue)
+        .map(|s| s.share())
+}
+
+/// `f` over the manager, off the `World` for the length of it: it raises nothing, so no listener's
+/// verb looks for the manager meanwhile.
+fn with_mgr<R>(world: &mut World, f: impl FnOnce(&mut World, &mut GlueMgr) -> R) -> Option<R> {
+    let mut mgr = world.remove_resource::<GlueMgr>()?;
+    let out = f(world, &mut mgr);
+    world.insert_resource(mgr);
+    Some(out)
+}
+
+/// One step of the manager: `f` over it with the cells the VM moved read first, then
+/// [`settle`]. The asks `f` makes of the login engine go out ahead of the arms' own.
+fn step(world: &mut World, f: impl FnOnce(&mut World, &mut GlueMgr, &mut Vec<GlueLogin>)) {
+    with_mgr(world, |world, mgr| {
+        if let Some(script) = glue_vm(world) {
+            mgr.pull(&script);
+        }
+        let mut logins = Vec::new();
+        f(world, mgr, &mut logins);
+        mgr.login_out.splice(0..0, logins);
+    });
+    settle(world);
+}
+
+/// The end of a step, as 12340 raises in place: the VM's slots follow the manager, its asks go out
+/// in the order made, and each event the step left fires with the `World` lent. A listener's own
+/// verb runs nested inside its event ([`run_request`]), and what an event leaves is settled before
+/// the next fires. With no glue VM the events wait for one.
+fn settle(world: &mut World) {
+    let batch = with_mgr(world, |world, mgr| {
+        send_asks(world, mgr);
+        let mut script = glue_vm(world)?;
+        seed(
+            mgr,
+            &mut script,
+            world.get_resource::<crate::realm_select::Realms>(),
+        );
+        Some(std::mem::take(&mut mgr.outbox))
+    })
+    .flatten()
+    .unwrap_or_default();
+    for out in batch {
+        fire(world, out);
+        settle(world);
+    }
+}
+
+/// A glue verb's act inside its call: the manager's function the verb calls in 12340, its events
+/// fired and its asks made before the verb returns.
+pub(crate) fn run_request(world: &mut World, request: GlueRequest) {
+    step(world, |world, mgr, logins| {
+        let Some(mut script) = glue_vm(world) else {
+            return;
+        };
+        apply_request(world, mgr, &mut script, logins, request);
+    });
+}
+
+/// [`run_request`]'s step, by verb.
+fn apply_request(
+    world: &mut World,
+    mgr: &mut GlueMgr,
+    s: &mut UiScript,
+    logins: &mut Vec<GlueLogin>,
+    request: GlueRequest,
+) {
+    match request {
+        // `0x4dc260` -> `0x4d8a30`: the dialog (`0x4d8b1f`), then the logon (`0x4d8b2a`).
+        GlueRequest::Login(c) => mgr.login(c.account, c.password, logins),
+        // `0x4dc500` -> `0x4d98d0`.
+        GlueRequest::StatusDialogClick => mgr.status_dialog_click(logins),
+        // `Config.wtf`'s `accountName` (`0x401ba7`), which `SetSavedAccountName` sets (`0x4dbec0`).
+        GlueRequest::SetSavedAccountName(name) => {
+            if let Some(mut cvars) = world.get_resource_mut::<crate::cvars::Cvars>() {
+                cvars.set(crate::login::CVAR_ACCOUNT_NAME, &name);
+            }
+        }
+        GlueRequest::Accept(notice) => {
+            let n = mgr.notices.get_or_insert([NoticeState::default(); 5]);
+            n[notice as usize] = NoticeState {
+                accepted: true,
+                show_notice: false,
+            };
+            // The three agreements a changed text re-arms keep their mark, -2 going to -1
+            // (`0x4d7e40`, `0x4d7e80`, `0x4d7ec0`); the scan's and the contest's take 1
+            // (`0x4d7f00`, `0x4d7f30`).
+            let name = notice_cvar(notice);
+            let rearmed = !matches!(notice, GlueNotice::Scanning | GlueNotice::Contest)
+                && s.cvar(name).is_some_and(|v| atoi(&v) == -2);
+            set_cvar(world, s, name, if rearmed { "-1" } else { "1" });
+        }
+        // `0x4dc070`, `0x4dc1a0`, `0x4dc0c0`, `0x4dc130`: the sound starts and stops in the call.
+        GlueRequest::PlayGlueMusic(file) => {
+            crate::sound::glue_music(world, crate::sound::GlueMusicRequest::Play(file));
+        }
+        GlueRequest::StopGlueMusic => {
+            crate::sound::glue_music(world, crate::sound::GlueMusicRequest::Stop);
+        }
+        GlueRequest::PlayGlueAmbience { name, fade } => {
+            crate::sound::glue_music(
+                world,
+                crate::sound::GlueMusicRequest::Ambience { name, fade },
+            );
+        }
+        GlueRequest::StopGlueAmbience => {
+            crate::sound::glue_music(world, crate::sound::GlueMusicRequest::StopAmbience);
+        }
+        // `0x4dda10`: the connection's flag falls in the call (`0x6b0948`), then the logoff.
+        GlueRequest::DisconnectFromServer => {
+            // The disconnect handler zeroes the state, the operation in flight with it, so
+            // no reply completes on the login screen.
+            if mgr.connected || mgr.state == ScreenState::Connect {
+                mgr.state = ScreenState::Idle;
+                mgr.op = Operation::default();
+            }
+            mgr.connected = false;
+            logins.push(GlueLogin::Disconnect);
+        }
+        // `0x4dc050` -> `0x4d8350`.
+        GlueRequest::QuitGame => logins.push(GlueLogin::Quit),
+        // `0x4dc1c0`, past the whitelist the verb applied.
+        GlueRequest::LaunchUrl(url) => super::server_alert::launch(world, &url),
+        // `0x4d9610`.
+        GlueRequest::RequestRealmList { dialog } => mgr.request_realm_list(dialog),
+        // `0x4d9590`.
+        GlueRequest::CancelRealmListQuery => mgr.cancel_realm_list_query(),
+        // The login manager's cancel: nothing else moves, so no dialog shows.
+        GlueRequest::CancelLogon => logins.push(GlueLogin::Abandon),
+        // `0x4d8bd0`.
+        GlueRequest::ChangeRealm(name) => mgr.connect_to_realm(&name),
+        // `0x4d95c0`; the VM cleared the roster in the verb.
+        GlueRequest::GetCharacterList => mgr.get_character_list(),
+        // `0x4dc510` -> `0x4d9bd0`.
+        GlueRequest::EnterWorld => enter_world_step(world, mgr, s),
+        // `0x4dce60` -> `0x4d99e0`.
+        GlueRequest::CancelLogin => logins.push(GlueLogin::Abandon),
+        GlueRequest::CreateCharacter(c) => mgr.create_character(c),
+        GlueRequest::DeleteCharacter(guid) => mgr.delete_character(guid),
+        GlueRequest::RenameCharacter { guid, name } => mgr.rename_character(guid, &name),
+        GlueRequest::DeclineCharacter { guid, name, cases } => {
+            mgr.decline_character(guid, &name, &cases);
+        }
+        // `0x4dcac0`: each dirty node written in the call.
+        GlueRequest::SaveAddOns(lists) => {
+            let realm = s
+                .cvar(crate::realm_select::CVAR_REALM_NAME)
+                .unwrap_or_default();
+            super::addons::save_glue_addons(&realm, &lists);
+        }
+        // The sound effects and the credits music have no glue player yet.
+        GlueRequest::StopAllSfx(_) | GlueRequest::PlayCreditsMusic(_) => {}
+        // `0x4de390`: a bare `CMSG_READY_FOR_ACCOUNT_DATA_TIMES` on the world link.
+        GlueRequest::ReadyForAccountDataTimes => {
+            if mgr.connected {
+                mgr.park_out
+                    .push(crate::net::CharRequest::AccountDataReady.into());
+            }
+        }
+        // `0x4de2e0` and `0x4de250`: a `CMSG_REALM_SPLIT` on the world link.
+        GlueRequest::RealmSplit(state) => {
+            if mgr.connected {
+                mgr.park_out
+                    .push(crate::net::CharRequest::RealmSplit(state).into());
+            }
+        }
+        GlueRequest::Screenshot => {}
+    }
+}
+
+/// `atoi`: an optional sign and the leading digits, 0 with none.
+fn atoi(text: &str) -> i64 {
+    let text = text.trim_start();
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    sign * digits[..end].parse::<i64>().unwrap_or(0)
+}
+
+/// The glue world entry inside its caller (`0x4d9bd0`), for the VM's selection: a rename's flag
+/// answers `FORCE_RENAME_CHARACTER` (`0x4d9cb0`); a pick sets `lastCharacterIndex` (`0x4d9d82`),
+/// saves `Config.wtf` (`0x4d9ed8`) and commits the entry the idle's state-10 arm runs.
+fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
+    let index = s.glue_select_cells().selected;
+    match mgr.enter_world(index) {
+        EnterWorld::Nothing => {}
+        EnterWorld::Rename(text) => mgr.outbox.push(Outgoing::ForceRename(Text::Key(text))),
+        EnterWorld::Picked(guid) => {
+            if let Some(mut m) = world.get_resource_mut::<Messages<crate::cvars::SaveConfig>>() {
+                m.write(crate::cvars::SaveConfig);
+            }
+            if let Some(mut roster) = world.get_resource_mut::<crate::char_select::Roster>() {
+                roster.pending_pick = Some(guid);
+            }
+            if let Some(mut m) =
+                world.get_resource_mut::<Messages<crate::char_select::WorldEntryCommitted>>()
+            {
+                m.write(crate::char_select::WorldEntryCommitted { guid });
+            }
+        }
+    }
+    if let Some(index) = mgr.last_character.take() {
+        set_cvar(
+            world,
+            s,
+            crate::char_select::CVAR_LAST_CHARACTER,
+            &index.to_string(),
+        );
+    }
+}
+
+/// A glue verb's CVar write, in the host's table inside the call (`0x7668c0`); the VM's own row
+/// alone where no table stands.
+fn set_cvar(world: &mut World, s: &mut UiScript, name: &str, value: &str) {
+    if world.contains_resource::<crate::cvars::Cvars>() {
+        crate::cvars::set_in_call(world, s.lua(), name, value);
+    } else {
+        s.set_cvar_host(name, value);
+    }
+}
+
+/// What the idle's head leaves for its raises.
+struct Head {
+    /// The stock glue screens own the frame.
+    glue_up: bool,
+    /// The AddOn reply landed: `ADDON_LIST_UPDATE`.
+    addon_list: bool,
+}
+
+/// The glue idle's head, which raises nothing: the agreements read once, a new glue VM seated, the
+/// tables and the AddOn registry that landed since, and a finished alert fetch taken.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn drive_glue_mgr(
+fn head(
     mut mgr: ResMut<GlueMgr>,
-    mut vm: crate::ui_script::InTurn,
-    mut news: LoginNews,
-    mut asks: GlueAsks,
+    vm: Option<NonSend<UiScript>>,
+    cvars: Option<Res<crate::cvars::Cvars>>,
+    mut roster: Option<ResMut<crate::char_select::Roster>>,
     realms: Option<Res<crate::realm_select::Realms>>,
-    areas: Option<Res<crate::area::AreaTableRes>>,
     create: Option<Res<crate::entities::CharCreate>>,
     classes: Option<Res<crate::chr_classes::ChrClassTable>>,
-    creatures: Option<Res<crate::entities::Creatures>>,
     state: Option<Res<State<crate::char_select::ClientState>>>,
     addon_reply: Option<Res<crate::net::AddonInfoReply>>,
     factions: Option<Res<crate::target::ring::Factions>>,
     expansion: Option<Res<crate::net::AccountExpansion>>,
-    time: Res<Time>,
-) {
-    let now_ms = time.elapsed().as_millis() as u32;
-    let mut script = vm.turn().filter(|s| s.vm_kind() == VmKind::Glue);
+) -> Head {
+    let mut script = vm
+        .as_deref()
+        .filter(|s| s.vm_kind() == VmKind::Glue)
+        .map(|s| s.share());
     let in_world = state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
     let glue_up = script.is_some() && !in_world;
 
     // The agreements, read once off the VM's CVar mirror once the sync has seeded it.
     if mgr.notices.is_none() {
-        if let Some(s) = script.as_deref() {
+        if let Some(s) = script.as_ref() {
             let values: Option<Vec<String>> = GlueNotice::ALL
                 .iter()
                 .map(|n| s.cvar(notice_cvar(*n)))
@@ -1806,10 +2056,10 @@ pub(crate) fn drive_glue_mgr(
         factions: factions.as_deref().map(|f| f.catalog()),
     };
     let mut fresh_vm = false;
-    if let Some(s) = script.as_deref_mut() {
+    let mut addon_list = false;
+    if let Some(s) = script.as_mut() {
         if mgr.vm != Some(s.session()) {
-            let saved = asks
-                .cvars
+            let saved = cvars
                 .as_deref()
                 .and_then(|c| c.get(crate::login::CVAR_ACCOUNT_NAME))
                 .unwrap_or_default()
@@ -1822,259 +2072,189 @@ pub(crate) fn drive_glue_mgr(
         if let Some(e) = expansion.as_deref() {
             s.set_account_expansion(e.0);
         }
-    } else if in_world {
-        // In the world the glue is torn down, and the entry's second phase leaves state 0.
-        mgr.state = ScreenState::Idle;
-    }
-    // The AddOn registry as the server's reply lands; a new VM had it at its seat.
-    if let (Some(s), Some(reply)) = (script.as_deref_mut(), addon_reply.as_ref()) {
-        if fresh_vm || reply.is_changed() || std::mem::take(&mut mgr.addons_stale) {
-            mgr.register_addons(s, reply.0.as_deref());
+        // The AddOn registry as the server's reply lands; a new VM had it at its seat.
+        if let Some(reply) = addon_reply.as_ref() {
+            if fresh_vm || reply.is_changed() || std::mem::take(&mut mgr.addons_stale) {
+                mgr.register_addons(s, reply.0.as_deref());
+            }
+            // The reply's arrival, and nothing else, fires `ADDON_LIST_UPDATE` (`0x6b1b70`); the
+            // world entry's own rewrite of it is not an arrival.
+            addon_list = reply.is_changed()
+                && reply.0.is_some()
+                && glue_up
+                && mgr.state != ScreenState::EnterWorld;
         }
-        // The reply's arrival, and nothing else, fires `ADDON_LIST_UPDATE` (`0x6b1b70`); the world
-        // entry's own rewrite of it is not an arrival.
-        if reply.is_changed()
-            && reply.0.is_some()
-            && glue_up
-            && mgr.state != ScreenState::EnterWorld
-        {
-            s.fire_event("ADDON_LIST_UPDATE", Vec::new());
+        if let Some(r) = realms.as_ref() {
+            if fresh_vm || r.is_changed() {
+                let (categories, types) = r.glue_setup();
+                s.set_glue_realm_setup(categories, types);
+            }
         }
-    }
-    if let (Some(s), Some(r)) = (script.as_deref_mut(), realms.as_ref()) {
-        if fresh_vm || r.is_changed() {
-            let (categories, types) = r.glue_setup();
-            s.set_glue_realm_setup(categories, types);
-        }
-    }
-    // The name a connect resolves.
-    let realm_name = script
-        .as_deref()
-        .and_then(|s| s.cvar(crate::realm_select::CVAR_REALM_NAME))
-        .unwrap_or_default();
-
-    // The alert a finished fetch left, shown before anything else this frame.
-    let mut logins = Vec::new();
-    mgr.poll_alert();
-    if glue_up {
-        mgr.show_alert(&mut logins);
-    }
-
-    // The verbs the last tick's Lua called.
-    if let Some(s) = script.as_deref_mut() {
-        mgr.screen = s.glue_screen();
-        if let Some(roster) = asks.roster.as_deref_mut() {
+        // The rows a character service's answer changed, for the app's roster.
+        if let Some(roster) = roster.as_deref_mut() {
             for row in std::mem::take(&mut mgr.changed_rows) {
                 roster.replace_row(row);
             }
         }
-        let mut requests = s.take_glue_requests();
-        // A rename's or a declension's success for the selected record enters the world.
-        if let Some(guid) = mgr.enter_after.take() {
-            if s.glue_selected_guid() == Some(guid) {
-                requests.insert(0, GlueRequest::EnterWorld);
-            }
-        }
-        for request in requests {
-            match request {
-                GlueRequest::Login(c) => mgr.login(c.account, c.password, &mut logins),
-                GlueRequest::StatusDialogClick => mgr.status_dialog_click(&mut logins),
-                // `Config.wtf`'s `accountName` (`0x401ba7`), which `SetSavedAccountName` writes.
-                GlueRequest::SetSavedAccountName(name) => {
-                    if let Some(cvars) = asks.cvars.as_deref_mut() {
-                        cvars.set(crate::login::CVAR_ACCOUNT_NAME, &name);
-                    }
-                }
-                GlueRequest::Accept(notice) => {
-                    let n = mgr.notices.get_or_insert([NoticeState::default(); 5]);
-                    n[notice as usize] = NoticeState {
-                        accepted: true,
-                        show_notice: false,
-                    };
-                    // Through the VM's mirror, whose writes the CVar sync persists.
-                    s.set_cvar_engine(notice_cvar(notice), "1");
-                }
-                GlueRequest::PlayGlueMusic(file) => {
-                    asks.music.write(crate::sound::GlueMusicRequest::Play(file));
-                }
-                GlueRequest::StopGlueMusic => {
-                    asks.music.write(crate::sound::GlueMusicRequest::Stop);
-                }
-                GlueRequest::DisconnectFromServer => {
-                    // The disconnect handler zeroes the state, the operation in flight with it, so
-                    // no reply completes on the login screen.
-                    if mgr.connected || mgr.state == ScreenState::Connect {
-                        mgr.state = ScreenState::Idle;
-                        mgr.op = Operation::default();
-                    }
-                    mgr.connected = false;
-                    logins.push(GlueLogin::Disconnect);
-                }
-                GlueRequest::QuitGame => logins.push(GlueLogin::Quit),
-                // Past the whitelist the verb applied.
-                GlueRequest::LaunchUrl(url) => {
-                    asks.launch.write(super::server_alert::LaunchUrl(url));
-                }
-                GlueRequest::RequestRealmList { dialog } => mgr.request_realm_list(dialog),
-                GlueRequest::CancelRealmListQuery => mgr.cancel_realm_list_query(),
-                // The login manager's cancel: nothing else moves, so no dialog shows.
-                GlueRequest::CancelLogon => logins.push(GlueLogin::Abandon),
-                GlueRequest::ChangeRealm(name) => mgr.connect_to_realm(&name),
-                // The VM cleared the roster in the verb.
-                GlueRequest::GetCharacterList => mgr.get_character_list(),
-                GlueRequest::EnterWorld => {
-                    let index = s.glue_select_cells().selected;
-                    match mgr.enter_world(index) {
-                        EnterWorld::Nothing => {}
-                        EnterWorld::Rename(text) => s.fire_event(
-                            "FORCE_RENAME_CHARACTER",
-                            vec![benilla_ui::script::ScriptValue::Str(text.to_string())],
-                        ),
-                        EnterWorld::Picked(guid) => {
-                            // The glue world entry saves `Config.wtf` (`0x4d9ed8`).
-                            if let Some(m) = asks.save_config.as_deref_mut() {
-                                m.write(crate::cvars::SaveConfig);
-                            }
-                            if let Some(roster) = asks.roster.as_deref_mut() {
-                                roster.pending_pick = Some(guid);
-                            }
-                            if let Some(m) = asks.entries.as_deref_mut() {
-                                m.write(crate::char_select::WorldEntryCommitted { guid });
-                            }
-                        }
-                    }
-                }
-                GlueRequest::CancelLogin => logins.push(GlueLogin::Abandon),
-                GlueRequest::CreateCharacter(c) => mgr.create_character(c),
-                GlueRequest::DeleteCharacter(guid) => mgr.delete_character(guid),
-                GlueRequest::RenameCharacter { guid, name } => mgr.rename_character(guid, &name),
-                GlueRequest::DeclineCharacter { guid, name, cases } => {
-                    mgr.decline_character(guid, &name, &cases);
-                }
-                GlueRequest::SaveAddOns(lists) => {
-                    let realm = s
-                        .cvar(crate::realm_select::CVAR_REALM_NAME)
-                        .unwrap_or_default();
-                    super::addons::save_glue_addons(&realm, &lists);
-                }
-                GlueRequest::PlayGlueAmbience { name, fade } => {
-                    asks.music
-                        .write(crate::sound::GlueMusicRequest::Ambience { name, fade });
-                }
-                GlueRequest::StopGlueAmbience => {
-                    asks.music
-                        .write(crate::sound::GlueMusicRequest::StopAmbience);
-                }
-                // The sound effects and the credits music have no glue player yet.
-                GlueRequest::StopAllSfx(_) | GlueRequest::PlayCreditsMusic(_) => {}
-                // `0x4de390`: a bare `CMSG_READY_FOR_ACCOUNT_DATA_TIMES` on the world link.
-                GlueRequest::ReadyForAccountDataTimes => {
-                    if mgr.connected {
-                        mgr.park_out
-                            .push(crate::net::CharRequest::AccountDataReady.into());
-                    }
-                }
-                // `0x4de2e0` and `0x4de250`: a `CMSG_REALM_SPLIT` on the world link.
-                GlueRequest::RealmSplit(state) => {
-                    if mgr.connected {
-                        mgr.park_out
-                            .push(crate::net::CharRequest::RealmSplit(state).into());
-                    }
-                }
-                GlueRequest::Screenshot => {}
-            }
-        }
-        mgr.realm_cells = s.glue_realm_cells();
-        // `EnterWorld`'s `lastCharacterIndex` (`0x4d9bd0`), through the VM's mirror, whose
-        // writes the CVar sync persists.
-        if let Some(index) = mgr.last_character.take() {
-            s.set_cvar_engine(crate::char_select::CVAR_LAST_CHARACTER, &index.to_string());
-        }
-        // The glue manager's idle arm for the Scan.dll check (`0x4dab40`).
-        if glue_up {
-            s.run_glue_scan_tick();
-        }
+    } else if in_world {
+        // In the world the glue is torn down, and the entry's second phase leaves state 0.
+        mgr.state = ScreenState::Idle;
     }
-
-    // The native login's news.
-    for msg in news.stages.read() {
-        mgr.on_stage(msg.stage, glue_up);
+    mgr.poll_alert();
+    Head {
+        glue_up,
+        addon_list,
     }
-    for msg in news.results.read() {
-        mgr.on_char_result(msg.action, msg.code);
-    }
-    // The logon's list ends the logon, then answers the connect its latch begins.
-    let lists: Vec<(Vec<RealmInfo>, bool)> = news
-        .realm_lists
-        .read()
-        .map(|m| (m.realms.clone(), m.failed))
-        .collect();
-    if !lists.is_empty() {
-        mgr.on_logon_done();
-    }
-    for msg in news.queued.read() {
-        mgr.on_queued(msg.position, msg.realm.clone(), now_ms);
-    }
-    // An authenticated logon moves to the world connect before the world's own news.
-    if mgr.auth_final {
-        mgr.tick();
-    }
-    for (realms, failed) in lists {
-        mgr.on_realm_list(realms, failed, &realm_name);
-    }
-    for msg in news.failures.read() {
-        mgr.on_failed(msg);
-    }
-    // A session of an attempt a Cancel or a disconnect has passed is not the screen's.
-    let generation = crate::net::LoginAbandon::now(asks.abandon.as_deref());
-    for msg in news.world_auths.read() {
-        if msg.generation == generation {
-            mgr.on_world_authenticated(msg.realm.clone(), msg.epoch);
-        }
-    }
-    for msg in news.roster_failures.read() {
-        mgr.on_roster_failed(msg.epoch);
-    }
-    for msg in news.rosters.read() {
-        mgr.on_roster(msg.characters.clone(), msg.cause, msg.epoch);
-    }
-    for msg in news.disconnects.read() {
-        mgr.on_disconnected(msg.end, msg.session_over, msg.kick_reason);
-    }
-    for msg in news.char_login_failures.read() {
-        mgr.on_char_login_failed(msg.result);
-    }
-    mgr.tick();
-    send_asks(&mut mgr, logins, &mut asks);
-
-    let Some(mut script) = script else {
-        return;
-    };
-    seed(&mut mgr, &mut script, realms.as_deref());
-    let names = RosterNames {
-        areas: areas.as_deref().map(|a| &a.0),
-        create: create.as_deref().map(|c| &c.0),
-        classes: classes.as_deref().map(|c| &c.0),
-        creatures: creatures.as_deref(),
-    };
-    flush(&mut mgr, &mut script, now_ms, &names);
-    if std::mem::take(&mut mgr.roster_loaded) {
-        scripted_pick(&mut mgr, &mut script);
-    }
-    mgr.select_cells = script.glue_select_cells();
-    // What the outbox asked in turn (the roster load's realm list).
-    send_asks(&mut mgr, Vec::new(), &mut asks);
 }
 
-/// Send the asks of the frame: the login engine's, and the park requests in the order they were
-/// made, the realm requests stamped with the abandon generation as they go.
-fn send_asks(mgr: &mut GlueMgr, logins: Vec<GlueLogin>, asks: &mut GlueAsks) {
-    let (arms, park_asks) = mgr.take_asks();
-    for ask in logins.into_iter().chain(arms) {
-        asks.login.write(ask);
+/// One piece of the native login's news, in the order the idle takes it.
+enum News {
+    Stage(LoginStage),
+    CharResult(benilla_protocol::CharAction, u8),
+    /// The logon's list ended the logon.
+    LogonDone,
+    Queued(Option<u32>, Option<String>),
+    /// An authenticated logon moves to the world connect before the world's own news.
+    AuthTick,
+    RealmList(Vec<RealmInfo>, bool),
+    Failed(LoginFailedMessage),
+    WorldAuth(RealmInfo, u64),
+    RosterFailed(u64),
+    Roster(Vec<Character>, RosterCause, u64),
+    Disconnected(DisconnectedMessage),
+    CharLoginFailed(u8),
+}
+
+/// The native login's messages since the last idle, in the order the manager takes them: the
+/// logon's own first, its list ending it ahead of the connect that list answers.
+fn read_news(mut news: LoginNews, abandon: Option<Res<crate::net::LoginAbandon>>) -> Vec<News> {
+    let mut out = Vec::new();
+    out.extend(news.stages.read().map(|m| News::Stage(m.stage)));
+    out.extend(
+        news.results
+            .read()
+            .map(|m| News::CharResult(m.action, m.code)),
+    );
+    let lists: Vec<News> = news
+        .realm_lists
+        .read()
+        .map(|m| News::RealmList(m.realms.clone(), m.failed))
+        .collect();
+    if !lists.is_empty() {
+        out.push(News::LogonDone);
     }
-    let now = crate::net::LoginAbandon::now(asks.abandon.as_deref());
-    if let Some(choice) = asks.realm.as_deref() {
+    out.extend(
+        news.queued
+            .read()
+            .map(|m| News::Queued(m.position, m.realm.clone())),
+    );
+    out.push(News::AuthTick);
+    out.extend(lists);
+    out.extend(news.failures.read().map(|m| News::Failed(m.clone())));
+    // A session of an attempt a Cancel or a disconnect has passed is not the screen's.
+    let generation = crate::net::LoginAbandon::now(abandon.as_deref());
+    out.extend(
+        news.world_auths
+            .read()
+            .filter(|m| m.generation == generation)
+            .map(|m| News::WorldAuth(m.realm.clone(), m.epoch)),
+    );
+    out.extend(
+        news.roster_failures
+            .read()
+            .map(|m| News::RosterFailed(m.epoch)),
+    );
+    out.extend(
+        news.rosters
+            .read()
+            .map(|m| News::Roster(m.characters.clone(), m.cause, m.epoch)),
+    );
+    out.extend(
+        news.disconnects
+            .read()
+            .map(|m| News::Disconnected(m.clone())),
+    );
+    out.extend(
+        news.char_login_failures
+            .read()
+            .map(|m| News::CharLoginFailed(m.result)),
+    );
+    out
+}
+
+/// The glue idle (`0x4dab40`), under the stock glue screens: a ready alert (`0x4dabcd`), the
+/// Scan.dll check's end (`0x4db9a8`), the native login's news and the screen state's arm, each
+/// event fired where its step leaves it with the `World` lent ([`settle`]), then the scripted
+/// run's pick.
+pub(crate) fn drive_glue_mgr(world: &mut World) {
+    if !world.contains_resource::<GlueMgr>() {
+        return;
+    }
+    let Some(Head {
+        glue_up,
+        addon_list,
+    }) = crate::script_calls::step_ran(world.run_system_cached(head))
+    else {
+        return;
+    };
+    let now_ms = world
+        .get_resource::<Time>()
+        .map_or(0, |t| t.elapsed().as_millis() as u32);
+    if addon_list {
+        crate::ui_script::safe_world::raise(world, "ADDON_LIST_UPDATE", Vec::new());
+    }
+    // The alert a finished fetch left, shown before anything else this frame.
+    if glue_up {
+        step(world, |_, mgr, logins| mgr.show_alert(logins));
+        // The glue manager's idle arm for the Scan.dll check.
+        crate::ui_script::safe_world::lend(world, |s| s.run_glue_scan_tick());
+    }
+    let news = crate::script_calls::step_ran(world.run_system_cached(read_news));
+    for item in news.unwrap_or_default() {
+        step(world, |world, mgr, _| match item {
+            News::Stage(stage) => mgr.on_stage(stage, glue_up),
+            News::CharResult(action, code) => mgr.on_char_result(action, code),
+            News::LogonDone => mgr.on_logon_done(),
+            News::Queued(position, realm) => mgr.on_queued(position, realm, now_ms),
+            News::AuthTick => {
+                if mgr.auth_final {
+                    mgr.tick();
+                }
+            }
+            News::RealmList(realms, failed) => {
+                // The name a connect resolves.
+                let name = glue_vm(world)
+                    .and_then(|s| s.cvar(crate::realm_select::CVAR_REALM_NAME))
+                    .unwrap_or_default();
+                mgr.on_realm_list(realms, failed, &name);
+            }
+            News::Failed(msg) => mgr.on_failed(&msg),
+            News::WorldAuth(realm, epoch) => mgr.on_world_authenticated(realm, epoch),
+            News::RosterFailed(epoch) => mgr.on_roster_failed(epoch),
+            News::Roster(characters, cause, epoch) => mgr.on_roster(characters, cause, epoch),
+            News::Disconnected(msg) => {
+                mgr.on_disconnected(msg.end, msg.session_over, msg.kick_reason);
+            }
+            News::CharLoginFailed(result) => mgr.on_char_login_failed(result),
+        });
+    }
+    step(world, |_, mgr, _| mgr.tick());
+    scripted_pick(world);
+}
+
+/// Send the asks made so far: the login engine's, and the park requests in the order they were
+/// made, the realm requests stamped with the abandon generation as they go.
+fn send_asks(world: &mut World, mgr: &mut GlueMgr) {
+    let (logins, park_asks) = mgr.take_asks();
+    if !logins.is_empty() {
+        if let Some(mut asks) = world.get_resource_mut::<Messages<GlueLogin>>() {
+            for ask in logins {
+                asks.write(ask);
+            }
+        }
+    }
+    let now = crate::net::LoginAbandon::now(world.get_resource::<crate::net::LoginAbandon>());
+    if let Some(choice) = world.get_resource::<crate::net::RealmChoice>() {
         for mut ask in park_asks {
             if let ParkRequest::Realm(RealmRequest::Enter { generation, .. }) = &mut ask {
                 *generation = now;
@@ -2259,27 +2439,94 @@ fn seed(mgr: &mut GlueMgr, script: &mut UiScript, realms: Option<&crate::realm_s
     script.set_glue_server(GlueServer { name, pvp, rp });
 }
 
-/// Fire the outbox into the glue VM, the texts resolved through its own strings.
-fn flush(mgr: &mut GlueMgr, script: &mut UiScript, now_ms: u32, names: &RosterNames) {
-    // The roster load can queue more (the realm list's dialog), which goes out in turn.
-    while !mgr.outbox.is_empty() {
-        for out in std::mem::take(&mut mgr.outbox) {
-            flush_one(mgr, script, now_ms, names, out);
-        }
-    }
+/// What an outbox entry raises, resolved against the manager and the VM's strings.
+enum Raise {
+    Event(&'static str, Vec<ScriptValue>),
+    /// The realm list's rebuild, which fires `OPEN_REALM_LIST` or `GET_PREFERRED_REALM_INFO`.
+    Rebuild,
+    /// The roster's teardown and its two events.
+    Teardown,
+    /// The roster's load and its events.
+    Roster(Vec<GlueCharacter>),
+    /// One record redrawn, then `CHARACTER_LIST_UPDATE`.
+    Updated(GlueCharacter),
 }
 
-fn flush_one(
-    mgr: &mut GlueMgr,
-    script: &mut UiScript,
+/// Fire one outbox entry into the glue VM with the `World` lent, then take what it left: the
+/// cells its listeners moved, and the roster load's ask for the realm list.
+fn fire(world: &mut World, out: Outgoing) {
+    let now_ms = world
+        .get_resource::<Time>()
+        .map_or(0, |t| t.elapsed().as_millis() as u32);
+    let Some(raise) = with_mgr(world, |world, mgr| {
+        let script = glue_vm(world)?;
+        let names = RosterNames {
+            areas: world
+                .get_resource::<crate::area::AreaTableRes>()
+                .map(|a| &a.0),
+            create: world
+                .get_resource::<crate::entities::CharCreate>()
+                .map(|c| &c.0),
+            classes: world
+                .get_resource::<crate::chr_classes::ChrClassTable>()
+                .map(|c| &c.0),
+            creatures: world.get_resource::<crate::entities::Creatures>(),
+        };
+        resolve(mgr, &script, now_ms, &names, out)
+    })
+    .flatten() else {
+        return;
+    };
+    let loaded = matches!(raise, Raise::Roster(_));
+    // The roster load asks for the realm list when no realm has been chosen (`RequestRealmList(1)`).
+    let ask_realms = crate::ui_script::safe_world::lend(world, |script| match raise {
+        Raise::Event(event, args) => {
+            script.fire_event(event, args);
+            false
+        }
+        Raise::Rebuild => {
+            script.rebuild_glue_realms();
+            false
+        }
+        Raise::Teardown => {
+            script.teardown_glue_roster();
+            false
+        }
+        Raise::Roster(roster) => script.load_glue_roster(roster),
+        Raise::Updated(character) => {
+            script.update_glue_character(character);
+            false
+        }
+    })
+    .unwrap_or(false);
+    with_mgr(world, |world, mgr| {
+        if let Some(script) = glue_vm(world) {
+            mgr.pull(&script);
+        }
+        if ask_realms {
+            mgr.request_realm_list(true);
+        }
+        if loaded {
+            mgr.roster_loaded = true;
+            mgr.addons_stale = true;
+        }
+    });
+}
+
+/// What `out` raises, its texts resolved through the VM's own strings; `None` for a record that
+/// is gone.
+fn resolve(
+    mgr: &GlueMgr,
+    script: &UiScript,
     now_ms: u32,
     names: &RosterNames,
     out: Outgoing,
-) {
-    let text = |script: &UiScript, t: &Text| match t {
+) -> Option<Raise> {
+    let text = |t: &Text| match t {
         Text::Key(k) => script.global_text(k),
         Text::Raw(s) => s.clone(),
     };
+    let event = |name: &'static str, args: Vec<ScriptValue>| Some(Raise::Event(name, args));
     match out {
         Outgoing::Open {
             which,
@@ -2288,12 +2535,12 @@ fn flush_one(
         } => {
             let mut args = vec![ScriptValue::Str(which.to_string())];
             if t.is_some() || data.is_some() {
-                args.push(t.map_or(ScriptValue::Nil, |t| ScriptValue::Str(text(script, &t))));
+                args.push(t.map_or(ScriptValue::Nil, |t| ScriptValue::Str(text(&t))));
             }
             if let Some(d) = data {
                 args.push(ScriptValue::Str(d));
             }
-            script.fire_event("OPEN_STATUS_DIALOG", args);
+            event("OPEN_STATUS_DIALOG", args)
         }
         Outgoing::Refusal { key, help } => {
             let text = script.global_text(key);
@@ -2305,17 +2552,17 @@ fn flush_one(
                 (false, true) => "CONNECTION_HELP",
                 (false, false) => "OKAY",
             };
-            script.fire_event(
+            event(
                 "OPEN_STATUS_DIALOG",
                 vec![ScriptValue::Str(which.into()), ScriptValue::Str(text)],
-            );
+            )
         }
         Outgoing::Update { text: t, button } => {
-            let mut args = vec![ScriptValue::Str(text(script, &t))];
+            let mut args = vec![ScriptValue::Str(text(&t))];
             if let Some(b) = button {
-                args.push(ScriptValue::Str(text(script, &b)));
+                args.push(ScriptValue::Str(text(&b)));
             }
-            script.fire_event("UPDATE_STATUS_DIALOG", args);
+            event("UPDATE_STATUS_DIALOG", args)
         }
         Outgoing::Queue => {
             let body = mgr
@@ -2324,46 +2571,41 @@ fn flush_one(
                     script.global_text(key)
                 });
             let button = script.global_text("CHANGE_REALM");
-            script.fire_event(
+            event(
                 "UPDATE_STATUS_DIALOG",
                 vec![ScriptValue::Str(body), ScriptValue::Str(button)],
-            );
+            )
         }
         Outgoing::Screen(name) => {
-            script.fire_event("SET_GLUE_SCREEN", vec![ScriptValue::Str(name.to_string())]);
+            event("SET_GLUE_SCREEN", vec![ScriptValue::Str(name.to_string())])
         }
-        Outgoing::Disconnected(reason) => script.fire_event(
+        Outgoing::Disconnected(reason) => event(
             "DISCONNECTED_FROM_SERVER",
             vec![ScriptValue::Int(i64::from(reason))],
         ),
-        Outgoing::Close => script.fire_event("CLOSE_STATUS_DIALOG", Vec::new()),
-        Outgoing::Rebuild => {
-            script.rebuild_glue_realms();
-            mgr.realm_cells = script.glue_realm_cells();
-        }
-        Outgoing::Teardown => script.teardown_glue_roster(),
-        Outgoing::SelectLast => script.fire_event("SELECT_LAST_CHARACTER", Vec::new()),
-        Outgoing::SelectFirst => script.fire_event("SELECT_FIRST_CHARACTER", Vec::new()),
-        Outgoing::ServerAlert(text) => {
-            script.fire_event("SHOW_SERVER_ALERT", vec![ScriptValue::Str(text)]);
-        }
+        Outgoing::Close => event("CLOSE_STATUS_DIALOG", Vec::new()),
+        Outgoing::Rebuild => Some(Raise::Rebuild),
+        Outgoing::Teardown => Some(Raise::Teardown),
+        Outgoing::SelectLast => event("SELECT_LAST_CHARACTER", Vec::new()),
+        Outgoing::SelectFirst => event("SELECT_FIRST_CHARACTER", Vec::new()),
+        Outgoing::ServerAlert(text) => event("SHOW_SERVER_ALERT", vec![ScriptValue::Str(text)]),
         Outgoing::ForceRename(t) => {
             let key = match t {
                 Text::Key(k) => k.to_string(),
                 Text::Raw(s) => s,
             };
-            script.fire_event("FORCE_RENAME_CHARACTER", vec![ScriptValue::Str(key)]);
+            event("FORCE_RENAME_CHARACTER", vec![ScriptValue::Str(key)])
         }
-        Outgoing::ForceDecline => script.fire_event(
+        Outgoing::ForceDecline => event(
             "FORCE_DECLINE_CHARACTER",
             vec![ScriptValue::Str("CHAR_DECLINE_FAILED".into())],
         ),
-        Outgoing::Updated(guid) => {
-            if let Some(c) = mgr.roster.iter().find(|c| c.guid == guid) {
-                script.update_glue_character(glue_character(c, names));
-            }
-        }
-        Outgoing::SplitNotice(s) => script.fire_event(
+        Outgoing::Updated(guid) => mgr
+            .roster
+            .iter()
+            .find(|c| c.guid == guid)
+            .map(|c| Raise::Updated(glue_character(c, names))),
+        Outgoing::SplitNotice(s) => event(
             "SERVER_SPLIT_NOTICE",
             vec![
                 ScriptValue::Int(i64::from(s.client_state as i32)),
@@ -2371,20 +2613,12 @@ fn flush_one(
                 ScriptValue::Str(s.date),
             ],
         ),
-        Outgoing::Roster => {
-            let roster = mgr
-                .roster
+        Outgoing::Roster => Some(Raise::Roster(
+            mgr.roster
                 .iter()
                 .map(|c| glue_character(c, names))
-                .collect();
-            // `RequestRealmList(1)`, when no realm has been chosen.
-            if script.load_glue_roster(roster) {
-                mgr.request_realm_list(true);
-            }
-            mgr.realm_cells = script.glue_realm_cells();
-            mgr.roster_loaded = true;
-            mgr.addons_stale = true;
-        }
+                .collect(),
+        )),
     }
 }
 

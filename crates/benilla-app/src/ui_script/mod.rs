@@ -476,12 +476,14 @@ impl Plugin for UiScriptPlugin {
             // ahead of it, else the next.
             .init_resource::<ReloadUiPending>()
             .init_resource::<ReloadEntry>()
-            // The glue idle's world-entry leg (`0x4dab40`), after the frame's packets: the login
-            // the last frame's load owes (`0x4db95a`), or the game init with the UI load
-            // (`0x4db8f5`), one per call. Exclusive edges on the VM.
+            // The glue idle (`0x4dab40`), after the frame's packets: the alert, the native
+            // login's news and the screen state's arm, each raise with the `World` lent; then its
+            // world-entry leg, the login the last frame's load owes (`0x4db95a`), or the game
+            // init with the UI load (`0x4db8f5`), one per call. Exclusive edges on the VM.
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
                 (
+                    glue_mgr::drive_glue_mgr,
                     lifecycle::send_owed_login,
                     lifecycle::run_pending_entry_load,
                 )

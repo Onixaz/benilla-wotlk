@@ -943,13 +943,20 @@ fn a_declension_answer_flags_the_record_or_asks_again() {
     assert_eq!(m.enter_after, Some(0x2A));
 }
 
-/// `SMSG_REALM_SPLIT` (`0x4d8200`) fires `SERVER_SPLIT_NOTICE` with its two states as `%d` and
-/// the date, which `GlueParent.lua` stores for the character screen.
+/// `SMSG_REALM_SPLIT` (`0x4d8200`) fires `SERVER_SPLIT_NOTICE` from its handler (`0x4d8258`) with
+/// its two states as `%d` and the date, which `GlueParent.lua` stores for the character screen.
 #[test]
 fn a_realm_split_answer_fires_the_split_notice() {
     use bevy::ecs::system::RunSystemOnce;
     let mut w = World::new();
+    let script = UiScript::new_glue().unwrap();
+    script
+        .run(
+            "probe = CreateFrame('Frame') probe:RegisterEvent('SERVER_SPLIT_NOTICE')              probe:SetScript('OnEvent', function(self, event, a, b, c)              SPLIT = a .. ',' .. b .. ',' .. c end)",
+        )
+        .unwrap();
     w.insert_resource(accepted());
+    w.insert_non_send_resource(script);
     let split = benilla_protocol::messages::RealmSplit {
         client_state: 0xFFFF_FFFF,
         split_state: 1,
@@ -957,27 +964,14 @@ fn a_realm_split_answer_fires_the_split_notice() {
     };
     w.run_system_once_with(
         on_realm_split,
-        benilla_protocol::SessionEvent::RealmSplit(split.clone()),
+        benilla_protocol::SessionEvent::RealmSplit(split),
     )
     .unwrap();
-    let mut m = w.remove_resource::<GlueMgr>().unwrap();
-    assert_eq!(m.outbox, [Outgoing::SplitNotice(split)]);
-
-    let mut script = UiScript::new().unwrap();
-    script
-        .run(
-            "probe = CreateFrame('Frame') probe:RegisterEvent('SERVER_SPLIT_NOTICE')              probe:SetScript('OnEvent', function(self, event, a, b, c)              SPLIT = a .. ',' .. b .. ',' .. c end)",
-        )
-        .unwrap();
-    let names = RosterNames {
-        areas: None,
-        create: None,
-        classes: None,
-        creatures: None,
-    };
-    flush(&mut m, &mut script, 0, &names);
+    assert!(w.resource::<GlueMgr>().outbox.is_empty());
     assert_eq!(
-        script.eval::<String>("return SPLIT").unwrap(),
+        w.non_send_resource::<UiScript>()
+            .eval::<String>("return SPLIT")
+            .unwrap(),
         "-1,1,01/01/01"
     );
 }
@@ -1015,13 +1009,14 @@ pub(super) fn stock_app() -> (
         .add_message::<crate::net::CharActionResultMessage>()
         .add_message::<crate::net::CharacterLoginFailedMessage>()
         .add_message::<GlueLogin>()
-        .add_message::<crate::sound::GlueMusicRequest>()
-        .add_message::<crate::ui_script::server_alert::LaunchUrl>()
+        .init_resource::<crate::ui_script::server_alert::Launched>()
         .add_message::<AppExit>()
         .init_resource::<crate::portrait::GluePreview>()
         .add_systems(
             Update,
             (
+                // A verb a test ran with no `World` lent acts here, ahead of the idle.
+                crate::script_calls::apply_script_calls,
                 drive_glue_mgr,
                 super::super::glue_scene::feed_stock_glue_preview,
                 crate::login::answer_glue,
@@ -1365,14 +1360,14 @@ fn live_app_with(
         .add_message::<crate::net::CharActionResultMessage>()
         .add_message::<crate::net::CharacterLoginFailedMessage>()
         .add_message::<GlueLogin>()
-        .add_message::<crate::sound::GlueMusicRequest>()
-        .add_message::<crate::ui_script::server_alert::LaunchUrl>()
+        .init_resource::<crate::ui_script::server_alert::Launched>()
         .add_message::<AppExit>()
         .init_resource::<crate::portrait::GluePreview>()
         .add_systems(
             Update,
             (
                 pump,
+                crate::script_calls::apply_script_calls,
                 drive_glue_mgr,
                 super::super::glue_scene::feed_stock_glue_preview,
                 crate::login::answer_glue,
@@ -2256,7 +2251,7 @@ fn a_body_without_the_prefix_shows_no_alert() {
     assert_eq!(app.world().resource::<GlueMgr>().state, ScreenState::Logon);
 }
 
-/// `LaunchURL` reaches the host as a launch message, for a whitelisted URL only.
+/// `LaunchURL` reaches the host's opener, for a whitelisted URL only.
 #[test]
 fn launch_url_reaches_the_host_for_a_whitelisted_url() {
     let _ = benilla_formats::wow_data_or_skip!();
@@ -2265,13 +2260,11 @@ fn launch_url_reaches_the_host_for_a_whitelisted_url() {
         .run("LaunchURL('http://example.com/') LaunchURL('http://www.worldofwarcraft.com/news')")
         .unwrap();
     app.update();
-    let launched: Vec<String> = app
+    let launched = &app
         .world()
-        .resource::<Messages<crate::ui_script::server_alert::LaunchUrl>>()
-        .iter_current_update_messages()
-        .map(|m| m.0.clone())
-        .collect();
-    assert_eq!(launched, ["http://www.worldofwarcraft.com/news"]);
+        .resource::<crate::ui_script::server_alert::Launched>()
+        .0;
+    assert_eq!(launched, &["http://www.worldofwarcraft.com/news"]);
 }
 
 /// A refused character login is state 11 (`0x4066a0`): its `CHAR_LOGIN_*` text in `OKAY` every

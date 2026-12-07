@@ -61,8 +61,8 @@ fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|l| l.to_string()).collect()
 }
 
-/// `DefaultServerLogin`: today nothing moves in the call, and the drive after the tick takes the
-/// request: state 1, the `CANCEL` dialog and the logon's ask.
+/// `DefaultServerLogin` (`0x4dc260` -> `0x4d8a30`) inside its call: state 1, the `CANCEL` dialog
+/// (`0x4d8b1f`) and the logon's ask (`0x4d8b2a`), with nothing left for the idle.
 #[test]
 fn default_server_login_starts_the_logon() {
     let _ = benilla_formats::wow_data_or_skip!();
@@ -72,18 +72,21 @@ fn default_server_login_starts_the_logon() {
         &mut app,
         "Mark('before') DefaultServerLogin('probe', 'secret') Mark('after')",
     );
-    assert_eq!(pins(&app), strings(&["before", "after"]));
-    assert_eq!(state(&app), ScreenState::Idle);
-    assert!(logins(&app).is_empty());
-    app.update();
     assert_eq!(
         pins(&app),
-        strings(&["OPEN_STATUS_DIALOG CANCEL | connected=nil chars=0"])
+        strings(&[
+            "before",
+            "OPEN_STATUS_DIALOG CANCEL | connected=nil chars=0",
+            "after"
+        ])
     );
     assert_eq!(state(&app), ScreenState::Logon);
     assert_eq!(logins(&app), ["submit"]);
+    app.update();
+    assert!(pins(&app).is_empty(), "the idle has nothing of the verb's");
+    assert_eq!(state(&app), ScreenState::Logon);
 
-    // An empty account opens `OKAY` and starts nothing.
+    // An empty account opens `OKAY` in the call and starts nothing.
     run(&mut app, "StatusDialogClick()");
     app.update();
     let _ = pins(&app);
@@ -91,35 +94,41 @@ fn default_server_login_starts_the_logon() {
         &mut app,
         "Mark('before') DefaultServerLogin('', 'x') Mark('after')",
     );
-    assert_eq!(pins(&app), strings(&["before", "after"]));
-    app.update();
     assert_eq!(
         pins(&app),
-        strings(&["OPEN_STATUS_DIALOG OKAY | connected=nil chars=0"])
+        strings(&[
+            "before",
+            "OPEN_STATUS_DIALOG OKAY | connected=nil chars=0",
+            "after"
+        ])
     );
     assert_eq!(state(&app), ScreenState::Idle);
+    app.update();
+    assert!(pins(&app).is_empty());
 }
 
-/// `StatusDialogClick` during the logon: today the state stands through the call and the drive
-/// cancels the logon.
+/// `StatusDialogClick` during the logon (`0x4dc500` -> `0x4d98d0`) cancels it inside its call.
 #[test]
 fn status_dialog_click_cancels_the_logon() {
     let _ = benilla_formats::wow_data_or_skip!();
     let (mut app, _rx, _) = stock_app();
     run(&mut app, "DefaultServerLogin('probe', 'secret')");
-    app.update();
     assert_eq!(state(&app), ScreenState::Logon);
+    app.update();
     app.update();
     run(&mut app, "StatusDialogClick()");
-    assert_eq!(state(&app), ScreenState::Logon);
-    assert!(logins(&app).is_empty());
-    app.update();
     assert_eq!(state(&app), ScreenState::Idle);
     assert_eq!(logins(&app), ["abandon"]);
+    app.update();
+    assert_eq!(state(&app), ScreenState::Idle);
+    assert!(
+        logins(&app).is_empty(),
+        "the ask went out once, in the call"
+    );
 }
 
-/// `DisconnectFromServer` with the world link up: today the flag reads 1 through the call and the
-/// drive drops the link.
+/// `DisconnectFromServer` with the world link up (`0x4dda10`): the connection's flag falls inside
+/// the call (`0x6b0948`), so the next line reads nil, and the ask is the host's by then.
 #[test]
 fn disconnect_from_server_drops_the_link() {
     let _ = benilla_formats::wow_data_or_skip!();
@@ -133,10 +142,13 @@ fn disconnect_from_server_drops_the_link() {
         "Mark(tostring(IsConnectedToServer())) DisconnectFromServer() \
          Mark(tostring(IsConnectedToServer()))",
     );
-    assert_eq!(pins(&app), strings(&["1", "1"]));
-    assert!(logins(&app).is_empty());
-    app.update();
+    assert_eq!(pins(&app), strings(&["1", "nil"]));
     assert_eq!(logins(&app), ["disconnect"]);
+    app.update();
+    assert!(
+        logins(&app).is_empty(),
+        "the ask went out once, in the call"
+    );
     assert_eq!(
         vm(&app)
             .eval::<Option<f64>>("return IsConnectedToServer()")
@@ -146,8 +158,8 @@ fn disconnect_from_server_drops_the_link() {
     assert!(pins(&app).is_empty(), "the verb raises nothing");
 }
 
-/// The agreements' accepts: today the CVar reads its old value through the call and takes "1" at
-/// the drive.
+/// The agreements' accepts set their CVar inside the call (`0x4d7e40`, `0x4d7f00`); one a changed
+/// text re-armed at -2 goes to -1 (`0x4d7e6f`), the scan's to 1 whatever it held.
 #[test]
 fn accepting_an_agreement_sets_its_cvar() {
     let _ = benilla_formats::wow_data_or_skip!();
@@ -157,7 +169,7 @@ fn accepting_an_agreement_sets_its_cvar() {
         "Pin = {} AcceptTOS() AcceptScanning() \
          table.insert(Pin, GetCVar('readTOS') .. GetCVar('readScanning'))",
     );
-    assert_eq!(pins(&app), strings(&["00"]));
+    assert_eq!(pins(&app), strings(&["11"]));
     app.update();
     assert_eq!(
         vm(&app)
@@ -165,53 +177,57 @@ fn accepting_an_agreement_sets_its_cvar() {
             .unwrap(),
         "11"
     );
+    run(
+        &mut app,
+        "SetCVar('readEULA', '-2') SetCVar('readScanning', '-2') AcceptEULA() AcceptScanning() \
+         table.insert(Pin, GetCVar('readEULA') .. ' ' .. GetCVar('readScanning'))",
+    );
+    assert_eq!(pins(&app), strings(&["-1 1"]));
 }
 
-/// `RequestRealmList(1)` and `CancelRealmListQuery`: today the state stands through each call and
-/// the drive opens the query's dialog, then cancels it.
+/// `RequestRealmList(1)` (`0x4d9610`) and `CancelRealmListQuery` (`0x4d9590`) inside their calls:
+/// state 4 and the query's dialog (`0x4d9648`), then state 0.
 #[test]
 fn request_realm_list_opens_its_query() {
     let _ = benilla_formats::wow_data_or_skip!();
     let (mut app, _rx, _) = stock_app();
     run(&mut app, OBSERVER);
     run(&mut app, "Mark('before') RequestRealmList(1) Mark('after')");
-    assert_eq!(pins(&app), strings(&["before", "after"]));
-    assert_eq!(state(&app), ScreenState::Idle);
-    app.update();
     assert_eq!(state(&app), ScreenState::RealmList);
     let lines = pins(&app);
-    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(
-        lines[0].starts_with("OPEN_STATUS_DIALOG CANCEL"),
+        lines[0] == "before"
+            && lines[1].starts_with("OPEN_STATUS_DIALOG CANCEL")
+            && lines[2] == "after",
         "{lines:?}"
     );
     run(&mut app, "CancelRealmListQuery()");
-    assert_eq!(state(&app), ScreenState::RealmList);
-    app.update();
     assert_eq!(state(&app), ScreenState::Idle);
 }
 
-/// `LaunchURL`: today nothing reaches the host in the call.
+/// `LaunchURL` (`0x4dc1c0`) reaches the host's opener inside its call, once.
 #[test]
 fn launch_url_reaches_the_host() {
     let _ = benilla_formats::wow_data_or_skip!();
     let (mut app, _rx, _) = stock_app();
     let launched = |app: &App| {
         app.world()
-            .resource::<Messages<crate::ui_script::server_alert::LaunchUrl>>()
-            .iter_current_update_messages()
-            .count()
+            .resource::<crate::ui_script::server_alert::Launched>()
+            .0
+            .len()
     };
     run(&mut app, "LaunchURL('http://www.worldofwarcraft.com/news')");
-    assert_eq!(launched(&app), 0);
+    assert_eq!(launched(&app), 1);
     app.update();
     assert_eq!(launched(&app), 1);
 }
 
 /// The world connect to the character screen over a fake world server, as the observer sees the
-/// drive raise it: the roster's teardown, the screen, whose show asks for the list, the retrieving
-/// dialog a frame behind its ask, and the load. Today every event of a frame fires after the
-/// drive's whole pass, so the completion's re-text already reads the loaded roster.
+/// glue idle raise it (`0x4dab40`), each event at its step: the roster's teardown, the screen
+/// (`0x4db5c4`), whose show asks for the list and opens the retrieving dialog in that step
+/// (`0x4d95f8`); then the completion's re-text (`0x4db5ec`) and the close (`0x4db676`) ahead of the
+/// load (`0x4db67e`), both still reading the empty roster.
 #[test]
 fn the_connect_raises_the_character_screen_and_its_roster() {
     let _ = benilla_formats::wow_data_or_skip!();
@@ -238,16 +254,16 @@ fn the_connect_raises_the_character_screen_and_its_roster() {
             "CHARACTER_LIST_UPDATE nil | connected=1 chars=0",
             "SET_GLUE_SCREEN charselect | connected=1 chars=0",
             "OPEN_STATUS_DIALOG CANCEL | connected=1 chars=0",
-            "UPDATE_STATUS_DIALOG Character list retrieved | connected=1 chars=3",
-            "CLOSE_STATUS_DIALOG nil | connected=1 chars=3",
+            "UPDATE_STATUS_DIALOG Character list retrieved | connected=1 chars=0",
+            "CLOSE_STATUS_DIALOG nil | connected=1 chars=0",
             "UPDATE_SELECTED_CHARACTER 2 | connected=1 chars=3",
             "CHARACTER_LIST_UPDATE nil | connected=1 chars=3",
         ])
     );
 }
 
-/// `EnterWorld` on the character screen: today nothing commits in the call, and the drive takes
-/// the pick: state 10 and the world entry.
+/// `EnterWorld` on the character screen (`0x4dc510` -> `0x4d9bd0`) commits inside its call: state
+/// 10 and the world entry, once.
 #[test]
 fn enter_world_commits_the_pick() {
     let _ = benilla_formats::wow_data_or_skip!();
@@ -265,9 +281,8 @@ fn enter_world_commits_the_pick() {
             .collect::<Vec<_>>()
     };
     run(&mut app, "EnterWorld()");
-    assert_eq!(state(&app), ScreenState::Idle);
-    assert!(committed(&app).is_empty());
-    app.update();
     assert_eq!(state(&app), ScreenState::EnterWorld);
     assert_eq!(committed(&app), [0x12]);
+    app.update();
+    assert_eq!(state(&app), ScreenState::EnterWorld);
 }

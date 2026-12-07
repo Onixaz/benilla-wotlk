@@ -45,12 +45,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_glue_requests",
-        "ui_script/glue_mgr.rs",
-        "drive_glue_mgr",
-        1392,
-    ),
-    (
         "take_guild_bank_requests",
         "ui_guild_bank/mod.rs",
         "drain_guild_bank",

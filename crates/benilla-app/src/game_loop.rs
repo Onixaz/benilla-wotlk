@@ -24,7 +24,7 @@
 //! | `0x403340`, the client idle | 0.0 | world entry `0x40566e`, game destroy `0x40652f` | [`IdleHandler::Client`] |
 //! | `0x52af40`, the UI idle | 0.0 | FrameXML init `0x52ae4f`, UI shutdown `0x529112`, both inside a `/reload` (`0x52b03e`, `0x52b043`) | [`IdleHandler::Ui`] |
 //! | the zone sounds' idle | 0.0 | world entry `0x4055e7` | the zone audio runs in the render (#1683) |
-//! | `0x4dab40`, the glue screen's idle | 0.0 | glue init `0x4dbb27` (process start, `0x4041ef`), glue shutdown `0x4dbbf9` | [`IdleHandler::Glue`]: the world entry's game init and its owed login; the glue screens' own polls run after the tick in `drive_glue_mgr` while its asks are a queue (#1392) |
+//! | `0x4dab40`, the glue screen's idle | 0.0 | glue init `0x4dbb27` (process start, `0x4041ef`), glue shutdown `0x4dbbf9` | [`IdleHandler::Glue`]: the glue screens' polls and raises (`drive_glue_mgr`), then the world entry's owed login and its game init |
 //! | `0x4f8730`, the world frame's idle | -1000.0 | world frame create `0x4fae91` | the active mover's display, in the world update |
 
 use bevy::ecs::schedule::{ExecutorKind, ScheduleLabel};
@@ -126,8 +126,9 @@ pub(crate) enum IdleHandler {
     /// logout, sit and AFK legs (`0x52b273`-`0x52b349`).
     Ui,
     /// `0x4dab40`, the glue screen's idle: registered at the glue init (`0x4dbb27`), at process
-    /// start, so it runs behind every later 0.0 registration. Its world-entry leg: the owed login
-    /// (`0x4db95a`) and the game init with the UI load (`0x4db8f5` -> `0x405540`), one per call.
+    /// start, so it runs behind every later 0.0 registration: the glue screens' polls, each event
+    /// raised at its arm, then the world-entry leg, the owed login (`0x4db95a`) and the game init
+    /// with the UI load (`0x4db8f5` -> `0x405540`), one per call.
     Glue,
 }
 
