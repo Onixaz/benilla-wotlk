@@ -295,11 +295,10 @@ fn send_flag(net: Option<&NetCommands>, id: u32) {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct TutorialLive<'w> {
     tutorials: Option<ResMut<'w, Tutorials>>,
-    sounds: Option<ResMut<'w, crate::sound::MessageSounds>>,
 }
 
 impl TutorialLive<'_> {
-    /// The trigger's head (`0x530840`); the cue plays as the event is owed (`0x5308a5`).
+    /// The trigger's head (`0x530840`); the VM's trigger plays the cue of an owed event (`0x5308a5`).
     pub(crate) fn trigger_head(&mut self, id: u32, net: Option<&NetCommands>) -> bool {
         let Some(tutorials) = self.tutorials.as_mut() else {
             return false;
@@ -312,12 +311,7 @@ impl TutorialLive<'_> {
                 }
                 false
             }
-            Head::Fire => {
-                if let Some(sounds) = self.sounds.as_mut() {
-                    sounds.push_cue(TUTORIAL_POPUP_SOUND);
-                }
-                true
-            }
+            Head::Fire => true,
         }
     }
 
@@ -393,9 +387,8 @@ pub(crate) fn trigger_now(world: &mut World, id: u32) {
 
 /// The popup cue (`0x5308a5`) and `TUTORIAL_TRIGGER(id + 1)` (`0x5308b8`), with the `World` lent.
 fn publish(world: &mut World, id: u32) {
-    if let Some(mut sounds) = world.get_resource_mut::<crate::sound::MessageSounds>() {
-        sounds.push_cue(TUTORIAL_POPUP_SOUND);
-    }
+    let cue = benilla_ui::script::SoundRequest::KitName(TUTORIAL_POPUP_SOUND.to_string());
+    crate::sound::ui::play_request(world, cue);
     let args = vec![ScriptValue::Int(i64::from(id) + 1)];
     crate::ui_script::live::with_live_world(world, |s| s.fire_event("TUTORIAL_TRIGGER", args));
 }
@@ -537,7 +530,6 @@ mod tests {
         let mut w = World::new();
         w.insert_resource(banked());
         w.insert_resource(NetCommands(tx));
-        w.init_resource::<crate::sound::MessageSounds>();
         let script = UiScript::new().unwrap();
         script
             .run(&format!(

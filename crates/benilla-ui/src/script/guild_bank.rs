@@ -1550,7 +1550,15 @@ mod tests {
                 "ERR_GUILD_BANK_BOUND_ITEM",
             )));
             in_call::run(&mut s, refused, "PickupGuildBankItem(1, 10)");
-            assert_eq!(crate::script::tick::fired::names(), ["UI_ERROR_MESSAGE"]);
+            // The pickup's kit, which waited for a host, then the line's sound ahead of its event (`0x52172d`, `0x52188a`).
+            assert_eq!(
+                crate::script::tick::fired::names(),
+                [
+                    "APPLIED Sound(ItemPickup(2589))",
+                    "APPLIED Sound(Message(\"ERR_GUILD_BANK_BOUND_ITEM\"))",
+                    "UI_ERROR_MESSAGE"
+                ]
+            );
             assert_eq!(s.take_shown(), ["ERR_GUILD_BANK_BOUND_ITEM"]);
             assert!(s.eval::<bool>("return GetCursorInfo() == 'item'").unwrap());
 
@@ -1558,9 +1566,9 @@ mod tests {
             s.run("HELD_AT_LINE = nil").unwrap();
             in_call::run(&mut s, refused, "PickupContainerItem(0, 1)");
             let fired = crate::script::tick::fired::names();
-            assert_eq!(fired[0], "UI_ERROR_MESSAGE", "{fired:?}");
+            assert_eq!(fired[1], "UI_ERROR_MESSAGE", "{fired:?}");
             assert!(
-                fired[1..].contains(&"CURSOR_UPDATE".to_string()),
+                fired[2..].contains(&"CURSOR_UPDATE".to_string()),
                 "{fired:?}"
             );
             assert!(s

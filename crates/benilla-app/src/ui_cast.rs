@@ -2225,8 +2225,7 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = feed_app();
         app.init_resource::<PressEdges>()
-            .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>();
+            .init_resource::<crate::ui_chat::ChatLog>();
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
             .run(&format!("ERR_NO_ATTACK_TARGET = 'Nothing' {RECORDER}"))

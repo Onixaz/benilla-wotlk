@@ -494,8 +494,6 @@ pub(crate) struct Model {
     pub(crate) temp_action_bar: u32,
     /// The main bar's page, 0-based (`[0xc1e598]`): `GetActionBarPage` answers it plus one.
     pub(crate) action_bar_page: u8,
-    /// Catalog keys of lines a verb displayed inline, whose sound the app plays.
-    pub(crate) message_sounds: Vec<&'static str>,
     /// The player's macros, owned here as 1.12 macros have no server side; the app persists them.
     pub(crate) macros: macros::MacroState,
     /// A script changed the macros: the UI shutdown owes their save (`0x566a30`).
@@ -1516,7 +1514,6 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             temp_action_bar: 0,
             action_bar_page: 0,
-            message_sounds: Vec::new(),
             macros: macros::MacroState::default(),
             macros_dirty: false,
             macros_generation: 0,

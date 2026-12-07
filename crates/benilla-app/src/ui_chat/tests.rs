@@ -3180,7 +3180,6 @@ fn the_join_verb_claims_its_record_or_skips_the_send() {
         )
         .expect("lua");
     let (mut world, rx) = send_world(script);
-    world.init_resource::<crate::sound::MessageSounds>();
     world.insert_resource(ChannelState::default());
     let joins = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<String> {
         rx.try_iter()
@@ -3255,7 +3254,6 @@ fn a_join_with_ten_records_during_the_load_shows_its_line() {
         .run(r#"ERR_TOO_MANY_CHAT_CHANNELS = "You have joined too many channels.""#)
         .expect("lua");
     let (mut world, rx) = send_world(script);
-    world.init_resource::<crate::sound::MessageSounds>();
     world.insert_resource(ChannelState {
         joined: (1..=10)
             .map(|i| Some(ChannelSlot::joined(&format!("C{i}"))))
@@ -3525,7 +3523,6 @@ fn the_group_and_language_refusals_return_before_the_afk_clear() {
         )
         .expect("lua");
     let (mut world, rx) = send_world(script);
-    world.init_resource::<crate::sound::MessageSounds>();
     world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
     world.insert_resource(crate::net::SelfGuid(Some(0x7)));
     world.insert_resource(super::away::AfkMirror(2));
@@ -3644,7 +3641,6 @@ fn a_send_during_the_load_reads_the_calling_vms_strings() {
         .run(r#"ERR_NOT_IN_GROUP = "You aren't in a party.""#)
         .expect("lua");
     let (mut world, rx) = send_world(script);
-    world.init_resource::<crate::sound::MessageSounds>();
     world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
     // The load: the chat add queues (`0x528cc9`) and the VM is out of the `World`.
     world.resource_mut::<super::ChatLog>().leave_world();
@@ -3704,7 +3700,6 @@ fn the_send_runs_its_steps_in_order() {
         )
         .expect("lua");
     let (mut world, rx) = send_world(script);
-    world.init_resource::<crate::sound::MessageSounds>();
     world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
     world.insert_resource(crate::net::SelfGuid(Some(0x7)));
     lead_a_raid(&mut world, 0x7);

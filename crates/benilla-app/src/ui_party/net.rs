@@ -12,7 +12,6 @@ use super::difficulty::RaidMap;
 use super::{GroupState, NameWait, RosterStep, GROUPTYPE_RAID};
 use crate::names::NameCache;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore, SelfGuid};
-use crate::sound::MessageSounds;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_quest::QuestStatuses;
@@ -509,9 +508,8 @@ fn list_after_loop(world: &mut World, tail: ListTail) {
     }
     unique_in(world, "PARTY_MEMBERS_CHANGED");
     if tail.invite_accept {
-        if let Some(mut sounds) = world.get_resource_mut::<MessageSounds>() {
-            sounds.push_cue(INVITE_ACCEPT_SOUND);
-        }
+        let cue = benilla_ui::script::SoundRequest::KitName(INVITE_ACCEPT_SOUND.to_string());
+        crate::sound::ui::play_request(world, cue);
     }
     let Some(mut ui) = world.get_resource_mut::<UiEvents>() else {
         return;
@@ -1970,29 +1968,26 @@ mod tests {
     }
 
     #[test]
-    fn a_join_queues_the_invite_accept_chime_and_a_resync_does_not() {
+    fn a_join_plays_the_invite_accept_chime_and_a_resync_does_not() {
+        const CHIME: &str = r#"KitName("igPlayerInviteAccept")"#;
         let (mut world, _rx) = list_world();
+        crate::sound::ui::played::take();
         let send = |world: &mut World, members: Vec<GroupMemberEntry>| {
             send_rows(world, 0, members, 7);
-            world.resource::<MessageSounds>().queued_cues().len()
+            crate::sound::ui::played::take()
         };
         assert_eq!(
             send(&mut world, vec![member(7, "Aldwyn")]),
-            1,
+            [CHIME],
             "our first party"
         );
-        assert_eq!(
-            world.resource::<MessageSounds>().queued_cues(),
-            ["igPlayerInviteAccept"]
-        );
-        assert_eq!(
-            send(&mut world, vec![member(7, "Aldwyn")]),
-            1,
+        assert!(
+            send(&mut world, vec![member(7, "Aldwyn")]).is_empty(),
             "a resync is silent"
         );
         assert_eq!(
             send(&mut world, vec![member(7, "Aldwyn"), member(8, "Brisca")]),
-            2,
+            [CHIME],
             "a member joining our party"
         );
         assert_eq!(
@@ -2094,7 +2089,6 @@ mod tests {
         let mut world = handler_world();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
-        world.init_resource::<MessageSounds>();
         world.init_resource::<QuestStatuses>();
         world.insert_resource(SelfGuid(Some(ME)));
         world.init_resource::<Time<Real>>();

@@ -25,7 +25,6 @@ pub(crate) use drain::{attack_nearest_probe, use_action, ActionPress, AttackPres
 mod drain_tests;
 pub(crate) mod drop_item;
 mod errors;
-mod feed;
 #[cfg(test)]
 mod feed_tests;
 mod net;
@@ -37,13 +36,6 @@ pub(crate) mod usable_cache;
 #[cfg(test)]
 mod verb_tests;
 mod weapon_icon;
-
-/// The slot-identity feed ([`feed::feed_actions`]), which fires `ACTIONBAR_SLOT_CHANGED`. The
-/// spellbook feed runs `.before` it: the registrar `0x542030` re-sorts the book and fires
-/// `SPELLS_CHANGED` (`0x542cd4`) and `LEARNED_SPELL_IN_TAB` (`0x542d16`) before it places the
-/// spell (`0x542de2`), so a slot's `GetActionInfo` book index resolves at its own event.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct SlotIdentityFeed;
 
 /// The rank pass over the bar's spell slots, which a local slot writer follows.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -59,7 +51,7 @@ pub(crate) use errors::take_lines_in_turn;
 pub(crate) use errors::{
     attack_actor_blocked, attack_actor_refusal, keyed_line, reagent_totem_refusal, show_at_step,
     show_in_turn, show_in_turn_then, show_line_in_world, show_line_with_vm, show_messages,
-    ui_error_text, CastFail, Caster, FillArg, MessageSink, Shown, TextSink, ToolCheck, UiError,
+    ui_error_text, CastFail, Caster, FillArg, Shown, TextSink, ToolCheck, UiError,
 };
 pub(crate) use weapon_icon::{auto_attack_icon, melee_auto_attack_icon, ranged_weapon_icon};
 
@@ -489,13 +481,10 @@ impl Plugin for UiActionPlugin {
                     ranks::normalize_action_ranks
                         .in_set(ActionRanks)
                         .after(benilla_world::schedule::WorldStage::Net),
-                    feed::feed_actions.in_set(UnitFeed).in_set(SlotIdentityFeed),
                     // The target chain queues the openers earlier in the frame.
                     drain::drain_go_openers.in_set(UiDrain),
                     // The latches must be current before the target chain's cursor reads them.
-                    track_learned_abilities
-                        .in_set(UnitFeed)
-                        .after(feed::feed_actions),
+                    track_learned_abilities.in_set(UnitFeed),
                 ),
             );
     }

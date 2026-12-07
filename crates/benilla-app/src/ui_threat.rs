@@ -298,9 +298,8 @@ impl Steps for AtStep<'_> {
             .and_then(|s| s.cvar("threatPlaySounds"))
             .is_some_and(|v| v.trim().parse::<i64>().unwrap_or(0) != 0);
         if play {
-            if let Some(mut sounds) = self.world.get_resource_mut::<crate::sound::MessageSounds>() {
-                sounds.push_kit(id);
-            }
+            let kit = benilla_ui::script::SoundRequest::KitId(id as i32);
+            crate::sound::ui::play_request(self.world, kit);
         }
     }
 
@@ -334,7 +333,6 @@ pub(crate) struct UiThreatPlugin;
 impl Plugin for UiThreatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Threat>()
-            .init_resource::<crate::sound::MessageSounds>()
             .net_handler(SessionEventKind::Connected, on_login)
             .net_handler(SessionEventKind::ThreatUpdate, on_threat)
             .net_handler(SessionEventKind::ThreatRemove, on_threat)
@@ -464,7 +462,6 @@ mod tests {
         let tutorials = |grouped: bool| {
             let mut world = World::new();
             world.init_resource::<Threat>();
-            world.init_resource::<crate::sound::MessageSounds>();
             world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
             world.init_resource::<crate::ui_party::GroupState>();
             world.insert_resource(SelfGuid(Some(ME)));

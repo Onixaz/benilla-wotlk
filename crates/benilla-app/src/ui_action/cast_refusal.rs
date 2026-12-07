@@ -8,9 +8,8 @@ use benilla_ui::script::UiScript;
 
 use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, SelfPlayer};
-use crate::sound::MessageSounds;
 
-use super::errors::{first_missing_totem, first_short_reagent, show_one};
+use super::errors::{first_missing_totem, first_short_reagent};
 use super::{cast_fail, CastFail, Caster, Shown, Spells};
 
 /// Where a cast refusal goes: into the caller's ordered stream, shown in turn with the signals
@@ -217,7 +216,10 @@ impl LastFailure {
     }
 }
 
-/// Everything a refusal's line reads and where it lands.
+/// A refusal resolved: the silent exit, the combat log's text and the line to show.
+type Refused = (bool, Option<String>, Option<Shown>);
+
+/// Everything a refusal's line reads.
 #[derive(SystemParam)]
 pub(crate) struct CastFailShow<'w, 's> {
     spells: Option<Res<'w, Spells>>,
@@ -227,24 +229,23 @@ pub(crate) struct CastFailShow<'w, 's> {
     commands: Res<'w, NetCommands>,
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
     name_tables: FailNameTables<'w>,
-    sounds: Option<ResMut<'w, MessageSounds>>,
     last: Option<ResMut<'w, LastFailure>>,
     /// The auto-ranged spell the repeat test compares (`[0xd397cc]`, `0x8083eb`).
     auto_repeat: Option<Res<'w, crate::spell::AutoRepeatActive>>,
 }
 
 impl CastFailShow<'_, '_> {
-    /// Show `fail`'s line now; a line naming an item not yet cached waits for the answer. Whether
-    /// the display took its silent exit (`0x8086ff`), which ends the cast quietly, and the text
-    /// the combat log's spell-failure entry takes after the line (`0x751ad0`).
+    /// `fail`'s line for its caller to show; a line naming an item not yet cached waits for the
+    /// answer. Whether the display took its silent exit (`0x8086ff`), which ends the cast quietly,
+    /// the text the combat log's spell-failure entry takes after the line (`0x751ad0`), and the line.
     pub(crate) fn show(
         &mut self,
-        script: Option<&mut UiScript>,
+        script: Option<&UiScript>,
         fail: CastFail,
         records: &mut dyn WaitRecord,
-    ) -> (bool, Option<String>) {
+    ) -> Refused {
         let Some(script) = script else {
-            return (false, None);
+            return (false, None, None);
         };
         // With our player present, the repeat test runs on every call before any arm (`0x80834b`, `0x80840b`); the record's callback is not this handler.
         let repeat = fail.caster == Caster::Player && !fail.redisplay && self.repeats(fail);
@@ -257,7 +258,7 @@ impl CastFailShow<'_, '_> {
                 entry,
                 crate::items::RecordWait::CastFailure(fail.requeued()),
             );
-            return (true, None);
+            return (true, None, None);
         }
         let quiet = fail.caster == Caster::Player && !fail.redisplay && self.quiet(script, fail);
         // The reason, its wire word and the resolved buffers, so a declined arm is readable from
@@ -267,22 +268,16 @@ impl CastFailShow<'_, '_> {
             fail.caster, fail.spell_id, fail.reason, fail.arg
         );
         let Some(line) = line else {
-            return (quiet, None);
+            return (quiet, None, None);
         };
         // A repeat skips the shared tail's line and log (`0x808af2`); the custom arm and 129's row show their own (`0x7fef4f`, `0x808aa5`).
         if repeat && !shows_itself(fail.reason, &line) {
-            return (quiet, None);
+            return (quiet, None, None);
         }
         let logged = (line.logs && fail.caster == Caster::Player && !fail.redisplay)
             .then(|| line.logged().to_string());
-        show_one(
-            script,
-            self.sounds.as_deref_mut(),
-            "ui_action",
-            Shown::keyed(line.key, line.text),
-        );
         // The log entry takes the shown text; nothing for a redisplay, the pet or a custom line.
-        (false, logged)
+        (false, logged, Some(Shown::keyed(line.key, line.text)))
     }
 
     /// `0x8083eb`-`0x808448` for our failure, when our player is present (`0x80834b`).
@@ -513,13 +508,21 @@ pub(crate) fn show_refusal(world: &mut World, fail: CastFail) -> bool {
     if let Some(mut seen) = world.get_resource_mut::<RefusalsSeen>() {
         seen.0.push(fail);
     }
-    let (quiet, logged) = match world.run_system_cached_with(show_refusal_now, fail) {
+    let mut vm = world
+        .get_non_send_resource::<UiScript>()
+        .map(UiScript::share);
+    let reads = vm.as_ref().map(UiScript::share);
+    let (quiet, logged, line) = match world.run_system_cached_with(resolve_refusal, (fail, reads)) {
         Ok(shown) => shown,
         Err(e) => {
             warn!("ui_action: a cast refusal was not shown: {e}");
-            (false, None)
+            (false, None, None)
         }
     };
+    // The line's sound and event inside the refusal (`0x808200` -> `0x5216f0`).
+    if let (Some(vm), Some(line)) = (vm.as_mut(), line) {
+        super::show_at_step(world, vm, "ui_action", line);
+    }
     // `0x808200` shows the line, then logs the spell failure with its text (`0x751ad0`), in turn
     // behind the line.
     if let Some(reason) = logged {
@@ -543,19 +546,18 @@ pub(crate) fn show_refusal(world: &mut World, fail: CastFail) -> bool {
 #[derive(Resource, Default)]
 pub(crate) struct FailuresLogged(pub(crate) Vec<(u32, String)>);
 
-fn show_refusal_now(
-    In(fail): In<CastFail>,
-    mut vm: crate::ui_script::InTurn,
+/// [`show_refusal`]'s reads over the engine's state, `script` a handle on the VM for its strings.
+fn resolve_refusal(
+    In((fail, script)): In<(CastFail, Option<UiScript>)>,
     mut waits: Option<NonSendMut<crate::items::RecordWaits>>,
     show: Option<CastFailShow>,
-) -> (bool, Option<String>) {
+) -> Refused {
     let Some(mut show) = show else {
-        return (false, None);
+        return (false, None, None);
     };
-    let mut script = vm.turn();
     match waits.as_deref_mut() {
-        Some(waits) => show.show(script.as_deref_mut(), fail, waits),
-        None => show.show(script.as_deref_mut(), fail, &mut ()),
+        Some(waits) => show.show(script.as_ref(), fail, waits),
+        None => show.show(script.as_ref(), fail, &mut ()),
     }
 }
 

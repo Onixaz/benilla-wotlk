@@ -1121,7 +1121,6 @@ mod tests {
             .init_resource::<crate::spell::SpellModifiers>()
             .init_resource::<crate::ui_action::RefusalsSeen>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::spell::AutoRepeatActive>()
             .init_resource::<crate::spell::targeting::SpellTargeting>()
             .init_resource::<crate::spell::HeldForPick>()
@@ -1296,12 +1295,12 @@ mod tests {
     }
 
     /// What one repair click did: the packets, the VM's sounds, the `UI_ERROR_MESSAGE` lines and
-    /// the message rows queued for their sound.
+    /// the message rows sounded.
     struct RepairClick {
         sent: Vec<ClientCommand>,
         sounds: Vec<String>,
         shown: Vec<String>,
-        sounded: Vec<&'static str>,
+        sounded: Vec<String>,
     }
 
     /// A repair-mode click on [`crate::ui_merchant::purse_fixture`]'s sword with `money` in the
@@ -1361,11 +1360,13 @@ mod tests {
             script.run(click).unwrap();
         }
         run_container_clicks(app.world_mut());
-        let sounded = crate::ui_merchant::purse_fixture::sounded(app.world());
+        let (sounded, sounds) = crate::sound::ui::played::take()
+            .into_iter()
+            .partition(|s| s.starts_with("Message("));
         let script = app.world_mut().non_send_resource_mut::<UiScript>();
         RepairClick {
             sent: rx.try_iter().collect(),
-            sounds: crate::sound::ui::played::take(),
+            sounds,
             shown: crate::ui_merchant::purse_fixture::shown(&script),
             sounded,
         }
@@ -1384,7 +1385,7 @@ mod tests {
         assert_eq!(short.shown, [NOT_ENOUGH_MONEY], "…the red line");
         assert_eq!(
             short.sounded,
-            ["ERR_NOT_ENOUGH_MONEY"],
+            ["Message(ERR_NOT_ENOUGH_MONEY)"],
             "…and its row, which speaks line 0x28"
         );
 
@@ -2708,7 +2709,6 @@ mod bind_confirm_tests {
             .init_resource::<crate::spell::SpellModifiers>()
             .init_resource::<crate::ui_action::RefusalsSeen>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::spell::AutoRepeatActive>()
             .init_resource::<crate::spell::targeting::SpellTargeting>()
             .init_resource::<crate::spell::HeldForPick>()

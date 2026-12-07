@@ -1846,7 +1846,6 @@ mod tests {
         world.init_resource::<Selection>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_chat::ChatLog>();
-        world.init_resource::<crate::sound::MessageSounds>();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
         world.spawn((Guid(ME), SelfPlayer));
@@ -1926,7 +1925,6 @@ mod tests {
         world.init_resource::<Selection>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_chat::ChatLog>();
-        world.init_resource::<crate::sound::MessageSounds>();
         world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
@@ -1990,7 +1988,6 @@ mod tests {
         world.init_resource::<Selection>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_chat::ChatLog>();
-        world.init_resource::<crate::sound::MessageSounds>();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
         let me = world
@@ -2156,7 +2153,6 @@ mod tests {
         world.init_resource::<NameCache>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_chat::ChatLog>();
-        world.init_resource::<crate::sound::MessageSounds>();
         world.spawn((Guid(ME), SelfPlayer));
         let marked = member(1);
         let board = |grouped: bool| {
@@ -2224,7 +2220,6 @@ mod tests {
         world.init_resource::<NameCache>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_chat::ChatLog>();
-        world.init_resource::<crate::sound::MessageSounds>();
         // Logged in, but no player entity: the loading screen after `SMSG_NEW_WORLD`.
         world.insert_resource(crate::net::SelfGuid(Some(ME)));
         world

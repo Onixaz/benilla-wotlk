@@ -56,7 +56,6 @@ pub(crate) fn kit_decodes() -> u32 {
 pub(crate) use glue::GlueMusicRequest;
 pub(crate) use greeting::NpcGreetingRequest;
 pub(crate) use kit::SoundKits;
-pub(crate) use message::MessageSounds;
 pub(crate) use mixer::Mixer;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
 pub(crate) use zone::AreaSounds;
@@ -518,7 +517,6 @@ impl Plugin for SoundPlugin {
         greeting::plugin(app);
         ui::plugin(app);
         vocal::plugin(app);
-        message::plugin(app);
         glue::plugin(app);
         money::plugin(app);
         reverb::plugin(app);

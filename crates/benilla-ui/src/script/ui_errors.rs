@@ -1,6 +1,6 @@
 //! The message display the engine's verbs call inline ([`show_now`]), and the Lua globals whose
 //! whole body calls it. A line fires its event, or adds its chat line through the lent view, inside
-//! the verb's call; only its sound goes to the app ([`Model::message_sounds`]).
+//! the verb's call, its row's sound played first through the host ([`sound`]).
 //!
 //! `NotWhileDeadError`: no argument, no dead check, no return, and a silent catalog row. FrameXML
 //! decides when to call it (`UIParent.lua:663-666`, `ContainerFrame.lua:147` and `:190`).
@@ -10,7 +10,7 @@ use mlua::Lua;
 /// Catalog id `0x7e`'s GlobalStrings key ("You can't do that when you're dead.").
 const NOT_WHILE_DEAD_KEY: &str = "ERR_PLAYER_DEAD";
 
-/// The message display called inline (`0x5216f0`): an error or info line's sound goes to the app first, whatever the text (`0x52172d`, `0x521765`), and its event fires inside the caller's call only with a non-empty text (`0x521870` -> `0x52188a`, `0x521849` -> `0x521863`); a chat line is added to the chat log inside the call (`0x52183c`).
+/// The message display called inline (`0x5216f0`): an error or info line's sound plays first, whatever the text (`0x52172d`, `0x521765`), and its event fires inside the caller's call only with a non-empty text (`0x521870` -> `0x52188a`, `0x521849` -> `0x521863`); a chat line is added to the chat log inside the call (`0x52183c`).
 pub(crate) fn show_now(lua: &Lua, key: &'static str) {
     show(lua, key, None);
 }
@@ -42,7 +42,7 @@ impl super::UiScript {
     }
 
     /// The message display (`0x5216f0`) for a line the app resolved, `key` naming its catalog
-    /// record: an error or info line's sound goes to the app and its event fires now with a
+    /// record: an error or info line's sound plays, then its event fires now with a
     /// non-empty text; a chat line is added in the caller's turn ([`Self::add_chat_text`]).
     pub fn show_text(&mut self, key: &'static str, text: String) {
         display_head(self.lua(), key);
@@ -50,12 +50,7 @@ impl super::UiScript {
         crate::script::model_mut_of(self.lua())
             .shown_lines
             .push((key, None));
-        // Every row's sound goes first, a chat row's too (`0x52172d`, `0x521765`).
-        if crate::messages::by_key(key).is_some() {
-            crate::script::model_mut_of(self.lua())
-                .message_sounds
-                .push(key);
-        }
+        sound(self.lua(), key);
         let event = match crate::messages::kind_of(key) {
             crate::messages::MsgKind::Error => "UI_ERROR_MESSAGE",
             crate::messages::MsgKind::Info => "UI_INFO_MESSAGE",
@@ -79,6 +74,12 @@ impl super::UiScript {
             return;
         }
         add_chat_text(self.lua(), chat_type, &text);
+    }
+
+    /// A displayed row's sound (`0x52172d`, `0x521765`), for the app's display of a line it
+    /// resolved: played here, ahead of the line's event.
+    pub fn play_line_sound(&mut self, key: &'static str) {
+        sound(self.lua(), key);
     }
 
     /// The keys of every line the display showed, in order, taken: the app's tests' record.
@@ -128,16 +129,21 @@ fn display_head(lua: &Lua, key: &'static str) {
     }
 }
 
+/// The display's sound (`0x52172d`, `0x521765`): every row's plays first, a chat row's too,
+/// whatever its text, inside the display call and ahead of the line's event.
+fn sound(lua: &Lua, key: &'static str) {
+    if crate::messages::by_key(key).is_some() {
+        super::sound::play(lua, super::SoundRequest::Message(key));
+    }
+}
+
 fn show(lua: &Lua, key: &'static str, arg: Option<String>) {
     display_head(lua, key);
     #[cfg(any(test, feature = "fixtures"))]
     crate::script::model_mut_of(lua)
         .shown_lines
         .push((key, arg.clone()));
-    // Every row's sound goes first, a chat row's too (`0x52172d`, `0x521765`).
-    if crate::messages::by_key(key).is_some() {
-        crate::script::model_mut_of(lua).message_sounds.push(key);
-    }
+    sound(lua, key);
     let event = match crate::messages::kind_of(key) {
         crate::messages::MsgKind::Error => "UI_ERROR_MESSAGE",
         crate::messages::MsgKind::Info => "UI_INFO_MESSAGE",
@@ -233,10 +239,7 @@ pub(crate) fn show_now_arg(lua: &Lua, key: &'static str, arg: &super::PetitionAr
 /// is added to the chat log inside it.
 fn show_filled(lua: &Lua, key: &'static str, args: &[crate::strings::Arg<'_>]) {
     display_head(lua, key);
-    // Every row's sound goes first, a chat row's too (`0x52172d`, `0x521765`).
-    if crate::messages::by_key(key).is_some() {
-        crate::script::model_mut_of(lua).message_sounds.push(key);
-    }
+    sound(lua, key);
     let event = match crate::messages::kind_of(key) {
         crate::messages::MsgKind::Error => "UI_ERROR_MESSAGE",
         crate::messages::MsgKind::Info => "UI_INFO_MESSAGE",
@@ -277,8 +280,11 @@ mod show_now_tests {
         s.lua().globals().set(key, "").unwrap();
         super::show_now(s.lua(), key);
         assert_eq!(s.eval::<i64>("return #Seen").unwrap(), 0);
-        let sounds = s.model_ref().message_sounds.clone();
-        assert_eq!(sounds, [key], "the sound goes first, whatever the text");
+        assert_eq!(
+            s.share().take_sounds(),
+            [crate::script::SoundRequest::Message(key)],
+            "the sound goes first, whatever the text"
+        );
         s.lua().globals().set(key, "Inventory is full.").unwrap();
         super::show_now(s.lua(), key);
         assert_eq!(
@@ -374,10 +380,8 @@ mod show_now_tests {
             super::show_now_s(s.lua(), "ERR_RECEIVE_ITEM_S", "Linen".into());
             s.show_text("ERR_RECEIVE_ITEM_S", "You receive item: Linen.".into());
         });
-        assert_eq!(
-            s.take_message_sounds(),
-            ["ERR_RECEIVE_ITEM_S", "ERR_RECEIVE_ITEM_S"]
-        );
+        let row = crate::script::SoundRequest::Message("ERR_RECEIVE_ITEM_S");
+        assert_eq!(s.take_sounds(), [row.clone(), row]);
     }
 
     /// Every row of the catalog (`0xac8af0`) shows inside the call: a red or yellow line fires its

@@ -77,7 +77,8 @@ fn cursor(rig: &Rig) -> (CursorKind, bool) {
     (shown.kind, shown.unable)
 }
 
-/// A line the VM's display shows (`0x5216f0`): its sound against its event's listener.
+/// A line the VM's display shows (`0x5216f0`): its speech starts in the call (`0x52172d`), ahead
+/// of its event's listener (`0x52188a`).
 #[test]
 fn a_vm_lines_sound_against_its_event() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -87,18 +88,19 @@ fn a_vm_lines_sound_against_its_event() {
     super::live::with_live_world(rig.app.world_mut(), |s| s.show_line(VOICED)).expect("a VM");
     assert_eq!(
         played::take(),
-        [LISTENER],
-        "the event's listener ran in the call; the line's own sound waits"
+        [format!("Message({VOICED})"), LISTENER.to_string()],
+        "the line's sound starts in the display call, ahead of its event (0x52172d, 0x52188a)"
     );
     rig.run(1);
     assert_eq!(
         played::take(),
-        [format!("Message({VOICED})")],
-        "the line's sound starts in the frame's drain, behind its event"
+        Vec::<String>::new(),
+        "the frame plays no more"
     );
 }
 
-/// A line an app-side step shows in a handler's turn: its sound against its event's listener.
+/// A line an app-side step shows in a handler's turn (`0x5216f0`): its speech (`0x52172d`) ahead
+/// of its event's listener (`0x52188a`).
 #[test]
 fn a_handlers_lines_sound_against_its_event() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -112,18 +114,19 @@ fn a_handlers_lines_sound_against_its_event() {
     super::live::fire_handler_events(world);
     assert_eq!(
         played::take(),
-        [LISTENER],
-        "the event fired in the handler's turn; the line's own sound waits"
+        [format!("Message({VOICED})"), LISTENER.to_string()],
+        "the line's sound starts in the handler's turn, ahead of its event (0x52172d, 0x52188a)"
     );
     rig.run(1);
     assert_eq!(
         played::take(),
-        [format!("Message({VOICED})")],
-        "the line's sound starts in the frame's drain, behind its event"
+        Vec::<String>::new(),
+        "the frame plays no more"
     );
 }
 
-/// A cast refusal's line (`0x808200` -> `0x5216f0`): its sound against its event's listener.
+/// A cast refusal's line (`0x808200` -> `0x5216f0`): its speech (`0x52172d`) ahead of its event's
+/// listener (`0x52188a`).
 #[test]
 fn a_cast_refusals_sound_against_its_event() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -137,14 +140,14 @@ fn a_cast_refusals_sound_against_its_event() {
     super::live::fire_handler_events(world);
     assert_eq!(
         played::take(),
-        [LISTENER],
-        "the event fired in the refusal's turn; the line's own sound waits"
+        ["Message(ERR_GENERIC_NO_TARGET)", LISTENER],
+        "the line's sound starts in the refusal's turn, ahead of its event (0x52172d, 0x52188a)"
     );
     rig.run(1);
     assert_eq!(
         played::take(),
-        ["Message(ERR_GENERIC_NO_TARGET)"],
-        "the line's sound starts in the frame's drain, behind its event"
+        Vec::<String>::new(),
+        "the frame plays no more"
     );
 }
 

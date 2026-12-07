@@ -1,4 +1,4 @@
-//! The error lines through a real Lua VM: [`super::feed::feed_actions`]'s drains, a cast
+//! The error lines through a real Lua VM: a cast
 //! refusal's display ([`super::show_refusal`]) and a handler's line in its turn.
 
 use std::collections::HashMap;
@@ -9,7 +9,6 @@ use benilla_ui::messages::MsgKind;
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
-use super::feed::feed_actions;
 use super::{CastFail, PlayerActions, TextSink};
 use crate::entities::ItemDisplays;
 use crate::items::{test_template, Items};
@@ -53,13 +52,11 @@ fn app_with_food_on_the_bar() -> (App, crossbeam_channel::Receiver<ClientCommand
         .init_resource::<Items>()
         .init_resource::<crate::net::GuidIndex>()
         .init_resource::<crate::ui_chat::ChatLog>()
-        .init_resource::<crate::sound::MessageSounds>()
         .insert_resource(ItemDisplays::icons_for_tests(
             ItemDisplayCatalog::from_displays(displays),
         ))
         .insert_resource(NetCommands(tx));
     app.insert_non_send_resource(UiScript::new().unwrap());
-    app.add_systems(Update, feed_actions);
     (app, rx)
 }
 
@@ -205,7 +202,6 @@ fn a_pets_refused_cast_writes_no_combat_log_line() {
         .init_resource::<Items>()
         .init_resource::<crate::net::GuidIndex>()
         .init_resource::<crate::ui_chat::ChatLog>()
-        .init_resource::<crate::sound::MessageSounds>()
         .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
         .insert_resource(NetCommands(tx));
     let script = UiScript::new().unwrap();
@@ -251,7 +247,6 @@ fn a_custom_refusal_shows_its_row_and_is_not_logged() {
         .init_resource::<Items>()
         .init_resource::<crate::net::GuidIndex>()
         .init_resource::<crate::ui_chat::ChatLog>()
-        .init_resource::<crate::sound::MessageSounds>()
         .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
         .insert_resource(NetCommands(tx));
     let script = UiScript::new().unwrap();
@@ -336,7 +331,6 @@ fn need_more_items_and_min_skill_fill_both_argument_words() {
         })
         .init_resource::<crate::net::GuidIndex>()
         .init_resource::<crate::ui_chat::ChatLog>()
-        .init_resource::<crate::sound::MessageSounds>()
         .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
         .insert_resource(NetCommands(tx));
     let script = UiScript::new().unwrap();
@@ -394,7 +388,6 @@ fn a_refusal_naming_an_uncached_item_shows_when_the_answer_lands() {
     .init_resource::<Items>()
     .init_resource::<crate::net::GuidIndex>()
     .init_resource::<crate::ui_chat::ChatLog>()
-    .init_resource::<crate::sound::MessageSounds>()
     .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
     .insert_resource(NetCommands(tx));
     let script = UiScript::new().unwrap();
@@ -555,7 +548,6 @@ fn the_reagent_limit_and_glyph_arms_name_what_12340_names() {
     ))
     .init_resource::<crate::net::GuidIndex>()
     .init_resource::<crate::ui_chat::ChatLog>()
-    .init_resource::<crate::sound::MessageSounds>()
     .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
     .insert_resource(NetCommands(tx));
     // The glyph's item object: object and item bits, its template entry.
@@ -660,7 +652,6 @@ fn the_equipped_item_arms_name_the_wire_words() {
     .init_resource::<Items>()
     .init_resource::<crate::net::GuidIndex>()
     .init_resource::<crate::ui_chat::ChatLog>()
-    .init_resource::<crate::sound::MessageSounds>()
     .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
     .insert_resource(NetCommands(tx));
     let script = UiScript::new().unwrap();
@@ -729,7 +720,6 @@ fn a_silent_exit_ends_the_cast_quietly() {
     .init_resource::<Items>()
     .init_resource::<crate::net::GuidIndex>()
     .init_resource::<crate::ui_chat::ChatLog>()
-    .init_resource::<crate::sound::MessageSounds>()
     .init_resource::<crate::ui_script::live::UiEvents>()
     .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
     .insert_resource(NetCommands(tx));

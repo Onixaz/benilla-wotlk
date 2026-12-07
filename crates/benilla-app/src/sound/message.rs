@@ -22,92 +22,39 @@ use super::kit::{self, KitRef, SoundCategory, SoundKits};
 use super::vocal::{self, VocalSpeech, NO_SPEECH_TAG};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
-/// Catalog rows displayed this frame, awaiting their sound. Pushed by
-/// `crate::ui_action::show_messages`, the sink every displayed message passes through.
-#[derive(Resource, Default)]
-pub(crate) struct MessageSounds {
-    records: Vec<&'static MessageRecord>,
-    /// By-name kit cues with no catalog row, such as the tutorial popup's `"TutorialPopup"`, played
-    /// on the same 2D SFX path.
-    cues: Vec<&'static str>,
-    /// UI kits by `SoundEntries` id (`0x4c8fc0`), on the same path.
-    kits: Vec<u32>,
-}
-
-impl MessageSounds {
-    /// Queue one displayed message's sound.
-    ///
-    /// The reference sounds a message before deciding to draw it (ahead of the key guard and the
-    /// empty-text guard), while benilla drops an empty line before it gets here. No sounding row in
-    /// the shipped `GlobalStrings.lua` has empty text, so the two agree on 1.12.1's data.
-    pub(crate) fn push(&mut self, record: &'static MessageRecord) {
-        self.records.push(record);
-    }
-
-    /// Queue a named cue with no message behind it.
-    pub(crate) fn push_cue(&mut self, name: &'static str) {
-        self.cues.push(name);
-    }
-
-    /// Queue a UI sound kit by id.
-    pub(crate) fn push_kit(&mut self, id: u32) {
-        self.kits.push(id);
-    }
-
-    /// What is queued, for the producer's tests.
-    #[cfg(test)]
-    pub(crate) fn queued(&self) -> &[&'static MessageRecord] {
-        &self.records
-    }
-
-    /// The named cues queued, for the producer's tests.
-    #[cfg(test)]
-    pub(crate) fn queued_cues(&self) -> &[&'static str] {
-        &self.cues
+/// A displayed line's sound inside its display call (`0x5216f0`), ahead of the line's event: the
+/// row's error speech (`0x52172d` -> `0x986d00`) or its kit by name (`0x521765` -> `0x4c74a0`).
+pub(crate) fn play_line(world: &mut World, key: &'static str) {
+    let Some(record) = benilla_ui::messages::by_key(key) else {
+        return;
+    };
+    note_start(record.key);
+    if let Err(e) = world.run_system_cached_with(play_record, record) {
+        warn!("sound(message): {key} was not played: {e}");
     }
 }
 
-/// Drain [`MessageSounds`]: a cue by name, or speech by line.
-fn play_message_sounds(
-    mut queue: ResMut<MessageSounds>,
-    mut speech: ResMut<VocalSpeech>,
+/// [`play_line`]'s body over the engine's state: a cue by name, or speech by line.
+#[allow(clippy::too_many_arguments)] // the kit player's state and the speaker's
+fn play_record(
+    In(record): In<&'static MessageRecord>,
+    speech: Option<ResMut<VocalSpeech>>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
-    config: Res<SoundConfig>,
-    listener: Res<AudioListener>,
+    out: Option<NonSendMut<SoundOutput>>,
+    config: Option<Res<SoundConfig>>,
+    listener: Option<Res<AudioListener>>,
 ) {
-    if queue.records.is_empty() && queue.cues.is_empty() && queue.kits.is_empty() {
-        return;
-    }
-    let records = std::mem::take(&mut queue.records);
-    let cues = std::mem::take(&mut queue.cues);
-    let kit_ids = std::mem::take(&mut queue.kits);
-    // Drained even with nothing to play it on, so the queue cannot grow unbounded.
-    let (Some(mut kits), Some(assets)) = (kits, assets) else {
+    let (Some(mut kits), Some(assets), Some(mut out), Some(config), Some(listener)) =
+        (kits, assets, out, config, listener)
+    else {
         return;
     };
-    // The reference reads the player's sex per play; none yet means no voice.
-    let me = self_q.iter().next();
-    let sex = me.and_then(|s| s.0.unit_gender());
-    // A Death Knight's error speech takes its voice chain (the vocal error play, `0x986d00`).
-    let filter = kit::voice_filter(&out, me);
-    for id in kit_ids {
-        if let Err(e) = kit::play_kit(
-            &mut kits,
-            &assets,
-            &mut out,
-            &config,
-            listener.pos,
-            KitRef::Id(id),
-            None,
-            SoundCategory::Sfx,
-        ) {
-            warn!("sound(message): kit {id}: {e:#}");
-        }
-    }
-    for name in cues {
+    if record.type_tag == NO_SPEECH_TAG {
+        let Some(name) = record.sound else {
+            return; // a silent row; the generator folds `"NONE"` into `None`
+        };
         if let Err(e) = kit::play_kit(
             &mut kits,
             &assets,
@@ -115,45 +62,31 @@ fn play_message_sounds(
             &config,
             listener.pos,
             KitRef::Name(name),
-            None,
+            None, // 2D: the reference plays UI kits non-positional
             SoundCategory::Sfx,
         ) {
-            warn!("sound(message): cue {name:?}: {e:#}");
+            warn!("sound(message): cue {name:?} for {}: {e:#}", record.key);
         }
+        return;
     }
-    for record in records {
-        note_start(record.key);
-        if record.type_tag == NO_SPEECH_TAG {
-            let Some(name) = record.sound else {
-                continue; // a silent row; the generator folds `"NONE"` into `None`
-            };
-            if let Err(e) = kit::play_kit(
-                &mut kits,
-                &assets,
-                &mut out,
-                &config,
-                listener.pos,
-                KitRef::Name(name),
-                None, // 2D: the reference plays UI kits non-positional
-                SoundCategory::Sfx,
-            ) {
-                warn!("sound(message): cue {name:?} for {}: {e:#}", record.key);
-            }
-            continue;
-        }
-        let Some(sex) = sex else { continue };
-        vocal::speak_line(
-            record.type_tag,
-            &mut speech,
-            u32::from(sex),
-            &mut kits,
-            &assets,
-            &mut out,
-            &config,
-            listener.pos,
-            filter,
-        );
-    }
+    // The reference reads the player's sex per play; none yet means no voice.
+    let me = self_q.iter().next();
+    let (Some(sex), Some(mut speech)) = (me.and_then(|s| s.0.unit_gender()), speech) else {
+        return;
+    };
+    // A Death Knight's error speech takes its voice chain (the vocal error play, `0x986d00`).
+    let filter = kit::voice_filter(&out, me);
+    vocal::speak_line(
+        record.type_tag,
+        &mut speech,
+        u32::from(sex),
+        &mut kits,
+        &assets,
+        &mut out,
+        &config,
+        listener.pos,
+        filter,
+    );
 }
 
 /// A displayed line's sound starts: on the tests' record of plays, and on the trace
@@ -167,22 +100,13 @@ fn note_start(key: &str) {
     }
 }
 
-/// Registration hook for [`super::SoundPlugin`].
-pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<MessageSounds>().add_systems(
-        Update,
-        // After the UI input pass, so a refusal raised this frame sounds this frame.
-        play_message_sounds.in_set(crate::ui_script::UiDrain),
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use benilla_ui::messages::{by_key, MsgKind};
 
     use super::NO_SPEECH_TAG;
 
-    /// No row both names a cue and carries a speech line, so the drain branches on one test.
+    /// No row both names a cue and carries a speech line, so the play branches on one test.
     #[test]
     fn a_row_is_either_a_cue_or_a_voice_line_never_both() {
         let mut cues = 0;
@@ -217,7 +141,7 @@ mod tests {
             ("ERR_NOT_ENOUGH_MONEY", 0x28, MsgKind::Error),
             ("ERR_ITEM_LOCKED", 0x3d, MsgKind::Error),
             ("ERR_GENERIC_NO_TARGET", 0x2d, MsgKind::Error),
-            // An info line still speaks, so the drain never reads `kind`.
+            // An info line still speaks, so the play never reads `kind`.
             ("ERR_TAXINOTENOUGHMONEY", 0x36, MsgKind::Info),
             // A chat row speaks too.
             ("ERR_ALREADY_IN_GROUP_S", 0x14, MsgKind::Chat),

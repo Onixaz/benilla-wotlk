@@ -334,8 +334,7 @@ mod tests {
             .init_resource::<crate::ui_quest_log::QuestLogMarks>()
             .init_non_send_resource::<crate::ui_quest_log::QuestExpiries>()
             .init_resource::<Items>()
-            .init_non_send_resource::<crate::items::RecordWaits>()
-            .init_resource::<crate::sound::MessageSounds>();
+            .init_non_send_resource::<crate::items::RecordWaits>();
         let script = UiScript::new().unwrap();
         script
             .run(
@@ -459,9 +458,17 @@ mod tests {
                 "Received item: |cffffffff|Hitem:2047:0:0:0:0:0:0:0:0|h[Anvilmar Hand Axe]|h|r.",
             ]
         );
+        // Each line's row sounds at its display (`0x52172d`, `0x521765`), the complete kit between.
         assert_eq!(
             crate::sound::ui::played::take(),
-            [r#"KitName("igQuestListComplete")"#]
+            [
+                "Message(ERR_QUEST_COMPLETE_S)",
+                r#"KitName("igQuestListComplete")"#,
+                "Message(ERR_QUEST_REWARD_EXP_I)",
+                "Message(ERR_QUEST_REWARD_MONEY_S)",
+                "Message(ERR_QUEST_REWARD_ITEM_S)",
+                "Message(ERR_QUEST_REWARD_ITEM_S)",
+            ]
         );
         assert_eq!(
             app.world().non_send_resource::<QuestGiver>().chosen_reward,

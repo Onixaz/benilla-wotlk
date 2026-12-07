@@ -1,13 +1,11 @@
-//! The UI error line's resolvers and display ([`show_messages`], [`show_in_turn`]), and the app's
-//! generic queues `super::feed_actions` still drains a frame late (#1354). Cast failures resolve in
-//! [`super::cast_fail`] and show through `super::cast_refusal`.
+//! The UI error line's resolvers and display ([`show_messages`], [`show_in_turn`]). Cast failures
+//! resolve in [`super::cast_fail`] and show through `super::cast_refusal`.
 
 use benilla_ui::messages::MessageRecord;
 use benilla_ui::script::{ScriptValue, UiScript};
 use bevy::prelude::*;
 
 use crate::net::ObjectStore;
-use crate::sound::MessageSounds;
 use crate::spell::validator::MountedGate;
 use crate::ui_items::{count_of, InventoryScope};
 
@@ -250,33 +248,27 @@ pub(crate) fn keyed_line(script: &UiScript, key: &'static str) -> Option<Shown> 
     (!text.is_empty()).then(|| Shown::keyed(key, text))
 }
 
-/// The one sink for a resolved line: shown on its [`MsgKind`]'s surface, a [`MsgKind::Chat`] line on its row's chat type (26 `CHAT_MSG_SKILL`, else `CHAT_MSG_SYSTEM`), with its row's sound queued for `crate::sound::message`; `who` tags the debug line.
+/// The one sink for a resolved line: its row's sound played, then shown on its [`MsgKind`]'s surface, a [`MsgKind::Chat`] line on its row's chat type (26 `CHAT_MSG_SKILL`, else `CHAT_MSG_SYSTEM`); `who` tags the debug line.
 pub(crate) fn show_messages(
     script: &mut UiScript,
-    sink: &mut MessageSink,
     who: &str,
     lines: impl IntoIterator<Item = Shown>,
 ) {
     for line in lines {
-        show_one(script, Some(&mut sink.sounds), who, line);
+        show_one(script, who, line);
     }
 }
 
-/// [`show_messages`] for one line, either sink possibly absent.
-pub(super) fn show_one(
-    script: &mut UiScript,
-    sounds: Option<&mut MessageSounds>,
-    who: &str,
-    Shown { record, kind, text }: Shown,
-) {
+/// [`show_messages`] for one line (`0x5216f0`).
+pub(super) fn show_one(script: &mut UiScript, who: &str, Shown { record, kind, text }: Shown) {
     debug!("{who}: message ({kind:?}) {text:?}");
     // The bag-full row (message 11) triggers its tutorial first (`0x52170c`).
     if record.is_some_and(|r| r.id == 0xb) {
         script.trigger_tutorial(crate::tutorial::id::BAG_FULL);
     }
-    // The reference sounds a message beside its text, so the sound shares the display's guards.
-    if let (Some(record), Some(sounds)) = (record, sounds) {
-        sounds.push(record);
+    // The row's speech or kit plays in the display call, ahead of its event (`0x52172d`, `0x521765`).
+    if let Some(record) = record {
+        script.play_line_sound(record.key);
     }
     match kind {
         // The display's chat arm on its row's chat type, through the chat add in the caller's turn (`0x521814` -> `0x509dd0`).
@@ -333,11 +325,15 @@ pub(crate) fn take_lines_in_turn() -> Vec<UiError> {
     LINES_IN_TURN.with(|lines| std::mem::take(&mut *lines.borrow_mut()))
 }
 
-/// Show `line` now from a step over the `World`.
+/// Show `line` now from a step over the `World`, which holds the VM.
 pub(crate) fn show_line_in_world(world: &mut World, who: &'static str, line: UiError) {
-    if let Err(e) = world.run_system_cached_with(show_line_now, (who, line)) {
-        warn!("{who}: the line was not shown: {e}");
-    }
+    let Some(mut vm) = world
+        .get_non_send_resource::<UiScript>()
+        .map(UiScript::share)
+    else {
+        return;
+    };
+    show_line_with_vm(world, &mut vm, who, line);
 }
 
 /// [`show_line_in_world`] on `vm`, the calling VM's handle: a verb's line shown inside its call
@@ -357,42 +353,10 @@ pub(crate) fn show_line_with_vm(
     show_at_step(world, vm, who, shown);
 }
 
-/// Show a resolved line at an exclusive step: its row's sound queued, then the display with the
-/// `World` lent, so its listeners run before the step goes on (`0x5216f0`: `0x52183c`, `0x521863`).
+/// Show a resolved line at an exclusive step: the display with the `World` lent, so its row's sound
+/// plays and its listeners run before the step goes on (`0x5216f0`: `0x52172d`, `0x52183c`, `0x521863`).
 pub(crate) fn show_at_step(world: &mut World, vm: &mut UiScript, who: &'static str, shown: Shown) {
-    if let (Some(record), Some(mut sounds)) =
-        (shown.record, world.get_resource_mut::<MessageSounds>())
-    {
-        sounds.push(record);
-    }
-    crate::ui_script::safe_world::lend_to(world, vm, |s| show_one(s, None, who, shown));
-}
-
-fn show_line_now(
-    In((who, line)): In<(&'static str, UiError)>,
-    mut script: crate::ui_script::InTurn,
-    mut sink: MessageSink,
-) {
-    let Some(mut script) = script.turn() else {
-        return;
-    };
-    let shown = ui_error_text(&line, &|key| script.lua().globals().get::<String>(key).ok())
-        .map(|t| Shown::keyed(line.key, t));
-    // The bag-full row triggers its tutorial at the display's head, ahead of its event (`0x52170c`).
-    let bag_full = shown
-        .as_ref()
-        .and_then(|s| s.record)
-        .is_some_and(|r| r.id == 0xb);
-    if let Some(queue) = script.queue().filter(|_| bag_full) {
-        crate::tutorial::queue_trigger(queue, crate::tutorial::id::BAG_FULL);
-    }
-    show_messages(&mut script, &mut sink, who, shown);
-}
-
-/// Where a shown message lands besides the VM: the sound queue.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct MessageSink<'w> {
-    pub(crate) sounds: ResMut<'w, MessageSounds>,
+    crate::ui_script::safe_world::lend_to(world, vm, |s| show_one(s, who, shown));
 }
 
 /// The `UNIT_FIELD_FLAGS` crowd-control bits the attack-start validator refuses on, in its test
@@ -580,7 +544,7 @@ pub(super) fn mount_result_key(mount: bool, code: u32) -> Option<&'static str> {
 }
 #[cfg(test)]
 mod shown_tests {
-    use super::{MessageSink, MessageSounds, MsgKind, Shown};
+    use super::{MsgKind, Shown};
     use crate::ui_chat::ChatLog;
     use benilla_ui::script::UiScript;
     use bevy::prelude::*;
@@ -620,25 +584,21 @@ mod shown_tests {
         }
     }
 
-    /// Through [`super::show_messages`]: a keyed line queues its catalog row; an unkeyed line and
-    /// an unknown key queue nothing.
+    /// Through [`super::show_messages`]: a keyed line plays its catalog row; an unkeyed line and
+    /// an unknown key play nothing.
     #[test]
-    fn a_keyed_line_queues_its_row_and_an_unkeyed_one_queues_nothing() {
+    fn a_keyed_line_plays_its_row_and_an_unkeyed_one_plays_nothing() {
         let mut world = World::new();
         world.init_resource::<ChatLog>();
-        world.init_resource::<MessageSounds>();
-        let mut state = bevy::ecs::system::SystemState::<MessageSink>::new(&mut world);
         let mut script = UiScript::new().expect("VM");
 
         // The chat row is added inside the call through the lent chat log (`0x509dd0`).
         let mut log = ChatAdds::default();
         let lua = script.lua().clone();
         {
-            let mut sink = state.get_mut(&mut world);
             benilla_ui::script::world_loan::lend_live(&lua, &mut log, || {
                 super::show_messages(
                     &mut script,
-                    &mut sink,
                     "test",
                     [
                         // A voiced refusal, a named cue, a chat row and a silent row.
@@ -653,9 +613,18 @@ mod shown_tests {
             });
         }
         assert_eq!(log.0, [(0, "Bob is already in a group".to_string())]);
-        state.apply(&mut world);
 
-        let queued = world.resource::<MessageSounds>().queued().to_vec();
+        // No host is lent, so each play waits in call order.
+        let queued: Vec<_> = script
+            .take_sounds()
+            .into_iter()
+            .map(|s| match s {
+                benilla_ui::script::SoundRequest::Message(key) => {
+                    benilla_ui::messages::by_key(key).expect("a row")
+                }
+                other => panic!("not a row's sound: {other:?}"),
+            })
+            .collect();
         let keys: Vec<&str> = queued.iter().map(|r| r.key).collect();
         assert_eq!(
             keys,
@@ -667,14 +636,14 @@ mod shown_tests {
             ],
             "the unkeyed line and the unknown key have no row to sound"
         );
-        // What each asks the drain for.
+        // What each asks the play for.
         assert_eq!(queued[0].type_tag, 0x0f, "the voice line");
         assert_eq!(queued[1].sound, Some("TaxiNodeDiscovered"), "the named cue");
         assert_eq!(queued[2].kind, MsgKind::Chat, "a chat row sounds too");
         assert_eq!(
             (queued[3].type_tag, queued[3].sound),
             (0x44, None),
-            "queued and silent — the drain's own no-op"
+            "played and silent — the play's own no-op"
         );
     }
 }
@@ -1134,7 +1103,6 @@ mod chat_arm_tests {
     fn world() -> World {
         let mut world = World::new();
         let _wire = crate::ui_chat::insert_add_resources(&mut world);
-        world.init_resource::<crate::sound::MessageSounds>();
         let script = UiScript::new().unwrap();
         script
             .run(

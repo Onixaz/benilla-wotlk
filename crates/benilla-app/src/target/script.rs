@@ -813,6 +813,17 @@ mod tests {
             errors(&mut world),
             vec![crate::ui_action::UiError::key("ERR_GENERIC_NO_TARGET")]
         );
+        // Each line's sound, played in its display (`0x52172d`); no host is lent, so they wait.
+        assert_eq!(
+            sounds(&mut world),
+            [
+                "ERR_GENERIC_NO_TARGET",
+                "ERR_UNIT_NOT_FOUND",
+                "ERR_UNIT_NOT_FOUND",
+                "ERR_GENERIC_NO_TARGET"
+            ]
+            .map(SoundRequest::Message)
+        );
 
         // A stranger out of view: a no-op, silent.
         world

@@ -422,7 +422,6 @@ fn map_sets(app: &mut App) {
                 WorldStage::Net,
                 crate::char_select::RealmEntrySet,
                 UiFeed,
-                crate::ui_action::SlotIdentityFeed,
                 crate::ui_action::ActionRanks,
             )
                 .in_set(GameLoop::Net),

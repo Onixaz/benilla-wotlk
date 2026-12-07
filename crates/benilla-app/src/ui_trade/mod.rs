@@ -1552,7 +1552,6 @@ mod tests {
             .init_resource::<GuidIndex>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .insert_resource(names)
             .insert_resource(NetCommands(tx));
         net::register(&mut app);
@@ -1818,7 +1817,6 @@ mod tests {
         app.init_resource::<TradeSession>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::ui_social::SocialState>()
             .init_resource::<crate::ui_auction::AuctionOpen>()
             .init_resource::<GuidIndex>()

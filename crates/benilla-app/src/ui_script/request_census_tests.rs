@@ -74,12 +74,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "drive_glue_mgr",
         1392,
     ),
-    (
-        "take_message_sounds",
-        "ui_action/feed.rs",
-        "feed_actions",
-        1369,
-    ),
     ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
     (
         "take_opening_cinematic_asks",
