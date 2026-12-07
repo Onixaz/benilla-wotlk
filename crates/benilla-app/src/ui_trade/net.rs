@@ -50,8 +50,9 @@ fn on_trade_status(
     };
     use crate::ui_session::NpcSession;
     // The partner setter takes the interact target on the open (`0x5874cb` -> `0x587124`) and clears it on the close (`0x5870f7`).
+    let standing = trade.npc();
     let partner = match status {
-        TradeStatus::OpenWindow { .. } => trade.pending,
+        TradeStatus::OpenWindow { .. } => trade.pending.filter(|guid| *guid != 0),
         TradeStatus::Canceled | TradeStatus::Complete | TradeStatus::CloseWindow { .. } => {
             trade.npc()
         }
@@ -106,12 +107,14 @@ fn on_trade_status(
 
     // The window's arms (`0x5873e0`), each at its step.
     match status {
-        TradeStatus::OpenWindow { .. } => {
-            if let Some(partner) = partner {
+        TradeStatus::OpenWindow { .. } => match partner {
+            Some(partner) => {
                 ui.world(move |w| crate::ui_session::set_interact_target(w, partner));
                 ui.write(move |script| script.open_trade_partner(partner, use_cursor));
             }
-        }
+            // A zero pending guid is the setter's close of whatever partner stood (`0x5870ad` not taken, `0x5870bb`-`0x58710e`).
+            None => close_partner(&mut ui, standing, false),
+        },
         // `TRADE_REQUEST_CANCEL`, the unlock, the close, then the line (`0x587503`-`0x58751d`).
         TradeStatus::Canceled => {
             ui.fire("TRADE_REQUEST_CANCEL", vec![]);
@@ -284,7 +287,12 @@ fn trade_status(status: TradeStatus, trade: &mut TradeSession, commands: &NetCom
             let _ = commands.0.send(ClientCommand::BusyTrade);
         }
         TradeStatus::BeginTrade { partner } => trade.request(partner),
-        TradeStatus::OpenWindow { trade_id } => trade.open_window(trade_id),
+        // With the pending guid zero the partner setter is its close, which ends on the cancel in every case (`0x5870ad` not taken, `0x587116` -> `0x704040`).
+        TradeStatus::OpenWindow { trade_id } => {
+            if !trade.open_window(trade_id) {
+                let _ = commands.0.send(ClientCommand::CancelTrade);
+            }
+        }
         // The three that close the window, each through the partner setter, whose close ends on `CMSG_CANCEL_TRADE` whether a window stood or not (`0x587116` -> `0x704040`).
         TradeStatus::Canceled | TradeStatus::Complete | TradeStatus::CloseWindow { .. } => {
             trade.close_window();
@@ -445,6 +453,8 @@ mod tests {
             .insert_resource(commands);
         register(&mut app);
 
+        // The open reads its partner from the pending guid (`0x5874c4`).
+        app.world_mut().resource_mut::<TradeSession>().request(0x7);
         crate::net::handlers::dispatch(
             app.world_mut(),
             vec![SessionEvent::TradeStatus {
@@ -1173,6 +1183,36 @@ mod lock_tests {
         let script = app.world().non_send_resource::<UiScript>();
         assert_eq!(script.trade_offer_gold(), 300);
         assert_eq!(script.eval::<i64>("return GetCursorMoney()").unwrap(), 0);
+    }
+
+    /// `OPEN_WINDOW` with the pending guid zero runs the partner setter's close (`0x5874c4` -> `0x5874cb`, `0x5870ad` not taken): a standing partner loses the interact target and `TRADE_CLOSED` fires (`0x5870f7`, `0x58710e`), and the cancel goes out whether one stood or not (`0x5870bb`, `0x587116`).
+    #[test]
+    fn an_open_with_no_pending_guid_closes_and_cancels() {
+        let (mut app, rx) = rig();
+        app.init_resource::<crate::ui_session::InteractTarget>();
+        crate::ui_session::set_interact_target(app.world_mut(), 0x7);
+        crate::ui_script::live::fire_handler_events(app.world_mut());
+        // A refusal's tail clears the pending guid under the standing window (`0x70462e`).
+        status(&mut app, TradeStatus::Busy);
+        assert!(app.world().resource::<TradeSession>().is_open());
+        log(&mut app);
+        sent(&rx);
+
+        status(&mut app, TradeStatus::OpenWindow { trade_id: 11 });
+        assert_eq!(log(&mut app), "TRADE_CLOSED");
+        assert!(!app.world().resource::<TradeSession>().is_open());
+        assert_eq!(
+            app.world()
+                .resource::<crate::ui_session::InteractTarget>()
+                .0,
+            None
+        );
+        assert_eq!(sent(&rx), ["CancelTrade"]);
+
+        // No partner stands: the cancel alone.
+        status(&mut app, TradeStatus::OpenWindow { trade_id: 12 });
+        assert_eq!(log(&mut app), "");
+        assert_eq!(sent(&rx), ["CancelTrade"]);
     }
 
     /// `CloseTrade` clears the interact target on the partner inside its call, ahead of `TRADE_CLOSED` (`0x5879a5`, `0x5879bc`), with no drain after it.

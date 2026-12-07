@@ -131,15 +131,16 @@ impl TradeSession {
         self.initiated && self.use_cursor
     }
 
-    /// `OPEN_WINDOW` (`0x704517`): both offers empty, both states 1, the trade id kept; the partner setter's open follows in the window with the pending guid (`0x5874c4`, `0x5874cb`).
-    pub(crate) fn open_window(&mut self, trade_id: u32) {
-        self.partner = self.pending;
-        self.open = true;
+    /// `OPEN_WINDOW` (`0x704517`): both offers empty, both states 1, the trade id kept; the partner setter follows in the window with the pending guid (`0x5874c4`, `0x5874cb`), and a zero guid is its close (`0x5870ad` not taken, `0x587102`). Whether the window opened.
+    pub(crate) fn open_window(&mut self, trade_id: u32) -> bool {
+        self.partner = self.pending.filter(|guid| *guid != 0);
+        self.open = self.partner.is_some();
         self.trade_id = trade_id;
         self.own_state = 1;
         self.their_state = 1;
         self.our = TradeOffer::default();
         self.their = TradeOffer::default();
+        self.open
     }
 
     /// `SMSG_TRADE_STATUS_EXTENDED` as `0x704680` takes it: another trade's snapshot is answered
@@ -951,6 +952,7 @@ mod tests {
         assert_eq!(plain.bag_items, None);
     }
 
+    /// The open takes the window's partner from the pending guid (`0x5874c4`, `0x5874cb`); the close zeroes the partner alone (`0x587102`).
     #[test]
     fn open_close_state_machine() {
         let mut s = TradeSession::default();
@@ -969,6 +971,40 @@ mod tests {
         assert!(!s.is_open());
         assert_eq!(s.partner, None);
         assert_eq!(s.npc(), None);
+    }
+
+    /// `OPEN_WINDOW` with the pending guid zero is the partner setter's close (`0x5870ad` not taken): no window opens, a standing partner is zeroed (`0x587102`), and the packet's arm still resets the offers and keeps the trade id (`0x704517`).
+    #[test]
+    fn an_open_with_no_pending_guid_opens_nothing() {
+        let mut s = TradeSession::default();
+        assert!(!s.open_window(4));
+        assert!(!s.is_open());
+        assert_eq!((s.partner, s.trade_id, s.own_state), (None, 4, 1));
+
+        // A zero guid stored by a request is the same zero cell (`0x704507`).
+        s.request(0);
+        assert!(!s.open_window(4));
+        assert_eq!(s.npc(), None);
+
+        // The tail cleared the cell under a standing window: the next open closes it.
+        s.initiate(0x7, false);
+        assert!(s.open_window(4));
+        s.clear_pending();
+        assert_eq!(s.npc(), Some(0x7));
+        assert!(!s.open_window(5));
+        assert_eq!((s.npc(), s.partner), (None, None));
+    }
+
+    /// The closes only send (`0x5879c4`, `0x587116`) and never write the request: an unanswered one stays for the ladder, which in 12340 has already answered inside the handler (`0x5873f9`).
+    #[test]
+    fn a_close_leaves_an_unanswered_request_for_the_ladder() {
+        let mut s = TradeSession::default();
+        s.request(0xABCD);
+        s.close_window();
+        assert_eq!(s.pending_request(), Some(0xABCD));
+        assert!(s.target_set(), "and the pending guid with it");
+        s.answer_request();
+        assert_eq!(s.pending_request(), None);
     }
 
     /// The pending guid and the latch have four writers (`0x703da7`, `0x704507`, `0x70462e`, `0x7048ea`): a close of the window and the ladder's answer leave them, the status tail clears them with the window still open.
@@ -1005,6 +1041,7 @@ mod tests {
         assert_eq!(s.npc(), None);
     }
 
+    /// A request with no latch stores its initiator as the pending guid (`0x704507`), which the open reads for the partner (`0x5874c4`, `0x5874cb`).
     #[test]
     fn an_accepted_request_opens_with_its_initiator() {
         let mut s = TradeSession::default();
@@ -1016,6 +1053,7 @@ mod tests {
         assert_eq!(s.npc(), Some(0xABCD));
     }
 
+    /// Under our latch a request is answered busy and not stored (`0x7044ef`, `0x7044f7`); past the tail (`0x70462e`) it is stored (`0x704507`) and touches no window cell.
     #[test]
     fn a_request_leaves_a_live_trade_alone() {
         let mut s = TradeSession::default();
