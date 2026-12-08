@@ -368,6 +368,20 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::SummonAnswer(agree) = call {
         return with_world(|world| crate::ui_summon::answer(world, agree)).is_some();
     }
+    // A plate's click on its unit inside the click, its select's tail and raises fired before the click returns (`0x4f78be`, `0x4f78db`, `0x4f78ea`).
+    if let ScriptCall::PlateClick {
+        key,
+        right,
+        pointer,
+    } = call
+    {
+        return with_world(|world| {
+            own_turn(world, |w| {
+                crate::target::click::plate_click_in_call(w, key, right, pointer)
+            })
+        })
+        .is_some();
+    }
     // A death verb sends, answers or uses its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae30`, `0x51ae6d`).
     if let ScriptCall::Death(action) = call {
         return with_world(|world| crate::death::run_verb(world, action)).is_some();
@@ -869,7 +883,8 @@ fn apply_one(
             | ScriptCall::GuildBank(_)
             | ScriptCall::SocketGems { .. }
             | ScriptCall::ItemRefund(_)
-            | ScriptCall::SummonAnswer(_) => {}
+            | ScriptCall::SummonAnswer(_)
+            | ScriptCall::PlateClick { .. } => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

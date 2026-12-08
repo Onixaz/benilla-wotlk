@@ -792,7 +792,6 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
     // A left release and a right press in one frame: the left legs read the left press's pick (the
     // sky for a charmed player, `0x4f78b8`), never the right press's.
     for leg in [
-        "::select_on_plate_click",
         Step::WorldSelect.suffix(),
         "::act_on_right_click",
         "::commit_ground_cast_on_click",

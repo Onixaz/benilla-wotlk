@@ -90,13 +90,15 @@ pub struct PlateState {
     pub lit: bool,
     /// The pointer is on the plate: the name goes yellow and the glow region shows.
     pub hovered: bool,
-    /// The cast bar, `None` while hidden.
+    /// The cast bar as last pushed; `None` is the stop's bar, hidden over 0..0 at 0 (`0x715b40`).
     pub cast: Option<PlateCast>,
 }
 
 /// The plate cast bar as the frame draws it this frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlateCast {
+    /// The bar shows; clear on a bar hidden over the range it was pushed (`0x98e7e0`).
+    pub shown: bool,
     pub min: f32,
     pub max: f32,
     pub value: f32,
@@ -108,6 +110,18 @@ pub struct PlateCast {
     pub icon: Option<String>,
     /// The border, shield and icon alpha.
     pub alpha: f32,
+    /// The writer's count of pushes (`0x98f040`): a view whose count moved was pushed, one that
+    /// kept it is the per-frame step's (`0x98e9f0`), which sets the value and fades and never shows.
+    pub push: u32,
+}
+
+/// One unit of the render's plate walk, in the walk's order (`0x4f90af` -> `0x4f6a77`): the unit's
+/// guid and, when its gate passed (`0x72b36d`), its entry in the frame's states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlateVisit {
+    pub key: u64,
+    /// The index into the sync's states, `None` for a unit the gate refused.
+    pub state: Option<u32>,
 }
 
 /// One pooled plate's widgets, in the reference's creation order.
@@ -129,6 +143,10 @@ struct Plate {
     cast_fill: RegionHandle,
     /// Last frame's state, so [`Plate::drive`] writes only what moved; `None` while retired.
     last: Option<PlateState>,
+    /// The seat its anchor holds, `None` while retired: the seat pass writes it only when it moved.
+    seated: Option<(f32, f32)>,
+    /// The walk that last visited the plate's unit ([`NamePlates::walk`]).
+    visited: u32,
     /// The geometry its anchors were written under, `None` before the first lay-out. Kept per
     /// plate, so a plate the pool grows later is laid out too.
     laid_out: Option<PlateGeometry>,
@@ -149,12 +167,14 @@ pub(crate) struct NamePlates {
     assigned: std::collections::HashMap<u64, usize>,
     /// Frame to pool slot, never removed: plates are never destroyed.
     by_frame: std::collections::HashMap<FrameHandle, usize>,
-    /// Completed clicks, drained by [`UiScript::take_nameplate_clicks`].
-    clicks: Vec<NamePlateClick>,
     /// The hit-test veto. Not the mouse-enabled bit: it leaves `IsMouseEnabled()` true, where
     /// freelook clears the bit.
     hit_test_vetoed: bool,
     geometry: Option<PlateGeometry>,
+    /// The walk's count, which stamps each plate its walk visits.
+    walk: u32,
+    /// The walk's entries that bind, write or release a plate, the buffer kept across frames.
+    stops: Vec<u32>,
 }
 
 impl NamePlates {
@@ -169,52 +189,105 @@ impl NamePlates {
     }
 }
 
-/// A completed click on a plate. The reference's click slot selects the unit on the left button and
-/// selects and interacts on the right.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NamePlateClick {
-    /// The unit whose plate was clicked ([`PlateState::key`]).
-    pub key: u64,
-    /// `"LeftButton"` or `"RightButton"`.
-    pub button: String,
-}
-
-/// What a sync fires outside the model borrow: `OnShow`/`OnHide` for frames whose visibility
-/// flipped and `OnValueChanged` for moved bars (pfUI hooks it, `nameplates.lua:393`).
+/// What one model write fires once its borrow ends: `OnShow`/`OnHide` for frames whose visibility
+/// flipped.
 #[derive(Default)]
 struct SyncEffects {
     visibility: Vec<FrameHandle>,
-    values: Vec<(FrameHandle, f32)>,
 }
 
-/// Fire a sync's effects with no model borrow held: at the raise step while a feed holds the VM in
-/// turn (`vplates`' driver does), at once otherwise.
-fn fire_effects(lua: &mlua::Lua, effects: SyncEffects) {
-    if effects.visibility.is_empty() && effects.values.is_empty() {
-        return;
+/// What one unit's step still owes once its first write's borrow ends, each written and its script run in the bind's order ([`finish_step`]).
+struct PlateStep {
+    slot: usize,
+    frame: FrameHandle,
+    bar: FrameHandle,
+    cast_bar: FrameHandle,
+    /// A plate the pool grew: its frames' first hides.
+    effects: SyncEffects,
+    /// The unit took the plate this step: the cast bar's reset, the look and the show are owed.
+    fresh: bool,
+    /// The health or its max moved since the last step: the bar's load is owed.
+    health: bool,
+    /// The cast moved: the cast bar's write is owed, from the cast the plate last showed.
+    cast: Option<Option<PlateCast>>,
+}
+
+/// The rest of one unit's step, in the bind's order with no model borrow held across a script. A bind runs the plate's initialise (`0x7256ee` -> `0x98f390`) on a plate that holds its new guid (`0x98f3a2`, `0x98f3c4`) and a whitened name (`0x98f3ca`, [`bind_and_drive`]) over its previous look: the bar's load (`0x98f47f` -> `0x990280`, the value at `0x990300`), the cast bar's reset to 0..0 and 0 (`0x98f648`, `0x98f661`), and only then the unit's look, from the name's text (`0x98f746`) to the raid mark (`0x98f778`); the show follows (`0x7256f9`), then the cast bar's feed (`0x725755`), all ahead of the next unit's plate.
+fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
+    fire_effects(lua, step.effects);
+    if step.health {
+        super::statusbar::engine_load(lua, step.bar, 0.0, state.max_health, state.health);
     }
-    super::world_loan::lua_in_turn_or_now(lua, move |lua| {
+    if step.fresh {
+        super::statusbar::engine_load(lua, step.cast_bar, 0.0, 0.0, 0.0);
+        let shown = {
+            let mut model = crate::script::model_mut_of(lua);
+            Plate::drive(&mut model, step.slot, state);
+            model.arena.set_shown(step.frame, true)
+        };
+        super::event::fire_visibility_changes(lua, shown);
+    }
+    if let Some(was) = step.cast {
+        Plate::drive_cast(lua, step.slot, was.as_ref(), state.cast.as_ref());
+    }
+}
+
+/// Fire one write's effects with no model borrow held: the hide (`0x725870`) runs its script in the call, ahead of the next unit's plate.
+fn fire_effects(lua: &mlua::Lua, effects: SyncEffects) {
+    if !effects.visibility.is_empty() {
         super::event::fire_visibility_changes(lua, effects.visibility);
-        for (bar, value) in effects.values {
-            super::statusbar::fire_engine_value_changed(lua, bar, value);
-        }
-    });
+    }
 }
 
 impl UiScript {
-    /// Drive the pool from the app's per-frame states, one per shown plate; a unit with no state
-    /// has its plate retired (hidden, never destroyed). An unchanged `geometry` costs nothing.
-    pub fn sync_nameplates(&mut self, geometry: PlateGeometry, states: &[PlateState]) {
+    /// The render's plate step over the frame's units (`0x4f8ea0`): `walk` names every unit in the
+    /// walk's order and `states` the shown plates in seat order. A unit whose gate passed binds a
+    /// plate and shows it or writes what moved (`0x72b37d` -> `0x7256c0`), one it refused releases
+    /// its plate (`0x72b38c` -> `0x725840`), each with its handlers run before the next unit's; the
+    /// seats follow the whole walk (`0x4f90dd` -> `0x725890`), so an `OnShow` reads the plate ahead
+    /// of this frame's seat. A caller that runs Lua lends its state around this. An unchanged
+    /// `geometry` costs nothing.
+    pub fn sync_nameplates(
+        &mut self,
+        geometry: PlateGeometry,
+        walk: &[PlateVisit],
+        states: &[PlateState],
+    ) {
         let lua = self.lua();
-        let effects = {
+        let (world, relayout) = {
             let mut model = crate::script::model_mut_of(lua);
             // No WorldFrame (no interface loaded), no plates: no addon walks an invented root.
             let Some(world) = model.arena.lookup("WorldFrame") else {
                 return;
             };
-            sync(&mut model, world, geometry, states)
+            let relayout = model.nameplates.geometry != Some(geometry);
+            model.nameplates.geometry = Some(geometry);
+            (world, relayout)
         };
-        fire_effects(lua, effects);
+        walk_plates(lua, Some((world, geometry)), walk, states);
+        let mut model = crate::script::model_mut_of(lua);
+        // The seat pass (`0x725890`): each live plate's point (`0x725916`), in the list's order.
+        for state in states {
+            if let Some(&slot) = model.nameplates.assigned.get(&state.key) {
+                Plate::seat(&mut model, slot, world, state.top_centre);
+            }
+        }
+        // A geometry change reaches retired plates too: addons still read them in the child list.
+        if relayout {
+            for i in 0..model.nameplates.plates.len() {
+                if model.nameplates.plates[i].laid_out != Some(geometry) {
+                    Plate::lay_out(&mut model, i, geometry);
+                }
+            }
+        }
+    }
+
+    /// Whether a plate is live or bound: `false` once every plate is retired, when a retire has
+    /// nothing to hide and no handler to run.
+    pub fn nameplates_live(&self) -> bool {
+        let model = self.model_ref();
+        !model.nameplates.assigned.is_empty()
+            || model.nameplates.plates.iter().any(|p| p.last.is_some())
     }
 
     /// The unit whose plate is the hovered frame, the mouseover its OnEnter publishes; an addon
@@ -227,16 +300,6 @@ impl UiScript {
         let frame = model.mouseover?;
         let slot = *model.nameplates.by_frame.get(&frame)?;
         model.nameplates.plates.get(slot)?.key()
-    }
-
-    /// Drain the completed plate clicks, physical or `plate:Click()`, for the app to select from.
-    pub fn take_nameplate_clicks(&mut self) -> Vec<NamePlateClick> {
-        if self.model_ref().nameplates.clicks.is_empty() {
-            return Vec::new();
-        }
-        let lua = self.lua();
-        let mut model = crate::script::model_mut_of(lua);
-        std::mem::take(&mut model.nameplates.clicks)
     }
 
     /// The freelook toggle: entering camera freelook disables mouse input on every plate and
@@ -271,26 +334,17 @@ impl UiScript {
         model.set_epoch(quiet);
     }
 
-    /// Retire every live plate (a walk over the active list, as when the master toggle clears); the
-    /// app's every early return owes this, since a widget stays up until hidden.
-    pub fn retire_nameplates(&mut self) {
+    /// The render's plate step with every gate refusing (the master toggles off, the game UI
+    /// hidden `0x72b0a0`): each unit of `walk` releases its plate in the walk's order (`0x72b38c` ->
+    /// `0x725840`), its `OnHide` run at its own hide (`0x725870`) before the next unit's. The app's
+    /// every early return owes this, since a widget stays up until hidden.
+    pub fn retire_nameplates(&mut self, walk: &[PlateVisit]) {
         let lua = self.lua();
-        let effects = {
-            let mut model = crate::script::model_mut_of(lua);
-            // Every frame with plates off comes here: an already-retired pool moves nothing.
-            let quiet = model.epoch();
-            let mut effects = SyncEffects::default();
-            let was_assigned = !model.nameplates.assigned.is_empty();
-            model.nameplates.assigned.clear();
-            for i in 0..model.nameplates.plates.len() {
-                Plate::retire(&mut model, i, &mut effects);
-            }
-            if !was_assigned && effects.visibility.is_empty() && effects.values.is_empty() {
-                model.set_epoch(quiet);
-            }
-            effects
-        };
-        fire_effects(lua, effects);
+        // Every frame with plates off comes here: an already-retired pool moves nothing.
+        let quiet = crate::script::model_mut_of(lua).epoch();
+        if !walk_plates(lua, None, walk, &[]) {
+            crate::script::model_mut_of(lua).set_epoch(quiet);
+        }
     }
 
     /// The unit's plate back to the pool, hidden, for the next sync to bind afresh (`0x725840`): its slot freed (`0x725865`), the plate hidden (`0x725870`).
@@ -318,90 +372,174 @@ impl UiScript {
     }
 }
 
-/// Record a click on `id` if it is a live plate; every button click comes here.
-pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str) {
-    let mut model = crate::script::model_mut_of(lua);
-    let Some(frame) = model.id_to_frame.get(&id).copied() else {
-        return;
+/// A click on `id`, if it is a live plate, acts on its unit inside the click: the default action
+/// with a plate under the pointer runs the unit's left click or its right one (`0x4f78be`,
+/// `0x4f78db`, `0x4f78ea`). Every button click comes here with `pointer` naming the pointer's own:
+/// a scripted one, which 12340's plate does not have, keeps only its left select until #1770.
+pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str, pointer: bool) {
+    let key = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let Some(frame) = model.id_to_frame.get(&id).copied() else {
+            return;
+        };
+        let Some(&slot) = model.nameplates.by_frame.get(&frame) else {
+            return;
+        };
+        let Some(key) = model.nameplates.plates.get(slot).and_then(Plate::key) else {
+            return;
+        };
+        key
     };
-    let Some(&slot) = model.nameplates.by_frame.get(&frame) else {
-        return;
-    };
-    let Some(key) = model.nameplates.plates.get(slot).and_then(Plate::key) else {
-        return;
-    };
-    model.nameplates.clicks.push(NamePlateClick {
-        key,
-        button: button.to_string(),
-    });
+    super::calls::make(
+        lua,
+        super::calls::ScriptCall::PlateClick {
+            key,
+            right: button == "RightButton",
+            pointer,
+        },
+    );
 }
 
-/// The per-frame drive: retire departed units, bind the rest, lay out, write what changed.
-fn sync(
+/// The walk both plate steps share; `true` when a plate was released or bound. A plate whose unit
+/// the walk does not name is released at the head, in pool order: its unit left the world, and the
+/// unit's destruction releases its plate (`0x734bd0`) ahead of the render. The walk's own order is
+/// the caller's, not yet the object list's (#1769).
+fn walk_plates(
+    lua: &mlua::Lua,
+    bind: Option<(FrameHandle, PlateGeometry)>,
+    walk: &[PlateVisit],
+    states: &[PlateState],
+) -> bool {
+    let (stamp, stops, pool) = {
+        let mut model = crate::script::model_mut_of(lua);
+        let plates = &mut model.nameplates;
+        plates.walk = plates.walk.wrapping_add(1);
+        let stamp = plates.walk;
+        let mut stops = std::mem::take(&mut plates.stops);
+        stops.clear();
+        let mut named = 0;
+        for (i, visit) in walk.iter().enumerate() {
+            let slot = plates.assigned.get(&visit.key).copied();
+            if let Some(slot) = slot {
+                plates.plates[slot].visited = stamp;
+                named += 1;
+            }
+            if slot.is_some() || visit.state.is_some() {
+                stops.push(i as u32);
+            }
+        }
+        // The head's pass only when a bound unit is missing from the walk.
+        let pool = if named == plates.assigned.len() {
+            0
+        } else {
+            plates.plates.len()
+        };
+        (stamp, stops, pool)
+    };
+    let mut moved = false;
+    for slot in 0..pool {
+        let effects = {
+            let mut model = crate::script::model_mut_of(lua);
+            let plate = &model.nameplates.plates[slot];
+            let Some(key) = plate.key().filter(|_| plate.visited != stamp) else {
+                continue;
+            };
+            model.nameplates.assigned.remove(&key);
+            let mut effects = SyncEffects::default();
+            Plate::retire(&mut model, slot, &mut effects);
+            effects
+        };
+        moved = true;
+        fire_effects(lua, effects);
+    }
+    for &stop in &stops {
+        let visit = walk[stop as usize];
+        let state = visit.state.and_then(|i| states.get(i as usize));
+        if let (Some(state), Some((world, geometry))) = (state, bind) {
+            let step = {
+                let mut model = crate::script::model_mut_of(lua);
+                moved |= !model.nameplates.assigned.contains_key(&state.key);
+                bind_and_drive(&mut model, world, geometry, state)
+            };
+            // A plate nothing moved on owes nothing: one borrow for it.
+            if step.fresh || step.health || step.cast.is_some() {
+                finish_step(lua, step, state);
+            }
+            continue;
+        }
+        let effects = {
+            let mut model = crate::script::model_mut_of(lua);
+            let mut effects = SyncEffects::default();
+            if let Some(slot) = model.nameplates.assigned.remove(&visit.key) {
+                Plate::retire(&mut model, slot, &mut effects);
+                moved = true;
+            }
+            effects
+        };
+        fire_effects(lua, effects);
+    }
+    crate::script::model_mut_of(lua).nameplates.stops = stops;
+    moved
+}
+
+/// One unit's plate step in the walk: bind it a plate when it has none, lay it out, write the look that moved on a plate it already held and name what the step still owes; a bind's look waits for the bar's load ([`finish_step`]).
+fn bind_and_drive(
     model: &mut Model,
     world: FrameHandle,
     geometry: PlateGeometry,
-    states: &[PlateState],
-) -> SyncEffects {
+    state: &PlateState,
+) -> PlateStep {
     let mut effects = SyncEffects::default();
-    let relayout = model.nameplates.geometry != Some(geometry);
-    model.nameplates.geometry = Some(geometry);
-
-    // Retire first, so a departing unit's slot is free for an arriving one, as the reference
-    // destroys then creates through one free list in the same tick.
-    let gone: Vec<u64> = model
-        .nameplates
-        .assigned
-        .keys()
-        .copied()
-        .filter(|k| !states.iter().any(|s| s.key == *k))
-        .collect();
-    for key in gone {
-        if let Some(i) = model.nameplates.assigned.remove(&key) {
-            Plate::retire(model, i, &mut effects);
+    let slot = match model.nameplates.assigned.get(&state.key) {
+        Some(&i) => i,
+        None => {
+            // The lowest free slot, else a new one at the tail. Deviation: the reference's
+            // free list is FIFO; either keeps every index stable, all an addon can observe.
+            let free = (0..model.nameplates.plates.len())
+                .find(|i| model.nameplates.plates[*i].last.is_none());
+            let i = free.unwrap_or_else(|| {
+                let plate = Plate::create(model, world, &mut effects);
+                model.nameplates.plates.push(plate);
+                model.nameplates.plates.len() - 1
+            });
+            model.nameplates.assigned.insert(state.key, i);
+            i
         }
+    };
+    if model.nameplates.plates[slot].laid_out != Some(geometry) {
+        Plate::lay_out(model, slot, geometry);
     }
-
-    for state in states {
-        let slot = match model.nameplates.assigned.get(&state.key) {
-            Some(&i) => i,
-            None => {
-                // The lowest free slot, else a new one at the tail. Deviation: the reference's
-                // free list is FIFO; either keeps every index stable, all an addon can observe.
-                let free = (0..model.nameplates.plates.len())
-                    .find(|i| model.nameplates.plates[*i].last.is_none());
-                let i = free.unwrap_or_else(|| {
-                    let plate = Plate::create(model, world, &mut effects);
-                    model.nameplates.plates.push(plate);
-                    model.nameplates.plates.len() - 1
-                });
-                model.nameplates.assigned.insert(state.key, i);
-                i
-            }
-        };
-        if model.nameplates.plates[slot].laid_out != Some(geometry) {
-            Plate::lay_out(model, slot, geometry);
-        }
-        Plate::drive(model, slot, world, state, &mut effects);
+    let p = &model.nameplates.plates[slot];
+    let mut step = PlateStep {
+        slot,
+        frame: p.frame,
+        bar: p.bar,
+        cast_bar: p.cast_bar,
+        effects,
+        fresh: p.last.is_none(),
+        health: true,
+        cast: Some(None),
+    };
+    if step.fresh {
+        // The initialise whitens the name right after the guid (`0x98f3ca`), ahead of the bars' loads.
+        let name = p.name;
+        model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
+    } else {
+        (step.health, step.cast) = Plate::drive(model, slot, state);
     }
-
-    // A geometry change reaches retired plates too: addons still read them in the child list.
-    if relayout {
-        for i in 0..model.nameplates.plates.len() {
-            if model.nameplates.plates[i].laid_out != Some(geometry) {
-                Plate::lay_out(model, i, geometry);
-            }
-        }
-    }
-    effects
+    step
 }
 
 impl Plate {
     /// Build one plate: the Button, its six regions in the reference's order, and the health bar.
     /// Written once, so a region an addon blanks stays blank.
+    /// The list is the 1.12 one: 12340's constructor creates eleven in another order (#1775).
     fn create(model: &mut Model, world: FrameHandle, effects: &mut SyncEffects) -> Plate {
         // Anonymous, as the reference's name is zeroed: plate addons reject a named `WorldFrame`
-        // child.
+        // child. A `Button` that takes the mouse here; 12340's is a plain frame with its mouse
+        // event disabled (`0x98f7ad`, `0x98ffb9`) (#1770).
         let frame = model.arena.create(FrameKind::Button, None, Some(world));
         // The plate constructor (`0x98f790`) marks it explicitly protected, so `WorldFrame` is too.
         model.protected_frames.insert(frame);
@@ -514,6 +652,8 @@ impl Plate {
             cast_bar,
             cast_fill,
             last: None,
+            seated: None,
+            visited: 0,
             laid_out: None,
         }
     }
@@ -527,7 +667,7 @@ impl Plate {
             (p.border, p.glow, p.name, p.level, p.skull, p.raid);
         let plate_id = model.frame_id(frame);
 
-        // The plate's size; its position is per-frame, in `drive`.
+        // The plate's size; its position is per-frame, in `seat`.
         let input = model.layout_inputs.entry(frame).or_default();
         input.width = g.width;
         input.height = g.height;
@@ -635,70 +775,56 @@ impl Plate {
         model.nameplates.plates[i].laid_out = Some(g);
     }
 
-    /// The per-frame write, each property only when it moved.
-    fn drive(
-        model: &mut Model,
-        i: usize,
-        world: FrameHandle,
-        state: &PlateState,
-        effects: &mut SyncEffects,
-    ) {
+    /// The plate's point in the seat pass (`0x725916`), written whenever it moved. A moved offset
+    /// keeps the graph's edges, so the precise touch; the first seat adds an edge, so the retarget.
+    fn seat(model: &mut Model, i: usize, world: FrameHandle, top_centre: (f32, f32)) {
+        let plate = &mut model.nameplates.plates[i];
+        if plate.seated == Some(top_centre) {
+            return;
+        }
+        plate.seated = Some(top_centre);
+        let frame = plate.frame;
+        let world_id = model.frame_id(world);
+        let fresh = model
+            .layout_inputs
+            .get(&frame)
+            .is_none_or(|i| i.anchors.is_empty());
+        let input = model.layout_inputs.entry(frame).or_default();
+        input.anchors = vec![Anchor::new(
+            Point::Top,
+            world_id,
+            Point::BottomLeft,
+            top_centre.0,
+            top_centre.1,
+        )];
+        if fresh {
+            model.touch_layout_retarget_frame(frame, &[], &[world_id]);
+        } else {
+            model.touch_layout_frame(frame);
+        }
+    }
+
+    /// The unit's look on its plate, each property only when it moved; the seat is the seat
+    /// pass's ([`Plate::seat`]). Answers whether the bar's load is owed and the cast the plate last
+    /// showed when the cast bar's write is: both are [`finish_step`]'s, each with its script. The
+    /// bar and the per-frame look are written in the walk until #1768.
+    fn drive(model: &mut Model, i: usize, state: &PlateState) -> (bool, Option<Option<PlateCast>>) {
         let p = &model.nameplates.plates[i];
-        let (frame, bar) = (p.frame, p.bar);
+        let frame = p.frame;
         let (glow, name, level, skull, raid, fill) =
             (p.glow, p.name, p.level, p.skull, p.raid, p.fill);
-        let last = p.last.clone();
-        let world_id = model.frame_id(world);
+        // The kept state leaves its slot for the write and goes back below: no copy of it.
+        let mut last = model.nameplates.plates[i].last.take();
 
-        // Re-seated whenever it moves, as the reference does. A moved offset keeps the graph's
-        // edges, so the precise touch; the first seat adds an edge, so the retarget.
-        if last
-            .as_ref()
-            .is_none_or(|l| l.top_centre != state.top_centre)
-        {
-            let fresh = model
-                .layout_inputs
-                .get(&frame)
-                .is_none_or(|i| i.anchors.is_empty());
-            let input = model.layout_inputs.entry(frame).or_default();
-            input.anchors = vec![Anchor::new(
-                Point::Top,
-                world_id,
-                Point::BottomLeft,
-                state.top_centre.0,
-                state.top_centre.1,
-            )];
-            if fresh {
-                model.touch_layout_retarget_frame(frame, &[], &[world_id]);
-            } else {
-                model.touch_layout_frame(frame);
-            }
-        }
-
-        if last.is_none() {
-            effects
-                .visibility
-                .extend(model.arena.set_shown(frame, true));
-        }
         if last.as_ref().is_none_or(|l| l.alpha != state.alpha) {
             model.arena.set_alpha(frame, state.alpha);
         }
 
-        // Raw health on the bar; the fill's reaction colour brightens while lit (`LIT_BOOST`).
-        if last
+        // Raw health on the bar, loaded past this borrow; the fill's reaction colour brightens
+        // while lit (`LIT_BOOST`).
+        let health = last
             .as_ref()
-            .is_none_or(|l| l.health != state.health || l.max_health != state.max_health)
-        {
-            if let Some(KindState::StatusBar(sb)) =
-                model.arena.frame_mut(bar).map(|f| &mut f.kind_state)
-            {
-                sb.min = 0.0;
-                sb.max = state.max_health;
-                sb.value = state.health.clamp(0.0, state.max_health);
-                (sb.range_set, sb.value_set) = (true, true);
-            }
-            effects.values.push((bar, state.health));
-        }
+            .is_none_or(|l| l.health != state.health || l.max_health != state.max_health);
         if last
             .as_ref()
             .is_none_or(|l| l.bar_colour != state.bar_colour || l.lit != state.lit)
@@ -752,11 +878,6 @@ impl Plate {
             }
         }
 
-        if last.as_ref().is_none_or(|l| l.cast != state.cast) {
-            let was = last.as_ref().and_then(|l| l.cast.as_ref());
-            Plate::drive_cast(model, i, was, state.cast.as_ref(), effects);
-        }
-
         if last.as_ref().is_none_or(|l| l.raid_icon != state.raid_icon) {
             match state.raid_icon {
                 Some(idx) => {
@@ -769,62 +890,132 @@ impl Plate {
             }
         }
 
-        model.nameplates.plates[i].last = Some(state.clone());
+        let cast = match &mut last {
+            Some(l) if l.cast == state.cast => None,
+            Some(l) => Some(l.cast.take()),
+            None => Some(None),
+        };
+        // The new state over the kept one, the name into the buffer it already holds.
+        model.nameplates.plates[i].last = Some(match last {
+            Some(mut l) => {
+                l.name.clone_from(&state.name);
+                PlateState {
+                    name: l.name,
+                    cast: state.cast.clone(),
+                    ..*state
+                }
+            }
+            None => state.clone(),
+        });
+        (health, cast)
     }
 
-    /// The cast bar's write (`0x98f040`, `0x98e7e0`), each part only when it moved.
-    fn drive_cast(
-        model: &mut Model,
-        i: usize,
-        last: Option<&PlateCast>,
-        cast: Option<&PlateCast>,
-        effects: &mut SyncEffects,
-    ) {
-        let p = &model.nameplates.plates[i];
-        let (border, shield, icon, bar, fill) = (
-            p.cast_border,
-            p.cast_shield,
-            p.cast_icon,
-            p.cast_bar,
-            p.cast_fill,
-        );
-        let Some(cast) = cast else {
-            effects.visibility.extend(model.arena.set_shown(bar, false));
-            for rh in [border, shield, icon] {
-                model.region_data.entry(rh).or_default().hidden = true;
+    /// The cast bar's write with no model borrow held across a script. A push is the writer (`0x98f040`): the range and the value through the bar's own setters (`0x98f071` -> `0x961800`, `0x98f08b` -> `0x961890`), then either the look, both points (`0x98f237` or `0x98f2be`, `0x98f2fa`) and the bar's show (`0x98f305`) with the icon after it (`0x98f316`, `0x98f347`), or the hide (`0x98f361`); no cast is the stop's all-zero push (`0x715b40`). A view the writer did not push is the per-frame step's ([`Plate::tick_cast`]).
+    fn drive_cast(lua: &mlua::Lua, i: usize, last: Option<&PlateCast>, cast: Option<&PlateCast>) {
+        let pushed = match (last, cast) {
+            (Some(l), Some(c)) => l.push != c.push,
+            (None, None) => false,
+            _ => true,
+        };
+        if !pushed {
+            match (last, cast) {
+                (Some(last), Some(cast)) => Plate::tick_cast(lua, i, last, cast),
+                // A bind with no cast: the reset bar stands, and a bar left shown hides.
+                _ => Plate::hide_cast(lua, i),
             }
             return;
+        }
+        let (min, max, value) = cast.map_or((0.0, 0.0, 0.0), |c| (c.min, c.max, c.value));
+        // A value past the max leaves the bar as it stands (`0x98f057` -> `0x98f379`).
+        if max < value {
+            return;
+        }
+        let bar = crate::script::model_mut_of(lua).nameplates.plates[i].cast_bar;
+        super::statusbar::engine_load(lua, bar, min, max, value);
+        let Some(cast) = cast.filter(|c| c.shown) else {
+            Plate::hide_cast(lua, i);
+            return;
         };
-        if last.is_none() {
-            effects.visibility.extend(model.arena.set_shown(bar, true));
-        }
-        if last.is_none_or(|l| l.shielded != cast.shielded) {
+        let shown = {
+            let mut model = crate::script::model_mut_of(lua);
+            let p = &model.nameplates.plates[i];
+            let (border, shield, icon, fill) =
+                (p.cast_border, p.cast_shield, p.cast_icon, p.cast_fill);
+            model.region_data.entry(fill).or_default().vertex_color = Some(cast.colour);
+            let art = Some([1.0, 1.0, 1.0, cast.alpha]);
+            // The icon's colour ahead of the border's and the shield's (`0x98f166`).
+            model.region_data.entry(icon).or_default().vertex_color = art;
+            let border_data = model.region_data.entry(border).or_default();
+            border_data.hidden = cast.shielded;
+            border_data.vertex_color = art;
+            let shield_data = model.region_data.entry(shield).or_default();
+            shield_data.hidden = !cast.shielded;
+            shield_data.vertex_color = art;
+            // Every shown push writes the bar's and the icon's points, whatever the plate last held.
             if let Some(g) = model.nameplates.geometry {
-                seat_cast(model, i, g, cast.shielded);
+                seat_cast(&mut model, i, g, cast.shielded);
             }
-        }
-        if last.is_none_or(|l| l.min != cast.min || l.max != cast.max || l.value != cast.value) {
-            if let Some(KindState::StatusBar(sb)) =
-                model.arena.frame_mut(bar).map(|f| &mut f.kind_state)
-            {
-                sb.min = cast.min;
-                sb.max = cast.max;
-                sb.value = cast.value.clamp(cast.min, cast.max);
-                (sb.range_set, sb.value_set) = (true, true);
+            let shown = model.arena.set_shown(bar, true);
+            // No script to run: the icon in the same borrow.
+            if shown.is_empty() {
+                Plate::cast_icon(&mut model, i, cast);
             }
-            effects.values.push((bar, cast.value));
+            shown
+        };
+        if !shown.is_empty() {
+            super::event::fire_visibility_changes(lua, shown);
+            Plate::cast_icon(&mut crate::script::model_mut_of(lua), i, cast);
         }
+    }
+
+    /// The per-frame step on a pushed cast bar (`0x98e9f0`): the hide with no setter (`0x98ee0c`), else the value alone through the bar's setter (`0x98edfe`), the fill's colour (`0x98ed77`, `0x98eddc`, `0x98ecf0`) and the art's alphas (`0x98ec17`, `0x98ec59`, `0x98ec9b`). It never shows the bar: one a script hid stays hidden until the next push.
+    fn tick_cast(lua: &mlua::Lua, i: usize, last: &PlateCast, cast: &PlateCast) {
+        if !cast.shown {
+            Plate::hide_cast(lua, i);
+            return;
+        }
+        if last.value != cast.value {
+            let bar = crate::script::model_mut_of(lua).nameplates.plates[i].cast_bar;
+            super::statusbar::engine_value(lua, bar, cast.value);
+        }
+        if last.colour == cast.colour && last.alpha == cast.alpha {
+            return;
+        }
+        let mut model = crate::script::model_mut_of(lua);
+        let p = &model.nameplates.plates[i];
+        let (art, fill) = ([p.cast_border, p.cast_shield, p.cast_icon], p.cast_fill);
         model.region_data.entry(fill).or_default().vertex_color = Some(cast.colour);
-        let art = Some([1.0, 1.0, 1.0, cast.alpha]);
-        let border_data = model.region_data.entry(border).or_default();
-        border_data.hidden = cast.shielded;
-        border_data.vertex_color = art;
-        let shield_data = model.region_data.entry(shield).or_default();
-        shield_data.hidden = !cast.shielded;
-        shield_data.vertex_color = art;
+        for rh in art {
+            let colour = &mut model.region_data.entry(rh).or_default().vertex_color;
+            colour.get_or_insert([1.0, 1.0, 1.0, 1.0])[3] = cast.alpha;
+        }
+    }
+
+    /// The cast bar's hide (`0x98e7e0`): nothing on a bar whose own shown flag is clear (`0x98e7e9`); else the bar first, its `OnHide` in the call (`0x98e7f2`), then the border, the shield and the icon (`0x98e804`, `0x98e816`, `0x98e828`).
+    fn hide_cast(lua: &mlua::Lua, i: usize) {
+        let hidden = {
+            let mut model = crate::script::model_mut_of(lua);
+            let bar = model.nameplates.plates[i].cast_bar;
+            if !model.arena.frame(bar).is_some_and(|f| f.shown) {
+                return;
+            }
+            model.arena.set_shown(bar, false)
+        };
+        if !hidden.is_empty() {
+            super::event::fire_visibility_changes(lua, hidden);
+        }
+        let mut model = crate::script::model_mut_of(lua);
+        let p = &model.nameplates.plates[i];
+        for rh in [p.cast_border, p.cast_shield, p.cast_icon] {
+            model.region_data.entry(rh).or_default().hidden = true;
+        }
+    }
+
+    /// The cast icon, shown and given the spell's art after the bar's show (`0x98f316`, `0x98f347`).
+    fn cast_icon(model: &mut Model, i: usize, cast: &PlateCast) {
+        let icon = model.nameplates.plates[i].cast_icon;
         let icon_data = model.region_data.entry(icon).or_default();
         icon_data.hidden = false;
-        icon_data.vertex_color = art;
         if icon_data.texture != cast.icon {
             icon_data.texture = cast.icon.clone();
         }
@@ -840,8 +1031,18 @@ impl Plate {
         effects
             .visibility
             .extend(model.arena.set_shown(frame, false));
-        model.nameplates.plates[i].last = None;
+        let plate = &mut model.nameplates.plates[i];
+        plate.last = None;
+        plate.seated = None;
     }
+}
+
+/// The vertex colour the plate in pool slot `slot` holds on its name.
+#[cfg(test)]
+pub(crate) fn name_colour(lua: &mlua::Lua, slot: usize) -> Option<[f32; 4]> {
+    let model = crate::script::model_mut_of(lua);
+    let name = model.nameplates.plates.get(slot)?.name;
+    model.region_data.get(&name)?.vertex_color
 }
 
 /// The cast bar and the cast icon on the cast border (`0x98f217`-`0x98f2fa`): the bar's
@@ -892,7 +1093,7 @@ fn status_bar(
         sb.min = 0.0;
         sb.max = 1.0;
         sb.range_set = true;
-        // The plate's init sets the range, then the value 0 (`0x98f648`, `0x98f661`).
+        // A range and a value held from birth; a bind writes the real ones ([`finish_step`]).
         sb.value_set = true;
         sb.value = 0.0;
     }

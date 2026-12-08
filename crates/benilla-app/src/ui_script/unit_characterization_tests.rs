@@ -1736,15 +1736,240 @@ fn a_plate_click_fires_player_target_changed_inside_its_step() {
     };
     let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
     let log = at_the_write(&mut rig, |world| {
-        world
-            .resource_mut::<crate::vplates::PlateClicks>()
-            .left
-            .push(other);
-        crate::target::click::select_on_plate_click(world);
+        crate::target::click::plate_click(world, other, false);
     });
     assert_eq!(
         log,
         vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
+}
+
+/// A live plate bound to `guid` in the VM, as the plate driver's sync binds it, laid out at the
+/// screen's middle; the plate's frame is the global `PLATE`.
+fn bind_plate(rig: &mut Rig, guid: u64) {
+    use benilla_ui::script::{PlateGeometry, PlateState, PlateVisit};
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        let geometry = PlateGeometry {
+            width: 128.0,
+            height: 32.0,
+            bar_off_x: 4.0,
+            bar_off_y: 4.0,
+            bar_width: 103.0,
+            bar_height: 9.0,
+            level_off_x: 11.8,
+            level_off_y: 9.1,
+            skull_size: 12.8,
+            raid_size: 25.6,
+            cast_off: 4.0,
+            cast_icon_size: 12.8,
+            name_height: 12.8,
+            level_height: 11.0,
+            shadow_offset: 1.0,
+        };
+        let state = PlateState {
+            key: guid,
+            top_centre: (400.0, 400.0),
+            health: 30.0,
+            max_health: 40.0,
+            bar_colour: [1.0, 0.0, 0.0],
+            name: "Other".into(),
+            level: Some(12),
+            skull: false,
+            level_colour: [1.0, 1.0, 0.0],
+            raid_icon: None,
+            alpha: 1.0,
+            lit: false,
+            hovered: false,
+            cast: None,
+        };
+        let walk = [PlateVisit {
+            key: guid,
+            state: Some(0),
+        }];
+        s.sync_nameplates(geometry, &walk, &[state]);
+        s.resolve();
+        s.run(
+            r#"PLATE = nil
+               for _, p in ipairs({ WorldFrame:GetChildren() }) do
+                   local r = p:GetRegions()
+                   if p:IsShown() and r and r.GetTexture
+                       and r:GetTexture() == [[Interface\Tooltips\Nameplate-Border]] then
+                       PLATE = p
+                   end
+               end
+               assert(PLATE, "the bound plate is a shown WorldFrame child")"#,
+        )
+        .unwrap();
+    })
+    .expect("a VM");
+}
+
+/// The pointer's click on a live plate selects inside its call: the button-up's default action
+/// (`0x5fa68d` -> `0x4f7880`) reads the plate under the pointer (`0x4f78be`) and runs the unit's
+/// left click there (`0x4f78db` -> `0x5274f0`), so `PLAYER_TARGET_CHANGED` has fired when the
+/// click returns. A scripted left `Click()` takes the same path here and selects too; 12340's plate
+/// is a plain frame with no click of its own (`0x98f7ad`, `0x98ffb9`), so that half pins benilla's
+/// interim plate, not 12340 (#1770), and a scripted right click stays inert.
+#[test]
+fn a_plate_click_selects_inside_the_click() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    bind_plate(&mut rig, OTHER);
+    let selected = vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))];
+    // The pointer's click on the plate's middle: the press, then the button-up that clicks.
+    let log = at_the_write(&mut rig, |world| {
+        super::live::with_live_world(world, |s| {
+            s.mouse_move(400.0, 384.0);
+            assert_eq!(
+                s.hovered_nameplate(),
+                Some(OTHER),
+                "the pointer is on the plate"
+            );
+            s.mouse_button(400.0, 384.0, "LeftButton", true);
+            s.mouse_button(400.0, 384.0, "LeftButton", false);
+        });
+    });
+    assert_eq!(log, selected, "the pointer's click selects in its call");
+    let log = at_the_write(&mut rig, |world| {
+        super::live::with_live_world(world, |s| s.run("ClearTarget()").unwrap());
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+    // Not 12340's: the interim plate's scripted click (#1770).
+    let log = at_the_write(&mut rig, |world| {
+        super::live::with_live_world(world, |s| {
+            s.run(
+                "PLATE:Click('LeftButton')                  assert(UnitExists('target'), 'the target is set when Click returns')",
+            )
+            .unwrap();
+        });
+    });
+    assert_eq!(log, selected, "the scripted click selects in its call");
+    // A scripted right click acts on nothing: the unit's right click is reached from the world
+    // frame's button-up alone (`0x5fa68d` -> `0x4f7880` -> `0x4f78ea`).
+    let log = at_the_write(&mut rig, |world| {
+        super::live::with_live_world(world, |s| {
+            s.run("ClearTarget() PLATE:Click('RightButton') assert(not UnitExists('target'))")
+                .unwrap();
+        });
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
+}
+
+/// The pointer's right click on a plate, pressed and released in one input pass, acts on the
+/// plate's own unit: the button-up's default action reads the plate focus (`0x4f78be`) and runs
+/// the right click on the plate's guid (`0x4f78cb`, `0x4f78ea` -> `0x5277b0`), whose first act is
+/// the select (`0x524bf0`). It reads no press pick, which is reached only with no plate focused
+/// (`0x4f78f9`) and here still holds an earlier press on the sky.
+#[test]
+fn a_plates_right_click_acts_on_its_own_unit_whatever_the_press_pick() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    bind_plate(&mut rig, OTHER);
+    let log = at_the_write(&mut rig, |world| {
+        // An earlier press's pick, the sky: this frame's press has not latched yet.
+        press_on(world, None, None);
+        super::live::with_live_world(world, |s| {
+            s.mouse_move(400.0, 384.0);
+            s.mouse_button(400.0, 384.0, "RightButton", true);
+            s.mouse_button(400.0, 384.0, "RightButton", false);
+        });
+        assert_eq!(
+            world.resource::<crate::target::Selection>().guid,
+            Some(OTHER),
+            "the right click selected the plate's unit inside the button-up"
+        );
+    });
+    assert_eq!(
+        log,
+        vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
+    );
+}
+
+/// The plate driver lends the `World` around the plates' handlers: a plate's `OnShow` and `OnHide`
+/// run at the show and the hide inside the world render's plate step (`0x7256f9`, `0x725870`), so
+/// a verb one calls acts before the driver returns.
+#[test]
+fn the_plate_driver_runs_a_plates_handlers_with_the_world_lent() {
+    use bevy::prelude::*;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    let other = world.resource::<crate::net::GuidIndex>().0[&OTHER];
+    let at = world.get::<Transform>(other).expect("placed").translation;
+    let mut camera = Camera::default();
+    camera.computed.clip_from_view = Mat4::perspective_infinite_reverse_rh(1.0, 800.0 / 600.0, 0.1);
+    camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+        physical_size: UVec2::new(800, 600),
+        scale_factor: 1.0,
+    });
+    let pose = Transform::from_translation(at + Vec3::new(0.0, 2.0, 12.0))
+        .looking_at(at + Vec3::Y * 2.0, Vec3::Y);
+    let held: Vec<Entity> = world
+        .query_filtered::<Entity, With<benilla_world::view::WorldCamera>>()
+        .iter(world)
+        .collect();
+    for entity in held {
+        world.despawn(entity);
+    }
+    world.spawn((camera, pose, benilla_world::view::WorldCamera));
+    let live = |world: &mut World| {
+        super::live::with_live_world(world, |s| s.nameplates_live()).expect("a VM")
+    };
+    let selected = |world: &mut World| world.resource::<crate::target::Selection>().guid;
+    let mode = |world: &mut World, on: bool| {
+        let mut mode = world.resource_mut::<crate::vplates::VPlateMode>();
+        (mode.enemies, mode.friends) = (on, on);
+    };
+    let drive = |world: &mut World| {
+        world
+            .run_system_cached(crate::vplates::drive_vplates)
+            .expect("the driver runs");
+    };
+    mode(world, true);
+    drive(world);
+    assert!(live(world), "the driver bound a plate");
+    assert_eq!(selected(world), Some(MOB));
+    super::live::with_live_world(world, |s| {
+        s.run(
+            "for _, p in ipairs({ WorldFrame:GetChildren() }) do                  p:SetScript('OnHide', function() ClearTarget() HID = UnitExists('target') or 'none' end)                  p:SetScript('OnShow', function() ClearTarget() SHOWN = UnitExists('target') or 'none' end)              end",
+        )
+        .unwrap();
+    });
+    // Plates off: the driver's retire hides each plate, and the handler's verb acts inside it.
+    mode(world, false);
+    drive(world);
+    assert!(!live(world));
+    assert_eq!(
+        selected(world),
+        None,
+        "OnHide cleared the target in its call"
+    );
+    let mob = world.resource::<crate::net::GuidIndex>().0[&MOB];
+    *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(mob),
+        guid: Some(MOB),
+        ..Default::default()
+    };
+    // Plates on again: the driver's sync shows a pooled plate, its handler inside the sync.
+    mode(world, true);
+    drive(world);
+    assert!(live(world));
+    assert_eq!(
+        selected(world),
+        None,
+        "OnShow cleared the target in its call"
+    );
+    let read = super::live::with_live_world(world, |s| {
+        s.eval::<(String, String)>("return HID, SHOWN").unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(
+        read,
+        ("none".to_string(), "none".to_string()),
+        "each read the cleared target"
     );
 }
 

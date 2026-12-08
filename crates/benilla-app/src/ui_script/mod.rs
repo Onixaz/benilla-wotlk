@@ -24,6 +24,8 @@ mod input;
 pub(crate) mod live;
 pub(crate) mod raises;
 pub(crate) mod safe_world;
+// Used by tests alone until the #1392 teardown deletes both.
+#[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use raises::{InTurn, VmTurn};
 #[cfg(test)]
 pub(crate) mod live_tests;

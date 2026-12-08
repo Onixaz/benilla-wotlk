@@ -41,6 +41,8 @@ pub(crate) struct PlateCastBar {
     icon: Option<String>,
     /// The source last pushed, so a push happens on a change, as the reference's setters call.
     source: Option<CastSource>,
+    /// The setter's writes so far: the widgets tell a push from the frame's step by it.
+    push: u32,
 }
 
 impl PlateCastBar {
@@ -93,6 +95,7 @@ impl PlateCastBar {
         if max < value {
             return;
         }
+        self.push = self.push.wrapping_add(1);
         self.min = min;
         self.max = max;
         self.value = value.clamp(min, max);
@@ -163,11 +166,13 @@ impl PlateCastBar {
         self.value = value;
     }
 
-    /// What the widgets draw, `None` while hidden. Deviation: the fade is linear over its second;
-    /// the reference multiplies each alpha by the time left every frame (`0x98ebfb`), a decay
-    /// that depends on the frame rate.
+    /// What the widgets draw: the pushed range and value with the bar's shown flag, `None` for
+    /// the stopped bar, hidden over 0..0 at 0 (`0x715b40`). Deviation: the fade is linear over
+    /// its second; the reference multiplies each alpha by the time left every frame
+    /// (`0x98ebfb`), a decay that depends on the frame rate.
     pub(crate) fn view(&self) -> Option<PlateCast> {
-        self.shown.then(|| {
+        let stopped = !self.shown && (self.min, self.max, self.value) == (0.0, 0.0, 0.0);
+        (!stopped).then(|| {
             let alpha = if self.fade > 0.0 {
                 self.fade.min(1.0)
             } else {
@@ -175,6 +180,7 @@ impl PlateCastBar {
             };
             let [r, g, b] = self.colour;
             PlateCast {
+                shown: self.shown,
                 min: self.min,
                 max: self.max,
                 value: self.value,
@@ -182,6 +188,7 @@ impl PlateCastBar {
                 shielded: self.shielded,
                 icon: self.icon.clone(),
                 alpha,
+                push: self.push,
             }
         })
     }
@@ -200,6 +207,11 @@ mod tests {
                 ..Default::default()
             });
         (id == BOLT).then(|| &*BOLT_ROW)
+    }
+
+    /// The bar's shown flag as the widgets are handed it.
+    fn shown(bar: &PlateCastBar) -> bool {
+        bar.view().is_some_and(|v| v.shown)
     }
 
     fn cast(start_ms: f64, end_ms: f64) -> CastSource {
@@ -238,7 +250,33 @@ mod tests {
         bar.tick(0.5, true);
         assert_eq!(bar.view().unwrap().alpha, 0.5, "half way through the fade");
         bar.tick(0.5, true);
-        assert!(bar.view().is_none(), "the fade ran out");
+        // The fade's end is a bare hide (`0x98ee0c`): the bar keeps the range it was pushed.
+        let v = bar.view().expect("hidden over its range");
+        assert_eq!(
+            (v.shown, v.max, v.value),
+            (false, 2.0, 2.0),
+            "the fade ran out"
+        );
+    }
+
+    /// The view's push count moves with the setter (`0x98f040`) alone: the frame's step
+    /// (`0x98e9f0`) keeps it, a push past the max writes nothing (`0x98f057`), and the stop is a
+    /// push (`0x715b40`).
+    #[test]
+    fn only_the_setter_moves_the_views_push_count() {
+        let mut bar = PlateCastBar::default();
+        bar.feed(Some(cast(10_000.0, 12_000.0)), 11_000.0, bolt);
+        let first = bar.view().unwrap().push;
+        bar.tick(0.5, true);
+        assert_eq!(bar.view().unwrap().push, first, "the step is no push");
+        bar.feed(Some(cast(10_000.0, 12_000.0)), 13_000.0, bolt);
+        assert_eq!(bar.view().unwrap().push, first, "the same source again");
+        bar.feed(Some(cast(10_000.0, 12_000.0 + 1.0)), 13_000.0, bolt);
+        assert_eq!(bar.view().unwrap().push, first, "past the max");
+        bar.feed(Some(cast(11_000.0, 14_000.0)), 12_000.0, bolt);
+        assert_eq!(bar.view().unwrap().push, first + 1, "the next cast");
+        bar.feed(None, 12_500.0, bolt);
+        assert_eq!(bar.push, first + 2, "the stop");
     }
 
     /// A channel drains from its time left; the shield replaces the border when it cannot be
@@ -258,14 +296,15 @@ mod tests {
         assert_eq!(bar.view().unwrap().value, 3.0);
     }
 
-    /// The stop (the cast ended, or the unit is no longer the target) hides at once, with no fade.
+    /// The stop (the cast ended, or the unit is no longer the target) hides at once, with no fade,
+    /// after zeroing the range and the value (`0x715b40` -> `0x98f071`, `0x98f08b`, `0x98f361`).
     #[test]
     fn the_stop_hides_at_once() {
         let mut bar = PlateCastBar::default();
         bar.feed(Some(cast(0.0, 2_000.0)), 500.0, bolt);
-        assert!(bar.view().is_some());
+        assert!(shown(&bar));
         bar.feed(None, 600.0, bolt);
-        assert!(bar.view().is_none());
+        assert!(bar.view().is_none(), "hidden over 0..0 at 0");
     }
 
     /// `showVKeyCastbar` "0" hides the bar every frame and drops the cast, so turning it back on
@@ -275,14 +314,15 @@ mod tests {
         let mut bar = PlateCastBar::default();
         bar.feed(Some(cast(0.0, 2_000.0)), 0.0, bolt);
         bar.tick(0.1, false);
-        assert!(bar.view().is_none());
+        assert!(!shown(&bar));
         bar.tick(0.1, true);
-        assert!(bar.view().is_none(), "no push since, nothing to show");
+        assert!(!shown(&bar), "no push since, nothing to show");
         bar.feed(Some(cast(0.0, 3_000.0)), 200.0, bolt);
-        assert!(bar.view().is_some(), "a pushback re-pushes");
+        assert!(shown(&bar), "a pushback re-pushes");
     }
 
-    /// A trade skill or a spell with no row hides; a value past the max (an overdue cast) leaves
+    /// A trade skill or a spell with no row hides after its range and value are set (`0x98f0cd`,
+    /// `0x98f0c0` past `0x98f071`, `0x98f08b`); a value past the max (an overdue cast) leaves
     /// the bar as it was; a cast pushed at its very end starts the fade in red.
     #[test]
     fn the_setter_gates() {
@@ -292,11 +332,13 @@ mod tests {
             ..Default::default()
         };
         bar.feed(Some(cast(0.0, 2_000.0)), 0.0, |_| Some(&trade));
-        assert!(bar.view().is_none(), "trade skill");
+        let v = bar.view().expect("hidden over its range");
+        assert_eq!((v.shown, v.max, v.value), (false, 2.0, 0.0), "trade skill");
         bar.feed(Some(cast(0.0, 1_000.0)), 0.0, |_| None);
-        assert!(bar.view().is_none(), "no spell row");
+        let v = bar.view().expect("hidden over its range");
+        assert_eq!((v.shown, v.max), (false, 1.0), "no spell row");
         bar.feed(Some(cast(0.0, 2_000.0)), 3_000.0, bolt);
-        assert!(bar.view().is_none(), "overdue: no change");
+        assert_eq!(bar.view(), Some(v), "overdue: no change");
         bar.feed(Some(cast(0.0, 2_500.0)), 2_500.0, bolt);
         assert_eq!(
             bar.view().unwrap().colour,

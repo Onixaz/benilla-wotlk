@@ -4,6 +4,9 @@
 //! its set fires them with the `World` lent ([`fire_raises`]), so a listener's script call applies
 //! inside the listener.
 
+// No system raises in turn any more: only the tests reach these, and the #1392 teardown deletes them.
+#![cfg_attr(not(test), allow(dead_code))]
+
 use std::ops::{Deref, DerefMut};
 
 use benilla_ui::script::world_loan::{Quiet, Raised, Turn};
@@ -123,16 +126,6 @@ impl Drop for VmTurn<'_> {
 /// `World` lent, before the next set runs.
 pub(crate) fn fire_raises(world: &mut World) {
     super::live::fire_handler_events(world);
-}
-
-/// `holders` with a raise step chained right after them, run while raises wait: what they queued
-/// fires before any later system runs, as a press, a drain or a handler raises at its step in 12340
-/// (`0x81b530` runs the listeners in the caller). Every [`InTurn`] system outside the feed phases
-/// takes one.
-pub(crate) fn then_fire<M>(
-    holders: impl IntoScheduleConfigs<bevy::ecs::system::ScheduleSystem, M>,
-) -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
-    (holders, fire_raises.run_if(waiting)).chain()
 }
 
 /// Whether raises wait on the handler queue: the raise step's trigger.

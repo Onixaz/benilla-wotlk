@@ -2,7 +2,7 @@
 //! `pfUI/modules/nameplates.lua`, `ShaguTweaks/libs/libnameplate.lua`,
 //! `CustomNameplates/CustomNameplates.lua` and `_Nameplates/_Nameplates.lua`.
 
-use crate::script::{PlateCast, PlateGeometry, PlateState, UiScript};
+use crate::script::{PlateCast, PlateGeometry, PlateState, PlateVisit, UiScript};
 
 /// A VM with a `WorldFrame` to hang plates off, all [`UiScript::sync_nameplates`] requires.
 fn vm() -> UiScript {
@@ -55,9 +55,53 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
     }
 }
 
+/// The plate clicks that wait, as `(unit, right, pointer)`: with no host lent a click's call waits
+/// in the call queue.
+fn plate_clicks(s: &mut UiScript) -> Vec<(u64, bool, bool)> {
+    s.take_script_calls()
+        .into_iter()
+        .map(|call| match call {
+            crate::script::ScriptCall::PlateClick {
+                key,
+                right,
+                pointer,
+            } => (key, right, pointer),
+            other => panic!("not a plate click: {other:?}"),
+        })
+        .collect()
+}
+
+/// A walk that visits exactly the shown units, in the states' order.
+fn walk_of(states: &[PlateState]) -> Vec<PlateVisit> {
+    states
+        .iter()
+        .enumerate()
+        .map(|(i, state)| PlateVisit {
+            key: state.key,
+            state: Some(i as u32),
+        })
+        .collect()
+}
+
+/// A walk's unit the gate refused.
+fn refused(state: &PlateState) -> PlateVisit {
+    PlateVisit {
+        key: state.key,
+        state: None,
+    }
+}
+
+/// A walk's unit whose plate shows, the `i`th of the states.
+fn passed(state: &PlateState, i: u32) -> PlateVisit {
+    PlateVisit {
+        key: state.key,
+        state: Some(i),
+    }
+}
+
 /// Drive N plates and settle the layout, the way one app frame does.
 fn drive(s: &mut UiScript, states: &[PlateState]) {
-    s.sync_nameplates(geometry(), states);
+    s.sync_nameplates(geometry(), &walk_of(states), states);
     s.resolve();
 }
 
@@ -188,6 +232,7 @@ fn the_region_and_child_tuples_are_nine_and_two() {
 
 fn bolt(value: f32, shielded: bool) -> PlateCast {
     PlateCast {
+        shown: true,
         min: 0.0,
         max: 2.5,
         value,
@@ -195,7 +240,14 @@ fn bolt(value: f32, shielded: bool) -> PlateCast {
         shielded,
         icon: Some(r"Interface\Icons\Spell_Fire_FlameBolt".into()),
         alpha: 1.0,
+        push: 1,
     }
+}
+
+/// `cast` as the writer's `push`th push (`0x98f040`); a view that keeps its count is the
+/// per-frame step's (`0x98e9f0`).
+fn pushed(cast: PlateCast, push: u32) -> PlateCast {
+    PlateCast { push, ..cast }
 }
 
 /// The cast bar (`0x98f040`): shown with its value, the casting colour and the spell icon; its
@@ -495,11 +547,12 @@ fn an_engine_health_write_fires_onvaluechanged_with_the_plate_as_parent() {
     assert_eq!(s.eval::<i64>("return Fired").unwrap(), 1);
 }
 
-/// The plate driver is a feed that holds the VM in turn: a sync's `OnValueChanged` and a retire's
-/// `OnHide` wait for its raise step, never running Lua inside the step.
+/// A sync and a retire run the plates' handlers inside the call, at each write: nothing waits for
+/// a raise step, as the plate's show and hide run their scripts in the call (`0x7256f9`,
+/// `0x725870`) and a bar's set value fires its script as any other does.
 #[test]
-fn a_sync_in_turn_fires_the_plates_handlers_at_the_raise() {
-    use crate::script::world_loan::{Quiet, Turn};
+fn a_sync_runs_the_plates_handlers_inside_the_sync() {
+    use crate::script::world_loan::Turn;
     let mut s = vm();
     drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
     s.run(
@@ -512,31 +565,513 @@ fn a_sync_in_turn_fires_the_plates_handlers_at_the_raise() {
     "#,
     )
     .unwrap();
-    let in_turn = |s: &mut UiScript, step: &dyn Fn(&mut UiScript)| {
-        let mut turn = Turn::begin(s.lua());
-        let quiet = Quiet::begin(s.lua());
-        step(s);
-        drop(quiet);
-        turn.take()
-    };
-    let raised = in_turn(&mut s, &|s| {
-        s.sync_nameplates(geometry(), &[plate("Wolf", 12.0, 40.0)])
-    });
-    assert_eq!(raised.len(), 1, "the sync's handlers wait in turn");
-    assert_eq!(s.eval::<i64>("return #Seen").unwrap(), 0);
-    for r in raised {
-        r.run(&mut s);
-    }
-    let raised = in_turn(&mut s, &|s| s.retire_nameplates());
-    assert_eq!(raised.len(), 1, "the retire's handlers wait in turn");
-    for r in raised {
-        r.run(&mut s);
-    }
+    // A turn open around the call would take a raise made in turn: none is made.
+    let mut turn = Turn::begin(s.lua());
+    let wolf = [plate("Wolf", 12.0, 40.0)];
+    s.sync_nameplates(geometry(), &walk_of(&wolf), &wolf);
     assert_eq!(
         s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
-        "value 12,hide"
+        "value 12",
+        "the handler ran inside the sync"
+    );
+    s.retire_nameplates(&[refused(&wolf[0])]);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "value 12,hide",
+        "the handler ran inside the retire"
+    );
+    assert!(turn.take().is_empty(), "nothing waits in turn");
+    drop(turn);
+    assert!(s.take_errors().is_empty());
+}
+
+/// Each plate's handlers run at its own step, before the next unit's plate is written, as the
+/// world render's walk gates one unit at a time (`0x4f90af` -> `0x4f6a77` -> `0x72b350`): the
+/// plate's show runs `OnShow` in the call (`0x7256f9`) and its hide `OnHide` (`0x725870`), so the
+/// first plate's handler sees the second not yet written. A bind loads the bar ahead of the show
+/// (`0x98f47f` -> `0x990280` inside `0x7256ee`, the value at `0x990300`), so the bar's handler
+/// reads its plate still hidden, and a pooled plate's bar keeps its value across the release
+/// (`0x725840` only hides), so a rebind at the held value fires nothing (`0x9618dd`-`0x9618ea`).
+/// The units' order is the walk's, here the test's own: benilla's driver walks its query, not yet
+/// the object list (#1769).
+#[test]
+fn a_plates_handlers_run_before_the_next_plate_is_written() {
+    let mut s = vm();
+    drive(
+        &mut s,
+        &[plate("Wolf", 30.0, 40.0), plate("Bear", 10.0, 90.0)],
+    );
+    s.run(
+        r#"
+        Seen = {}
+        local plates = { WorldFrame:GetChildren() }
+        local function shown()
+            local n = 0
+            for _, p in ipairs(plates) do if p:IsShown() then n = n + 1 end end
+            return n
+        end
+        for i, p in ipairs(plates) do
+            p:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" .. i .. ":" .. shown() end)
+            p:SetScript("OnShow", function() Seen[#Seen + 1] = "show" .. i .. ":" .. shown() end)
+            local other = plates[3 - i]:GetChildren()
+            p:GetChildren():SetScript("OnValueChanged", function(_, v)
+                local at = p:IsShown() and "shown" or "hidden"
+                Seen[#Seen + 1] = "value" .. i .. ":" .. v .. "/" .. other:GetValue() .. ":" .. at
+            end)
+        end
+    "#,
+    )
+    .unwrap();
+    let seen = |s: &UiScript| {
+        s.eval::<String>("local t = table.concat(Seen, ',') Seen = {} return t")
+            .unwrap()
+    };
+    let (wolf, bear) = (plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0));
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    assert_eq!(seen(&s), "value1:20/10:shown,value2:5/20:shown");
+    // Both gates refuse: each plate hides in the walk's order, not the pool's.
+    s.sync_nameplates(geometry(), &[refused(&bear), refused(&wolf)], &[]);
+    assert_eq!(seen(&s), "hide2:1,hide1:0");
+    // Wolf returns at the health its bar holds: no value event. Bear's moved: its bar's handler
+    // runs while its plate is still hidden, ahead of the show.
+    drive(&mut s, &[wolf, plate("Bear", 7.0, 90.0)]);
+    assert_eq!(seen(&s), "show1:1,value2:7/20:hidden,show2:2");
+    assert!(s.take_errors().is_empty());
+}
+
+/// The plate bar's load is the status bar's own two setters: the range set fires
+/// `OnMinMaxChanged` when the pair moved and re-sets the held value (`0x9902e4` -> `0x961800`,
+/// `0x961859`, `0x96187b`), and the value set fires `OnValueChanged` with the clamped value only
+/// when the bar does not already hold it (`0x990300` -> `0x961890`, `0x9618dd`-`0x9618ea`,
+/// `0x961910`).
+#[test]
+fn a_plate_bars_scripts_follow_its_held_range_and_value() {
+    let mut s = vm();
+    drive(&mut s, &[plate("Wolf", 20.0, 40.0)]);
+    s.run(
+        r#"
+        Seen = {}
+        local bar = WorldFrame:GetChildren():GetChildren()
+        bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v end)
+        bar:SetScript("OnMinMaxChanged", function(_, lo, hi)
+            Seen[#Seen + 1] = "range " .. lo .. "-" .. hi .. " at " .. bar:GetValue()
+        end)
+    "#,
+    )
+    .unwrap();
+    let seen = |s: &UiScript| {
+        s.eval::<String>("local t = table.concat(Seen, ',') Seen = {} return t")
+            .unwrap()
+    };
+    // A max-only change: the range's script, and the held value stands, silent.
+    drive(&mut s, &[plate("Wolf", 20.0, 60.0)]);
+    assert_eq!(seen(&s), "range 0-60 at 20");
+    // The max falls under the held value: the range's re-set clamps it and says so; the value set
+    // that follows finds the bar at the clamp and is silent.
+    drive(&mut s, &[plate("Wolf", 20.0, 10.0)]);
+    assert_eq!(seen(&s), "range 0-10 at 20,value 10");
+    // A health over the max clamps to the value the bar holds: nothing.
+    drive(&mut s, &[plate("Wolf", 15.0, 10.0)]);
+    assert_eq!(seen(&s), "");
+    drive(&mut s, &[plate("Wolf", 4.0, 10.0)]);
+    assert_eq!(seen(&s), "value 4");
+    assert!(s.take_errors().is_empty());
+}
+
+/// A bind loads the bar before it writes the new unit's look: the plate's initialise has stored
+/// the guid (`0x98f3a2`, `0x98f3c4`) and whitened the name (`0x98f3ca`) when the bar's load runs
+/// (`0x98f47f`), and the name's text (`0x98f746`), the level (`0x98f756`) and the raid mark
+/// (`0x98f778`) follow it, ahead of the show (`0x7256f9`). So the bar's handlers at a rebind read
+/// the pooled plate's previous unit under a white name, though it was released hovered and
+/// yellow, and the `OnShow` the new one.
+#[test]
+fn a_rebinds_bar_scripts_read_the_plates_previous_look() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.raid_icon = Some(7);
+    wolf.hovered = true;
+    drive(&mut s, &[wolf]);
+    let name_colour = s
+        .lua()
+        .create_function(|lua, ()| {
+            let c = crate::script::nameplate::name_colour(lua, 0);
+            Ok(if c == Some([1.0, 1.0, 1.0, 1.0]) {
+                "white"
+            } else {
+                "tinted"
+            })
+        })
+        .unwrap();
+    s.lua().globals().set("NameColour", name_colour).unwrap();
+    assert_eq!(s.eval::<String>("return NameColour()").unwrap(), "tinted");
+    s.run(
+        r#"
+        Seen = {}
+        local p = WorldFrame:GetChildren()
+        local _, _, name, level, _, raid = p:GetRegions()
+        local function look(what)
+            Seen[#Seen + 1] = what .. " " .. name:GetText() .. "/" .. level:GetText() .. "/"
+                .. (raid:IsShown() and "marked" or "plain") .. "/"
+                .. (p:IsShown() and "shown" or "hidden") .. "/" .. NameColour()
+        end
+        local bar = p:GetChildren()
+        bar:SetScript("OnMinMaxChanged", function() look("range") end)
+        bar:SetScript("OnValueChanged", function() look("value") end)
+        p:SetScript("OnShow", function() look("show") end)
+    "#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    let mut bear = plate("Bear", 7.0, 90.0);
+    bear.level = Some(30);
+    drive(&mut s, &[bear]);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "range Wolf/12/marked/hidden/white,value Wolf/12/marked/hidden/white,\
+         show Bear/30/plain/shown/white"
     );
     assert!(s.take_errors().is_empty());
+}
+
+/// The cast bar's write goes through the bar's two setters and shows the bar after them
+/// (`0x98f040`): the range's script only on a new pair (`0x98f071` -> `0x961800`), the value's
+/// with the bar still hidden (`0x98f08b` -> `0x961890`), then the show (`0x98f305`), and the icon's
+/// art only after it (`0x98f347`). A value past the max writes nothing (`0x98f057` -> `0x98f379`).
+/// The stop is the same writer with zeros (`0x715b40`): both setters, then the hide (`0x98f361`),
+/// whose `OnHide` runs ahead of the art's hides (`0x98e7f2`, then `0x98e804`, `0x98e816`,
+/// `0x98e828`).
+#[test]
+fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    drive(&mut s, &[wolf.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local p = WorldFrame:GetChildren()
+        local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+        local _, bar = p:GetChildren()
+        local function at() return bar:IsShown() and "shown" or "hidden" end
+        bar:SetScript("OnMinMaxChanged", function(_, lo, hi)
+            Seen[#Seen + 1] = "range " .. lo .. "-" .. hi .. " at " .. bar:GetValue() .. " " .. at()
+        end)
+        bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v .. " " .. at() end)
+        bar:SetScript("OnShow", function()
+            Seen[#Seen + 1] = "show " .. bar:GetValue() .. " " .. tostring(icon:GetTexture())
+        end)
+        bar:SetScript("OnHide", function()
+            Seen[#Seen + 1] = "hide " .. tostring(border:IsShown()) .. tostring(shield:IsShown())
+                .. tostring(icon:IsShown())
+        end)
+    "#,
+    )
+    .unwrap();
+    let seen = |s: &UiScript| {
+        s.eval::<String>("local t = table.concat(Seen, ',') Seen = {} return t")
+            .unwrap()
+    };
+    wolf.cast = Some(bolt(1.0, false));
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(
+        seen(&s),
+        "range 0-2.5 at 0 hidden,value 1 hidden,show 1 nil"
+    );
+    // A push over the same range: only the value's script.
+    wolf.cast = Some(pushed(bolt(1.5, false), 2));
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(seen(&s), "value 1.5 shown");
+    // A push whose value is past the max: the writer returns ahead of both setters.
+    wolf.cast = Some(pushed(bolt(3.0, false), 3));
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(seen(&s), "");
+    assert_eq!(
+        s.eval::<f32>(
+            "local _, bar = WorldFrame:GetChildren():GetChildren() return bar:GetValue()"
+        )
+        .unwrap(),
+        1.5
+    );
+    wolf.cast = None;
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(seen(&s), "range 0-0 at 1.5 shown,value 0 shown,hide 1nil1");
+    let art: bool = s
+        .eval(
+            r#"local _, _, _, _, _, _, border, shield, icon = WorldFrame:GetChildren():GetRegions()
+            return not (border:IsShown() or shield:IsShown() or icon:IsShown())"#,
+        )
+        .unwrap();
+    assert!(art, "the art hides after the bar");
+    // The stopped plate's next bind finds the cast bar at 0..0 and 0 already: no script.
+    drive(&mut s, &[]);
+    drive(&mut s, &[wolf]);
+    assert_eq!(seen(&s), "");
+    assert!(s.take_errors().is_empty());
+}
+
+/// The per-frame step's hide pushes nothing (`0x98ee0c`): the bar keeps the range and the value it
+/// held and only its `OnHide` runs. The hide does nothing at all on a bar whose own shown flag is
+/// clear (`0x98e7e9`): a bar a script hid keeps its art.
+#[test]
+fn a_cast_bars_bare_hide_keeps_its_range_and_a_hidden_bars_art() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.cast = Some(bolt(1.0, false));
+    drive(&mut s, &[wolf.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local _, bar = WorldFrame:GetChildren():GetChildren()
+        bar:SetScript("OnMinMaxChanged", function() Seen[#Seen + 1] = "range" end)
+        bar:SetScript("OnValueChanged", function() Seen[#Seen + 1] = "value" end)
+        bar:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" end)
+    "#,
+    )
+    .unwrap();
+    let read = |s: &UiScript| {
+        s.eval::<String>(
+            r#"local p = WorldFrame:GetChildren()
+            local _, _, _, _, _, _, border, _, icon = p:GetRegions()
+            local _, bar = p:GetChildren()
+            local lo, hi = bar:GetMinMaxValues()
+            local t = table.concat(Seen, ',') Seen = {}
+            return t .. "|" .. lo .. "-" .. hi .. " " .. bar:GetValue() .. "|"
+                .. tostring(border:IsShown()) .. tostring(icon:IsShown())"#,
+        )
+        .unwrap()
+    };
+    let faded = PlateCast {
+        shown: false,
+        ..bolt(1.0, false)
+    };
+    wolf.cast = Some(faded.clone());
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(read(&s), "hide|0-2.5 1|nilnil");
+    // A script hides the shown bar itself: the engine's hide then leaves the art alone.
+    wolf.cast = Some(pushed(bolt(1.5, false), 2));
+    drive(&mut s, &[wolf.clone()]);
+    s.run("local _, bar = WorldFrame:GetChildren():GetChildren() bar:Hide() Seen = {}")
+        .unwrap();
+    wolf.cast = Some(PlateCast {
+        value: 1.5,
+        push: 2,
+        ..faded
+    });
+    drive(&mut s, &[wolf]);
+    assert_eq!(read(&s), "|0-2.5 1.5|11");
+    assert!(s.take_errors().is_empty());
+}
+
+/// Only the writer shows the cast bar (`0x98f305`): the per-frame step sets the value alone
+/// (`0x98edfe`), tints and fades, and hides (`0x98ee0c`). So a bar a script hid mid-cast takes the
+/// step's values hidden, with no `OnShow`, and comes back with the next push.
+#[test]
+fn a_cast_bar_a_script_hid_stays_hidden_until_the_next_push() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.cast = Some(bolt(1.0, false));
+    drive(&mut s, &[wolf.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local p = WorldFrame:GetChildren()
+        local _, _, _, _, _, _, border = p:GetRegions()
+        local _, bar = p:GetChildren()
+        bar:Hide()
+        border:SetVertexColor(0.2, 0.4, 0.6)
+        bar:SetMinMaxValues(0, 5)
+        bar:SetScript("OnShow", function() Seen[#Seen + 1] = "show" end)
+        bar:SetScript("OnMinMaxChanged", function(_, lo, hi) Seen[#Seen + 1] = "range " .. hi end)
+        bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v end)
+    "#,
+    )
+    .unwrap();
+    let read = |s: &UiScript| {
+        s.eval::<String>(
+            r#"local p = WorldFrame:GetChildren()
+            local _, _, _, _, _, _, border = p:GetRegions()
+            local _, bar = p:GetChildren()
+            local r, g, b, a = border:GetVertexColor()
+            local t = table.concat(Seen, ',') Seen = {}
+            return t .. "|" .. tostring(bar:IsShown()) .. "|"
+                .. string.format("%.1f %.1f %.1f %.1f", r, g, b, a)"#,
+        )
+        .unwrap()
+    };
+    // The step moves the value: its script, the range a script set left alone, no show.
+    wolf.cast = Some(bolt(1.5, false));
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(read(&s), "value 1.5|nil|0.2 0.4 0.6 1.0");
+    // The fade scales the art's alpha only (`0x98ec17`).
+    wolf.cast = Some(PlateCast {
+        colour: [0.0, 1.0, 0.0, 0.5],
+        alpha: 0.5,
+        ..bolt(1.5, false)
+    });
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(read(&s), "|nil|0.2 0.4 0.6 0.5");
+    // The next push writes the range and shows the bar again.
+    wolf.cast = Some(pushed(bolt(0.5, false), 2));
+    drive(&mut s, &[wolf]);
+    assert_eq!(read(&s), "range 2.5,value 0.5,show|1|1.0 1.0 1.0 1.0");
+    assert!(s.take_errors().is_empty());
+}
+
+/// Every shown push writes the bar's and the icon's points (`0x98f237` or `0x98f2be`, `0x98f2fa`),
+/// whatever the plate held before: a pooled plate last seated for a shielded cast, bound again
+/// with a push that hid the bar (a trade skill, `0x98f0cd`), seats the next plain cast at the
+/// border's offsets.
+#[test]
+fn a_shown_push_seats_the_cast_bar_whatever_the_plate_last_held() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.cast = Some(bolt(1.0, true));
+    drive(&mut s, &[wolf]);
+    drive(&mut s, &[]);
+    let mut bear = plate("Bear", 7.0, 40.0);
+    bear.cast = Some(PlateCast {
+        shown: false,
+        ..bolt(1.0, false)
+    });
+    drive(&mut s, &[bear.clone()]);
+    bear.cast = Some(pushed(bolt(1.0, false), 2));
+    drive(&mut s, &[bear]);
+    let got: Vec<f32> = s
+        .eval::<Vec<f32>>(
+            r#"
+            local p = WorldFrame:GetChildren()
+            local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+            local _, bar = p:GetChildren()
+            local _, iy = icon:GetCenter()
+            return { border:IsShown() or 0, shield:IsShown() or 0, bar:IsShown() or 0,
+                     bar:GetBottom(), iy }
+        "#,
+        )
+        .unwrap();
+    let want = [1.0, 0.0, 1.0, 356.0, 361.1];
+    assert!(
+        got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
+        "{got:?}"
+    );
+}
+
+/// Every bind resets the cast bar inside the plate's initialise, the range to 0..0 (`0x98f648`)
+/// and the value to 0 (`0x98f661`), between the health bar's load and the name's text: a pooled
+/// plate that last held a cast fires the cast bar's scripts while it still reads the previous
+/// unit's name, and an idle plate's cast bar answers 0, 0.
+#[test]
+fn a_bind_resets_the_cast_bar_ahead_of_the_new_units_name() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.cast = Some(bolt(1.0, false));
+    drive(&mut s, &[wolf]);
+    s.run(
+        r#"
+        Seen = {}
+        local p = WorldFrame:GetChildren()
+        local _, _, name = p:GetRegions()
+        local health, bar = p:GetChildren()
+        health:SetScript("OnValueChanged", function() Seen[#Seen + 1] = "health" end)
+        bar:SetScript("OnMinMaxChanged", function(_, lo, hi)
+            Seen[#Seen + 1] = "range " .. lo .. "-" .. hi .. " at " .. bar:GetValue() .. " " .. name:GetText()
+        end)
+        bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v .. " " .. name:GetText() end)
+        p:SetScript("OnShow", function() Seen[#Seen + 1] = "show " .. name:GetText() end)
+    "#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    drive(&mut s, &[plate("Bear", 7.0, 40.0)]);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "health,range 0-0 at 1 Wolf,value 0 Wolf,show Bear"
+    );
+    let got: (f32, f32, f32, bool) = s
+        .eval(
+            r#"local _, bar = WorldFrame:GetChildren():GetChildren()
+            local lo, hi = bar:GetMinMaxValues()
+            return lo, hi, bar:GetValue(), bar:IsShown() == nil"#,
+        )
+        .unwrap();
+    assert_eq!(got, (0.0, 0.0, 0.0, true));
+    assert!(s.take_errors().is_empty());
+}
+
+/// One walk binds and releases (`0x4d4b64`-`0x4d4b92`): a unit ahead in it shows its plate before a
+/// later unit's is released (`0x72b37d`, `0x72b38c`), so the arriving unit takes a new plate while
+/// the departing one still holds its own, and the `OnHide` sees both others shown. There is no
+/// release pass ahead of the binds.
+#[test]
+fn a_walk_binds_and_releases_in_its_own_order() {
+    let mut s = vm();
+    let (wolf, bear, cat) = (
+        plate("Wolf", 30.0, 40.0),
+        plate("Bear", 10.0, 90.0),
+        plate("Cat", 7.0, 9.0),
+    );
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local function shown()
+            local n = 0
+            for _, p in ipairs({ WorldFrame:GetChildren() }) do if p:IsShown() then n = n + 1 end end
+            return n
+        end
+        for i, p in ipairs({ WorldFrame:GetChildren() }) do
+            p:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" .. i .. ":" .. shown() end)
+        end
+    "#,
+    )
+    .unwrap();
+    // Cat arrives ahead of Wolf in the walk, Wolf's gate refuses, Bear stays.
+    let states = [cat.clone(), bear.clone()];
+    s.sync_nameplates(
+        geometry(),
+        &[passed(&cat, 0), refused(&wolf), passed(&bear, 1)],
+        &states,
+    );
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "hide1:2"
+    );
+    assert_eq!(s.nameplate_pool_len(), 3, "Cat took a new plate");
+    // A unit the walk no longer names left the world: its plate is released ahead of the walk
+    // (`0x734bd0`), so the next arrival finds a plate free.
+    s.run("Seen = {}").unwrap();
+    let states = [wolf.clone(), cat.clone()];
+    s.sync_nameplates(geometry(), &[passed(&wolf, 0), passed(&cat, 1)], &states);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "hide2:1"
+    );
+    assert_eq!(s.nameplate_pool_len(), 3);
+    assert!(s.take_errors().is_empty());
+}
+
+/// The seats follow the whole walk (`0x4f90dd` -> `0x725890`, the point at `0x725916`): the bind
+/// stores only the unit's position (`0x7256fe`-`0x725719`), so a plate's `OnShow` reads the point
+/// its last life left and the new one stands once the sync returns.
+#[test]
+fn a_plates_onshow_runs_ahead_of_the_frames_seat() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    drive(&mut s, &[wolf.clone()]);
+    s.run(
+        r#"
+        Plate = WorldFrame:GetChildren()
+        Plate:SetScript("OnShow", function(self) AtShow = select(4, self:GetPoint()) end)
+    "#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    wolf.top_centre = (100.0, 200.0);
+    drive(&mut s, &[wolf]);
+    assert_eq!(s.eval::<f64>("return AtShow").unwrap(), 500.0);
+    assert_eq!(
+        s.eval::<f64>("return (select(4, Plate:GetPoint()))")
+            .unwrap(),
+        100.0
+    );
 }
 
 /// The driver writes a plate's static properties once, at creation, so an addon's takeover (pfUI
@@ -819,8 +1354,7 @@ fn hovering_a_plate_names_its_unit() {
     assert_eq!(s.hovered_nameplate(), None);
 }
 
-/// The reference's click slot ends in the same selection set as a click on the body, and fires on
-/// the up edge only: `RegisterForClicks(0x500)`.
+/// A click on a plate is its unit's left click, made on the up edge (`0x4f78be`, `0x4f78db`).
 #[test]
 fn a_completed_click_on_a_plate_reaches_the_app() {
     let mut s = vm();
@@ -831,22 +1365,15 @@ fn a_completed_click_on_a_plate_reaches_the_app() {
 
     s.mouse_button(500.0, 384.0, "LeftButton", true);
     assert!(
-        s.take_nameplate_clicks().is_empty(),
+        plate_clicks(&mut s).is_empty(),
         "a press is not a click: the plate fires on the UP edge only"
     );
     s.mouse_button(500.0, 384.0, "LeftButton", false);
-    let clicks = s.take_nameplate_clicks();
-    assert_eq!(clicks.len(), 1);
-    assert_eq!(clicks[0].key, key);
-    assert_eq!(clicks[0].button, "LeftButton");
-    assert!(
-        s.take_nameplate_clicks().is_empty(),
-        "drained, not repeated"
-    );
+    assert_eq!(plate_clicks(&mut s), vec![(key, false, true)]);
 }
 
-/// `0x500` includes RightButtonUp (the reference writes `[this+0x330]`), where a plain `Button`
-/// registers LeftButtonUp alone; the slot forks on the mask: 1 selects, 4 selects and interacts.
+/// The right button's up edge is the unit's right click (`0x4f78ea`): the left selects, the right
+/// selects and interacts.
 #[test]
 fn a_physical_right_click_on_a_plate_reaches_the_app() {
     let mut s = vm();
@@ -856,15 +1383,9 @@ fn a_physical_right_click_on_a_plate_reaches_the_app() {
     s.mouse_move(500.0, 384.0);
 
     s.mouse_button(500.0, 384.0, "RightButton", true);
-    assert!(
-        s.take_nameplate_clicks().is_empty(),
-        "the UP lane only: `0x500` has no ButtonDown bit"
-    );
+    assert!(plate_clicks(&mut s).is_empty(), "the up edge only");
     s.mouse_button(500.0, 384.0, "RightButton", false);
-    let clicks = s.take_nameplate_clicks();
-    assert_eq!(clicks.len(), 1);
-    assert_eq!(clicks[0].key, key);
-    assert_eq!(clicks[0].button, "RightButton");
+    assert_eq!(plate_clicks(&mut s), vec![(key, true, true)]);
 }
 
 #[test]
@@ -875,25 +1396,31 @@ fn a_middle_click_on_a_plate_fires_nothing() {
     s.mouse_button(500.0, 384.0, "MiddleButton", true);
     s.mouse_button(500.0, 384.0, "MiddleButton", false);
     assert!(
-        s.take_nameplate_clicks().is_empty(),
-        "`0x500` is Left|Right on the up edge and nothing else"
+        plate_clicks(&mut s).is_empty(),
+        "the left and the right button on the up edge and nothing else"
     );
 }
 
-/// pfUI's click-through (`nameplates.lua:1228`) calls `plate:Click`; in the reference a scripted
-/// and a physical click go through the button's one click slot.
+/// A scripted `plate:Click` goes through the button's one click slot marked as not the pointer's,
+/// so the host keeps its right click inert. This pins benilla's interim plate, not 12340: its plate
+/// is a plain frame with no click of its own (`0x98f7ad`, `0x98ffb9`), and the only plate click is
+/// the world frame's button-up (`0x5fa68d` -> `0x4f7880`, `0x4f78be`) (#1770).
 #[test]
-fn a_scripted_click_selects_too() {
+fn a_scripted_click_is_marked_as_not_the_pointers() {
     let mut s = vm();
     let wolf = plate("Wolf", 30.0, 40.0);
     let key = wolf.key;
     drive(&mut s, &[wolf]);
-    s.run(r#"WorldFrame:GetChildren():Click("RightButton")"#)
-        .unwrap();
-    let clicks = s.take_nameplate_clicks();
-    assert_eq!(clicks.len(), 1);
-    assert_eq!(clicks[0].key, key);
-    assert_eq!(clicks[0].button, "RightButton");
+    s.run(
+        r#"local plate = WorldFrame:GetChildren()
+           plate:Click("RightButton")
+           plate:Click()"#,
+    )
+    .unwrap();
+    assert_eq!(
+        plate_clicks(&mut s),
+        vec![(key, true, false), (key, false, false)]
+    );
 }
 
 /// Entering mouselook turns the mouse off on every plate and leaving turns it back on, for a turn
@@ -942,7 +1469,7 @@ fn a_ground_target_veto_refuses_the_hit_without_disabling_the_mouse() {
     s.mouse_button(500.0, 384.1, "LeftButton", true);
     s.mouse_button(500.0, 384.1, "LeftButton", false);
     assert!(
-        s.take_nameplate_clicks().is_empty(),
+        plate_clicks(&mut s).is_empty(),
         "a vetoed plate takes no click either"
     );
     assert_eq!(

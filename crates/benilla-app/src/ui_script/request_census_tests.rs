@@ -18,15 +18,12 @@ use crate::test_support::{rel_path, rust_files, src_dir};
 /// made where no `World` was lent, goes with the teardown, once every Lua entry lends it, and
 /// with it every `ScriptCall` variant, the sends that wait there among them: `ChatSend`,
 /// `AddonSend`, `Send`, `Merchant`, `Mail`, `Auction` and `ActionWord`.
-const REQUESTS: &[(&str, &str, &str, u32)] = &[
-    (
-        "apply_queued",
-        "script_calls.rs",
-        "apply_script_calls",
-        1392,
-    ),
-    ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
-];
+const REQUESTS: &[(&str, &str, &str, u32)] = &[(
+    "apply_queued",
+    "script_calls.rs",
+    "apply_script_calls",
+    1392,
+)];
 
 /// Accessors the engine drains that hold no verb's request: (accessor, the reader's file, the
 /// reader, why it is no queue between Lua and the engine). Sorted.

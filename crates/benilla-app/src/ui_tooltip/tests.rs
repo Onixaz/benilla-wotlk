@@ -1362,7 +1362,7 @@ fn world_plate_up(app: &mut App) -> bool {
 /// so the terrain track is reached there (`0x4fa283`), and not on the frame.
 #[test]
 fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
-    use benilla_ui::script::{PlateGeometry, PlateState};
+    use benilla_ui::script::{PlateGeometry, PlateState, PlateVisit};
     let (mut app, pal) = crossing_app();
     app.init_resource::<crate::vplates::PlateHover>()
         .init_resource::<crate::target::WorldFrameFocus>();
@@ -1391,6 +1391,10 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
                 level_height: 11.0,
                 shadow_offset: 1.0,
             },
+            &[PlateVisit {
+                key: PAL,
+                state: Some(0),
+            }],
             &[PlateState {
                 key: PAL,
                 top_centre: (500.0, 400.0),

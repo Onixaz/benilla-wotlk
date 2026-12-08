@@ -848,7 +848,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 model.frame_id(h)
             };
             let btn = button.unwrap_or_else(|| "LeftButton".to_string());
-            click_button(lua, id, &btn, false);
+            click_button(lua, id, &btn, false, false);
             Ok(())
         })?,
     )?;
@@ -940,7 +940,7 @@ pub(super) fn binding_click(
     let name = Value::String(lua.create_string(button)?);
     super::event::fire_widget_handler(lua, id, script, vec![name])?;
     if wants {
-        click_button(lua, id, button, down);
+        click_button(lua, id, button, down, false);
     }
     Ok(())
 }
@@ -948,8 +948,9 @@ pub(super) fn binding_click(
 /// The click shared by the input path and `Click()`: a disabled Button fires nothing, a CheckButton
 /// toggles before `OnClick` runs, then `OnClick` gets the button name alone as `arg1` (the
 /// reference fires it with the format `"%s"`); `down`, true only for a click a `…ButtonDown`
-/// registration fired, reaches the nameplate's select alone.
-pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool) {
+/// registration fired, and `pointer`, true only for the pointer's own click, reach the nameplate's
+/// click alone.
+pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool, pointer: bool) {
     let fire = {
         let mut model = crate::script::model_mut_of(lua);
         let Some(&h) = model.id_to_frame.get(&id) else {
@@ -996,10 +997,9 @@ pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool) {
         }
     }
     crate::script::model_mut_of(lua).click_button = outer;
-    // A nameplate click selects its unit, from the pointer or `Click()` alike (the plate's override
-    // chains the base), after the handler so an erroring hook cannot eat it. A press selects
-    // nothing: the plate registers Up clicks only.
+    // A nameplate click acts on its unit after the handler, so an erroring hook cannot eat it. A
+    // press does nothing: the plate registers Up clicks only.
     if !down {
-        super::nameplate::note_click(lua, id, button);
+        super::nameplate::note_click(lua, id, button, pointer);
     }
 }

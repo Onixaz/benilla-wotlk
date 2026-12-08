@@ -266,6 +266,29 @@ fn statusbar_min_max_changes_fire_on_min_max_changed() {
     );
 }
 
+/// The range's script runs before the held value is re-set (`0x961859`, then `0x96185e`-`0x96187b`),
+/// so an `OnMinMaxChanged` handler reads the value the bar held, not yet clamped to the new range.
+#[test]
+fn statusbar_on_min_max_changed_reads_the_value_before_the_reclamp() {
+    let s = script();
+    s.run(
+        r#"
+        log = {}
+        b = CreateFrame("StatusBar", "HeldBar")
+        b:SetMinMaxValues(0, 100)
+        b:SetValue(80)
+        b:SetScript("OnMinMaxChanged", function(self) table.insert(log, "range at " .. self:GetValue()) end)
+        b:SetScript("OnValueChanged", function(self, v) table.insert(log, "value " .. v) end)
+        b:SetMinMaxValues(0, 50)
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.eval::<String>("return table.concat(log, ',')").unwrap(),
+        "range at 80,value 50"
+    );
+}
+
 /// The value-set flag (`+0x29c & 4`): `SetValue` does nothing before a range is set
 /// (`0x96189c`-`0x96189f`); the first `SetValue` runs `OnValueChanged` even at the held default
 /// (`0x9618d8`); and a new range re-applies the value only once one was set (`0x96185e`).

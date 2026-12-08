@@ -6,10 +6,10 @@ use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
 
 /// The holders that raise in turn: (file, item, the issue that takes it off the queue). A new one
 /// fails; one gone is struck from here. `scripts/census-owners.sh` fails while an owner is closed.
-const ON_THE_QUEUE: &[(&str, &str, u32)] = &[("vplates.rs", "drive_vplates", 1391)];
+const ON_THE_QUEUE: &[(&str, &str, u32)] = &[];
 
-/// The raise steps: the four after the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 5;
+/// The raise steps: the four after the UI phases.
+const RAISE_STEPS: usize = 4;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {
@@ -79,7 +79,6 @@ fn the_raise_queue_only_shrinks() {
             steps += phase_step.find_iter(&text).count();
             continue;
         }
-        steps += text.matches("raises::then_fire(").count();
         if !text.contains("InTurn") {
             continue;
         }
