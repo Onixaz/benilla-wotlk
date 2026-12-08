@@ -232,6 +232,7 @@ fn the_region_and_child_tuples_are_nine_and_two() {
 
 fn bolt(value: f32, shielded: bool) -> PlateCast {
     PlateCast {
+        shown: true,
         min: 0.0,
         max: 2.5,
         value,
@@ -667,6 +668,214 @@ fn a_plate_bars_scripts_follow_its_held_range_and_value() {
     assert_eq!(seen(&s), "");
     drive(&mut s, &[plate("Wolf", 4.0, 10.0)]);
     assert_eq!(seen(&s), "value 4");
+    assert!(s.take_errors().is_empty());
+}
+
+/// A bind loads the bar before it writes the new unit's look: the plate's initialise holds only
+/// the guid (`0x98f3a2`, `0x98f3c4`) when the bar's load runs (`0x98f47f`), and the name's text
+/// (`0x98f746`), the level (`0x98f756`) and the raid mark (`0x98f778`) follow it, ahead of the
+/// show (`0x7256f9`). So the bar's handlers at a rebind read the pooled plate's previous unit, and
+/// the `OnShow` the new one.
+#[test]
+fn a_rebinds_bar_scripts_read_the_plates_previous_look() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.raid_icon = Some(7);
+    drive(&mut s, &[wolf]);
+    s.run(
+        r#"
+        Seen = {}
+        local p = WorldFrame:GetChildren()
+        local _, _, name, level, _, raid = p:GetRegions()
+        local function look(what)
+            Seen[#Seen + 1] = what .. " " .. name:GetText() .. "/" .. level:GetText() .. "/"
+                .. (raid:IsShown() and "marked" or "plain") .. "/"
+                .. (p:IsShown() and "shown" or "hidden")
+        end
+        local bar = p:GetChildren()
+        bar:SetScript("OnMinMaxChanged", function() look("range") end)
+        bar:SetScript("OnValueChanged", function() look("value") end)
+        p:SetScript("OnShow", function() look("show") end)
+    "#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    let mut bear = plate("Bear", 7.0, 90.0);
+    bear.level = Some(30);
+    drive(&mut s, &[bear]);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "range Wolf/12/marked/hidden,value Wolf/12/marked/hidden,show Bear/30/plain/shown"
+    );
+    assert!(s.take_errors().is_empty());
+}
+
+/// The cast bar's write goes through the bar's two setters and shows the bar after them
+/// (`0x98f040`): the range's script only on a new pair (`0x98f071` -> `0x961800`), the value's
+/// with the bar still hidden (`0x98f08b` -> `0x961890`), then the show (`0x98f305`), and the icon's
+/// art only after it (`0x98f347`). A value past the max writes nothing (`0x98f057` -> `0x98f379`).
+/// The stop is the same writer with zeros (`0x715b40`): both setters, then the hide (`0x98f361`),
+/// whose `OnHide` runs ahead of the art's hides (`0x98e7f2`, then `0x98e804`, `0x98e816`,
+/// `0x98e828`).
+#[test]
+fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    drive(&mut s, &[wolf.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local p = WorldFrame:GetChildren()
+        local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+        local _, bar = p:GetChildren()
+        local function at() return bar:IsShown() and "shown" or "hidden" end
+        bar:SetScript("OnMinMaxChanged", function(_, lo, hi)
+            Seen[#Seen + 1] = "range " .. lo .. "-" .. hi .. " at " .. bar:GetValue() .. " " .. at()
+        end)
+        bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v .. " " .. at() end)
+        bar:SetScript("OnShow", function()
+            Seen[#Seen + 1] = "show " .. bar:GetValue() .. " " .. tostring(icon:GetTexture())
+        end)
+        bar:SetScript("OnHide", function()
+            Seen[#Seen + 1] = "hide " .. tostring(border:IsShown()) .. tostring(shield:IsShown())
+                .. tostring(icon:IsShown())
+        end)
+    "#,
+    )
+    .unwrap();
+    let seen = |s: &UiScript| {
+        s.eval::<String>("local t = table.concat(Seen, ',') Seen = {} return t")
+            .unwrap()
+    };
+    wolf.cast = Some(bolt(1.0, false));
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(
+        seen(&s),
+        "range 0-2.5 at 0 hidden,value 1 hidden,show 1 nil"
+    );
+    // The same range again: only the value's script.
+    wolf.cast = Some(bolt(1.5, false));
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(seen(&s), "value 1.5 shown");
+    // A value past the max: the writer returns ahead of both setters.
+    wolf.cast = Some(bolt(3.0, false));
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(seen(&s), "");
+    assert_eq!(
+        s.eval::<f32>(
+            "local _, bar = WorldFrame:GetChildren():GetChildren() return bar:GetValue()"
+        )
+        .unwrap(),
+        1.5
+    );
+    wolf.cast = None;
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(seen(&s), "range 0-0 at 1.5 shown,value 0 shown,hide 1nil1");
+    let art: bool = s
+        .eval(
+            r#"local _, _, _, _, _, _, border, shield, icon = WorldFrame:GetChildren():GetRegions()
+            return not (border:IsShown() or shield:IsShown() or icon:IsShown())"#,
+        )
+        .unwrap();
+    assert!(art, "the art hides after the bar");
+    // The stopped plate's next bind finds the cast bar at 0..0 and 0 already: no script.
+    drive(&mut s, &[]);
+    drive(&mut s, &[wolf]);
+    assert_eq!(seen(&s), "");
+    assert!(s.take_errors().is_empty());
+}
+
+/// The per-frame step's hide pushes nothing (`0x98ee0c`): the bar keeps the range and the value it
+/// held and only its `OnHide` runs. The hide does nothing at all on a bar whose own shown flag is
+/// clear (`0x98e7e9`): a bar a script hid keeps its art.
+#[test]
+fn a_cast_bars_bare_hide_keeps_its_range_and_a_hidden_bars_art() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.cast = Some(bolt(1.0, false));
+    drive(&mut s, &[wolf.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local _, bar = WorldFrame:GetChildren():GetChildren()
+        bar:SetScript("OnMinMaxChanged", function() Seen[#Seen + 1] = "range" end)
+        bar:SetScript("OnValueChanged", function() Seen[#Seen + 1] = "value" end)
+        bar:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" end)
+    "#,
+    )
+    .unwrap();
+    let read = |s: &UiScript| {
+        s.eval::<String>(
+            r#"local p = WorldFrame:GetChildren()
+            local _, _, _, _, _, _, border, _, icon = p:GetRegions()
+            local _, bar = p:GetChildren()
+            local lo, hi = bar:GetMinMaxValues()
+            local t = table.concat(Seen, ',') Seen = {}
+            return t .. "|" .. lo .. "-" .. hi .. " " .. bar:GetValue() .. "|"
+                .. tostring(border:IsShown()) .. tostring(icon:IsShown())"#,
+        )
+        .unwrap()
+    };
+    let faded = PlateCast {
+        shown: false,
+        ..bolt(1.0, false)
+    };
+    wolf.cast = Some(faded.clone());
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(read(&s), "hide|0-2.5 1|nilnil");
+    // A script hides the shown bar itself: the engine's hide then leaves the art alone.
+    wolf.cast = Some(bolt(1.5, false));
+    drive(&mut s, &[wolf.clone()]);
+    s.run("local _, bar = WorldFrame:GetChildren():GetChildren() bar:Hide() Seen = {}")
+        .unwrap();
+    wolf.cast = Some(PlateCast {
+        value: 1.5,
+        ..faded
+    });
+    drive(&mut s, &[wolf]);
+    assert_eq!(read(&s), "|0-2.5 1.5|11");
+    assert!(s.take_errors().is_empty());
+}
+
+/// Every bind resets the cast bar inside the plate's initialise, the range to 0..0 (`0x98f648`)
+/// and the value to 0 (`0x98f661`), between the health bar's load and the name's text: a pooled
+/// plate that last held a cast fires the cast bar's scripts while it still reads the previous
+/// unit's name, and an idle plate's cast bar answers 0, 0.
+#[test]
+fn a_bind_resets_the_cast_bar_ahead_of_the_new_units_name() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.cast = Some(bolt(1.0, false));
+    drive(&mut s, &[wolf]);
+    s.run(
+        r#"
+        Seen = {}
+        local p = WorldFrame:GetChildren()
+        local _, _, name = p:GetRegions()
+        local health, bar = p:GetChildren()
+        health:SetScript("OnValueChanged", function() Seen[#Seen + 1] = "health" end)
+        bar:SetScript("OnMinMaxChanged", function(_, lo, hi)
+            Seen[#Seen + 1] = "range " .. lo .. "-" .. hi .. " at " .. bar:GetValue() .. " " .. name:GetText()
+        end)
+        bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v .. " " .. name:GetText() end)
+        p:SetScript("OnShow", function() Seen[#Seen + 1] = "show " .. name:GetText() end)
+    "#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    drive(&mut s, &[plate("Bear", 7.0, 40.0)]);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "health,range 0-0 at 1 Wolf,value 0 Wolf,show Bear"
+    );
+    let got: (f32, f32, f32, bool) = s
+        .eval(
+            r#"local _, bar = WorldFrame:GetChildren():GetChildren()
+            local lo, hi = bar:GetMinMaxValues()
+            return lo, hi, bar:GetValue(), bar:IsShown() == nil"#,
+        )
+        .unwrap();
+    assert_eq!(got, (0.0, 0.0, 0.0, true));
     assert!(s.take_errors().is_empty());
 }
 

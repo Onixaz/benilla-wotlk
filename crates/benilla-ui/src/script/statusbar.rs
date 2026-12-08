@@ -387,9 +387,9 @@ pub(crate) fn engine_set_value(lua: &Lua, bar: crate::widget::FrameHandle, v: f3
     }
 }
 
-/// An engine step's range then value on `bar`, each script run in the call with no model borrow held: the plate bar's load, the range set at `0x9902e4` (`0x961800`, [`range_scripts`]) and the value set at `0x990300` (`0x961890`), silent when the bar already holds the clamped value (`0x9618dd`-`0x9618ea`).
-pub(super) fn engine_load(lua: &Lua, bar: crate::widget::FrameHandle, max: f32, v: f32) {
-    let min = 0.0_f32.min(max);
+/// An engine step's range then value on `bar`, each script run in the call with no model borrow held: the plate bar's load, the range set at `0x9902e4` (`0x961800`, [`range_scripts`]) and the value set at `0x990300` (`0x961890`), silent when the bar already holds the clamped value (`0x9618dd`-`0x9618ea`); the plate cast bar's reset (`0x98f648`, `0x98f661`) and write (`0x98f071`, `0x98f08b`) are the same pair.
+pub(super) fn engine_load(lua: &Lua, bar: crate::widget::FrameHandle, min: f32, max: f32, v: f32) {
+    let min = min.min(max);
     if engine_bar(lua, bar, |sb| store_range(sb, min, max)) == Some(true) {
         range_scripts(lua, bar, min, max);
     }
