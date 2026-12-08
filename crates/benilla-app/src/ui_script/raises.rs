@@ -4,6 +4,9 @@
 //! its set fires them with the `World` lent ([`fire_raises`]), so a listener's script call applies
 //! inside the listener.
 
+// No system raises in turn any more: only the tests reach these, and the #1392 teardown deletes them.
+#![cfg_attr(not(test), allow(dead_code))]
+
 use std::ops::{Deref, DerefMut};
 
 use benilla_ui::script::world_loan::{Quiet, Raised, Turn};
