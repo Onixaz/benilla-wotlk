@@ -301,6 +301,39 @@ mod tests {
         assert!(!drawn_in(&world));
     }
 
+    /// The pass's store at its real site (`0x4fa266`): with a unit under the pointer the dispatch
+    /// on the hit's kind (`0x4fa276`) takes the object track (`0x4fa293` -> `0x4f8190`), which
+    /// never writes the cell, so only the store clears the last pass's 0. A word wanting a unit
+    /// and a location draws no decal behind the unit (`0x4f9122`), and draws it again on the ground.
+    #[test]
+    fn a_unit_under_a_unit_and_location_word_draws_no_decal() {
+        let mut world = scene(0x0042);
+        world.init_resource::<crate::target::WorldFrameFocus>();
+        world.init_resource::<crate::target::FocusFrameUnit>();
+        let unit = world.spawn_empty().id();
+        // The layer update as scheduled: its first step, the cursor drive, the reticle.
+        let layer_update = |world: &mut World, hovered: Option<Entity>| {
+            world.resource_mut::<crate::target::Hovered>().target = hovered;
+            crate::target::hover::pick_focus_frame_unit(world);
+            world
+                .run_system_once(crate::spell::targeting::drive_targeting_cursor)
+                .unwrap();
+            world.run_system_once(update_reticle).unwrap();
+            (*world.resource::<ReticleCell>(), drawn_in(world))
+        };
+        assert_eq!(
+            layer_update(&mut world, None),
+            (ReticleCell::InRange, true),
+            "on the ground the terrain track lowers the cell"
+        );
+        assert_eq!(
+            layer_update(&mut world, Some(unit)),
+            (ReticleCell::NotDrawn, false),
+            "on the unit the cell keeps the pass's 3"
+        );
+        assert_eq!(layer_update(&mut world, None), (ReticleCell::InRange, true));
+    }
+
     /// Whether one pass draws the reticle for the targeting `word`, the world frame holding the
     /// mouse focus or not.
     fn drawn(word: u32, on_world: bool) -> bool {
