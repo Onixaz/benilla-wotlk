@@ -235,6 +235,11 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::ui_dressup::sync_dressup_booth", "Paint/Render"),
     ("::area::feed_zone_events", "Paint/Render"),
     ("::cinematic::feed_ui", "Paint/Render"),
+    // The glue pane's scene, read behind the layer update's Lua (`0x495823`) for the render's draw (`0x495410`).
+    (
+        "::ui_script::glue_scene::feed_stock_glue_preview",
+        "Paint/Render",
+    ),
     (
         "::ui_chat::channels::end_session_channels_on_disconnect",
         "Paint/Render",
