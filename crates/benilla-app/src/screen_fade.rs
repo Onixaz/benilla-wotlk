@@ -33,15 +33,24 @@ pub(crate) struct ScreenFade {
     phase: Phase,
     /// Seconds for a full linear 0 to 1 ramp.
     seconds: f32,
+    /// An arm no paint has seen: the first one stamps the ramp's start and spends no time
+    /// (`0x5ed20d` -> `0x5ed23c`).
+    fresh: bool,
+    /// An arm landed on a running ramp, for the timeline's line.
+    restarted: bool,
 }
 
 impl ScreenFade {
-    /// Starts going to black; re-arming mid-fade keeps the alpha reached, so the world never
-    /// flashes.
+    /// Arms the fade to black (`0x5ed480`): whatever ramp is up is torn down (`0x5ed497`-`0x5ed4b6`)
+    /// and the new one runs from alpha 0 over its full time (`0x5ed55a`, `0x5ed23c`). A held black
+    /// stays: it stands for a blocking step of 12340's, where no arm can land.
     pub(crate) fn fade_out(&mut self, seconds: f32) {
         if self.phase == Phase::Black {
             return;
         }
+        self.restarted = matches!(self.phase, Phase::Out | Phase::In);
+        self.alpha = 0.0;
+        self.fresh = true;
         self.seconds = seconds.max(0.0);
         self.phase = Phase::Out;
         if self.seconds == 0.0 {
@@ -50,12 +59,22 @@ impl ScreenFade {
         }
     }
 
-    /// Comes back from black; a no-op unless a fade is up, since a shot arm's tail fades in
-    /// unconditionally.
+    /// Arms the fade to black unless one is on its way there or holding: a per-frame caller's
+    /// one arm.
+    pub(crate) fn fade_out_once(&mut self, seconds: f32) {
+        if self.phase != Phase::Out {
+            self.fade_out(seconds);
+        }
+    }
+
+    /// Comes back from black (`0x5ed080`), a no-op unless a fade is up (`0x5ed086`), since a shot
+    /// arm's tail fades in unconditionally; the ramp runs from full black (`0x5ed0aa`, `0x5ed457`).
     pub(crate) fn fade_in(&mut self, seconds: f32) {
         if self.phase == Phase::Clear {
             return;
         }
+        self.alpha = 1.0;
+        self.fresh = true;
         self.seconds = seconds.max(0.0);
         self.phase = Phase::In;
         if self.seconds == 0.0 {
@@ -75,6 +94,19 @@ impl ScreenFade {
         self.phase == Phase::Out
     }
 
+    /// The cover's alpha, for tests.
+    #[cfg(test)]
+    pub(crate) fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
+    /// Runs the ramp `dt` seconds on from a paint that has already stamped it, for tests.
+    #[cfg(test)]
+    pub(crate) fn test_advance(&mut self, dt: f32) {
+        self.fresh = false;
+        self.tick(dt);
+    }
+
     /// No fade in progress and the world fully visible.
     #[cfg(test)]
     fn is_clear(&self) -> bool {
@@ -88,6 +120,10 @@ impl ScreenFade {
     }
 
     fn tick(&mut self, dt: f32) {
+        // The arm's first paint stamps the start time and draws the ramp's first alpha (`0x5ed23c`).
+        if std::mem::take(&mut self.fresh) {
+            return;
+        }
         let step = if self.seconds > 0.0 {
             dt / self.seconds
         } else {
@@ -151,6 +187,9 @@ fn drive_cover(
 ) {
     fade.tick(time.delta_secs());
     // One line per edge, for a timeline (`scripts/cine.sh`).
+    if std::mem::take(&mut fade.restarted) && *was == Some(Phase::Out) {
+        info!("screen fade: out (restarted)");
+    }
     if *was != Some(fade.phase) {
         match fade.phase {
             Phase::Out => info!("screen fade: out"),
@@ -190,7 +229,7 @@ mod tests {
     fn a_fade_out_reaches_black_and_holds_there() {
         let mut fade = ScreenFade::default();
         fade.fade_out(CINEMATIC);
-        ticks(&mut fade, 5, CINEMATIC / 10.0);
+        ticks(&mut fade, 6, CINEMATIC / 10.0);
         assert!(!fade.is_black(), "half a ramp is not black");
         ticks(&mut fade, 5, CINEMATIC / 10.0);
         assert!(fade.is_black(), "a full ramp reaches black");
@@ -202,10 +241,10 @@ mod tests {
     fn fade_in_from_black_returns_to_clear() {
         let mut fade = ScreenFade::default();
         fade.fade_out(CINEMATIC);
-        ticks(&mut fade, 10, CINEMATIC / 10.0);
+        ticks(&mut fade, 11, CINEMATIC / 10.0);
         assert!(fade.is_black());
         fade.fade_in(CINEMATIC);
-        ticks(&mut fade, 10, CINEMATIC / 10.0);
+        ticks(&mut fade, 11, CINEMATIC / 10.0);
         assert!(fade.is_clear(), "a full ramp back reaches clear");
         assert_eq!(fade.alpha, 0.0);
     }
@@ -221,15 +260,58 @@ mod tests {
         assert_eq!(fade.alpha, 0.0, "no black ever appeared");
     }
 
+    /// An arm over a running ramp tears it down (`0x5ed497`-`0x5ed4b6`) and runs its own from alpha
+    /// 0 over the full time (`0x5ed55a`, `0x5ed23c`): black comes a whole ramp after the second arm.
     #[test]
-    fn re_arming_a_fade_out_does_not_restart_from_clear() {
+    fn an_arm_over_a_running_ramp_starts_its_own_from_clear() {
         let mut fade = ScreenFade::default();
         fade.fade_out(CINEMATIC);
-        ticks(&mut fade, 5, CINEMATIC / 10.0);
-        let half = fade.alpha;
-        assert!(half > 0.0 && half < 1.0);
+        ticks(&mut fade, 6, CINEMATIC / 10.0);
+        assert!(fade.alpha > 0.0 && fade.alpha < 1.0);
         fade.fade_out(CINEMATIC);
-        assert_eq!(fade.alpha, half, "the alpha reached so far is kept");
+        assert_eq!(fade.alpha, 0.0, "the old ramp's alpha is gone");
+        ticks(&mut fade, 10, CINEMATIC / 10.0);
+        assert!(!fade.is_black(), "the first ramp's time does not count");
+        ticks(&mut fade, 1, CINEMATIC / 10.0);
+        assert!(fade.is_black(), "black one full ramp after the second arm");
+    }
+
+    /// An arm over the fade back in restarts from clear as well (`0x5ed23c`), and a held black stays.
+    #[test]
+    fn an_arm_over_a_fade_in_restarts_and_one_over_black_holds() {
+        let mut fade = ScreenFade::default();
+        fade.fade_out(0.0);
+        fade.fade_out(CINEMATIC);
+        assert!(fade.is_black(), "a held black is not re-armed");
+        fade.fade_in(CINEMATIC);
+        ticks(&mut fade, 4, CINEMATIC / 10.0);
+        assert!(fade.alpha > 0.0 && fade.alpha < 1.0);
+        fade.fade_out(CINEMATIC);
+        assert!(fade.is_fading_out());
+        assert_eq!(fade.alpha, 0.0);
+    }
+
+    /// The arm's first paint stamps the ramp's start and spends no time (`0x5ed20d` -> `0x5ed23c`).
+    #[test]
+    fn the_first_paint_after_an_arm_spends_no_time() {
+        let mut fade = ScreenFade::default();
+        fade.fade_out(CINEMATIC);
+        fade.tick(10.0);
+        assert_eq!(fade.alpha, 0.0);
+        assert!(fade.is_fading_out());
+        fade.tick(CINEMATIC);
+        assert!(fade.is_black());
+    }
+
+    /// A per-frame caller's arm lands once: asked again mid-ramp, the ramp runs on.
+    #[test]
+    fn a_repeated_ask_does_not_restart_the_ramp() {
+        let mut fade = ScreenFade::default();
+        fade.fade_out_once(CINEMATIC);
+        ticks(&mut fade, 6, CINEMATIC / 10.0);
+        let half = fade.alpha;
+        fade.fade_out_once(CINEMATIC);
+        assert_eq!(fade.alpha, half);
     }
 
     #[test]
@@ -245,7 +327,7 @@ mod tests {
     fn clear_drops_a_fade_with_no_ramp() {
         let mut fade = ScreenFade::default();
         fade.fade_out(CINEMATIC);
-        ticks(&mut fade, 10, CINEMATIC / 10.0);
+        ticks(&mut fade, 11, CINEMATIC / 10.0);
         assert!(fade.is_black());
         fade.clear();
         assert!(fade.is_clear());
