@@ -2,7 +2,7 @@
 //! `pfUI/modules/nameplates.lua`, `ShaguTweaks/libs/libnameplate.lua`,
 //! `CustomNameplates/CustomNameplates.lua` and `_Nameplates/_Nameplates.lua`.
 
-use crate::script::{PlateCast, PlateGeometry, PlateState, UiScript};
+use crate::script::{PlateCast, PlateGeometry, PlateState, PlateVisit, UiScript};
 
 /// A VM with a `WorldFrame` to hang plates off, all [`UiScript::sync_nameplates`] requires.
 fn vm() -> UiScript {
@@ -67,9 +67,37 @@ fn plate_clicks(s: &mut UiScript) -> Vec<(u64, bool)> {
         .collect()
 }
 
+/// A walk that visits exactly the shown units, in the states' order.
+fn walk_of(states: &[PlateState]) -> Vec<PlateVisit> {
+    states
+        .iter()
+        .enumerate()
+        .map(|(i, state)| PlateVisit {
+            key: state.key,
+            state: Some(i as u32),
+        })
+        .collect()
+}
+
+/// A walk's unit the gate refused.
+fn refused(state: &PlateState) -> PlateVisit {
+    PlateVisit {
+        key: state.key,
+        state: None,
+    }
+}
+
+/// A walk's unit whose plate shows, the `i`th of the states.
+fn passed(state: &PlateState, i: u32) -> PlateVisit {
+    PlateVisit {
+        key: state.key,
+        state: Some(i),
+    }
+}
+
 /// Drive N plates and settle the layout, the way one app frame does.
 fn drive(s: &mut UiScript, states: &[PlateState]) {
-    s.sync_nameplates(geometry(), states);
+    s.sync_nameplates(geometry(), &walk_of(states), states);
     s.resolve();
 }
 
@@ -527,13 +555,14 @@ fn a_sync_runs_the_plates_handlers_inside_the_sync() {
     .unwrap();
     // A turn open around the call would take a raise made in turn: none is made.
     let mut turn = Turn::begin(s.lua());
-    s.sync_nameplates(geometry(), &[plate("Wolf", 12.0, 40.0)]);
+    let wolf = [plate("Wolf", 12.0, 40.0)];
+    s.sync_nameplates(geometry(), &walk_of(&wolf), &wolf);
     assert_eq!(
         s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
         "value 12",
         "the handler ran inside the sync"
     );
-    s.retire_nameplates();
+    s.retire_nameplates(&[refused(&wolf[0])]);
     assert_eq!(
         s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
         "value 12,hide",
@@ -547,7 +576,9 @@ fn a_sync_runs_the_plates_handlers_inside_the_sync() {
 /// Each plate's handlers run at its own step, before the next unit's plate is written, as the
 /// world render's walk gates one unit at a time (`0x4f90af` -> `0x4f6a77` -> `0x72b350`): the
 /// plate's show runs `OnShow` in the call (`0x7256f9`) and its hide `OnHide` (`0x725870`), so the
-/// first plate's handler sees the second not yet written.
+/// first plate's handler sees the second not yet written. A bind loads the bar's value ahead of
+/// the show (`0x990300`, inside `0x7256ee`). The units' order is the walk's, here the test's own:
+/// benilla's driver walks its query, not yet the object list (#1769).
 #[test]
 fn a_plates_handlers_run_before_the_next_plate_is_written() {
     let mut s = vm();
@@ -579,19 +610,93 @@ fn a_plates_handlers_run_before_the_next_plate_is_written() {
         s.eval::<String>("local t = table.concat(Seen, ',') Seen = {} return t")
             .unwrap()
     };
-    drive(
-        &mut s,
-        &[plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0)],
-    );
+    let (wolf, bear) = (plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0));
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
     assert_eq!(seen(&s), "value1:20/10,value2:5/20");
-    drive(&mut s, &[]);
-    assert_eq!(seen(&s), "hide1:1,hide2:0");
-    drive(
-        &mut s,
-        &[plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0)],
-    );
-    assert_eq!(seen(&s), "show1:1,value1:20/5,show2:2,value2:5/20");
+    // Both gates refuse: each plate hides in the walk's order, not the pool's.
+    s.sync_nameplates(geometry(), &[refused(&bear), refused(&wolf)], &[]);
+    assert_eq!(seen(&s), "hide2:1,hide1:0");
+    drive(&mut s, &[wolf, bear]);
+    assert_eq!(seen(&s), "value1:20/5,show1:1,value2:5/20,show2:2");
     assert!(s.take_errors().is_empty());
+}
+
+/// One walk binds and releases (`0x4d4b64`-`0x4d4b92`): a unit ahead in it shows its plate before a
+/// later unit's is released (`0x72b37d`, `0x72b38c`), so the arriving unit takes a new plate while
+/// the departing one still holds its own, and the `OnHide` sees both others shown. There is no
+/// release pass ahead of the binds.
+#[test]
+fn a_walk_binds_and_releases_in_its_own_order() {
+    let mut s = vm();
+    let (wolf, bear, cat) = (
+        plate("Wolf", 30.0, 40.0),
+        plate("Bear", 10.0, 90.0),
+        plate("Cat", 7.0, 9.0),
+    );
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local function shown()
+            local n = 0
+            for _, p in ipairs({ WorldFrame:GetChildren() }) do if p:IsShown() then n = n + 1 end end
+            return n
+        end
+        for i, p in ipairs({ WorldFrame:GetChildren() }) do
+            p:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" .. i .. ":" .. shown() end)
+        end
+    "#,
+    )
+    .unwrap();
+    // Cat arrives ahead of Wolf in the walk, Wolf's gate refuses, Bear stays.
+    let states = [cat.clone(), bear.clone()];
+    s.sync_nameplates(
+        geometry(),
+        &[passed(&cat, 0), refused(&wolf), passed(&bear, 1)],
+        &states,
+    );
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "hide1:2"
+    );
+    assert_eq!(s.nameplate_pool_len(), 3, "Cat took a new plate");
+    // A unit the walk no longer names left the world: its plate is released ahead of the walk
+    // (`0x734bd0`), so the next arrival finds a plate free.
+    s.run("Seen = {}").unwrap();
+    let states = [wolf.clone(), cat.clone()];
+    s.sync_nameplates(geometry(), &[passed(&wolf, 0), passed(&cat, 1)], &states);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "hide2:1"
+    );
+    assert_eq!(s.nameplate_pool_len(), 3);
+    assert!(s.take_errors().is_empty());
+}
+
+/// The seats follow the whole walk (`0x4f90dd` -> `0x725890`, the point at `0x725916`): the bind
+/// stores only the unit's position (`0x7256fe`-`0x725719`), so a plate's `OnShow` reads the point
+/// its last life left and the new one stands once the sync returns.
+#[test]
+fn a_plates_onshow_runs_ahead_of_the_frames_seat() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    drive(&mut s, &[wolf.clone()]);
+    s.run(
+        r#"
+        Plate = WorldFrame:GetChildren()
+        Plate:SetScript("OnShow", function(self) AtShow = select(4, self:GetPoint()) end)
+    "#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    wolf.top_centre = (100.0, 200.0);
+    drive(&mut s, &[wolf]);
+    assert_eq!(s.eval::<f64>("return AtShow").unwrap(), 500.0);
+    assert_eq!(
+        s.eval::<f64>("return (select(4, Plate:GetPoint()))")
+            .unwrap(),
+        100.0
+    );
 }
 
 /// The driver writes a plate's static properties once, at creation, so an addon's takeover (pfUI
@@ -921,8 +1026,9 @@ fn a_middle_click_on_a_plate_fires_nothing() {
     );
 }
 
-/// pfUI's click-through (`nameplates.lua:1228`) calls `plate:Click`; in the reference a scripted
-/// and a physical click go through the button's one click slot.
+/// A scripted `plate:Click` goes through the button's one click slot, as a physical one does. This
+/// pins benilla's interim plate, not 12340: its plate is a plain frame with no click of its own
+/// (`0x98f7ad`, `0x98ffb9`), and the only plate click is the world frame's (`0x4f78be`) (#1770).
 #[test]
 fn a_scripted_click_selects_too() {
     let mut s = vm();

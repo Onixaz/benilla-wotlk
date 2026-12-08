@@ -27,7 +27,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
-use benilla_ui::script::{unit_is_grey, PlateGeometry, PlateState};
+use benilla_ui::script::{unit_is_grey, PlateGeometry, PlateState, PlateVisit};
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::names::NameCache;
@@ -405,22 +405,24 @@ pub(crate) struct PlateDrive<'w, 's> {
 enum PlateStep {
     /// No VM: nothing.
     Nothing,
-    /// No plate may show: every live one is hidden and back in the pool.
+    /// No plate may show: each unit of the walk releases its plate.
     Retire,
     /// The frame's plates, laid out under this geometry.
     Sync(PlateGeometry),
 }
 
-/// Every frame, at the world render's plate step (`0x4f90af`, `0x4f90dd`): gate the units and seat
-/// each plate with the inputs read up front ([`gate_plates`]), then, with no borrow left, lend the
-/// `World` around the widget layer's sync or retire, so a plate's `OnShow`, `OnHide` and its bar's
-/// `OnValueChanged` run at the write that shows, hides or moves it (`0x7256f9`, `0x725870`).
+/// Every frame, at the world render's plate step (`0x4f90af`, `0x4f90dd`): gate the units and solve
+/// each plate's seat with the inputs read up front ([`gate_plates`]), then, with no borrow left,
+/// lend the `World` around the widget layer's walk, so a plate's `OnShow`, `OnHide` and its bar's
+/// `OnValueChanged` run at the write that shows, hides or moves it (`0x7256f9`, `0x725870`), one
+/// unit before the next.
 pub(crate) fn drive_vplates(
     world: &mut World,
     state: &mut bevy::ecs::system::SystemState<PlateDrive>,
     mut mouse_told: Local<crate::ui_script::VmMemo<Option<bool>>>,
-    // The frame's plates, the buffer kept across frames.
-    mut states: Local<Vec<PlateState>>,
+    // The frame's plates in seat order and the walk's units in its own, the buffers kept across
+    // frames.
+    (mut states, mut walk): (Local<Vec<PlateState>>, Local<Vec<PlateVisit>>),
 ) {
     // `None` in a run with no UI VM.
     let mut script = world
@@ -434,12 +436,13 @@ pub(crate) fn drive_vplates(
         .get_resource::<crate::spell::SpellTargeting>()
         .is_some_and(|t| t.wants(crate::spell::targeting::TargetingWants::Location));
     states.clear();
+    walk.clear();
     let step = gate_plates(
         state.get_mut(world),
         script.as_mut(),
         (looking, ground_cast),
         &mut mouse_told,
-        &mut states,
+        (&mut states, &mut walk),
     );
     let Some(script) = script.as_mut() else {
         return;
@@ -449,25 +452,50 @@ pub(crate) fn drive_vplates(
         // Every frame with plates off comes here: an already-retired pool has no plate to hide.
         PlateStep::Retire => {
             if script.nameplates_live() {
-                crate::ui_script::safe_world::lend_to(world, script, |s| s.retire_nameplates());
+                crate::ui_script::safe_world::lend_to(world, script, |s| {
+                    s.retire_nameplates(&walk);
+                });
             }
         }
         PlateStep::Sync(geometry) => {
             crate::ui_script::safe_world::lend_to(world, script, |s| {
-                s.sync_nameplates(geometry, &states);
+                s.sync_nameplates(geometry, &walk, &states);
             });
         }
     }
 }
 
-/// [`drive_vplates`]'s read: the gate over every unit, the seats and each shown plate's state into
-/// `states`. It writes the VM's plate flags and runs no Lua.
+/// The walk with every gate refusing (`0x72b38c`): each unit that can hold a plate, in the walk's
+/// order; none while no plate is live, when there is nothing to release.
+fn refuse_all(
+    world: &PlateWorld,
+    script: Option<&benilla_ui::script::UiScript>,
+    walk: &mut Vec<PlateVisit>,
+) -> PlateStep {
+    if script.is_some_and(benilla_ui::script::UiScript::nameplates_live) {
+        walk.extend(
+            world
+                .units
+                .iter()
+                .filter(|unit| matches!(unit.1.kind, EntityKind::Unit | EntityKind::Player))
+                .map(|unit| PlateVisit {
+                    key: unit.2 .0,
+                    state: None,
+                }),
+        );
+    }
+    PlateStep::Retire
+}
+
+/// [`drive_vplates`]'s read: the gate over every unit into `walk`, in the walk's order, and each
+/// shown plate's seat and state into `states`, in seat order. It writes the VM's plate flags and
+/// runs no Lua.
 fn gate_plates(
     p: PlateDrive,
     script: Option<&mut benilla_ui::script::UiScript>,
     (looking, ground_cast): (bool, bool),
     mouse_told: &mut crate::ui_script::VmMemo<Option<bool>>,
-    states: &mut Vec<PlateState>,
+    (states, walk): (&mut Vec<PlateState>, &mut Vec<PlateVisit>),
 ) -> PlateStep {
     let PlateDrive {
         mode,
@@ -488,13 +516,13 @@ fn gate_plates(
     // hides each live plate and returns it to the pool.
     if !mode.enemies && !mode.friends {
         casts.bars.0.clear();
-        return PlateStep::Retire;
+        return refuse_all(&world, script.as_deref(), walk);
     }
     let (Ok((cam, cam_pose)), Ok((self_guid, self_tf, self_store))) =
         (world.camera.single(), world.self_q.single())
     else {
         casts.bars.0.clear();
-        return PlateStep::Retire;
+        return refuse_all(&world, script.as_deref(), walk);
     };
     let Some(script) = script else {
         return PlateStep::Nothing;
@@ -502,12 +530,12 @@ fn gate_plates(
     // No plate while the game UI is hidden (`[0xac80a8]`, `0x72b0a0`).
     if !script.world_ui_visible() {
         casts.bars.0.clear();
-        return PlateStep::Retire;
+        return refuse_all(&world, Some(&*script), walk);
     }
     let cam_tf = GlobalTransform::from(*cam_pose);
     let Some(viewport) = cam.logical_viewport_size() else {
         casts.bars.0.clear();
-        return PlateStep::Retire;
+        return refuse_all(&world, Some(&*script), walk);
     };
     // The cast bars step by the `GetTime` clock their casts are stamped on.
     let now = script.now();
@@ -550,6 +578,13 @@ fn gate_plates(
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
+        // The unit's place in the walk (`0x4f6a77`); a gate below that refuses it leaves it with no
+        // state, and the walk releases its plate (`0x72b38c`). The order is the query's (#1769).
+        let visit = walk.len();
+        walk.push(PlateVisit {
+            key: guid.0,
+            state: None,
+        });
         // `NOT_SELECTABLE` (flags bit 25) never gets a plate, re-tested every tick. A plate hover
         // publishes the mouseover with no selectability check (unlike the world hover), so this
         // gate is what keeps such a unit's tooltip away.
@@ -654,11 +689,14 @@ fn gate_plates(
             entity,
             guid,
             store,
+            visit,
         ));
     }
     cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, screen, anchor, rank, is_player, entity, guid, store) in cands {
+    for (_, screen, anchor, rank, is_player, entity, guid, store, visit) in cands {
         plates.0.insert(entity);
+        // The seat order is the list's, sorted by that distance (`0x725722` -> `0x725530`).
+        walk[visit].state = Some(states.len() as u32);
 
         let alpha = if !has_target || world.selection.target == Some(entity) {
             1.0
