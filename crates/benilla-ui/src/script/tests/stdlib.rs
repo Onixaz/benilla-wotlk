@@ -485,3 +485,23 @@ fn a_handler_error_carries_a_call_site_traceback_and_a_host_error_its_cause() {
         errors[0]
     );
 }
+
+// ── The binding's traceback ──
+
+/// A traceback names a frame by its call site (`third_party/mlua-sys/BENILLA.md`). The binding
+/// as published scans the globals, and every table in them, for the function at each level,
+/// which costs a loaded interface 12 ms an error: it names this frame `function 'T.f'`.
+#[test]
+fn a_traceback_names_a_frame_by_its_call_site() {
+    let lua = mlua::Lua::new();
+    let err = lua
+        .load("T = { f = function() error('boom') end }\nlocal g = T.f\ng()")
+        .set_name("@Caller.lua")
+        .exec()
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Caller.lua:1: in local 'g'"), "{err}");
+    // A global called by its own name reads as the published binding names it.
+    assert!(err.contains("[C]: in function 'error'"), "{err}");
+    assert!(!err.contains("T.f"), "{err}");
+}

@@ -41,6 +41,9 @@ sha1 = "0.10.6"
 # reference facts and the command that checks them: `third_party/lua-src/BENILLA.md`.
 [patch.crates-io]
 lua-src = { path = "third_party/lua-src" }
+# mlua-sys 0.10.0, patched so a traceback names a frame by its call site instead of scanning the
+# globals for the function at every level (`third_party/mlua-sys/BENILLA.md`).
+mlua-sys = { path = "third_party/mlua-sys" }
 # kira 0.12.4, patched to compute spatial gains and the volume tween per output chunk and
 # interpolate them, not per sample frame (`third_party/kira/BENILLA.md`).
 kira = { path = "third_party/kira" }

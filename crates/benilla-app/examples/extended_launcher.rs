@@ -33,6 +33,7 @@
 //! # buffers and the query walk are not benilla's.
 //! [patch.crates-io]
 //! lua-src = { git = "https://github.com/Onixaz/benilla-wotlk" }
+//! mlua-sys = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! kira = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! bevy_render = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! wgpu-hal = { git = "https://github.com/Onixaz/benilla-wotlk" }
