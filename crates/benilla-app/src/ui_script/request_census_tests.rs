@@ -45,58 +45,12 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "take_guild_bank_requests",
-        "ui_guild_bank/mod.rs",
-        "drain_guild_bank",
-        1392,
-    ),
-    (
         "take_message_sounds",
         "ui_action/feed.rs",
         "feed_actions",
         1369,
     ),
     ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
-    (
-        "take_refund_sends",
-        "ui_socket.rs",
-        "drain_item_sends",
-        1392,
-    ),
-    (
-        "take_socket_sends",
-        "ui_socket.rs",
-        "drain_item_sends",
-        1392,
-    ),
-    ("take_summon_answers", "ui_summon.rs", "drain_summon", 1392),
-    (
-        "take_trade_accept_sends",
-        "ui_trade/mod.rs",
-        "drain_trade",
-        1392,
-    ),
-    ("take_trade_begin", "ui_trade/mod.rs", "drain_trade", 1392),
-    ("take_trade_cancel", "ui_trade/mod.rs", "drain_trade", 1392),
-    ("take_trade_close", "ui_trade/mod.rs", "drain_trade", 1392),
-    (
-        "take_trade_initiates",
-        "ui_trade/mod.rs",
-        "drain_trade",
-        1392,
-    ),
-    (
-        "take_trade_item_sends",
-        "ui_trade/mod.rs",
-        "drain_trade",
-        1392,
-    ),
-    (
-        "take_trade_money_sends",
-        "ui_trade/mod.rs",
-        "drain_trade",
-        1392,
-    ),
 ];
 
 /// Accessors the engine drains that hold no verb's request: (accessor, the reader's file, the

@@ -345,6 +345,31 @@ impl WorldMapState {
             .or_else(|| self.catalog.orphans.iter().find(|o| o.id == id).cloned())
     }
 
+    /// A row's map and loc rect, read in place: [`Self::row`] clones the names and overlays,
+    /// which a projection never reads.
+    fn row_place(&self, id: i32) -> Option<(u32, (f32, f32, f32, f32))> {
+        let id = u32::try_from(id).ok()?;
+        self.catalog
+            .continents
+            .iter()
+            .find_map(|c| {
+                if c.id == id {
+                    return Some((c.map_id, c.loc_rect));
+                }
+                c.zones
+                    .iter()
+                    .find(|z| z.id == id)
+                    .map(|z| (z.map_id, z.loc_rect))
+            })
+            .or_else(|| {
+                self.catalog
+                    .orphans
+                    .iter()
+                    .find(|o| o.id == id)
+                    .map(|o| (o.map_id, o.loc_rect))
+            })
+    }
+
     fn dungeon(&self, id: i32) -> Option<&WorldMapDungeonView> {
         let id = u32::try_from(id).ok().filter(|&id| id != 0)?;
         self.catalog.dungeon_maps.iter().find(|d| d.id == id)
@@ -475,10 +500,10 @@ impl WorldMapState {
         {
             return OFF;
         }
-        let Some(row) = self.row(self.current_id()) else {
+        let Some((row_map, row_rect)) = self.row_place(self.current_id()) else {
             return OFF;
         };
-        if row.map_id != p.map && row.map_id != t.map {
+        if row_map != p.map && row_map != t.map {
             return OFF;
         }
         // A zone's rect is in its own map's coordinates; a continent's in the drawn map's.
@@ -501,12 +526,7 @@ impl WorldMapState {
         };
         let (y_lo, y_hi, x_lo, x_hi) = match floor {
             Some(d) => (d.y.0, d.y.1, d.x.0, d.x.1),
-            None => (
-                row.loc_rect.1,
-                row.loc_rect.0,
-                row.loc_rect.3,
-                row.loc_rect.2,
-            ),
+            None => (row_rect.1, row_rect.0, row_rect.3, row_rect.2),
         };
         let axis = |input: f32, lo: f32, hi: f32| {
             if input - lo == 0.0 || hi - lo == 0.0 {
@@ -614,6 +634,15 @@ impl WorldMapState {
     /// The landmark list (`0x546310`'s first half): each `AreaPOI` row past its level, map,
     /// exploration and world-state gates, then the guard marker, ungated.
     fn rebuild_landmarks(&mut self) {
+        // One lent view serves every row's read: no value moves while the builder runs.
+        let landmarks = super::read_live(|l| self.landmark_list(&|id| l.world_state(id)))
+            .unwrap_or_else(|| self.landmark_list(&|_| None));
+        self.landmarks = landmarks;
+    }
+
+    /// [`Self::rebuild_landmarks`]' list, over `live` for a world state's value where a view
+    /// lends the table (`None`: the set values stand in).
+    fn landmark_list(&self, live: &dyn Fn(u32) -> Option<i32>) -> Vec<Landmark> {
         let degenerate = |(u, v): (f32, f32)| u.abs() < 2.384_185_8e-7 && v.abs() < 2.384_185_8e-7;
         let has_player = self.feed.player.is_some();
         let mut landmarks = Vec::new();
@@ -636,7 +665,10 @@ impl WorldMapState {
                 WorldMapExploreGate::Bit(b) => has_player && explored_bit(&self.explored, b),
             };
             // The builder reads the value as it runs (`0x5464ff`).
-            let state = poi.world_state_id == 0 || self.world_state(poi.world_state_id) != 0;
+            let state = poi.world_state_id == 0
+                || live(poi.world_state_id)
+                    .unwrap_or_else(|| self.stored_world_state(poi.world_state_id))
+                    != 0;
             if explored && state {
                 landmarks.push(Landmark::Poi(i, uv));
             }
@@ -648,7 +680,7 @@ impl WorldMapState {
                 }
             }
         }
-        self.landmarks = landmarks;
+        landmarks
     }
 
     /// The setter `0x546310`: a zone with a default floor opens as its row; then the landmarks.
@@ -1108,7 +1140,7 @@ impl super::UiScript {
         if wm.selection.continent == -1 {
             return None;
         }
-        wm.row(wm.current_id()).map(|r| (r.map_id, r.loc_rect))
+        wm.row_place(wm.current_id())
     }
 
     /// The zone feedback's call with no cached zone (`0x5204f9` into `0x547170`): the player's map
@@ -1158,7 +1190,12 @@ impl WorldMapState {
     pub(crate) fn world_state(&self, id: u32) -> i32 {
         super::read_live(|l| l.world_state(id))
             .flatten()
-            .unwrap_or_else(|| self.world_states.get(&id).copied().unwrap_or(0))
+            .unwrap_or_else(|| self.stored_world_state(id))
+    }
+
+    /// The set value, 0 for one never set: what stands in where no live view lends the table.
+    fn stored_world_state(&self, id: u32) -> i32 {
+        self.world_states.get(&id).copied().unwrap_or(0)
     }
 
     /// `QuestMapUpdateAllQuests`' gate (`0x5e63d0`): a zone, the direct sheet or a dungeon floor

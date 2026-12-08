@@ -317,9 +317,9 @@ fn solo_target_trade_click_queues_an_initiate() {
     s.mouse_button(tx as f32, ty as f32, "LeftButton", true);
     s.mouse_button(tx as f32, ty as f32, "LeftButton", false);
     assert_eq!(
-        s.take_trade_initiates(),
-        vec!["target".to_string()],
-        "clicking Trade queues an initiate against the target token"
+        s.take_trade_initiates().len(),
+        1,
+        "clicking Trade asks the target's guid for a trade"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
@@ -1034,7 +1034,7 @@ fn the_target_menus_set_focus_row_shows_the_focus_frame() {
 }
 
 /// The target menu's Duel and Trade rows reach their verbs: `StartDuel("target", 1)` resolves the
-/// target's guid (#341), `InitiateTrade("target")` queues the token.
+/// target's guid (#341), `InitiateTrade("target")` the same (`0x522627`).
 #[test]
 fn the_target_menus_duel_and_trade_rows_queue_their_verbs() {
     benilla_formats::wow_data_or_skip!();
@@ -1046,7 +1046,7 @@ fn the_target_menus_duel_and_trade_rows_queue_their_verbs() {
         vec![benilla_ui::script::DuelRequest::ChallengeGuid(2)]
     );
     menu_row(&mut s, "TargetFrame", "TRADE");
-    assert_eq!(s.take_trade_initiates(), vec!["target".to_string()]);
+    assert_eq!(s.take_trade_initiates(), [2]);
     let errors = s.take_errors();
     assert!(errors.is_empty(), "row errors: {errors:#?}");
 }

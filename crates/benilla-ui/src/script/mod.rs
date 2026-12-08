@@ -521,7 +521,9 @@ pub use threat::{max_threat_level, ThreatEntry, ThreatList, ThreatReading, Threa
 pub use title::{chosen_title_name, title_row, PlayerTitles, TitleRow};
 pub use tooltip_spell::SpellTooltipView;
 pub use totem::{TotemView, MAX_TOTEM_SLOTS};
-pub use trade::{TradeCells, TradeItemFacts, TradeItemSend, TradeTargetItem, TRADE_SLOTS};
+pub use trade::{
+    TradeCells, TradeItemFacts, TradeItemSend, TradeRequest, TradeTargetItem, TRADE_SLOTS,
+};
 pub use tradeskill::{
     TradeSkillDifficulty, TradeSkillGroup, TradeSkillLineView, TradeSkillList,
     TradeSkillReagentView, TradeSkillRecipeView, TradeSkillRow,

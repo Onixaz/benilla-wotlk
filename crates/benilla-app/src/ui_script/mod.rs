@@ -900,6 +900,8 @@ mod quest_characterization_tests;
 #[cfg(test)]
 mod session_characterization_tests;
 #[cfg(test)]
+mod trade_bank_socket_characterization_tests;
+#[cfg(test)]
 mod unit_characterization_tests;
 #[cfg(test)]
 mod vehicle_characterization_tests;

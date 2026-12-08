@@ -409,9 +409,13 @@ fn socket_index(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<Option
 }
 
 impl super::UiScript {
-    /// Take the `AcceptSockets` sends: the item and a gem guid per socket.
+    /// The `AcceptSockets` sends made with no host lent: the item and a gem guid per socket.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_socket_sends(&mut self) -> Vec<(u64, [u64; MAX_SOCKETS])> {
-        drain_field!(self, socket_sends)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::SocketGems { item, gems } => Some((*item, *gems)),
+            _ => None,
+        })
     }
 
     /// The socketed item's guid, 0 while the window is closed.
@@ -664,7 +668,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // AcceptSockets() (`0x5c5460` → `0x5c4ff0`): `CMSG_SOCKET_GEMS` when a gem is placed.
+    // AcceptSockets() (`0x5c5460` → `0x5c4ff0`): `CMSG_SOCKET_GEMS` when a gem is placed, sent inside the call (`0x5c50ab`).
     g.set(
         "AcceptSockets",
         lua.create_function(|lua, ()| {
@@ -701,13 +705,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// The accept (`0x5c4ff0`): queue the send when an item is set and a gem placed; the engine keeps its
-/// gems until their objects go.
-pub(super) fn accept(model: &mut Model) {
-    let info = &model.socket_info;
-    if info.item != 0 && info.gems.iter().any(|&g| g != 0) {
-        let send = (info.item, info.gems);
-        model.socket_sends.push(send);
+/// The accept (`0x5c4ff0`): `CMSG_SOCKET_GEMS` goes out inside the call when an item is set and a gem placed (`0x5c50ab`); the engine keeps its gems until their objects go.
+pub(super) fn accept(model: &mut crate::script::ModelGuard<'_>) {
+    let (item, gems) = (model.socket_info.item, model.socket_info.gems);
+    if item != 0 && gems.iter().any(|&g| g != 0) {
+        model.call(super::ScriptCall::SocketGems { item, gems });
     }
 }
 

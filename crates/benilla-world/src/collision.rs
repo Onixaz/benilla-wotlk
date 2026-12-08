@@ -567,6 +567,66 @@ pub(crate) fn use_change_aware_aabb_refit(app: &mut bevy::app::App) {
     );
 }
 
+/// Drop avian's collider mass update from `schedule`: nothing reads a mass with
+/// `MassPropertyPlugin` off, and the system the collider backend still adds walks every triangle
+/// of each trimesh attached that step, which avian's insert hook has just done. Call after
+/// `PhysicsPlugins`.
+pub(crate) fn drop_collider_mass_update(
+    app: &mut bevy::app::App,
+    schedule: impl bevy::ecs::schedule::ScheduleLabel,
+) {
+    let _ = app.remove_systems_in_set(
+        schedule,
+        avian3d::dynamics::rigid_body::mass_properties::MassPropertySystems::UpdateColliderMassProperties,
+        bevy::ecs::schedule::ScheduleCleanupPolicy::RemoveSystemsOnly,
+    );
+}
+
+/// With the update dropped a collider keeps the mass its insert computed: a density written later,
+/// which only the update answers, moves nothing.
+#[cfg(test)]
+mod collider_mass_update {
+    use super::*;
+    use bevy::prelude::*;
+
+    fn mass_after_a_density_write(drop: bool) -> (f32, f32) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(bevy::app::PostUpdate),
+        ));
+        if drop {
+            drop_collider_mass_update(&mut app, bevy::app::PostUpdate);
+        }
+        app.init_asset::<Mesh>();
+        app.finish();
+        app.cleanup();
+        let e = app
+            .world_mut()
+            .spawn((RigidBody::Static, Collider::sphere(0.5)))
+            .id();
+        app.update();
+        let before = app.world().get::<ColliderMassProperties>(e).unwrap().mass;
+        app.world_mut().get_mut::<ColliderDensity>(e).unwrap().0 = 2.0;
+        app.update();
+        let after = app.world().get::<ColliderMassProperties>(e).unwrap().mass;
+        (before, after)
+    }
+
+    #[test]
+    fn a_dropped_update_leaves_the_insert_hooks_mass() {
+        let (before, after) = mass_after_a_density_write(true);
+        assert!(before > 0.0, "the insert hook computed a mass");
+        assert_eq!(before, after, "no system answered the density");
+        // The control: avian's own update doubles it, so the write is one it answers.
+        let (before, after) = mass_after_a_density_write(false);
+        assert!((after - 2.0 * before).abs() < 1e-4, "{before} -> {after}");
+    }
+}
+
 /// The filtered sync places a spawned collider, follows a moved one, and seats a collider attached
 /// later to an entity that never moves, as avian's unfiltered one does.
 #[cfg(test)]

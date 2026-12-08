@@ -327,11 +327,6 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "the selection setter's writes into the VM's model; its raises run after it with the `World` lent",
     ),
     (
-        "ui_summon.rs",
-        "drain_summon",
-        "takes the answers `ConfirmSummon` and `CancelSummon` queued, a field drain",
-    ),
-    (
         "ui_char.rs",
         "sync_char_booth",
         "reads the character pane's facing off the model",
@@ -345,11 +340,6 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "ui_quest_share.rs",
         "drain_quest_share",
         "takes the confirms `ConfirmAcceptQuest` queued, a field drain",
-    ),
-    (
-        "ui_socket.rs",
-        "drain_item_sends",
-        "takes the socket and refund sends the verbs queued, field drains",
     ),
     (
         "ui_battlefield_score.rs",

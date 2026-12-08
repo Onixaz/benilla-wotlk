@@ -50,8 +50,9 @@ fn on_trade_status(
     };
     use crate::ui_session::NpcSession;
     // The partner setter takes the interact target on the open (`0x5874cb` -> `0x587124`) and clears it on the close (`0x5870f7`).
+    let standing = trade.npc();
     let partner = match status {
-        TradeStatus::OpenWindow { .. } => trade.partner,
+        TradeStatus::OpenWindow { .. } => trade.pending.filter(|guid| *guid != 0),
         TradeStatus::Canceled | TradeStatus::Complete | TradeStatus::CloseWindow { .. } => {
             trade.npc()
         }
@@ -106,12 +107,14 @@ fn on_trade_status(
 
     // The window's arms (`0x5873e0`), each at its step.
     match status {
-        TradeStatus::OpenWindow { .. } => {
-            if let Some(partner) = partner {
+        TradeStatus::OpenWindow { .. } => match partner {
+            Some(partner) => {
                 ui.world(move |w| crate::ui_session::set_interact_target(w, partner));
                 ui.write(move |script| script.open_trade_partner(partner, use_cursor));
             }
-        }
+            // A zero pending guid is the setter's close of whatever partner stood (`0x5870ad` not taken, `0x5870bb`-`0x58710e`).
+            None => close_partner(&mut ui, standing, false),
+        },
         // `TRADE_REQUEST_CANCEL`, the unlock, the close, then the line (`0x587503`-`0x58751d`).
         TradeStatus::Canceled => {
             ui.fire("TRADE_REQUEST_CANCEL", vec![]);
@@ -273,18 +276,29 @@ fn on_session_end(In(_): In<SessionEvent>, mut trade: ResMut<TradeSession>) {
 
 /// `SMSG_TRADE_STATUS`'s network side, arm for arm the reference's 23-case dispatcher: only
 /// `CANCELED`, `COMPLETE` and `CLOSE_WINDOW` close the window, and the handler's tail then clears the
-/// network cells ([`TradeSession::clear_pending`]). `BEGIN_TRADE` only records the request for
-/// [`super::answer_trade_request`]. The window's side, the events and the lines, is
+/// network cells ([`TradeSession::clear_pending`]). `BEGIN_TRADE` answers busy under our own latch,
+/// else records the request for [`super::answer_trade_request`]. The window's side, the events and the lines, is
 /// [`on_trade_status`]'s.
 fn trade_status(status: TradeStatus, trade: &mut TradeSession, commands: &NetCommands) {
     bevy::log::info!(target: "trade", "SMSG_TRADE_STATUS {status:?}");
     match status {
+        // Under our own initiate's latch the request is answered busy and its initiator not stored (`0x7044ef`, `0x7044f7` -> `0x703ea7`); else it becomes the pending guid (`0x704507`).
+        TradeStatus::BeginTrade { .. } if trade.answers_busy() => {
+            let _ = commands.0.send(ClientCommand::BusyTrade);
+        }
         TradeStatus::BeginTrade { partner } => trade.request(partner),
-        TradeStatus::OpenWindow { trade_id } => trade.open_window(trade_id),
-        // The three that close the window, each through the partner setter, whose close ends on `CMSG_CANCEL_TRADE` whether a window stood or not (`0x587116` -> `0x704040`).
+        // With the pending guid zero the partner setter is its close, which ends on the cancel in every case (`0x5870ad` not taken, `0x587116` -> `0x704040`).
+        TradeStatus::OpenWindow { trade_id } => {
+            if !trade.open_window(trade_id) {
+                let _ = commands.0.send(ClientCommand::CancelTrade);
+            }
+        }
+        // The three that close the window: the packet's arm empties both offers (`0x704584`, `0x7045d3`), then each goes through the partner setter, whose close ends on `CMSG_CANCEL_TRADE` whether a window stood or not (`0x587116` -> `0x704040`).
         TradeStatus::Canceled | TradeStatus::Complete | TradeStatus::CloseWindow { .. } => {
+            trade.empty_offers();
             trade.close_window();
             let _ = commands.0.send(ClientCommand::CancelTrade);
+            trade.clear_pending();
         }
         // The placement is bounced, not the window.
         TradeStatus::OnlyConjured { slot } | TradeStatus::NotEligible { slot } => {
@@ -304,9 +318,9 @@ fn trade_status(status: TradeStatus, trade: &mut TradeSession, commands: &NetCom
         | TradeStatus::YouLogout
         | TradeStatus::TargetLogout
         | TradeStatus::TrialAccount => trade.clear_pending(),
-        // Code 13 shares the cancel's packet arm (`0x704584`): the coins zero, then the tail's clear.
+        // Code 13 shares the cancel's packet arm (`0x7044dd` -> `0x704584`): both offers' stored slots and coins empty, the window's arm the bare epilogue (`0x5874aa`), then the tail's clear.
         TradeStatus::Unknown13 => {
-            trade.zero_gold();
+            trade.empty_offers();
             trade.clear_pending();
         }
         // The accept flags are the window's (`0x586390`, `0x586930`); past `0x16`, the bare epilogue.
@@ -440,6 +454,8 @@ mod tests {
             .insert_resource(commands);
         register(&mut app);
 
+        // The open reads its partner from the pending guid (`0x5874c4`).
+        app.world_mut().resource_mut::<TradeSession>().request(0x7);
         crate::net::handlers::dispatch(
             app.world_mut(),
             vec![SessionEvent::TradeStatus {
@@ -512,6 +528,63 @@ mod tests {
         assert_eq!(closes, vec![3, 8, 12]);
     }
 
+    /// The packet arm of codes 3 and 13 (`0x704584`) and of 8 and 12 (`0x7045d3`) empties both offers' stored slots (`0x704594`, `0x7045e3`) and coins and writes nothing else: the trade id, both states and the enchant spells stand, and code 13 leaves the window and our offered items too (`0x5874aa`).
+    #[test]
+    fn the_closing_arms_and_code_13_empty_both_offers_and_keep_the_rest() {
+        let close = TradeStatus::CloseWindow {
+            result: 0,
+            target: false,
+            item: 0,
+        };
+        for status in [
+            TradeStatus::Canceled,
+            TradeStatus::Complete,
+            close,
+            TradeStatus::Unknown13,
+        ] {
+            let (commands, _rx) = sink();
+            let mut trade = TradeSession::default();
+            trade.initiate(0x7, false);
+            trade.open_window(9);
+            trade.offer_item(2, 0x45);
+            trade.own_change_sent();
+            for their_window in [false, true] {
+                let mut slots = [None; 7];
+                slots[1] = Some(super::lock_tests::wire_item(118));
+                let ext = TradeStatusExtended {
+                    their_window,
+                    trade_id: 9,
+                    state_index: 2,
+                    side_state: 4,
+                    gold: 40,
+                    enchant_spell_id: 77,
+                    slots,
+                };
+                assert_eq!(trade.set_offer(&ext), OfferUpdate::Applied);
+                if !their_window {
+                    trade.mirror_own(&ext);
+                }
+            }
+            trade_status(status, &mut trade, &commands);
+            assert!(trade.our.slots.iter().all(Option::is_none), "{status:?}");
+            assert!(trade.their.slots.iter().all(Option::is_none), "{status:?}");
+            assert_eq!(trade.own_mirror, [false; 7], "{status:?}");
+            assert_eq!((trade.our.gold, trade.their.gold), (0, 0), "{status:?}");
+            assert_eq!(
+                (trade.trade_id, trade.own_state, trade.their_state()),
+                (9, 2, 4),
+                "{status:?}"
+            );
+            assert_eq!(trade.cells().enchant_spells, [77, 77], "{status:?}");
+            assert_eq!(trade.our_items[1], 0x45, "{status:?}");
+            assert_eq!(
+                trade.is_open(),
+                status == TradeStatus::Unknown13,
+                "{status:?}"
+            );
+        }
+    }
+
     /// The tail's clear set minus the three closing codes.
     #[test]
     fn the_refusals_clear_the_latch_and_leave_the_window_standing() {
@@ -559,7 +632,7 @@ mod tests {
         {
             let (commands, _rx) = sink();
             let mut trade = open_trade();
-            trade.offer_from(2, 0, 5);
+            trade.offer_item(2, 0x45);
             trade.set_own_gold(700);
             trade_status(TradeStatus::OnlyConjured { slot }, &mut trade, &commands);
             assert!(trade.is_open(), "slot {slot}: the window stays up");
@@ -714,6 +787,14 @@ mod lock_tests {
         );
         assert!(locked(&mut app, 1) && locked(&mut app, 2));
         log(&mut app);
+        // Each placement went out inside its click (`0x70416d`).
+        assert_eq!(
+            sent(&rx),
+            [
+                "SetTradeItem { trade_slot: 0, bag: 255, slot: 23 }",
+                "SetTradeItem { trade_slot: 2, bag: 255, slot: 24 }"
+            ]
+        );
         (app, rx)
     }
 
@@ -756,6 +837,62 @@ mod lock_tests {
             run(&mut app, "CloseTrade()");
             assert_eq!(log(&mut app), coins, "{closing:?}");
         }
+    }
+
+    /// The stack watch's refresh compares the changed item's guid with each slot's (`0x5863d9`, `0x5863e4`), and a close leaves the slots standing (`0x587102`): after a cancel the offered item signals its slot wherever it now sits, and a stack put where it sat signals nothing.
+    #[test]
+    fn a_closed_trades_offer_answers_the_stack_watch_by_guid() {
+        let (mut app, _rx) = offered();
+        let offered_in = |app: &App| app.world().resource::<TradeSession>().our_items;
+        assert_eq!(
+            offered_in(&app),
+            [0x4000_0000_0000_0001, 0, 0x4000_0000_0000_0002, 0, 0, 0, 0],
+            "each placement wrote its item's guid (`0x586a4e`)"
+        );
+        status(&mut app, TradeStatus::Canceled);
+        log(&mut app);
+        // The first offered item leaves the pack and another stack takes its slot.
+        const STRANGER: u64 = 0x4000_0000_0000_0009;
+        let mut slots = std::collections::HashMap::new();
+        slots.insert(
+            1,
+            ContainerSlot {
+                guid: STRANGER,
+                item_id: 2589,
+                count: 3,
+                ..Default::default()
+            },
+        );
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .set_container(
+                0,
+                Some(ContainerState {
+                    bag_family: 0,
+                    name: None,
+                    num_slots: 16,
+                    slots,
+                }),
+            );
+        let changed = |app: &mut App, guid: u64| {
+            super::super::update_player_item(app.world_mut(), guid);
+            crate::ui_script::live::fire_handler_events(app.world_mut());
+            log(app)
+        };
+        assert_eq!(changed(&mut app, STRANGER), "", "no slot holds its guid");
+        assert_eq!(
+            changed(&mut app, 0x4000_0000_0000_0001),
+            "TRADE_PLAYER_ITEM_CHANGED:1"
+        );
+        assert_eq!(
+            changed(&mut app, 0x4000_0000_0000_0002),
+            "TRADE_PLAYER_ITEM_CHANGED:3"
+        );
+        // A zero guid is no item (`0x5863cd`), though four slots hold zero.
+        assert_eq!(changed(&mut app, 0), "");
+        // The world entry zeroes the slots (`0x5860a0`).
+        super::super::enter_world(app.world_mut());
+        assert_eq!(changed(&mut app, 0x4000_0000_0000_0001), "");
     }
 
     /// The completed trade's items leave before or after its status: an item gone first is out of the offer and unlocks nothing (`0x70b0df` -> `0x586aa0`), one still held unlocks at the status (`0x5864b3`).
@@ -803,7 +940,7 @@ mod lock_tests {
         assert!(locked(&mut app, 1) && locked(&mut app, 2));
     }
 
-    fn wire_item(entry: u32) -> TradeItem {
+    pub(super) fn wire_item(entry: u32) -> TradeItem {
         TradeItem {
             entry,
             display_id: 1,
@@ -869,6 +1006,21 @@ mod lock_tests {
         snapshot(&mut app, false, 5, &[(0, 2589)]);
         assert_eq!(log(&mut app), "");
         assert!(locked(&mut app, 2));
+    }
+
+    /// Code 13 empties both offers' stored slots (`0x704594`): the next own snapshot leaving a slot empty finds nothing stored and denies nothing (`0x704802`, `0x70486d`), and its offer update finds the partner's stored slot emptied against the window's copy and signals it (`0x7048b2` -> `0x586f96`).
+    #[test]
+    fn code_13_empties_the_stored_slots_the_next_snapshot_compares() {
+        let (mut app, _rx) = offered();
+        spy(&mut app, &["TRADE_TARGET_ITEM_CHANGED"]);
+        snapshot(&mut app, false, 5, &[(0, 2589), (2, 2770)]);
+        snapshot(&mut app, true, 5, &[(1, 118)]);
+        assert_eq!(log(&mut app), "TRADE_TARGET_ITEM_CHANGED:2");
+        status(&mut app, TradeStatus::Unknown13);
+        assert_eq!(log(&mut app), "", "the window's arm does nothing");
+        snapshot(&mut app, false, 6, &[(0, 2589)]);
+        assert_eq!(log(&mut app), "TRADE_TARGET_ITEM_CHANGED:2");
+        assert!(locked(&mut app, 1) && locked(&mut app, 2), "nothing denied");
     }
 
     /// `0x586fb6`, `0x5870d5`: the enchanting item unlocks when the partner's seventh slot changes and when a status closes the window.
@@ -1002,7 +1154,7 @@ mod lock_tests {
     /// `TRADE_ACCEPT` and `REJECTED` write the partner's flag and signal it when it moves (`0x5874d9`, `0x5874e7` -> `0x586390`); `BACK_TO_TRADE` drops ours with the unaccept send, then theirs, each signalled (`0x5874f3` -> `0x586959`-`0x586996`).
     #[test]
     fn the_accept_codes_write_the_windows_flags_at_their_step() {
-        let (mut app, _rx) = rig();
+        let (mut app, rx) = rig();
         spy(&mut app, &["TRADE_ACCEPT_UPDATE"]);
         status(&mut app, TradeStatus::Accept);
         status(&mut app, TradeStatus::Accept);
@@ -1014,11 +1166,10 @@ mod lock_tests {
             log(&mut app),
             "TRADE_ACCEPT_UPDATE:0,1 TRADE_ACCEPT_UPDATE:0,0"
         );
+        // The accept inside its verb (`0x703f95`), the unaccept inside the handler (`0x704007`).
         assert_eq!(
-            app.world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .take_trade_accept_sends(),
-            [true, false]
+            sent(&rx),
+            ["AcceptTrade { their_state: 1 }", "UnacceptTrade"]
         );
         status(&mut app, TradeStatus::Rejected);
         assert_eq!(log(&mut app), "", "the partner's flag is already down");
@@ -1067,7 +1218,8 @@ mod lock_tests {
             app.insert_resource(names).insert_resource(index);
             if !initiated {
                 let mut trade = app.world_mut().resource_mut::<TradeSession>();
-                trade.request(0x7);
+                // A trade the other side asked for: the latch clear, the guid stored by the packet (`0x704507`).
+                trade.clear_pending();
                 trade.begin(0x7);
             }
             run(
@@ -1160,6 +1312,36 @@ mod lock_tests {
         let script = app.world().non_send_resource::<UiScript>();
         assert_eq!(script.trade_offer_gold(), 300);
         assert_eq!(script.eval::<i64>("return GetCursorMoney()").unwrap(), 0);
+    }
+
+    /// `OPEN_WINDOW` with the pending guid zero runs the partner setter's close (`0x5874c4` -> `0x5874cb`, `0x5870ad` not taken): a standing partner loses the interact target and `TRADE_CLOSED` fires (`0x5870f7`, `0x58710e`), and the cancel goes out whether one stood or not (`0x5870bb`, `0x587116`).
+    #[test]
+    fn an_open_with_no_pending_guid_closes_and_cancels() {
+        let (mut app, rx) = rig();
+        app.init_resource::<crate::ui_session::InteractTarget>();
+        crate::ui_session::set_interact_target(app.world_mut(), 0x7);
+        crate::ui_script::live::fire_handler_events(app.world_mut());
+        // A refusal's tail clears the pending guid under the standing window (`0x70462e`).
+        status(&mut app, TradeStatus::Busy);
+        assert!(app.world().resource::<TradeSession>().is_open());
+        log(&mut app);
+        sent(&rx);
+
+        status(&mut app, TradeStatus::OpenWindow { trade_id: 11 });
+        assert_eq!(log(&mut app), "TRADE_CLOSED");
+        assert!(!app.world().resource::<TradeSession>().is_open());
+        assert_eq!(
+            app.world()
+                .resource::<crate::ui_session::InteractTarget>()
+                .0,
+            None
+        );
+        assert_eq!(sent(&rx), ["CancelTrade"]);
+
+        // No partner stands: the cancel alone.
+        status(&mut app, TradeStatus::OpenWindow { trade_id: 12 });
+        assert_eq!(log(&mut app), "");
+        assert_eq!(sent(&rx), ["CancelTrade"]);
     }
 
     /// `CloseTrade` clears the interact target on the partner inside its call, ahead of `TRADE_CLOSED` (`0x5879a5`, `0x5879bc`), with no drain after it.

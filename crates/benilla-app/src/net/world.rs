@@ -183,4 +183,56 @@ mod tests {
             "the season fires only when it moves"
         );
     }
+
+    /// The refresh a world-state write runs (`0x5269c5`) reads every gated landmark's state
+    /// through one view of the lent `World`: a zone change brings an init and a run of updates,
+    /// each with its own refresh, and a view per row made that run a slow frame.
+    #[test]
+    fn a_map_refresh_reads_every_landmark_state_through_one_view() {
+        use crate::ui_script::live::{with_live_world, VIEW_BUILDS};
+        use benilla_ui::script::{
+            UiScript, WorldMapCatalog, WorldMapContinentView, WorldMapPoiView, WorldMapPoint,
+        };
+
+        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        let world = app.world_mut();
+        let mut s = UiScript::new().expect("a VM");
+        // Forty rows on the displayed continent, each behind its own world state.
+        s.set_world_map_catalog(WorldMapCatalog {
+            continents: vec![WorldMapContinentView {
+                id: 14,
+                map_id: 0,
+                loc_rect: (16000.0, -19199.9, 7466.6, -16000.0),
+                ..Default::default()
+            }],
+            pois: (0..40u32)
+                .map(|i| WorldMapPoiView {
+                    name: format!("Tower {i}"),
+                    pos: WorldMapPoint::flat(0, -1000.0 - i as f32, -9000.0),
+                    flags: 0x08,
+                    world_state_id: 2000 + i,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        s.run("SetMapZoom(1)").unwrap();
+        world.insert_non_send_resource(s);
+        let landmarks = |world: &mut World| -> i64 {
+            with_live_world(world, |s| s.eval("return GetNumMapLandmarks()").unwrap())
+                .expect("a VM")
+        };
+        assert_eq!(landmarks(world), 0, "no state is set yet");
+
+        let states: Vec<(u32, u32)> = (2000..2040).map(|id| (id, 1)).collect();
+        world.resource_mut::<WorldStates>().write(&states);
+        VIEW_BUILDS.with(|n| n.set(0));
+        with_live_world(world, UiScript::refresh_world_map).expect("a VM");
+        assert_eq!(
+            VIEW_BUILDS.with(std::cell::Cell::get),
+            1,
+            "one view for the whole list"
+        );
+        assert_eq!(landmarks(world), 40, "every row read the live table");
+    }
 }
