@@ -149,8 +149,6 @@ pub(crate) struct NamePlates {
     assigned: std::collections::HashMap<u64, usize>,
     /// Frame to pool slot, never removed: plates are never destroyed.
     by_frame: std::collections::HashMap<FrameHandle, usize>,
-    /// Completed clicks, drained by [`UiScript::take_nameplate_clicks`].
-    clicks: Vec<NamePlateClick>,
     /// The hit-test veto. Not the mouse-enabled bit: it leaves `IsMouseEnabled()` true, where
     /// freelook clears the bit.
     hit_test_vetoed: bool,
@@ -164,52 +162,89 @@ impl NamePlates {
     }
 }
 
-/// A completed click on a plate. The reference's click slot selects the unit on the left button and
-/// selects and interacts on the right.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NamePlateClick {
-    /// The unit whose plate was clicked ([`PlateState::key`]).
-    pub key: u64,
-    /// `"LeftButton"` or `"RightButton"`.
-    pub button: String,
-}
-
-/// What a sync fires outside the model borrow: `OnShow`/`OnHide` for frames whose visibility
-/// flipped and `OnValueChanged` for moved bars (pfUI hooks it, `nameplates.lua:393`).
+/// What one plate's step fires once its model borrow ends: `OnShow`/`OnHide` for frames whose
+/// visibility flipped and `OnValueChanged` for moved bars (pfUI hooks it, `nameplates.lua:393`).
 #[derive(Default)]
 struct SyncEffects {
     visibility: Vec<FrameHandle>,
     values: Vec<(FrameHandle, f32)>,
 }
 
-/// Fire a sync's effects with no model borrow held: at the raise step while a feed holds the VM in
-/// turn (`vplates`' driver does), at once otherwise.
+/// Fire one plate's effects at its step, with no model borrow held: the plate's show (`0x7256f9`) and its hide (`0x725870`) run their scripts in the call, ahead of the next unit's plate.
 fn fire_effects(lua: &mlua::Lua, effects: SyncEffects) {
     if effects.visibility.is_empty() && effects.values.is_empty() {
         return;
     }
-    super::world_loan::lua_in_turn_or_now(lua, move |lua| {
-        super::event::fire_visibility_changes(lua, effects.visibility);
-        for (bar, value) in effects.values {
-            super::statusbar::fire_engine_value_changed(lua, bar, value);
-        }
-    });
+    super::event::fire_visibility_changes(lua, effects.visibility);
+    for (bar, value) in effects.values {
+        super::statusbar::fire_engine_value_changed(lua, bar, value);
+    }
 }
 
 impl UiScript {
     /// Drive the pool from the app's per-frame states, one per shown plate; a unit with no state
     /// has its plate retired (hidden, never destroyed). An unchanged `geometry` costs nothing.
+    /// Each plate's handlers run at its own step, before the next plate is written, as the world
+    /// render's walk gates one unit at a time (`0x4f90af` -> `0x72b350`): a caller that runs Lua
+    /// lends its state around this.
     pub fn sync_nameplates(&mut self, geometry: PlateGeometry, states: &[PlateState]) {
         let lua = self.lua();
-        let effects = {
+        let (world, relayout, gone) = {
             let mut model = crate::script::model_mut_of(lua);
             // No WorldFrame (no interface loaded), no plates: no addon walks an invented root.
             let Some(world) = model.arena.lookup("WorldFrame") else {
                 return;
             };
-            sync(&mut model, world, geometry, states)
+            let relayout = model.nameplates.geometry != Some(geometry);
+            model.nameplates.geometry = Some(geometry);
+            // Retire first, so a departing unit's slot is free for an arriving one, as the
+            // reference destroys then creates through one free list in the same tick.
+            let mut gone: Vec<(usize, u64)> = model
+                .nameplates
+                .assigned
+                .iter()
+                .filter(|(k, _)| !states.iter().any(|s| s.key == **k))
+                .map(|(&k, &i)| (i, k))
+                .collect();
+            // In pool order: each hide runs its handler, so the order is one an addon sees.
+            gone.sort_unstable();
+            (world, relayout, gone)
         };
-        fire_effects(lua, effects);
+        for (_, key) in gone {
+            let effects = {
+                let mut model = crate::script::model_mut_of(lua);
+                let mut effects = SyncEffects::default();
+                if let Some(i) = model.nameplates.assigned.remove(&key) {
+                    Plate::retire(&mut model, i, &mut effects);
+                }
+                effects
+            };
+            fire_effects(lua, effects);
+        }
+        for state in states {
+            let effects = {
+                let mut model = crate::script::model_mut_of(lua);
+                bind_and_drive(&mut model, world, geometry, state)
+            };
+            fire_effects(lua, effects);
+        }
+        // A geometry change reaches retired plates too: addons still read them in the child list.
+        if relayout {
+            let mut model = crate::script::model_mut_of(lua);
+            for i in 0..model.nameplates.plates.len() {
+                if model.nameplates.plates[i].laid_out != Some(geometry) {
+                    Plate::lay_out(&mut model, i, geometry);
+                }
+            }
+        }
+    }
+
+    /// Whether a plate is live or bound: `false` once every plate is retired, when a retire has
+    /// nothing to hide and no handler to run.
+    pub fn nameplates_live(&self) -> bool {
+        let model = self.model_ref();
+        !model.nameplates.assigned.is_empty()
+            || model.nameplates.plates.iter().any(|p| p.last.is_some())
     }
 
     /// The unit whose plate is the hovered frame, the mouseover its OnEnter publishes; an addon
@@ -222,16 +257,6 @@ impl UiScript {
         let frame = model.mouseover?;
         let slot = *model.nameplates.by_frame.get(&frame)?;
         model.nameplates.plates.get(slot)?.key()
-    }
-
-    /// Drain the completed plate clicks, physical or `plate:Click()`, for the app to select from.
-    pub fn take_nameplate_clicks(&mut self) -> Vec<NamePlateClick> {
-        if self.model_ref().nameplates.clicks.is_empty() {
-            return Vec::new();
-        }
-        let lua = self.lua();
-        let mut model = crate::script::model_mut_of(lua);
-        std::mem::take(&mut model.nameplates.clicks)
     }
 
     /// The freelook toggle: entering camera freelook disables mouse input on every plate and
@@ -267,25 +292,32 @@ impl UiScript {
     }
 
     /// Retire every live plate (a walk over the active list, as when the master toggle clears); the
-    /// app's every early return owes this, since a widget stays up until hidden.
+    /// app's every early return owes this, since a widget stays up until hidden. Each plate's
+    /// `OnHide` runs at its own hide (`0x725870`), before the next plate's.
     pub fn retire_nameplates(&mut self) {
         let lua = self.lua();
-        let effects = {
+        let (quiet, was_assigned, plates) = {
             let mut model = crate::script::model_mut_of(lua);
             // Every frame with plates off comes here: an already-retired pool moves nothing.
             let quiet = model.epoch();
-            let mut effects = SyncEffects::default();
             let was_assigned = !model.nameplates.assigned.is_empty();
             model.nameplates.assigned.clear();
-            for i in 0..model.nameplates.plates.len() {
-                Plate::retire(&mut model, i, &mut effects);
-            }
-            if !was_assigned && effects.visibility.is_empty() && effects.values.is_empty() {
-                model.set_epoch(quiet);
-            }
-            effects
+            (quiet, was_assigned, model.nameplates.plates.len())
         };
-        fire_effects(lua, effects);
+        let mut moved = was_assigned;
+        for i in 0..plates {
+            let effects = {
+                let mut model = crate::script::model_mut_of(lua);
+                let mut effects = SyncEffects::default();
+                Plate::retire(&mut model, i, &mut effects);
+                effects
+            };
+            moved |= !effects.visibility.is_empty();
+            fire_effects(lua, effects);
+        }
+        if !moved {
+            crate::script::model_mut_of(lua).set_epoch(quiet);
+        }
     }
 
     /// The unit's plate back to the pool, hidden, for the next sync to bind afresh (`0x725840`): its slot freed (`0x725865`), the plate hidden (`0x725870`).
@@ -313,81 +345,62 @@ impl UiScript {
     }
 }
 
-/// Record a click on `id` if it is a live plate; every button click comes here.
+/// A click on `id`, if it is a live plate, acts on its unit inside the click: the default action
+/// with a plate under the pointer runs the unit's left click or its right one (`0x4f78be`,
+/// `0x4f78db`, `0x4f78ea`). Every button click comes here.
 pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str) {
-    let mut model = crate::script::model_mut_of(lua);
-    let Some(frame) = model.id_to_frame.get(&id).copied() else {
-        return;
+    let key = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let Some(frame) = model.id_to_frame.get(&id).copied() else {
+            return;
+        };
+        let Some(&slot) = model.nameplates.by_frame.get(&frame) else {
+            return;
+        };
+        let Some(key) = model.nameplates.plates.get(slot).and_then(Plate::key) else {
+            return;
+        };
+        key
     };
-    let Some(&slot) = model.nameplates.by_frame.get(&frame) else {
-        return;
-    };
-    let Some(key) = model.nameplates.plates.get(slot).and_then(Plate::key) else {
-        return;
-    };
-    model.nameplates.clicks.push(NamePlateClick {
-        key,
-        button: button.to_string(),
-    });
+    super::calls::make(
+        lua,
+        super::calls::ScriptCall::PlateClick {
+            key,
+            right: button == "RightButton",
+        },
+    );
 }
 
-/// The per-frame drive: retire departed units, bind the rest, lay out, write what changed.
-fn sync(
+/// One unit's plate step in a sync: bind it a plate when it has none, lay it out, write what moved.
+fn bind_and_drive(
     model: &mut Model,
     world: FrameHandle,
     geometry: PlateGeometry,
-    states: &[PlateState],
+    state: &PlateState,
 ) -> SyncEffects {
     let mut effects = SyncEffects::default();
-    let relayout = model.nameplates.geometry != Some(geometry);
-    model.nameplates.geometry = Some(geometry);
-
-    // Retire first, so a departing unit's slot is free for an arriving one, as the reference
-    // destroys then creates through one free list in the same tick.
-    let gone: Vec<u64> = model
-        .nameplates
-        .assigned
-        .keys()
-        .copied()
-        .filter(|k| !states.iter().any(|s| s.key == *k))
-        .collect();
-    for key in gone {
-        if let Some(i) = model.nameplates.assigned.remove(&key) {
-            Plate::retire(model, i, &mut effects);
+    let slot = match model.nameplates.assigned.get(&state.key) {
+        Some(&i) => i,
+        None => {
+            // The lowest free slot, else a new one at the tail. Deviation: the reference's
+            // free list is FIFO; either keeps every index stable, all an addon can observe.
+            let free = (0..model.nameplates.plates.len())
+                .find(|i| model.nameplates.plates[*i].last.is_none());
+            let i = free.unwrap_or_else(|| {
+                let plate = Plate::create(model, world, &mut effects);
+                model.nameplates.plates.push(plate);
+                model.nameplates.plates.len() - 1
+            });
+            model.nameplates.assigned.insert(state.key, i);
+            i
         }
+    };
+    if model.nameplates.plates[slot].laid_out != Some(geometry) {
+        Plate::lay_out(model, slot, geometry);
     }
-
-    for state in states {
-        let slot = match model.nameplates.assigned.get(&state.key) {
-            Some(&i) => i,
-            None => {
-                // The lowest free slot, else a new one at the tail. Deviation: the reference's
-                // free list is FIFO; either keeps every index stable, all an addon can observe.
-                let free = (0..model.nameplates.plates.len())
-                    .find(|i| model.nameplates.plates[*i].last.is_none());
-                let i = free.unwrap_or_else(|| {
-                    let plate = Plate::create(model, world, &mut effects);
-                    model.nameplates.plates.push(plate);
-                    model.nameplates.plates.len() - 1
-                });
-                model.nameplates.assigned.insert(state.key, i);
-                i
-            }
-        };
-        if model.nameplates.plates[slot].laid_out != Some(geometry) {
-            Plate::lay_out(model, slot, geometry);
-        }
-        Plate::drive(model, slot, world, state, &mut effects);
-    }
-
-    // A geometry change reaches retired plates too: addons still read them in the child list.
-    if relayout {
-        for i in 0..model.nameplates.plates.len() {
-            if model.nameplates.plates[i].laid_out != Some(geometry) {
-                Plate::lay_out(model, i, geometry);
-            }
-        }
-    }
+    Plate::drive(model, slot, world, state, &mut effects);
     effects
 }
 

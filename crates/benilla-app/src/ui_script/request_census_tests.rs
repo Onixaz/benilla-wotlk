@@ -50,7 +50,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "feed_actions",
         1369,
     ),
-    ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
 ];
 
 /// Accessors the engine drains that hold no verb's request: (accessor, the reader's file, the

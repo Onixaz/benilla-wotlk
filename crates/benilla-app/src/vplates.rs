@@ -2,6 +2,10 @@
 //! replaces a unit's overhead name. This file owns the world side (gate, anchor, projection, seat,
 //! basis); the widgets live in [`benilla_ui::script::nameplate`].
 //!
+//! - Step: the world render (`0x4f8ea0`), inside the paint. It walks the visible objects
+//!   (`0x4f90af`) and each unit gates its plate there (`0x4f6a77` -> `0x72b350`): the gate
+//!   (`0x72b36d`), then the bind and show (`0x72b37d` -> `0x7256c0`) or the release (`0x72b38c` ->
+//!   `0x725840`); the seats follow (`0x4f90dd` -> `0x725890`), ahead of the UI's draw.
 //! - Toggles: the per-character CVars `nameplateShowEnemies` and `nameplateShowFriends`, both
 //!   `"0"` at registration, which the nameplate show test (`0x72b060`) reads per category.
 //! - Gate: `0x72b060`, [`plate_shown`] for the unit's own legs, then 41 yd from the
@@ -150,14 +154,6 @@ pub(crate) struct VPlates(pub(crate) EntityHashSet);
 /// publishing the mouseover, since the world pick stands down over UI.
 #[derive(Resource, Default)]
 pub(crate) struct PlateHover(pub(crate) Option<Entity>);
-
-/// Completed plate clicks, physical or an addon's `plate:Click`, waiting for the targeting chain:
-/// the reference's click slot ends in the same `SetSelection` as a body click.
-#[derive(Resource, Default)]
-pub(crate) struct PlateClicks {
-    pub(crate) left: Vec<Entity>,
-    pub(crate) right: Vec<Entity>,
-}
 
 /// The plate frame in gx units; child offsets.
 const PLATE_W: f32 = 0.1;
@@ -335,7 +331,7 @@ pub(crate) fn read_plate_cvars(
 /// The world and reaction inputs of the plate gate, bundled under the 16-param ceiling.
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)] // one bundled system param
-struct PlateWorld<'w, 's> {
+pub(crate) struct PlateWorld<'w, 's> {
     units: Query<
         'w,
         's,
@@ -365,8 +361,6 @@ struct PlateWorld<'w, 's> {
     hovered: Res<'w, Hovered>,
     camera: Query<'w, 's, (&'static Camera, &'static Transform), With<WorldCamera>>,
     window: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
-    // The pending ground-target cast, for the plate's hit-test veto.
-    targeting: Option<Res<'w, crate::spell::SpellTargeting>>,
     // An owner guid to its unit, for the owned-unit categories.
     index: Res<'w, crate::net::GuidIndex>,
     // The current map's instance type, for the arena range skip.
@@ -377,76 +371,143 @@ struct PlateWorld<'w, 's> {
 /// The plate cast bar's inputs: the units' casts, the spell rows, and each plate's bar with the
 /// `GetTime` stamp of the last frame, keyed as the plates are.
 #[derive(SystemParam)]
-struct PlateCasts<'w, 's> {
+pub(crate) struct PlateCasts<'w, 's> {
     units: Option<Res<'w, crate::ui_cast::UnitCasts>>,
     schools: Option<Res<'w, crate::ui_cast::InterruptSchools>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     bars: Local<'s, (std::collections::HashMap<u64, PlateCastBar>, Option<f64>)>,
 }
 
-/// Every frame: gate the units, seat each plate and hand the result to the widget layer as
-/// [`PlateState`]s. Runs after the targeting chain, whose selection it reads.
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn drive_vplates(
-    // `None` in a run with no UI VM; the loan comes first, so the plate world's lent read pairs it.
-    mut script: crate::ui_script::InTurn,
-    mode: Res<VPlateMode>,
-    mut plates: ResMut<VPlates>,
-    mut plate_hover: ResMut<PlateHover>,
-    mut plate_clicks: ResMut<PlateClicks>,
-    rig: Res<crate::player::CameraControl>,
-    world: PlateWorld,
-    names: Res<NameCache>,
-    net_commands: Res<NetCommands>,
+/// The plate driver's inputs, read up front and dropped before the sync runs the plates' handlers.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)] // one bundled system param
+pub(crate) struct PlateDrive<'w, 's> {
+    mode: Res<'w, VPlateMode>,
+    plates: ResMut<'w, VPlates>,
+    plate_hover: ResMut<'w, PlateHover>,
+    world: PlateWorld<'w, 's>,
+    names: Res<'w, NameCache>,
+    net_commands: Res<'w, NetCommands>,
     anchor_q: (
-        Query<&BoneAttach>,
-        Query<&benilla_world::rig_anim::RigPose>,
-        Query<&OverheadFallback>,
-        Query<&GlobalTransform>,
-        Query<(), With<crate::entities::mount::MountChild>>,
+        Query<'w, 's, &'static BoneAttach>,
+        Query<'w, 's, &'static benilla_world::rig_anim::RigPose>,
+        Query<'w, 's, &'static OverheadFallback>,
+        Query<'w, 's, &'static GlobalTransform>,
+        Query<'w, 's, (), With<crate::entities::mount::MountChild>>,
     ),
     // Claim bucket 0, the plates', rebuilt every frame; combat text owns bucket 1.
-    mut bucket: Local<crate::smart_rect::SmartBucket>,
-    group: Res<crate::ui_party::GroupState>,
+    bucket: Local<'s, crate::smart_rect::SmartBucket>,
+    group: Res<'w, crate::ui_party::GroupState>,
+    casts: PlateCasts<'w, 's>,
+}
+
+/// What the gate leaves the widget layer to do.
+enum PlateStep {
+    /// No VM: nothing.
+    Nothing,
+    /// No plate may show: every live one is hidden and back in the pool.
+    Retire,
+    /// The frame's plates, laid out under this geometry.
+    Sync(PlateGeometry),
+}
+
+/// Every frame, at the world render's plate step (`0x4f90af`, `0x4f90dd`): gate the units and seat
+/// each plate with the inputs read up front ([`gate_plates`]), then, with no borrow left, lend the
+/// `World` around the widget layer's sync or retire, so a plate's `OnShow`, `OnHide` and its bar's
+/// `OnValueChanged` run at the write that shows, hides or moves it (`0x7256f9`, `0x725870`).
+pub(crate) fn drive_vplates(
+    world: &mut World,
+    state: &mut bevy::ecs::system::SystemState<PlateDrive>,
     mut mouse_told: Local<crate::ui_script::VmMemo<Option<bool>>>,
-    mut casts: PlateCasts,
+    // The frame's plates, the buffer kept across frames.
+    mut states: Local<Vec<PlateState>>,
 ) {
+    // `None` in a run with no UI VM.
+    let mut script = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .map(benilla_ui::script::UiScript::share);
+    let looking = world
+        .get_resource::<crate::player::CameraControl>()
+        .is_some_and(crate::player::CameraControl::is_looking);
+    // The pending ground-target cast, for the plate's hit-test veto.
+    let ground_cast = world
+        .get_resource::<crate::spell::SpellTargeting>()
+        .is_some_and(|t| t.wants(crate::spell::targeting::TargetingWants::Location));
+    states.clear();
+    let step = gate_plates(
+        state.get_mut(world),
+        script.as_mut(),
+        (looking, ground_cast),
+        &mut mouse_told,
+        &mut states,
+    );
+    let Some(script) = script.as_mut() else {
+        return;
+    };
+    match step {
+        PlateStep::Nothing => {}
+        // Every frame with plates off comes here: an already-retired pool has no plate to hide.
+        PlateStep::Retire => {
+            if script.nameplates_live() {
+                crate::ui_script::safe_world::lend_to(world, script, |s| s.retire_nameplates());
+            }
+        }
+        PlateStep::Sync(geometry) => {
+            crate::ui_script::safe_world::lend_to(world, script, |s| {
+                s.sync_nameplates(geometry, &states);
+            });
+        }
+    }
+}
+
+/// [`drive_vplates`]'s read: the gate over every unit, the seats and each shown plate's state into
+/// `states`. It writes the VM's plate flags and runs no Lua.
+fn gate_plates(
+    p: PlateDrive,
+    script: Option<&mut benilla_ui::script::UiScript>,
+    (looking, ground_cast): (bool, bool),
+    mouse_told: &mut crate::ui_script::VmMemo<Option<bool>>,
+    states: &mut Vec<PlateState>,
+) -> PlateStep {
+    let PlateDrive {
+        mode,
+        mut plates,
+        mut plate_hover,
+        world,
+        names,
+        net_commands,
+        anchor_q,
+        mut bucket,
+        group,
+        mut casts,
+    } = p;
     plates.0.clear();
     plate_hover.0 = None;
     bucket.clear();
     // Every early return retires the plates first, or the widgets stay on screen; the reference
     // hides each live plate and returns it to the pool.
-    let retire_all = |mut script: crate::ui_script::InTurn| {
-        if let Some(mut script) = script.turn() {
-            script.retire_nameplates();
-        }
-    };
     if !mode.enemies && !mode.friends {
         casts.bars.0.clear();
-        retire_all(script);
-        return;
+        return PlateStep::Retire;
     }
     let (Ok((cam, cam_pose)), Ok((self_guid, self_tf, self_store))) =
         (world.camera.single(), world.self_q.single())
     else {
         casts.bars.0.clear();
-        retire_all(script);
-        return;
+        return PlateStep::Retire;
     };
-    let Some(mut script) = script.turn() else {
-        return;
+    let Some(script) = script else {
+        return PlateStep::Nothing;
     };
     // No plate while the game UI is hidden (`[0xac80a8]`, `0x72b0a0`).
     if !script.world_ui_visible() {
         casts.bars.0.clear();
-        script.retire_nameplates();
-        return;
+        return PlateStep::Retire;
     }
     let cam_tf = GlobalTransform::from(*cam_pose);
     let Some(viewport) = cam.logical_viewport_size() else {
         casts.bars.0.clear();
-        script.retire_nameplates();
-        return;
+        return PlateStep::Retire;
     };
     // The cast bars step by the `GetTime` clock their casts are stamped on.
     let now = script.now();
@@ -456,22 +517,15 @@ fn drive_vplates(
     let gx = |v: f32| gx_px(v, basis);
     let window = world.window.single().ok();
     // Plates stop taking the mouse in freelook, written on the edge per VM.
-    let looking = rig.is_looking();
-    if *mouse_told.get(&script) != Some(looking) {
-        *mouse_told.get(&script) = Some(looking);
+    if *mouse_told.get(script) != Some(looking) {
+        *mouse_told.get(script) = Some(looking);
         script.set_nameplate_mouse(!looking);
     }
     // While a ground-targeted spell is armed (the spell cursor's `flag & 0x60`), plates refuse the
     // hit test (the `+0x3c` override) without clearing the mouse-enabled bit, so `IsMouseEnabled()`
     // is unchanged.
-    script.set_nameplate_hit_test_veto(
-        world
-            .targeting
-            .as_deref()
-            .is_some_and(|t| t.wants(crate::spell::targeting::TargetingWants::Location)),
-    );
+    script.set_nameplate_hit_test_veto(ground_cast);
     let hovered_key = script.hovered_nameplate();
-    let clicked = script.take_nameplate_clicks();
     let my_level = self_store.and_then(|s| s.0.unit_level()).unwrap_or(1);
     let has_target = world.selection.target.is_some();
 
@@ -479,7 +533,6 @@ fn drive_vplates(
     let scale = window.map_or(1.0, |w| w.scale_factor());
     // Everything below is in window px, divided by this once for the widget layer's units.
     let seam = window.map_or(1.0, |w| crate::ui_script::seam_scale(w.height()));
-    let mut states: Vec<PlateState> = Vec::new();
 
     // Plates seat in squared-distance order from the gx point (0.4, 0.3), Y mirrored from the
     // reference's Y-up space; each later plate is solved off those already claimed. The undamped
@@ -702,14 +755,6 @@ fn drive_vplates(
         if hovered_key == Some(guid.0) {
             plate_hover.0 = Some(entity);
         }
-        for click in &clicked {
-            if click.key == guid.0 {
-                match click.button.as_str() {
-                    "RightButton" => plate_clicks.right.push(entity),
-                    _ => plate_clicks.left.push(entity),
-                }
-            }
-        }
         states.push(PlateState {
             // A plate stays bound to its unit for its life, as the reference's `[unit+0xe60]`;
             // addons cache per plate on it.
@@ -762,29 +807,26 @@ fn drive_vplates(
 
     // The widget layer rewrites the static anchors only when this moves, so an addon's own
     // re-anchoring survives between resizes.
-    script.sync_nameplates(
-        PlateGeometry {
-            width: pw / seam,
-            height: ph / seam,
-            bar_off_x: gx(BAR_OFF_X) / seam,
-            bar_off_y: gx(BAR_OFF_Y) / seam,
-            bar_width: gx(BAR_W) / seam,
-            bar_height: gx(BAR_H) / seam,
-            level_off_x: gx(LEVEL_OFF_X) / seam,
-            level_off_y: gx(LEVEL_OFF_Y) / seam,
-            skull_size: gx(SKULL_SIZE) / seam,
-            raid_size: gx(RAID_ICON_SIZE) / seam,
-            cast_off: gx(CAST_OFF) / seam,
-            cast_icon_size: gx(CAST_ICON_SIZE) / seam,
-            name_height: text_px(NAME_H, basis) / seam,
-            level_height: text_px(LEVEL_H, basis) / seam,
-            // Deviation: a constant one-logical-pixel shadow, not the reference's 0.001 gx, which
-            // draws 2 px thick and too heavy at larger windows. Divided by the seam, which the
-            // shared text arm would otherwise scale it by.
-            shadow_offset: 1.0 / seam,
-        },
-        &states,
-    );
+    PlateStep::Sync(PlateGeometry {
+        width: pw / seam,
+        height: ph / seam,
+        bar_off_x: gx(BAR_OFF_X) / seam,
+        bar_off_y: gx(BAR_OFF_Y) / seam,
+        bar_width: gx(BAR_W) / seam,
+        bar_height: gx(BAR_H) / seam,
+        level_off_x: gx(LEVEL_OFF_X) / seam,
+        level_off_y: gx(LEVEL_OFF_Y) / seam,
+        skull_size: gx(SKULL_SIZE) / seam,
+        raid_size: gx(RAID_ICON_SIZE) / seam,
+        cast_off: gx(CAST_OFF) / seam,
+        cast_icon_size: gx(CAST_ICON_SIZE) / seam,
+        name_height: text_px(NAME_H, basis) / seam,
+        level_height: text_px(LEVEL_H, basis) / seam,
+        // Deviation: a constant one-logical-pixel shadow, not the reference's 0.001 gx, which
+        // draws 2 px thick and too heavy at larger windows. Divided by the seam, which the
+        // shared text arm would otherwise scale it by.
+        shadow_offset: 1.0 / seam,
+    })
 }
 
 /// The plate driver's set; the overhead-name driver runs after it.
@@ -799,17 +841,15 @@ impl Plugin for VPlatesPlugin {
         app.init_resource::<VPlateMode>()
             .init_resource::<VPlates>()
             .init_resource::<PlateHover>()
-            .init_resource::<PlateClicks>()
             .add_systems(
                 Update,
                 (
                     // After the drain of the VM's `SetCVar`s (a binding body, the Names panel).
                     read_plate_cvars,
-                    // After the targeting chain, itself after `WorldStage::Input`, so this projects
-                    // through this frame's camera; `ui_script::extract::paint_script` runs after
-                    // it, so the plates paint the same frame.
-                    crate::ui_script::raises::then_fire(drive_vplates)
-                        .in_set(crate::ui_script::UiPaint),
+                    // The world render's plate step (`0x4f8ea0`): after the world update, so this
+                    // projects through this frame's camera, and ahead of the UI's draw
+                    // (`ui_script::extract::paint_script`), so the plates paint the same frame.
+                    drive_vplates.in_set(crate::ui_script::UiPaint),
                 )
                     .chain()
                     .in_set(VPlateSet),

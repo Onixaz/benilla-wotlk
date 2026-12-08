@@ -13,11 +13,10 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("ui_action/errors.rs", "show_line_now", 1392),
     ("ui_action/feed.rs", "feed_actions", 1369),
     ("ui_models/mod.rs", "sync_tiles", 1392),
-    ("vplates.rs", "drive_vplates", 1391),
 ];
 
-/// The raise steps: the four after the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 5;
+/// The raise steps: the four after the UI phases.
+const RAISE_STEPS: usize = 4;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {
@@ -87,7 +86,6 @@ fn the_raise_queue_only_shrinks() {
             steps += phase_step.find_iter(&text).count();
             continue;
         }
-        steps += text.matches("raises::then_fire(").count();
         if !text.contains("InTurn") {
             continue;
         }

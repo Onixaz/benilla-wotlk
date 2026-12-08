@@ -125,16 +125,6 @@ pub(crate) fn fire_raises(world: &mut World) {
     super::live::fire_handler_events(world);
 }
 
-/// `holders` with a raise step chained right after them, run while raises wait: what they queued
-/// fires before any later system runs, as a press, a drain or a handler raises at its step in 12340
-/// (`0x81b530` runs the listeners in the caller). Every [`InTurn`] system outside the feed phases
-/// takes one.
-pub(crate) fn then_fire<M>(
-    holders: impl IntoScheduleConfigs<bevy::ecs::system::ScheduleSystem, M>,
-) -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
-    (holders, fire_raises.run_if(waiting)).chain()
-}
-
 /// Whether raises wait on the handler queue: the raise step's trigger.
 pub(crate) fn waiting(queue: Option<Res<UiEvents>>) -> bool {
     queue.is_some_and(|q| !q.is_empty())

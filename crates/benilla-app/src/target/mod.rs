@@ -507,12 +507,11 @@ impl Plugin for TargetPlugin {
             )
             // The world click's select, in the press pass after the click tests settle and after
             // the frame's keys cast, and before the frame's `OnUpdate` scripts, as 12340's input
-            // pass selects (`0x480410`) before the paint's walk runs them (`0x495320`). A plate
-            // click replayed as a click, then the select that reads the press pick.
+            // pass selects (`0x480410`) before the paint's walk runs them (`0x495320`). A plate's
+            // click acts inside its button-up ([`click::plate_click`]), ahead of these.
             .add_systems(
                 Update,
                 (
-                    click::select_on_plate_click,
                     // The right click's default action, whole in the input pass (`0x5fa68d` ->
                     // `0x4f7880`): its payload clear, then the object click or the walk.
                     click::act_on_right_click,

@@ -55,6 +55,18 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
     }
 }
 
+/// The plate clicks that wait, as `(unit, right)`: with no host lent a click's call waits in the
+/// call queue.
+fn plate_clicks(s: &mut UiScript) -> Vec<(u64, bool)> {
+    s.take_script_calls()
+        .into_iter()
+        .map(|call| match call {
+            crate::script::ScriptCall::PlateClick { key, right } => (key, right),
+            other => panic!("not a plate click: {other:?}"),
+        })
+        .collect()
+}
+
 /// Drive N plates and settle the layout, the way one app frame does.
 fn drive(s: &mut UiScript, states: &[PlateState]) {
     s.sync_nameplates(geometry(), states);
@@ -495,11 +507,12 @@ fn an_engine_health_write_fires_onvaluechanged_with_the_plate_as_parent() {
     assert_eq!(s.eval::<i64>("return Fired").unwrap(), 1);
 }
 
-/// The plate driver is a feed that holds the VM in turn: a sync's `OnValueChanged` and a retire's
-/// `OnHide` wait for its raise step, never running Lua inside the step.
+/// A sync and a retire run the plates' handlers inside the call, at each write: nothing waits for
+/// a raise step, as the plate's show and hide run their scripts in the call (`0x7256f9`,
+/// `0x725870`) and a bar's set value fires its script as any other does.
 #[test]
-fn a_sync_in_turn_fires_the_plates_handlers_at_the_raise() {
-    use crate::script::world_loan::{Quiet, Turn};
+fn a_sync_runs_the_plates_handlers_inside_the_sync() {
+    use crate::script::world_loan::Turn;
     let mut s = vm();
     drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
     s.run(
@@ -512,37 +525,31 @@ fn a_sync_in_turn_fires_the_plates_handlers_at_the_raise() {
     "#,
     )
     .unwrap();
-    let in_turn = |s: &mut UiScript, step: &dyn Fn(&mut UiScript)| {
-        let mut turn = Turn::begin(s.lua());
-        let quiet = Quiet::begin(s.lua());
-        step(s);
-        drop(quiet);
-        turn.take()
-    };
-    let raised = in_turn(&mut s, &|s| {
-        s.sync_nameplates(geometry(), &[plate("Wolf", 12.0, 40.0)])
-    });
-    assert_eq!(raised.len(), 1, "the sync's handlers wait in turn");
-    assert_eq!(s.eval::<i64>("return #Seen").unwrap(), 0);
-    for r in raised {
-        r.run(&mut s);
-    }
-    let raised = in_turn(&mut s, &|s| s.retire_nameplates());
-    assert_eq!(raised.len(), 1, "the retire's handlers wait in turn");
-    for r in raised {
-        r.run(&mut s);
-    }
+    // A turn open around the call would take a raise made in turn: none is made.
+    let mut turn = Turn::begin(s.lua());
+    s.sync_nameplates(geometry(), &[plate("Wolf", 12.0, 40.0)]);
     assert_eq!(
         s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
-        "value 12,hide"
+        "value 12",
+        "the handler ran inside the sync"
     );
+    s.retire_nameplates();
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "value 12,hide",
+        "the handler ran inside the retire"
+    );
+    assert!(turn.take().is_empty(), "nothing waits in turn");
+    drop(turn);
     assert!(s.take_errors().is_empty());
 }
 
-/// A sync writes every plate, then runs their handlers: each `OnHide` and `OnShow` sees the other
-/// plate already written, and a bar's `OnValueChanged` the other bar's new value.
+/// Each plate's handlers run at its own step, before the next unit's plate is written, as the
+/// world render's walk gates one unit at a time (`0x4f90af` -> `0x4f6a77` -> `0x72b350`): the
+/// plate's show runs `OnShow` in the call (`0x7256f9`) and its hide `OnHide` (`0x725870`), so the
+/// first plate's handler sees the second not yet written.
 #[test]
-fn a_syncs_handlers_see_every_plate_written() {
+fn a_plates_handlers_run_before_the_next_plate_is_written() {
     let mut s = vm();
     drive(
         &mut s,
@@ -576,14 +583,14 @@ fn a_syncs_handlers_see_every_plate_written() {
         &mut s,
         &[plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0)],
     );
-    assert_eq!(seen(&s), "value1:20/5,value2:5/20");
+    assert_eq!(seen(&s), "value1:20/10,value2:5/20");
     drive(&mut s, &[]);
-    assert_eq!(seen(&s), "hide1:0,hide2:0");
+    assert_eq!(seen(&s), "hide1:1,hide2:0");
     drive(
         &mut s,
         &[plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0)],
     );
-    assert_eq!(seen(&s), "show1:2,show2:2,value1:20/5,value2:5/20");
+    assert_eq!(seen(&s), "show1:1,value1:20/5,show2:2,value2:5/20");
     assert!(s.take_errors().is_empty());
 }
 
@@ -867,8 +874,7 @@ fn hovering_a_plate_names_its_unit() {
     assert_eq!(s.hovered_nameplate(), None);
 }
 
-/// The reference's click slot ends in the same selection set as a click on the body, and fires on
-/// the up edge only: `RegisterForClicks(0x500)`.
+/// A click on a plate is its unit's left click, made on the up edge (`0x4f78be`, `0x4f78db`).
 #[test]
 fn a_completed_click_on_a_plate_reaches_the_app() {
     let mut s = vm();
@@ -879,22 +885,15 @@ fn a_completed_click_on_a_plate_reaches_the_app() {
 
     s.mouse_button(500.0, 384.0, "LeftButton", true);
     assert!(
-        s.take_nameplate_clicks().is_empty(),
+        plate_clicks(&mut s).is_empty(),
         "a press is not a click: the plate fires on the UP edge only"
     );
     s.mouse_button(500.0, 384.0, "LeftButton", false);
-    let clicks = s.take_nameplate_clicks();
-    assert_eq!(clicks.len(), 1);
-    assert_eq!(clicks[0].key, key);
-    assert_eq!(clicks[0].button, "LeftButton");
-    assert!(
-        s.take_nameplate_clicks().is_empty(),
-        "drained, not repeated"
-    );
+    assert_eq!(plate_clicks(&mut s), vec![(key, false)]);
 }
 
-/// `0x500` includes RightButtonUp (the reference writes `[this+0x330]`), where a plain `Button`
-/// registers LeftButtonUp alone; the slot forks on the mask: 1 selects, 4 selects and interacts.
+/// The right button's up edge is the unit's right click (`0x4f78ea`): the left selects, the right
+/// selects and interacts.
 #[test]
 fn a_physical_right_click_on_a_plate_reaches_the_app() {
     let mut s = vm();
@@ -904,15 +903,9 @@ fn a_physical_right_click_on_a_plate_reaches_the_app() {
     s.mouse_move(500.0, 384.0);
 
     s.mouse_button(500.0, 384.0, "RightButton", true);
-    assert!(
-        s.take_nameplate_clicks().is_empty(),
-        "the UP lane only: `0x500` has no ButtonDown bit"
-    );
+    assert!(plate_clicks(&mut s).is_empty(), "the up edge only");
     s.mouse_button(500.0, 384.0, "RightButton", false);
-    let clicks = s.take_nameplate_clicks();
-    assert_eq!(clicks.len(), 1);
-    assert_eq!(clicks[0].key, key);
-    assert_eq!(clicks[0].button, "RightButton");
+    assert_eq!(plate_clicks(&mut s), vec![(key, true)]);
 }
 
 #[test]
@@ -923,8 +916,8 @@ fn a_middle_click_on_a_plate_fires_nothing() {
     s.mouse_button(500.0, 384.0, "MiddleButton", true);
     s.mouse_button(500.0, 384.0, "MiddleButton", false);
     assert!(
-        s.take_nameplate_clicks().is_empty(),
-        "`0x500` is Left|Right on the up edge and nothing else"
+        plate_clicks(&mut s).is_empty(),
+        "the left and the right button on the up edge and nothing else"
     );
 }
 
@@ -938,10 +931,7 @@ fn a_scripted_click_selects_too() {
     drive(&mut s, &[wolf]);
     s.run(r#"WorldFrame:GetChildren():Click("RightButton")"#)
         .unwrap();
-    let clicks = s.take_nameplate_clicks();
-    assert_eq!(clicks.len(), 1);
-    assert_eq!(clicks[0].key, key);
-    assert_eq!(clicks[0].button, "RightButton");
+    assert_eq!(plate_clicks(&mut s), vec![(key, true)]);
 }
 
 /// Entering mouselook turns the mouse off on every plate and leaving turns it back on, for a turn
@@ -990,7 +980,7 @@ fn a_ground_target_veto_refuses_the_hit_without_disabling_the_mouse() {
     s.mouse_button(500.0, 384.1, "LeftButton", true);
     s.mouse_button(500.0, 384.1, "LeftButton", false);
     assert!(
-        s.take_nameplate_clicks().is_empty(),
+        plate_clicks(&mut s).is_empty(),
         "a vetoed plate takes no click either"
     );
     assert_eq!(

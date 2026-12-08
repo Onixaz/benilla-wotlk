@@ -728,8 +728,7 @@ fn every_scheduled_holder_in_turn_has_its_raise_step() {
     );
     assert!(
         offenders.is_empty(),
-        "these hold the VM in turn with no raise step after them; put them in a UI phase or chain \
-         `raises::then_fire` after them:\n{}",
+        "these hold the VM in turn with no raise step after them; put them in a UI phase:\n{}",
         offenders.join("\n")
     );
 }

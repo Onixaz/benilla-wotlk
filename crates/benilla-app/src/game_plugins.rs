@@ -1798,10 +1798,7 @@ pub(crate) mod schedule_tests {
                 continue;
             }
             offenders.push(match direct.first() {
-                None => format!(
-                    "{}: no raise step of its own; chain `raises::then_fire` after it",
-                    s.name
-                ),
+                None => format!("{}: no raise step of its own; put it in a UI phase", s.name),
                 Some(step) => format!(
                     "{}: its step does not precede {:?}",
                     s.name,
@@ -1828,11 +1825,6 @@ pub(crate) mod schedule_tests {
             "{} holders in turn fire after a later system ran:\n{}",
             offenders.len(),
             offenders.join("\n")
-        );
-        // A sanity floor that falls with each holder converted to fire inside its call.
-        assert!(
-            own > 0,
-            "the census found only {own} holders with their own step"
         );
     }
 
