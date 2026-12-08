@@ -324,7 +324,7 @@ fn on_trigger(
         .as_deref()
         .is_some_and(|c| !c.0.shots(id).is_empty());
     if !playable {
-        // Nothing to play: ack at once rather than leave the server flying a path unwatched.
+        // Nothing to play: ack at once; 12340 still runs the start and the end for it (`0x528b48`, #1754).
         warn!("cinematic: {id} names no shot we can play — acking it");
         ack(net.as_deref());
         return;
