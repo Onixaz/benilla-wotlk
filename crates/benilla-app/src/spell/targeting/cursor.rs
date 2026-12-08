@@ -93,8 +93,10 @@ pub(crate) fn ground_cast_radius(
 }
 
 /// While targeting, runs after the world classifier and overwrites its verdict. It runs every
-/// frame, even over a UI frame, because the reticle reads `WorldCursor.unable` as its colour; the
-/// reference's hover gate (WorldFrame has mouse focus) lives in [`crate::cursor`].
+/// frame, even over a UI frame, where a frame naming a unit still takes the targeting test's mode
+/// (`0x4f81de`); the reference's hover gate (WorldFrame has mouse focus) lives in
+/// [`crate::cursor`], and the reticle, which reads `WorldCursor.unable` as its colour, draws only
+/// on the world (`0x4fa266`).
 ///
 /// The pick flags come from the word alone, so the word picks the handler:
 ///

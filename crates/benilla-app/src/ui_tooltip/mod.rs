@@ -137,8 +137,10 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
 /// The world frame's exit (`0x4f5c10`), inside the focus change behind its `OnLeave` (`0x4f5c23`)
 /// and ahead of the new focus's `OnEnter` (`0x494719`): a tracked object (`0x4f5c28`-`0x4f5c38`)
 /// runs the track with nothing (`0x4f5c4d`), which zeroes `"mouseover"` (`0x51f7eb`, `0x51f82d`)
-/// and fades the plate (`0x51f807`), and the cell clears (`0x4f5c55`, `0x4f5c5b`). Last,
-/// tracked object or not, the cursor resets to the base mode (`0x4f5c62` -> `0x616920`).
+/// and fades the plate (`0x51f807`), and the cell clears (`0x4f5c55`, `0x4f5c5b`). Then,
+/// tracked object or not, the cursor resets to the base mode (`0x4f5c62` -> `0x616920`), and last
+/// the ground reticle's state goes to 3, not drawn (`0x4f5c67`): that store is the reticle pass's
+/// own over-UI gate here (`target::reticle`), which every later pass repeats (`0x4fa266`).
 pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     let mut script = benilla_ui::script::UiScript::in_call(lua);
     let tracked = crate::ui_script::safe_world::with_world(|world| {

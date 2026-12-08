@@ -74,8 +74,15 @@ pub(super) fn setup_reticle(mut commands: Commands, asset_server: Res<AssetServe
 /// Either false returns before the draw state, which the hover handler reset to 3, do not draw, so
 /// a lock or enchant word (`0x4000`, `0x0010`) draws no decal. The reference's pick is word-gated
 /// and ours is not, so this consumer carries the guard, through [`SpellTargeting::spell_for`].
+///
+/// Off the world frame nothing is drawn: the layer update stores 3 every pass (`0x4fa266`), only
+/// the terrain track lowers it (`0x4f67c9`, `0x4f67e7`), a frame holding the mouse focus never
+/// reaches that track (`0x4fa094` -> `0x4fa147`), and the draw skips a state of 2 or more
+/// (`0x4f9122`).
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_reticle(
     targeting: Res<SpellTargeting>,
+    over_ui: Option<Res<crate::ui_script::PointerOverUi>>,
     occlusion: Res<PickOcclusion>,
     cursor: Res<WorldCursor>,
     spells: Option<Res<Spells>>,
@@ -85,6 +92,10 @@ pub(super) fn update_reticle(
     mut state: ResMut<ReticleState>,
 ) {
     let state = &mut *state;
+    if over_ui.is_some_and(|over| over.0) {
+        state.shown = false;
+        return;
+    }
     let (Some(spell_id), Some(point)) = (
         targeting.spell_for(TargetingWants::Location),
         occlusion.ground_point(),
@@ -190,39 +201,7 @@ mod tests {
     /// DEST word draws and "nothing drawn" is a verdict, not an empty scene.
     #[test]
     fn only_a_location_word_draws_a_decal() {
-        let drawn_for = |word: u32| {
-            let mut world = World::new();
-            world.init_resource::<ReticleState>();
-            world.init_resource::<WorldCursor>();
-            world.init_resource::<SpellTargeting>();
-            world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(PickOcclusion {
-                distance: 10.0,
-                point: Some(Vec3::ZERO),
-                ..Default::default()
-            });
-            world
-                .resource_mut::<SpellTargeting>()
-                .enter(2120, CastCommit::Spell, word);
-            // A flat 100×100 yd quad at y = 0 in world space (the marked colliders' identity-pose
-            // contract), inside the ±2.0 slab and wider than any radius.
-            let q = 50.0;
-            world.spawn((
-                GroundDecalSurface,
-                Collider::trimesh(
-                    vec![
-                        Vec3::new(-q, 0.0, -q),
-                        Vec3::new(q, 0.0, -q),
-                        Vec3::new(q, 0.0, q),
-                        Vec3::new(-q, 0.0, q),
-                    ],
-                    vec![[0, 1, 2], [0, 2, 3]],
-                ),
-            ));
-            world.run_system_once(update_reticle).unwrap();
-            world.resource::<ReticleState>().shown
-        };
-
+        let drawn_for = |word: u32| drawn(word, false);
         // Blizzard's bare DEST word.
         assert!(drawn_for(0x0040), "a DEST word draws its reticle");
         // SOURCE|DEST is still `& 0x60`.
@@ -234,5 +213,64 @@ mod tests {
                 "word {word:#06x} wants no location — no decal"
             );
         }
+    }
+
+    /// The layer update stores 3 every pass (`0x4fa266`) and a frame holding the mouse focus never
+    /// reaches the terrain track that lowers it (`0x4fa094` -> `0x4fa147`), so the draw is skipped
+    /// (`0x4f9122`): a location cast shows no reticle with the pointer over the UI, and shows it
+    /// again the pass the pointer is back on the world.
+    #[test]
+    fn a_location_cast_draws_no_reticle_with_the_pointer_over_the_ui() {
+        assert!(drawn(0x0040, false), "on the world the DEST word draws");
+        assert!(!drawn(0x0040, true), "over a frame nothing is drawn");
+        // One reticle across the crossing: shown, hidden over the frame, shown again.
+        let mut world = scene(0x0040, false);
+        let mut pass = |over: bool| {
+            world.resource_mut::<crate::ui_script::PointerOverUi>().0 = over;
+            world.run_system_once(update_reticle).unwrap();
+            world.resource::<ReticleState>().shown
+        };
+        assert_eq!([pass(false), pass(true), pass(false)], [true, false, true]);
+    }
+
+    /// Whether one pass draws the reticle for the targeting `word`, the pointer over the UI or not.
+    fn drawn(word: u32, over_ui: bool) -> bool {
+        let mut world = scene(word, over_ui);
+        world.run_system_once(update_reticle).unwrap();
+        world.resource::<ReticleState>().shown
+    }
+
+    /// A world with a ground hit under the pointer and the targeting `word` armed.
+    fn scene(word: u32, over_ui: bool) -> World {
+        let mut world = World::new();
+        world.insert_resource(crate::ui_script::PointerOverUi(over_ui));
+        world.init_resource::<ReticleState>();
+        world.init_resource::<WorldCursor>();
+        world.init_resource::<SpellTargeting>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.insert_resource(PickOcclusion {
+            distance: 10.0,
+            point: Some(Vec3::ZERO),
+            ..Default::default()
+        });
+        world
+            .resource_mut::<SpellTargeting>()
+            .enter(2120, CastCommit::Spell, word);
+        // A flat 100×100 yd quad at y = 0 in world space (the marked colliders' identity-pose
+        // contract), inside the ±2.0 slab and wider than any radius.
+        let q = 50.0;
+        world.spawn((
+            GroundDecalSurface,
+            Collider::trimesh(
+                vec![
+                    Vec3::new(-q, 0.0, -q),
+                    Vec3::new(q, 0.0, -q),
+                    Vec3::new(q, 0.0, q),
+                    Vec3::new(-q, 0.0, q),
+                ],
+                vec![[0, 1, 2], [0, 2, 3]],
+            ),
+        ));
+        world
     }
 }
