@@ -954,15 +954,8 @@ impl SelfRes {
     }
 }
 
-/// `HasSoulstone()`'s answer and `UseSoulstone()`'s routing, one predicate in the 1.12 client, with
-/// its gates in its order:
-///
-/// 1. Dead: nil while `UNIT_FIELD_HEALTH` is positive; a released ghost has health 1.
-/// 2. The field: non-zero is the spell leg, named from `Spell.dbc`, `"UNKNOWN"` when unresolved.
-/// 3. On a zero field, the carried inventory at the walker's default mask (`0x47`) for an item
-///    whose on-use spell carries [`SPELL_EFFECT_SELF_RESURRECT`].
-///
-/// An item template still in flight reads as no self-res until it lands.
+/// `HasSoulstone()`'s answer (`0x51acd0`): nil while `UNIT_FIELD_HEALTH` is positive (a released
+/// ghost has health 1), else what [`self_res_to_spend`] finds.
 fn resolve_self_res(
     store: &benilla_protocol::ObjectFields,
     objects: &Objects,
@@ -973,6 +966,24 @@ fn resolve_self_res(
     if !store.unit_is_dead() {
         return None;
     }
+    self_res_to_spend(store, objects, items, spells, commands)
+}
+
+/// `UseSoulstone()`'s routing (`0x51add0`), which tests no health:
+///
+/// 1. The field: non-zero is the spell leg (`0x51ae07`), named from `Spell.dbc`, `"UNKNOWN"` when
+///    unresolved.
+/// 2. On a zero field, the carried inventory at the walker's default mask (`0x47`) for an item
+///    whose on-use spell carries [`SPELL_EFFECT_SELF_RESURRECT`] (`0x51ae47` -> `0x6d6640`).
+///
+/// An item template still in flight reads as no self-res until it lands.
+fn self_res_to_spend(
+    store: &benilla_protocol::ObjectFields,
+    objects: &Objects,
+    items: &crate::items::Items,
+    spells: Option<&Spells>,
+    commands: &NetCommands,
+) -> Option<SelfRes> {
     if let Some(spell) = store.player_self_res_spell() {
         let label = spells
             .and_then(|s| s.catalog.get(spell))
@@ -1044,22 +1055,103 @@ pub(crate) fn ghost_probe() -> Option<bool> {
     })
 }
 
-/// Map the queued Lua death intents onto the wire: inside the verb's call where the `World` is lent, else in the press pass after `UiInput`; each is its own press, its raises fired before the next.
-pub(crate) fn drain_death(world: &mut World) {
-    let actions = crate::ui_script::safe_world::lend(world, |s| s.take_death_actions());
-    for action in actions.unwrap_or_default() {
-        crate::script_calls::press_step(world, death_action, action);
+/// One death verb inside its call, each press its own step whose raises fire before the verb returns.
+pub(crate) fn run_verb(world: &mut World, action: DeathAction) {
+    match action {
+        // `AcceptResurrect` (`0x51aac0`) and `DeclineResurrect` (`0x51aaf0`), both through `0x6d1d30`.
+        DeathAction::AcceptResurrect => answer_resurrect(world, true),
+        DeathAction::DeclineResurrect => answer_resurrect(world, false),
+        // `RetrieveCorpse` (`0x51b800`) declines a held offer first (`0x51b82b` -> `0x6d1d30`), then sends the reclaim whatever was held (`0x51b873`).
+        DeathAction::RetrieveCorpse => {
+            answer_resurrect(world, false);
+            // Else 0: the server resolves the corpse through the player and never reads the guid.
+            let corpse = world
+                .get_resource::<DeathNet>()
+                .and_then(|d| d.corpse_guid)
+                .unwrap_or(0);
+            if let Some(net) = world.get_resource::<NetCommands>() {
+                let _ = net.0.send(ClientCommand::ReclaimCorpse { corpse });
+            }
+        }
+        // The stored healer, re-checked for reach (`0x51b6a0` -> `0x6db010` with 0); it raises nothing.
+        DeathAction::AcceptXpLoss => {
+            if let Err(e) = world.run_system_cached_with(spirit_healer_talk_system, 0) {
+                warn!("death: the spirit healer talk did not run: {e}");
+            }
+        }
+        DeathAction::Repop => {
+            crate::script_calls::press_step(world, release_press, ());
+        }
+        DeathAction::UseSoulstone => {
+            // The item leg cancels our casts ahead of its use (`0x51ae52` -> `0x809ac0`), each end fired at its step.
+            if world.run_system_cached(soulstone_is_item).unwrap_or(false) {
+                crate::script_calls::press_step(
+                    world,
+                    crate::ui_transfer::cancel_player_spells,
+                    (),
+                );
+            }
+            crate::script_calls::press_step(world, soulstone_press, ());
+        }
     }
 }
 
-/// One death intent.
+/// `RepopMe` (`0x51aa90` -> `0x6d2950`): nothing unless dead or a ghost (`0x6d2961`); the self-res check's refusal shows its custom line (`0x6d2969` -> `0x727860`) and nothing goes out; else `CMSG_REPOP_REQUEST`.
+fn release_press(
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    net: Res<NetCommands>,
+    self_q: Query<(&ObjectStore, Option<&crate::unit_auras::UnitAuras>), With<SelfPlayer>>,
+    mut ladder: crate::spell::CastLadder,
+) {
+    let Ok((store, auras)) = self_q.single() else {
+        return;
+    };
+    if !store.0.is_dead_or_ghost() {
+        return;
+    }
+    let spell = store.0.player_self_res_spell().unwrap_or(0);
+    let refusal = auras.and_then(|auras| {
+        self_res_refusal(auras, spell, |id| {
+            let d = ladder.spells.as_deref()?.catalog.get(id)?;
+            Some((d.attributes_ex7, d.effect_apply_aura, d.effect_misc_value))
+        })
+    });
+    match refusal {
+        Some(id) => {
+            let custom = crate::ui_action::cast_fail::CUSTOM_ERROR;
+            ladder.press.push_local_arg(spell, custom, id as u32);
+            ladder.press.defer(&mut ui);
+        }
+        None => {
+            let _ = net.0.send(ClientCommand::RepopRequest { automatic: false });
+        }
+    }
+}
+
+/// Whether `UseSoulstone` would use a carried item now (`0x51ae47`).
+fn soulstone_is_item(
+    targeting: crate::spell::cast_target::CastTargeting,
+    ladder: crate::spell::CastLadder,
+) -> bool {
+    targeting.self_store.single().is_ok_and(|store| {
+        matches!(
+            self_res_to_spend(
+                &store.0,
+                &ladder.objects,
+                &ladder.items,
+                ladder.spells.as_deref(),
+                &ladder.commands,
+            ),
+            Some(SelfRes::Item { .. })
+        )
+    })
+}
+
+/// `UseSoulstone` (`0x51add0`), resolved at the call; nothing is cleared here, the server zeroes `PLAYER_SELF_RES_SPELL`.
 #[allow(clippy::too_many_arguments)]
-fn death_action(
-    In(action): In<DeathAction>,
+fn soulstone_press(
     mut script: NonSendMut<benilla_ui::script::UiScript>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
-    death_net: Res<DeathNet>,
-    mut commands: Commands,
     net: Res<NetCommands>,
     targeting: crate::spell::cast_target::CastTargeting,
     mut ladder: crate::spell::CastLadder,
@@ -1067,104 +1159,81 @@ fn death_action(
     // The soulstone's item leg is an item use, so it carries the bind gate.
     mut gate: crate::ui_bind_confirm::BindGate,
 ) {
-    {
-        let _ = match action {
-            DeathAction::Repop => net.0.send(ClientCommand::RepopRequest { automatic: false }),
-            // Else 0: vmangos resolves the corpse through the player and never reads the guid
-            // (`MiscHandler.cpp:573-603`).
-            DeathAction::RetrieveCorpse => net.0.send(ClientCommand::ReclaimCorpse {
-                corpse: death_net.corpse_guid.unwrap_or(0),
-            }),
-            DeathAction::AcceptResurrect | DeathAction::DeclineResurrect => {
-                let accept = action == DeathAction::AcceptResurrect;
-                commands.queue(move |world: &mut World| answer_resurrect(world, accept));
-                Ok(())
-            }
-            // The stored healer, re-checked for reach (`0x51b6a0` -> `0x6db010` with 0).
-            DeathAction::AcceptXpLoss => {
-                queue_spirit_healer_talk(&mut commands, 0);
-                Ok(())
-            }
-            // Re-resolved at click time, as the reference's `OnCancel` calls `HasSoulstone()`
-            // again; nothing is cleared here, the server zeroes `PLAYER_SELF_RES_SPELL`.
-            DeathAction::UseSoulstone => {
-                let store = targeting.self_store.single().ok().map(|s| s.0.clone());
-                match store.as_ref().and_then(|store| {
-                    resolve_self_res(
-                        store,
-                        &ladder.objects,
-                        &ladder.items,
-                        ladder.spells.as_deref(),
-                        &ladder.commands,
-                    )
-                }) {
-                    Some(SelfRes::Spell { spell, .. }) => {
-                        let refusal = self_auras.single().ok().and_then(|auras| {
-                            self_res_refusal(auras, spell, |id| {
-                                let d = ladder.spells.as_deref()?.catalog.get(id)?;
-                                Some((d.attributes_ex7, d.effect_apply_aura, d.effect_misc_value))
-                            })
-                        });
-                        match refusal {
-                            // The check's custom line; nothing goes out.
-                            Some(id) => {
-                                ladder.press.push_local_arg(
-                                    spell,
-                                    crate::ui_action::cast_fail::CUSTOM_ERROR,
-                                    id as u32,
-                                );
-                                Ok(())
-                            }
-                            None => net.0.send(ClientCommand::SelfRes),
-                        }
-                    }
-                    // An ordinary item use, like every bag click.
-                    Some(SelfRes::Item {
-                        bag_index,
-                        slot,
-                        guid,
-                        entry,
-                        ..
-                    }) => {
-                        let t = ladder
-                            .items
-                            .template(entry, guid, &ladder.commands)
-                            .cloned();
-                        let it = crate::ui_items::ItemUse {
-                            guid: Some(guid),
-                            start_quest: t.as_ref().map_or(0, |t| t.start_quest),
-                            bag_index,
-                            slot,
-                            entry,
-                            use_spell: t.as_ref().and_then(|t| t.use_spell).map(|u| u.spell_id),
-                            on_object: None,
-                            is_charter: false,
-                        };
-                        crate::ui_items::send_item_use(
-                            it,
-                            &targeting.context(),
-                            &mut ladder,
-                            &mut script,
-                            &mut gate,
-                            false,
-                        );
-                        Ok(())
-                    }
-                    // Nothing to spend: the reference returns silently.
-                    None => Ok(()),
+    let store = targeting.self_store.single().ok().map(|s| s.0.clone());
+    match store.as_ref().and_then(|store| {
+        self_res_to_spend(
+            store,
+            &ladder.objects,
+            &ladder.items,
+            ladder.spells.as_deref(),
+            &ladder.commands,
+        )
+    }) {
+        Some(SelfRes::Spell { spell, .. }) => {
+            let refusal = self_auras.single().ok().and_then(|auras| {
+                self_res_refusal(auras, spell, |id| {
+                    let d = ladder.spells.as_deref()?.catalog.get(id)?;
+                    Some((d.attributes_ex7, d.effect_apply_aura, d.effect_misc_value))
+                })
+            });
+            match refusal {
+                // The check's custom line (`0x51ae07`); nothing goes out.
+                Some(id) => {
+                    ladder.press.push_local_arg(
+                        spell,
+                        crate::ui_action::cast_fail::CUSTOM_ERROR,
+                        id as u32,
+                    );
+                }
+                // `CMSG_SELF_RES` (`0x51ae30`).
+                None => {
+                    let _ = net.0.send(ClientCommand::SelfRes);
                 }
             }
-        };
-        // The press's cast-bar edges, fired at its step (`0x80b556`).
-        ladder.press.defer(&mut ui);
+        }
+        // An ordinary item use, like every bag click (`0x51ae6d`).
+        Some(SelfRes::Item {
+            bag_index,
+            slot,
+            guid,
+            entry,
+            ..
+        }) => {
+            let t = ladder
+                .items
+                .template(entry, guid, &ladder.commands)
+                .cloned();
+            let it = crate::ui_items::ItemUse {
+                guid: Some(guid),
+                start_quest: t.as_ref().map_or(0, |t| t.start_quest),
+                bag_index,
+                slot,
+                entry,
+                use_spell: t.as_ref().and_then(|t| t.use_spell).map(|u| u.spell_id),
+                on_object: None,
+                is_charter: false,
+            };
+            crate::ui_items::send_item_use(
+                it,
+                &targeting.context(),
+                &mut ladder,
+                &mut script,
+                &mut gate,
+                false,
+            );
+        }
+        // Nothing to spend: the reference returns silently.
+        None => {}
     }
+    // The press's cast-bar edges, fired at its step (`0x80b556`).
+    ladder.press.defer(&mut ui);
 }
 
 /// The corpse distance (`0x51f5c0`) and its raise step, in the world frame's layer update.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CorpseDistanceSet;
 
-/// The death stores, the feed into the UI, the intent drain and the root and water-walk messages.
+/// The death stores, the feed into the UI and the root and water-walk messages.
 pub(crate) struct DeathPlugin;
 
 impl Plugin for DeathPlugin {
@@ -1175,16 +1244,7 @@ impl Plugin for DeathPlugin {
             .init_resource::<ActivePlayerInit>()
             .init_resource::<ReleasePoi>()
             .init_resource::<CorpsePoi>()
-            .add_systems(
-                Update,
-                (
-                    // In the press pass after the clicks: the soulstone's cast and GCD reach the frame's tick (`0x480410` before `0x495320`).
-                    drain_death
-                        .in_set(crate::ui_script::UiPress)
-                        .after(crate::script_calls::apply_script_calls),
-                    drive_death_look,
-                ),
-            )
+            .add_systems(Update, drive_death_look)
             // The world frame's update, after the interact target (`0x4fa34a`): the corpse
             // distance (`0x4fa34f` -> `0x51f5c0`) places the corpse first (`0x51f606` ->
             // `0x51f430`), on the deck pose this frame's movement idle set.
@@ -1649,7 +1709,7 @@ mod self_res_tests {
     use benilla_protocol::messages::{ItemInfo, ItemSpellEntry};
     use benilla_protocol::ObjectFields;
 
-    use super::{resolve_self_res, SelfRes, SPELL_EFFECT_SELF_RESURRECT};
+    use super::{resolve_self_res, self_res_to_spend, SelfRes, SPELL_EFFECT_SELF_RESURRECT};
     use crate::items::Items;
     use crate::net::{ClientCommand, NetCommands};
     use crate::ui_action::Spells;
@@ -1703,6 +1763,14 @@ mod self_res_tests {
             resolve_self_res(&alive, &objects, &items, Some(&spells), &net),
             None,
             "alive with a self-res owed: nil"
+        );
+        // `UseSoulstone` tests no health (`0x51add0`): the field alone routes it (`0x51ae07`).
+        assert_eq!(
+            self_res_to_spend(&alive, &objects, &items, Some(&spells), &net),
+            Some(SelfRes::Spell {
+                spell: REINCARNATION,
+                label: "Reincarnation".into(),
+            })
         );
 
         let ghost = ObjectFields::from_pairs(&[

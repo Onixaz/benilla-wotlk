@@ -6,7 +6,7 @@
 use benilla_protocol::SessionEvent;
 use crossbeam_channel::Receiver;
 
-use super::characterization_tests::{Rig, OBJECT_TYPE_PLAYER};
+use super::characterization_tests::{self_values, Rig, OBJECT_TYPE_PLAYER};
 use crate::net::ClientCommand;
 use crate::sound::ui::played;
 use crate::target::CursorKind;
@@ -151,7 +151,8 @@ fn a_cast_refusals_sound_against_its_event() {
     );
 }
 
-/// The death verbs with nothing pending: what each sends inside its call.
+/// The death verbs with nothing pending: what each sends inside its call. `RepopMe` sends only
+/// dead or a ghost (`0x6d2961`); `RetrieveCorpse` always sends its reclaim (`0x51b873`).
 #[test]
 fn the_death_verbs_send_inside_their_call() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -159,7 +160,11 @@ fn the_death_verbs_send_inside_their_call() {
     };
     sent(&rx);
     lua(&mut rig, "RepopMe()");
-    assert_eq!(sent(&rx), ["repop false"]);
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "alive: the release request's gate sends nothing (0x6d2961)"
+    );
     lua(&mut rig, "RetrieveCorpse()");
     assert_eq!(sent(&rx), ["reclaim 0x0"]);
     // No offer, no healer and no self-res spell or stone: each returns having sent nothing.
@@ -170,9 +175,21 @@ fn the_death_verbs_send_inside_their_call() {
     assert_eq!(sent(&rx), Vec::<String>::new());
     rig.run(1);
     assert_eq!(sent(&rx), Vec::<String>::new(), "the frame sends no more");
+    // Dead, the release goes out inside the call (`0x51aab3` -> `0x6d2950`).
+    rig.packets(
+        vec![self_values(&[(
+            benilla_protocol::field::FIELD_UNIT_HEALTH,
+            0,
+        )])],
+        3,
+    );
+    sent(&rx);
+    lua(&mut rig, "RepopMe()");
+    assert_eq!(sent(&rx), ["repop false"]);
 }
 
-/// A resurrect offer's answers: the accept inside its call, once; a second answer finds no offer.
+/// A resurrect offer's answers: the accept inside its call, once; a second answer finds no offer
+/// (`0x6d1d41`). `RetrieveCorpse` declines a held offer ahead of its reclaim (`0x51b82b`, `0x51b873`).
 #[test]
 fn a_resurrect_offers_answer_sends_inside_its_call() {
     const CASTER: u64 = 0x0000_0000_0000_0888;
@@ -193,12 +210,16 @@ fn a_resurrect_offers_answer_sends_inside_its_call() {
     rig.packets(vec![offer()], 2);
     sent(&rx);
     lua(&mut rig, "RetrieveCorpse()");
-    assert_eq!(sent(&rx), ["reclaim 0x0"]);
+    assert_eq!(
+        sent(&rx),
+        ["resurrect 0x888 false", "reclaim 0x0"],
+        "the held offer is declined ahead of the reclaim (0x51b82b, 0x51b873)"
+    );
     lua(&mut rig, "DeclineResurrect()");
     assert_eq!(
         sent(&rx),
-        ["resurrect 0x888 false"],
-        "the offer was still held"
+        Vec::<String>::new(),
+        "the reclaim's decline zeroed the offerer (0x6d1da6)"
     );
 }
 

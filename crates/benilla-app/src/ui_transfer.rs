@@ -56,7 +56,7 @@ fn on_transfer_pending(In(ev): In<SessionEvent>, world: &mut World) {
 }
 
 /// The control clear's cast cancel (`0x5194cc` -> `0x809ac0`, which cancels through `0x806390` -> `0x806200`), its cast-bar end in the handler's turn.
-fn cancel_player_spells(
+pub(crate) fn cancel_player_spells(
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mut cancel: crate::spell::SelfCancel,
 ) {

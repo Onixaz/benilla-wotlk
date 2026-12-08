@@ -257,8 +257,8 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "death/mod.rs",
-        "death_action",
-        "one death intent as a press, its raises queued in turn; `press_step` fires them with the          `World` lent",
+        "soulstone_press",
+        "`UseSoulstone` as a press, the item use reading the VM's cursor and confirms, its raises queued in turn; `press_step` fires them with the          `World` lent",
     ),
     (
         "spell/targeting/item.rs",

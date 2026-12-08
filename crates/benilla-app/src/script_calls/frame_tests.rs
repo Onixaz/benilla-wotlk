@@ -736,6 +736,8 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
     // The same press's click, claimed for a payload drop, on open ground.
     let world = rig.app.world_mut();
     world.write_message(crate::target::WorldDropClick);
+    // The verb's call, made with no host lent, applies with the script calls.
+    crate::script_calls::apply_script_calls(world);
     world
         .run_system_once(crate::ui_action::drop_item::drop_item_on_unit)
         .unwrap();
@@ -1119,7 +1121,6 @@ fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
     let g = graph_or_skip!();
     for press in [
         "::ui_tradeskill::drain_trade_skill",
-        "::death::drain_death",
         "::commit_ground_cast_on_click",
         "::commit_object_cast_on_click",
     ] {
@@ -1482,18 +1483,24 @@ fn a_cast_from_a_sent_listener_applies_inside_it() {
     assert_eq!(rig.casts(), [(BOLT, Some(OLD)), (BOLT, Some(OLD))]);
 }
 
-/// `RepopMe` sends inside the call (`0x51aab3`): the frame runs only the tick, so no press pass could have sent it.
+/// `RetrieveCorpse` sends inside the call (`0x51b873`): the frame runs only the tick, so no press pass could have sent it. `RepopMe`, alive, sends nothing (`0x6d2961`).
 #[test]
 fn a_death_verb_sends_inside_its_call() {
     let mut rig = rig_or_skip!(&[Step::Tick]);
     rig.lua(TICK_DO);
-    rig.lua("TICK_DO = function() RepopMe() end");
+    rig.lua("TICK_DO = function() RepopMe() RetrieveCorpse() end");
     rig.frame();
+    let sent = rig.sent();
     assert!(
-        rig.sent()
+        sent.iter()
+            .any(|c| matches!(c, ClientCommand::ReclaimCorpse { .. })),
+        "the reclaim went out inside the call"
+    );
+    assert!(
+        !sent
             .iter()
-            .any(|c| matches!(c, ClientCommand::RepopRequest { automatic: false })),
-        "the release went out inside the call"
+            .any(|c| matches!(c, ClientCommand::RepopRequest { .. })),
+        "alive: no release request"
     );
 }
 

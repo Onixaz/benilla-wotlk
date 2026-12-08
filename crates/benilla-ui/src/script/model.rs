@@ -7,10 +7,10 @@ use crate::layout::{LayoutInput, LayoutSolver, Rect};
 use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 
 use super::{
-    auction, backdrop, calendar, char_stats, chat_window, colorselect, container, cursor, death,
-    guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp, quest, quest_log,
-    simplehtml, skills, slider, social, stable, trade, unit_menu, weapon_enchant, FontObject,
-    RegionData, ScriptValue, UnitState, UnitTokenParse,
+    auction, backdrop, calendar, char_stats, chat_window, colorselect, container, cursor, guild,
+    inspect, lfg, macros, parse_unit_token, party, petition, pvp, quest, quest_log, simplehtml,
+    skills, slider, social, stable, trade, unit_menu, weapon_enchant, FontObject, RegionData,
+    ScriptValue, UnitState, UnitTokenParse,
 };
 
 // ── The Rust-side model ──
@@ -305,8 +305,6 @@ pub(crate) struct Model {
     pub(crate) cvar_sets: u64,
     /// The binding functions' queue, gate depth and mouselook state.
     pub(crate) input: super::input_verbs::InputState,
-    /// `DropItemOnUnit` tokens, gated by the app; a refusal silently keeps the item.
-    pub(crate) drop_item_on_unit: Vec<String>,
 
     /// The channel pane's state where no lent game state holds it (a VM outside the app, the
     /// addon harness); the app's game state holds it otherwise.
@@ -728,9 +726,6 @@ pub(crate) struct Model {
 
     /// The open questgiver panel, its greeting-row selects and its button calls.
     pub(crate) quest: Option<quest::QuestState>,
-
-    /// The release, reclaim, resurrect, spirit-healer and soulstone calls, in order; the app sends each.
-    pub(crate) death_actions: Vec<death::DeathAction>,
 
     /// The quest log, selection (1-based), abandon mark (a quest id) and abandons.
     pub(crate) quest_log: Vec<quest_log::QuestLogRow>,
@@ -1422,7 +1417,6 @@ impl Model {
             script_calls: Vec::new(),
             cvar_sets: 0,
             input: Default::default(),
-            drop_item_on_unit: Vec::new(),
             unlent_channel_pane: Default::default(),
             fixture_party: party::PartyState::default(),
             fixture_difficulty: Default::default(),
@@ -1630,7 +1624,6 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             trade_item_facts: HashMap::new(),
             quest: None,
-            death_actions: Vec::new(),
             quest_log: Vec::new(),
             quest_log_selection: 0,
             quest_reward_factions: Vec::new(),

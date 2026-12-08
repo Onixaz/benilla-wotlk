@@ -1204,7 +1204,7 @@ mod tests {
         app.insert_non_send_resource(script);
         crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(call).unwrap());
         let sent = rx.try_iter().collect();
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        let script = app.world_mut().non_send_resource_mut::<UiScript>();
         let lines = shown(&script);
         (sent, lines, crate::sound::ui::played::take())
     }

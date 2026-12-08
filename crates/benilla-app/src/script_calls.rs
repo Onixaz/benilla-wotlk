@@ -332,6 +332,15 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::SummonAnswer(agree) = call {
         return with_world(|world| crate::ui_summon::answer(world, agree)).is_some();
     }
+    // A death verb sends, answers or uses its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae30`, `0x51ae6d`).
+    if let ScriptCall::Death(action) = call {
+        return with_world(|world| crate::death::run_verb(world, action)).is_some();
+    }
+    // `DropItemOnUnit`'s feed inside the call (`0x51bf26` -> `0x80dcf0`).
+    if let ScriptCall::DropItemOnUnit(token) = call {
+        return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))
+            .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -423,8 +432,6 @@ fn press_verb(world: &mut World, verb: benilla_ui::script::VerbPress) {
     use benilla_ui::script::VerbPress;
     match verb {
         VerbPress::TradeSkill => crate::ui_tradeskill::press_trade_skill_casts(world),
-        VerbPress::DropItemOnUnit => crate::ui_action::drop_item::press_dropped_tokens(world),
-        VerbPress::Death => crate::death::drain_death(world),
     }
 }
 
@@ -757,6 +764,8 @@ fn apply_one(
             // Applied by the caller, which holds no borrow for its view write.
             ScriptCall::DestroyTotem(_)
             | ScriptCall::Press(_)
+            | ScriptCall::Death(_)
+            | ScriptCall::DropItemOnUnit(_)
             | ScriptCall::ItemPick(_)
             | ScriptCall::Binding(_)
             | ScriptCall::Mouselook(_)

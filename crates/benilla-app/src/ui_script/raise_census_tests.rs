@@ -10,8 +10,6 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("area.rs", "feed_zone_events", 1392),
     ("cinematic.rs", "feed_ui", 1392),
     ("cinematic.rs", "send_opening_cinematic", 1392),
-    ("hover_log.rs", "record", 1392),
-    ("probe_shield.rs", "drive_shield", 1392),
     ("ui_models/mod.rs", "sync_tiles", 1392),
     ("ui_script/glue_mgr.rs", "drive_glue_mgr", 1392),
     ("ui_script/glue_scene.rs", "feed_stock_glue_preview", 1392),

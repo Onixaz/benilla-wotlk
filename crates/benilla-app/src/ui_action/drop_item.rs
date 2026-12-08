@@ -1,7 +1,7 @@
-//! `DropItemOnUnit`: a held item dropped on a unit, which in 1.12 feeds the pet. On the pet the
-//! validator casts the learned Feed Pet with no cast item, so the wire is `CMSG_CAST_SPELL` with
-//! `TARGET_FLAG_ITEM` and the food's guid, never the pet's. On a player the reference starts a
-//! trade or fills a trade slot; that leg is not built and refuses. Every refusal is silent and
+//! `DropItemOnUnit`: a held item dropped on a unit, which feeds the pet inside the verb's call
+//! (`0x51bdd0`). On the pet the validator casts the learned Feed Pet with no cast item, so the wire
+//! is `CMSG_CAST_SPELL` with `TARGET_FLAG_ITEM` and the food's guid, never the pet's. On a player
+//! the reference starts a trade or fills a trade slot; that leg is #1382 and refuses. Every refusal is silent and
 //! keeps the payload (`ClearCursor` runs on success only), and the server alone judges range.
 
 use bevy::prelude::*;
@@ -32,21 +32,16 @@ fn feedable_pet(
         && feed_pet_known
 }
 
-/// Runs the pet leg for both entries into the feed validator (`DropItemOnUnit("pet")` and a held item's left click on the pet's model), each token its own press.
+/// The world's entry into the feed validator: a held item's left click on the pet's model, its own press.
 pub(crate) fn drop_item_on_unit(world: &mut World) {
-    let clicked_pet = world.run_system_cached(clicked_pet).unwrap_or(false);
-    press_dropped_tokens(world);
-    if clicked_pet {
-        crate::script_calls::press_step(world, feed_leg, "pet".to_string());
+    if world.run_system_cached(clicked_pet).unwrap_or(false) {
+        drop_on_unit(world, "pet".to_string());
     }
 }
 
-/// The tokens `DropItemOnUnit` queued, each its own press: inside the verb's call where the `World` is lent (`0x51bf26`), else in the press pass.
-pub(crate) fn press_dropped_tokens(world: &mut World) {
-    let tokens = crate::ui_script::safe_world::lend(world, |s| s.take_drop_item_on_unit());
-    for token in tokens.unwrap_or_default() {
-        crate::script_calls::press_step(world, feed_leg, token);
-    }
+/// `DropItemOnUnit(token)` inside its call (`0x51bdd0`): the pet's feed as its own press, whose edges and clear fire before the verb returns (`0x51bf26` -> `0x80dcf0`).
+pub(crate) fn drop_on_unit(world: &mut World, token: String) {
+    crate::script_calls::press_step(world, feed_leg, token);
 }
 
 /// The world entry: a click whose press-time pick is the pet. That is the pick the click selects from; the live hover can differ after a drag.

@@ -1628,17 +1628,18 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // DropItemOnUnit(unit): drop the cursor's item on a unit, feeding a pet or opening a trade with
-    // a player. Only the token is queued; the app runs every gate.
+    // DropItemOnUnit(unit) (`0x51bdd0`): drop the cursor's item on a unit, feeding a pet or opening
+    // a trade with a player, inside the call. An argument `lua_isstring` refuses raises the usage
+    // text (`0x51bde9`); the host runs every gate.
     g.set(
         "DropItemOnUnit",
-        lua.create_function(|lua, token: Option<String>| {
-            if let Some(token) = token {
-                crate::script::model_mut_of(lua)
-                    .drop_item_on_unit
-                    .push(token);
-                crate::script::calls::press(lua, crate::script::VerbPress::DropItemOnUnit);
-            }
+        lua.create_function(|lua, token: Value| {
+            let token = super::super::binding_abi::string_arg(
+                lua,
+                token,
+                "Usage: DropItemOnUnit(\"unit\")",
+            )?;
+            crate::script::calls::make(lua, ScriptCall::DropItemOnUnit(token));
             Ok(())
         })?,
     )?;

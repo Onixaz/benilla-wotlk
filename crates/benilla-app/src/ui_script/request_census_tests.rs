@@ -55,13 +55,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "drive_displayed_cursor",
         1392,
     ),
-    ("take_death_actions", "death/mod.rs", "drain_death", 1392),
-    (
-        "take_drop_item_on_unit",
-        "ui_action/drop_item.rs",
-        "press_dropped_tokens",
-        1392,
-    ),
     (
         "take_emote_requests",
         "ui_chat/input/mod.rs",
