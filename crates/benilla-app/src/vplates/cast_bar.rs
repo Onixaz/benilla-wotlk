@@ -41,6 +41,8 @@ pub(crate) struct PlateCastBar {
     icon: Option<String>,
     /// The source last pushed, so a push happens on a change, as the reference's setters call.
     source: Option<CastSource>,
+    /// The setter's writes so far: the widgets tell a push from the frame's step by it.
+    push: u32,
 }
 
 impl PlateCastBar {
@@ -93,6 +95,7 @@ impl PlateCastBar {
         if max < value {
             return;
         }
+        self.push = self.push.wrapping_add(1);
         self.min = min;
         self.max = max;
         self.value = value.clamp(min, max);
@@ -185,6 +188,7 @@ impl PlateCastBar {
                 shielded: self.shielded,
                 icon: self.icon.clone(),
                 alpha,
+                push: self.push,
             }
         })
     }
@@ -253,6 +257,26 @@ mod tests {
             (false, 2.0, 2.0),
             "the fade ran out"
         );
+    }
+
+    /// The view's push count moves with the setter (`0x98f040`) alone: the frame's step
+    /// (`0x98e9f0`) keeps it, a push past the max writes nothing (`0x98f057`), and the stop is a
+    /// push (`0x715b40`).
+    #[test]
+    fn only_the_setter_moves_the_views_push_count() {
+        let mut bar = PlateCastBar::default();
+        bar.feed(Some(cast(10_000.0, 12_000.0)), 11_000.0, bolt);
+        let first = bar.view().unwrap().push;
+        bar.tick(0.5, true);
+        assert_eq!(bar.view().unwrap().push, first, "the step is no push");
+        bar.feed(Some(cast(10_000.0, 12_000.0)), 13_000.0, bolt);
+        assert_eq!(bar.view().unwrap().push, first, "the same source again");
+        bar.feed(Some(cast(10_000.0, 12_000.0 + 1.0)), 13_000.0, bolt);
+        assert_eq!(bar.view().unwrap().push, first, "past the max");
+        bar.feed(Some(cast(11_000.0, 14_000.0)), 12_000.0, bolt);
+        assert_eq!(bar.view().unwrap().push, first + 1, "the next cast");
+        bar.feed(None, 12_500.0, bolt);
+        assert_eq!(bar.push, first + 2, "the stop");
     }
 
     /// A channel drains from its time left; the shield replaces the border when it cannot be

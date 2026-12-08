@@ -110,6 +110,9 @@ pub struct PlateCast {
     pub icon: Option<String>,
     /// The border, shield and icon alpha.
     pub alpha: f32,
+    /// The writer's count of pushes (`0x98f040`): a view whose count moved was pushed, one that
+    /// kept it is the per-frame step's (`0x98e9f0`), which sets the value and fades and never shows.
+    pub push: u32,
 }
 
 /// One unit of the render's plate walk, in the walk's order (`0x4f90af` -> `0x4f6a77`): the unit's
@@ -204,7 +207,7 @@ struct PlateStep {
     cast: Option<Option<PlateCast>>,
 }
 
-/// The rest of one unit's step, in the bind's order with no model borrow held across a script. A bind runs the plate's initialise (`0x7256ee` -> `0x98f390`) on a plate that holds only its new guid (`0x98f3a2`, `0x98f3c4`): the bar's load (`0x98f47f` -> `0x990280`, the value at `0x990300`), the cast bar's reset to 0..0 and 0 (`0x98f648`, `0x98f661`), and only then the unit's look, from the name's text (`0x98f746`) to the raid mark (`0x98f778`); the show follows (`0x7256f9`), then the cast bar's feed (`0x725755`), all ahead of the next unit's plate.
+/// The rest of one unit's step, in the bind's order with no model borrow held across a script. A bind runs the plate's initialise (`0x7256ee` -> `0x98f390`) on a plate that holds its new guid (`0x98f3a2`, `0x98f3c4`) and a whitened name (`0x98f3ca`, [`bind_and_drive`]) over its previous look: the bar's load (`0x98f47f` -> `0x990280`, the value at `0x990300`), the cast bar's reset to 0..0 and 0 (`0x98f648`, `0x98f661`), and only then the unit's look, from the name's text (`0x98f746`) to the raid mark (`0x98f778`); the show follows (`0x7256f9`), then the cast bar's feed (`0x725755`), all ahead of the next unit's plate.
 fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
     fire_effects(lua, step.effects);
     if step.health {
@@ -514,7 +517,11 @@ fn bind_and_drive(
         health: true,
         cast: Some(None),
     };
-    if !step.fresh {
+    if step.fresh {
+        // The initialise whitens the name right after the guid (`0x98f3ca`), ahead of the bars' loads.
+        let name = p.name;
+        model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
+    } else {
         (step.health, step.cast) = Plate::drive(model, slot, state);
     }
     step
@@ -523,6 +530,7 @@ fn bind_and_drive(
 impl Plate {
     /// Build one plate: the Button, its six regions in the reference's order, and the health bar.
     /// Written once, so a region an addon blanks stays blank.
+    /// The list is the 1.12 one: 12340's constructor creates eleven in another order (#1775).
     fn create(model: &mut Model, world: FrameHandle, effects: &mut SyncEffects) -> Plate {
         // Anonymous, as the reference's name is zeroed: plate addons reject a named `WorldFrame`
         // child. A `Button` that takes the mouse here; 12340's is a plain frame with its mouse
@@ -897,19 +905,28 @@ impl Plate {
         (health, cast)
     }
 
-    /// The cast bar's write (`0x98f040`) with no model borrow held across a script: the range and the value through the bar's own setters (`0x98f071` -> `0x961800`, `0x98f08b` -> `0x961890`), then either the look and the bar's show (`0x98f305`) with the icon after it (`0x98f316`, `0x98f347`), or the hide (`0x98f361`). No cast is the stop's all-zero push (`0x715b40`).
+    /// The cast bar's write with no model borrow held across a script. A push is the writer (`0x98f040`): the range and the value through the bar's own setters (`0x98f071` -> `0x961800`, `0x98f08b` -> `0x961890`), then either the look, both points (`0x98f237` or `0x98f2be`, `0x98f2fa`) and the bar's show (`0x98f305`) with the icon after it (`0x98f316`, `0x98f347`), or the hide (`0x98f361`); no cast is the stop's all-zero push (`0x715b40`). A view the writer did not push is the per-frame step's ([`Plate::tick_cast`]).
     fn drive_cast(lua: &mlua::Lua, i: usize, last: Option<&PlateCast>, cast: Option<&PlateCast>) {
-        let pushed = |c: Option<&PlateCast>| c.map_or((0.0, 0.0, 0.0), |c| (c.min, c.max, c.value));
-        let (min, max, value) = pushed(cast);
+        let pushed = match (last, cast) {
+            (Some(l), Some(c)) => l.push != c.push,
+            (None, None) => false,
+            _ => true,
+        };
+        if !pushed {
+            match (last, cast) {
+                (Some(last), Some(cast)) => Plate::tick_cast(lua, i, last, cast),
+                // A bind with no cast: the reset bar stands, and a bar left shown hides.
+                _ => Plate::hide_cast(lua, i),
+            }
+            return;
+        }
+        let (min, max, value) = cast.map_or((0.0, 0.0, 0.0), |c| (c.min, c.max, c.value));
         // A value past the max leaves the bar as it stands (`0x98f057` -> `0x98f379`).
         if max < value {
             return;
         }
         let bar = crate::script::model_mut_of(lua).nameplates.plates[i].cast_bar;
-        // The fade's end and the CVar's hide push nothing (`0x98ee0c`): the held triple stands.
-        if pushed(last) != (min, max, value) {
-            super::statusbar::engine_load(lua, bar, min, max, value);
-        }
+        super::statusbar::engine_load(lua, bar, min, max, value);
         let Some(cast) = cast.filter(|c| c.shown) else {
             Plate::hide_cast(lua, i);
             return;
@@ -919,21 +936,20 @@ impl Plate {
             let p = &model.nameplates.plates[i];
             let (border, shield, icon, fill) =
                 (p.cast_border, p.cast_shield, p.cast_icon, p.cast_fill);
-            if last.is_none_or(|l| l.shielded != cast.shielded) {
-                if let Some(g) = model.nameplates.geometry {
-                    seat_cast(&mut model, i, g, cast.shielded);
-                }
-            }
             model.region_data.entry(fill).or_default().vertex_color = Some(cast.colour);
             let art = Some([1.0, 1.0, 1.0, cast.alpha]);
+            // The icon's colour ahead of the border's and the shield's (`0x98f166`).
+            model.region_data.entry(icon).or_default().vertex_color = art;
             let border_data = model.region_data.entry(border).or_default();
             border_data.hidden = cast.shielded;
             border_data.vertex_color = art;
             let shield_data = model.region_data.entry(shield).or_default();
             shield_data.hidden = !cast.shielded;
             shield_data.vertex_color = art;
-            // The icon's colour ahead of the show (`0x98f166`).
-            model.region_data.entry(icon).or_default().vertex_color = art;
+            // Every shown push writes the bar's and the icon's points, whatever the plate last held.
+            if let Some(g) = model.nameplates.geometry {
+                seat_cast(&mut model, i, g, cast.shielded);
+            }
             let shown = model.arena.set_shown(bar, true);
             // No script to run: the icon in the same borrow.
             if shown.is_empty() {
@@ -944,6 +960,29 @@ impl Plate {
         if !shown.is_empty() {
             super::event::fire_visibility_changes(lua, shown);
             Plate::cast_icon(&mut crate::script::model_mut_of(lua), i, cast);
+        }
+    }
+
+    /// The per-frame step on a pushed cast bar (`0x98e9f0`): the hide with no setter (`0x98ee0c`), else the value alone through the bar's setter (`0x98edfe`), the fill's colour (`0x98ed77`, `0x98eddc`, `0x98ecf0`) and the art's alphas (`0x98ec17`, `0x98ec59`, `0x98ec9b`). It never shows the bar: one a script hid stays hidden until the next push.
+    fn tick_cast(lua: &mlua::Lua, i: usize, last: &PlateCast, cast: &PlateCast) {
+        if !cast.shown {
+            Plate::hide_cast(lua, i);
+            return;
+        }
+        if last.value != cast.value {
+            let bar = crate::script::model_mut_of(lua).nameplates.plates[i].cast_bar;
+            super::statusbar::engine_value(lua, bar, cast.value);
+        }
+        if last.colour == cast.colour && last.alpha == cast.alpha {
+            return;
+        }
+        let mut model = crate::script::model_mut_of(lua);
+        let p = &model.nameplates.plates[i];
+        let (art, fill) = ([p.cast_border, p.cast_shield, p.cast_icon], p.cast_fill);
+        model.region_data.entry(fill).or_default().vertex_color = Some(cast.colour);
+        for rh in art {
+            let colour = &mut model.region_data.entry(rh).or_default().vertex_color;
+            colour.get_or_insert([1.0, 1.0, 1.0, 1.0])[3] = cast.alpha;
         }
     }
 
@@ -991,6 +1030,14 @@ impl Plate {
         plate.last = None;
         plate.seated = None;
     }
+}
+
+/// The vertex colour the plate in pool slot `slot` holds on its name.
+#[cfg(test)]
+pub(crate) fn name_colour(lua: &mlua::Lua, slot: usize) -> Option<[f32; 4]> {
+    let model = crate::script::model_mut_of(lua);
+    let name = model.nameplates.plates.get(slot)?.name;
+    model.region_data.get(&name)?.vertex_color
 }
 
 /// The cast bar and the cast icon on the cast border (`0x98f217`-`0x98f2fa`): the bar's

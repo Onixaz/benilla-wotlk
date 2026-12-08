@@ -240,7 +240,14 @@ fn bolt(value: f32, shielded: bool) -> PlateCast {
         shielded,
         icon: Some(r"Interface\Icons\Spell_Fire_FlameBolt".into()),
         alpha: 1.0,
+        push: 1,
     }
+}
+
+/// `cast` as the writer's `push`th push (`0x98f040`); a view that keeps its count is the
+/// per-frame step's (`0x98e9f0`).
+fn pushed(cast: PlateCast, push: u32) -> PlateCast {
+    PlateCast { push, ..cast }
 }
 
 /// The cast bar (`0x98f040`): shown with its value, the casting colour and the spell icon; its
@@ -671,17 +678,32 @@ fn a_plate_bars_scripts_follow_its_held_range_and_value() {
     assert!(s.take_errors().is_empty());
 }
 
-/// A bind loads the bar before it writes the new unit's look: the plate's initialise holds only
-/// the guid (`0x98f3a2`, `0x98f3c4`) when the bar's load runs (`0x98f47f`), and the name's text
-/// (`0x98f746`), the level (`0x98f756`) and the raid mark (`0x98f778`) follow it, ahead of the
-/// show (`0x7256f9`). So the bar's handlers at a rebind read the pooled plate's previous unit, and
-/// the `OnShow` the new one.
+/// A bind loads the bar before it writes the new unit's look: the plate's initialise has stored
+/// the guid (`0x98f3a2`, `0x98f3c4`) and whitened the name (`0x98f3ca`) when the bar's load runs
+/// (`0x98f47f`), and the name's text (`0x98f746`), the level (`0x98f756`) and the raid mark
+/// (`0x98f778`) follow it, ahead of the show (`0x7256f9`). So the bar's handlers at a rebind read
+/// the pooled plate's previous unit under a white name, though it was released hovered and
+/// yellow, and the `OnShow` the new one.
 #[test]
 fn a_rebinds_bar_scripts_read_the_plates_previous_look() {
     let mut s = vm();
     let mut wolf = plate("Wolf", 20.0, 40.0);
     wolf.raid_icon = Some(7);
+    wolf.hovered = true;
     drive(&mut s, &[wolf]);
+    let name_colour = s
+        .lua()
+        .create_function(|lua, ()| {
+            let c = crate::script::nameplate::name_colour(lua, 0);
+            Ok(if c == Some([1.0, 1.0, 1.0, 1.0]) {
+                "white"
+            } else {
+                "tinted"
+            })
+        })
+        .unwrap();
+    s.lua().globals().set("NameColour", name_colour).unwrap();
+    assert_eq!(s.eval::<String>("return NameColour()").unwrap(), "tinted");
     s.run(
         r#"
         Seen = {}
@@ -690,7 +712,7 @@ fn a_rebinds_bar_scripts_read_the_plates_previous_look() {
         local function look(what)
             Seen[#Seen + 1] = what .. " " .. name:GetText() .. "/" .. level:GetText() .. "/"
                 .. (raid:IsShown() and "marked" or "plain") .. "/"
-                .. (p:IsShown() and "shown" or "hidden")
+                .. (p:IsShown() and "shown" or "hidden") .. "/" .. NameColour()
         end
         local bar = p:GetChildren()
         bar:SetScript("OnMinMaxChanged", function() look("range") end)
@@ -705,7 +727,8 @@ fn a_rebinds_bar_scripts_read_the_plates_previous_look() {
     drive(&mut s, &[bear]);
     assert_eq!(
         s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
-        "range Wolf/12/marked/hidden,value Wolf/12/marked/hidden,show Bear/30/plain/shown"
+        "range Wolf/12/marked/hidden/white,value Wolf/12/marked/hidden/white,\
+         show Bear/30/plain/shown/white"
     );
     assert!(s.take_errors().is_empty());
 }
@@ -753,12 +776,12 @@ fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
         seen(&s),
         "range 0-2.5 at 0 hidden,value 1 hidden,show 1 nil"
     );
-    // The same range again: only the value's script.
-    wolf.cast = Some(bolt(1.5, false));
+    // A push over the same range: only the value's script.
+    wolf.cast = Some(pushed(bolt(1.5, false), 2));
     drive(&mut s, &[wolf.clone()]);
     assert_eq!(seen(&s), "value 1.5 shown");
-    // A value past the max: the writer returns ahead of both setters.
-    wolf.cast = Some(bolt(3.0, false));
+    // A push whose value is past the max: the writer returns ahead of both setters.
+    wolf.cast = Some(pushed(bolt(3.0, false), 3));
     drive(&mut s, &[wolf.clone()]);
     assert_eq!(seen(&s), "");
     assert_eq!(
@@ -824,17 +847,111 @@ fn a_cast_bars_bare_hide_keeps_its_range_and_a_hidden_bars_art() {
     drive(&mut s, &[wolf.clone()]);
     assert_eq!(read(&s), "hide|0-2.5 1|nilnil");
     // A script hides the shown bar itself: the engine's hide then leaves the art alone.
-    wolf.cast = Some(bolt(1.5, false));
+    wolf.cast = Some(pushed(bolt(1.5, false), 2));
     drive(&mut s, &[wolf.clone()]);
     s.run("local _, bar = WorldFrame:GetChildren():GetChildren() bar:Hide() Seen = {}")
         .unwrap();
     wolf.cast = Some(PlateCast {
         value: 1.5,
+        push: 2,
         ..faded
     });
     drive(&mut s, &[wolf]);
     assert_eq!(read(&s), "|0-2.5 1.5|11");
     assert!(s.take_errors().is_empty());
+}
+
+/// Only the writer shows the cast bar (`0x98f305`): the per-frame step sets the value alone
+/// (`0x98edfe`), tints and fades, and hides (`0x98ee0c`). So a bar a script hid mid-cast takes the
+/// step's values hidden, with no `OnShow`, and comes back with the next push.
+#[test]
+fn a_cast_bar_a_script_hid_stays_hidden_until_the_next_push() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.cast = Some(bolt(1.0, false));
+    drive(&mut s, &[wolf.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local p = WorldFrame:GetChildren()
+        local _, _, _, _, _, _, border = p:GetRegions()
+        local _, bar = p:GetChildren()
+        bar:Hide()
+        border:SetVertexColor(0.2, 0.4, 0.6)
+        bar:SetMinMaxValues(0, 5)
+        bar:SetScript("OnShow", function() Seen[#Seen + 1] = "show" end)
+        bar:SetScript("OnMinMaxChanged", function(_, lo, hi) Seen[#Seen + 1] = "range " .. hi end)
+        bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v end)
+    "#,
+    )
+    .unwrap();
+    let read = |s: &UiScript| {
+        s.eval::<String>(
+            r#"local p = WorldFrame:GetChildren()
+            local _, _, _, _, _, _, border = p:GetRegions()
+            local _, bar = p:GetChildren()
+            local r, g, b, a = border:GetVertexColor()
+            local t = table.concat(Seen, ',') Seen = {}
+            return t .. "|" .. tostring(bar:IsShown()) .. "|"
+                .. string.format("%.1f %.1f %.1f %.1f", r, g, b, a)"#,
+        )
+        .unwrap()
+    };
+    // The step moves the value: its script, the range a script set left alone, no show.
+    wolf.cast = Some(bolt(1.5, false));
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(read(&s), "value 1.5|nil|0.2 0.4 0.6 1.0");
+    // The fade scales the art's alpha only (`0x98ec17`).
+    wolf.cast = Some(PlateCast {
+        colour: [0.0, 1.0, 0.0, 0.5],
+        alpha: 0.5,
+        ..bolt(1.5, false)
+    });
+    drive(&mut s, &[wolf.clone()]);
+    assert_eq!(read(&s), "|nil|0.2 0.4 0.6 0.5");
+    // The next push writes the range and shows the bar again.
+    wolf.cast = Some(pushed(bolt(0.5, false), 2));
+    drive(&mut s, &[wolf]);
+    assert_eq!(read(&s), "range 2.5,value 0.5,show|1|1.0 1.0 1.0 1.0");
+    assert!(s.take_errors().is_empty());
+}
+
+/// Every shown push writes the bar's and the icon's points (`0x98f237` or `0x98f2be`, `0x98f2fa`),
+/// whatever the plate held before: a pooled plate last seated for a shielded cast, bound again
+/// with a push that hid the bar (a trade skill, `0x98f0cd`), seats the next plain cast at the
+/// border's offsets.
+#[test]
+fn a_shown_push_seats_the_cast_bar_whatever_the_plate_last_held() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 20.0, 40.0);
+    wolf.cast = Some(bolt(1.0, true));
+    drive(&mut s, &[wolf]);
+    drive(&mut s, &[]);
+    let mut bear = plate("Bear", 7.0, 40.0);
+    bear.cast = Some(PlateCast {
+        shown: false,
+        ..bolt(1.0, false)
+    });
+    drive(&mut s, &[bear.clone()]);
+    bear.cast = Some(pushed(bolt(1.0, false), 2));
+    drive(&mut s, &[bear]);
+    let got: Vec<f32> = s
+        .eval::<Vec<f32>>(
+            r#"
+            local p = WorldFrame:GetChildren()
+            local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+            local _, bar = p:GetChildren()
+            local _, iy = icon:GetCenter()
+            return { border:IsShown() or 0, shield:IsShown() or 0, bar:IsShown() or 0,
+                     bar:GetBottom(), iy }
+        "#,
+        )
+        .unwrap();
+    let want = [1.0, 0.0, 1.0, 356.0, 361.1];
+    assert!(
+        got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
+        "{got:?}"
+    );
 }
 
 /// Every bind resets the cast bar inside the plate's initialise, the range to 0..0 (`0x98f648`)

@@ -393,6 +393,11 @@ pub(super) fn engine_load(lua: &Lua, bar: crate::widget::FrameHandle, min: f32, 
     if engine_bar(lua, bar, |sb| store_range(sb, min, max)) == Some(true) {
         range_scripts(lua, bar, min, max);
     }
+    engine_value(lua, bar, v);
+}
+
+/// An engine step's value on `bar`, its script run in the call with no model borrow held (`0x961890`): the plate cast bar's per-frame value (`0x98edfe`).
+pub(super) fn engine_value(lua: &Lua, bar: crate::widget::FrameHandle, v: f32) {
     if let Some(value) = engine_bar(lua, bar, |sb| store_value(sb, v)).flatten() {
         fire_engine_value_changed(lua, bar, value);
     }
