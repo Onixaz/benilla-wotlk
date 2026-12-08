@@ -225,7 +225,8 @@ impl LiftStops {
     /// The reference ends a turn at path time 0, or at the stop on the near leg under its own
     /// state. A car turned back to the stop from the far leg therefore stays on that leg with a
     /// stale start, and its next change to the far state jumps it along the path. Ours ends that
-    /// turn as well, so the next change runs the far leg from its head.
+    /// turn as well, so the next change runs the far leg from its head (docs/DEVIATIONS.md, "Bugs
+    /// in 12340").
     pub fn settle(&mut self, state: u32, now: u32) -> u32 {
         let at = self.sequence_ms(state, now);
         if self.covered_ms == 0 {

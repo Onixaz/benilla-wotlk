@@ -476,6 +476,22 @@ means and records the difference here.
   from its path's first point), and sets the unit falling until it lands, as the fall start means
   to.
 
+### Stopping transport: a turn back to the stop from the far leg
+
+- **12340:** A transport with a stop (a non-zero `GAMEOBJECT_LEVEL`) whose GO state changes before
+  95% of its leg keeps the leg and runs back along it (`0x710820`). The per-frame step ends such a
+  turn once the car is back at rest (`0x7106f7`–`0x710722`) and puts it on the new state's leg
+  (`0x70da40`). It tests for the stop only on the near leg under state 0 (`0x710702`–`0x710710`)
+  and for path time 0 in every other case (`0x710718`). A car on the far leg (stop to end) turned
+  back by state 0 comes to rest at the stop, which is never path time 0 (`0x7106bc` adds the stop),
+  so its turn never ends: it keeps the far leg, the turn's start time and the path time it had
+  covered. The next change back to the far state matches the kept leg and is dropped (`0x710846`),
+  and the path time reads the stale clock forward (`0x71068d`): the car jumps as far along the far
+  leg as all the time since the turn takes it, to the path's end once that is past the leg's
+  length, with no ride.
+- **benilla:** ends that turn at the stop as well (`LiftStops::settle`), so the car rests on the
+  near leg and the next change runs the far leg from the stop.
+
 ### `SelectAvailableQuest` and `SelectActiveQuest`: the row past the last
 
 - **12340:** Both verbs take the 1-based row less one and refuse it only when it is above the
