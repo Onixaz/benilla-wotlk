@@ -252,8 +252,8 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "death/mod.rs",
-        "death_action",
-        "one death intent as a press, its raises queued in turn; `press_step` fires them with the          `World` lent",
+        "soulstone_press",
+        "`UseSoulstone` as a press, the item use reading the VM's cursor and confirms, its raises queued in turn; `press_step` fires them with the          `World` lent",
     ),
     (
         "spell/targeting/item.rs",
@@ -403,8 +403,13 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "cursor.rs",
-        "drive_displayed_cursor",
-        "reads the cursor mode off the model and takes its cursor writes",
+        "write_world_cursor",
+        "reads the repair mode and the armed wrap off the model for the base, in the world frame's update",
+    ),
+    (
+        "cursor.rs",
+        "park_displayed_cursor",
+        "reads only whether a VM exists",
     ),
     (
         "cursor/other.rs",

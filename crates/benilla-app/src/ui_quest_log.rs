@@ -1524,7 +1524,6 @@ mod tests {
             .init_resource::<Items>()
             .init_resource::<crate::world_state::WorldStates>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::ui_quest::lines::TurnIns>()
             .init_non_send_resource::<crate::ui_script::live::UniqueSignals>();
         let mut log = QuestLog::default();
@@ -1918,7 +1917,6 @@ mod tests {
             .init_resource::<Items>()
             .init_resource::<crate::world_state::WorldStates>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::ui_quest::lines::TurnIns>()
             .init_non_send_resource::<crate::ui_script::live::UniqueSignals>()
             .init_resource::<crate::net::ServerWallClock>();

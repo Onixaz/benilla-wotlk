@@ -128,11 +128,21 @@ fn cell(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\"").replace(['\n', '\r'], " "))
 }
 
-fn record(
+/// One frame's row. A dev instrument with no 12340 twin: it asks the VM for the tooltip with the
+/// `World` lent, as any call into Lua runs, then writes the row.
+fn record(world: &mut World) {
+    let tip = crate::ui_script::safe_world::lend(world, |s| tooltip_context(s)).flatten();
+    if let Err(e) = world.run_system_cached_with(write_row, tip) {
+        warn!("hover log: the row was not written: {e}");
+    }
+}
+
+/// [`record`]'s row over the frame's costs.
+fn write_row(
+    In(tip): In<Option<(String, i64, String)>>,
     time: Res<Time<Real>>,
     cost: Res<UiFrameCost>,
     mesh: Res<crate::ui_pass::UiMeshCost>,
-    mut script: crate::ui_script::InTurn,
     mut rec: ResMut<Recorder>,
 ) {
     let frame_ms = time.delta_secs() * 1000.0;
@@ -146,7 +156,6 @@ fn record(
     if rec.rows.is_empty() && frame_ms > 100.0 {
         return;
     }
-    let tip = script.turn().as_deref().and_then(tooltip_context);
     let c = cost.clone();
     let (owner, lines, first) = tip
         .clone()

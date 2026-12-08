@@ -193,6 +193,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             | ScriptCall::Mail(_)
             | ScriptCall::Auction(_)
             | ScriptCall::ActionWord { .. }
+            | ScriptCall::Cursor(_)
     ) {
         if with_world(|_| ()).is_none() {
             return false;
@@ -203,6 +204,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             ScriptCall::Mail(packet) => l.mail_send(packet).is_some(),
             ScriptCall::Auction(packet) => l.auction_send(packet).is_some(),
             ScriptCall::ActionWord { slot, word } => l.set_action_word(slot, word).is_some(),
+            ScriptCall::Cursor(write) => l.cursor_write(write),
             _ => unreachable!("matched above"),
         });
         if done != Some(true) {
@@ -380,6 +382,19 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // A death verb sends, answers or uses its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae30`, `0x51ae6d`).
+    if let ScriptCall::Death(action) = call {
+        return with_world(|world| crate::death::run_verb(world, action)).is_some();
+    }
+    // A pane's model file, named where no view was lent: its load starts (`0x95f9c2` -> `0x81f8f0`).
+    if let ScriptCall::ModelFile(key) = call {
+        return with_world(|world| crate::ui_models::ask_queued(world, lua, &key)).is_some();
+    }
+    // `DropItemOnUnit`'s feed inside the call (`0x51bf26` -> `0x80dcf0`).
+    if let ScriptCall::DropItemOnUnit(token) = call {
+        return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))
+            .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -481,8 +496,6 @@ fn press_verb(world: &mut World, verb: benilla_ui::script::VerbPress) {
     use benilla_ui::script::VerbPress;
     match verb {
         VerbPress::TradeSkill => crate::ui_tradeskill::press_trade_skill_casts(world),
-        VerbPress::DropItemOnUnit => crate::ui_action::drop_item::press_dropped_tokens(world),
-        VerbPress::Death => crate::death::drain_death(world),
     }
 }
 
@@ -544,6 +557,11 @@ fn answer_step(
     // The mouse walk's Minimap track update, whose tooltip handlers run with no borrow held.
     if let HostAsk::MinimapTrack(track) = ask {
         crate::minimap::blips::track_update(lua, *track);
+        return Some(HostAnswer::Done);
+    }
+    // The world frame's exit, whose plate fade runs with no borrow held.
+    if matches!(ask, HostAsk::WorldFrameExit) {
+        crate::ui_tooltip::world_frame_exit(lua);
         return Some(HostAnswer::Done);
     }
     crate::ui_script::safe_world::with_world(|world| {
@@ -655,7 +673,7 @@ fn answer_step(
             Some(HostAnswer::Done)
         }
         // Answered above, outside the borrow.
-        HostAsk::MinimapTrack(_) => None,
+        HostAsk::MinimapTrack(_) | HostAsk::WorldFrameExit => None,
     }
     })
     .flatten()
@@ -815,6 +833,10 @@ fn apply_one(
             // Applied by the caller, which holds no borrow for its view write.
             ScriptCall::DestroyTotem(_)
             | ScriptCall::Press(_)
+            | ScriptCall::Death(_)
+            | ScriptCall::DropItemOnUnit(_)
+            | ScriptCall::Cursor(_)
+            | ScriptCall::ModelFile(_)
             | ScriptCall::ItemPick(_)
             | ScriptCall::Binding(_)
             | ScriptCall::Mouselook(_)

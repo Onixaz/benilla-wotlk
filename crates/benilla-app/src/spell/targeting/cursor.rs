@@ -40,13 +40,26 @@ fn range_call<'a>(checks: &'a super::BindChecks, spell_id: u32) -> Option<RangeC
     })
 }
 
-/// The ground range check: the squared caster-to-point distance against the range lookup's bounds,
-/// whose max carries spell-mod op 5, so a range talent moves the verdict. The compare fails on
-/// min² > d² and on max² < d², a NaN failing both; the min has no `> 0` guard, a zero one is inert.
-/// Its one caller is the hover classifier, so it colours the cursor and the click never asks.
-fn ground_point_in_range(call: Option<RangeCall>, self_pos: Vec3, point: Vec3) -> bool {
+/// The terrain range check's three answers (`0x803ee0`): 0 in range (`0x803fe2`), 1 out of range
+/// (`0x803fff`), 2 with the point past four times the max range (`0x803ff8`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GroundRange {
+    In,
+    Out,
+    Far,
+}
+
+/// The far leg's factor on max² (`0x803feb`): 16.0, four times the range.
+const FAR_FACTOR_SQ: f32 = 16.0;
+
+/// The ground range check (`0x803ee0`): the squared caster-to-point distance against the range
+/// lookup's bounds, whose max carries spell-mod op 5, so a range talent moves the verdict. The
+/// compare fails on d² < min² (`0x803fc2`) and on max² < d² (`0x803fd4`), a NaN failing the first;
+/// the min has no `> 0` guard, a zero one is inert. A failure is far only where
+/// 16 × max² < d² strictly (`0x803fe9`-`0x803ffd`), which a NaN never is.
+fn ground_range(call: Option<RangeCall>, self_pos: Vec3, point: Vec3) -> GroundRange {
     let Some(call) = call else {
-        return true;
+        return GroundRange::In;
     };
     let targets = RangeTargets {
         target: None,
@@ -59,7 +72,19 @@ fn ground_point_in_range(call: Option<RangeCall>, self_pos: Vec3, point: Vec3) -
         .min_max_range(call.spell, Some(call.row), call.caster, targets)
         .unwrap_or_default();
     let dist_sq = self_pos.distance_squared(point);
-    min * min <= dist_sq && dist_sq <= max * max
+    if min * min <= dist_sq && dist_sq <= max * max {
+        GroundRange::In
+    } else if FAR_FACTOR_SQ * max * max < dist_sq {
+        GroundRange::Far
+    } else {
+        GroundRange::Out
+    }
+}
+
+/// The GameObject leg's range tail: the same bounds, in or out. The terrain track is the one
+/// caller that reads the far answer.
+fn ground_point_in_range(call: Option<RangeCall>, self_pos: Vec3, point: Vec3) -> bool {
+    ground_range(call, self_pos, point) == GroundRange::In
 }
 
 /// The cast-radius lookup: per effect `radius + casterLevel × perLevel` over `EffectRadiusIndex[0]`
@@ -93,8 +118,10 @@ pub(crate) fn ground_cast_radius(
 }
 
 /// While targeting, runs after the world classifier and overwrites its verdict. It runs every
-/// frame, even over a UI frame, because the reticle reads `WorldCursor.unable` as its colour; the
-/// reference's hover gate (WorldFrame has mouse focus) lives in [`crate::cursor`].
+/// frame, even over a UI frame, where a frame naming a unit still takes the targeting test's mode
+/// (`0x4f81de`); the reference's hover gate (WorldFrame has mouse focus) lives in
+/// [`crate::cursor`], and the reticle's cell is lowered only with the world frame holding the mouse
+/// focus (`0x4fa094`).
 ///
 /// The pick flags come from the word alone, so the word picks the handler:
 ///
@@ -130,11 +157,27 @@ pub(crate) fn drive_targeting_cursor(
     // Read-only: the template request is made at stream-in (`net::objects`), so a cold cache
     // greys one frame, not forever.
     lock_inputs: crate::target::lock::GoLockInputs,
+    focus: Option<Res<crate::target::FocusFrameUnit>>,
+    world_focus: Option<Res<crate::target::WorldFrameFocus>>,
+    mut reticle: Option<ResMut<crate::target::ReticleCell>>,
     mut cursor: ResMut<WorldCursor>,
 ) {
     let Some(spell_id) = targeting.spell() else {
         return;
     };
+    // The mouse focus's unit goes through the unit test alone (`0x4f81d0` -> `0x803a50`), which an
+    // absent object fails (`0x803a95`): no GameObject, corpse or ground leg.
+    if focus.is_some_and(|f| f.0.is_some()) {
+        let able = hovered
+            .target
+            .filter(|_| targeting.wants(TargetingWants::Unit))
+            .is_some_and(|unit| targeting.can_target_unit(unit, &checks));
+        *cursor = WorldCursor {
+            kind: CursorKind::Cast,
+            unable: !able,
+        };
+        return;
+    }
     let range = range_call(&checks, spell_id);
     let me = self_tf.single().ok().map(|tf| tf.translation);
     // The arm the click would take ([`super::world::commit_object_cast_on_click`]): a GameObject
@@ -163,9 +206,27 @@ pub(crate) fn drive_targeting_cursor(
         targeting.can_target_corpse(corpse, &checks)
     } else if targeting.wants(TargetingWants::Location) {
         // The ground leg. No ground hit (sky, mouselook) is state 0, UnableCast.
-        match (occlusion.ground_point(), me) {
-            (Some(point), Some(me)) => ground_point_in_range(range, me, point),
-            _ => false,
+        match occlusion.ground_point() {
+            Some(point) => {
+                // The terrain track (`0x4f66c0`): an absent caster is out of range (`0x803f2a`).
+                let verdict = me.map_or(GroundRange::Out, |me| ground_range(range, me, point));
+                // The track's store into the reticle's cell: 0 in range (`0x4f67e7`), 1 out of it
+                // (`0x4f67c9`), 3 far (`0x4f67bd`). Only with the world frame holding the mouse
+                // focus: any other focus skips the hit test and never reaches this track
+                // (`0x4fa094` -> `0x4fa147`), so the cell keeps the pass's 3 (`0x4fa266`).
+                if world_focus.is_none_or(|f| f.0) {
+                    if let Some(cell) = reticle.as_deref_mut() {
+                        *cell = match verdict {
+                            GroundRange::In => crate::target::ReticleCell::InRange,
+                            GroundRange::Out => crate::target::ReticleCell::OutOfRange,
+                            GroundRange::Far => crate::target::ReticleCell::NotDrawn,
+                        };
+                    }
+                }
+                // Out of range and far both set the unable cursor (`0x4f67d3`-`0x4f67db`).
+                verdict == GroundRange::In
+            }
+            None => false,
         }
     } else {
         // Pick state 0: nothing this word can bind is under the cursor.
@@ -282,6 +343,32 @@ mod tests {
         assert!(!ground(&own, 1.0));
         // No row → permissive (the server still validates).
         assert!(ground_point_in_range(None, origin, at(500.0)));
+    }
+
+    /// The check's third answer (`0x803fe9`-`0x803ffd`): a failed compare is far only where
+    /// 16 × max² < d² strictly, so four times the max range is still plain out of range, and a
+    /// point under the min or a NaN is never far.
+    #[test]
+    fn a_point_past_four_times_the_max_range_is_far() {
+        let row = |min: f32, max: f32| SpellRange {
+            min,
+            max,
+            friendly_min: min,
+            friendly_max: max,
+            flags: 0,
+        };
+        let spell = SpellDisplay::default();
+        let mods = SpellModifiers::default();
+        let at = |row: &SpellRange, d: f32| {
+            ground_range(call(&spell, row, &mods), Vec3::ZERO, Vec3::new(d, 0.0, 0.0))
+        };
+        let blizzard = row(0.0, 30.0);
+        assert_eq!(at(&blizzard, 30.0), GroundRange::In);
+        assert_eq!(at(&blizzard, 30.1), GroundRange::Out);
+        assert_eq!(at(&blizzard, 120.0), GroundRange::Out, "16 x max² = d²");
+        assert_eq!(at(&blizzard, 120.1), GroundRange::Far);
+        assert_eq!(at(&blizzard, f32::NAN), GroundRange::Out);
+        assert_eq!(at(&row(8.0, 35.0), 5.0), GroundRange::Out, "under the min");
     }
 
     /// Arctic Reach adds op 5 with family mask `0xa0` (bits 5 and 7), and Blizzard's `0x80080` sets
@@ -588,6 +675,8 @@ mod tests {
         const BLIZZARD: u32 = 10;
         const MELEE_GROUND: u32 = 12684;
         const ATTACK_TARGET: u64 = 0xF130_0000_0000_0007;
+        // The reticle's cell as the last run's terrain leg left it.
+        let cell = std::cell::Cell::new(crate::target::ReticleCell::NotDrawn);
         // A spell, a talent or not, the caster's reach, an engaged target's reach, the distance.
         let verdict =
             |spell: u32, talent: bool, self_reach: f32, engaged: Option<f32>, d: f32| -> bool {
@@ -663,15 +752,24 @@ mod tests {
                     crate::spell::CastCommit::Spell,
                     0x0040,
                 );
+                world.init_resource::<crate::target::ReticleCell>();
                 world
                     .run_system_once(drive_targeting_cursor)
                     .expect("the targeting cursor drives");
+                cell.set(*world.resource::<crate::target::ReticleCell>());
                 !world.resource::<WorldCursor>().unable
             };
 
-        // 30 yd without the talent, 36 with it.
+        // 30 yd without the talent, 36 with it. The track stores the same answer into the
+        // reticle's cell: 1 out of range (`0x4f67c9`), 0 in range (`0x4f67e7`).
         assert!(!verdict(BLIZZARD, false, 1.5, None, 33.0), "past 30 yd");
+        assert_eq!(cell.get(), crate::target::ReticleCell::OutOfRange);
         assert!(verdict(BLIZZARD, true, 1.5, None, 33.0), "inside 36 yd");
+        assert_eq!(cell.get(), crate::target::ReticleCell::InRange);
+        // Past four times the range the cursor is still unable (`0x4f67d3`) and the cell holds 3
+        // (`0x4f67bd`).
+        assert!(!verdict(BLIZZARD, false, 1.5, None, 121.0), "past 120 yd");
+        assert_eq!(cell.get(), crate::target::ReticleCell::NotDrawn);
         assert!(!verdict(BLIZZARD, true, 1.5, None, 37.0), "past 36 yd");
         // The melee row's 5.0 floor; the caster's own reach twice, 3.0 + 3.0 + 1.3333; an auto-attack
         // target's 4.0 in place of the second, 1.5 + 4.0 + 1.3333.

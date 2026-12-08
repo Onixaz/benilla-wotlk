@@ -26,6 +26,10 @@ use super::{SoundConfig, SoundOutput};
 /// `0x520861`, `0x5192f9`): 2D, on the SFX slider (the client's SoundVolume bucket). With no kit
 /// catalog it is dropped.
 pub(crate) fn play_request(world: &mut World, req: SoundRequest) {
+    // A displayed line's row: its speech or its kit (`0x52172d`, `0x521765`).
+    if let SoundRequest::Message(key) = req {
+        return super::message::play_line(world, key);
+    }
     #[cfg(test)]
     played::note(format!("{req:?}"));
     let _ = world.run_system_once_with(play_now, req);
@@ -56,6 +60,8 @@ fn play_now(
             Ok(id) => KitRef::Id(id),
             Err(_) => return,
         },
+        // [`play_request`] took it.
+        SoundRequest::Message(_) => return,
         // The item's own pickup or put-down kit (`0x4d0090`, `0x4d0020`); a template still in
         // flight or a missing link is silent, like the client's null-record return.
         SoundRequest::ItemPickup(item_id) | SoundRequest::ItemPutDown(item_id) => {

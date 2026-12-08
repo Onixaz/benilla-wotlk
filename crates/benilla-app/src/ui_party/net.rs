@@ -12,7 +12,6 @@ use super::difficulty::RaidMap;
 use super::{GroupState, NameWait, RosterStep, GROUPTYPE_RAID};
 use crate::names::NameCache;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore, SelfGuid};
-use crate::sound::MessageSounds;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_quest::QuestStatuses;
@@ -508,19 +507,22 @@ fn list_after_loop(world: &mut World, tail: ListTail) {
         unique_in(world, "PARTY_LEADER_CHANGED");
     }
     unique_in(world, "PARTY_MEMBERS_CHANGED");
-    if tail.invite_accept {
-        if let Some(mut sounds) = world.get_resource_mut::<MessageSounds>() {
-            sounds.push_cue(INVITE_ACCEPT_SOUND);
-        }
-    }
     let Some(mut ui) = world.get_resource_mut::<UiEvents>() else {
         return;
     };
+    // The slot setter fires `LFG_UPDATE` (`0x6d8d9d` -> `0x52c0ba`).
     if lfg_moved {
         ui.fire("LFG_UPDATE", Vec::new());
     }
     if restricted {
         ui.fire("PARTY_LFG_RESTRICTED", Vec::new());
+    }
+    // The chime (`0x6d8dd5`), behind both setters' events and ahead of the new-group line (`0x6d8e08`).
+    if tail.invite_accept {
+        ui.world(|world| {
+            let cue = benilla_ui::script::SoundRequest::KitName(INVITE_ACCEPT_SOUND.to_string());
+            crate::sound::ui::play_request(world, cue);
+        });
     }
     let mut tail = tail;
     push_group_lines(&mut *ui, std::mem::take(&mut tail.lines));
@@ -1970,29 +1972,53 @@ mod tests {
     }
 
     #[test]
-    fn a_join_queues_the_invite_accept_chime_and_a_resync_does_not() {
+    fn a_join_plays_the_invite_accept_chime_and_a_resync_does_not() {
+        const CHIME: &str = r#"KitName("igPlayerInviteAccept")"#;
         let (mut world, _rx) = list_world();
+        crate::sound::ui::played::take();
         let send = |world: &mut World, members: Vec<GroupMemberEntry>| {
             send_rows(world, 0, members, 7);
-            world.resource::<MessageSounds>().queued_cues().len()
+            crate::sound::ui::played::take()
         };
+        // The chime is a step behind the two setters' events (`0x52c0ba`, `0x52c0f8`), ahead of the new-group line's (`0x6d8dd5`, `0x6d8e08`).
+        let mut lfg = group_list(8, vec![member(7, "Aldwyn")], 7, loot(3, 0, 2));
+        if let SessionEvent::GroupList {
+            lfg_restricted,
+            lfg_slot,
+            ..
+        } = &mut lfg
+        {
+            (*lfg_restricted, *lfg_slot) = (true, 261);
+        }
+        run_list(In(lfg), &mut world);
+        assert!(UiEvents::walk_to_for_test(&mut world, "LFG_UPDATE"));
+        assert!(
+            crate::sound::ui::played::take().is_empty(),
+            "nothing plays ahead of the handler's events"
+        );
+        let queued = world.resource::<UiEvents>().lines();
+        assert_eq!(
+            queued[..3],
+            ["LFG_UPDATE", "PARTY_LFG_RESTRICTED", "<world>"],
+            "{queued:?}"
+        );
+        UiEvents::walk_for_test(&mut world);
+        assert_eq!(crate::sound::ui::played::take(), [CHIME]);
+        world.non_send_resource_mut::<UniqueSignals>().clear();
+        handle(&mut world, run_list, leave_list());
+        crate::sound::ui::played::take();
         assert_eq!(
             send(&mut world, vec![member(7, "Aldwyn")]),
-            1,
+            [CHIME],
             "our first party"
         );
-        assert_eq!(
-            world.resource::<MessageSounds>().queued_cues(),
-            ["igPlayerInviteAccept"]
-        );
-        assert_eq!(
-            send(&mut world, vec![member(7, "Aldwyn")]),
-            1,
+        assert!(
+            send(&mut world, vec![member(7, "Aldwyn")]).is_empty(),
             "a resync is silent"
         );
         assert_eq!(
             send(&mut world, vec![member(7, "Aldwyn"), member(8, "Brisca")]),
-            2,
+            [CHIME],
             "a member joining our party"
         );
         assert_eq!(
@@ -2094,7 +2120,6 @@ mod tests {
         let mut world = handler_world();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
-        world.init_resource::<MessageSounds>();
         world.init_resource::<QuestStatuses>();
         world.insert_resource(SelfGuid(Some(ME)));
         world.init_resource::<Time<Real>>();

@@ -228,6 +228,7 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::ui_script::record_frame_time", "Paint/WorldUpdate"),
     ("::ui_notices::world_state_ui_timers", "Paint/WorldUpdate"),
     ("::vplates::drive_vplates", "Paint/Render"),
+    ("::ui_models::sync_tiles", "Paint/Render"),
     ("::ui_script::extract::paint_script", "Paint/Render"),
     ("::ui_pet_doll::sync_pet_booth", "Paint/Render"),
     ("::ui_companion::sync_companion_booth", "Paint/Render"),
@@ -270,15 +271,17 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
 ];
 
 /// The world frame's own update ([`WorldFrameWork`], run in its walk slot inside the tick), in its
-/// order (`0x4fa0c8`, `0x4fa13a`, `0x4fa314`, `0x4fa329`, `0x4fa34a`, `0x4fa34f`, `0x4fa354`,
+/// order (`0x4fa0c8`, `0x4fa1e5`, `0x4fa13a`, `0x4fa314`, `0x4fa329`, `0x4fa34a`, `0x4fa34f`, `0x4fa354`,
 /// `0x4fa360`), by a suffix of each system's name.
 const WORLD_FRAME_WORK: &[&str] = &[
     "::spell::targeting::pick::publish_unit_pick",
+    "::target::hover::pick_focus_frame_unit",
     "::target::hover::update_pick_occlusion",
     "::target::hover::update_hover",
     "::target::cursor_mode::classify_cursor",
     "::spell::targeting::cursor::drive_targeting_cursor",
     "::target::reticle::update_reticle",
+    "::cursor::write_world_cursor",
     "::ui_tooltip::drive_mouseover_tooltip",
     "::ui_session::update_interact_target",
     "::death::resolve_corpse_position",
@@ -399,6 +402,39 @@ fn the_world_frames_work_runs_in_its_order_in_its_own_schedule() {
         order.windows(2).all(|w| w[0] < w[1]),
         "the world frame's work runs in its order: {:?}",
         WORLD_FRAME_WORK.iter().zip(&order).collect::<Vec<_>>()
+    );
+}
+
+/// A model pane draws in the frame's UI render (`0x495410` -> `0x960240` -> `0x95fc30`), the
+/// model its `SetModel` made in that frame (`0x95f9c2`): the tile pass runs behind the paint's
+/// walk, which publishes the panes' requests, and ahead of the composite of its cells.
+#[test]
+fn the_model_tiles_draw_behind_the_paints_walk() {
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |suffix: &str| -> usize {
+        let hits: Vec<usize> = f
+            .order
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| f.names[&NodeId::System(**k)].ends_with(suffix))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(hits.len(), 1, "one `…{suffix}` in Update");
+        hits[0]
+    };
+    let (walk, tiles, composite) = (
+        at("::ui_script::extract::paint_script"),
+        at("::ui_models::sync_tiles"),
+        at("::ui_models::compose_tiles"),
+    );
+    assert!(
+        walk < tiles && tiles < composite,
+        "paint_script {walk}, sync_tiles {tiles}, compose_tiles {composite}"
     );
 }
 

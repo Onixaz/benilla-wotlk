@@ -8,7 +8,9 @@
 //! - Type 11 (`TRANSPORT`, elevators and trams): the `TransportAnimation.dbc` keyframe path keyed
 //!   by template entry, at `spawn + R(parent)·lerp(keyframes, (anchor + elapsed) % period)`
 //!   ([`benilla_formats::elevator_sample`], `0x70daa0`), turned by its `TransportRotation.dbc`
-//!   keys where it has two or more ([`benilla_formats::elevator_rotation`], `0x70dc10`).
+//!   keys where it has two or more ([`benilla_formats::elevator_rotation`], `0x70dc10`). One with
+//!   a non-zero `GAMEOBJECT_LEVEL` does not loop: it runs to a stop its GO state picks and holds
+//!   there ([`benilla_formats::LiftStops`], `0x710640`), as the Ring of Valor's elevators do.
 //!
 //! This module only moves the streamed GameObject; riding keys on [`Transport`], not the drive.
 
@@ -20,7 +22,7 @@ use avian3d::prelude::{Position, RigidBody, Rotation};
 use benilla_formats::{
     elevator_period_ms, elevator_rotation, elevator_sample, load_elevator_paths,
     load_rotation_paths, load_taxi_path_nodes, load_transport_physics, ElevatorKeyframe,
-    ElevatorPaths, RotationKey, RotationPaths, TaxiPathNodes, TransportPhysics,
+    ElevatorPaths, LiftStops, RotationKey, RotationPaths, TaxiPathNodes, TransportPhysics,
     TransportPhysicsTable, TransportSample, TransportTimetable,
 };
 // The collider AABB and collider-tree refresh, run a second time each frame in the chain below.
@@ -55,6 +57,7 @@ impl Plugin for TransportPlugin {
                 // collider's box current.
                 (
                     arm_transports,
+                    follow_lift_states,
                     reseek_ridden_transport_at_worldport,
                     tick_transports,
                     drive_ship_props,
@@ -85,6 +88,15 @@ impl Plugin for TransportPlugin {
 pub(crate) struct TransportAnchor {
     pub(crate) progress_ms: u32,
     pub(crate) at: Instant,
+}
+
+impl TransportAnchor {
+    /// The transport's clock now: the anchor plus the ms since it landed, wrapping as the
+    /// reference's unsigned ms do (`0x711f20`).
+    fn clock_ms(&self) -> u32 {
+        self.progress_ms
+            .wrapping_add(self.at.elapsed().as_millis() as u32)
+    }
 }
 
 /// A pending type-11 lift, captured off the create block: its keyframe path is keyed by the
@@ -137,6 +149,11 @@ struct Lift {
     own: Option<[f32; 4]>,
     /// The wire orientation (WoW radians).
     yaw: f32,
+    /// The stop clock of a car with a non-zero `GAMEOBJECT_LEVEL`; `None` loops the path.
+    stops: Option<LiftStops>,
+    /// The GO state the car shows, `GAMEOBJECT_BYTES_1` byte 0 as last followed (`[GO+0x204]`'s
+    /// role): the old side of the next state edge.
+    state: u32,
 }
 
 impl Transport {
@@ -164,10 +181,48 @@ impl Transport {
         }
     }
 
-    /// The live cycle position for an anchor, shared by the tick and the rider math.
+    /// The live cycle position for an anchor, shared by the tick and the rider math: the clock
+    /// modulo the period, or a stoppable lift's path time under its GO state (`0x710640`).
     pub(crate) fn cycle_ms(&self, anchor: &TransportAnchor) -> u32 {
+        if let Drive::Lift(Lift {
+            stops: Some(stops),
+            state,
+            ..
+        }) = &self.drive
+        {
+            return stops.sequence_ms(*state, anchor.clock_ms());
+        }
         let progress = u64::from(anchor.progress_ms) + anchor.at.elapsed().as_millis() as u64;
         (progress % u64::from(self.period_ms().max(1))) as u32
+    }
+
+    /// [`Self::cycle_ms`] for the frame's pose: a stoppable lift also ends a turn that has run
+    /// out (`0x7106d0`).
+    fn step_cycle_ms(&mut self, anchor: &TransportAnchor) -> u32 {
+        if let Drive::Lift(Lift {
+            stops: Some(stops),
+            state,
+            ..
+        }) = &mut self.drive
+        {
+            return stops.settle(*state, anchor.clock_ms());
+        }
+        self.cycle_ms(anchor)
+    }
+
+    /// The GO state moved: a stoppable lift takes the edge at the clock's now, against the state
+    /// it last showed, and only a real change (`0x711050` -> `0x710820`).
+    fn follow_state(&mut self, new: u32, anchor: &TransportAnchor) {
+        let Drive::Lift(lift) = &mut self.drive else {
+            return;
+        };
+        let old = std::mem::replace(&mut lift.state, new);
+        if old == new {
+            return;
+        }
+        if let Some(stops) = &mut lift.stops {
+            stops.state_changed(old, new, anchor.clock_ms());
+        }
     }
 
     /// Re-anchor the clock to the head of `map_id`'s leg unless the cycle is already on that map;
@@ -211,6 +266,8 @@ impl Transport {
             Drive::Taxi(t, Some(physics)) => t.sample_rocked(cycle_ms, physics),
             Drive::Lift(l) => {
                 let (pos, moving) = elevator_sample(&l.frames, l.base_pos, l.parent, cycle_ms);
+                // A stopped car sits on a keyframe span that moves; its clock knows it rests.
+                let moving = moving && l.stops.is_none_or(|s| s.moving(cycle_ms));
                 let rotation =
                     elevator_rotation(&l.rotations, l.period_ms, l.parent, cycle_ms).or(l.own);
                 TransportSample {
@@ -312,17 +369,20 @@ fn arm_transports(
     templates: Res<GameObjectTemplates>,
     // A re-created lift is already armed but carries a fresh seed, so it re-enters to consume it.
     pending: Query<
-        (Entity, &Guid, Option<&ElevatorSeed>, Option<&ObjectStore>),
         (
-            With<TransportAnchor>,
-            Or<(Without<Transport>, With<ElevatorSeed>)>,
+            Entity,
+            &Guid,
+            &TransportAnchor,
+            Option<&ElevatorSeed>,
+            Option<&ObjectStore>,
         ),
+        Or<(Without<Transport>, With<ElevatorSeed>)>,
     >,
 ) {
     if pending.is_empty() {
         return;
     }
-    for (entity, guid, seed, store) in &pending {
+    for (entity, guid, anchor, seed, store) in &pending {
         // The lift arm.
         if let Some(seed) = seed {
             let Timetables {
@@ -367,8 +427,19 @@ fn arm_transports(
                     )
                 })
                 .clone();
+            // A non-zero `GAMEOBJECT_LEVEL` is a stop: the car starts on its state's leg, as far
+            // through it as `GAMEOBJECT_DYNAMIC`'s high half says, at the create's clock
+            // (`0x711f20`). Absent is state 0 and no stop.
+            let fields = store.map(|s| &s.0);
+            let state = fields.and_then(|f| f.gameobject_state()).unwrap_or(0);
+            let stop_ms = fields.map_or(0, |f| f.gameobject_level());
+            let stops = (stop_ms != 0).then(|| {
+                let progress = fields.map_or(0, |f| f.gameobject_path_progress());
+                LiftStops::new(stop_ms, period_ms, state, progress, anchor.progress_ms)
+            });
             debug!(
-                "transport: lift entry {} armed — period {period_ms} ms (guid {:#x})",
+                "transport: lift entry {} armed — period {period_ms} ms, stop {stop_ms} ms, state \
+                 {state} (guid {:#x})",
                 seed.entry, guid.0
             );
             commands.entity(entity).remove::<ElevatorSeed>().insert((
@@ -381,6 +452,8 @@ fn arm_transports(
                         parent: parent_or_identity(seed.parent),
                         own: seed.quat.filter(|q| is_rotation(*q)),
                         yaw: seed.yaw,
+                        stops,
+                        state,
                     }),
                     was_moving: false,
                 },
@@ -458,6 +531,28 @@ fn parent_or_identity(q: [f32; 4]) -> [f32; 4] {
     }
 }
 
+/// Hand each lift its GO state edges, in wire order, before the tick samples it: the state is
+/// `GAMEOBJECT_BYTES_1` byte 0, and the type, art kit and progress share the word.
+fn follow_lift_states(
+    mut edges: MessageReader<crate::net::FieldChanged>,
+    mut lifts: Query<(&mut Transport, &TransportAnchor)>,
+) {
+    for e in edges.read() {
+        if e.kind != benilla_protocol::messages::ObjectType::GameObject
+            || e.index != benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
+        {
+            continue;
+        }
+        let new = benilla_protocol::field::gameobject_state_of(e.new);
+        if new == benilla_protocol::field::gameobject_state_of(e.old) {
+            continue;
+        }
+        if let Ok((mut transport, anchor)) = lifts.get_mut(e.entity) {
+            transport.follow_state(new, anchor);
+        }
+    }
+}
+
 /// The per-frame tick, the reference's `(progress + anchor) % period` leg walk: sample and write
 /// translation and rotation (model scale is baked in by the renderer). An off-map sample, a boat on
 /// the other continent's leg, hides the model; a lift never trips it.
@@ -480,7 +575,7 @@ fn tick_transports(
     for (guid, mut transport, anchor, mut transform, mut visibility, position, rotation) in
         &mut transports
     {
-        let cycle = transport.cycle_ms(anchor);
+        let cycle = transport.step_cycle_ms(anchor);
         let sample = transport.sample(cycle, current_map.0);
         if sample.moving != transport.was_moving {
             transport.was_moving = sample.moving;
@@ -1376,7 +1471,139 @@ mod tests {
             parent: [0.0, 0.0, 0.0, 1.0],
             own: None,
             yaw: 0.5,
+            stops: None,
+            state: 0,
         }
+    }
+
+    /// The Ring of Valor's shape at `base_pos`: 20 yd up by the stop at 20 s, down again by 40 s,
+    /// streamed in at rest in `state`.
+    fn stopping_lift(state: u32) -> Lift {
+        let frame = |time_ms, z| ElevatorKeyframe {
+            time_ms,
+            pos: [0.0, 0.0, z],
+        };
+        Lift {
+            frames: Arc::new(vec![frame(0, 0.0), frame(20_000, 20.0), frame(40_000, 0.0)]),
+            period_ms: 40_000,
+            stops: Some(LiftStops::new(20_000, 40_000, state, 0xffff, 0)),
+            state,
+            ..parked_lift()
+        }
+    }
+
+    /// A lift whose `GAMEOBJECT_LEVEL` names a stop waits at the foot of its path while ready,
+    /// however long, climbs to the stop when its state goes active and holds there (`0x710640`);
+    /// a looping car would be 15 yd up 15 s in and back down at 40 s.
+    #[test]
+    fn a_stoppable_lift_waits_for_its_state_then_runs_to_the_stop() {
+        use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
+        use benilla_protocol::messages::ObjectType;
+        const CAR: u64 = 0xF110_0000_0000_0003;
+        let mut app = App::new();
+        app.insert_resource(CurrentMap(618))
+            .add_message::<crate::net::FieldChanged>()
+            .add_systems(Update, (follow_lift_states, tick_transports).chain());
+        let lift = app
+            .world_mut()
+            .spawn((
+                Guid(CAR),
+                Transport {
+                    drive: Drive::Lift(stopping_lift(1)),
+                    was_moving: false,
+                },
+                TransportAnchor {
+                    progress_ms: 0,
+                    at: Instant::now(),
+                },
+                Transform::default(),
+                Visibility::Hidden,
+            ))
+            .id();
+        // Age the clock: the anchor landed that much longer ago.
+        let pass = |app: &mut App, ms: u64| {
+            let mut anchor = app.world_mut().get_mut::<TransportAnchor>(lift).unwrap();
+            anchor.at = anchor
+                .at
+                .checked_sub(std::time::Duration::from_millis(ms))
+                .expect("a clock old enough to rewind");
+            app.update();
+        };
+        let height = |app: &App| {
+            let at = app.world().get::<Transform>(lift).unwrap().translation;
+            benilla_assets::coords::bevy_to_wow(at)[2] - 30.0
+        };
+        // The state byte under the type byte (11).
+        let word = |state: u32| 11 << 8 | state;
+        let edge = |app: &mut App, old: u32, new: u32| {
+            app.world_mut().write_message(crate::net::FieldChanged {
+                entity: lift,
+                guid: CAR,
+                kind: ObjectType::GameObject,
+                index: FIELD_GAMEOBJECT_BYTES_1,
+                old: word(old),
+                new: word(new),
+            });
+        };
+
+        for ms in [0, 15_000, 40_000, 100_000] {
+            pass(&mut app, ms);
+            assert_eq!(height(&app), 0.0, "ready, {ms} ms on");
+        }
+        assert_eq!(
+            app.world().get::<Visibility>(lift),
+            Some(&Visibility::Inherited)
+        );
+
+        // The gates open: active.
+        edge(&mut app, 1, 0);
+        pass(&mut app, 0);
+        assert!(height(&app) < 0.5, "just leaving: {}", height(&app));
+        pass(&mut app, 10_000);
+        assert!((height(&app) - 10.0).abs() < 0.5, "{}", height(&app));
+        pass(&mut app, 10_000);
+        assert!((height(&app) - 20.0).abs() < 1e-3, "{}", height(&app));
+        pass(&mut app, 60_000);
+        assert!((height(&app) - 20.0).abs() < 1e-3, "held at the stop");
+
+        // An edge of another byte of the word is no state change.
+        app.world_mut().write_message(crate::net::FieldChanged {
+            entity: lift,
+            guid: CAR,
+            kind: ObjectType::GameObject,
+            index: FIELD_GAMEOBJECT_BYTES_1,
+            old: word(0),
+            new: word(0) | 0xff00_0000,
+        });
+        pass(&mut app, 5_000);
+        assert!((height(&app) - 20.0).abs() < 1e-3, "{}", height(&app));
+
+        // Ready again: down the far leg, then at rest at the foot.
+        edge(&mut app, 0, 1);
+        pass(&mut app, 0);
+        pass(&mut app, 10_000);
+        assert!((height(&app) - 10.0).abs() < 0.5, "{}", height(&app));
+        pass(&mut app, 30_000);
+        assert_eq!(height(&app), 0.0);
+    }
+
+    /// A lift with no stop loops its path whatever its state: the edge is not its clock's.
+    #[test]
+    fn a_looping_lift_ignores_its_state() {
+        let mut transport = Transport {
+            drive: Drive::Lift(Lift {
+                stops: None,
+                ..stopping_lift(1)
+            }),
+            was_moving: false,
+        };
+        let anchor = TransportAnchor {
+            progress_ms: 55_000,
+            at: Instant::now(),
+        };
+        transport.follow_state(0, &anchor);
+        let cycle = transport.step_cycle_ms(&anchor);
+        assert!((15_000..15_500).contains(&cycle), "{cycle}");
     }
 
     /// A pause path samples the same pose forever, so after the arming write nothing changes.

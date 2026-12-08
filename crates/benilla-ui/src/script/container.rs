@@ -359,8 +359,7 @@ impl super::UiScript {
     pub fn arm_gift_wrap(&mut self, bag: i64, slot: u32) {
         let mut model = self.model_mut();
         model.pending_wrap = Some(PendingWrap { bag, slot });
-        model.ui_cursor = Some(UiCursorMode::Cast);
-        model.ui_cursor_dirty = true;
+        write_cursor(&mut model, Some(UiCursorMode::Cast));
         cursor::set_item_lock(&mut model, bag, slot, true);
     }
 
@@ -369,22 +368,43 @@ impl super::UiScript {
         self.model_ref().pending_wrap
     }
 
-    /// The mode the last FrameXML cursor call set, `None` after a `ResetCursor`; the app acts on
-    /// [`Self::take_cursor_write`] instead.
+    /// The mode the last FrameXML cursor call set, `None` after a `ResetCursor`; the host's cell
+    /// took the write inside the call ([`CursorWrite`]).
     pub fn ui_cursor(&self) -> Option<UiCursorMode> {
         self.model_ref().ui_cursor
     }
 
-    /// Drain the pending cursor write: `Some(mode)` a set, `Some(None)` a reset, `None` no call,
-    /// which must leave the cursor as it was, so an armed spell keeps its cast cursor over a
-    /// spellbook button.
-    #[allow(clippy::option_option)]
-    pub fn take_cursor_write(&mut self) -> Option<Option<UiCursorMode>> {
-        if !self.model_ref().ui_cursor_dirty {
-            return None;
-        }
-        let mut model = self.model_mut();
-        std::mem::take(&mut model.ui_cursor_dirty).then_some(model.ui_cursor)
+    /// The reset to the base mode (`0x616920`) as the world frame's exit runs it (`0x4f5c62`).
+    pub fn reset_cursor(&mut self) {
+        write_cursor(&mut self.model_mut(), None);
+    }
+}
+
+/// One write of the cursor's mode cell, as the host takes it inside the verb's call: the mode set
+/// (`0x616800`), or with no mode the reset to the base mode (`0x616920`), which `repair` and
+/// `wrap` name on the VM's side (the repair cursor held, a gift wrap armed).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CursorWrite {
+    pub mode: Option<UiCursorMode>,
+    pub repair: bool,
+    pub wrap: bool,
+}
+
+/// Write the cursor's mode cell inside the call through the lent view (`0x616800`, `0x616920`);
+/// with no view lent the write waits in the call queue, and a view that lends no cell drops it. The
+/// cell keeps its last write, so a write still waiting there is dropped for this one.
+pub(crate) fn write_cursor(model: &mut super::Model, mode: Option<UiCursorMode>) {
+    model.ui_cursor = mode;
+    let write = CursorWrite {
+        mode,
+        repair: super::merchant::repair_mode(model),
+        wrap: model.pending_wrap.is_some(),
+    };
+    model
+        .script_calls
+        .retain(|c| !matches!(c, super::ScriptCall::Cursor(_)));
+    if super::live::write_live(|l| l.cursor_write(write)).is_none() {
+        super::calls::queue_held(model, super::ScriptCall::Cursor(write));
     }
 }
 
@@ -461,8 +481,7 @@ fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32
         // The paper unlocks and the cursor resets right after the send, not on the answer
         // (`0x6dd028`); the target never locks.
         cursor::set_item_lock(model, wrap.bag, wrap.slot, false);
-        model.ui_cursor = None;
-        model.ui_cursor_dirty = true;
+        write_cursor(model, None);
         return;
     }
     // A locked item never picks up.
@@ -1012,8 +1031,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 && !super::spellbook::targeting().active
                 && !super::merchant::repair_mode(&model)
             {
-                model.ui_cursor = Some(UiCursorMode::Buy);
-                model.ui_cursor_dirty = true;
+                write_cursor(&mut model, Some(UiCursorMode::Buy));
             }
             Ok(())
         })?,
@@ -1023,8 +1041,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "ShowInspectCursor",
         lua.create_function(|lua, ()| {
             let mut model = crate::script::model_mut_of(lua);
-            model.ui_cursor = Some(UiCursorMode::Inspect);
-            model.ui_cursor_dirty = true;
+            write_cursor(&mut model, Some(UiCursorMode::Inspect));
             Ok(())
         })?,
     )?;
@@ -1043,8 +1060,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })
         })?,
     )?;
-    // SetCursor(name) (`0x5104a0`): a cursor name matched in any case sets its mode and answers 1,
-    // and nil is a `ResetCursor`. Stock `ShowInspectCursor` is `SetCursor("INSPECT_CURSOR")`
+    // SetCursor(name) (`0x5104a0`): a cursor name matched in any case sets its mode inside the call
+    // (`0x510901` -> `0x616800`) and answers 1, and nil is a `ResetCursor` (`0x51086c`). Stock `ShowInspectCursor` is `SetCursor("INSPECT_CURSOR")`
     // (`UIParent.lua:2917-2919`). Deviation: a name whose mode benilla does not draw, or a custom
     // cursor file, changes nothing and answers nil.
     lua.globals().set(
@@ -1052,8 +1069,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, name: Option<String>| {
             let Some(name) = name else {
                 let mut model = crate::script::model_mut_of(lua);
-                model.ui_cursor = None;
-                model.ui_cursor_dirty = true;
+                write_cursor(&mut model, None);
                 return Ok(mlua::MultiValue::new());
             };
             let mode = match name.to_ascii_uppercase().as_str() {
@@ -1066,18 +1082,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 _ => return Ok(mlua::MultiValue::from_vec(vec![Value::Nil])),
             };
             let mut model = crate::script::model_mut_of(lua);
-            model.ui_cursor = Some(mode);
-            model.ui_cursor_dirty = true;
+            write_cursor(&mut model, Some(mode));
             Ok(mlua::MultiValue::from_vec(vec![Value::Integer(1)]))
         })?,
     )?;
-    // ResetCursor(): back to the base mode, whatever set the override.
+    // ResetCursor() (`0x510920` -> `0x616920`): back to the base mode inside the call, whatever set the override.
     lua.globals().set(
         "ResetCursor",
         lua.create_function(|lua, ()| {
             let mut model = crate::script::model_mut_of(lua);
-            model.ui_cursor = None;
-            model.ui_cursor_dirty = true;
+            write_cursor(&mut model, None);
             Ok(())
         })?,
     )?;
@@ -1148,7 +1162,7 @@ mod tests {
         s.arm_gift_wrap(0, 1);
         assert_eq!(s.gift_wrap_armed(), Some(PendingWrap { bag: 0, slot: 1 }));
         assert!(s.waiting_wraps().is_empty(), "arming sends nothing");
-        assert_eq!(s.take_cursor_write(), Some(Some(UiCursorMode::Cast)));
+        assert_eq!(s.ui_cursor(), Some(UiCursorMode::Cast));
         assert!(
             s.eval::<bool>("local _, _, locked = GetContainerItemInfo(0, 1) return locked")
                 .unwrap(),
@@ -1169,8 +1183,8 @@ mod tests {
         assert_eq!(s.waiting_wraps(), vec![(0, 1, 0, 4)]);
         assert_eq!(s.gift_wrap_armed(), None);
         assert_eq!(
-            s.take_cursor_write(),
-            Some(None),
+            s.ui_cursor(),
+            None,
             "the cursor resets on the send, not on the server's answer"
         );
         assert!(
@@ -1185,10 +1199,9 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_container(0, Some(backpack()));
         s.arm_gift_wrap(0, 1);
-        let _ = s.take_cursor_write();
         s.eval::<()>("ClearCursor()").unwrap();
         assert_eq!(s.gift_wrap_armed(), None);
-        assert_eq!(s.take_cursor_write(), Some(None), "and the mode goes back");
+        assert_eq!(s.ui_cursor(), None, "and the mode goes back");
         assert!(
             !s.eval::<bool>("local _, _, locked = GetContainerItemInfo(0, 1) return locked")
                 .unwrap(),

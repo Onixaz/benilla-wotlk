@@ -58,7 +58,6 @@ pub(crate) use glue::{run_request as glue_music, GlueMusicRequest};
 pub(crate) use glue::{test_rig as glue_music_rig, test_taken as glue_music_taken};
 pub(crate) use greeting::NpcGreetingRequest;
 pub(crate) use kit::SoundKits;
-pub(crate) use message::MessageSounds;
 pub(crate) use mixer::Mixer;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
 pub(crate) use zone::AreaSounds;
@@ -520,7 +519,6 @@ impl Plugin for SoundPlugin {
         greeting::plugin(app);
         ui::plugin(app);
         vocal::plugin(app);
-        message::plugin(app);
         glue::plugin(app);
         money::plugin(app);
         reverb::plugin(app);

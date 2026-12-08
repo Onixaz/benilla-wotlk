@@ -32,6 +32,9 @@ pub enum SoundRequest {
     /// An item's put-down kit off its sound group, by item id (`0x4d0020` with 1): the cursor's
     /// clear (`0x5192f9`, `0x5193a7`) and the trade's remove click and add (`0x587a7e`, `0x58792a`).
     ItemPutDown(u32),
+    /// A displayed line's sound, by its catalog key: the row's error speech (`0x52172d`) or its
+    /// kit (`0x521765`), at the display call ahead of the line's event.
+    Message(&'static str),
 }
 
 /// One `PlayMusic` or `StopMusic`, for the app's Lua music slot.

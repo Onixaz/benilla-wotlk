@@ -94,6 +94,15 @@ impl LoginIntent {
     pub(crate) fn account(&self) -> Option<&str> {
         self.creds.as_ref().map(|(user, _)| user.as_str())
     }
+
+    /// A session authenticated as `user`, for a test of what reads [`Self::account`].
+    #[cfg(test)]
+    pub(crate) fn as_account(user: &str) -> Self {
+        Self {
+            creds: Some((user.to_string(), String::new())),
+            ..Default::default()
+        }
+    }
 }
 
 /// One login attempt's inputs as a single [`SystemParam`]: the policy's memory, the channel to

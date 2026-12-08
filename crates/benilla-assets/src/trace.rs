@@ -64,6 +64,13 @@ pub fn enabled_for(tag: &str) -> bool {
     enabled() && tag_allowed(tag)
 }
 
+/// Microseconds on the sink's clock, for a line that orders steps inside one frame; 0 with no sink.
+pub fn micros() -> u64 {
+    sink()
+        .and_then(|s| s.lock().ok().map(|s| s.t0.elapsed().as_micros() as u64))
+        .unwrap_or(0)
+}
+
 /// Append one tagged line, stamped with the sink's shared clock.
 pub fn line(tag: &str, msg: &str) {
     let Some(sink) = sink() else { return };

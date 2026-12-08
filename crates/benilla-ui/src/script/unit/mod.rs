@@ -512,10 +512,13 @@ impl super::UiScript {
         })
     }
 
-    /// Drain `DropItemOnUnit`'s tokens; on the pet the app casts the learned Feed Pet spell at the
-    /// held item.
+    /// The `DropItemOnUnit` tokens made where no host was lent, waiting in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_drop_item_on_unit(&mut self) -> Vec<String> {
-        drain_field!(self, drop_item_on_unit)
+        self.take_calls_where(|c| match c {
+            ScriptCall::DropItemOnUnit(token) => Some(token.clone()),
+            _ => None,
+        })
     }
 
     /// Take the `SpellTargetUnit` calls out of the call stream.

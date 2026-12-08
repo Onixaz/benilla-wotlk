@@ -60,6 +60,10 @@ pub(crate) struct LiveView<'w, 's> {
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
     /// The main-thread state a verb writes inside its call.
     pub(crate) lent: MainState<'w>,
+    /// The cursor's mode cell (`[0xc26de8]`), which the cursor verbs write in their call.
+    cursor: crate::cursor::CursorLive<'w>,
+    /// The model files the panes name, whose load a `SetModel` starts in its call.
+    pub(crate) model_files: crate::ui_models::ModelFilesLive<'w>,
     companions: crate::ui_companion::CompanionLive<'w, 's>,
     pets: crate::ui_pet_stats::PetView<'w>,
     possess: crate::ui_pet::possess::PossessLive<'w>,
@@ -708,6 +712,15 @@ impl LiveState for LiveView<'_, '_> {
 
     fn console_print(&mut self, text: String) {
         self.notices.console_print(text);
+    }
+
+    fn cursor_write(&mut self, write: benilla_ui::script::CursorWrite) -> bool {
+        let targeting = self.cast.targeting.as_deref().is_some_and(|t| t.active());
+        self.cursor.write(write, targeting)
+    }
+
+    fn model_file(&mut self, key: &str) -> Option<Option<benilla_ui::widget::ModelFileFacts>> {
+        self.model_files.ask(key)
     }
 
     fn tutorial_trigger(&mut self, id: u32) -> bool {

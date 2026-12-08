@@ -33,7 +33,7 @@ pub(super) fn install(lua: &mlua::Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetMouseFocus()`: the hover frame `[root+0x7c]`, a disabled Button included, as its frame
+    // `GetMouseFocus()`: the hover frame `[root+0x78]` (`0x516bfd`), a disabled Button included, as its frame
     // object (not its name), or nil.
     lua.globals().set(
         "GetMouseFocus",
@@ -114,11 +114,18 @@ pub(super) fn string_to_mouse_button(name: &str) -> u32 {
 
 /// Whether `h` is the world frame, whose mouse hits belong to the 3D world; it wins the hover walk
 /// only when nothing else mouse-enabled is under the cursor.
-fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
+pub(super) fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
     model
         .arena
         .frame(h)
         .is_some_and(|f| f.kind == crate::widget::FrameKind::WorldFrame)
+}
+
+/// Whether the world frame holds the mouse focus with `h` under the pointer: itself, or one of its
+/// nameplates, which the reference picks while the world frame holds the focus (`0x4fa094`). The
+/// plate still takes the walk and its hover scripts here, where the reference runs none (#1762).
+fn holds_world_focus(model: &Model, h: FrameHandle) -> bool {
+    is_world_handle(model, h) || model.nameplates.holds(h)
 }
 
 /// Whether `(x, y)` falls inside one of this frame's hyperlink spans, the engine half of the
@@ -149,6 +156,43 @@ impl UiScript {
             .id_to_frame
             .get(&id)
             .is_some_and(|h| is_world_handle(&model, *h))
+    }
+
+    /// The world frame's layer update, its focus test (`0x4fa091`, `0x4fa094`): whether the world
+    /// frame holds the mouse focus now, itself or through one of its nameplates (`0x98ffb9`).
+    pub fn world_holds_mouse_focus(&self) -> bool {
+        let model = self.model_ref();
+        model
+            .mouseover
+            .is_some_and(|h| holds_world_focus(&model, h))
+    }
+
+    /// The world frame's layer update, its frame leg (`0x4fa147`-`0x4fa21d`): with the mouse
+    /// focus another frame that is explicitly protected (`0x4fa151`), the stock
+    /// `SecureButton_GetModifiedUnit` is called secure (`0x4fa1e5`) with it and the running macro or
+    /// binding's button (`[0xbeaf48]`, `0x4fa1d2`), and its answer resolved as a unit token
+    /// (`0x4fa211` -> `0x60abf0`). `Some` is an object hit (`0x4fa21d`), its guid `None` where the
+    /// token names nobody.
+    pub fn mouse_focus_unit(&self) -> Option<Option<u64>> {
+        super::world_loan::assert_not_quiet(&self.lua);
+        let (id, button) = {
+            let mut model = super::model_mut_of(&self.lua);
+            let focus = model
+                .mouseover
+                .filter(|&h| model.arena.frame(h).is_some())?;
+            if is_world_handle(&model, focus) || !model.protected_frames.contains(&focus) {
+                return None;
+            }
+            (model.frame_id(focus), model.click_button.clone())
+        };
+        let frame = super::object::frame_wrapper(&self.lua, id).ok()?;
+        let lookup = super::stdlib::focus_unit(&self.lua).ok()?;
+        let token =
+            super::taint::run_as(0, || lookup.call::<Option<mlua::String>>((frame, button)))
+                .ok()
+                .flatten()?;
+        let model = self.model_ref();
+        model.resolve_token(&token.to_string_lossy()).ok()
     }
 
     /// The Minimaps whose track update the last hover walk ran (`0x4946a0`-`0x4946db`): in walk
@@ -411,6 +455,7 @@ impl UiScript {
             slider_change,
             color_change,
             minimap_exit,
+            world_exit,
             hover_changed,
         ): (
             Option<u32>,
@@ -419,6 +464,7 @@ impl UiScript {
             Option<(u32, f32)>,
             Option<(u32, f64, f64, f64)>,
             Option<FrameHandle>,
+            bool,
             bool,
         ) = {
             let mut model = self.model_mut();
@@ -439,6 +485,7 @@ impl UiScript {
                     slider_change,
                     color_change,
                     None,
+                    false,
                     false,
                 )
             } else {
@@ -461,6 +508,9 @@ impl UiScript {
                             .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
                     })
                     .and_then(|_| model.arena.lookup("GameTooltip"));
+                // The focus leaving the world frame for a frame that is not its own plate.
+                let world_exit = old_handle.is_some_and(|h| holds_world_focus(&model, h))
+                    && !new_handle.is_some_and(|h| holds_world_focus(&model, h));
                 model.mouseover = new_handle;
                 // Re-link any button leaving or entering hover to its state's font object
                 // (`0x96fd00`/`0x96fca0` → `0x96f4a0`).
@@ -474,7 +524,7 @@ impl UiScript {
                 // read `[+0x328]` only as a disabled guard, so a press walked off a button stays
                 // pushed until the drag start un-presses a drag-registered one. A disabled Button
                 // runs neither script, on either side, and is still the hover: the reference moves
-                // `[root+0x7c]` before either notify.
+                // `[root+0x78]` before either notify (`0x4946f1`).
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
                 let enter_id = new_id.filter(|_| button::hover_notify_runs(&model, new_handle));
                 (
@@ -484,6 +534,7 @@ impl UiScript {
                     slider_change,
                     color_change,
                     minimap_exit,
+                    world_exit,
                     true,
                 )
             }
@@ -535,6 +586,11 @@ impl UiScript {
             {
                 self.push_error(e);
             }
+        }
+        // The world frame's exit, behind its `OnLeave` (`0x4f5c23`) and ahead of the new focus's
+        // enter (`0x494704` before `0x494719`): the host runs its track with nothing (`0x4f5c4d`).
+        if world_exit {
+            let _ = super::calls::ask_host(&self.lua, &super::HostAsk::WorldFrameExit);
         }
         if let Some(nid) = enter_id {
             if let Err(e) =

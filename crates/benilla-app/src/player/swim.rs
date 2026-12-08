@@ -747,7 +747,6 @@ mod tests {
         let run = |was: bool, breach: bool| -> String {
             let mut w = crate::ui_action::usable_cache::tests::world(Vec::new(), &[], &[]);
             w.insert_resource(crate::tutorial::Tutorials::banked_for_test());
-            w.init_resource::<crate::sound::MessageSounds>();
             let script = benilla_ui::script::UiScript::new().unwrap();
             script
                 .run(

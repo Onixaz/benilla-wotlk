@@ -93,7 +93,6 @@ impl Plugin for UiUnitPlugin {
         .init_resource::<player::PlayerInfoAsks>()
         // A UI-only harness has no sound or net stack, and a missing resource or message is a
         // system-validation panic; declaring twice is idempotent.
-        .init_resource::<crate::sound::MessageSounds>()
         .add_message::<crate::net::WorldportMessage>()
         .add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::ui_script::LeavingWorldArmed>()
@@ -2548,7 +2547,6 @@ mod tests {
             .init_resource::<crate::ui_party::GroupState>()
             .init_resource::<crate::ui_chat::ChatLog>()
             // `show_messages`' sink is the chat log and the message-sound queue.
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::ui_guild::GuildCache>()
             .init_resource::<InteractTarget>()
             .init_resource::<crate::net::GuidIndex>();
@@ -2649,7 +2647,6 @@ mod tests {
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::ui_guild::GuildCache>();
         app.add_message::<crate::net::FieldChanged>();
         let (tx, _rx) = crossbeam_channel::unbounded();

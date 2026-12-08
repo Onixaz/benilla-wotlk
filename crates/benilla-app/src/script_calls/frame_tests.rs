@@ -686,6 +686,8 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
         .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
             (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+            // `"pet"` reads our summon (`0x60ab9a`).
+            (benilla_protocol::field::FIELD_UNIT_SUMMON, PET as u32),
             (
                 benilla_protocol::field::FIELD_PLAYER_PACK_SLOT_1,
                 FOOD_GUID as u32,
@@ -698,7 +700,8 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
     world
         .entity_mut(index[&PET])
         .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_CREATED_BY_SPELL, 883),
+            // The validator's pet gate is the pet number (`0x80dd17`), not a creating spell.
+            (benilla_protocol::field::FIELD_UNIT_PETNUMBER, 883),
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY, ME as u32),
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
         ])));
@@ -736,6 +739,8 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
     // The same press's click, claimed for a payload drop, on open ground.
     let world = rig.app.world_mut();
     world.write_message(crate::target::WorldDropClick);
+    // The verb's call, made with no host lent, applies with the script calls.
+    crate::script_calls::apply_script_calls(world);
     world
         .run_system_once(crate::ui_action::drop_item::drop_item_on_unit)
         .unwrap();
@@ -1118,7 +1123,6 @@ fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
     let g = graph_or_skip!();
     for press in [
         "::ui_tradeskill::drain_trade_skill",
-        "::death::drain_death",
         "::commit_ground_cast_on_click",
         "::commit_object_cast_on_click",
     ] {
@@ -1481,22 +1485,28 @@ fn a_cast_from_a_sent_listener_applies_inside_it() {
     assert_eq!(rig.casts(), [(BOLT, Some(OLD)), (BOLT, Some(OLD))]);
 }
 
-/// `RepopMe` sends inside the call (`0x51aab3`): the frame runs only the tick, so no press pass could have sent it.
+/// `RetrieveCorpse` sends inside the call (`0x51b873`): the frame runs only the tick, so no press pass could have sent it. `RepopMe`, alive, sends nothing (`0x6d2961`).
 #[test]
 fn a_death_verb_sends_inside_its_call() {
     let mut rig = rig_or_skip!(&[Step::Tick]);
     rig.lua(TICK_DO);
-    rig.lua("TICK_DO = function() RepopMe() end");
+    rig.lua("TICK_DO = function() RepopMe() RetrieveCorpse() end");
     rig.frame();
+    let sent = rig.sent();
     assert!(
-        rig.sent()
+        sent.iter()
+            .any(|c| matches!(c, ClientCommand::ReclaimCorpse { .. })),
+        "the reclaim went out inside the call"
+    );
+    assert!(
+        !sent
             .iter()
-            .any(|c| matches!(c, ClientCommand::RepopRequest { automatic: false })),
-        "the release went out inside the call"
+            .any(|c| matches!(c, ClientCommand::RepopRequest { .. })),
+        "alive: no release request"
     );
 }
 
-/// `DropItemOnUnit("pet")` feeds the pet inside the call (`0x51bf26` -> `0x80dcf0`): the caller's next line reads the cursor the feed cleared, and the cast is out.
+/// `DropItemOnUnit` feeds the pet inside the call (`0x51bf26` -> `0x80dcf0`) whatever token names it, the unit's guid against the pet's (`0x51be44`, `0x51bf19`, `0x51bf1d`): the caller's next line reads the cursor the feed cleared, and the cast is out.
 #[test]
 fn a_drop_on_the_pet_feeds_inside_its_call() {
     const FEED_PET: u32 = 6991;
@@ -1524,7 +1534,8 @@ fn a_drop_on_the_pet_feeds_inside_its_call() {
     world
         .entity_mut(index[&PET])
         .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_CREATED_BY_SPELL, 883),
+            // The validator's pet gate is the pet number (`0x80dd17`), not a creating spell.
+            (benilla_protocol::field::FIELD_UNIT_PETNUMBER, 883),
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY, ME as u32),
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
         ])));
@@ -1547,10 +1558,17 @@ fn a_drop_on_the_pet_feeds_inside_its_call() {
             )]),
         }),
     );
+    // The pet is the target, and the verb names it by that token.
+    let world = rig.app.world_mut();
+    *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(index[&PET]),
+        guid: Some(PET),
+        last: None,
+    };
     rig.lua(TICK_DO);
     rig.lua(
         r#"PickupContainerItem(0, 1)
-           TICK_DO = function() DropItemOnUnit("pet") HELD = CursorHasItem() end"#,
+           TICK_DO = function() DropItemOnUnit("target") HELD = CursorHasItem() end"#,
     );
     rig.frame();
     assert!(

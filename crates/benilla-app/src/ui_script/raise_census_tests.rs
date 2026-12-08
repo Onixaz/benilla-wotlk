@@ -6,14 +6,7 @@ use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
 
 /// The holders that raise in turn: (file, item, the issue that takes it off the queue). A new one
 /// fails; one gone is struck from here. `scripts/census-owners.sh` fails while an owner is closed.
-const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
-    ("hover_log.rs", "record", 1392),
-    ("probe_shield.rs", "drive_shield", 1392),
-    ("ui_action/cast_refusal.rs", "show_refusal_now", 1392),
-    ("ui_action/errors.rs", "show_line_now", 1392),
-    ("ui_action/feed.rs", "feed_actions", 1369),
-    ("ui_models/mod.rs", "sync_tiles", 1392),
-];
+const ON_THE_QUEUE: &[(&str, &str, u32)] = &[];
 
 /// The raise steps: the four after the UI phases.
 const RAISE_STEPS: usize = 4;

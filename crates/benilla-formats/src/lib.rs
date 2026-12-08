@@ -464,7 +464,7 @@ pub use transports::{
 mod elevators;
 pub use elevators::{
     elevator_period_ms, elevator_rotation, elevator_sample, load_elevator_paths,
-    load_rotation_paths, ElevatorKeyframe, ElevatorPaths, RotationKey, RotationPaths,
+    load_rotation_paths, ElevatorKeyframe, ElevatorPaths, LiftStops, RotationKey, RotationPaths,
 };
 
 // The flight-master catalogs: nodes (`TaxiNodes.dbc`) and direct-hop fares (`TaxiPath.dbc`).

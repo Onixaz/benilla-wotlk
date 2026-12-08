@@ -760,7 +760,6 @@ mod tests {
         const GONE: u64 = 0xF130_0000_0900_0001;
         let (mut world, rx) = tabbed_world();
         world.init_resource::<crate::ui_chat::ChatLog>();
-        world.init_resource::<crate::sound::MessageSounds>();
         let script = benilla_ui::script::UiScript::new().expect("VM");
         script
             .run(
@@ -1294,7 +1293,6 @@ mod tests {
         app.insert_resource(names)
             .init_resource::<crate::ui_party::GroupState>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::ui_guild::GuildState>()
             .init_resource::<crate::ui_guild::GuildCache>()
             .insert_non_send_resource(s);

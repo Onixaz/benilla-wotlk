@@ -40,10 +40,14 @@ impl benilla_ui::script::LiveState for MailView {
     }
 }
 
-/// The window's sounds as the app's host plays them, inside their call (`0x9858da`); any other
-/// call waits, so a sound never holds a mail packet behind it.
+/// The window's sounds as the app's host plays them, inside their call (`0x9858da`), with the
+/// cursor writes and model files the load named where no host was lent; any other call waits.
 fn play_sounds(_: &mlua::Lua, call: benilla_ui::script::ScriptCall) -> bool {
-    matches!(call, benilla_ui::script::ScriptCall::Sound(_))
+    use benilla_ui::script::ScriptCall;
+    matches!(
+        call,
+        ScriptCall::Sound(_) | ScriptCall::Cursor(_) | ScriptCall::ModelFile(_)
+    )
 }
 
 /// `f` with a [`MailView`] lent; what it saw.
