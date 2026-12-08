@@ -145,8 +145,13 @@ impl super::UiScript {
 
     /// Queue taint events for `Logs\taint.log` only while `taintLog` >= 1 (`0x52a930` sets or
     /// clears the callback), so a refusal with the log off captures no stack.
+    ///
+    /// The host states it every frame: an equal flag takes no mutable borrow, so the mutation
+    /// count stands ([`Self::visual_epoch`]) and a quiet frame skips the extract walk.
     pub fn set_taint_log(&mut self, on: bool) {
-        self.model_mut().taint_log_on = on;
+        if self.model_ref().taint_log_on != on {
+            self.model_mut().taint_log_on = on;
+        }
     }
 
     /// Taint events recorded since the last call, for `Logs\taint.log` (`0x518920`).
