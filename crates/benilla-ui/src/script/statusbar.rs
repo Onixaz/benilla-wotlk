@@ -320,23 +320,27 @@ pub(super) fn usage_error(lua: &Lua, this: &Table) -> mlua::Error {
     ))
 }
 
+/// The range setter's write (`0x961819`-`0x961853`): `false` when the bar already holds the pair.
+fn store_range(sb: &mut StatusBarState, min: f32, max: f32) -> bool {
+    if sb.range_set && (sb.min, sb.max) == (min, max) {
+        return false;
+    }
+    (sb.min, sb.max) = (min, max);
+    sb.range_set = true;
+    true
+}
+
 /// The setter (`0x961800`) past the binding's checks: a reversed pair clamps to `min = max`; an
 /// unchanged range (`0x961819`) fires nothing and leaves the value, a new one fires
-/// `OnMinMaxChanged` first (`0x961859`), then re-clamps a held value and fires `OnValueChanged`.
+/// `OnMinMaxChanged` (`0x961859`) with the value still as held, then re-sets the held value
+/// (`0x96187b`), which fires `OnValueChanged` when the new range clamps it.
 pub(crate) fn set_min_max(lua: &Lua, this: &Table, min: f32, max: f32) -> mlua::Result<()> {
     let min = min.min(max);
-    let moved = with_bar(lua, this, |sb| {
-        if sb.range_set && (sb.min, sb.max) == (min, max) {
-            return None;
-        }
-        (sb.min, sb.max) = (min, max);
-        sb.range_set = true;
-        Some(reapply_value(sb))
-    })?;
-    let Some(changed) = moved else {
+    if !with_bar(lua, this, |sb| store_range(sb, min, max))? {
         return Ok(());
-    };
+    }
     fire_min_max_changed(lua, this, Some((min, max)))?;
+    let changed = with_bar(lua, this, reapply_value)?;
     fire_value_changed(lua, this, changed)
 }
 
@@ -346,37 +350,31 @@ fn set_value(lua: &Lua, this: &Table, v: f32) -> mlua::Result<()> {
     fire_value_changed(lua, this, changed)
 }
 
-/// An engine caller's `SetMinMaxValues` on `bar` (`0x961800`): the write lands at once and each
-/// script it runs, `OnMinMaxChanged` (`0x961859`) then the held value's `OnValueChanged`
-/// (`0x96187b`), fires right after its write, or at the raise while a host step holds the VM in
+/// An engine caller's `SetMinMaxValues` on `bar` (`0x961800`): the range lands at once and its
+/// scripts ([`range_scripts`]) run right after, or at the raise while a host step holds the VM in
 /// turn.
 pub(crate) fn engine_set_min_max(lua: &Lua, bar: crate::widget::FrameHandle, min: f32, max: f32) {
     let min = min.min(max);
-    let moved = engine_bar(lua, bar, |sb| {
-        if sb.range_set && (sb.min, sb.max) == (min, max) {
-            return None;
-        }
-        (sb.min, sb.max) = (min, max);
-        sb.range_set = true;
-        Some(reapply_value(sb))
-    })
-    .flatten();
-    let Some(changed) = moved else { return };
+    if engine_bar(lua, bar, |sb| store_range(sb, min, max)) == Some(true) {
+        super::world_loan::lua_in_turn_or_now(lua, move |lua| range_scripts(lua, bar, min, max));
+    }
+}
+
+/// A new range's scripts on an engine-moved bar: `OnMinMaxChanged` with the value still as held
+/// (`0x961859`), then the held value re-set and its `OnValueChanged` when the range clamps it
+/// (`0x96185e`-`0x96187b`).
+fn range_scripts(lua: &Lua, bar: crate::widget::FrameHandle, min: f32, max: f32) {
     let id = crate::script::model_mut_of(lua).frame_id(bar);
-    super::world_loan::lua_in_turn_or_now(lua, move |lua| {
-        if let Err(e) = event::fire_widget_handler(
-            lua,
-            id,
-            "OnMinMaxChanged",
-            vec![Value::Number(f64::from(min)), Value::Number(f64::from(max))],
-        ) {
-            crate::script::model_mut_of(lua).record_lua_error(&e);
-        }
-    });
-    if let Some(value) = changed {
-        super::world_loan::lua_in_turn_or_now(lua, move |lua| {
-            fire_engine_value_changed(lua, bar, value);
-        });
+    if let Err(e) = event::fire_widget_handler(
+        lua,
+        id,
+        "OnMinMaxChanged",
+        vec![Value::Number(f64::from(min)), Value::Number(f64::from(max))],
+    ) {
+        crate::script::model_mut_of(lua).record_lua_error(&e);
+    }
+    if let Some(value) = engine_bar(lua, bar, reapply_value).flatten() {
+        fire_engine_value_changed(lua, bar, value);
     }
 }
 
@@ -386,6 +384,17 @@ pub(crate) fn engine_set_value(lua: &Lua, bar: crate::widget::FrameHandle, v: f3
         super::world_loan::lua_in_turn_or_now(lua, move |lua| {
             fire_engine_value_changed(lua, bar, value);
         });
+    }
+}
+
+/// An engine step's range then value on `bar`, each script run in the call with no model borrow held: the plate bar's load, the range set at `0x9902e4` (`0x961800`, [`range_scripts`]) and the value set at `0x990300` (`0x961890`), silent when the bar already holds the clamped value (`0x9618dd`-`0x9618ea`).
+pub(super) fn engine_load(lua: &Lua, bar: crate::widget::FrameHandle, max: f32, v: f32) {
+    let min = 0.0_f32.min(max);
+    if engine_bar(lua, bar, |sb| store_range(sb, min, max)) == Some(true) {
+        range_scripts(lua, bar, min, max);
+    }
+    if let Some(value) = engine_bar(lua, bar, |sb| store_value(sb, v)).flatten() {
+        fire_engine_value_changed(lua, bar, value);
     }
 }
 

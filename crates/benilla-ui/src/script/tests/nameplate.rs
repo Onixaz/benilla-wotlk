@@ -580,9 +580,12 @@ fn a_sync_runs_the_plates_handlers_inside_the_sync() {
 /// Each plate's handlers run at its own step, before the next unit's plate is written, as the
 /// world render's walk gates one unit at a time (`0x4f90af` -> `0x4f6a77` -> `0x72b350`): the
 /// plate's show runs `OnShow` in the call (`0x7256f9`) and its hide `OnHide` (`0x725870`), so the
-/// first plate's handler sees the second not yet written. A bind loads the bar's value ahead of
-/// the show (`0x990300`, inside `0x7256ee`). The units' order is the walk's, here the test's own:
-/// benilla's driver walks its query, not yet the object list (#1769).
+/// first plate's handler sees the second not yet written. A bind loads the bar ahead of the show
+/// (`0x98f47f` -> `0x990280` inside `0x7256ee`, the value at `0x990300`), so the bar's handler
+/// reads its plate still hidden, and a pooled plate's bar keeps its value across the release
+/// (`0x725840` only hides), so a rebind at the held value fires nothing (`0x9618dd`-`0x9618ea`).
+/// The units' order is the walk's, here the test's own: benilla's driver walks its query, not yet
+/// the object list (#1769).
 #[test]
 fn a_plates_handlers_run_before_the_next_plate_is_written() {
     let mut s = vm();
@@ -604,7 +607,8 @@ fn a_plates_handlers_run_before_the_next_plate_is_written() {
             p:SetScript("OnShow", function() Seen[#Seen + 1] = "show" .. i .. ":" .. shown() end)
             local other = plates[3 - i]:GetChildren()
             p:GetChildren():SetScript("OnValueChanged", function(_, v)
-                Seen[#Seen + 1] = "value" .. i .. ":" .. v .. "/" .. other:GetValue()
+                local at = p:IsShown() and "shown" or "hidden"
+                Seen[#Seen + 1] = "value" .. i .. ":" .. v .. "/" .. other:GetValue() .. ":" .. at
             end)
         end
     "#,
@@ -616,12 +620,53 @@ fn a_plates_handlers_run_before_the_next_plate_is_written() {
     };
     let (wolf, bear) = (plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0));
     drive(&mut s, &[wolf.clone(), bear.clone()]);
-    assert_eq!(seen(&s), "value1:20/10,value2:5/20");
+    assert_eq!(seen(&s), "value1:20/10:shown,value2:5/20:shown");
     // Both gates refuse: each plate hides in the walk's order, not the pool's.
     s.sync_nameplates(geometry(), &[refused(&bear), refused(&wolf)], &[]);
     assert_eq!(seen(&s), "hide2:1,hide1:0");
-    drive(&mut s, &[wolf, bear]);
-    assert_eq!(seen(&s), "value1:20/5,show1:1,value2:5/20,show2:2");
+    // Wolf returns at the health its bar holds: no value event. Bear's moved: its bar's handler
+    // runs while its plate is still hidden, ahead of the show.
+    drive(&mut s, &[wolf, plate("Bear", 7.0, 90.0)]);
+    assert_eq!(seen(&s), "show1:1,value2:7/20:hidden,show2:2");
+    assert!(s.take_errors().is_empty());
+}
+
+/// The plate bar's load is the status bar's own two setters: the range set fires
+/// `OnMinMaxChanged` when the pair moved and re-sets the held value (`0x9902e4` -> `0x961800`,
+/// `0x961859`, `0x96187b`), and the value set fires `OnValueChanged` with the clamped value only
+/// when the bar does not already hold it (`0x990300` -> `0x961890`, `0x9618dd`-`0x9618ea`,
+/// `0x961910`).
+#[test]
+fn a_plate_bars_scripts_follow_its_held_range_and_value() {
+    let mut s = vm();
+    drive(&mut s, &[plate("Wolf", 20.0, 40.0)]);
+    s.run(
+        r#"
+        Seen = {}
+        local bar = WorldFrame:GetChildren():GetChildren()
+        bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v end)
+        bar:SetScript("OnMinMaxChanged", function(_, lo, hi)
+            Seen[#Seen + 1] = "range " .. lo .. "-" .. hi .. " at " .. bar:GetValue()
+        end)
+    "#,
+    )
+    .unwrap();
+    let seen = |s: &UiScript| {
+        s.eval::<String>("local t = table.concat(Seen, ',') Seen = {} return t")
+            .unwrap()
+    };
+    // A max-only change: the range's script, and the held value stands, silent.
+    drive(&mut s, &[plate("Wolf", 20.0, 60.0)]);
+    assert_eq!(seen(&s), "range 0-60 at 20");
+    // The max falls under the held value: the range's re-set clamps it and says so; the value set
+    // that follows finds the bar at the clamp and is silent.
+    drive(&mut s, &[plate("Wolf", 20.0, 10.0)]);
+    assert_eq!(seen(&s), "range 0-10 at 20,value 10");
+    // A health over the max clamps to the value the bar holds: nothing.
+    drive(&mut s, &[plate("Wolf", 15.0, 10.0)]);
+    assert_eq!(seen(&s), "");
+    drive(&mut s, &[plate("Wolf", 4.0, 10.0)]);
+    assert_eq!(seen(&s), "value 4");
     assert!(s.take_errors().is_empty());
 }
 

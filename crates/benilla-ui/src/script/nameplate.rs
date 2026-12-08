@@ -179,21 +179,56 @@ impl NamePlates {
     }
 }
 
-/// What one plate's step fires once its model borrow ends: `OnShow`/`OnHide` for frames whose
-/// visibility flipped and `OnValueChanged` for moved bars (pfUI hooks it, `nameplates.lua:393`).
+/// What one model write fires once its borrow ends: `OnShow`/`OnHide` for frames whose visibility
+/// flipped and `OnValueChanged` for a moved cast bar.
 #[derive(Default)]
 struct SyncEffects {
-    /// The health bar's value, which the bind loads ahead of the plate's show.
-    health: Option<(FrameHandle, f32)>,
     visibility: Vec<FrameHandle>,
     values: Vec<(FrameHandle, f32)>,
 }
 
-/// Fire one plate's effects at its step, with no model borrow held: the bind loads the bar's value (`0x990300`) ahead of the plate's show (`0x7256f9`), the cast bar follows (`0x725755`), and the hide (`0x725870`) runs its script in the call, all ahead of the next unit's plate.
-fn fire_effects(lua: &mlua::Lua, effects: SyncEffects) {
-    if let Some((bar, value)) = effects.health {
-        super::statusbar::fire_engine_value_changed(lua, bar, value);
+/// What one unit's step still owes once its first write's borrow ends, each written and its script run in the bind's order ([`finish_step`]).
+struct PlateStep {
+    slot: usize,
+    frame: FrameHandle,
+    bar: FrameHandle,
+    /// A plate the pool grew: its frames' first hides.
+    effects: SyncEffects,
+    /// The unit took the plate this step: the show is owed.
+    fresh: bool,
+    /// The health or its max moved since the last step: the bar's load is owed.
+    health: bool,
+    /// The cast moved: the cast bar's write is owed, from the cast the plate last showed.
+    cast: Option<Option<PlateCast>>,
+}
+
+/// The rest of one unit's step, in the bind's order with no model borrow held across a script: the bar's load (`0x98f47f` -> `0x990280`, the value at `0x990300`) while the plate is still hidden, then the show (`0x7256f9`), then the cast bar (`0x725755`), all ahead of the next unit's plate.
+fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
+    fire_effects(lua, step.effects);
+    if step.health {
+        super::statusbar::engine_load(lua, step.bar, state.max_health, state.health);
     }
+    if step.fresh {
+        let shown = crate::script::model_mut_of(lua)
+            .arena
+            .set_shown(step.frame, true);
+        super::event::fire_visibility_changes(lua, shown);
+    }
+    if let Some(was) = step.cast {
+        let mut effects = SyncEffects::default();
+        Plate::drive_cast(
+            &mut crate::script::model_mut_of(lua),
+            step.slot,
+            was.as_ref(),
+            state.cast.as_ref(),
+            &mut effects,
+        );
+        fire_effects(lua, effects);
+    }
+}
+
+/// Fire one write's effects with no model borrow held: the hide (`0x725870`) runs its script in the call, ahead of the next unit's plate.
+fn fire_effects(lua: &mlua::Lua, effects: SyncEffects) {
     if effects.visibility.is_empty() && effects.values.is_empty() {
         return;
     }
@@ -421,22 +456,26 @@ fn walk_plates(
     for &stop in &stops {
         let visit = walk[stop as usize];
         let state = visit.state.and_then(|i| states.get(i as usize));
+        if let (Some(state), Some((world, geometry))) = (state, bind) {
+            let step = {
+                let mut model = crate::script::model_mut_of(lua);
+                moved |= !model.nameplates.assigned.contains_key(&state.key);
+                bind_and_drive(&mut model, world, geometry, state)
+            };
+            // A plate nothing moved on owes nothing: one borrow for it.
+            if step.fresh || step.health || step.cast.is_some() {
+                finish_step(lua, step, state);
+            }
+            continue;
+        }
         let effects = {
             let mut model = crate::script::model_mut_of(lua);
-            match (state, bind) {
-                (Some(state), Some((world, geometry))) => {
-                    moved |= !model.nameplates.assigned.contains_key(&state.key);
-                    bind_and_drive(&mut model, world, geometry, state)
-                }
-                _ => {
-                    let mut effects = SyncEffects::default();
-                    if let Some(slot) = model.nameplates.assigned.remove(&visit.key) {
-                        Plate::retire(&mut model, slot, &mut effects);
-                        moved = true;
-                    }
-                    effects
-                }
+            let mut effects = SyncEffects::default();
+            if let Some(slot) = model.nameplates.assigned.remove(&visit.key) {
+                Plate::retire(&mut model, slot, &mut effects);
+                moved = true;
             }
+            effects
         };
         fire_effects(lua, effects);
     }
@@ -444,13 +483,13 @@ fn walk_plates(
     moved
 }
 
-/// One unit's plate step in the walk: bind it a plate when it has none, lay it out, write what moved.
+/// One unit's plate step in the walk: bind it a plate when it has none, lay it out, write the look that moved and name what the step still owes.
 fn bind_and_drive(
     model: &mut Model,
     world: FrameHandle,
     geometry: PlateGeometry,
     state: &PlateState,
-) -> SyncEffects {
+) -> PlateStep {
     let mut effects = SyncEffects::default();
     let slot = match model.nameplates.assigned.get(&state.key) {
         Some(&i) => i,
@@ -471,8 +510,7 @@ fn bind_and_drive(
     if model.nameplates.plates[slot].laid_out != Some(geometry) {
         Plate::lay_out(model, slot, geometry);
     }
-    Plate::drive(model, slot, state, &mut effects);
-    effects
+    Plate::drive(model, slot, state, effects)
 }
 
 impl Plate {
@@ -747,38 +785,25 @@ impl Plate {
     }
 
     /// The unit's step of the walk on its plate, each property only when it moved; the seat is
-    /// the seat pass's ([`Plate::seat`]). The bar and the per-frame look are written here until #1768.
-    fn drive(model: &mut Model, i: usize, state: &PlateState, effects: &mut SyncEffects) {
+    /// the seat pass's ([`Plate::seat`]). The show, the bar's load and the cast bar are owed to
+    /// [`finish_step`], each with its script. The bar and the per-frame look are written in the
+    /// walk until #1768.
+    fn drive(model: &mut Model, i: usize, state: &PlateState, effects: SyncEffects) -> PlateStep {
         let p = &model.nameplates.plates[i];
         let (frame, bar) = (p.frame, p.bar);
         let (glow, name, level, skull, raid, fill) =
             (p.glow, p.name, p.level, p.skull, p.raid, p.fill);
         let last = p.last.clone();
 
-        if last.is_none() {
-            effects
-                .visibility
-                .extend(model.arena.set_shown(frame, true));
-        }
         if last.as_ref().is_none_or(|l| l.alpha != state.alpha) {
             model.arena.set_alpha(frame, state.alpha);
         }
 
-        // Raw health on the bar; the fill's reaction colour brightens while lit (`LIT_BOOST`).
-        if last
+        // Raw health on the bar, loaded past this borrow; the fill's reaction colour brightens
+        // while lit (`LIT_BOOST`).
+        let health = last
             .as_ref()
-            .is_none_or(|l| l.health != state.health || l.max_health != state.max_health)
-        {
-            if let Some(KindState::StatusBar(sb)) =
-                model.arena.frame_mut(bar).map(|f| &mut f.kind_state)
-            {
-                sb.min = 0.0;
-                sb.max = state.max_health;
-                sb.value = state.health.clamp(0.0, state.max_health);
-                (sb.range_set, sb.value_set) = (true, true);
-            }
-            effects.health = Some((bar, state.health));
-        }
+            .is_none_or(|l| l.health != state.health || l.max_health != state.max_health);
         if last
             .as_ref()
             .is_none_or(|l| l.bar_colour != state.bar_colour || l.lit != state.lit)
@@ -832,11 +857,6 @@ impl Plate {
             }
         }
 
-        if last.as_ref().is_none_or(|l| l.cast != state.cast) {
-            let was = last.as_ref().and_then(|l| l.cast.as_ref());
-            Plate::drive_cast(model, i, was, state.cast.as_ref(), effects);
-        }
-
         if last.as_ref().is_none_or(|l| l.raid_icon != state.raid_icon) {
             match state.raid_icon {
                 Some(idx) => {
@@ -850,6 +870,21 @@ impl Plate {
         }
 
         model.nameplates.plates[i].last = Some(state.clone());
+        let fresh = last.is_none();
+        let cast = match last {
+            Some(l) if l.cast == state.cast => None,
+            Some(l) => Some(l.cast),
+            None => Some(None),
+        };
+        PlateStep {
+            slot: i,
+            frame,
+            bar,
+            effects,
+            fresh,
+            health,
+            cast,
+        }
     }
 
     /// The cast bar's write (`0x98f040`, `0x98e7e0`), each part only when it moved.
