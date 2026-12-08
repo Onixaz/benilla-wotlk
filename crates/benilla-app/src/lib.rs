@@ -131,6 +131,10 @@ pub(crate) mod test_support;
 mod text_filter;
 mod text_reshape;
 mod textinput;
+/// The scripted session, `WOW_TRAIN`: in a dev build and the PGO training build
+/// (`scripts/pgo-train.sh`), never a player build.
+#[cfg(any(feature = "dev", pgo_train))]
+mod train;
 mod transport;
 mod tutorial;
 mod ui_achievement;

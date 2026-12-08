@@ -15,6 +15,10 @@ authors = ["Juozas Polikevičius <onixaz@gmail.com>"]
 [workspace.lints.clippy]
 too_many_arguments = "allow"
 
+# `pgo_train` is the cfg `scripts/pgo-train.sh` passes in the training build's rustflags.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(pgo_train)'] }
+
 [workspace.dependencies]
 anyhow = "1.0.102"
 # bevy's default features spelled out without `audio`: `2d`, `3d` and `ui` each pull `bevy_audio`

@@ -113,6 +113,11 @@ pub(crate) struct DevProbesPlugin;
 impl Plugin for DevProbesPlugin {
     #[cfg_attr(not(feature = "dev"), allow(unused_variables))]
     fn build(&self, app: &mut App) {
+        // `WOW_TRAIN=<lua file>`: a scripted session, which the PGO training build carries too.
+        #[cfg(any(feature = "dev", pgo_train))]
+        if std::env::var_os("WOW_TRAIN").is_some() {
+            app.add_plugins(crate::train::TrainPlugin);
+        }
         #[cfg(feature = "dev")]
         {
             // `$WOW_CAPTURE`: one deterministic screenshot, then exit.

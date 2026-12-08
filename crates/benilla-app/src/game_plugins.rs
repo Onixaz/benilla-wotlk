@@ -2038,6 +2038,8 @@ pub(crate) mod schedule_tests {
          "runs in the progress packet's handler turn, as 12340's handler shows its line (`0x6d82e9`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_unit.rs", "world_entry", Because::Deliberate,
          "never scheduled: our create's step and the UI init's end run it with the in-game UI up (`0x6e8186`, `0x52ae84`), as 12340's UI init always precedes the create"),
+        ("train.rs", "drive", Because::Deliberate,
+         "gated on `ingame_ui_up` where `WOW_TRAIN` registers it, which this test's client does not: what it takes is the session file's own text, run once"),
         ("ui_script/extract/mod.rs", "paint_extract", Because::Deliberate,
          "per-frame paint and cost state, not a queue; run by `paint_script`"),
         ("ui_script/glue_mgr.rs", "fire", Because::Deliberate,
