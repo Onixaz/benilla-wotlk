@@ -212,6 +212,8 @@ impl Plugin for WorldFoundation {
         crate::collision::add_moved_position_sync(app, FixedPostUpdate);
         crate::collision::use_change_aware_child_sync(app);
         crate::collision::use_change_aware_aabb_refit(app);
+        // No dynamics, so no collider mass: the update re-walks each attached trimesh's triangles.
+        crate::collision::drop_collider_mass_update(app, FixedPostUpdate);
         // `WOW_PHYS_HZ=<hz>`: the fixed loop's rate, a measurement lever and never a setting (at
         // 8 Hz streamed colliders reach the spatial trees up to 125 ms late).
         if let Some(hz) = std::env::var("WOW_PHYS_HZ")
