@@ -108,7 +108,8 @@ impl ProbeShield {
 }
 
 /// Whether `user` is a probe account, `probe` followed by digits: the identity an unattended run
-/// logs in with (`docs/CONTRIBUTING.md`, "Running it unattended"). No other account is touched.
+/// logs in with (`docs/CONTRIBUTING.md`, "Running it unattended"). No other account is touched,
+/// a declared probe identity under another name included (#1766).
 fn is_probe_account(user: &str) -> bool {
     // Byte-wise: a `&str` slice at 5 would panic mid-char on non-ASCII input.
     let Some((prefix, digits)) = user.as_bytes().split_at_checked(5) else {
@@ -402,6 +403,65 @@ mod tests {
         ] {
             assert!(!rig_asks_for_gm_off(spec), "{spec:?}");
         }
+    }
+
+    /// The armed path end to end: on a probe account's world entry the driver types the shield's
+    /// line into the VM's chat input with the `World` lent, and the server's answer arms it; any
+    /// other account is sent nothing.
+    #[test]
+    fn a_probe_accounts_entry_types_the_shield_and_the_answer_arms_it() {
+        const ME: u64 = 7;
+        let run = |account: &str| -> (Vec<String>, ShieldReport, ShieldReport) {
+            let mut app = App::new();
+            app.init_resource::<ProbeShield>()
+                .init_resource::<Time>()
+                .init_resource::<NameCache>()
+                .insert_resource(SelfGuid(Some(ME)))
+                .insert_resource(LoginIntent::as_account(account))
+                .add_message::<EnteredWorldMessage>()
+                .add_message::<ServerSaidMessage>()
+                .add_systems(Update, drive_shield);
+            let world = app.world_mut();
+            world
+                .resource_mut::<NameCache>()
+                .insert_player(ME, "Probeone".into(), None);
+            world.spawn((
+                SelfPlayer,
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[])),
+            ));
+            world.insert_non_send_resource(UiScript::new().expect("VM"));
+            world.write_message(EnteredWorldMessage {
+                tutorial_flags: None,
+            });
+            app.update();
+            let typed = app
+                .world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .take_chat_input();
+            let before = app.world().resource::<ProbeShield>().report();
+            app.world_mut().write_message(ServerSaidMessage {
+                text: "You set god mode to on for [Probeone].".into(),
+            });
+            app.update();
+            let after = app.world().resource::<ProbeShield>().report();
+            (typed, before, after)
+        };
+
+        let (typed, before, after) = run("probe1");
+        assert_eq!(
+            typed.first().map(String::as_str),
+            Some(".cheat god on Probeone"),
+            "the shield's line first, naming the character"
+        );
+        assert_eq!(before, ShieldReport::Arming);
+        assert_eq!(after, ShieldReport::Armed, "the server's answer arms it");
+
+        let (typed, before, after) = run("someone");
+        assert!(typed.is_empty(), "no other account is sent anything");
+        assert_eq!(
+            (before, after),
+            (ShieldReport::NotOurs, ShieldReport::NotOurs)
+        );
     }
 
     #[test]
