@@ -69,6 +69,12 @@ impl ScreenFade {
         self.phase == Phase::Black
     }
 
+    /// Ramping to black, for tests.
+    #[cfg(test)]
+    pub(crate) fn is_fading_out(&self) -> bool {
+        self.phase == Phase::Out
+    }
+
     /// No fade in progress and the world fully visible.
     #[cfg(test)]
     fn is_clear(&self) -> bool {

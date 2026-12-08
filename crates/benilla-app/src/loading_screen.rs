@@ -240,6 +240,43 @@ impl LoadingScreen {
         self.active
     }
 
+    /// The load behind the cover is in: where 12340's blocking load has returned, and its screen
+    /// still stands until our player's init drops it (`0x6e81d3`) or a cinematic's begin does.
+    pub(crate) fn loaded(&self) -> bool {
+        self.active && self.ready_frames >= CLEAR_AFTER_READY_FRAMES
+    }
+
+    /// One more ready frame; the screen drops on its own once enough are in, unless a started
+    /// cinematic holds it: the init skips its disable for one (`0x6e81b8`). Returns whether it dropped.
+    fn count_ready(&mut self, held: bool) -> bool {
+        self.ready_frames = self.ready_frames.saturating_add(1);
+        if held || self.ready_frames < CLEAR_AFTER_READY_FRAMES {
+            return false;
+        }
+        self.dismiss();
+        true
+    }
+
+    /// The cinematic's begin takes the screen down at full black, ahead of `CINEMATIC_START`
+    /// (`0x527fe0`, `0x527fec`): once per run, so a screen raised later in the flight stands.
+    fn drop_for_cinematic(&mut self, run: Option<u64>, seen: &mut Option<u64>) {
+        if run.is_some() && run != *seen && self.active {
+            self.dismiss();
+            info!("loading screen: cleared (cinematic begin)");
+        }
+        *seen = run;
+    }
+
+    /// A cover whose load is in, for tests.
+    #[cfg(test)]
+    pub(crate) fn test_loaded() -> Self {
+        Self {
+            active: true,
+            ready_frames: CLEAR_AFTER_READY_FRAMES,
+            ..Self::default()
+        }
+    }
+
     /// An active cover, for tests.
     #[cfg(test)]
     pub(crate) fn test_covering() -> Self {
@@ -910,6 +947,8 @@ fn drive_loading_screen(
     context: (
         Option<Res<CurrentMap>>,
         Query<&Window, With<bevy::window::PrimaryWindow>>,
+        Option<Res<crate::cinematic::Cinematic>>,
+        Local<Option<u64>>,
     ),
     maps: Option<Res<MapCatalogRes>>,
     screens: Option<Res<LoadingScreenCatalogRes>>,
@@ -968,7 +1007,16 @@ fn drive_loading_screen(
     ) = edges;
     let (progress, focus) = (&stream.0, &stream.1);
     let now = time.elapsed_secs();
-    let (current_map, window) = context;
+    let (current_map, window, cinematic, mut begun) = context;
+    // A started cinematic's fade owns the drop (`0x6e81b8`); its begin drops the screen once per
+    // run, at full black (`0x527fe0`).
+    let held = cinematic
+        .as_deref()
+        .is_some_and(|c| c.holds_loading_screen());
+    let run = cinematic.as_deref().and_then(|c| c.begun_run());
+    if run != *begun {
+        screen.drop_for_cinematic(run, &mut *begun);
+    }
     let map_id = current_map.as_ref().map(|m| m.0);
     // The physics hold releases on the same residency signal, so the body's world is live first.
     let player_settling = player.as_ref().is_some_and(|p| p.settling);
@@ -1074,9 +1122,7 @@ fn drive_loading_screen(
             && warm.satisfied()
             && entry_ui_pending.is_none()
         {
-            screen.ready_frames += 1;
-            if screen.ready_frames >= CLEAR_AFTER_READY_FRAMES {
-                screen.dismiss();
+            if screen.count_ready(held) {
                 info!(
                     "loading screen: cleared ({}/{} resident, {:.1}s)",
                     progress.ready,
@@ -1286,6 +1332,38 @@ mod tests {
         cover.tick(true);
         assert!(!cover.presented(), "the next raise starts its own count");
     }
+
+    /// Our player's init skips the screen's disable for a cinematic it started (`0x6e81b8` past
+    /// `0x6e81d3`): the screen stands, its load in, until the cinematic's begin drops it (`0x527fe0`).
+    #[test]
+    fn a_started_cinematic_holds_the_screen_until_its_begin_drops_it() {
+        let mut screen = LoadingScreen::default();
+        screen.raise("world entry", false, Some(0), 0.0);
+        for _ in 0..CLEAR_AFTER_READY_FRAMES + 2 {
+            assert!(!screen.count_ready(true), "held: no drop of its own");
+        }
+        assert!(screen.covering() && screen.loaded());
+        let mut seen = None;
+        screen.drop_for_cinematic(None, &mut seen);
+        assert!(screen.covering(), "no run has begun");
+        screen.drop_for_cinematic(Some(7), &mut seen);
+        assert!(!screen.covering() && !screen.loaded());
+        // A screen raised during the same run is not the begin's to drop.
+        screen.raise("worldport", false, Some(1), 0.0);
+        screen.drop_for_cinematic(Some(7), &mut seen);
+        assert!(screen.covering());
+        screen.dismiss();
+
+        // With no cinematic the same frames drop it, as the init's disable does (`0x6e81d3`).
+        screen.raise("world entry", false, Some(0), 0.0);
+        assert!(!screen.loaded(), "a raise starts its own load");
+        let dropped: Vec<bool> = (0..CLEAR_AFTER_READY_FRAMES)
+            .map(|_| screen.count_ready(false))
+            .collect();
+        assert_eq!(dropped.last(), Some(&true));
+        assert!(!screen.covering());
+    }
+
     /// vmangos can relocate a character out of an expired instance inside `Player::LoadFromDB`, so
     /// `SMSG_LOGIN_VERIFY_WORLD` names another map than the roster did.
     #[test]

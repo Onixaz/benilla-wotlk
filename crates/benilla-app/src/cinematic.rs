@@ -4,8 +4,8 @@
 //! `CinematicCamera.dbc` shots, each an eye/target/roll path in a `Cameras\*.m2`, evaluated by
 //! [`benilla_formats::CinematicPath`]. This module is the playback.
 //!
-//! - A trigger before the world is up waits in a single-slot latch, last write wins, and starts
-//!   when the world-load gate opens; here the gate is the loading screen.
+//! - A trigger before our player's init waits in a single-slot latch, last write wins, and the
+//!   init starts it under the loading screen, which the start's fade then takes down at black.
 //! - The path plays as an M2 animation (sequence 0, rate 1.0), and a shot ends at its sequence
 //!   band's end ([`CinematicPath::duration_ms`]); shipped fly-bys clamp and play once.
 //! - Every shot, the first included, is announced with `CMSG_NEXT_CINEMATIC_CAMERA` from the shot
@@ -96,6 +96,18 @@ impl Cinematic {
         (self.started && self.pending.is_some())
             || self.playing.is_some()
             || self.settling.is_some()
+    }
+
+    /// A started cinematic whose fade has not ended keeps the loading screen up: the init skips
+    /// its disable (`0x6e81b8`) and the fade's end is what drops it (`0x527fe0`).
+    pub(crate) fn holds_loading_screen(&self) -> bool {
+        self.started && self.pending.is_some()
+    }
+
+    /// The run whose begin has armed its first shot: each new one drops the loading screen once
+    /// (`0x527fe0`).
+    pub(crate) fn begun_run(&self) -> Option<u64> {
+        self.playing.as_ref().map(|p| p.run)
     }
 
     /// A trigger waits on the world (`[0xc9eaac]`, `0x6e2f73`), read by the zone text's update
@@ -315,6 +327,8 @@ fn on_trigger(
     catalog: Option<Res<Cinematics>>,
     net: Option<Res<NetCommands>>,
     session: Option<Res<crate::ui_logout::LogoutState>>,
+    screen: Option<Res<LoadingScreen>>,
+    mut fade: Option<ResMut<crate::screen_fade::ScreenFade>>,
 ) {
     let benilla_protocol::SessionEvent::CinematicTriggered { cinematic_id: id } = ev else {
         return;
@@ -336,15 +350,43 @@ fn on_trigger(
     }
     // The connection's in-game flag picks the start or the wait (`0x6e2f4e`).
     cine.started = session.is_some_and(|s| s.is_in_game());
+    // The start's input-control bit and its mouse-mode update are not built (`0x528be5`, #1755).
+    if cine.started {
+        if let Some(fade) = fade.as_deref_mut() {
+            fade_to_begin(fade, screen.as_deref());
+        }
+    }
+}
+
+/// The start's tail: with our player held it arms the 0.25 s fade (`0x528bf2`, `0x528c22`) whose
+/// end is the cinematic's begin (`0x527fe0`); true once the screen is black. Under the loading
+/// screen the ramp waits for the streamed load, which 12340's blocking one has finished by the init.
+fn fade_to_begin(
+    fade: &mut crate::screen_fade::ScreenFade,
+    screen: Option<&LoadingScreen>,
+) -> bool {
+    if screen.is_some_and(|s| s.covering() && !s.loaded()) {
+        return false;
+    }
+    fade.fade_out(crate::screen_fade::CINEMATIC);
+    fade.is_black()
 }
 
 /// Our player's init starts the trigger that waited on it (`0x6e819e`, `0x6e81aa`), behind the
-/// session's in-game set (`0x6e8199`): the flag stands from here, under the loading screen.
+/// session's in-game set (`0x6e8199`): the flag stands from here, and the loading screen with it
+/// ([`Cinematic::holds_loading_screen`]) until the start's fade ends.
 pub(crate) fn start_waiting(world: &mut World) {
-    if let Some(mut cine) = world.get_resource_mut::<Cinematic>() {
-        if cine.pending.is_some() && !cine.started {
-            cine.started = true;
-        }
+    let Some(mut cine) = world.get_resource_mut::<Cinematic>() else {
+        return;
+    };
+    if cine.pending.is_none() || cine.started {
+        return;
+    }
+    cine.started = true;
+    if world.contains_resource::<crate::screen_fade::ScreenFade>() {
+        world.resource_scope(|world, mut fade: Mut<crate::screen_fade::ScreenFade>| {
+            fade_to_begin(&mut fade, world.get_resource::<LoadingScreen>());
+        });
     }
 }
 
@@ -362,7 +404,8 @@ fn relinquish(cine: &mut Cinematic, net: Option<&NetCommands>, why: &str) {
     cine.started = false;
 }
 
-/// Play a started cinematic once the world is actually up: its fade to black, then its first shot.
+/// The started cinematic's begin, the end of its start's fade (`0x527fe0`): the first shot, whose
+/// arm drops the loading screen and lets `CINEMATIC_START` fire this frame (`0x527fec`).
 fn start_pending(
     mut cine: ResMut<Cinematic>,
     catalog: Option<Res<Cinematics>>,
@@ -373,9 +416,9 @@ fn start_pending(
     mut fade: ResMut<crate::screen_fade::ScreenFade>,
 ) {
     let Some(id) = cine.pending else { return };
-    // The world-load gate: in the world, where `CinematicFrame` (the only ESC route) exists, and
-    // not under the loading cover, which would hide the opening seconds.
-    if *state.get() != ClientState::InWorld || screen.is_some_and(|s| s.covering()) {
+    // A trigger still waiting on our player's init has not started (`0x6e2f73`); the begin needs
+    // the world, where `CinematicFrame` (the only ESC route) exists.
+    if !cine.started || *state.get() != ClientState::InWorld {
         return;
     }
     let (Some(catalog), Some(assets)) = (catalog, assets) else {
@@ -383,12 +426,11 @@ fn start_pending(
     };
     // The shot is armed as the fade-out's completion, so all below runs at full black. Gated after
     // every can't-play return, so a failed start never darkens the screen.
-    if !fade.is_black() {
-        fade.fade_out(crate::screen_fade::CINEMATIC);
-        // A latch a natural end left for its playback starts here.
-        cine.started = true;
+    if !fade_to_begin(&mut fade, screen.as_deref()) {
         return;
     }
+    // The begin's first act drops the loading screen a waiting trigger's init left up
+    // (`0x527fe0`): the screen's own driver does it this frame, on the run armed below.
     cine.pending = None;
     cine.started = false;
 
@@ -948,7 +990,7 @@ mod trigger_turn {
     }
 
     /// In the game the handler calls the start (`0x6e2f5a`), which sets the flag (`0x528bd6`): it
-    /// stands when the handler returns, with no frame run and no fade begun.
+    /// stands when the handler returns, with no frame run.
     #[test]
     fn a_trigger_in_the_game_sets_the_flag_in_the_packets_turn() {
         let mut world = world(true);
@@ -969,6 +1011,70 @@ mod trigger_turn {
         start_waiting(&mut world);
         assert!(world.resource::<Cinematic>().in_progress());
         assert!(world.resource::<Cinematic>().is_waiting());
+    }
+
+    /// The start arms its fade before it returns (`0x528bf2`, `0x528c22`): in the game the ramp is
+    /// running at the handler's return, and its end is the begin (`0x527fe0`).
+    #[test]
+    fn a_trigger_in_the_game_arms_the_fade_in_the_packets_turn() {
+        let mut world = world(true);
+        world.init_resource::<crate::screen_fade::ScreenFade>();
+        world.init_resource::<LoadingScreen>();
+        trigger(&mut world, 41);
+        let mut fade = world.resource_mut::<crate::screen_fade::ScreenFade>();
+        assert!(fade.is_fading_out(), "armed by the handler, no frame run");
+        assert!(!fade_to_begin(&mut fade, None), "the ramp has not ended");
+        fade.fade_out(0.0);
+        assert!(fade_to_begin(&mut fade, None), "black is the begin");
+    }
+
+    /// A trigger that waited is started by our init under the loading screen, which the init then
+    /// leaves up (`0x6e81b8`): the screen is held, the fade runs once its load is in, and the
+    /// fade's end is what may drop it (`0x527fe0`), never the screen itself.
+    #[test]
+    fn a_waiting_trigger_holds_the_loading_screen_for_its_fade() {
+        let mut world = world(false);
+        world.init_resource::<crate::screen_fade::ScreenFade>();
+        world.insert_resource(LoadingScreen::test_covering());
+        trigger(&mut world, 41);
+        assert!(
+            !world.resource::<Cinematic>().holds_loading_screen(),
+            "a trigger still waiting on the init holds nothing"
+        );
+        start_waiting(&mut world);
+        assert!(world.resource::<Cinematic>().holds_loading_screen());
+        assert!(
+            !world
+                .resource::<crate::screen_fade::ScreenFade>()
+                .is_fading_out(),
+            "the streamed load is not in: the ramp waits where 12340's load has returned"
+        );
+
+        world.insert_resource(LoadingScreen::test_loaded());
+        world.resource_scope(|world, mut fade: Mut<crate::screen_fade::ScreenFade>| {
+            let screen = world.resource::<LoadingScreen>();
+            assert!(!fade_to_begin(&mut fade, Some(screen)));
+            assert!(
+                fade.is_fading_out(),
+                "the load is in: the fade runs over the screen"
+            );
+            fade.fade_out(0.0);
+            assert!(fade_to_begin(&mut fade, Some(screen)));
+        });
+        assert!(
+            world.resource::<LoadingScreen>().covering(),
+            "the screen stood through the whole ramp"
+        );
+    }
+
+    /// The hold ends with the start: a stopped or abandoned trigger gives the screen back.
+    #[test]
+    fn a_stopped_trigger_releases_the_loading_screen() {
+        let mut world = world(true);
+        trigger(&mut world, 41);
+        assert!(world.resource::<Cinematic>().holds_loading_screen());
+        stop(&mut world.resource_mut::<Cinematic>(), None);
+        assert!(!world.resource::<Cinematic>().holds_loading_screen());
     }
 
     /// With nothing waiting the init starts nothing, and an id naming no shot never sets the flag.
