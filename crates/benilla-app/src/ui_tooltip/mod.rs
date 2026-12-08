@@ -134,6 +134,29 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
     crate::ui_script::safe_world::lend(world, |s| s.world_tooltip_fade());
 }
 
+/// The world frame's exit (`0x4f5c10`), inside the focus change behind its `OnLeave` (`0x4f5c23`)
+/// and ahead of the new focus's `OnEnter` (`0x493fe9`): a tracked object (`0x4f5c28`-`0x4f5c38`)
+/// runs the track with nothing (`0x4f5c4d`), which zeroes `"mouseover"` (`0x51f7eb`, `0x51f82d`)
+/// and fades the plate (`0x51f807`), and the cell clears (`0x4f5c55`, `0x4f5c5b`).
+pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
+    let mut script = benilla_ui::script::UiScript::in_call(lua);
+    let tracked = crate::ui_script::safe_world::with_world(|world| {
+        let mut track = world.get_resource_mut::<MouseoverTrack>()?;
+        let last = track.0.get(&script);
+        if *last == LastHover::None {
+            return None;
+        }
+        *last = LastHover::None;
+        world.get_resource_mut::<MouseoverGuid>()?.0 = None;
+        Some(())
+    })
+    .flatten()
+    .is_some();
+    if tracked {
+        script.world_tooltip_fade();
+    }
+}
+
 /// A rebuild callback on the unit `guid` (`0x512ab0`): the plate holding it, shown and not fading,
 /// is built again on the guid (`0x512af1`).
 fn refresh_held(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
@@ -392,12 +415,6 @@ fn plan_mouseover_tooltip(
     let over_ui = memo.over_ui.as_deref().is_some_and(|o| o.0);
     if *memo.from_focus && over_ui && !focus_hit && unit.is_none() {
         return calls;
-    }
-    // The focus left the world frame for one naming a unit: the exit ran the track with nothing
-    // first (`0x4f5c28`-`0x4f5c5b`), so the frame's unit is a change even when it is the world's
-    // pick (`0x4f599d`), its plate fading (`0x51f807`) and its event firing again (`0x51f8c6`).
-    if focus_hit && !*memo.from_focus && *last != LastHover::None {
-        track_moves(last, LastHover::None, &mut calls);
     }
     *memo.from_focus = focus_hit && unit.is_some();
     // Published at this step, the plate and its event behind it (`0x51f7eb`, `0x51f82d`).

@@ -501,6 +501,11 @@ fn answer_step(
         crate::minimap::blips::track_update(lua, *track);
         return Some(HostAnswer::Done);
     }
+    // The world frame's exit, whose plate fade runs with no borrow held.
+    if matches!(ask, HostAsk::WorldFrameExit) {
+        crate::ui_tooltip::world_frame_exit(lua);
+        return Some(HostAnswer::Done);
+    }
     crate::ui_script::safe_world::with_world(|world| {
         match ask.clone() {
         HostAsk::GuildBank(request) => world
@@ -610,7 +615,7 @@ fn answer_step(
             Some(HostAnswer::Done)
         }
         // Answered above, outside the borrow.
-        HostAsk::MinimapTrack(_) => None,
+        HostAsk::MinimapTrack(_) | HostAsk::WorldFrameExit => None,
     }
     })
     .flatten()

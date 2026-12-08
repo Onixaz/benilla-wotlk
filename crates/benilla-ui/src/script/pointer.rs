@@ -121,6 +121,12 @@ fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
         .is_some_and(|f| f.kind == crate::widget::FrameKind::WorldFrame)
 }
 
+/// Whether the world frame holds the mouse focus with `h` under the pointer: itself, or one of its
+/// nameplates, which the reference picks while the world frame holds the focus (`0x4fa094`).
+fn holds_world_focus(model: &Model, h: FrameHandle) -> bool {
+    is_world_handle(model, h) || model.nameplates.holds(h)
+}
+
 /// Whether `(x, y)` falls inside one of this frame's hyperlink spans, the engine half of the
 /// reference's per-span hyperlink-button children.
 fn link_span_hit(model: &Model, fh: FrameHandle, x: f32, y: f32) -> bool {
@@ -438,6 +444,7 @@ impl UiScript {
             slider_change,
             color_change,
             minimap_exit,
+            world_exit,
             hover_changed,
         ): (
             Option<u32>,
@@ -446,6 +453,7 @@ impl UiScript {
             Option<(u32, f32)>,
             Option<(u32, f64, f64, f64)>,
             Option<FrameHandle>,
+            bool,
             bool,
         ) = {
             let mut model = self.model_mut();
@@ -466,6 +474,7 @@ impl UiScript {
                     slider_change,
                     color_change,
                     None,
+                    false,
                     false,
                 )
             } else {
@@ -488,6 +497,9 @@ impl UiScript {
                             .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
                     })
                     .and_then(|_| model.arena.lookup("GameTooltip"));
+                // The focus leaving the world frame for a frame that is not its own plate.
+                let world_exit = old_handle.is_some_and(|h| holds_world_focus(&model, h))
+                    && !new_handle.is_some_and(|h| holds_world_focus(&model, h));
                 model.mouseover = new_handle;
                 // Re-link any button leaving or entering hover to its state's font object
                 // (`0x96fd00`/`0x96fca0` → `0x96f4a0`).
@@ -511,6 +523,7 @@ impl UiScript {
                     slider_change,
                     color_change,
                     minimap_exit,
+                    world_exit,
                     true,
                 )
             }
@@ -562,6 +575,11 @@ impl UiScript {
             {
                 self.push_error(e);
             }
+        }
+        // The world frame's exit, behind its `OnLeave` (`0x4f5c23`) and ahead of the new focus's
+        // enter (`0x493fd7` before `0x493fe9`): the host runs its track with nothing (`0x4f5c4d`).
+        if world_exit {
+            let _ = super::calls::ask_host(&self.lua, &super::HostAsk::WorldFrameExit);
         }
         if let Some(nid) = enter_id {
             if let Err(e) =

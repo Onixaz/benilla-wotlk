@@ -158,6 +158,11 @@ pub(crate) struct NamePlates {
 }
 
 impl NamePlates {
+    /// Whether `frame` is one of the pool's plates.
+    pub(crate) fn holds(&self, frame: FrameHandle) -> bool {
+        self.by_frame.contains_key(&frame)
+    }
+
     /// Whether the veto refuses `frame`: only a plate, only while the veto stands.
     pub(crate) fn vetoes(&self, frame: FrameHandle) -> bool {
         self.hit_test_vetoed && self.by_frame.contains_key(&frame)

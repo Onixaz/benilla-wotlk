@@ -1234,9 +1234,11 @@ fn the_mouseover_token_follows_the_track_not_the_pick() {
     assert_eq!(guid(&mut app), Some(format!("0x{:016X}", 0x57)));
 }
 
-/// The pointer leaving a unit in the world for a frame that names the same unit: the world
-/// frame's exit ran the track with nothing (`0x4f5c28`-`0x4f5c5b`), so the frame's track sees a
-/// change (`0x4f599d`), the world plate fades (`0x51f807`), none is built (`0x51f891`) and
+/// The pointer leaving a unit in the world for a frame that names the same unit. The focus change
+/// runs the world frame's exit behind its `OnLeave` and ahead of the new focus's `OnEnter`
+/// (`0x493fd7`, `0x4f5c23`, `0x493fe9`): the track runs with nothing (`0x4f5c28`-`0x4f5c4d`), so
+/// that `OnEnter` reads no mouseover (`0x51f82d`) and the plate fades (`0x51f807`). The frame's
+/// track then sees a change (`0x4f5c55`, `0x4f599d`): no plate is built (`0x51f891`) and
 /// `UPDATE_MOUSEOVER_UNIT` fires a second time (`0x51f8c6`). A held frame fires no more.
 #[test]
 fn a_frame_naming_the_worlds_pick_is_a_new_track() {
@@ -1248,9 +1250,24 @@ fn a_frame_naming_the_worlds_pick_is_a_new_track() {
             r#"GameTooltip:SetScript("OnTooltipSetDefaultAnchor", function()
                    Anchored = Anchored + 1
                    GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
-               end)"#,
+               end)
+               local w = CreateFrame("WorldFrame", "WorldFrame") w:SetAllPoints() w:EnableMouse(true)
+               w:SetScript("OnLeave", function() Left = UnitExists("mouseover") end)
+               local p = CreateFrame("Frame", "Pin", UIParent)
+               p:SetFrameStrata("DIALOG") p:SetPoint("BOTTOMLEFT") p:SetWidth(50) p:SetHeight(50)
+               p:EnableMouse(true)
+               p:SetScript("OnEnter", function() Entered = UnitExists("mouseover") or 0 end)"#,
         )
         .unwrap();
+    let walk = |app: &mut App, x: f32, y: f32| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.set_screen_size(1024.0, 768.0);
+            s.resolve();
+            s.mouse_move(x, y);
+        })
+        .expect("a VM");
+    };
+    walk(&mut app, 500.0, 400.0);
     hover_unit(&mut app, pal, PAL);
     assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
     let up = |app: &mut App| {
@@ -1259,7 +1276,22 @@ fn a_frame_naming_the_worlds_pick_is_a_new_track() {
     };
     assert!(up(&mut app), "the world plate is up");
 
-    // The mouse focus is now a frame naming the same unit, a hit at distance 0.
+    // The pointer crosses onto the frame: the exit runs inside the walk.
+    walk(&mut app, 10.0, 10.0);
+    assert_eq!(
+        eval(&mut app, "return Left"),
+        Some(1),
+        "the world frame's OnLeave runs ahead of its exit's track (0x4f5c23)"
+    );
+    assert_eq!(
+        eval(&mut app, "return Entered"),
+        Some(0),
+        "the new focus's OnEnter reads no mouseover (0x493fe9 behind 0x4f5c4d)"
+    );
+    assert!(!up(&mut app), "the world plate faded in the focus change");
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)), "no event");
+
+    // The layer update: the frame names the same unit, a hit at distance 0.
     app.insert_resource(crate::target::FocusFrameUnit(Some(Some(PAL))))
         .insert_resource(crate::ui_script::PointerOverUi(true));
     let on_frame = Hovered {
@@ -1274,7 +1306,7 @@ fn a_frame_naming_the_worlds_pick_is_a_new_track() {
         (Some(1), Some(1), Some(2)),
         "the event fires again and no plate is built"
     );
-    assert!(!up(&mut app), "the world plate faded");
+    assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), Some(1));
     hover(&mut app, on_frame, HoveredObject::default());
     assert_eq!(
         plates(&mut app),

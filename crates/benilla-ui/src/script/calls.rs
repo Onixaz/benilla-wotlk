@@ -92,6 +92,9 @@ pub enum HostAsk {
     /// The mouse walk's Minimap track update (`0x4946d5` -> `0x57c720`): the host compares the
     /// hovered set with the held one and shows, hides or keeps `GameTooltip` in the call.
     MinimapTrack(MinimapTrackAsk),
+    /// The world frame lost the mouse focus (`0x4f5c10`): where it tracks an object (`0x4f5c38`)
+    /// the host runs the track with nothing (`0x4f5c4d`) and clears the cell (`0x4f5c55`).
+    WorldFrameExit,
 }
 
 /// Where the walk's cursor fell for the Minimap's track update.
