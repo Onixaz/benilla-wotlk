@@ -242,6 +242,8 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             // Then the session's in-game set, which cancels a logout still pending (`0x6e8199`).
             sc.ui
                 .world(|world| crate::ui_logout::set_in_game(world, true));
+            // Then the cinematic trigger that waited on the init starts (`0x6e819e`, `0x6e81aa`).
+            sc.ui.world(crate::cinematic::start_waiting);
             // The init's PvP cooldown stamp, after the in-game set (`0x6e8378` -> `0x6e81f2`).
             sc.pvp
                 .enter(fields.player_flags(), std::time::Instant::now());
@@ -3014,12 +3016,35 @@ fn own_currency_watch(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)], at: 
     }
 }
 
+/// Whether `index` is one of our 128 explored words, the range the world map's watch covers (`0x547120`).
+fn is_explored_watch(index: u16) -> bool {
+    let first = benilla_protocol::field::FIELD_PLAYER_EXPLORED_ZONES_1;
+    (first..first + benilla_protocol::messages::PLAYER_EXPLORED_ZONES_SLOTS).contains(&index)
+}
+
 /// Our player watches past the flags in field order: the bank's slot byte, honor, the currency watches, then the arena-team words once per update (`0x6cdda0`).
 fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
     let mut teams_done = false;
     let mut buyback_done = false;
     let mut inventory_signalled = false;
+    let mut explored_done = false;
     for (at, &(index, old, new)) in edges.iter().enumerate() {
+        // The explored words' watch, one handler over the 128, once per update (`0x5470d0`): the map set again over its cells against the bits as they stand (`0x546310`).
+        if is_explored_watch(index) {
+            if !std::mem::replace(&mut explored_done, true) {
+                let words = sc
+                    .index
+                    .0
+                    .get(&guid)
+                    .and_then(|&e| sc.stores.get(e).ok())
+                    .map(crate::ui_world_map::explored_words);
+                if let Some(words) = words {
+                    sc.ui
+                        .write(move |script| script.world_map_explored_moved(words));
+                }
+            }
+            continue;
+        }
         // A visible slot's words: its entry watch first (the type's list, `0x4d5661`), then on the range's first moved word our unit's inventory watch (our list, `0x4d567b`; `0x614223` -> `0x60c260`), `UNIT_INVENTORY_CHANGED` to every token naming us (`0x60c26c`).
         if let Some((slot, entry)) = visible_item_field(index) {
             if entry {
@@ -3482,6 +3507,7 @@ fn merge_fields(
                     || is_slot_watch(e.index)
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE)
                     || is_buyback_watch(e.index)
+                    || is_explored_watch(e.index)
                     || is_skill_watch(e.index)
                     || damage_mods_watch(e.index).is_some()
                     || rating_watch(e.index).is_some()

@@ -1480,8 +1480,8 @@ impl Plugin for CreatureAnimPlugin {
                     // Same frame as the loot kneel: the reference force-plays Loot 50 in the
                     // handler that arms the latch.
                     .after(crate::ui_loot::resolve_loot_kneel)
-                    // `DoEmote`'s local play, written in the chat drain.
-                    .after(crate::ui_chat::ChatDrain)
+                    // `DoEmote`'s local play, written inside the verb's call (`0x500980`).
+                    .after(crate::ui_script::UiDrain)
                     // After Input so a sheath request (the Z toggle) executes the same frame.
                     .after(WorldStage::Input)
                     // `VisualSheath` must land before `resolve_equipment` reads it, or a sheath

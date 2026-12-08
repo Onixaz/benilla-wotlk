@@ -105,15 +105,14 @@ pub(crate) struct StockFeed {
 /// Feed the glue booth from the glue VM while the stock glue screens are up, and stand it down
 /// once they are not (the world entered, the VM gone).
 pub(crate) fn feed_stock_glue_preview(
-    mut script: crate::ui_script::InTurn,
+    script: Option<NonSend<benilla_ui::script::UiScript>>,
     mgr: Res<GlueMgr>,
     state: Option<Res<State<crate::char_select::ClientState>>>,
     mut preview: ResMut<GluePreview>,
     mut feed: Local<super::VmMemo<StockFeed>>,
 ) {
     let in_world = state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
-    let turn = script.turn();
-    let script = turn
+    let script = script
         .as_deref()
         .filter(|s| s.vm_kind() == VmKind::Glue && !in_world);
     let pane = script.and_then(|s| s.glue_scene());

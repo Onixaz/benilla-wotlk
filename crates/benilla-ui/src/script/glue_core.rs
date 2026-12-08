@@ -1,7 +1,8 @@
 //! The glue core's login-screen verbs: the login, the status dialog's button, the saved account,
 //! the four user agreements, the build, the locale, the server, the screen name, the glue music and
-//! the quit. Each reads a slot the host seeds or queues a [`GlueRequest`] the host's glue manager
-//! drains; the screen state machine they drive (the glue manager's update) is the host's.
+//! the quit. Each reads a slot the host seeds or makes a [`GlueRequest`] the host's glue manager
+//! acts on inside the call; the screen state machine they drive (the glue manager's update) is the
+//! host's.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -69,6 +70,7 @@ pub(super) fn leading_int(s: &str) -> i64 {
 }
 
 /// `DefaultServerLogin`'s two strings. Never logged: the `Debug` form names the account only.
+#[derive(Clone, PartialEq)]
 pub struct GlueCredentials {
     pub account: String,
     pub password: String,
@@ -83,8 +85,9 @@ impl std::fmt::Debug for GlueCredentials {
     }
 }
 
-/// A glue verb's effect on the host, drained by its glue manager.
-#[derive(Debug)]
+/// A glue verb's act on the host, which its glue manager runs inside the call
+/// ([`super::ScriptCall::Glue`]).
+#[derive(Clone, Debug, PartialEq)]
 pub enum GlueRequest {
     /// `DefaultServerLogin(account, password)` (`0x4dc260`), handed to the glue manager's login,
     /// whose guards and dialogs are the host's.
@@ -232,10 +235,9 @@ pub struct GlueServer {
     pub rp: bool,
 }
 
-/// The glue core's slots and queue in the VM's model.
+/// The glue core's slots in the VM's model.
 #[derive(Default)]
 pub(crate) struct GlueCore {
-    requests: Vec<GlueRequest>,
     /// The `accountName` CVar, which `GetSavedAccountName` (`0x4dd5d0`) reads.
     saved_account: String,
     notices: [NoticeState; 5],
@@ -262,9 +264,13 @@ pub(crate) struct GlueCore {
 const SCREEN_NAME_MAX: usize = 0x3f;
 
 impl super::UiScript {
-    /// Drain the glue verbs' requests since the last call.
-    pub fn take_glue_requests(&mut self) -> Vec<GlueRequest> {
-        std::mem::take(&mut self.model_mut().glue.requests)
+    /// The glue verbs' acts made where no host was lent, waiting in call order; taken.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_glue_asks(&mut self) -> Vec<GlueRequest> {
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Glue(request) => Some(request.clone()),
+            _ => None,
+        })
     }
 
     /// Seed the saved account name `GetSavedAccountName` answers.
@@ -304,8 +310,9 @@ impl super::UiScript {
     }
 }
 
+/// A glue verb's act on the host, run before the verb returns; the caller holds no model borrow.
 pub(super) fn queue(lua: &Lua, request: GlueRequest) {
-    crate::script::model_mut_of(lua).glue.requests.push(request);
+    super::calls::make(lua, super::ScriptCall::Glue(request));
 }
 
 /// The text of a string global, as [`super::UiScript::global_text`] reads it.
@@ -590,7 +597,7 @@ mod tests {
         s.run_glue_scan_tick();
         s.run("ScanDLLContinueAnyway()").unwrap();
         s.run("DefaultServerLogin('probe', 1234)").unwrap();
-        let reqs = s.take_glue_requests();
+        let reqs = s.take_glue_asks();
         match reqs.as_slice() {
             [GlueRequest::Login(c)] => {
                 assert_eq!((c.account.as_str(), c.password.as_str()), ("probe", "1234"));
@@ -609,7 +616,7 @@ mod tests {
             err.contains("Usage: DefaultServerLogin(\"accountName\", \"password\")"),
             "{err}"
         );
-        assert!(s.take_glue_requests().is_empty());
+        assert!(s.take_glue_asks().is_empty());
     }
 
     #[test]
@@ -633,7 +640,7 @@ mod tests {
         s.run("AcceptEULA()").unwrap();
         assert_eq!(read(&s), (Some(1), None, Some(1), None));
         assert!(matches!(
-            s.take_glue_requests().as_slice(),
+            s.take_glue_asks().as_slice(),
             [GlueRequest::Accept(GlueNotice::Eula)]
         ));
     }
@@ -652,7 +659,7 @@ mod tests {
             ""
         );
         assert!(matches!(
-            s.take_glue_requests().as_slice(),
+            s.take_glue_asks().as_slice(),
             [GlueRequest::SetSavedAccountName(n)] if n.is_empty()
         ));
         let err = s.run("SetSavedAccountName()").unwrap_err().to_string();
@@ -722,7 +729,7 @@ mod tests {
             .unwrap();
         s.run("LaunchURL('http://example.com/\\0http://www.blizzard.com/')")
             .unwrap();
-        let queued = s.take_glue_requests();
+        let queued = s.take_glue_asks();
         assert!(
             matches!(
                 queued.as_slice(),
@@ -733,7 +740,7 @@ mod tests {
         );
         let err = s.run("LaunchURL()").unwrap_err().to_string();
         assert!(err.contains("Usage: LaunchURL(\"URL\")"), "{err}");
-        assert!(s.take_glue_requests().is_empty());
+        assert!(s.take_glue_asks().is_empty());
     }
 
     #[test]

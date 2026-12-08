@@ -294,7 +294,7 @@ mod tests {
 
     fn saved(s: &mut UiScript) -> Vec<GlueAddonList> {
         s.run("SaveAddOns()").unwrap();
-        match s.take_glue_requests().as_slice() {
+        match s.take_glue_asks().as_slice() {
             [] => Vec::new(),
             [GlueRequest::SaveAddOns(lists)] => lists.clone(),
             other => panic!("{other:?}"),

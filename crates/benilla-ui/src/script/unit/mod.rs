@@ -487,7 +487,8 @@ impl super::UiScript {
         model.sound_suppression = model.sound_suppression.saturating_sub(1);
     }
 
-    /// Push whether a cinematic is playing, `InCinematic()`'s answer.
+    /// `InCinematic()`'s answer for a VM with no host state lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn set_in_cinematic(&mut self, playing: bool) {
         set_field!(self, in_cinematic, playing);
     }

@@ -763,7 +763,10 @@ fn a_data_push_refreshes_in_place_and_signals_the_event() {
 fn the_engine_selects_the_players_zone_on_first_entry() {
     let mut s = vm();
     assert_eq!(map(&mut s), (None, 0, 0));
-    s.sync_world_map_to_player_zone();
+    // The feed's copy holds no zone yet: the lookup keys on the one the feedback wrote
+    // (`0x5204e4`, read at `0x547850`).
+    s.set_world_map_feed(player_at(0, -1500.0, -9500.0, 0));
+    s.sync_world_map_to_player_zone(12);
     assert_eq!(map(&mut s), (Some("Elwynn".into()), 2, 1));
 }
 
@@ -948,7 +951,7 @@ fn a_rectless_zone_opens_on_the_floor_under_the_player() {
     assert_eq!(map(&mut s), (Some("CrystalsongForest".into()), 4, 1));
     // The first-entry sync takes the same walk.
     s.set_world_map_feed(standing(571, [5800.0, 600.0, 640.0], 4395, 9002));
-    s.sync_world_map_to_player_zone();
+    s.sync_world_map_to_player_zone(4395);
     assert_eq!(s.world_map_selection(), dalaran(26));
 }
 

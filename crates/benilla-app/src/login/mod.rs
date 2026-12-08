@@ -31,27 +31,16 @@ impl Plugin for LoginPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LoginIntent>()
             .add_message::<GlueLogin>()
-            .add_message::<crate::ui_script::server_alert::LaunchUrl>()
-            .add_systems(
-                Update,
-                // Every state: the reconnect resubmit fires while `InWorld`, and the
-                // authentication edge lands wherever it lands. The glue manager first, in the
-                // drains after the tick whose Lua called its verbs, so its asks reach the policy in
-                // the same frame; the paint's preview and the policy follow it by their slots.
-                crate::ui_script::glue_mgr::drive_glue_mgr
-                    .in_set(crate::ui_script::UiDrain)
-                    .after(crate::realm_select::RealmSelectSet),
-            )
             .add_systems(
                 Update,
                 (
-                    // Off the roster and the screen the manager and the tick just moved.
-                    crate::ui_script::raises::then_fire(
-                        crate::ui_script::glue_scene::feed_stock_glue_preview,
-                    )
-                    .in_set(crate::portrait::GluePreviewFeed)
-                    .in_set(crate::ui_script::UiPaint),
-                    crate::ui_script::server_alert::open_launched,
+                    // The glue pane's scene, read off the VM after the layer update's Lua
+                    // (`0x495823`) where the render draws it (`0x495410`). Every state: the
+                    // reconnect resubmit fires while `InWorld`, and the authentication edge lands
+                    // wherever it lands; the policy takes the asks the idle and the verbs made.
+                    crate::ui_script::glue_scene::feed_stock_glue_preview
+                        .in_set(crate::portrait::GluePreviewFeed)
+                        .in_set(crate::ui_script::UiPaint),
                     answer_glue,
                     drive_policy,
                     to_select_on_auth,

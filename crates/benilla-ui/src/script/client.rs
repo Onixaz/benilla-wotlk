@@ -135,12 +135,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
     )?;
 
-    // `OpeningCinematic()`: sends an empty `CMSG_OPENING_CINEMATIC` (`0xf9`) and returns nothing;
-    // the server may answer with `SMSG_TRIGGER_CINEMATIC`. Arguments are ignored.
+    // `OpeningCinematic()` (`0x5166f0`): sends an empty `CMSG_OPENING_CINEMATIC` (`0xf9`) inside
+    // the call (`0x516727`) and returns nothing; the server may answer with
+    // `SMSG_TRIGGER_CINEMATIC`. Arguments are ignored.
     g.set(
         "OpeningCinematic",
         lua.create_function(|lua, _: MultiValue| {
-            crate::script::model_mut_of(lua).opening_cinematic_asks += 1;
+            super::live::send_in_call(lua, super::VerbSend::OpeningCinematic);
             Ok(())
         })?,
     )?;
@@ -355,9 +356,17 @@ impl super::UiScript {
         self.model_ref().world_ui_visible
     }
 
-    /// Drain the `OpeningCinematic()` calls, each an empty `CMSG_OPENING_CINEMATIC`.
+    /// The `OpeningCinematic()` sends left waiting where no view took them.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_opening_cinematic_asks(&mut self) -> u32 {
-        drain_field!(self, opening_cinematic_asks)
+        self.take_calls_where(|c| {
+            matches!(
+                c,
+                super::ScriptCall::Send(super::VerbSend::OpeningCinematic)
+            )
+            .then_some(())
+        })
+        .len() as u32
     }
 
     /// The `GameMovieFinished()` calls made with no host state lent to stop the movie.

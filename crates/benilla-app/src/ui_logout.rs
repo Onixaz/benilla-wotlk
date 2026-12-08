@@ -49,6 +49,11 @@ impl LogoutState {
         self.pending
     }
 
+    /// The in-game flag (`[conn+0x2f54]`), as the cinematic trigger reads it (`0x6e2f4e`).
+    pub(crate) fn is_in_game(&self) -> bool {
+        self.in_game
+    }
+
     /// The bytes after our player's init, for a test that starts in the game.
     #[cfg(test)]
     pub(crate) fn in_game() -> Self {
@@ -84,12 +89,7 @@ pub(crate) fn run_request(world: &mut World, request: SessionRequest) {
         // Esc out of a cinematic: `StopCinematic` has no binding and no native caller, as
         // `CinematicFrame.xml`'s `OnKeyDown` is the whole skip path.
         SessionRequest::StopCinematic => {
-            if !world.contains_resource::<crate::cinematic::Cinematic>() {
-                return;
-            }
-            world.resource_scope(|world, mut cinematic: Mut<crate::cinematic::Cinematic>| {
-                crate::cinematic::stop(&mut cinematic, world.get_resource::<NetCommands>());
-            });
+            crate::cinematic::stop_in(world);
         }
     }
 }

@@ -2390,7 +2390,7 @@ mod tests {
             "Bob's lone row is the aggregate"
         );
         s.run("SaveAddOns()").unwrap();
-        for request in s.take_glue_requests() {
+        for request in s.take_glue_asks() {
             if let benilla_ui::script::GlueRequest::SaveAddOns(lists) = request {
                 save_glue_addons("Realm", &lists);
             }

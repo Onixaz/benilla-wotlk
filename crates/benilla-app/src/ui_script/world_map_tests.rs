@@ -38,7 +38,7 @@ fn session() -> (UiScript, Vec<String>) {
         }),
         ..Default::default()
     });
-    s.sync_world_map_to_player_zone();
+    s.sync_world_map_to_player_zone(12);
     s.tick(0.01);
     (s, failures)
 }
