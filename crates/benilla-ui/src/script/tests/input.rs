@@ -867,7 +867,7 @@ fn log_of(s: &mut crate::script::UiScript) -> String {
     s.eval::<String>("return table.concat(log, ' ')").unwrap()
 }
 
-/// The reference reads the capture `[mgr+0x80]` at entry and never the hover `[mgr+0x7c]`, so the
+/// The reference reads the capture `[mgr+0x80]` at entry and never the hover `[mgr+0x78]`, so the
 /// release reaches the pressed frame wherever the cursor is; a chat resize grip's `FCF_StopResize`
 /// relies on it (`FloatingChatFrame.xml:292`).
 #[test]
@@ -1035,7 +1035,7 @@ fn showing_a_frame_with_no_mouse_does_not_repick_the_hover() {
 
 /// A disabled Button fires neither `OnEnter` nor `OnLeave`: the button's enter and leave notifies
 /// test `[esi+0x328]` and skip the base notify. It still takes the hover: the walk sets
-/// `[root+0x7c]` before the notify.
+/// `[root+0x78]` before the notify (`0x4946f1`).
 #[test]
 fn a_disabled_button_takes_the_hover_but_fires_no_enter_or_leave() {
     let mut s = script();

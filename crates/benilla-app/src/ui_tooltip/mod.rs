@@ -135,12 +135,17 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
 }
 
 /// The world frame's exit (`0x4f5c10`), inside the focus change behind its `OnLeave` (`0x4f5c23`)
-/// and ahead of the new focus's `OnEnter` (`0x493fe9`): a tracked object (`0x4f5c28`-`0x4f5c38`)
+/// and ahead of the new focus's `OnEnter` (`0x494719`): a tracked object (`0x4f5c28`-`0x4f5c38`)
 /// runs the track with nothing (`0x4f5c4d`), which zeroes `"mouseover"` (`0x51f7eb`, `0x51f82d`)
 /// and fades the plate (`0x51f807`), and the cell clears (`0x4f5c55`, `0x4f5c5b`).
 pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     let mut script = benilla_ui::script::UiScript::in_call(lua);
     let tracked = crate::ui_script::safe_world::with_world(|world| {
+        // Off the world frame no nameplate is picked (`0x4fa094` -> `0x4fa147`): last frame's plate
+        // hover, which the plate driver resets only in the render step (#1685), names nobody.
+        if let Some(mut plate) = world.get_resource_mut::<crate::vplates::PlateHover>() {
+            plate.0 = None;
+        }
         let mut track = world.get_resource_mut::<MouseoverTrack>()?;
         let last = track.0.get(&script);
         if *last == LastHover::None {

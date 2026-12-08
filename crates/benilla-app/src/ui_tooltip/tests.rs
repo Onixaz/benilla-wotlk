@@ -1236,7 +1236,7 @@ fn the_mouseover_token_follows_the_track_not_the_pick() {
 
 /// The pointer leaving a unit in the world for a frame that names the same unit. The focus change
 /// runs the world frame's exit behind its `OnLeave` and ahead of the new focus's `OnEnter`
-/// (`0x493fd7`, `0x4f5c23`, `0x493fe9`): the track runs with nothing (`0x4f5c28`-`0x4f5c4d`), so
+/// (`0x494704`, `0x4f5c23`, `0x494719`): the track runs with nothing (`0x4f5c28`-`0x4f5c4d`), so
 /// that `OnEnter` reads no mouseover (`0x51f82d`) and the plate fades (`0x51f807`). The frame's
 /// track then sees a change (`0x4f5c55`, `0x4f599d`): no plate is built (`0x51f891`) and
 /// `UPDATE_MOUSEOVER_UNIT` fires a second time (`0x51f8c6`). A held frame fires no more.
@@ -1286,7 +1286,7 @@ fn a_frame_naming_the_worlds_pick_is_a_new_track() {
     assert_eq!(
         eval(&mut app, "return Entered"),
         Some(0),
-        "the new focus's OnEnter reads no mouseover (0x493fe9 behind 0x4f5c4d)"
+        "the new focus's OnEnter reads no mouseover (0x494719 behind 0x4f5c4d)"
     );
     assert!(!up(&mut app), "the world plate faded in the focus change");
     assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)), "no event");
@@ -1313,6 +1313,162 @@ fn a_frame_naming_the_worlds_pick_is_a_new_track() {
         (Some(1), Some(1), Some(2)),
         "held: no track"
     );
+}
+
+/// [`named_hover_app`] with a mouse-enabled `WorldFrame`, a frame `Pin` in the bottom-left corner
+/// that records what its `OnEnter` reads, and a cursor-anchored plate, which a fade hides at once.
+fn crossing_app() -> (App, Entity) {
+    let (mut app, pal) = named_hover_app();
+    app.world_mut()
+        .non_send_resource_mut::<UiScript>()
+        .run(
+            r#"GameTooltip:SetScript("OnTooltipSetDefaultAnchor", function()
+                   Anchored = Anchored + 1
+                   GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
+               end)
+               local w = CreateFrame("WorldFrame", "WorldFrame") w:SetAllPoints() w:EnableMouse(true)
+               WorldLeaves = 0
+               w:SetScript("OnLeave", function() WorldLeaves = WorldLeaves + 1 end)
+               local p = CreateFrame("Frame", "Pin", UIParent)
+               p:SetFrameStrata("DIALOG") p:SetPoint("BOTTOMLEFT") p:SetWidth(50) p:SetHeight(50)
+               p:EnableMouse(true)
+               p:SetScript("OnEnter", function() Entered = UnitExists("mouseover") or 0 end)"#,
+        )
+        .unwrap();
+    (app, pal)
+}
+
+/// The hover walk at `(x, y)` with the `World` lent, as the input pass runs it.
+fn walk_to(app: &mut App, x: f32, y: f32) {
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.set_screen_size(1024.0, 768.0);
+        s.resolve();
+        s.mouse_move(x, y);
+    })
+    .expect("a VM");
+}
+
+fn world_plate_up(app: &mut App) -> bool {
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| s.world_tooltip_up())
+        .expect("a VM")
+}
+
+/// A nameplate is picked while the world frame holds the mouse focus (`0x4fa094`, `0x4fa0ee`), so
+/// the pointer moving from the world onto a plate runs no exit, and from the plate onto a frame
+/// runs the world frame's (`0x494704` -> `0x4f5c4d`). Off the world frame no plate is picked
+/// (`0x4fa094` -> `0x4fa147`) and a frame naming no unit runs no track (`0x4fa270`): the plate's
+/// unit is not published again and `UPDATE_MOUSEOVER_UNIT` (`0x51f8c6`) does not fire.
+#[test]
+fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
+    use benilla_ui::script::{PlateGeometry, PlateState};
+    let (mut app, pal) = crossing_app();
+    app.init_resource::<crate::vplates::PlateHover>();
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.set_screen_size(1024.0, 768.0);
+        s.sync_nameplates(
+            PlateGeometry {
+                width: 128.0,
+                height: 32.0,
+                bar_off_x: 4.0,
+                bar_off_y: 4.0,
+                bar_width: 103.0,
+                bar_height: 9.0,
+                level_off_x: 11.8,
+                level_off_y: 9.1,
+                skull_size: 12.8,
+                raid_size: 25.6,
+                cast_off: 4.0,
+                cast_icon_size: 12.8,
+                name_height: 12.8,
+                level_height: 11.0,
+                shadow_offset: 1.0,
+            },
+            &[PlateState {
+                key: PAL,
+                top_centre: (500.0, 400.0),
+                health: 1.0,
+                max_health: 1.0,
+                bar_colour: [1.0, 0.0, 0.0],
+                name: "Pal".to_string(),
+                level: Some(12),
+                skull: false,
+                level_colour: [1.0, 1.0, 0.0],
+                raid_icon: None,
+                alpha: 1.0,
+                lit: false,
+                hovered: false,
+                cast: None,
+            }],
+        );
+    })
+    .expect("a VM");
+    let on_plate = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.hovered_nameplate())
+            .expect("a VM")
+    };
+    walk_to(&mut app, 800.0, 600.0);
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
+
+    // World -> plate: the world frame still holds the focus, so no exit's track runs.
+    walk_to(&mut app, 500.0, 384.0);
+    assert_eq!(on_plate(&mut app), Some(PAL), "the pointer is on the plate");
+    assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), Some(1));
+    assert!(world_plate_up(&mut app), "no exit: the plate stands");
+    // The plate driver's hover, as its last layout left it.
+    app.world_mut()
+        .resource_mut::<crate::vplates::PlateHover>()
+        .0 = Some(pal);
+
+    // Plate -> frame: the world frame's exit.
+    walk_to(&mut app, 10.0, 10.0);
+    assert_eq!(on_plate(&mut app), None);
+    assert_eq!(
+        eval(&mut app, "return Entered"),
+        Some(0),
+        "the new focus's OnEnter reads no mouseover (0x494719 behind 0x4f5c4d)"
+    );
+    assert!(!world_plate_up(&mut app), "the plate faded (0x51f807)");
+    assert_eq!(
+        app.world().resource::<crate::vplates::PlateHover>().0,
+        None,
+        "no plate is picked off the world frame (0x4fa147)"
+    );
+    // The layer update over the frame, which names no unit: no track.
+    app.insert_resource(crate::target::FocusFrameUnit(None))
+        .insert_resource(crate::ui_script::PointerOverUi(true));
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    assert_eq!(
+        plates(&mut app),
+        (Some(1), Some(1), Some(1)),
+        "no second plate, no second event"
+    );
+    assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), None);
+}
+
+/// The mouse focus leaving the mouse index runs its exit at once (`0x4959ba`-`0x4959e0`): hiding
+/// the world frame under the pointer, or disabling its mouse, runs its track with nothing behind
+/// its `OnLeave` (`0x4f5c23`, `0x4f5c4d`), so `"mouseover"` names nobody (`0x51f82d`) and the plate
+/// fades (`0x51f807`).
+#[test]
+fn the_world_frame_leaving_the_mouse_index_runs_its_exit() {
+    for leave in ["WorldFrame:Hide()", "WorldFrame:EnableMouse(false)"] {
+        let (mut app, pal) = crossing_app();
+        walk_to(&mut app, 800.0, 600.0);
+        hover_unit(&mut app, pal, PAL);
+        assert!(world_plate_up(&mut app), "{leave}: the world plate is up");
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(leave).unwrap())
+            .expect("a VM");
+        assert_eq!(eval(&mut app, "return WorldLeaves"), Some(1), "{leave}");
+        assert_eq!(
+            eval(&mut app, r#"return UnitExists("mouseover")"#),
+            None,
+            "{leave}: the exit's track with nothing"
+        );
+        assert!(!world_plate_up(&mut app), "{leave}: the plate faded");
+        assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)), "{leave}");
+    }
 }
 
 /// [`mouseover_app`] with `PAL` held and named; returns the app and `PAL`'s entity.

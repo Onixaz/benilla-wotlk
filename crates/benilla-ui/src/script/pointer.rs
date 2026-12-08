@@ -114,7 +114,7 @@ pub(super) fn string_to_mouse_button(name: &str) -> u32 {
 
 /// Whether `h` is the world frame, whose mouse hits belong to the 3D world; it wins the hover walk
 /// only when nothing else mouse-enabled is under the cursor.
-fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
+pub(super) fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
     model
         .arena
         .frame(h)
@@ -122,7 +122,8 @@ fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
 }
 
 /// Whether the world frame holds the mouse focus with `h` under the pointer: itself, or one of its
-/// nameplates, which the reference picks while the world frame holds the focus (`0x4fa094`).
+/// nameplates, which the reference picks while the world frame holds the focus (`0x4fa094`). The
+/// plate still takes the walk and its hover scripts here, where the reference runs none (#1762).
 fn holds_world_focus(model: &Model, h: FrameHandle) -> bool {
     is_world_handle(model, h) || model.nameplates.holds(h)
 }
@@ -513,7 +514,7 @@ impl UiScript {
                 // read `[+0x328]` only as a disabled guard, so a press walked off a button stays
                 // pushed until the drag start un-presses a drag-registered one. A disabled Button
                 // runs neither script, on either side, and is still the hover: the reference moves
-                // `[root+0x7c]` before either notify.
+                // `[root+0x78]` before either notify (`0x4946f1`).
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
                 let enter_id = new_id.filter(|_| button::hover_notify_runs(&model, new_handle));
                 (
@@ -577,7 +578,7 @@ impl UiScript {
             }
         }
         // The world frame's exit, behind its `OnLeave` (`0x4f5c23`) and ahead of the new focus's
-        // enter (`0x493fd7` before `0x493fe9`): the host runs its track with nothing (`0x4f5c4d`).
+        // enter (`0x494704` before `0x494719`): the host runs its track with nothing (`0x4f5c4d`).
         if world_exit {
             let _ = super::calls::ask_host(&self.lua, &super::HostAsk::WorldFrameExit);
         }
