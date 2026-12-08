@@ -29,5 +29,17 @@
                 entry.tooltipRequirement = nil
             end
         end
+
+        -- Deviation: drops a channel notice the stock strings have no line for. The stock handler
+        -- formats `CHAT_<token>_NOTICE` unchecked (ChatFrame.lua:2792-2802), so such a notice
+        -- raises "bad argument #1 to 'format'" and prints nothing; GlobalStrings.lua has no
+        -- CHAT_NOT_IN_LFG_NOTICE, and a server that restricts LookingForGroup sends NOT_IN_LFG at
+        -- every city entry. Nothing in the handler ahead of that line acts on such a notice, so
+        -- the window is left as the raise leaves it.
+        if ChatFrame_AddMessageEventFilter then
+            ChatFrame_AddMessageEventFilter("CHAT_MSG_CHANNEL_NOTICE", function(_, _, token)
+                return not (_G["CHAT_" .. token .. "_NOTICE_BN"] or _G["CHAT_" .. token .. "_NOTICE"])
+            end)
+        end
     ]]></Script>
 </Ui>
