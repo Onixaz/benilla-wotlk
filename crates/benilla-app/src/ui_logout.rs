@@ -89,12 +89,7 @@ pub(crate) fn run_request(world: &mut World, request: SessionRequest) {
         // Esc out of a cinematic: `StopCinematic` has no binding and no native caller, as
         // `CinematicFrame.xml`'s `OnKeyDown` is the whole skip path.
         SessionRequest::StopCinematic => {
-            if !world.contains_resource::<crate::cinematic::Cinematic>() {
-                return;
-            }
-            world.resource_scope(|world, mut cinematic: Mut<crate::cinematic::Cinematic>| {
-                crate::cinematic::stop(&mut cinematic, world.get_resource::<NetCommands>());
-            });
+            crate::cinematic::stop_in(world);
         }
     }
 }

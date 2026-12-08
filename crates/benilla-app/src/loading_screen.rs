@@ -1015,7 +1015,7 @@ fn drive_loading_screen(
         .is_some_and(|c| c.holds_loading_screen());
     let run = cinematic.as_deref().and_then(|c| c.begun_run());
     if run != *begun {
-        screen.drop_for_cinematic(run, &mut *begun);
+        screen.drop_for_cinematic(run, &mut begun);
     }
     let map_id = current_map.as_ref().map(|m| m.0);
     // The physics hold releases on the same residency signal, so the body's world is live first.
