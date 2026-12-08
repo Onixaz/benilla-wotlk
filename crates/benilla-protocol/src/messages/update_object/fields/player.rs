@@ -718,7 +718,14 @@ impl ObjectFields {
         self.get_u32(FIELD_GAMEOBJECT_DYNAMIC)
             .map_or(0, field::gameobject_dyn_flags_of)
     }
-    /// `GAMEOBJECT_LEVEL`: a lock with `Skill[0]` 0 asks for `level * 5`.
+    /// `GAMEOBJECT_DYNAMIC`'s high half, how far a transport is through its leg out of 65535
+    /// (`0x7105d0`); absent is 0.
+    pub fn gameobject_path_progress(&self) -> u16 {
+        self.get_u32(FIELD_GAMEOBJECT_DYNAMIC)
+            .map_or(0, |d| (d >> 16) as u16)
+    }
+    /// `GAMEOBJECT_LEVEL`: a lock with `Skill[0]` 0 asks for `level * 5`; on a type-11 transport
+    /// the time of the stop on its path, 0 for a car that loops (`0x710640`).
     pub fn gameobject_level(&self) -> u32 {
         self.get_u32(FIELD_GAMEOBJECT_LEVEL).unwrap_or(0)
     }

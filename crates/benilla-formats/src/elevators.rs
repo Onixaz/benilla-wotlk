@@ -7,6 +7,9 @@
 //! orientation keys, slerp them and turn the result by the same parent rotation (`0x70dc10`).
 //! `TransportID` and `GameObjectsID` are the `gameobject_template` entry; `SequenceID`, the car's
 //! animation per span, is not read.
+//!
+//! A car with a non-zero `GAMEOBJECT_LEVEL` does not loop: the level is a stop on its path and its
+//! GO state picks which side of the stop it runs ([`LiftStops`]).
 
 use std::collections::HashMap;
 
@@ -133,6 +136,164 @@ pub fn elevator_sample(
         ],
         prev.pos != next.pos,
     )
+}
+
+/// The clock of a stoppable type-11 transport, one whose `GAMEOBJECT_LEVEL` is non-zero (the Ring
+/// of Valor's elevators). The level is a stop time on the keyframe path, splitting it into two
+/// legs, and the GO state picks the leg: state 0 runs `0 → stop` and holds at the stop, any other
+/// state runs `stop → end` and holds at 0, the start the path's last keyframe returns to
+/// (`0x710640`). A state change that lands before 95% of the running leg turns the car round
+/// where it is (`0x710820`).
+///
+/// Times are the transport's clock, the create block's anchor plus the ms since, and wrap as the
+/// reference's unsigned ms do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiftStops {
+    /// `GAMEOBJECT_LEVEL`, the stop's time on the path.
+    stop_ms: u32,
+    /// The last keyframe's time.
+    end_ms: u32,
+    /// The state whose leg the car is on (`[+0x38]`); it trails the wire state through a turn.
+    leg: u32,
+    /// When the leg, or the turn back along it, began (`[+0x5c]`).
+    since: u32,
+    /// Path time the leg had covered when the car turned round, 0 off a turn (`[+0x60]`).
+    covered_ms: u32,
+}
+
+/// The share of a leg past which a state change starts the other leg from its head instead of
+/// turning the car round (`0x710868`).
+const LEG_DONE: f32 = 0.95;
+
+/// One step of `GAMEOBJECT_DYNAMIC`'s high half, 1/65535 of a leg (`0x710615`).
+const PROGRESS_UNIT: f32 = 1.525_902_2e-5;
+
+impl LiftStops {
+    /// A car as it streams in (`0x711f20`): on its state's leg, `progress` of 65535 of the way
+    /// through it (`GAMEOBJECT_DYNAMIC`'s high half, `0x7105d0`), so `0xffff` is a car at rest.
+    pub fn new(stop_ms: u32, end_ms: u32, state: u32, progress: u16, now: u32) -> Self {
+        let mut stops = Self {
+            stop_ms,
+            end_ms,
+            leg: state,
+            since: now,
+            covered_ms: 0,
+        };
+        let run = f64::from(progress) * f64::from(PROGRESS_UNIT) * f64::from(stops.leg_ms(state));
+        stops.since = now.wrapping_sub((run as f32).round_ties_even() as i32 as u32);
+        stops
+    }
+
+    /// `GAMEOBJECT_LEVEL` as it reads now; the reference reads the field on every call.
+    pub fn set_stop_ms(&mut self, stop_ms: u32) {
+        self.stop_ms = stop_ms;
+    }
+
+    /// How long a state's leg runs (`0x710570`).
+    fn leg_ms(&self, state: u32) -> u32 {
+        if state == 0 {
+            self.stop_ms
+        } else {
+            self.end_ms.wrapping_sub(self.stop_ms)
+        }
+    }
+
+    /// The path time at `now` under the wire `state` (`0x710640`): forward along the leg while
+    /// the state is the leg's, back toward the leg's head while it is not.
+    pub fn sequence_ms(&self, state: u32, now: u32) -> u32 {
+        let elapsed = now.wrapping_sub(self.since);
+        let run = if state == self.leg {
+            elapsed.wrapping_add(self.covered_ms)
+        } else {
+            self.covered_ms.saturating_sub(elapsed)
+        };
+        if self.leg == 0 {
+            return run.min(self.stop_ms);
+        }
+        let at = run.wrapping_add(self.stop_ms);
+        if at >= self.end_ms {
+            0
+        } else {
+            at
+        }
+    }
+
+    /// [`Self::sequence_ms`] for the frame's pose, ending a turn that has run out (`0x7106d0`):
+    /// the car is then at rest on the wire state's leg (`0x70da40`). The path time is the same
+    /// either way.
+    ///
+    /// The reference ends a turn at path time 0, or at the stop on the near leg under its own
+    /// state. A car turned back to the stop from the far leg therefore stays on that leg with a
+    /// stale start, and its next change to the far state jumps it along the path. Ours ends that
+    /// turn as well, so the next change runs the far leg from its head.
+    pub fn settle(&mut self, state: u32, now: u32) -> u32 {
+        let at = self.sequence_ms(state, now);
+        if self.covered_ms == 0 {
+            return at;
+        }
+        let ran_out = if self.leg == 0 {
+            if state == 0 {
+                at == self.stop_ms
+            } else {
+                at == 0
+            }
+        } else {
+            at == 0 || (state == 0 && at == self.stop_ms)
+        };
+        if !ran_out {
+            return at;
+        }
+        self.leg = state;
+        self.covered_ms = 0;
+        if state == 0 {
+            self.since = now.wrapping_sub(self.stop_ms);
+            self.stop_ms
+        } else {
+            self.since = now.wrapping_add(self.stop_ms).wrapping_sub(self.end_ms);
+            0
+        }
+    }
+
+    /// The share of its leg the car has run, read as `state` (`0x710780`).
+    fn progress(&self, state: u32, now: u32) -> f64 {
+        let mut at = self.sequence_ms(state, now);
+        let span = self.leg_ms(self.leg);
+        if self.leg != 0 {
+            if at == 0 {
+                at = self.end_ms;
+            }
+            at = at.wrapping_sub(self.stop_ms);
+        }
+        let ran = if state == self.leg {
+            at
+        } else {
+            span.wrapping_sub(at)
+        };
+        f64::from(ran) / f64::from(span)
+    }
+
+    /// The GO state moved from `old` to `new` (`0x710820`). A leg all but run hands over to the
+    /// new state's leg from its head; a car caught mid-leg keeps its leg and turns back along it,
+    /// from where it is.
+    pub fn state_changed(&mut self, old: u32, new: u32, now: u32) {
+        if self.leg == new {
+            return;
+        }
+        let progress = self.progress(old, now);
+        self.since = now;
+        if progress < f64::from(LEG_DONE) {
+            let covered = (f64::from(self.leg_ms(old)) * progress) as f32 - 0.5;
+            self.covered_ms = covered.round_ties_even() as i32 as u32;
+        } else {
+            self.leg = new;
+            self.covered_ms = 0;
+        }
+    }
+
+    /// Whether the car is between its rests at path time `at`, for the dock and depart log.
+    pub fn moving(&self, at: u32) -> bool {
+        at != 0 && at != self.stop_ms
+    }
 }
 
 /// One `TransportRotation.dbc` row, an orientation key on a type-11 transport's cycle.
@@ -366,6 +527,156 @@ mod tests {
             (p[0] - 0.0).abs() < 1e-4 && (p[1] - 10.0).abs() < 1e-4,
             "{p:?}"
         );
+    }
+
+    /// The Ring of Valor elevators' numbers: 20.1 s up to the stop, 39.433 s for the path.
+    const STOP: u32 = 20_100;
+    const END: u32 = 39_433;
+    /// `GO_STATE_ACTIVE` and `GO_STATE_READY`.
+    const ACTIVE: u32 = 0;
+    const READY: u32 = 1;
+    /// A clock value near the wrap, so every difference below crosses it.
+    const T0: u32 = u32::MAX - 5_000;
+
+    fn at(t0: u32, ms: u32) -> u32 {
+        t0.wrapping_add(ms)
+    }
+
+    /// A car that streams in with its leg run (`0xffff`) rests: at the path's start when ready,
+    /// at the stop when active, and never loops (`0x710640`).
+    #[test]
+    fn a_stoppable_car_rests_where_its_state_leaves_it() {
+        let ready = LiftStops::new(STOP, END, READY, 0xffff, T0);
+        let active = LiftStops::new(STOP, END, ACTIVE, 0xffff, T0);
+        for ms in [0, 1, 10_000, STOP, END, 3 * END + 7] {
+            assert_eq!(ready.sequence_ms(READY, at(T0, ms)), 0, "ready at {ms}");
+            assert_eq!(
+                active.sequence_ms(ACTIVE, at(T0, ms)),
+                STOP,
+                "active at {ms}"
+            );
+            assert!(!ready.moving(ready.sequence_ms(READY, at(T0, ms))));
+        }
+    }
+
+    /// `GAMEOBJECT_DYNAMIC`'s high half places a car on its leg as it streams in (`0x7105d0`).
+    #[test]
+    fn the_wire_progress_places_a_car_on_its_leg() {
+        let fresh = LiftStops::new(STOP, END, ACTIVE, 0, T0);
+        assert_eq!(fresh.sequence_ms(ACTIVE, T0), 0);
+        assert_eq!(fresh.sequence_ms(ACTIVE, at(T0, 5_000)), 5_000);
+        // Halfway down the far leg, which runs from the stop to the end.
+        let half = LiftStops::new(STOP, END, READY, 0x8000, T0);
+        let want = STOP + (END - STOP) / 2;
+        let got = half.sequence_ms(READY, T0);
+        assert!(got.abs_diff(want) <= 1, "{got} vs {want}");
+    }
+
+    /// The arena's opening: a ready car at rest goes active, runs up to the stop over the leg
+    /// and holds; going ready again it runs the far leg and holds at the start (`0x710820`).
+    #[test]
+    fn a_rested_car_runs_its_new_legs_from_their_heads() {
+        let mut car = LiftStops::new(STOP, END, READY, 0xffff, T0);
+        let go = at(T0, 60_000);
+        car.state_changed(READY, ACTIVE, go);
+        assert_eq!(car.settle(ACTIVE, go), 0);
+        assert_eq!(car.settle(ACTIVE, at(go, 7_000)), 7_000);
+        assert!(car.moving(7_000));
+        assert_eq!(car.settle(ACTIVE, at(go, STOP)), STOP);
+        assert_eq!(car.settle(ACTIVE, at(go, 10 * END)), STOP);
+
+        let back = at(go, 100_000);
+        car.state_changed(ACTIVE, READY, back);
+        assert_eq!(car.settle(READY, back), STOP);
+        assert_eq!(car.settle(READY, at(back, 9_000)), STOP + 9_000);
+        assert_eq!(car.settle(READY, at(back, END - STOP - 1)), END - 1);
+        assert_eq!(car.settle(READY, at(back, END - STOP)), 0);
+        assert_eq!(car.settle(READY, at(back, 10 * END)), 0);
+    }
+
+    /// A change before 95% of a leg turns the car round where it is; once back at the leg's head
+    /// it is at rest in the new state, and the next change runs a whole leg (`0x7106d0`).
+    #[test]
+    fn a_car_caught_mid_leg_turns_round() {
+        let mut car = LiftStops::new(STOP, END, READY, 0xffff, T0);
+        car.state_changed(READY, ACTIVE, T0);
+        let turn = at(T0, 8_000);
+        assert_eq!(car.settle(ACTIVE, turn), 8_000);
+        car.state_changed(ACTIVE, READY, turn);
+        assert_eq!(car.settle(READY, turn), 8_000, "no jump at the turn");
+        assert_eq!(car.settle(READY, at(turn, 3_000)), 5_000);
+        assert_eq!(car.settle(READY, at(turn, 8_000)), 0);
+        assert_eq!(car.settle(READY, at(turn, 50_000)), 0);
+        // At rest and ready again: active runs the near leg from 0.
+        let again = at(turn, 60_000);
+        car.state_changed(READY, ACTIVE, again);
+        assert_eq!(car.settle(ACTIVE, at(again, 2_000)), 2_000);
+    }
+
+    /// Past 95% the change is taken as a finished leg: the new leg starts from its head.
+    #[test]
+    fn a_leg_all_but_run_hands_over() {
+        let mut car = LiftStops::new(STOP, END, READY, 0xffff, T0);
+        car.state_changed(READY, ACTIVE, T0);
+        let late = at(T0, STOP * 96 / 100);
+        car.state_changed(ACTIVE, READY, late);
+        assert_eq!(car.settle(READY, late), STOP);
+        assert_eq!(car.settle(READY, at(late, 1_000)), STOP + 1_000);
+    }
+
+    /// A car turned back from the far leg rests at the stop, and its next change runs the far leg
+    /// from the stop again rather than jumping along it, where the reference keeps a stale leg.
+    #[test]
+    fn a_car_turned_back_to_the_stop_rests_there() {
+        let mut car = LiftStops::new(STOP, END, ACTIVE, 0xffff, T0);
+        car.state_changed(ACTIVE, READY, T0);
+        let turn = at(T0, 6_000);
+        assert_eq!(car.settle(READY, turn), STOP + 6_000);
+        car.state_changed(READY, ACTIVE, turn);
+        assert_eq!(car.settle(ACTIVE, at(turn, 2_000)), STOP + 4_000);
+        assert_eq!(car.settle(ACTIVE, at(turn, 6_000)), STOP);
+        assert_eq!(car.settle(ACTIVE, at(turn, 90_000)), STOP);
+        let again = at(turn, 120_000);
+        car.state_changed(ACTIVE, READY, again);
+        assert_eq!(car.settle(READY, again), STOP);
+        assert_eq!(car.settle(READY, at(again, 1_500)), STOP + 1_500);
+    }
+
+    /// A turn undone before it runs out carries on along the leg from where the car is.
+    #[test]
+    fn a_turn_undone_carries_on_along_the_leg() {
+        let mut car = LiftStops::new(STOP, END, READY, 0xffff, T0);
+        car.state_changed(READY, ACTIVE, T0);
+        let turn = at(T0, 8_000);
+        car.state_changed(ACTIVE, READY, turn);
+        let undo = at(turn, 3_000);
+        assert_eq!(car.settle(READY, undo), 5_000);
+        // The leg is still the active one, so the reference takes no new change (`0x710820`) and
+        // reads the turn's clock forward again: 8 s covered plus the 3 s since.
+        car.state_changed(READY, ACTIVE, undo);
+        assert_eq!(car.settle(ACTIVE, undo), 11_000);
+        assert_eq!(car.settle(ACTIVE, at(undo, STOP)), STOP);
+        // Held at the stop the turn is over: ready runs the far leg from its head.
+        let down = at(undo, 80_000);
+        car.state_changed(ACTIVE, READY, down);
+        assert_eq!(car.settle(READY, at(down, 1_000)), STOP + 1_000);
+    }
+
+    /// The 12340 table: both Ring of Valor elevators rise 25.4 yd by 20.1 s and are back at 0 by
+    /// the last keyframe, so a ready car's rest (path time 0) is the pit floor.
+    #[test]
+    fn real_transport_animation_the_ring_of_valor_elevators() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = Chain::open(&data).expect("open patch chain");
+        let paths = load_elevator_paths(&mut chain).expect("load TransportAnimation.dbc");
+        for entry in [194_582, 194_586] {
+            let path = paths.entry(entry).expect("Ring of Valor elevator");
+            assert_eq!(elevator_period_ms(path), END);
+            let (floor, _) = elevator_sample(path, [0.0; 3], IDENT, 0);
+            let (top, _) = elevator_sample(path, [0.0; 3], IDENT, STOP);
+            assert_eq!(floor, [0.0; 3]);
+            assert!((top[2] - 25.377).abs() < 1e-3, "{top:?}");
+        }
     }
 
     fn yaw(rad: f32) -> [f32; 4] {
