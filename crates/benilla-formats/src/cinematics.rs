@@ -61,6 +61,17 @@ pub struct CinematicCatalog {
 }
 
 impl CinematicCatalog {
+    /// A catalog over these rows, for a rig with no install.
+    pub fn from_rows(
+        sequences: impl IntoIterator<Item = CinematicSequence>,
+        cameras: impl IntoIterator<Item = CinematicCameraRow>,
+    ) -> Self {
+        Self {
+            sequences: sequences.into_iter().map(|s| (s.id, s)).collect(),
+            cameras: cameras.into_iter().map(|c| (c.id, c)).collect(),
+        }
+    }
+
     /// The sequence a `SMSG_TRIGGER_CINEMATIC` id names.
     pub fn sequence(&self, id: u32) -> Option<&CinematicSequence> {
         self.sequences.get(&id)

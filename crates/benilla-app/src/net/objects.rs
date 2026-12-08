@@ -242,6 +242,8 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             // Then the session's in-game set, which cancels a logout still pending (`0x6e8199`).
             sc.ui
                 .world(|world| crate::ui_logout::set_in_game(world, true));
+            // Then the cinematic trigger that waited on the init starts (`0x6e819e`, `0x6e81aa`).
+            sc.ui.world(crate::cinematic::start_waiting);
             // The init's PvP cooldown stamp, after the in-game set (`0x6e8378` -> `0x6e81f2`).
             sc.pvp
                 .enter(fields.player_flags(), std::time::Instant::now());

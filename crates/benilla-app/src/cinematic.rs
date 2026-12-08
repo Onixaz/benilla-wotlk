@@ -35,7 +35,7 @@ use bevy::prelude::*;
 
 use crate::char_select::ClientState;
 use crate::loading_screen::LoadingScreen;
-use crate::net::{CinematicTriggeredMessage, ClientCommand, NetCommands};
+use crate::net::{ClientCommand, NetCommands};
 use crate::player::PlayerControlSet;
 
 /// Both cinematic DBCs, read once at startup.
@@ -55,8 +55,9 @@ pub(crate) struct Cinematic {
     /// A skip not yet paid: `StopCinematic` runs the cinematic end as its fade-out's completion, so
     /// [`stop`] sets this and [`drive`] pays it at full black.
     skip: bool,
-    /// The latched trigger was taken and its fade-out runs: the flag stands from here (`0x528bd6`).
-    arming: bool,
+    /// The latched trigger's start ran (`0x528af0`): the flag stands from here (`0x528bd6`), in the
+    /// trigger's own turn in the game (`0x6e2f5a`) or at our player's init (`0x6e81aa`).
+    started: bool,
 }
 
 /// One cinematic in flight.
@@ -86,11 +87,15 @@ impl Cinematic {
         self.playing.is_some()
     }
 
-    /// The cinematic-in-progress flag `0xbd07fc`: set at the trigger's start (`0x528bd6`), ahead
-    /// of the fade whose end raises `CINEMATIC_START` (`0x527fec`), and cleared at the end after
-    /// its world wait (`0x51d876`, `0x51d8d7`), behind `CINEMATIC_STOP` (`0x51d7d8`).
+    /// The cinematic-in-progress flag `0xbd07fc`: set in the trigger's start (`0x528bd6`), which
+    /// the trigger's handler calls in the packet's turn in the game (`0x6e2f5a`) and our player's
+    /// init calls for a trigger that waited (`0x6e81aa`), ahead of the fade whose end raises
+    /// `CINEMATIC_START` (`0x527fec`); cleared at the end after its world wait (`0x51d876`,
+    /// `0x51d8d7`), behind `CINEMATIC_STOP` (`0x51d7d8`).
     pub(crate) fn in_progress(&self) -> bool {
-        (self.arming && self.pending.is_some()) || self.playing.is_some() || self.settling.is_some()
+        (self.started && self.pending.is_some())
+            || self.playing.is_some()
+            || self.settling.is_some()
     }
 
     /// A trigger waits on the world (`[0xc9eaac]`, `0x6e2f73`), read by the zone text's update
@@ -123,7 +128,7 @@ impl Cinematic {
             }),
             settling: None,
             skip: false,
-            arming: false,
+            started: false,
         }
     }
 }
@@ -144,7 +149,12 @@ pub(crate) struct CinematicPlugin;
 
 impl Plugin for CinematicPlugin {
     fn build(&self, app: &mut App) {
+        use crate::net::NetHandlerApp;
         app.init_resource::<Cinematic>()
+            .net_handler(
+                benilla_protocol::SessionEventKind::CinematicTriggered,
+                on_trigger,
+            )
             .add_systems(
                 Startup,
                 (load_catalog.after(AssetSet::Open), spawn_letterbox),
@@ -154,8 +164,7 @@ impl Plugin for CinematicPlugin {
                 // The start after the net drain and `control`; the pose in the camera update after
                 // the seat and the shake (`0x607b00`), so no follow-camera frame shows and this pose
                 // is the last word on it.
-                (take_trigger, start_pending)
-                    .chain()
+                start_pending
                     .in_set(WorldStage::Input)
                     .after(PlayerControlSet),
             )
@@ -297,28 +306,44 @@ fn load_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     }
 }
 
-/// Latch a triggered cinematic (or ack it immediately, if it names nothing we can play).
-fn take_trigger(
-    mut triggered: MessageReader<CinematicTriggeredMessage>,
+/// `SMSG_TRIGGER_CINEMATIC` in the packet's turn (`0x6e2f3e`): in the game the start runs in the
+/// handler (`0x6e2f5a`), so the flag stands when it returns; before our player's init the id waits
+/// (`0x6e2f73`) for [`start_waiting`]. An id naming nothing we can play is acked at once.
+fn on_trigger(
+    In(ev): In<benilla_protocol::SessionEvent>,
     mut cine: ResMut<Cinematic>,
     catalog: Option<Res<Cinematics>>,
     net: Option<Res<NetCommands>>,
+    session: Option<Res<crate::ui_logout::LogoutState>>,
 ) {
-    for msg in triggered.read() {
-        let id = msg.cinematic_id;
-        let playable = catalog
-            .as_deref()
-            .is_some_and(|c| !c.0.shots(id).is_empty());
-        if !playable {
-            // Nothing to play: ack at once rather than leave the server flying a path unwatched.
-            warn!("cinematic: {id} names no shot we can play — acking it");
-            ack(net.as_deref());
-            continue;
-        }
-        // Last write wins, but the displaced id is still owed its ack ([`relinquish`]).
-        if let Some(dropped) = cine.pending.replace(id) {
-            warn!("cinematic: {dropped} displaced by {id} before it started — acking it");
-            ack(net.as_deref());
+    let benilla_protocol::SessionEvent::CinematicTriggered { cinematic_id: id } = ev else {
+        return;
+    };
+    info!("net: cinematic {id} triggered");
+    let playable = catalog
+        .as_deref()
+        .is_some_and(|c| !c.0.shots(id).is_empty());
+    if !playable {
+        // Nothing to play: ack at once rather than leave the server flying a path unwatched.
+        warn!("cinematic: {id} names no shot we can play — acking it");
+        ack(net.as_deref());
+        return;
+    }
+    // Last write wins, but the displaced id is still owed its ack ([`relinquish`]).
+    if let Some(dropped) = cine.pending.replace(id) {
+        warn!("cinematic: {dropped} displaced by {id} before it started — acking it");
+        ack(net.as_deref());
+    }
+    // The connection's in-game flag picks the start or the wait (`0x6e2f4e`).
+    cine.started = session.is_some_and(|s| s.is_in_game());
+}
+
+/// Our player's init starts the trigger that waited on it (`0x6e819e`, `0x6e81aa`), behind the
+/// session's in-game set (`0x6e8199`): the flag stands from here, under the loading screen.
+pub(crate) fn start_waiting(world: &mut World) {
+    if let Some(mut cine) = world.get_resource_mut::<Cinematic>() {
+        if cine.pending.is_some() && !cine.started {
+            cine.started = true;
         }
     }
 }
@@ -334,10 +359,10 @@ fn relinquish(cine: &mut Cinematic, net: Option<&NetCommands>, why: &str) {
         info!("cinematic: {id} {why} before it started");
         ack(net);
     }
-    cine.arming = false;
+    cine.started = false;
 }
 
-/// Start a latched cinematic once the world is actually up.
+/// Play a started cinematic once the world is actually up: its fade to black, then its first shot.
 fn start_pending(
     mut cine: ResMut<Cinematic>,
     catalog: Option<Res<Cinematics>>,
@@ -360,11 +385,12 @@ fn start_pending(
     // every can't-play return, so a failed start never darkens the screen.
     if !fade.is_black() {
         fade.fade_out(crate::screen_fade::CINEMATIC);
-        cine.arming = true;
+        // A latch a natural end left for its playback starts here.
+        cine.started = true;
         return;
     }
     cine.pending = None;
-    cine.arming = false;
+    cine.started = false;
 
     let rows: Vec<_> = catalog.0.shots(id).into_iter().cloned().collect();
     let mut chain = assets.chain.lock_recover();
@@ -564,7 +590,7 @@ fn abandon_on_leaving_world(
         info!("cinematic: {} abandoned (left the world)", play.sequence_id);
     }
     cine.pending = None;
-    cine.arming = false;
+    cine.started = false;
     cine.skip = false;
     cine.settling = None;
     // Clear any fade: the glue comes up next and must not sit behind our black.
@@ -752,7 +778,7 @@ mod ack_ledger {
             pending: Some(41),
             ..Default::default()
         };
-        // What `take_trigger` does on the second message.
+        // What `on_trigger` does on the second packet.
         if let Some(_dropped) = cine.pending.replace(81) {
             ack(Some(&net));
         }
@@ -880,6 +906,82 @@ mod settling_under_black {
     }
 }
 
+/// The trigger's turn: where the cinematic flag first stands.
+#[cfg(test)]
+mod trigger_turn {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A world whose catalog can play sequence 41, in the game or ahead of our player's init.
+    fn world(in_game: bool) -> World {
+        let mut world = World::new();
+        world.init_resource::<Cinematic>();
+        world.insert_resource(Cinematics(CinematicCatalog::from_rows(
+            [benilla_formats::CinematicSequence {
+                id: 41,
+                sound_id: 0,
+                cameras: vec![7],
+            }],
+            [benilla_formats::CinematicCameraRow {
+                id: 7,
+                model: r"Cameras\FlyBy.mdx".into(),
+                sound_id: 0,
+                origin: [0.0; 3],
+                origin_facing: 0.0,
+            }],
+        )));
+        world.insert_resource(if in_game {
+            crate::ui_logout::LogoutState::in_game()
+        } else {
+            crate::ui_logout::LogoutState::default()
+        });
+        world
+    }
+
+    fn trigger(world: &mut World, id: u32) {
+        world
+            .run_system_once_with(
+                on_trigger,
+                benilla_protocol::SessionEvent::CinematicTriggered { cinematic_id: id },
+            )
+            .unwrap();
+    }
+
+    /// In the game the handler calls the start (`0x6e2f5a`), which sets the flag (`0x528bd6`): it
+    /// stands when the handler returns, with no frame run and no fade begun.
+    #[test]
+    fn a_trigger_in_the_game_sets_the_flag_in_the_packets_turn() {
+        let mut world = world(true);
+        trigger(&mut world, 41);
+        let cine = world.resource::<Cinematic>();
+        assert!(cine.in_progress());
+        assert!(!cine.is_playing());
+    }
+
+    /// Ahead of our player's init the id waits (`0x6e2f73`) with the flag down; the init starts it
+    /// (`0x6e81aa`) and the flag stands from there, whatever covers the screen.
+    #[test]
+    fn a_trigger_before_our_init_waits_and_the_init_starts_it() {
+        let mut world = world(false);
+        trigger(&mut world, 41);
+        assert!(world.resource::<Cinematic>().is_waiting());
+        assert!(!world.resource::<Cinematic>().in_progress());
+        start_waiting(&mut world);
+        assert!(world.resource::<Cinematic>().in_progress());
+        assert!(world.resource::<Cinematic>().is_waiting());
+    }
+
+    /// With nothing waiting the init starts nothing, and an id naming no shot never sets the flag.
+    #[test]
+    fn nothing_waiting_starts_nothing() {
+        let mut world = world(true);
+        start_waiting(&mut world);
+        assert!(!world.resource::<Cinematic>().in_progress());
+        trigger(&mut world, 99);
+        assert!(!world.resource::<Cinematic>().in_progress());
+    }
+}
+
 /// The cinematic's edges into the VM: `CINEMATIC_START` and `CINEMATIC_STOP`, with what
 /// `InCinematic()` answers inside each.
 #[cfg(test)]
@@ -947,7 +1049,7 @@ mod ui_edges {
         {
             let mut cine = app.world_mut().resource_mut::<Cinematic>();
             cine.pending = Some(41);
-            cine.arming = true;
+            cine.started = true;
         }
         assert_eq!(answer(&mut app), Some(1.0));
         assert_eq!(seen(&mut app), Vec::<String>::new());

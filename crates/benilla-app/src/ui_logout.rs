@@ -49,6 +49,11 @@ impl LogoutState {
         self.pending
     }
 
+    /// The in-game flag (`[conn+0x2f54]`), as the cinematic trigger reads it (`0x6e2f4e`).
+    pub(crate) fn is_in_game(&self) -> bool {
+        self.in_game
+    }
+
     /// The bytes after our player's init, for a test that starts in the game.
     #[cfg(test)]
     pub(crate) fn in_game() -> Self {
