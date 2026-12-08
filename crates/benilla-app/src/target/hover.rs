@@ -351,6 +351,22 @@ pub(super) struct HitUnits<'w, 's> {
     >,
     /// The pick's guid and kind; the kind decides which slot of `Hovered` a hit lands in.
     kinds: Query<'w, 's, (&'static Guid, &'static NetEntity)>,
+    /// The mouse focus's unit and the objects by guid; `Option`, as a pick harness holds neither.
+    focus: Option<Res<'w, super::FocusFrameUnit>>,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+}
+
+/// The layer update's frame leg (`0x4fa147`-`0x4fa21d`): with the mouse focus another frame that
+/// is explicitly protected (`0x4fa151`), the stock `SecureButton_GetModifiedUnit` answers its unit
+/// (`0x4fa1e5`) and the token resolves to an object hit (`0x4fa211`, `0x4fa21d`). Exclusive: the
+/// lookup's Lua runs with the `World` lent and no borrow held.
+pub(super) fn pick_focus_frame_unit(world: &mut World) {
+    let hit = crate::ui_script::safe_world::lend(world, |s| s.mouse_focus_unit()).flatten();
+    if let Some(mut focus) = world.get_resource_mut::<super::FocusFrameUnit>() {
+        if focus.0 != hit {
+            focus.0 = hit;
+        }
+    }
 }
 
 impl HitUnits<'_, '_> {
@@ -711,6 +727,24 @@ pub(super) fn update_hover(
             hovered.guid = units.kinds.get(entity).ok().map(|(g, _)| g.0);
             hovered.distance = 0.0;
             *last_pick = Some(entity);
+            return;
+        }
+    }
+    // The mouse focus's unit (`0x4fa21d` -> `0x4fa293`): a hit at distance 0 with no world pick
+    // behind it, tracked while its object is there (`0x4f824f`, `0x4f8299`), else nothing is
+    // (`0x4f836f`). Mouselook tracks nothing (`0x4f8196`).
+    if !rig.is_looking() {
+        if let Some(hit) = units.focus.as_deref().and_then(|f| f.0) {
+            let object = hit.and_then(|guid| {
+                let entity = *units.index.as_deref()?.0.get(&guid)?;
+                units.kinds.contains(entity).then_some((entity, guid))
+            });
+            if let Some((entity, guid)) = object {
+                hovered.target = Some(entity);
+                hovered.guid = Some(guid);
+                hovered.distance = 0.0;
+            }
+            *last_pick = object.map(|(entity, _)| entity);
             return;
         }
     }

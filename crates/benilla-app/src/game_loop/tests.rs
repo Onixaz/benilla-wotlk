@@ -264,10 +264,11 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
 ];
 
 /// The world frame's own update ([`WorldFrameWork`], run in its walk slot inside the tick), in its
-/// order (`0x4fa0c8`, `0x4fa13a`, `0x4fa314`, `0x4fa329`, `0x4fa34a`, `0x4fa34f`, `0x4fa354`,
+/// order (`0x4fa0c8`, `0x4fa1e5`, `0x4fa13a`, `0x4fa314`, `0x4fa329`, `0x4fa34a`, `0x4fa34f`, `0x4fa354`,
 /// `0x4fa360`), by a suffix of each system's name.
 const WORLD_FRAME_WORK: &[&str] = &[
     "::spell::targeting::pick::publish_unit_pick",
+    "::target::hover::pick_focus_frame_unit",
     "::target::hover::update_pick_occlusion",
     "::target::hover::update_hover",
     "::target::cursor_mode::classify_cursor",

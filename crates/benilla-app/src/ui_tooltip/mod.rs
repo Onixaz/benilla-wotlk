@@ -96,6 +96,11 @@ pub(crate) struct HoverMemo<'w, 's> {
     trace: Local<'s, String>,
     /// The corpse plate's pending name asks.
     corpse_asks: ResMut<'w, CorpseNameAsks>,
+    /// The mouse focus's unit; `Option`, as a harness without the target plugin holds none.
+    focus: Option<Res<'w, crate::target::FocusFrameUnit>>,
+    over_ui: Option<Res<'w, crate::ui_script::PointerOverUi>>,
+    /// The published unit came from the mouse focus's lookup, not from a world pick.
+    from_focus: Local<'s, bool>,
 }
 
 /// The target break's track leg (`0x5243d8`-`0x5243f4`): where the published mouseover is `guid`,
@@ -380,6 +385,15 @@ fn plan_mouseover_tooltip(
         .mouseover(&hovered_go)
         .filter(|(entity, _)| stores.contains(*entity))
         .map(|(_, guid)| guid);
+    // Another frame holds the mouse focus and names no unit: the layer update runs no track
+    // (`0x4fa270`), so a unit a frame named stands until the next track. Leaving the world ran the
+    // track with nothing first (`0x4f5c4d`), so a world pick does not stand.
+    let focus_hit = memo.focus.as_deref().is_some_and(|f| f.0.is_some());
+    let over_ui = memo.over_ui.as_deref().is_some_and(|o| o.0);
+    if *memo.from_focus && over_ui && !focus_hit && unit.is_none() {
+        return calls;
+    }
+    *memo.from_focus = focus_hit && unit.is_some();
     // Published at this step, the plate and its event behind it (`0x51f7eb`, `0x51f82d`).
     if memo.published.0 != unit {
         memo.published.0 = unit;
@@ -396,6 +410,15 @@ fn plan_mouseover_tooltip(
         // `UPDATE_MOUSEOVER_UNIT` (`0x51f8c6`). A held plate is rebuilt by its unit's callbacks
         // (`0x512ab0`), never by the track.
         if *last != LastHover::Unit(guid) {
+            if focus_hit {
+                // Another frame holds the mouse focus (`0x51f891`-`0x51f897`): the old plate
+                // fades (`0x51f807`), none is built, and the event still fires (`0x51f8c6`).
+                track_moves(last, LastHover::Unit(guid), &mut calls);
+                calls.push(Box::new(|s| {
+                    s.fire_event("UPDATE_MOUSEOVER_UNIT", vec![]);
+                }));
+                return calls;
+            }
             calls.push(Box::new(|s| {
                 s.world_tooltip_unit("mouseover");
             }));

@@ -236,12 +236,16 @@ impl CursorLive<'_> {
 
 /// The world frame's cursor write, in its layer update after the hit test: with the pointer on
 /// the world it sets the mode of what the hit test found (`0x4fa283`, `0x4fa293`), or the
-/// targeting mode or the reset with nothing hit (`0x4fa314`, `0x4fa31e`); over a frame it writes
-/// nothing (`0x4fa270`), and the cell keeps what a cursor verb wrote. Crossing onto the UI, or a
-/// base change there, restores the base once (the cursor's exit, `0x4f5c10`).
+/// targeting mode or the reset with nothing hit (`0x4fa314`, `0x4fa31e`). Over a frame that names
+/// a unit (`0x4fa21d`) the object track writes too: the targeting test's mode while a spell awaits
+/// its click (`0x4f81de`, `0x4f81ff`), else the reset, as its hit has no distance (`0x4f828a`,
+/// `0x4f8363`). Over any other frame it writes nothing (`0x4fa270`), and the cell keeps what a
+/// cursor verb wrote. Crossing onto the UI, or a base change there, restores the base once (the
+/// cursor's exit, `0x4f5c10`).
 pub(crate) fn write_world_cursor(
     world: Res<crate::target::WorldCursor>,
     over_ui: Res<crate::ui_script::PointerOverUi>,
+    focus: Option<Res<crate::target::FocusFrameUnit>>,
     script: Option<bevy::ecs::system::NonSend<benilla_ui::script::UiScript>>,
     targeting: Option<Res<crate::spell::targeting::SpellTargeting>>,
     mut restore: ResMut<CursorRestore>,
@@ -253,11 +257,20 @@ pub(crate) fn write_world_cursor(
         return;
     }
     let repair = script.as_ref().is_some_and(|s| s.repair_mode());
-    let cast = targeting.as_deref().is_some_and(|t| t.active())
+    let aiming = targeting.as_deref().is_some_and(|t| t.active());
+    let cast = aiming
         || script
             .as_ref()
             .is_some_and(|s| s.gift_wrap_armed().is_some());
     let base = base_mode(repair, cast);
+    if focus.is_some_and(|f| f.0.is_some()) {
+        let mode = if aiming { *world } else { base };
+        if displayed.0 != mode {
+            displayed.0 = mode;
+        }
+        restore.base = Some(base);
+        return;
+    }
     if restore.base != Some(base) {
         restore.base = Some(base);
         displayed.0 = base;

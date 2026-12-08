@@ -130,11 +130,25 @@ pub(crate) fn drive_targeting_cursor(
     // Read-only: the template request is made at stream-in (`net::objects`), so a cold cache
     // greys one frame, not forever.
     lock_inputs: crate::target::lock::GoLockInputs,
+    focus: Option<Res<crate::target::FocusFrameUnit>>,
     mut cursor: ResMut<WorldCursor>,
 ) {
     let Some(spell_id) = targeting.spell() else {
         return;
     };
+    // The mouse focus's unit goes through the unit test alone (`0x4f81d0` -> `0x803a50`), which an
+    // absent object fails (`0x803a95`): no GameObject, corpse or ground leg.
+    if focus.is_some_and(|f| f.0.is_some()) {
+        let able = hovered
+            .target
+            .filter(|_| targeting.wants(TargetingWants::Unit))
+            .is_some_and(|unit| targeting.can_target_unit(unit, &checks));
+        *cursor = WorldCursor {
+            kind: CursorKind::Cast,
+            unable: !able,
+        };
+        return;
+    }
     let range = range_call(&checks, spell_id);
     let me = self_tf.single().ok().map(|tf| tf.translation);
     // The arm the click would take ([`super::world::commit_object_cast_on_click`]): a GameObject

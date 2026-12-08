@@ -651,4 +651,69 @@ mod tests {
             Some(2)
         );
     }
+    /// The world frame's unit lookup on its mouse focus (`0x4fa147`-`0x4fa21d`): only an
+    /// explicitly protected focus is asked (`0x4fa151`), with the running click's button
+    /// (`0x4fa1d2`), and the answer counts as a string (`0x4fa1f5`) from a run that stayed secure
+    /// (`0x4fa201`) naming a unit token (`0x4fa211`).
+    #[test]
+    fn the_mouse_focus_names_its_unit_only_from_a_secure_lookup() {
+        const ME: u64 = 0x10;
+        let mut s = script();
+        s.set_screen_size(800.0, 600.0);
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: ME,
+            ..Default::default()
+        });
+        s.run(
+            r#"
+            Asked = {}
+            function SecureButton_GetModifiedUnit(self, button)
+                Asked[#Asked + 1] = self:GetName() .. "|" .. tostring(button)
+                return Answer
+            end
+            Header:SetWidth(100) Header:SetHeight(100) Header:EnableMouse(true)
+            Plain:ClearAllPoints() Plain:SetPoint("TOPLEFT", 0, 0)
+            Plain:SetWidth(100) Plain:SetHeight(100) Plain:EnableMouse(true)
+            "#,
+        )
+        .unwrap();
+        s.resolve();
+        let asked = |s: &UiScript| s.eval::<Vec<String>>("return Asked").unwrap();
+
+        // An unprotected focus is never asked.
+        s.mouse_move(50.0, 550.0);
+        assert_eq!(
+            s.eval::<String>("return GetMouseFocus():GetName()")
+                .unwrap(),
+            "Plain"
+        );
+        s.run(r#"Answer = "player""#).unwrap();
+        assert_eq!(s.mouse_focus_unit(), None);
+        assert!(asked(&s).is_empty());
+
+        // The protected focus is, and its token resolves.
+        s.mouse_move(400.0, 300.0);
+        assert_eq!(
+            s.eval::<String>("return GetMouseFocus():GetName()")
+                .unwrap(),
+            "Header"
+        );
+        assert_eq!(s.mouse_focus_unit(), Some(Some(ME)));
+        assert_eq!(asked(&s), ["Header|nil"]);
+        // A token naming nobody is still a hit; no string, or no unit token, is none.
+        s.run(r#"Answer = "target""#).unwrap();
+        assert_eq!(s.mouse_focus_unit(), Some(None));
+        s.run("Answer = nil").unwrap();
+        assert_eq!(s.mouse_focus_unit(), None);
+        s.run(r#"Answer = "no such unit""#).unwrap();
+        assert_eq!(s.mouse_focus_unit(), None);
+
+        // A lookup an addon replaced runs tainted, and its answer is dropped.
+        s.with_addon_owner("TaintTest", || {
+            s.run(r#"function SecureButton_GetModifiedUnit() return "player" end"#)
+        })
+        .unwrap();
+        assert_eq!(s.mouse_focus_unit(), None);
+        assert_eq!(s.eval::<Option<i64>>("return issecure()").unwrap(), Some(1));
+    }
 }

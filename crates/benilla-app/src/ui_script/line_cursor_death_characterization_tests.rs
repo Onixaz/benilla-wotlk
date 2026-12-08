@@ -415,12 +415,19 @@ fn a_refused_release_at_the_world_entry_shows_its_custom_line() {
             .collect::<Vec<_>>()
     };
     rig.packets(
-        vec![self_values(&[(benilla_protocol::field::FIELD_UNIT_HEALTH, 0)])],
+        vec![self_values(&[(
+            benilla_protocol::field::FIELD_UNIT_HEALTH,
+            0,
+        )])],
         3,
     );
     sent(&rx);
     assert_eq!(reload(&mut rig), Vec::<String>::new());
-    assert_eq!(sent(&rx), ["repop true"], "dead at the entry: the automatic release");
+    assert_eq!(
+        sent(&rx),
+        ["repop true"],
+        "dead at the entry: the automatic release"
+    );
     let aura = SessionEvent::AuraUpdate(benilla_protocol::messages::AuraUpdate {
         unit: super::characterization_tests::ME,
         all: false,
@@ -438,6 +445,130 @@ fn a_refused_release_at_the_world_entry_shows_its_custom_line() {
     });
     rig.packets(vec![aura], 3);
     sent(&rx);
-    assert_eq!(reload(&mut rig), [text], "the check's line shows at the entry (0x72797e)");
+    assert_eq!(
+        reload(&mut rig),
+        [text],
+        "the check's line shows at the entry (0x72797e)"
+    );
     assert_eq!(sent(&rx), Vec::<String>::new(), "refused: nothing goes out");
+}
+
+/// Put the window's pointer on the centre of the global region `at`, a part of the frame `of`.
+fn point_at(rig: &mut Rig, at: &str, of: &str) {
+    use bevy::prelude::*;
+    let (x, y, scale) = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<(f32, f32, f32)>(&format!(
+            "local x, y = {at}:GetCenter() return x, y, {of}:GetEffectiveScale()"
+        ))
+        .unwrap()
+    })
+    .expect("a VM");
+    let world = rig.app.world_mut();
+    let mut windows = world.query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>();
+    let mut window = windows.single_mut(world).expect("the rig's window");
+    let height = window.height();
+    let seam = super::seam_scale(height);
+    window.set_cursor_position(Some(Vec2::new(x * scale * seam, height - y * scale * seam)));
+}
+
+/// The world frame's layer update with the mouse focus on another frame (`0x4fa147`): an
+/// explicitly protected one (`0x4fa151`) is asked for its unit through the stock
+/// `SecureButton_GetModifiedUnit` (`0x4fa1e5`), and the token is an object hit (`0x4fa211`,
+/// `0x4fa21d`) that goes through the object track (`0x4fa293`): the cursor's reset, the hit
+/// having no distance (`0x4f828a`), and the mouseover (`0x4f8299` -> `0x4f5980`), whose
+/// `UPDATE_MOUSEOVER_UNIT` fires with no plate built while the world frame does not hold the
+/// focus (`0x51f891`, `0x51f8c6`). Over a frame that names no unit the update runs no track and
+/// writes no cursor (`0x4fa270`), so both stand.
+#[test]
+fn a_unit_frame_under_the_pointer_is_the_mouseover() {
+    use bevy::prelude::*;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"MO = {}
+           local f = CreateFrame("Frame")
+           f:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+           f:SetScript("OnEvent", function() MO[#MO + 1] = tostring(UnitIsUnit("mouseover", "player")) end)
+           local p = CreateFrame("Frame", "PlainPin", UIParent)
+           p:SetFrameStrata("DIALOG") p:SetPoint("CENTER") p:SetWidth(50) p:SetHeight(50)
+           p:EnableMouse(true)"#,
+    );
+    let read = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            (
+                s.eval::<String>("local f = GetMouseFocus() return f and f:GetName() or ''")
+                    .unwrap(),
+                s.eval::<Option<i64>>(r#"return UnitIsUnit("mouseover", "player")"#)
+                    .unwrap()
+                    .is_some(),
+                s.eval::<Vec<String>>("return MO").unwrap(),
+                s.world_tooltip_up(),
+            )
+        })
+        .expect("a VM")
+    };
+    let hit = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::target::FocusFrameUnit>()
+            .0
+    };
+    frame(&mut rig);
+    let (_, mouseover, events, plate) = read(&mut rig);
+    assert_eq!((mouseover, events.len(), plate), (false, 0, false));
+
+    point_at(&mut rig, "PlayerPortrait", "PlayerFrame");
+    frame(&mut rig);
+    frame(&mut rig);
+    assert_eq!(hit(&rig), Some(Some(super::characterization_tests::ME)));
+    assert_eq!(
+        read(&mut rig),
+        (
+            "PlayerFrame".to_string(),
+            true,
+            vec!["1".to_string()],
+            false
+        ),
+        "the frame's unit is the mouseover, its event fired once and no plate built (0x51f891)"
+    );
+    lua(&mut rig, r#"SetCursor("BUY_CURSOR")"#);
+    assert_eq!(cursor(&rig), (CursorKind::Buy, false));
+    frame(&mut rig);
+    assert_eq!(
+        cursor(&rig),
+        (CursorKind::Point, false),
+        "the object track resets the cursor over the unit's frame (0x4f828a)"
+    );
+
+    point_at(&mut rig, "PlainPin", "PlainPin");
+    frame(&mut rig);
+    frame(&mut rig);
+    assert_eq!(hit(&rig), None);
+    assert_eq!(
+        read(&mut rig),
+        ("PlainPin".to_string(), true, vec!["1".to_string()], false),
+        "a frame that names no unit runs no track, and the mouseover stands (0x4fa270)"
+    );
+    lua(&mut rig, r#"SetCursor("BUY_CURSOR")"#);
+    frame(&mut rig);
+    assert_eq!(
+        cursor(&rig),
+        (CursorKind::Buy, false),
+        "and no cursor write, so the verb's stands (0x4fa270)"
+    );
+
+    // Off every frame, the pick finds nothing and the track runs with no object (`0x4fa329`).
+    let world = rig.app.world_mut();
+    let mut windows = world.query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>();
+    windows
+        .single_mut(world)
+        .expect("the rig's window")
+        .set_cursor_position(None);
+    frame(&mut rig);
+    frame(&mut rig);
+    let (focus, mouseover, events, _) = read(&mut rig);
+    assert_ne!(focus, "PlainPin");
+    assert_eq!((mouseover, events.len()), (false, 1));
 }

@@ -157,6 +157,13 @@ impl Hovered {
     }
 }
 
+/// The world frame's layer update, its frame leg (`0x4fa147`-`0x4fa21d`): the unit the stock
+/// lookup named for the mouse focus this update, an object hit with no world pick behind it
+/// (`0x4fa21d`). `None` with the focus on the world or on a frame that names no unit, `Some(None)`
+/// where the token names nobody.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct FocusFrameUnit(pub(crate) Option<Option<u64>>);
+
 /// The object the world frame's track last published (`[0xbd07a0]`, written at `0x51f82d`), which
 /// `"mouseover"` resolves: the track writes it in the step that sets the plate and fires
 /// `UPDATE_MOUSEOVER_UNIT` (`0x51f8bb`, `0x51f8c6`), so a packet's event before that step reads
@@ -411,6 +418,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<StopAttackOnTargetChange>()
             .init_resource::<SetterRestHold>()
             .init_resource::<Hovered>()
+            .init_resource::<FocusFrameUnit>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<HoveredObject>()
             .init_resource::<PickOcclusion>()
@@ -451,6 +459,8 @@ impl Plugin for TargetPlugin {
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 (
+                    // The frame leg's lookup (`0x4fa1e5`), ahead of the track it feeds (`0x4fa293`).
+                    hover::pick_focus_frame_unit,
                     hover::update_pick_occlusion,
                     hover::update_hover,
                     cursor_mode::classify_cursor,

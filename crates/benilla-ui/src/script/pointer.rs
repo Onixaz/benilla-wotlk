@@ -33,7 +33,7 @@ pub(super) fn install(lua: &mlua::Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetMouseFocus()`: the hover frame `[root+0x7c]`, a disabled Button included, as its frame
+    // `GetMouseFocus()`: the hover frame `[root+0x78]` (`0x516bfd`), a disabled Button included, as its frame
     // object (not its name), or nil.
     lua.globals().set(
         "GetMouseFocus",
@@ -149,6 +149,33 @@ impl UiScript {
             .id_to_frame
             .get(&id)
             .is_some_and(|h| is_world_handle(&model, *h))
+    }
+
+    /// The world frame's layer update, its frame leg (`0x4fa147`-`0x4fa21d`): with the mouse
+    /// focus another frame that is explicitly protected (`0x4fa151`), the stock
+    /// `SecureButton_GetModifiedUnit` is called secure with it and the running click's button
+    /// (`0x4fa1e5`), and its answer resolved as a unit token (`0x4fa211` -> `0x60abf0`). `Some` is
+    /// an object hit (`0x4fa21d`), its guid `None` where the token names nobody.
+    pub fn mouse_focus_unit(&self) -> Option<Option<u64>> {
+        super::world_loan::assert_not_quiet(&self.lua);
+        let (id, button) = {
+            let mut model = super::model_mut_of(&self.lua);
+            let focus = model
+                .mouseover
+                .filter(|&h| model.arena.frame(h).is_some())?;
+            if is_world_handle(&model, focus) || !model.protected_frames.contains(&focus) {
+                return None;
+            }
+            (model.frame_id(focus), model.click_button.clone())
+        };
+        let frame = super::object::frame_wrapper(&self.lua, id).ok()?;
+        let lookup = super::stdlib::focus_unit(&self.lua).ok()?;
+        let token =
+            super::taint::run_as(0, || lookup.call::<Option<mlua::String>>((frame, button)))
+                .ok()
+                .flatten()?;
+        let model = self.model_ref();
+        model.resolve_token(&token.to_string_lossy()).ok()
     }
 
     /// The Minimaps whose track update the last hover walk ran (`0x4946a0`-`0x4946db`): in walk
