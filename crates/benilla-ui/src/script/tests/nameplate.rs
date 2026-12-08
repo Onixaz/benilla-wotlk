@@ -539,6 +539,54 @@ fn a_sync_in_turn_fires_the_plates_handlers_at_the_raise() {
     assert!(s.take_errors().is_empty());
 }
 
+/// A sync writes every plate, then runs their handlers: each `OnHide` and `OnShow` sees the other
+/// plate already written, and a bar's `OnValueChanged` the other bar's new value.
+#[test]
+fn a_syncs_handlers_see_every_plate_written() {
+    let mut s = vm();
+    drive(
+        &mut s,
+        &[plate("Wolf", 30.0, 40.0), plate("Bear", 10.0, 90.0)],
+    );
+    s.run(
+        r#"
+        Seen = {}
+        local plates = { WorldFrame:GetChildren() }
+        local function shown()
+            local n = 0
+            for _, p in ipairs(plates) do if p:IsShown() then n = n + 1 end end
+            return n
+        end
+        for i, p in ipairs(plates) do
+            p:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" .. i .. ":" .. shown() end)
+            p:SetScript("OnShow", function() Seen[#Seen + 1] = "show" .. i .. ":" .. shown() end)
+            local other = plates[3 - i]:GetChildren()
+            p:GetChildren():SetScript("OnValueChanged", function(_, v)
+                Seen[#Seen + 1] = "value" .. i .. ":" .. v .. "/" .. other:GetValue()
+            end)
+        end
+    "#,
+    )
+    .unwrap();
+    let seen = |s: &UiScript| {
+        s.eval::<String>("local t = table.concat(Seen, ',') Seen = {} return t")
+            .unwrap()
+    };
+    drive(
+        &mut s,
+        &[plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0)],
+    );
+    assert_eq!(seen(&s), "value1:20/5,value2:5/20");
+    drive(&mut s, &[]);
+    assert_eq!(seen(&s), "hide1:0,hide2:0");
+    drive(
+        &mut s,
+        &[plate("Wolf", 20.0, 40.0), plate("Bear", 5.0, 90.0)],
+    );
+    assert_eq!(seen(&s), "show1:2,show2:2,value1:20/5,value2:5/20");
+    assert!(s.take_errors().is_empty());
+}
+
 /// The driver writes a plate's static properties once, at creation, so an addon's takeover (pfUI
 /// blanks all six regions, ShaguTweaks reparents the raid icon) survives.
 #[test]

@@ -1748,6 +1748,107 @@ fn a_plate_click_fires_player_target_changed_inside_its_step() {
     );
 }
 
+/// A live plate bound to `guid` in the VM, as the plate driver's sync binds it, laid out at the
+/// screen's middle; the plate's frame is the global `PLATE`.
+fn bind_plate(rig: &mut Rig, guid: u64) {
+    use benilla_ui::script::{PlateGeometry, PlateState};
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        let geometry = PlateGeometry {
+            width: 128.0,
+            height: 32.0,
+            bar_off_x: 4.0,
+            bar_off_y: 4.0,
+            bar_width: 103.0,
+            bar_height: 9.0,
+            level_off_x: 11.8,
+            level_off_y: 9.1,
+            skull_size: 12.8,
+            raid_size: 25.6,
+            cast_off: 4.0,
+            cast_icon_size: 12.8,
+            name_height: 12.8,
+            level_height: 11.0,
+            shadow_offset: 1.0,
+        };
+        let state = PlateState {
+            key: guid,
+            top_centre: (400.0, 400.0),
+            health: 30.0,
+            max_health: 40.0,
+            bar_colour: [1.0, 0.0, 0.0],
+            name: "Other".into(),
+            level: Some(12),
+            skull: false,
+            level_colour: [1.0, 1.0, 0.0],
+            raid_icon: None,
+            alpha: 1.0,
+            lit: false,
+            hovered: false,
+            cast: None,
+        };
+        s.sync_nameplates(geometry, &[state]);
+        s.resolve();
+        s.run(
+            r#"PLATE = nil
+               for _, p in ipairs({ WorldFrame:GetChildren() }) do
+                   local r = p:GetRegions()
+                   if p:IsShown() and r and r.GetTexture
+                       and r:GetTexture() == [[Interface\Tooltips\Nameplate-Border]] then
+                       PLATE = p
+                   end
+               end
+               assert(PLATE, "the bound plate is a shown WorldFrame child")"#,
+        )
+        .unwrap();
+    })
+    .expect("a VM");
+}
+
+/// A click on a live plate, scripted or the pointer's button-up, selects nothing inside its call:
+/// it waits in the VM for the plate driver, which hands it to the next frame's click step.
+#[test]
+fn a_plate_click_waits_for_the_plate_driver() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    bind_plate(&mut rig, OTHER);
+    let waiting = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| s.take_nameplate_clicks())
+            .expect("a VM")
+            .into_iter()
+            .map(|c| format!("{:#x} {}", c.key, c.button))
+            .collect::<Vec<_>>()
+    };
+    let log = at_the_write(&mut rig, |world| {
+        super::live::with_live_world(world, |s| s.run("PLATE:Click('LeftButton')").unwrap());
+    });
+    assert_eq!(
+        log,
+        Vec::<String>::new(),
+        "the scripted click selects later"
+    );
+    assert_eq!(waiting(&mut rig), vec![format!("{OTHER:#x} LeftButton")]);
+    // The pointer's click on the plate's middle: the press, then the button-up that clicks.
+    let log = at_the_write(&mut rig, |world| {
+        super::live::with_live_world(world, |s| {
+            s.mouse_move(400.0, 384.0);
+            assert_eq!(
+                s.hovered_nameplate(),
+                Some(OTHER),
+                "the pointer is on the plate"
+            );
+            s.mouse_button(400.0, 384.0, "LeftButton", true);
+            s.mouse_button(400.0, 384.0, "LeftButton", false);
+        });
+    });
+    assert_eq!(
+        log,
+        Vec::<String>::new(),
+        "the pointer's click selects later"
+    );
+    assert_eq!(waiting(&mut rig), vec![format!("{OTHER:#x} LeftButton")]);
+}
+
 /// A right-click's interact selects first (`0x524bf0`), its tail inside the click's step.
 #[test]
 fn a_right_click_fires_player_target_changed_inside_its_step() {
