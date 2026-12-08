@@ -7,10 +7,14 @@ use mlua::Lua;
 use super::read_live;
 
 impl super::UiScript {
-    /// Drain the `ConfirmSummon()` (true) and `CancelSummon()` (false) calls in order, each a
-    /// `CMSG_SUMMON_RESPONSE`.
+    /// The `ConfirmSummon()` (true) and `CancelSummon()` (false) calls made with no host lent, in
+    /// order, each a `CMSG_SUMMON_RESPONSE`.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_summon_answers(&mut self) -> Vec<bool> {
-        drain_field!(self, summon_answers)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::SummonAnswer(agree) => Some(*agree),
+            _ => None,
+        })
     }
 }
 
@@ -48,7 +52,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ConfirmSummon",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua).summon_answers.push(true);
+            super::calls::make(lua, super::ScriptCall::SummonAnswer(true));
             Ok(())
         })?,
     )?;
@@ -57,7 +61,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CancelSummon",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua).summon_answers.push(false);
+            super::calls::make(lua, super::ScriptCall::SummonAnswer(false));
             Ok(())
         })?,
     )?;

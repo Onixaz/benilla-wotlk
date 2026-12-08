@@ -120,9 +120,13 @@ impl super::UiScript {
         set_field!(self, bound_trade_stamps, stamps);
     }
 
-    /// Take the `ContainerRefundItemPurchase` sends, item guids.
+    /// The `ContainerRefundItemPurchase` sends made with no host lent, item guids.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_refund_sends(&mut self) -> Vec<u64> {
-        drain_field!(self, refund_sends)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::ItemRefund(item) => Some(*item),
+            _ => None,
+        })
     }
 }
 
@@ -223,8 +227,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .map(|h| h.guid())
                 .filter(|&g| record(&model, g).is_some());
             match item {
+                // The send inside the call (`0x5d92b3`).
                 Some(guid) if super::merchant::merchant_open(&model) => {
-                    model.refund_sends.push(guid)
+                    model.call(super::ScriptCall::ItemRefund(guid))
                 }
                 _ => {
                     drop(model);

@@ -319,7 +319,9 @@ impl ScriptItemUse<'_, '_> {
             );
             return;
         };
-        if self.trade.as_deref().is_some_and(|t| t.offers(bag, slot)) {
+        // The offered-item test takes the item's guid (`0x6dffb8` -> `0x5864d0`).
+        let (guid, _) = slot_guid_count(store, bag, slot, &self.ladder.objects);
+        if self.trade.as_deref().is_some_and(|t| t.offers(guid)) {
             self.ladder
                 .press
                 .line(crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM"));
@@ -1567,7 +1569,7 @@ pub(super) fn equip_answer_step(
                     return out;
                 }
                 // An item in our trade offer is refused on the re-run too (`0x6dffb8`); the action gate `0x5191c0` after it is #1227.
-                if trade.as_deref().is_some_and(|t| t.offers(bag, slot)) {
+                if trade.as_deref().is_some_and(|t| t.offers(guid)) {
                     crate::ui_action::show_in_turn(
                         &mut ui,
                         "ui_items",
@@ -2079,7 +2081,10 @@ mod bind_confirm_tests {
     fn a_slotted_accept_refuses_an_item_in_our_trade_offer() {
         let (mut app, rx) = a_filed_slotted_equip();
         let mut trade = crate::ui_trade::TradeSession::default();
-        trade.offer_from_for_test(0, 1);
+        // The offered test needs a partner (`0x5864d3`).
+        trade.begin(0x7);
+        trade.open_window(0);
+        trade.offer_item_for_test(AXE_GUID);
         app.insert_resource(trade);
         let log = crate::ui_script::live::with_live_world(app.world_mut(), |script| {
             script.run(LOG_THE_LOCK).unwrap();

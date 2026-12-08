@@ -1,7 +1,7 @@
 //! The trade bindings: the window's own state (`0xbfa400`-`0xbfa684`), written by the app's trade
 //! handlers at their step and by the verbs in their call, and the trade verbs, which read it and
-//! the network cells at the call; the verbs' sends queue as intents the app drains. Slots are
-//! 1-based, 1..=7, the seventh the non-traded
+//! the network cells at the call; each verb's send goes out inside its call through the app
+//! ([`super::ScriptCall::Trade`]). Slots are 1-based, 1..=7, the seventh the non-traded
 //! enchant slot; an empty or out-of-range slot answers nil. The partner rides the `"npc"` unit,
 //! which the app points at them.
 
@@ -9,7 +9,26 @@ use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::flag;
 use super::cursor::{self, CursorItem, CursorPayload};
-use super::{Model, ScriptValue};
+use super::{Model, ScriptCall, ScriptValue};
+
+/// A trade verb's step, applied by the app inside the call ([`super::ScriptCall::Trade`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TradeRequest {
+    /// `InitiateTrade(unit)` past its token (`0x522627`): the guid it named, for the verb's gates and the request (`0x522638`-`0x5226e5`, `0x703cf0`).
+    Initiate(u64),
+    /// `CMSG_ACCEPT_TRADE` (`0x703f50`) when `true`, else `CMSG_UNACCEPT_TRADE` (`0x703fd0`).
+    Accept(bool),
+    /// `CMSG_SET_TRADE_GOLD` with the whole offer (`0x704463`, `0x7042d8`, `0x704382`).
+    Gold(u32),
+    /// A slot's placement or clear (`0x7040b0`, `0x7041a0`).
+    Item(TradeItemSend),
+    /// `CloseTrade`'s `CMSG_CANCEL_TRADE` (`0x5879c4` -> `0x704040`).
+    Close,
+    /// `BeginTrade()`: the empty `CMSG_BEGIN_TRADE` (`0x5109d0` -> `0x703e00`).
+    Begin,
+    /// `CancelTrade()`: the empty `CMSG_CANCEL_TRADE` (`0x5109e0` -> `0x704040`).
+    Cancel,
+}
 
 /// Slots per side, six traded and the non-traded enchant slot: vmangos `TRADE_SLOT_COUNT`
 /// (`TradeData.h`), kept equal to the protocol crate's, which this crate does not depend on.
@@ -65,14 +84,31 @@ impl super::UiScript {
         self.model_mut().trade_cells = cells;
     }
 
-    /// Drain the tokens `InitiateTrade` queued; the app sends `CMSG_INITIATE_TRADE` for each.
-    pub fn take_trade_initiates(&mut self) -> Vec<String> {
-        drain_field!(self, trade_initiates)
+    /// The trade calls made with no host lent to apply them, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_trade_requests(&mut self) -> Vec<TradeRequest> {
+        self.take_calls_where(|c| match c {
+            ScriptCall::Trade(request) => Some(*request),
+            _ => None,
+        })
     }
 
-    /// The accept sends since the last drain, in call order: `true` `CMSG_ACCEPT_TRADE` (`0x703f50`), `false` `CMSG_UNACCEPT_TRADE` (`0x703fd0`).
+    /// The guids `InitiateTrade` named with no host lent.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn take_trade_initiates(&mut self) -> Vec<u64> {
+        self.take_calls_where(|c| match c {
+            ScriptCall::Trade(TradeRequest::Initiate(guid)) => Some(*guid),
+            _ => None,
+        })
+    }
+
+    /// The accept sends made with no host lent, in call order: `true` `CMSG_ACCEPT_TRADE` (`0x703f50`), `false` `CMSG_UNACCEPT_TRADE` (`0x703fd0`).
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_trade_accept_sends(&mut self) -> Vec<bool> {
-        drain_field!(self, trade_accept_sends)
+        self.take_calls_where(|c| match c {
+            ScriptCall::Trade(TradeRequest::Accept(accept)) => Some(*accept),
+            _ => None,
+        })
     }
 
     /// Our accept flag and the partner's (`0xbfa660`, `0xbfa664`).
@@ -101,25 +137,21 @@ impl super::UiScript {
         self.model_ref().trade_offer_gold
     }
 
-    /// Whether `CloseTrade`, the window's OnHide verb, was called since the last drain; the app
-    /// sends `CMSG_CANCEL_TRADE` and ends its session.
+    /// Whether `CloseTrade` sent its cancel with no host lent.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_trade_close(&mut self) -> bool {
-        drain_field!(self, trade_close)
+        !self
+            .take_calls_where(|c| matches!(c, ScriptCall::Trade(TradeRequest::Close)).then_some(()))
+            .is_empty()
     }
 
-    /// Whether `BeginTrade()` was called since the last drain: an empty `CMSG_BEGIN_TRADE`.
-    pub fn take_trade_begin(&mut self) -> bool {
-        drain_field!(self, trade_begin)
-    }
-
-    /// Whether `CancelTrade()` was called since the last drain: the bare `CMSG_CANCEL_TRADE`.
-    pub fn take_trade_cancel(&mut self) -> bool {
-        drain_field!(self, trade_cancel)
-    }
-
-    /// The coin offers sent since the last drain, in call order, each a `CMSG_SET_TRADE_GOLD` (`0x704463`, `0x7042d8`, `0x704382`).
+    /// The coin offers sent with no host lent, in call order, each a `CMSG_SET_TRADE_GOLD` (`0x704463`, `0x7042d8`, `0x704382`).
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_trade_money_sends(&mut self) -> Vec<u32> {
-        drain_field!(self, trade_set_money)
+        self.take_calls_where(|c| match c {
+            ScriptCall::Trade(TradeRequest::Gold(copper)) => Some(*copper),
+            _ => None,
+        })
     }
 
     /// The last of [`Self::take_trade_money_sends`], which it empties.
@@ -128,9 +160,13 @@ impl super::UiScript {
         self.take_trade_money_sends().pop()
     }
 
-    /// Our slots' placements and clears in call order, for `CMSG_SET_TRADE_ITEM` and `CMSG_CLEAR_TRADE_ITEM`.
+    /// Our slots' placements and clears made with no host lent, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_trade_item_sends(&mut self) -> Vec<TradeItemSend> {
-        drain_field!(self, trade_item_sends)
+        self.take_calls_where(|c| match c {
+            ScriptCall::Trade(TradeRequest::Item(send)) => Some(*send),
+            _ => None,
+        })
     }
 }
 
@@ -260,11 +296,16 @@ fn put_down_sound(model: &mut crate::script::ModelGuard<'_>, item: &CursorItem) 
     }
 }
 
-/// One send of our offer's slot setter: `id` the 1-based trade slot, `bag` and `slot` in the cursor's space.
+/// One send of our offer's slot setter: `id` the 1-based trade slot, `bag` and `slot` in the cursor's space, `guid` the item the slot's cell takes (`0xbfa620`), 0 with no item store lent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TradeItemSend {
     /// `CMSG_SET_TRADE_ITEM` (`0x7040b0`).
-    Set { id: u32, bag: i64, slot: u32 },
+    Set {
+        id: u32,
+        bag: i64,
+        slot: u32,
+        guid: u64,
+    },
     /// `CMSG_CLEAR_TRADE_ITEM` (`0x7041a0`).
     Clear { id: u32 },
 }
@@ -347,7 +388,9 @@ fn set_own_item(
     let id = i as u32 + 1;
     let entry = match item {
         None => {
-            model.trade_item_sends.push(TradeItemSend::Clear { id });
+            model.call(ScriptCall::Trade(TradeRequest::Item(
+                TradeItemSend::Clear { id },
+            )));
             if i == 6 {
                 model.raise(
                     "TRADE_POTENTIAL_BIND_ENCHANT",
@@ -360,11 +403,12 @@ fn set_own_item(
             let Some(guid) = cursor::guid_at(model, item.bag, item.slot) else {
                 return false;
             };
-            model.trade_item_sends.push(TradeItemSend::Set {
+            model.call(ScriptCall::Trade(TradeRequest::Item(TradeItemSend::Set {
                 id,
                 bag: item.bag,
                 slot: item.slot,
-            });
+                guid,
+            })));
             if i == 6 {
                 // Bound, and not bound for the trade (`0x586a16`, `0x586a22`).
                 let facts = item_facts(model, item.bag, item.slot);
@@ -515,11 +559,12 @@ fn open_with_cursor(model: &mut crate::script::ModelGuard<'_>) {
             vec![ScriptValue::Bool(binds)],
         );
     }
-    model.trade_item_sends.push(TradeItemSend::Set {
+    model.call(ScriptCall::Trade(TradeRequest::Item(TradeItemSend::Set {
         id: i as u32 + 1,
         bag: item.bag,
         slot: item.slot,
-    });
+        guid,
+    })));
     cursor::clear_cursor_with(model, false, true);
     model.trade_own_items[i] = Some(TradeOwnItem { guid, item });
 }
@@ -533,7 +578,7 @@ fn player_accept(model: &mut crate::script::ModelGuard<'_>) {
             "TRADE_ACCEPT_UPDATE",
             vec![ScriptValue::Int(0), ScriptValue::Int(i64::from(theirs))],
         );
-        model.trade_accept_sends.push(false);
+        model.call(ScriptCall::Trade(TradeRequest::Accept(false)));
     }
     if model.trade_accepts.1 {
         model.trade_accepts.1 = false;
@@ -716,7 +761,7 @@ impl super::UiScript {
         let mut model = self.model_mut();
         if model.trade_offer_gold > coinage {
             model.trade_offer_gold = coinage;
-            model.trade_set_money.push(coinage);
+            model.call(ScriptCall::Trade(TradeRequest::Gold(coinage)));
         }
     }
 
@@ -940,11 +985,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // InitiateTrade(unit): the unit menu's TRADE row.
+    // InitiateTrade(unit) (`0x522600`): a non-string raises (`0x5226fc`); a token naming nobody answers nothing (`0x522635`), else the app runs the gates and the request inside the call.
     g.set(
         "InitiateTrade",
-        lua.create_function(|lua, unit: String| {
-            crate::script::model_mut_of(lua).trade_initiates.push(unit);
+        lua.create_function(|lua, unit: Value| {
+            let Some(unit) = super::binding_abi::optional_string(lua, &unit) else {
+                return Err(mlua::Error::runtime("Usage: InitiateTrade(\"unit\")"));
+            };
+            let guid = crate::script::model_mut_of(lua).token_guid(&unit);
+            if let Some(guid) = guid.filter(|&g| g != 0) {
+                super::calls::make(lua, ScriptCall::Trade(TradeRequest::Initiate(guid)));
+            }
             Ok(())
         })?,
     )?;
@@ -967,7 +1018,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         ScriptValue::Int(i64::from(theirs)),
                     ],
                 );
-                model.trade_accept_sends.push(accept);
+                model.call(ScriptCall::Trade(TradeRequest::Accept(accept)));
                 Ok(())
             })?,
         )?;
@@ -987,24 +1038,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 model.trade_partner = None;
                 model.raise("TRADE_CLOSED", Vec::new());
             }
-            model.trade_close = true;
+            drop(model);
+            super::calls::make(lua, ScriptCall::Trade(TradeRequest::Close));
             Ok(())
         })?,
     )?;
-    // BeginTrade() and CancelTrade(): no arguments, no returns, no gate, and an empty `0x117` or
-    // `0x11C`. They are the `TRADE` popup's Yes and No (`StaticPopup.lua:517-522`), which never
-    // shows in 1.12 as nothing signals `TRADE_REQUEST`.
+    // BeginTrade() (`0x5109d0`) and CancelTrade() (`0x5109e0`): no arguments, no returns, no gate; each sends its empty packet inside the call (`0x703e00`, `0x704040`). They are the `TRADE` popup's Yes and No (`StaticPopup.lua:517-522`).
     g.set(
         "BeginTrade",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua).trade_begin = true;
+            super::calls::make(lua, ScriptCall::Trade(TradeRequest::Begin));
             Ok(())
         })?,
     )?;
     g.set(
         "CancelTrade",
         lua.create_function(|lua, ()| {
-            crate::script::model_mut_of(lua).trade_cancel = true;
+            super::calls::make(lua, ScriptCall::Trade(TradeRequest::Cancel));
             Ok(())
         })?,
     )?;
@@ -1024,7 +1074,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             }
             model.trade_offer_gold = n;
-            model.trade_set_money.push(n);
+            model.call(ScriptCall::Trade(TradeRequest::Gold(n)));
             Ok(())
         })?,
     )?;
@@ -1480,7 +1530,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 1,
                 bag: 0,
-                slot: 1
+                slot: 1,
+                guid: 0x4000_0000_0000_0001,
             }]
         );
         assert!(s.cursor_payload().is_none() && locked(&s, 1) && s.trade_offers_slot(0));
@@ -1506,7 +1557,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 7,
                 bag: 0,
-                slot: 2
+                slot: 2,
+                guid: 0x4000_0000_0000_0002,
             }]
         );
         assert!(s.trade_offers_slot(6) && !s.trade_offers_slot(0) && locked(&s, 2));
@@ -1515,10 +1567,16 @@ mod tests {
     #[test]
     fn intents_queue_and_drain() {
         let mut s = UiScript::new().unwrap();
+        // The token resolves in the call (`0x522627`); one naming nobody makes no request (`0x522635`).
+        s.set_unit_guids(&crate::script::UnitGuids {
+            target: 0x777,
+            ..Default::default()
+        });
         s.run("InitiateTrade('target')").unwrap();
         s.run("InitiateTrade('party2')").unwrap();
-        assert_eq!(s.take_trade_initiates(), vec!["target", "party2"]);
+        assert_eq!(s.take_trade_initiates(), [0x777]);
         assert!(s.take_trade_initiates().is_empty(), "drained");
+        assert!(s.run("InitiateTrade(nil)").is_err(), "a non-string raises");
 
         // The accept's send follows its flag (`0x58671a`); the unaccept goes out only with the flag up (`0x586745`, `0x58676b`).
         s.run("AcceptTrade()").unwrap();
@@ -1617,7 +1675,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 2,
                 bag: 0,
-                slot: 1
+                slot: 1,
+                guid: 0x4000_0000_0000_0001,
             }]
         );
         assert!(s.cursor_payload().is_none());
@@ -1669,7 +1728,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 1,
                 bag: 0,
-                slot: 2
+                slot: 2,
+                guid: 0x4000_0000_0000_0002,
             }],
             "the placement alone goes out"
         );
@@ -1945,7 +2005,8 @@ mod tests {
             [TradeItemSend::Set {
                 id: 2,
                 bag: 0,
-                slot: 2
+                slot: 2,
+                guid: 0x4000_0000_0000_0002,
             }]
         );
         assert_eq!(
@@ -2050,7 +2111,8 @@ mod tests {
         s.model_mut().trade_item_facts.insert((0, 1), enchants);
         s.run("UseContainerItem(0, 1)").unwrap();
         s.take_sounds();
-        assert!(s.trade_offers_slot(0) && s.take_script_calls().is_empty());
+        assert!(s.trade_offers_slot(0) && s.take_trade_item_sends().len() == 1);
+        assert!(s.take_script_calls().is_empty(), "no use of its own");
     }
 
     /// `CloseTrade` signals the coins unless the last close was a completion (`0x587949`), and closes an open window (`0x5879bc`), and the cancel goes out with no window too (`0x5879c4`).

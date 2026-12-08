@@ -15,18 +15,16 @@ const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
     ("ui_action/cast_refusal.rs", "show_refusal_now", 1392),
     ("ui_action/errors.rs", "show_line_now", 1392),
     ("ui_action/feed.rs", "feed_actions", 1369),
-    ("ui_guild_bank/mod.rs", "drain_guild_bank", 1392),
     ("ui_models/mod.rs", "sync_tiles", 1392),
     ("ui_script/glue_mgr.rs", "drive_glue_mgr", 1392),
     ("ui_script/glue_scene.rs", "feed_stock_glue_preview", 1392),
-    ("ui_trade/mod.rs", "drain_trade", 1392),
     ("ui_world_map.rs", "dev_map_jump", 1392),
     ("ui_world_map.rs", "feed_world_map", 1392),
     ("vplates.rs", "drive_vplates", 1391),
 ];
 
 /// The raise steps: the four after the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 12;
+const RAISE_STEPS: usize = 10;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

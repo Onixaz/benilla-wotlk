@@ -1,8 +1,8 @@
 //! The guild bank bindings, 12340's guild bank script table (registrar `0xacf8d0`). The verbs read
 //! the bank the app keeps at the call ([`super::LiveState`]): the banker, the tabs, each slot and
 //! its lock, the money and the logs. The engine keeps the cursor modes 11 (a bank item) and 12
-//! (bank money); each send the app gates is a [`GuildBankRequest`] it drains
-//! ([`UiScript::take_guild_bank_requests`]).
+//! (bank money); each send the app gates is a [`GuildBankRequest`] it runs inside the verb's call
+//! ([`super::ScriptCall::GuildBank`]).
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -103,7 +103,7 @@ impl GuildBankView {
     }
 }
 
-/// The guild bank's sends, drained by the app, which gates them on the open banker.
+/// The guild bank's sends, run by the app inside the call, which gates them on the open banker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuildBankRequest {
     /// `QueryGuildBankTab(tab)`, 0-based.
@@ -170,14 +170,18 @@ impl super::UiScript {
         }
     }
 
-    /// A swap the app's drain decided where no host answered in the call: what its gates left.
+    /// A swap the app decided where no host answered in the call: what its gates left.
     pub fn settle_guild_bank(&mut self, verdict: GuildBankVerdict) {
         settle(&mut self.model_mut(), verdict);
     }
 
-    /// Drain the queued sends.
+    /// The bank's sends made with no host lent to run them, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_guild_bank_requests(&mut self) -> Vec<GuildBankRequest> {
-        drain_field!(self, guild_bank_requests)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::GuildBank(request) => Some(request.clone()),
+            _ => None,
+        })
     }
 
     /// Give the VM the tab-icon chooser's builder, run on the first `GetNumMacroItemIcons`.
@@ -186,11 +190,11 @@ impl super::UiScript {
     }
 }
 
-/// A swap at its step, inside the call (`0x5a56e3`, `0x5a63a1`, `0x5a63c5`, `0x5d8472`): the host runs its gates and its send over the lent state and the verb does what they left; with no host answering, the request waits for the app's drain.
+/// A swap at its step, inside the call (`0x5a56e3`, `0x5a63a1`, `0x5a63c5`, `0x5d8472`): the host runs its gates and its send over the lent state and the verb does what they left; with no host answering, the request waits in the call queue.
 pub(super) fn swap(model: &mut crate::script::ModelGuard<'_>, request: GuildBankRequest) {
     match model.ask(&HostAsk::GuildBank(request.clone())) {
         Some(HostAnswer::GuildBank(verdict)) => settle(model, verdict),
-        _ => model.guild_bank_requests.push(request),
+        _ => model.call(super::ScriptCall::GuildBank(request)),
     }
 }
 
@@ -376,9 +380,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let tab = index_arg(lua, tab, "Usage: QueryGuildBankTab(tab)")?;
             if usize::from(tab) < GUILD_BANK_TABS {
                 let mut model = crate::script::model_mut_of(lua);
-                model
-                    .guild_bank_requests
-                    .push(GuildBankRequest::QueryTab(tab));
+                model.call(super::ScriptCall::GuildBank(GuildBankRequest::QueryTab(
+                    tab,
+                )));
             }
             Ok(())
         })?,
@@ -664,9 +668,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 crate::script::ui_errors::show_now(lua, "ERR_BANKSLOT_INSUFFICIENT_FUNDS");
                 return Ok(());
             }
-            model
-                .guild_bank_requests
-                .push(GuildBankRequest::BuyTab(tab));
+            model.call(super::ScriptCall::GuildBank(GuildBankRequest::BuyTab(tab)));
             Ok(())
         })?,
     )?;
@@ -678,9 +680,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let money = number_arg(lua, money, "Usage: DepositGuildBankMoney(money)")? as u32;
             let mut model = crate::script::model_mut_of(lua);
             if crate::script::live::money(&model) >= u64::from(money) {
-                model
-                    .guild_bank_requests
-                    .push(GuildBankRequest::DepositMoney(money));
+                model.call(super::ScriptCall::GuildBank(
+                    GuildBankRequest::DepositMoney(money),
+                ));
             } else {
                 {
                     drop(model);
@@ -699,9 +701,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .coerce_number(money)?
                 .ok_or_else(|| mlua::Error::runtime("Usage: WithdrawGuildBankMoney(money)"))?;
             let mut model = crate::script::model_mut_of(lua);
-            model
-                .guild_bank_requests
-                .push(GuildBankRequest::WithdrawMoney(money as i64 as u32));
+            model.call(super::ScriptCall::GuildBank(
+                GuildBankRequest::WithdrawMoney(money as i64 as u32),
+            ));
             Ok(())
         })?,
     )?;
@@ -792,9 +794,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, tab: Value| {
             let tab = index_arg(lua, tab, "Usage: QueryGuildBankLog(tab)")?;
             let mut model = crate::script::model_mut_of(lua);
-            model
-                .guild_bank_requests
-                .push(GuildBankRequest::QueryLog(tab));
+            model.call(super::ScriptCall::GuildBank(GuildBankRequest::QueryLog(
+                tab,
+            )));
             Ok(())
         })?,
     )?;
@@ -929,9 +931,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             if bank_open() && tab < num_tabs() {
                 let mut model = crate::script::model_mut_of(lua);
-                model
-                    .guild_bank_requests
-                    .push(GuildBankRequest::SetText { tab, text });
+                model.call(super::ScriptCall::GuildBank(GuildBankRequest::SetText {
+                    tab,
+                    text,
+                }));
             }
             Ok(())
         })?,
@@ -967,9 +970,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             }
             if bank_open() && tab < num_tabs() {
-                model
-                    .guild_bank_requests
-                    .push(GuildBankRequest::SetTabInfo { tab, name, icon });
+                model.call(super::ScriptCall::GuildBank(GuildBankRequest::SetTabInfo {
+                    tab,
+                    name,
+                    icon,
+                }));
             }
             Ok(())
         })?,

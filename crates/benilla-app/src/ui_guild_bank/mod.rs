@@ -19,7 +19,6 @@ use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
 use crate::ui_guild::GuildState;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
 
 mod net;
 
@@ -282,10 +281,7 @@ pub(crate) struct UiGuildBankPlugin;
 impl Plugin for UiGuildBankPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_non_send_resource::<GuildBankState>().add_systems(
-            Update,
-            crate::ui_script::raises::then_fire(drain_guild_bank).in_set(UiDrain),
-        );
+        app.init_non_send_resource::<GuildBankState>();
     }
 }
 
@@ -453,26 +449,7 @@ impl SwapInputs<'_, '_> {
     }
 }
 
-/// Drain the engine's sends: each gated on the open banker as the reference's senders are.
-fn drain_guild_bank(
-    mut vm: crate::ui_script::InTurn,
-    bank: Option<NonSend<GuildBankState>>,
-    net: Res<NetCommands>,
-    inputs: SwapInputs,
-) {
-    let Some(mut script) = vm.turn() else {
-        return;
-    };
-    for request in script.take_guild_bank_requests() {
-        // The VM does what the gates left after.
-        let verdict = bank.as_deref().map_or(GuildBankVerdict::Nothing, |state| {
-            handle(state, &net, &inputs, request)
-        });
-        script.settle_guild_bank(verdict);
-    }
-}
-
-/// One swap's gates and send inside the verb that asked (`0x5a56e3`, `0x5a63a1`, `0x5a63c5`, `0x5d8472`, `0x5a63f0`): what they left for the verb.
+/// One bank verb's gates and send inside the call that asked, each gated on the open banker as the reference's senders are (`0x5a5886`, `0x5a5910`, `0x5a5082`, `0x5a5ac6`, `0x5a5b66`, `0x5a5c06`, `0x5a5ca5`); a swap's (`0x5a56e3`, `0x5a63a1`, `0x5a63c5`, `0x5d8472`, `0x5a63f0`) leave the verb its verdict.
 pub(crate) fn decide(
     In(request): In<GuildBankRequest>,
     state: NonSend<GuildBankState>,
@@ -994,7 +971,7 @@ mod swap_tests {
                 },
             }))
         ));
-        // Nothing waits for the drain.
+        // Nothing waits in the call queue.
         assert!(app
             .world_mut()
             .non_send_resource_mut::<UiScript>()

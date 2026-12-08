@@ -3010,7 +3010,7 @@ pub(super) fn player_create(guid: u64) -> SessionEvent {
 }
 
 /// [`player_create`] with `extra` fields.
-fn player_create_with(guid: u64, extra: &[(u16, u32)]) -> SessionEvent {
+pub(super) fn player_create_with(guid: u64, extra: &[(u16, u32)]) -> SessionEvent {
     let mut pairs = vec![
         OBJECT_TYPE_PLAYER,
         (FIELD_UNIT_HEALTH, 500),
@@ -3038,7 +3038,7 @@ fn player_create_with(guid: u64, extra: &[(u16, u32)]) -> SessionEvent {
 }
 
 /// A name answer for `guid`: a human warrior.
-fn name_answer(guid: u64, name: &str) -> SessionEvent {
+pub(super) fn name_answer(guid: u64, name: &str) -> SessionEvent {
     SessionEvent::PlayerName {
         guid,
         name: name.into(),
