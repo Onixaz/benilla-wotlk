@@ -686,6 +686,8 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
         .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
             (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+            // `"pet"` reads our summon (`0x60ab9a`).
+            (benilla_protocol::field::FIELD_UNIT_SUMMON, PET as u32),
             (
                 benilla_protocol::field::FIELD_PLAYER_PACK_SLOT_1,
                 FOOD_GUID as u32,
@@ -1504,7 +1506,7 @@ fn a_death_verb_sends_inside_its_call() {
     );
 }
 
-/// `DropItemOnUnit("pet")` feeds the pet inside the call (`0x51bf26` -> `0x80dcf0`): the caller's next line reads the cursor the feed cleared, and the cast is out.
+/// `DropItemOnUnit` feeds the pet inside the call (`0x51bf26` -> `0x80dcf0`) whatever token names it, the unit's guid against the pet's (`0x51be44`, `0x51bf19`, `0x51bf1d`): the caller's next line reads the cursor the feed cleared, and the cast is out.
 #[test]
 fn a_drop_on_the_pet_feeds_inside_its_call() {
     const FEED_PET: u32 = 6991;
@@ -1555,10 +1557,17 @@ fn a_drop_on_the_pet_feeds_inside_its_call() {
             )]),
         }),
     );
+    // The pet is the target, and the verb names it by that token.
+    let world = rig.app.world_mut();
+    *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(index[&PET]),
+        guid: Some(PET),
+        last: None,
+    };
     rig.lua(TICK_DO);
     rig.lua(
         r#"PickupContainerItem(0, 1)
-           TICK_DO = function() DropItemOnUnit("pet") HELD = CursorHasItem() end"#,
+           TICK_DO = function() DropItemOnUnit("target") HELD = CursorHasItem() end"#,
     );
     rig.frame();
     assert!(

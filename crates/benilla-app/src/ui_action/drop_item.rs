@@ -35,13 +35,13 @@ fn feedable_pet(
 /// The world's entry into the feed validator: a held item's left click on the pet's model, its own press.
 pub(crate) fn drop_item_on_unit(world: &mut World) {
     if world.run_system_cached(clicked_pet).unwrap_or(false) {
-        drop_on_unit(world, "pet".to_string());
+        crate::script_calls::press_step(world, feed_leg, None);
     }
 }
 
 /// `DropItemOnUnit(token)` inside its call (`0x51bdd0`): the pet's feed as its own press, whose edges and clear fire before the verb returns (`0x51bf26` -> `0x80dcf0`).
 pub(crate) fn drop_on_unit(world: &mut World, token: String) {
-    crate::script_calls::press_step(world, feed_leg, token);
+    crate::script_calls::press_step(world, feed_leg, Some(token));
 }
 
 /// The world entry: a click whose press-time pick is the pet. That is the pick the click selects from; the live hover can differ after a drag.
@@ -54,10 +54,10 @@ fn clicked_pet(
     clicks.read().count() > 0 && pet_guid != 0 && press.hovered.guid == Some(pet_guid)
 }
 
-/// One `DropItemOnUnit` token.
+/// One drop on a unit: `DropItemOnUnit`'s token, or `None` for the world click's pick, already the pet.
 #[allow(clippy::too_many_arguments)]
 fn feed_leg(
-    In(token): In<String>,
+    In(token): In<Option<String>>,
     script: NonSend<benilla_ui::script::UiScript>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     self_q: Query<(&crate::net::Guid, &crate::net::ObjectStore), With<crate::net::SelfPlayer>>,
@@ -65,16 +65,28 @@ fn feed_leg(
     index: Res<crate::net::GuidIndex>,
     pet_bar: Option<Res<crate::ui_pet::PetBar>>,
     learned: Res<super::LearnedAbilities>,
+    tokens: crate::ui_unit::UnitTokens,
+    selection: Option<Res<crate::target::Selection>>,
     mut ladder: crate::spell::CastLadder,
 ) {
     let pet_guid = pet_bar.as_ref().map_or(0, |b| b.spells.pet_guid);
     let Some((self_guid, self_store)) = self_q.iter().next() else {
         return;
     };
-    // Only the "pet" token is the pet; any other unit takes the unbuilt trade leg.
-    if token != "pet" {
-        debug!("DropItemOnUnit({token}) — only the pet leg is modelled; refused, payload kept");
-        return;
+    // The token's unit (`0x51be44` -> `0x60c1f0`) feeds when its guid is the pet's (`0x51bf11` -> `0x5d3390`, `0x51bf19`, `0x51bf1d`); a player's legs are #1382.
+    if let Some(token) = token {
+        let none = crate::target::Selection::default();
+        let unit = tokens.resolve(
+            &token,
+            selection.as_deref().unwrap_or(&none),
+            crate::ui_unit::VmUnits::of(&script),
+        );
+        if pet_guid == 0 || unit.map(|(_, guid)| guid) != Some(pet_guid) {
+            debug!(
+                "DropItemOnUnit({token}) — not the pet; the player legs are #1382, payload kept"
+            );
+            return;
+        }
     }
     let Some(pet_fields) = (pet_guid != 0)
         .then(|| index.0.get(&pet_guid))
