@@ -579,38 +579,36 @@ pub(crate) fn enter_world_cascade(
     }
 }
 
-/// The world entry's release step (`0x528410`-`0x52841f`): dead, our player sends the automatic release request (`0x6d2950` with 1), read at the step.
+/// The world entry's release step (`0x528410`-`0x52841f`): dead, our player goes through the release request with the automatic flag (`0x6d2950` with 1), read at the step. The self-res check's refusal shows its custom line whatever the flag (`0x6d2969` -> `0x727860`, `0x72797e`), which only reaches the packet (`0x6d299b`).
 fn release_at_entry(world: &mut World) {
     let mut q = world
         .query_filtered::<(&ObjectStore, Option<&crate::unit_auras::UnitAuras>), With<SelfPlayer>>(
         );
-    let world: &World = world;
-    let Ok((store, auras)) = q.single(world) else {
-        return;
-    };
-    let dead = store.0.unit_health().unwrap_or(0) == 0;
-    if dead && may_release(&store.0, auras, world.get_resource::<Spells>()) {
-        if let Some(net) = world.get_resource::<NetCommands>() {
-            let _ = net.0.send(ClientCommand::RepopRequest { automatic: true });
+    let refused = {
+        let world: &World = world;
+        let Ok((store, auras)) = q.single(world) else {
+            return;
+        };
+        // Health above 0 skips the request (`0x528419`); the request asks dead or a ghost itself (`0x6d2961`).
+        if store.0.unit_health().unwrap_or(0) != 0 || !store.0.is_dead_or_ghost() {
+            return;
         }
-    }
-}
-
-/// The release request's gate (`0x6d2950`): dead or a ghost, and the self-res check passing
-/// (`0x727860`).
-pub(crate) fn may_release(
-    fields: &benilla_protocol::ObjectFields,
-    auras: Option<&crate::unit_auras::UnitAuras>,
-    spells: Option<&Spells>,
-) -> bool {
-    fields.is_dead_or_ghost()
-        && auras.is_none_or(|a| {
-            self_res_refusal(a, fields.player_self_res_spell().unwrap_or(0), |id| {
+        let spells = world.get_resource::<Spells>();
+        auras.and_then(|a| {
+            self_res_refusal(a, store.0.player_self_res_spell().unwrap_or(0), |id| {
                 let d = spells?.catalog.get(id)?;
                 Some((d.attributes_ex7, d.effect_apply_aura, d.effect_misc_value))
             })
-            .is_none()
         })
+    };
+    match refused {
+        Some(id) => crate::ui_action::show_custom_fail_in_world(world, "release", id),
+        None => {
+            if let Some(net) = world.get_resource::<NetCommands>() {
+                let _ = net.0.send(ClientCommand::RepopRequest { automatic: true });
+            }
+        }
+    }
 }
 
 /// The world entry's death part, its events fired with the `World` lent.

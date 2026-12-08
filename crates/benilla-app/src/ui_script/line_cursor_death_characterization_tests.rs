@@ -368,3 +368,76 @@ fn a_refused_release_shows_its_custom_line_past_the_cast_failed_display() {
         "the cast-failed display's kept failure is not written (0x808200 never runs)"
     );
 }
+
+/// The world entry's release of a dead player goes through the same request as `RepopMe`
+/// (`0x52841f` -> `0x6d2950` with 1): under an aura that prevents resurrection the self-res check
+/// shows its custom line (`0x6d2969` -> `0x727860`, `0x72797e` -> `0x7fef10`) and nothing goes
+/// out, whatever the automatic flag, which only reaches the packet (`0x6d299b`). Without the
+/// aura the same entry sends the automatic release.
+#[test]
+fn a_refused_release_at_the_world_entry_shows_its_custom_line() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // The first spell of the shipped catalog whose aura prevents resurrection (type 314) and
+    // whose custom line the stock strings hold.
+    let candidates: Vec<(u32, usize, i32)> = {
+        let spells = rig.app.world().resource::<crate::ui_action::Spells>();
+        (1..80_000u32)
+            .filter_map(|id| {
+                let d = spells.catalog.get(id)?;
+                let i = (0..3).find(|&i| d.effect_apply_aura[i] == 314)?;
+                Some((id, i, d.effect_misc_value[i]))
+            })
+            .collect()
+    };
+    let found = super::live::with_live_world(rig.app.world_mut(), |s| {
+        candidates.iter().find_map(|&(id, i, custom)| {
+            let text = s
+                .eval::<Option<String>>(&format!("return SPELL_FAILED_CUSTOM_ERROR_{custom}"))
+                .ok()
+                .flatten()
+                .filter(|t| !t.is_empty())?;
+            Some((id, i, text))
+        })
+    })
+    .expect("a VM");
+    let Some((debuff, effect, text)) = found else {
+        panic!("the shipped catalog holds an aura that prevents resurrection");
+    };
+    let reload = |rig: &mut Rig| {
+        lua(rig, "ReloadUI()");
+        rig.run(4);
+        rig.take()
+            .into_iter()
+            .filter(|s| s.event == "UI_ERROR_MESSAGE")
+            .map(|s| s.args)
+            .collect::<Vec<_>>()
+    };
+    rig.packets(
+        vec![self_values(&[(benilla_protocol::field::FIELD_UNIT_HEALTH, 0)])],
+        3,
+    );
+    sent(&rx);
+    assert_eq!(reload(&mut rig), Vec::<String>::new());
+    assert_eq!(sent(&rx), ["repop true"], "dead at the entry: the automatic release");
+    let aura = SessionEvent::AuraUpdate(benilla_protocol::messages::AuraUpdate {
+        unit: super::characterization_tests::ME,
+        all: false,
+        slots: vec![(
+            0,
+            Some(benilla_protocol::messages::AuraRecord {
+                spell_id: debuff,
+                flags: 1 << effect,
+                level: 80,
+                stacks: 1,
+                caster: None,
+                duration_ms: None,
+            }),
+        )],
+    });
+    rig.packets(vec![aura], 3);
+    sent(&rx);
+    assert_eq!(reload(&mut rig), [text], "the check's line shows at the entry (0x72797e)");
+    assert_eq!(sent(&rx), Vec::<String>::new(), "refused: nothing goes out");
+}
