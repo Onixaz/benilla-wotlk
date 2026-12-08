@@ -874,7 +874,8 @@ pub(crate) struct Model {
     /// right control `0x8`, left alt `0x10`, right alt `0x20`.
     pub(crate) modifier_keys: u8,
     /// The button of the click whose `PreClick`/`OnClick`/`PostClick` is running, which a
-    /// button-qualified modified click compares (`[0xb499a8]+0x1234`).
+    /// button-qualified modified click compares (`[0xb499a8]+0x1234`). It also stands for the
+    /// running macro or binding's button (`[0xbeaf48]`), which 12340 keeps in a cell of its own.
     pub(crate) click_button: Option<String>,
     /// Whispered contacts by guid (`0x57ae80`): the name, empty until one is passed, and the time
     /// last used, for autocomplete.

@@ -160,9 +160,10 @@ impl UiScript {
 
     /// The world frame's layer update, its frame leg (`0x4fa147`-`0x4fa21d`): with the mouse
     /// focus another frame that is explicitly protected (`0x4fa151`), the stock
-    /// `SecureButton_GetModifiedUnit` is called secure with it and the running click's button
-    /// (`0x4fa1e5`), and its answer resolved as a unit token (`0x4fa211` -> `0x60abf0`). `Some` is
-    /// an object hit (`0x4fa21d`), its guid `None` where the token names nobody.
+    /// `SecureButton_GetModifiedUnit` is called secure (`0x4fa1e5`) with it and the running macro or
+    /// binding's button (`[0xbeaf48]`, `0x4fa1d2`), and its answer resolved as a unit token
+    /// (`0x4fa211` -> `0x60abf0`). `Some` is an object hit (`0x4fa21d`), its guid `None` where the
+    /// token names nobody.
     pub fn mouse_focus_unit(&self) -> Option<Option<u64>> {
         super::world_loan::assert_not_quiet(&self.lua);
         let (id, button) = {

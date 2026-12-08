@@ -652,9 +652,9 @@ mod tests {
         );
     }
     /// The world frame's unit lookup on its mouse focus (`0x4fa147`-`0x4fa21d`): only an
-    /// explicitly protected focus is asked (`0x4fa151`), with the running click's button
-    /// (`0x4fa1d2`), and the answer counts as a string (`0x4fa1f5`) from a run that stayed secure
-    /// (`0x4fa201`) naming a unit token (`0x4fa211`).
+    /// explicitly protected focus is asked (`0x4fa151`), with the running macro or binding's
+    /// button (`[0xbeaf48]`, `0x4fa1d2`), and the answer counts as a string (`0x4fa1f5`) from a run
+    /// that stayed secure (`0x4fa201`) naming a unit token (`0x4fa211`).
     #[test]
     fn the_mouse_focus_names_its_unit_only_from_a_secure_lookup() {
         const ME: u64 = 0x10;
