@@ -1807,9 +1807,9 @@ fn bind_plate(rig: &mut Rig, guid: u64) {
 /// The pointer's click on a live plate selects inside its call: the button-up's default action
 /// (`0x5fa68d` -> `0x4f7880`) reads the plate under the pointer (`0x4f78be`) and runs the unit's
 /// left click there (`0x4f78db` -> `0x5274f0`), so `PLAYER_TARGET_CHANGED` has fired when the
-/// click returns. A scripted `Click()` takes the same path here and selects too; 12340's plate is a
-/// plain frame with no click of its own (`0x98f7ad`, `0x98ffb9`), so that half pins benilla's
-/// interim plate, not 12340 (#1770).
+/// click returns. A scripted left `Click()` takes the same path here and selects too; 12340's plate
+/// is a plain frame with no click of its own (`0x98f7ad`, `0x98ffb9`), so that half pins benilla's
+/// interim plate, not 12340 (#1770), and a scripted right click stays inert.
 #[test]
 fn a_plate_click_selects_inside_the_click() {
     let Some(mut rig) = focused() else {
@@ -1845,6 +1845,15 @@ fn a_plate_click_selects_inside_the_click() {
         });
     });
     assert_eq!(log, selected, "the scripted click selects in its call");
+    // A scripted right click acts on nothing: the unit's right click is reached from the world
+    // frame's button-up alone (`0x5fa68d` -> `0x4f7880` -> `0x4f78ea`).
+    let log = at_the_write(&mut rig, |world| {
+        super::live::with_live_world(world, |s| {
+            s.run("ClearTarget() PLATE:Click('RightButton') assert(not UnitExists('target'))")
+                .unwrap();
+        });
+    });
+    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
 }
 
 /// The pointer's right click on a plate, pressed and released in one input pass, acts on the

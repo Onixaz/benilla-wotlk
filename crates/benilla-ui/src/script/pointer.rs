@@ -836,7 +836,7 @@ impl UiScript {
         if let Some(id) = click_id {
             // Shared with `Click()`: gated on the Button being enabled; a CheckButton toggles
             // before `OnClick` fires.
-            button::click_button(&self.lua, id, button, down);
+            button::click_button(&self.lua, id, button, down, true);
         }
         // `OnDoubleClick(self, button)` in place of `OnClick`, with the same click sound: its firer
         // is the twin of `OnClick`'s and passes only the button name of the completing release.

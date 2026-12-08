@@ -55,13 +55,17 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
     }
 }
 
-/// The plate clicks that wait, as `(unit, right)`: with no host lent a click's call waits in the
-/// call queue.
-fn plate_clicks(s: &mut UiScript) -> Vec<(u64, bool)> {
+/// The plate clicks that wait, as `(unit, right, pointer)`: with no host lent a click's call waits
+/// in the call queue.
+fn plate_clicks(s: &mut UiScript) -> Vec<(u64, bool, bool)> {
     s.take_script_calls()
         .into_iter()
         .map(|call| match call {
-            crate::script::ScriptCall::PlateClick { key, right } => (key, right),
+            crate::script::ScriptCall::PlateClick {
+                key,
+                right,
+                pointer,
+            } => (key, right, pointer),
             other => panic!("not a plate click: {other:?}"),
         })
         .collect()
@@ -994,7 +998,7 @@ fn a_completed_click_on_a_plate_reaches_the_app() {
         "a press is not a click: the plate fires on the UP edge only"
     );
     s.mouse_button(500.0, 384.0, "LeftButton", false);
-    assert_eq!(plate_clicks(&mut s), vec![(key, false)]);
+    assert_eq!(plate_clicks(&mut s), vec![(key, false, true)]);
 }
 
 /// The right button's up edge is the unit's right click (`0x4f78ea`): the left selects, the right
@@ -1010,7 +1014,7 @@ fn a_physical_right_click_on_a_plate_reaches_the_app() {
     s.mouse_button(500.0, 384.0, "RightButton", true);
     assert!(plate_clicks(&mut s).is_empty(), "the up edge only");
     s.mouse_button(500.0, 384.0, "RightButton", false);
-    assert_eq!(plate_clicks(&mut s), vec![(key, true)]);
+    assert_eq!(plate_clicks(&mut s), vec![(key, true, true)]);
 }
 
 #[test]
@@ -1026,18 +1030,26 @@ fn a_middle_click_on_a_plate_fires_nothing() {
     );
 }
 
-/// A scripted `plate:Click` goes through the button's one click slot, as a physical one does. This
-/// pins benilla's interim plate, not 12340: its plate is a plain frame with no click of its own
-/// (`0x98f7ad`, `0x98ffb9`), and the only plate click is the world frame's (`0x4f78be`) (#1770).
+/// A scripted `plate:Click` goes through the button's one click slot marked as not the pointer's,
+/// so the host keeps its right click inert. This pins benilla's interim plate, not 12340: its plate
+/// is a plain frame with no click of its own (`0x98f7ad`, `0x98ffb9`), and the only plate click is
+/// the world frame's button-up (`0x5fa68d` -> `0x4f7880`, `0x4f78be`) (#1770).
 #[test]
-fn a_scripted_click_selects_too() {
+fn a_scripted_click_is_marked_as_not_the_pointers() {
     let mut s = vm();
     let wolf = plate("Wolf", 30.0, 40.0);
     let key = wolf.key;
     drive(&mut s, &[wolf]);
-    s.run(r#"WorldFrame:GetChildren():Click("RightButton")"#)
-        .unwrap();
-    assert_eq!(plate_clicks(&mut s), vec![(key, true)]);
+    s.run(
+        r#"local plate = WorldFrame:GetChildren()
+           plate:Click("RightButton")
+           plate:Click()"#,
+    )
+    .unwrap();
+    assert_eq!(
+        plate_clicks(&mut s),
+        vec![(key, true, false), (key, false, false)]
+    );
 }
 
 /// Entering mouselook turns the mouse off on every plate and leaving turns it back on, for a turn

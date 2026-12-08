@@ -338,9 +338,9 @@ impl UiScript {
 
 /// A click on `id`, if it is a live plate, acts on its unit inside the click: the default action
 /// with a plate under the pointer runs the unit's left click or its right one (`0x4f78be`,
-/// `0x4f78db`, `0x4f78ea`). Every button click comes here, a scripted one included, which 12340's
-/// plate does not have (#1770).
-pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str) {
+/// `0x4f78db`, `0x4f78ea`). Every button click comes here with `pointer` naming the pointer's own:
+/// a scripted one, which 12340's plate does not have, keeps only its left select until #1770.
+pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str, pointer: bool) {
     let key = {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
@@ -361,6 +361,7 @@ pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str) {
         super::calls::ScriptCall::PlateClick {
             key,
             right: button == "RightButton",
+            pointer,
         },
     );
 }

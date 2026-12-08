@@ -47,8 +47,14 @@ pub(crate) fn act_on_right_click(
 }
 
 /// A click on the live plate of the unit `guid`, inside the click: [`plate_click`] on the unit
-/// held under that guid, nothing for one that left.
-pub(crate) fn plate_click_in_call(world: &mut World, guid: u64, right: bool) {
+/// held under that guid, nothing for one that left. Only the pointer's click is 12340's: the unit's
+/// right click and the charm leg are reached from the world frame's button-up alone (`0x5fa68d` ->
+/// `0x4f7880` -> `0x4f78ea`, `0x4f78b8`), so a scripted `Click()` runs neither and keeps only its
+/// left select until the plate loses `Click()` (#1770).
+pub(crate) fn plate_click_in_call(world: &mut World, guid: u64, right: bool, pointer: bool) {
+    if !pointer && (right || self_charmed(world)) {
+        return;
+    }
     let entity = world
         .get_resource::<crate::net::GuidIndex>()
         .and_then(|index| index.0.get(&guid).copied());
@@ -62,9 +68,9 @@ pub(crate) fn plate_click_in_call(world: &mut World, guid: u64, right: bool) {
 /// the unit's left click (`0x4f78db` -> `0x5274f0`) and the right its right one (`0x4f78ea` ->
 /// `0x5277b0`), each on the plate's own guid (`0x4f78cb`, `0x4f78d1`): the press pick, which the
 /// switch past the plate reads (`0x4f78f9`), is never consulted, so the unit is classified at the
-/// click. The select is its own setter step. A plate takes the click as a frame here, a scripted
-/// `Click()` included, where 12340's plate is a plain frame with no click of its own (#1770); the
-/// plate is picked by point in #1762.
+/// click. The select is its own setter step. A plate takes the click as a frame here, where
+/// 12340's plate is a plain frame with no click of its own (#1770); the plate is picked by point
+/// in #1762.
 pub(crate) fn plate_click(world: &mut World, entity: Entity, right: bool) {
     if !right && self_charmed(world) {
         charmed_plate_left_click(world);
@@ -4131,6 +4137,46 @@ mod tests {
                 _ => assert!(guid == Some(OTHER) && !deselected, "{case}"),
             }
             assert!(cursor_of(&world).is_none(), "{case}");
+        }
+    }
+
+    /// A scripted `Click()` on a plate keeps only its left select: 12340's plate is a plain frame
+    /// with its mouse event disabled (`0x98f7ad`, `0x98ffb9`), and the unit's right click and the
+    /// charm leg are reached from the world frame's button-up alone (`0x5fa68d` -> `0x4f7880` ->
+    /// `0x4f78ea`, `0x4f78b8`), so a script's right click acts on nothing and a charmed player's
+    /// scripted left click neither selects nor deselects. The pointer's own runs each leg. The
+    /// scripted left select is benilla's interim plate (#1770).
+    #[test]
+    fn a_scripted_plate_click_keeps_only_its_left_select() {
+        const F_CHARMEDBY: u16 = benilla_protocol::field::FIELD_UNIT_CHARMEDBY;
+        const OTHER: u64 = 0x0E7;
+        for (case, charm, right, pointer, want) in [
+            ("scripted right", 0, true, false, Some(OTHER)),
+            ("scripted left, charmed", 0x77, false, false, Some(OTHER)),
+            ("scripted left", 0, false, false, Some(VENDOR)),
+            ("pointer right", 0, true, true, Some(VENDOR)),
+            ("pointer left, charmed", 0x77, false, true, None),
+        ] {
+            let (mut world, _vendor, rx) = walking_world(Vec3::new(2.0, 0.0, 0.0), true);
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(&world)
+                .unwrap();
+            world.entity_mut(me).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (F_CHARMEDBY, charm),
+            ]));
+            hold_cursor(&mut world, None);
+            world.init_resource::<ClickConfig>();
+            world.init_resource::<crate::spell::SpellTargeting>();
+            world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
+            world.resource_mut::<Selection>().guid = Some(OTHER);
+            plate_click_in_call(&mut world, VENDOR, right, pointer);
+            assert_eq!(world.resource::<Selection>().guid, want, "{case}");
+            if !pointer && want == Some(OTHER) {
+                assert!(rx.try_iter().next().is_none(), "{case}: nothing sent");
+            }
         }
     }
 

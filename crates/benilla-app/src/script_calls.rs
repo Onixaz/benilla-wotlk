@@ -367,10 +367,15 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| crate::ui_summon::answer(world, agree)).is_some();
     }
     // A plate's click on its unit inside the click, its select's tail and raises fired before the click returns (`0x4f78be`, `0x4f78db`, `0x4f78ea`).
-    if let ScriptCall::PlateClick { key, right } = call {
+    if let ScriptCall::PlateClick {
+        key,
+        right,
+        pointer,
+    } = call
+    {
         return with_world(|world| {
             own_turn(world, |w| {
-                crate::target::click::plate_click_in_call(w, key, right)
+                crate::target::click::plate_click_in_call(w, key, right, pointer)
             })
         })
         .is_some();
