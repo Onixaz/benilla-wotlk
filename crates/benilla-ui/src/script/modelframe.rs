@@ -112,18 +112,30 @@ impl Model {
         }
     }
 
-    /// The host's facts for `path`; on a miss the path is queued, once, for the host to load.
+    /// The facts of `path`'s file. The first pane to name a file has the host create its model
+    /// inside the call (`0x95f9c2` -> `0x81f8f0`): a resident file answers at once, as its loaded
+    /// callback runs in the registration (`0x960178` -> `0x8251b0`), and any other is loading
+    /// from then on, its facts handed over when it lands ([`UiScript::set_model_facts`]). With no
+    /// view lent the ask waits in the call queue; a view that lends no loader leaves it loading.
     pub(crate) fn model_facts_for(&mut self, path: &str) -> Option<Arc<ModelFileFacts>> {
         let key = model_key(path);
-        match self.model_facts.get(&key) {
-            Some(facts) => Some(facts.clone()),
-            None => {
-                if !self.model_facts_wanted.contains(&key) {
-                    self.model_facts_wanted.push(key);
-                }
-                None
-            }
+        if let Some(facts) = self.model_facts.get(&key) {
+            return Some(facts.clone());
         }
+        if self.model_files_loading.contains(&key) {
+            return None;
+        }
+        match super::live::write_live(|l| l.model_file(&key)) {
+            Some(Some(Some(facts))) => {
+                let facts = Arc::new(facts);
+                self.model_facts.insert(key, facts.clone());
+                return Some(facts);
+            }
+            Some(_) => {}
+            None => super::calls::queue_held(self, super::ScriptCall::ModelFile(key.clone())),
+        }
+        self.model_files_loading.insert(key);
+        None
     }
 }
 
@@ -643,7 +655,7 @@ impl crate::script::UiScript {
         let facts = Arc::new(facts);
         let mut model = self.model_mut();
         model.model_facts.insert(key.clone(), facts.clone());
-        model.model_facts_wanted.retain(|k| *k != key);
+        model.model_files_loading.remove(&key);
         // The panes holding this file: the waiters the reference links on its streaming drain.
         let handles: Vec<_> = model
             .arena
@@ -682,10 +694,17 @@ impl crate::script::UiScript {
         }
     }
 
-    /// Drain the model files panes named with no facts yet, as [`crate::widget::model_key`]s; the
-    /// host loads each once and answers through [`Self::set_model_facts`].
-    pub fn model_facts_wanted(&mut self) -> Vec<String> {
-        drain_field!(self, model_facts_wanted)
+    /// The model files named where no view was lent, as [`crate::widget::model_key`]s, waiting in
+    /// call order for the host to start their load.
+    pub fn waiting_model_files(&self) -> Vec<String> {
+        self.model_ref()
+            .script_calls
+            .iter()
+            .filter_map(|c| match c {
+                super::ScriptCall::ModelFile(key) => Some(key.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the engine holds facts for `path`'s file.

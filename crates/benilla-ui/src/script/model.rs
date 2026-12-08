@@ -211,8 +211,8 @@ pub(crate) struct Model {
     pub(crate) protection_cache: std::cell::RefCell<super::object::protection::Cache>,
     /// Per model file, a pane clock's sequences and bounds, read by the host off the `MD20`.
     pub(crate) model_facts: HashMap<String, std::sync::Arc<crate::widget::ModelFileFacts>>,
-    /// Model files still waiting for their facts, for the host to load; deduplicated.
-    pub(crate) model_facts_wanted: Vec<String>,
+    /// Model files a pane named that are still loading: the host hands their facts over as each lands.
+    pub(crate) model_files_loading: HashSet<String>,
     /// The model instances `SetModel` has made in this state, the last one's number.
     pub(crate) model_instances: u64,
     /// Event name to its frames in registration order, never a set: the event signal dispatches in
@@ -560,11 +560,8 @@ pub(crate) struct Model {
     /// The wrapping paper a right-click armed (cursor mode 2, no packet). Not a cursor payload: the
     /// reference sets only the cursor mode, so `CursorHasItem()` stays nil.
     pub(crate) pending_wrap: Option<container::PendingWrap>,
-    /// The cursor mode Lua set; `ResetCursor` returns it to the world's mode.
+    /// The cursor mode Lua last set, `None` after a reset; the host's cell takes each write in the call.
     pub(crate) ui_cursor: Option<container::UiCursorMode>,
-    /// A FrameXML cursor call ran. The mode is a write, not a level: the reference keeps its value
-    /// until the world or a hover handler writes it, so a handler-less frame leaves it be.
-    pub(crate) ui_cursor_dirty: bool,
 
     /// `RegisterForDrag` buttons per frame, compared case-insensitively. Nothing destroys a frame,
     /// so this, `scripts` and `frame_events` are never pruned; a destroy path must prune all three.
@@ -1379,7 +1376,7 @@ impl Model {
             protected_frames: HashSet::new(),
             protection_cache: Default::default(),
             model_facts: HashMap::new(),
-            model_facts_wanted: Vec::new(),
+            model_files_loading: HashSet::new(),
             model_instances: 0,
             event_to_frames: HashMap::new(),
             event_signals: std::cell::Cell::new(0),
@@ -1543,7 +1540,6 @@ impl Model {
             swap_gates: HashMap::new(),
             pending_wrap: None,
             ui_cursor: None,
-            ui_cursor_dirty: false,
             drag_registered: HashMap::new(),
             frame_indented_wrap: HashSet::new(),
             minimap_art: HashMap::new(),

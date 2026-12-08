@@ -26,12 +26,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         1392,
     ),
     (
-        "model_facts_wanted",
-        "ui_models/mod.rs",
-        "answer_facts",
-        1392,
-    ),
-    (
         "take_channel_commands",
         "ui_chat/input/mod.rs",
         "engine_verbs",
@@ -47,12 +41,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "take_console_lines",
         "ui_chat/input/mod.rs",
         "engine_verbs",
-        1392,
-    ),
-    (
-        "take_cursor_write",
-        "cursor.rs",
-        "drive_displayed_cursor",
         1392,
     ),
     (

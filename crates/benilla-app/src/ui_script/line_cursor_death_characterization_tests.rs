@@ -224,7 +224,8 @@ fn a_resurrect_offers_answer_sends_inside_its_call() {
 }
 
 /// `SetCursor` and `ResetCursor` from a script call between frames, the pointer over no frame:
-/// when the displayed cursor takes the write.
+/// the mode cell takes each write inside the call (`0x510901` -> `0x616800`, `0x510920` ->
+/// `0x616920`), and the world frame's next update resets it (`0x4fa31e`).
 #[test]
 fn a_cursor_verbs_write_reaches_the_displayed_cursor() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -235,34 +236,36 @@ fn a_cursor_verbs_write_reaches_the_displayed_cursor() {
     lua(&mut rig, r#"SetCursor("BUY_CURSOR")"#);
     assert_eq!(
         cursor(&rig),
-        (CursorKind::Point, false),
-        "the write waits for the frame's driver"
-    );
-    frame(&mut rig);
-    assert_eq!(
-        cursor(&rig),
         (CursorKind::Buy, false),
-        "taken by the driver"
+        "the cell takes the write inside the call (0x510901 -> 0x616800)"
     );
     frame(&mut rig);
     assert_eq!(
         cursor(&rig),
         (CursorKind::Point, false),
-        "the world's cursor is back a frame later"
+        "the world frame's update resets it, the pointer on the world (0x4fa31e)"
     );
     lua(&mut rig, r#"SetCursor("BUY_ERROR_CURSOR")"#);
-    frame(&mut rig);
     assert_eq!(cursor(&rig), (CursorKind::Buy, true));
-    lua(&mut rig, r#"SetCursor("INSPECT_CURSOR") ResetCursor()"#);
-    frame(&mut rig);
+    lua(&mut rig, r#"SetCursor("INSPECT_CURSOR")"#);
+    assert_eq!(cursor(&rig), (CursorKind::Inspect, false));
+    lua(&mut rig, "ResetCursor()");
     assert_eq!(
         cursor(&rig),
         (CursorKind::Point, false),
-        "the last write of the call stands"
+        "the reset restores the base inside the call (0x510920 -> 0x616920)"
+    );
+    lua(&mut rig, r#"SetCursor("BUY_CURSOR") SetCursor(nil)"#);
+    assert_eq!(
+        cursor(&rig),
+        (CursorKind::Point, false),
+        "a nil name is the reset (0x51086c)"
     );
 }
 
-/// `SetCursor` from an `OnUpdate`, the pointer over no frame: the cursor each frame ends on.
+/// `SetCursor` from an `OnUpdate`, the pointer over no frame: the cursor each frame ends on. The
+/// world frame's update writes ahead of the frames above it in the walk (`0x4fa31e`, stratum
+/// WORLD first, `0x4953a0`), so the handler's write stands (`0x616800`) until the next walk.
 #[test]
 fn an_on_update_cursor_write_stands_at_the_frames_end() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {

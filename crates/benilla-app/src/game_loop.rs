@@ -92,7 +92,7 @@ pub(crate) enum PaintStep {
 /// (`0x4fa052` -> `0x490770`): the tick's walk runs it in the world frame's slot
 /// ([`run_world_frame_work`]), so a frame earlier in the walk runs before it, and its children
 /// (stratum WORLD, `0x4fad83`) and every higher stratum after. In its order: the mouse hit test (`0x4fa13a` -> `0x4f9da0`) on the focus the last walk's
-/// mouse move left (`0x4953f8`), the object track (`0x4fa329` -> `0x4f5980`), the interact target
+/// mouse move left (`0x4953f8`), the cursor's mode on its verdict (`0x4fa314`, `0x4fa31e`), the object track (`0x4fa329` -> `0x4f5980`), the interact target
 /// (`0x4fa34a`), the corpse distance (`0x4fa34f`), the spirit healer's (`0x4fa354`) and the pending
 /// mail's countdown (`0x4fa360`). The chat bubbles' step (`0x4fa057`), the nameplate focus and the
 /// input control's step (`0x4fa33c` -> `0x5fab70`) run elsewhere (#1685).

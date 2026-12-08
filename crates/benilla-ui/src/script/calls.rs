@@ -304,6 +304,10 @@ pub enum ScriptCall {
     Death(super::DeathAction),
     /// `DropItemOnUnit(unit)` (`0x51bdd0`) with its unit token: the pet's feed inside the call (`0x51bf26` -> `0x80dcf0`).
     DropItemOnUnit(String),
+    /// A cursor verb's write of the mode cell made where no view was lent (`0x616800`, `0x616920`).
+    Cursor(super::CursorWrite),
+    /// A model file a pane named where no view was lent: the host starts its load (`0x95f9c2` -> `0x81f8f0`).
+    ModelFile(String),
     /// A step of the item seam, its pick or a confirm's answer, run by the host inside the call.
     ItemPick(ItemPick),
     /// A binding function's input, into the binding state by the host inside the call.

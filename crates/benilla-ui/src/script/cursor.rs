@@ -500,8 +500,7 @@ pub(crate) fn clear_cursor_with(
     // The wrap's cancel unlocks the paper, then puts the cursor mode back (`0x6cef8d`, `0x6cefa0`).
     if let Some(wrap) = model.pending_wrap.take() {
         set_item_lock(model, wrap.bag, wrap.slot, false);
-        model.ui_cursor = None;
-        model.ui_cursor_dirty = true;
+        super::container::write_cursor(model, None);
     }
     let held = model.cursor.clone();
     let mode = held.as_ref().map_or(0, mode_of);

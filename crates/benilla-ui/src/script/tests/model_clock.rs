@@ -124,11 +124,10 @@ fn set_model_seeds_stand_now_or_when_the_facts_land() {
     let m = pane(&s, "Waiting");
     assert!(m.pending_seed && m.armed.is_none());
     assert_eq!(
-        s.model_facts_wanted(),
+        s.waiting_model_files(),
         vec!["interface/minimap/ping/minimapping".to_string()],
         "one request per file, case-folded, no extension"
     );
-    assert!(s.model_facts_wanted().is_empty(), "drained");
 
     s.tick(0.25);
     s.set_model_facts(PING_FILE, ping_facts());

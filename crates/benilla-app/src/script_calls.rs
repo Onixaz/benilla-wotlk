@@ -193,6 +193,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             | ScriptCall::Mail(_)
             | ScriptCall::Auction(_)
             | ScriptCall::ActionWord { .. }
+            | ScriptCall::Cursor(_)
     ) {
         if with_world(|_| ()).is_none() {
             return false;
@@ -203,6 +204,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             ScriptCall::Mail(packet) => l.mail_send(packet).is_some(),
             ScriptCall::Auction(packet) => l.auction_send(packet).is_some(),
             ScriptCall::ActionWord { slot, word } => l.set_action_word(slot, word).is_some(),
+            ScriptCall::Cursor(write) => l.cursor_write(write),
             _ => unreachable!("matched above"),
         });
         if done != Some(true) {
@@ -335,6 +337,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // A death verb sends, answers or uses its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae30`, `0x51ae6d`).
     if let ScriptCall::Death(action) = call {
         return with_world(|world| crate::death::run_verb(world, action)).is_some();
+    }
+    // A pane's model file, named where no view was lent: its load starts (`0x95f9c2` -> `0x81f8f0`).
+    if let ScriptCall::ModelFile(key) = call {
+        return with_world(|world| crate::ui_models::ask_queued(world, lua, &key)).is_some();
     }
     // `DropItemOnUnit`'s feed inside the call (`0x51bf26` -> `0x80dcf0`).
     if let ScriptCall::DropItemOnUnit(token) = call {
@@ -766,6 +772,8 @@ fn apply_one(
             | ScriptCall::Press(_)
             | ScriptCall::Death(_)
             | ScriptCall::DropItemOnUnit(_)
+            | ScriptCall::Cursor(_)
+            | ScriptCall::ModelFile(_)
             | ScriptCall::ItemPick(_)
             | ScriptCall::Binding(_)
             | ScriptCall::Mouselook(_)

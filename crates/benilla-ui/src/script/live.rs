@@ -259,6 +259,16 @@ pub trait LiveState {
     /// A console line (`0x512090`).
     fn console_print(&mut self, _text: String) {}
 
+    /// A cursor verb's write of the mode cell, inside its call (`0x616800`, `0x616920`); `false` where no cell is lent.
+    fn cursor_write(&mut self, _write: super::CursorWrite) -> bool {
+        false
+    }
+
+    /// A pane named the model file `key` (`0x95f9c2` -> `0x81f8f0`): its facts when the file is resident, and with `Some(None)` its load is under way; `None` where no loader is lent.
+    fn model_file(&mut self, _key: &str) -> Option<Option<crate::widget::ModelFileFacts>> {
+        None
+    }
+
     /// The trigger's head (`0x530840`): with bank A held and the bit clear, under `showTutorials`
     /// the popup cue plays (`0x5308a5`) and `true` asks for the event; off, the bit is set and the
     /// tutorial flagged (`0x530889`, `0x53088d`).

@@ -1720,7 +1720,6 @@ pub(crate) mod schedule_tests {
     /// by a suffix of the system's name, with the reason.
     #[rustfmt::skip]
     const PHASE_BATCHED: &[(&str, &str)] = &[
-        ("::ui_models::sync_tiles", "a feed in the drain phase: the model tiles' state, which no later drain writes"),
         ("::ui_world_map::feed_world_map", "a feed in the drain phase: the map's zone, which no later drain writes"),
         ("::ui_script::glue_mgr::drive_glue_mgr", "the glue screen's driver: no in-world drain runs beside it"),
     ];

@@ -408,8 +408,13 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "cursor.rs",
-        "drive_displayed_cursor",
-        "reads the cursor mode off the model and takes its cursor writes",
+        "write_world_cursor",
+        "reads the repair mode and the armed wrap off the model for the base, in the world frame's update",
+    ),
+    (
+        "cursor.rs",
+        "park_displayed_cursor",
+        "reads only whether a VM exists",
     ),
     (
         "cursor/other.rs",
