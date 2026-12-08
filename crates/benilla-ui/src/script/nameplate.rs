@@ -800,7 +800,8 @@ impl Plate {
         let frame = p.frame;
         let (glow, name, level, skull, raid, fill) =
             (p.glow, p.name, p.level, p.skull, p.raid, p.fill);
-        let last = p.last.clone();
+        // The kept state leaves its slot for the write and goes back below: no copy of it.
+        let mut last = model.nameplates.plates[i].last.take();
 
         if last.as_ref().is_none_or(|l| l.alpha != state.alpha) {
             model.arena.set_alpha(frame, state.alpha);
@@ -876,12 +877,23 @@ impl Plate {
             }
         }
 
-        model.nameplates.plates[i].last = Some(state.clone());
-        let cast = match last {
+        let cast = match &mut last {
             Some(l) if l.cast == state.cast => None,
-            Some(l) => Some(l.cast),
+            Some(l) => Some(l.cast.take()),
             None => Some(None),
         };
+        // The new state over the kept one, the name into the buffer it already holds.
+        model.nameplates.plates[i].last = Some(match last {
+            Some(mut l) => {
+                l.name.clone_from(&state.name);
+                PlateState {
+                    name: l.name,
+                    cast: state.cast.clone(),
+                    ..*state
+                }
+            }
+            None => state.clone(),
+        });
         (health, cast)
     }
 
