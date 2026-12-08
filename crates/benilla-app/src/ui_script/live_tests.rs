@@ -725,12 +725,8 @@ fn every_scheduled_holder_in_turn_has_its_raise_step() {
             );
         });
     }
-    // Proves the walk reads the schedule; no count, as each #1245 part converts its own holders, and
-    // at zero this test goes with the raise queue.
-    assert!(
-        holders > 0,
-        "the census found no holders in turn: it did not read the schedule"
-    );
+    // No system raises in turn any more; the #1392 teardown deletes this test with the raise queue.
+    assert_eq!(holders, 0, "a system raises in turn again");
     assert!(
         offenders.is_empty(),
         "these hold the VM in turn with no raise step after them; put them in a UI phase:\n{}",
