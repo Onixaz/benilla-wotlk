@@ -321,9 +321,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     }
     // A glue verb's act on the glue manager, its events fired before the verb returns (`0x4d8a30`, `0x4d98d0`, `0x4d9bd0`).
     if let ScriptCall::Glue(request) = call {
+        let vm = UiScript::in_call(lua);
         return with_world(|world| {
             own_turn(world, |w| {
-                crate::ui_script::glue_mgr::run_request(w, request);
+                crate::ui_script::glue_mgr::run_request(w, &vm, request);
             })
         })
         .is_some();

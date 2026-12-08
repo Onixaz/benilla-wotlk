@@ -56,6 +56,9 @@ struct GlueMusic {
     ambience: Option<mixer::StreamingSoundHandle<kira::sound::FromFileError>>,
     ambience_kit: Option<u32>,
     ambience_volume: f32,
+    /// The verbs taken, in the order their calls made them, for a rig with no device.
+    #[cfg(test)]
+    taken: Vec<GlueMusicRequest>,
 }
 
 impl Default for GlueMusic {
@@ -70,8 +73,38 @@ impl Default for GlueMusic {
             ambience: None,
             ambience_kit: None,
             ambience_volume: 1.0,
+            #[cfg(test)]
+            taken: Vec::new(),
         }
     }
+}
+
+/// Seat the glue theme over a sound engine with no device, for a rig that reads [`test_taken`].
+#[cfg(test)]
+pub(crate) fn test_rig(world: &mut World) {
+    world.insert_non_send_resource(GlueMusic::default());
+    world.insert_non_send_resource(SoundOutput {
+        mixer: None,
+        channels: Vec::new(),
+        probe: None,
+        zone_streams: 0,
+        glue_streams: 0,
+        cinematic_streams: 0,
+        movie_streams: 0,
+        voices_stolen: 0,
+        voices_denied: 0,
+        copies_dropped: 0,
+        engine: super::engine::EngineSettings::default(),
+        voice_filters: super::dsp::VoiceFilters::default(),
+    });
+    world.init_resource::<SoundConfig>();
+}
+
+/// The glue music verbs the theme has taken so far, emptied, and the name it remembers.
+#[cfg(test)]
+pub(crate) fn test_taken(world: &mut World) -> (Vec<GlueMusicRequest>, String) {
+    let mut music = world.non_send_resource_mut::<GlueMusic>();
+    (std::mem::take(&mut music.taken), music.track.clone())
 }
 
 /// Stream a picked variation of the kit named `name` as the held theme, at its SoundEntries volume
@@ -227,6 +260,8 @@ fn play_request(
     mut kits: Option<ResMut<SoundKits>>,
     config: Res<SoundConfig>,
 ) {
+    #[cfg(test)]
+    music.taken.push(request.clone());
     match &request {
         GlueMusicRequest::Play(name) => {
             let asked = kits

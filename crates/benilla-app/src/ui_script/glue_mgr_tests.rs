@@ -7,7 +7,7 @@ use crate::net::{LoginAbandon, LoginRequest, LoginSubmit, RosterFailedMessage, W
 use benilla_protocol::{RealmInfo, SessionEnd};
 
 /// The manager with both agreements accepted, the way a returning player's CVars seed it.
-fn accepted() -> GlueMgr {
+pub(super) fn accepted() -> GlueMgr {
     let mut n = [NoticeState::default(); 5];
     n[GlueNotice::Tos as usize] = NoticeState::from_cvar("1");
     n[GlueNotice::Eula as usize] = NoticeState::from_cvar("1");
@@ -174,7 +174,7 @@ fn a_logon_refusal_opens_its_result_and_ends_the_logon() {
 }
 
 /// One realm, `name`, as realmd lists it.
-fn realm(name: &str) -> RealmInfo {
+pub(super) fn realm(name: &str) -> RealmInfo {
     RealmInfo {
         name: name.into(),
         address: "127.0.0.1:8085".into(),

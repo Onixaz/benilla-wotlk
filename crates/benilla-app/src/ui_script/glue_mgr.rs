@@ -1631,25 +1631,29 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::DeclinedNamesResult, on_char_service);
 }
 
-/// The paid character services' answers, read on the parked link: each raises in the packet's turn,
-/// and a rename's or a declension's success for the selected record enters the world from the
-/// handler (`0x4da17b`, `0x4da22e`).
+/// The paid character services' answers, read on the parked link: each raises in the packet's turn.
+/// A rename's success closes the dialog (`0x4da0dc`) and updates the record (`0x4da143`) before the
+/// handler reads the selection (`0x4da148`) and enters the world for the selected record
+/// (`0x4da17b`); a declension's the same (`0x4da1a9`, `0x4da1f6`, `0x4da1fb`, `0x4da22e`).
 pub(crate) fn on_char_service(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
     use benilla_protocol::SessionEvent;
+    step(world, |_, mgr, _| match ev {
+        SessionEvent::CharRename(r) => mgr.on_rename(r),
+        SessionEvent::CharCustomize(r) => mgr.on_change(r, false),
+        SessionEvent::CharFactionChange(r) => mgr.on_change(r, true),
+        SessionEvent::DeclinedNamesResult(r) => mgr.on_declined(r),
+        _ => {}
+    });
+    // The answer's own events have fired: the selection is read after them, as its listeners left it.
     step(world, |world, mgr, _| {
-        match ev {
-            SessionEvent::CharRename(r) => mgr.on_rename(r),
-            SessionEvent::CharCustomize(r) => mgr.on_change(r, false),
-            SessionEvent::CharFactionChange(r) => mgr.on_change(r, true),
-            SessionEvent::DeclinedNamesResult(r) => mgr.on_declined(r),
-            _ => {}
-        }
-        if let Some(mut script) = glue_vm(world) {
-            if let Some(guid) = mgr.enter_after.take() {
-                if script.glue_selected_guid() == Some(guid) {
-                    enter_world_step(world, mgr, &mut script);
-                }
-            }
+        let Some(mut script) = glue_vm(world) else {
+            return;
+        };
+        let Some(guid) = mgr.enter_after.take() else {
+            return;
+        };
+        if script.glue_selected_guid() == Some(guid) {
+            enter_world_step(world, mgr, &mut script);
         }
     });
 }
@@ -1788,15 +1792,26 @@ fn with_mgr<R>(world: &mut World, f: impl FnOnce(&mut World, &mut GlueMgr) -> R)
 /// One step of the manager: `f` over it with the cells the VM moved read first, then
 /// [`settle`]. The asks `f` makes of the login engine go out ahead of the arms' own.
 fn step(world: &mut World, f: impl FnOnce(&mut World, &mut GlueMgr, &mut Vec<GlueLogin>)) {
+    let vm = glue_vm(world);
+    step_on(world, vm.as_ref(), f);
+}
+
+/// [`step`] on `vm`, the glue VM the step raises into: the `World`'s, or the calling one while
+/// the lifecycle still holds it outside the `World` ([`run_request`]).
+fn step_on(
+    world: &mut World,
+    vm: Option<&UiScript>,
+    f: impl FnOnce(&mut World, &mut GlueMgr, &mut Vec<GlueLogin>),
+) {
     with_mgr(world, |world, mgr| {
-        if let Some(script) = glue_vm(world) {
-            mgr.pull(&script);
+        if let Some(script) = vm {
+            mgr.pull(script);
         }
         let mut logins = Vec::new();
         f(world, mgr, &mut logins);
         mgr.login_out.splice(0..0, logins);
     });
-    settle(world);
+    settle_on(world, vm);
 }
 
 /// The end of a step, as 12340 raises in place: the VM's slots follow the manager, its asks go out
@@ -1804,9 +1819,15 @@ fn step(world: &mut World, f: impl FnOnce(&mut World, &mut GlueMgr, &mut Vec<Glu
 /// verb runs nested inside its event ([`run_request`]), and what an event leaves is settled before
 /// the next fires. With no glue VM the events wait for one.
 fn settle(world: &mut World) {
+    let vm = glue_vm(world);
+    settle_on(world, vm.as_ref());
+}
+
+/// [`settle`] on `vm` ([`step_on`]).
+fn settle_on(world: &mut World, vm: Option<&UiScript>) {
     let batch = with_mgr(world, |world, mgr| {
         send_asks(world, mgr);
-        let mut script = glue_vm(world)?;
+        let mut script = vm?.share();
         seed(
             mgr,
             &mut script,
@@ -1816,20 +1837,21 @@ fn settle(world: &mut World) {
     })
     .flatten()
     .unwrap_or_default();
+    let Some(vm) = vm else {
+        return;
+    };
     for out in batch {
-        fire(world, out);
-        settle(world);
+        fire(world, vm, out);
+        settle_on(world, Some(vm));
     }
 }
 
 /// A glue verb's act inside its call: the manager's function the verb calls in 12340, its events
-/// fired and its asks made before the verb returns.
-pub(crate) fn run_request(world: &mut World, request: GlueRequest) {
-    step(world, |world, mgr, logins| {
-        let Some(mut script) = glue_vm(world) else {
-            return;
-        };
-        apply_request(world, mgr, &mut script, logins, request);
+/// fired and its asks made before the verb returns. It acts on `vm`, the VM that called: the glue
+/// build runs its files and its first screen before the lifecycle seats that VM in the `World`.
+pub(crate) fn run_request(world: &mut World, vm: &UiScript, request: GlueRequest) {
+    step_on(world, Some(vm), |world, mgr, logins| {
+        apply_request(world, mgr, &mut vm.share(), logins, request);
     });
 }
 
@@ -1989,13 +2011,16 @@ fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
     }
 }
 
-/// A glue verb's CVar write, in the host's table inside the call (`0x7668c0`); the VM's own row
-/// alone where no table stands.
+/// A glue verb's CVar write, in the host's table inside the call (`0x7668c0`): the one store the
+/// verb's next read answers from (`0x4d7e49`), so the VM's row takes it before the verb returns;
+/// the VM's own row alone where no table stands.
 fn set_cvar(world: &mut World, s: &mut UiScript, name: &str, value: &str) {
-    if world.contains_resource::<crate::cvars::Cvars>() {
-        crate::cvars::set_in_call(world, s.lua(), name, value);
-    } else {
-        s.set_cvar_host(name, value);
+    match world.get_resource_mut::<crate::cvars::Cvars>() {
+        Some(mut cvars) => {
+            cvars.set(name, value);
+            crate::cvars::after_host_step(world, s.lua());
+        }
+        None => s.set_cvar_host(name, value),
     }
 }
 
@@ -2456,12 +2481,12 @@ enum Raise {
 
 /// Fire one outbox entry into the glue VM with the `World` lent, then take what it left: the
 /// cells its listeners moved, and the roster load's ask for the realm list.
-fn fire(world: &mut World, out: Outgoing) {
+fn fire(world: &mut World, vm: &UiScript, out: Outgoing) {
     let now_ms = world
         .get_resource::<Time>()
         .map_or(0, |t| t.elapsed().as_millis() as u32);
     let Some(raise) = with_mgr(world, |world, mgr| {
-        let script = glue_vm(world)?;
+        let script = vm;
         let names = RosterNames {
             areas: world
                 .get_resource::<crate::area::AreaTableRes>()
@@ -2474,37 +2499,35 @@ fn fire(world: &mut World, out: Outgoing) {
                 .map(|c| &c.0),
             creatures: world.get_resource::<crate::entities::Creatures>(),
         };
-        resolve(mgr, &script, now_ms, &names, out)
+        resolve(mgr, script, now_ms, &names, out)
     })
     .flatten() else {
         return;
     };
     let loaded = matches!(raise, Raise::Roster(_));
     // The roster load asks for the realm list when no realm has been chosen (`RequestRealmList(1)`).
-    let ask_realms = crate::ui_script::safe_world::lend(world, |script| match raise {
-        Raise::Event(event, args) => {
-            script.fire_event(event, args);
-            false
-        }
-        Raise::Rebuild => {
-            script.rebuild_glue_realms();
-            false
-        }
-        Raise::Teardown => {
-            script.teardown_glue_roster();
-            false
-        }
-        Raise::Roster(roster) => script.load_glue_roster(roster),
-        Raise::Updated(character) => {
-            script.update_glue_character(character);
-            false
-        }
-    })
-    .unwrap_or(false);
-    with_mgr(world, |world, mgr| {
-        if let Some(script) = glue_vm(world) {
-            mgr.pull(&script);
-        }
+    let ask_realms =
+        crate::ui_script::safe_world::lend_to(world, &mut vm.share(), |script| match raise {
+            Raise::Event(event, args) => {
+                script.fire_event(event, args);
+                false
+            }
+            Raise::Rebuild => {
+                script.rebuild_glue_realms();
+                false
+            }
+            Raise::Teardown => {
+                script.teardown_glue_roster();
+                false
+            }
+            Raise::Roster(roster) => script.load_glue_roster(roster),
+            Raise::Updated(character) => {
+                script.update_glue_character(character);
+                false
+            }
+        });
+    with_mgr(world, |_, mgr| {
+        mgr.pull(vm);
         if ask_realms {
             mgr.request_realm_list(true);
         }
