@@ -337,7 +337,8 @@ pub(crate) fn set_mouse_enabled(lua: &Lua, h: FrameHandle, enable: bool) {
 
 /// The mouse focus leaving the mouse index runs its exit at once (`0x4959ba`-`0x4959e0`); the
 /// world frame's, behind its `OnLeave` (`0x4f5c23`), has the host run its track with nothing
-/// (`0x4f5c4d`).
+/// (`0x4f5c4d`). 12340 skips it for a frame in its destructor (`0x49278c`, `0x4959cc`), which no
+/// frame is while its VM runs.
 fn focus_left_index(lua: &Lua, world_exit: bool) {
     if world_exit {
         let _ = super::calls::ask_host(lua, &super::HostAsk::WorldFrameExit);
