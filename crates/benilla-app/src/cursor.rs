@@ -402,6 +402,15 @@ mod other {
         commands.insert_resource(CursorImages(map));
     }
 
+    /// `WOW_CURSOR_TRACE=1`: the frame, and the hit test's verdict last printed, which is the
+    /// trace's own memory and none about the VM.
+    #[derive(bevy::ecs::system::SystemParam)]
+    pub(super) struct CursorTrace<'w, 's> {
+        frame: Res<'w, bevy::diagnostic::FrameCount>,
+        pick: Option<Res<'w, crate::target::WorldCursor>>,
+        last_pick: Local<'s, Option<crate::target::WorldCursor>>,
+    }
+
     /// Show the held payload's icon when it resolves, else the displayed mode (then its base stem,
     /// then Point).
     pub(super) fn drive(
@@ -420,9 +429,30 @@ mod other {
         // [`crate::ui_script::VmMemo`].
         mut last_set: Local<Option<String>>,
         mut decode_failed: Local<HashSet<String>>,
+        trace: CursorTrace,
     ) {
         let Some(window) = window else {
             return;
+        };
+        // `WOW_CURSOR_TRACE=1`: a line per change of the hit test's verdict and per cursor handed
+        // to the window, each with its frame, so a verdict and its cursor read in one frame.
+        let CursorTrace {
+            frame,
+            pick,
+            mut last_pick,
+        } = trace;
+        let tracing = std::env::var_os("WOW_CURSOR_TRACE").is_some();
+        if let Some(pick) = pick
+            .as_deref()
+            .filter(|p| tracing && *last_pick != Some(**p))
+        {
+            eprintln!("[cursor-trace] frame {} pick {}", frame.0, pick.stem());
+            *last_pick = Some(*pick);
+        }
+        let traced = |key: &str| {
+            if tracing {
+                eprintln!("[cursor-trace] frame {} set {key}", frame.0);
+            }
         };
         // A hardware/software flip re-sends whatever is showing.
         let mode = if video.hw_cursor { "hw" } else { "sw" };
@@ -458,6 +488,7 @@ mod other {
             }
             if let Some(handle) = payload_cursors.0.get(&icon) {
                 show(&mut commands, handle.clone());
+                traced(&key);
                 *last_set = Some(key);
                 return;
             }
@@ -491,6 +522,7 @@ mod other {
             .or_else(|| cursors.0.get("Point"));
         if let Some(handle) = handle {
             show(&mut commands, handle.clone());
+            traced(&key);
         }
         *last_set = Some(key);
     }
