@@ -161,6 +161,12 @@ enum AsyncClock {
 }
 
 impl LastFailure {
+    /// The kept spell and reason, for a test of what leaves them be.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> (u32, u8) {
+        (self.spell, self.reason)
+    }
+
     /// `0x8083eb`-`0x808448` at the clock's time now, `auto_ranged` the auto-ranged spell
     /// (`[0xd397cc]`).
     pub(crate) fn repeats_now(&mut self, spell: u32, reason: u8, auto_ranged: Option<u32>) -> bool {

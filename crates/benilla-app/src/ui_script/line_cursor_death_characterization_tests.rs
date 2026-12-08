@@ -284,3 +284,87 @@ fn an_on_update_cursor_write_stands_at_the_frames_end() {
     frame(&mut rig);
     assert_eq!(cursor(&rig), (CursorKind::Point, false));
 }
+
+/// `RepopMe` under an aura that prevents resurrection: the self-res check shows its custom line
+/// straight through the message display (`0x6d2969` -> `0x727860`, `0x72797e` -> `0x7fef10`,
+/// `0x7fef51` -> `0x5216f0`) and nothing goes out; it never enters the cast-failed display
+/// (`0x808200`), so the kept last failure stands.
+#[test]
+fn a_refused_release_shows_its_custom_line_past_the_cast_failed_display() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // The first spell of the shipped catalog whose aura prevents resurrection (type 314), and
+    // the custom line its effect names.
+    let found = {
+        let spells = rig.app.world().resource::<crate::ui_action::Spells>();
+        (1..80_000u32).find_map(|id| {
+            let d = spells.catalog.get(id)?;
+            let i = (0..3).find(|&i| d.effect_apply_aura[i] == 314)?;
+            Some((id, i, d.effect_misc_value[i]))
+        })
+    };
+    let Some((debuff, effect, custom)) = found else {
+        panic!("the shipped catalog holds an aura that prevents resurrection");
+    };
+    lua(
+        &mut rig,
+        &format!(
+            r#"SPELL_FAILED_CUSTOM_ERROR_{custom} = "pinned custom line"
+               RED = {{}}
+               local f = CreateFrame("Frame")
+               f:RegisterEvent("UI_ERROR_MESSAGE")
+               f:SetScript("OnEvent", function(_, _, text) RED[#RED + 1] = text end)"#
+        ),
+    );
+    let aura = SessionEvent::AuraUpdate(benilla_protocol::messages::AuraUpdate {
+        unit: super::characterization_tests::ME,
+        all: false,
+        slots: vec![(
+            0,
+            Some(benilla_protocol::messages::AuraRecord {
+                spell_id: debuff,
+                flags: 1 << effect,
+                level: 80,
+                stacks: 1,
+                caster: None,
+                duration_ms: None,
+            }),
+        )],
+    });
+    rig.packets(
+        vec![
+            self_values(&[(benilla_protocol::field::FIELD_UNIT_HEALTH, 0)]),
+            aura,
+        ],
+        3,
+    );
+    sent(&rx);
+    let kept = rig
+        .app
+        .world()
+        .resource::<crate::ui_action::LastFailure>()
+        .kept();
+    lua(&mut rig, "RepopMe() RED_IN_CALL = #RED");
+    assert_eq!(sent(&rx), Vec::<String>::new(), "refused: nothing goes out");
+    let red = super::live::with_live_world(rig.app.world_mut(), |s| {
+        (
+            s.eval::<i64>("return RED_IN_CALL").unwrap(),
+            s.eval::<String>("return RED[#RED] or ''").unwrap(),
+        )
+    })
+    .expect("a VM");
+    assert_eq!(
+        red,
+        (1, "pinned custom line".to_string()),
+        "the custom line shows inside the call (0x7fef51)"
+    );
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::ui_action::LastFailure>()
+            .kept(),
+        kept,
+        "the cast-failed display's kept failure is not written (0x808200 never runs)"
+    );
+}

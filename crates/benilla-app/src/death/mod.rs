@@ -5,8 +5,6 @@
 
 use bevy::prelude::*;
 
-use crate::ui_action::CastRefusals;
-
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_ui::script::{DeathAction, ScriptValue, UiScript};
 
@@ -1080,7 +1078,10 @@ pub(crate) fn run_verb(world: &mut World, action: DeathAction) {
             }
         }
         DeathAction::Repop => {
-            crate::script_calls::press_step(world, release_press, ());
+            let refused = world.run_system_cached(release_press).ok().flatten();
+            if let Some(id) = refused {
+                crate::ui_action::show_custom_fail_in_world(world, "release", id);
+            }
         }
         DeathAction::UseSoulstone => {
             // The item leg cancels our casts ahead of its use (`0x51ae52` -> `0x809ac0`), each end fired at its step.
@@ -1091,23 +1092,23 @@ pub(crate) fn run_verb(world: &mut World, action: DeathAction) {
                     (),
                 );
             }
-            crate::script_calls::press_step(world, soulstone_press, ());
+            let refused = crate::script_calls::press_step(world, soulstone_press, ()).flatten();
+            if let Some(id) = refused {
+                crate::ui_action::show_custom_fail_in_world(world, "soulstone", id);
+            }
         }
     }
 }
 
-/// `RepopMe` (`0x51aa90` -> `0x6d2950`): nothing unless dead or a ghost (`0x6d2961`); the self-res check's refusal shows its custom line (`0x6d2969` -> `0x727860`) and nothing goes out; else `CMSG_REPOP_REQUEST`.
+/// `RepopMe` (`0x51aa90` -> `0x6d2950`): nothing unless dead or a ghost (`0x6d2961`); the self-res check's refusal answers its custom line's id (`0x6d2969` -> `0x727860`, shown at `0x72797e`) and nothing goes out; else `CMSG_REPOP_REQUEST`.
 fn release_press(
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
     net: Res<NetCommands>,
     self_q: Query<(&ObjectStore, Option<&crate::unit_auras::UnitAuras>), With<SelfPlayer>>,
-    mut ladder: crate::spell::CastLadder,
-) {
-    let Ok((store, auras)) = self_q.single() else {
-        return;
-    };
+    ladder: crate::spell::CastLadder,
+) -> Option<i32> {
+    let (store, auras) = self_q.single().ok()?;
     if !store.0.is_dead_or_ghost() {
-        return;
+        return None;
     }
     let spell = store.0.player_self_res_spell().unwrap_or(0);
     let refusal = auras.and_then(|auras| {
@@ -1116,16 +1117,10 @@ fn release_press(
             Some((d.attributes_ex7, d.effect_apply_aura, d.effect_misc_value))
         })
     });
-    match refusal {
-        Some(id) => {
-            let custom = crate::ui_action::cast_fail::CUSTOM_ERROR;
-            ladder.press.push_local_arg(spell, custom, id as u32);
-            ladder.press.defer(&mut ui);
-        }
-        None => {
-            let _ = net.0.send(ClientCommand::RepopRequest { automatic: false });
-        }
+    if refusal.is_none() {
+        let _ = net.0.send(ClientCommand::RepopRequest { automatic: false });
     }
+    refusal
 }
 
 /// Whether `UseSoulstone` would use a carried item now (`0x51ae47`).
@@ -1147,7 +1142,7 @@ fn soulstone_is_item(
     })
 }
 
-/// `UseSoulstone` (`0x51add0`), resolved at the call; nothing is cleared here, the server zeroes `PLAYER_SELF_RES_SPELL`.
+/// `UseSoulstone` (`0x51add0`), resolved at the call; nothing is cleared here, the server zeroes `PLAYER_SELF_RES_SPELL`. Answers the self-res check's refusal, its custom line's id (`0x51ae07` -> `0x727860`).
 #[allow(clippy::too_many_arguments)]
 fn soulstone_press(
     mut script: NonSendMut<benilla_ui::script::UiScript>,
@@ -1158,7 +1153,8 @@ fn soulstone_press(
     self_auras: Query<&crate::unit_auras::UnitAuras, With<SelfPlayer>>,
     // The soulstone's item leg is an item use, so it carries the bind gate.
     mut gate: crate::ui_bind_confirm::BindGate,
-) {
+) -> Option<i32> {
+    let mut refused = None;
     let store = targeting.self_store.single().ok().map(|s| s.0.clone());
     match store.as_ref().and_then(|store| {
         self_res_to_spend(
@@ -1177,14 +1173,8 @@ fn soulstone_press(
                 })
             });
             match refusal {
-                // The check's custom line (`0x51ae07`); nothing goes out.
-                Some(id) => {
-                    ladder.press.push_local_arg(
-                        spell,
-                        crate::ui_action::cast_fail::CUSTOM_ERROR,
-                        id as u32,
-                    );
-                }
+                // The check's custom line (`0x51ae07`), shown by the caller; nothing goes out.
+                Some(id) => refused = Some(id),
                 // `CMSG_SELF_RES` (`0x51ae30`).
                 None => {
                     let _ = net.0.send(ClientCommand::SelfRes);
@@ -1227,6 +1217,7 @@ fn soulstone_press(
     }
     // The press's cast-bar edges, fired at its step (`0x80b556`).
     ladder.press.defer(&mut ui);
+    refused
 }
 
 /// The corpse distance (`0x51f5c0`) and its raise step, in the world frame's layer update.

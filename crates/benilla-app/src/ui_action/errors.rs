@@ -359,6 +359,32 @@ pub(crate) fn show_at_step(world: &mut World, vm: &mut UiScript, who: &'static s
     crate::ui_script::safe_world::lend_to(world, vm, |s| show_one(s, who, shown));
 }
 
+/// A custom spell-failed line shown on its own (`0x7fef10`): `SPELL_FAILED_CUSTOM_ERROR_<id>` through the message display on row `0x30` (`0x7fef51` -> `0x5216f0`), past the cast-failed display and its repeat test (`0x808200`).
+pub(crate) fn show_custom_fail_in_world(world: &mut World, who: &'static str, id: i32) {
+    let Some(mut vm) = world
+        .get_non_send_resource::<UiScript>()
+        .map(UiScript::share)
+    else {
+        return;
+    };
+    let key = format!("SPELL_FAILED_CUSTOM_ERROR_{id}");
+    let Some(text) = vm
+        .lua()
+        .globals()
+        .get::<String>(key)
+        .ok()
+        .filter(|t| !t.is_empty())
+    else {
+        return;
+    };
+    show_at_step(
+        world,
+        &mut vm,
+        who,
+        Shown::keyed("ERR_SPELL_FAILED_S", text),
+    );
+}
+
 /// The `UNIT_FIELD_FLAGS` crowd-control bits the attack-start validator refuses on, in its test
 /// order. The reference can raise `ERR_ATTACK_PREVENTED_BY_MECHANIC_S` (`0xa9`) with a mechanic
 /// name instead, by a choice not yet traced; only the plain form is raised here.
