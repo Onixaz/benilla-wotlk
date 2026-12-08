@@ -370,6 +370,16 @@ pub enum ScriptCall {
     EquipmentSet(super::EquipmentSetRequest),
     /// A pet menu verb, run by the host inside the call: `PetAbandon` (`0x5d4900`), `PetDismiss` (`0x5d46f0`) or `PetRename` (`0x5d5670`).
     PetMenu(super::PetMenuCall),
+    /// `DoEmote`: the token's emote, its gates and `CMSG_TEXT_EMOTE` (`0x500980` -> `0x6dd9e0`).
+    Emote(super::EmoteRequest),
+    /// `ConsoleExec` on a line that writes no CVar: the console's command run (`0x6082a9`).
+    Console(String),
+    /// A submitted chat line a host command or a probe makes: parsed and run as the edit box's.
+    ChatLine(String),
+    /// A channel verb made where no host was lent (`0x507a80`, `0x5096d0`, `0x50dae0`).
+    Channel(super::ChannelCommand),
+    /// A glue verb's act on the glue manager, inside the call: the login (`0x4dc260` -> `0x4d8a30`), the status dialog's button (`0x4d98d0`), the world entry (`0x4d9bd0`) and their siblings.
+    Glue(super::GlueRequest),
     /// A trade verb's send inside its call (`InitiateTrade` `0x522600`, `AcceptTrade` `0x5866e0`, `SetTradeMoney` `0x586870`, `ClickTradeButton` `0x5879d0`, `CloseTrade` `0x587940`, `BeginTrade` `0x5109d0`, `CancelTrade` `0x5109e0`).
     Trade(super::TradeRequest),
     /// A guild bank verb's send inside its call (`0x5a5886`, `0x5a5910`, `0x5a5082`, `0x5a5ac6`, `0x5a5b66`, `0x5a5c06`, `0x5a5ca5`), or a swap no host answered in its call (`0x5a53ca`, `0x5a567f`, `0x5a65b9`).

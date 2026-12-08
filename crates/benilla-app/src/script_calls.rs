@@ -301,6 +301,40 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         }
         return true;
     }
+    // `DoEmote`'s gates, play and send (`0x500980`, sent `0x500ab4`), `ConsoleExec`'s line
+    // (`0x6082a9`) and a submitted line, each run inside its call as its own turn.
+    if let ScriptCall::Emote(request) = call {
+        return with_world(|world| {
+            own_turn(world, |w| crate::ui_chat::input::run_emote(w, request))
+        })
+        .is_some();
+    }
+    if let ScriptCall::Console(line) = call {
+        return with_world(|world| {
+            own_turn(world, |w| crate::ui_chat::input::run_console_line(w, line))
+        })
+        .is_some();
+    }
+    if let ScriptCall::ChatLine(line) = call {
+        return with_world(|world| {
+            own_turn(world, |w| crate::ui_chat::input::run_chat_line(w, &line))
+        })
+        .is_some();
+    }
+    // A glue verb's act on the glue manager, its events fired before the verb returns (`0x4d8a30`, `0x4d98d0`, `0x4d9bd0`).
+    if let ScriptCall::Glue(request) = call {
+        let vm = UiScript::in_call(lua);
+        return with_world(|world| {
+            own_turn(world, |w| {
+                crate::ui_script::glue_mgr::run_request(w, &vm, request);
+            })
+        })
+        .is_some();
+    }
+    // A channel verb made where no `World` was lent: its send as the call runs it (`0x507a80`, `0x5096d0`).
+    if let ScriptCall::Channel(cmd) = call {
+        return answer_in_call(lua, &benilla_ui::script::HostAsk::Channel(cmd)).is_some();
+    }
     // A trade verb's gates and send inside the call (`0x522638`, `0x703cf0`, `0x703f50`, `0x7043c0`, `0x7040b0`, `0x704040`).
     if let ScriptCall::Trade(request) = call {
         return with_world(|world| {
@@ -398,6 +432,16 @@ fn sent_late(answer: Option<benilla_ui::script::HostAnswer>) -> bool {
 /// fire as it returns with the `World` lent again, so a listener's own call applies nested.
 pub(crate) fn in_call_step<R>(world: &mut World, step: impl FnOnce(&mut World) -> R) -> R {
     step_then_fire(world, step, |_, _| ())
+}
+
+/// Run `step`, which lends the `World` on for the Lua it runs, as its own turn inside the call that reached it: what it queues fires as it returns, an enclosing turn's queue set aside.
+fn own_turn<R>(world: &mut World, step: impl FnOnce(&mut World) -> R) -> R {
+    use crate::ui_script::live::UiEvents;
+    let earlier = world.get_resource_or_init::<UiEvents>().set_aside();
+    let out = step(world);
+    crate::ui_script::live::fire_handler_events(world);
+    world.resource_mut::<UiEvents>().put_back(earlier);
+    out
 }
 
 /// [`in_call_step`], with `tail` run on the step's result after its borrows end and ahead of its
@@ -816,6 +860,11 @@ fn apply_one(
             | ScriptCall::CancelTempEnchant(_)
             | ScriptCall::EquipmentSet(_)
             | ScriptCall::PetMenu(_)
+            | ScriptCall::Emote(_)
+            | ScriptCall::Console(_)
+            | ScriptCall::ChatLine(_)
+            | ScriptCall::Channel(_)
+            | ScriptCall::Glue(_)
             | ScriptCall::Trade(_)
             | ScriptCall::GuildBank(_)
             | ScriptCall::SocketGems { .. }
@@ -1775,13 +1824,12 @@ mod tests {
         f.app
             .world_mut()
             .non_send_resource_mut::<UiScript>()
-            .push_chat_input(
-                r#"/script TargetUnit("party1") Seen = UnitExists("target") and 1 or 0"#.into(),
-            );
-        f.app
-            .world_mut()
-            .run_system_once(crate::ui_chat::drain_chat_input)
-            .expect("the drain runs as a one-shot system");
+            .run(r#"Seen = nil"#)
+            .expect("the chunk runs");
+        crate::ui_chat::input::run_chat_line(
+            f.app.world_mut(),
+            r#"/script TargetUnit("party1") Seen = UnitExists("target") and 1 or 0"#,
+        );
         let seen = f
             .app
             .world()

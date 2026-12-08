@@ -6,19 +6,10 @@ use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
 
 /// The holders that raise in turn: (file, item, the issue that takes it off the queue). A new one
 /// fails; one gone is struck from here. `scripts/census-owners.sh` fails while an owner is closed.
-const ON_THE_QUEUE: &[(&str, &str, u32)] = &[
-    ("area.rs", "feed_zone_events", 1392),
-    ("cinematic.rs", "feed_ui", 1392),
-    ("cinematic.rs", "send_opening_cinematic", 1392),
-    ("ui_script/glue_mgr.rs", "drive_glue_mgr", 1392),
-    ("ui_script/glue_scene.rs", "feed_stock_glue_preview", 1392),
-    ("ui_world_map.rs", "dev_map_jump", 1392),
-    ("ui_world_map.rs", "feed_world_map", 1392),
-    ("vplates.rs", "drive_vplates", 1391),
-];
+const ON_THE_QUEUE: &[(&str, &str, u32)] = &[("vplates.rs", "drive_vplates", 1391)];
 
 /// The raise steps: the four after the UI phases and each `then_fire` chain.
-const RAISE_STEPS: usize = 10;
+const RAISE_STEPS: usize = 5;
 
 /// `source` with every inline test module cut out, to its closing brace.
 pub(super) fn production(source: &str) -> String {

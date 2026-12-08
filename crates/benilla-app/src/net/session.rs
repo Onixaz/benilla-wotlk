@@ -13,13 +13,12 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::ecs::system::SystemParam;
 
 use super::{
-    CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage,
-    CinematicTriggeredMessage, ClientControlMessage, ControlFlag, DisconnectedMessage,
-    DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex, HomeBind, KnockBackMessage,
-    LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage, LoginStageMessage, NetCommands,
-    NetHandlerApp, NetStatus, ObjectStore, PendingTransfer, Proficiencies, RealmListMessage,
-    Reputations, RosterFailedMessage, SelfGuid, ServerTime, ServerWallClock, TeleportMessage,
-    WorldAuthMessage, WorldportMessage,
+    CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage, ClientControlMessage,
+    ControlFlag, DisconnectedMessage, DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex,
+    HomeBind, KnockBackMessage, LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage,
+    LoginStageMessage, NetCommands, NetHandlerApp, NetStatus, ObjectStore, PendingTransfer,
+    Proficiencies, RealmListMessage, Reputations, RosterFailedMessage, SelfGuid, ServerTime,
+    ServerWallClock, TeleportMessage, WorldAuthMessage, WorldportMessage,
 };
 
 /// Registers the session handlers.
@@ -36,7 +35,6 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::CharActionResult, on_login_edge)
         .net_handler(K::CharacterLoginFailed, on_login_failed_head)
         .net_handler(K::CharacterLoginFailed, on_login_edge)
-        .net_handler(K::CinematicTriggered, on_login_edge)
         .net_handler(K::Connected, on_connected)
         .net_handler(K::LoggedOut, on_logout_head)
         .net_handler(K::LoggedOut, on_logged_out)
@@ -88,7 +86,6 @@ pub(crate) struct Edges<'w> {
     login_failures: MessageWriter<'w, LoginFailedMessage>,
     disconnects: MessageWriter<'w, DisconnectedMessage>,
     client_control: MessageWriter<'w, ClientControlMessage>,
-    cinematics: MessageWriter<'w, CinematicTriggeredMessage>,
     transfer: ResMut<'w, PendingTransfer>,
     transfers_pending: MessageWriter<'w, crate::net::TransferPendingMessage>,
 }
@@ -153,9 +150,6 @@ fn on_login_edge(In(ev): In<SessionEvent>, mut e: Edges) {
         }
         SessionEvent::CharacterLoginFailed { result } => {
             character_login_failed(result, &mut e.char_login_failures)
-        }
-        SessionEvent::CinematicTriggered { cinematic_id } => {
-            cinematic_triggered(cinematic_id, &mut e.cinematics)
         }
         _ => {}
     }
@@ -616,17 +610,6 @@ fn character_list(
 fn character_login_failed(result: u8, out: &mut MessageWriter<CharacterLoginFailedMessage>) {
     warn!("net: character login refused (result {result:#04x})");
     out.write(CharacterLoginFailedMessage { result });
-}
-
-/// `SMSG_TRIGGER_CINEMATIC`, handed to [`crate::cinematic`], which sends the ack at the end of
-/// playback. While a cinematic runs unacked, vmangos anchors visibility to the camera
-/// (`Player::UpdateCinematic`), so every path there must still ack.
-fn cinematic_triggered(
-    cinematic_id: u32,
-    triggered: &mut MessageWriter<CinematicTriggeredMessage>,
-) {
-    info!("net: cinematic {cinematic_id} triggered");
-    triggered.write(CinematicTriggeredMessage { cinematic_id });
 }
 
 /// The first in-world event: records our guid and seeds the name cache with our own name.

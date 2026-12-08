@@ -1063,6 +1063,38 @@ impl super::UiScript {
         }
     }
 
+    /// The explored words' watch (`0x5470d0`): the new bits stand, then the setter over the current cells rebuilds against them and signals `WORLD_MAP_UPDATE` before it returns (`0x546310`).
+    pub fn world_map_explored_moved(&mut self, explored: Vec<u32>) {
+        self.model_mut().worldmap.explored = explored;
+        self.refresh_world_map();
+    }
+
+    /// Seats the discovery bitset with no signal, for a VM that missed the watch (a reload's); a change rebuilds the map's rows.
+    pub fn seat_world_map_explored(&mut self, explored: Vec<u32>) {
+        if self.model_ref().worldmap.explored == explored {
+            return;
+        }
+        let mut model = self.model_mut();
+        model.worldmap.explored = explored;
+        model.worldmap.refresh();
+    }
+
+    /// The gossip point's handler (`0x58a870`, calling `0x7f4870` at `0x58a8e0`): the marker stands, then the map is set again over its current cells (`0x7f490f` -> `0x546310`), which signals `WORLD_MAP_UPDATE`.
+    pub fn world_map_gossip_poi_set(&mut self, marker: WorldMapPoiView) {
+        self.model_mut().worldmap.marker = Some(marker);
+        self.refresh_world_map();
+    }
+
+    /// Seats the guard-directions marker with no signal, for a VM that missed its handler or a world entry's clear; a change rebuilds the map's rows.
+    pub fn seat_world_map_gossip_poi(&mut self, marker: Option<WorldMapPoiView>) {
+        if self.model_ref().worldmap.marker == marker {
+            return;
+        }
+        let mut model = self.model_mut();
+        model.worldmap.marker = marker;
+        model.worldmap.refresh();
+    }
+
     /// Pushes the guard-directions marker; a change refreshes the map.
     pub fn set_world_map_gossip_poi(&mut self, marker: Option<WorldMapPoiView>) {
         let mut model = self.model_mut();
@@ -1111,13 +1143,19 @@ impl super::UiScript {
         wm.row_place(wm.current_id())
     }
 
-    /// The zone updater's first-entry call (`0x5204f9` into `0x547170`): the player's map before
-    /// any Lua asks. Queued, as an engine edge.
-    pub fn sync_world_map_to_player_zone(&mut self) {
-        let mut model = self.model_mut();
-        let (c, z, d) = model.worldmap.current_zone();
-        model.worldmap.set_map(c, z, d);
-        signal_update(&mut model);
+    /// The zone feedback's call with no cached zone (`0x5204f9` into `0x547170`): the player's map
+    /// set, its `WORLD_MAP_UPDATE` signalled before the setter returns (`0x546310`). The lookup
+    /// keys on `zone`, the id the feedback wrote just before (`0x5204e4`, read at `0x547850`).
+    pub fn sync_world_map_to_player_zone(&mut self, zone: u32) {
+        {
+            let mut model = self.model_mut();
+            if let Some(player) = model.worldmap.feed.player.as_mut() {
+                player.zone = zone;
+            }
+            let (c, z, d) = model.worldmap.current_zone();
+            model.worldmap.set_map(c, z, d);
+        }
+        self.fire_event("WORLD_MAP_UPDATE", Vec::new());
     }
 
     /// The map UV at UI point `(x, y)`, or `None` off the art, normalized over `WorldMapButton`

@@ -1,6 +1,6 @@
-//! The submitted-line side of the chat: [`drain_chat_input`] executes what [`parse`] resolved and
-//! the verbs the stock `ChatFrame.lua` handlers queue in the VM; the addon drains send
-//! `SendChatMessage` and `SendAddonMessage`. The emote arm is `DoEmote`: the eligibility gate, the
+//! The submitted-line side of the chat: [`run_chat_line`] executes what [`parse`] resolved, and
+//! the verbs the stock `ChatFrame.lua` handlers call run inside their calls ([`run_emote`],
+//! [`run_console_line`], [`run_channel_command`], [`send_chat_message`]). The emote arm is `DoEmote`: the eligibility gate, the
 //! asleep gate, the stow, the posture, then `CMSG_TEXT_EMOTE`. Own sends are never echoed locally;
 //! the server echoes them.
 
@@ -91,7 +91,7 @@ fn party_test_raid(world: &mut World, me: Option<u64>) {
     }
 }
 
-/// The inputs of `/shot`, `/liquid` and `/reaction`, bundled because [`drain_chat_input`] is at
+/// The inputs of `/shot`, `/liquid` and `/reaction`, bundled because [`chat_arm`] is at
 /// Bevy's 16-parameter ceiling.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ChatProbes<'w, 's> {
@@ -142,45 +142,7 @@ pub(super) struct ChatOut<'w, 's> {
     roster: Option<Res<'w, crate::spell::group_relation::GroupRoster>>,
 }
 
-/// The verbs the stock `ChatFrame.lua` handlers call once they have parsed a line (`DoEmote`,
-/// `RandomRoll`, `ConsoleExec`, the channel verbs), drained from the VM as
-/// [`ParsedChat`] values, so one executor serves them and the lines the Lua never sees.
-fn engine_verbs(
-    script: &mut benilla_ui::script::UiScript,
-    emotes: Option<&crate::sound::EmoteSounds>,
-) -> Vec<(String, ParsedChat)> {
-    let mut out = Vec::new();
-    for e in script.take_emote_requests() {
-        // The token is the `EmotesText.dbc` name (`EMOTE<i>_TOKEN`, "WAVE").
-        match emotes.and_then(|c| c.text_id(&e.token)) {
-            Some(text_id) => out.push((
-                String::new(),
-                ParsedChat::TextEmote {
-                    text_id,
-                    arg: e.target,
-                },
-            )),
-            None => warn!(
-                "chat: DoEmote({:?}): no EmotesText row for that token",
-                e.token
-            ),
-        }
-    }
-    for (min, max) in script.take_roll_requests() {
-        out.push((String::new(), ParsedChat::Random { min, max }));
-    }
-    for line in script.take_console_lines() {
-        // `ConsoleExec` already applied a valued CVar line; what reaches here is a console command
-        // (`detailDoodadAlpha`, never persists) or a bare CVar name to print.
-        out.push((line.clone(), ParsedChat::Console { line }));
-    }
-    for cmd in script.take_channel_commands() {
-        out.push((String::new(), ParsedChat::Channel(cmd)));
-    }
-    out
-}
-
-/// The lines a [`chat_arm`] adds, which [`drain_chat_input`] adds in its turn once the arm returns.
+/// The lines a [`chat_arm`] adds, which [`run_parsed`] adds in its turn once the arm returns.
 #[derive(Resource, Default)]
 pub(crate) struct ArmLines(Vec<super::ChatLine>);
 
@@ -921,7 +883,7 @@ fn chat_arm(
             }
         }
         ParsedChat::ChatTest => chattest_battery(&mut script),
-        // Run with the `World` in [`drain_chat_input`].
+        // Run with the `World` in [`run_parsed`].
         ParsedChat::Logout | ParsedChat::Quit => {}
         // Deferred to the world, since a command is `fn(&mut World, &str)`; its lines print
         // as system text.
@@ -933,9 +895,7 @@ fn chat_arm(
                 }
             });
         }
-        // Sent inside its verb's call ([`channel_arm`]).
-        ParsedChat::Channel(_) => {}
-        // Run with the `World` lent by [`drain_chat_input`].
+        // Run with the `World` lent by [`run_parsed`].
         ParsedChat::Join { .. }
         | ParsedChat::Leave { .. }
         | ParsedChat::Lua { .. }
@@ -1094,44 +1054,6 @@ pub(crate) fn run_channel_command(
     outcome == ArmOutcome::Done
 }
 
-/// The frame's submitted lines: the engine verbs' queue, then the typed and probe lines, parsed;
-/// a line with no slash goes out as a SAY here.
-fn take_chat_lines(
-    mut script: Option<NonSendMut<benilla_ui::script::UiScript>>,
-    emotes: Option<Res<crate::sound::EmoteSounds>>,
-    commands: Res<NetCommands>,
-    table: Res<super::commands::SlashCommands>,
-) -> Vec<(String, ParsedChat)> {
-    let Some(script) = script.as_deref_mut() else {
-        return Vec::new();
-    };
-    let mut queue = engine_verbs(script, emotes.as_deref());
-    // The dev instruments, from their host `SlashCmdList` rows once the stock `ChatEdit_ParseText`
-    // has found no built-in (dev builds), and probe lines.
-    for raw in script.take_chat_input() {
-        let msg = raw.trim();
-        if msg.is_empty() {
-            continue;
-        }
-        // A probe's line with no slash is a SAY, which is also how a `.gm`-style server command
-        // travels; a typed one goes out through the stock `ChatEdit_SendText` instead.
-        if !msg.starts_with('/') {
-            let cmd = ClientCommand::Chat {
-                kind: super::edit::SendType::Say.wire(),
-                target: None,
-                text: msg.as_bytes().to_vec(),
-                language: None,
-            };
-            if commands.0.send(cmd).is_err() {
-                warn!("chat: not connected; line dropped");
-            }
-            continue;
-        }
-        queue.push((msg.to_string(), parse_line(&table, msg)));
-    }
-    queue
-}
-
 /// A system line printed to the chat log.
 fn system_line(world: &mut World, text: String) {
     super::feed::add(
@@ -1145,107 +1067,152 @@ fn run_lent(world: &mut World, body: &str) -> Option<mlua::Error> {
     crate::ui_script::safe_world::lend(world, |s| s.run(body).err()).flatten()
 }
 
-/// The frame's submitted lines in order: a line that runs Lua does so with the `World` lent, so a
-/// verb it calls applies inside it; the rest run as [`chat_arm`], whose raises fire after it.
-pub(crate) fn drain_chat_input(world: &mut World) {
-    let Ok(queue) = world.run_system_cached(take_chat_lines) else {
+/// `DoEmote`'s body inside its call (`0x500980`): the token's `EmotesText.dbc` row, the target
+/// (`0x500a84`), then the gates, the local play and `CMSG_TEXT_EMOTE` (`0x500ab4`).
+pub(crate) fn run_emote(world: &mut World, request: benilla_ui::script::EmoteRequest) {
+    // The token is the `EmotesText.dbc` name (`EMOTE<i>_TOKEN`, "WAVE"); a miss returns (`0x500a3d`).
+    let text_id = world
+        .get_resource::<crate::sound::EmoteSounds>()
+        .and_then(|c| c.text_id(&request.token));
+    let Some(text_id) = text_id else {
+        warn!(
+            "chat: DoEmote({:?}): no EmotesText row for that token",
+            request.token
+        );
         return;
     };
-    crate::ui_script::live::fire_handler_events(world);
-    for (msg, parsed) in queue {
-        match parsed {
-            // Stock built-ins (`ChatFrame.lua:778`, `:803`), so only a probe's line gets here, and
-            // it runs the same handler: sent verbatim, `/join General` would create a custom
-            // channel of that name. The handlers queue their verbs for the `Channel` arm.
-            ParsedChat::Join { name, password } => {
-                let body = format!(
-                    "SlashCmdList['JOIN']({:?})",
-                    format!("{name} {password}").trim_end()
-                );
-                if let Some(e) = run_lent(world, &body) {
-                    warn!("ui_chat: {body}: {e}");
-                }
-            }
-            ParsedChat::Leave { name } => {
-                let body = format!("SlashCmdList['LEAVE']({name:?})");
-                if let Some(e) = run_lent(world, &body) {
-                    warn!("ui_chat: {body}: {e}");
-                }
-            }
-            // The reference's handler body, run in the VM.
-            ParsedChat::Lua { body } => {
-                if let Some(e) = run_lent(world, &body) {
-                    // Logged and printed: the player sees a `/script` typo, the log a failing
-                    // built-in.
-                    warn!("ui_chat: {body:?}: {e}");
-                    system_line(world, format!("{e}"));
-                }
-            }
-            ParsedChat::Unknown => {
-                // `SlashCmdList` gets the line before the help reply: an addon's command, or a
-                // stock one with no arm here.
-                if let Some(rest) = msg.strip_prefix('/') {
-                    let rest = rest.trim();
-                    let (cmd, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-                    let ran = crate::ui_script::safe_world::lend(world, |s| {
-                        s.run_slash_command(cmd, args.trim())
-                    });
-                    if ran == Some(true) {
-                        continue;
-                    }
-                }
-                // `HELP_TEXT_SIMPLE`, the reference's unknown-command reply (`ChatFrame.lua:2205`),
-                // a plain chat line with no message-catalog surface or sound.
-                let text = world
-                    .get_non_send_resource::<benilla_ui::script::UiScript>()
-                    .and_then(|s| s.lua().globals().get::<String>("HELP_TEXT_SIMPLE").ok())
-                    .filter(|t| !t.is_empty());
-                if let Some(text) = text {
-                    system_line(world, text);
-                }
-            }
-            // `SlashCmdList["LOGOUT"]` is `Logout()` and `/quit` `Quit()`, the game menu's verbs,
-            // run in the line's turn (`0x510430`, `0x510450`).
-            ParsedChat::Logout => {
-                crate::ui_logout::run_request(world, benilla_ui::script::SessionRequest::Logout);
-            }
-            ParsedChat::Quit => {
-                crate::ui_logout::run_request(world, benilla_ui::script::SessionRequest::Quit);
-            }
-            // `StartDuel` resolves its token at the call (`0x60abf0`), with the `World` lent.
-            ParsedChat::Duel { name } => {
-                crate::ui_script::safe_world::lend(world, |s| {
-                    s.start_duel(name.as_deref().unwrap_or(""));
-                });
-            }
-            // `SlashCmdList["DUEL_CANCEL"]` is `CancelDuel()`, whose send goes out in the line's
-            // turn (`0x5cfdc0` -> `0x5cfc50`, sent at `0x5cfc9c`).
-            ParsedChat::Forfeit => {
-                crate::ui_duel::run_request(world, benilla_ui::script::DuelRequest::Cancel);
-            }
-            ParsedChat::Channel(cmd) => {
-                if let Some(vm) = world
-                    .get_non_send_resource::<benilla_ui::script::UiScript>()
-                    .map(benilla_ui::script::UiScript::share)
-                {
-                    run_channel_command(world, vm, cmd);
-                }
-            }
-            parsed => {
-                // `DoEmote`'s token resolves with the `World` lent, before the arm reads the rest.
-                let emote = match &parsed {
-                    ParsedChat::TextEmote { arg, .. } => emote_token(world, arg.as_deref()),
-                    _ => None,
-                };
-                world.get_resource_or_init::<ArmLines>();
-                let _ = world.run_system_cached_with(chat_arm, (msg, parsed, emote));
-                let lines = std::mem::take(&mut world.resource_mut::<ArmLines>().0);
-                for line in lines {
-                    super::feed::add(world, line);
-                }
+    let parsed = ParsedChat::TextEmote {
+        text_id,
+        arg: request.target,
+    };
+    run_parsed(world, String::new(), parsed);
+}
+
+/// `ConsoleExec`'s line executed inside its call (`0x6082a9`): a console command, or a bare CVar
+/// name to print; a valued CVar line was written by the verb.
+pub(crate) fn run_console_line(world: &mut World, line: String) {
+    run_parsed(world, line.clone(), ParsedChat::Console { line });
+}
+
+/// One submitted line, a probe's or a host `SlashCmdList` row's, parsed and run where it was
+/// submitted; a line with no slash goes out as a SAY.
+pub(crate) fn run_chat_line(world: &mut World, raw: &str) {
+    let msg = raw.trim();
+    if msg.is_empty() {
+        return;
+    }
+    // A probe's line with no slash is a SAY, which is also how a `.gm`-style server command
+    // travels; a typed one goes out through the stock `ChatEdit_SendText` instead.
+    if !msg.starts_with('/') {
+        let cmd = ClientCommand::Chat {
+            kind: super::edit::SendType::Say.wire(),
+            target: None,
+            text: msg.as_bytes().to_vec(),
+            language: None,
+        };
+        let sent = world
+            .get_resource::<NetCommands>()
+            .is_some_and(|c| c.0.send(cmd).is_ok());
+        if !sent {
+            warn!("chat: not connected; line dropped");
+        }
+        return;
+    }
+    let Some(parsed) = world
+        .get_resource::<super::commands::SlashCommands>()
+        .map(|table| parse_line(table, msg))
+    else {
+        return;
+    };
+    run_parsed(world, msg.to_string(), parsed);
+}
+
+/// One parsed line: a line that runs Lua does so with the `World` lent, so a verb it calls applies
+/// inside it; the rest run as [`chat_arm`], whose lines are added as it returns.
+fn run_parsed(world: &mut World, msg: String, parsed: ParsedChat) {
+    match parsed {
+        // Stock built-ins (`ChatFrame.lua:778`, `:803`), so only a probe's line gets here, and
+        // it runs the same handler: sent verbatim, `/join General` would create a custom
+        // channel of that name. The handlers queue their verbs for the `Channel` arm.
+        ParsedChat::Join { name, password } => {
+            let body = format!(
+                "SlashCmdList['JOIN']({:?})",
+                format!("{name} {password}").trim_end()
+            );
+            if let Some(e) = run_lent(world, &body) {
+                warn!("ui_chat: {body}: {e}");
             }
         }
-        crate::ui_script::live::fire_handler_events(world);
+        ParsedChat::Leave { name } => {
+            let body = format!("SlashCmdList['LEAVE']({name:?})");
+            if let Some(e) = run_lent(world, &body) {
+                warn!("ui_chat: {body}: {e}");
+            }
+        }
+        // The reference's handler body, run in the VM.
+        ParsedChat::Lua { body } => {
+            if let Some(e) = run_lent(world, &body) {
+                // Logged and printed: the player sees a `/script` typo, the log a failing
+                // built-in.
+                warn!("ui_chat: {body:?}: {e}");
+                system_line(world, format!("{e}"));
+            }
+        }
+        ParsedChat::Unknown => {
+            // `SlashCmdList` gets the line before the help reply: an addon's command, or a
+            // stock one with no arm here.
+            if let Some(rest) = msg.strip_prefix('/') {
+                let rest = rest.trim();
+                let (cmd, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let ran = crate::ui_script::safe_world::lend(world, |s| {
+                    s.run_slash_command(cmd, args.trim())
+                });
+                if ran == Some(true) {
+                    return;
+                }
+            }
+            // `HELP_TEXT_SIMPLE`, the reference's unknown-command reply (`ChatFrame.lua:2205`),
+            // a plain chat line with no message-catalog surface or sound.
+            let text = world
+                .get_non_send_resource::<benilla_ui::script::UiScript>()
+                .and_then(|s| s.lua().globals().get::<String>("HELP_TEXT_SIMPLE").ok())
+                .filter(|t| !t.is_empty());
+            if let Some(text) = text {
+                system_line(world, text);
+            }
+        }
+        // `SlashCmdList["LOGOUT"]` is `Logout()` and `/quit` `Quit()`, the game menu's verbs,
+        // run in the line's turn (`0x510430`, `0x510450`).
+        ParsedChat::Logout => {
+            crate::ui_logout::run_request(world, benilla_ui::script::SessionRequest::Logout);
+        }
+        ParsedChat::Quit => {
+            crate::ui_logout::run_request(world, benilla_ui::script::SessionRequest::Quit);
+        }
+        // `StartDuel` resolves its token at the call (`0x60abf0`), with the `World` lent.
+        ParsedChat::Duel { name } => {
+            crate::ui_script::safe_world::lend(world, |s| {
+                s.start_duel(name.as_deref().unwrap_or(""));
+            });
+        }
+        // `SlashCmdList["DUEL_CANCEL"]` is `CancelDuel()`, whose send goes out in the line's
+        // turn (`0x5cfdc0` -> `0x5cfc50`, sent at `0x5cfc9c`).
+        ParsedChat::Forfeit => {
+            crate::ui_duel::run_request(world, benilla_ui::script::DuelRequest::Cancel);
+        }
+        parsed => {
+            // `DoEmote`'s token resolves with the `World` lent, before the arm reads the rest.
+            let emote = match &parsed {
+                ParsedChat::TextEmote { arg, .. } => emote_token(world, arg.as_deref()),
+                _ => None,
+            };
+            world.get_resource_or_init::<ArmLines>();
+            let _ = world.run_system_cached_with(chat_arm, (msg, parsed, emote));
+            let lines = std::mem::take(&mut world.resource_mut::<ArmLines>().0);
+            for line in lines {
+                super::feed::add(world, line);
+            }
+        }
     }
 }
 

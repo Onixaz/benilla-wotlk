@@ -24,6 +24,10 @@ pub enum VerbSend {
     ShowingCloak(bool),
     /// `SetActionBarToggles` (`0x5a8290`): `CMSG_SET_ACTIONBAR_TOGGLES` with its four bits.
     ActionBarToggles(u8),
+    /// `RandomRoll` (`0x516610`): `CMSG_RANDOM_ROLL` with its bounds (`0x5166bb`).
+    RandomRoll { min: u32, max: u32 },
+    /// `OpeningCinematic` (`0x5166f0`): the empty `CMSG_OPENING_CINEMATIC` (`0x516727`).
+    OpeningCinematic,
 }
 
 /// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.
@@ -686,6 +690,12 @@ pub trait LiveState {
 
     /// The PvP toggle timer (`0x6de7a0`) when called, `None` without the active player.
     fn pvp_toggle_timer(&self) -> Option<i32> {
+        None
+    }
+
+    /// The cinematic-in-progress flag when called (`[0xbd07fc]`, read at `0x516763`); `None` where
+    /// the host holds no cinematic state.
+    fn in_cinematic(&self) -> Option<bool> {
         None
     }
 

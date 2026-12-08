@@ -406,14 +406,16 @@ mod tests {
     }
 
     /// The armed path end to end: on a probe account's world entry the driver types the shield's
-    /// line into the VM's chat input with the `World` lent, and the server's answer arms it; any
-    /// other account is sent nothing.
+    /// line into the VM's chat input with the `World` lent, where it goes out as a SAY inside the
+    /// call, and the server's answer arms it; any other account is sent nothing.
     #[test]
     fn a_probe_accounts_entry_types_the_shield_and_the_answer_arms_it() {
         const ME: u64 = 7;
         let run = |account: &str| -> (Vec<String>, ShieldReport, ShieldReport) {
             let mut app = App::new();
-            app.init_resource::<ProbeShield>()
+            let (tx, rx) = crossbeam_channel::unbounded();
+            app.insert_resource(crate::net::NetCommands(tx))
+                .init_resource::<ProbeShield>()
                 .init_resource::<Time>()
                 .init_resource::<NameCache>()
                 .insert_resource(SelfGuid(Some(ME)))
@@ -434,10 +436,15 @@ mod tests {
                 tutorial_flags: None,
             });
             app.update();
-            let typed = app
-                .world_mut()
-                .non_send_resource_mut::<UiScript>()
-                .take_chat_input();
+            let typed: Vec<String> = rx
+                .try_iter()
+                .filter_map(|c| match c {
+                    crate::net::ClientCommand::Chat { text, .. } => {
+                        Some(String::from_utf8_lossy(&text).into_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
             let before = app.world().resource::<ProbeShield>().report();
             app.world_mut().write_message(ServerSaidMessage {
                 text: "You set god mode to on for [Probeone].".into(),

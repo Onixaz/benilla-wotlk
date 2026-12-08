@@ -506,25 +506,29 @@ pub(super) fn begin_once(url: &str) -> Option<crossbeam_channel::Receiver<Option
     Some(spawn_fetch(url.to_string()))
 }
 
-/// `LaunchURL` reaching the host: a URL that passed the verb's whitelist.
-#[derive(Message, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LaunchUrl(pub(crate) String);
+/// The URLs `LaunchURL` handed the host, for a run that opens no browser: a test's record.
+#[cfg(test)]
+#[derive(Resource, Default)]
+pub(crate) struct Launched(pub(crate) Vec<String>);
 
-/// Open each launched URL in the player's browser (`ShellExecute "open"`, as the reference does),
-/// never in a test or an unattended run.
-pub(crate) fn open_launched(mut urls: MessageReader<LaunchUrl>) {
-    for LaunchUrl(url) in urls.read() {
-        // The verb gated it, and the opener does not take the message's word for it.
-        if !benilla_ui::script::launch_url_allowed(url) {
-            warn!("LaunchURL: {url:?} refused");
-            continue;
-        }
-        if !allowed() {
-            debug!("LaunchURL: {url} not opened in this run");
-            continue;
-        }
-        open_in_browser(url);
+/// `LaunchURL` inside its call (`0x4dc1c0`): the URL opens in the player's browser (`ShellExecute
+/// "open"`, as the reference does), never in a test or an unattended run.
+pub(crate) fn launch(world: &mut World, url: &str) {
+    // The verb gated it, and the opener does not take the caller's word for it.
+    if !benilla_ui::script::launch_url_allowed(url) {
+        warn!("LaunchURL: {url:?} refused");
+        return;
     }
+    #[cfg(test)]
+    if let Some(mut launched) = world.get_resource_mut::<Launched>() {
+        launched.0.push(url.to_string());
+    }
+    let _ = world;
+    if !allowed() {
+        debug!("LaunchURL: {url} not opened in this run");
+        return;
+    }
+    open_in_browser(url);
 }
 
 /// The platform's opener, detached. The URL is `http://` and letters, digits, `.`, `-` and `/`

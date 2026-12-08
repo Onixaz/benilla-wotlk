@@ -50,14 +50,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
 
-    // The number 1 while a cinematic plays, else nil, one result either way.
+    // The number 1 while the cinematic flag stands, read at the call (`0x516763`), else nil.
     g.set(
         "InCinematic",
         lua.create_function(|lua, ()| {
+            let live = crate::script::live::read_live(|l| l.in_cinematic()).flatten();
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(if model.in_cinematic {
+            Ok(if live.unwrap_or(model.in_cinematic) {
                 mlua::Value::Integer(1)
             } else {
                 mlua::Value::Nil

@@ -1634,15 +1634,19 @@ impl UiScript {
         true
     }
 
-    /// Drain the chat lines queued since the last call (a probe's, a host `SlashCmdList` row's), for
-    /// the app to parse.
+    /// The submitted lines left waiting where no host state was lent, in order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_chat_input(&mut self) -> Vec<String> {
-        drain_field!(self, chat_input)
+        self.take_calls_where(|c| match c {
+            calls::ScriptCall::ChatLine(line) => Some(line.clone()),
+            _ => None,
+        })
     }
 
-    /// Queue a line as if typed into the chat EditBox and submitted, for probes (`WOW_PROBE_CHAT`).
+    /// Submit a line as if typed into the chat EditBox, for probes (`WOW_PROBE_CHAT`): the host
+    /// runs it now where its state is lent, else at the next apply of the waiting calls.
     pub fn push_chat_input(&mut self, line: String) {
-        self.model_mut().chat_input.push(line);
+        calls::make(&self.lua, calls::ScriptCall::ChatLine(line));
     }
 
     /// Replace the hyperlink spans `(frame, y-up rect, link, markup)` the app rasterized this

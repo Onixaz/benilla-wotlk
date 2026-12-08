@@ -137,7 +137,6 @@ impl Plugin for NetPlugin {
             .add_message::<CharActionResultMessage>()
             .add_message::<CharacterLoginFailedMessage>()
             .add_message::<EnteredWorldMessage>()
-            .add_message::<CinematicTriggeredMessage>()
             .add_message::<ServerSaidMessage>()
             .add_message::<LoggedOutMessage>()
             .add_message::<LoginStageMessage>()
@@ -2797,12 +2796,6 @@ pub(crate) struct AccountExpansion(pub(crate) u8);
 /// at the call (`0x511c40`).
 #[derive(Resource, Default)]
 pub(crate) struct BillingTimeRested(pub(crate) u32);
-
-/// `SMSG_TRIGGER_CINEMATIC`: a `CinematicSequences.dbc` id; [`crate::cinematic`] plays and acks it.
-#[derive(Message)]
-pub(crate) struct CinematicTriggeredMessage {
-    pub(crate) cinematic_id: u32,
-}
 
 /// One `CHAT_MSG_SYSTEM` line, such as a GM command's answer: the only evidence of server state
 /// with no field, like vmangos god mode (`Unit::m_invincibilityHpThreshold`).

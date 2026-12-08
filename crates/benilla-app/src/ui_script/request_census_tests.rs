@@ -25,49 +25,7 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "apply_script_calls",
         1392,
     ),
-    (
-        "take_channel_commands",
-        "ui_chat/input/mod.rs",
-        "engine_verbs",
-        1392,
-    ),
-    (
-        "take_chat_input",
-        "ui_chat/input/mod.rs",
-        "take_chat_lines",
-        1392,
-    ),
-    (
-        "take_console_lines",
-        "ui_chat/input/mod.rs",
-        "engine_verbs",
-        1392,
-    ),
-    (
-        "take_emote_requests",
-        "ui_chat/input/mod.rs",
-        "engine_verbs",
-        1392,
-    ),
-    (
-        "take_glue_requests",
-        "ui_script/glue_mgr.rs",
-        "drive_glue_mgr",
-        1392,
-    ),
     ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
-    (
-        "take_opening_cinematic_asks",
-        "cinematic.rs",
-        "send_opening_cinematic",
-        1392,
-    ),
-    (
-        "take_roll_requests",
-        "ui_chat/input/mod.rs",
-        "engine_verbs",
-        1392,
-    ),
 ];
 
 /// Accessors the engine drains that hold no verb's request: (accessor, the reader's file, the
