@@ -1234,6 +1234,55 @@ fn the_mouseover_token_follows_the_track_not_the_pick() {
     assert_eq!(guid(&mut app), Some(format!("0x{:016X}", 0x57)));
 }
 
+/// The pointer leaving a unit in the world for a frame that names the same unit: the world
+/// frame's exit ran the track with nothing (`0x4f5c28`-`0x4f5c5b`), so the frame's track sees a
+/// change (`0x4f599d`), the world plate fades (`0x51f807`), none is built (`0x51f891`) and
+/// `UPDATE_MOUSEOVER_UNIT` fires a second time (`0x51f8c6`). A held frame fires no more.
+#[test]
+fn a_frame_naming_the_worlds_pick_is_a_new_track() {
+    let (mut app, pal) = named_hover_app();
+    // Cursor-anchored, so the fade hides the plate at once.
+    app.world_mut()
+        .non_send_resource_mut::<UiScript>()
+        .run(
+            r#"GameTooltip:SetScript("OnTooltipSetDefaultAnchor", function()
+                   Anchored = Anchored + 1
+                   GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
+               end)"#,
+        )
+        .unwrap();
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
+    let up = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.world_tooltip_up())
+            .expect("a VM")
+    };
+    assert!(up(&mut app), "the world plate is up");
+
+    // The mouse focus is now a frame naming the same unit, a hit at distance 0.
+    app.insert_resource(crate::target::FocusFrameUnit(Some(Some(PAL))))
+        .insert_resource(crate::ui_script::PointerOverUi(true));
+    let on_frame = Hovered {
+        target: Some(pal),
+        guid: Some(PAL),
+        distance: 0.0,
+        ..Default::default()
+    };
+    hover(&mut app, on_frame, HoveredObject::default());
+    assert_eq!(
+        plates(&mut app),
+        (Some(1), Some(1), Some(2)),
+        "the event fires again and no plate is built"
+    );
+    assert!(!up(&mut app), "the world plate faded");
+    hover(&mut app, on_frame, HoveredObject::default());
+    assert_eq!(
+        plates(&mut app),
+        (Some(1), Some(1), Some(2)),
+        "held: no track"
+    );
+}
+
 /// [`mouseover_app`] with `PAL` held and named; returns the app and `PAL`'s entity.
 fn named_hover_app() -> (App, Entity) {
     let (mut app, _, _) = mouseover_app();

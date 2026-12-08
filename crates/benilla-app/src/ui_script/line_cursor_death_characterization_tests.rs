@@ -571,4 +571,24 @@ fn a_unit_frame_under_the_pointer_is_the_mouseover() {
     let (focus, mouseover, events, _) = read(&mut rig);
     assert_ne!(focus, "PlainPin");
     assert_eq!((mouseover, events.len()), (false, 1));
+
+    // A unit that fails its highlight test (`0x4f8274`, `0x71a390`: `UNIT_FLAG_NOT_SELECTABLE`)
+    // is looked up and not tracked (`0x4f8278` -> `0x4f8363`): no mouseover and no event.
+    rig.packets(
+        vec![self_values(&[(
+            benilla_protocol::field::FIELD_UNIT_FLAGS,
+            0x0200_0000,
+        )])],
+        2,
+    );
+    point_at(&mut rig, "PlayerPortrait", "PlayerFrame");
+    frame(&mut rig);
+    frame(&mut rig);
+    assert_eq!(hit(&rig), Some(Some(super::characterization_tests::ME)));
+    let (focus, mouseover, events, _) = read(&mut rig);
+    assert_eq!(
+        (focus.as_str(), mouseover, events.len()),
+        ("PlayerFrame", false, 1),
+        "the frame names a unit that cannot be highlighted"
+    );
 }

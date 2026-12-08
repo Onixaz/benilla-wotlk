@@ -393,6 +393,12 @@ fn plan_mouseover_tooltip(
     if *memo.from_focus && over_ui && !focus_hit && unit.is_none() {
         return calls;
     }
+    // The focus left the world frame for one naming a unit: the exit ran the track with nothing
+    // first (`0x4f5c28`-`0x4f5c5b`), so the frame's unit is a change even when it is the world's
+    // pick (`0x4f599d`), its plate fading (`0x51f807`) and its event firing again (`0x51f8c6`).
+    if focus_hit && !*memo.from_focus && *last != LastHover::None {
+        track_moves(last, LastHover::None, &mut calls);
+    }
     *memo.from_focus = focus_hit && unit.is_some();
     // Published at this step, the plate and its event behind it (`0x51f7eb`, `0x51f82d`).
     if memo.published.0 != unit {
@@ -412,7 +418,8 @@ fn plan_mouseover_tooltip(
         if *last != LastHover::Unit(guid) {
             if focus_hit {
                 // Another frame holds the mouse focus (`0x51f891`-`0x51f897`): the old plate
-                // fades (`0x51f807`), none is built, and the event still fires (`0x51f8c6`).
+                // fades (`0x51f807`), none is built, and the event still fires (`0x51f8c6`). The
+                // highlight kit played behind it (`0x51f8e2`, `0x51f909`, `0x51f9b4`) names no file.
                 track_moves(last, LastHover::Unit(guid), &mut calls);
                 calls.push(Box::new(|s| {
                     s.fire_event("UPDATE_MOUSEOVER_UNIT", vec![]);

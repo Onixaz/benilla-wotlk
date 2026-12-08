@@ -731,13 +731,18 @@ pub(super) fn update_hover(
         }
     }
     // The mouse focus's unit (`0x4fa21d` -> `0x4fa293`): a hit at distance 0 with no world pick
-    // behind it, tracked while its object is there (`0x4f824f`, `0x4f8299`), else nothing is
-    // (`0x4f836f`). Mouselook tracks nothing (`0x4f8196`).
+    // behind it, tracked while its object is there (`0x4f824f`) and passes its highlight test
+    // (`0x4f8274`, a unit's `0x71a390`; `0x4f8299`), else nothing is (`0x4f8363`, `0x4f836f`).
+    // While a spell awaits its click the guid is tracked untested (`0x4f81f0`, `0x4f8211`).
+    // Mouselook tracks nothing (`0x4f8196`).
     if !rig.is_looking() {
         if let Some(hit) = units.focus.as_deref().and_then(|f| f.0) {
+            let targeting = target_state.units.targeting();
             let object = hit.and_then(|guid| {
                 let entity = *units.index.as_deref()?.0.get(&guid)?;
-                units.kinds.contains(entity).then_some((entity, guid))
+                (units.kinds.contains(entity)
+                    && (targeting || units.selectable(entity, target_state.self_guid.0)))
+                .then_some((entity, guid))
             });
             if let Some((entity, guid)) = object {
                 hovered.target = Some(entity);
