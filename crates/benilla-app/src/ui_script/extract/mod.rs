@@ -749,8 +749,11 @@ fn tick_lent(
 /// The UI pass's second half, after the camera and the plate driver: an incremental measure and
 /// `resolve` for what was written since the tick, the walk, and the conversion into [`UiQuads`].
 /// Exclusive: the resolve fires `OnSizeChanged` and the scroll-range handlers, with the `World`
-/// lent.
+/// lent. At its head the model files that landed run their panes' load completion
+/// ([`crate::ui_models::land_files`]); the panes' models draw behind the walk
+/// (`crate::ui_models::sync_tiles`).
 pub(crate) fn paint_script(world: &mut World) {
+    crate::ui_models::land_files(world);
     let Ok(Some(start)) = world.run_system_cached(paint_measure) else {
         return;
     };
@@ -884,6 +887,8 @@ fn paint_extract(
         return;
     };
     let prev = prev.get(&script);
+    // The tile requests are this VM's: a rebuilt VM's first walk publishes over an empty map.
+    booths.tiles.adopt_vm(script.session());
     let PaintStart {
         w,
         h,

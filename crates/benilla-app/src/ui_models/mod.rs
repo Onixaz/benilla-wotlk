@@ -111,6 +111,20 @@ pub(crate) struct UiModelTiles {
     pub atlas_size: UVec2,
     /// Device px per logical px, written by the extract and read by its arm to size cells.
     pub dpi: f32,
+    /// The VM the requests belong to ([`UiScript::session`]); 0 is none.
+    session: u64,
+}
+
+impl UiModelTiles {
+    /// The requests are the VM of `session`'s from here on: another VM's go, since its arena
+    /// reissues the same [`FrameHandle`]s. The paint calls it ahead of its walk, so a new VM's
+    /// first requests, which the memoized conversion never re-sends, outlive the edge.
+    pub(crate) fn adopt_vm(&mut self, session: u64) {
+        if self.session != session {
+            self.session = session;
+            self.requests.clear();
+        }
+    }
 }
 
 /// A pane's light input: its embedded light and its armed fog. Panes with the same scene share one
@@ -494,7 +508,7 @@ impl TileState {
         for (_, tile) in self.tiles.drain() {
             tile.retire(commands, table);
         }
-        bridge.requests.clear();
+        bridge.adopt_vm(session);
         bridge.cells.clear();
     }
 }
@@ -508,13 +522,14 @@ impl Plugin for UiModelsPlugin {
             .init_resource::<ModelFiles>()
             .add_systems(Startup, setup_tiles)
             // The render (`0x495410`), where each pane draws its model (`0x960240` -> `0x95fc30`):
-            // ahead of the paint, which publishes the tile requests, and before the pose and
-            // palette passes read the roots in PostUpdate.
+            // behind the paint's walk, which publishes this frame's tile requests, ahead of the
+            // composite, and before the pose and palette passes read the roots in PostUpdate.
             .add_systems(
                 Update,
                 sync_tiles
                     .in_set(crate::ui_script::UiPaint)
-                    .before(crate::ui_script::extract::paint_script),
+                    .after(crate::ui_script::extract::paint_script)
+                    .before(UiQuadAppend),
             )
             // The composite, in the minimap fill's lane: after packing, before the mesh rebuild.
             .add_systems(Update, compose_tiles.in_set(UiQuadAppend))
@@ -667,17 +682,29 @@ struct TileRender<'w> {
     anim_mirrors: ResMut<'w, MatAnimMirrors>,
 }
 
-/// The model panes' render pass (`0x960240` -> `0x95fc30`, in the UI render `0x495410`). It lends
-/// the `World` for its calls on the VM: the files that landed run their panes' load completion
-/// (`0x95f4d0` -> `0x960190`), then the paint list is read, and [`place_tiles`] draws it.
-fn sync_tiles(world: &mut World) {
+/// The files that landed since the last render run their panes' load completion (`0x95f4d0` ->
+/// `0x960190`) with the `World` lent, at the paint's head: its resolve and walk read the camera
+/// and the implicit rect the completion sets.
+pub(crate) fn land_files(world: &mut World) {
     let landed = world
         .run_system_cached(land_model_files)
         .unwrap_or_default();
-    let list = crate::ui_script::safe_world::lend(world, |script| {
+    if landed.is_empty() {
+        return;
+    }
+    crate::ui_script::safe_world::lend(world, |script| {
         for (key, facts) in landed {
             script.set_model_facts(&key, facts);
         }
+    });
+}
+
+/// The model panes' render pass (`0x960240` -> `0x95fc30`, in the UI render `0x495410`), behind
+/// the paint's walk: a pane draws the model its `SetModel` made (`0x95f9c2`) in that frame's
+/// render. It lends the `World` to read the paint list, then [`keep_tiles`] builds a tile per
+/// pane and [`place_tiles`] draws them, the built trees applied between the two.
+fn sync_tiles(world: &mut World) {
+    let list = crate::ui_script::safe_world::lend(world, |script| {
         let panes = script.visible_model_panes();
         let names = if trace_on() {
             panes
@@ -699,17 +726,36 @@ fn sync_tiles(world: &mut World) {
             names,
         }
     });
-    if let Err(e) = world.run_system_cached_with(place_tiles, list) {
-        warn!("model tiles: the pass did not run: {e}");
+    if trace_on() {
+        info!(
+            "tile-trace: pass in frame {}, {:?} pane(s) on the paint list",
+            world
+                .get_resource::<bevy::diagnostic::FrameCount>()
+                .map_or(0, |f| f.0),
+            list.as_ref().map(|l| l.panes.len())
+        );
+    }
+    match world.run_system_cached_with(keep_tiles, list) {
+        Ok(kept) => {
+            if let Err(e) = world.run_system_cached_with(place_tiles, kept) {
+                warn!("model tiles: the pass did not run: {e}");
+            }
+        }
+        Err(e) => warn!("model tiles: the pass did not run: {e}"),
     }
 }
 
-/// [`sync_tiles`]'s pass over the paint list: forget a dead VM's tiles ([`TileState::adopt_vm`]),
-/// keep one tile per visible pane, pack the atlas, place every tile at its cell and its play head,
-/// and aim the camera. The VM edge runs here, ahead of the paint that publishes a new VM's first
-/// requests, which the memoized extract never re-sends.
-#[allow(clippy::type_complexity)] // a Bevy system's full input set
-fn place_tiles(
+/// What [`keep_tiles`] hands [`place_tiles`]: the panes that draw, each with its request.
+struct KeptTiles {
+    live: Vec<(FrameHandle, TileRequest, ModelPaneFrame)>,
+    /// [`PaintList::names`].
+    names: HashMap<FrameHandle, (String, String)>,
+}
+
+/// [`sync_tiles`]'s first half over the paint list: forget a dead VM's tiles
+/// ([`TileState::adopt_vm`]) and keep one built tile per visible pane, retiring the ones long off
+/// the list. `None` with no VM.
+fn keep_tiles(
     In(list): In<Option<PaintList>>,
     mut commands: Commands,
     files: Res<ModelFiles>,
@@ -717,53 +763,7 @@ fn place_tiles(
     mut bridge: ResMut<UiModelTiles>,
     mut assets: TileAssets,
     mut render: TileRender,
-    mut cams: Query<
-        (
-            &mut Camera,
-            &mut RenderTarget,
-            &mut Projection,
-            &mut Transform,
-        ),
-        (
-            With<TileCamera>,
-            Without<TilePerspectiveCamera>,
-            Without<crate::net::ObjectStore>,
-        ),
-    >,
-    mut pane_cams: Query<
-        (
-            &mut Camera,
-            &mut RenderTarget,
-            &mut Projection,
-            &mut Transform,
-            &TilePerspectiveCamera,
-        ),
-        (Without<TileCamera>, Without<crate::net::ObjectStore>),
-    >,
-    mut roots: Query<
-        (
-            &mut Transform,
-            &mut Visibility,
-            Option<&mut AnimationPlayer>,
-            Option<&mut GlobalSeqDrive>,
-        ),
-        (
-            With<TileRoot>,
-            Without<TileCamera>,
-            Without<TilePerspectiveCamera>,
-            Without<crate::net::ObjectStore>,
-        ),
-    >,
-    mut parts: Query<
-        (&mut MeshTag, &mut Visibility),
-        (
-            Without<TileRoot>,
-            Without<TileCamera>,
-            Without<TilePerspectiveCamera>,
-        ),
-    >,
-    mut emitters: Query<&mut ParticleEmitter>,
-) {
+) -> Option<KeptTiles> {
     state.adopt_vm(
         list.as_ref().map_or(0, |l| l.session),
         &mut bridge,
@@ -772,15 +772,8 @@ fn place_tiles(
     );
     state.frame += 1;
     let frame = state.frame;
-    let Some(PaintList { panes, names, .. }) = list else {
-        // No VM: the edge retired the tiles; composite nothing and leave no camera live.
-        bridge.cells.clear();
-        set_camera_active(&mut cams, false);
-        for (mut cam, _, _, _, _) in &mut pane_cams {
-            cam.is_active = false;
-        }
-        return;
-    };
+    // No VM: the edge retired the tiles.
+    let PaintList { panes, names, .. } = list?;
 
     let name_of = |h: &FrameHandle| names.get(h).map_or("", |n| n.0.as_str());
 
@@ -790,13 +783,13 @@ fn place_tiles(
         let Some(req) = bridge.requests.get(&pane.handle) else {
             if trace_on() {
                 info!(
-                    "tile-trace: pane {:?} {} (under {}) on the paint list, not extracted yet",
+                    "tile-trace: pane {:?} {} (under {}) on the paint list, not drawn by the walk",
                     pane.handle,
                     name_of(&pane.handle),
                     names.get(&pane.handle).map_or("", |n| n.1.as_str())
                 );
             }
-            continue; // not extracted yet: next frame
+            continue; // the walk drew no such pane: it publishes none
         };
         if req.size_px.x == 0 || req.size_px.y == 0 {
             if trace_on() {
@@ -810,7 +803,6 @@ fn place_tiles(
         live.push((pane.handle, req.clone(), pane));
     }
     // Cells go in the engine's registry (creation) order, so a pane keeps its cell.
-    let _ = &live;
 
     // ── 2a. Which light rig, and which perspective slot ─────────────────────────────────
     let light_slots: Vec<usize> = live
@@ -968,6 +960,77 @@ fn place_tiles(
         }
         bridge.requests.remove(&h);
     }
+
+    Some(KeptTiles { live, names })
+}
+
+/// [`sync_tiles`]'s second half, over the trees [`keep_tiles`] built: pack the atlas, place every
+/// tile at its cell and its play head, aim the cameras and park what does not draw.
+#[allow(clippy::type_complexity)] // a Bevy system's full input set
+fn place_tiles(
+    In(kept): In<Option<KeptTiles>>,
+    mut commands: Commands,
+    mut state: NonSendMut<TileState>,
+    mut bridge: ResMut<UiModelTiles>,
+    mut assets: TileAssets,
+    mut render: TileRender,
+    mut cams: Query<
+        (
+            &mut Camera,
+            &mut RenderTarget,
+            &mut Projection,
+            &mut Transform,
+        ),
+        (
+            With<TileCamera>,
+            Without<TilePerspectiveCamera>,
+            Without<crate::net::ObjectStore>,
+        ),
+    >,
+    mut pane_cams: Query<
+        (
+            &mut Camera,
+            &mut RenderTarget,
+            &mut Projection,
+            &mut Transform,
+            &TilePerspectiveCamera,
+        ),
+        (Without<TileCamera>, Without<crate::net::ObjectStore>),
+    >,
+    mut roots: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            Option<&mut AnimationPlayer>,
+            Option<&mut GlobalSeqDrive>,
+        ),
+        (
+            With<TileRoot>,
+            Without<TileCamera>,
+            Without<TilePerspectiveCamera>,
+            Without<crate::net::ObjectStore>,
+        ),
+    >,
+    mut parts: Query<
+        (&mut MeshTag, &mut Visibility),
+        (
+            Without<TileRoot>,
+            Without<TileCamera>,
+            Without<TilePerspectiveCamera>,
+        ),
+    >,
+    mut emitters: Query<&mut ParticleEmitter>,
+) {
+    let Some(KeptTiles { live, names }) = kept else {
+        // No VM: composite nothing and leave no camera live.
+        bridge.cells.clear();
+        set_camera_active(&mut cams, false);
+        for (mut cam, _, _, _, _) in &mut pane_cams {
+            cam.is_active = false;
+        }
+        return;
+    };
+    let name_of = |h: &FrameHandle| names.get(h).map_or("", |n| n.0.as_str());
 
     // ── 4. Pack the atlas ───────────────────────────────────────────────────────────────
     let drawing: Vec<&(FrameHandle, TileRequest, ModelPaneFrame)> = live
@@ -2133,6 +2196,50 @@ mod tests {
             Some(clip_slot),
             "the tile's mat-anim rows go back to the table"
         );
+    }
+
+    /// The tile pass runs behind the paint's walk, so a pane draws in its `SetModel`'s frame
+    /// (`0x95f9c2`, `0x960240` -> `0x95fc30`): the walk adopts a rebuilt VM ahead of its first
+    /// requests, and the pass's own edge behind it keeps them.
+    #[test]
+    fn a_new_vms_first_requests_outlive_the_tile_pass_behind_the_walk() {
+        let mut world = World::new();
+        let mut table = MatAnimTable::default();
+        let mut bridge = UiModelTiles::default();
+        let mut state = TileState::default();
+        let mut arena = benilla_ui::widget::WidgetArena::new();
+        let handle = arena.create(benilla_ui::widget::FrameKind::Frame, None, None);
+        let req = || persp_req(UVec2::splat(36), 1.0, Vec3::ZERO, 0.0);
+        let mut pass = |state: &mut TileState, bridge: &mut UiModelTiles, session: u64| {
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            {
+                let mut commands = Commands::new(&mut queue, &world);
+                state.adopt_vm(session, bridge, &mut commands, &mut table);
+            }
+            queue.apply(&mut world);
+        };
+
+        // The first VM's walk, then its pass.
+        bridge.adopt_vm(1);
+        bridge.requests.insert(handle, req());
+        pass(&mut state, &mut bridge, 1);
+        assert_eq!(bridge.requests.len(), 1);
+
+        // The rebuilt VM's first walk drops the old VM's request and publishes its own, once…
+        bridge.adopt_vm(2);
+        assert!(bridge.requests.is_empty(), "the handle names another frame");
+        bridge.requests.insert(handle, req());
+        // …and the pass behind it, in that frame, still reads it.
+        pass(&mut state, &mut bridge, 2);
+        assert_eq!(
+            bridge.requests.len(),
+            1,
+            "the pass behind the walk must not drop what the walk just published"
+        );
+
+        // No VM: no walk runs, and the pass's edge clears the map.
+        pass(&mut state, &mut bridge, 0);
+        assert!(bridge.requests.is_empty());
     }
 
     /// A perspective-leg `TileRequest` with only the terms the leg reads.

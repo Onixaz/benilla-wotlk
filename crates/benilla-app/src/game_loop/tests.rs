@@ -398,6 +398,39 @@ fn the_world_frames_work_runs_in_its_order_in_its_own_schedule() {
     );
 }
 
+/// A model pane draws in the frame's UI render (`0x495410` -> `0x960240` -> `0x95fc30`), the
+/// model its `SetModel` made in that frame (`0x95f9c2`): the tile pass runs behind the paint's
+/// walk, which publishes the panes' requests, and ahead of the composite of its cells.
+#[test]
+fn the_model_tiles_draw_behind_the_paints_walk() {
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |suffix: &str| -> usize {
+        let hits: Vec<usize> = f
+            .order
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| f.names[&NodeId::System(**k)].ends_with(suffix))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(hits.len(), 1, "one `…{suffix}` in Update");
+        hits[0]
+    };
+    let (walk, tiles, composite) = (
+        at("::ui_script::extract::paint_script"),
+        at("::ui_models::sync_tiles"),
+        at("::ui_models::compose_tiles"),
+    );
+    assert!(
+        walk < tiles && tiles < composite,
+        "paint_script {walk}, sync_tiles {tiles}, compose_tiles {composite}"
+    );
+}
+
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`
 /// (`0x4fa052` -> `0x490770`, then `0x4fa057` onward), with the `World` lent: a hooked
 /// `WorldFrame` `OnUpdate` runs before the hit test, and a child of the world frame after it.
