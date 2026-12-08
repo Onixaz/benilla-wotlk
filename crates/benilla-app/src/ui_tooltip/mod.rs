@@ -139,8 +139,8 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
 /// runs the track with nothing (`0x4f5c4d`), which zeroes `"mouseover"` (`0x51f7eb`, `0x51f82d`)
 /// and fades the plate (`0x51f807`), and the cell clears (`0x4f5c55`, `0x4f5c5b`). Then,
 /// tracked object or not, the cursor resets to the base mode (`0x4f5c62` -> `0x616920`), and last
-/// the ground reticle's state goes to 3, not drawn (`0x4f5c67`): that store is the reticle pass's
-/// own over-UI gate here (`target::reticle`), which every later pass repeats (`0x4fa266`).
+/// the ground reticle's cell goes to 3, not drawn (`0x4f5c67`), which this frame's draw reads
+/// (`0x4f9122`) and every later pass off the world frame repeats (`0x4fa266`).
 pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     let mut script = benilla_ui::script::UiScript::in_call(lua);
     let tracked = crate::ui_script::safe_world::with_world(|world| {
@@ -149,6 +149,8 @@ pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
         if let Some(mut plate) = world.get_resource_mut::<crate::vplates::PlateHover>() {
             plate.0 = None;
         }
+        // The exit's last store (`0x4f5c67`); nothing between it and the track reads the cell.
+        crate::target::store_reticle_cell(world, crate::target::ReticleCell::NotDrawn);
         let mut track = world.get_resource_mut::<MouseoverTrack>()?;
         let last = track.0.get(&script);
         if *last == LastHover::None {

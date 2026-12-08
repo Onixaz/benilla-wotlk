@@ -158,6 +158,15 @@ impl UiScript {
             .is_some_and(|h| is_world_handle(&model, *h))
     }
 
+    /// The world frame's layer update, its focus test (`0x4fa091`, `0x4fa094`): whether the world
+    /// frame holds the mouse focus now, itself or through one of its nameplates (`0x98ffb9`).
+    pub fn world_holds_mouse_focus(&self) -> bool {
+        let model = self.model_ref();
+        model
+            .mouseover
+            .is_some_and(|h| holds_world_focus(&model, h))
+    }
+
     /// The world frame's layer update, its frame leg (`0x4fa147`-`0x4fa21d`): with the mouse
     /// focus another frame that is explicitly protected (`0x4fa151`), the stock
     /// `SecureButton_GetModifiedUnit` is called secure (`0x4fa1e5`) with it and the running macro or

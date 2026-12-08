@@ -1357,12 +1357,20 @@ fn world_plate_up(app: &mut App) -> bool {
 /// the pointer moving from the world onto a plate runs no exit, and from the plate onto a frame
 /// runs the world frame's (`0x494704` -> `0x4f5c4d`). Off the world frame no plate is picked
 /// (`0x4fa094` -> `0x4fa147`) and a frame naming no unit runs no track (`0x4fa270`): the plate's
-/// unit is not published again and `UPDATE_MOUSEOVER_UNIT` (`0x51f8c6`) does not fire.
+/// unit is not published again and `UPDATE_MOUSEOVER_UNIT` (`0x51f8c6`) does not fire. The layer
+/// update's focus test (`0x4fa091`, `0x4fa094`) reads the world frame as the focus on the plate,
+/// so the terrain track is reached there (`0x4fa283`), and not on the frame.
 #[test]
 fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
     use benilla_ui::script::{PlateGeometry, PlateState};
     let (mut app, pal) = crossing_app();
-    app.init_resource::<crate::vplates::PlateHover>();
+    app.init_resource::<crate::vplates::PlateHover>()
+        .init_resource::<crate::target::WorldFrameFocus>();
+    // The layer update's focus test, as its first step reads it.
+    let world_focus = |app: &mut App| {
+        crate::target::hover::pick_focus_frame_unit(app.world_mut());
+        app.world().resource::<crate::target::WorldFrameFocus>().0
+    };
     crate::ui_script::live::with_live_world(app.world_mut(), |s| {
         s.set_screen_size(1024.0, 768.0);
         s.sync_nameplates(
@@ -1407,12 +1415,17 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
             .expect("a VM")
     };
     walk_to(&mut app, 800.0, 600.0);
+    assert!(world_focus(&mut app), "on the world");
     hover_unit(&mut app, pal, PAL);
     assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
 
     // World -> plate: the world frame still holds the focus, so no exit's track runs.
     walk_to(&mut app, 500.0, 384.0);
     assert_eq!(on_plate(&mut app), Some(PAL), "the pointer is on the plate");
+    assert!(
+        world_focus(&mut app),
+        "a plate is the world frame's (0x4fa094)"
+    );
     assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), Some(1));
     assert!(world_plate_up(&mut app), "no exit: the plate stands");
     // The plate driver's hover, as its last layout left it.
@@ -1423,6 +1436,7 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
     // Plate -> frame: the world frame's exit.
     walk_to(&mut app, 10.0, 10.0);
     assert_eq!(on_plate(&mut app), None);
+    assert!(!world_focus(&mut app), "the frame holds it (0x4fa147)");
     assert_eq!(
         eval(&mut app, "return Entered"),
         Some(0),
@@ -1505,6 +1519,35 @@ fn the_world_frames_exit_resets_the_cursor_ahead_of_the_enter() {
         walk_to(&mut app, 10.0, 10.0);
         assert_eq!(eval(&mut app, "return WorldLeaves"), Some(1));
         assert_eq!(shown(&app), after, "{enter}");
+    }
+}
+
+/// The world frame's exit ends on its store of 3 into the ground reticle's cell (`0x4f5c67`),
+/// behind the cursor reset (`0x4f5c62`). The layer update that lowered the cell ran earlier in the
+/// frame (`0x4fa283`), the focus change runs the exit (`0x494704`), and the draw that follows
+/// reads the cell (`0x4f9122`): no reticle is drawn in the frame the pointer leaves the world,
+/// by the hover walk or by the world frame leaving the mouse index (`0x4959ba`-`0x4959e0`).
+#[test]
+fn the_world_frames_exit_stores_not_drawn_into_the_reticles_cell() {
+    use crate::target::ReticleCell;
+    for leave in ["", "WorldFrame:Hide()", "WorldFrame:EnableMouse(false)"] {
+        let (mut app, _) = crossing_app();
+        app.init_resource::<ReticleCell>();
+        walk_to(&mut app, 800.0, 600.0);
+        // The layer update's terrain track, in range (`0x4f67e7`).
+        *app.world_mut().resource_mut::<ReticleCell>() = ReticleCell::InRange;
+        if leave.is_empty() {
+            walk_to(&mut app, 10.0, 10.0);
+        } else {
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(leave).unwrap())
+                .expect("a VM");
+        }
+        assert_eq!(eval(&mut app, "return WorldLeaves"), Some(1), "{leave}");
+        assert_eq!(
+            *app.world().resource::<ReticleCell>(),
+            ReticleCell::NotDrawn,
+            "{leave}"
+        );
     }
 }
 

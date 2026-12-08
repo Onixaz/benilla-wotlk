@@ -68,6 +68,7 @@ pub(crate) use cursor_mode::{
 };
 /// `GO_FLAG_LOCKED`, the bit the lock chain and the GameObject tooltip's "Locked" line read.
 pub(crate) use lock::GO_FLAG_LOCKED;
+pub(crate) use reticle::{store_cell as store_reticle_cell, ReticleCell};
 // This frame's combat-flash verdict, for the ring's material and the nameplate colour gate.
 pub(crate) use flash::CombatFlash;
 // The discount the repair cost and the taxi fare take off their DBC prices.
@@ -163,6 +164,19 @@ impl Hovered {
 /// where the token names nobody.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct FocusFrameUnit(pub(crate) Option<Option<u64>>);
+
+/// Whether the world frame holds the mouse focus this layer update (`0x4fa091`, `0x4fa094`), read
+/// from the focus cell at the pass; a nameplate under the pointer is the world's (`0x98ffb9`).
+/// Only then does the update hit-test the world and reach the terrain track (`0x4fa13a`,
+/// `0x4fa283`). A harness with no VM has only the world.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct WorldFrameFocus(pub(crate) bool);
+
+impl Default for WorldFrameFocus {
+    fn default() -> Self {
+        Self(true)
+    }
+}
 
 /// The object the world frame's track last published (`[0xbd07a0]`, written at `0x51f82d`), which
 /// `"mouseover"` resolves: the track writes it in the step that sets the plate and fires
@@ -419,6 +433,8 @@ impl Plugin for TargetPlugin {
             .init_resource::<SetterRestHold>()
             .init_resource::<Hovered>()
             .init_resource::<FocusFrameUnit>()
+            .init_resource::<WorldFrameFocus>()
+            .init_resource::<ReticleCell>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<HoveredObject>()
             .init_resource::<PickOcclusion>()
@@ -467,8 +483,8 @@ impl Plugin for TargetPlugin {
                     // Overwrites the classifier's verdict while the targeting cursor is up, as the
                     // reference's dispatcher runs this branch before the object classifier.
                     crate::spell::targeting::drive_targeting_cursor,
-                    // Reads that verdict: `WorldCursor.unable` is the frame's range state, as the
-                    // reference's one caller of its ground-point range check feeds both.
+                    // Reads the cell that drive's terrain leg lowered: the reference's one caller of
+                    // its ground-point range check feeds the cursor and the reticle (`0x4f67a4`).
                     reticle::update_reticle,
                 )
                     .chain()

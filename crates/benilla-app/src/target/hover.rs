@@ -356,17 +356,28 @@ pub(super) struct HitUnits<'w, 's> {
     index: Option<Res<'w, crate::net::GuidIndex>>,
 }
 
-/// The layer update's frame leg (`0x4fa147`-`0x4fa21d`): with the mouse focus another frame that
-/// is explicitly protected (`0x4fa151`), the stock `SecureButton_GetModifiedUnit` answers its unit
-/// (`0x4fa1e5`) and the token resolves to an object hit (`0x4fa211`, `0x4fa21d`). Exclusive: the
+/// The layer update's focus test and frame leg. Whether the world frame holds the mouse focus is
+/// read from the focus cell here, at the pass (`0x4fa091`, `0x4fa094`). With the focus another
+/// frame that is explicitly protected (`0x4fa151`), the stock `SecureButton_GetModifiedUnit`
+/// answers its unit (`0x4fa1e5`) and the token resolves to an object hit (`0x4fa211`, `0x4fa21d`).
+/// Then the reticle's cell takes the pass's 3, ahead of the tracks (`0x4fa266`). Exclusive: the
 /// lookup's Lua runs with the `World` lent and no borrow held.
-pub(super) fn pick_focus_frame_unit(world: &mut World) {
-    let hit = crate::ui_script::safe_world::lend(world, |s| s.mouse_focus_unit()).flatten();
+pub(crate) fn pick_focus_frame_unit(world: &mut World) {
+    let (on_world, hit) = crate::ui_script::safe_world::lend(world, |s| {
+        (s.world_holds_mouse_focus(), s.mouse_focus_unit())
+    })
+    .unwrap_or((true, None));
+    if let Some(mut held) = world.get_resource_mut::<super::WorldFrameFocus>() {
+        if held.0 != on_world {
+            held.0 = on_world;
+        }
+    }
     if let Some(mut focus) = world.get_resource_mut::<super::FocusFrameUnit>() {
         if focus.0 != hit {
             focus.0 = hit;
         }
     }
+    super::store_reticle_cell(world, super::ReticleCell::NotDrawn);
 }
 
 impl HitUnits<'_, '_> {
