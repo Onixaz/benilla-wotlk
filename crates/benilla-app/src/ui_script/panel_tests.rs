@@ -910,7 +910,7 @@ fn a_dead_player_opens_only_whiledead_windows() {
     );
     // `NotWhileDeadError` (error 0x7e) shows its line through the display inside the call.
     assert_eq!(
-        s.take_message_sounds(),
+        s.take_shown_keys(),
         vec!["ERR_PLAYER_DEAD"],
         "the dead refusal went through the display"
     );
@@ -927,7 +927,7 @@ fn a_dead_player_opens_only_whiledead_windows() {
         "and it seats normally, in the doublewide slot"
     );
     assert!(
-        s.take_message_sounds().is_empty(),
+        s.take_shown_keys().is_empty(),
         "an admitted open raises no error"
     );
 }

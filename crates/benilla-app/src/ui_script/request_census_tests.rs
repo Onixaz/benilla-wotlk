@@ -25,31 +25,6 @@ const REQUESTS: &[(&str, &str, &str, u32)] = &[
         "apply_script_calls",
         1392,
     ),
-    (
-        "model_facts_wanted",
-        "ui_models/mod.rs",
-        "answer_facts",
-        1392,
-    ),
-    (
-        "take_cursor_write",
-        "cursor.rs",
-        "drive_displayed_cursor",
-        1392,
-    ),
-    ("take_death_actions", "death/mod.rs", "drain_death", 1392),
-    (
-        "take_drop_item_on_unit",
-        "ui_action/drop_item.rs",
-        "press_dropped_tokens",
-        1392,
-    ),
-    (
-        "take_message_sounds",
-        "ui_action/feed.rs",
-        "feed_actions",
-        1369,
-    ),
     ("take_nameplate_clicks", "vplates.rs", "drive_vplates", 1391),
 ];
 

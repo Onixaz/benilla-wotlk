@@ -2985,3 +2985,24 @@ fn by_name_calls(s: &mut UiScript) -> Vec<(String, bool)> {
         })
         .collect()
 }
+
+/// `DropItemOnUnit` (`0x51bdd0`): an argument `lua_isstring` refuses raises the usage text
+/// (`0x51bde9`); a token is the call the host runs, a number taken as its string.
+#[test]
+fn drop_item_on_unit_raises_its_usage_text_or_makes_its_call() {
+    let mut s = UiScript::new().unwrap();
+    for call in [
+        "DropItemOnUnit()",
+        "DropItemOnUnit(nil)",
+        "DropItemOnUnit({})",
+    ] {
+        let err = s.run(call).unwrap_err().to_string();
+        assert!(
+            err.contains("Usage: DropItemOnUnit(\"unit\")"),
+            "{call}: {err}"
+        );
+    }
+    assert!(s.take_drop_item_on_unit().is_empty());
+    s.run("DropItemOnUnit(\"pet\") DropItemOnUnit(7)").unwrap();
+    assert_eq!(s.take_drop_item_on_unit(), ["pet", "7"]);
+}

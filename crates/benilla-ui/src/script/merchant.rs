@@ -840,8 +840,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             crate::script::cursor::clear_cursor(&mut model);
             model.repair_mode = true;
             model.repair_armed_at = targeting.arms;
-            model.ui_cursor = None;
-            model.ui_cursor_dirty = true;
+            super::container::write_cursor(&mut model, None);
             Ok(())
         })?,
     )?;
@@ -873,8 +872,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(mode) = merchant_cursor_mode(&model, index.wrapping_sub(1)) else {
                 return Ok(());
             };
-            model.ui_cursor = Some(mode);
-            model.ui_cursor_dirty = true;
+            super::container::write_cursor(&mut model, Some(mode));
             Ok(())
         })?,
     )?;
@@ -892,12 +890,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             else {
                 return Ok(());
             };
-            model.ui_cursor = Some(if super::live::money(&model) >= u64::from(price) {
+            let mode = if super::live::money(&model) >= u64::from(price) {
                 UiCursorMode::Buy
             } else {
                 UiCursorMode::UnableBuy
-            });
-            model.ui_cursor_dirty = true;
+            };
+            super::container::write_cursor(&mut model, Some(mode));
             Ok(())
         })?,
     )?;

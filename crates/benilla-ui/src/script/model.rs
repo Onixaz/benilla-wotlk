@@ -7,10 +7,10 @@ use crate::layout::{LayoutInput, LayoutSolver, Rect};
 use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 
 use super::{
-    auction, backdrop, calendar, char_stats, chat_window, colorselect, container, cursor, death,
-    guild, inspect, lfg, macros, parse_unit_token, party, petition, pvp, quest, quest_log,
-    simplehtml, skills, slider, social, stable, trade, unit_menu, weapon_enchant, FontObject,
-    RegionData, ScriptValue, UnitState, UnitTokenParse,
+    auction, backdrop, calendar, char_stats, chat_window, colorselect, container, cursor, guild,
+    inspect, lfg, macros, parse_unit_token, party, petition, pvp, quest, quest_log, simplehtml,
+    skills, slider, social, stable, trade, unit_menu, weapon_enchant, FontObject, RegionData,
+    ScriptValue, UnitState, UnitTokenParse,
 };
 
 // ── The Rust-side model ──
@@ -211,8 +211,8 @@ pub(crate) struct Model {
     pub(crate) protection_cache: std::cell::RefCell<super::object::protection::Cache>,
     /// Per model file, a pane clock's sequences and bounds, read by the host off the `MD20`.
     pub(crate) model_facts: HashMap<String, std::sync::Arc<crate::widget::ModelFileFacts>>,
-    /// Model files still waiting for their facts, for the host to load; deduplicated.
-    pub(crate) model_facts_wanted: Vec<String>,
+    /// Model files a pane named that are still loading: the host hands their facts over as each lands.
+    pub(crate) model_files_loading: HashSet<String>,
     /// The model instances `SetModel` has made in this state, the last one's number.
     pub(crate) model_instances: u64,
     /// Event name to its frames in registration order, never a set: the event signal dispatches in
@@ -305,8 +305,6 @@ pub(crate) struct Model {
     pub(crate) cvar_sets: u64,
     /// The binding functions' queue, gate depth and mouselook state.
     pub(crate) input: super::input_verbs::InputState,
-    /// `DropItemOnUnit` tokens, gated by the app; a refusal silently keeps the item.
-    pub(crate) drop_item_on_unit: Vec<String>,
 
     /// The channel pane's state where no lent game state holds it (a VM outside the app, the
     /// addon harness); the app's game state holds it otherwise.
@@ -488,8 +486,6 @@ pub(crate) struct Model {
     pub(crate) temp_action_bar: u32,
     /// The main bar's page, 0-based (`[0xc1e598]`): `GetActionBarPage` answers it plus one.
     pub(crate) action_bar_page: u8,
-    /// Catalog keys of lines a verb displayed inline, whose sound the app plays.
-    pub(crate) message_sounds: Vec<&'static str>,
     /// The player's macros, owned here as 1.12 macros have no server side; the app persists them.
     pub(crate) macros: macros::MacroState,
     /// A script changed the macros: the UI shutdown owes their save (`0x566a30`).
@@ -558,11 +554,8 @@ pub(crate) struct Model {
     /// The wrapping paper a right-click armed (cursor mode 2, no packet). Not a cursor payload: the
     /// reference sets only the cursor mode, so `CursorHasItem()` stays nil.
     pub(crate) pending_wrap: Option<container::PendingWrap>,
-    /// The cursor mode Lua set; `ResetCursor` returns it to the world's mode.
+    /// The cursor mode Lua last set, `None` after a reset; the host's cell takes each write in the call.
     pub(crate) ui_cursor: Option<container::UiCursorMode>,
-    /// A FrameXML cursor call ran. The mode is a write, not a level: the reference keeps its value
-    /// until the world or a hover handler writes it, so a handler-less frame leaves it be.
-    pub(crate) ui_cursor_dirty: bool,
 
     /// `RegisterForDrag` buttons per frame, compared case-insensitively. Nothing destroys a frame,
     /// so this, `scripts` and `frame_events` are never pruned; a destroy path must prune all three.
@@ -725,9 +718,6 @@ pub(crate) struct Model {
     /// The open questgiver panel, its greeting-row selects and its button calls.
     pub(crate) quest: Option<quest::QuestState>,
 
-    /// The release, reclaim, resurrect, spirit-healer and soulstone calls, in order; the app sends each.
-    pub(crate) death_actions: Vec<death::DeathAction>,
-
     /// The quest log, selection (1-based), abandon mark (a quest id) and abandons.
     pub(crate) quest_log: Vec<quest_log::QuestLogRow>,
     pub(crate) quest_log_selection: u32,
@@ -873,7 +863,8 @@ pub(crate) struct Model {
     /// right control `0x8`, left alt `0x10`, right alt `0x20`.
     pub(crate) modifier_keys: u8,
     /// The button of the click whose `PreClick`/`OnClick`/`PostClick` is running, which a
-    /// button-qualified modified click compares (`[0xb499a8]+0x1234`).
+    /// button-qualified modified click compares (`[0xb499a8]+0x1234`). It also stands for the
+    /// running macro or binding's button (`[0xbeaf48]`), which 12340 keeps in a cell of its own.
     pub(crate) click_button: Option<String>,
     /// Whispered contacts by guid (`0x57ae80`): the name, empty until one is passed, and the time
     /// last used, for autocomplete.
@@ -1375,7 +1366,7 @@ impl Model {
             protected_frames: HashSet::new(),
             protection_cache: Default::default(),
             model_facts: HashMap::new(),
-            model_facts_wanted: Vec::new(),
+            model_files_loading: HashSet::new(),
             model_instances: 0,
             event_to_frames: HashMap::new(),
             event_signals: std::cell::Cell::new(0),
@@ -1413,7 +1404,6 @@ impl Model {
             script_calls: Vec::new(),
             cvar_sets: 0,
             input: Default::default(),
-            drop_item_on_unit: Vec::new(),
             unlent_channel_pane: Default::default(),
             fixture_party: party::PartyState::default(),
             fixture_difficulty: Default::default(),
@@ -1502,7 +1492,6 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             temp_action_bar: 0,
             action_bar_page: 0,
-            message_sounds: Vec::new(),
             macros: macros::MacroState::default(),
             macros_dirty: false,
             macros_generation: 0,
@@ -1538,7 +1527,6 @@ impl Model {
             swap_gates: HashMap::new(),
             pending_wrap: None,
             ui_cursor: None,
-            ui_cursor_dirty: false,
             drag_registered: HashMap::new(),
             frame_indented_wrap: HashSet::new(),
             minimap_art: HashMap::new(),
@@ -1619,7 +1607,6 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             trade_item_facts: HashMap::new(),
             quest: None,
-            death_actions: Vec::new(),
             quest_log: Vec::new(),
             quest_log_selection: 0,
             quest_reward_factions: Vec::new(),

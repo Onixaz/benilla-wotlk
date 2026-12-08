@@ -19,6 +19,7 @@
 //! Only a probe account (`probe<N>`) is ever sent anything. `WOW_GM=off` (or `gm:off` in
 //! `WOW_RIG`) drops GM mode; `WOW_GOD=off` runs unshielded, reported on the preflight banner.
 
+use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use crate::login::LoginIntent;
@@ -44,9 +45,12 @@ pub(crate) struct ProbeShieldPlugin;
 
 impl Plugin for ProbeShieldPlugin {
     fn build(&self, app: &mut App) {
+        // After the packets it reads, in the poll's slot.
         app.init_resource::<ProbeShield>().add_systems(
             Update,
-            drive_shield.after(benilla_world::schedule::WorldStage::Net),
+            drive_shield
+                .in_set(crate::game_loop::GameLoop::Net)
+                .after(benilla_world::schedule::WorldStage::Net),
         );
     }
 }
@@ -104,7 +108,8 @@ impl ProbeShield {
 }
 
 /// Whether `user` is a probe account, `probe` followed by digits: the identity an unattended run
-/// logs in with (`docs/CONTRIBUTING.md`, "Running it unattended"). No other account is touched.
+/// logs in with (`docs/CONTRIBUTING.md`, "Running it unattended"). No other account is touched,
+/// a declared probe identity under another name included (#1766).
 fn is_probe_account(user: &str) -> bool {
     // Byte-wise: a `&str` slice at 5 would panic mid-char on non-ASCII input.
     let Some((prefix, digits)) = user.as_bytes().split_at_checked(5) else {
@@ -159,9 +164,26 @@ fn god_verdict(text: &str) -> Option<bool> {
     }
 }
 
+/// The shield's frame. A dev instrument with no 12340 twin: its step decides the lines, then each
+/// is typed into the VM's chat input with the `World` lent.
+fn drive_shield(world: &mut World) {
+    let has_vm = world.get_non_send_resource::<UiScript>().is_some();
+    let lines = world
+        .run_system_cached_with(shield_step, has_vm)
+        .unwrap_or_default();
+    if !lines.is_empty() {
+        crate::ui_script::safe_world::lend(world, |s| {
+            for line in lines {
+                s.push_chat_input(line);
+            }
+        });
+    }
+}
+
 /// Arm the shield on every world entry, confirm it against the server's own answer, and put it
-/// back up whenever something drops it.
-fn drive_shield(
+/// back up whenever something drops it; the lines to send now, none without a VM to type them in.
+fn shield_step(
+    In(has_vm): In<bool>,
     mut shield: ResMut<ProbeShield>,
     mut entered: MessageReader<EnteredWorldMessage>,
     mut said: MessageReader<ServerSaidMessage>,
@@ -170,8 +192,8 @@ fn drive_shield(
     names: Res<NameCache>,
     self_guid: Res<SelfGuid>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    mut script: crate::ui_script::InTurn,
-) {
+) -> Vec<String> {
+    let mut lines = Vec::new();
     let entered_world = entered.read().next().is_some();
     let ours = intent.account().is_some_and(is_probe_account);
     if !ours || disabled_by_env() {
@@ -188,7 +210,7 @@ fn drive_shield(
                  right setting for a death-arc test; unset it for everything else."
             );
         }
-        return;
+        return lines;
     }
 
     if entered_world {
@@ -243,11 +265,13 @@ fn drive_shield(
 
     // Build the batch once the body, and ideally our own name, is there to address.
     if let Some(wanted_at) = shield.arm_wanted {
-        let Ok(store) = self_q.single() else { return };
+        let Ok(store) = self_q.single() else {
+            return lines;
+        };
         let name = self_guid.0.and_then(|g| names.peek(g));
         let waited = time.elapsed_secs() - wanted_at;
         if name.is_none() && waited < NAME_WAIT_SECS {
-            return;
+            return lines;
         }
         if name.is_none() {
             warn!(
@@ -285,16 +309,16 @@ fn drive_shield(
 
     // Send the queued lines, one per `STEP_SECS`, god first.
     if !shield.steps.is_empty() {
-        let Some(mut script) = script.turn() else {
-            return;
-        };
+        if !has_vm {
+            return lines;
+        }
         while !shield.steps.is_empty() && time.elapsed_secs() >= shield.next_at {
             let line = shield.steps.remove(0);
             debug!("probe-shield: sending {line:?}");
-            script.push_chat_input(line);
+            lines.push(line);
             shield.next_at = time.elapsed_secs() + STEP_SECS;
         }
-        return;
+        return lines;
     }
 
     // Nothing outstanding: a `.cheat god on` that was never answered did not land.
@@ -307,6 +331,7 @@ fn drive_shield(
              SELECT gmlevel FROM realmd.account_access WHERE id = <account>."
         );
     }
+    lines
 }
 
 /// The command, naming the character when known: the bare form acts on the current selection.
@@ -378,6 +403,72 @@ mod tests {
         ] {
             assert!(!rig_asks_for_gm_off(spec), "{spec:?}");
         }
+    }
+
+    /// The armed path end to end: on a probe account's world entry the driver types the shield's
+    /// line into the VM's chat input with the `World` lent, where it goes out as a SAY inside the
+    /// call, and the server's answer arms it; any other account is sent nothing.
+    #[test]
+    fn a_probe_accounts_entry_types_the_shield_and_the_answer_arms_it() {
+        const ME: u64 = 7;
+        let run = |account: &str| -> (Vec<String>, ShieldReport, ShieldReport) {
+            let mut app = App::new();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            app.insert_resource(crate::net::NetCommands(tx))
+                .init_resource::<ProbeShield>()
+                .init_resource::<Time>()
+                .init_resource::<NameCache>()
+                .insert_resource(SelfGuid(Some(ME)))
+                .insert_resource(LoginIntent::as_account(account))
+                .add_message::<EnteredWorldMessage>()
+                .add_message::<ServerSaidMessage>()
+                .add_systems(Update, drive_shield);
+            let world = app.world_mut();
+            world
+                .resource_mut::<NameCache>()
+                .insert_player(ME, "Probeone".into(), None);
+            world.spawn((
+                SelfPlayer,
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[])),
+            ));
+            world.insert_non_send_resource(UiScript::new().expect("VM"));
+            world.write_message(EnteredWorldMessage {
+                tutorial_flags: None,
+            });
+            app.update();
+            let typed: Vec<String> = rx
+                .try_iter()
+                .filter_map(|c| match c {
+                    crate::net::ClientCommand::Chat { text, .. } => {
+                        Some(String::from_utf8_lossy(&text).into_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let before = app.world().resource::<ProbeShield>().report();
+            app.world_mut().write_message(ServerSaidMessage {
+                text: "You set god mode to on for [Probeone].".into(),
+            });
+            app.update();
+            let after = app.world().resource::<ProbeShield>().report();
+            (typed, before, after)
+        };
+
+        let (typed, before, after) = run("probe1");
+        assert_eq!(
+            typed.first().map(String::as_str),
+            Some(".cheat god on Probeone"),
+            "the shield's line first, naming the character"
+        );
+        assert_eq!(before, ShieldReport::Arming);
+        assert_eq!(after, ShieldReport::Armed, "the server's answer arms it");
+
+        let (typed, before, after) = run("someone");
+        assert!(typed.is_empty(), "no other account is sent anything");
+        assert_eq!(
+            (before, after),
+            (ShieldReport::NotOurs, ShieldReport::NotOurs)
+        );
     }
 
     #[test]

@@ -169,6 +169,11 @@ pub(crate) struct PickChecks<'w, 's> {
 }
 
 impl PickChecks<'_, '_> {
+    /// Whether a spell awaits its click (`0x4f81b3`), so the pick runs under its word.
+    pub(crate) fn targeting(&self) -> bool {
+        self.pick.flags.is_some()
+    }
+
     /// Whether GameObjects are candidates of the pick: always outside targeting, whose flags carry
     /// `0x4`, otherwise under a word in `0x4800` only, so a unit word reaches the unit behind a
     /// chest. The reference then asks each object whether the spell takes it (`0x7fff20`), which

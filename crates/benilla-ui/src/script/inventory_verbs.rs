@@ -50,8 +50,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 && !u32::try_from(slot0 + 1)
                     .is_ok_and(|id| super::cursor::doll::is_inventory_item_locked(&model, id));
             if sellable {
-                model.ui_cursor = Some(UiCursorMode::Buy);
-                model.ui_cursor_dirty = true;
+                super::container::write_cursor(&mut model, Some(UiCursorMode::Buy));
             }
             Ok(())
         })?,

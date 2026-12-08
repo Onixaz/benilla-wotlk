@@ -884,6 +884,8 @@ mod input_characterization_tests;
 #[cfg(test)]
 mod lfg_characterization_tests;
 #[cfg(test)]
+mod line_cursor_death_characterization_tests;
+#[cfg(test)]
 mod media_characterization_tests;
 #[cfg(test)]
 mod model_booth_characterization_tests;

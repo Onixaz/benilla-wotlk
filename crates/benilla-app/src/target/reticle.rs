@@ -11,7 +11,8 @@
 //!
 //! The radius is `ground_cast_radius` (the current cast radius, clamped to 20.0), after spell-mod
 //! op 6. Out of range forces it to 0.0, and 0.0 draws at the 1.3888889 default. With no world hit
-//! nothing is drawn: the reference resets its draw state every hover pass. Over a unit the decal
+//! nothing is drawn: the reference resets its draw state every hover pass ([`ReticleCell`]), and
+//! a point past four times the max range leaves it reset. Over a unit the decal
 //! lands on the ground behind it, since a dest-only word's pick skips the object trace.
 //!
 //! The reference's second pass also projects onto liquid (flags `0x0f0000`); the decal surfaces
@@ -21,7 +22,7 @@ use bevy::prelude::*;
 
 use crate::net::{ObjectStore, SelfPlayer};
 use crate::spell::{ground_cast_radius, SpellTargeting, TargetingWants};
-use crate::target::{PickOcclusion, WorldCursor};
+use crate::target::PickOcclusion;
 use crate::ui_action::Spells;
 use benilla_world::decal::{DecalFrame, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
@@ -56,6 +57,38 @@ struct ReticleKey {
     surfaces: usize,
 }
 
+/// The reticle's state cell (`[0xac79a4]`). The world frame's layer update stores "not drawn"
+/// every pass (`0x4fa266`) and only its terrain track lowers it, from the range check's answer
+/// (`0x803ee0`): in range (`0x4f67e7`), out of range (`0x4f67c9`), and "not drawn" again for a
+/// point past four times the max range (`0x4f67bd`). The world frame's exit stores "not drawn" as
+/// its last write (`0x4f5c67`), and the draw skips that state (`0x4f9122`).
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReticleCell {
+    /// State 0: the acceptable decal.
+    InRange,
+    /// State 1: the unacceptable decal.
+    OutOfRange,
+    /// State 3: nothing is drawn.
+    #[default]
+    NotDrawn,
+}
+
+impl ReticleCell {
+    /// The draw's test (`0x4f9122`): a state of 2 or more draws nothing.
+    fn draws(self) -> bool {
+        self != Self::NotDrawn
+    }
+}
+
+/// Stores `to` into the cell; a world without the target plugin holds none.
+pub(crate) fn store_cell(world: &mut World, to: ReticleCell) {
+    if let Some(mut cell) = world.get_resource_mut::<ReticleCell>() {
+        if *cell != to {
+            *cell = to;
+        }
+    }
+}
+
 pub(super) fn setup_reticle(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.insert_resource(ReticleAssets {
         acceptable: asset_server
@@ -67,17 +100,18 @@ pub(super) fn setup_reticle(mut commands: Commands, asset_server: Res<AssetServe
 }
 
 /// Places, sizes and colours the reticle while a location cast awaits its click. Runs after the
-/// targeting cursor drive: `WorldCursor.unable` is the frame's range verdict, one read for the
-/// cursor and the decal, as in the reference.
+/// targeting cursor drive, whose terrain leg lowered [`ReticleCell`] this pass: one range answer
+/// for the cursor and the decal, as in the reference.
 ///
-/// Both of the reference's guards, in order: the is-targeting test, then the wants-location test.
-/// Either false returns before the draw state, which the hover handler reset to 3, do not draw, so
-/// a lock or enchant word (`0x4000`, `0x0010`) draws no decal. The reference's pick is word-gated
-/// and ours is not, so this consumer carries the guard, through [`SpellTargeting::spell_for`].
+/// Both of the reference's guards, in order: the is-targeting test, then the wants-location test
+/// (`0x4f66cc`, `0x4f66d9`). Either false returns before the cell is lowered, so a lock or enchant
+/// word (`0x4000`, `0x0010`) draws no decal. The reference's pick is word-gated and ours is not,
+/// so this consumer carries the guard, through [`SpellTargeting::spell_for`].
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_reticle(
     targeting: Res<SpellTargeting>,
+    cell: Res<ReticleCell>,
     occlusion: Res<PickOcclusion>,
-    cursor: Res<WorldCursor>,
     spells: Option<Res<Spells>>,
     spell_mods: Res<crate::spell::SpellModifiers>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
@@ -85,15 +119,17 @@ pub(super) fn update_reticle(
     mut state: ResMut<ReticleState>,
 ) {
     let state = &mut *state;
-    let (Some(spell_id), Some(point)) = (
+    let (Some(spell_id), Some(point), true) = (
         targeting.spell_for(TargetingWants::Location),
         occlusion.ground_point(),
+        cell.draws(),
     ) else {
-        // Not targeting, a word that wants no location, or no world hit: nothing is drawn.
+        // Not targeting, a word that wants no location, no world hit, or a cell left at "not
+        // drawn" (a frame holds the mouse focus, or the point is far): nothing is drawn.
         state.shown = false;
         return;
     };
-    let acceptable = !cursor.unable;
+    let acceptable = *cell == ReticleCell::InRange;
     // Out of range forces radius 0.0, which draws at the default.
     let radius = if acceptable {
         let level = self_store
@@ -142,11 +178,26 @@ pub(super) fn update_reticle(
     state.shown = !state.verts.is_empty();
 }
 
+/// Whether the draw runs: a projection from this frame's pass, and a cell under 2 (`0x4f9122`).
+fn drawn(state: &ReticleState, cell: ReticleCell) -> bool {
+    cell.draws() && state.shown && !state.verts.is_empty()
+}
+
+/// Whether the reticle would be drawn now, as [`push_reticle`] asks it.
+#[cfg(test)]
+pub(crate) fn drawn_in(world: &World) -> bool {
+    drawn(
+        world.resource::<ReticleState>(),
+        *world.resource::<ReticleCell>(),
+    )
+}
+
 /// Pushes the shown reticle onto the effect stream: vertex colour `0xffffffff`, alpha blend (the
 /// reference's blend mode 2), no fog.
 pub(super) fn push_reticle(
     assets: Option<Res<ReticleAssets>>,
     state: Option<Res<ReticleState>>,
+    cell: Option<Res<ReticleCell>>,
     cam: Query<Entity, With<WorldCamera>>,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
 ) {
@@ -154,7 +205,9 @@ pub(super) fn push_reticle(
         return;
     };
     let Ok(cam) = cam.single() else { return };
-    if !state.shown || state.verts.is_empty() {
+    // The cell is read at the draw (`0x4f9122`): the exit's store behind this frame's pass
+    // (`0x4f5c67`) draws nothing.
+    if !drawn(&state, cell.as_deref().copied().unwrap_or_default()) {
         return;
     }
     let texture = if state.acceptable {
@@ -190,39 +243,7 @@ mod tests {
     /// DEST word draws and "nothing drawn" is a verdict, not an empty scene.
     #[test]
     fn only_a_location_word_draws_a_decal() {
-        let drawn_for = |word: u32| {
-            let mut world = World::new();
-            world.init_resource::<ReticleState>();
-            world.init_resource::<WorldCursor>();
-            world.init_resource::<SpellTargeting>();
-            world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(PickOcclusion {
-                distance: 10.0,
-                point: Some(Vec3::ZERO),
-                ..Default::default()
-            });
-            world
-                .resource_mut::<SpellTargeting>()
-                .enter(2120, CastCommit::Spell, word);
-            // A flat 100×100 yd quad at y = 0 in world space (the marked colliders' identity-pose
-            // contract), inside the ±2.0 slab and wider than any radius.
-            let q = 50.0;
-            world.spawn((
-                GroundDecalSurface,
-                Collider::trimesh(
-                    vec![
-                        Vec3::new(-q, 0.0, -q),
-                        Vec3::new(q, 0.0, -q),
-                        Vec3::new(q, 0.0, q),
-                        Vec3::new(-q, 0.0, q),
-                    ],
-                    vec![[0, 1, 2], [0, 2, 3]],
-                ),
-            ));
-            world.run_system_once(update_reticle).unwrap();
-            world.resource::<ReticleState>().shown
-        };
-
+        let drawn_for = |word: u32| drawn(word, true);
         // Blizzard's bare DEST word.
         assert!(drawn_for(0x0040), "a DEST word draws its reticle");
         // SOURCE|DEST is still `& 0x60`.
@@ -234,5 +255,141 @@ mod tests {
                 "word {word:#06x} wants no location — no decal"
             );
         }
+    }
+
+    /// The layer update stores 3 every pass (`0x4fa266`) and a frame holding the mouse focus never
+    /// reaches the terrain track that lowers it (`0x4fa094` -> `0x4fa147`), so the draw is skipped
+    /// (`0x4f9122`): a location cast shows no reticle with the focus off the world frame, and
+    /// shows it again the pass the world frame holds it.
+    #[test]
+    fn a_location_cast_draws_no_reticle_with_the_focus_off_the_world_frame() {
+        assert!(drawn(0x0040, true), "on the world the DEST word draws");
+        assert!(!drawn(0x0040, false), "over a frame nothing is drawn");
+        // One reticle across the crossing: shown, hidden over the frame, shown again.
+        let mut world = scene(0x0040);
+        assert_eq!(
+            [true, false, true].map(|on_world| pass(&mut world, on_world)),
+            [true, false, true]
+        );
+    }
+
+    /// The cell's three states at the draw (`0x4f9122`): 0 the acceptable decal (`0x4f67e7`), 1
+    /// the unacceptable one (`0x4f67c9`), 3 nothing, which is the far answer's store (`0x4f67bd`).
+    #[test]
+    fn the_cell_picks_the_decal_and_a_far_point_draws_none() {
+        let with = |cell: ReticleCell| {
+            let mut world = scene(0x0040);
+            *world.resource_mut::<ReticleCell>() = cell;
+            world.run_system_once(update_reticle).unwrap();
+            (
+                drawn_in(&world),
+                world.resource::<ReticleState>().acceptable,
+            )
+        };
+        assert_eq!(with(ReticleCell::InRange), (true, true));
+        assert_eq!(with(ReticleCell::OutOfRange), (true, false));
+        assert!(!with(ReticleCell::NotDrawn).0, "far: no decal");
+    }
+
+    /// The world frame's exit stores 3 behind the pass that lowered the cell (`0x4f5c67`), and the
+    /// draw that follows reads it (`0x4f9122`): nothing is drawn that frame.
+    #[test]
+    fn a_store_behind_the_pass_draws_nothing_that_frame() {
+        let mut world = scene(0x0040);
+        assert!(pass(&mut world, true), "the pass drew it");
+        store_cell(&mut world, ReticleCell::NotDrawn);
+        assert!(!drawn_in(&world));
+    }
+
+    /// The pass's store at its real site (`0x4fa266`): with a unit under the pointer the dispatch
+    /// on the hit's kind (`0x4fa276`) takes the object track (`0x4fa293` -> `0x4f8190`), which
+    /// never writes the cell, so only the store clears the last pass's 0. A word wanting a unit
+    /// and a location draws no decal behind the unit (`0x4f9122`), and draws it again on the ground.
+    #[test]
+    fn a_unit_under_a_unit_and_location_word_draws_no_decal() {
+        let mut world = scene(0x0042);
+        world.init_resource::<crate::target::WorldFrameFocus>();
+        world.init_resource::<crate::target::FocusFrameUnit>();
+        let unit = world.spawn_empty().id();
+        // The layer update as scheduled: its first step, the cursor drive, the reticle.
+        let layer_update = |world: &mut World, hovered: Option<Entity>| {
+            world.resource_mut::<crate::target::Hovered>().target = hovered;
+            crate::target::hover::pick_focus_frame_unit(world);
+            world
+                .run_system_once(crate::spell::targeting::drive_targeting_cursor)
+                .unwrap();
+            world.run_system_once(update_reticle).unwrap();
+            (*world.resource::<ReticleCell>(), drawn_in(world))
+        };
+        assert_eq!(
+            layer_update(&mut world, None),
+            (ReticleCell::InRange, true),
+            "on the ground the terrain track lowers the cell"
+        );
+        assert_eq!(
+            layer_update(&mut world, Some(unit)),
+            (ReticleCell::NotDrawn, false),
+            "on the unit the cell keeps the pass's 3"
+        );
+        assert_eq!(layer_update(&mut world, None), (ReticleCell::InRange, true));
+    }
+
+    /// Whether one pass draws the reticle for the targeting `word`, the world frame holding the
+    /// mouse focus or not.
+    fn drawn(word: u32, on_world: bool) -> bool {
+        pass(&mut scene(word), on_world)
+    }
+
+    /// One layer update's reticle steps: the pass's store (`0x4fa266`), the targeting cursor's
+    /// terrain leg, the reticle; then the draw's test.
+    fn pass(world: &mut World, on_world: bool) -> bool {
+        world.insert_resource(crate::target::WorldFrameFocus(on_world));
+        store_cell(world, ReticleCell::NotDrawn);
+        world
+            .run_system_once(crate::spell::targeting::drive_targeting_cursor)
+            .unwrap();
+        world.run_system_once(update_reticle).unwrap();
+        drawn_in(world)
+    }
+
+    /// A world with a ground hit under the pointer and the targeting `word` armed.
+    fn scene(word: u32) -> World {
+        let mut world = World::new();
+        world.init_resource::<ReticleState>();
+        world.init_resource::<ReticleCell>();
+        world.init_resource::<crate::target::WorldCursor>();
+        world.init_resource::<SpellTargeting>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.init_resource::<crate::target::Hovered>();
+        world.init_resource::<crate::target::HoveredObject>();
+        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::items::Items>();
+        world.init_resource::<crate::net::GuidIndex>();
+        world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+        world.spawn((SelfPlayer, Transform::default()));
+        world.insert_resource(PickOcclusion {
+            distance: 10.0,
+            point: Some(Vec3::ZERO),
+            ..Default::default()
+        });
+        world
+            .resource_mut::<SpellTargeting>()
+            .enter(2120, CastCommit::Spell, word);
+        // A flat 100×100 yd quad at y = 0 in world space (the marked colliders' identity-pose
+        // contract), inside the ±2.0 slab and wider than any radius.
+        let q = 50.0;
+        world.spawn((
+            GroundDecalSurface,
+            Collider::trimesh(
+                vec![
+                    Vec3::new(-q, 0.0, -q),
+                    Vec3::new(q, 0.0, -q),
+                    Vec3::new(q, 0.0, q),
+                    Vec3::new(-q, 0.0, q),
+                ],
+                vec![[0, 1, 2], [0, 2, 3]],
+            ),
+        ));
+        world
     }
 }

@@ -92,6 +92,9 @@ pub enum HostAsk {
     /// The mouse walk's Minimap track update (`0x4946d5` -> `0x57c720`): the host compares the
     /// hovered set with the held one and shows, hides or keeps `GameTooltip` in the call.
     MinimapTrack(MinimapTrackAsk),
+    /// The world frame lost the mouse focus (`0x4f5c10`): where it tracks an object (`0x4f5c38`)
+    /// the host runs the track with nothing (`0x4f5c4d`) and clears the cell (`0x4f5c55`).
+    WorldFrameExit,
 }
 
 /// Where the walk's cursor fell for the Minimap's track update.
@@ -300,6 +303,14 @@ pub enum ScriptCall {
     PetOrder(u32),
     /// A verb whose press the host runs inside the call, off the intents it queued.
     Press(VerbPress),
+    /// `RepopMe`, `RetrieveCorpse`, `AcceptResurrect`, `DeclineResurrect`, `AcceptXPLoss` and `UseSoulstone`, each sending or using its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae6d`).
+    Death(super::DeathAction),
+    /// `DropItemOnUnit(unit)` (`0x51bdd0`) with its unit token: the pet's feed inside the call (`0x51bf26` -> `0x80dcf0`).
+    DropItemOnUnit(String),
+    /// A cursor verb's write of the mode cell made where no view was lent (`0x616800`, `0x616920`).
+    Cursor(super::CursorWrite),
+    /// A model file a pane named where no view was lent: the host starts its load (`0x95f9c2` -> `0x81f8f0`).
+    ModelFile(String),
     /// A step of the item seam, its pick or a confirm's answer, run by the host inside the call.
     ItemPick(ItemPick),
     /// A binding function's input, into the binding state by the host inside the call.
@@ -431,10 +442,6 @@ pub enum LootVerb {
 pub enum VerbPress {
     /// `DoTradeSkill(index [, repeat])` (`0x5dac00`): the cast (`0x5dacb1` -> `0x80da40`), then the repeat set on success alone (`0x5dacbb`, `0x5dacc1` -> `0x5d9fa0`).
     TradeSkill,
-    /// `DropItemOnUnit(unit)` (`0x51bdd0`): the pet's feed (`0x51bf26` -> `0x80dcf0`).
-    DropItemOnUnit,
-    /// `RepopMe`, `RetrieveCorpse`, `AcceptResurrect`, `DeclineResurrect`, `AcceptXPLoss` and `UseSoulstone`, each sending or using its item inside the call (`0x51aab3`, `0x51ae6d`).
-    Death,
 }
 
 /// A step of the item seam the host runs inside the verb's call, each its own press.

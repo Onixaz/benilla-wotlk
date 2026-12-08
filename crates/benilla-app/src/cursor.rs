@@ -170,102 +170,128 @@ fn named_stem(cursor: &DisplayedCursor) -> bool {
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct DisplayedCursor(pub(crate) crate::target::WorldCursor);
 
-/// Resolve this frame's displayed cursor: one sticky mode with two writers, the world (only while
-/// it holds mouse focus) and FrameXML (`SetCursor`, `ResetCursor`, `ShowContainerSellCursor`,
-/// `ShowInspectCursor`). Between writes the last value stands, so a frame that calls no cursor
-/// function changes nothing.
-fn drive_displayed_cursor(
-    world: Res<crate::target::WorldCursor>,
-    over_ui: Res<crate::ui_script::PointerOverUi>,
-    script: Option<bevy::ecs::system::NonSendMut<benilla_ui::script::UiScript>>,
-    targeting: Option<Res<crate::spell::targeting::SpellTargeting>>,
-    // The base last restored on entering the UI; `None` over the world, so re-entry restores.
-    mut last: Local<crate::ui_script::VmMemo<Option<crate::target::WorldCursor>>>,
-    mut displayed: ResMut<DisplayedCursor>,
-    screen: Res<crate::loading_screen::LoadingScreen>,
-) {
+/// The base the cell was last restored to with the pointer over the UI; `None` over the world and
+/// with no VM. The world frame's exit resets in the focus change (`0x4f5c62`) and counts as that
+/// restore, as a cursor verb's write does; interim until the base is a held cell (#1757).
+#[derive(Resource, Default)]
+pub(crate) struct CursorRestore {
+    base: Option<crate::target::WorldCursor>,
+}
+
+/// The base mode cell (`[0xc25de4]`), which a reset restores: Repair while `ShowRepairCursor`
+/// holds, Cast while a spell awaits its click or a gift wrap is armed, else Point.
+fn base_mode(repair: bool, cast: bool) -> crate::target::WorldCursor {
     use crate::target::{CursorKind, WorldCursor};
-    use benilla_ui::script::UiCursorMode;
-
-    // This runs with no VM too (the character screen); `get_for` treats that as its own session,
-    // so the restore re-arms once on each side of the glue phase.
-    let last = last.get_for(script.as_deref());
-
-    // Under the loading cover the cursor is the plain arrow, ahead of every other arm: the
-    // reference parks index 1 unconditionally before raising the screen.
-    if screen.covering() {
-        displayed.0 = WorldCursor::default();
-        *last = None;
-        return;
-    }
-
-    // The base cell is mutable and `ResetCursor` restores its value, not Point. While a spell
-    // awaits its click it is Cast(2), so the UI reads blue whatever the hovered item: 1.12 has no
-    // hover-time validity verdict. `ShowContainerSellCursor` bails unless the base is Point.
-    let repair = script.as_ref().is_some_and(|s| s.repair_mode());
-    let base = if repair {
-        // `ShowRepairCursor` parks the base at Repair while it holds.
+    if repair {
         WorldCursor {
             kind: CursorKind::Repair,
             unable: false,
         }
-    } else if targeting.as_deref().is_some_and(|t| t.active())
-        || script
-            .as_ref()
-            .is_some_and(|s| s.gift_wrap_armed().is_some())
-    {
-        // An armed gift wrap sets both cells to Cast(2), the base mode and the mode alike, so its
-        // cursor survives the pointer crossing the world.
+    } else if cast {
         WorldCursor {
             kind: CursorKind::Cast,
             unable: false,
         }
     } else {
         WorldCursor::default()
-    };
-
-    if let Some(mut script) = script {
-        if let Some(write) = script.take_cursor_write() {
-            displayed.0 = match write {
-                Some(UiCursorMode::Buy) => WorldCursor {
-                    kind: CursorKind::Buy,
-                    unable: false,
-                },
-                Some(UiCursorMode::UnableBuy) => WorldCursor {
-                    kind: CursorKind::Buy,
-                    unable: true,
-                },
-                Some(UiCursorMode::Inspect) => WorldCursor {
-                    kind: CursorKind::Inspect,
-                    unable: false,
-                },
-                Some(UiCursorMode::Cast) => WorldCursor {
-                    kind: CursorKind::Cast,
-                    unable: false,
-                },
-                Some(UiCursorMode::CastError) => WorldCursor {
-                    kind: CursorKind::Cast,
-                    unable: true,
-                },
-                Some(UiCursorMode::Point) => WorldCursor::default(),
-                // `ResetCursor`: back to the base mode, Repair included.
-                None => base,
-            };
-            *last = Some(base);
-            return;
-        }
     }
+}
+
+/// The mode cell as a cursor verb writes it inside its call.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct CursorLive<'w> {
+    displayed: Option<ResMut<'w, DisplayedCursor>>,
+    restore: Option<ResMut<'w, CursorRestore>>,
+}
+
+impl CursorLive<'_> {
+    /// A cursor verb's write: the mode set (`0x616800`: `SetCursor` at `0x510901`, the sell and
+    /// inspect cursors) or, with no mode, the reset to the base (`0x616920`: `ResetCursor`
+    /// `0x510920`, `SetCursor(nil)` `0x51086c`). `targeting`: a spell awaits its click.
+    pub(crate) fn write(
+        &mut self,
+        write: benilla_ui::script::CursorWrite,
+        targeting: bool,
+    ) -> bool {
+        use crate::target::{CursorKind, WorldCursor};
+        use benilla_ui::script::UiCursorMode;
+        let (Some(displayed), Some(restore)) = (self.displayed.as_mut(), self.restore.as_mut())
+        else {
+            return false;
+        };
+        let base = base_mode(write.repair, targeting || write.wrap);
+        let mode = |kind, unable| WorldCursor { kind, unable };
+        displayed.0 = match write.mode {
+            Some(UiCursorMode::Buy) => mode(CursorKind::Buy, false),
+            Some(UiCursorMode::UnableBuy) => mode(CursorKind::Buy, true),
+            Some(UiCursorMode::Inspect) => mode(CursorKind::Inspect, false),
+            Some(UiCursorMode::Cast) => mode(CursorKind::Cast, false),
+            Some(UiCursorMode::CastError) => mode(CursorKind::Cast, true),
+            Some(UiCursorMode::Point) => WorldCursor::default(),
+            None => base,
+        };
+        restore.base = Some(base);
+        true
+    }
+}
+
+/// The world frame's cursor write, in its layer update after the hit test: with the pointer on
+/// the world it sets the mode of what the hit test found (`0x4fa283`, `0x4fa293`), or the
+/// targeting mode or the reset with nothing hit (`0x4fa314`, `0x4fa31e`). Over a frame that names
+/// a unit (`0x4fa21d`) the object track writes too: the targeting test's mode while a spell awaits
+/// its click (`0x4f81de`, `0x4f81ff`), else the reset, as its hit has no distance (`0x4f828a`,
+/// `0x4f8363`). Over any other frame it writes nothing (`0x4fa270`), and the cell keeps what a
+/// cursor verb wrote. The crossing's reset is the exit's own (`0x4f5c62`, in the focus change);
+/// the one restore kept here is a derived base moving over the UI, and an exit run with no
+/// `World` lent, both interim until the base is a held cell with its own writers (#1757).
+pub(crate) fn write_world_cursor(
+    world: Res<crate::target::WorldCursor>,
+    over_ui: Res<crate::ui_script::PointerOverUi>,
+    focus: Option<Res<crate::target::FocusFrameUnit>>,
+    script: Option<bevy::ecs::system::NonSend<benilla_ui::script::UiScript>>,
+    targeting: Option<Res<crate::spell::targeting::SpellTargeting>>,
+    mut restore: ResMut<CursorRestore>,
+    mut displayed: ResMut<DisplayedCursor>,
+) {
     if !over_ui.0 {
         displayed.0 = *world;
-        *last = None;
+        restore.base = None;
         return;
     }
-    // Over UI with no FrameXML write: crossing in, or a base change, restores the base once. This
-    // one edge stands for the `ResetCursor()` that ends nearly every reference hover handler and
-    // the classifier's no-hover restore.
-    if *last != Some(base) {
-        *last = Some(base);
+    let repair = script.as_ref().is_some_and(|s| s.repair_mode());
+    let aiming = targeting.as_deref().is_some_and(|t| t.active());
+    let cast = aiming
+        || script
+            .as_ref()
+            .is_some_and(|s| s.gift_wrap_armed().is_some());
+    let base = base_mode(repair, cast);
+    if focus.is_some_and(|f| f.0.is_some()) {
+        let mode = if aiming { *world } else { base };
+        if displayed.0 != mode {
+            displayed.0 = mode;
+        }
+        restore.base = Some(base);
+        return;
+    }
+    if restore.base != Some(base) {
+        restore.base = Some(base);
         displayed.0 = base;
+    }
+}
+
+/// Under the loading cover, and with no VM (the character screen), the cursor is the plain arrow:
+/// the world transition parks index 1 before it raises the screen, and no world frame writes.
+fn park_displayed_cursor(
+    script: Option<bevy::ecs::system::NonSend<benilla_ui::script::UiScript>>,
+    screen: Res<crate::loading_screen::LoadingScreen>,
+    mut restore: ResMut<CursorRestore>,
+    mut displayed: ResMut<DisplayedCursor>,
+) {
+    if screen.covering() || script.is_none() {
+        if displayed.0 != crate::target::WorldCursor::default() {
+            displayed.0 = crate::target::WorldCursor::default();
+        }
+        restore.base = None;
     }
 }
 
@@ -273,14 +299,23 @@ pub(crate) struct CursorPlugin;
 
 impl Plugin for CursorPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DisplayedCursor>();
+        app.init_resource::<DisplayedCursor>()
+            .init_resource::<CursorRestore>()
+            // The world frame's layer update: its cursor write, on the hit test's verdict
+            // (`0x4fa314`, `0x4fa31e`) and ahead of the object track (`0x4fa329`).
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                write_world_cursor
+                    .after(crate::target::WorldPick)
+                    .before(crate::ui_tooltip::MouseoverTrackSet),
+            );
         #[cfg(target_os = "macos")]
         app.add_systems(Startup, macos::setup.after(AssetSet::Open))
             .add_systems(
                 Update,
-                (drive_displayed_cursor, macos::drive)
+                (park_displayed_cursor, macos::drive)
                     .chain()
-                    // After the tick: a FrameXML `SetCursor` made this frame is read here.
+                    // After the tick, whose calls and world frame wrote the cell this frame.
                     .after(crate::ui_script::UiInput)
                     // After the controller's look grab and the loading cover, as the other
                     // platforms' software cursor: the frame's last word on the pointer.
@@ -293,11 +328,11 @@ impl Plugin for CursorPlugin {
                 Update,
                 (
                     (
-                        drive_displayed_cursor,
+                        park_displayed_cursor,
                         other::drive.run_if(resource_exists::<crate::video::VideoConfig>),
                     )
                         .chain()
-                        // After the tick: a FrameXML `SetCursor` made this frame is read here.
+                        // After the tick, whose calls and world frame wrote the cell this frame.
                         .in_set(crate::ui_script::UiDrain),
                     // After the controller's look grab and the loading cover: the frame's last
                     // word on where the pointer is and whether it shows.
@@ -369,6 +404,15 @@ mod other {
         commands.insert_resource(CursorImages(map));
     }
 
+    /// `WOW_CURSOR_TRACE=1`: the frame, and the hit test's verdict last printed, which is the
+    /// trace's own memory and none about the VM.
+    #[derive(bevy::ecs::system::SystemParam)]
+    pub(super) struct CursorTrace<'w, 's> {
+        frame: Res<'w, bevy::diagnostic::FrameCount>,
+        pick: Option<Res<'w, crate::target::WorldCursor>>,
+        last_pick: Local<'s, Option<crate::target::WorldCursor>>,
+    }
+
     /// Show the held payload's icon when it resolves, else the displayed mode (then its base stem,
     /// then Point).
     pub(super) fn drive(
@@ -387,9 +431,30 @@ mod other {
         // [`crate::ui_script::VmMemo`].
         mut last_set: Local<Option<String>>,
         mut decode_failed: Local<HashSet<String>>,
+        trace: CursorTrace,
     ) {
         let Some(window) = window else {
             return;
+        };
+        // `WOW_CURSOR_TRACE=1`: a line per change of the hit test's verdict and per cursor handed
+        // to the window, each with its frame, so a verdict and its cursor read in one frame.
+        let CursorTrace {
+            frame,
+            pick,
+            mut last_pick,
+        } = trace;
+        let tracing = std::env::var_os("WOW_CURSOR_TRACE").is_some();
+        if let Some(pick) = pick
+            .as_deref()
+            .filter(|p| tracing && *last_pick != Some(**p))
+        {
+            eprintln!("[cursor-trace] frame {} pick {}", frame.0, pick.stem());
+            *last_pick = Some(*pick);
+        }
+        let traced = |key: &str| {
+            if tracing {
+                eprintln!("[cursor-trace] frame {} set {key}", frame.0);
+            }
         };
         // A hardware/software flip re-sends whatever is showing.
         let mode = if video.hw_cursor { "hw" } else { "sw" };
@@ -425,6 +490,7 @@ mod other {
             }
             if let Some(handle) = payload_cursors.0.get(&icon) {
                 show(&mut commands, handle.clone());
+                traced(&key);
                 *last_set = Some(key);
                 return;
             }
@@ -458,6 +524,7 @@ mod other {
             .or_else(|| cursors.0.get("Point"));
         if let Some(handle) = handle {
             show(&mut commands, handle.clone());
+            traced(&key);
         }
         *last_set = Some(key);
     }
@@ -733,7 +800,7 @@ mod tests {
         unable: false,
     };
 
-    /// One frame of [`drive_displayed_cursor`] from `standing`; `lua` is what FrameXML did.
+    /// One frame from `standing`: `lua`, what a FrameXML hover handler did, with the `World` lent, then the world frame's write and the park.
     fn frame(standing: WorldCursor, world: WorldCursor, over_ui: bool, lua: &str) -> WorldCursor {
         frame_armed(standing, world, over_ui, lua, false)
     }
@@ -760,8 +827,8 @@ mod tests {
     ) -> WorldCursor {
         let mut app = App::new();
         let script = benilla_ui::script::UiScript::new().unwrap();
-        script.run(lua).unwrap();
         app.insert_non_send_resource(script);
+        app.init_resource::<CursorRestore>();
         app.insert_resource(if covered {
             crate::loading_screen::LoadingScreen::test_covering()
         } else {
@@ -776,9 +843,20 @@ mod tests {
             targeting.enter(6991, crate::spell::CastCommit::Spell, 0x0010);
         }
         app.insert_resource(targeting);
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(lua))
+            .expect("a VM")
+            .unwrap();
+        settle(&mut app)
+    }
+
+    /// The frame's two steps after its calls: the world frame's write, then the park.
+    fn settle(app: &mut App) -> WorldCursor {
         app.world_mut()
-            .run_system_once(drive_displayed_cursor)
-            .expect("the displayed cursor drives");
+            .run_system_once(write_world_cursor)
+            .expect("the world frame writes");
+        app.world_mut()
+            .run_system_once(park_displayed_cursor)
+            .expect("the park runs");
         app.world().resource::<DisplayedCursor>().0
     }
 
@@ -963,6 +1041,7 @@ mod tests {
         app.insert_resource(CAST_GREY);
         app.insert_resource(crate::ui_script::PointerOverUi(true));
         app.insert_resource(DisplayedCursor(CAST_GREY));
+        app.init_resource::<CursorRestore>();
         let mut targeting = crate::spell::SpellTargeting::default();
         targeting.enter(6991, crate::spell::CastCommit::Spell, 0x0010);
         app.insert_resource(targeting);
@@ -971,11 +1050,8 @@ mod tests {
         })
         .expect("a VM")
         .unwrap();
-        app.world_mut()
-            .run_system_once(drive_displayed_cursor)
-            .expect("the displayed cursor drives");
         assert_eq!(
-            app.world().resource::<DisplayedCursor>().0,
+            settle(&mut app),
             WorldCursor {
                 kind: CursorKind::Cast,
                 unable: false

@@ -601,7 +601,7 @@ fn teaches_pet(d: &SpellDisplay) -> bool {
     d.effects[0] == 57 || (d.effects[0] == 36 && d.implicit_target_a1 == 5)
 }
 
-/// `0x7fef10`: the line is `SPELL_FAILED_CUSTOM_ERROR_<word>` on errorId `0x2c`. The word prints
+/// `0x7fef10`: the line is `SPELL_FAILED_CUSTOM_ERROR_<word>` on message row `0x30` (`0x7fef4f`). The word prints
 /// signed, so a missing one (read as `0xffffffff`, `0x809af0`) asks for `_-1`; an absent key reads
 /// empty and shows nothing. Never logged ([`CastFailLine::logs`]).
 fn custom_error(

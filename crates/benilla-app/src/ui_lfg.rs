@@ -30,7 +30,6 @@ use crate::chr_classes::ChrClassTable;
 use crate::entities::ItemDisplays;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
-use crate::sound::MessageSounds;
 use crate::ui_action::{FillArg, UiError};
 use crate::ui_party::GroupState;
 
@@ -764,9 +763,8 @@ fn show(world: &mut World, lines: Vec<LfgLine>) {
                 UiError::s(key, text)
             }
             LfgLine::Sound(kit) => {
-                if let Some(mut sounds) = world.get_resource_mut::<MessageSounds>() {
-                    sounds.push_kit(kit);
-                }
+                let kit = benilla_ui::script::SoundRequest::KitId(kit as i32);
+                crate::sound::ui::play_request(world, kit);
                 continue;
             }
         };

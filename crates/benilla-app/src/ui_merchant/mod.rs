@@ -547,7 +547,6 @@ pub(crate) struct RepairPurse<'w, 's> {
     tables: Option<Res<'w, RepairTables>>,
     units: Query<'w, 's, (&'static Guid, &'static ObjectStore), Without<SelfPlayer>>,
     reactions: crate::target::ReactionInputs<'w>,
-    sink: crate::ui_action::MessageSink<'w>,
 }
 
 impl RepairPurse<'_, '_> {
@@ -574,7 +573,7 @@ impl RepairPurse<'_, '_> {
         }
         debug!("ui_merchant: repair of {cost} copper refused with {money} in the purse");
         if let Some(line) = crate::ui_action::keyed_line(script, "ERR_NOT_ENOUGH_MONEY") {
-            crate::ui_action::show_messages(script, &mut self.sink, "ui_merchant", [line]);
+            crate::ui_action::show_messages(script, "ui_merchant", [line]);
         }
         true
     }
@@ -1064,16 +1063,6 @@ pub(crate) mod purse_fixture {
             .eval::<Vec<String>>("return BENILLA_TEST_LINES")
             .unwrap()
     }
-
-    /// The message rows queued for their sound.
-    pub(crate) fn sounded(world: &World) -> Vec<&'static str> {
-        world
-            .resource::<crate::sound::MessageSounds>()
-            .queued()
-            .iter()
-            .map(|r| r.key)
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -1172,12 +1161,12 @@ mod tests {
 
     /// `RepairAllItems()` inside its call with the world lent, at [`purse_fixture`]'s vendor carrying
     /// `npc_flags`, with the sword at `slot_field` and `money` copper: the packets, the
-    /// `UI_ERROR_MESSAGE` lines and the message rows queued for their sound.
+    /// `UI_ERROR_MESSAGE` lines and the sounds played in the call.
     fn repair_all(
         npc_flags: u32,
         slot_field: u16,
         money: u32,
-    ) -> (Vec<ClientCommand>, Vec<String>, Vec<&'static str>) {
+    ) -> (Vec<ClientCommand>, Vec<String>, Vec<String>) {
         repair_all_with(npc_flags, slot_field, money, "RepairAllItems()")
     }
 
@@ -1187,7 +1176,7 @@ mod tests {
         slot_field: u16,
         money: u32,
         call: &str,
-    ) -> (Vec<ClientCommand>, Vec<String>, Vec<&'static str>) {
+    ) -> (Vec<ClientCommand>, Vec<String>, Vec<String>) {
         use benilla_protocol::field::FIELD_UNIT_NPC_FLAGS;
         use benilla_protocol::ObjectFields;
         use purse_fixture::*;
@@ -1199,7 +1188,6 @@ mod tests {
             .init_resource::<MerchantOpen>()
             .init_resource::<crate::net::Reputations>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .insert_resource(NetCommands(tx));
         seat(app.world_mut());
         let mut units = app.world_mut().query::<(&Guid, &mut ObjectStore)>();
@@ -1216,9 +1204,9 @@ mod tests {
         app.insert_non_send_resource(script);
         crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(call).unwrap());
         let sent = rx.try_iter().collect();
-        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        let script = app.world_mut().non_send_resource_mut::<UiScript>();
         let lines = shown(&script);
-        (sent, lines, script.take_message_sounds())
+        (sent, lines, crate::sound::ui::played::take())
     }
 
     /// At a vendor that does not repair, `RepairAllItems` sends nothing and says nothing: it
@@ -1269,7 +1257,7 @@ mod tests {
                 "slot {slot}, one copper short: nothing goes out"
             );
             assert_eq!(lines, [NOT_ENOUGH_MONEY]);
-            assert_eq!(rows, ["ERR_NOT_ENOUGH_MONEY"]);
+            assert_eq!(rows, ["Message(ERR_NOT_ENOUGH_MONEY)"]);
         }
     }
 

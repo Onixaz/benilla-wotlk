@@ -6,7 +6,7 @@ use mlua::{Lua, Value};
 
 use super::read_live;
 
-/// One drained death intent.
+/// One death verb's call, which the host runs inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeathAction {
     /// `RepopMe()`: `CMSG_REPOP_REQUEST`.
@@ -20,14 +20,18 @@ pub enum DeathAction {
     /// `AcceptXPLoss()`: `CMSG_SPIRIT_HEALER_ACTIVATE`.
     AcceptXpLoss,
     /// `UseSoulstone()`: `CMSG_SELF_RES` when `PLAYER_SELF_RES_SPELL` is non-zero, else a use of
-    /// the carried item, decided at drain time as the reference decides it at call time.
+    /// the carried item, decided inside the call (`0x51add0`).
     UseSoulstone,
 }
 
 impl super::UiScript {
-    /// Drain the queued death intents.
+    /// The death verbs made where no host was lent, waiting in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn take_death_actions(&mut self) -> Vec<DeathAction> {
-        drain_field!(self, death_actions)
+        self.take_calls_where(|c| match c {
+            super::ScriptCall::Death(action) => Some(*action),
+            _ => None,
+        })
     }
 }
 
@@ -37,9 +41,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     fn install_action(lua: &Lua, name: &str, action: DeathAction) -> mlua::Result<()> {
         lua.globals().set(
             name,
+            // Each sends, answers or uses its item before it returns (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae30`, `0x51ae6d`).
             lua.create_function(move |lua, ()| {
-                crate::script::model_mut_of(lua).death_actions.push(action);
-                super::calls::press(lua, super::VerbPress::Death);
+                super::calls::make(lua, super::ScriptCall::Death(action));
                 Ok(())
             })?,
         )

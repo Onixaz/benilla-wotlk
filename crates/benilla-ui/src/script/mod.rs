@@ -349,7 +349,7 @@ pub use combat_log::{
     CombatLogUnit, Damage, Drain, Heal, Miss, MissType, OBJECT_NONE, RETENTION_CVAR,
 };
 pub use container::{
-    BagAutoStore, ContainerMove, ContainerSlot, ContainerState, EnchantConditionTest,
+    BagAutoStore, ContainerMove, ContainerSlot, ContainerState, CursorWrite, EnchantConditionTest,
     EnchantConditionView, EnchantRequirementView, EnchantView, PendingWrap, PetitionSlotView,
     RandomPropertyView, SwapGate, UiCursorMode,
 };

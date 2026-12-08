@@ -106,6 +106,30 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
         .set_name(PCALL_CHUNK)
         .call(handler.clone())?;
     lua.set_named_registry_value(REG_HANDLER_PCALL, pcall)?;
+    // The world frame's call of the stock unit lookup on its mouse focus (`0x4fa19b`-`0x4fa201`):
+    // the global read raw, called under the error handler, its answer taken as a string
+    // (`0x4fa1f5`) off a run that stayed secure (`0x4fa201`).
+    let secure = lua.create_function(|_, ()| Ok(super::taint::running() == 0))?;
+    let focus_unit: mlua::Function = lua
+        .load(
+            "local xpcall, rawget, type, tostring, G, handler, secure = xpcall, rawget, type, tostring, _G, ...
+             local cf, cb, unit, clean
+             local function thunk()
+                 unit = rawget(G, 'SecureButton_GetModifiedUnit')(cf, cb)
+                 clean = secure()
+             end
+             return function(frame, button)
+                 local pf, pb = cf, cb
+                 cf, cb, unit, clean = frame, button, nil, nil
+                 local ok = xpcall(thunk, handler)
+                 cf, cb = pf, pb
+                 local t = type(unit)
+                 if ok and clean and (t == 'string' or t == 'number') then return tostring(unit) end
+             end",
+        )
+        .set_name(PCALL_CHUNK)
+        .call((handler.clone(), secure))?;
+    lua.set_named_registry_value(REG_FOCUS_UNIT, focus_unit)?;
     // The base `pcall`, captured with it, for the error handler's own call.
     let raw: mlua::Function = lua.globals().get("pcall")?;
     lua.set_named_registry_value(REG_RAW_PCALL, raw)?;
@@ -137,6 +161,15 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
 
 /// The registry slot of [`protected_call`]'s `xpcall` wrapper.
 const REG_HANDLER_PCALL: &str = "benilla.handler_pcall";
+
+/// The registry slot of the world frame's unit lookup on its mouse focus ([`focus_unit`]).
+const REG_FOCUS_UNIT: &str = "benilla.focus_unit";
+
+/// `lookup(frame, button) -> token or nil`: the stock `SecureButton_GetModifiedUnit` called for
+/// the world frame's layer update (`0x4fa1e5`).
+pub(super) fn focus_unit(lua: &Lua) -> mlua::Result<mlua::Function> {
+    lua.named_registry_value(REG_FOCUS_UNIT)
+}
 
 /// The registry slot of the base `pcall`, which [`invoke_error_handler`] calls the handler through.
 const REG_RAW_PCALL: &str = "benilla.raw_pcall";

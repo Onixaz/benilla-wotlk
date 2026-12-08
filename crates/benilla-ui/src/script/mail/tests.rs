@@ -341,6 +341,11 @@ fn takes_return_and_delete_follow_the_references_gates() {
     // A COD the purse cannot pay is refused locally.
     assert!(sent(&mut s, "TakeInboxItem(3, 1)").is_empty());
     assert_eq!(s.take_shown(), vec!["ERR_NOT_ENOUGH_MONEY"]);
+    // The line's sound, which waits with no host lent.
+    assert_eq!(
+        s.take_sounds(),
+        [crate::script::SoundRequest::Message("ERR_NOT_ENOUGH_MONEY")]
+    );
 
     assert_eq!(
         sent(&mut s, "TakeInboxItem(2, 1)"),

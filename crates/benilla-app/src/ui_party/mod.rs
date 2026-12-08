@@ -38,7 +38,6 @@ impl Plugin for UiPartyPlugin {
         net::register(app);
         // A UI-only harness has no sound stack; the list handler queues the join chime.
         app.init_resource::<GroupState>()
-            .init_resource::<crate::sound::MessageSounds>()
             // The leave paths owe `CANCEL_SUMMON`, which the summon feed fires.
             .init_resource::<crate::ui_summon::SummonState>()
             .add_systems(Update, difficulty::feed_instance_difficulty.in_set(UiFeed));

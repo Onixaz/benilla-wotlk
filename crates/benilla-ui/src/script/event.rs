@@ -254,7 +254,7 @@ fn hide_step(lua: &Lua, h: FrameHandle, kind_override: bool) {
     if kind_override && is_tooltip(lua, h) {
         super::tooltip::hide_this_override(lua, h);
     }
-    let (children, left) = {
+    let (children, left, world_exit) = {
         let mut model = crate::script::model_mut_of(lua);
         let quiet = model.epoch();
         if !model.arena.hide_this(h) {
@@ -275,18 +275,20 @@ fn hide_step(lua: &Lua, h: FrameHandle, kind_override: bool) {
             model.hover_repick = true;
         }
         let left = hovered.filter(|_| notified).map(|m| model.frame_id(m));
+        let world_exit = hovered.is_some_and(|m| super::pointer::is_world_handle(&model, m));
         let children = model
             .arena
             .frame(h)
             .map(|f| f.children.clone())
             .unwrap_or_default();
-        (children, left)
+        (children, left, world_exit)
     };
     if let Some(id) = left {
         if let Err(e) = fire_widget_handler(lua, id, "OnLeave", vec![Value::Boolean(false)]) {
             crate::script::model_mut_of(lua).record_lua_error(&e);
         }
     }
+    focus_left_index(lua, world_exit);
     for c in children {
         hide_this(lua, c);
     }
@@ -297,7 +299,7 @@ fn hide_step(lua: &Lua, h: FrameHandle, kind_override: bool) {
 /// index at once. Leaving drops the capture and the press and, for the hovered frame, the hover
 /// and drag arm with `OnLeave(false)`; unlike a hide, a held Button keeps its PUSHED art.
 pub(crate) fn set_mouse_enabled(lua: &Lua, h: FrameHandle, enable: bool) {
-    let left = {
+    let (left, world_exit) = {
         let mut model = crate::script::model_mut_of(lua);
         if model.arena.is_mouse_enabled(h) == enable {
             return;
@@ -322,12 +324,24 @@ pub(crate) fn set_mouse_enabled(lua: &Lua, h: FrameHandle, enable: bool) {
             model.drag = None;
         }
         model.hover_repick = true;
-        notified.then(|| model.frame_id(h))
+        let world_exit = super::pointer::is_world_handle(&model, h);
+        (notified.then(|| model.frame_id(h)), world_exit)
     };
     if let Some(id) = left {
         if let Err(e) = fire_widget_handler(lua, id, "OnLeave", vec![Value::Boolean(false)]) {
             crate::script::model_mut_of(lua).record_lua_error(&e);
         }
+    }
+    focus_left_index(lua, world_exit);
+}
+
+/// The mouse focus leaving the mouse index runs its exit at once (`0x4959ba`-`0x4959e0`); the
+/// world frame's, behind its `OnLeave` (`0x4f5c23`), has the host run its track with nothing
+/// (`0x4f5c4d`). 12340 skips it for a frame in its destructor (`0x49278c`, `0x4959cc`), which no
+/// frame is while its VM runs.
+fn focus_left_index(lua: &Lua, world_exit: bool) {
+    if world_exit {
+        let _ = super::calls::ask_host(lua, &super::HostAsk::WorldFrameExit);
     }
 }
 
@@ -401,7 +415,7 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
     // before its `OnHide`, clears the hover and the drag-arm (`+0x100`/`+0x104`) and arms the
     // re-pick; a show arms it too. This leave is how a tooltip closes with its window; the
     // reference has no other.
-    let left: Option<(FrameHandle, u32)> = {
+    let (left, world_exit): (Option<(FrameHandle, u32)>, bool) = {
         let mut model = crate::script::model_mut_of(lua);
         for &(h, _, _) in items.iter().filter(|&&(_, _, vis)| !vis) {
             drop_mouse_holds(&mut model, h);
@@ -423,15 +437,18 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
             .iter()
             .any(|&(h, _, vis)| vis && model.arena.is_mouse_enabled(h));
         model.hover_repick |= hidden_hover.is_some() || mouse_shown;
-        hidden_hover
+        let world_exit = hidden_hover.is_some_and(|m| super::pointer::is_world_handle(&model, m));
+        let left = hidden_hover
             .filter(|_| notified)
-            .map(|m| (m, model.frame_id(m)))
+            .map(|m| (m, model.frame_id(m)));
+        (left, world_exit)
     };
     if let Some((_, oid)) = left {
         if let Err(e) = fire_widget_handler(lua, oid, "OnLeave", vec![Value::Boolean(false)]) {
             crate::script::model_mut_of(lua).record_lua_error(&e);
         }
     }
+    focus_left_index(lua, world_exit);
     for (h, id, visible) in items {
         if visible {
             let mut model = crate::script::model_mut_of(lua);

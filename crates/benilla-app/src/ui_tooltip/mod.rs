@@ -96,6 +96,11 @@ pub(crate) struct HoverMemo<'w, 's> {
     trace: Local<'s, String>,
     /// The corpse plate's pending name asks.
     corpse_asks: ResMut<'w, CorpseNameAsks>,
+    /// The mouse focus's unit; `Option`, as a harness without the target plugin holds none.
+    focus: Option<Res<'w, crate::target::FocusFrameUnit>>,
+    over_ui: Option<Res<'w, crate::ui_script::PointerOverUi>>,
+    /// The published unit came from the mouse focus's lookup, not from a world pick.
+    from_focus: Local<'s, bool>,
 }
 
 /// The target break's track leg (`0x5243d8`-`0x5243f4`): where the published mouseover is `guid`,
@@ -127,6 +132,40 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
         *track.0.get(&script) = LastHover::None;
     }
     crate::ui_script::safe_world::lend(world, |s| s.world_tooltip_fade());
+}
+
+/// The world frame's exit (`0x4f5c10`), inside the focus change behind its `OnLeave` (`0x4f5c23`)
+/// and ahead of the new focus's `OnEnter` (`0x494719`): a tracked object (`0x4f5c28`-`0x4f5c38`)
+/// runs the track with nothing (`0x4f5c4d`), which zeroes `"mouseover"` (`0x51f7eb`, `0x51f82d`)
+/// and fades the plate (`0x51f807`), and the cell clears (`0x4f5c55`, `0x4f5c5b`). Then,
+/// tracked object or not, the cursor resets to the base mode (`0x4f5c62` -> `0x616920`), and last
+/// the ground reticle's cell goes to 3, not drawn (`0x4f5c67`), which this frame's draw reads
+/// (`0x4f9122`) and every later pass off the world frame repeats (`0x4fa266`).
+pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
+    let mut script = benilla_ui::script::UiScript::in_call(lua);
+    let tracked = crate::ui_script::safe_world::with_world(|world| {
+        // Off the world frame no nameplate is picked (`0x4fa094` -> `0x4fa147`): last frame's plate
+        // hover, which the plate driver resets only in the render step (#1685), names nobody.
+        if let Some(mut plate) = world.get_resource_mut::<crate::vplates::PlateHover>() {
+            plate.0 = None;
+        }
+        // The exit's last store (`0x4f5c67`); nothing between it and the track reads the cell.
+        crate::target::store_reticle_cell(world, crate::target::ReticleCell::NotDrawn);
+        let mut track = world.get_resource_mut::<MouseoverTrack>()?;
+        let last = track.0.get(&script);
+        if *last == LastHover::None {
+            return None;
+        }
+        *last = LastHover::None;
+        world.get_resource_mut::<MouseoverGuid>()?.0 = None;
+        Some(())
+    })
+    .flatten()
+    .is_some();
+    if tracked {
+        script.world_tooltip_fade();
+    }
+    script.reset_cursor();
 }
 
 /// A rebuild callback on the unit `guid` (`0x512ab0`): the plate holding it, shown and not fading,
@@ -380,6 +419,15 @@ fn plan_mouseover_tooltip(
         .mouseover(&hovered_go)
         .filter(|(entity, _)| stores.contains(*entity))
         .map(|(_, guid)| guid);
+    // Another frame holds the mouse focus and names no unit: the layer update runs no track
+    // (`0x4fa270`), so a unit a frame named stands until the next track. Leaving the world ran the
+    // track with nothing first (`0x4f5c4d`), so a world pick does not stand.
+    let focus_hit = memo.focus.as_deref().is_some_and(|f| f.0.is_some());
+    let over_ui = memo.over_ui.as_deref().is_some_and(|o| o.0);
+    if *memo.from_focus && over_ui && !focus_hit && unit.is_none() {
+        return calls;
+    }
+    *memo.from_focus = focus_hit && unit.is_some();
     // Published at this step, the plate and its event behind it (`0x51f7eb`, `0x51f82d`).
     if memo.published.0 != unit {
         memo.published.0 = unit;
@@ -396,6 +444,16 @@ fn plan_mouseover_tooltip(
         // `UPDATE_MOUSEOVER_UNIT` (`0x51f8c6`). A held plate is rebuilt by its unit's callbacks
         // (`0x512ab0`), never by the track.
         if *last != LastHover::Unit(guid) {
+            if focus_hit {
+                // Another frame holds the mouse focus (`0x51f891`-`0x51f897`): the old plate
+                // fades (`0x51f807`), none is built, and the event still fires (`0x51f8c6`). The
+                // highlight kit played behind it (`0x51f8e2`, `0x51f909`, `0x51f9b4`) names no file.
+                track_moves(last, LastHover::Unit(guid), &mut calls);
+                calls.push(Box::new(|s| {
+                    s.fire_event("UPDATE_MOUSEOVER_UNIT", vec![]);
+                }));
+                return calls;
+            }
             calls.push(Box::new(|s| {
                 s.world_tooltip_unit("mouseover");
             }));

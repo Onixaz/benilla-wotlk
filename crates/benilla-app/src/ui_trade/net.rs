@@ -706,7 +706,6 @@ mod lock_tests {
         let mut app = App::new();
         app.init_resource::<TradeSession>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            .init_resource::<crate::sound::MessageSounds>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .insert_resource(NetCommands(tx));
         super::register(&mut app);

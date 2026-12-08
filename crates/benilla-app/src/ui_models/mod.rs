@@ -111,6 +111,20 @@ pub(crate) struct UiModelTiles {
     pub atlas_size: UVec2,
     /// Device px per logical px, written by the extract and read by its arm to size cells.
     pub dpi: f32,
+    /// The VM the requests belong to ([`UiScript::session`]); 0 is none.
+    session: u64,
+}
+
+impl UiModelTiles {
+    /// The requests are the VM of `session`'s from here on: another VM's go, since its arena
+    /// reissues the same [`FrameHandle`]s. The paint calls it ahead of its walk, so a new VM's
+    /// first requests, which the memoized conversion never re-sends, outlive the edge.
+    pub(crate) fn adopt_vm(&mut self, session: u64) {
+        if self.session != session {
+            self.session = session;
+            self.requests.clear();
+        }
+    }
 }
 
 /// A pane's light input: its embedded light and its armed fog. Panes with the same scene share one
@@ -384,48 +398,109 @@ struct TileState {
     /// The VM these tiles and the bridge's maps belong to ([`UiScript::session`]); 0 for none.
     session: u64,
     tiles: HashMap<FrameHandle, Tile>,
-    /// Files the engine asked facts for, loading.
-    pending_facts: HashMap<String, Handle<M2Model>>,
-    /// Files whose facts are derived, beside the handle that keeps each resident. It records what
-    /// the host has loaded, not what a VM has been told: every new VM is still owed the facts.
-    loaded: HashMap<String, (Handle<M2Model>, ModelFileFacts)>,
     frame: u64,
 }
 
-impl TileState {
-    /// Hand the engine the facts it asked for and return the keys still to load. Every ask is
-    /// answered, whichever VM asks: `model_facts_wanted` drains and only `SetModel` re-pushes, so
-    /// a skipped want keeps that VM's panes on the file off [`UiScript::visible_model_panes`].
-    fn answer_facts(&mut self, script: &mut UiScript) -> Vec<String> {
-        let mut to_load = Vec::new();
-        for key in script.model_facts_wanted() {
-            if let Some((_, facts)) = self.loaded.get(&key) {
-                if trace_on() {
-                    info!("tile-trace: facts for {key} answered from residency");
-                }
-                script.set_model_facts(&key, facts.clone());
-                continue;
-            }
-            // Already in flight: its landing answers whichever VM is asking by then.
-            if self.pending_facts.contains_key(&key) {
-                continue;
-            }
-            to_load.push(key);
-        }
-        to_load
-    }
+/// The model files the panes named, by [`benilla_ui::widget::model_key`]: the ones loading and
+/// the resident ones with their facts. It records what the host has loaded, not what a VM has
+/// been told: every new VM asks again and is answered from here.
+#[derive(Resource, Default)]
+pub(crate) struct ModelFiles {
+    loading: HashMap<String, Handle<M2Model>>,
+    /// Beside each file's facts, the handle that keeps it resident.
+    loaded: HashMap<String, (Handle<M2Model>, ModelFileFacts)>,
+}
 
-    /// Adopt the VM `script` names, forgetting every handle-keyed memory for a new one: its arena
-    /// reissues the same [`FrameHandle`]s, so a survivor would name a different frame. `None`, no
-    /// VM, is session 0.
+/// The model files as a pane's naming reaches them inside its call.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ModelFilesLive<'w> {
+    files: Option<ResMut<'w, ModelFiles>>,
+    server: Option<Res<'w, AssetServer>>,
+    /// Present where the model asset type is registered, so a load can start.
+    m2s: Option<Res<'w, Assets<M2Model>>>,
+}
+
+impl ModelFilesLive<'_> {
+    /// A pane named the file `key` (`SetModel` `0x960530` -> `0x95f990`): the scene creates its
+    /// model inside the call (`0x95f9c2` -> `0x81f8f0`). A resident file answers its facts at
+    /// once, as the loaded callback runs in its registration (`0x960178` -> `0x8251b0`,
+    /// `0x8251bf`); any other starts loading, once, and answers `Some(None)`. `None` where no
+    /// loader is lent.
+    pub(crate) fn ask(&mut self, key: &str) -> Option<Option<ModelFileFacts>> {
+        let files = self.files.as_mut()?;
+        if let Some((_, facts)) = files.loaded.get(key) {
+            if trace_on() {
+                info!("tile-trace: facts for {key} answered from residency");
+            }
+            return Some(Some(facts.clone()));
+        }
+        // Already in flight: its landing answers whichever VM holds the file by then.
+        if !files.loading.contains_key(key) {
+            let server = self.server.as_ref().filter(|_| self.m2s.is_some())?;
+            if trace_on() {
+                info!("tile-trace: facts for {key} wanted — loading the file");
+            }
+            let handle = server.load::<M2Model>(m2_url(key));
+            files.loading.insert(key.to_string(), handle);
+        }
+        Some(None)
+    }
+}
+
+/// A model file named where no view was lent, applied from the call queue: its load starts, and a
+/// resident one's facts go to every pane holding it.
+pub(crate) fn ask_queued(world: &mut World, lua: &mlua::Lua, key: &str) {
+    let facts = crate::ui_script::live::with_world_view(world, |view| view.model_files.ask(key));
+    if let Some(Some(facts)) = facts {
+        UiScript::in_call(lua).set_model_facts(key, facts);
+    }
+}
+
+/// The files that landed since the last pass, moved to the resident ones: each with its facts,
+/// for the panes holding it (the model's loaded callback, `0x95f4d0` -> `0x960190`).
+fn land_model_files(
+    mut files: ResMut<ModelFiles>,
+    m2s: Res<Assets<M2Model>>,
+) -> Vec<(String, ModelFileFacts)> {
+    let landed: Vec<(String, Handle<M2Model>)> = files
+        .loading
+        .iter()
+        .filter(|(_, h)| m2s.contains(*h))
+        .map(|(k, h)| (k.clone(), h.clone()))
+        .collect();
+    let mut out = Vec::new();
+    for (key, handle) in landed {
+        let Some(model) = m2s.get(&handle) else {
+            continue; // not readable yet: it stays loading
+        };
+        let facts = facts_of(model);
+        files.loading.remove(&key);
+        files.loaded.insert(key.clone(), (handle, facts.clone()));
+        out.push((key, facts));
+    }
+    out
+}
+
+/// What [`place_tiles`] reads off the VM, taken with the `World` lent.
+struct PaintList {
+    /// [`UiScript::session`].
+    session: u64,
+    panes: Vec<ModelPaneFrame>,
+    /// Each pane's name and its owner's, for the tile trace alone.
+    names: HashMap<FrameHandle, (String, String)>,
+}
+
+impl TileState {
+    /// Adopt the VM of `session`, forgetting every handle-keyed memory for a new one: its arena
+    /// reissues the same [`FrameHandle`]s, so a survivor would name a different frame. No VM is
+    /// session 0.
     fn adopt_vm(
         &mut self,
-        script: Option<&UiScript>,
+        session: u64,
         bridge: &mut UiModelTiles,
         commands: &mut Commands,
         table: &mut MatAnimTable,
     ) {
-        let session = script.map_or(0, UiScript::session);
         if self.session == session {
             return;
         }
@@ -433,7 +508,7 @@ impl TileState {
         for (_, tile) in self.tiles.drain() {
             tile.retire(commands, table);
         }
-        bridge.requests.clear();
+        bridge.adopt_vm(session);
         bridge.cells.clear();
     }
 }
@@ -444,10 +519,18 @@ impl Plugin for UiModelsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UiModelTiles>()
             .init_non_send_resource::<TileState>()
+            .init_resource::<ModelFiles>()
             .add_systems(Startup, setup_tiles)
-            // Ahead of the paint, which publishes the tile requests (`paint_script`), and before
-            // the pose and palette passes read the roots in PostUpdate.
-            .add_systems(Update, sync_tiles.in_set(crate::ui_script::UiDrain))
+            // The render (`0x495410`), where each pane draws its model (`0x960240` -> `0x95fc30`):
+            // behind the paint's walk, which publishes this frame's tile requests, ahead of the
+            // composite, and before the pose and palette passes read the roots in PostUpdate.
+            .add_systems(
+                Update,
+                sync_tiles
+                    .in_set(crate::ui_script::UiPaint)
+                    .after(crate::ui_script::extract::paint_script)
+                    .before(UiQuadAppend),
+            )
             // The composite, in the minimap fill's lane: after packing, before the mesh rebuild.
             .add_systems(Update, compose_tiles.in_set(UiQuadAppend))
             .add_systems(Update, reap_tile_variants)
@@ -575,7 +658,6 @@ fn wow_to_screen() -> Quat {
 /// The assets a tile build reads and writes, in one param under Bevy's 16-parameter ceiling.
 #[derive(bevy::ecs::system::SystemParam)]
 struct TileAssets<'w> {
-    asset_server: Res<'w, AssetServer>,
     m2s: Res<'w, Assets<M2Model>>,
     images: ResMut<'w, Assets<Image>>,
     world: Option<ResMut<'w, WorldAssets>>,
@@ -600,124 +682,114 @@ struct TileRender<'w> {
     anim_mirrors: ResMut<'w, MatAnimMirrors>,
 }
 
-/// The per-frame pass: forget a dead VM's tiles ([`TileState::adopt_vm`]), feed the engine the
-/// facts it asked for, keep one tile per visible pane, pack the atlas, place every tile at its cell
-/// and its play head, and aim the camera. The VM edge runs here, ahead of the paint that publishes
-/// a new VM's first requests, which the memoized extract never re-sends.
-#[allow(clippy::type_complexity)] // a Bevy system's full input set
-fn sync_tiles(
+/// The files that landed since the last render run their panes' load completion (`0x95f4d0` ->
+/// `0x960190`) with the `World` lent, at the paint's head: its resolve and walk read the camera
+/// and the implicit rect the completion sets.
+pub(crate) fn land_files(world: &mut World) {
+    let landed = world
+        .run_system_cached(land_model_files)
+        .unwrap_or_default();
+    if landed.is_empty() {
+        return;
+    }
+    crate::ui_script::safe_world::lend(world, |script| {
+        for (key, facts) in landed {
+            script.set_model_facts(&key, facts);
+        }
+    });
+}
+
+/// The model panes' render pass (`0x960240` -> `0x95fc30`, in the UI render `0x495410`), behind
+/// the paint's walk: a pane draws the model its `SetModel` made (`0x95f9c2`) in that frame's
+/// render. It lends the `World` to read the paint list, then [`keep_tiles`] builds a tile per
+/// pane and [`place_tiles`] draws them, the built trees applied between the two.
+fn sync_tiles(world: &mut World) {
+    let list = crate::ui_script::safe_world::lend(world, |script| {
+        let panes = script.visible_model_panes();
+        let names = if trace_on() {
+            panes
+                .iter()
+                .map(|pane| {
+                    let name = script.frame_name(pane.handle).unwrap_or_default();
+                    let owner = script
+                        .target_owner_name(benilla_ui::order::ZTarget::Frame(pane.handle))
+                        .unwrap_or_default();
+                    (pane.handle, (name, owner))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        PaintList {
+            session: script.session(),
+            panes,
+            names,
+        }
+    });
+    if trace_on() {
+        info!(
+            "tile-trace: pass in frame {}, {:?} pane(s) on the paint list",
+            world
+                .get_resource::<bevy::diagnostic::FrameCount>()
+                .map_or(0, |f| f.0),
+            list.as_ref().map(|l| l.panes.len())
+        );
+    }
+    match world.run_system_cached_with(keep_tiles, list) {
+        Ok(kept) => {
+            if let Err(e) = world.run_system_cached_with(place_tiles, kept) {
+                warn!("model tiles: the pass did not run: {e}");
+            }
+        }
+        Err(e) => warn!("model tiles: the pass did not run: {e}"),
+    }
+}
+
+/// What [`keep_tiles`] hands [`place_tiles`]: the panes that draw, each with its request.
+struct KeptTiles {
+    live: Vec<(FrameHandle, TileRequest, ModelPaneFrame)>,
+    /// [`PaintList::names`].
+    names: HashMap<FrameHandle, (String, String)>,
+}
+
+/// [`sync_tiles`]'s first half over the paint list: forget a dead VM's tiles
+/// ([`TileState::adopt_vm`]) and keep one built tile per visible pane, retiring the ones long off
+/// the list. `None` with no VM.
+fn keep_tiles(
+    In(list): In<Option<PaintList>>,
     mut commands: Commands,
-    mut script: crate::ui_script::InTurn,
+    files: Res<ModelFiles>,
     mut state: NonSendMut<TileState>,
     mut bridge: ResMut<UiModelTiles>,
     mut assets: TileAssets,
     mut render: TileRender,
-    mut cams: Query<
-        (
-            &mut Camera,
-            &mut RenderTarget,
-            &mut Projection,
-            &mut Transform,
-        ),
-        (
-            With<TileCamera>,
-            Without<TilePerspectiveCamera>,
-            Without<crate::net::ObjectStore>,
-        ),
-    >,
-    mut pane_cams: Query<
-        (
-            &mut Camera,
-            &mut RenderTarget,
-            &mut Projection,
-            &mut Transform,
-            &TilePerspectiveCamera,
-        ),
-        (Without<TileCamera>, Without<crate::net::ObjectStore>),
-    >,
-    mut roots: Query<
-        (
-            &mut Transform,
-            &mut Visibility,
-            Option<&mut AnimationPlayer>,
-            Option<&mut GlobalSeqDrive>,
-        ),
-        (
-            With<TileRoot>,
-            Without<TileCamera>,
-            Without<TilePerspectiveCamera>,
-            Without<crate::net::ObjectStore>,
-        ),
-    >,
-    mut parts: Query<
-        (&mut MeshTag, &mut Visibility),
-        (
-            Without<TileRoot>,
-            Without<TileCamera>,
-            Without<TilePerspectiveCamera>,
-        ),
-    >,
-    mut emitters: Query<&mut ParticleEmitter>,
-) {
-    let turn = script.turn();
+) -> Option<KeptTiles> {
     state.adopt_vm(
-        turn.as_deref(),
+        list.as_ref().map_or(0, |l| l.session),
         &mut bridge,
         &mut commands,
         &mut render.table,
     );
     state.frame += 1;
     let frame = state.frame;
-    let Some(mut script) = turn else {
-        // No VM: the edge retired the tiles; composite nothing and leave no camera live.
-        bridge.cells.clear();
-        set_camera_active(&mut cams, false);
-        for (mut cam, _, _, _, _) in &mut pane_cams {
-            cam.is_active = false;
-        }
-        return;
-    };
+    // No VM: the edge retired the tiles.
+    let PaintList { panes, names, .. } = list?;
 
-    // ── 1. Facts: answered now if the file is resident, else when it lands ───────────────────
-    for key in state.answer_facts(&mut script) {
-        if trace_on() {
-            info!("tile-trace: facts for {key} wanted — loading the file");
-        }
-        let handle = assets.asset_server.load::<M2Model>(m2_url(&key));
-        state.pending_facts.insert(key, handle);
-    }
-    let landed: Vec<(String, Handle<M2Model>)> = state
-        .pending_facts
-        .iter()
-        .filter(|(_, h)| assets.m2s.contains(*h))
-        .map(|(k, h)| (k.clone(), h.clone()))
-        .collect();
-    for (key, handle) in landed {
-        let Some(model) = assets.m2s.get(&handle) else {
-            continue; // not readable yet: it stays in `pending_facts`
-        };
-        let facts = facts_of(model);
-        script.set_model_facts(&key, facts.clone());
-        state.pending_facts.remove(&key);
-        state.loaded.insert(key, (handle, facts));
-    }
+    let name_of = |h: &FrameHandle| names.get(h).map_or("", |n| n.0.as_str());
 
     // ── 2. The paint list, and one tile per pane on it ──────────────────────────────────
-    let panes: Vec<ModelPaneFrame> = script.visible_model_panes();
     let mut live: Vec<(FrameHandle, TileRequest, ModelPaneFrame)> = Vec::new();
     for pane in panes {
         let Some(req) = bridge.requests.get(&pane.handle) else {
             if trace_on() {
                 info!(
-                    "tile-trace: pane {:?} {} (under {}) on the paint list, not extracted yet",
+                    "tile-trace: pane {:?} {} (under {}) on the paint list, not drawn by the walk",
                     pane.handle,
-                    script.frame_name(pane.handle).unwrap_or_default(),
-                    script
-                        .target_owner_name(benilla_ui::order::ZTarget::Frame(pane.handle))
-                        .unwrap_or_default()
+                    name_of(&pane.handle),
+                    names.get(&pane.handle).map_or("", |n| n.1.as_str())
                 );
             }
-            continue; // not extracted yet: next frame
+            continue; // the walk drew no such pane: it publishes none
         };
         if req.size_px.x == 0 || req.size_px.y == 0 {
             if trace_on() {
@@ -731,7 +803,6 @@ fn sync_tiles(
         live.push((pane.handle, req.clone(), pane));
     }
     // Cells go in the engine's registry (creation) order, so a pane keeps its cell.
-    let _ = &live;
 
     // ── 2a. Which light rig, and which perspective slot ─────────────────────────────────
     let light_slots: Vec<usize> = live
@@ -776,7 +847,7 @@ fn sync_tiles(
 
     for (i, (handle, req, _)) in live.iter().enumerate() {
         let key = benilla_ui::widget::model_key(&req.path);
-        let Some(m2) = state.loaded.get(&key).map(|(h, _)| h.clone()) else {
+        let Some(m2) = files.loaded.get(&key).map(|(h, _)| h.clone()) else {
             if trace_on() {
                 info!("tile-trace: {} facts not landed (key {key})", req.path);
             }
@@ -846,7 +917,7 @@ fn sync_tiles(
                         "ui_models: tile built for {} on pane {} — {} parts, {} emitters, \
                          {} animated alphas",
                         req.path,
-                        script.frame_name(*handle).unwrap_or_default(),
+                        name_of(handle),
                         model.submeshes.len(),
                         built.emitters.len(),
                         built.alpha_parts.len()
@@ -889,6 +960,77 @@ fn sync_tiles(
         }
         bridge.requests.remove(&h);
     }
+
+    Some(KeptTiles { live, names })
+}
+
+/// [`sync_tiles`]'s second half, over the trees [`keep_tiles`] built: pack the atlas, place every
+/// tile at its cell and its play head, aim the cameras and park what does not draw.
+#[allow(clippy::type_complexity)] // a Bevy system's full input set
+fn place_tiles(
+    In(kept): In<Option<KeptTiles>>,
+    mut commands: Commands,
+    mut state: NonSendMut<TileState>,
+    mut bridge: ResMut<UiModelTiles>,
+    mut assets: TileAssets,
+    mut render: TileRender,
+    mut cams: Query<
+        (
+            &mut Camera,
+            &mut RenderTarget,
+            &mut Projection,
+            &mut Transform,
+        ),
+        (
+            With<TileCamera>,
+            Without<TilePerspectiveCamera>,
+            Without<crate::net::ObjectStore>,
+        ),
+    >,
+    mut pane_cams: Query<
+        (
+            &mut Camera,
+            &mut RenderTarget,
+            &mut Projection,
+            &mut Transform,
+            &TilePerspectiveCamera,
+        ),
+        (Without<TileCamera>, Without<crate::net::ObjectStore>),
+    >,
+    mut roots: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            Option<&mut AnimationPlayer>,
+            Option<&mut GlobalSeqDrive>,
+        ),
+        (
+            With<TileRoot>,
+            Without<TileCamera>,
+            Without<TilePerspectiveCamera>,
+            Without<crate::net::ObjectStore>,
+        ),
+    >,
+    mut parts: Query<
+        (&mut MeshTag, &mut Visibility),
+        (
+            Without<TileRoot>,
+            Without<TileCamera>,
+            Without<TilePerspectiveCamera>,
+        ),
+    >,
+    mut emitters: Query<&mut ParticleEmitter>,
+) {
+    let Some(KeptTiles { live, names }) = kept else {
+        // No VM: composite nothing and leave no camera live.
+        bridge.cells.clear();
+        set_camera_active(&mut cams, false);
+        for (mut cam, _, _, _, _) in &mut pane_cams {
+            cam.is_active = false;
+        }
+        return;
+    };
+    let name_of = |h: &FrameHandle| names.get(h).map_or("", |n| n.0.as_str());
 
     // ── 4. Pack the atlas ───────────────────────────────────────────────────────────────
     let drawing: Vec<&(FrameHandle, TileRequest, ModelPaneFrame)> = live
@@ -1120,7 +1262,7 @@ fn sync_tiles(
             info!(
                 "tile-trace: {} {} leg={} cell=({},{} {}x{}) px/unit={:.2} pos_px/unit={:.2} armed={:?} cursor={:.3}s slot={:?} clock={}ms light={light_trace} alphas={:?} rows=[{}]",
                 req.path,
-                script.frame_name(*handle).unwrap_or_default(),
+                name_of(handle),
                 leg_trace,
                 cell.origin.x,
                 cell.origin.y,
@@ -1868,61 +2010,89 @@ mod tests {
         }
     }
 
-    /// A fresh VM with a shown cooldown pane, the `CooldownFrameTemplate` (`Cooldown.xml`) every
-    /// action button inherits.
-    fn vm_with_a_cooldown_pane() -> UiScript {
+    /// A fresh VM that builds a shown cooldown pane with `world` lent, the `CooldownFrameTemplate`
+    /// (`Cooldown.xml`) every action button inherits.
+    fn vm_with_a_cooldown_pane(world: &mut World) -> UiScript {
         let mut s = UiScript::new().expect("VM");
         s.set_screen_size(1024.0, 768.0);
-        s.run(&format!(
-            r#"cd = CreateFrame("Model", "CD", UIParent) cd:SetWidth(36) cd:SetHeight(36)
-               cd:SetPoint("CENTER", UIParent, "CENTER", 0, 0) cd:SetModel("{}")"#,
-            COOLDOWN_FILE.replace('\\', "\\\\")
-        ))
+        crate::ui_script::live::lend_world(world, &mut s, |s| {
+            s.run(&format!(
+                r#"cd = CreateFrame("Model", "CD", UIParent) cd:SetWidth(36) cd:SetHeight(36)
+                   cd:SetPoint("CENTER", UIParent, "CENTER", 0, 0) cd:SetModel("{}")"#,
+                COOLDOWN_FILE.replace('\\', "\\\\")
+            ))
+        })
         .expect("build the pane");
         s.resolve();
         s
     }
 
-    /// `model_facts_wanted` drains and only `SetModel` re-pushes, so a want skipped because the
-    /// asset is resident would leave every `<Model>` pane dark for the second VM's whole life.
+    /// `SetModel` creates the file's model inside the call (`0x95f9c2` -> `0x81f8f0`), and a
+    /// resident file's loaded callback runs in its registration (`0x960178` -> `0x8251b0`): a
+    /// rebuilt VM's pane on a file the host holds is seeded before `SetModel` returns.
     #[test]
     fn a_rebuilt_vm_is_told_about_a_file_the_host_already_loaded() {
         let key = benilla_ui::widget::model_key(COOLDOWN_FILE);
-        let mut state = TileState::default();
+        let mut world = World::new();
+        world.init_resource::<ModelFiles>();
 
-        // Session 1: nothing is resident, so the host is asked to load the file.
-        let mut first = vm_with_a_cooldown_pane();
+        // Session 1: nothing is resident, so the file is loading.
+        let mut first = vm_with_a_cooldown_pane(&mut world);
         assert!(
             first.visible_model_panes().is_empty(),
             "no facts yet ⇒ the pane is not on the paint list (the reference's draw gate)"
         );
-        assert_eq!(state.answer_facts(&mut first), vec![key.clone()]);
-        // …the asset lands: the facts are handed over and cached beside the handle.
-        state
+        assert!(
+            first.waiting_model_files().is_empty(),
+            "asked inside the call"
+        );
+        // …the asset lands: the facts are handed over and kept beside the handle.
+        world
+            .resource_mut::<ModelFiles>()
             .loaded
             .insert(key.clone(), (Handle::default(), cooldown_facts()));
         first.set_model_facts(COOLDOWN_FILE, cooldown_facts());
         assert_eq!(first.visible_model_panes().len(), 1);
 
         // Session 2, the logout/login (or `/reload`) rebuild: a fresh VM, the same file.
-        let mut second = vm_with_a_cooldown_pane();
+        let second = vm_with_a_cooldown_pane(&mut world);
         assert!(
-            second.visible_model_panes().is_empty(),
-            "a fresh VM starts knowing nothing about any file"
-        );
-        assert!(
-            state.answer_facts(&mut second).is_empty(),
-            "the file is resident here — there is nothing left to load"
+            second.waiting_model_files().is_empty(),
+            "the file is resident: nothing waits and nothing loads"
         );
         assert!(
             second.has_model_facts(COOLDOWN_FILE),
-            "the want was drained; if it is not answered NOW it is never answered again"
+            "answered inside the `SetModel` call"
         );
         assert_eq!(
             second.visible_model_panes().len(),
             1,
             "the second session's cooldown pane must paint exactly like the first's"
         );
+    }
+
+    /// A file named where no view was lent starts its load, or takes its resident facts, when the
+    /// call queue applies.
+    #[test]
+    fn a_file_named_with_no_view_lent_is_answered_from_the_call_queue() {
+        let key = benilla_ui::widget::model_key(COOLDOWN_FILE);
+        let mut world = World::new();
+        world.init_resource::<ModelFiles>();
+        world
+            .resource_mut::<ModelFiles>()
+            .loaded
+            .insert(key.clone(), (Handle::default(), cooldown_facts()));
+        let mut s = UiScript::new().expect("VM");
+        s.set_screen_size(1024.0, 768.0);
+        s.run(&format!(
+            r#"cd = CreateFrame("Model", "CD", UIParent) cd:SetModel("{}")"#,
+            COOLDOWN_FILE.replace('\\', "\\\\")
+        ))
+        .expect("build the pane");
+        assert_eq!(s.waiting_model_files(), vec![key.clone()]);
+        let lua = s.lua().clone();
+        ask_queued(&mut world, &lua, &key);
+        assert!(s.has_model_facts(COOLDOWN_FILE));
     }
 
     #[test]
@@ -1994,7 +2164,12 @@ mod tests {
             let mut queue = bevy::ecs::world::CommandQueue::default();
             {
                 let mut commands = Commands::new(&mut queue, &world);
-                state.adopt_vm(s, bridge, &mut commands, &mut table);
+                state.adopt_vm(
+                    s.map_or(0, UiScript::session),
+                    bridge,
+                    &mut commands,
+                    &mut table,
+                );
             }
             queue.apply(&mut world);
         };
@@ -2021,6 +2196,50 @@ mod tests {
             Some(clip_slot),
             "the tile's mat-anim rows go back to the table"
         );
+    }
+
+    /// The tile pass runs behind the paint's walk, so a pane draws in its `SetModel`'s frame
+    /// (`0x95f9c2`, `0x960240` -> `0x95fc30`): the walk adopts a rebuilt VM ahead of its first
+    /// requests, and the pass's own edge behind it keeps them.
+    #[test]
+    fn a_new_vms_first_requests_outlive_the_tile_pass_behind_the_walk() {
+        let mut world = World::new();
+        let mut table = MatAnimTable::default();
+        let mut bridge = UiModelTiles::default();
+        let mut state = TileState::default();
+        let mut arena = benilla_ui::widget::WidgetArena::new();
+        let handle = arena.create(benilla_ui::widget::FrameKind::Frame, None, None);
+        let req = || persp_req(UVec2::splat(36), 1.0, Vec3::ZERO, 0.0);
+        let mut pass = |state: &mut TileState, bridge: &mut UiModelTiles, session: u64| {
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            {
+                let mut commands = Commands::new(&mut queue, &world);
+                state.adopt_vm(session, bridge, &mut commands, &mut table);
+            }
+            queue.apply(&mut world);
+        };
+
+        // The first VM's walk, then its pass.
+        bridge.adopt_vm(1);
+        bridge.requests.insert(handle, req());
+        pass(&mut state, &mut bridge, 1);
+        assert_eq!(bridge.requests.len(), 1);
+
+        // The rebuilt VM's first walk drops the old VM's request and publishes its own, once…
+        bridge.adopt_vm(2);
+        assert!(bridge.requests.is_empty(), "the handle names another frame");
+        bridge.requests.insert(handle, req());
+        // …and the pass behind it, in that frame, still reads it.
+        pass(&mut state, &mut bridge, 2);
+        assert_eq!(
+            bridge.requests.len(),
+            1,
+            "the pass behind the walk must not drop what the walk just published"
+        );
+
+        // No VM: no walk runs, and the pass's edge clears the map.
+        pass(&mut state, &mut bridge, 0);
+        assert!(bridge.requests.is_empty());
     }
 
     /// A perspective-leg `TileRequest` with only the terms the leg reads.
