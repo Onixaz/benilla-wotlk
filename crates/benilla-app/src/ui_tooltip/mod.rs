@@ -137,7 +137,8 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
 /// The world frame's exit (`0x4f5c10`), inside the focus change behind its `OnLeave` (`0x4f5c23`)
 /// and ahead of the new focus's `OnEnter` (`0x494719`): a tracked object (`0x4f5c28`-`0x4f5c38`)
 /// runs the track with nothing (`0x4f5c4d`), which zeroes `"mouseover"` (`0x51f7eb`, `0x51f82d`)
-/// and fades the plate (`0x51f807`), and the cell clears (`0x4f5c55`, `0x4f5c5b`).
+/// and fades the plate (`0x51f807`), and the cell clears (`0x4f5c55`, `0x4f5c5b`). Last,
+/// tracked object or not, the cursor resets to the base mode (`0x4f5c62` -> `0x616920`).
 pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     let mut script = benilla_ui::script::UiScript::in_call(lua);
     let tracked = crate::ui_script::safe_world::with_world(|world| {
@@ -160,6 +161,7 @@ pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     if tracked {
         script.world_tooltip_fade();
     }
+    script.reset_cursor();
 }
 
 /// A rebuild callback on the unit `guid` (`0x512ab0`): the plate holding it, shown and not fading,

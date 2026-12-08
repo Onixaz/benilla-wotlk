@@ -1471,6 +1471,43 @@ fn the_world_frame_leaving_the_mouse_index_runs_its_exit() {
     }
 }
 
+/// The world frame's exit ends on the cursor's reset to the base mode, tracked object or not
+/// (`0x4f5c62` -> `0x616920`), inside the focus change (`0x494704`) and ahead of the new focus's
+/// `OnEnter` (`0x494719`): a script's cursor does not outlive the crossing, and the entered
+/// frame's own write stands.
+#[test]
+fn the_world_frames_exit_resets_the_cursor_ahead_of_the_enter() {
+    use crate::target::CursorKind;
+    let shown = |app: &App| {
+        app.world()
+            .resource::<crate::cursor::DisplayedCursor>()
+            .0
+            .kind
+    };
+    for (enter, after) in [
+        ("", CursorKind::Point),
+        (
+            r#"Pin:SetScript("OnEnter", function() SetCursor("INSPECT_CURSOR") end)"#,
+            CursorKind::Inspect,
+        ),
+    ] {
+        let (mut app, _) = crossing_app();
+        app.init_resource::<crate::cursor::DisplayedCursor>()
+            .init_resource::<crate::cursor::CursorRestore>();
+        walk_to(&mut app, 800.0, 600.0);
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.run(enter).unwrap();
+            s.run(r#"SetCursor("BUY_CURSOR")"#).unwrap();
+        })
+        .expect("a VM");
+        assert_eq!(shown(&app), CursorKind::Buy, "the verb's write (0x616800)");
+        // World -> frame, nothing tracked: the exit still resets.
+        walk_to(&mut app, 10.0, 10.0);
+        assert_eq!(eval(&mut app, "return WorldLeaves"), Some(1));
+        assert_eq!(shown(&app), after, "{enter}");
+    }
+}
+
 /// [`mouseover_app`] with `PAL` held and named; returns the app and `PAL`'s entity.
 fn named_hover_app() -> (App, Entity) {
     let (mut app, _, _) = mouseover_app();

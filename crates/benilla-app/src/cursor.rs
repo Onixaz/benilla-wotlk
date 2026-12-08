@@ -171,7 +171,8 @@ fn named_stem(cursor: &DisplayedCursor) -> bool {
 pub(crate) struct DisplayedCursor(pub(crate) crate::target::WorldCursor);
 
 /// The base the cell was last restored to with the pointer over the UI; `None` over the world and
-/// with no VM, so crossing back restores (`0x4f5c10`). A cursor verb's write counts as that restore.
+/// with no VM. The world frame's exit resets in the focus change (`0x4f5c62`) and counts as that
+/// restore, as a cursor verb's write does; interim until the base is a held cell (#1757).
 #[derive(Resource, Default)]
 pub(crate) struct CursorRestore {
     base: Option<crate::target::WorldCursor>,
@@ -240,8 +241,9 @@ impl CursorLive<'_> {
 /// a unit (`0x4fa21d`) the object track writes too: the targeting test's mode while a spell awaits
 /// its click (`0x4f81de`, `0x4f81ff`), else the reset, as its hit has no distance (`0x4f828a`,
 /// `0x4f8363`). Over any other frame it writes nothing (`0x4fa270`), and the cell keeps what a
-/// cursor verb wrote. Crossing onto the UI, or a base change there, restores the base once (the
-/// cursor's exit, `0x4f5c10`).
+/// cursor verb wrote. The crossing's reset is the exit's own (`0x4f5c62`, in the focus change);
+/// the one restore kept here is a derived base moving over the UI, and an exit run with no
+/// `World` lent, both interim until the base is a held cell with its own writers (#1757).
 pub(crate) fn write_world_cursor(
     world: Res<crate::target::WorldCursor>,
     over_ui: Res<crate::ui_script::PointerOverUi>,

@@ -373,6 +373,11 @@ impl super::UiScript {
     pub fn ui_cursor(&self) -> Option<UiCursorMode> {
         self.model_ref().ui_cursor
     }
+
+    /// The reset to the base mode (`0x616920`) as the world frame's exit runs it (`0x4f5c62`).
+    pub fn reset_cursor(&mut self) {
+        write_cursor(&mut self.model_mut(), None);
+    }
 }
 
 /// One write of the cursor's mode cell, as the host takes it inside the verb's call: the mode set
