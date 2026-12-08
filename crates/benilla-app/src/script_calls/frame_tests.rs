@@ -700,7 +700,8 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
     world
         .entity_mut(index[&PET])
         .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_CREATED_BY_SPELL, 883),
+            // The validator's pet gate is the pet number (`0x80dd17`), not a creating spell.
+            (benilla_protocol::field::FIELD_UNIT_PETNUMBER, 883),
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY, ME as u32),
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
         ])));
@@ -1534,7 +1535,8 @@ fn a_drop_on_the_pet_feeds_inside_its_call() {
     world
         .entity_mut(index[&PET])
         .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_CREATED_BY_SPELL, 883),
+            // The validator's pet gate is the pet number (`0x80dd17`), not a creating spell.
+            (benilla_protocol::field::FIELD_UNIT_PETNUMBER, 883),
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY, ME as u32),
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
         ])));

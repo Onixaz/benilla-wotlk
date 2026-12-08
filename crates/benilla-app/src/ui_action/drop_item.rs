@@ -17,19 +17,19 @@ use crate::target::WorldDropClick;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DropSet;
 
-/// The feed validator's three gates, in order: is this a pet I can feed? The food is not checked
-/// here; the server judges the diet (`Spell.cpp:5912`, `SPELL_FAILED_WRONG_PET_FOOD`).
+/// The feed validator's three gates (`0x80dcf0`), in order: is this a pet I can feed? The food is
+/// not checked here; the server judges the diet (`SPELL_FAILED_WRONG_PET_FOOD`).
 fn feedable_pet(
     pet: &benilla_protocol::ObjectFields,
     self_guid: u64,
     feed_pet_known: bool,
 ) -> bool {
-    // 1: `UNIT_CREATED_BY_SPELL` is set, so something summoned it.
-    pet.unit_created_by_spell().is_some()
-        // 2: `UNIT_FIELD_CREATEDBY` is my guid.
-        && pet.unit_created_by() == Some(self_guid)
-        // 3: the Feed Pet latch: an imp passes 1 and 2, but only hunters learn it.
+    // 1: `UNIT_FIELD_PETNUMBER` is set (`0x80dd17`), whatever made the pet.
+    pet.unit_pet_number() != 0
+        // 2: the Feed Pet latch (`0x80dd24`): an imp passes 1 and 3, but only hunters learn it.
         && feed_pet_known
+        // 3: `UNIT_FIELD_CREATEDBY` is my guid (`0x80dd4a`, `0x80dd51`).
+        && pet.unit_created_by() == Some(self_guid)
 }
 
 /// The world's entry into the feed validator: a held item's left click on the pet's model, its own press.
@@ -93,24 +93,31 @@ fn feed_leg(
         .flatten()
         .and_then(|&e| stores.get(e).ok())
     else {
-        return; // no pet, or not streamed in: silent, payload kept
+        debug!("DropItemOnUnit — no pet streamed in; payload kept");
+        return; // silent to the player, as every refusal here is
     };
     let Some(spell_id) = learned.feed_pet else {
-        return; // gate 3 fails outright: we never learned Feed Pet
+        debug!("DropItemOnUnit — Feed Pet not learned (gate 2); payload kept");
+        return;
     };
     if !feedable_pet(&pet_fields.0, self_guid.0, true) {
-        debug!("DropItemOnUnit(\"pet\") — not a pet I summoned; refused, payload kept");
+        debug!("DropItemOnUnit(\"pet\") — not a numbered pet of mine; refused, payload kept");
         return;
     }
     // The food: the held item's live guid. Only an item payload can be dropped on a unit.
     let Some(CursorPayload::Item(held)) = script.cursor_payload() else {
+        debug!("DropItemOnUnit — the cursor holds no item");
         return;
     };
     let slot0 = u8::try_from(held.slot.saturating_sub(1)).unwrap_or(0);
     let Some(item_guid) =
         crate::ui_items::slot_guid(&self_store.0, held.bag, slot0, &ladder.objects)
     else {
-        return; // the slot emptied: silent, as every refusal here is
+        debug!(
+            "DropItemOnUnit — bag {} slot {} holds no item; payload kept",
+            held.bag, held.slot
+        );
+        return;
     };
     debug!("DropItemOnUnit(\"pet\") — Feed Pet {spell_id} at item {item_guid:#x}");
     ladder.commit_targeted(spell_id, CastCommit::Spell, TargetedBind::Item(item_guid));
@@ -148,16 +155,16 @@ fn settled_click(
 mod tests {
     use super::*;
 
-    /// The feed validator's three gates, each failed alone.
+    /// The feed validator's three gates (`0x80dd17`, `0x80dd24`, `0x80dd4a`), each failed alone;
+    /// the pet's `UNIT_CREATED_BY_SPELL` is not one of them.
     #[test]
-    fn the_feed_gates_are_ownership_and_provenance() {
+    fn the_feed_gates_are_the_pet_number_the_latch_and_ownership() {
         use benilla_protocol::messages::ObjectFields;
         const ME: u64 = 0xDEAD_BEEF;
-        // Field 146 is `UNIT_CREATED_BY_SPELL`; 14/15 are `UNIT_FIELD_CREATEDBY`'s guid pair.
-        let pet = |created_by_spell: Option<u32>, created_by: Option<u64>| {
+        let pet = |pet_number: Option<u32>, created_by: Option<u64>| {
             let mut pairs: Vec<(u16, u32)> = Vec::new();
-            if let Some(s) = created_by_spell {
-                pairs.push((benilla_protocol::field::FIELD_UNIT_CREATED_BY_SPELL, s));
+            if let Some(n) = pet_number {
+                pairs.push((benilla_protocol::field::FIELD_UNIT_PETNUMBER, n));
             }
             if let Some(g) = created_by {
                 pairs.push((benilla_protocol::field::FIELD_UNIT_CREATEDBY, g as u32));
@@ -169,13 +176,17 @@ mod tests {
             ObjectFields::from_pairs(&pairs)
         };
         let mine = pet(Some(883), Some(ME));
-        assert!(feedable_pet(&mine, ME, true), "my own summoned pet feeds");
+        assert!(
+            mine.unit_created_by_spell().is_none(),
+            "a pet no spell created, as one a server command made"
+        );
+        assert!(feedable_pet(&mine, ME, true), "my own numbered pet feeds");
 
-        // 1: not summoned, though it names me.
+        // 1: no pet number, though it names me (a guardian).
         assert!(!feedable_pet(&pet(None, Some(ME)), ME, true));
-        // 2: summoned by someone else.
-        assert!(!feedable_pet(&pet(Some(883), Some(1)), ME, true));
-        // 3: a warlock's imp passes both field gates, but its owner never learns Feed Pet.
+        // 2: a warlock's imp passes both field gates, but its owner never learns Feed Pet.
         assert!(!feedable_pet(&mine, ME, false));
+        // 3: someone else's pet.
+        assert!(!feedable_pet(&pet(Some(883), Some(1)), ME, true));
     }
 }
