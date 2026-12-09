@@ -187,13 +187,13 @@ impl ScriptSelect<'_, '_> {
         let last = self.commit.selection.last;
         match last {
             Some(guid) => self.target_if_valid(guid, ui),
-            None => self.commit.clear(),
+            None => self.commit.clear(ui),
         }
     }
 
     /// `ClearTarget()`: deselect whatever the calls before it left selected.
-    pub(crate) fn clear_target(&mut self) {
-        self.commit.clear();
+    pub(crate) fn clear_target(&mut self, ui: &mut UiEvents) {
+        self.commit.clear(ui);
     }
 }
 
@@ -1249,7 +1249,7 @@ mod tests {
                                     select.target_by_name(&name, exact, &mut ui);
                                 }
                                 benilla_ui::script::ScriptCall::ClearTarget => {
-                                    select.clear_target();
+                                    select.clear_target(&mut ui);
                                 }
                                 _ => {}
                             }

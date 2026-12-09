@@ -637,7 +637,7 @@ fn apply_one(
                 appliers.p0().target_nearest(mode, reverse, ui.0);
             }
             ScriptCall::TargetLastTarget => appliers.p0().target_last_target(ui.0),
-            ScriptCall::ClearTarget => appliers.p0().clear_target(),
+            ScriptCall::ClearTarget => appliers.p0().clear_target(ui.0),
             ScriptCall::AttackTarget => appliers.p7().attack_target(ui),
             ScriptCall::StartAttack { unit: None, .. } => appliers.p7().start_attack(ui),
             ScriptCall::StartAttack {

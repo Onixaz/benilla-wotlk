@@ -1146,7 +1146,12 @@ mod tests {
         world
             .run_system_once(
                 |mut selection: ResMut<Selection>, mut seam: crate::creature_anim::AttackSeam| {
-                    super::super::click::clear(&mut selection, &mut seam, false);
+                    super::super::click::clear(
+                        &mut selection,
+                        &mut seam,
+                        false,
+                        &mut Vec::<&'static str>::new(),
+                    );
                 },
             )
             .expect("clear runs as a one-shot system");

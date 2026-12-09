@@ -731,6 +731,217 @@ fn a_verbs_write_through_the_world_loan_lands_and_shows_as_a_change() {
     assert_eq!(app.world().resource::<Changed>().0, [true]);
 }
 
+/// Production source per file, cut at its test module; test files left out.
+fn production_sources() -> Vec<(std::path::PathBuf, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).expect("the source tree") {
+            let path = entry.expect("a source entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name.ends_with(".rs") || name.ends_with("tests.rs") || name.starts_with("test_") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a source file");
+            let cut = text
+                .match_indices("#[cfg(test)]")
+                .find(|(at, _)| {
+                    // The item the attribute gates, past any further attributes, is a module.
+                    text[at + 12..]
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty() && !line.starts_with("#["))
+                        .is_some_and(|item| item.contains("mod ") && item.ends_with('{'))
+                })
+                .map_or(text.len(), |(at, _)| at);
+            out.push((path, text[..cut].to_string()));
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut out,
+    );
+    out
+}
+
+/// The text between the `open` at `from` and its matching `close`.
+fn balanced(text: &str, from: usize, open: char, close: char) -> &str {
+    let mut depth = 0usize;
+    for (i, c) in text[from..].char_indices() {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return &text[from + 1..from + i];
+            }
+        }
+    }
+    &text[from + 1..]
+}
+
+/// Every production `fn` by name, with its body.
+fn production_fns() -> Vec<(String, String)> {
+    let mut fns = Vec::new();
+    for (_, text) in production_sources() {
+        for (at, _) in text.match_indices("fn ") {
+            if at > 0 && text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let name: String = text[at + 3..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let Some(open) = text[at..].find(['{', ';']).map(|o| at + o) else {
+                continue;
+            };
+            if name.is_empty() || text[open..].starts_with(';') {
+                continue;
+            }
+            fns.push((name, code_only(balanced(&text, open, '{', '}'))));
+        }
+    }
+    fns
+}
+
+/// `body` with its string literals and line comments emptied, so a word in a message or a comment
+/// reads as no call.
+fn code_only(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push('"');
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+                out.push('"');
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `body` hands the handler queue's fire, or a queue of its own, to a command.
+fn queues_a_raise(body: &str) -> bool {
+    body.match_indices(".queue(").any(|(at, _)| {
+        let arg = balanced(body, at + ".queue".len(), '(', ')');
+        arg.contains("fire_handler_events") || arg.contains("UiEvents")
+    })
+}
+
+/// Whether `body` calls the free function `name` (a path or a bare call, never a method).
+fn calls(body: &str, name: &str) -> bool {
+    let call = format!("{name}(");
+    body.match_indices(&call).any(|(at, _)| {
+        let before = body[..at].chars().next_back();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    })
+}
+
+/// No scheduled system raises through a command: one that queues the handler queue's fire, or a
+/// queue of its own, on its `Commands` (directly or through a function that does) fires its raises
+/// when the schedule next applies commands, after whatever ran in between, where 12340 runs the
+/// listeners inside the raising code (`0x81b530`). A step that raises is exclusive and fires as it
+/// returns; a one-shot it runs applies its commands as it returns, inside the step. Production code
+/// builds no handler queue of its own either: the only handler queue is the `World`'s.
+#[test]
+fn no_scheduled_system_raises_through_a_command() {
+    let fns = production_fns();
+    let mut defined = std::collections::HashMap::<&str, usize>::new();
+    for (name, _) in &fns {
+        *defined.entry(name.as_str()).or_default() += 1;
+    }
+    let mut raising: std::collections::BTreeSet<&str> = fns
+        .iter()
+        .filter(|(_, body)| queues_a_raise(body))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    // A call resolves by name alone where one function bears it; a shared name (`new`, `step`)
+    // carries no raise to its callers.
+    loop {
+        let more: Vec<&str> = fns
+            .iter()
+            .filter(|(name, body)| {
+                !raising.contains(name.as_str())
+                    && raising
+                        .iter()
+                        .any(|r| defined.get(r) == Some(&1) && calls(body, r))
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        raising.extend(more);
+    }
+    let detached: Vec<String> = production_sources()
+        .into_iter()
+        .filter(|(_, text)| text.contains("UiEvents::default()"))
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(
+        detached.is_empty(),
+        "these files build a handler queue of their own, which only a command can fire: raise on the `World`'s, in an exclusive step:
+{detached:#?}"
+    );
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let world = app.world_mut();
+    let labels: Vec<_> = world
+        .resource::<bevy::ecs::schedule::Schedules>()
+        .iter()
+        .map(|(_, schedule)| schedule.label())
+        .collect();
+    let mut offenders = std::collections::BTreeSet::new();
+    for label in labels {
+        world.schedule_scope(label, |world, schedule| {
+            schedule.graph_mut().systems.initialize(world);
+            for (_, system, _) in schedule.graph().systems.iter() {
+                if system.is_exclusive() {
+                    continue;
+                }
+                let name = system.name().to_string();
+                let short = name
+                    .split('<')
+                    .next()
+                    .unwrap_or(&name)
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(&name)
+                    .to_string();
+                if raising.contains(short.as_str()) {
+                    offenders.insert(name);
+                }
+            }
+        });
+    }
+    assert!(
+        offenders.is_empty(),
+        "these scheduled systems raise through a command: make each an exclusive step that fires as it returns (`script_calls::raising_step`):
+{offenders:#?}
+(the functions that raise through a command: {raising:?})"
+    );
+}
+
 /// No scheduled system writes the handler queue without holding the `World`: one that did would
 /// fire its raises when its commands apply, after whatever ran in between, where 12340 runs the
 /// listeners inside the raising code (`0x81b530`). A scheduled step that raises is exclusive and

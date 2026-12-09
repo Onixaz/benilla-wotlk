@@ -225,6 +225,14 @@ const SLOTTED: &[(&str, &str)] = &[
     ("::view::publish_camera_pose", "Paint/WorldUpdate"),
     ("::ui_script::record_frame_time", "Paint/WorldUpdate"),
     ("::ui_notices::world_state_ui_timers", "Paint/WorldUpdate"),
+    (
+        "::creature_anim::impact::route_swing_impacts",
+        "Paint/WorldUpdate",
+    ),
+    (
+        "::vehicle::shot::send_trajectory_casts",
+        "Paint/WorldUpdate",
+    ),
     ("::vplates::drive_vplates", "Paint/Render"),
     ("::ui_models::sync_tiles", "Paint/Render"),
     ("::ui_script::extract::paint_script", "Paint/Render"),

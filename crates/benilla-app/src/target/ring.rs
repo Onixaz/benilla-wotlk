@@ -187,7 +187,11 @@ fn ring_step(
     // Last frame's (guid, dead), tracked every frame: a respawned creature reuses its guid, so
     // state armed only on a selection change would miss its second death.
     mut last_vitals: Local<Option<(u64, bool)>>,
-    mut seam: crate::creature_anim::AttackSeam,
+    // The clears' seam, and the queue their raises join, fired as the step's one-shot returns.
+    (mut seam, mut signals): (
+        crate::creature_anim::AttackSeam,
+        crate::ui_action::signals::QueuedSignals,
+    ),
     // Net entities are roots, so `Transform` is this frame's world position. `.0` filters on
     // `Guid`, which a torn-down unit sheds at the teardown while its model fades on. `.1` gives a
     // mounted target the mount model's footprint at its rendered scale, as the reference's ring
@@ -296,7 +300,8 @@ fn ring_step(
                 *last_vitals = selection.guid.map(|g| (g, is_dead));
                 if died {
                     // The selection set to nothing, so the dead target becomes the last one.
-                    deselect(&mut selection, &mut seam, !engaged.is_empty());
+                    deselect(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
+                    signals.flush(&mut seam.ecs);
                     *last_vitals = None;
                     state.shown = false;
                     state.verts.clear();
@@ -329,7 +334,8 @@ fn ring_step(
             // both removal paths. This also drops a selected corpse at respawn, which the server
             // destroys before the fresh create.
             Err(_) => {
-                clear(&mut selection, &mut seam, !engaged.is_empty());
+                clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
+                signals.flush(&mut seam.ecs);
                 *last_vitals = None;
                 *logged_guid = None;
                 true

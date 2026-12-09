@@ -1019,7 +1019,7 @@ mod breath;
 use breath::{classify_breath, fire_breath};
 
 mod impact;
-use impact::route_swing_impacts;
+pub(crate) use impact::route_swing_impacts;
 pub(crate) use impact::{DefenseAnim, PendingImpacts, SwingImpact, SwingSlowdown};
 
 /// The melee blood spurt.
@@ -1461,7 +1461,6 @@ impl Plugin for CreatureAnimPlugin {
                     crate::weapon_trail::fire_weapon_trails,
                     drive_hand_grip,
                     fire_anim_events,
-                    route_swing_impacts,
                     // Before the entity visuals, so the arrow changes on the keyframe's frame.
                     drive_nock_latch,
                     // The ranged prop's clip off the same keys: the bow bends on `$BWP`, a gun's
@@ -1487,6 +1486,14 @@ impl Plugin for CreatureAnimPlugin {
                     // `VisualSheath` must land before `resolve_equipment` reads it, or a sheath
                     // change double-swaps the weapon placement for a frame.
                     .before(crate::entities::EntityVisualsSet),
+            )
+            // The impact keys' round, in the objects' display update (`0x4d4b30` at `0x4faa74`),
+            // off the keys the frame's events crossed.
+            .add_systems(
+                Update,
+                route_swing_impacts
+                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                    .after(fire_anim_events),
             )
             // The CharProc 11 freeze marks after the driver; clocks hold only inside the chain.
             .add_systems(

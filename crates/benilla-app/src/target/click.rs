@@ -158,12 +158,14 @@ fn sky_deselect_step(
     mut selection: ResMut<Selection>,
     mut seam: crate::creature_anim::AttackSeam,
     self_q: Query<Has<Engaged>, With<SelfPlayer>>,
+    mut signals: crate::ui_action::signals::QueuedSignals,
 ) -> bool {
     if !click_cfg.deselect_on_click {
         return false;
     }
     let engaged = self_q.single().unwrap_or(false);
-    deselect(&mut selection, &mut seam, engaged);
+    deselect(&mut selection, &mut seam, engaged, &mut signals);
+    signals.flush(&mut seam.ecs);
     true
 }
 
@@ -287,7 +289,8 @@ fn world_click_step(
                 return false;
             }
             if click_cfg.deselect_on_click && (!payload_held.0 || occlusion.distance.is_finite()) {
-                deselect(&mut selection, &mut seam, engaged);
+                deselect(&mut selection, &mut seam, engaged, &mut signals);
+                signals.flush(&mut seam.ecs);
             }
         }
     }
@@ -343,8 +346,15 @@ impl Feedback<'_, '_> {
     /// Show `line` at the display (`0x5216f0`) in the click's turn, once its commands apply.
     fn line(&mut self, line: crate::ui_action::UiError) {
         crate::ui_action::show_in_turn(&mut self.ui, "click", line);
-        self.queue
-            .queue(crate::ui_script::live::fire_handler_events);
+        self.fire_raised();
+    }
+
+    /// Fire what the click raised as its one-shot returns, inside the click's exclusive step.
+    fn fire_raised(&mut self) {
+        if !self.ui.is_empty() {
+            self.queue
+                .queue(crate::ui_script::live::fire_handler_events);
+        }
     }
 
     /// Whether a walk started; the leash's refusal says `ERR_AUTOFOLLOW_TOO_FAR`.
@@ -463,29 +473,27 @@ impl Dispatch<'_, '_> {
     fn arm_auto_loot(&mut self) {
         let on =
             crate::ui_loot::is_auto_looting(&self.service.loot_cfg, self.service.script.as_deref());
-        let mut raised = crate::ui_script::live::UiEvents::default();
         let closed = self.seam.loot.set_auto_loot(
             on,
             &mut self.seam.loot_latch,
             &self.seam.net,
-            &mut raised,
+            &mut *self.feedback.ui,
         );
-        crate::ui_script::live::fire_after(&mut self.seam.ecs, raised);
+        self.feedback.fire_raised();
         self.deselect_dead(closed);
     }
 
     /// `CloseLoot(1, 0, 0)` ahead of a loot send (`0x6daec5`, `0x6dacf4`, `0x71115b`), its raises
-    /// once the system's commands apply.
+    /// in the click's step.
     fn close_open_loot(&mut self) {
-        let mut raised = crate::ui_script::live::UiEvents::default();
         let closed = crate::ui_loot::close_interaction(
             &mut self.seam.loot,
             &mut self.seam.loot_latch,
             &self.seam.net,
             true,
-            &mut raised,
+            &mut *self.feedback.ui,
         );
-        crate::ui_script::live::fire_after(&mut self.seam.ecs, raised);
+        self.feedback.fire_raised();
         self.deselect_dead(closed);
     }
 
@@ -2165,12 +2173,14 @@ fn deselect_asks_step(
     mut seam: crate::creature_anim::AttackSeam,
     engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
     mut guid_asks: MessageReader<DeselectGuid>,
+    mut signals: crate::ui_action::signals::QueuedSignals,
 ) -> bool {
     if guid_asks
         .read()
         .any(|ask| ask.0 == 0 || selection.guid == Some(ask.0))
     {
-        clear(&mut selection, &mut seam, !engaged.is_empty());
+        clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
+        signals.flush(&mut seam.ecs);
     }
     true
 }
@@ -2189,9 +2199,11 @@ pub(crate) fn deselect_guid_now(world: &mut World, guid: u64) -> bool {
                 |In(guid): In<u64>,
                  mut selection: ResMut<Selection>,
                  mut seam: crate::creature_anim::AttackSeam,
-                 engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>| {
+                 engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
+                 mut signals: crate::ui_action::signals::QueuedSignals| {
                     if guid == 0 || selection.guid == Some(guid) {
-                        clear(&mut selection, &mut seam, !engaged.is_empty());
+                        clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
+                        signals.flush(&mut seam.ecs);
                     }
                 },
                 guid,
@@ -2239,11 +2251,12 @@ pub(super) fn deselect(
     selection: &mut Selection,
     seam: &mut crate::creature_anim::AttackSeam,
     engaged: bool,
+    sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     if selection.guid.is_some() {
         selection.last = selection.guid;
     }
-    clear(selection, seam, engaged);
+    clear(selection, seam, engaged, sink);
 }
 
 /// Drop the target and send `CMSG_SET_SELECTION` 0 (a no-op with none): the teardown with its send,
@@ -2253,19 +2266,17 @@ pub(super) fn clear(
     selection: &mut Selection,
     seam: &mut crate::creature_anim::AttackSeam,
     engaged: bool,
+    sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     // Keyed on the guid: a group member's selection may hold no entity (`0x5241b0`).
     selection.target = None;
     if let Some(old) = selection.guid.take() {
-        // The teardown closes the old target's loot before its own send, its raises once the
-        // system's commands apply.
-        let mut raised = crate::ui_script::live::UiEvents::default();
-        seam.close_loot_on(old, &mut raised);
+        // The teardown closes the old target's loot before its own send, its raises into `sink`.
+        seam.close_loot_on(old, sink);
         let _ = seam.net.0.send(ClientCommand::SetSelection { guid: 0 });
         // The clear's combat-mode teardown (`0x5242b4`), the real StopAttack, which also
         // un-queues a pending on-next-swing strike.
-        seam.stop(engaged, &mut raised);
-        crate::ui_script::live::fire_after(&mut seam.ecs, raised);
+        seam.stop(engaged, sink);
     }
 }
 

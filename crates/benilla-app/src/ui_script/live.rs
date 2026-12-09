@@ -4203,21 +4203,6 @@ pub(crate) fn in_turn(world: &mut World, step: impl FnOnce(&mut World) + Send + 
     }
 }
 
-/// Fire `events`, raised where no event queue is held, once the system's commands apply, with the
-/// `World` lent.
-pub(crate) fn fire_after(ecs: &mut Commands, events: UiEvents) {
-    if events.is_empty() {
-        return;
-    }
-    ecs.queue(move |world: &mut World| {
-        let Some(mut ui) = world.get_resource_mut::<UiEvents>() else {
-            return;
-        };
-        ui.0.extend(events.0);
-        fire_handler_events(world);
-    });
-}
-
 /// Fires what the handler that just ran queued, in its order, with the `World` lent; it runs after
 /// each handler, not after each packet. With no VM they are dropped, as the reference has no
 /// listener before its UI loads.

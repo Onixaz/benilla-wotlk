@@ -64,8 +64,23 @@ fn interact_range_sq(store: &ObjectStore, guid: u64) -> Option<f32> {
 }
 
 /// The interact target's watchdog (`0x51fde0`): a held target with a reach is cleared with the goodbye (`0x51ff05`) when it is gone (`0x51fe2e`) or disabled (`0x51fe34`, which benilla's disable meets by taking the guid out of the index at once), when we are (`0x51fe5c`), when a GameObject we cannot interact with (`0x51fe77`: a ghost, or its reaction below neutral) or out of its use range (`0x51fe86`, [`crate::target::use_range::GoUseRange::within`]), when a player we cannot cooperate with (`0x51feba`) or a unit we cannot interact with (`0x51fed4`), or when either is past the stored reach (`0x51fef4`); an item is never watched (`0x51fe4f`).
+pub(crate) fn update_interact_target(world: &mut World) {
+    let guid = match world.run_system_cached(interact_watch_step) {
+        Err(bevy::ecs::system::RegisteredSystemError::Skipped(_)) => None,
+        ran => crate::script_calls::step_ran(ran).flatten(),
+    };
+    let Some(guid) = guid else {
+        return;
+    };
+    debug!("ui_session: interact target {guid:#x} out of reach or gone — clearing it");
+    // The goodbye (`0x51ff05`) and its raises run inside the watchdog's step.
+    clear_interact_target(world, guid);
+    crate::ui_script::live::fire_handler_events(world);
+}
+
+/// [`update_interact_target`]'s test: the held target's guid when it is to be cleared.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
-pub(crate) fn update_interact_target(
+fn interact_watch_step(
     target: Res<InteractTarget>,
     range: Res<InteractRange>,
     index: Res<GuidIndex>,
@@ -75,13 +90,10 @@ pub(crate) fn update_interact_target(
     reputations: Option<Res<crate::net::Reputations>>,
     party: Option<Res<crate::ui_party::GroupState>>,
     go_range: crate::target::use_range::GoUseRange,
-    mut queue: Commands,
-) {
-    let Some(guid) = target.0 else {
-        return;
-    };
+) -> Option<u64> {
+    let guid = target.0?;
     if range.0 <= 0.0 || benilla_protocol::guid::is_item(guid) {
-        return;
+        return None;
     }
     let object = index.0.get(&guid).copied();
     let clear = match (object.and_then(|e| objects.get(e).ok()), me.single().ok()) {
@@ -131,13 +143,7 @@ pub(crate) fn update_interact_target(
             }
         }
     };
-    if clear {
-        debug!("ui_session: interact target {guid:#x} out of reach or gone — clearing it");
-        queue.queue(move |world: &mut World| {
-            clear_interact_target(world, guid);
-            crate::ui_script::live::fire_handler_events(world);
-        });
-    }
+    clear.then_some(guid)
 }
 
 /// What the interact target's set and clear do to the object they name, past the window walk: the NPC sound, the base re-pick and the GameObject's own interaction legs.
