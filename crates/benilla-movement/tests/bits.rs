@@ -10,12 +10,15 @@ use benilla_movement::fall::{
     drop_after, drop_below_apex, drop_since_start, drop_since_start_here, fall_speed,
     latch_far_fall, peak_time, start_height_for, time_to_drop, time_to_drop_from_rest,
 };
+use benilla_movement::gather::Gather;
 use benilla_movement::ground::settle_floor_normal;
 use benilla_movement::lists::{FacetLists, List};
-use benilla_movement::math::{Facet, Plane, Vec3};
+use benilla_movement::math::{Bounds, Facet, Plane, Vec3};
 use benilla_movement::push::{bevel_normal, climb, fall_slide, slide};
+use benilla_movement::query::{collides_with, Mover};
 use benilla_movement::sweep::{first_contact, sweep_face, trim_to_plane, Polygon};
 use benilla_movement::walkable::follows_facet;
+use benilla_movement::world::{fill_facets, fill_facets_in, FacetSource};
 
 fn f(b: u32) -> f32 {
     f32::from_bits(b)
@@ -120,6 +123,186 @@ fn assert_polygon(p: &Polygon, v: &[u32], tags: &[u32]) {
     assert_eq!(got, v);
     let got: Vec<u32> = p.tag[..p.count].iter().map(|&t| t as u32).collect();
     assert_eq!(got, tags);
+}
+
+/// The unit's three answers: locally controlled, the active mover, a ghost.
+fn unit(u: [bool; 3]) -> Mover {
+    Mover {
+        locally_controlled: u[0],
+        active_mover: u[1],
+        ghost: u[2],
+    }
+}
+
+/// A world's answer: the facets' words, their ids, and whether the query succeeded.
+type Served = (&'static [u32], &'static [u64], bool);
+/// A facet list as words, and its ids.
+type Words = (&'static [u32], &'static [u64]);
+/// A query the world was asked: the body's box, the query box, the flags.
+type Asked = ([u32; 6], [u32; 6], u32);
+
+fn bounds(w: [u32; 6]) -> Bounds {
+    Bounds::new(v3([w[0], w[1], w[2]]), v3([w[3], w[4], w[5]]))
+}
+
+fn bounds_words(b: &Bounds) -> [u32; 6] {
+    [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].map(f32::to_bits)
+}
+
+fn assert_words(got: &[u32], want: &[u32]) {
+    assert_eq!(got.len(), want.len());
+    assert!(
+        got.iter().zip(want).all(|(&a, &b)| same32(a, b)),
+        "{got:08x?} != {want:08x?}"
+    );
+}
+
+fn assert_list(facets: &[Facet], ids: &[u64], want: Words) {
+    let got: Vec<u32> = facets
+        .iter()
+        .flat_map(|f| {
+            let (p, v) = (f.plane, f.v);
+            [
+                p.n.x, p.n.y, p.n.z, p.d, v[0].x, v[0].y, v[0].z, v[1].x, v[1].y, v[1].z, v[2].x,
+                v[2].y, v[2].z,
+            ]
+        })
+        .map(f32::to_bits)
+        .collect();
+    assert_words(&got, want.0);
+    assert_eq!(ids, want.1);
+}
+
+/// A world that answers each query from the first rule sharing a bit with its flags, else from
+/// the default, and keeps what it was asked.
+struct Rules {
+    rules: &'static [(u32, Served)],
+    default: Served,
+    asked: Vec<Asked>,
+}
+
+impl FacetSource for Rules {
+    fn query_facets(
+        &mut self,
+        body: &Bounds,
+        query: &Bounds,
+        flags: u32,
+        facets: &mut Vec<Facet>,
+        ids: &mut Vec<u64>,
+    ) -> bool {
+        self.asked
+            .push((bounds_words(body), bounds_words(query), flags));
+        let (w, i, ok) = self
+            .rules
+            .iter()
+            .find(|r| r.0 & flags != 0)
+            .map_or(self.default, |r| r.1);
+        facets.extend(w.chunks(13).map(facet));
+        ids.extend_from_slice(i);
+        ok
+    }
+}
+
+fn assert_asked(got: &[Asked], want: &[Asked]) {
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(want) {
+        assert_words(&g.0, &w.0);
+        assert_words(&g.1, &w.1);
+        assert_eq!(g.2, w.2);
+    }
+}
+
+/// A list fill: the boxes and flags it is given, what the world serves, and what it keeps.
+struct FillPin {
+    body: [u32; 6],
+    query: [u32; 6],
+    flags: u32,
+    served: Served,
+    ok: bool,
+    kept: Words,
+}
+
+fn check_fill(p: &FillPin, query_only: bool) {
+    let mut world = Rules {
+        rules: &[],
+        default: p.served,
+        asked: vec![],
+    };
+    let (mut facets, mut ids) = (vec![Facet::default()], vec![0]);
+    let ok = if query_only {
+        fill_facets_in(&mut world, &bounds(p.query), p.flags, &mut facets, &mut ids)
+    } else {
+        let (body, query) = (bounds(p.body), bounds(p.query));
+        fill_facets(&mut world, &body, &query, p.flags, &mut facets, &mut ids)
+    };
+    assert_eq!(ok, p.ok);
+    assert_asked(&world.asked, &[(p.body, p.query, p.flags)]);
+    assert_list(&facets, &ids, p.kept);
+}
+
+/// A gather: the block, the unit, the call's arguments, the cached box and the lists before,
+/// the world's answers, and the result, the queries, the lists and the cached box after.
+struct GatherPin {
+    /// Position, `+0x44`, `+0x48`, pitch, radius, height, step height, fall ms, fall start
+    /// height, fall speed.
+    block: [u32; 12],
+    unit: [bool; 3],
+    args: &'static [u32],
+    cached: [u32; 6],
+    movement: Words,
+    liquid: Words,
+    rules: &'static [(u32, Served)],
+    default: Served,
+    ok: bool,
+    calls: &'static [Asked],
+    movement_after: Words,
+    liquid_after: Words,
+    cached_after: [u32; 6],
+}
+
+fn check_gather(p: &GatherPin, step: bool) {
+    let w = p.block;
+    let b = MoveBlock {
+        position: v3([w[0], w[1], w[2]]),
+        flags: w[3],
+        flags2: w[4] as u16,
+        pitch: f(w[5]),
+        collision_radius: f(w[6]),
+        collision_height: f(w[7]),
+        step_height: f(w[8]),
+        fall_time_ms: w[9],
+        fall_start_z: f(w[10]),
+        fall_velocity: f(w[11]),
+        ..MoveBlock::default()
+    };
+    let mut lists = FacetLists {
+        movement: p.movement.0.chunks(13).map(facet).collect(),
+        movement_ids: p.movement.1.to_vec(),
+        liquid: p.liquid.0.chunks(13).map(facet).collect(),
+        liquid_ids: p.liquid.1.to_vec(),
+        query_box: bounds(p.cached),
+    };
+    let mut world = Rules {
+        rules: p.rules,
+        default: p.default,
+        asked: vec![],
+    };
+    let mut g = Gather {
+        mover: unit(p.unit),
+        transport: None,
+        world: &mut world,
+    };
+    let a = p.args;
+    let ok = if step {
+        g.for_step(&b, &mut lists, f(a[0]), a[1], v3([a[2], a[3], a[4]]))
+    } else {
+        g.for_move(&b, &mut lists, v3([a[0], a[1], a[2]]))
+    };
+    assert_eq!(ok, p.ok);
+    assert_asked(&world.asked, p.calls);
+    assert_list(&lists.movement, &lists.movement_ids, p.movement_after);
+    assert_list(&lists.liquid, &lists.liquid_ids, p.liquid_after);
+    assert_words(&bounds_words(&lists.query_box), &p.cached_after);
 }
 
 /// `0x986e10`.
@@ -3914,5 +4097,3517 @@ fn at_75ee60() {
         let facets: Vec<Facet> = fw.chunks(13).map(facet).collect();
         settle_floor_normal(&mut b, &facets);
         assert_v3(b.floor_normal, want);
+    }
+}
+
+/// `0x75e3d0`.
+#[test]
+fn at_75e3d0() {
+    for (flags, flags2, pitch, u, want) in [
+        (
+            0x10001001,
+            0x00004000,
+            0xbf25514e,
+            [true, false, false],
+            0x00100111,
+        ),
+        (
+            0x04200000,
+            0x00000000,
+            0xbf25514d,
+            [false, false, false],
+            0x00102111,
+        ),
+        (
+            0x16201000,
+            0x00000001,
+            0x7fc00000,
+            [false, false, false],
+            0x00122311,
+        ),
+        (
+            0x10001000,
+            0x00000001,
+            0x7fc00000,
+            [false, true, false],
+            0x80102111,
+        ),
+        (
+            0x00001000,
+            0x00000200,
+            0x3f000000,
+            [true, false, false],
+            0x00100111,
+        ),
+        (
+            0x06201000,
+            0x00000200,
+            0x7fc00000,
+            [false, true, false],
+            0x80122311,
+        ),
+        (
+            0x14001000,
+            0x00000200,
+            0x80000000,
+            [false, false, false],
+            0x00112111,
+        ),
+        (
+            0x10200000,
+            0x00004000,
+            0xbf25514d,
+            [false, true, false],
+            0x80102111,
+        ),
+        (
+            0x14001001,
+            0x00000001,
+            0xbf25514e,
+            [false, false, false],
+            0x00102111,
+        ),
+        (
+            0x00001000,
+            0x00004000,
+            0x3f000000,
+            [false, true, false],
+            0x80102111,
+        ),
+        (
+            0x06201000,
+            0x00004200,
+            0xbf25514d,
+            [true, false, false],
+            0x00100311,
+        ),
+        (
+            0x14200001,
+            0x00000000,
+            0xbfc00000,
+            [true, true, false],
+            0x80100111,
+        ),
+        (
+            0x00000000,
+            0x00000200,
+            0x3f000000,
+            [true, true, true],
+            0x80108111,
+        ),
+        (
+            0x06001000,
+            0x00000000,
+            0x80000000,
+            [false, false, false],
+            0x00122311,
+        ),
+        (
+            0x10200001,
+            0x00004000,
+            0xbf25514d,
+            [false, false, false],
+            0x00102111,
+        ),
+        (
+            0x16000001,
+            0x00000001,
+            0x3f000000,
+            [false, false, false],
+            0x00132311,
+        ),
+        (
+            0x06200000,
+            0x00000000,
+            0x80000000,
+            [true, false, true],
+            0x00128311,
+        ),
+        (
+            0x06201001,
+            0x00004000,
+            0x80000000,
+            [false, false, false],
+            0x00102311,
+        ),
+        (
+            0x02201000,
+            0x00004000,
+            0xbf25514d,
+            [false, true, false],
+            0x80102311,
+        ),
+        (
+            0x10000000,
+            0x00000200,
+            0xbf25514d,
+            [false, false, false],
+            0x00112111,
+        ),
+        (
+            0x12000000,
+            0x00004000,
+            0x80000000,
+            [false, true, false],
+            0x80112311,
+        ),
+        (
+            0x14000001,
+            0x00000001,
+            0xbf25514c,
+            [false, true, false],
+            0x80112111,
+        ),
+        (
+            0x10000000,
+            0x00004200,
+            0xbfc00000,
+            [true, false, false],
+            0x00110111,
+        ),
+        (
+            0x02200000,
+            0x00000200,
+            0x00000000,
+            [true, true, true],
+            0x80128311,
+        ),
+        (
+            0x02001000,
+            0x00000000,
+            0x00000000,
+            [true, true, false],
+            0x80120311,
+        ),
+        (
+            0x10001001,
+            0x00000001,
+            0x7fc00000,
+            [true, false, true],
+            0x00108111,
+        ),
+        (
+            0x10000000,
+            0x00000200,
+            0x00000000,
+            [true, true, false],
+            0x80110111,
+        ),
+        (
+            0x02200001,
+            0x00004200,
+            0xbf25514e,
+            [true, true, true],
+            0x80108311,
+        ),
+        (
+            0x10001000,
+            0x00004000,
+            0x7fc00000,
+            [false, false, false],
+            0x00102111,
+        ),
+        (
+            0x16000000,
+            0x00004000,
+            0x3f000000,
+            [false, false, false],
+            0x00112311,
+        ),
+        (
+            0x04001001,
+            0x00004200,
+            0x80000000,
+            [true, false, true],
+            0x00108111,
+        ),
+        (
+            0x10201001,
+            0x00000001,
+            0xbf25514c,
+            [true, true, true],
+            0x80108111,
+        ),
+        (
+            0x12001001,
+            0x00004000,
+            0x7fc00000,
+            [false, false, false],
+            0x00102311,
+        ),
+        (
+            0x12001000,
+            0x00000200,
+            0x3f000000,
+            [true, true, true],
+            0x80138311,
+        ),
+        (
+            0x16000001,
+            0x00000000,
+            0x80000000,
+            [true, false, true],
+            0x00138311,
+        ),
+        (
+            0x12200000,
+            0x00000000,
+            0xbf25514c,
+            [false, false, false],
+            0x00122311,
+        ),
+        (
+            0x10000001,
+            0x00000001,
+            0xbf25514e,
+            [true, false, true],
+            0x00108111,
+        ),
+        (
+            0x12001000,
+            0x00000200,
+            0x80000000,
+            [false, true, false],
+            0x80132311,
+        ),
+        (
+            0x06200000,
+            0x00004000,
+            0xbf25514d,
+            [true, false, true],
+            0x00108311,
+        ),
+        (
+            0x16001000,
+            0x00004000,
+            0x00000000,
+            [true, true, true],
+            0x80118311,
+        ),
+        (
+            0x02000000,
+            0x00004200,
+            0x00000000,
+            [true, true, false],
+            0x80100311,
+        ),
+        (
+            0x14201000,
+            0x00000200,
+            0xbf25514d,
+            [true, true, true],
+            0x80108111,
+        ),
+        (
+            0x14000000,
+            0x00004000,
+            0x3f000000,
+            [false, true, false],
+            0x80112111,
+        ),
+        (
+            0x10000000,
+            0x00004200,
+            0x80000000,
+            [true, true, true],
+            0x80118111,
+        ),
+        (
+            0x12001000,
+            0x00004000,
+            0xbf25514c,
+            [true, false, false],
+            0x00110311,
+        ),
+        (
+            0x12000000,
+            0x00004200,
+            0x3f000000,
+            [true, false, true],
+            0x00118311,
+        ),
+        (
+            0x12001000,
+            0x00004200,
+            0x7fc00000,
+            [false, false, false],
+            0x00112311,
+        ),
+        (
+            0x12000000,
+            0x00004000,
+            0x7fc00000,
+            [false, true, false],
+            0x80102311,
+        ),
+    ] {
+        let b = MoveBlock {
+            flags,
+            flags2: flags2 as u16,
+            pitch: f(pitch),
+            ..MoveBlock::default()
+        };
+        assert_eq!(collides_with(&b, &unit(u)), want);
+    }
+}
+
+/// `0x783910`.
+#[test]
+fn at_783910() {
+    let cases: &[FillPin] = &[
+        FillPin {
+            body: [
+                0xc51847da, 0xc4939a5c, 0xc3119901, 0xc5182072, 0xc4934b8e, 0xc30f91e5,
+            ],
+            query: [
+                0xc51847da, 0xc4939a5c, 0xc3119901, 0xc5182072, 0xc4934b8e, 0xc30f91e5,
+            ],
+            flags: 0x00004000,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbc, 0x4311e5ce, 0xc5189426, 0xc49432f5,
+                    0xc311e5ce, 0xc517d426, 0xc493995b, 0xc311e5ce, 0xc51850f3, 0xc492b2f5,
+                    0xc311e5ce, 0xbf800000, 0x00000000, 0xbf800000, 0xc5181ba6, 0xc5181ba6,
+                    0xc49372f5, 0xc30d91e5, 0xc5181ba6, 0xc492f2f5, 0xc3129901, 0xc5181ba6,
+                    0xc493f2f5, 0xc3129901,
+                ],
+                &[0x000000eb8f15bad7, 0x000000eb8f15bad8],
+                false,
+            ),
+            ok: false,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0x453a76ff, 0x4539ba66, 0x4397108e, 0x453ac6ff, 0x453a0a66, 0x439a688e,
+            ],
+            query: [
+                0x453a46ff, 0x45398a66, 0x4395908e, 0x453af6ff, 0x453a3a66, 0x439be88e,
+            ],
+            flags: 0x00100311,
+            served: (
+                &[
+                    0xbcedec41, 0xbe925e76, 0x3f753418, 0x4421737b, 0x453a3eff, 0x45398266,
+                    0x439700ab, 0x453afeff, 0x4539cf33, 0x4397e69f, 0x453a8232, 0x453a4266,
+                    0x4398db69, 0x00000000, 0x00000000, 0x3f248dbc, 0xc3980f46, 0x453a3eff,
+                    0x45398266, 0x43980f46, 0x453afeff, 0x4539cf33, 0x43980f46, 0x453a8232,
+                    0x453a4266, 0x43980f46, 0xbf800000, 0x00000000, 0x80000000, 0x453aa728,
+                    0x453aa728, 0x4539e266, 0x439a688e, 0x453aa728, 0x453a2266, 0x4397908e,
+                    0x453aa728, 0x4539a266, 0x4397908e,
+                ],
+                &[0x000000483f4290b7, 0x000000483f4290b8, 0x000000483f4290b9],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0xbcedec41, 0xbe925e76, 0x3f753418, 0x4421737b, 0x453a3eff, 0x45398266,
+                    0x439700ab, 0x453afeff, 0x4539cf33, 0x4397e69f, 0x453a8232, 0x453a4266,
+                    0x4398db69, 0x00000000, 0x00000000, 0x3f248dbc, 0xc3980f46, 0x453a3eff,
+                    0x45398266, 0x43980f46, 0x453afeff, 0x4539cf33, 0x43980f46, 0x453a8232,
+                    0x453a4266, 0x43980f46, 0xbf800000, 0x00000000, 0x80000000, 0x453aa728,
+                    0x453aa728, 0x4539e266, 0x439a688e, 0x453aa728, 0x453a2266, 0x4397908e,
+                    0x453aa728, 0x4539a266, 0x4397908e,
+                ],
+                &[0x000000483f4290b7, 0x000000483f4290b8, 0x000000483f4290b9],
+            ),
+        },
+        FillPin {
+            body: [
+                0x45094c3e, 0xc4ee2d86, 0xc2db09a1, 0x450998b0, 0xc4ed94a2, 0xc2d009a1,
+            ],
+            query: [
+                0x45096c3e, 0xc4eded86, 0xc2d709a1, 0x450978b0, 0xc4edd4a2, 0xc2d409a1,
+            ],
+            flags: 0x00102111,
+            served: (&[], &[], true),
+            ok: true,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0xc4a52252, 0x451c5c5b, 0xc29f39b0, 0xc4a4896e, 0x451ca8cd, 0xc291d9b0,
+            ],
+            query: [
+                0xc4a58252, 0x451c2c5b, 0xc2a539b0, 0xc4a4296e, 0x451cd8cd, 0xc28bd9b0,
+            ],
+            flags: 0x00102111,
+            served: (&[], &[], false),
+            ok: false,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0x42decd17, 0x445199fe, 0x42c3ba50, 0x42ec2d79, 0x4453460a, 0x42d403c5,
+            ],
+            query: [
+                0x42e0cd17, 0x4451d9fe, 0x42c5ba50, 0x42ea2d79, 0x4453060a, 0x42d203c5,
+            ],
+            flags: 0x00020000,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc2c7b99a, 0x42d97d48, 0x4450f004,
+                    0x42c7b99a, 0x42f17d48, 0x44522337, 0x42c7b99a, 0x42e1e3ae, 0x4453f004,
+                    0x42c7b99a, 0xbf800000, 0x00000000, 0x80000000, 0x42e82e2f, 0x42e82e2f,
+                    0x44527004, 0x42d403c5, 0x42e82e2f, 0x44537004, 0x42c5ba50, 0x42e82e2f,
+                    0x44517004, 0x42c5ba50, 0x00000000, 0x80000000, 0x3f800000, 0xc2c720b6,
+                    0x42e82cc3, 0x44513004, 0x42c720b6, 0x42e82cc3, 0x4453b004, 0x42c720b6,
+                    0x42d82cc3, 0x44527004, 0x42c720b6,
+                ],
+                &[0x0000000ec916deda, 0x0000000ec916dedb, 0x0000000ec916dedc],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc2c7b99a, 0x42d97d48, 0x4450f004,
+                    0x42c7b99a, 0x42f17d48, 0x44522337, 0x42c7b99a, 0x42e1e3ae, 0x4453f004,
+                    0x42c7b99a, 0xbf800000, 0x00000000, 0x80000000, 0x42e82e2f, 0x42e82e2f,
+                    0x44527004, 0x42d403c5, 0x42e82e2f, 0x44537004, 0x42c5ba50, 0x42e82e2f,
+                    0x44517004, 0x42c5ba50, 0x00000000, 0x80000000, 0x3f800000, 0xc2c720b6,
+                    0x42e82cc3, 0x44513004, 0x42c720b6, 0x42e82cc3, 0x4453b004, 0x42c720b6,
+                    0x42d82cc3, 0x44527004, 0x42c720b6,
+                ],
+                &[0x0000000ec916deda, 0x0000000ec916dedb, 0x0000000ec916dedc],
+            ),
+        },
+        FillPin {
+            body: [
+                0x44d0976b, 0xc4acf5c1, 0xc315b6a7, 0x44d12cc1, 0xc4ac606b, 0xc30f625f,
+            ],
+            query: [
+                0x44d0b76b, 0xc4acd5c1, 0xc314b6a7, 0x44d10cc1, 0xc4ac806b, 0xc310625f,
+            ],
+            flags: 0x00004000,
+            served: (&[], &[], true),
+            ok: true,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0x44b32997, 0x4524f2ec, 0xc2a8179d, 0x44b3f961, 0x45255ad2, 0xc294a408,
+            ],
+            query: [
+                0x44b36997, 0x452512ec, 0xc2a4179d, 0x44b3b961, 0x45253ad2, 0xc298a408,
+            ],
+            flags: 0x00004000,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x42a617f8, 0x44b2f17c, 0x4524d6df,
+                    0xc2a617f8, 0x44b4317c, 0x452516df, 0xc2a617f8, 0x44b3617c, 0x452576df,
+                    0xc2a617f8, 0x00000000, 0x00000000, 0x80000000, 0x42a6179d, 0x44b2d17c,
+                    0x4524c6df, 0xc2a6179d, 0x44b4517c, 0x452513ac, 0xc2a6179d, 0x44b357e2,
+                    0x452586df, 0xc2a6179d, 0x3ec01cc0, 0xbf3e1ddb, 0x3f0e00cc, 0x44b7bd27,
+                    0x44b2d17c, 0x4524c6df, 0xc2afc8a9, 0x44b4517c, 0x452513ac, 0xc2b32a5f,
+                    0x44b357e2, 0x452586df, 0xc295558b,
+                ],
+                &[0x000000e05151e155, 0x000000e05151e156, 0x000000e05151e157],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x42a617f8, 0x44b2f17c, 0x4524d6df,
+                    0xc2a617f8, 0x44b4317c, 0x452516df, 0xc2a617f8, 0x44b3617c, 0x452576df,
+                    0xc2a617f8,
+                ],
+                &[0x000000e05151e155],
+            ),
+        },
+        FillPin {
+            body: [
+                0x44b36997, 0x452512ec, 0xc2a4179d, 0x44b3b961, 0x45253ad2, 0xc298a408,
+            ],
+            query: [
+                0x44b36997, 0x452512ec, 0xc2a4179d, 0x44b3b961, 0x45253ad2, 0xc298a408,
+            ],
+            flags: 0x00004000,
+            served: (&[], &[], false),
+            ok: false,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0x453a96ff, 0x4539da66, 0x4398108e, 0x453aa6ff, 0x4539ea66, 0x4399688e,
+            ],
+            query: [
+                0x453a96ff, 0x4539da66, 0x4398108e, 0x453aa6ff, 0x4539ea66, 0x4399688e,
+            ],
+            flags: 0x00004000,
+            served: (
+                &[
+                    0xbf800000, 0x00000000, 0x3f248dba, 0x453aa728, 0x453aa728, 0x4539e266,
+                    0x439a688e, 0x453aa728, 0x453a2266, 0x4397908e, 0x453aa728, 0x4539a266,
+                    0x4397908e,
+                ],
+                &[0x00000081394cf580],
+                true,
+            ),
+            ok: true,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0xc4a52252, 0x451c5c5b, 0xc29f39b0, 0xc4a4896e, 0x451ca8cd, 0xc291d9b0,
+            ],
+            query: [
+                0xc4a58252, 0x451c2c5b, 0xc2a539b0, 0xc4a4296e, 0x451cd8cd, 0xc28bd9b0,
+            ],
+            flags: 0x00104111,
+            served: (
+                &[
+                    0xbf800000, 0x00000000, 0x3f248dbc, 0xc4a4c963, 0xc4a4c963, 0x451c8294,
+                    0xc291d9b0, 0xc4a4c963, 0x451cc294, 0xc29d39b0, 0xc4a4c963, 0x451c4294,
+                    0xc29d39b0, 0xbf800000, 0x00000000, 0x80000000, 0xc4a4c96e, 0xc4a4c96e,
+                    0x451c8294, 0xc291d9b0, 0xc4a4c96e, 0x451cc294, 0xc29d39b0, 0xc4a4c96e,
+                    0x451c4294, 0xc29d39b0,
+                ],
+                &[0x000000205762884a, 0x000000205762884b],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0xbf800000, 0x00000000, 0x3f248dbc, 0xc4a4c963, 0xc4a4c963, 0x451c8294,
+                    0xc291d9b0, 0xc4a4c963, 0x451cc294, 0xc29d39b0, 0xc4a4c963, 0x451c4294,
+                    0xc29d39b0,
+                ],
+                &[0x000000205762884a],
+            ),
+        },
+        FillPin {
+            body: [
+                0xc4d90415, 0xc41eaf6e, 0x439c5025, 0xc4d8eb31, 0xc41e7da6, 0x439d53b3,
+            ],
+            query: [
+                0xc4d90415, 0xc41eaf6e, 0x439c5025, 0xc4d8eb31, 0xc41e7da6, 0x439d53b3,
+            ],
+            flags: 0x00104111,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39c29bf, 0xc4d9b7a3, 0xc420168a,
+                    0x439c29bf, 0xc4d837a3, 0xc41ee357, 0x439c29bf, 0xc4d9313d, 0xc41d168a,
+                    0x439c29bf, 0xbf800000, 0x00000000, 0x80000000, 0xc4d8e198, 0xc4d8e198,
+                    0xc41e968a, 0x439e53b3, 0xc4d8e198, 0xc41d968a, 0x439bd025, 0xc4d8e198,
+                    0xc41f968a, 0x439bd025, 0x00000000, 0x00000000, 0x3f800000, 0xc39c4ff8,
+                    0xc4d9b7a3, 0xc420168a, 0x439c4ff8, 0xc4d837a3, 0xc41ee357, 0x439c4ff8,
+                    0xc4d9313d, 0xc41d168a, 0x439c4ff8, 0xbf800000, 0x00000000, 0x3f800000,
+                    0xc4d8eb26, 0xc4d8eb26, 0xc41e968a, 0x439e53b3, 0xc4d8eb26, 0xc41d968a,
+                    0x439bd025, 0xc4d8eb26, 0xc41f968a, 0x439bd025,
+                ],
+                &[
+                    0x0000006c7bd6ab15,
+                    0x0000006c7bd6ab16,
+                    0x0000006c7bd6ab17,
+                    0x0000006c7bd6ab18,
+                ],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39c29bf, 0xc4d9b7a3, 0xc420168a,
+                    0x439c29bf, 0xc4d837a3, 0xc41ee357, 0x439c29bf, 0xc4d9313d, 0xc41d168a,
+                    0x439c29bf, 0x00000000, 0x00000000, 0x3f800000, 0xc39c4ff8, 0xc4d9b7a3,
+                    0xc420168a, 0x439c4ff8, 0xc4d837a3, 0xc41ee357, 0x439c4ff8, 0xc4d9313d,
+                    0xc41d168a, 0x439c4ff8, 0xbf800000, 0x00000000, 0x3f800000, 0xc4d8eb26,
+                    0xc4d8eb26, 0xc41e968a, 0x439e53b3, 0xc4d8eb26, 0xc41d968a, 0x439bd025,
+                    0xc4d8eb26, 0xc41f968a, 0x439bd025,
+                ],
+                &[0x0000006c7bd6ab15, 0x0000006c7bd6ab17, 0x0000006c7bd6ab18],
+            ),
+        },
+        FillPin {
+            body: [
+                0xbf835dca, 0xbf5b8769, 0xbe1a125e, 0x3f406253, 0x3f6b967e, 0x40175ef7,
+            ],
+            query: [
+                0xbf06bb94, 0xbeb70ed1, 0x3eb2f6d1, 0x3e80c4a6, 0x3ed72cfd, 0x3feebdee,
+            ],
+            flags: 0x00004000,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbc, 0xbeb24109, 0xc0c46594, 0xc0beff0f,
+                    0x3eb24109, 0x40bb9a6c, 0xbf9595d4, 0x3eb24109, 0xbff7fcb7, 0x40c100f1,
+                    0x3eb24109, 0xbf800000, 0x00000000, 0x3f248dbc, 0x3e85e35e, 0x3e85e35e,
+                    0x3d0078af, 0x40775ef7, 0x3e85e35e, 0x408100f1, 0xbf268498, 0x3e85e35e,
+                    0xc07dfe1d, 0xbf268498, 0x00000000, 0x80000000, 0x3f248dba, 0xbeb240c6,
+                    0xbf06bb94, 0xc09eff0f, 0x3eb240c6, 0xbf06bb94, 0x40a100f1, 0x3eb240c6,
+                    0xc1086bb9, 0x3d0078af, 0x3eb240c6, 0xbf800000, 0x00000000, 0x80000000,
+                    0x3fa03129, 0x3fa03129, 0x3d0078af, 0x40775ef7, 0x3fa03129, 0x408100f1,
+                    0xbf268498, 0x3fa03129, 0xc07dfe1d, 0xbf268498,
+                ],
+                &[
+                    0x00000078d235c547,
+                    0x00000078d235c548,
+                    0x00000078d235c549,
+                    0x00000078d235c54a,
+                ],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbc, 0xbeb24109, 0xc0c46594, 0xc0beff0f,
+                    0x3eb24109, 0x40bb9a6c, 0xbf9595d4, 0x3eb24109, 0xbff7fcb7, 0x40c100f1,
+                    0x3eb24109, 0xbf800000, 0x00000000, 0x3f248dbc, 0x3e85e35e, 0x3e85e35e,
+                    0x3d0078af, 0x40775ef7, 0x3e85e35e, 0x408100f1, 0xbf268498, 0x3e85e35e,
+                    0xc07dfe1d, 0xbf268498,
+                ],
+                &[0x00000078d235c547, 0x00000078d235c548],
+            ),
+        },
+        FillPin {
+            body: [
+                0xc51867da, 0xc493da5c, 0xc3139901, 0xc5180072, 0xc4930b8e, 0xc30d91e5,
+            ],
+            query: [
+                0xc51857da, 0xc493ba5c, 0xc3129901, 0xc5181072, 0xc4932b8e, 0xc30e91e5,
+            ],
+            flags: 0x00004000,
+            served: (&[], &[], true),
+            ok: true,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0xc4d91415, 0xc41ecf6e, 0x439c1025, 0xc4d8db31, 0xc41e5da6, 0x439d93b3,
+            ],
+            query: [
+                0xc4d9a415, 0xc41fef6e, 0x4399d025, 0xc4d84b31, 0xc41d3da6, 0x439fd3b3,
+            ],
+            flags: 0x00104111,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39c5022, 0xc4d9b7a3, 0xc420168a,
+                    0x439c5022, 0xc4d837a3, 0xc41ee357, 0x439c5022, 0xc4d9313d, 0xc41d168a,
+                    0x439c5022, 0x00000000, 0x80000000, 0x3f800000, 0xc39c4edd, 0xc4d8eb26,
+                    0xc41fd68a, 0x439c4edd, 0xc4d8eb26, 0xc41d568a, 0x439c4edd, 0xc4d9eb26,
+                    0xc41e968a, 0x439c4edd,
+                ],
+                &[0x0000009af360931d, 0x0000009af360931e],
+                false,
+            ),
+            ok: false,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0xc51847da, 0xc4939a5c, 0xc3119901, 0xc5182072, 0xc4934b8e, 0xc30f91e5,
+            ],
+            query: [
+                0xc51897da, 0xc4943a5c, 0xc3169901, 0xc517d072, 0xc492ab8e, 0xc30a91e5,
+            ],
+            flags: 0x00104111,
+            served: (
+                &[
+                    0xbde055e1, 0x3e88035b, 0x3f753419, 0x433a6a9d, 0xc5189426, 0xc49432f5,
+                    0xc310fd94, 0xc517d426, 0xc493995b, 0xc310f311, 0xc51850f3, 0xc492b2f5,
+                    0xc313d6a1, 0x00000000, 0x00000000, 0x3f800000, 0x43119b90, 0xc5189426,
+                    0xc49432f5, 0xc3119b90, 0xc517d426, 0xc493995b, 0xc3119b90, 0xc51850f3,
+                    0xc492b2f5, 0xc3119b90, 0xbf800000, 0x00000000, 0x3f248dbb, 0xc518204a,
+                    0xc518204a, 0xc49372f5, 0xc30d91e5, 0xc518204a, 0xc492f2f5, 0xc3129901,
+                    0xc518204a, 0xc493f2f5, 0xc3129901, 0x00000000, 0x80000000, 0x3f800000,
+                    0x4311995c, 0xc5182078, 0xc49412f5, 0xc311995c, 0xc5182078, 0xc492d2f5,
+                    0xc311995c, 0xc518a078, 0xc49372f5, 0xc311995c, 0x00000000, 0x80000000,
+                    0x3f248dbc, 0x4311992f, 0xc5183426, 0xc49412f5, 0xc311992f, 0xc5183426,
+                    0xc492d2f5, 0xc311992f, 0xc518b426, 0xc49372f5, 0xc311992f,
+                ],
+                &[
+                    0x0000008a2ba29f78,
+                    0x0000008a2ba29f79,
+                    0x0000008a2ba29f7a,
+                    0x0000008a2ba29f7b,
+                    0x0000008a2ba29f7c,
+                ],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0xbde055e1, 0x3e88035b, 0x3f753419, 0x433a6a9d, 0xc5189426, 0xc49432f5,
+                    0xc310fd94, 0xc517d426, 0xc493995b, 0xc310f311, 0xc51850f3, 0xc492b2f5,
+                    0xc313d6a1, 0x00000000, 0x00000000, 0x3f800000, 0x43119b90, 0xc5189426,
+                    0xc49432f5, 0xc3119b90, 0xc517d426, 0xc493995b, 0xc3119b90, 0xc51850f3,
+                    0xc492b2f5, 0xc3119b90, 0xbf800000, 0x00000000, 0x3f248dbb, 0xc518204a,
+                    0xc518204a, 0xc49372f5, 0xc30d91e5, 0xc518204a, 0xc492f2f5, 0xc3129901,
+                    0xc518204a, 0xc493f2f5, 0xc3129901, 0x00000000, 0x80000000, 0x3f800000,
+                    0x4311995c, 0xc5182078, 0xc49412f5, 0xc311995c, 0xc5182078, 0xc492d2f5,
+                    0xc311995c, 0xc518a078, 0xc49372f5, 0xc311995c, 0x00000000, 0x80000000,
+                    0x3f248dbc, 0x4311992f, 0xc5183426, 0xc49412f5, 0xc311992f, 0xc5183426,
+                    0xc492d2f5, 0xc311992f, 0xc518b426, 0xc49372f5, 0xc311992f,
+                ],
+                &[
+                    0x0000008a2ba29f78,
+                    0x0000008a2ba29f79,
+                    0x0000008a2ba29f7a,
+                    0x0000008a2ba29f7b,
+                    0x0000008a2ba29f7c,
+                ],
+            ),
+        },
+        FillPin {
+            body: [
+                0xc50914f6, 0x449b26a2, 0xc341ed4f, 0xc508f884, 0x449b5f86, 0xc33ddeac,
+            ],
+            query: [
+                0xc5091cf6, 0x449b16a2, 0xc3426d4f, 0xc508f084, 0x449b6f86, 0xc33d5eac,
+            ],
+            flags: 0x00004000,
+            served: (
+                &[
+                    0x00000000, 0x80000000, 0x7fc00000, 0x43416daa, 0xc508fa4b, 0x449aa314,
+                    0xc3416daa, 0xc508fa4b, 0x449be314, 0xc3416daa, 0xc5097a4b, 0x449b4314,
+                    0xc3416daa, 0x00000000, 0x00000000, 0x3f800000, 0x43416daa, 0xc50966bd,
+                    0x449a8314, 0xc3416daa, 0xc508a6bd, 0x449b1cae, 0xc3416daa, 0xc509238a,
+                    0x449c0314, 0xc3416daa, 0xbf800000, 0x00000000, 0x80000000, 0xc509007e,
+                    0xc509007e, 0x449b4314, 0xc33c5eac, 0xc509007e, 0x449bc314, 0xc3426d4f,
+                    0xc509007e, 0x449ac314, 0xc3426d4f, 0xbeab1e2d, 0xbeee9817, 0x3f51b92d,
+                    0x4098974d, 0xc50966bd, 0x449a8314, 0xc3478fb5, 0xc508a6bd, 0x449b1cae,
+                    0xc33fef77, 0xc509238a, 0x449c0314, 0xc33f05a0, 0xbe904386, 0xbd66e022,
+                    0x3f75341b, 0xc3b52c29, 0xc50966bd, 0x449a8314, 0xc343abf9, 0xc508a6bd,
+                    0x449b1cae, 0xc33fdbf7, 0xc509238a, 0x449c0314, 0xc341bae7,
+                ],
+                &[
+                    0x000000e7ebdca7e2,
+                    0x000000e7ebdca7e3,
+                    0x000000e7ebdca7e4,
+                    0x000000e7ebdca7e5,
+                    0x000000e7ebdca7e6,
+                ],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x80000000, 0x7fc00000, 0x43416daa, 0xc508fa4b, 0x449aa314,
+                    0xc3416daa, 0xc508fa4b, 0x449be314, 0xc3416daa, 0xc5097a4b, 0x449b4314,
+                    0xc3416daa, 0x00000000, 0x00000000, 0x3f800000, 0x43416daa, 0xc50966bd,
+                    0x449a8314, 0xc3416daa, 0xc508a6bd, 0x449b1cae, 0xc3416daa, 0xc509238a,
+                    0x449c0314, 0xc3416daa, 0xbeab1e2d, 0xbeee9817, 0x3f51b92d, 0x4098974d,
+                    0xc50966bd, 0x449a8314, 0xc3478fb5, 0xc508a6bd, 0x449b1cae, 0xc33fef77,
+                    0xc509238a, 0x449c0314, 0xc33f05a0, 0xbe904386, 0xbd66e022, 0x3f75341b,
+                    0xc3b52c29, 0xc50966bd, 0x449a8314, 0xc343abf9, 0xc508a6bd, 0x449b1cae,
+                    0xc33fdbf7, 0xc509238a, 0x449c0314, 0xc341bae7,
+                ],
+                &[
+                    0x000000e7ebdca7e2,
+                    0x000000e7ebdca7e3,
+                    0x000000e7ebdca7e5,
+                    0x000000e7ebdca7e6,
+                ],
+            ),
+        },
+    ];
+    for pin in cases {
+        check_fill(pin, false);
+    }
+}
+
+/// `0x783a40`.
+#[test]
+fn at_783a40() {
+    let cases: &[FillPin] = &[
+        FillPin {
+            body: [
+                0x4537bfaf, 0xc53b5820, 0x439f4cd9, 0x4537ca59, 0xc53b4d76, 0x43a0a4d9,
+            ],
+            query: [
+                0x4537bfaf, 0xc53b5820, 0x439f4cd9, 0x4537ca59, 0xc53b4d76, 0x43a0a4d9,
+            ],
+            flags: 0x00004000,
+            served: (
+                &[
+                    0xbf800000, 0x00000000, 0x80000000, 0x4537cf26, 0x4537cf26, 0xc53b52cb,
+                    0x43a1a4d9, 0x4537cf26, 0xc53b12cb, 0x439eccd9, 0x4537cf26, 0xc53b92cb,
+                    0x439eccd9, 0xbe56d969, 0x3f2cddff, 0xbf800000, 0x4516fbfb, 0x45376504,
+                    0xc53bb2cb, 0x43a11bb7, 0x45382504, 0xc53b65fe, 0x43a098be, 0x4537a837,
+                    0xc53af2cb, 0x439c0067,
+                ],
+                &[0x00000007e2eda6ff, 0x00000007e2eda700],
+                true,
+            ),
+            ok: true,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0xc50914f6, 0x449b26a2, 0xc341ed4f, 0xc508f884, 0x449b5f86, 0xc33ddeac,
+            ],
+            query: [
+                0xc50914f6, 0x449b26a2, 0xc341ed4f, 0xc508f884, 0x449b5f86, 0xc33ddeac,
+            ],
+            flags: 0x00100311,
+            served: (&[], &[], true),
+            ok: true,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0x45096c3e, 0xc4eded86, 0xc2d709a1, 0x450978b0, 0xc4edd4a2, 0xc2d409a1,
+            ],
+            query: [
+                0x45096c3e, 0xc4eded86, 0xc2d709a1, 0x450978b0, 0xc4edd4a2, 0xc2d409a1,
+            ],
+            flags: 0x00020000,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0xbf800000, 0x42d909a1, 0x45092277, 0xc4ee8114,
+                    0xc2d909a1, 0x4509c277, 0xc4ee0114, 0xc2d909a1, 0x45095a77, 0xc4ed4114,
+                    0xc2d909a1, 0x00000000, 0x00000000, 0x3f800000, 0x42d909a1, 0x45091277,
+                    0xc4eea114, 0xc2d909a1, 0x4509d277, 0xc4ee077a, 0xc2d909a1, 0x450955aa,
+                    0xc4ed2114, 0xc2d909a1, 0xbe80dfbc, 0xbe0def59, 0x3f75341c, 0x43c46e5d,
+                    0x45091277, 0xc4eea114, 0xc2dc2942, 0x4509d277, 0xc4ee077a, 0xc2d47708,
+                    0x450955aa, 0xc4ed2114, 0xc2d67b0e,
+                ],
+                &[0x000000efd8a60c75, 0x000000efd8a60c76, 0x000000efd8a60c77],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x00000000, 0xbf800000, 0x42d909a1, 0x45092277, 0xc4ee8114,
+                    0xc2d909a1, 0x4509c277, 0xc4ee0114, 0xc2d909a1, 0x45095a77, 0xc4ed4114,
+                    0xc2d909a1, 0x00000000, 0x00000000, 0x3f800000, 0x42d909a1, 0x45091277,
+                    0xc4eea114, 0xc2d909a1, 0x4509d277, 0xc4ee077a, 0xc2d909a1, 0x450955aa,
+                    0xc4ed2114, 0xc2d909a1, 0xbe80dfbc, 0xbe0def59, 0x3f75341c, 0x43c46e5d,
+                    0x45091277, 0xc4eea114, 0xc2dc2942, 0x4509d277, 0xc4ee077a, 0xc2d47708,
+                    0x450955aa, 0xc4ed2114, 0xc2d67b0e,
+                ],
+                &[0x000000efd8a60c75, 0x000000efd8a60c76, 0x000000efd8a60c77],
+            ),
+        },
+        FillPin {
+            body: [
+                0x44d0d76b, 0xc4acb5c1, 0xc313b6a7, 0x44d0ecc1, 0xc4aca06b, 0xc311625f,
+            ],
+            query: [
+                0x44d0d76b, 0xc4acb5c1, 0xc313b6a7, 0x44d0ecc1, 0xc4aca06b, 0xc311625f,
+            ],
+            flags: 0x00104111,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dba, 0x4313b6d5, 0x44d02216, 0xc4ad6b16,
+                    0xc313b6d5, 0x44d1a216, 0xc4acd17c, 0xc313b6d5, 0x44d0a87c, 0xc4abeb16,
+                    0xc313b6d5, 0xbf800000, 0x00000000, 0x80000000, 0x44d0ecc1, 0x44d0ecc1,
+                    0xc4acab16, 0xc30f625f, 0x44d0ecc1, 0xc4ac2b16, 0xc314b6a7, 0x44d0ecc1,
+                    0xc4ad2b16, 0xc314b6a7, 0x00000000, 0x00000000, 0x00000000, 0x4313b75d,
+                    0x44d04216, 0xc4ad4b16, 0xc313b75d, 0x44d18216, 0xc4accb16, 0xc313b75d,
+                    0x44d0b216, 0xc4ac0b16, 0xc313b75d, 0x00000000, 0x00000000, 0x3f800000,
+                    0x4313b702, 0x44d02216, 0xc4ad6b16, 0xc313b702, 0x44d1a216, 0xc4acd17c,
+                    0xc313b702, 0x44d0a87c, 0xc4abeb16, 0xc313b702, 0x00000000, 0x80000000,
+                    0x3f800000, 0x4313b702, 0x44d0ecb5, 0xc4ad4b16, 0xc313b702, 0x44d0ecb5,
+                    0xc4ac0b16, 0xc313b702, 0x44cfecb5, 0xc4acab16, 0xc313b702,
+                ],
+                &[
+                    0x000000e31f98207a,
+                    0x000000e31f98207b,
+                    0x000000e31f98207c,
+                    0x000000e31f98207d,
+                    0x000000e31f98207e,
+                ],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x4313b702, 0x44d02216, 0xc4ad6b16,
+                    0xc313b702, 0x44d1a216, 0xc4acd17c, 0xc313b702, 0x44d0a87c, 0xc4abeb16,
+                    0xc313b702, 0x00000000, 0x80000000, 0x3f800000, 0x4313b702, 0x44d0ecb5,
+                    0xc4ad4b16, 0xc313b702, 0x44d0ecb5, 0xc4ac0b16, 0xc313b702, 0x44cfecb5,
+                    0xc4acab16, 0xc313b702,
+                ],
+                &[0x000000e31f98207d, 0x000000e31f98207e],
+            ),
+        },
+        FillPin {
+            body: [
+                0xc5253151, 0xc4e86475, 0xc25b5636, 0xc52524df, 0xc4e84b91, 0xc258acc9,
+            ],
+            query: [
+                0xc5253151, 0xc4e86475, 0xc25b5636, 0xc52524df, 0xc4e84b91, 0xc258acc9,
+            ],
+            flags: 0x00104111,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbc, 0x425b57a2, 0xc5258b18, 0xc4e91803,
+                    0xc25b57a2, 0xc524cb18, 0xc4e87e69, 0xc25b57a2, 0xc52547e5, 0xc4e79803,
+                    0xc25b57a2, 0xbf800000, 0x00000000, 0x80000000, 0xc52524d9, 0xc52524d9,
+                    0xc4e85803, 0xc250acc9, 0xc52524d9, 0xc4e7d803, 0xc25f5636, 0xc52524d9,
+                    0xc4e8d803, 0xc25f5636,
+                ],
+                &[0x000000547e9d12d2, 0x000000547e9d12d3],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbc, 0x425b57a2, 0xc5258b18, 0xc4e91803,
+                    0xc25b57a2, 0xc524cb18, 0xc4e87e69, 0xc25b57a2, 0xc52547e5, 0xc4e79803,
+                    0xc25b57a2,
+                ],
+                &[0x000000547e9d12d2],
+            ),
+        },
+        FillPin {
+            body: [
+                0xc529c2dd, 0xc512a4e0, 0x42d6d3b6, 0xc529b009, 0xc512920c, 0x42daa24b,
+            ],
+            query: [
+                0xc529c2dd, 0xc512a4e0, 0x42d6d3b6, 0xc529b009, 0xc512920c, 0x42daa24b,
+            ],
+            flags: 0x00104111,
+            served: (&[], &[], false),
+            ok: false,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0x453a96ff, 0x4539da66, 0x4398108e, 0x453aa6ff, 0x4539ea66, 0x4399688e,
+            ],
+            query: [
+                0x453a96ff, 0x4539da66, 0x4398108e, 0x453aa6ff, 0x4539ea66, 0x4399688e,
+            ],
+            flags: 0x00104111,
+            served: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0xc398108b, 0x453aa705, 0x45399266,
+                    0x4398108b, 0x453aa705, 0x453a3266, 0x4398108b, 0x453a2705, 0x4539e266,
+                    0x4398108b, 0x00000000, 0x80000000, 0x7fc00000, 0xc397ea28, 0x453aa6ff,
+                    0x45399266, 0x4397ea28, 0x453aa6ff, 0x453a3266, 0x4397ea28, 0x453a26ff,
+                    0x4539e266, 0x4397ea28,
+                ],
+                &[0x000000feaff06502, 0x000000feaff06503],
+                false,
+            ),
+            ok: false,
+            kept: (&[], &[]),
+        },
+        FillPin {
+            body: [
+                0xc529c2dd, 0xc512a4e0, 0x42d6d3b6, 0xc529b009, 0xc512920c, 0x42daa24b,
+            ],
+            query: [
+                0xc529c2dd, 0xc512a4e0, 0x42d6d3b6, 0xc529b009, 0xc512920c, 0x42daa24b,
+            ],
+            flags: 0x00104111,
+            served: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbb, 0xc2d4d3b6, 0xc52a1973, 0xc512fb76,
+                    0x42d4d3b6, 0xc5295973, 0xc512aea9, 0x42d4d3b6, 0xc529d640, 0xc5123b76,
+                    0x42d4d3b6, 0xbf800000, 0x00000000, 0xbf800000, 0xc529a009, 0xc529a009,
+                    0xc5129b76, 0x42dea24b, 0xc529a009, 0xc5125b76, 0x42d4d3b6, 0xc529a009,
+                    0xc512db76, 0x42d4d3b6, 0x00000000, 0x00000000, 0x3f800000, 0xc2d6ce97,
+                    0xc52a1973, 0xc512fb76, 0x42d6ce97, 0xc5295973, 0xc512aea9, 0x42d6ce97,
+                    0xc529d640, 0xc5123b76, 0x42d6ce97, 0xbf800000, 0x00000000, 0x80000000,
+                    0xc529afe1, 0xc529afe1, 0xc5129b76, 0x42dea24b, 0xc529afe1, 0xc5125b76,
+                    0x42d4d3b6, 0xc529afe1, 0xc512db76, 0x42d4d3b6,
+                ],
+                &[
+                    0x00000057ec52f6e8,
+                    0x00000057ec52f6e9,
+                    0x00000057ec52f6ea,
+                    0x00000057ec52f6eb,
+                ],
+                true,
+            ),
+            ok: true,
+            kept: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbb, 0xc2d4d3b6, 0xc52a1973, 0xc512fb76,
+                    0x42d4d3b6, 0xc5295973, 0xc512aea9, 0x42d4d3b6, 0xc529d640, 0xc5123b76,
+                    0x42d4d3b6, 0x00000000, 0x00000000, 0x3f800000, 0xc2d6ce97, 0xc52a1973,
+                    0xc512fb76, 0x42d6ce97, 0xc5295973, 0xc512aea9, 0x42d6ce97, 0xc529d640,
+                    0xc5123b76, 0x42d6ce97,
+                ],
+                &[0x00000057ec52f6e8, 0x00000057ec52f6ea],
+            ),
+        },
+    ];
+    for pin in cases {
+        check_fill(pin, true);
+    }
+}
+
+/// `0x75f0a0`.
+#[test]
+fn at_75f0a0() {
+    let cases: &[GatherPin] = &[
+        GatherPin {
+            block: [
+                0x3fd20f2a, 0xbdf5dd3e, 0x3ff5f19b, 0x10200000, 0x00000200, 0x00000000, 0x3ec71de7,
+                0x4001c71c, 0x3f800000, 0x00000000, 0x409d7c67, 0xc0a00000,
+            ],
+            unit: [false, false, false],
+            args: &[0x40000000, 0x00000000, 0x7f800000],
+            cached: [
+                0xc06fdc28, 0xc0b04953, 0xc0450732, 0x40e0f5a9, 0x40a89a69, 0x410f2ffa,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xbff5c418, 0xc08b7c36, 0xc0c3d775,
+                    0x3ff5c418, 0x40f483ca, 0xbfa8f76d, 0x3ff5c418, 0xbe22b9e3, 0x40bc288b,
+                    0x3ff5c418, 0x00000000, 0x00000000, 0x3f800000, 0xbff5ad57, 0xc056f86b,
+                    0xc0a3d775, 0x3ff5ad57, 0x40d483ca, 0xbf8f5dd4, 0x3ff5ad57, 0x3e107950,
+                    0x409c288b, 0x3ff5ad57,
+                ],
+                &[0x00000051664b5766, 0x00000051664b5767],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x80000000, 0x3f248dbc, 0xbff5c418, 0x3fa047b0, 0xc0a3d775,
+                    0x3ff5c418, 0x3fa047b0, 0x409c288b, 0x3ff5c418, 0xc0d7ee14, 0xbdf5dd3e,
+                    0x3ff5c418,
+                ],
+                &[0x000000561575afb2],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xbfcf8b35, 0xc08b7c36, 0xc0c3d775,
+                            0x3fcf8b35, 0x40f483ca, 0xbfa8f76d, 0x3fcf8b35, 0xbe22b9e3, 0x40bc288b,
+                            0x3fcf8b35, 0xbf800000, 0x00000000, 0x7fc00000, 0x40151e85, 0x40151e85,
+                            0xbdf5dd3e, 0x40be5ff5, 0x40151e85, 0x40785116, 0x3f6be336, 0x40151e85,
+                            0xc083d775, 0x3f6be336, 0xbf800000, 0x00000000, 0x80000000, 0x4001ecf5,
+                            0x4001ecf5, 0xbdf5dd3e, 0x40be5ff5, 0x4001ecf5, 0x40785116, 0x3f6be336,
+                            0x4001ecf5, 0xc083d775, 0x3f6be336,
+                        ],
+                        &[0x0000007db1050854, 0x0000007db1050855, 0x0000007db1050856],
+                        true,
+                    ),
+                ),
+                (0x00020000, (&[], &[], true)),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[
+                (
+                    [
+                        0x3fa047b0, 0xbf024a9b, 0x3ff5f19b, 0x4001eb52, 0x3e89a698, 0x407cbfea,
+                    ],
+                    [
+                        0xc06fdc28, 0xc0b04953, 0xc0450732, 0x40e0f5a9, 0x40a89a69, 0x7f800000,
+                    ],
+                    0x00102111,
+                ),
+                (
+                    [
+                        0x3fa047b0, 0xbf024a9b, 0x3ff5f19b, 0x4001eb52, 0x3e89a698, 0x407cbfea,
+                    ],
+                    [
+                        0xc06fdc28, 0xc0b04953, 0xc0450732, 0x40e0f5a9, 0x40a89a69, 0x7f800000,
+                    ],
+                    0x00020000,
+                ),
+            ],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xbfcf8b35, 0xc08b7c36, 0xc0c3d775,
+                    0x3fcf8b35, 0x40f483ca, 0xbfa8f76d, 0x3fcf8b35, 0xbe22b9e3, 0x40bc288b,
+                    0x3fcf8b35, 0xbf800000, 0x00000000, 0x7fc00000, 0x40151e85, 0x40151e85,
+                    0xbdf5dd3e, 0x40be5ff5, 0x40151e85, 0x40785116, 0x3f6be336, 0x40151e85,
+                    0xc083d775, 0x3f6be336, 0xbf800000, 0x00000000, 0x80000000, 0x4001ecf5,
+                    0x4001ecf5, 0xbdf5dd3e, 0x40be5ff5, 0x4001ecf5, 0x40785116, 0x3f6be336,
+                    0x4001ecf5, 0xc083d775, 0x3f6be336,
+                ],
+                &[0x0000007db1050854, 0x0000007db1050855, 0x0000007db1050856],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc06fdc28, 0xc0b04953, 0xc0450732, 0x40e0f5a9, 0x40a89a69, 0x7f800000,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x4537c504, 0xc53b52cb, 0x439f4cd9, 0x00000001, 0x00000000, 0x00000000, 0x3eaaaaab,
+                0x402c0000, 0x3f000000, 0x00000000, 0x43ae4cd9, 0xc0a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0xbfccc9b5, 0x3ec98bf7, 0x80000000],
+            cached: [
+                0x45367faf, 0xc53c9820, 0x43954cd9, 0x45390a59, 0xc53a0d76, 0x43aaa4d9,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39f2673, 0x45377504, 0xc53ba2cb,
+                    0x439f2673, 0x45381504, 0xc53b62cb, 0x439f2673, 0x4537ad04, 0xc53b02cb,
+                    0x439f2673, 0x00000000, 0x00000000, 0xbf800000, 0xc39f2673, 0x45376504,
+                    0xc53bb2cb, 0x439f2673, 0x45382504, 0xc53b65fe, 0x439f2673, 0x4537a837,
+                    0xc53af2cb, 0x439f2673,
+                ],
+                &[0x000000faaeb9e66b, 0x000000faaeb9e66c],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39f4cab, 0x45376504, 0xc53bb2cb,
+                    0x439f4cab, 0x45382504, 0xc53b65fe, 0x439f4cab, 0x4537a837, 0xc53af2cb,
+                    0x439f4cab, 0xbf800000, 0x00000000, 0x80000000, 0x4537ca5f, 0x4537ca5f,
+                    0xc53b52cb, 0x43a1a4d9, 0x4537ca5f, 0xc53b12cb, 0x439eccd9, 0x4537ca5f,
+                    0xc53b92cb, 0x439eccd9,
+                ],
+                &[0x000000809f5032bd, 0x000000809f5032be],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0xbf800000, 0xc39f4cc2, 0x45376504, 0xc53bb2cb,
+                            0x439f4cc2, 0x45382504, 0xc53b65fe, 0x439f4cc2, 0x4537a837, 0xc53af2cb,
+                            0x439f4cc2, 0xbf800000, 0x00000000, 0x80000000, 0x4537ca5c, 0x4537ca5c,
+                            0xc53b52cb, 0x43a1a4d9, 0x4537ca5c, 0xc53b12cb, 0x439eccd9, 0x4537ca5c,
+                            0xc53b92cb, 0x439eccd9, 0x00000000, 0x00000000, 0x00000000, 0xc39f4cab,
+                            0x45376504, 0xc53bb2cb, 0x439f4cab, 0x45382504, 0xc53b65fe, 0x439f4cab,
+                            0x4537a837, 0xc53af2cb, 0x439f4cab, 0xbf800000, 0x00000000, 0x00000000,
+                            0x4537ca5f, 0x4537ca5f, 0xc53b52cb, 0x43a1a4d9, 0x4537ca5f, 0xc53b12cb,
+                            0x439eccd9, 0x4537ca5f, 0xc53b92cb, 0x439eccd9,
+                        ],
+                        &[
+                            0x00000054ea1f7d07,
+                            0x00000054ea1f7d08,
+                            0x00000054ea1f7d09,
+                            0x00000054ea1f7d0a,
+                        ],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc39f4cd9, 0x45376504, 0xc53bb2cb,
+                            0x439f4cd9, 0x45382504, 0xc53b65fe, 0x439f4cd9, 0x4537a837, 0xc53af2cb,
+                            0x439f4cd9, 0x00000000, 0x00000000, 0x3f800000, 0xc39f4cac, 0x45377504,
+                            0xc53ba2cb, 0x439f4cac, 0x45381504, 0xc53b62cb, 0x439f4cac, 0x4537ad04,
+                            0xc53b02cb, 0x439f4cac,
+                        ],
+                        &[0x000000fdb094c2a5, 0x000000fdb094c2a6],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39f2673, 0x45377504, 0xc53ba2cb,
+                    0x439f2673, 0x45381504, 0xc53b62cb, 0x439f2673, 0x4537ad04, 0xc53b02cb,
+                    0x439f2673, 0x00000000, 0x00000000, 0xbf800000, 0xc39f2673, 0x45376504,
+                    0xc53bb2cb, 0x439f2673, 0x45382504, 0xc53b65fe, 0x439f2673, 0x4537a837,
+                    0xc53af2cb, 0x439f2673,
+                ],
+                &[0x000000faaeb9e66b, 0x000000faaeb9e66c],
+            ),
+            liquid_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39f4cab, 0x45376504, 0xc53bb2cb,
+                    0x439f4cab, 0x45382504, 0xc53b65fe, 0x439f4cab, 0x4537a837, 0xc53af2cb,
+                    0x439f4cab, 0xbf800000, 0x00000000, 0x80000000, 0x4537ca5f, 0x4537ca5f,
+                    0xc53b52cb, 0x43a1a4d9, 0x4537ca5f, 0xc53b12cb, 0x439eccd9, 0x4537ca5f,
+                    0xc53b92cb, 0x439eccd9,
+                ],
+                &[0x000000809f5032bd, 0x000000809f5032be],
+            ),
+            cached_after: [
+                0x45367faf, 0xc53c9820, 0x43954cd9, 0x45390a59, 0xc53a0d76, 0x43aaa4d9,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc39db9b2, 0xc4e7fc98, 0x436f22f4, 0x00001000, 0x00004000, 0x00000000, 0x3ea489fa,
+                0x3f9c3369, 0x3f800000, 0x0000012c, 0x436f22f4, 0x41a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x7fc00000, 0x80000000, 0xbe06b821],
+            cached: [
+                0xc38662d4, 0xc4e226e1, 0x438f117a, 0xc3831090, 0xc4e1524f, 0x4392adae,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc36f200a, 0xc3a039b2, 0xc4e89c98,
+                    0x436f200a, 0xc39b39b2, 0xc4e81c98, 0x436f200a, 0xc39e79b2, 0xc4e75c98,
+                    0x436f200a, 0x00000000, 0x00000000, 0x3f800000, 0xc36f2065, 0xc3a0b9b2,
+                    0xc4e8bc98, 0x436f2065, 0xc39ab9b2, 0xc4e822fe, 0x436f2065, 0xc39ea018,
+                    0xc4e73c98, 0x436f2065,
+                ],
+                &[0x000000b825a24ed0, 0x000000b825a24ed1],
+            ),
+            liquid: (
+                &[
+                    0xbde013ab, 0xbf101c0c, 0x3f51b930, 0xc49f5f1f, 0xc3a0b9b2, 0xc4e8bc98,
+                    0x4369fcbf, 0xc39ab9b2, 0xc4e822fe, 0x436ee365, 0xc39ea018, 0xc4e73c98,
+                    0x4372cb3e,
+                ],
+                &[0x00000080e4e32b96],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x3f24bd16, 0xbe960ea2, 0x3f3504e1, 0xc3fee60e, 0xc3a0b9b2, 0xc4e8bc98,
+                            0x4371c9b9, 0xc39ab9b2, 0xc4e822fe, 0x4368db54, 0xc39ea018, 0xc4e73c98,
+                            0x4372f080,
+                        ],
+                        &[0x00000047d5eeee7d],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc36f2299, 0xc3a0b9b2, 0xc4e8bc98,
+                            0x436f2299, 0xc39ab9b2, 0xc4e822fe, 0x436f2299, 0xc39ea018, 0xc4e73c98,
+                            0x436f2299, 0xbf800000, 0x00000000, 0x80000000, 0xc39d9062, 0xc39d9062,
+                            0xc4e7fc98, 0x43725b5b, 0xc39d9062, 0xc4e77c98, 0x436e22f4, 0xc39d9062,
+                            0xc4e87c98, 0x436e22f4,
+                        ],
+                        &[0x000000c3653c3f7d, 0x000000c3653c3f7e],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xc39de2d4, 0xc4e806e1, 0x436f22f4, 0xc39d9090, 0xc4e7f24f, 0x43705b5b,
+                ],
+                [
+                    0xc38662d4, 0xc4e80c36, 0x436ed69b, 0xc3831090, 0xc4e1524f, 0x4392adae,
+                ],
+                0x00108111,
+            )],
+            movement_after: (
+                &[
+                    0x3f24bd16, 0xbe960ea2, 0x3f3504e1, 0xc3fee60e, 0xc3a0b9b2, 0xc4e8bc98,
+                    0x4371c9b9, 0xc39ab9b2, 0xc4e822fe, 0x4368db54, 0xc39ea018, 0xc4e73c98,
+                    0x4372f080,
+                ],
+                &[0x00000047d5eeee7d],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc38662d4, 0xc4e80c36, 0x436ed69b, 0xc3831090, 0xc4e1524f, 0x4392adae,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc529b973, 0xc5129b76, 0x42d6d3b6, 0x00000000, 0x00000000, 0x00000000, 0x3f169883,
+                0x3ff3a551, 0x3f800000, 0x0000012c, 0x430969db, 0x00000000,
+            ],
+            unit: [true, false, true],
+            args: &[0xbeaf648e, 0xc03780be, 0x7fc00000],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc2d63a1c, 0xc52a1973, 0xc512fb76,
+                    0x42d63a1c, 0xc5295973, 0xc512aea9, 0x42d63a1c, 0xc529d640, 0xc5123b76,
+                    0x42d63a1c,
+                ],
+                &[0x000000cd35616c9e],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0xc2d6ce97, 0xc529c2dd, 0xc512eb76,
+                    0x42d6ce97, 0xc529c2dd, 0xc5124b76, 0x42d6ce97, 0xc52a42dd, 0xc5129b76,
+                    0x42d6ce97,
+                ],
+                &[0x000000fdafa2756a],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0xbf800000, 0x00000000, 0xbf800000, 0xc529afe1, 0xc529afe1, 0xc5129b76,
+                            0x42dea24b, 0xc529afe1, 0xc5125b76, 0x42d4d3b6, 0xc529afe1, 0xc512db76,
+                            0x42d4d3b6,
+                        ],
+                        &[0x0000002a78c0e840],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0xbf800000, 0x00000000, 0x80000000, 0xc529b009, 0xc529b009, 0xc5129b76,
+                            0x42dea24b, 0xc529b009, 0xc5125b76, 0x42d4d3b6, 0xc529b009, 0xc512db76,
+                            0x42d4d3b6,
+                        ],
+                        &[0x0000000c538a51f6],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xc529c2dd, 0xc512a4e0, 0x42d6d3b6, 0xc529b009, 0xc512920c, 0x42daa24b,
+                ],
+                [
+                    0xc529cb03, 0xc512d56b, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+                ],
+                0x00108111,
+            )],
+            movement_after: (
+                &[
+                    0xbf800000, 0x00000000, 0xbf800000, 0xc529afe1, 0xc529afe1, 0xc5129b76,
+                    0x42dea24b, 0xc529afe1, 0xc5125b76, 0x42d4d3b6, 0xc529afe1, 0xc512db76,
+                    0x42d4d3b6,
+                ],
+                &[0x0000002a78c0e840],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc529cb03, 0xc512d56b, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc53057d1, 0x43bd6d42, 0xc3073e6d, 0x10200000, 0x00004000, 0xbf4ccccd, 0x3eaaaaab,
+                0x402c0000, 0x3f000000, 0x00000000, 0xc3043e6d, 0x41a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x00000000, 0x00000000, 0xc0e00000],
+            cached: [
+                0xc530ad26, 0x43bac297, 0xc30c3e6d, 0xc530027c, 0x43c017ed, 0xc2ff1cda,
+            ],
+            movement: (&[], &[]),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x43073e74, 0xc530b7d1, 0x43ba6d42,
+                    0xc3073e74, 0xc52ff7d1, 0x43bcd3a8, 0xc3073e74, 0xc530749e, 0x43c06d42,
+                    0xc3073e74, 0xbf800000, 0x00000000, 0x80000000, 0xc530527b, 0xc530527b,
+                    0x43bd6d42, 0xc3028e6d, 0xc530527b, 0x43bf6d42, 0xc3083e6d, 0xc530527b,
+                    0x43bb6d42, 0xc3083e6d,
+                ],
+                &[0x000000d0360d0354, 0x000000d0360d0355],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0x43073e74, 0xc530b7d1, 0x43ba6d42,
+                            0xc3073e74, 0xc52ff7d1, 0x43bcd3a8, 0xc3073e74, 0xc530749e, 0x43c06d42,
+                            0xc3073e74, 0x00000000, 0x00000000, 0x3f800000, 0x43073ecf, 0xc530a7d1,
+                            0x43baed42, 0xc3073ecf, 0xc53007d1, 0x43bced42, 0xc3073ecf, 0xc5306fd1,
+                            0x43bfed42, 0xc3073ecf, 0xbed41c03, 0xbf12b2da, 0x3f3504e3, 0xc455fa22,
+                            0xc530b7d1, 0x43ba6d42, 0xc30ff4cc, 0xc52ff7d1, 0x43bcd3a8, 0xc305092a,
+                            0xc530749e, 0x43c06d42, 0xc303c54f, 0x00000000, 0x00000000, 0x3f800000,
+                            0x43073e74, 0xc530b7d1, 0x43ba6d42, 0xc3073e74, 0xc52ff7d1, 0x43bcd3a8,
+                            0xc3073e74, 0xc530749e, 0x43c06d42, 0xc3073e74, 0x00000000, 0x00000000,
+                            0x3f800000, 0x43073e74, 0xc530a7d1, 0x43baed42, 0xc3073e74, 0xc53007d1,
+                            0x43bced42, 0xc3073e74, 0xc5306fd1, 0x43bfed42, 0xc3073e74,
+                        ],
+                        &[
+                            0x000000cb33ebda6a,
+                            0x000000cb33ebda6b,
+                            0x000000cb33ebda6c,
+                            0x000000cb33ebda6d,
+                            0x000000cb33ebda6e,
+                        ],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0xbf800000, 0x00000000, 0x80000000, 0xc530427c, 0xc530427c, 0x43bd6d42,
+                            0xc3028e6d, 0xc530427c, 0x43bf6d42, 0xc3083e6d, 0xc530427c, 0x43bb6d42,
+                            0xc3083e6d,
+                        ],
+                        &[0x000000cbd52092c1],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[
+                (
+                    [
+                        0xc5305d26, 0x43bd4297, 0xc3073e6d, 0xc530527c, 0x43bd97ed, 0xc3048e6d,
+                    ],
+                    [
+                        0xc530ad26, 0x43bac297, 0xc30e6918, 0xc530027c, 0x43c017ed, 0xc2ff1cda,
+                    ],
+                    0x00108111,
+                ),
+                (
+                    [
+                        0xc5305d26, 0x43bd4297, 0xc3073e6d, 0xc530527c, 0x43bd97ed, 0xc3048e6d,
+                    ],
+                    [
+                        0xc530ad26, 0x43bac297, 0xc30e6918, 0xc530027c, 0x43c017ed, 0xc2ff1cda,
+                    ],
+                    0x00020000,
+                ),
+            ],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x43073e74, 0xc530b7d1, 0x43ba6d42,
+                    0xc3073e74, 0xc52ff7d1, 0x43bcd3a8, 0xc3073e74, 0xc530749e, 0x43c06d42,
+                    0xc3073e74, 0x00000000, 0x00000000, 0x3f800000, 0x43073ecf, 0xc530a7d1,
+                    0x43baed42, 0xc3073ecf, 0xc53007d1, 0x43bced42, 0xc3073ecf, 0xc5306fd1,
+                    0x43bfed42, 0xc3073ecf, 0xbed41c03, 0xbf12b2da, 0x3f3504e3, 0xc455fa22,
+                    0xc530b7d1, 0x43ba6d42, 0xc30ff4cc, 0xc52ff7d1, 0x43bcd3a8, 0xc305092a,
+                    0xc530749e, 0x43c06d42, 0xc303c54f, 0x00000000, 0x00000000, 0x3f800000,
+                    0x43073e74, 0xc530b7d1, 0x43ba6d42, 0xc3073e74, 0xc52ff7d1, 0x43bcd3a8,
+                    0xc3073e74, 0xc530749e, 0x43c06d42, 0xc3073e74, 0x00000000, 0x00000000,
+                    0x3f800000, 0x43073e74, 0xc530a7d1, 0x43baed42, 0xc3073e74, 0xc53007d1,
+                    0x43bced42, 0xc3073e74, 0xc5306fd1, 0x43bfed42, 0xc3073e74,
+                ],
+                &[
+                    0x000000cb33ebda6a,
+                    0x000000cb33ebda6b,
+                    0x000000cb33ebda6c,
+                    0x000000cb33ebda6d,
+                    0x000000cb33ebda6e,
+                ],
+            ),
+            liquid_after: (
+                &[
+                    0x3f800000, 0x80000000, 0x00000000, 0x4530427c, 0xc530427c, 0x43bd6d42,
+                    0xc3028e6d, 0xc530427c, 0x43bf6d42, 0xc3083e6d, 0xc530427c, 0x43bb6d42,
+                    0xc3083e6d,
+                ],
+                &[0x000000cbd52092c1],
+            ),
+            cached_after: [
+                0xc530ad26, 0x43bac297, 0xc30e6918, 0xc530027c, 0x43c017ed, 0xc2ff1cda,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc5183426, 0xc49372f5, 0xc3119901, 0x02000000, 0x00004000, 0xbf4ccccd, 0x3f9d9c33,
+                0x4001c71c, 0x3f800000, 0x000005dc, 0xc3119901, 0xc0a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x3f5b8658, 0x00000000, 0xc057ff74],
+            cached: [
+                0xc51897da, 0xc4943a5c, 0xc3169901, 0xc517d072, 0xc492ab8e, 0xc30a91e5,
+            ],
+            movement: (&[], &[]),
+            liquid: (&[], &[]),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f248dba, 0x4311995c, 0xc5189426, 0xc49432f5,
+                            0xc311995c, 0xc517d426, 0xc493995b, 0xc311995c, 0xc51850f3, 0xc492b2f5,
+                            0xc311995c,
+                        ],
+                        &[0x000000c2b25969b0],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0x4311995c, 0xc5189426, 0xc49432f5,
+                            0xc311995c, 0xc517d426, 0xc493995b, 0xc311995c, 0xc51850f3, 0xc492b2f5,
+                            0xc311995c, 0x00000000, 0x00000000, 0x3f800000, 0x4311995d, 0xc5188426,
+                            0xc49412f5, 0xc311995d, 0xc517e426, 0xc49392f5, 0xc311995d, 0xc5184c26,
+                            0xc492d2f5, 0xc311995d,
+                        ],
+                        &[0x000000a59f8742d9, 0x000000a59f8742da],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[],
+            movement_after: (&[], &[]),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc51897da, 0xc4943a5c, 0xc3169901, 0xc517d072, 0xc492ab8e, 0xc30a91e5,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x3fd20f2a, 0xbdf5dd3e, 0x3ff5f19b, 0x10000000, 0x00000200, 0x00000000, 0x3ec71de7,
+                0x4001c71c, 0x3f000000, 0x00000000, 0x3ff5f19b, 0xc0a00000,
+            ],
+            unit: [false, false, false],
+            args: &[0x00000000, 0x00000000, 0x00000000],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (
+                &[
+                    0xbf800000, 0x00000000, 0x80000000, 0x4001ecf5, 0x4001ecf5, 0xbdf5dd3e,
+                    0x40be5ff5, 0x4001ecf5, 0x40785116, 0x3f6be336, 0x4001ecf5, 0xc083d775,
+                    0x3f6be336,
+                ],
+                &[0x000000173074b447],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0xbff5f19b, 0x3fa047b0, 0xc0a3d775,
+                    0x3ff5f19b, 0x3fa047b0, 0x409c288b, 0x3ff5f19b, 0xc0d7ee14, 0xbdf5dd3e,
+                    0x3ff5f19b,
+                ],
+                &[0x00000058579141fc],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0x3f800000, 0xbf6be336, 0x3fd20f2a, 0xc0a3d775,
+                            0x3f6be336, 0x3fd20f2a, 0x409c288b, 0x3f6be336, 0xc0cb7c36, 0xbdf5dd3e,
+                            0x3f6be336, 0x00000000, 0x00000000, 0x3f800000, 0xbff5f19b, 0xc08b7c36,
+                            0xc0c3d775, 0x3ff5f19b, 0x40f483ca, 0xbfa8f76d, 0x3ff5f19b, 0xbe22b9e3,
+                            0x40bc288b, 0x3ff5f19b, 0xbf800000, 0x00000000, 0x80000000, 0x4001eb52,
+                            0x4001eb52, 0xbdf5dd3e, 0x40be5ff5, 0x4001eb52, 0x40785116, 0x3f6be336,
+                            0x4001eb52, 0xc083d775, 0x3f6be336, 0x00000000, 0x00000000, 0x3f800000,
+                            0xbff5c407, 0xc08b7c36, 0xc0c3d775, 0x3ff5c407, 0x40f483ca, 0xbfa8f76d,
+                            0x3ff5c407, 0xbe22b9e3, 0x40bc288b, 0x3ff5c407, 0xbf800000, 0x00000000,
+                            0x80000000, 0x4002021c, 0x4002021c, 0xbdf5dd3e, 0x40be5ff5, 0x4002021c,
+                            0x40785116, 0x3f6be336, 0x4002021c, 0xc083d775, 0x3f6be336,
+                        ],
+                        &[
+                            0x000000168c5569a8,
+                            0x000000168c5569a9,
+                            0x000000168c5569aa,
+                            0x000000168c5569ab,
+                            0x000000168c5569ac,
+                        ],
+                        false,
+                    ),
+                ),
+                (0x00020000, (&[], &[], true)),
+            ],
+            default: (&[], &[], true),
+            ok: false,
+            calls: &[(
+                [
+                    0x3fa047b0, 0xbf024a9b, 0x3ff5f19b, 0x4001eb52, 0x3e89a698, 0x407cbfea,
+                ],
+                [
+                    0x00000000, 0xbf2cf546, 0x00000000, 0x400c95fd, 0x3edefbee, 0x4083b54a,
+                ],
+                0x00112111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0xbf6be336, 0x3fd20f2a, 0xc0a3d775,
+                    0x3f6be336, 0x3fd20f2a, 0x409c288b, 0x3f6be336, 0xc0cb7c36, 0xbdf5dd3e,
+                    0x3f6be336, 0x00000000, 0x00000000, 0x3f800000, 0xbff5f19b, 0xc08b7c36,
+                    0xc0c3d775, 0x3ff5f19b, 0x40f483ca, 0xbfa8f76d, 0x3ff5f19b, 0xbe22b9e3,
+                    0x40bc288b, 0x3ff5f19b, 0xbf800000, 0x00000000, 0x80000000, 0x4001eb52,
+                    0x4001eb52, 0xbdf5dd3e, 0x40be5ff5, 0x4001eb52, 0x40785116, 0x3f6be336,
+                    0x4001eb52, 0xc083d775, 0x3f6be336, 0x00000000, 0x00000000, 0x3f800000,
+                    0xbff5c407, 0xc08b7c36, 0xc0c3d775, 0x3ff5c407, 0x40f483ca, 0xbfa8f76d,
+                    0x3ff5c407, 0xbe22b9e3, 0x40bc288b, 0x3ff5c407, 0xbf800000, 0x00000000,
+                    0x80000000, 0x4002021c, 0x4002021c, 0xbdf5dd3e, 0x40be5ff5, 0x4002021c,
+                    0x40785116, 0x3f6be336, 0x4002021c, 0xc083d775, 0x3f6be336,
+                ],
+                &[
+                    0x000000168c5569a8,
+                    0x000000168c5569a9,
+                    0x000000168c5569aa,
+                    0x000000168c5569ab,
+                    0x000000168c5569ac,
+                ],
+            ),
+            liquid_after: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0xbff5f19b, 0x3fa047b0, 0xc0a3d775,
+                    0x3ff5f19b, 0x3fa047b0, 0x409c288b, 0x3ff5f19b, 0xc0d7ee14, 0xbdf5dd3e,
+                    0x3ff5f19b,
+                ],
+                &[0x00000058579141fc],
+            ),
+            cached_after: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc39db9b2, 0xc4e7fc98, 0x436f22f4, 0x02200000, 0x00000000, 0x00000000, 0x3ea489fa,
+                0x3f9c3369, 0x3f000000, 0x0000012c, 0x437222f4, 0xc0a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0xc0d7400a, 0x80000000, 0x3efcf4d7],
+            cached: [
+                0xc39dfc6e, 0xc4e80d47, 0x436eefc1, 0xc39d76f6, 0xc4e7ebe9, 0x43708e8e,
+            ],
+            movement: (
+                &[
+                    0xbf2e9626, 0xbe3f4fcf, 0x3f3504f9, 0xc436aebc, 0xc3a0b9b2, 0xc4e8bc98,
+                    0x43677114, 0xc39ab9b2, 0xc4e822fe, 0x43744894, 0xc39ea018, 0xc4e73c98,
+                    0x436ea9bd,
+                ],
+                &[0x000000bcc5cbf763],
+            ),
+            liquid: (&[], &[]),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc36f2299, 0xc3a0b9b2, 0xc4e8bc98,
+                            0x436f2299, 0xc39ab9b2, 0xc4e822fe, 0x436f2299, 0xc39ea018, 0xc4e73c98,
+                            0x436f2299,
+                        ],
+                        &[0x000000ab83ae4cc5],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0xbf800000, 0x00000000, 0x80000000, 0xc39d908c, 0xc39d908c, 0xc4e7fc98,
+                            0x43725b5b, 0xc39d908c, 0xc4e77c98, 0x436e22f4, 0xc39d908c, 0xc4e87c98,
+                            0x436e22f4,
+                        ],
+                        &[0x000000fbace3572c],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[
+                (
+                    [
+                        0xc39de2d4, 0xc4e806e1, 0x436f22f4, 0xc39d9090, 0xc4e7f24f, 0x43705b5b,
+                    ],
+                    [
+                        0xc3a15529, 0xc4e80d47, 0x436eefc1, 0xc39d76f6, 0xc4e7ebe9, 0x43710480,
+                    ],
+                    0x00128311,
+                ),
+                (
+                    [
+                        0xc39de2d4, 0xc4e806e1, 0x436f22f4, 0xc39d9090, 0xc4e7f24f, 0x43705b5b,
+                    ],
+                    [
+                        0xc3a15529, 0xc4e80d47, 0x436eefc1, 0xc39d76f6, 0xc4e7ebe9, 0x43710480,
+                    ],
+                    0x00020000,
+                ),
+            ],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc36f2299, 0xc3a0b9b2, 0xc4e8bc98,
+                    0x436f2299, 0xc39ab9b2, 0xc4e822fe, 0x436f2299, 0xc39ea018, 0xc4e73c98,
+                    0x436f2299,
+                ],
+                &[0x000000ab83ae4cc5],
+            ),
+            liquid_after: (
+                &[
+                    0x3f800000, 0x80000000, 0x00000000, 0x439d908c, 0xc39d908c, 0xc4e7fc98,
+                    0x43725b5b, 0xc39d908c, 0xc4e77c98, 0x436e22f4, 0xc39d908c, 0xc4e87c98,
+                    0x436e22f4,
+                ],
+                &[0x000000fbace3572c],
+            ),
+            cached_after: [
+                0xc3a15529, 0xc4e80d47, 0x436eefc1, 0xc39d76f6, 0xc4e7ebe9, 0x43710480,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x44b3917c, 0x452526df, 0xc2a4179d, 0x00000000, 0x00000000, 0xbf4ccccd, 0x3f9f945b,
+                0x40b73952, 0x3f800000, 0x000005dc, 0xc2502f3a, 0x00000000,
+            ],
+            unit: [true, false, true],
+            args: &[0x40000000, 0x00000000, 0x00000000],
+            cached: [
+                0x44b36331, 0x45250fb9, 0xc2a47e03, 0x44b3bfc7, 0x45253e05, 0xc2983da1,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0x42a41cbc, 0x44b3b961, 0x4524d6df,
+                    0xc2a41cbc, 0x44b3b961, 0x452576df, 0xc2a41cbc, 0x44b2b961, 0x452526df,
+                    0xc2a41cbc,
+                ],
+                &[0x000000d4ab2fbbcd],
+            ),
+            liquid: (
+                &[
+                    0xbf34f4dc, 0xbc9878e1, 0x3f248dba, 0x448c7092, 0x44b2d17c, 0x4524c6df,
+                    0xc2b2e5c4, 0x44b4517c, 0x452513ac, 0xc29aa737, 0x44b357e2, 0x452586df,
+                    0xc2a9de6b,
+                ],
+                &[0x000000782bc5a1f9],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0x42a41853, 0x44b2d17c, 0x4524c6df,
+                            0xc2a41853, 0x44b4517c, 0x452513ac, 0xc2a41853, 0x44b357e2, 0x452586df,
+                            0xc2a41853, 0xbf800000, 0x00000000, 0x80000000, 0x44b3b96c, 0x44b3b96c,
+                            0x452526df, 0xc294a408, 0x44b3b96c, 0x452566df, 0xc2a6179d, 0x44b3b96c,
+                            0x4524e6df, 0xc2a6179d, 0x00000000, 0x00000000, 0x3f800000, 0x42a6179d,
+                            0x44b2d17c, 0x4524c6df, 0xc2a6179d, 0x44b4517c, 0x452513ac, 0xc2a6179d,
+                            0x44b357e2, 0x452586df, 0xc2a6179d, 0xbf800000, 0x00000000, 0x80000000,
+                            0x44b3d961, 0x44b3d961, 0x452526df, 0xc294a408, 0x44b3d961, 0x452566df,
+                            0xc2a6179d, 0x44b3d961, 0x4524e6df, 0xc2a6179d, 0x3dc8cd18, 0x3e8a4afd,
+                            0x3f753418, 0xc441e89e, 0x44b2d17c, 0x4524c6df, 0xc2a03a5a, 0x44b4517c,
+                            0x452513ac, 0xc2a56452, 0x44b357e2, 0x452586df, 0xc2a7db0f,
+                        ],
+                        &[
+                            0x00000022b84a30d4,
+                            0x00000022b84a30d5,
+                            0x00000022b84a30d6,
+                            0x00000022b84a30d7,
+                            0x00000022b84a30d8,
+                        ],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x00000000, 0x42a41805, 0x44b2f17c, 0x4524d6df,
+                            0xc2a41805, 0x44b4317c, 0x452516df, 0xc2a41805, 0x44b3617c, 0x452576df,
+                            0xc2a41805, 0x00000000, 0x00000000, 0xbf800000, 0x42a417aa, 0x44b2d17c,
+                            0x4524c6df, 0xc2a417aa, 0x44b4517c, 0x452513ac, 0xc2a417aa, 0x44b357e2,
+                            0x452586df, 0xc2a417aa,
+                        ],
+                        &[0x000000c48aaf4eeb, 0x000000c48aaf4eec],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0x44b36997, 0x452512ec, 0xc2a4179d, 0x44b3b961, 0x45253ad2, 0xc298a408,
+                ],
+                [
+                    0x44b36331, 0x45250fb9, 0xc2a47e03, 0x44b3feb6, 0x45253e05, 0xc2983da1,
+                ],
+                0x00108111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x42a41853, 0x44b2d17c, 0x4524c6df,
+                    0xc2a41853, 0x44b4517c, 0x452513ac, 0xc2a41853, 0x44b357e2, 0x452586df,
+                    0xc2a41853, 0xbf800000, 0x00000000, 0x80000000, 0x44b3b96c, 0x44b3b96c,
+                    0x452526df, 0xc294a408, 0x44b3b96c, 0x452566df, 0xc2a6179d, 0x44b3b96c,
+                    0x4524e6df, 0xc2a6179d, 0x00000000, 0x00000000, 0x3f800000, 0x42a6179d,
+                    0x44b2d17c, 0x4524c6df, 0xc2a6179d, 0x44b4517c, 0x452513ac, 0xc2a6179d,
+                    0x44b357e2, 0x452586df, 0xc2a6179d, 0xbf800000, 0x00000000, 0x80000000,
+                    0x44b3d961, 0x44b3d961, 0x452526df, 0xc294a408, 0x44b3d961, 0x452566df,
+                    0xc2a6179d, 0x44b3d961, 0x4524e6df, 0xc2a6179d, 0x3dc8cd18, 0x3e8a4afd,
+                    0x3f753418, 0xc441e89e, 0x44b2d17c, 0x4524c6df, 0xc2a03a5a, 0x44b4517c,
+                    0x452513ac, 0xc2a56452, 0x44b357e2, 0x452586df, 0xc2a7db0f,
+                ],
+                &[
+                    0x00000022b84a30d4,
+                    0x00000022b84a30d5,
+                    0x00000022b84a30d6,
+                    0x00000022b84a30d7,
+                    0x00000022b84a30d8,
+                ],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0x44b36331, 0x45250fb9, 0xc2a47e03, 0x44b3feb6, 0x45253e05, 0xc2983da1,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc5252b18, 0xc4e85803, 0xc25b5636, 0x02200000, 0x00004000, 0x00000000, 0x3ec71de7,
+                0x3f2a5b36, 0x3f000000, 0x00000000, 0xc24f5636, 0xc0a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0xc0171680, 0x3f933472, 0x3ebed24c],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x425b56ec, 0xc5258b18, 0xc4e91803,
+                    0xc25b56ec, 0xc524cb18, 0xc4e87e69, 0xc25b56ec, 0xc52547e5, 0xc4e79803,
+                    0xc25b56ec, 0xbf800000, 0x00000000, 0x80000000, 0xc52524dc, 0xc52524dc,
+                    0xc4e85803, 0xc250acc9, 0xc52524dc, 0xc4e7d803, 0xc25f5636, 0xc52524dc,
+                    0xc4e8d803, 0xc25f5636,
+                ],
+                &[0x00000037252cb279, 0x00000037252cb27a],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x425b590d, 0xc5257b18, 0xc4e8f803,
+                    0xc25b590d, 0xc524db18, 0xc4e87803, 0xc25b590d, 0xc5254318, 0xc4e7b803,
+                    0xc25b590d, 0x00000000, 0x00000000, 0x3f800000, 0x425b57a2, 0xc5258b18,
+                    0xc4e91803, 0xc25b57a2, 0xc524cb18, 0xc4e87e69, 0xc25b57a2, 0xc52547e5,
+                    0xc4e79803, 0xc25b57a2,
+                ],
+                &[0x0000002657cc64de, 0x0000002657cc64df],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0x3f800000, 0x425f5636, 0xc5251ea6, 0xc4e8f803,
+                            0xc25f5636, 0xc5251ea6, 0xc4e7b803, 0xc25f5636, 0xc5259ea6, 0xc4e85803,
+                            0xc25f5636, 0x00000000, 0x80000000, 0x3f800000, 0x425b57a2, 0xc52524d9,
+                            0xc4e8f803, 0xc25b57a2, 0xc52524d9, 0xc4e7b803, 0xc25b57a2, 0xc525a4d9,
+                            0xc4e85803, 0xc25b57a2,
+                        ],
+                        &[0x00000043b2c3b834, 0x00000043b2c3b835],
+                        false,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x3f717573, 0xbdd09eb2, 0x3ea1e8ac, 0x45110f38, 0xc5258b18, 0xc4e91803,
+                            0xc22026b5, 0xc524cb18, 0xc4e87e69, 0xc2949118, 0xc52547e5, 0xc4e79803,
+                            0xc242cc10,
+                        ],
+                        &[0x00000077133952a3],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: false,
+            calls: &[(
+                [
+                    0xc5253151, 0xc4e86475, 0xc25b5636, 0xc52524df, 0xc4e84b91, 0xc258acc9,
+                ],
+                [
+                    0xc52559c2, 0xc4e844fd, 0xc25a833c, 0x00000000, 0x00000000, 0x00000000,
+                ],
+                0x00108311,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0x425f5636, 0xc5251ea6, 0xc4e8f803,
+                    0xc25f5636, 0xc5251ea6, 0xc4e7b803, 0xc25f5636, 0xc5259ea6, 0xc4e85803,
+                    0xc25f5636, 0x00000000, 0x80000000, 0x3f800000, 0x425b57a2, 0xc52524d9,
+                    0xc4e8f803, 0xc25b57a2, 0xc52524d9, 0xc4e7b803, 0xc25b57a2, 0xc525a4d9,
+                    0xc4e85803, 0xc25b57a2,
+                ],
+                &[0x00000043b2c3b834, 0x00000043b2c3b835],
+            ),
+            liquid_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x425b590d, 0xc5257b18, 0xc4e8f803,
+                    0xc25b590d, 0xc524db18, 0xc4e87803, 0xc25b590d, 0xc5254318, 0xc4e7b803,
+                    0xc25b590d, 0x00000000, 0x00000000, 0x3f800000, 0x425b57a2, 0xc5258b18,
+                    0xc4e91803, 0xc25b57a2, 0xc524cb18, 0xc4e87e69, 0xc25b57a2, 0xc52547e5,
+                    0xc4e79803, 0xc25b57a2,
+                ],
+                &[0x0000002657cc64de, 0x0000002657cc64df],
+            ),
+            cached_after: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc49aec6a, 0xc4f36cca, 0x43683645, 0x00000001, 0x00000200, 0xbf4ccccd, 0x3eaaaaab,
+                0x3fc00000, 0x3f800000, 0x0000012c, 0x43683645, 0x00000000,
+            ],
+            unit: [true, false, true],
+            args: &[0x3e8348f6, 0x3f9496f7, 0x408db056],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (
+                &[
+                    0xbe1f061c, 0xbf514313, 0x3f0e00c9, 0xc4ef1bb4, 0xc49bac6a, 0xc4f42cca,
+                    0x435d30b8, 0xc49a2c6a, 0xc4f39330, 0x43679f9b, 0xc49b2604, 0xc4f2acca,
+                    0x43700cc5,
+                ],
+                &[0x00000027c7dc52cf],
+            ),
+            liquid: (
+                &[
+                    0x3f72d055, 0x3c9c4031, 0x3ea1e8ab, 0x448e7290, 0xc49bac6a, 0xc4f42cca,
+                    0x43798f67, 0xc49a2c6a, 0xc4f39330, 0x4355472a, 0xc49b2604, 0xc4f2acca,
+                    0x436c3d35,
+                ],
+                &[0x000000396c6349d4],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f248dbb, 0xc36835ea, 0xc49bac6a, 0xc4f42cca,
+                            0x436835ea, 0xc49a2c6a, 0xc4f39330, 0x436835ea, 0xc49b2604, 0xc4f2acca,
+                            0x436835ea, 0x00000000, 0x00000000, 0x3f800000, 0xc368358f, 0xc49b8c6a,
+                            0xc4f40cca, 0x4368358f, 0xc49a4c6a, 0xc4f38cca, 0x4368358f, 0xc49b1c6a,
+                            0xc4f2ccca, 0x4368358f, 0x3eea3d3d, 0xbeb10847, 0x3f248dbb, 0xc3942e7c,
+                            0xc49bac6a, 0xc4f42cca, 0x4368c976, 0xc49a2c6a, 0xc4f39330, 0x43641c8b,
+                            0xc49b2604, 0xc4f2acca, 0x436b8199,
+                        ],
+                        &[0x0000006f8eb1cac6, 0x0000006f8eb1cac7, 0x0000006f8eb1cac8],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc36835ea, 0xc49bac6a, 0xc4f42cca,
+                            0x436835ea, 0xc49a2c6a, 0xc4f39330, 0x436835ea, 0xc49b2604, 0xc4f2acca,
+                            0x436835ea, 0xbf800000, 0x00000000, 0x80000000, 0xc49ae1b4, 0xc49ae1b4,
+                            0xc4f36cca, 0x436bb645, 0xc49ae1b4, 0xc4f2ecca, 0x43673645, 0xc49ae1b4,
+                            0xc4f3ecca, 0x43673645,
+                        ],
+                        &[0x000000e4d6f411c7, 0x000000e4d6f411c8],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xc49af715, 0xc4f37775, 0x43683645, 0xc49ae1bf, 0xc4f3621f, 0x4369b645,
+                ],
+                [
+                    0xc49af435, 0xc4f357a4, 0x00000000, 0x00000000, 0x00000000, 0x436e4e73,
+                ],
+                0x00108111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbb, 0xc36835ea, 0xc49bac6a, 0xc4f42cca,
+                    0x436835ea, 0xc49a2c6a, 0xc4f39330, 0x436835ea, 0xc49b2604, 0xc4f2acca,
+                    0x436835ea, 0x00000000, 0x00000000, 0x3f800000, 0xc368358f, 0xc49b8c6a,
+                    0xc4f40cca, 0x4368358f, 0xc49a4c6a, 0xc4f38cca, 0x4368358f, 0xc49b1c6a,
+                    0xc4f2ccca, 0x4368358f, 0x3eea3d3d, 0xbeb10847, 0x3f248dbb, 0xc3942e7c,
+                    0xc49bac6a, 0xc4f42cca, 0x4368c976, 0xc49a2c6a, 0xc4f39330, 0x43641c8b,
+                    0xc49b2604, 0xc4f2acca, 0x436b8199,
+                ],
+                &[0x0000006f8eb1cac6, 0x0000006f8eb1cac7, 0x0000006f8eb1cac8],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc49af435, 0xc4f357a4, 0x00000000, 0x00000000, 0x00000000, 0x436e4e73,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x452e48bf, 0x4466e241, 0x4329566e, 0x10200000, 0x00000000, 0xbf4ccccd, 0x3eaaaaab,
+                0x4001c71c, 0x3f800000, 0x0000012c, 0x4329566e, 0xc0a00000,
+            ],
+            unit: [false, false, false],
+            args: &[0xbe170471, 0xbe8fde33, 0x80000000],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (&[], &[]),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc32909a1, 0x452de8bf, 0x44656241,
+                    0x432909a1, 0x452ea8bf, 0x44669574, 0x432909a1, 0x452e2bf2, 0x44686241,
+                    0x432909a1, 0x00000000, 0x00000000, 0x3f800000, 0xc3290946, 0x452df8bf,
+                    0x4465a241, 0x43290946, 0x452e98bf, 0x4466a241, 0x43290946, 0x452e30bf,
+                    0x44682241, 0x43290946,
+                ],
+                &[0x000000f59da86dd1, 0x000000f59da86dd2],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x3f0dd841, 0x3e176073, 0x3f51b92e, 0xc4e38444, 0x452de8bf, 0x44656241,
+                            0x432e3c2a, 0x452ea8bf, 0x44669574, 0x432540b5, 0x452e2bf2, 0x44686241,
+                            0x43293aa2, 0xbf800000, 0x00000000, 0x80000000, 0x452e4e1a, 0x452e4e1a,
+                            0x4466e241, 0x432d5d8a, 0x452e4e1a, 0x4467e241, 0x4328566e, 0x452e4e1a,
+                            0x4465e241, 0x4328566e,
+                        ],
+                        &[0x0000008b9bbab824, 0x0000008b9bbab825],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0x3f800000, 0xc3295613, 0x452e4e1a, 0x4465a241,
+                            0x43295613, 0x452e4e1a, 0x44682241, 0x43295613, 0x452dce1a, 0x4466e241,
+                            0x43295613,
+                        ],
+                        &[0x0000003e545ae491],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[
+                (
+                    [
+                        0x452e436a, 0x4466ccec, 0x4329566e, 0x452e4e14, 0x4466f796, 0x432b5d8a,
+                    ],
+                    [
+                        0x00000000, 0x00000000, 0x00000000, 0x452e4e63, 0x4466f045, 0x432b8835,
+                    ],
+                    0x00102111,
+                ),
+                (
+                    [
+                        0x452e436a, 0x4466ccec, 0x4329566e, 0x452e4e14, 0x4466f796, 0x432b5d8a,
+                    ],
+                    [
+                        0x00000000, 0x00000000, 0x00000000, 0x452e4e63, 0x4466f045, 0x432b8835,
+                    ],
+                    0x00020000,
+                ),
+            ],
+            movement_after: (
+                &[
+                    0x3f0dd841, 0x3e176073, 0x3f51b92e, 0xc4e38444, 0x452de8bf, 0x44656241,
+                    0x432e3c2a, 0x452ea8bf, 0x44669574, 0x432540b5, 0x452e2bf2, 0x44686241,
+                    0x43293aa2, 0xbf800000, 0x00000000, 0x80000000, 0x452e4e1a, 0x452e4e1a,
+                    0x4466e241, 0x432d5d8a, 0x452e4e1a, 0x4467e241, 0x4328566e, 0x452e4e1a,
+                    0x4465e241, 0x4328566e,
+                ],
+                &[0x0000008b9bbab824, 0x0000008b9bbab825],
+            ),
+            liquid_after: (
+                &[
+                    0x80000000, 0x00000000, 0xbf800000, 0x43295613, 0x452e4e1a, 0x4465a241,
+                    0x43295613, 0x452e4e1a, 0x44682241, 0x43295613, 0x452dce1a, 0x4466e241,
+                    0x43295613,
+                ],
+                &[0x0000003e545ae491],
+            ),
+            cached_after: [
+                0x00000000, 0x00000000, 0x00000000, 0x452e4e63, 0x4466f045, 0x432b8835,
+            ],
+        },
+    ];
+    for pin in cases {
+        check_gather(pin, false);
+    }
+}
+
+/// `0x75ff90`.
+#[test]
+fn at_75ff90() {
+    let cases: &[GatherPin] = &[
+        GatherPin {
+            block: [
+                0xbe0cb283, 0x3d0078af, 0x3eb2f6d1, 0x02000000, 0x00004000, 0x00000000, 0x3ec71de7,
+                0x3fc2003a, 0x3f000000, 0x0000012c, 0x40565eda, 0x40e00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x40000000, 0x000001f4, 0x3ef8f66c, 0xbd7469fe, 0x3f5f2cc9],
+            cached: [
+                0x4239e512, 0x423a91e2, 0x423d65ee, 0x42550189, 0x4255ae5a, 0x425b75f0,
+            ],
+            movement: (&[], &[]),
+            liquid: (
+                &[
+                    0xbf800000, 0x00000000, 0x80000000, 0x3e811fab, 0x3e811fab, 0x3d0078af,
+                    0x40775ef7, 0x3e811fab, 0x408100f1, 0xbf268498, 0x3e811fab, 0xc07dfe1d,
+                    0xbf268498,
+                ],
+                &[0x0000001fff36f9fc],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xbeb24109, 0xc0c46594, 0xc0beff0f,
+                            0x3eb24109, 0x40bb9a6c, 0xbf9595d4, 0x3eb24109, 0xbff7fcb7, 0x40c100f1,
+                            0x3eb24109,
+                        ],
+                        &[0x0000009572d1a729],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f248dbb, 0xbead222f, 0xc0a46594, 0xc09eff0f,
+                            0x3ead222f, 0x409b9a6c, 0xbf77f875, 0x3ead222f, 0xbfd19650, 0x40a100f1,
+                            0x3ead222f, 0x00000000, 0x00000000, 0x3f800000, 0xbeadd819, 0xc0c46594,
+                            0xc0beff0f, 0x3eadd819, 0x40bb9a6c, 0xbf9595d4, 0x3eadd819, 0xbff7fcb7,
+                            0x40c100f1, 0x3eadd819,
+                        ],
+                        &[0x0000003f6f9fa526, 0x0000003f6f9fa527],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xbf06bb94, 0xbeb70ed1, 0x3eb2f6d1, 0x3e80c4a6, 0x3ed72cfd, 0x3feebdee,
+                ],
+                [
+                    0xbf99ec37, 0xbfca330c, 0x3e6134b1, 0x3ff33acd, 0x3fc2f3f7, 0x406f40eb,
+                ],
+                0x00108311,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xbeb24109, 0xc0c46594, 0xc0beff0f,
+                    0x3eb24109, 0x40bb9a6c, 0xbf9595d4, 0x3eb24109, 0xbff7fcb7, 0x40c100f1,
+                    0x3eb24109,
+                ],
+                &[0x0000009572d1a729],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xbf99ec37, 0xbfca330c, 0x3e6134b1, 0x3ff33acd, 0x3fc2f3f7, 0x406f40eb,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc39db9b2, 0xc4e7fc98, 0x436f22f4, 0x00000001, 0x00000000, 0x00000000, 0x3ea489fa,
+                0x3f9c3369, 0x3f000000, 0x000005dc, 0x4386917a, 0xc0a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x3f800000, 0x00000010, 0xbead9587, 0xbca7a95e, 0xbf70c80b],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc36f2299, 0xc3a0b9b2, 0xc4e8bc98,
+                    0x436f2299, 0xc39ab9b2, 0xc4e822fe, 0x436f2299, 0xc39ea018, 0xc4e73c98,
+                    0x436f2299,
+                ],
+                &[0x000000638bdab95b],
+            ),
+            liquid: (
+                &[
+                    0xbf800000, 0x00000000, 0x80000000, 0xc39d6a29, 0xc39d6a29, 0xc4e7fc98,
+                    0x43725b5b, 0xc39d6a29, 0xc4e77c98, 0x436e22f4, 0xc39d6a29, 0xc4e87c98,
+                    0x436e22f4,
+                ],
+                &[0x00000023cd0d60c3],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc36f223e, 0xc3a039b2, 0xc4e89c98,
+                            0x436f223e, 0xc39b39b2, 0xc4e81c98, 0x436f223e, 0xc39e79b2, 0xc4e75c98,
+                            0x436f223e, 0x00000000, 0x00000000, 0x3f800000, 0xc36f2299, 0xc3a0b9b2,
+                            0xc4e8bc98, 0x436f2299, 0xc39ab9b2, 0xc4e822fe, 0x436f2299, 0xc39ea018,
+                            0xc4e73c98, 0x436f2299,
+                        ],
+                        &[0x0000008198103718, 0x0000008198103719],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc36f22c6, 0xc3a0b9b2, 0xc4e8bc98,
+                            0x436f22c6, 0xc39ab9b2, 0xc4e822fe, 0x436f22c6, 0xc39ea018, 0xc4e73c98,
+                            0x436f22c6, 0xbf800000, 0x00000000, 0x3f248dba, 0xc39d9079, 0xc39d9079,
+                            0xc4e7fc98, 0x43725b5b, 0xc39d9079, 0xc4e77c98, 0x436e22f4, 0xc39d9079,
+                            0xc4e87c98, 0x436e22f4,
+                        ],
+                        &[0x000000935a81ef8c, 0x000000935a81ef8d],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xc39de2d4, 0xc4e806e1, 0x436f22f4, 0xc39d9090, 0xc4e7f24f, 0x43705b5b,
+                ],
+                [
+                    0xc39e49bf, 0xc4e81b82, 0x436bf140, 0xc39d550a, 0xc4e7de56, 0x43715bb6,
+                ],
+                0x00108111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc36f223e, 0xc3a039b2, 0xc4e89c98,
+                    0x436f223e, 0xc39b39b2, 0xc4e81c98, 0x436f223e, 0xc39e79b2, 0xc4e75c98,
+                    0x436f223e, 0x00000000, 0x00000000, 0x3f800000, 0xc36f2299, 0xc3a0b9b2,
+                    0xc4e8bc98, 0x436f2299, 0xc39ab9b2, 0xc4e822fe, 0x436f2299, 0xc39ea018,
+                    0xc4e73c98, 0x436f2299,
+                ],
+                &[0x0000008198103718, 0x0000008198103719],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc39e49bf, 0xc4e81b82, 0x436bf140, 0xc39d550a, 0xc4e7de56, 0x43715bb6,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc5183426, 0xc49372f5, 0xc3119901, 0x00200000, 0x00004000, 0xbf4ccccd, 0x3f9d9c33,
+                0x4001c71c, 0x3f000000, 0x000005dc, 0xc2e73202, 0x41a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x40000000, 0x00000010, 0x00000000, 0x00000000, 0x00000000],
+            cached: [
+                0xc51987da, 0xc4961a5c, 0xc3259901, 0xc516e072, 0xc490cb8e, 0xc2f723c9,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x4311e5ce, 0xc5189426, 0xc49432f5,
+                    0xc311e5ce, 0xc517d426, 0xc493995b, 0xc311e5ce, 0xc51850f3, 0xc492b2f5,
+                    0xc311e5ce, 0x00000000, 0x00000000, 0x3f800000, 0x4311e629, 0xc5188426,
+                    0xc49412f5, 0xc311e629, 0xc517e426, 0xc49392f5, 0xc311e629, 0xc5184c26,
+                    0xc492d2f5, 0xc311e629,
+                ],
+                &[0x000000ff5ba2f65c, 0x000000ff5ba2f65d],
+            ),
+            liquid: (&[], &[]),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0xbf800000, 0x4311e5ce, 0xc5182078, 0xc49412f5,
+                            0xc311e5ce, 0xc5182078, 0xc492d2f5, 0xc311e5ce, 0xc518a078, 0xc49372f5,
+                            0xc311e5ce, 0x00000000, 0x00000000, 0x3f248dba, 0x4311992f, 0xc5189426,
+                            0xc49432f5, 0xc311992f, 0xc517d426, 0xc493995b, 0xc311992f, 0xc51850f3,
+                            0xc492b2f5, 0xc311992f, 0x00000000, 0x00000000, 0x3f800000, 0x4311995c,
+                            0xc5189426, 0xc49432f5, 0xc311995c, 0xc517d426, 0xc493995b, 0xc311995c,
+                            0xc51850f3, 0xc492b2f5, 0xc311995c, 0x00000000, 0x00000000, 0x3f800000,
+                            0x4311995c, 0xc5188426, 0xc49412f5, 0xc311995c, 0xc517e426, 0xc49392f5,
+                            0xc311995c, 0xc5184c26, 0xc492d2f5, 0xc311995c,
+                        ],
+                        &[
+                            0x00000010225225d1,
+                            0x00000010225225d2,
+                            0x00000010225225d3,
+                            0x00000010225225d4,
+                        ],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0x43119908, 0xc5189426, 0xc49432f5,
+                            0xc3119908, 0xc517d426, 0xc493995b, 0xc3119908, 0xc51850f3, 0xc492b2f5,
+                            0xc3119908, 0x00000000, 0x00000000, 0x3f800000, 0x43119908, 0xc5188426,
+                            0xc49412f5, 0xc3119908, 0xc517e426, 0xc49392f5, 0xc3119908, 0xc5184c26,
+                            0xc492d2f5, 0xc3119908,
+                        ],
+                        &[0x000000065f8c01a5, 0x000000065f8c01a6],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[
+                (
+                    [
+                        0xc51847da, 0xc4939a5c, 0xc3119901, 0xc5182072, 0xc4934b8e, 0xc30f91e5,
+                    ],
+                    [
+                        0xc5186009, 0xc493cab9, 0xc312995c, 0xc5180843, 0xc4931b31, 0xc30e918a,
+                    ],
+                    0x00108111,
+                ),
+                (
+                    [
+                        0xc51847da, 0xc4939a5c, 0xc3119901, 0xc5182072, 0xc4934b8e, 0xc30f91e5,
+                    ],
+                    [
+                        0xc5186009, 0xc493cab9, 0xc312995c, 0xc5180843, 0xc4931b31, 0xc30e918a,
+                    ],
+                    0x00020000,
+                ),
+            ],
+            movement_after: (
+                &[
+                    0x00000000, 0x80000000, 0xbf800000, 0x4311e5ce, 0xc5182078, 0xc49412f5,
+                    0xc311e5ce, 0xc5182078, 0xc492d2f5, 0xc311e5ce, 0xc518a078, 0xc49372f5,
+                    0xc311e5ce, 0x00000000, 0x00000000, 0x3f248dba, 0x4311992f, 0xc5189426,
+                    0xc49432f5, 0xc311992f, 0xc517d426, 0xc493995b, 0xc311992f, 0xc51850f3,
+                    0xc492b2f5, 0xc311992f, 0x00000000, 0x00000000, 0x3f800000, 0x4311995c,
+                    0xc5189426, 0xc49432f5, 0xc311995c, 0xc517d426, 0xc493995b, 0xc311995c,
+                    0xc51850f3, 0xc492b2f5, 0xc311995c, 0x00000000, 0x00000000, 0x3f800000,
+                    0x4311995c, 0xc5188426, 0xc49412f5, 0xc311995c, 0xc517e426, 0xc49392f5,
+                    0xc311995c, 0xc5184c26, 0xc492d2f5, 0xc311995c,
+                ],
+                &[
+                    0x00000010225225d1,
+                    0x00000010225225d2,
+                    0x00000010225225d3,
+                    0x00000010225225d4,
+                ],
+            ),
+            liquid_after: (
+                &[
+                    0x80000000, 0x80000000, 0xbf800000, 0xc3119908, 0xc5189426, 0xc49432f5,
+                    0xc3119908, 0xc517d426, 0xc493995b, 0xc3119908, 0xc51850f3, 0xc492b2f5,
+                    0xc3119908, 0x80000000, 0x80000000, 0xbf800000, 0xc3119908, 0xc5188426,
+                    0xc49412f5, 0xc3119908, 0xc517e426, 0xc49392f5, 0xc3119908, 0xc5184c26,
+                    0xc492d2f5, 0xc3119908,
+                ],
+                &[0x000000065f8c01a5, 0x000000065f8c01a6],
+            ),
+            cached_after: [
+                0xc5186009, 0xc493cab9, 0xc312995c, 0xc5180843, 0xc4931b31, 0xc30e918a,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x3ecf6de7, 0xbf036004, 0xbe3fa8dc, 0x10200000, 0x00004000, 0x00000000, 0x3ec71de7,
+                0x40b8cec6, 0x3f000000, 0x0000012c, 0xbe3fa8dc, 0xc0a00000,
+            ],
+            unit: [false, false, false],
+            args: &[0x00000000, 0x00000000, 0x3f800000, 0x00000000, 0x00000000],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (&[], &[]),
+            liquid: (&[], &[]),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x3e5873e4, 0x3e47518f, 0x3f75341a, 0x3f17b635, 0xc0b30922, 0xc0d06c00,
+                            0x3ff8446b, 0x40ccf6de, 0xbfdb499c, 0xbfd7907f, 0xbfb28aed, 0x40af9400,
+                            0xbfb6841a, 0xbf2c8334, 0xbe5b5c3c, 0x3f3504f3, 0x3f122726, 0xc0b30922,
+                            0xc0d06c00, 0xc101ccd4, 0x40ccf6de, 0xbfdb499c, 0x4098e32e, 0xbfb28aed,
+                            0x40af9400, 0xbef2ecf1,
+                        ],
+                        &[0x0000003972099286, 0x0000003972099287],
+                        false,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0x3e405ee7, 0xc0b30922, 0xc0d06c00,
+                            0xbe405ee7, 0x40ccf6de, 0xbfdb499c, 0xbe405ee7, 0xbfb28aed, 0x40af9400,
+                            0xbe405ee7, 0xbf800000, 0x00000000, 0x80000000, 0x3f4b736a, 0x3f4b736a,
+                            0xbf036004, 0x40f2d17f, 0x3f4b736a, 0x405f27ff, 0xbf97f51c, 0x3f4b736a,
+                            0xc0906c00, 0xbf97f51c,
+                        ],
+                        &[0x0000007a2bfcae9d, 0x0000007a2bfcae9e],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: false,
+            calls: &[(
+                [
+                    0x3c850000, 0xbf66eef8, 0xbe3fa8dc, 0x3f4b45e7, 0xbdfe8884, 0x40b2d17f,
+                ],
+                [
+                    0xbe15c040, 0xbf884384, 0xbe4114f3, 0x3f74ddf7, 0x3d1c6ff8, 0x40b2dce0,
+                ],
+                0x00102111,
+            )],
+            movement_after: (
+                &[
+                    0x3e5873e4, 0x3e47518f, 0x3f75341a, 0x3f17b635, 0xc0b30922, 0xc0d06c00,
+                    0x3ff8446b, 0x40ccf6de, 0xbfdb499c, 0xbfd7907f, 0xbfb28aed, 0x40af9400,
+                    0xbfb6841a, 0xbf2c8334, 0xbe5b5c3c, 0x3f3504f3, 0x3f122726, 0xc0b30922,
+                    0xc0d06c00, 0xc101ccd4, 0x40ccf6de, 0xbfdb499c, 0x4098e32e, 0xbfb28aed,
+                    0x40af9400, 0xbef2ecf1,
+                ],
+                &[0x0000003972099286, 0x0000003972099287],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xbe15c040, 0xbf884384, 0xbe4114f3, 0x3f74ddf7, 0x3d1c6ff8, 0x40b2dce0,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc5183426, 0xc49372f5, 0xc3119901, 0x00200000, 0x00004000, 0xbf4ccccd, 0x3f9d9c33,
+                0x4001c71c, 0x3f800000, 0x0000012c, 0xc30e9901, 0x00000000,
+            ],
+            unit: [true, false, true],
+            args: &[0x40000000, 0x00000064, 0x3e8a7300, 0x3f431c59, 0xbf1695b0],
+            cached: [
+                0xc51557da, 0xc48dba5c, 0xc2c53202, 0xc514d072, 0xc48cab8e, 0xc2b523ca,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x4311e5ce, 0xc5189426, 0xc49432f5,
+                    0xc311e5ce, 0xc517d426, 0xc493995b, 0xc311e5ce, 0xc51850f3, 0xc492b2f5,
+                    0xc311e5ce, 0xbf800000, 0x00000000, 0x80000000, 0xc5181ba6, 0xc5181ba6,
+                    0xc49372f5, 0xc30d91e5, 0xc5181ba6, 0xc492f2f5, 0xc3129901, 0xc5181ba6,
+                    0xc493f2f5, 0xc3129901,
+                ],
+                &[0x00000074ede90dfc, 0x00000074ede90dfd],
+            ),
+            liquid: (&[], &[]),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x7fc00000, 0x43119beb, 0xc5188426, 0xc49412f5,
+                            0xc3119beb, 0xc517e426, 0xc49392f5, 0xc3119beb, 0xc5184c26, 0xc492d2f5,
+                            0xc3119beb, 0x00000000, 0x00000000, 0x3f800000, 0x43119b90, 0xc5189426,
+                            0xc49432f5, 0xc3119b90, 0xc517d426, 0xc493995b, 0xc3119b90, 0xc51850f3,
+                            0xc492b2f5, 0xc3119b90, 0x00000000, 0x00000000, 0x3f800000, 0x4311e5ce,
+                            0xc5189426, 0xc49432f5, 0xc311e5ce, 0xc517d426, 0xc493995b, 0xc311e5ce,
+                            0xc51850f3, 0xc492b2f5, 0xc311e5ce, 0xbf800000, 0x00000000, 0x80000000,
+                            0xc5181ba6, 0xc5181ba6, 0xc49372f5, 0xc30d91e5, 0xc5181ba6, 0xc492f2f5,
+                            0xc3129901, 0xc5181ba6, 0xc493f2f5, 0xc3129901, 0xbf800000, 0x00000000,
+                            0x80000000, 0xc5182072, 0xc5182072, 0xc49372f5, 0xc30d91e5, 0xc5182072,
+                            0xc492f2f5, 0xc3129901, 0xc5182072, 0xc493f2f5, 0xc3129901,
+                        ],
+                        &[
+                            0x000000d880dd982d,
+                            0x000000d880dd982e,
+                            0x000000d880dd982f,
+                            0x000000d880dd9830,
+                            0x000000d880dd9831,
+                        ],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0x3f800000, 0x4311995c, 0xc5182078, 0xc49412f5,
+                            0xc311995c, 0xc5182078, 0xc492d2f5, 0xc311995c, 0xc518a078, 0xc49372f5,
+                            0xc311995c,
+                        ],
+                        &[0x00000040b844acce],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[
+                (
+                    [
+                        0xc51847da, 0xc4939a5c, 0xc3119901, 0xc5182072, 0xc4934b8e, 0xc30f91e5,
+                    ],
+                    [
+                        0xc5185bb5, 0xc493b255, 0xc3132ff2, 0xc51803f0, 0xc49302cd, 0xc30f2820,
+                    ],
+                    0x00108111,
+                ),
+                (
+                    [
+                        0xc51847da, 0xc4939a5c, 0xc3119901, 0xc5182072, 0xc4934b8e, 0xc30f91e5,
+                    ],
+                    [
+                        0xc5185bb5, 0xc493b255, 0xc3132ff2, 0xc51803f0, 0xc49302cd, 0xc30f2820,
+                    ],
+                    0x00020000,
+                ),
+            ],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x7fc00000, 0x43119beb, 0xc5188426, 0xc49412f5,
+                    0xc3119beb, 0xc517e426, 0xc49392f5, 0xc3119beb, 0xc5184c26, 0xc492d2f5,
+                    0xc3119beb, 0x00000000, 0x00000000, 0x3f800000, 0x43119b90, 0xc5189426,
+                    0xc49432f5, 0xc3119b90, 0xc517d426, 0xc493995b, 0xc3119b90, 0xc51850f3,
+                    0xc492b2f5, 0xc3119b90, 0x00000000, 0x00000000, 0x3f800000, 0x4311e5ce,
+                    0xc5189426, 0xc49432f5, 0xc311e5ce, 0xc517d426, 0xc493995b, 0xc311e5ce,
+                    0xc51850f3, 0xc492b2f5, 0xc311e5ce, 0xbf800000, 0x00000000, 0x80000000,
+                    0xc5181ba6, 0xc5181ba6, 0xc49372f5, 0xc30d91e5, 0xc5181ba6, 0xc492f2f5,
+                    0xc3129901, 0xc5181ba6, 0xc493f2f5, 0xc3129901, 0xbf800000, 0x00000000,
+                    0x80000000, 0xc5182072, 0xc5182072, 0xc49372f5, 0xc30d91e5, 0xc5182072,
+                    0xc492f2f5, 0xc3129901, 0xc5182072, 0xc493f2f5, 0xc3129901,
+                ],
+                &[
+                    0x000000d880dd982d,
+                    0x000000d880dd982e,
+                    0x000000d880dd982f,
+                    0x000000d880dd9830,
+                    0x000000d880dd9831,
+                ],
+            ),
+            liquid_after: (
+                &[
+                    0x80000000, 0x00000000, 0xbf800000, 0xc311995c, 0xc5182078, 0xc49412f5,
+                    0xc311995c, 0xc5182078, 0xc492d2f5, 0xc311995c, 0xc518a078, 0xc49372f5,
+                    0xc311995c,
+                ],
+                &[0x00000040b844acce],
+            ),
+            cached_after: [
+                0xc5185bb5, 0xc493b255, 0xc3132ff2, 0xc51803f0, 0xc49302cd, 0xc30f2820,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x44d0e216, 0xc4acab16, 0xc313b6a7, 0x02000000, 0x00000200, 0x00000000, 0x3eaaaaab,
+                0x401511f5, 0x3f800000, 0x00000000, 0xc313b6a7, 0x00000000,
+            ],
+            unit: [false, false, false],
+            args: &[0x3e800000, 0x00000000, 0x3f800000, 0x00000000, 0x00000000],
+            cached: [
+                0x44ce576b, 0xc4af35c1, 0xc327b6a7, 0x44d36cc1, 0xc4aa206b, 0xc2fac4be,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0x4313b702, 0x44d0eccc, 0xc4ad4b16,
+                    0xc313b702, 0x44d0eccc, 0xc4ac0b16, 0xc313b702, 0x44cfeccc, 0xc4acab16,
+                    0xc313b702,
+                ],
+                &[0x0000007297baa0e6],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x4313b6a7, 0x44d02216, 0xc4ad6b16,
+                    0xc313b6a7, 0x44d1a216, 0xc4acd17c, 0xc313b6a7, 0x44d0a87c, 0xc4abeb16,
+                    0xc313b6a7, 0x00000000, 0x00000000, 0x3f800000, 0x4313b6d5, 0x44d04216,
+                    0xc4ad4b16, 0xc313b6d5, 0x44d18216, 0xc4accb16, 0xc313b6d5, 0x44d0b216,
+                    0xc4ac0b16, 0xc313b6d5,
+                ],
+                &[0x000000d552467c31, 0x000000d552467c32],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0x3f248dbc, 0x4313b702, 0x44d0d76b, 0xc4ad4b16,
+                            0xc313b702, 0x44d0d76b, 0xc4ac0b16, 0xc313b702, 0x44cfd76b, 0xc4acab16,
+                            0xc313b702,
+                        ],
+                        &[0x0000009b9f651c02],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0x3f800000, 0x4313b6a7, 0x44d0eccc, 0xc4ad4b16,
+                            0xc313b6a7, 0x44d0eccc, 0xc4ac0b16, 0xc313b6a7, 0x44cfeccc, 0xc4acab16,
+                            0xc313b6a7,
+                        ],
+                        &[0x0000001a85dff168],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0x44d0d76b, 0xc4acb5c1, 0xc313b6a7, 0x44d0ecc1, 0xc4aca06b, 0xc311625f,
+                ],
+                [
+                    0x44d0d2f5, 0xc4acbe37, 0xc313d702, 0x44d0f937, 0xc4ac97f5, 0xc3114204,
+                ],
+                0x00122311,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x80000000, 0x3f248dbc, 0x4313b702, 0x44d0d76b, 0xc4ad4b16,
+                    0xc313b702, 0x44d0d76b, 0xc4ac0b16, 0xc313b702, 0x44cfd76b, 0xc4acab16,
+                    0xc313b702,
+                ],
+                &[0x0000009b9f651c02],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0x44d0d2f5, 0xc4acbe37, 0xc313d702, 0x44d0f937, 0xc4ac97f5, 0xc3114204,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x3fd20f2a, 0xbdf5dd3e, 0x3ff5f19b, 0x00000001, 0x00004000, 0xbf4ccccd, 0x3ec71de7,
+                0x4001c71c, 0x3f000000, 0x00000000, 0x409d7c67, 0x41a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x00000000, 0x00000064, 0x3f3ff07b, 0x3effa50c, 0x3ede5253],
+            cached: [
+                0x3f86ae17, 0xbf357dce, 0x3fdc5801, 0x400eb81f, 0x3ef00cfe, 0x4084c65b,
+            ],
+            movement: (&[], &[]),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x7fc00000, 0xbff5ee54, 0xc08b7c36, 0xc0c3d775,
+                    0x3ff5ee54, 0x40f483ca, 0xbfa8f76d, 0x3ff5ee54, 0xbe22b9e3, 0x40bc288b,
+                    0x3ff5ee54, 0xbf800000, 0x00000000, 0x80000000, 0x4001ecf5, 0x4001ecf5,
+                    0xbdf5dd3e, 0x40be5ff5, 0x4001ecf5, 0x40785116, 0x3f6be336, 0x4001ecf5,
+                    0xc083d775, 0x3f6be336,
+                ],
+                &[0x000000890d2a4410, 0x000000890d2a4411],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0x3f800000, 0xbff5ee54, 0x40020213, 0xc0a3d775,
+                            0x3ff5ee54, 0x40020213, 0x409c288b, 0x3ff5ee54, 0xc0befef6, 0xbdf5dd3e,
+                            0x3ff5ee54, 0xbf800000, 0x00000000, 0x80000000, 0x4001ecf5, 0x4001ecf5,
+                            0xbdf5dd3e, 0x40be5ff5, 0x4001ecf5, 0x40785116, 0x3f6be336, 0x4001ecf5,
+                            0xc083d775, 0x3f6be336, 0x00000000, 0x00000000, 0x3f800000, 0xbff4a9ed,
+                            0xc08b7c36, 0xc0c3d775, 0x3ff4a9ed, 0x40f483ca, 0xbfa8f76d, 0x3ff4a9ed,
+                            0xbe22b9e3, 0x40bc288b, 0x3ff4a9ed, 0x00000000, 0x00000000, 0x3f800000,
+                            0xbff4a9ed, 0xc056f86b, 0xc0a3d775, 0x3ff4a9ed, 0x40d483ca, 0xbf8f5dd4,
+                            0x3ff4a9ed, 0x3e107950, 0x409c288b, 0x3ff4a9ed,
+                        ],
+                        &[
+                            0x000000773eaf748c,
+                            0x000000773eaf748d,
+                            0x000000773eaf748e,
+                            0x000000773eaf748f,
+                        ],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xbff5c418, 0xc08b7c36, 0xc0c3d775,
+                            0x3ff5c418, 0x40f483ca, 0xbfa8f76d, 0x3ff5c418, 0xbe22b9e3, 0x40bc288b,
+                            0x3ff5c418,
+                        ],
+                        &[0x0000004a073cea1e],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0x3fa047b0, 0xbf024a9b, 0x3ff5f19b, 0x4001eb52, 0x3e89a698, 0x407cbfea,
+                ],
+                [
+                    0x3f8b7ba8, 0xbf2be2ac, 0x3fb5c418, 0x401e99e6, 0x3f1158ea, 0x40a6b2f5,
+                ],
+                0x00108111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0xbff5ee54, 0x40020213, 0xc0a3d775,
+                    0x3ff5ee54, 0x40020213, 0x409c288b, 0x3ff5ee54, 0xc0befef6, 0xbdf5dd3e,
+                    0x3ff5ee54, 0xbf800000, 0x00000000, 0x80000000, 0x4001ecf5, 0x4001ecf5,
+                    0xbdf5dd3e, 0x40be5ff5, 0x4001ecf5, 0x40785116, 0x3f6be336, 0x4001ecf5,
+                    0xc083d775, 0x3f6be336, 0x00000000, 0x00000000, 0x3f800000, 0xbff4a9ed,
+                    0xc08b7c36, 0xc0c3d775, 0x3ff4a9ed, 0x40f483ca, 0xbfa8f76d, 0x3ff4a9ed,
+                    0xbe22b9e3, 0x40bc288b, 0x3ff4a9ed, 0x00000000, 0x00000000, 0x3f800000,
+                    0xbff4a9ed, 0xc056f86b, 0xc0a3d775, 0x3ff4a9ed, 0x40d483ca, 0xbf8f5dd4,
+                    0x3ff4a9ed, 0x3e107950, 0x409c288b, 0x3ff4a9ed,
+                ],
+                &[
+                    0x000000773eaf748c,
+                    0x000000773eaf748d,
+                    0x000000773eaf748e,
+                    0x000000773eaf748f,
+                ],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0x3f8b7ba8, 0xbf2be2ac, 0x3fb5c418, 0x401e99e6, 0x3f1158ea, 0x40a6b2f5,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc49aec6a, 0xc4f36cca, 0x43683645, 0x10000000, 0x00004000, 0x00000000, 0x3eaaaaab,
+                0x3fc00000, 0x3f800000, 0x000005dc, 0x436b3645, 0xc0a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x40e00000, 0x00000010, 0x3f800000, 0x00000000, 0x00000000],
+            cached: [
+                0xc49b9715, 0xc4f41775, 0x43633645, 0xc49a41bf, 0xc4f2c21f, 0x436eb645,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbc, 0xc3683611, 0xc49b8c6a, 0xc4f40cca,
+                    0x43683611, 0xc49a4c6a, 0xc4f38cca, 0x43683611, 0xc49b1c6a, 0xc4f2ccca,
+                    0x43683611, 0x00000000, 0x00000000, 0x3f800000, 0xc368363e, 0xc49bac6a,
+                    0xc4f42cca, 0x4368363e, 0xc49a2c6a, 0xc4f39330, 0x4368363e, 0xc49b2604,
+                    0xc4f2acca, 0x4368363e,
+                ],
+                &[0x0000001cf837a6a3, 0x0000001cf837a6a4],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x7fc00000, 0xc368363e, 0xc49bac6a, 0xc4f42cca,
+                    0x4368363e, 0xc49a2c6a, 0xc4f39330, 0x4368363e, 0xc49b2604, 0xc4f2acca,
+                    0x4368363e, 0xbf800000, 0x00000000, 0x80000000, 0xc49ae1bf, 0xc49ae1bf,
+                    0xc4f36cca, 0x436bb645, 0xc49ae1bf, 0xc4f2ecca, 0x43673645, 0xc49ae1bf,
+                    0xc4f3ecca, 0x43673645,
+                ],
+                &[0x000000a91e3e49f0, 0x000000a91e3e49f1],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc3673645, 0xc49bac6a, 0xc4f42cca,
+                            0x43673645, 0xc49a2c6a, 0xc4f39330, 0x43673645, 0xc49b2604, 0xc4f2acca,
+                            0x43673645, 0x00000000, 0x00000000, 0x3f800000, 0xc3673644, 0xc49b8c6a,
+                            0xc4f40cca, 0x43673644, 0xc49a4c6a, 0xc4f38cca, 0x43673644, 0xc49b1c6a,
+                            0xc4f2ccca, 0x43673644, 0xbf800000, 0x00000000, 0x80000000, 0xc49ae1ba,
+                            0xc49ae1ba, 0xc4f36cca, 0x436bb645, 0xc49ae1ba, 0xc4f2ecca, 0x43673645,
+                            0xc49ae1ba, 0xc4f3ecca, 0x43673645,
+                        ],
+                        &[0x000000d97aee0090, 0x000000d97aee0091, 0x000000d97aee0092],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0xbf800000, 0x00000000, 0x80000000, 0xc49ae1ba, 0xc49ae1ba, 0xc4f36cca,
+                            0x436bb645, 0xc49ae1ba, 0xc4f2ecca, 0x43673645, 0xc49ae1ba, 0xc4f3ecca,
+                            0x43673645,
+                        ],
+                        &[0x000000b2e050d8de],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xc49af715, 0xc4f37775, 0x43683645, 0xc49ae1bf, 0xc4f3621f, 0x4369b645,
+                ],
+                [
+                    0xc49afb8b, 0xc4f3ebeb, 0x435ede4b, 0xc499db91, 0xc4f2eda9, 0x4370b6a0,
+                ],
+                0x00118111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc3673645, 0xc49bac6a, 0xc4f42cca,
+                    0x43673645, 0xc49a2c6a, 0xc4f39330, 0x43673645, 0xc49b2604, 0xc4f2acca,
+                    0x43673645, 0x00000000, 0x00000000, 0x3f800000, 0xc3673644, 0xc49b8c6a,
+                    0xc4f40cca, 0x43673644, 0xc49a4c6a, 0xc4f38cca, 0x43673644, 0xc49b1c6a,
+                    0xc4f2ccca, 0x43673644, 0xbf800000, 0x00000000, 0x80000000, 0xc49ae1ba,
+                    0xc49ae1ba, 0xc4f36cca, 0x436bb645, 0xc49ae1ba, 0xc4f2ecca, 0x43673645,
+                    0xc49ae1ba, 0xc4f3ecca, 0x43673645,
+                ],
+                &[0x000000d97aee0090, 0x000000d97aee0091, 0x000000d97aee0092],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc49afb8b, 0xc4f3ebeb, 0x435ede4b, 0xc499db91, 0xc4f2eda9, 0x4370b6a0,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc529b973, 0xc5129b76, 0x42d6d3b6, 0x00001001, 0x00004000, 0xbf4ccccd, 0x3f169883,
+                0x3ff3a551, 0x3f000000, 0x0000012c, 0x42dcd3b6, 0xc0a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x00000000, 0x00000010, 0xbf36b039, 0xbe93efd0, 0x3f235ea0],
+            cached: [
+                0xc526d2dd, 0xc50fb4e0, 0x431a69db, 0xc5266009, 0xc50f420c, 0x43225126,
+            ],
+            movement: (
+                &[
+                    0xbf800000, 0x00000000, 0x80000000, 0xc529afe1, 0xc529afe1, 0xc5129b76,
+                    0x42dea24b, 0xc529afe1, 0xc5125b76, 0x42d4d3b6, 0xc529afe1, 0xc512db76,
+                    0x42d4d3b6,
+                ],
+                &[0x000000c5910f7f47],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f248dbb, 0xc2d6d3b6, 0xc52a1973, 0xc512fb76,
+                    0x42d6d3b6, 0xc5295973, 0xc512aea9, 0x42d6d3b6, 0xc529d640, 0xc5123b76,
+                    0x42d6d3b6, 0xbf800000, 0x00000000, 0x80000000, 0xc529b009, 0xc529b009,
+                    0xc5129b76, 0x42dea24b, 0xc529b009, 0xc5125b76, 0x42d4d3b6, 0xc529b009,
+                    0xc512db76, 0x42d4d3b6,
+                ],
+                &[0x000000bda48d3964, 0x000000bda48d3965],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x80000000, 0xc2d6ce97, 0xc52a1973, 0xc512fb76,
+                            0x42d6ce97, 0xc5295973, 0xc512aea9, 0x42d6ce97, 0xc529d640, 0xc5123b76,
+                            0x42d6ce97, 0xbf800000, 0x00000000, 0x3f248dbb, 0xc529afe1, 0xc529afe1,
+                            0xc5129b76, 0x42dea24b, 0xc529afe1, 0xc5125b76, 0x42d4d3b6, 0xc529afe1,
+                            0xc512db76, 0x42d4d3b6, 0x00000000, 0x00000000, 0x3f800000, 0xc2d4d300,
+                            0xc52a0973, 0xc512eb76, 0x42d4d300, 0xc5296973, 0xc512ab76, 0x42d4d300,
+                            0xc529d173, 0xc5124b76, 0x42d4d300, 0x00000000, 0x00000000, 0x3f800000,
+                            0xc2d4d3b6, 0xc52a1973, 0xc512fb76, 0x42d4d3b6, 0xc5295973, 0xc512aea9,
+                            0x42d4d3b6, 0xc529d640, 0xc5123b76, 0x42d4d3b6,
+                        ],
+                        &[
+                            0x000000596c682122,
+                            0x000000596c682123,
+                            0x000000596c682124,
+                            0x000000596c682125,
+                        ],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc2d6d3b6, 0xc52a1973, 0xc512fb76,
+                            0x42d6d3b6, 0xc5295973, 0xc512aea9, 0x42d6d3b6, 0xc529d640, 0xc5123b76,
+                            0x42d6d3b6,
+                        ],
+                        &[0x000000ea1fc63e0b],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xc529c2dd, 0xc512a4e0, 0x42d6d3b6, 0xc529b009, 0xc512920c, 0x42daa24b,
+                ],
+                [
+                    0xc529c2e3, 0xc512a4e6, 0x42d6d300, 0xc529b003, 0xc5129206, 0x42e1ded3,
+                ],
+                0x00108111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x80000000, 0xc2d6ce97, 0xc52a1973, 0xc512fb76,
+                    0x42d6ce97, 0xc5295973, 0xc512aea9, 0x42d6ce97, 0xc529d640, 0xc5123b76,
+                    0x42d6ce97, 0xbf800000, 0x00000000, 0x3f248dbb, 0xc529afe1, 0xc529afe1,
+                    0xc5129b76, 0x42dea24b, 0xc529afe1, 0xc5125b76, 0x42d4d3b6, 0xc529afe1,
+                    0xc512db76, 0x42d4d3b6, 0x00000000, 0x00000000, 0x3f800000, 0xc2d4d300,
+                    0xc52a0973, 0xc512eb76, 0x42d4d300, 0xc5296973, 0xc512ab76, 0x42d4d300,
+                    0xc529d173, 0xc5124b76, 0x42d4d300, 0x00000000, 0x00000000, 0x3f800000,
+                    0xc2d4d3b6, 0xc52a1973, 0xc512fb76, 0x42d4d3b6, 0xc5295973, 0xc512aea9,
+                    0x42d4d3b6, 0xc529d640, 0xc5123b76, 0x42d4d3b6,
+                ],
+                &[
+                    0x000000596c682122,
+                    0x000000596c682123,
+                    0x000000596c682124,
+                    0x000000596c682125,
+                ],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc529c2e3, 0xc512a4e6, 0x42d6d300, 0xc529b003, 0xc5129206, 0x42e1ded3,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x453a9eff, 0x4539e266, 0x4398108e, 0x02200000, 0x00004000, 0x00000000, 0x3f000000,
+                0x402c0000, 0x3f800000, 0x00000000, 0x4398108e, 0x40e00000,
+            ],
+            unit: [false, false, false],
+            args: &[0x40e00000, 0x00000010, 0xbf3f903b, 0xbf2108ac, 0x3e57afd9],
+            cached: [
+                0x453a93cc, 0x4539d733, 0x4397f6f4, 0x453aaa32, 0x4539ed99, 0x43998228,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc398108b, 0x453a3eff, 0x45398266,
+                    0x4398108b, 0x453afeff, 0x4539cf33, 0x4398108b, 0x453a8232, 0x453a4266,
+                    0x4398108b,
+                ],
+                &[0x00000039dc50dd5a],
+            ),
+            liquid: (&[], &[]),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0xbec361c1, 0x3f3d481f, 0x3f0e00d2, 0xc4997b95, 0x453a3eff, 0x45398266,
+                            0x43999ea2, 0x453afeff, 0x4539cf33, 0x439a8c5b, 0x453a8232, 0x453a4266,
+                            0x43931113, 0x00000000, 0x00000000, 0x3f800000, 0xc3981060, 0x453a3eff,
+                            0x45398266, 0x43981060, 0x453afeff, 0x4539cf33, 0x43981060, 0x453a8232,
+                            0x453a4266, 0x43981060, 0x00000000, 0x00000000, 0x3f800000, 0xc3981060,
+                            0x453a4eff, 0x45399266, 0x43981060, 0x453aeeff, 0x4539d266, 0x43981060,
+                            0x453a86ff, 0x453a3266, 0x43981060,
+                        ],
+                        &[0x000000b4c57affac, 0x000000b4c57affad, 0x000000b4c57affae],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0xbf800000, 0x00000000, 0x80000000, 0x453aa705, 0x453aa705, 0x4539e266,
+                            0x439a688e, 0x453aa705, 0x453a2266, 0x4397908e, 0x453aa705, 0x4539a266,
+                            0x4397908e,
+                        ],
+                        &[0x000000963697dc7a],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[
+                (
+                    [
+                        0x453a96ff, 0x4539da66, 0x4398108e, 0x453aa6ff, 0x4539ea66, 0x4399688e,
+                    ],
+                    [
+                        0x453a31c1, 0x45397bd6, 0x4396aebd, 0x453ab86e, 0x453a0282, 0x439b8719,
+                    ],
+                    0x00102311,
+                ),
+                (
+                    [
+                        0x453a96ff, 0x4539da66, 0x4398108e, 0x453aa6ff, 0x4539ea66, 0x4399688e,
+                    ],
+                    [
+                        0x453a31c1, 0x45397bd6, 0x4396aebd, 0x453ab86e, 0x453a0282, 0x439b8719,
+                    ],
+                    0x00020000,
+                ),
+            ],
+            movement_after: (
+                &[
+                    0xbec361c1, 0x3f3d481f, 0x3f0e00d2, 0xc4997b95, 0x453a3eff, 0x45398266,
+                    0x43999ea2, 0x453afeff, 0x4539cf33, 0x439a8c5b, 0x453a8232, 0x453a4266,
+                    0x43931113, 0x00000000, 0x00000000, 0x3f800000, 0xc3981060, 0x453a3eff,
+                    0x45398266, 0x43981060, 0x453afeff, 0x4539cf33, 0x43981060, 0x453a8232,
+                    0x453a4266, 0x43981060, 0x00000000, 0x00000000, 0x3f800000, 0xc3981060,
+                    0x453a4eff, 0x45399266, 0x43981060, 0x453aeeff, 0x4539d266, 0x43981060,
+                    0x453a86ff, 0x453a3266, 0x43981060,
+                ],
+                &[0x000000b4c57affac, 0x000000b4c57affad, 0x000000b4c57affae],
+            ),
+            liquid_after: (
+                &[
+                    0x3f800000, 0x80000000, 0x00000000, 0xc53aa705, 0x453aa705, 0x4539e266,
+                    0x439a688e, 0x453aa705, 0x453a2266, 0x4397908e, 0x453aa705, 0x4539a266,
+                    0x4397908e,
+                ],
+                &[0x000000963697dc7a],
+            ),
+            cached_after: [
+                0x453a31c1, 0x45397bd6, 0x4396aebd, 0x453ab86e, 0x453a0282, 0x439b8719,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x45097277, 0xc4ede114, 0xc2d709a1, 0x00001001, 0x00000000, 0xbf4ccccd, 0x3ec71de7,
+                0x3fc00000, 0x3f000000, 0x0000012c, 0xc29b09a1, 0x41a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x40e00000, 0x000003e8, 0x3f800000, 0x00000000, 0xbf800000],
+            cached: [
+                0x45091c3e, 0xc4ee8d86, 0xc2e109a1, 0x4509c8b0, 0xc4ed34a2, 0xc2ca09a1,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x42d7a33b, 0x45091277, 0xc4eea114,
+                    0xc2d7a33b, 0x4509d277, 0xc4ee077a, 0xc2d7a33b, 0x450955aa, 0xc4ed2114,
+                    0xc2d7a33b,
+                ],
+                &[0x00000061d10091ae],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x42d70ec0, 0x45091277, 0xc4eea114,
+                    0xc2d70ec0, 0x4509d277, 0xc4ee077a, 0xc2d70ec0, 0x450955aa, 0xc4ed2114,
+                    0xc2d70ec0, 0xbf800000, 0x00000000, 0x80000000, 0x450978d9, 0x450978d9,
+                    0xc4ede114, 0xc2d009a1, 0x450978d9, 0xc4ed6114, 0xc2d909a1, 0x450978d9,
+                    0xc4ee6114, 0xc2d909a1,
+                ],
+                &[0x000000848cb96633, 0x000000848cb96634],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x80000000, 0x3f800000, 0x42d709ae, 0x450978aa, 0xc4ee8114,
+                            0xc2d709ae, 0x450978aa, 0xc4ed4114, 0xc2d709ae, 0x4508f8aa, 0xc4ede114,
+                            0xc2d709ae,
+                        ],
+                        &[0x000000413b96370b],
+                        true,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0x42d70a57, 0x45091277, 0xc4eea114,
+                            0xc2d70a57, 0x4509d277, 0xc4ee077a, 0xc2d70a57, 0x450955aa, 0xc4ed2114,
+                            0xc2d70a57, 0x00000000, 0x00000000, 0x3f248dba, 0x42d70ab2, 0x45092277,
+                            0xc4ee8114, 0xc2d70ab2, 0x4509c277, 0xc4ee0114, 0xc2d70ab2, 0x45095a77,
+                            0xc4ed4114, 0xc2d70ab2,
+                        ],
+                        &[0x0000002548295788, 0x0000002548295789],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0x45096c3e, 0xc4eded86, 0xc2d709a1, 0x450978b0, 0xc4edd4a2, 0xc2d409a1,
+                ],
+                [
+                    0x4507fdc2, 0xc4f0ca7d, 0xc2fda472, 0x450b572c, 0xc4eaf7ab, 0xc2d408eb,
+                ],
+                0x00108111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0x42d709ae, 0x450978aa, 0xc4ee8114,
+                    0xc2d709ae, 0x450978aa, 0xc4ed4114, 0xc2d709ae, 0x4508f8aa, 0xc4ede114,
+                    0xc2d709ae,
+                ],
+                &[0x000000413b96370b],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0x4507fdc2, 0xc4f0ca7d, 0xc2fda472, 0x450b572c, 0xc4eaf7ab, 0xc2d408eb,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x4537c504, 0xc53b52cb, 0x439f4cd9, 0x00001000, 0x00000000, 0x00000000, 0x3eaaaaab,
+                0x402c0000, 0x3f800000, 0x000005dc, 0x439f4cd9, 0x41a00000,
+            ],
+            unit: [false, false, false],
+            args: &[0x40000000, 0x00000064, 0xbf49bc69, 0x3f080e65, 0x3e9f16b1],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (&[], &[]),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39f4cab, 0x45376504, 0xc53bb2cb,
+                    0x439f4cab, 0x45382504, 0xc53b65fe, 0x439f4cab, 0x4537a837, 0xc53af2cb,
+                    0x439f4cab, 0xbf800000, 0x00000000, 0x80000000, 0x4537ca5f, 0x4537ca5f,
+                    0xc53b52cb, 0x43a1a4d9, 0x4537ca5f, 0xc53b12cb, 0x439eccd9, 0x4537ca5f,
+                    0xc53b92cb, 0x439eccd9,
+                ],
+                &[0x00000087cbdc2634, 0x00000087cbdc2635],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc39f4cab, 0x45376504, 0xc53bb2cb,
+                            0x439f4cab, 0x45382504, 0xc53b65fe, 0x439f4cab, 0x4537a837, 0xc53af2cb,
+                            0x439f4cab, 0xbf800000, 0x00000000, 0xbf800000, 0x4537ca5f, 0x4537ca5f,
+                            0xc53b52cb, 0x43a1a4d9, 0x4537ca5f, 0xc53b12cb, 0x439eccd9, 0x4537ca5f,
+                            0xc53b92cb, 0x439eccd9, 0x00000000, 0x00000000, 0x3f248dbb, 0xc39f4cd9,
+                            0x45376504, 0xc53bb2cb, 0x439f4cd9, 0x45382504, 0xc53b65fe, 0x439f4cd9,
+                            0x4537a837, 0xc53af2cb, 0x439f4cd9, 0x00000000, 0x00000000, 0x3f800000,
+                            0xc39f4cd6, 0x45376504, 0xc53bb2cb, 0x439f4cd6, 0x45382504, 0xc53b65fe,
+                            0x439f4cd6, 0x4537a837, 0xc53af2cb, 0x439f4cd6, 0x00000000, 0x00000000,
+                            0x3f248dba, 0xc39f4ca8, 0x45377504, 0xc53ba2cb, 0x439f4ca8, 0x45381504,
+                            0xc53b62cb, 0x439f4ca8, 0x4537ad04, 0xc53b02cb, 0x439f4ca8,
+                        ],
+                        &[
+                            0x0000002678b4129d,
+                            0x0000002678b4129e,
+                            0x0000002678b4129f,
+                            0x0000002678b412a0,
+                            0x0000002678b412a1,
+                        ],
+                        false,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x00000000, 0xc39f4b91, 0x45376504, 0xc53bb2cb,
+                            0x439f4b91, 0x45382504, 0xc53b65fe, 0x439f4b91, 0x4537a837, 0xc53af2cb,
+                            0x439f4b91, 0xbf800000, 0x00000000, 0x80000000, 0x4537ca82, 0x4537ca82,
+                            0xc53b52cb, 0x43a1a4d9, 0x4537ca82, 0xc53b12cb, 0x439eccd9, 0x4537ca82,
+                            0xc53b92cb, 0x439eccd9,
+                        ],
+                        &[0x00000006f71c31e9, 0x00000006f71c31ea],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: false,
+            calls: &[(
+                [
+                    0x4537bfaf, 0xc53b5820, 0x439f4cd9, 0x4537ca59, 0xc53b4d76, 0x43a0a4d9,
+                ],
+                [
+                    0x45337dd6, 0xc53f80c1, 0x4383438f, 0x453bf2fa, 0xc53713d3, 0x43a0a507,
+                ],
+                0x00102111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39f4cab, 0x45376504, 0xc53bb2cb,
+                    0x439f4cab, 0x45382504, 0xc53b65fe, 0x439f4cab, 0x4537a837, 0xc53af2cb,
+                    0x439f4cab, 0xbf800000, 0x00000000, 0xbf800000, 0x4537ca5f, 0x4537ca5f,
+                    0xc53b52cb, 0x43a1a4d9, 0x4537ca5f, 0xc53b12cb, 0x439eccd9, 0x4537ca5f,
+                    0xc53b92cb, 0x439eccd9, 0x00000000, 0x00000000, 0x3f248dbb, 0xc39f4cd9,
+                    0x45376504, 0xc53bb2cb, 0x439f4cd9, 0x45382504, 0xc53b65fe, 0x439f4cd9,
+                    0x4537a837, 0xc53af2cb, 0x439f4cd9, 0x00000000, 0x00000000, 0x3f800000,
+                    0xc39f4cd6, 0x45376504, 0xc53bb2cb, 0x439f4cd6, 0x45382504, 0xc53b65fe,
+                    0x439f4cd6, 0x4537a837, 0xc53af2cb, 0x439f4cd6, 0x00000000, 0x00000000,
+                    0x3f248dba, 0xc39f4ca8, 0x45377504, 0xc53ba2cb, 0x439f4ca8, 0x45381504,
+                    0xc53b62cb, 0x439f4ca8, 0x4537ad04, 0xc53b02cb, 0x439f4ca8,
+                ],
+                &[
+                    0x0000002678b4129d,
+                    0x0000002678b4129e,
+                    0x0000002678b4129f,
+                    0x0000002678b412a0,
+                    0x0000002678b412a1,
+                ],
+            ),
+            liquid_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39f4cab, 0x45376504, 0xc53bb2cb,
+                    0x439f4cab, 0x45382504, 0xc53b65fe, 0x439f4cab, 0x4537a837, 0xc53af2cb,
+                    0x439f4cab, 0xbf800000, 0x00000000, 0x80000000, 0x4537ca5f, 0x4537ca5f,
+                    0xc53b52cb, 0x43a1a4d9, 0x4537ca5f, 0xc53b12cb, 0x439eccd9, 0x4537ca5f,
+                    0xc53b92cb, 0x439eccd9,
+                ],
+                &[0x00000087cbdc2634, 0x00000087cbdc2635],
+            ),
+            cached_after: [
+                0x45337dd6, 0xc53f80c1, 0x4383438f, 0x453bf2fa, 0xc53713d3, 0x43a0a507,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc39db9b2, 0xc4e7fc98, 0x436f22f4, 0x00001000, 0x00004000, 0xbf4ccccd, 0x3ea489fa,
+                0x3f9c3369, 0x3f000000, 0x000005dc, 0x437222f4, 0x40e00000,
+            ],
+            unit: [false, false, false],
+            args: &[0x3f800000, 0x00000000, 0xbf671d58, 0x3e8d0f0b, 0xbea9165e],
+            cached: [
+                0xc39dfc6e, 0xc4e80d47, 0x436eefc1, 0xc39d76f6, 0xc4e7ebe9, 0x43708e8e,
+            ],
+            movement: (
+                &[
+                    0xbf13751d, 0x3ed1feaa, 0x3f3504d6, 0x43cd4f4d, 0xc3a0b9b2, 0xc4e8bc98,
+                    0x436d680b, 0xc39ab9b2, 0xc4e822fe, 0x437465bb, 0xc39ea018, 0xc4e73c98,
+                    0x4369de08,
+                ],
+                &[0x000000000b54a183],
+            ),
+            liquid: (&[], &[]),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0xc36f22ed, 0xc3a0b9b2, 0xc4e8bc98,
+                            0x436f22ed, 0xc39ab9b2, 0xc4e822fe, 0x436f22ed, 0xc39ea018, 0xc4e73c98,
+                            0x436f22ed, 0x3f29b004, 0x3e7c296d, 0x3f248dbb, 0x43f89f31, 0xc3a0b9b2,
+                            0xc4e8bc98, 0x43768745, 0xc39ab9b2, 0xc4e822fe, 0x43699ba4, 0xc39ea018,
+                            0xc4e73c98, 0x436e698b,
+                        ],
+                        &[0x000000558ee879d4, 0x000000558ee879d5],
+                        true,
+                    ),
+                ),
+                (0x00020000, (&[], &[], true)),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xc39de2d4, 0xc4e806e1, 0x436f22f4, 0xc39d9090, 0xc4e7f24f, 0x43705b5b,
+                ],
+                [
+                    0xc3afdc64, 0xc4ec6861, 0x43519a37, 0xc38c0a8f, 0xc4e387fe, 0x43705bb6,
+                ],
+                0x00102111,
+            )],
+            movement_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc36f22ed, 0xc3a0b9b2, 0xc4e8bc98,
+                    0x436f22ed, 0xc39ab9b2, 0xc4e822fe, 0x436f22ed, 0xc39ea018, 0xc4e73c98,
+                    0x436f22ed, 0x3f29b004, 0x3e7c296d, 0x3f248dbb, 0x43f89f31, 0xc3a0b9b2,
+                    0xc4e8bc98, 0x43768745, 0xc39ab9b2, 0xc4e822fe, 0x43699ba4, 0xc39ea018,
+                    0xc4e73c98, 0x436e698b,
+                ],
+                &[0x000000558ee879d4, 0x000000558ee879d5],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc3afdc64, 0xc4ec6861, 0x43519a37, 0xc38c0a8f, 0xc4e387fe, 0x43705bb6,
+            ],
+        },
+        GatherPin {
+            block: [
+                0x45097277, 0xc4ede114, 0xc2d709a1, 0x10000000, 0x00004000, 0xbf4ccccd, 0x3ec71de7,
+                0x3fc00000, 0x3f800000, 0x0000012c, 0xc2d109a1, 0xc0a00000,
+            ],
+            unit: [false, false, false],
+            args: &[0x00000000, 0x00000064, 0xbf4e38bf, 0xbf0fe754, 0x3e3fd948],
+            cached: [
+                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+            ],
+            movement: (&[], &[]),
+            liquid: (
+                &[
+                    0xbf800000, 0x00000000, 0x80000000, 0x450978b0, 0x450978b0, 0xc4ede114,
+                    0xc2d009a1, 0x450978b0, 0xc4ed6114, 0xc2d909a1, 0x450978b0, 0xc4ee6114,
+                    0xc2d909a1,
+                ],
+                &[0x00000082793f0e75],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0x3ef7b082, 0x3f040645, 0x3f248dba, 0xc0c4a753, 0x45091277, 0xc4eea114,
+                            0xc2c6da80, 0x4509d277, 0xc4ee077a, 0xc2de465f, 0x450955aa, 0xc4ed2114,
+                            0xc2de1abe, 0x00000000, 0x00000000, 0x3f800000, 0x42d70a57, 0x45091277,
+                            0xc4eea114, 0xc2d70a57, 0x4509d277, 0xc4ee077a, 0xc2d70a57, 0x450955aa,
+                            0xc4ed2114, 0xc2d70a57, 0xbf800000, 0x00000000, 0x80000000, 0x450978b6,
+                            0x450978b6, 0xc4ede114, 0xc2d009a1, 0x450978b6, 0xc4ed6114, 0xc2d909a1,
+                            0x450978b6, 0xc4ee6114, 0xc2d909a1,
+                        ],
+                        &[0x0000002c6e9698c2, 0x0000002c6e9698c3, 0x0000002c6e9698c4],
+                        false,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x80000000, 0x42d70a57, 0x45091277, 0xc4eea114,
+                            0xc2d70a57, 0x4509d277, 0xc4ee077a, 0xc2d70a57, 0x450955aa, 0xc4ed2114,
+                            0xc2d70a57,
+                        ],
+                        &[0x000000c44cf79b9c],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: false,
+            calls: &[(
+                [
+                    0x45096c3e, 0xc4eded86, 0xc2d709a1, 0x450978b0, 0xc4edd4a2, 0xc2d409a1,
+                ],
+                [
+                    0x45094d80, 0xc4ee1871, 0xc2db0a57, 0x45097b4a, 0xc4edcf70, 0xc2cb2448,
+                ],
+                0x00102111,
+            )],
+            movement_after: (
+                &[
+                    0x3ef7b082, 0x3f040645, 0x3f248dba, 0xc0c4a753, 0x45091277, 0xc4eea114,
+                    0xc2c6da80, 0x4509d277, 0xc4ee077a, 0xc2de465f, 0x450955aa, 0xc4ed2114,
+                    0xc2de1abe, 0x00000000, 0x00000000, 0x3f800000, 0x42d70a57, 0x45091277,
+                    0xc4eea114, 0xc2d70a57, 0x4509d277, 0xc4ee077a, 0xc2d70a57, 0x450955aa,
+                    0xc4ed2114, 0xc2d70a57, 0xbf800000, 0x00000000, 0x80000000, 0x450978b6,
+                    0x450978b6, 0xc4ede114, 0xc2d009a1, 0x450978b6, 0xc4ed6114, 0xc2d909a1,
+                    0x450978b6, 0xc4ee6114, 0xc2d909a1,
+                ],
+                &[0x0000002c6e9698c2, 0x0000002c6e9698c3, 0x0000002c6e9698c4],
+            ),
+            liquid_after: (
+                &[
+                    0xbf800000, 0x00000000, 0x80000000, 0x450978b0, 0x450978b0, 0xc4ede114,
+                    0xc2d009a1, 0x450978b0, 0xc4ed6114, 0xc2d909a1, 0x450978b0, 0xc4ee6114,
+                    0xc2d909a1,
+                ],
+                &[0x00000082793f0e75],
+            ),
+            cached_after: [
+                0x45094d80, 0xc4ee1871, 0xc2db0a57, 0x45097b4a, 0xc4edcf70, 0xc2cb2448,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc5252b18, 0xc4e85803, 0xc25b5636, 0x02000000, 0x00000000, 0x00000000, 0x3ec71de7,
+                0x3f2a5b36, 0x3f800000, 0x000005dc, 0xc1c6ac6c, 0xc0a00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x3e800000, 0x00000000, 0xbf50e239, 0xbda98c55, 0x3f12792d],
+            cached: [
+                0xc5224151, 0xc4e28475, 0xc0fab1b0, 0xc521d4df, 0xc4e1ab91, 0xbf959920,
+            ],
+            movement: (&[], &[]),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x425c8969, 0xc5258b18, 0xc4e91803,
+                    0xc25c8969, 0xc524cb18, 0xc4e87e69, 0xc25c8969, 0xc52547e5, 0xc4e79803,
+                    0xc25c8969, 0xbf800000, 0x00000000, 0x80000000, 0xc5252012, 0xc5252012,
+                    0xc4e85803, 0xc250acc9, 0xc5252012, 0xc4e7d803, 0xc25f5636, 0xc5252012,
+                    0xc4e8d803, 0xc25f5636,
+                ],
+                &[0x00000025097ec4a2, 0x00000025097ec4a3],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0xbf800000, 0x00000000, 0xbf800000, 0xc52524df, 0xc52524df, 0xc4e85803,
+                            0xc250acc9, 0xc52524df, 0xc4e7d803, 0xc25f5636, 0xc52524df, 0xc4e8d803,
+                            0xc25f5636,
+                        ],
+                        &[0x000000ff2e26dfa9],
+                        false,
+                    ),
+                ),
+                (
+                    0x00020000,
+                    (
+                        &[
+                            0x00000000, 0x00000000, 0x3f800000, 0x425c8969, 0xc5258b18, 0xc4e91803,
+                            0xc25c8969, 0xc524cb18, 0xc4e87e69, 0xc25c8969, 0xc52547e5, 0xc4e79803,
+                            0xc25c8969,
+                        ],
+                        &[0x000000438b26c14a],
+                        true,
+                    ),
+                ),
+            ],
+            default: (&[], &[], true),
+            ok: false,
+            calls: &[(
+                [
+                    0xc5253151, 0xc4e86475, 0xc25b5636, 0xc52524df, 0xc4e84b91, 0xc258acc9,
+                ],
+                [
+                    0xc525378d, 0xc4e86dfc, 0xc25b8e65, 0xc52521e7, 0xc4e842b4, 0xc257e220,
+                ],
+                0x00128311,
+            )],
+            movement_after: (
+                &[
+                    0xbf800000, 0x00000000, 0xbf800000, 0xc52524df, 0xc52524df, 0xc4e85803,
+                    0xc250acc9, 0xc52524df, 0xc4e7d803, 0xc25f5636, 0xc52524df, 0xc4e8d803,
+                    0xc25f5636,
+                ],
+                &[0x000000ff2e26dfa9],
+            ),
+            liquid_after: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0x425c8969, 0xc5258b18, 0xc4e91803,
+                    0xc25c8969, 0xc524cb18, 0xc4e87e69, 0xc25c8969, 0xc52547e5, 0xc4e79803,
+                    0xc25c8969, 0xbf800000, 0x00000000, 0x80000000, 0xc5252012, 0xc5252012,
+                    0xc4e85803, 0xc250acc9, 0xc5252012, 0xc4e7d803, 0xc25f5636, 0xc5252012,
+                    0xc4e8d803, 0xc25f5636,
+                ],
+                &[0x00000025097ec4a2, 0x00000025097ec4a3],
+            ),
+            cached_after: [
+                0xc525378d, 0xc4e86dfc, 0xc25b8e65, 0xc52521e7, 0xc4e842b4, 0xc257e220,
+            ],
+        },
+        GatherPin {
+            block: [
+                0xc4d8f7a3, 0xc41e968a, 0x439c5025, 0x02000000, 0x00000000, 0x00000000, 0x3ec71de7,
+                0x4001c71c, 0x3f800000, 0x0000012c, 0x43ab5025, 0x40e00000,
+            ],
+            unit: [true, false, true],
+            args: &[0x3f800000, 0x00000064, 0x00000000, 0x00000000, 0xbf800000],
+            cached: [
+                0xc4d90a7b, 0xc41ebc3b, 0x439c368b, 0xc4d8e4cb, 0xc41e70d9, 0x439d6d4d,
+            ],
+            movement: (
+                &[
+                    0x00000000, 0x80000000, 0x3f800000, 0xc39c4ff8, 0xc4d8f7a3, 0xc41fd68a,
+                    0x439c4ff8, 0xc4d8f7a3, 0xc41d568a, 0x439c4ff8, 0xc4d9f7a3, 0xc41e968a,
+                    0x439c4ff8,
+                ],
+                &[0x0000008e55c28a6d],
+            ),
+            liquid: (
+                &[
+                    0x00000000, 0x00000000, 0x3f800000, 0xc39bd025, 0xc4d9b7a3, 0xc420168a,
+                    0x439bd025, 0xc4d837a3, 0xc41ee357, 0x439bd025, 0xc4d9313d, 0xc41d168a,
+                    0x439bd025, 0x00000000, 0x00000000, 0x3f800000, 0xc39bcff8, 0xc4d997a3,
+                    0xc41fd68a, 0x439bcff8, 0xc4d857a3, 0xc41ed68a, 0x439bcff8, 0xc4d927a3,
+                    0xc41d568a, 0x439bcff8,
+                ],
+                &[0x000000cc23fdfa0d, 0x000000cc23fdfa0e],
+            ),
+            rules: &[
+                (
+                    0x00100000,
+                    (
+                        &[
+                            0xbf800000, 0x00000000, 0x80000000, 0xc4d8eb26, 0xc4d8eb26, 0xc41e968a,
+                            0x439e53b3, 0xc4d8eb26, 0xc41d968a, 0x439bd025, 0xc4d8eb26, 0xc41f968a,
+                            0x439bd025, 0x00000000, 0x00000000, 0x3f800000, 0xc39c4ff7, 0xc4d9b7a3,
+                            0xc420168a, 0x439c4ff7, 0xc4d837a3, 0xc41ee357, 0x439c4ff7, 0xc4d9313d,
+                            0xc41d168a, 0x439c4ff7,
+                        ],
+                        &[0x000000028c17744d, 0x000000028c17744e],
+                        true,
+                    ),
+                ),
+                (0x00020000, (&[], &[], true)),
+            ],
+            default: (&[], &[], true),
+            ok: true,
+            calls: &[(
+                [
+                    0xc4d90415, 0xc41eaf6e, 0x439c5025, 0xc4d8eb31, 0xc41e7da6, 0x439d53b3,
+                ],
+                [
+                    0xc4d91947, 0xc41ed9d4, 0x439bcff7, 0xc4d8d5ff, 0xc41e5340, 0x439d53e1,
+                ],
+                0x00128311,
+            )],
+            movement_after: (
+                &[
+                    0xbf800000, 0x00000000, 0x80000000, 0xc4d8eb26, 0xc4d8eb26, 0xc41e968a,
+                    0x439e53b3, 0xc4d8eb26, 0xc41d968a, 0x439bd025, 0xc4d8eb26, 0xc41f968a,
+                    0x439bd025, 0x00000000, 0x00000000, 0x3f800000, 0xc39c4ff7, 0xc4d9b7a3,
+                    0xc420168a, 0x439c4ff7, 0xc4d837a3, 0xc41ee357, 0x439c4ff7, 0xc4d9313d,
+                    0xc41d168a, 0x439c4ff7,
+                ],
+                &[0x000000028c17744d, 0x000000028c17744e],
+            ),
+            liquid_after: (&[], &[]),
+            cached_after: [
+                0xc4d91947, 0xc41ed9d4, 0x439bcff7, 0xc4d8d5ff, 0xc41e5340, 0x439d53e1,
+            ],
+        },
+    ];
+    for pin in cases {
+        check_gather(pin, true);
     }
 }
