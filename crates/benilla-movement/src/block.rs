@@ -25,11 +25,15 @@ pub struct SplineFall {
 pub struct MoveBlock {
     /// `+0x10`: the position, in the transport's frame when on one.
     pub position: Vec3,
+    /// `+0x24`: the pitch, radians.
+    pub pitch: f32,
     /// `+0x38`: the normal of the floor the body stands among
     /// ([`crate::ground::settle_floor_normal`]).
     pub floor_normal: Vec3,
     /// `+0x44`: the movement flags, [`crate::flags`].
     pub flags: u32,
+    /// `+0x48`: the second flag word, [`crate::flags`].
+    pub flags2: u16,
     /// `+0x80`: ms since the fall started.
     pub fall_time_ms: u32,
     /// `+0x84`: the height the fall started from.

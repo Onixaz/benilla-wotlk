@@ -14,3 +14,13 @@ pub const SAFE_FALL: u32 = 0x2000_0000;
 /// `MOVEMENTFLAG_SWIMMING`: in water; the body sweeps the liquid facets at three quarters of its
 /// height.
 pub const SWIMMING: u32 = 0x20_0000;
+/// `MOVEMENTFLAG_FLYING`: in flight.
+pub const FLYING: u32 = 0x0200_0000;
+/// `MOVEMENTFLAG_WATERWALKING`: walks on liquid surfaces.
+pub const WATER_WALKING: u32 = 0x1000_0000;
+
+/// The second flag word (`+0x48`, 16 bits on the block and the wire): a water walker stands on
+/// liquid whatever its pitch.
+pub const WATER_WALK_AT_ANY_PITCH: u16 = 0x200;
+/// The second flag word: a flyer passes through liquid surfaces rather than meeting them.
+pub const FLY_INTO_WATER: u16 = 0x4000;

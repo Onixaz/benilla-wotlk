@@ -15,6 +15,7 @@ pub mod ground;
 pub mod lists;
 pub mod math;
 pub mod push;
+pub mod query;
 pub mod sweep;
 pub mod walkable;
 pub mod x87;
