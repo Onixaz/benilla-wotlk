@@ -163,15 +163,18 @@ impl Plugin for VehiclePlugin {
             .add_systems(
                 Update,
                 (
-                    // The passengers' frame update (`0x74b0b0`), after the frame's packets.
-                    (passenger::track_passengers, passenger::advance_transits)
-                        .chain()
+                    // The seats the frame's packets changed, in the packets' turn.
+                    passenger::track_passengers
                         .in_set(crate::game_loop::GameLoop::Net)
                         .after(benilla_world::schedule::WorldStage::Net),
-                    // Where the mover's pitch turns each frame (`0x5fab70`), after the seats.
-                    drive_vehicle_aim
-                        .in_set(crate::ui_unit::UnitFeed)
-                        .after(passenger::advance_transits),
+                    // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
+                    // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
+                    passenger::advance_transits
+                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                        .before(crate::player::CameraSeatSet),
+                    // Where the mover's pitch turns each frame (`0x5fab70`, the world frame's step,
+                    // here in the unit feed: #1685), ahead of the passengers' walk.
+                    drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),
                     // After the aim's power is read, and the frame's move, pose and casts.
                     // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's,
                     // after the objects' display (`0x4faa74`) whose release keys it reads, and

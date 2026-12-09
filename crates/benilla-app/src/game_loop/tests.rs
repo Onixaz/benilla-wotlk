@@ -224,6 +224,10 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_script::lifecycle::", "Net"),
     ("benilla_app::ui_taxi::", "Net"),
     ("benilla_app::vehicle::passenger::", "Net"),
+    (
+        "benilla_app::vehicle::passenger::advance_transits",
+        "Paint/WorldUpdate",
+    ),
     ("benilla_app::vehicle::drive_vehicle_aim", "Net"),
     ("benilla_world::terrain_stream::release_world", "Net"),
     ("benilla_world::view::", "Net"),
@@ -572,6 +576,27 @@ fn every_system_is_in_its_slot() {
             "{suffix} runs in {handler:?}'s idle work"
         );
     }
+}
+
+/// The passengers' walk (`0x74b130` at `0x4fa7ae`) runs in the world update ahead of the camera
+/// (`0x607b00` at `0x4fa7bc`), after the frame's `OnUpdate` pass.
+#[test]
+fn the_passengers_walk_runs_ahead_of_the_camera_in_the_world_update() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let walk = at("benilla_app::vehicle::passenger::advance_transits");
+    assert!(walk > at("benilla_app::ui_script::extract::tick_script"));
+    assert!(walk < at("benilla_app::player::controller::seat"));
 }
 
 /// The world frame's own update runs in its order inside [`WorldFrameWork`], and only there: no
