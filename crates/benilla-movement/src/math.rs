@@ -1,0 +1,38 @@
+//! The stored shapes the layer works on: vectors, planes and the world's facets, each in `f32`
+//! as the client keeps them in memory. Arithmetic on them is written out per function, in the
+//! client's order ([`crate::x87`]), so these types carry no operators.
+
+/// A position or direction, three `f32`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+}
+
+/// A plane `n·p + d = 0`; a point is inside it when `n·p + d ≤ 0`. 16 bytes, `n` then `d`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Plane {
+    pub n: Vec3,
+    pub d: f32,
+}
+
+impl Plane {
+    pub const fn new(n: Vec3, d: f32) -> Self {
+        Self { n, d }
+    }
+}
+
+/// One world triangle as the movement facet list holds it: its plane, then its three vertices
+/// (a 0x34-byte record).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Facet {
+    pub plane: Plane,
+    pub v: [Vec3; 3],
+}

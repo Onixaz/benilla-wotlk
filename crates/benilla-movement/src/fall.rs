@@ -226,7 +226,8 @@ pub fn latch_far_fall(b: &mut MoveBlock) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::{SplineFall, Vec3};
+    use crate::block::SplineFall;
+    use crate::math::Vec3;
 
     /// The jump's launch speed, `−7.955547` (as the client stores it in `+0xb8`).
     const JUMP: f32 = f32::from_bits(0xc0fe_93d7);

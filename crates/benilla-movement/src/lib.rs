@@ -1,11 +1,14 @@
-//! 3.3.5a's movement and collision layer: the per-mover state, the fall and gravity math, and (as
-//! it lands) the swept resolution of the unit's collision body against the world, each function a
-//! transcription of one 12340 function, cited by address.
+//! 3.3.5a's movement and collision layer: the per-mover state, the fall and gravity math, and the
+//! swept resolution of the unit's collision body against the world, each function a transcription
+//! of one 12340 function, cited by address.
 //!
 //! The crate depends on nothing, so every float operation is the one written here, in the
 //! client's order. The numeric rules are in [`x87`].
 
 pub mod block;
+pub mod body;
+pub mod facet;
 pub mod fall;
 pub mod flags;
+pub mod math;
 pub mod x87;
