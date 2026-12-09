@@ -36,6 +36,18 @@ pub fn store(v: f64) -> f32 {
     v as f32
 }
 
+/// A store to a 32-bit integer slot, `fistp dword`: round half to even, and the integer
+/// indefinite `0x80000000` for a NaN or a value out of range.
+#[inline]
+pub fn fistp(v: f64) -> i32 {
+    let r = v.round_ties_even();
+    if (-2_147_483_648.0..2_147_483_648.0).contains(&r) {
+        r as i32
+    } else {
+        i32::MIN
+    }
+}
+
 /// `0.001`, the ms-to-seconds factor (`0x9e1134`).
 pub const MS_TO_S: f32 = f32::from_bits(0x3a83_126f);
 
@@ -53,6 +65,15 @@ mod tests {
     fn a_count_with_the_top_bit_set_loads_unsigned() {
         assert_eq!(fild_u32(0x8000_0000), 2_147_483_648.0);
         assert_eq!(fild_u32(u32::MAX), 4_294_967_295.0);
+    }
+
+    #[test]
+    fn an_integer_store_rounds_half_to_even_and_overflows_to_indefinite() {
+        assert_eq!(fistp(2.5), 2);
+        assert_eq!(fistp(3.5), 4);
+        assert_eq!(fistp(-0.5), 0);
+        assert_eq!(fistp(f64::NAN), i32::MIN);
+        assert_eq!(fistp(3e9), i32::MIN);
     }
 
     #[test]

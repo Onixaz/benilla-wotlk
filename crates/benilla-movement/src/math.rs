@@ -16,6 +16,19 @@ impl Vec3 {
     }
 }
 
+/// A direction on the ground plane, two `f32`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vec2 {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
 /// A plane `n·p + d = 0`; a point is inside it when `n·p + d ≤ 0`. 16 bytes, `n` then `d`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Plane {

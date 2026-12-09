@@ -1,11 +1,30 @@
 //! The per-mover movement block, the unit's movement state at `unit+0x788`. Each field names its
 //! offset in the block; fields join as the functions that read them are transcribed.
 
-use crate::flags::SPLINE_ELEVATION;
-use crate::math::Vec3;
+use crate::flags::{
+    BACKWARD, FALLING, FALLING_FAR, FLYING, ON_TRANSPORT, PENDING_ROOT, ROOT, SPLINE_ELEVATION,
+    STRAFE_LEFT, SWIMMING, WALKING,
+};
+use crate::math::{Vec2, Vec3};
+use crate::x87::{fild_u32, store};
 
 /// The step height of a unit the client does not control (`0xa4040c`).
 const UNCONTROLLED_STEP_HEIGHT: f32 = 2.0;
+/// `1/√2`, the share of each of two directions a diagonal move takes (`0x9e8d48`).
+const DIAGONAL: f32 = f32::from_bits(0x3f35_04f3);
+/// `2^-20`: a pitch this small is level (`0x9f1224`).
+const LEVEL_PITCH: f32 = f32::from_bits(0x3580_0000);
+/// The spline flag that marks it finished (`spline+0x20`).
+pub const SPLINE_DONE: u32 = 0x400;
+/// `MOVEMENTFLAG2_ALWAYS_ALLOW_PITCHING` (`+0x48`): a fall keeps the pitch bits.
+const KEEP_PITCH: u16 = 0x20;
+/// The pitch bits a fall clears unless [`KEEP_PITCH`] is set.
+const PITCHING: u32 = 0xc0;
+/// What a fall clears: swimming, ascending, descending, flying and a climb.
+const LEFT_BY_A_FALL: u32 = 0x06e0_0000;
+/// What a pending root keeps of the flags when it lands: everything but the moves, turns,
+/// pitches and pending bits.
+const KEPT_BY_A_ROOT: u32 = 0xff20_3f00;
 
 /// The fields of a spline (`+0xbc`) the fall math reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -23,8 +42,12 @@ pub struct SplineFall {
 /// The movement block.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MoveBlock {
+    /// `+0x08`: the transport the unit rides, zero for none.
+    pub transport: u64,
     /// `+0x10`: the position, in the transport's frame when on one.
     pub position: Vec3,
+    /// `+0x20`: the facing, radians.
+    pub facing: f32,
     /// `+0x24`: the pitch, radians.
     pub pitch: f32,
     /// `+0x38`: the normal of the floor the body stands among
@@ -34,16 +57,52 @@ pub struct MoveBlock {
     pub flags: u32,
     /// `+0x48`: the second flag word, [`crate::flags`].
     pub flags2: u16,
+    /// `+0x4c`: where the current move started, the anchor the client plots it from.
+    pub anchor_position: Vec3,
+    /// `+0x58`: the facing at the anchor.
+    pub anchor_facing: f32,
+    /// `+0x5c`: the pitch at the anchor.
+    pub anchor_pitch: f32,
+    /// `+0x60`: ms since the anchor.
+    pub anchor_elapsed_ms: u32,
+    /// `+0x64`: the unit direction the movement flags move the body in.
+    pub move_dir: Vec3,
+    /// `+0x70`: the same direction on the ground plane.
+    pub move_dir_2d: Vec2,
+    /// `+0x78`: the cosine of the anchor's pitch.
+    pub pitch_cos: f32,
+    /// `+0x7c`: the sine of the anchor's pitch.
+    pub pitch_sin: f32,
     /// `+0x80`: ms since the fall started.
     pub fall_time_ms: u32,
     /// `+0x84`: the height the fall started from.
     pub fall_start_z: f32,
     /// `+0x88`: the height a climb started from, while [`SPLINE_ELEVATION`] is set.
     pub climb_start_z: f32,
+    /// `+0x8c`: the speed the body moves at now.
+    pub current_speed: f32,
+    /// `+0x90`: the walk speed.
+    pub walk_speed: f32,
+    /// `+0x94`: the run speed.
+    pub run_speed: f32,
+    /// `+0x98`: the run speed backward.
+    pub run_back_speed: f32,
+    /// `+0x9c`: the swim speed.
+    pub swim_speed: f32,
+    /// `+0xa0`: the swim speed backward.
+    pub swim_back_speed: f32,
+    /// `+0xa4`: the flight speed.
+    pub flight_speed: f32,
+    /// `+0xa8`: the flight speed backward.
+    pub flight_back_speed: f32,
+    /// `+0xb4`: the height a hovering body is held over the ground.
+    pub hover_height: f32,
     /// `+0xb8`: the vertical speed at the fall's start, downward positive (a jump's is negative).
     pub fall_velocity: f32,
     /// `+0xbc`: the spline, when one moves the unit.
     pub spline: Option<SplineFall>,
+    /// The spline's length (`spline+0x38`), which over its time (`spline+0x2c`) is its speed.
+    pub spline_length: f32,
     /// `+0xc8`: the collision body's half-width.
     pub collision_radius: f32,
     /// `+0xcc`: the collision body's height.
@@ -77,4 +136,234 @@ impl MoveBlock {
             0.0
         }
     }
+
+    /// The direction the anchor faces (`0x987e30`): on the ground plane from the facing, and in
+    /// three dimensions from the pitch too for a swimmer or a flyer pitched more than `2^-20`
+    /// (or NaN), level otherwise. The sine and cosine are the x87's `fsincos`, stored to `f32`.
+    pub fn face_direction(&mut self) {
+        let (sin, cos) = f64::from(self.anchor_facing).sin_cos();
+        self.move_dir_2d = Vec2::new(store(cos), store(sin));
+        let pitch = f64::from(self.anchor_pitch);
+        // `0x987e79`: only a pitch strictly under the floor is level.
+        if self.flags & (SWIMMING | FLYING) != 0
+            && (pitch.abs() >= f64::from(LEVEL_PITCH) || pitch.is_nan())
+        {
+            let (ps, pc) = pitch.sin_cos();
+            self.pitch_cos = store(pc);
+            self.pitch_sin = store(ps);
+            let (c, d) = (f64::from(self.pitch_cos), self.move_dir_2d);
+            self.move_dir = Vec3::new(
+                store(c * f64::from(d.x)),
+                store(c * f64::from(d.y)),
+                self.pitch_sin,
+            );
+        } else {
+            self.move_dir = Vec3::new(self.move_dir_2d.x, self.move_dir_2d.y, 0.0);
+            self.pitch_sin = 0.0;
+            self.pitch_cos = 1.0;
+        }
+    }
+
+    /// The direction the movement flags move the body in (`0x987ef0`): the facing direction
+    /// ([`Self::face_direction`]), reversed for backward, turned a right angle for a strafe, and
+    /// for a move and a strafe together their sum scaled by `1/√2`. A falling body keeps its
+    /// direction unless `force`.
+    pub fn set_move_direction(&mut self, force: bool) {
+        if self.flags & FALLING != 0 && !force {
+            return;
+        }
+        self.face_direction();
+        let f = self.flags;
+        let neg = |v: f32| store(-f64::from(v));
+        if f & (FORWARD_OR_BACK) != 0 && f & STRAFES != 0 {
+            let (mut flat, mut dir) = (self.move_dir_2d, self.move_dir);
+            if f & BACKWARD != 0 {
+                flat = Vec2::new(neg(flat.x), neg(flat.y));
+                dir = Vec3::new(neg(dir.x), neg(dir.y), neg(dir.z));
+            }
+            self.strafe_turn();
+            let d = self.move_dir_2d;
+            self.move_dir = Vec3::new(
+                store(f64::from(d.x) + f64::from(dir.x)),
+                store(f64::from(d.y) + f64::from(dir.y)),
+                dir.z,
+            );
+            self.move_dir_2d = Vec2::new(
+                store(f64::from(d.x) + f64::from(flat.x)),
+                store(f64::from(d.y) + f64::from(flat.y)),
+            );
+            let k = f64::from(DIAGONAL);
+            let m = self.move_dir;
+            self.move_dir = Vec3::new(
+                store(f64::from(m.x) * k),
+                store(f64::from(m.y) * k),
+                store(f64::from(m.z) * k),
+            );
+            let d = self.move_dir_2d;
+            self.move_dir_2d = Vec2::new(store(f64::from(d.x) * k), store(k * f64::from(d.y)));
+        } else if f & STRAFES != 0 {
+            self.strafe_turn();
+            self.move_dir = Vec3::new(self.move_dir_2d.x, self.move_dir_2d.y, 0.0);
+        } else if f & BACKWARD != 0 {
+            let (m, d) = (self.move_dir, self.move_dir_2d);
+            self.move_dir = Vec3::new(neg(m.x), neg(m.y), neg(m.z));
+            self.move_dir_2d = Vec2::new(neg(d.x), neg(d.y));
+        }
+    }
+
+    /// The ground direction turned a right angle for a strafe: `(y, x)` with `x` negated for a
+    /// strafe left and `y` for a strafe right.
+    fn strafe_turn(&mut self) {
+        let d = self.move_dir_2d;
+        let neg = |v: f32| store(-f64::from(v));
+        self.move_dir_2d = if self.flags & STRAFE_LEFT != 0 {
+            Vec2::new(neg(d.y), d.x)
+        } else {
+            Vec2::new(d.y, neg(d.x))
+        };
+    }
+
+    /// Moves the anchor to where the body is now (`0x9881d0`): its position, facing and pitch,
+    /// the clock back to zero, and the direction the flags move it in
+    /// ([`Self::set_move_direction`]). The owner call that follows (`0x5eeb70`) is empty.
+    pub fn update_anchors(&mut self, force: bool) {
+        self.anchor_position = self.position;
+        self.anchor_facing = self.facing;
+        self.anchor_pitch = self.pitch;
+        self.anchor_elapsed_ms = 0;
+        self.set_move_direction(force);
+    }
+
+    /// The speed the flags move the body at (`0x987570`): none without a move, ascent or descent;
+    /// a live spline's own speed; else the flight, swim or ground speed, the backward one when it
+    /// is the slower and the body moves backward, and on the ground the walk speed when it is the
+    /// slower and the body walks (or `walk` asks for it).
+    pub fn move_speed(&self, walk: bool) -> f64 {
+        let f = self.flags;
+        if f & 0x00c0_000f == 0 {
+            return 0.0;
+        }
+        if let Some(s) = self.spline.filter(|s| s.flags & SPLINE_DONE == 0) {
+            if s.time_ms == 0 {
+                return 0.0;
+            }
+            return f64::from(self.spline_length) / fild_u32(s.time_ms) * 1000.0;
+        }
+        // `0x9875d7` and the like: the backward speed wins only when it is not above the
+        // forward one; a NaN keeps the forward speed.
+        let slower = |fwd: f32, back: f32| {
+            if f & BACKWARD != 0
+                && !(f64::from(fwd) < f64::from(back) || fwd.is_nan() || back.is_nan())
+            {
+                f64::from(back)
+            } else {
+                f64::from(fwd)
+            }
+        };
+        if f & FLYING != 0 {
+            return slower(self.flight_speed, self.flight_back_speed);
+        }
+        if f & SWIMMING != 0 {
+            return slower(self.swim_speed, self.swim_back_speed);
+        }
+        if f & WALKING != 0 || walk {
+            // `0x987665`: the walk speed only when strictly below the run speed.
+            let (run, w) = (f64::from(self.run_speed), f64::from(self.walk_speed));
+            return if run > w { w } else { run };
+        }
+        slower(self.run_speed, self.run_back_speed)
+    }
+
+    /// Sets the current speed from the flags (`0x9880c0`), unless the body falls and `walk` is
+    /// not asked.
+    pub fn update_speed(&mut self, walk: bool) {
+        if self.flags & FALLING == 0 || walk {
+            self.current_speed = store(self.move_speed(walk));
+        }
+    }
+
+    /// Starts a fall at vertical speed `velocity`, downward positive (`0x988370`). Refused, false,
+    /// while rooted or on a transport, or while a spline holds either bit. The anchors move to
+    /// the body; swimming, flight and a climb end; the pitch bits clear unless the second word
+    /// keeps them; the fall clock starts at the body's height.
+    pub fn start_falling(&mut self, velocity: f32) -> bool {
+        let hold = ON_TRANSPORT | ROOT;
+        if self.flags & hold != 0 || self.spline.is_some_and(|s| s.flags & hold != 0) {
+            return false;
+        }
+        self.update_anchors(false);
+        self.flags = (self.flags & !LEFT_BY_A_FALL) | FALLING;
+        if self.flags2 & KEEP_PITCH == 0 {
+            self.flags &= !PITCHING;
+        }
+        self.fall_time_ms = 0;
+        self.fall_start_z = self.position.z;
+        self.fall_velocity = velocity;
+        true
+    }
+
+    /// Ends a fall (`0x988490`): clears the fall bits, roots a pending root, then moves the
+    /// anchors to the body and sets the speed from the flags. Nothing happens when the body was
+    /// not falling and no root is pending.
+    pub fn stop_falling(&mut self) {
+        let was = self.flags & FALLING;
+        if was != 0 {
+            self.flags &= !(FALLING | FALLING_FAR);
+        }
+        if self.flags & PENDING_ROOT != 0 {
+            self.flags = (self.flags & KEPT_BY_A_ROOT) | ROOT;
+        } else if was == 0 {
+            return;
+        }
+        self.update_anchors(true);
+        self.current_speed = store(self.move_speed(false));
+    }
+
+    /// What a probe saves and puts back (`0x75b480`, `0x75b4f0`): the anchors, the fall clock, the
+    /// directions, the flags and the speed.
+    pub fn save_state(&self) -> SavedState {
+        SavedState {
+            anchor_position: self.anchor_position,
+            anchor_facing: self.anchor_facing,
+            anchor_pitch: self.anchor_pitch,
+            anchor_elapsed_ms: self.anchor_elapsed_ms,
+            fall_time_ms: self.fall_time_ms,
+            move_dir: self.move_dir,
+            move_dir_2d: self.move_dir_2d,
+            flags: self.flags,
+            current_speed: self.current_speed,
+        }
+    }
+
+    /// Puts back what [`Self::save_state`] saved.
+    pub fn restore_state(&mut self, s: &SavedState) {
+        self.anchor_position = s.anchor_position;
+        self.anchor_facing = s.anchor_facing;
+        self.anchor_pitch = s.anchor_pitch;
+        self.anchor_elapsed_ms = s.anchor_elapsed_ms;
+        self.fall_time_ms = s.fall_time_ms;
+        self.move_dir = s.move_dir;
+        self.move_dir_2d = s.move_dir_2d;
+        self.flags = s.flags;
+        self.current_speed = s.current_speed;
+    }
+}
+
+/// The forward and backward bits.
+const FORWARD_OR_BACK: u32 = 0x3;
+/// The two strafe bits.
+const STRAFES: u32 = 0xc;
+
+/// The part of the block a probe saves and puts back ([`MoveBlock::save_state`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SavedState {
+    anchor_position: Vec3,
+    anchor_facing: f32,
+    anchor_pitch: f32,
+    anchor_elapsed_ms: u32,
+    fall_time_ms: u32,
+    move_dir: Vec3,
+    move_dir_2d: Vec2,
+    flags: u32,
+    current_speed: f32,
 }
