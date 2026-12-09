@@ -42,6 +42,13 @@ impl Bounds {
     }
 }
 
+/// A 4×4 transform as the client stores it: rows `a`, `b`, `c`, then `d`, the translation; a
+/// point transforms as a row, `p·M`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Matrix {
+    pub rows: [[f32; 4]; 4],
+}
+
 /// One world triangle as the movement facet list holds it: its plane, then its three vertices
 /// (a 0x34-byte record).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
