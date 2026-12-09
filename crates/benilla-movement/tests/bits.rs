@@ -10,9 +10,12 @@ use benilla_movement::fall::{
     drop_after, drop_below_apex, drop_since_start, drop_since_start_here, fall_speed,
     latch_far_fall, peak_time, start_height_for, time_to_drop, time_to_drop_from_rest,
 };
+use benilla_movement::ground::settle_floor_normal;
 use benilla_movement::lists::{FacetLists, List};
 use benilla_movement::math::{Facet, Plane, Vec3};
+use benilla_movement::push::{bevel_normal, climb, fall_slide, slide};
 use benilla_movement::sweep::{first_contact, sweep_face, trim_to_plane, Polygon};
+use benilla_movement::walkable::follows_facet;
 
 fn f(b: u32) -> f32 {
     f32::from_bits(b)
@@ -26,6 +29,19 @@ fn block(z: u32, flags: u32, ms: u32, z0: u32, v: u32) -> MoveBlock {
         fall_time_ms: ms,
         fall_start_z: f(z0),
         fall_velocity: f(v),
+        ..MoveBlock::default()
+    }
+}
+
+/// A block from its words at `+0x10` (position), `+0x44`, `+0x88`, `+0xc8`, `+0xcc` and `+0xd0`.
+fn mover(pos: [u32; 3], flags: u32, climb_start_z: u32, r: u32, h: u32, step: u32) -> MoveBlock {
+    MoveBlock {
+        position: v3(pos),
+        flags,
+        climb_start_z: f(climb_start_z),
+        collision_radius: f(r),
+        collision_height: f(h),
+        step_height: f(step),
         ..MoveBlock::default()
     }
 }
@@ -61,6 +77,14 @@ fn facet(w: &[u32]) -> Facet {
 
 fn same32(a: u32, b: u32) -> bool {
     a == b || (f(a).is_nan() && f(b).is_nan())
+}
+
+fn assert_v3(got: Vec3, want: [u32; 3]) {
+    let got = [got.x, got.y, got.z].map(f32::to_bits);
+    assert!(
+        got.iter().zip(&want).all(|(&a, &b)| same32(a, b)),
+        "{got:08x?} != {want:08x?}"
+    );
 }
 
 fn assert_planes(got: &[Plane], want: &[u32]) {
@@ -2744,5 +2768,1151 @@ fn at_75f9d0() {
             c.distance.to_bits()
         );
         assert_planes(c.contacts.planes(), want_planes);
+    }
+}
+/// `0x75d1c0`.
+#[test]
+fn at_75d1c0() {
+    type Case = ([u32; 13], [u32; 3], u32, u32, u32, bool, bool, bool, u32);
+    let cases: &[Case] = &[
+        (
+            [
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa596b0, 0xc0e59e93, 0xc097e517, 0x3fa596b0,
+                0x409a616d, 0x3d5a416d, 0x3fa596b0, 0xc03e7059, 0x40e81ae9, 0x3fa596b0,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00001000,
+            0x3e2955e9,
+            0x3fc00000,
+            true,
+            true,
+            false,
+            0x00001000,
+        ),
+        (
+            [
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa5ad71, 0xc0e59e93, 0xc097e517, 0x3fa5ad71,
+                0x409a616d, 0x3d5a416d, 0x3fa5ad71, 0xc03e7059, 0x40e81ae9, 0x3fa5ad71,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00001000,
+            0x3e2955e9,
+            0x3fc00000,
+            false,
+            true,
+            false,
+            0x00001000,
+        ),
+        (
+            [
+                0xbe032d71, 0x3f527718, 0x3f0e00d5, 0xbfe0be13, 0xc0e59e93, 0xc097e517, 0x4108b192,
+                0x409a616d, 0x3d5a416d, 0x40866a6a, 0xc03e7059, 0x40e81ae9, 0xc1045a72,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00001000,
+            0x3e2955e9,
+            0x3fc00000,
+            true,
+            false,
+            false,
+            0x00001000,
+        ),
+        (
+            [
+                0xbe032d71, 0x3f527718, 0x3f0e00d5, 0xbfe0be13, 0xc0e59e93, 0xc097e517, 0x4108b192,
+                0x409a616d, 0x3d5a416d, 0x40866a6a, 0xc03e7059, 0x40e81ae9, 0xc1045a72,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3e2955e9,
+            0x3fc00000,
+            true,
+            true,
+            false,
+            0x04000000,
+        ),
+        (
+            [
+                0xbf800000, 0x00000000, 0x80000000, 0xbc27c6f0, 0xbc27c6f0, 0x3fa06ba5, 0x40996b5c,
+                0xbc27c6f0, 0x40a81ae9, 0x3e96b5c4, 0xbc27c6f0, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00001000,
+            0x3e2955e9,
+            0x3fc00000,
+            true,
+            false,
+            false,
+            0x00001000,
+        ),
+        (
+            [
+                0xbf800000, 0x00000000, 0x80000000, 0xbc27c6f0, 0xbc27c6f0, 0x3fa06ba5, 0x40996b5c,
+                0xbc27c6f0, 0x40a81ae9, 0x3e96b5c4, 0xbc27c6f0, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000001,
+            0x3e2955e9,
+            0x3fc00000,
+            true,
+            true,
+            false,
+            0x04000001,
+        ),
+        (
+            [
+                0xbf800000, 0x00000000, 0x80000000, 0xbf35d24f, 0xbf35d24f, 0x3fa06ba5, 0x40996b5c,
+                0xbf35d24f, 0x40a81ae9, 0x3e96b5c4, 0xbf35d24f, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000001,
+            0x3e2955e9,
+            0x3fc00000,
+            false,
+            false,
+            false,
+            0x00000001,
+        ),
+        (
+            [
+                0xbf800000, 0x00000000, 0x80000000, 0xbf35d24f, 0xbf35d24f, 0x3fa06ba5, 0x40996b5c,
+                0xbf35d24f, 0x40a81ae9, 0x3e96b5c4, 0xbf35d24f, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000001,
+            0x3e2955e9,
+            0x3fc00000,
+            false,
+            true,
+            false,
+            0x04000001,
+        ),
+        (
+            [
+                0xbef49c2c, 0xbe1705ae, 0x7fc00000, 0xbf47427e, 0xc0a59e93, 0xc02fca2e, 0xc378d9ac,
+                0x4034c2da, 0x3ee814fa, 0x43348c1f, 0xc01809f2, 0x40a81ae9, 0x403a0aec,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000000,
+            0x3e2955e9,
+            0x3fc00000,
+            false,
+            true,
+            false,
+            0x00000000,
+        ),
+        (
+            [
+                0x3efd1c93, 0x3f15ce3f, 0xbf248dbb, 0xbf73bb85, 0xc0a59e93, 0xc02fca2e, 0x40feca59,
+                0x4034c2da, 0x3ee814fa, 0xbf8d4592, 0xc01809f2, 0x40a81ae9, 0xbfbcb410,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00001000,
+            0x3e2955e9,
+            0x3fc00000,
+            false,
+            false,
+            false,
+            0x00001000,
+        ),
+        (
+            [
+                0x3efd1c93, 0x3f15ce3f, 0xbf248dbb, 0xbf73bb85, 0xc0a59e93, 0xc02fca2e, 0x40feca59,
+                0x4034c2da, 0x3ee814fa, 0xbf8d4592, 0xc01809f2, 0x40a81ae9, 0xbfbcb410,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04001000,
+            0x3e2955e9,
+            0x3fc00000,
+            false,
+            true,
+            false,
+            0x04001000,
+        ),
+        (
+            [
+                0xbe3fd7c3, 0x3f3e26f9, 0xbf248dbb, 0xbff9bb06, 0xc0a59e93, 0xc02fca2e, 0x40966cbc,
+                0x4034c2da, 0x3ee814fa, 0x40556ad0, 0xc01809f2, 0x40a81ae9, 0xc06e91d7,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000001,
+            0x3e2955e9,
+            0x3fc00000,
+            true,
+            false,
+            false,
+            0x00000001,
+        ),
+        (
+            [
+                0xbe3fd7c3, 0x3f3e26f9, 0xbf248dbb, 0xbff9bb06, 0xc0a59e93, 0xc02fca2e, 0x40966cbc,
+                0x4034c2da, 0x3ee814fa, 0x40556ad0, 0xc01809f2, 0x40a81ae9, 0xc06e91d7,
+            ],
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000001,
+            0x3e2955e9,
+            0x3fc00000,
+            true,
+            true,
+            false,
+            0x04000001,
+        ),
+        (
+            [
+                0xbd2e2d7c, 0x3f7be02a, 0x3e31d0d3, 0x3ee3cfe9, 0xc06ec9a8, 0xc0901b0a, 0x41b05133,
+                0x40889b2c, 0xbfa6d28f, 0x40bbc2fe, 0xbf6e59d3, 0x405fc9ec, 0xc1b4d228,
+            ],
+            [0x3e89b2c1, 0xbf00d851, 0x3ecf78c2],
+            0x00000000,
+            0x3ec71de7,
+            0x4001c71c,
+            false,
+            false,
+            false,
+            0x00000000,
+        ),
+    ];
+    for &(f, pos, flags, r, hgt, controlled, follows, ended, want_flags) in cases {
+        let mut b = mover(pos, flags, 0, r, hgt, 0);
+        let got = follows_facet(&mut b, &facet(&f), controlled);
+        assert_eq!(
+            (got.follows, got.climb_ended, b.flags),
+            (follows, ended, want_flags)
+        );
+    }
+}
+
+/// `0x75de80`.
+#[test]
+fn at_75de80() {
+    let cases: &[(&[u32], Option<[u32; 3]>)] = &[
+        (&[], None),
+        (
+            &[
+                0xbf613036, 0x00000000, 0xbef386a4, 0xbed641c0, 0x00000000, 0x3f613036, 0xbef386a4,
+                0xbef93dbe, 0xbf800000, 0x00000000, 0x00000000, 0xbfaba508, 0x00000000, 0x3f800000,
+                0x00000000, 0xbfb59662,
+            ],
+            None,
+        ),
+        (
+            &[
+                0xbf613036, 0x00000000, 0xbef386a4, 0xbed641c0, 0x00000000, 0x3f613036, 0xbef386a4,
+                0xbef93dbe, 0x00000000, 0xbf613036, 0xbef386a4, 0x3fdbea35,
+            ],
+            Some([0xbf613036, 0x00000000, 0xbef386a4]),
+        ),
+        (
+            &[
+                0x3f613036, 0x00000000, 0xbef386a4, 0x3fd32b35, 0x3f800000, 0x00000000, 0x00000000,
+                0x3f814f8e,
+            ],
+            None,
+        ),
+        (
+            &[
+                0x3f613036, 0x00000000, 0xbef386a4, 0x3fd32b35, 0xbf613036, 0x00000000, 0xbef386a4,
+                0xbed641c0, 0x00000000, 0x3f613036, 0xbef386a4, 0xbef93dbe, 0x00000000, 0xbf613036,
+                0xbef386a4, 0x3fdbea35,
+            ],
+            Some([0x00000000, 0x00000000, 0x00000000]),
+        ),
+        (
+            &[
+                0x00000000, 0x3f613036, 0xbef386a4, 0xbef93dbe, 0x3f613036, 0x00000000, 0xbef386a4,
+                0x3fd32b35, 0x00000000, 0xbf613036, 0xbef386a4, 0x3fdbea35, 0x3f800000, 0x00000000,
+                0x00000000, 0x3f814f8e,
+            ],
+            None,
+        ),
+        (
+            &[
+                0x3f613036, 0x00000000, 0xbef386a4, 0x3fd32b35, 0x00000000, 0x3f613036, 0xbef386a4,
+                0xbef93dbe, 0x00000000, 0x3f800000, 0x00000000, 0xbfb59662,
+            ],
+            None,
+        ),
+        (
+            &[
+                0xbf613036, 0x00000000, 0xbef386a4, 0xbed641c0, 0x00000000, 0xbf613036, 0xbef386a4,
+                0x3fdbea35,
+            ],
+            Some([0xbf0fcb9c, 0xbf0fcb9c, 0xbf1b8144]),
+        ),
+        (
+            &[
+                0x3f800000, 0x00000000, 0x00000000, 0xc41ae932, 0x00000000, 0x3f613036, 0xbef386a4,
+                0x4418ab68, 0x00000000, 0xbf613036, 0xbef386a4, 0xc41fc371, 0x3f613036, 0x00000000,
+                0xbef386a4, 0xc40bb400,
+            ],
+            None,
+        ),
+        (
+            &[
+                0x3f800000, 0x00000000, 0x00000000, 0xc41ae932, 0x3f613036, 0x00000000, 0xbef386a4,
+                0xc40bb400,
+            ],
+            None,
+        ),
+        (
+            &[
+                0x3f800000, 0x00000000, 0x00000000, 0xc41ae932, 0x00000000, 0x3f613036, 0xbef386a4,
+                0x4418ab68, 0x3f613036, 0x00000000, 0xbef386a4, 0xc40bb400, 0x00000000, 0x3f800000,
+                0x00000000, 0x4431774d,
+            ],
+            None,
+        ),
+        (
+            &[0x00000000, 0xbf613036, 0xbef386a4, 0xc4e2a2c9],
+            Some([0x00000000, 0xbf613036, 0xbef386a4]),
+        ),
+        (
+            &[
+                0x00000000, 0x3f800000, 0x00000000, 0x44c63600, 0x00000000, 0x3f613036, 0xbef386a4,
+                0x44a97605, 0x3f800000, 0x00000000, 0x00000000, 0xc3f8fd36, 0x3f613036, 0x00000000,
+                0xbef386a4, 0xc3ee9886,
+            ],
+            None,
+        ),
+        (
+            &[
+                0x00000000, 0xbf800000, 0x00000000, 0xc4aeed47, 0xbf800000, 0x00000000, 0x00000000,
+                0x4508bb7e,
+            ],
+            None,
+        ),
+        (
+            &[
+                0x3f800000, 0x00000000, 0x00000000, 0xc508edf8, 0x3f613036, 0x00000000, 0xbef386a4,
+                0xc4f1d26a, 0x00000000, 0x3f800000, 0x00000000, 0x44ae8855,
+            ],
+            None,
+        ),
+        (
+            &[
+                0x357fffff, 0xbf613036, 0xbef386a4, 0xc061e14c, 0x80000000, 0x3f613036, 0x3f800000,
+                0xbec3d46f,
+            ],
+            None,
+        ),
+    ];
+    for &(w, want) in cases {
+        let planes: Vec<Plane> = w.chunks(4).map(plane).collect();
+        match (bevel_normal(&planes), want) {
+            (Some(got), Some(want)) => assert_v3(got, want),
+            (got, want) => assert_eq!((got.is_some(), want.is_some()), (false, false)),
+        }
+    }
+}
+
+/// `0x75e0c0`.
+#[test]
+fn at_75e0c0() {
+    type Case = (
+        [u32; 3],
+        u32,
+        u32,
+        u32,
+        bool,
+        [u32; 3],
+        u32,
+        [u32; 3],
+        Option<[u32; 3]>,
+        [u32; 3],
+        u32,
+    );
+    let cases: &[Case] = &[
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3dc13d76,
+            0x3f000000,
+            true,
+            [0x3f44330a, 0x3f0c05ba, 0x00000000],
+            0x00000000,
+            [0x00000000, 0x00000000, 0x3f800000],
+            None,
+            [0x80000000, 0x80000000, 0x80000000],
+            0x00000000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3f64f47c,
+            0x3f800000,
+            true,
+            [0x3f44330a, 0x3f0c05ba, 0x00000000],
+            0x7fc00000,
+            [0x00000000, 0x00000000, 0x3f800000],
+            None,
+            [0x7fc00000, 0x7fc00000, 0x7fc00000],
+            0x7fc00000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000000,
+            0x3f64f47c,
+            0x3f000000,
+            true,
+            [0x3f44330a, 0x3f0c05ba, 0x00000000],
+            0x3e8494e2,
+            [0x00000000, 0x00000000, 0x3f800000],
+            Some([0x00000000, 0x3f800000, 0x00000000]),
+            [0x80000000, 0x80000000, 0x80000000],
+            0x3e8494e2,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3fcc13d7,
+            0x3f000000,
+            false,
+            [0xbf4b0917, 0x3eb418c1, 0x00000000],
+            0x00000000,
+            [0x00000000, 0x00000000, 0x3f800000],
+            None,
+            [0x00000000, 0x00000000, 0x00000000],
+            0x00000000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3dc13d76,
+            0x3f800000,
+            false,
+            [0xbf4b0917, 0x3eb418c1, 0x00000000],
+            0x00000000,
+            [0x00000000, 0x00000000, 0x3f800000],
+            None,
+            [0x00000000, 0x00000000, 0x00000000],
+            0x00000000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3f64f47c,
+            0x40000000,
+            false,
+            [0xbf4b0917, 0x3eb418c1, 0x00000000],
+            0x00000000,
+            [0x00000000, 0x00000000, 0x3f800000],
+            Some([0x00000000, 0x7fc00000, 0x00000000]),
+            [0x00000000, 0x00000000, 0x00000000],
+            0x00000000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3fa5ad71,
+            0x3f800000,
+            true,
+            [0xbe1da7de, 0x3f7cf29d, 0x00000000],
+            0x80000000,
+            [0xbe032d71, 0x3f527718, 0x3f0e00d5],
+            None,
+            [0x00000000, 0x00000000, 0x00000000],
+            0x80000000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000000,
+            0x3dc13d76,
+            0x3f800000,
+            true,
+            [0xbe1da7de, 0x3f7cf29d, 0x00000000],
+            0x3f84fcce,
+            [0xbe032d71, 0x3f527718, 0x3f0e00d5],
+            None,
+            [0x80000000, 0x80000000, 0xbf800000],
+            0x3f2aaaab,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3fa5ad71,
+            0x3f800000,
+            false,
+            [0xbef21053, 0x3f619505, 0x00000000],
+            0x3ee81152,
+            [0x3ee5a450, 0xbf560187, 0x3ea1e89b],
+            None,
+            [0x00000000, 0x00000000, 0x3fae0cfe],
+            0x3ee81152,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3dc13d76,
+            0x3f000000,
+            false,
+            [0xbef21053, 0x3f619505, 0x00000000],
+            0x3fe7d2ea,
+            [0x3ee5a450, 0xbf560187, 0x3ea1e89b],
+            None,
+            [0x00000000, 0x00000000, 0x3f4ccccd],
+            0x3e888888,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000000,
+            0x3dc13d76,
+            0x3f800000,
+            false,
+            [0xbef21053, 0x3f619505, 0x00000000],
+            0x3ee81152,
+            [0x3ee5a450, 0xbf560187, 0x3ea1e89b],
+            None,
+            [0x00000000, 0x00000000, 0x3fae0cfe],
+            0x3ee81152,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000000,
+            0x3fa5ad71,
+            0x3f800000,
+            true,
+            [0xbf7b0756, 0x00000000, 0x00000000],
+            0x3e800000,
+            [0x00000000, 0x80000000, 0x3f800000],
+            Some([0xbf613036, 0x00000000, 0xbef386a4]),
+            [0x00000000, 0x00000000, 0x00000000],
+            0x3e800000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x04000000,
+            0x3fcc13d7,
+            0x3f800000,
+            true,
+            [0xbf7b0756, 0x00000000, 0x00000000],
+            0x3e800000,
+            [0x00000000, 0x80000000, 0x3f800000],
+            Some([0xbf613036, 0x00000000, 0xbef386a4]),
+            [0x00000000, 0x00000000, 0x00000000],
+            0x3e800000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000000,
+            0x3fcc13d7,
+            0x40000000,
+            true,
+            [0xbf7b0756, 0x00000000, 0x00000000],
+            0x80000000,
+            [0x00000000, 0x80000000, 0x3f800000],
+            None,
+            [0x80000000, 0x80000000, 0x80000000],
+            0x80000000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000000,
+            0x3fa5ad71,
+            0x3f800000,
+            false,
+            [0x3f800000, 0x00000000, 0x00000000],
+            0x00000000,
+            [0x00000000, 0x80000000, 0x3f800000],
+            None,
+            [0x00000000, 0x00000000, 0x00000000],
+            0x00000000,
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x00000000,
+            0x3fcc13d7,
+            0x3f800000,
+            false,
+            [0x3f800000, 0x00000000, 0x00000000],
+            0x7fc00000,
+            [0x00000000, 0x80000000, 0x3f800000],
+            None,
+            [0x7fc00000, 0x7fc00000, 0x7fc00000],
+            0x7fc00000,
+        ),
+    ];
+    for &(pos, flags, start, step, controlled, dir, dist, n, bevel, want, want_dist) in cases {
+        let b = mover(pos, flags, start, 0, 0, step);
+        let mut d = f(dist);
+        let got = climb(&b, controlled, v3(dir), &mut d, v3(n), bevel.map(v3));
+        assert_v3(got, want);
+        assert!(
+            same32(d.to_bits(), want_dist),
+            "{:#x} != {want_dist:#x}",
+            d.to_bits()
+        );
+    }
+}
+
+/// `0x75e250`.
+#[test]
+fn at_75e250() {
+    for (dir, remaining, reach, n, want) in [
+        (
+            [0x3f44330a, 0x3f0c05ba, 0x00000000],
+            0x00000000,
+            0x34800000,
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x00000000],
+        ),
+        (
+            [0x00000000, 0x00000000, 0x00000000],
+            0x3f7d4574,
+            0x34800000,
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x00000000],
+        ),
+        (
+            [0x00000000, 0x00000000, 0x00000000],
+            0x00000000,
+            0x00000000,
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x00000000],
+        ),
+        (
+            [0xbf4b0917, 0x3eb418c1, 0x00000000],
+            0x3ffd5380,
+            0x00000000,
+            [0x00000000, 0x00000000, 0x80000000],
+            [0x3fc8ea35, 0xbf323735, 0x00000000],
+        ),
+        (
+            [0xbe1da7de, 0x3f7cf29d, 0x00000000],
+            0x3e2715d9,
+            0x00000000,
+            [0x00000000, 0x00000000, 0xbf248dbc],
+            [0x00000000, 0x00000000, 0x00000000],
+        ),
+        (
+            [0x00000000, 0x00000000, 0x00000000],
+            0x3ee81152,
+            0x3ee81152,
+            [0x3ee5a450, 0xbf560187, 0x3ea1e89b],
+            [0x39f7df91, 0xba66feff, 0x00000000],
+        ),
+        (
+            [0xbef21053, 0x3f619505, 0x00000000],
+            0x00000000,
+            0x3ee81152,
+            [0x3ee5a450, 0xbf560187, 0x3ea1e89b],
+            [0x39f7df91, 0xba66feff, 0x00000000],
+        ),
+        (
+            [0xbf7b0756, 0x00000000, 0x00000000],
+            0x3e800000,
+            0x3fbc07f1,
+            [0x00000000, 0x80000000, 0x3f800000],
+            [0x00000000, 0x80000000, 0x00000000],
+        ),
+        (
+            [0xbf7b0756, 0x00000000, 0x00000000],
+            0x7f800000,
+            0x00000000,
+            [0x00000000, 0x80000000, 0x3f800000],
+            [0xffc00000, 0xffc00000, 0x00000000],
+        ),
+        (
+            [0x3f800000, 0x00000000, 0x00000000],
+            0x7f800000,
+            0x34800000,
+            [0x00000000, 0x80000000, 0x3f800000],
+            [0xffc00000, 0xffc00000, 0x00000000],
+        ),
+        (
+            [0x00000000, 0x00000000, 0x00000000],
+            0x00000000,
+            0x00000000,
+            [0xbf800000, 0x00000000, 0x80000000],
+            [0x80000000, 0x00000000, 0x00000000],
+        ),
+        (
+            [0x3f800000, 0x00000000, 0x00000000],
+            0x80000000,
+            0x3e2955e9,
+            [0xbf800000, 0x00000000, 0x80000000],
+            [0xba83126f, 0x00000000, 0x00000000],
+        ),
+        (
+            [0xbf800000, 0x00000000, 0x00000000],
+            0x7fc00000,
+            0x34800000,
+            [0xbf800000, 0x00000000, 0x80000000],
+            [0x7fc00000, 0x7fc00000, 0x00000000],
+        ),
+        (
+            [0x00000000, 0x00000000, 0x00000000],
+            0x80000000,
+            0x3f749f34,
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x00000000],
+        ),
+        (
+            [0x00000000, 0x00000000, 0x00000000],
+            0x00000000,
+            0x00000000,
+            [0x3f800000, 0x00000000, 0x00000000],
+            [0x00000000, 0x00000000, 0x00000000],
+        ),
+        (
+            [0x00000000, 0x00000000, 0x00000000],
+            0x3e7dfd2e,
+            0x3e2955e9,
+            [0xbf800000, 0x00000000, 0x80000000],
+            [0xba83126f, 0x00000000, 0x00000000],
+        ),
+    ] {
+        assert_v3(slide(v3(dir), f(remaining), f(reach), v3(n)), want);
+    }
+}
+
+/// `0x75e9c0`, the steep face's two-plane push among them.
+#[test]
+fn at_75e9c0() {
+    type Case = (
+        [u32; 3],
+        u32,
+        u32,
+        [u32; 3],
+        u32,
+        u32,
+        [u32; 13],
+        &'static [u32],
+        [u32; 2],
+    );
+    let cases: &[Case] = &[
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0x3f44330a, 0x3f0c05ba, 0x3eac758d],
+            0x40e00000,
+            0x40e00000,
+            [
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa596b0, 0xc0e59e93, 0xc097e517, 0x3fa596b0,
+                0x409a616d, 0x3d5a416d, 0x3fa596b0, 0xc03e7059, 0x40e81ae9, 0x3fa596b0,
+            ],
+            &[],
+            [0x3a31ce9c, 0x3a409fd3],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0x3f44330a, 0x3f0c05ba, 0x3eac758d],
+            0x80000000,
+            0x00000000,
+            [
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa596b0, 0xc0e59e93, 0xc097e517, 0x3fa596b0,
+                0x409a616d, 0x3d5a416d, 0x3fa596b0, 0xc03e7059, 0x40e81ae9, 0x3fa596b0,
+            ],
+            &[],
+            [0x3a31ce9c, 0x3a409fd3],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbf4b0917, 0x3eb418c1, 0x3efe96c1],
+            0x80000000,
+            0x00000000,
+            [
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa5ad71, 0xc0e59e93, 0xc097e517, 0x3fa5ad71,
+                0x409a616d, 0x3d5a416d, 0x3fa5ad71, 0xc03e7059, 0x40e81ae9, 0x3fa5ad71,
+            ],
+            &[
+                0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee,
+                0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee,
+            ],
+            [0xba31ce9c, 0xba409fd3],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbe1da7de, 0x3f7cf29d, 0x00000000],
+            0x3f800000,
+            0x3f800000,
+            [
+                0xbe032d71, 0x3f527718, 0x3f0e00d5, 0xbfe0be13, 0xc0e59e93, 0xc097e517, 0x4108b192,
+                0x409a616d, 0x3d5a416d, 0x40866a6a, 0xc03e7059, 0x40e81ae9, 0xc1045a72,
+            ],
+            &[],
+            [0xb9217082, 0x3a81825d],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbe1da7de, 0x3f7cf29d, 0x00000000],
+            0x80000000,
+            0x00000000,
+            [
+                0xbe032d71, 0x3f527718, 0x3f0e00d5, 0xbfe0be13, 0xc0e59e93, 0xc097e517, 0x4108b192,
+                0x409a616d, 0x3d5a416d, 0x40866a6a, 0xc03e7059, 0x40e81ae9, 0xc1045a72,
+            ],
+            &[],
+            [0xb9217082, 0x3a81825d],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbef21053, 0x3f619505, 0x00000000],
+            0x3d3f7571,
+            0x3f000000,
+            [
+                0x3ee5a450, 0xbf560187, 0x3ea1e89b, 0x3fa9b0e9, 0xc0e59e93, 0xc097e517, 0xc0d2038a,
+                0x409a616d, 0x3d5a416d, 0xc12e4e04, 0xc03e7059, 0x40e81ae9, 0x41999ebf,
+            ],
+            &[
+                0xbf613036, 0x00000000, 0xbef386a4, 0xbed641c0, 0x00000000, 0x3f613036, 0xbef386a4,
+                0xbef93dbe, 0xbf800000, 0x00000000, 0x00000000, 0xbfaba508, 0x00000000, 0x3f800000,
+                0x00000000, 0xbfb59662,
+            ],
+            [0x3e5beb1c, 0xbeccf1cf],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbef21053, 0x3f619505, 0x00000000],
+            0x00000000,
+            0x3f000000,
+            [
+                0x3ee5a450, 0xbf560187, 0x3ea1e89b, 0x3fa9b0e9, 0xc0e59e93, 0xc097e517, 0xc0d2038a,
+                0x409a616d, 0x3d5a416d, 0xc12e4e04, 0xc03e7059, 0x40e81ae9, 0x41999ebf,
+            ],
+            &[
+                0xbf613036, 0x00000000, 0xbef386a4, 0xbed641c0, 0x00000000, 0x3f613036, 0xbef386a4,
+                0xbef93dbe, 0xbf800000, 0x00000000, 0x00000000, 0xbfaba508, 0x00000000, 0x3f800000,
+                0x00000000, 0xbfb59662,
+            ],
+            [0x3e728c43, 0xbee20884],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbf7b0756, 0x00000000, 0xbe48d2ab],
+            0x00000000,
+            0x3e800000,
+            [
+                0x00000000, 0x80000000, 0x3f800000, 0xbfa5ad71, 0xbf5849a2, 0xc06fca2e, 0x3fa5ad71,
+                0xbf5849a2, 0x40c81ae9, 0x3fa5ad71, 0xc10d849a, 0x3fa06ba5, 0x3fa5ad71,
+            ],
+            &[
+                0xbf613036, 0x00000000, 0xbef386a4, 0xbed641c0, 0x00000000, 0x3f613036, 0xbef386a4,
+                0xbef93dbe, 0x00000000, 0xbf613036, 0xbef386a4, 0x3fdbea35,
+            ],
+            [0x3e7a0131, 0x00000000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0x3f800000, 0x00000000, 0x00000000],
+            0x3e800000,
+            0x3e800000,
+            [
+                0x00000000, 0x80000000, 0x3f800000, 0xbfa57fee, 0xbf967a4b, 0xc06fca2e, 0x3fa57fee,
+                0xbf967a4b, 0x40c81ae9, 0x3fa57fee, 0xc112cf49, 0x3fa06ba5, 0x3fa57fee,
+            ],
+            &[
+                0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee,
+                0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee,
+            ],
+            [0x3a83126f, 0x00000000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0x3f800000, 0x00000000, 0x00000000],
+            0x3f800000,
+            0x3f800000,
+            [
+                0xbf800000, 0x00000000, 0x80000000, 0xbc27c6f0, 0xbc27c6f0, 0x3fa06ba5, 0x40996b5c,
+                0xbc27c6f0, 0x40a81ae9, 0x3e96b5c4, 0xbc27c6f0, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            &[
+                0x3f613036, 0x00000000, 0xbef386a4, 0x3fd32b35, 0x3f800000, 0x00000000, 0x00000000,
+                0x3f814f8e,
+            ],
+            [0xba83126f, 0x00000000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0x3f800000, 0x00000000, 0x00000000],
+            0x3f800000,
+            0x3f800000,
+            [
+                0xbf800000, 0x00000000, 0x80000000, 0xbc27c6f0, 0xbc27c6f0, 0x3fa06ba5, 0x40996b5c,
+                0xbc27c6f0, 0x40a81ae9, 0x3e96b5c4, 0xbc27c6f0, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            &[],
+            [0xba83126f, 0x00000000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbf800000, 0x00000000, 0x00000000],
+            0x3f000000,
+            0x7f800000,
+            [
+                0xbf800000, 0x00000000, 0x80000000, 0xbf35d24f, 0xbf35d24f, 0x3fa06ba5, 0x40996b5c,
+                0xbf35d24f, 0x40a81ae9, 0x3e96b5c4, 0xbf35d24f, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            &[
+                0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee, 0xeeeeeeee,
+                0xeeeeeeee,
+            ],
+            [0x7fc00000, 0x7fc00000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0x00000000, 0x00000000, 0xbf800000],
+            0x00000000,
+            0x3e800000,
+            [
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa596b0, 0xc0e59e93, 0xc097e517, 0x3fa596b0,
+                0x409a616d, 0x3d5a416d, 0x3fa596b0, 0xc03e7059, 0x40e81ae9, 0x3fa596b0,
+            ],
+            &[
+                0x3f613036, 0x00000000, 0xbef386a4, 0x3fd32b35, 0xbf613036, 0x00000000, 0xbef386a4,
+                0xbed641c0, 0x00000000, 0x3f613036, 0xbef386a4, 0xbef93dbe, 0x00000000, 0xbf613036,
+                0xbef386a4, 0x3fdbea35,
+            ],
+            [0x3a31ce9c, 0x3a409fd3],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0x00000000, 0x00000000, 0xbf800000],
+            0x80000000,
+            0x00000000,
+            [
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa596b0, 0xc0e59e93, 0xc097e517, 0x3fa596b0,
+                0x409a616d, 0x3d5a416d, 0x3fa596b0, 0xc03e7059, 0x40e81ae9, 0x3fa596b0,
+            ],
+            &[
+                0x3f613036, 0x00000000, 0xbef386a4, 0x3fd32b35, 0xbf613036, 0x00000000, 0xbef386a4,
+                0xbed641c0, 0x00000000, 0x3f613036, 0xbef386a4, 0xbef93dbe, 0x00000000, 0xbf613036,
+                0xbef386a4, 0x3fdbea35,
+            ],
+            [0x3a31ce9c, 0x3a409fd3],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbf6ad49f, 0xbecbde65, 0x00000000],
+            0x3d2bd8ea,
+            0x40000000,
+            [
+                0x3f33e401, 0x3e9c2c2a, 0x3f248dbb, 0xbeb64b32, 0xc0a59e93, 0xc02fca2e, 0x40f07d61,
+                0x4034c2da, 0x3ee814fa, 0xc02fecdd, 0xc01809f2, 0x40a81ae9, 0x3f2876f0,
+            ],
+            &[
+                0xbf613036, 0x00000000, 0xbef386a4, 0xbed641c0, 0x00000000, 0xbf613036, 0xbef386a4,
+                0x3fdbea35,
+            ],
+            [0x3fa01b3f, 0x3fa6ebef],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbf6ad49f, 0xbecbde65, 0x00000000],
+            0x00000000,
+            0x40000000,
+            [
+                0x3f33e401, 0x3e9c2c2a, 0x3f248dbb, 0xbeb64b32, 0xc0a59e93, 0xc02fca2e, 0x40f07d61,
+                0x4034c2da, 0x3ee814fa, 0xc02fecdd, 0xc01809f2, 0x40a81ae9, 0x3f2876f0,
+            ],
+            &[
+                0xbf613036, 0x00000000, 0xbef386a4, 0xbed641c0, 0x00000000, 0xbf613036, 0xbef386a4,
+                0x3fdbea35,
+            ],
+            [0x3fa388fe, 0x3faa7f0b],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            [0xbf2534f6, 0xbf438eb1, 0x00000000],
+            0x3d2bd90e,
+            0x3f000000,
+            [
+                0x3efd1c93, 0x3f15ce3f, 0xbf248dbb, 0xbf73bb85, 0xc0a59e93, 0xc02fca2e, 0x40feca59,
+                0x4034c2da, 0x3ee814fa, 0xbf8d4592, 0xc01809f2, 0x40a81ae9, 0xbfbcb410,
+            ],
+            &[
+                0x00000000, 0xbf613036, 0xbef386a4, 0x3fdbea35, 0xbf613036, 0x00000000, 0xbef386a4,
+                0xbed641c0,
+            ],
+            [0x3e5de37b, 0x3ec9edd5],
+        ),
+    ];
+    for &(pos, r, hgt, dir, moved, total, fw, pw, want) in cases {
+        let b = mover(pos, 0, 0, r, hgt, 0);
+        let planes: Vec<Plane> = pw.chunks(4).map(plane).collect();
+        let got = fall_slide(&b, v3(dir), f(moved), f(total), &facet(&fw), &planes);
+        let got = got.map(f32::to_bits);
+        assert!(
+            same32(got[0], want[0]) && same32(got[1], want[1]),
+            "{got:08x?} != {want:08x?}"
+        );
+    }
+}
+
+/// `0x75ee60`.
+#[test]
+fn at_75ee60() {
+    type Case = ([u32; 3], u32, u32, &'static [u32], [u32; 3]);
+    let cases: &[Case] = &[
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa596b0, 0xc0e59e93, 0xc097e517, 0x3fa596b0,
+                0x409a616d, 0x3d5a416d, 0x3fa596b0, 0xc03e7059, 0x40e81ae9, 0x3fa596b0,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0xbe032d71, 0x3f527718, 0x3f0e00d5, 0xbfe0be13, 0xc0e59e93, 0xc097e517, 0x4108b192,
+                0x409a616d, 0x3d5a416d, 0x40866a6a, 0xc03e7059, 0x40e81ae9, 0xc1045a72,
+            ],
+            [0xbe032d71, 0x3f527718, 0x3f0e00d5],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x00000000, 0x80000000, 0x3f800000, 0xbfa5ad71, 0xbf5849a2, 0xc06fca2e, 0x3fa5ad71,
+                0xbf5849a2, 0x40c81ae9, 0x3fa5ad71, 0xc10d849a, 0x3fa06ba5, 0x3fa5ad71,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0xbf800000, 0x00000000, 0x80000000, 0xbc27c6f0, 0xbc27c6f0, 0x3fa06ba5, 0x40996b5c,
+                0xbc27c6f0, 0x40a81ae9, 0x3e96b5c4, 0xbc27c6f0, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa596b0, 0xc0e59e93, 0xc097e517, 0x3fa596b0,
+                0x409a616d, 0x3d5a416d, 0x3fa596b0, 0xc03e7059, 0x40e81ae9, 0x3fa596b0, 0x00000000,
+                0x00000000, 0x3f800000, 0xbfa5965c, 0xc0c59e93, 0xc06fca2e, 0x3fa5965c, 0x4074c2da,
+                0x3e81ae94, 0x3fa5965c, 0xc02b3d26, 0x40c81ae9, 0x3fa5965c,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa57fee, 0xc0e59e93, 0xc097e517, 0x3fa57fee,
+                0x409a616d, 0x3d5a416d, 0x3fa57fee, 0xc03e7059, 0x40e81ae9, 0x3fa57fee, 0xbf800000,
+                0x00000000, 0x80000000, 0xbf81220b, 0xbf81220b, 0x3fa06ba5, 0x40996b5c, 0xbf81220b,
+                0x40a81ae9, 0x3e96b5c4, 0xbf81220b, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x3f800000, 0x00000000, 0x00000000, 0x3f8b8233, 0xbf8b8233, 0xc02fca2e, 0x3e96b5c4,
+                0xbf8b8233, 0x40a81ae9, 0x3e96b5c4, 0xbf8b8233, 0x3fa06ba5, 0x40996b5c,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x3f800000, 0x00000000, 0x00000000, 0x401719ef, 0xc01719ef, 0xc02fca2e, 0x3e96b5c4,
+                0xc01719ef, 0x40a81ae9, 0x3e96b5c4, 0xc01719ef, 0x3fa06ba5, 0x40996b5c,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa5aa2a, 0xc0e59e93, 0xc097e517, 0x3fa5aa2a,
+                0x409a616d, 0x3d5a416d, 0x3fa5aa2a, 0xc03e7059, 0x40e81ae9, 0x3fa5aa2a, 0xbf800000,
+                0x00000000, 0x80000000, 0xbf814c47, 0xbf814c47, 0x3fa06ba5, 0x40996b5c, 0xbf814c47,
+                0x40a81ae9, 0x3e96b5c4, 0xbf814c47, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa57fee, 0xc0e59e93, 0xc097e517, 0x3fa57fee,
+                0x409a616d, 0x3d5a416d, 0x3fa57fee, 0xc03e7059, 0x40e81ae9, 0x3fa57fee, 0xbf800000,
+                0x00000000, 0x80000000, 0xbf81220b, 0xbf81220b, 0x3fa06ba5, 0x40996b5c, 0xbf81220b,
+                0x40a81ae9, 0x3e96b5c4, 0xbf81220b, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa57fee, 0xc0e59e93, 0xc097e517, 0x3fa57fee,
+                0x409a616d, 0x3d5a416d, 0x3fa57fee, 0xc03e7059, 0x40e81ae9, 0x3fa57fee, 0xbf800000,
+                0x00000000, 0x80000000, 0xbf81220b, 0xbf81220b, 0x3fa06ba5, 0x40996b5c, 0xbf81220b,
+                0x40a81ae9, 0x3e96b5c4, 0xbf81220b, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+        (
+            [0xbf967a4b, 0x3fa06ba5, 0x3fa5ad71],
+            0x3e2955e9,
+            0x3fc00000,
+            &[
+                0x00000000, 0x00000000, 0x3f800000, 0xbfa5aa2a, 0xc0e59e93, 0xc097e517, 0x3fa5aa2a,
+                0x409a616d, 0x3d5a416d, 0x3fa5aa2a, 0xc03e7059, 0x40e81ae9, 0x3fa5aa2a, 0xbf800000,
+                0x00000000, 0x80000000, 0xbf814c47, 0xbf814c47, 0x3fa06ba5, 0x40996b5c, 0xbf814c47,
+                0x40a81ae9, 0x3e96b5c4, 0xbf814c47, 0xc02fca2e, 0x3e96b5c4,
+            ],
+            [0x00000000, 0x00000000, 0x3f800000],
+        ),
+    ];
+    for &(pos, r, hgt, fw, want) in cases {
+        let mut b = mover(pos, 0, 0, r, hgt, 0);
+        let facets: Vec<Facet> = fw.chunks(13).map(facet).collect();
+        settle_floor_normal(&mut b, &facets);
+        assert_v3(b.floor_normal, want);
     }
 }
