@@ -75,7 +75,7 @@ WOW_INSTALL=/path/to/WoW cargo play
 ### Faster with a profile
 
 `cargo play` reads a profile of how the game runs on your machine when you have recorded one, and
-builds with profile-guided optimization (PGO): about 10-20% more frames per second.The repository
+builds with profile-guided optimization (PGO): about 5-10% more frames per second. The repository
 does not ship a profile for `cargo play`; record one once:
 
 ```sh
