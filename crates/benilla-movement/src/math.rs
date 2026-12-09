@@ -29,6 +29,19 @@ impl Plane {
     }
 }
 
+/// An axis-aligned box, `min` then `max` (24 bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bounds {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Bounds {
+    pub const fn new(min: Vec3, max: Vec3) -> Self {
+        Self { min, max }
+    }
+}
+
 /// One world triangle as the movement facet list holds it: its plane, then its three vertices
 /// (a 0x34-byte record).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

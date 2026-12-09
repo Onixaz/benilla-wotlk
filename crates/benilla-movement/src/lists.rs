@@ -12,11 +12,15 @@ pub enum List {
     Liquid,
 }
 
-/// The lists.
+/// The lists. Each facet has beside it the id the world gave it, which names what it came from.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FacetLists {
     pub movement: Vec<Facet>,
     pub liquid: Vec<Facet>,
+    /// The movement facets' ids (`0xadba44`).
+    pub movement_ids: Vec<u64>,
+    /// The liquid facets' ids (`0xadba64`).
+    pub liquid_ids: Vec<u64>,
 }
 
 impl FacetLists {
