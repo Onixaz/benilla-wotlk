@@ -79,7 +79,8 @@ impl Plugin for SunPlugin {
                 Update,
                 apply_celestial_visibility
                     .after(crate::skybox::SkyboxResolve)
-                    .after(crate::liquid::SubmersionVerdict),
+                    .after(crate::liquid::SubmersionVerdict)
+                    .in_set(crate::schedule::WorldWork::Update),
             );
     }
 }

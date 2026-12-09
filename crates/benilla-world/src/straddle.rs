@@ -437,7 +437,8 @@ pub fn plugin(app: &mut App) {
             Update,
             band_instances
                 .after(crate::liquid::SubmersionVerdict)
-                .before(crate::model_render::classify_water_side),
+                .before(crate::model_render::classify_water_side)
+                .in_set(crate::schedule::WorldWork::Update),
         )
         .add_systems(
             PostUpdate,

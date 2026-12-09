@@ -228,7 +228,9 @@ impl Plugin for GameTipPlugin {
             // After the loading screen's drive, which sets the edge this reads.
             .add_systems(
                 Update,
-                drive_game_tip.after(benilla_world::schedule::WorldStage::Present),
+                drive_game_tip
+                    .in_set(crate::game_loop::PaintStep::Render)
+                    .after(benilla_world::schedule::WorldStage::Present),
             );
     }
 }

@@ -685,8 +685,8 @@ impl Plugin for EntitiesPlugin {
         app.add_systems(
             Update,
             publish_world_units
-                .after(benilla_world::schedule::WorldStage::Net)
-                .before(benilla_world::schedule::WorldStage::Input),
+                .in_set(crate::game_loop::GameLoop::Net)
+                .after(benilla_world::schedule::WorldStage::Net),
         )
         .init_resource::<SkinComposites>()
         .init_resource::<LocalWornDisplay>()
@@ -711,24 +711,24 @@ impl Plugin for EntitiesPlugin {
             Update,
             (
                 evict_display_caches.in_set(DisplayEvictSet),
-                scope_entity_art,
+                scope_entity_art.in_set(crate::game_loop::PaintStep::WorldUpdate),
             ),
         )
         // An arrival is stamped the frame it streams in, before its visual is asked for.
         .add_systems(
             Update,
             stamp_arrivals
-                .after(WorldStage::Net)
-                .before(EntityVisualsSet),
+                .in_set(crate::game_loop::GameLoop::Net)
+                .after(WorldStage::Net),
         )
         // Finished body composites land before the frame's bodies ask for their atlas.
         .add_systems(
             Update,
             (follow_component_level, land_skin_composites)
                 .chain()
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
                 .after(evict_display_caches)
-                .before(EntityVisualsSet)
-                .after(WorldStage::Net),
+                .before(EntityVisualsSet),
         )
         // After the net stage, whose Commands create the entity; until then its readers take the
         // constructor default.
@@ -737,11 +737,16 @@ impl Plugin for EntitiesPlugin {
             Update,
             (stamp_model_scales, stamp_collision_heights)
                 .chain()
-                .after(WorldStage::Net)
-                .before(EntityVisualsSet),
+                .in_set(crate::game_loop::GameLoop::Net)
+                .after(WorldStage::Net),
         )
         // Reads the `Equipment` this frame's resolve wrote.
-        .add_systems(Update, warn_unsettled_equipment.after(resolve_equipment))
+        .add_systems(
+            Update,
+            warn_unsettled_equipment
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .after(resolve_equipment),
+        )
         // Display models resolve and build before attach, all after `WorldStage::Net` spawns the
         // entities, or attach would meet an unresolved display and lock in a cube.
         .add_systems(
@@ -857,6 +862,7 @@ impl Plugin for EntitiesPlugin {
         .add_systems(
             Update,
             apply_unit_mat_alpha
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
                 .after(benilla_world::interior::classify_entity_interior)
                 .after(benilla_world::model_render::ModelVisSet)
                 .after(apply_render_fade)
@@ -881,6 +887,7 @@ impl Plugin for EntitiesPlugin {
                 ),
             )
                 .chain()
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
                 .after(apply_unit_mat_alpha)
                 // A missile's targeting kit plays and clears its procs in the visuals set.
                 .after(EntityVisualsSet)

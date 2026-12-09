@@ -680,7 +680,10 @@ impl Plugin for DoodadAnimPlugin {
                 .chain()
                 .before(AnimationSystems),
         );
-        app.add_systems(Update, lazy::reap_parked_rigs);
+        app.add_systems(
+            Update,
+            lazy::reap_parked_rigs.in_set(crate::schedule::WorldWork::Update),
+        );
         // `sample_mat_anim` runs before the visibility authority, which composes its value the
         // same frame; the material tick runs after, since its draw gate reads that verdict.
         app.add_systems(
@@ -690,7 +693,8 @@ impl Plugin for DoodadAnimPlugin {
                 tick_anim_materials.after(crate::model_render::ModelVisSet),
                 // After the tick, so the probe's `row` column is this frame's write.
                 mat_anim::matanim_probe.after(tick_anim_materials),
-            ),
+            )
+                .in_set(crate::schedule::WorldWork::Update),
         );
     }
 }

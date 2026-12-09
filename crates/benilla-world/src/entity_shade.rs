@@ -230,7 +230,8 @@ impl Plugin for EntityShadePlugin {
                 census_shade_marks,
             )
                 .chain()
-                .after(classify_entity_interior),
+                .after(classify_entity_interior)
+                .in_set(crate::schedule::WorldWork::Update),
         );
     }
 }

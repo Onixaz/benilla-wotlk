@@ -30,7 +30,7 @@
 use bevy::ecs::schedule::{ExecutorKind, ScheduleLabel};
 use bevy::prelude::*;
 
-use benilla_world::schedule::WorldStage;
+use benilla_world::schedule::{WorldStage, WorldWork};
 
 /// One pass of 12340's main loop (`0x47eff0`), in its order. Bevy's `First` and `PreUpdate` run
 /// ahead of it (the OS input queue read into the key and button planes, as `0x869e00` hands the
@@ -424,6 +424,10 @@ fn map_sets(app: &mut App) {
                 crate::char_select::RealmEntrySet,
                 UiFeed,
                 crate::ui_action::ActionRanks,
+                // What follows the stream into entities: a world left released (the game's
+                // destroy at `0x406510`), a map change announced and its far clip validated
+                // (`0x781430`).
+                WorldWork::Net,
             )
                 .in_set(GameLoop::Net),
             // The movement idle: our player's control (`0x6f1490`).
@@ -464,6 +468,9 @@ fn map_sets(app: &mut App) {
                 crate::entities::DisplayEvictSet,
                 crate::entities::MountReseatSet,
                 benilla_world::model_render::ModelVisSet,
+                // The world's upkeep at the camera (`0x7831a0` at `0x4faadf`): the scene, its art,
+                // models, fades and shades.
+                WorldWork::Update,
             )
                 .in_set(PaintStep::WorldUpdate),
             // The camera update (`0x607b00` at `0x4fa7bc`) heads the world update, ahead of the
@@ -483,7 +490,8 @@ fn map_sets(app: &mut App) {
                 .before(crate::entities::DisplayBuildSet)
                 .before(crate::entities::DisplayEvictSet)
                 .before(crate::entities::MountReseatSet)
-                .before(benilla_world::model_render::ModelVisSet),
+                .before(benilla_world::model_render::ModelVisSet)
+                .before(WorldWork::Update),
             // The render: the frames' quads, the nameplates, the bubbles, the loading cover, and
             // the systems still in the paint's set until they take their own slot (the zone
             // events', #1683).
@@ -496,6 +504,9 @@ fn map_sets(app: &mut App) {
                 crate::portrait::GluePreviewFeed,
                 WorldStage::Present,
                 water_fx::WaterFoamSet,
+                // What reads the frame's drawn set: the sprites nothing showed, the static pass's
+                // camera.
+                WorldWork::Render,
             )
                 .in_set(PaintStep::Render),
         ),

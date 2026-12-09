@@ -40,7 +40,6 @@ use crate::creature_anim::AnimData;
 use crate::net::{Embodied, NetEntity};
 use benilla_world::decal::{DecalFrame, WorldDecal};
 use benilla_world::particles::buffer::{begin_effect_frame, EffectVertex};
-use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
 
 /// The reference's shadow disc.
@@ -93,8 +92,8 @@ impl Plugin for BlobShadowPlugin {
                 (sync_shadows, update_shadows)
                     .chain()
                     .run_if(blob_mode)
-                    // After net motion and input, so the decal follows this frame's transforms.
-                    .after(WorldStage::Input),
+                    // In the objects' display, after this frame's movement.
+                    .in_set(crate::game_loop::PaintStep::WorldUpdate),
             )
             // After the frame's stream clear.
             .add_systems(

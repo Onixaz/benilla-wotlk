@@ -203,7 +203,8 @@ pub(crate) fn plugin(app: &mut App) {
             Update,
             admit_stored_cards
                 .after(crate::view::publish_camera_pose)
-                .before(crate::model_render::ModelVisSet),
+                .before(crate::model_render::ModelVisSet)
+                .in_set(crate::schedule::WorldWork::Update),
         );
     }
 }

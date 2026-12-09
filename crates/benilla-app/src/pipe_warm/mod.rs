@@ -75,7 +75,9 @@ pub(crate) fn plugin(app: &mut App) {
     // Before Present, so the loading screen reads this frame's gate.
     app.add_systems(
         Update,
-        run_warm_pass.before(benilla_world::schedule::WorldStage::Present),
+        run_warm_pass
+            .in_set(crate::game_loop::PaintStep::Render)
+            .before(benilla_world::schedule::WorldStage::Present),
     );
     // Both warm writers push into streams cleared at the top of their sets, so they run after.
     app.add_systems(PostUpdate, warm_effect_lane.after(begin_effect_frame));

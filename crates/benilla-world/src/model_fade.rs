@@ -955,7 +955,8 @@ pub fn plugin(app: &mut App) {
             apply_render_fade,
             retire_unit_appear_fade,
         )
-            .chain(),
+            .chain()
+            .in_set(crate::schedule::WorldWork::Update),
     )
     // After every `Update` fade writer and the self feather, before the effect sims that read it.
     .add_systems(

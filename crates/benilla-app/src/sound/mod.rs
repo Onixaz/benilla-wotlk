@@ -491,10 +491,14 @@ impl Plugin for SoundPlugin {
             (
                 // After Input writes the pose and camera, before Present's consumers read it.
                 update_audio_listener.in_set(WorldStage::Stream),
-                toggle_mute,
-                apply_master_volume.after(toggle_mute),
-                apply_focus_gate,
-                poll_mix_health,
+                // The device's state, on the heartbeat after the present (`0x4a8b2b` -> `0x87c4b0`).
+                (
+                    toggle_mute,
+                    apply_master_volume.after(toggle_mute),
+                    apply_focus_gate,
+                    poll_mix_health,
+                )
+                    .in_set(crate::game_loop::PaintStep::Render),
             ),
         );
         probe::plugin(app);

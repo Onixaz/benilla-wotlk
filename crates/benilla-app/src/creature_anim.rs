@@ -1372,7 +1372,9 @@ impl Plugin for CreatureAnimPlugin {
         // The breath classifier runs at its own 10 s cadence, outside the chain.
         app.add_systems(
             Update,
-            classify_breath.after(benilla_world::terrain_stream::AreaAuthoritySet),
+            classify_breath
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .after(benilla_world::terrain_stream::AreaAuthoritySet),
         );
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
@@ -1440,9 +1442,7 @@ impl Plugin for CreatureAnimPlugin {
                     )
                         .chain(),
                     // The removal core reaps the state kit, then plays the state-done kit.
-                    (arm_aura_state_fx, play_state_done_kits)
-                        .chain()
-                        .before(WorldStage::Present),
+                    (arm_aura_state_fx, play_state_done_kits).chain(),
                     // The reference arms the latch and replays it on a display swap; arm first,
                     // since the swap crosses from last frame's teardown, armed by the same wire
                     // burst.
@@ -1475,14 +1475,12 @@ impl Plugin for CreatureAnimPlugin {
                     fire_breath,
                 )
                     .chain()
-                    .after(WorldStage::Net)
+                    // The objects' display update (`0x4d4b30` at `0x4faa74`), after the frame's
+                    // packets, presses, movement and `OnUpdate` calls.
+                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
                     // Same frame as the loot kneel: the reference force-plays Loot 50 in the
                     // handler that arms the latch.
                     .after(crate::ui_loot::resolve_loot_kneel)
-                    // `DoEmote`'s local play, written inside the verb's call (`0x500980`).
-                    .after(crate::ui_script::UiDrain)
-                    // After Input so a sheath request (the Z toggle) executes the same frame.
-                    .after(WorldStage::Input)
                     // `VisualSheath` must land before `resolve_equipment` reads it, or a sheath
                     // change double-swaps the weapon placement for a frame.
                     .before(crate::entities::EntityVisualsSet),
@@ -1499,6 +1497,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_systems(
                 Update,
                 crate::aura_visual::apply_aura_anim_rate
+                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
                     .after(drive_animations)
                     .after(crate::aura_visual::tick_body_procs),
             )

@@ -1004,9 +1004,7 @@ impl Plugin for UiLootPlugin {
                         .before(crate::target::TargetUpdate),
                     // After the net drain and the selection writers, which arm and drop the
                     // latch; the anim driver orders after this.
-                    resolve_loot_kneel
-                        .after(benilla_world::schedule::WorldStage::Net)
-                        .after(crate::target::TargetUpdate),
+                    resolve_loot_kneel.in_set(crate::game_loop::PaintStep::WorldUpdate),
                 ),
             );
     }

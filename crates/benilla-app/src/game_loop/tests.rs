@@ -175,86 +175,236 @@ fn cross_slot_orders(f: &Frame) -> Vec<String> {
     out
 }
 
-/// The slot census: systems placed by this file or moved into a slot, by a suffix of their name,
-/// and the slot each must be in. Each later PR adds the systems it slots.
-const SLOTTED: &[(&str, &str)] = &[
-    ("::game_loop::run_timers", "Timers"),
-    ("::ui_chat::idle::stamp_input", "Input"),
-    ("::ui_chat::language::load_language_words", "Input"),
-    ("::ui_script::input::feed_ui_input", "Input"),
-    ("::bindings::latch_and_dispatch", "Input"),
-    ("::player::camera::latch_world_mouse", "Input"),
-    ("::pet_stop_on_old_target_clear", "Input"),
-    ("::player::camera::send_world_right_press", "Input"),
+/// The slot census: every `Update` system by its path, and the slot it must be in. A row ending
+/// in `::` covers a module, any other names one system; the longest row that matches a name, its
+/// generics cut, wins. `Engine` rows name the foreign systems that run in no slot.
+const CENSUS: &[(&str, &str)] = &[
+    // The event timers (`0x481100`).
+    ("benilla_app::game_loop::", "Timers"),
+    // The input pass (`0x480410`): every key and click, in arrival order.
+    ("benilla_app::bindings::", "Input"),
+    ("benilla_app::debug_panel::", "Input"),
+    ("benilla_app::player::camera::", "Input"),
+    ("benilla_app::spell::", "Input"),
+    ("benilla_app::target::click::act_on_right_click", "Input"),
+    ("benilla_app::target::click::select_on_click", "Input"),
+    ("benilla_app::target::latch_press_pick", "Input"),
+    ("benilla_app::ui_action::", "Input"),
+    ("benilla_app::ui_chat::", "Input"),
+    ("benilla_app::ui_merchant::", "Input"),
+    ("benilla_app::ui_pet::", "Input"),
+    ("benilla_app::ui_script::", "Input"),
+    ("benilla_app::ui_tradeskill::", "Input"),
+    // The network poll (`0x47dc20`): each packet's handler, and what the world drops on a leave.
+    ("benilla_app::account_data::", "Net"),
+    ("benilla_app::char_select::", "Net"),
+    ("benilla_app::entities::model_scale::", "Net"),
+    ("benilla_app::entities::collision_height::", "Net"),
+    ("benilla_app::entities::stamp_arrivals", "Net"),
+    ("benilla_app::entities::publish_world_units", "Net"),
+    ("benilla_app::nameplates::", "Net"),
+    ("benilla_app::net::", "Net"),
+    ("benilla_app::poi_marker::", "Net"),
+    ("benilla_app::probe_shield::", "Net"),
+    ("benilla_app::query_cache::", "Net"),
+    ("benilla_app::quest_markers::query::", "Net"),
+    ("benilla_app::screenshot::", "Net"),
+    ("benilla_app::sound::engine::", "Net"),
+    ("benilla_app::sound::money::", "Net"),
+    ("benilla_app::spell::group_relation::", "Net"),
+    ("benilla_app::spell::mods::", "Net"),
+    ("benilla_app::swing_refusal::", "Net"),
+    ("benilla_app::tutorial::", "Net"),
+    ("benilla_app::ui_action::ranks::", "Net"),
+    ("benilla_app::ui_action::track_learned_abilities", "Net"),
+    ("benilla_app::ui_instance::", "Net"),
+    ("benilla_app::ui_items::", "Net"),
+    ("benilla_app::ui_loot::", "Net"),
+    ("benilla_app::ui_party::", "Net"),
+    ("benilla_app::ui_script::lifecycle::", "Net"),
+    ("benilla_app::ui_taxi::", "Net"),
+    ("benilla_app::vehicle::passenger::", "Net"),
+    ("benilla_app::vehicle::drive_vehicle_aim", "Net"),
+    ("benilla_world::terrain_stream::release_world", "Net"),
+    ("benilla_world::view::", "Net"),
+    ("benilla_world::wdl::", "Net"),
+    ("benilla_world::world_map::", "Net"),
+    // The movement idle (`0x6f1490`): the control, the transports, the collision it moves through.
     (
-        "::spell::targeting::cancel_targeting_on_right_press",
-        "Input",
+        "benilla_app::bindings::clear_binding_edges",
+        "Idle/Movement",
     ),
-    ("::ui_merchant::end_repair_mode_on_right_press", "Input"),
-    ("::target::click::act_on_right_click", "Input"),
-    ("::net::apply::apply_net_updates", "Net"),
-    ("::char_select::publish_world_live", "Net"),
-    ("::char_select::apply_roster_policy", "Net"),
-    ("::swing_refusal::show_swing_refusal", "Net"),
-    ("::ui_action::ranks::normalize_action_ranks", "Net"),
-    ("::spell::mods::track_class_family", "Net"),
-    ("::spell::mods::track_cost_inputs", "Net"),
-    ("::swing_refusal::apply_swing_refusals", "Net"),
-    ("::spell::group_relation::publish_group_roster", "Net"),
-    ("::query_statuses", "Net"),
-    ("::sound::engine::restart_on_lost_device", "Net"),
-    ("::player::controller::control", "Idle/Movement"),
-    ("::transport::tick_transports", "Idle/Movement"),
-    ("::bindings::clear_binding_edges", "Idle/Movement"),
-    ("::player::camera::end_world_mouse_edges", "Idle/Movement"),
-    ("::game_loop::run_idle", "Idle/Handlers"),
-    ("::ui_script::extract::tick_script", "Paint/LayerUpdate"),
-    ("::ui_world_map::feed_world_map", "Paint/LayerUpdate"),
-    ("::ui_world_map::dev_map_jump", "Paint/LayerUpdate"),
-    ("::screenshot::ask_for_captures", "Paint/LayerUpdate"),
-    ("::cvars::fire_cvar_changes", "Paint/LayerUpdate"),
-    ("::queries::update_current_area", "Paint/WorldUpdate"),
+    ("benilla_app::cinematic::start_pending", "Idle/Movement"),
     (
-        "::player::camera_view::drain_view_requests",
+        "benilla_app::go_anim::publish_ghost_door_exclusions",
+        "Idle/Movement",
+    ),
+    ("benilla_app::player::", "Idle/Movement"),
+    (
+        "benilla_app::player::camera::end_world_mouse_edges",
+        "Idle/Movement",
+    ),
+    ("benilla_app::transport::", "Idle/Movement"),
+    ("benilla_app::vehicle::camera::", "Idle/Movement"),
+    ("benilla_world::collision::", "Idle/Movement"),
+    // The idle's handler list (`0x47dbc0` -> `0x480ad0`).
+    ("benilla_app::game_loop::run_idle", "Idle/Handlers"),
+    // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
+    ("benilla_app::cursor::", "Paint/LayerUpdate"),
+    ("benilla_app::cvars::", "Paint/LayerUpdate"),
+    ("benilla_app::debug_panel::inspect::", "Paint/LayerUpdate"),
+    (
+        "benilla_app::screenshot::ask_for_captures",
+        "Paint/LayerUpdate",
+    ),
+    ("benilla_app::sound::ui::", "Paint/LayerUpdate"),
+    ("benilla_app::target::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_action::drain::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
+    ("benilla_app::ui_movie::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_stable::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_world_map::", "Paint/LayerUpdate"),
+    // The world update (`0x4fa5f0`): the camera, day and night, every object's display (`0x4d4b30`),
+    // the world at the camera (`0x7831a0`).
+    ("benilla_app::area::", "Paint/WorldUpdate"),
+    ("benilla_app::area_trigger::", "Paint/WorldUpdate"),
+    ("benilla_app::aura_visual::", "Paint/WorldUpdate"),
+    ("benilla_app::blob_shadow::", "Paint/WorldUpdate"),
+    (
+        "benilla_app::camera_shake::apply_camera_shake",
         "Paint/WorldUpdate",
     ),
-    ("::player::controller::seat", "Paint/WorldUpdate"),
-    ("::camera_shake::apply_camera_shake", "Paint/WorldUpdate"),
-    ("::cinematic::drive", "Paint/WorldUpdate"),
-    ("::cinematic::drive_letterbox", "Paint/WorldUpdate"),
-    ("::view::publish_camera_pose", "Paint/WorldUpdate"),
-    ("::ui_script::record_frame_time", "Paint/WorldUpdate"),
-    ("::ui_notices::world_state_ui_timers", "Paint/WorldUpdate"),
+    ("benilla_app::cinematic::", "Paint/WorldUpdate"),
+    ("benilla_app::creature_anim::", "Paint/WorldUpdate"),
+    ("benilla_app::entities::", "Paint/WorldUpdate"),
     (
-        "::creature_anim::impact::route_swing_impacts",
+        "benilla_app::player::camera::apply_self_model_fade",
+        "Paint/WorldUpdate",
+    ),
+    ("benilla_app::player::controller::seat", "Paint/WorldUpdate"),
+    ("benilla_app::player::camera_view::", "Paint/WorldUpdate"),
+    ("benilla_app::player::world_focus::", "Paint/WorldUpdate"),
+    ("benilla_app::quest_markers::", "Paint/WorldUpdate"),
+    ("benilla_app::ranged_flex::", "Paint/WorldUpdate"),
+    (
+        "benilla_app::sound::feed_music_suppression",
         "Paint/WorldUpdate",
     ),
     (
-        "::vehicle::shot::send_trajectory_casts",
+        "benilla_app::sound::update_audio_listener",
         "Paint/WorldUpdate",
     ),
-    ("::vplates::drive_vplates", "Paint/Render"),
-    ("::ui_models::sync_tiles", "Paint/Render"),
-    ("::ui_script::extract::paint_script", "Paint/Render"),
-    ("::ui_pet_doll::sync_pet_booth", "Paint/Render"),
-    ("::ui_companion::sync_companion_booth", "Paint/Render"),
-    ("::ui_char::sync_char_booth", "Paint/Render"),
-    ("::ui_tabard::sync_tabard_booth", "Paint/Render"),
-    ("::ui_dressup::sync_dressup_booth", "Paint/Render"),
-    ("::area::feed_zone_events", "Paint/Render"),
-    ("::cinematic::feed_ui", "Paint/Render"),
-    // The glue pane's scene, read behind the layer update's Lua (`0x495823`) for the render's draw (`0x495410`).
+    ("benilla_app::sound::vocal::", "Paint/WorldUpdate"),
     (
-        "::ui_script::glue_scene::feed_stock_glue_preview",
+        "benilla_app::ui_loot::resolve_loot_kneel",
+        "Paint/WorldUpdate",
+    ),
+    ("benilla_app::ui_notices::", "Paint/WorldUpdate"),
+    (
+        "benilla_app::ui_script::record_frame_time",
+        "Paint/WorldUpdate",
+    ),
+    ("benilla_app::vehicle::", "Paint/WorldUpdate"),
+    ("benilla_app::weapon_trail::", "Paint/WorldUpdate"),
+    ("benilla_world::art_scope::", "Paint/WorldUpdate"),
+    ("benilla_world::assets::", "Paint/WorldUpdate"),
+    ("benilla_world::card_store::", "Paint/WorldUpdate"),
+    ("benilla_world::clouds::", "Paint/WorldUpdate"),
+    ("benilla_world::clutter::", "Paint/WorldUpdate"),
+    ("benilla_world::doodad_anim::", "Paint/WorldUpdate"),
+    ("benilla_world::entity_shade::", "Paint/WorldUpdate"),
+    ("benilla_world::ffx_glow::", "Paint/WorldUpdate"),
+    ("benilla_world::interior::", "Paint/WorldUpdate"),
+    ("benilla_world::lighting::", "Paint/WorldUpdate"),
+    ("benilla_world::liquid::", "Paint/WorldUpdate"),
+    ("benilla_world::model_fade::", "Paint/WorldUpdate"),
+    ("benilla_world::model_forms::", "Paint/WorldUpdate"),
+    ("benilla_world::model_render::", "Paint/WorldUpdate"),
+    ("benilla_world::sky::", "Paint/WorldUpdate"),
+    ("benilla_world::skybox::", "Paint/WorldUpdate"),
+    ("benilla_world::straddle::", "Paint/WorldUpdate"),
+    ("benilla_world::sun::", "Paint/WorldUpdate"),
+    ("benilla_world::terrain_stream::", "Paint/WorldUpdate"),
+    (
+        "benilla_world::view::publish_camera_pose",
+        "Paint/WorldUpdate",
+    ),
+    ("benilla_world::wdl::stream_wdl", "Paint/WorldUpdate"),
+    ("benilla_world::weather::", "Paint/WorldUpdate"),
+    ("benilla_world::wmo_portal::", "Paint/WorldUpdate"),
+    // The world and UI render (`0x4f8ea0`, `0x495410`), and the instruments that read the frame.
+    ("benilla_app::area::feed_zone_events", "Paint/Render"),
+    ("benilla_app::camera_shake::", "Paint/Render"),
+    ("benilla_app::chat_bubble::", "Paint/Render"),
+    ("benilla_app::cinematic::feed_ui", "Paint/Render"),
+    ("benilla_app::combat_log::", "Paint/Render"),
+    ("benilla_app::combat_text::", "Paint/Render"),
+    (
+        "benilla_app::cursor::other::place_software_cursor",
         "Paint/Render",
     ),
+    ("benilla_app::death::", "Paint/Render"),
+    ("benilla_app::debug_panel::journal::", "Paint/Render"),
+    ("benilla_app::doodad_events::", "Paint/Render"),
+    ("benilla_app::footprints::", "Paint/Render"),
+    ("benilla_app::game_tip::", "Paint/Render"),
+    ("benilla_app::go_anim::", "Paint/Render"),
+    ("benilla_app::go_difficulty::", "Paint/Render"),
+    ("benilla_app::loading_screen::", "Paint/Render"),
+    ("benilla_app::login::", "Paint/Render"),
+    ("benilla_app::minimap::", "Paint/Render"),
+    ("benilla_app::nameplates::drive_nameplates", "Paint/Render"),
+    ("benilla_app::perf::", "Paint/Render"),
+    ("benilla_app::pipe_warm::", "Paint/Render"),
+    ("benilla_app::player::setup::", "Paint/Render"),
+    ("benilla_app::portrait::", "Paint/Render"),
+    ("benilla_app::preflight::", "Paint/Render"),
+    ("benilla_app::raid_marks::", "Paint/Render"),
+    ("benilla_app::sound::", "Paint/Render"),
+    ("benilla_app::ui_char::", "Paint/Render"),
+    ("benilla_app::ui_chat::channels::", "Paint/Render"),
+    ("benilla_app::ui_companion::", "Paint/Render"),
+    ("benilla_app::ui_dressup::", "Paint/Render"),
+    ("benilla_app::ui_gamma::", "Paint/Render"),
+    ("benilla_app::ui_models::", "Paint/Render"),
+    ("benilla_app::ui_pass::", "Paint/Render"),
+    ("benilla_app::ui_pet_doll::", "Paint/Render"),
     (
-        "::ui_chat::channels::end_session_channels_on_disconnect",
+        "benilla_app::ui_script::extract::paint_script",
         "Paint/Render",
     ),
-    ("::sound::zone::lua_music", "Paint/Render"),
-    ("::sound::interior::resolve_interior", "Paint/Render"),
-    ("::go_anim::close_go_lid", "Paint/Render"),
+    ("benilla_app::ui_script::glue_scene::", "Paint/Render"),
+    ("benilla_app::ui_session::", "Paint/Render"),
+    ("benilla_app::ui_tabard::", "Paint/Render"),
+    ("benilla_app::ui_text::", "Paint/Render"),
+    ("benilla_app::ui_title::", "Paint/Render"),
+    ("benilla_app::vplates::", "Paint/Render"),
+    ("benilla_app::world_backdrop::", "Paint/Render"),
+    (
+        "benilla_world::assets::release_unshown_sprites",
+        "Paint/Render",
+    ),
+    ("benilla_world::rig_palette::", "Paint/Render"),
+    ("benilla_world::static_gx::", "Paint/Render"),
+    ("benilla_world::water_fx::", "Paint/Render"),
+    // Engine systems: another crate's system takes no set from outside its plugin, so these run
+    // in `Update` unslotted. None is 12340 work.
+    // the physics crate's collider set-up, which benilla's collision does not use.
+    ("avian3d::", "Engine"),
+    // the terminal's Ctrl-C exit flag.
+    ("bevy_app::", "Engine"),
+    // the order-independent transparency's MSAA check.
+    ("bevy_core_pipeline::", "Engine"),
+    // the atmosphere probes' components.
+    ("bevy_pbr::", "Engine"),
+    // the screenshot triggers, which the render world takes.
+    ("bevy_render::", "Engine"),
+    // the tilemap chunks' indices.
+    ("bevy_sprite_render::", "Engine"),
+    // the window's close request.
+    ("bevy_window::", "Engine"),
 ];
 
 /// The idle handlers' work, by a suffix of each system's name.
@@ -296,25 +446,58 @@ const WORLD_FRAME_WORK: &[&str] = &[
     "::ui_mail::update_pending_mail",
 ];
 
-/// Each listed system's slot, or what is wrong with it.
-fn census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
+/// The census row that takes `name`: the longest that matches it.
+fn census_row(rows: &[(&str, &str)], name: &str) -> Option<usize> {
+    let name = name.split('<').next().unwrap_or(name);
     rows.iter()
-        .filter_map(|(suffix, want)| {
-            let hits: Vec<&NodeId> = f
-                .names
-                .iter()
-                .filter(|(n, name)| matches!(n, NodeId::System(_)) && name.ends_with(suffix))
-                .map(|(n, _)| n)
-                .collect();
-            match hits.as_slice() {
-                [one] => match f.slot.get(one) {
-                    Some(got) if got == want => None,
-                    got => Some(format!("{suffix}: in {got:?}, the census says {want}")),
-                },
-                _ => Some(format!("{suffix}: {} systems by that name", hits.len())),
+        .enumerate()
+        .filter(|(_, (path, _))| {
+            if path.ends_with("::") {
+                name.starts_with(path)
+            } else {
+                name == *path
             }
         })
-        .collect()
+        .max_by_key(|(_, (path, _))| path.len())
+        .map(|(i, _)| i)
+}
+
+/// What is wrong with `f`'s systems against the census: a system no row takes, one out of its
+/// row's slot, a benilla system in no slot, and a row no system takes.
+fn census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
+    let mut taken = vec![false; rows.len()];
+    let mut bad = Vec::new();
+    for key in &f.order {
+        let node = NodeId::System(*key);
+        let name = &f.names[&node];
+        let got = f.slot.get(&node).copied();
+        let Some(i) = census_row(rows, name) else {
+            bad.push(format!("{name}: no census row (in {got:?})"));
+            continue;
+        };
+        taken[i] = true;
+        let want = rows[i].1;
+        if name.starts_with("benilla") && got.is_none() {
+            bad.push(format!("{name}: a benilla system in no slot"));
+        } else if got.unwrap_or("Engine") != want {
+            bad.push(format!("{name}: in {got:?}, the census says {want}"));
+        }
+    }
+    for (i, (path, _)) in rows.iter().enumerate() {
+        if !taken[i] {
+            bad.push(format!("{path}: a census row no system takes"));
+        }
+    }
+    bad.sort();
+    bad
+}
+
+/// The client the census reads: the game with the instruments `main` adds to every dev build.
+fn census_client() -> App {
+    crate::game_plugins::schedule_tests::headless_client_with(|app| {
+        app.add_plugins(crate::dev::DevToolsPlugin)
+            .add_plugins(crate::perf::FpsJournalPlugin);
+    })
 }
 
 /// Does the build carry type names (`bevy/debug`, with the `dev` feature)?
@@ -341,15 +524,31 @@ fn no_order_crosses_a_slot_outside_the_loop_page() {
 }
 
 #[test]
-fn every_listed_system_is_in_its_slot() {
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
+fn every_system_is_in_its_slot() {
+    let mut app = census_client();
     let f = frame(&mut app, Update);
     if !named(&f) {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let bad = census(&f, SLOTTED);
-    assert!(bad.is_empty(), "the slot census:\n  {}", bad.join("\n  "));
+    let bad = census(&f, CENSUS);
+    assert!(
+        bad.is_empty(),
+        "the slot census, {} wrong; give each system the slot whose work it does, and its row:\n  {}",
+        bad.len(),
+        bad.join("\n  ")
+    );
+    // `PostUpdate` is the render's engine half, after every slot (the world render `0x4f8ea0`
+    // culls what the update left): no system there takes a slot.
+    let post = frame(&mut app, PostUpdate);
+    let slotted: Vec<&String> = post
+        .order
+        .iter()
+        .map(|k| NodeId::System(*k))
+        .filter(|n| post.slot.contains_key(n))
+        .map(|n| &post.names[&n])
+        .collect();
+    assert!(slotted.is_empty(), "slotted in PostUpdate: {slotted:?}");
     let world_frame = frame(&mut app, WorldFrameWork);
     for suffix in WORLD_FRAME_WORK {
         assert!(
@@ -555,18 +754,30 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
 }
 
 #[test]
-fn the_census_fails_a_listed_system_out_of_its_slot() {
+fn the_census_fails_a_system_out_of_its_slot_or_in_none() {
     let mut app = fixture_app(|app| {
         app.add_systems(Update, fixture_a.in_set(GameLoop::Net));
+        app.add_systems(Update, fixture_b);
     });
     let f = frame(&mut app, Update);
-    assert!(census(&f, &[("::fixture_a", "Net")]).is_empty());
-    assert_eq!(census(&f, &[("::fixture_a", "Input")]).len(), 1);
-    assert_eq!(
-        census(&f, &[("::fixture_b", "Input")]).len(),
-        1,
-        "an unscheduled row fails"
-    );
+    let a = "benilla_app::game_loop::tests::fixture_a";
+    let b = "benilla_app::game_loop::tests::fixture_b";
+    let ours = |rows: &[(&str, &str)]| {
+        census(&f, rows)
+            .into_iter()
+            .filter(|e| e.contains("::tests::") || e.contains("::gone::"))
+            .collect::<Vec<_>>()
+    };
+    let module = ("benilla_app::game_loop::tests::", "Net");
+    // The fixture in no slot fails, whatever its row says.
+    assert_eq!(ours(&[module]).len(), 1, "{:?}", ours(&[module]));
+    assert_eq!(ours(&[module, (b, "Engine")]).len(), 1);
+    // Out of its row's slot fails: the longest row wins over the module's.
+    assert_eq!(ours(&[module, (a, "Input")]).len(), 2);
+    // A row no system takes fails.
+    assert_eq!(ours(&[module, ("benilla_app::gone::", "Net")]).len(), 2);
+    // A system no row takes fails.
+    assert_eq!(ours(&[(a, "Net")]).len(), 1);
 }
 
 /// Only this file puts a set into a slot or orders the slots: no other source names them in a
@@ -742,7 +953,7 @@ fn frame_map() {
     let Some(path) = std::env::var_os("BENILLA_FRAME_MAP") else {
         return;
     };
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let mut app = census_client();
     let f = frame(&mut app, Update);
     let short = |name: &str| {
         name.strip_prefix("benilla_app::")
@@ -763,7 +974,6 @@ fn frame_map() {
         )
     };
     let mut out = String::new();
-    let mut unslotted = Vec::new();
     for (slot, _) in slots() {
         out.push_str(&format!("### {slot}\n\n"));
         let mut any = false;
@@ -814,21 +1024,43 @@ fn frame_map() {
         }
         out.push('\n');
     }
+    let mut engine = Vec::new();
     for key in &f.order {
         let node = NodeId::System(*key);
         if !f.slot.contains_key(&node) {
-            unslotted.push(short(&f.names[&node]));
+            engine.push(short(&f.names[&node]));
         }
     }
-    unslotted.sort();
+    engine.sort();
     out.push_str(&format!(
-        "### Not slotted yet ({}, #1368's bulk slotting)\n\n{}\n",
-        unslotted.len(),
-        unslotted
+        "### Engine, in no slot ({})
+
+{}
+
+",
+        engine.len(),
+        engine
             .iter()
             .map(|n| format!("`{n}`"))
             .collect::<Vec<_>>()
             .join(", ")
+    ));
+    let post = frame(&mut app, PostUpdate);
+    let ours: Vec<String> = post
+        .order
+        .iter()
+        .map(|k| &post.names[&NodeId::System(*k)])
+        .filter(|n| n.starts_with("benilla"))
+        .map(|n| format!("`{}`", short(n)))
+        .collect();
+    out.push_str(&format!(
+        "### PostUpdate, the render's engine half ({} systems, {} of them benilla's)
+
+{}
+",
+        post.order.len(),
+        ours.len(),
+        ours.join(", ")
     ));
     std::fs::write(path, out).expect("the frame map is written");
 }

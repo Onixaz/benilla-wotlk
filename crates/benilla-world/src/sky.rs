@@ -109,7 +109,8 @@ impl Plugin for SkyPlugin {
                     // The skybox and submersion gates must read their settled resolves.
                     apply_sky_visibility
                         .after(crate::skybox::SkyboxResolve)
-                        .after(crate::liquid::SubmersionVerdict),
+                        .after(crate::liquid::SubmersionVerdict)
+                        .in_set(crate::schedule::WorldWork::Update),
                 ),
             )
             // After propagation (`BillboardPlace`), from the camera's same-frame pose.

@@ -72,7 +72,12 @@ impl Plugin for CharSelectPlugin {
                     .in_set(crate::game_loop::GameLoop::Net)
                     .before(benilla_world::schedule::WorldStage::Net),
             )
-            .add_systems(Update, debug_logout_smoke.after(RealmEntrySet))
+            .add_systems(
+                Update,
+                debug_logout_smoke
+                    .in_set(crate::game_loop::GameLoop::Net)
+                    .after(RealmEntrySet),
+            )
             .add_systems(
                 Update,
                 session_edges()

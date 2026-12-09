@@ -1334,7 +1334,9 @@ impl Plugin for UiItemsPlugin {
             .add_systems(
                 Update,
                 // The bag verbs send inside their calls (`crate::script_calls`).
-                track_link_level.before(UnitFeed),
+                track_link_level
+                    .in_set(crate::game_loop::GameLoop::Net)
+                    .before(UnitFeed),
             );
     }
 }

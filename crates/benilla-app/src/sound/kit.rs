@@ -1217,8 +1217,7 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             (
                 pump_channels.in_set(benilla_world::schedule::WorldStage::Present),
-                apply_kit_debug,
-                evict_kit_cache,
+                (apply_kit_debug, evict_kit_cache).in_set(crate::game_loop::PaintStep::Render),
             ),
         )
         .add_systems(

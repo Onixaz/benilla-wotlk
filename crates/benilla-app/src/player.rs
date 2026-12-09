@@ -241,12 +241,14 @@ impl Plugin for PlayerPlugin {
         app.add_systems(
             Update,
             (world_focus::publish_viewer, world_focus::publish_view_focus)
-                .after(benilla_world::schedule::WorldStage::Input)
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
                 .before(benilla_world::schedule::WorldStage::Stream),
         )
         .add_systems(
             Update,
-            world_focus::release_post_snap_hold.after(benilla_world::schedule::WorldStage::Stream),
+            world_focus::release_post_snap_hold
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .after(benilla_world::schedule::WorldStage::Stream),
         );
         app.add_observer(camera::on_cvar);
         app.add_observer(camera_dynamics::on_cvar);
@@ -284,7 +286,10 @@ impl Plugin for PlayerPlugin {
         )
         // The world camera renders only in world or under the loading screen, whose covered
         // render compiles the world's pipelines before the first visible frame.
-        .add_systems(Update, setup::gate_world_camera)
+        .add_systems(
+            Update,
+            setup::gate_world_camera.in_set(crate::game_loop::PaintStep::Render),
+        )
         // Off in capture mode, where the harness pins the camera, and in world only, so the glue
         // screens keep the cursor and send no movement.
         .add_systems(
@@ -407,6 +412,7 @@ impl Plugin for PlayerPlugin {
         .add_systems(
             Update,
             apply_self_model_fade
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
                 .after(benilla_world::interior::classify_entity_interior)
                 .after(benilla_world::model_fade::apply_render_fade)
                 .after(benilla_world::model_render::ModelVisSet)

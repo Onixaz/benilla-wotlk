@@ -252,6 +252,7 @@ impl Plugin for RaidMarksPlugin {
             .add_systems(
                 Update,
                 drive_raid_marks
+                    .in_set(crate::game_loop::PaintStep::Render)
                     .after(crate::nameplates::drive_nameplates)
                     .after(crate::vplates::VPlateSet),
             )

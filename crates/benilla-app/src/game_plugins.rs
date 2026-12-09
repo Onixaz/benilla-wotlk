@@ -301,6 +301,12 @@ pub(crate) mod schedule_tests {
     /// or GPU (`backends: None`, so no render app), then the engine, then the game. Every
     /// plugin's `build` and `finish` runs and no schedule does, which fixes the schedule graph.
     pub(crate) fn headless_client() -> App {
+        headless_client_with(|_| {})
+    }
+
+    /// [`headless_client`] with `extra` plugins added between the engine and the game, where
+    /// `main` adds the instruments.
+    pub(crate) fn headless_client_with(extra: impl FnOnce(&mut App)) -> App {
         let mut app = App::new();
         app.add_plugins(
             benilla_world::boot::tuned_default_plugins(Window::default())
@@ -321,6 +327,7 @@ pub(crate) mod schedule_tests {
                 }),
         );
         app.add_plugins(benilla_world::world_plugins::WorldPlugins);
+        extra(&mut app);
         app.add_plugins(GamePlugins {
             connect: false,
             start: crate::char_select::ClientState::Login,

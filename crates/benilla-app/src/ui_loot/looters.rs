@@ -23,6 +23,7 @@ pub(super) fn register(app: &mut App) {
             Update,
             // Before the unit snapshots that read it.
             tend_loot_lists
+                .in_set(crate::game_loop::GameLoop::Net)
                 .after(benilla_world::schedule::WorldStage::Net)
                 .before(crate::ui_script::UiFeed),
         );

@@ -1180,7 +1180,10 @@ pub fn plugin(app: &mut App) {
         .init_resource::<RigPaletteMirrors>()
         .add_plugins(ExtractResourcePlugin::<RigPaletteExtract>::default())
         .add_plugins(ExtractResourcePlugin::<RigPaletteMirrors>::default())
-        .add_systems(Update, census_rig_palettes)
+        .add_systems(
+            Update,
+            census_rig_palettes.in_set(crate::schedule::WorldWork::Render),
+        )
         .add_systems(
             PostUpdate,
             (

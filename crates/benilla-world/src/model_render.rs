@@ -1003,7 +1003,8 @@ pub fn plugin(app: &mut App) {
         classify_water_side
             .after(crate::liquid::SubmersionVerdict)
             .after(crate::model_fade::apply_render_fade)
-            .before(crate::model_render::ModelVisSet),
+            .before(crate::model_render::ModelVisSet)
+            .in_set(crate::schedule::WorldWork::Update),
     );
     // The model-`Visibility` authority, the one writer, after the portal PVS it reads.
     app.add_systems(
@@ -1018,11 +1019,15 @@ pub fn plugin(app: &mut App) {
     }
     app.add_systems(
         Update,
-        visibility::trace_model_visibility.after(ModelVisSet),
+        visibility::trace_model_visibility
+            .after(ModelVisSet)
+            .in_set(crate::schedule::WorldWork::Update),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.
-    app.init_resource::<ModelMaterials>()
-        .add_systems(Update, (scope_model_materials, evict_model_materials));
+    app.init_resource::<ModelMaterials>().add_systems(
+        Update,
+        (scope_model_materials, evict_model_materials).in_set(crate::schedule::WorldWork::Update),
+    );
     // A material becomes an asset the frame something visible binds it: before the store
     // publishes its queued `Added` event and before `VisibilityPropagate` clears what it reads.
     app.add_systems(
@@ -1033,7 +1038,12 @@ pub fn plugin(app: &mut App) {
     );
     // A long-hidden streamed part puts its `Mesh3d` down, on last frame's propagated verdict.
     if park::enabled() {
-        app.add_systems(Update, park::park_hidden_parts.after(ModelVisSet));
+        app.add_systems(
+            Update,
+            park::park_hidden_parts
+                .after(ModelVisSet)
+                .in_set(crate::schedule::WorldWork::Update),
+        );
     }
 }
 

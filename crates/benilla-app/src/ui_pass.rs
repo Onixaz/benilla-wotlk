@@ -429,8 +429,14 @@ impl Plugin for PlayerUiPlugin {
                 crate::opaque2d::SkipEmptyOpaque2dPlugin,
             ))
             .add_systems(Startup, (spawn_ui_camera, init_white_texture))
-            .add_systems(Update, clear_ui_overlays.before(UiQuadAppend))
-            .add_systems(Update, rebuild_ui_mesh.after(UiQuadAppend))
+            .add_systems(
+                Update,
+                (
+                    clear_ui_overlays.before(UiQuadAppend),
+                    rebuild_ui_mesh.after(UiQuadAppend),
+                )
+                    .in_set(crate::game_loop::PaintStep::Render),
+            )
             .add_systems(Last, count_material_events);
     }
 }

@@ -426,7 +426,9 @@ pub(super) fn plugin(app: &mut App) {
                 hand_off_glue_music,
                 watch_glue_music.after(hand_off_glue_music),
                 report_stream_voices,
-            ),
+            )
+                // The music's upkeep, on the heartbeat after the present (`0x4a8b2b` -> `0x87c4b0`).
+                .in_set(crate::game_loop::PaintStep::Render),
         );
 }
 

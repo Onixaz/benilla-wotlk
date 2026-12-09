@@ -166,6 +166,7 @@ impl Plugin for VehiclePlugin {
                     // The passengers' frame update (`0x74b0b0`), after the frame's packets.
                     (passenger::track_passengers, passenger::advance_transits)
                         .chain()
+                        .in_set(crate::game_loop::GameLoop::Net)
                         .after(benilla_world::schedule::WorldStage::Net),
                     // Where the mover's pitch turns each frame (`0x5fab70`), after the seats.
                     drive_vehicle_aim
@@ -181,11 +182,11 @@ impl Plugin for VehiclePlugin {
                         .after(crate::entities::EntityVisualsSet),
                     // After the frame's sends, which name the spell it draws, and its pose.
                     targeting::update_trajectory_targeting
+                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
                         .after(shot::send_trajectory_casts)
                         .run_if(targeting::preview_may_run),
                     // Before the camera reads its subject and zoom.
                     camera::feed_vehicle_camera
-                        .after(passenger::advance_transits)
                         .in_set(benilla_world::schedule::WorldStage::Input)
                         .before(crate::player::ViewSubjectPublish),
                     // With the entity visuals, after the rigs are built and any mount re-seat.
@@ -198,8 +199,7 @@ impl Plugin for VehiclePlugin {
                     )
                         .chain()
                         .in_set(crate::entities::EntityVisualsSet)
-                        .after(crate::entities::MountReseatSet)
-                        .after(passenger::advance_transits),
+                        .after(crate::entities::MountReseatSet),
                 ),
             )
             // The aim preview's strip and decal, after the frame's stream clear.

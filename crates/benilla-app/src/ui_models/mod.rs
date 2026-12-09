@@ -524,8 +524,16 @@ impl Plugin for UiModelsPlugin {
             )
             // The composite, in the minimap fill's lane: after packing, before the mesh rebuild.
             .add_systems(Update, compose_tiles.in_set(UiQuadAppend))
-            .add_systems(Update, reap_tile_variants)
-            .add_systems(Update, dump_atlas.after(sync_tiles));
+            .add_systems(
+                Update,
+                reap_tile_variants.in_set(crate::game_loop::PaintStep::Render),
+            )
+            .add_systems(
+                Update,
+                dump_atlas
+                    .after(sync_tiles)
+                    .in_set(crate::game_loop::PaintStep::Render),
+            );
     }
 }
 

@@ -45,7 +45,10 @@ impl Plugin for WorldMapPlugin {
             Startup,
             load_world_map.after(AssetSet::Open).in_set(WorldMapLoad),
         );
-        app.add_systems(Update, announce_map_change);
+        app.add_systems(
+            Update,
+            announce_map_change.in_set(crate::schedule::WorldWork::Net),
+        );
     }
 }
 

@@ -467,7 +467,10 @@ impl Plugin for UiScriptPlugin {
             // `init_` here and in `UiUnitPlugin`: either plugin may be built alone in a test.
             .init_resource::<LeavingWorldArmed>()
             .add_message::<WorldLeaveSweepMessage>()
-            .add_systems(Update, lifecycle::arm_leaving_world_on_self_create)
+            .add_systems(
+                Update,
+                lifecycle::arm_leaving_world_on_self_create.in_set(crate::game_loop::GameLoop::Net),
+            )
             // A queued `ReloadUI()` runs in the UI idle (`0x52b03e`): the frame's, when the call came
             // ahead of it, else the next.
             .init_resource::<ReloadUiPending>()

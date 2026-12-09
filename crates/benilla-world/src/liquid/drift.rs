@@ -484,7 +484,8 @@ pub(super) fn register(app: &mut App) {
                     .after(super::SubmersionVerdict)
                     .after(crate::view::CameraPoseSet)
                     .after(setup_drift),
-            ),
+            )
+                .in_set(crate::schedule::WorldWork::Update),
         )
         .add_systems(PostUpdate, push_drift.after(begin_effect_frame));
 }

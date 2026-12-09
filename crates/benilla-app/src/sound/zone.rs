@@ -1194,7 +1194,10 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(crate::ui_script::UiPaint),
         )
         // Unconditional, so the count falls to zero when the soundscape stops.
-        .add_systems(Update, report_stream_voices)
+        .add_systems(
+            Update,
+            report_stream_voices.in_set(crate::game_loop::PaintStep::Render),
+        )
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),
             leave_world,

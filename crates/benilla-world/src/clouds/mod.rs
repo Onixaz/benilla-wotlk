@@ -68,7 +68,8 @@ impl Plugin for CloudsPlugin {
                     // the same frame as the rest of the sky.
                     layer::apply_cloud_visibility
                         .after(crate::skybox::SkyboxResolve)
-                        .after(crate::liquid::SubmersionVerdict),
+                        .after(crate::liquid::SubmersionVerdict)
+                        .in_set(crate::schedule::WorldWork::Update),
                 ),
             )
             // Camera-anchored after transform propagation, like the sky dome.

@@ -76,7 +76,9 @@ impl Plugin for TransportPlugin {
             // consumers, the particle and ribbon sims, run in `PostUpdate`.
             .add_systems(
                 Update,
-                stamp_ride_frames.after(crate::player::PlayerControlSet),
+                stamp_ride_frames
+                    .in_set(crate::game_loop::IdleStep::Movement)
+                    .after(crate::player::PlayerControlSet),
             );
     }
 }

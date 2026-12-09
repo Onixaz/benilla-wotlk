@@ -470,12 +470,11 @@ pub(crate) fn plugin(app: &mut App) {
             Update,
             (
                 // After the stream into entities names the map, before anything reads the clip.
-                revalidate_farclip
-                    .after(crate::schedule::WorldStage::Net)
-                    .before(crate::schedule::WorldStage::Input),
+                revalidate_farclip,
                 stamp_near_clip,
             )
-                .chain(),
+                .chain()
+                .in_set(crate::schedule::WorldWork::Net),
         );
     app.add_systems(
         Update,

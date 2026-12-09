@@ -515,7 +515,9 @@ impl Plugin for AreaPlugin {
             )
             .add_systems(
                 Update,
-                follow_character_ambient.after(benilla_world::terrain_stream::AreaAuthoritySet),
+                follow_character_ambient
+                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                    .after(benilla_world::terrain_stream::AreaAuthoritySet),
             )
             .console_command(
                 "characterAmbient",

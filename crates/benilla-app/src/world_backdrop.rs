@@ -266,7 +266,9 @@ impl Plugin for WorldBackdropPlugin {
             .add_systems(Startup, setup_backdrop)
             .add_systems(
                 Update,
-                (track_render_size, retarget_world_camera, claim_backdrop).chain(),
+                (track_render_size, retarget_world_camera, claim_backdrop)
+                    .chain()
+                    .in_set(crate::game_loop::PaintStep::Render),
             );
     }
 }

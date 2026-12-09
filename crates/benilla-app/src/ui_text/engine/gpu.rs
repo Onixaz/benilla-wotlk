@@ -37,7 +37,7 @@ impl Plugin for UiTextPlugin {
         // exist. `publish_sheet` runs in `Last`, after every producer of text quads, so a cell
         // rasterized this frame is queued before the render extract.
         app.init_resource::<GlyphUploadQueue>()
-            .add_systems(Update, init)
+            .add_systems(Update, init.in_set(crate::game_loop::PaintStep::Render))
             .add_systems(Last, publish_sheet);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

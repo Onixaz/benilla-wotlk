@@ -37,7 +37,8 @@ impl Plugin for ClutterPlugin {
                     evict_clutter_geometry,
                     scope_clutter_geometry,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(crate::schedule::WorldWork::Update),
             );
     }
 }

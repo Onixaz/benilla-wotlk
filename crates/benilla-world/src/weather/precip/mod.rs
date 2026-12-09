@@ -478,7 +478,8 @@ pub(super) fn register(app: &mut App) {
                 simulate_precip
                     .after(WeatherTick)
                     .after(gate_weather_indoors),
-            ),
+            )
+                .in_set(crate::schedule::WorldWork::Update),
         )
         // The stream push: PostUpdate after the frame's clear (the sim ran in Update).
         .add_systems(PostUpdate, push_precip.after(begin_effect_frame));

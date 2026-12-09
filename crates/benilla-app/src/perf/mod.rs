@@ -85,11 +85,14 @@ impl Plugin for PerfPlugin {
                 Update,
                 // `toggle_hud` needs no ordering against the UI keyboard feed: its dev chord
                 // cannot be typed text.
+                // An instrument with no 12340 counterpart: it reads the frame, so it runs with the
+                // render.
                 (
                     hud::toggle_hud,
                     hud::refresh_hud_snapshot,
                     stats::sample_frame_time,
-                ),
+                )
+                    .in_set(crate::game_loop::PaintStep::Render),
             )
             .add_systems(Update, hud::pill_quads.in_set(crate::ui_pass::UiQuadAppend))
             // `Last`, so a row carries all of this frame's Stream chain; it runs untraced too, to

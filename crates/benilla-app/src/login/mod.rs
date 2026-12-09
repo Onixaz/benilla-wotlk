@@ -41,10 +41,9 @@ impl Plugin for LoginPlugin {
                     crate::ui_script::glue_scene::feed_stock_glue_preview
                         .in_set(crate::portrait::GluePreviewFeed)
                         .in_set(crate::ui_script::UiPaint),
-                    answer_glue,
-                    drive_policy,
-                    to_select_on_auth,
-                    drive_quit,
+                    (answer_glue, drive_policy, to_select_on_auth, drive_quit)
+                        .chain()
+                        .in_set(crate::game_loop::PaintStep::Render),
                 )
                     .chain(),
             );

@@ -376,8 +376,10 @@ pub(crate) struct UiTaxiPlugin;
 impl Plugin for UiTaxiPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_resource::<TaxiState>()
-            .add_systems(Update, load_taxi_catalogs);
+        app.init_resource::<TaxiState>().add_systems(
+            Update,
+            load_taxi_catalogs.in_set(crate::game_loop::GameLoop::Net),
+        );
     }
 }
 

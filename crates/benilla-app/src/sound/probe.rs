@@ -384,7 +384,10 @@ pub(super) fn marker(mut out: NonSendMut<SoundOutput>, keys: Res<ButtonInput<Key
 
 /// Registered always; every system returns at once when `$WOW_SOUND_PROBE` is unset.
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Update, (tick, marker));
+    app.add_systems(
+        Update,
+        (tick, marker).in_set(crate::game_loop::PaintStep::Render),
+    );
 }
 
 #[cfg(test)]

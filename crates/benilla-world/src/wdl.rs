@@ -34,13 +34,17 @@ impl Plugin for WdlPlugin {
         app.add_plugins(MaterialPlugin::<WdlMaterial>::default())
             .add_systems(Startup, setup_wdl.after(AssetSet::Open))
             // The ring follows the world's lifecycle: it spawns only while a world is live.
-            .add_systems(Update, stream_wdl.run_if(crate::schedule::world_is_live))
+            .add_systems(
+                Update,
+                stream_wdl
+                    .run_if(crate::schedule::world_is_live)
+                    .in_set(crate::schedule::WorldWork::Update),
+            )
             .add_systems(
                 Update,
                 release_wdl_ring
                     .run_if(crate::schedule::world_left)
-                    .after(crate::schedule::WorldStage::Net)
-                    .before(crate::schedule::WorldStage::Stream),
+                    .in_set(crate::schedule::WorldWork::Net),
             );
     }
 }

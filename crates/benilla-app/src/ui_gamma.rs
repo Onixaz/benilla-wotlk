@@ -341,7 +341,9 @@ impl Plugin for UiGammaPlugin {
                     follow_display_mode.run_if(resource_exists::<crate::video::VideoConfig>),
                     stamp_lane_gamma,
                 )
-                    .chain(),
+                    .chain()
+                    // The window's state, for the render's lane.
+                    .in_set(crate::game_loop::PaintStep::Render),
             );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

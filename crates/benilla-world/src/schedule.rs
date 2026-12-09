@@ -42,6 +42,22 @@ pub enum WorldStage {
     Present,
 }
 
+/// Where a world system's work sits in the frame, by what it reads and writes, for the systems in
+/// no [`WorldStage`] or other set of their own. A game puts each into its loop slot; a program with
+/// no game orders them against the stages ([`order_stages`]).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorldWork {
+    /// What follows the world stream into entities: a world left released, a map change
+    /// announced, the clip planes the new map validates.
+    Net,
+    /// The world's upkeep around the camera: the scene, its art and models, their fades and
+    /// shades.
+    Update,
+    /// What reads the frame's drawn set: the sprites nothing showed, the camera the static pass
+    /// draws into, the palette census.
+    Render,
+}
+
 /// Installs [`WorldLive`] and the boot-order fix below; add it after `DefaultPlugins`, whose
 /// `StatesPlugin` seeds the order the fix moves.
 pub(crate) struct SchedulePlugin;
@@ -55,7 +71,8 @@ impl Plugin for SchedulePlugin {
 
 /// Chain the [`WorldStage`]s in `Update`, for a program with no game of its own, with the stage
 /// readers that need them: the lighting after the wire drain's clock, the camera pose after the
-/// controller. The game slots each into its frame loop instead.
+/// controller, and each [`WorldWork`] after the stage it follows. The game slots each into its
+/// frame loop instead.
 pub fn order_stages(app: &mut App) {
     app.configure_sets(
         Update,
@@ -72,6 +89,11 @@ pub fn order_stages(app: &mut App) {
         (
             crate::lighting::LightingResolveSet.after(WorldStage::Net),
             crate::view::CameraPoseSet.after(WorldStage::Input),
+            WorldWork::Net
+                .after(WorldStage::Net)
+                .before(WorldStage::Input),
+            WorldWork::Update.after(WorldStage::Input),
+            WorldWork::Render.after(WorldStage::Present),
         ),
     );
 }

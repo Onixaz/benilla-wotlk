@@ -480,7 +480,7 @@ impl Plugin for TutorialPlugin {
             .add_systems(
                 Update,
                 // The banks stand before the entry's triggers run (`0x52837d`).
-                on_world_enter,
+                on_world_enter.in_set(crate::game_loop::GameLoop::Net),
             )
             .add_systems(OnExit(ClientState::InWorld), on_world_leave);
     }

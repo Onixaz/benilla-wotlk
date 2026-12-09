@@ -1160,8 +1160,10 @@ impl Plugin for FfxGlowPlugin {
                     // The gain reads the resolved lighting; the haze and the wave read the
                     // submersion verdict, and would flip a frame late unordered.
                     sync_gain.in_set(crate::lighting::LightingConsumeSet),
-                    (sync_haze, sync_wave).after(crate::liquid::SubmersionVerdict),
-                    ensure_ffx_glow,
+                    (sync_haze, sync_wave)
+                        .after(crate::liquid::SubmersionVerdict)
+                        .in_set(crate::schedule::WorldWork::Update),
+                    ensure_ffx_glow.in_set(crate::schedule::WorldWork::Update),
                 ),
             );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {

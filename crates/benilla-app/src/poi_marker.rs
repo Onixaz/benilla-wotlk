@@ -159,8 +159,10 @@ impl Plugin for PoiMarkerPlugin {
             use benilla_protocol::SessionEventKind as K;
             app.net_handler(K::GossipPoi, on_gossip_poi);
         }
-        app.init_resource::<PoiMarker>()
-            .add_systems(Update, clear_on_world_entry);
+        app.init_resource::<PoiMarker>().add_systems(
+            Update,
+            clear_on_world_entry.in_set(crate::game_loop::GameLoop::Net),
+        );
     }
 }
 

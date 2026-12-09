@@ -17,11 +17,12 @@ impl Plugin for AssetPlugin {
         app.add_systems(
             Update,
             (
-                evict_world_art,
-                scope_world_art,
+                (evict_world_art, scope_world_art).in_set(crate::schedule::WorldWork::Update),
                 // After the frame's world stages, whose net drain and collider finish are
                 // exclusive systems it would otherwise race.
-                release_unshown_sprites.after(crate::schedule::WorldStage::Present),
+                release_unshown_sprites
+                    .after(crate::schedule::WorldStage::Present)
+                    .in_set(crate::schedule::WorldWork::Render),
             ),
         );
     }
