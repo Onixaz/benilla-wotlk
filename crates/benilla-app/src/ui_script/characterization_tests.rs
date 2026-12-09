@@ -1573,12 +1573,13 @@ fn the_world_entry_triggers_its_tutorials_between_the_corpse_step_and_the_releas
     // The stock frame shows Welcome from its `TUTORIAL_TRIGGER` and flags it there, ahead of the release.
     assert_eq!(wire(&rx), ["flag 41", "release true"]);
 
-    // Tutorials off: the same entry flags each one instead, ahead of the release request.
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("SetCVar('showTutorials', '0')")
-        .unwrap();
+    // Tutorials off: the same entry flags each one instead, ahead of the release request. The
+    // write reaches the engine table inside the call, with the `World` lent (`0x7668c0`).
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("SetCVar('showTutorials', '0')")
+    })
+    .unwrap()
+    .unwrap();
     rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
     wire(&rx);
     let seen = reload(&mut rig);
@@ -1593,11 +1594,11 @@ fn the_world_entry_triggers_its_tutorials_between_the_corpse_step_and_the_releas
     );
 
     // A ghost beside its corpse holds the range latch into the next entry.
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("SetCVar('showTutorials', '1')")
-        .unwrap();
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("SetCVar('showTutorials', '1')")
+    })
+    .unwrap()
+    .unwrap();
     rig.packets(
         vec![self_values(&[
             (FIELD_UNIT_HEALTH, 1),
