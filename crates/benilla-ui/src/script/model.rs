@@ -302,9 +302,8 @@ pub(crate) struct Model {
     /// A fixture's record of the calls made where no host took them, in call order ([`super::calls::unlent`]).
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) unlent_calls: Vec<super::calls::ScriptCall>,
-    /// The CVar rows written and not yet in the engine table, `(registered name, value)`: a write
-    /// reaches it as the model's borrow ends, inside the call (`0x7668c0`); a host setter's made
-    /// with no `World` lent, at the next lent borrow's end.
+    /// The CVar rows written under the model's current borrow, `(registered name, value)`: each
+    /// reaches the engine table as that borrow ends, inside the call (`0x7668c0`); empty between borrows.
     pub(crate) cvar_writes: Vec<(String, String)>,
     /// The binding functions' queue, gate depth and mouselook state.
     pub(crate) input: super::input_verbs::InputState,

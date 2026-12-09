@@ -304,3 +304,41 @@ fn a_setcvar_behind_a_call_the_host_refuses_waits_in_order() {
         ]
     );
 }
+
+/// A host setter's write with no `World` lent is not held for a later borrow: no host takes it, as
+/// any verb's call, and a later lent borrow hands the host nothing; 12340's set writes its one
+/// table inside the call and defers nothing (`0x7668c0`).
+#[test]
+fn an_unlent_host_cvar_write_waits_for_no_later_borrow() {
+    use crate::script::{set_apply, world_loan, ScriptCall};
+    use std::cell::RefCell;
+    thread_local! { static TAKEN: RefCell<Vec<ScriptCall>> = const { RefCell::new(Vec::new()) }; }
+    fn take(_: &mlua::Lua, call: ScriptCall) -> bool {
+        TAKEN.with(|t| t.borrow_mut().push(call));
+        true
+    }
+    let mut s = script_with(&[("realmName", ""), ("EnableMusic", "1")]);
+    set_apply(s.lua(), take);
+    s.set_cvar_engine("realmName", "Elsewhere");
+    assert!(
+        s.model_ref().cvar_writes.is_empty(),
+        "no write outlives the borrow that made it"
+    );
+    let mut host = ();
+    world_loan::lend(s.lua(), &mut host, || {
+        s.run("SetCVar(\"EnableMusic\", \"0\")").unwrap();
+    });
+    assert_eq!(
+        TAKEN.with(|t| t.borrow().clone()),
+        vec![ScriptCall::CvarSet {
+            name: "EnableMusic".into(),
+            value: "0".into(),
+        }],
+        "the lent call hands the host its own write alone"
+    );
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![("realmName".into(), "Elsewhere".into())],
+        "the fixture records the unlent write in its call"
+    );
+}

@@ -299,15 +299,13 @@ impl super::UiScript {
     }
 
     /// The `(name, new_value)` writes no host took, under the registered spelling, in call
-    /// order: the fixture's record, then the rows still to reach the engine table; taken.
+    /// order: the fixture's record; taken.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_cvar_changes(&mut self) -> Vec<(String, String)> {
-        let mut changes = self.take_calls_where(|c| match c {
+        self.take_calls_where(|c| match c {
             super::ScriptCall::CvarSet { name, value } => Some((name.clone(), value.clone())),
             _ => None,
-        });
-        changes.extend(drain_field!(self, cvar_writes));
-        changes
+        })
     }
 
     /// The `(name, default)` rows an addon's `RegisterCVar` created where no host was lent, waiting
@@ -320,14 +318,6 @@ impl super::UiScript {
             }
             _ => None,
         })
-    }
-
-    /// Hand the engine table the rows a host setter wrote with no `World` lent: called with it
-    /// lent, the borrow's end takes them there (`0x7668c0`).
-    pub fn settle_cvar_writes(&mut self) {
-        if !self.model_ref().cvar_writes.is_empty() {
-            drop(self.model_mut());
-        }
     }
 
     /// Flag a CVar read-only to Lua, or clear it, as the reference's read-only flag does. A flagged

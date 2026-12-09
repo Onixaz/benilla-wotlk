@@ -980,13 +980,12 @@ impl Drop for ModelGuard<'_> {
     fn drop(&mut self) {
         self.charge();
         // A CVar write made under this borrow reaches the engine table as it ends, inside the
-        // call that made it, as 12340's one table takes it in the set (`0x7668c0`). A host
-        // setter's write made with no `World` lent stays on the VM's row until the next lent
-        // borrow ends.
+        // call that made it, as 12340's one table takes it in the set (`0x7668c0`); with no
+        // `World` lent no host takes it, as any verb's call, and nothing waits for a later borrow.
         let Some(model) = self.inner.as_mut() else {
             return;
         };
-        if model.cvar_writes.is_empty() || !world_loan::lent() || std::thread::panicking() {
+        if model.cvar_writes.is_empty() || std::thread::panicking() {
             return;
         }
         let writes = std::mem::take(&mut model.cvar_writes);

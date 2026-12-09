@@ -2,7 +2,8 @@
 //! `drain_*` the player build keeps. 12340 applies a Lua verb's request inside the call, so no
 //! accessor here holds one: each is listed in [`NOT_REQUESTS`] with why it is no queue between Lua
 //! and the engine, and a new one fails [`the_request_queues_only_shrink`] until it is argued the
-//! same way or cites the 12340 queue it matches (the unique signals, `0x615020`/`0x614760`).
+//! same way or cites the 12340 queue it matches (the unique signals, `0x615020`/`0x614760`); a
+//! model field a borrow's end empties is held to [`DROP_HANDS_ON`] the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -455,5 +456,85 @@ fn the_request_queues_only_shrink() {
     assert!(
         NOT_REQUESTS.windows(2).all(|w| w[0].0 < w[1].0),
         "NOT_REQUESTS is sorted"
+    );
+}
+
+/// Model fields a borrow's end hands on (an `impl Drop` that empties one): (the field, why it is no
+/// queue between Lua and the engine). Sorted.
+const DROP_HANDS_ON: &[(&str, &str)] = &[(
+    "cvar_writes",
+    "the CVar rows written under the borrow now ending, handed to the host inside the same call as 12340's one table takes a set (0x7668c0); with no World lent no host takes them, and the field is empty between borrows (an_unlent_host_cvar_write_waits_for_no_later_borrow)",
+)];
+
+/// The model fields `text`'s production `impl Drop` blocks empty with `mem::take`/`mem::replace`.
+fn drop_drains_in(text: &str) -> BTreeSet<String> {
+    let head = regex::Regex::new(r"(?m)^impl(?:<[^>]*>)? Drop for ").expect("a valid pattern");
+    let take =
+        regex::Regex::new(r"mem::(?:take|replace)\(&mut [\w.()]*model[\w.()]*?\.(\w+)\s*[,)]")
+            .expect("a valid pattern");
+    let mut out = BTreeSet::new();
+    for m in head.find_iter(text) {
+        if gated(&attrs_above(text, m.start())) {
+            continue;
+        }
+        let Some((open, close)) = block(text, m.start()) else {
+            continue;
+        };
+        out.extend(
+            take.captures_iter(&text[open..close])
+                .map(|c| c[1].to_string()),
+        );
+    }
+    out
+}
+
+/// The scanner takes a model field a `Drop` empties and passes over a fixture's `Drop` and a lent
+/// value put back.
+#[test]
+fn the_drop_scanner_finds_a_field_a_borrow_end_hands_on() {
+    let text = "\
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        let writes = std::mem::take(&mut model.waiting);
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        let pane = std::mem::take(&mut self.pane);
+        model_mut_of(lua).pane = pane;
+    }
+}
+
+#[cfg(any(test, feature = \"fixtures\"))]
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let calls = std::mem::take(&mut model.recorded);
+    }
+}
+";
+    assert_eq!(
+        drop_drains_in(text),
+        BTreeSet::from(["waiting".to_string()])
+    );
+}
+
+/// A borrow's end hands no new model field on: a request queue built as a drain at a borrow's end
+/// fails here as a `take_*` fails [`the_request_queues_only_shrink`] (#1392).
+#[test]
+fn no_borrow_end_hands_on_a_new_field() {
+    let root = src_dir().join("../../benilla-ui/src");
+    let found: BTreeSet<String> = production_files(&root)
+        .iter()
+        .flat_map(|(_, text)| drop_drains_in(text))
+        .collect();
+    let listed: BTreeSet<String> = DROP_HANDS_ON.iter().map(|r| r.0.to_string()).collect();
+    assert_eq!(
+        found, listed,
+        "a field a borrow's end hands on: a verb applies its request inside its call (#1392)"
+    );
+    assert!(
+        DROP_HANDS_ON.windows(2).all(|w| w[0].0 < w[1].0),
+        "DROP_HANDS_ON is sorted"
     );
 }
