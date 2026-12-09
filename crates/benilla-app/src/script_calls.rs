@@ -336,17 +336,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| press_verb(world, verb)).is_some();
     }
     let applied = with_world(|world| {
-        // A load that holds its VM out of the `World` (the world-entry addon walk, `/reload`)
-        // lends it for the call, so the applier, the setter's tail and the raises reach the VM
-        // that called, as every verb does in 12340's one Lua state.
-        let parked = !world.contains_non_send::<UiScript>();
-        if parked {
-            world.insert_non_send_resource(UiScript::in_call(lua));
-        }
         // The setter's tail at the selection write (`0x524f38`-`0x524f54`), then its rest
         // (`0x524f59`-`0x524f98`), ahead of what the call raises after it: the cast's attack pick
         // selects before the send (`0x80d661`, `0x80b556`).
-        let applied = step_then_fire(
+        step_then_fire(
             world,
             |world| {
                 crate::target::hold_setter_rest(world, |world| {
@@ -367,11 +360,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             },
             |world, &(_, rest)| crate::target::setter_tail(world, rest),
         )
-        .0;
-        if parked {
-            world.remove_non_send_resource::<UiScript>();
-        }
-        applied
+        .0
     })
     .flatten();
     match applied {
