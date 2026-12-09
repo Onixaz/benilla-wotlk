@@ -164,8 +164,8 @@ out of scope is closed with the reason.
   first); the profile is not in the repository, and is recorded again after a toolchain bump.
   `scripts/pgo-train.sh auto` plays those minutes itself on a GM account, a lap of Dalaran and a
   battle (`scripts/pgo-train.lua`).
-  `BENILLA_PGO_LTO=fat` on both builds `release` instead, with a profile of its own: 3–7% less
-  frame time for a build three times as long.
+  `BENILLA_PGO_LTO=fat` on both builds `release` instead, with a profile of its own: about 3% less
+  frame time than thin with its profile, at Dalaran, for a build two to three times as long.
   `scripts/check.sh` verifies a round on the whole workspace,
   with the data and without it; `scripts/gates.sh` is its chain without the data and the player
   build, the one your pull request needs green. Both open a window for the engine boot, so they need a display. `WOW_STOCK_UI=1` boots a dev build on the stock interface alone,

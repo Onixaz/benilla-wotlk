@@ -12,8 +12,9 @@ use std::process::{Command, ExitCode};
 const PROFILES: [&str; 2] = ["benilla-config", "pgo"];
 
 /// `BENILLA_PGO_LTO`'s build: the cargo profile and the profile file's mode, one file per mode as
-/// a profile matches only the LTO mode it was recorded on. Thin LTO by default: fat measures 3–7%
-/// less frame time at Acherus for a build three times as long.
+/// a profile matches only the LTO mode it was recorded on. Thin LTO by default: each with its
+/// profile, fat measures about 3% less frame time at Dalaran, for a build two to three times as
+/// long.
 fn lto_mode() -> Option<(&'static str, &'static str)> {
     match std::env::var("BENILLA_PGO_LTO").as_deref() {
         Err(_) | Ok("" | "thin") => Some(("play", "thin")),
@@ -67,10 +68,7 @@ fn build() -> Option<PathBuf> {
         }
         flags.push_str(&format!("-Cprofile-use={}", profile.display()));
     } else {
-        eprintln!(
-            "play: {mode} LTO without PGO; scripts/pgo-train.sh records a profile for about 20% \
-             more frames per second"
-        );
+        eprintln!("play: no PGO profile found, building the standard {mode} LTO build");
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let built = Command::new(cargo)
