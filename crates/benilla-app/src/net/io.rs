@@ -1063,6 +1063,9 @@ fn world(
                 return Ok(WorldEnd::Cycle(Cycle::Exit));
             }
             let (mut reader, writer) = session.into_split()?;
+            // The audit starts over here, on the read thread before its first packet, so an ask
+            // read before the write thread takes the writer stays owed.
+            super::wire_audit::reset(writer.mover());
             // Installed before the entry is announced, so the app's first command finds it.
             let install = WriterSwap::Install {
                 writer,
@@ -1307,7 +1310,6 @@ fn apply_swap(
             writer: w,
             fresh_link,
         } => {
-            super::wire_audit::reset(w.mover());
             *writer = Some(w);
             *warned = 0;
             // Sequence 1 is the new socket's first ping, so an old socket's pong cannot match.
