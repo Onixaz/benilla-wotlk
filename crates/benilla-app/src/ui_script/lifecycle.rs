@@ -222,6 +222,8 @@ fn new_vm<E: std::fmt::Display>(
     };
     seed_vm_clock(world, &mut script);
     script.set_live_clock(true);
+    // Every call into this VM lends the `World`: a verb run with nothing lent is lost (`0x81b530`).
+    script.report_lost_verbs(crate::script_calls::lost_verb);
     seed_class_names(world, &mut script);
     seed_paperdoll_item_frame(world, &mut script);
     // The process's static tables: the rest states and the icon choosers' lists.

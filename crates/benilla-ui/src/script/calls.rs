@@ -24,19 +24,41 @@ pub fn set_apply(lua: &mlua::Lua, apply: ApplyCall) {
 /// model borrow.
 pub(crate) fn make(lua: &mlua::Lua, call: ScriptCall) {
     let apply = lua.app_data_ref::<HostApply>().map(|a| a.0);
-    #[cfg(not(any(test, feature = "fixtures")))]
-    if let (Some(apply), true) = (apply, world_loan::lent()) {
-        apply(lua, call);
-    }
-    // A fixture records a call no host took: none lent, or one without the state it acts on.
-    #[cfg(any(test, feature = "fixtures"))]
     match apply {
+        #[cfg(not(any(test, feature = "fixtures")))]
+        Some(apply) if world_loan::lent() => {
+            apply(lua, call);
+        }
+        // A fixture records a call no host took: one without the state it acts on.
+        #[cfg(any(test, feature = "fixtures"))]
         Some(apply) if world_loan::lent() => {
             if !apply(lua, call.clone()) {
                 unlent!(super::model_mut_of(lua), call);
             }
         }
         _ => unlent!(super::model_mut_of(lua), call),
+    }
+}
+
+/// A call no host took. The client lends into every call into Lua, as 12340 runs each verb inside
+/// its call on its one Lua state (`0x81b530`), so there a call made with nothing lent is a lost
+/// verb ([`lost`]). A fixture records it, so a test reads what its chunk asked of the host.
+#[cfg(any(test, feature = "fixtures"))]
+pub(crate) fn unlent(model: &mut super::Model, call: ScriptCall) {
+    if model.lost_verb.is_some() {
+        if !world_loan::lent() {
+            lost(model, &format!("{call:?}"));
+        }
+    } else {
+        record_unlent(model, call);
+    }
+}
+
+/// Report `what`, a verb or host step the client's VM ran with nothing lent, to the client
+/// ([`super::UiScript::report_lost_verbs`]).
+pub(crate) fn lost(model: &super::Model, what: &str) {
+    if let (Some(report), false) = (model.lost_verb, world_loan::lent()) {
+        report(what);
     }
 }
 
@@ -128,10 +150,17 @@ pub fn set_answer(lua: &mlua::Lua, answer: AnswerHost) {
 
 /// Ask the host inside the call, where its state is lent; `None` with none lent. The caller holds no model borrow.
 pub(crate) fn ask_host(lua: &mlua::Lua, ask: &HostAsk) -> Option<HostAnswer> {
-    let answer = lua.app_data_ref::<HostAnswerer>().map(|a| a.0)?;
     if !world_loan::lent() {
+        // The client lends into every call: a step asked with nothing lent is lost (`0x81b530`).
+        let lost = lua
+            .app_data_ref::<super::ModelCell>()
+            .and_then(|m| m.lost_verb);
+        if let Some(report) = lost {
+            report(&format!("{ask:?}"));
+        }
         return None;
     }
+    let answer = lua.app_data_ref::<HostAnswerer>().map(|a| a.0)?;
     answer(lua, ask)
 }
 
@@ -740,5 +769,45 @@ pub(crate) mod in_call {
             crate::script::world_loan::lend_live(&lua, &mut view, || s.run(src).unwrap());
         }
         ASKED.with_borrow_mut(std::mem::take)
+    }
+}
+
+#[cfg(test)]
+mod lost_tests {
+    use std::cell::RefCell;
+
+    use crate::script::UiScript;
+
+    thread_local! {
+        static LOST: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn report(what: &str) {
+        LOST.with_borrow_mut(|l| l.push(what.to_owned()));
+    }
+
+    /// The client's VM lends into every call (`0x81b530`): a verb run with nothing lent is reported
+    /// as lost and kept in no record; run with its host lent it applies and reports nothing.
+    #[test]
+    fn a_clients_verb_run_with_nothing_lent_is_reported_and_not_recorded() {
+        let mut s = UiScript::new().unwrap();
+        s.report_lost_verbs(report);
+        s.run("TargetUnit('player')").unwrap();
+        let lost = LOST.with_borrow_mut(std::mem::take);
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(lost[0].starts_with("Select("), "{lost:?}");
+        assert!(s.model_ref().unlent_calls.is_empty());
+
+        super::in_call::run(&mut s, None, "TargetUnit('player')");
+        assert!(LOST.with_borrow(Vec::is_empty));
+    }
+
+    /// A fixture's VM keeps the record a test reads, and reports nothing.
+    #[test]
+    fn a_fixtures_verb_run_with_nothing_lent_is_recorded() {
+        let s = UiScript::new().unwrap();
+        s.run("TargetUnit('player')").unwrap();
+        assert_eq!(s.model_ref().unlent_calls.len(), 1);
+        assert!(LOST.with_borrow(Vec::is_empty));
     }
 }

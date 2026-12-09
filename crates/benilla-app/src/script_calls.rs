@@ -603,6 +603,12 @@ fn answer_step(
     .flatten()
 }
 
+/// A verb or host step the client's VM ran with nothing lent, which 12340 runs inside its call on
+/// its one Lua state (`0x81b530`): lost, a hard failure in a debug build.
+pub(crate) fn lost_verb(what: &str) {
+    step_ran::<(), _>(Err(format!("a verb ran with no World lent: {what}")));
+}
+
 /// A press that did not run drops its whole press silently: a hard failure in a debug build.
 pub(crate) fn step_ran<O, E: std::fmt::Display>(ran: Result<O, E>) -> Option<O> {
     match ran {

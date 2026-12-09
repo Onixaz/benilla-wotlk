@@ -302,6 +302,9 @@ pub(crate) struct Model {
     /// A fixture's record of the calls made where no host took them, in call order ([`super::calls::unlent`]).
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) unlent_calls: Vec<super::calls::ScriptCall>,
+    /// The client's report of a verb that ran with nothing lent, where it lends into every call
+    /// ([`super::UiScript::report_lost_verbs`]); `None` in a fixture, which records the call instead.
+    pub(crate) lost_verb: Option<fn(&str)>,
     /// The CVar rows written under the model's current borrow, `(registered name, value)`: each
     /// reaches the engine table as that borrow ends, inside the call (`0x7668c0`); empty between borrows.
     pub(crate) cvar_writes: Vec<(String, String)>,
@@ -1405,6 +1408,7 @@ impl Model {
             minimap_tracking: Default::default(),
             #[cfg(any(test, feature = "fixtures"))]
             unlent_calls: Vec::new(),
+            lost_verb: None,
             cvar_writes: Vec::new(),
             input: Default::default(),
             unlent_channel_pane: Default::default(),

@@ -29,12 +29,14 @@ macro_rules! drain_field {
     }};
 }
 
-/// A call a verb made where no host state is lent: nothing takes it, and the player build has no
-/// such call. A fixture records it on `$model`, so a test reads what its chunk asked of the host.
+/// A call a verb made where no host took it ([`calls::unlent`]): the client reports one made with
+/// nothing lent, and a fixture records it on `$model`.
 macro_rules! unlent {
     ($model:expr, $call:expr $(,)?) => {{
         #[cfg(any(test, feature = "fixtures"))]
-        $crate::script::calls::record_unlent(&mut *$model, $call);
+        $crate::script::calls::unlent(&mut *$model, $call);
+        #[cfg(not(any(test, feature = "fixtures")))]
+        $crate::script::calls::lost(&*$model, stringify!($call));
     }};
 }
 
@@ -1526,6 +1528,13 @@ impl UiScript {
     /// clock does (`0x6081f0`); off, it holds between the host's sets, as a test wants.
     pub fn set_live_clock(&mut self, live: bool) {
         self.model_ref().clock_live.set(live);
+    }
+
+    /// Make this VM the client's: it lends its state into every call into Lua, so a verb or host
+    /// step that runs with nothing lent is lost, and `report` hears it in place of a fixture's
+    /// record ([`calls::unlent`]).
+    pub fn report_lost_verbs(&mut self, report: fn(&str)) {
+        self.model_mut().lost_verb = Some(report);
     }
 
     /// Seat a ping at the world point `point` for the pinger `guid`, as `MSG_MINIMAP_PING`'s
