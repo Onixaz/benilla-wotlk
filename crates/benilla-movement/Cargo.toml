@@ -1,0 +1,11 @@
+[package]
+name = "benilla-movement"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "3.3.5a's movement and collision layer, transcribed function by function from the 12340 client"
+
+[lints]
+workspace = true
+
+[dependencies]
