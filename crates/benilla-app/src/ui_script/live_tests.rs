@@ -730,3 +730,76 @@ fn a_verbs_write_through_the_world_loan_lands_and_shows_as_a_change() {
     );
     assert_eq!(app.world().resource::<Changed>().0, [true]);
 }
+
+/// The scheduled systems that write the handler queue without holding the `World`, so what they
+/// raise fires when their commands apply and not at the raise: (system, owner issue). Sorted;
+/// the list only falls, as each becomes a step that fires at its 12340 site.
+const RAISES_AT_COMMAND_APPLY: &[(&str, u32)] = &[
+    ("player::controller::control", 1779),
+    ("spell::targeting::cancel_targeting_on_right_press", 1779),
+    ("swing_refusal::show_swing_refusal", 1779),
+    ("target::click::act_on_arrival", 1779),
+    ("target::stone::drain_meeting_stone_uses", 1779),
+    ("ui_action::ranks::normalize_action_ranks", 1779),
+    ("ui_mail::update_pending_mail", 1779),
+    ("ui_rune::tick_runes", 1779),
+    ("ui_trade::answer_trade_request", 1742),
+];
+
+/// A scheduled system that raises on the handler queue is exclusive and fires it at its step
+/// (`0x703e50` raises inside the caller), or is listed in [`RAISES_AT_COMMAND_APPLY`] with its
+/// owner; a listed one that no longer writes the queue is struck. Read off the built schedules.
+#[test]
+fn every_scheduled_writer_of_the_handler_queue_fires_at_its_step_or_is_listed() {
+    use std::any::TypeId;
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let world = app.world_mut();
+    let labels: Vec<_> = world
+        .resource::<bevy::ecs::schedule::Schedules>()
+        .iter()
+        .map(|(_, schedule)| schedule.label())
+        .collect();
+    let mut writers = std::collections::BTreeSet::new();
+    for label in labels {
+        world.schedule_scope(label, |world, schedule| {
+            schedule.graph_mut().systems.initialize(world);
+            let Some(queue) = world.components().get_resource_id(TypeId::of::<UiEvents>()) else {
+                return;
+            };
+            let graph = schedule.graph();
+            for (key, system, _) in graph.systems.iter() {
+                if system.is_exclusive() {
+                    continue;
+                }
+                let Some(with_access) = graph.systems.get(key) else {
+                    continue;
+                };
+                if with_access
+                    .access
+                    .combined_access()
+                    .has_resource_write(queue)
+                {
+                    writers.insert(system.name().to_string());
+                }
+            }
+        });
+    }
+    let listed = |name: &str| {
+        RAISES_AT_COMMAND_APPLY
+            .iter()
+            .any(|(s, _)| name.ends_with(s))
+    };
+    let new: Vec<_> = writers.iter().filter(|w| !listed(w)).collect();
+    let stale: Vec<_> = RAISES_AT_COMMAND_APPLY
+        .iter()
+        .filter(|(s, _)| !writers.iter().any(|w| w.ends_with(s)))
+        .collect();
+    assert!(
+        new.is_empty(),
+        "these scheduled systems raise on the handler queue and fire it when their commands apply: make each an exclusive step that fires at its raise:\n{new:#?}"
+    );
+    assert!(
+        stale.is_empty(),
+        "these no longer write the handler queue from a scheduled system: strike their rows:\n{stale:#?}"
+    );
+}
