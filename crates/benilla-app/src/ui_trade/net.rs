@@ -20,6 +20,8 @@ use crate::ui_script::live::UiEvents;
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.net_handler(K::TradeStatus, on_trade_status)
+        // The begin-trade leg's ladder, inside the same dispatch (`0x5873f9`).
+        .net_handler(K::TradeStatus, answer_trade_request)
         .net_handler(K::TradeStatusExtended, on_trade_status_extended)
         .net_handler(K::PlayerName, on_name_answer)
         .net_handler(K::PlayerNameMiss, on_name_answer)
@@ -227,6 +229,19 @@ fn close_window_line(
     Some(UiError::key(key))
 }
 
+/// `SMSG_TRADE_STATUS`'s begin-trade leg (`0x5873f9`): the ladder answers inside the packet's
+/// dispatch, as a step right after the status handler stored the request, its line fired as the
+/// step returns.
+fn answer_trade_request(In(ev): In<SessionEvent>, world: &mut World) {
+    use benilla_protocol::messages::TradeStatus;
+    if let SessionEvent::TradeStatus {
+        status: TradeStatus::BeginTrade { .. },
+    } = ev
+    {
+        crate::net::handlers::step(world, super::answer_trade_request_ladder, ());
+    }
+}
+
 /// The close's error id (`0x586520`): results 4, 17, 28 and 84 pick by the byte (`0x58659c`), every
 /// other goes through the inventory table. The byte's reagent id, `0x2da`, is past the catalog.
 fn trade_error_key(result: u32, target: bool) -> Option<&'static str> {
@@ -256,17 +271,32 @@ fn on_trade_status_extended(
     let Some(mut ui) = ui.filter(|_| update == OfferUpdate::Applied) else {
         return;
     };
-    // An own-window snapshot carries our offered coins (`0x7046ff`) and denies each slot it no longer fills (`0x704810`, `0x704873` -> `0x586410`).
+    // An own-window snapshot carries our offered coins (`0x7046ff`) and denies each slot it no longer fills at that slot's turn, the mirror moving slot by slot (`0x704860`: `0x704873` -> `0x586410`, then the slot's record).
     if !state.their_window {
         let gold = state.gold;
         ui.write(move |script| script.set_trade_offer_gold(gold));
-        for slot in trade.mirror_own(&state) {
-            ui.write(move |script| script.deny_trade_item(slot));
+        for (i, slot) in state.slots.iter().enumerate() {
+            let filled = slot.is_some();
+            ui.world(move |world| {
+                if world
+                    .resource_mut::<TradeSession>()
+                    .mirror_own_slot(i, filled)
+                {
+                    world
+                        .resource_mut::<UiEvents>()
+                        .write(move |script| script.deny_trade_item(i as u8));
+                }
+            });
         }
     }
-    // The window's offer update over the partner's window, either side's snapshot (`0x7048b2`).
-    let (items, cells) = (trade.their_items(), trade.cells());
-    ui.write(move |script| script.trade_updated(items, cells));
+    // The window's offer update over the partner's window, either side's snapshot, after the walk (`0x7048b2`).
+    ui.world(|world| {
+        let trade = world.resource::<TradeSession>();
+        let (items, cells) = (trade.their_items(), trade.cells());
+        world
+            .resource_mut::<UiEvents>()
+            .write(move |script| script.trade_updated(items, cells));
+    });
 }
 
 /// An open trade dies with the socket, after `net::session::on_disconnected`'s own teardown.
@@ -277,7 +307,7 @@ fn on_session_end(In(_): In<SessionEvent>, mut trade: ResMut<TradeSession>) {
 /// `SMSG_TRADE_STATUS`'s network side, arm for arm the reference's 23-case dispatcher: only
 /// `CANCELED`, `COMPLETE` and `CLOSE_WINDOW` close the window, and the handler's tail then clears the
 /// network cells ([`TradeSession::clear_pending`]). `BEGIN_TRADE` answers busy under our own latch,
-/// else records the request for [`super::answer_trade_request`]. The window's side, the events and the lines, is
+/// else records the request for [`answer_trade_request`], the dispatch's next step. The window's side, the events and the lines, is
 /// [`on_trade_status`]'s.
 fn trade_status(status: TradeStatus, trade: &mut TradeSession, commands: &NetCommands) {
     bevy::log::info!(target: "trade", "SMSG_TRADE_STATUS {status:?}");

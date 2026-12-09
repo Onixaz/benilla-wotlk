@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The owners of #1245's censuses: every row of `FEEDS` (feed_census_tests.rs) and `REQUESTS`
-# (request_census_tests.rs) names the issue that takes it off its list. A `cargo test` cannot see an issue's state, so this reads it through `gh`: it
+# The owners of #1245's censuses: every row of `FEEDS` (feed_census_tests.rs) and
+# `RAISES_BEFORE_A_WRITE` (raise_step_census_tests.rs) names the issue that takes it off its list. A `cargo test` cannot see an issue's state, so this reads it through `gh`: it
 # fails while an owner is closed, so a part cannot close with its rows still listed, and with
 # `--pr`, when the pull request closes an issue that still owns rows in this tree.
 #
@@ -11,7 +11,7 @@ root="$(git rev-parse --show-toplevel)"
 cd "$root"
 censuses=(
     crates/benilla-app/src/ui_script/feed_census_tests.rs
-    crates/benilla-app/src/ui_script/request_census_tests.rs
+    crates/benilla-app/src/ui_script/raise_step_census_tests.rs
 )
 
 pr=""
@@ -21,8 +21,8 @@ case "${1-}" in
 *) echo "usage: $0 [--pr <number>]" >&2; exit 2 ;;
 esac
 
-# A row is `("…", ["…", …]<owner>)`, on one line or wrapped by rustfmt; the rows of `KEPT` and
-# `NOT_REQUESTS` carry no number.
+# A row is `("…", ["…", …]<owner>)`, on one line or wrapped by rustfmt; the rows of `KEPT` carry
+# no number.
 owners="$(cat "${censuses[@]}" | tr -d '\r' | tr -s ' \n' '  ' |
     grep -oE '\( ?"[^"]+", ("[^"]+", )*[0-9]+,? ?\)' |
     sed -E 's/.*, ([0-9]+),? ?\)$/\1/' | sort -n | uniq -c)"

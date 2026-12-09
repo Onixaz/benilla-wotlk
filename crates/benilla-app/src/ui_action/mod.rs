@@ -481,7 +481,8 @@ impl Plugin for UiActionPlugin {
                     // fills only one of their queues.
                     ranks::normalize_action_ranks
                         .in_set(ActionRanks)
-                        .after(benilla_world::schedule::WorldStage::Net),
+                        .after(benilla_world::schedule::WorldStage::Net)
+                        .before(crate::ui_script::UiFeed),
                     // The target chain queues the openers earlier in the frame.
                     drain::drain_go_openers.in_set(UiDrain),
                     // The latches must be current before the target chain's cursor reads them.

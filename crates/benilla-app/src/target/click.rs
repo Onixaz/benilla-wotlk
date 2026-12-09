@@ -1594,7 +1594,12 @@ pub(crate) fn interact_now(world: &mut World, entity: Entity) {
 /// The verb an approach owed, once it arrived (run at the stop): the dispatcher alone, with no
 /// select, no cursor and no walk but Use's. Each looks its object up by type, and the loot's asks
 /// for a unit, so a corpse object walked to is not looted.
-pub(super) fn act_on_arrival(
+pub(super) fn act_on_arrival(world: &mut World) {
+    crate::script_calls::raising_step(world, act_on_arrival_body);
+}
+
+/// [`act_on_arrival`]'s body: what it raises fires as the step returns.
+fn act_on_arrival_body(
     mut dispatch: Dispatch,
     index: Res<crate::net::GuidIndex>,
     kinds: Query<&crate::net::NetEntity>,

@@ -1,7 +1,8 @@
 //! The trade window: [`net`] folds the two status packets into [`TradeSession`], the network
 //! cells (`0xca0b68`-`0xca0ff8`), and makes the window's own writes and signals (`0xbfa400`-`0xbfa684`,
 //! the VM's) at each packet's step; the verbs read both at the call and send inside it
-//! ([`run_request`]), and [`answer_trade_request`] answers an incoming request.
+//! ([`run_request`]), and [`answer_trade_request_ladder`] answers an incoming request inside the status
+//! packet's dispatch.
 
 use benilla_protocol::messages::{TradeItem, TradeStatusExtended, TRADE_SLOT_COUNT};
 #[cfg(test)]
@@ -36,7 +37,7 @@ pub(crate) struct TradeSession {
     partner: Option<u64>,
     /// Each of our offered items' guid, 0 for none (`0xbfa620`, written at `0x587391` and `0x586a4e`): zeroed by an open and by the world entry, never by a close.
     our_items: [u64; TRADE_SLOT_COUNT],
-    /// An incoming `BEGIN_TRADE` [`answer_trade_request`] has yet to answer; the reference answers inside the handler (`0x5873f9`) and has no such cell, so #1742 removes it.
+    /// An incoming `BEGIN_TRADE` the ladder answers in the same dispatch ([`answer_trade_request_ladder`], `0x5873f9`): the status handler's hand-over to its next step.
     request: Option<u64>,
     /// Our `CMSG_INITIATE_TRADE` is live: the initiate latch (`0xca0fe0`), set only as it goes out
     /// (`0x703dac`) and cleared by the status handler's tail (`0x704628`), which codes 1, 2, 4, 7, 9,
@@ -110,7 +111,7 @@ impl TradeSession {
         true
     }
 
-    /// `BEGIN_TRADE` with no initiate latched: the initiator becomes the pending guid (`0x704507`), and the request waits for [`answer_trade_request`].
+    /// `BEGIN_TRADE` with no initiate latched: the initiator becomes the pending guid (`0x704507`), and [`answer_trade_request_ladder`] answers it in the same dispatch.
     pub(crate) fn request(&mut self, initiator: u64) {
         self.pending = Some(initiator);
         self.request = Some(initiator);
@@ -255,15 +256,21 @@ impl TradeSession {
     }
 
     /// An applied own-window snapshot's denials (`0x704810`, `0x704873`): each slot the last one filled and this one leaves empty, as the mirror moves to this one.
+    #[cfg(test)]
     pub(crate) fn mirror_own(&mut self, ext: &TradeStatusExtended) -> Vec<u8> {
-        let mut denied = Vec::new();
-        for (i, slot) in ext.slots.iter().enumerate() {
-            if self.own_mirror[i] && slot.is_none() {
-                denied.push(i as u8);
-                self.our_items[i] = 0;
-            }
-            self.own_mirror[i] = slot.is_some();
+        (0..TRADE_SLOT_COUNT)
+            .filter(|&i| self.mirror_own_slot(i, ext.slots[i].is_some()))
+            .map(|i| i as u8)
+            .collect()
+    }
+
+    /// One slot of an applied own-window snapshot, at its turn in the walk (`0x704860`): whether it is denied, one the last snapshot filled and this one leaves empty (`0x704873`), as the mirror moves to this one.
+    pub(crate) fn mirror_own_slot(&mut self, i: usize, filled: bool) -> bool {
+        let denied = self.own_mirror[i] && !filled;
+        if denied {
+            self.our_items[i] = 0;
         }
+        self.own_mirror[i] = filled;
         denied
     }
 
@@ -584,17 +591,13 @@ impl Plugin for UiTradePlugin {
             .add_systems(
                 Startup,
                 load_item_limit_categories.after(benilla_assets::AssetSet::Open),
-            )
-            .add_systems(
-                Update,
-                answer_trade_request.in_set(crate::game_loop::GameLoop::Net),
             );
     }
 }
 
 /// The `blockTrades` CVar (`0x51daec`), the Controls panel's Block Trades checkbox.
 /// A resource, not a [`TradeSession`] field, because a disconnect clears the session; read only
-/// by [`answer_trade_request`]'s leg 8.
+/// by [`answer_trade_request_ladder`]'s leg 8.
 #[derive(Resource, Default)]
 pub(crate) struct BlockTrades(pub(crate) bool);
 
@@ -612,16 +615,14 @@ fn streamed_player<'a>(
 }
 
 /// Answer an incoming trade request with the reference's ladder (`0x5873f9`), whose latched leg the
-/// packet arm answered (`0x7044f7`); only leg 8 prints, so the order is behaviour. A system until
-/// #1742 runs it in the status handler, where the reference does.
-/// There is no consent step: 1.12 registers `TRADE_REQUEST` (event `0x11d`) and never signals it,
-/// so the stock `TRADE` popup never shows and a request that passes opens the window unasked.
-fn answer_trade_request(
+/// packet arm answered (`0x7044f7`); only leg 8 prints, so the order is behaviour. No leg signals
+/// `TRADE_REQUEST`, so the stock `TRADE` popup never shows and a request that passes opens the
+/// window unasked.
+pub(super) fn answer_trade_request_ladder(
     mut trade: ResMut<TradeSession>,
     commands: Res<NetCommands>,
     names: Res<NameCache>,
     mut signals: crate::ui_action::signals::QueuedSignals,
-    mut ecs: Commands,
     social: Res<crate::ui_social::SocialState>,
     cinematic: Res<crate::cinematic::Cinematic>,
     player: Res<crate::player::Player>,
@@ -684,7 +685,6 @@ fn answer_trade_request(
             Some(&names),
             &commands,
         ));
-        signals.flush(&mut ecs);
         return;
     }
 
@@ -1315,13 +1315,11 @@ mod tests {
             .advance_by(std::time::Duration::from_millis(ms));
     }
 
-    /// The verbs `lua` runs with no host, then their calls applied as the host applies them inside a call.
+    /// The verbs `lua` runs with the `World` lent: each sends inside its call.
     fn run_verbs(app: &mut App, lua: &str) {
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .run(lua)
+        crate::ui_script::safe_world::lend(app.world_mut(), |s| s.run(lua))
+            .expect("the VM")
             .unwrap();
-        crate::script_calls::apply_script_calls(app.world_mut());
     }
 
     /// `InitiateTrade`'s request sends `CMSG_INITIATE_TRADE` at the named guid and latches it as the pending trade (`0x703d78`, `0x703d90`).
@@ -1441,12 +1439,10 @@ mod tests {
         app.world_mut()
             .resource_mut::<TradeSession>()
             .clear_pending();
+        // The ladder ran in the same dispatch: an initiator we hold no player for is answered nothing (`0x58743b`).
         assert_eq!(begin(&mut app), Vec::<String>::new());
         let trade = app.world().resource::<TradeSession>();
-        assert_eq!(
-            (trade.pending, trade.pending_request()),
-            (Some(0x9), Some(0x9))
-        );
+        assert_eq!((trade.pending, trade.pending_request()), (Some(0x9), None));
     }
 
     /// The verb's gates in the reference's order (`0x52267d`, `0x52269e`, `0x5226c2`), then the request's (`0x703cf3`): each shows its line and sends nothing; a guid we hold no player for answers nothing (`0x52266d`).
@@ -1552,6 +1548,12 @@ mod tests {
             .init_resource::<GuidIndex>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::ui_chat::ChatLog>()
+            // What the begin leg's ladder reads, in the same dispatch.
+            .init_resource::<crate::ui_social::SocialState>()
+            .init_resource::<crate::cinematic::Cinematic>()
+            .init_resource::<crate::player::Player>()
+            .init_resource::<crate::ui_auction::AuctionOpen>()
+            .init_resource::<BlockTrades>()
             .insert_resource(names)
             .insert_resource(NetCommands(tx));
         net::register(&mut app);
@@ -1844,7 +1846,14 @@ mod tests {
         vm.run("ERR_TRADE_BLOCKED_S = '%s is blocking trades.' UNKNOWNOBJECT = 'Unknown'")
             .unwrap();
         app.insert_non_send_resource(vm);
-        app.add_systems(Update, answer_trade_request);
+        app.add_systems(
+            Update,
+            (
+                answer_trade_request_ladder,
+                crate::ui_script::live::fire_handler_events,
+            )
+                .chain(),
+        );
         (app, rx)
     }
 
@@ -1861,11 +1870,7 @@ mod tests {
         vm.set_money(20_000); // the purse `SetTradeMoney` is gated on
         app.insert_non_send_resource(vm);
 
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .run("SetTradeMoney(500)")
-            .unwrap();
-        crate::script_calls::apply_script_calls(app.world_mut());
+        run_verbs(&mut app, "SetTradeMoney(500)");
         assert!(
             matches!(
                 rx.try_recv(),
@@ -1879,11 +1884,7 @@ mod tests {
             trade.begin(0x7);
             trade.open_window(0);
         }
-        app.world_mut()
-            .non_send_resource_mut::<UiScript>()
-            .run("SetTradeMoney(12345)")
-            .unwrap();
-        crate::script_calls::apply_script_calls(app.world_mut());
+        run_verbs(&mut app, "SetTradeMoney(12345)");
         assert!(
             matches!(
                 rx.try_recv(),
@@ -1938,7 +1939,7 @@ mod tests {
                 "the slot's item is back on the cursor"
             );
         }
-        crate::script_calls::apply_script_calls(app.world_mut());
+        crate::script_calls::apply_recorded_calls(app.world_mut());
         // The placement, then the clear, in call order (`0x7040b0`, `0x7041a0`).
         assert!(matches!(
             rx.try_recv(),

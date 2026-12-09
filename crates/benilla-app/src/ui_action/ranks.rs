@@ -17,12 +17,17 @@ use crate::ui_spellbook::SkillLines;
 
 /// Re-points each spell slot at the highest known rank of its chain and sends the move, so the
 /// server's stored copy is fixed too, and signals each slot it moves. Runs on `dirty`.
-pub(super) fn normalize_action_ranks(
+pub(super) fn normalize_action_ranks(world: &mut World) {
+    crate::script_calls::raising_step(world, normalize_action_ranks_body);
+}
+
+/// [`normalize_action_ranks`]'s body: what it raises fires as the step returns.
+fn normalize_action_ranks_body(
     mut actions: ResMut<PlayerActions>,
     mut bar: ResMut<ActionSlots>,
     skill_lines: Option<Res<SkillLines>>,
     commands: Res<NetCommands>,
-    (mut ui, mut ecs): (Option<ResMut<crate::ui_script::live::UiEvents>>, Commands),
+    mut ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
 ) {
     let Some(skill_lines) = skill_lines else {
         return;
@@ -59,9 +64,6 @@ pub(super) fn normalize_action_ranks(
         if let Some(ui) = ui.as_deref_mut() {
             super::slots::changed_in_turn(ui, slot);
         }
-    }
-    if ui.as_ref().is_some_and(|ui| !ui.is_empty()) {
-        ecs.queue(crate::ui_script::live::fire_handler_events);
     }
 }
 

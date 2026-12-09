@@ -731,26 +731,13 @@ fn a_verbs_write_through_the_world_loan_lands_and_shows_as_a_change() {
     assert_eq!(app.world().resource::<Changed>().0, [true]);
 }
 
-/// The scheduled systems that write the handler queue without holding the `World`, so what they
-/// raise fires when their commands apply and not at the raise: (system, owner issue). Sorted;
-/// the list only falls, as each becomes a step that fires at its 12340 site.
-const RAISES_AT_COMMAND_APPLY: &[(&str, u32)] = &[
-    ("player::controller::control", 1779),
-    ("spell::targeting::cancel_targeting_on_right_press", 1779),
-    ("swing_refusal::show_swing_refusal", 1779),
-    ("target::click::act_on_arrival", 1779),
-    ("target::stone::drain_meeting_stone_uses", 1779),
-    ("ui_action::ranks::normalize_action_ranks", 1779),
-    ("ui_mail::update_pending_mail", 1779),
-    ("ui_rune::tick_runes", 1779),
-    ("ui_trade::answer_trade_request", 1742),
-];
-
-/// A scheduled system that raises on the handler queue is exclusive and fires it at its step
-/// (`0x703e50` raises inside the caller), or is listed in [`RAISES_AT_COMMAND_APPLY`] with its
-/// owner; a listed one that no longer writes the queue is struck. Read off the built schedules.
+/// No scheduled system writes the handler queue without holding the `World`: one that did would
+/// fire its raises when its commands apply, after whatever ran in between, where 12340 runs the
+/// listeners inside the raising code (`0x81b530`). A scheduled step that raises is exclusive and
+/// fires the queue as it returns ([`crate::script_calls::raising_step`]). Read off the built
+/// schedules, so it sees the scheduled systems alone, not the one-shots a step runs.
 #[test]
-fn every_scheduled_writer_of_the_handler_queue_fires_at_its_step_or_is_listed() {
+fn no_scheduled_system_writes_the_handler_queue_without_the_world() {
     use std::any::TypeId;
     let mut app = crate::game_plugins::schedule_tests::headless_client();
     let world = app.world_mut();
@@ -784,22 +771,9 @@ fn every_scheduled_writer_of_the_handler_queue_fires_at_its_step_or_is_listed() 
             }
         });
     }
-    let listed = |name: &str| {
-        RAISES_AT_COMMAND_APPLY
-            .iter()
-            .any(|(s, _)| name.ends_with(s))
-    };
-    let new: Vec<_> = writers.iter().filter(|w| !listed(w)).collect();
-    let stale: Vec<_> = RAISES_AT_COMMAND_APPLY
-        .iter()
-        .filter(|(s, _)| !writers.iter().any(|w| w.ends_with(s)))
-        .collect();
     assert!(
-        new.is_empty(),
-        "these scheduled systems raise on the handler queue and fire it when their commands apply: make each an exclusive step that fires at its raise:\n{new:#?}"
-    );
-    assert!(
-        stale.is_empty(),
-        "these no longer write the handler queue from a scheduled system: strike their rows:\n{stale:#?}"
+        writers.is_empty(),
+        "these scheduled systems raise on the handler queue and fire it when their commands apply: make each an exclusive step that fires as it returns (`script_calls::raising_step`):
+{writers:#?}"
     );
 }
