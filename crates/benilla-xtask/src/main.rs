@@ -67,10 +67,7 @@ fn build() -> Option<PathBuf> {
         }
         flags.push_str(&format!("-Cprofile-use={}", profile.display()));
     } else {
-        eprintln!(
-            "play: {mode} LTO without PGO; scripts/pgo-train.sh records a profile for about 20% \
-             more frames per second"
-        );
+        eprintln!("play: no PGO profile found, building the standard {mode} LTO build");
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let built = Command::new(cargo)
