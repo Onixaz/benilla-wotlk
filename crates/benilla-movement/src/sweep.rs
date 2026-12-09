@@ -9,7 +9,7 @@ use crate::x87::store;
 pub const POLYGON_CAPACITY: usize = 15;
 
 /// `1/720` yd, the band around a plane inside which a vertex counts as on it (`0xa37f14`).
-const ON_PLANE: f32 = f32::from_bits(0x3ab6_0b61);
+pub(crate) const ON_PLANE: f32 = f32::from_bits(0x3ab6_0b61);
 /// `−1/720` (`0xa37f18`).
 const NEG_ON_PLANE: f32 = f32::from_bits(0xbab6_0b61);
 /// `2^-22`, the move-to-normal cosine under which a distance is not divided by it (`0x9ea27c`).

@@ -33,23 +33,20 @@ pub fn has_level_plane(planes: &[Plane]) -> bool {
         .any(|p| (f64::from(p.n.z) - 1.0).abs() < f64::from(LENGTH_EPSILON))
 }
 
-/// The edge after each vertex and the vertex opposite each edge (`0x75bc50`'s tables).
-const NEXT: [usize; 3] = [1, 2, 0];
-const OPPOSITE: [usize; 3] = [2, 0, 1];
-
-/// The planes of the prism a triangle sweeps along `offset` (`0x75bc50`): one plane per edge,
-/// containing the edge and the offset and facing away from the third vertex, then the cap,
-/// `normal` through the first vertex moved by the offset. False, with the edges before it
-/// already written, at the first edge too short or parallel to the offset to have a normal.
+/// The planes of the prism a convex face sweeps along `offset`: one plane per edge, containing
+/// the edge and the offset and facing away from the vertex before the edge, then the cap,
+/// `normal` through the first vertex moved by the offset, at `planes[N]` (`0x75bc50` for a
+/// triangle, `0x75be80` for a quad). False, with the edges before it already written, at the
+/// first edge too short or parallel to the offset to have a normal.
 ///
 /// The edge normal mixes stack and stored precision exactly as the binary does: each term reads
 /// either the `f64` difference left on the stack or its `f32` copy in a local.
-pub fn prism_planes(
+pub fn prism_planes<const N: usize>(
     vertices: &[Vec3],
-    indices: [u8; 3],
+    indices: [u8; N],
     normal: Vec3,
     offset: Vec3,
-    planes: &mut [Plane; 4],
+    planes: &mut [Plane],
 ) -> bool {
     let at = |i: usize| vertices[usize::from(indices[i])];
     let (ox, oy, oz) = (
@@ -57,8 +54,8 @@ pub fn prism_planes(
         f64::from(offset.y),
         f64::from(offset.z),
     );
-    for i in 0..3 {
-        let (a, b, c) = (at(i), at(NEXT[i]), at(OPPOSITE[i]));
+    for (i, slot) in planes[..N].iter_mut().enumerate() {
+        let (a, b, c) = (at(i), at((i + 1) % N), at((i + N - 1) % N));
         let (ax, ay, az) = (f64::from(a.x), f64::from(a.y), f64::from(a.z));
         // The offset as `(a + o) − a`, which the binary computes rather than reading `o`.
         let dx = (ox + ax) - ax;
@@ -89,7 +86,7 @@ pub fn prism_planes(
         if toward_third > 0.0 {
             plane = Plane::new(Vec3::new(-plane.n.x, -plane.n.y, -plane.n.z), -plane.d);
         }
-        planes[i] = plane;
+        *slot = plane;
     }
     let base = at(0);
     let (px, py, pz) = (
@@ -102,7 +99,7 @@ pub fn prism_planes(
         f64::from(normal.y),
         f64::from(normal.z),
     );
-    planes[3] = Plane::new(normal, store(-((pz * nz + py * ny) + px * nx)));
+    planes[N] = Plane::new(normal, store(-((pz * nz + py * ny) + px * nx)));
     true
 }
 

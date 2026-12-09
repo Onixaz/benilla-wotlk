@@ -24,7 +24,7 @@ fn block(z: u32, flags: u32, ms: u32, z0: u32, v: u32) -> MoveBlock {
         fall_time_ms: ms,
         fall_start_z: f(z0),
         fall_velocity: f(v),
-        spline: None,
+        ..MoveBlock::default()
     }
 }
 

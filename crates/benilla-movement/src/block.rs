@@ -31,4 +31,8 @@ pub struct MoveBlock {
     pub fall_velocity: f32,
     /// `+0xbc`: the spline, when one moves the unit.
     pub spline: Option<SplineFall>,
+    /// `+0xc8`: the collision body's half-width.
+    pub collision_radius: f32,
+    /// `+0xcc`: the collision body's height.
+    pub collision_height: f32,
 }

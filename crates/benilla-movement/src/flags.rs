@@ -8,3 +8,6 @@ pub const FALLING: u32 = 0x1000;
 pub const FALLING_FAR: u32 = 0x2000;
 /// `MOVEMENTFLAG_SAFE_FALL`: feather fall, terminal speed 7 yd/s.
 pub const SAFE_FALL: u32 = 0x2000_0000;
+/// `MOVEMENTFLAG_SWIMMING`: in water; the body sweeps the liquid facets at three quarters of its
+/// height.
+pub const SWIMMING: u32 = 0x20_0000;
