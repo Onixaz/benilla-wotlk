@@ -21,6 +21,7 @@ pub mod query;
 pub mod resolve;
 pub mod step;
 pub mod sweep;
+pub mod trace;
 pub mod walkable;
 pub mod world;
 pub mod x87;
