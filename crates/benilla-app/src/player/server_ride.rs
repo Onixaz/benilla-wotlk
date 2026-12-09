@@ -4,6 +4,7 @@
 //! speed × 4, capped at 24 yd/s (`PointMovementGenerator.cpp:278-281`). `sample_splines` advances
 //! the [`Spline`] into the entity `Transform`, and [`drive_self_ride`] owns the rest of the pose.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
 use bevy::prelude::*;
 
@@ -26,7 +27,7 @@ fn ride_ground(world: &benilla_world::collision::WorldCollision, pos: Vec3) -> O
 /// The Z the ride stands at: the ground under the spline's XZ, not its vertical. The reference
 /// treats every mover alike: its spline step hands the displacement to a filter that zeroes the
 /// vertical for the swept resolve. The filter keeps the vertical for a flying spline (`MI.flags &
-/// 0x200`) and a swimmer (`[movement+0x40] & 0x200000`); the other bit it tests, `0x800`, has no
+/// 0x200`) and a swimmer (`[movement+0x44] & 0x200000`); the other bit it tests, `0x800`, has no
 /// counterpart, as a knockback is not a spline here. Hover and water walking come from our
 /// [`super::state::MoveModes`], not the wire's mode word.
 fn ride_z(
@@ -101,7 +102,7 @@ pub(super) fn drive_self_ride(
         }
         if player.server_riding {
             player.server_riding = false;
-            player.move_flags = 0;
+            player.move_flags = MoveFlags::empty();
             player.airborne_since = None;
             player.vel_y = 0.0;
             player.horiz_vel = Vec3::ZERO;
@@ -191,7 +192,7 @@ pub(super) fn drive_self_ride(
             player.face_yaw = yaw_of(transform.rotation);
             player.model_yaw = player.face_yaw;
             player.server_riding = false;
-            player.move_flags = 0;
+            player.move_flags = MoveFlags::empty();
             player.airborne_since = None;
             // At rest, velocities too: the mover re-derives them only when grounded, so a ride
             // ending a hair above our terrain would inherit the pre-ride momentum.
@@ -205,7 +206,7 @@ pub(super) fn drive_self_ride(
             }
             // The ride's end acks its id with our status (`0x6eae70`, `0x71f210`).
             let _ = net.0.send(ClientCommand::MoveSplineDone {
-                flags: 0,
+                flags: MoveFlags::empty(),
                 pos: bevy_to_wow(player.pos),
                 orientation: player.face_yaw,
                 spline_id,
@@ -217,7 +218,7 @@ pub(super) fn drive_self_ride(
             let id = stopped.expect("checked above").0;
             commands.entity(entity).remove::<SplineStopped>();
             let _ = net.0.send(ClientCommand::MoveSplineDone {
-                flags: 0,
+                flags: MoveFlags::empty(),
                 pos: bevy_to_wow(transform.translation),
                 orientation: yaw_of(transform.rotation),
                 spline_id: id,
@@ -426,7 +427,7 @@ mod tests {
         }
     }
 
-    /// `SPLINEFLAG_RUNMODE` and `MOVEFLAG_WALK_MODE`, both `0x100`, are inverses.
+    /// `SPLINEFLAG_RUNMODE` and `MOVEFLAG_WALKING`, both `0x100`, are inverses.
     #[test]
     fn a_spline_re_authors_the_walk_gait_from_its_inverted_runmode_bit() {
         let (mut app, _e, _rx) = ride_app_with(false, false);

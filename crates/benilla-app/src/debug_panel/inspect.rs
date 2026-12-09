@@ -41,13 +41,13 @@ fn granted_modes(modes: Option<&crate::net::UnitMoveModes>) -> Option<String> {
     let named = [
         (f::ROOT, "rooted"),
         (f::HOVER, "hover"),
-        (f::WATER_WALKING, "waterwalk"),
-        (f::SAFE_FALL, "feather"),
-        (f::WALK_MODE, "walk-mode"),
+        (f::WATERWALKING, "waterwalk"),
+        (f::FALLING_SLOW, "feather"),
+        (f::WALKING, "walk-mode"),
         (f::SWIMMING, "swim"),
     ]
     .into_iter()
-    .filter(|(bit, _)| w & bit != 0)
+    .filter(|(bit, _)| w.intersects(*bit))
     .map(|(_, name)| name)
     .collect::<Vec<_>>();
     (!named.is_empty()).then(|| format!("granted {}", named.join("+")))

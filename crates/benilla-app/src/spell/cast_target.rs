@@ -17,6 +17,7 @@
 //! `0x80` instead raises the local no-target/invalid-target refusal; STRING bit 13 remains
 //! unmodeled and refuses locally with "Invalid target".
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_formats::SpellDisplay;
 use benilla_ui::script::CastAt;
 use bevy::ecs::system::SystemParam;
@@ -183,7 +184,7 @@ pub(crate) struct CastContext<'a> {
     pub(crate) main_hand_item: Option<u64>,
     /// The caster's movement flags (the client's `[unit+0x9e8]`), read by the requirement
     /// validator's moving gate.
-    pub(crate) self_move_flags: u32,
+    pub(crate) self_move_flags: MoveFlags,
     /// The auto-dismount check's verdict (`0x71b0c0`): a mounted cast dismounts instead of
     /// refusing.
     pub(crate) auto_dismount: bool,
@@ -332,12 +333,17 @@ impl CastTargeting<'_, '_> {
                 .next()
                 .and_then(|s| s.0.player_inv_slot(EQUIPMENT_SLOT_MAINHAND))
                 .filter(|&g| g != 0),
-            self_move_flags: self.player.as_deref().map_or(0, |p| p.move_flags()),
+            self_move_flags: self
+                .player
+                .as_deref()
+                .map_or(MoveFlags::empty(), |p| p.move_flags()),
             auto_dismount: {
                 let cvars = self.auto_dismount.as_deref().copied().unwrap_or_default();
                 super::validator::can_auto_dismount(
                     self_store.map_or(0, |s| s.0.unit_flags()),
-                    self.player.as_deref().map_or(0, |p| p.move_flags()),
+                    self.player
+                        .as_deref()
+                        .map_or(MoveFlags::empty(), |p| p.move_flags()),
                     cvars.ground,
                     cvars.flying,
                 )
@@ -423,7 +429,7 @@ impl CastTargeting<'_, '_> {
             ctx.range.caster = unit;
         }
         ctx.main_hand_item = None;
-        ctx.self_move_flags = 0;
+        ctx.self_move_flags = MoveFlags::empty();
         ctx.self_auras = entity.and_then(|e| self.unit_auras.get(e).ok());
         ctx.combo_points = self.combo_on(true, target.unwrap_or(0));
         ctx
@@ -538,7 +544,9 @@ impl AutoChecks<'_> {
     pub(crate) fn unshift(&self, own: &ObjectStore, form_flags: u32) -> bool {
         super::validator::can_auto_unshift(
             own.0.unit_flags(),
-            self.player.as_deref().map_or(0, |p| p.move_flags()),
+            self.player
+                .as_deref()
+                .map_or(MoveFlags::empty(), |p| p.move_flags()),
             self.posture.as_deref().copied().unwrap_or_default().unshift,
             self.dismount.as_deref().copied().unwrap_or_default().flying,
             form_flags,

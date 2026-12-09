@@ -4,6 +4,7 @@ mod common;
 
 use benilla_protocol::events::{decode, SessionEvent};
 use benilla_protocol::messages;
+use benilla_protocol::messages::move_flags as mf;
 use benilla_protocol::{MoveMode, ServerPacket};
 use common::hx;
 
@@ -435,11 +436,11 @@ fn death_arc_family_parses_and_decodes() {
         }
     }
 
-    // The movement-flag bits (vmangos `Objects/MovementInfo.h:28-62`).
-    assert_eq!(MoveMode::Root.flag(), 0x0000_1000);
-    assert_eq!(MoveMode::WaterWalk.flag(), 0x1000_0000);
-    assert_eq!(MoveMode::FeatherFall.flag(), 0x2000_0000);
-    assert_eq!(MoveMode::Hover.flag(), 0x4000_0000);
+    // The movement-flag bits, 3.3.5a's.
+    assert_eq!(MoveMode::Root.flag().bits(), 0x800);
+    assert_eq!(MoveMode::WaterWalk.flag().bits(), 0x1000_0000);
+    assert_eq!(MoveMode::FeatherFall.flag().bits(), 0x2000_0000);
+    assert_eq!(MoveMode::Hover.flag().bits(), 0x4000_0000);
 
     // Root alone acks per direction, with no apply dword (vmangos `HandleMoveRootAck`).
     assert_eq!(
@@ -473,7 +474,7 @@ fn move_flag_ack_bodies_differ_by_the_apply_tail() {
     use benilla_protocol::wire::Vector3d;
 
     let info = MovementInfo {
-        flags: 0,
+        flags: mf::NONE,
         flags2: 0,
         timestamp: 0x1122_3344,
         position: Vector3d {
@@ -831,7 +832,7 @@ fn gravity_collision_height_and_spline_flight_parse_and_ack() {
         }] if *height == 1.5
     ));
     let info = MovementInfo {
-        flags: 0,
+        flags: mf::NONE,
         flags2: 0,
         timestamp: 1,
         position: Vector3d {
@@ -882,8 +883,8 @@ fn gravity_collision_height_and_spline_flight_parse_and_ack() {
             "{op:#x}"
         );
     }
-    // The relay: a packed guid and a `MovementInfo` with `DISABLE_GRAVITY` (0x400), which maps
-    // onto the same 1.12.1 bit. Flags, flags2, time, x/y/z, facing, fall time.
+    // The relay: a packed guid and a `MovementInfo` with `DISABLE_GRAVITY` (0x400). Flags,
+    // flags2, time, x/y/z, facing, fall time.
     let mut relay = hx("012a");
     relay.extend_from_slice(&0x400u32.to_le_bytes());
     relay.extend_from_slice(&0u16.to_le_bytes());
@@ -892,7 +893,7 @@ fn gravity_collision_height_and_spline_flight_parse_and_ack() {
     assert!(matches!(
         p,
         ServerPacket::PlayerMove { guid: 0x2A, flags, .. }
-            if flags & messages::CLASSIC_DISABLE_GRAVITY != 0
+            if flags.contains(mf::DISABLE_GRAVITY)
     ));
 }
 

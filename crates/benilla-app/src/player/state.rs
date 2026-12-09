@@ -1,5 +1,6 @@
 //! The avatar's state, [`Player`] and its resources, and the movement constants; no systems.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use avian3d::prelude::*;
 use benilla_protocol::{JumpInfo, MoveMode};
 use bevy::prelude::*;
@@ -52,7 +53,7 @@ pub(super) const JUMP_SPEED: f32 = 7.955_547;
 /// at it too.
 pub(crate) const TERMINAL_VELOCITY: f32 = 60.148_003;
 /// Terminal fall speed under feather fall (yd/s), the whole of Slow Fall: the reference's two fall
-/// integrators pick it over [`TERMINAL_VELOCITY`] while `MOVEFLAG_SAFE_FALL` is set (vmangos's
+/// integrators pick it over [`TERMINAL_VELOCITY`] while `MOVEFLAG_FALLING_SLOW` is set (vmangos's
 /// `terminalSavefallVelocity`).
 pub(crate) const FEATHER_TERMINAL_VELOCITY: f32 = 7.0;
 /// Hover's clearance (yd), the whole of Hover: the walk resolver probes further down and writes the
@@ -103,10 +104,10 @@ pub(super) const WEDGE_MIN_FALL: f32 = 1.0;
 /// The one-shot air nudge (yd/s) a standstill jump may steer by. The reference's is the live
 /// `min(walk, run)`; this is the default walk speed, not the live one.
 pub(super) const AIR_NUDGE_SPEED: f32 = 2.5;
-/// The FALLINGFAR distance leg (yd): a jump arc (launch vz ≠ 0) latches it once this far below its
+/// The FALLING_FAR distance leg (yd): a jump arc (launch vz ≠ 0) latches it once this far below its
 /// launch height, and the anim swaps to Fall(40); a flat jump never does.
 pub(super) const FALL_FAR_DROP: f32 = 0.111_11;
-/// The FALLINGFAR timer leg (s): a step-off fall (launch vz = 0) latches it after 500 ms airborne
+/// The FALLING_FAR timer leg (s): a step-off fall (launch vz = 0) latches it after 500 ms airborne
 /// (`0x1f4`), about 2.41 yd of free fall from rest.
 pub(super) const FALL_FAR_TIME: f32 = 0.5;
 /// Skin width (yd) kept between the capsule and geometry on casts.
@@ -173,10 +174,10 @@ pub(crate) struct MoveModes {
 impl MoveModes {
     /// A unit's own modes when we take it over (`UnitMoveModes`): its movement state is per unit,
     /// so a root it took while observed holds once it is ours.
-    pub(crate) fn of_unit(word: u32) -> Self {
+    pub(crate) fn of_unit(word: MoveFlags) -> Self {
         let mut modes = Self {
-            rooted: word & crate::creature_anim::move_flags::ROOT != 0,
-            pending_root: word & crate::creature_anim::move_flags::PENDING_ROOT != 0,
+            rooted: word.intersects(crate::creature_anim::move_flags::ROOT),
+            pending_root: word.intersects(crate::creature_anim::move_flags::PENDING_ROOT),
             ..Self::default()
         };
         modes.merge_from_wire(word);
@@ -204,23 +205,23 @@ impl MoveModes {
     }
 
     /// Every bit [`Self::wire_flags`] can set.
-    pub(crate) const WIRE_BITS: u32 = {
+    pub(crate) const WIRE_BITS: MoveFlags = {
         use crate::creature_anim::move_flags as f;
         f::ROOT
-            | f::PENDING_ROOT
-            | f::WATER_WALKING
-            | f::SAFE_FALL
-            | f::HOVER
-            | f::LEVITATING
-            | f::CAN_FLY
+            .union(f::PENDING_ROOT)
+            .union(f::WATERWALKING)
+            .union(f::FALLING_SLOW)
+            .union(f::HOVER)
+            .union(f::DISABLE_GRAVITY)
+            .union(f::CAN_FLY)
     };
 
     /// The granted modes as `MOVEMENTFLAGS` bits, which every outbound packet must carry: the
     /// reference's wire word is its live state (`[cmov+0x40]`), and a mode we drop is cleared by
     /// the server's next echo.
-    pub(crate) fn wire_flags(&self) -> u32 {
+    pub(crate) fn wire_flags(&self) -> MoveFlags {
         use crate::creature_anim::move_flags as f;
-        let mut flags = 0;
+        let mut flags = MoveFlags::empty();
         if self.rooted {
             flags |= f::ROOT;
         }
@@ -228,16 +229,16 @@ impl MoveModes {
             flags |= f::PENDING_ROOT;
         }
         if self.water_walking {
-            flags |= f::WATER_WALKING;
+            flags |= f::WATERWALKING;
         }
         if self.feather_fall {
-            flags |= f::SAFE_FALL;
+            flags |= f::FALLING_SLOW;
         }
         if self.hover {
             flags |= f::HOVER;
         }
         if self.levitating {
-            flags |= f::LEVITATING;
+            flags |= f::DISABLE_GRAVITY;
         }
         if self.can_fly {
             flags |= f::CAN_FLY;
@@ -245,18 +246,18 @@ impl MoveModes {
         flags
     }
 
-    /// Lift the granted modes out of a server-authored flag word; the reference's merge mask
-    /// `0x75a0_7dff` holds all five. Deviation: root is not merged, because a bare pose unrooting
+    /// Lift the granted modes out of a server-authored flag word; the merge mask
+    /// `0x77e0_3dff` holds all five. Deviation: root is not merged, because a bare pose unrooting
     /// us while the server still roots us streams motion into `CHEAT_TYPE_ROOT_MOVE`; vmangos keeps
     /// a rooted mover's root bit (`MovementHandler.cpp:1064`), so the reference's merge of it is a
     /// no-op anyway.
-    pub(crate) fn merge_from_wire(&mut self, wire: u32) {
+    pub(crate) fn merge_from_wire(&mut self, wire: MoveFlags) {
         use crate::creature_anim::move_flags as f;
-        self.water_walking = wire & f::WATER_WALKING != 0;
-        self.feather_fall = wire & f::SAFE_FALL != 0;
-        self.hover = wire & f::HOVER != 0;
-        self.levitating = wire & f::LEVITATING != 0;
-        self.can_fly = wire & f::CAN_FLY != 0;
+        self.water_walking = wire.intersects(f::WATERWALKING);
+        self.feather_fall = wire.intersects(f::FALLING_SLOW);
+        self.hover = wire.intersects(f::HOVER);
+        self.levitating = wire.intersects(f::DISABLE_GRAVITY);
+        self.can_fly = wire.intersects(f::CAN_FLY);
     }
 }
 
@@ -317,17 +318,21 @@ impl MoverInput {
 }
 
 /// Strip from a freshly built flag word what a gated mover cannot hold: the direction bits while
-/// translation is gated (the allow-list drops the move commands and the root masks `0xffe07f00`, so
+/// translation is gated (the allow-list drops the move commands and the root masks `0xff303f00`, so
 /// the anim resolver sees no motion) and the turn bits while turning is gated. The reference's
 /// emitters refuse at the source; ours rebuilds the word each frame. Modes and SWIMMING ride on.
-pub(crate) fn incapacitated_flags(flags: u32, translate_gated: bool, turn_gated: bool) -> u32 {
+pub(crate) fn incapacitated_flags(
+    flags: MoveFlags,
+    translate_gated: bool,
+    turn_gated: bool,
+) -> MoveFlags {
     use crate::creature_anim::move_flags as f;
     let mut out = flags;
     if translate_gated {
         out &= !f::ANY_MOVE;
     }
     if turn_gated {
-        out &= !(f::TURN_LEFT | f::TURN_RIGHT);
+        out &= !(f::LEFT | f::RIGHT);
     }
     out
 }
@@ -343,7 +348,7 @@ pub(crate) struct Player {
     /// emitter adds it to the forward axis, but a W or S key-down clears it first
     /// ([`autorun_cancelled`]), so it is not a held W: autorun then S walks backward.
     pub(crate) autorun: bool,
-    /// Walk mode, `MOVEFLAG_WALK_MODE` (`0x100`), toggled by `ToggleRun` from the word's current
+    /// Walk mode, `MOVEFLAG_WALKING` (`0x100`), toggled by `ToggleRun` from the word's current
     /// bit. Observers read our gait off it, and it is in the server-authored merge mask, so a
     /// server move can flip it ([`super::wire_in`]); it owes no ack.
     pub(super) walking: bool,
@@ -389,7 +394,7 @@ pub(crate) struct Player {
     pub(super) horiz_vel: Vec3,
     /// The movement flags we last streamed; this frame's are diffed against them to emit a
     /// `MSG_MOVE_*` per axis transition.
-    pub(super) move_flags: u32,
+    pub(super) move_flags: MoveFlags,
     /// Last frame's facing: any change off the turn axis streams `MSG_MOVE_SET_FACING`, moving or
     /// not (exact equality).
     pub(super) last_facing: f32,
@@ -468,23 +473,23 @@ pub(crate) struct Player {
     /// The launch vertical speed, recorded before this frame's gravity: [`Self::jump_zspeed`] is
     /// seeded from this, since `vel_y` is already a step down the arc when [`super::arc`] runs.
     pub(super) launch_vz: f32,
-    /// Whether the arc's direction nibble (`[movement+0x40] & 0xf`) is set: air control opens only
+    /// Whether the arc's direction nibble (`[movement+0x44] & 0xf`) is set: air control opens only
     /// while it is clear, so a knockback, which plants FORWARD, never steers. Seeded at take-off,
     /// set by the nudge, cleared when the arc ends.
     pub(super) arc_dirs_set: bool,
     /// This arc is a knockback's, so its planted FORWARD rides the wire the whole arc (the send
-    /// mask `0x75a07dff` keeps bit 0).
+    /// mask keeps bit 0).
     pub(super) knock_arc: bool,
     /// Airborne at the end of the last mover step: the mover's own record, since
     /// [`Self::airborne_since`] is written by [`super::flags`], which runs after the mover.
     pub(super) airborne_prev: bool,
     /// The direction bits the current arc launched with: mid-air they are the actual motion, so the
     /// live flags read them instead of the keys; re-seeded by the air nudge, stale while grounded.
-    pub(super) airborne_dirs: u32,
-    /// Launch height (Bevy Y), the client's fall-start z snapshot (`+0x84`): the FALLINGFAR
+    pub(super) airborne_dirs: MoveFlags,
+    /// Launch height (Bevy Y), the client's fall-start z snapshot (`+0x84`): the FALLING_FAR
     /// distance leg measures descent below it.
     pub(super) fall_start_y: f32,
-    /// `MOVEFLAG_FALLINGFAR` latched for this arc ([`FALL_FAR_DROP`], [`FALL_FAR_TIME`]); only
+    /// `MOVEFLAG_FALLING_FAR` latched for this arc ([`FALL_FAR_DROP`], [`FALL_FAR_TIME`]); only
     /// landing clears it, as the client's fall stop does.
     pub(super) fall_far: bool,
     /// The facing (Bevy yaw, radians): the aim sent as orientation and the basis WASD move in.
@@ -600,7 +605,7 @@ impl Player {
 
     /// A player whose last streamed movement word is `flags`, for the gates that read it.
     #[cfg(test)]
-    pub(crate) fn with_move_flags(flags: u32) -> Self {
+    pub(crate) fn with_move_flags(flags: MoveFlags) -> Self {
         Self {
             move_flags: flags,
             ..Self::default()
@@ -675,13 +680,13 @@ impl Player {
 
     /// The movement flags as last streamed; the water foam tests `& 0xf` (translating) and `& 0x30`
     /// (turning) on them, as the reference's ripple driver does.
-    pub(crate) fn move_flags(&self) -> u32 {
+    pub(crate) fn move_flags(&self) -> MoveFlags {
         self.move_flags
     }
 
     /// Set the streamed flags word, as the mover does each frame.
     #[cfg(test)]
-    pub(crate) fn set_move_flags(&mut self, flags: u32) {
+    pub(crate) fn set_move_flags(&mut self, flags: MoveFlags) {
         self.move_flags = flags;
     }
 
@@ -712,7 +717,10 @@ impl Player {
     /// no direction bit set, and live, not averaged like the weather wind's. The precipitation
     /// slab's tilt reads it.
     pub(crate) fn planar_speed(&self) -> f32 {
-        if self.move_flags & 0xf == 0 {
+        if !self
+            .move_flags
+            .intersects(crate::creature_anim::move_flags::DIRECTIONS)
+        {
             return 0.0;
         }
         self.horiz_vel.with_y(0.0).length()
@@ -772,7 +780,7 @@ pub(super) fn autorun_cancelled(
 /// other state is refused while translating or swimming (`0x20000f`), SLEEP also while turning
 /// (which falls through into that test). FALLING is in neither mask. It is the one setter, so the X
 /// key, the posture emotes and the AFK sit all go through it.
-pub(super) fn stand_state_refused(reads_dead: bool, move_flags: u32, new_state: u8) -> bool {
+pub(super) fn stand_state_refused(reads_dead: bool, move_flags: MoveFlags, new_state: u8) -> bool {
     use crate::creature_anim::move_flags as f;
     // Health <= 0 or `UNIT_DYNAMIC_FLAGS & 0x20`, a feigner, refuses in both directions, so it
     // comes before the stand-up exit.
@@ -784,28 +792,29 @@ pub(super) fn stand_state_refused(reads_dead: bool, move_flags: u32, new_state: 
         return false;
     }
     // SLEEP's turn test falls through into the shared one.
-    if new_state == 3 && move_flags & (f::TURN_LEFT | f::TURN_RIGHT) != 0 {
+    if new_state == 3 && move_flags.intersects(f::LEFT | f::RIGHT) {
         return true;
     }
-    move_flags & (f::ANY_MOVE | f::SWIMMING) != 0
+    move_flags.intersects(f::ANY_MOVE | f::SWIMMING)
 }
 
 #[cfg(test)]
 mod stand_state_tests {
     use super::stand_state_refused;
     use crate::creature_anim::move_flags as f;
+    use crate::creature_anim::move_flags::MoveFlags;
 
     #[test]
     fn a_body_that_reads_dead_can_neither_sit_nor_stand() {
         for state in [0u8, 1, 2, 3, 8] {
             assert!(
-                stand_state_refused(true, 0, state),
+                stand_state_refused(true, MoveFlags::empty(), state),
                 "stand state {state} refused on a body that reads dead — standing up included, \
                  which is the one case the movement-word gate below would have let through"
             );
         }
         assert!(
-            !stand_state_refused(false, 0, 1),
+            !stand_state_refused(false, MoveFlags::empty(), 1),
             "and the same still body, alive, is granted its sit — the guard is the death, not the \
              standing still"
         );
@@ -838,7 +847,7 @@ mod stand_state_tests {
     #[test]
     fn sitting_is_refused_while_translating_and_allowed_while_merely_turning() {
         assert!(
-            !stand_state_refused(false, 0, 1),
+            !stand_state_refused(false, MoveFlags::empty(), 1),
             "standing still: sit granted"
         );
         for bit in [f::FORWARD, f::BACKWARD, f::STRAFE_LEFT, f::STRAFE_RIGHT] {
@@ -847,14 +856,14 @@ mod stand_state_tests {
                 "translating: sit refused"
             );
         }
-        for bit in [f::TURN_LEFT, f::TURN_RIGHT] {
+        for bit in [f::LEFT, f::RIGHT] {
             assert!(
                 !stand_state_refused(false, bit, 1),
                 "turning in place: sit granted"
             );
         }
         // Mode bits are not movement.
-        for bit in [f::ROOT, f::WATER_WALKING, f::FALLING, f::WALK_MODE] {
+        for bit in [f::ROOT, f::WATERWALKING, f::FALLING, f::WALKING] {
             assert!(
                 !stand_state_refused(false, bit, 1),
                 "mode bit {bit:#x} is not a move"
@@ -867,12 +876,12 @@ mod stand_state_tests {
     fn sleep_takes_both_tests_so_it_is_the_strictest_posture() {
         // The turn test is SLEEP's alone.
         assert!(
-            stand_state_refused(false, f::TURN_LEFT, 3),
+            stand_state_refused(false, f::LEFT, 3),
             "turning: /sleep refused"
         );
-        assert!(stand_state_refused(false, f::TURN_RIGHT, 3));
+        assert!(stand_state_refused(false, f::RIGHT, 3));
         assert!(
-            !stand_state_refused(false, f::TURN_LEFT, 1),
+            !stand_state_refused(false, f::LEFT, 1),
             "turning blocks ONLY the sleep — a sit is granted"
         );
         // The shared test it falls into.
@@ -887,7 +896,7 @@ mod stand_state_tests {
         // Standing up from SLEEP is still ungated, by SLEEP's whole `0x20003f`.
         assert!(!stand_state_refused(
             false,
-            f::TURN_LEFT | f::TURN_RIGHT | f::ANY_MOVE | f::SWIMMING,
+            f::LEFT | f::RIGHT | f::ANY_MOVE | f::SWIMMING,
             0
         ));
         // FALLING is in neither mask.
@@ -1012,12 +1021,12 @@ mod move_mode_tests {
     fn each_granted_mode_rides_the_wire_word_as_its_own_bit() {
         for (mode, bit) in [
             (MoveMode::Root, f::ROOT),
-            (MoveMode::WaterWalk, f::WATER_WALKING),
-            (MoveMode::FeatherFall, f::SAFE_FALL),
+            (MoveMode::WaterWalk, f::WATERWALKING),
+            (MoveMode::FeatherFall, f::FALLING_SLOW),
             (MoveMode::Hover, f::HOVER),
         ] {
             let mut modes = MoveModes::default();
-            assert_eq!(modes.wire_flags(), 0);
+            assert!(modes.wire_flags().is_empty());
             modes.set(mode, true);
             assert_eq!(
                 modes.wire_flags(),
@@ -1030,7 +1039,7 @@ mod move_mode_tests {
                 "{mode:?}: our bit and the protocol's agree"
             );
             modes.set(mode, false);
-            assert_eq!(modes.wire_flags(), 0, "{mode:?} revokes cleanly");
+            assert!(modes.wire_flags().is_empty(), "{mode:?} revokes cleanly");
         }
     }
 
@@ -1043,10 +1052,10 @@ mod move_mode_tests {
         }
         assert_eq!(
             modes.wire_flags(),
-            f::SAFE_FALL | f::HOVER | f::WATER_WALKING
+            f::FALLING_SLOW | f::HOVER | f::WATERWALKING
         );
         modes.set(MoveMode::Hover, false);
-        assert_eq!(modes.wire_flags(), f::SAFE_FALL | f::WATER_WALKING);
+        assert_eq!(modes.wire_flags(), f::FALLING_SLOW | f::WATERWALKING);
     }
 
     #[test]
@@ -1055,12 +1064,12 @@ mod move_mode_tests {
             rooted: true,
             ..Default::default()
         };
-        modes.merge_from_wire(0); // a pose claiming no modes at all
+        modes.merge_from_wire(f::MoveFlags::empty()); // a pose claiming no modes at all
         assert!(modes.rooted, "only the ack'd opcode may unroot");
         assert!(!modes.hover && !modes.feather_fall && !modes.water_walking && !modes.levitating);
 
         // The other four follow the wire both ways, which is how `.cheat fly` arrives.
-        modes.merge_from_wire(f::SAFE_FALL | f::HOVER | f::WATER_WALKING | f::LEVITATING);
+        modes.merge_from_wire(f::FALLING_SLOW | f::HOVER | f::WATERWALKING | f::DISABLE_GRAVITY);
         assert!(modes.hover && modes.feather_fall && modes.water_walking && modes.levitating);
         assert!(modes.rooted, "still ours alone");
     }
@@ -1127,7 +1136,7 @@ mod move_mode_tests {
             MoveMode::Hover,
         ] {
             assert_ne!(
-                mode.flag(),
+                mode.flag().bits(),
                 crate::player::UNIT_FLAG_STUNNED,
                 "{mode:?} is a MOVEMENTFLAGS bit; the stun gate is a descriptor bit"
             );
@@ -1340,8 +1349,8 @@ mod move_mode_tests {
 
     #[test]
     fn the_incapacitate_suppressions_take_exactly_their_own_bits() {
-        let keys = f::FORWARD | f::STRAFE_LEFT | f::TURN_LEFT;
-        let modes = f::ROOT | f::SWIMMING | f::SAFE_FALL | f::HOVER | f::WATER_WALKING;
+        let keys = f::FORWARD | f::STRAFE_LEFT | f::LEFT;
+        let modes = f::ROOT | f::SWIMMING | f::FALLING_SLOW | f::HOVER | f::WATERWALKING;
 
         assert_eq!(
             incapacitated_flags(keys | modes, false, false),
@@ -1350,7 +1359,7 @@ mod move_mode_tests {
         );
         assert_eq!(
             incapacitated_flags(keys | modes, true, false),
-            f::TURN_LEFT | modes,
+            f::LEFT | modes,
             "a PURE root (Frost Nova) takes the direction bits and leaves the pivot — turn is on \
              the reference's allow-list on purpose"
         );
@@ -1371,7 +1380,7 @@ mod move_mode_tests {
         assert_eq!(
             blocked & f::SWIMMING,
             f::SWIMMING,
-            "a rooted swimmer is still swimming — `0xffe07f00` preserves 0x200000"
+            "a rooted swimmer is still swimming — `0xff303f00` preserves 0x20_0000"
         );
     }
 }

@@ -16,7 +16,7 @@ impl WorldWriter {
     pub fn send_movement(
         &mut self,
         opcode: u16,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
@@ -52,7 +52,7 @@ impl WorldWriter {
     pub fn move_not_active_mover(
         &mut self,
         guid: u64,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         fall_time: u32,
@@ -82,7 +82,7 @@ impl WorldWriter {
         &mut self,
         opcode: u16,
         mover: u64,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         flags2: u16,
         pos: [f32; 3],
         orientation: f32,
@@ -139,7 +139,7 @@ impl WorldWriter {
     pub fn controlled_vehicle(
         &mut self,
         mover: u64,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pose: ([f32; 3], f32),
         seat: Option<(u64, u8)>,
     ) -> Result<()> {
@@ -168,7 +168,7 @@ impl WorldWriter {
     /// The server checks `spline_id` against its newest, then relocates us and tells observers.
     pub fn move_spline_done(
         &mut self,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         spline_id: u32,
@@ -193,7 +193,7 @@ impl WorldWriter {
         guid: u64,
         counter: u32,
         speed: f32,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
@@ -227,7 +227,7 @@ impl WorldWriter {
         guid: u64,
         counter: u32,
         height: f32,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pose: ([f32; 3], f32),
     ) -> Result<()> {
         let info = movement_info(pose.0, pose.1, flags);
@@ -249,7 +249,7 @@ impl WorldWriter {
         counter: u32,
         mode: MoveMode,
         apply: bool,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pose: ([f32; 3], f32),
         pitch: f32,
         fall_time: u32,
@@ -280,7 +280,7 @@ impl WorldWriter {
         guid: u64,
         counter: u32,
         launch: JumpInfo,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pose: ([f32; 3], f32),
         transport: Option<TransportPose>,
     ) -> Result<()> {

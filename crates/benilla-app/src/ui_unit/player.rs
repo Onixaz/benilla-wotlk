@@ -146,8 +146,10 @@ impl PlayerStateLive<'_, '_> {
         let player = self.player.as_deref();
         let flying = player.is_some_and(|p| p.flying);
         Some(match test {
-            PlayerTest::Swimming => player
-                .is_some_and(|p| p.move_flags() & crate::creature_anim::move_flags::SWIMMING != 0),
+            PlayerTest::Swimming => player.is_some_and(|p| {
+                p.move_flags()
+                    .intersects(crate::creature_anim::move_flags::SWIMMING)
+            }),
             PlayerTest::Mounted => fields.unit_is_mounted(),
             PlayerTest::Flying => flying,
             PlayerTest::FlyingOrVehicle => self.vehicle.flying(player).unwrap_or(flying),

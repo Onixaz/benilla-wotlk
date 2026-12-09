@@ -6,6 +6,7 @@
 //! It runs in [`WorldStage::Net`], before `Input`, so a server teleport snaps, streams and covers
 //! in one frame. Coordinates cross from WoW into Bevy space here (`wow_to_bevy`).
 
+use crate::creature_anim::move_flags::MoveFlags;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -231,29 +232,29 @@ pub(crate) struct UnitSpeeds(pub(crate) MoveSpeeds);
 ///
 /// No zero-`walk` fallback: the constructor's zeroed speeds are never observable, since the
 /// post-create apply applies our own speed block as it does a remote one.
-pub(crate) fn current_speed(s: &MoveSpeeds, flags: u32) -> f32 {
+pub(crate) fn current_speed(s: &MoveSpeeds, flags: MoveFlags) -> f32 {
     use crate::creature_anim::move_flags as f;
-    if flags & (f::ANY_MOVE | f::ASCENDING | f::DESCENDING) == 0 {
+    if !flags.intersects(f::ANY_MOVE | f::ASCENDING | f::DESCENDING) {
         return 0.0;
     }
-    if flags & f::FLYING != 0 {
-        return if flags & f::BACKWARD != 0 {
+    if flags.intersects(f::FLYING) {
+        return if flags.intersects(f::BACKWARD) {
             s.flight_back.min(s.flight)
         } else {
             s.flight
         };
     }
-    if flags & f::SWIMMING != 0 {
-        return if flags & f::BACKWARD != 0 {
+    if flags.intersects(f::SWIMMING) {
+        return if flags.intersects(f::BACKWARD) {
             s.swim_back.min(s.swim)
         } else {
             s.swim
         };
     }
-    if flags & f::WALK_MODE != 0 {
+    if flags.intersects(f::WALKING) {
         return s.walk.min(s.run);
     }
-    if flags & f::BACKWARD != 0 {
+    if flags.intersects(f::BACKWARD) {
         return s.run_back.min(s.run);
     }
     s.run
@@ -1124,7 +1125,7 @@ pub(crate) enum VehicleCommand {
     Pitch {
         opcode: u16,
         mover: u64,
-        flags: u32,
+        flags: MoveFlags,
         flags2: u16,
         pos: [f32; 3],
         orientation: f32,
@@ -1134,7 +1135,7 @@ pub(crate) enum VehicleCommand {
     /// `CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE`.
     Controlled {
         mover: u64,
-        flags: u32,
+        flags: MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         seat: Option<(u64, u8)>,
@@ -1151,11 +1152,11 @@ pub(crate) enum VehicleCommand {
 /// A message to the server through the write thread, carrying any pose it needs.
 #[derive(Debug)]
 pub(crate) enum ClientCommand {
-    /// A self-movement packet. Each tail is written iff its flag is set (`JUMPING`, `SWIMMING`,
+    /// A self-movement packet. Each tail is written iff its flag is set (`FALLING`, `SWIMMING`,
     /// `ON_TRANSPORT`): a flag without its tail desyncs the server's parse.
     Move {
         kind: MoveKind,
-        flags: u32,
+        flags: MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         /// Swim pitch (radians, up positive).
@@ -1168,7 +1169,7 @@ pub(crate) enum ClientCommand {
     /// `CMSG_MOVE_SPLINE_DONE`: a server spline that drove our player ended. The server holds the
     /// mover spline-pending until it arrives.
     MoveSplineDone {
-        flags: u32,
+        flags: MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         spline_id: u32,
@@ -1180,7 +1181,7 @@ pub(crate) enum ClientCommand {
         guid: u64,
         counter: u32,
         speed: f32,
-        flags: u32,
+        flags: MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
@@ -1211,7 +1212,7 @@ pub(crate) enum ClientCommand {
     /// `CMSG_MOVE_NOT_ACTIVE_MOVER`: the server re-broadcasts a stop from this pose.
     NotActiveMover {
         guid: u64,
-        flags: u32,
+        flags: MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         fall_time: u32,
@@ -1434,7 +1435,7 @@ pub(crate) enum ClientCommand {
         pet_guid: u64,
         spell_id: u32,
         shot: benilla_protocol::messages::TrajectoryShot,
-        flags: u32,
+        flags: MoveFlags,
         flags2: u16,
         pos: [f32; 3],
         orientation: f32,
@@ -1445,7 +1446,7 @@ pub(crate) enum ClientCommand {
         caster: u64,
         spell_id: u32,
         shot: benilla_protocol::messages::TrajectoryShot,
-        flags: u32,
+        flags: MoveFlags,
         flags2: u16,
         pos: [f32; 3],
         orientation: f32,
@@ -2319,7 +2320,7 @@ pub(crate) enum ClientCommand {
         counter: u32,
         mode: MoveMode,
         apply: bool,
-        flags: u32,
+        flags: MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
@@ -2332,7 +2333,7 @@ pub(crate) enum ClientCommand {
         guid: u64,
         counter: u32,
         height: f32,
-        flags: u32,
+        flags: MoveFlags,
         pos: [f32; 3],
         orientation: f32,
     },
@@ -2343,7 +2344,7 @@ pub(crate) enum ClientCommand {
         guid: u64,
         counter: u32,
         launch: JumpInfo,
-        flags: u32,
+        flags: MoveFlags,
         pos: [f32; 3],
         orientation: f32,
         transport: Option<TransportPose>,
@@ -2884,7 +2885,7 @@ pub(crate) struct SelfMoveMessage {
     pub(crate) position: [f32; 3],
     pub(crate) orientation: f32,
     /// Merged under [`crate::creature_anim::move_flags::SERVER_AUTHORED`], never assigned.
-    pub(crate) flags: u32,
+    pub(crate) flags: MoveFlags,
     pub(crate) pitch: f32,
     pub(crate) fall_time: u32,
     pub(crate) jump: Option<benilla_protocol::JumpInfo>,
@@ -2898,7 +2899,7 @@ pub(crate) struct SelfMoveMessage {
 /// flying at once.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct SelfCreateMover {
-    pub(crate) flags: u32,
+    pub(crate) flags: MoveFlags,
     pub(crate) pitch: f32,
 }
 
@@ -3256,14 +3257,14 @@ mod tests {
         let s = vanilla();
         assert_eq!(current_speed(&s, f::FORWARD), 7.0, "plain run");
         assert_eq!(current_speed(&s, f::BACKWARD), 4.5, "the backward min");
-        assert_eq!(current_speed(&s, f::FORWARD | f::WALK_MODE), 2.5, "walk");
+        assert_eq!(current_speed(&s, f::FORWARD | f::WALKING), 2.5, "walk");
         assert_eq!(
-            current_speed(&s, f::BACKWARD | f::WALK_MODE),
+            current_speed(&s, f::BACKWARD | f::WALKING),
             2.5,
             "walking backwards is a WALK, not a run-back: the walk arm is taken first"
         );
         // A strafing walker likewise.
-        assert_eq!(current_speed(&s, f::STRAFE_LEFT | f::WALK_MODE), 2.5);
+        assert_eq!(current_speed(&s, f::STRAFE_LEFT | f::WALKING), 2.5);
     }
 
     /// The swim arm precedes the walk arm.
@@ -3272,11 +3273,11 @@ mod tests {
         use crate::creature_anim::move_flags as f;
         let s = vanilla();
         assert_eq!(
-            current_speed(&s, f::FORWARD | f::SWIMMING | f::WALK_MODE),
+            current_speed(&s, f::FORWARD | f::SWIMMING | f::WALKING),
             s.swim
         );
         assert_eq!(
-            current_speed(&s, f::BACKWARD | f::SWIMMING | f::WALK_MODE),
+            current_speed(&s, f::BACKWARD | f::SWIMMING | f::WALKING),
             2.5,
             "the swim arm's own backward min — reached, and unaffected by the walk bit"
         );
@@ -3296,7 +3297,7 @@ mod tests {
             turn_rate: std::f32::consts::PI,
             ..Default::default()
         };
-        assert_eq!(current_speed(&s, f::FORWARD | f::WALK_MODE), 7.0);
+        assert_eq!(current_speed(&s, f::FORWARD | f::WALKING), 7.0);
         assert_eq!(current_speed(&s, f::BACKWARD), 7.0);
         assert_eq!(current_speed(&s, f::FORWARD | f::SWIMMING), 4.0);
         assert_eq!(current_speed(&s, f::BACKWARD | f::SWIMMING), 4.0);
@@ -3308,20 +3309,16 @@ mod tests {
     fn a_mode_is_not_a_motion_and_a_zero_walk_speed_is_a_zero() {
         use crate::creature_anim::move_flags as f;
         let s = vanilla();
-        assert_eq!(current_speed(&s, 0), 0.0);
-        assert_eq!(
-            current_speed(&s, f::WALK_MODE),
-            0.0,
-            "a mode is not a motion"
-        );
-        assert_eq!(current_speed(&s, f::TURN_LEFT | f::ROOT | f::SWIMMING), 0.0);
+        assert_eq!(current_speed(&s, f::MoveFlags::empty()), 0.0);
+        assert_eq!(current_speed(&s, f::WALKING), 0.0, "a mode is not a motion");
+        assert_eq!(current_speed(&s, f::LEFT | f::ROOT | f::SWIMMING), 0.0);
 
         let unfilled = MoveSpeeds {
             run: 7.0,
             ..Default::default()
         };
         assert_eq!(
-            current_speed(&unfilled, f::FORWARD | f::WALK_MODE),
+            current_speed(&unfilled, f::FORWARD | f::WALKING),
             0.0,
             "no fallback: `min(walk, run)` with walk 0 is 0"
         );

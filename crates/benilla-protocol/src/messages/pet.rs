@@ -479,6 +479,7 @@ pub fn pet_rename(pet_guid: u64, name: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::messages::move_flags as mf;
 
     /// 12340 reads `SMSG_CAST_FAILED`'s body here (`0x806c30`): count, spell, reason, args.
     #[test]
@@ -631,7 +632,7 @@ mod tests {
             speed: 30.0,
         };
         let stop = crate::messages::MovementInfo {
-            flags: 0,
+            flags: mf::NONE,
             flags2: 0,
             timestamp: 9,
             position: Vector3d {
@@ -668,7 +669,7 @@ mod tests {
             speed: 30.0,
         };
         let stop = crate::messages::MovementInfo {
-            flags: 0,
+            flags: mf::NONE,
             flags2: 0,
             timestamp: 9,
             position: Vector3d {

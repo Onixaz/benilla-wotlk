@@ -4,6 +4,7 @@
 mod common;
 
 use benilla_protocol::events::{decode, SessionEvent};
+use benilla_protocol::messages::move_flags as mf;
 use benilla_protocol::messages::{self, MovementInfo};
 use benilla_protocol::wire::Vector3d;
 use benilla_protocol::ServerPacket;
@@ -174,7 +175,7 @@ fn client_bodies_golden() {
         "CMSG_INSPECT body (a raw guid, same shape as full_guid)"
     );
     let mi = MovementInfo {
-        flags: 0x1,
+        flags: mf::FORWARD,
         timestamp: 0x0102_0304,
         position: Vector3d {
             x: -8949.95,

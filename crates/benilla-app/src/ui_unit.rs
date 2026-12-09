@@ -2,6 +2,7 @@
 //! [`UnitState`] per token for the engine-free `Unit*` bindings, plus the unit events; the Lua API
 //! never reaches into the ECS.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use benilla_formats::ChrClasses;
@@ -1082,8 +1083,9 @@ impl SeatedVehicle<'_, '_> {
             if driven {
                 player.is_some_and(|p| p.flying)
             } else {
-                let word = remote.map_or(0, |r| r.flags) | modes.map_or(0, |m| m.0);
-                word & crate::creature_anim::move_flags::FLYING != 0
+                let word = remote.map_or(MoveFlags::empty(), |r| r.flags)
+                    | modes.map_or(MoveFlags::empty(), |m| m.0);
+                word.intersects(crate::creature_anim::move_flags::FLYING)
             }
         }))
     }
@@ -1139,11 +1141,11 @@ mod tests {
     /// vehicle answer at all.
     #[test]
     fn the_seated_vehicle_answers_for_flying() {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
         use crate::vehicle::{Passenger, SEATED};
         use bevy::ecs::system::SystemState;
 
-        let ask = |state: u8, vehicle: Option<(bool, u32)>, player_flying: bool| {
+        let ask = |state: u8, vehicle: Option<(bool, MoveFlags)>, player_flying: bool| {
             let mut world = World::new();
             let mut index = crate::net::GuidIndex(Default::default());
             if let Some((driven, word)) = vehicle {
@@ -1168,8 +1170,14 @@ mod tests {
             sys.get(&world).flying(Some(&player))
         };
         assert_eq!(ask(SEATED, Some((false, FLYING)), false), Some(true));
-        assert_eq!(ask(SEATED, Some((false, 0)), true), Some(false));
-        assert_eq!(ask(SEATED, Some((true, 0)), true), Some(true));
+        assert_eq!(
+            ask(SEATED, Some((false, MoveFlags::empty())), true),
+            Some(false)
+        );
+        assert_eq!(
+            ask(SEATED, Some((true, MoveFlags::empty())), true),
+            Some(true)
+        );
         assert_eq!(ask(SEATED, None, true), Some(false));
         assert_eq!(ask(1, Some((false, FLYING)), false), None);
     }

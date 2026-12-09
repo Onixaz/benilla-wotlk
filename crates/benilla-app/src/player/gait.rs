@@ -2,6 +2,7 @@
 //! [`super::control`] calls [`drive_body_heading`] once per controlled frame, after the move flags
 //! are final.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use crate::creature_anim::{ease_strafe_yaw, move_flags, strafe_body_offset, wrap_pi};
 
 use super::{Player, STATIONARY_CHASE_RATE};
@@ -19,7 +20,7 @@ use super::{Player, STATIONARY_CHASE_RATE};
 #[allow(clippy::too_many_arguments)] // the frame's flags and the mover's, one each
 pub(super) fn drive_body_heading(
     player: &mut Player,
-    move_flags_now: u32,
+    move_flags_now: MoveFlags,
     dt: f32,
     swimming: bool,
     fixed: bool,
@@ -28,7 +29,7 @@ pub(super) fn drive_body_heading(
     steering: bool,
     // The mover's own turn rate in rad/s: a possessed creature settles at its own pace.
     turn_rate: f32,
-) -> u32 {
+) -> MoveFlags {
     let strafe_offset = if swimming || fixed {
         0.0
     } else {
@@ -53,11 +54,11 @@ pub(super) fn drive_body_heading(
 
     let mut anim_flags = move_flags_now;
     if !swimming && !moving && !airborne {
-        anim_flags &= !(move_flags::TURN_LEFT | move_flags::TURN_RIGHT);
+        anim_flags &= !(move_flags::LEFT | move_flags::RIGHT);
         if body_turn_step > 1e-5 {
-            anim_flags |= move_flags::TURN_LEFT; // +yaw = turning left
+            anim_flags |= move_flags::LEFT; // +yaw = turning left
         } else if body_turn_step < -1e-5 {
-            anim_flags |= move_flags::TURN_RIGHT;
+            anim_flags |= move_flags::RIGHT;
         }
     }
     anim_flags
@@ -77,7 +78,7 @@ mod tests {
             };
             drive_body_heading(
                 &mut player,
-                0,
+                MoveFlags::empty(),
                 0.01,
                 false,
                 false,
@@ -104,7 +105,7 @@ mod tests {
         };
         drive_body_heading(
             &mut player,
-            0,
+            MoveFlags::empty(),
             0.01,
             false,
             false,
@@ -130,7 +131,7 @@ mod tests {
         };
         let flags = drive_body_heading(
             &mut player,
-            move_flags::TURN_LEFT,
+            move_flags::LEFT,
             0.01,
             false,
             true,
@@ -140,9 +141,8 @@ mod tests {
             std::f32::consts::PI,
         );
         assert_eq!(player.model_yaw, 1.0);
-        assert_eq!(
-            flags & (move_flags::TURN_LEFT | move_flags::TURN_RIGHT),
-            0,
+        assert!(
+            !flags.intersects(move_flags::LEFT | move_flags::RIGHT),
             "no shuffle"
         );
     }

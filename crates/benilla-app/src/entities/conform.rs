@@ -5,6 +5,7 @@
 //! [`ConformNode`] the root bones hang under, so a rider tilts with its mount while the unit's yaw
 //! and collider stay upright. `WOW_NO_MOUNT_TILT=1` disables it.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use std::sync::Arc;
 
 use avian3d::parry::bounding_volume::Aabb as ParryAabb;
@@ -139,9 +140,9 @@ fn tilt_target(sampled: Option<Vec3>) -> Option<Vec3> {
 }
 
 /// Whether the swim/fly matrix replaces the ground tilt (`0x71fd80`), easing back level included.
-fn in_swim_matrix(flags: u32, unit_rotation: Quat) -> bool {
-    flags & (move_flags::SWIMMING | move_flags::FLYING) != 0
-        && (flags & (move_flags::FORWARD | move_flags::BACKWARD) != 0
+fn in_swim_matrix(flags: MoveFlags, unit_rotation: Quat) -> bool {
+    flags.intersects(move_flags::SWIMMING | move_flags::FLYING)
+        && (flags.intersects(move_flags::FORWARD | move_flags::BACKWARD)
             || (unit_rotation * Vec3::Y).y < SWIM_SETTLED_UP_Y)
 }
 

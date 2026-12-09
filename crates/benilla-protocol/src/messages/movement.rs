@@ -1,42 +1,22 @@
 //! The `MovementInfo` body every `MSG_MOVE_*` carries, its flag bits, and the movement verbs.
 
+use crate::messages::move_flags as mf;
 use std::io::{self, Read};
 
 use crate::wire::{read_f32_le, read_u32_le, Vector3d};
 
-// MovementFlags bits (vmangos `MovementInfo.h`). ON_TRANSPORT is 1.12's 0x0200_0000
-// (`MovementInfo.h:56`), not TBC's 0x200, which 1.12 names `MOVEFLAG_UNUSED10`.
-pub(super) const MOVEMENT_FLAG_ON_TRANSPORT: u32 = 0x0200_0000;
-pub(super) const MOVEMENT_FLAG_JUMPING: u32 = 0x2000;
-pub(super) const MOVEMENT_FLAG_SWIMMING: u32 = 0x20_0000;
-/// 1.12.1's root bit, 3.3.5a's `ROOT` (`0x800`) once mapped.
-const MOVEMENT_FLAG_ROOT: u32 = 0x1000;
-pub(super) const MOVEMENT_FLAG_SPLINE_ENABLED: u32 = 0x40_0000;
-/// 1.12.1's flying bit, 3.3.5a's `FLYING` (`0x200_0000`) once mapped.
-pub const CLASSIC_FLYING: u32 = 0x100_0000;
-/// 3.3.5a's `ASCENDING` (`0x40_0000`) in the 1.12.1 word: its `MOVEFLAG_UNUSED10`, since 1.12.1's
-/// `0x40_0000` is the spline bit.
-pub const CLASSIC_ASCENDING: u32 = 0x200;
-/// 3.3.5a's `DESCENDING` (`0x80_0000`) in the 1.12.1 word, where that bit is unused.
-pub const CLASSIC_DESCENDING: u32 = 0x80_0000;
-/// 3.3.5a's `CAN_FLY` (`0x100_0000`) in the 1.12.1 word, a bit 1.12.1 never defines.
-pub const CLASSIC_CAN_FLY: u32 = 0x800_0000;
-/// 3.3.5a's `DISABLE_GRAVITY` (`0x400`) in the 1.12.1 word: the same bit, 1.12.1's levitating.
-pub const CLASSIC_DISABLE_GRAVITY: u32 = 0x400;
-/// 3.3.5a's `PENDING_ROOT` (`0x10_0000`) in the 1.12.1 word, a bit 1.12.1 never defines: a root
-/// held off while the body falls, applied on landing (`0x9884b8`).
-pub const CLASSIC_PENDING_ROOT: u32 = 0x8000_0000;
+use super::MoveFlags;
 
-/// The 1.12.1-bit flags a launch leaves (`0x6f0e30`): a swim or flight ends, the root becomes a
-/// pending root (`0x6ea01d`), `CAN_FLY` clears, and the unit falls.
-pub(super) fn launch_flags(classic: u32) -> u32 {
-    let ended = MOVEMENT_FLAG_SWIMMING | CLASSIC_FLYING | MOVEMENT_FLAG_ROOT | CLASSIC_CAN_FLY;
-    let pending = if classic & MOVEMENT_FLAG_ROOT != 0 {
-        CLASSIC_PENDING_ROOT
+/// The flags a launch leaves (`0x6f0e30`): a swim or flight ends, the root becomes a pending root
+/// (`0x6ea01d`), `CAN_FLY` clears, and the unit falls.
+pub(super) fn launch_flags(flags: MoveFlags) -> MoveFlags {
+    let ended = mf::SWIMMING | mf::FLYING | mf::ROOT | mf::CAN_FLY;
+    let pending = if flags.contains(mf::ROOT) {
+        mf::PENDING_ROOT
     } else {
-        0
+        mf::NONE
     };
-    (classic & !ended) | pending | MOVEMENT_FLAG_JUMPING
+    flags.difference(ended) | pending | mf::FALLING
 }
 
 /// `MSG_MOVE_TIME_SKIPPED` inbound: a packed guid and the ms that mover's client skipped. Our own
@@ -47,117 +27,28 @@ pub(super) fn read_move_time_skipped(r: &mut &[u8]) -> io::Result<(u64, u32)> {
     Ok((guid, lag_ms))
 }
 
-/// 3.3.5a's `MovementFlags` (AzerothCore `UnitDefines.h`), where its bit differs from 1.12.1's.
-mod wotlk_flag {
-    pub const ON_TRANSPORT: u32 = 0x200;
-    pub const DISABLE_GRAVITY: u32 = 0x400;
-    pub const ROOT: u32 = 0x800;
-    pub const FALLING: u32 = 0x1000;
-    /// Set by a launch or a root taken while falling, made a root by the fall stop (`0x9884b8`).
-    pub const PENDING_ROOT: u32 = 0x10_0000;
-    pub const SWIMMING: u32 = 0x20_0000;
-    /// Set by StartAscend `0x9898e0`, cleared with [`DESCENDING`] by StopAscend `0x989940`.
-    pub const ASCENDING: u32 = 0x40_0000;
-    pub const DESCENDING: u32 = 0x80_0000;
-    /// Set and cleared only by `SMSG_MOVE_SET_CAN_FLY` / `UNSET` (`0x6ef860` events 47, 48).
-    pub const CAN_FLY: u32 = 0x100_0000;
-    pub const FLYING: u32 = 0x200_0000;
-    pub const SPLINE_ELEVATION: u32 = 0x400_0000;
-    pub const SPLINE_ENABLED: u32 = 0x800_0000;
-    /// `MovementFlags2`: the transport tail carries a second time.
-    pub const FLAG2_INTERPOLATED_MOVEMENT: u16 = 0x400;
-    /// `MovementFlags2`: pitch is on the wire without swimming or flying.
-    pub const FLAG2_ALWAYS_ALLOW_PITCHING: u16 = 0x20;
-    /// `MovementFlags2`: a flyer may pass into swimming; without it the flight collision query
-    /// adds facet flag `0x20000` (`0x75e441`).
-    pub const FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY: u16 = 0x4000;
-}
-
-/// The second flags word's swim-to-fly bit, as [`MovementInfo::flags2`] carries it.
-pub const FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY: u16 =
-    wotlk_flag::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY;
-
-/// 3.3.5a's movement flags in 1.12.1's bits. 3.3.5a moved transport to `0x200` and spline to
-/// `0x0800_0000`, shifted root through the pending bits down by one and added ascending,
-/// descending, can-fly and pending-root, which ride 1.12.1's unused bits ([`CLASSIC_ASCENDING`],
-/// [`CLASSIC_DESCENDING`], [`CLASSIC_CAN_FLY`], [`CLASSIC_PENDING_ROOT`]). Its gravity off is
-/// 1.12.1's levitating and its flying 1.12.1's `0x0100_0000`.
-pub(crate) fn classic_flags_from_wotlk(flags: u32) -> u32 {
-    // Forward through walking, and swimming, spline elevation, water walk, safe fall and hover,
-    // keep their bit.
-    let mut classic = flags & (0x1ff | 0x20_0000 | 0x400_0000 | 0x7000_0000);
-    let moved: [(u32, u32); 17] = [
-        (wotlk_flag::ON_TRANSPORT, MOVEMENT_FLAG_ON_TRANSPORT),
-        (wotlk_flag::PENDING_ROOT, CLASSIC_PENDING_ROOT),
-        (wotlk_flag::ASCENDING, CLASSIC_ASCENDING),
-        (wotlk_flag::DESCENDING, CLASSIC_DESCENDING),
-        (wotlk_flag::CAN_FLY, CLASSIC_CAN_FLY),
-        (wotlk_flag::DISABLE_GRAVITY, 0x400),
-        (wotlk_flag::ROOT, 0x1000),
-        (wotlk_flag::FALLING, MOVEMENT_FLAG_JUMPING),
-        (0x2000, 0x4000),      // falling far
-        (0x4000, 0x8000),      // pending stop
-        (0x8000, 0x1_0000),    // pending strafe stop
-        (0x1_0000, 0x2_0000),  // pending forward
-        (0x2_0000, 0x4_0000),  // pending backward
-        (0x4_0000, 0x8_0000),  // pending strafe left
-        (0x8_0000, 0x10_0000), // pending strafe right
-        (wotlk_flag::FLYING, 0x100_0000),
-        (wotlk_flag::SPLINE_ENABLED, MOVEMENT_FLAG_SPLINE_ENABLED),
-    ];
-    for (wotlk, shared) in moved {
-        if flags & wotlk != 0 {
-            classic |= shared;
-        }
-    }
-    classic
-}
-
-/// 1.12.1's movement flags in 3.3.5a's bits, the inverse of [`classic_flags_from_wotlk`] on every
-/// bit it produces.
-pub(crate) fn wotlk_flags_from_classic(classic: u32) -> u32 {
-    let mut flags = classic & (0x1ff | 0x20_0000 | 0x400_0000 | 0x7000_0000);
-    let moved: [(u32, u32); 17] = [
-        (MOVEMENT_FLAG_ON_TRANSPORT, wotlk_flag::ON_TRANSPORT),
-        (CLASSIC_PENDING_ROOT, wotlk_flag::PENDING_ROOT),
-        (CLASSIC_ASCENDING, wotlk_flag::ASCENDING),
-        (CLASSIC_DESCENDING, wotlk_flag::DESCENDING),
-        (CLASSIC_CAN_FLY, wotlk_flag::CAN_FLY),
-        (0x400, wotlk_flag::DISABLE_GRAVITY),
-        (0x1000, wotlk_flag::ROOT),
-        (MOVEMENT_FLAG_JUMPING, wotlk_flag::FALLING),
-        (0x4000, 0x2000),      // falling far
-        (0x8000, 0x4000),      // pending stop
-        (0x1_0000, 0x8000),    // pending strafe stop
-        (0x2_0000, 0x1_0000),  // pending forward
-        (0x4_0000, 0x2_0000),  // pending backward
-        (0x8_0000, 0x4_0000),  // pending strafe left
-        (0x10_0000, 0x8_0000), // pending strafe right
-        (CLASSIC_FLYING, wotlk_flag::FLYING),
-        (MOVEMENT_FLAG_SPLINE_ENABLED, wotlk_flag::SPLINE_ENABLED),
-    ];
-    for (shared, wotlk) in moved {
-        if classic & shared != 0 {
-            flags |= wotlk;
-        }
-    }
-    flags
-}
+/// `MovementFlags2`: the transport tail carries a second time.
+const FLAG2_INTERPOLATED_MOVEMENT: u16 = 0x400;
+/// `MovementFlags2`: pitch is on the wire without swimming or flying.
+const FLAG2_ALWAYS_ALLOW_PITCHING: u16 = 0x20;
+/// `MovementFlags2`: a flyer may pass into swimming; without it the flight collision query adds
+/// facet flag `0x20000` (`0x75e441`). [`MovementInfo::flags2`] carries it.
+pub const FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY: u16 = 0x4000;
 
 /// 3.3.5a's `MovementInfo` (AzerothCore `Unit::BuildMovementPacket`): `u32` flags, `u16` extra
 /// flags, time, position, facing; with `ONTRANSPORT` a packed transport guid, its local pose, a
 /// `u32` transport time, the `i8` seat, and a second time under `INTERPOLATED_MOVEMENT`; pitch when
 /// swimming, flying or `ALWAYS_ALLOW_PITCHING`; fall time; the jump under `FALLING` as `zspeed,
-/// sin, cos, xyspeed`; the spline elevation. The flags come back in 1.12.1's bits
-/// ([`classic_flags_from_wotlk`]), the extra flags raw; the transport time is read and dropped.
+/// sin, cos, xyspeed`; the spline elevation. Both flag words come back raw; the transport time is
+/// read and dropped.
 pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<MovementInfo> {
     use crate::wire::{read_packed_guid, read_u16_le, read_u8};
-    let flags = read_u32_le(r)?;
+    let flags = MoveFlags::from_bits(read_u32_le(r)?);
     let flags2 = read_u16_le(r)?;
     let timestamp = read_u32_le(r)?;
     let position = Vector3d::read(r)?;
     let orientation = read_f32_le(r)?;
-    let transport = if flags & wotlk_flag::ON_TRANSPORT != 0 {
+    let transport = if flags.contains(mf::ON_TRANSPORT) {
         let guid = read_packed_guid(r)?;
         let pos = Vector3d::read(r)?;
         let orientation = read_f32_le(r)?;
@@ -168,22 +59,22 @@ pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<Movement
             orientation,
             seat: read_u8(r)? as i8,
         };
-        if flags2 & wotlk_flag::FLAG2_INTERPOLATED_MOVEMENT != 0 {
+        if flags2 & FLAG2_INTERPOLATED_MOVEMENT != 0 {
             let _transport_time_2 = read_u32_le(r)?;
         }
         Some(pose)
     } else {
         None
     };
-    let pitch = if flags & (wotlk_flag::SWIMMING | wotlk_flag::FLYING) != 0
-        || flags2 & wotlk_flag::FLAG2_ALWAYS_ALLOW_PITCHING != 0
+    let pitch = if flags.intersects(mf::SWIMMING | mf::FLYING)
+        || flags2 & FLAG2_ALWAYS_ALLOW_PITCHING != 0
     {
         read_f32_le(r)?
     } else {
         0.0
     };
     let fall_time = read_u32_le(r)?;
-    let jump = if flags & wotlk_flag::FALLING != 0 {
+    let jump = if flags.contains(mf::FALLING) {
         let zspeed = read_f32_le(r)?;
         let cos_angle = read_f32_le(r)?;
         let sin_angle = read_f32_le(r)?;
@@ -196,11 +87,11 @@ pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<Movement
     } else {
         None
     };
-    if flags & wotlk_flag::SPLINE_ELEVATION != 0 {
+    if flags.contains(mf::SPLINE_ELEVATION) {
         let _ = read_f32_le(r)?;
     }
     Ok(MovementInfo {
-        flags: classic_flags_from_wotlk(flags),
+        flags,
         flags2,
         timestamp,
         position,
@@ -261,7 +152,7 @@ pub enum MoveMode {
     /// 3.3.5a's `CAN_FLY`: the mover may take flight, and `SMSG_MOVE_UNSET_CAN_FLY` ends a flight
     /// in progress (`0x6ef860` event 48 calls the flight stop `0x98c240`).
     CanFly,
-    /// 3.3.5a's `DISABLE_GRAVITY`, 1.12.1's levitating bit once mapped: `apply` turns gravity off
+    /// 3.3.5a's `DISABLE_GRAVITY`: `apply` turns gravity off
     /// (`SMSG_MOVE_GRAVITY_DISABLE`), and the two directions ack on their own opcodes.
     DisableGravity,
     /// The second flags word's swim-to-fly bit (`0x4000`, set `0x6ed68d`, cleared `0x6ed6b2`), by
@@ -270,17 +161,17 @@ pub enum MoveMode {
 }
 
 impl MoveMode {
-    /// This mode's `MOVEMENTFLAGS` bit; `0` for [`MoveMode::SwimFlyTransition`], whose bit is in the
-    /// second word.
-    pub fn flag(self) -> u32 {
+    /// This mode's `MOVEMENTFLAGS` bit; none for [`MoveMode::SwimFlyTransition`], whose bit is in
+    /// the second word.
+    pub fn flag(self) -> MoveFlags {
         match self {
-            MoveMode::Root => 0x0000_1000,
-            MoveMode::WaterWalk => 0x1000_0000,
-            MoveMode::FeatherFall => 0x2000_0000,
-            MoveMode::Hover => 0x4000_0000,
-            MoveMode::CanFly => CLASSIC_CAN_FLY,
-            MoveMode::DisableGravity => CLASSIC_DISABLE_GRAVITY,
-            MoveMode::SwimFlyTransition => 0,
+            MoveMode::Root => mf::ROOT,
+            MoveMode::WaterWalk => mf::WATERWALKING,
+            MoveMode::FeatherFall => mf::FALLING_SLOW,
+            MoveMode::Hover => mf::HOVER,
+            MoveMode::CanFly => mf::CAN_FLY,
+            MoveMode::DisableGravity => mf::DISABLE_GRAVITY,
+            MoveMode::SwimFlyTransition => mf::NONE,
         }
     }
 
@@ -320,10 +211,10 @@ pub enum SplineMode {
     WaterWalk,
     FeatherFall,
     Hover,
-    /// `MOVEFLAG_WALK_MODE` (`0x100`); `apply` is the flag's direction, so `SET_WALK_MODE` applies
+    /// `WALKING` (`0x100`); `apply` is the flag's direction, so `SET_WALK_MODE` applies
     /// and `SET_RUN_MODE` removes (the reference feeds `SetRunMode`).
     WalkMode,
-    /// `MOVEFLAG_SWIMMING` (`0x20_0000`), by `START_SWIM`/`STOP_SWIM`. The reference handles them;
+    /// `SWIMMING` (`0x20_0000`), by `START_SWIM`/`STOP_SWIM`. The reference handles them;
     /// vmangos never sends them (`Opcodes.cpp:888`).
     Swimming,
     /// 3.3.5a's `FLYING`, by `SMSG_SPLINE_MOVE_SET_FLYING`/`UNSET_FLYING` (`0x740ba0`): the set
@@ -335,16 +226,16 @@ pub enum SplineMode {
 
 impl SplineMode {
     /// This mode's `MOVEMENTFLAGS` bit, in the same word as [`MoveMode::flag`].
-    pub fn flag(self) -> u32 {
+    pub fn flag(self) -> MoveFlags {
         match self {
-            SplineMode::Root => 0x0000_1000,
-            SplineMode::WaterWalk => 0x1000_0000,
-            SplineMode::FeatherFall => 0x2000_0000,
-            SplineMode::Hover => 0x4000_0000,
-            SplineMode::WalkMode => 0x0000_0100,
-            SplineMode::Swimming => 0x0020_0000,
-            SplineMode::Flying => CLASSIC_FLYING,
-            SplineMode::DisableGravity => CLASSIC_DISABLE_GRAVITY,
+            SplineMode::Root => mf::ROOT,
+            SplineMode::WaterWalk => mf::WATERWALKING,
+            SplineMode::FeatherFall => mf::FALLING_SLOW,
+            SplineMode::Hover => mf::HOVER,
+            SplineMode::WalkMode => mf::WALKING,
+            SplineMode::Swimming => mf::SWIMMING,
+            SplineMode::Flying => mf::FLYING,
+            SplineMode::DisableGravity => mf::DISABLE_GRAVITY,
         }
     }
 }
@@ -386,9 +277,9 @@ impl RelayVerb {
             op::MSG_MOVE_TELEPORT => Self::Teleport,
             op::MSG_MOVE_ROOT => Self::Root(true),
             op::MSG_MOVE_UNROOT => Self::Root(false),
-            op::MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY => Self::SwimFlyTransition(
-                flags2 & wotlk_flag::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY != 0,
-            ),
+            op::MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY => {
+                Self::SwimFlyTransition(flags2 & FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY != 0)
+            }
             _ => Self::Pose,
         }
     }
@@ -426,7 +317,7 @@ pub struct TransportPose {
 
 /// The body of every `MSG_MOVE_*`, in both directions, and of the teleport ack.
 pub struct MovementInfo {
-    pub flags: u32,
+    pub flags: MoveFlags,
     /// 3.3.5a's extra flags, raw: `ALWAYS_ALLOW_PITCHING` (`0x20`) carries the pitch outside a
     /// swim or a flight, as a vehicle aims.
     pub flags2: u16,
@@ -447,8 +338,7 @@ impl MovementInfo {
     /// `[packed mover guid][MovementInfo]` in 3.3.5a's layout, the shape every client movement
     /// packet opens with and [`read_movement_info_wotlk`] reads back after the guid. AzerothCore
     /// drops a packet whose guid is not the mover (`MovementHandler.cpp`, `HandleMovementOpcodes`).
-    /// The flags go out in 3.3.5a's bits ([`wotlk_flags_from_classic`]) with the extra flags as
-    /// held; the transport time is the move's own, and the seat is `-1`, no vehicle seat.
+    /// Both flag words go out as held; the transport time is the move's own, and the seat is `-1`, no vehicle seat.
     pub(super) fn write(&self, mover: u64, w: &mut Vec<u8>) {
         crate::wire::write_packed_guid(mover, w).expect("a Vec write cannot fail");
         self.write_body(w);
@@ -456,8 +346,8 @@ impl MovementInfo {
 
     /// The `MovementInfo` alone, as an ack carries it after its own guid and counter.
     pub(super) fn write_body(&self, w: &mut Vec<u8>) {
-        let flags = wotlk_flags_from_classic(self.flags);
-        w.extend_from_slice(&flags.to_le_bytes());
+        let flags = self.flags;
+        w.extend_from_slice(&flags.bits().to_le_bytes());
         w.extend_from_slice(&self.flags2.to_le_bytes());
         w.extend_from_slice(&self.timestamp.to_le_bytes());
         w.extend_from_slice(&self.position.x.to_le_bytes());
@@ -465,7 +355,7 @@ impl MovementInfo {
         w.extend_from_slice(&self.position.z.to_le_bytes());
         w.extend_from_slice(&self.orientation.to_le_bytes());
         // Each conditional tail must travel with its flag or the server's reader desyncs.
-        if flags & wotlk_flag::ON_TRANSPORT != 0 {
+        if flags.contains(mf::ON_TRANSPORT) {
             let t = self.transport.unwrap_or(TransportPose {
                 guid: 0,
                 pos: Vector3d {
@@ -484,20 +374,20 @@ impl MovementInfo {
             w.extend_from_slice(&self.timestamp.to_le_bytes());
             w.push(t.seat as u8);
         }
-        if flags & (wotlk_flag::SWIMMING | wotlk_flag::FLYING) != 0
-            || self.flags2 & wotlk_flag::FLAG2_ALWAYS_ALLOW_PITCHING != 0
+        if flags.intersects(mf::SWIMMING | mf::FLYING)
+            || self.flags2 & FLAG2_ALWAYS_ALLOW_PITCHING != 0
         {
             w.extend_from_slice(&self.pitch.to_le_bytes());
         }
         w.extend_from_slice(&self.fall_time.to_le_bytes());
-        if flags & wotlk_flag::FALLING != 0 {
+        if flags.contains(mf::FALLING) {
             let j = self.jump.unwrap_or_default();
             w.extend_from_slice(&j.zspeed.to_le_bytes());
             w.extend_from_slice(&j.cos_angle.to_le_bytes());
             w.extend_from_slice(&j.sin_angle.to_le_bytes());
             w.extend_from_slice(&j.xy_speed.to_le_bytes());
         }
-        if flags & wotlk_flag::SPLINE_ELEVATION != 0 {
+        if flags.contains(mf::SPLINE_ELEVATION) {
             w.extend_from_slice(&0f32.to_le_bytes());
         }
     }
@@ -510,7 +400,7 @@ mod tests {
 
     const MOVER: u64 = 0x0000_0000_0000_03e9;
 
-    fn info(flags: u32) -> MovementInfo {
+    fn info(flags: MoveFlags) -> MovementInfo {
         MovementInfo {
             flags,
             timestamp: 12345,
@@ -544,7 +434,7 @@ mod tests {
     #[test]
     fn a_walk_report_is_the_packed_mover_then_the_wotlk_body() {
         let mut bytes = Vec::new();
-        info(0x1).write(MOVER, &mut bytes);
+        info(mf::FORWARD).write(MOVER, &mut bytes);
         #[rustfmt::skip]
         let want: &[u8] = &[
             0x03, 0xe9, 0x03,       // packed guid 0x3e9
@@ -560,45 +450,25 @@ mod tests {
         assert_eq!(bytes, want);
     }
 
+    /// The word goes out and comes back as held: no bit is remapped.
     #[test]
-    fn every_shared_flag_maps_to_wotlk_and_back() {
-        // Every bit `classic_flags_from_wotlk` can produce survives the round trip.
-        for bit in 0..32 {
-            let wotlk = 1u32 << bit;
-            let classic = classic_flags_from_wotlk(wotlk);
-            if classic == 0 {
-                continue;
-            }
-            assert_eq!(
-                classic_flags_from_wotlk(wotlk_flags_from_classic(classic)),
-                classic,
-                "1.12.1 bits {classic:#x} (3.3.5a {wotlk:#x})"
-            );
-            assert_eq!(wotlk_flags_from_classic(classic), wotlk, "{classic:#x}");
+    fn every_flag_bit_round_trips_as_is() {
+        for bit in 0..31 {
+            let flags = MoveFlags::from_bits(1 << bit);
+            let mut bytes = Vec::new();
+            info(flags).write(MOVER, &mut bytes);
+            assert_eq!(&bytes[3..7], &(1u32 << bit).to_le_bytes(), "bit {bit}");
         }
-        assert_eq!(wotlk_flags_from_classic(MOVEMENT_FLAG_JUMPING), 0x1000);
-        assert_eq!(wotlk_flags_from_classic(MOVEMENT_FLAG_ON_TRANSPORT), 0x200);
-        assert_eq!(wotlk_flags_from_classic(0x1000), 0x800, "root");
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_ASCENDING), 0x40_0000);
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_DESCENDING), 0x80_0000);
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_CAN_FLY), 0x100_0000);
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_FLYING), 0x200_0000);
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_PENDING_ROOT), 0x10_0000);
-        assert_eq!(
-            classic_flags_from_wotlk(0x40_0000),
-            CLASSIC_ASCENDING,
-            "not 1.12.1's spline bit"
-        );
     }
 
     /// An ascending swimmer's report carries both bits in 3.3.5a's places, and the pitch tail.
     #[test]
     fn an_ascending_swimmer_round_trips() {
-        let (_, back, _) = round_trip(&info(MOVEMENT_FLAG_SWIMMING | CLASSIC_ASCENDING));
-        assert_eq!(back.flags, MOVEMENT_FLAG_SWIMMING | CLASSIC_ASCENDING);
+        let (_, back, _) = round_trip(&info(mf::SWIMMING | mf::ASCENDING));
+        assert_eq!(back.flags, mf::SWIMMING | mf::ASCENDING);
         assert_eq!(back.pitch, -0.7);
         let mut bytes = Vec::new();
-        info(MOVEMENT_FLAG_SWIMMING | CLASSIC_DESCENDING).write(MOVER, &mut bytes);
+        info(mf::SWIMMING | mf::DESCENDING).write(MOVER, &mut bytes);
         assert_eq!(
             &bytes[3..7],
             &0x00a0_0000u32.to_le_bytes(),
@@ -609,21 +479,21 @@ mod tests {
     /// A flyer's report carries CAN_FLY and FLYING in 3.3.5a's places, and the pitch tail.
     #[test]
     fn a_flyer_round_trips_with_its_pitch() {
-        let (_, back, len) = round_trip(&info(CLASSIC_CAN_FLY | CLASSIC_FLYING));
-        let (_, _, grounded) = round_trip(&info(CLASSIC_CAN_FLY));
-        assert_eq!(back.flags, CLASSIC_CAN_FLY | CLASSIC_FLYING);
+        let (_, back, len) = round_trip(&info(mf::CAN_FLY | mf::FLYING));
+        let (_, _, grounded) = round_trip(&info(mf::CAN_FLY));
+        assert_eq!(back.flags, mf::CAN_FLY | mf::FLYING);
         assert_eq!(back.pitch, -0.7);
         assert_eq!(len - grounded, 4, "the pitch rides FLYING, not CAN_FLY");
         let mut bytes = Vec::new();
-        info(CLASSIC_CAN_FLY | CLASSIC_FLYING).write(MOVER, &mut bytes);
+        info(mf::CAN_FLY | mf::FLYING).write(MOVER, &mut bytes);
         assert_eq!(&bytes[3..7], &0x0300_0000u32.to_le_bytes());
     }
 
     #[test]
     fn swim_pitch_round_trips_when_swimming() {
-        let (guid, back, _) = round_trip(&info(MOVEMENT_FLAG_SWIMMING));
+        let (guid, back, _) = round_trip(&info(mf::SWIMMING));
         assert_eq!(guid, MOVER);
-        assert_eq!(back.flags, MOVEMENT_FLAG_SWIMMING);
+        assert_eq!(back.flags, mf::SWIMMING);
         assert_eq!(back.pitch, -0.7, "the swim pitch survives the round-trip");
         assert_eq!(back.orientation, 0.5);
         assert_eq!(back.fall_time, 42, "fall_time still lands after the pitch");
@@ -631,7 +501,7 @@ mod tests {
 
     #[test]
     fn transport_tail_round_trips_when_riding() {
-        let mut riding = info(MOVEMENT_FLAG_ON_TRANSPORT);
+        let mut riding = info(mf::ON_TRANSPORT);
         riding.transport = Some(TransportPose {
             guid: 0x1FC0_0000_0000_2B10, // a HIGH_MO_TRANSPORT-shaped guid
             pos: Vector3d {
@@ -643,13 +513,13 @@ mod tests {
             seat: 2,
         });
         let (_, back, len) = round_trip(&riding);
-        let (_, _, walking) = round_trip(&info(0));
+        let (_, _, walking) = round_trip(&info(mf::NONE));
         assert_eq!(
             len - walking,
             5 + 16 + 4 + 1,
             "packed guid (mask + 4 bytes), the pose, transport time and seat"
         );
-        assert_eq!(back.flags, MOVEMENT_FLAG_ON_TRANSPORT);
+        assert_eq!(back.flags, mf::ON_TRANSPORT);
         let t = back.transport.expect("transport pose survives");
         assert_eq!(t.guid, 0x1FC0_0000_0000_2B10);
         assert_eq!((t.pos.x, t.pos.y, t.pos.z), (-5.5, 2.25, 8.0));
@@ -659,7 +529,7 @@ mod tests {
 
     #[test]
     fn the_jump_tail_rides_falling_in_cos_sin_order() {
-        let mut jumping = info(MOVEMENT_FLAG_JUMPING);
+        let mut jumping = info(mf::FALLING);
         jumping.jump = Some(JumpInfo {
             zspeed: -7.955547,
             cos_angle: 0.6,
@@ -677,8 +547,8 @@ mod tests {
 
     #[test]
     fn no_pitch_tail_when_not_swimming() {
-        let (_, _, swimming) = round_trip(&info(MOVEMENT_FLAG_SWIMMING));
-        let (_, back, dry) = round_trip(&info(0));
+        let (_, _, swimming) = round_trip(&info(mf::SWIMMING));
+        let (_, back, dry) = round_trip(&info(mf::NONE));
         assert_eq!(
             swimming - dry,
             4,

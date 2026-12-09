@@ -1,5 +1,6 @@
 //! The movement modes the server grants a unit we do not control: the `SMSG_SPLINE_MOVE_*` state.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::SplineMode;
 use bevy::prelude::*;
 
@@ -14,18 +15,25 @@ use crate::creature_anim::move_flags;
 /// Absent means no modes; once inserted it lives as long as the entity, as the reference's word
 /// lives as long as the unit.
 #[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct UnitMoveModes(pub(crate) u32);
+pub(crate) struct UnitMoveModes(pub(crate) MoveFlags);
 
-/// The input latches `0x8000..=0x10_0000` and spline-enabled `0x40_0000`, in the 1.12.1-bit word.
-const LATCHES_AND_SPLINE: u32 = 0x1f_8000 | 0x40_0000;
+/// The pending input latches `0x4000..=0x8_0000` and spline-enabled `0x800_0000`.
+const LATCHES_AND_SPLINE: MoveFlags = move_flags::PENDING_STOP
+    .union(move_flags::PENDING_STRAFE_STOP)
+    .union(move_flags::PENDING_FORWARD)
+    .union(move_flags::PENDING_BACKWARD)
+    .union(move_flags::PENDING_STRAFE_LEFT)
+    .union(move_flags::PENDING_STRAFE_RIGHT)
+    .union(move_flags::SPLINE_ENABLED);
 
 /// A flags word without its motion bits: what a path leaves (`0x98c770` writes the direction).
-pub(crate) const fn standing_bits(flags: u32) -> u32 {
-    flags
-        & !(move_flags::INTEGRATED
-            | move_flags::FALLING_FAR
-            | LATCHES_AND_SPLINE
-            | move_flags::ON_TRANSPORT)
+pub(crate) const fn standing_bits(flags: MoveFlags) -> MoveFlags {
+    flags.difference(
+        move_flags::INTEGRATED
+            .union(move_flags::FALLING_FAR)
+            .union(LATCHES_AND_SPLINE)
+            .union(move_flags::ON_TRANSPORT),
+    )
 }
 
 impl UnitMoveModes {
@@ -33,28 +41,28 @@ impl UnitMoveModes {
     /// ([`SplineMode::WalkMode`]).
     pub(crate) fn set(&mut self, mode: SplineMode, apply: bool) {
         if apply {
-            self.0 |= mode.flag();
+            self.0.insert(mode.flag());
         } else {
-            self.0 &= !mode.flag();
+            self.0.remove(mode.flag());
         }
     }
 
     /// `MOVEFLAG_ROOT`: the unit cannot move, jump or be splined; the reference's server-position
     /// apply refuses while the bit is set.
     pub(crate) fn rooted(self) -> bool {
-        self.0 & move_flags::ROOT != 0
+        self.0.intersects(move_flags::ROOT)
     }
 
     /// `MOVEFLAG_HOVER`: the body rests above the floor, by [`crate::player::HOVER_HEIGHT`] for
     /// our own mover and by its `UNIT_FIELD_HOVERHEIGHT` for a unit we do not drive
     /// (the creature clamp's `hover_y`).
     pub(crate) fn hovering(self) -> bool {
-        self.0 & move_flags::HOVER != 0
+        self.0.intersects(move_flags::HOVER)
     }
 
     /// `MOVEFLAG_WATERWALKING`: the liquid surface counts as walkable ground.
     pub(crate) fn water_walking(self) -> bool {
-        self.0 & move_flags::WATER_WALKING != 0
+        self.0.intersects(move_flags::WATERWALKING)
     }
 }
 
@@ -65,13 +73,12 @@ impl UnitMoveModes {
 #[component(storage = "SparseSet")]
 pub(crate) struct SwimFlyTransition;
 
-// `MOVEFLAG_SAFE_FALL` has no accessor: only our mover (`MoveModes::feather_fall`) and relayed
+// `MOVEFLAG_FALLING_SLOW` has no accessor: only our mover (`MoveModes::feather_fall`) and relayed
 // players (their own pose flags) fall; a creature rides its spline and never does.
 
 /// What the root apply clears from the flags word, as an AND mask: the direction, turn and pitch
-/// bits (`0xff`), the `0x8000` latch and the input latches (`0x1f0000`); `ROOT` survives. A
-/// one-shot wipe, not a gate: with no direction bits the unit fails the integration test
-/// (`move_flags::INTEGRATED`) and stops rather than coasting. 3.3.5a's apply (`0x9884b8`,
-/// `and 0xff203f00`) also clears ascending and descending.
-pub(crate) const ROOT_APPLY_WIPE: u32 =
-    0xffe0_7f00 & !(move_flags::ASCENDING | move_flags::DESCENDING);
+/// bits (`0xff`), the pending input latches (`0xfc000`), ascending and descending; `ROOT`
+/// survives. A one-shot wipe, not a gate: with no direction bits the unit fails the integration
+/// test (`move_flags::INTEGRATED`) and stops rather than coasting. 3.3.5a's apply (`0x9884b8`,
+/// `and 0xff203f00`) also clears [`move_flags::PENDING_ROOT`].
+pub(crate) const ROOT_APPLY_WIPE: MoveFlags = MoveFlags::from_bits(0xff30_3f00);

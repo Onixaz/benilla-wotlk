@@ -1,3 +1,4 @@
+use crate::creature_anim::move_flags::MoveFlags;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -65,7 +66,7 @@ fn released(effect: u32, kit: u32) -> Cue {
     Cue::Release { effect, kit }
 }
 
-fn started(cat: &ObjectEffectCatalog, flags: u32) -> (UnitEffects, Vec<Cue>) {
+fn started(cat: &ObjectEffectCatalog, flags: MoveFlags) -> (UnitEffects, Vec<Cue>) {
     let mut cues = Vec::new();
     let m = UnitEffects::start(cat, PACKAGE, flags, &mut cues);
     (m, cues)
@@ -74,7 +75,7 @@ fn started(cat: &ObjectEffectCatalog, flags: u32) -> (UnitEffects, Vec<Cue>) {
 #[test]
 fn a_standing_unit_starts_its_idle_loop() {
     let cat = catalog();
-    let (m, cues) = started(&cat, 0);
+    let (m, cues) = started(&cat, MoveFlags::empty());
     assert_eq!(cues, [looped(10, 100)]);
     assert!(m.has(state::STARTED) && m.has(state::STILL) && m.has(state::NOT_TURNING));
 }
@@ -82,7 +83,7 @@ fn a_standing_unit_starts_its_idle_loop() {
 #[test]
 fn moving_swaps_the_idle_for_the_run_loop_and_back() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.movement(&cat, f::FORWARD, &mut cues);
     // The enter one-shot, the loop, then the left state's loop is released; nothing exits with
@@ -92,7 +93,7 @@ fn moving_swaps_the_idle_for_the_run_loop_and_back() {
         [Cue::OneShot(201), looped(20, 200), released(10, 100)]
     );
     cues.clear();
-    m.movement(&cat, 0, &mut cues);
+    m.movement(&cat, MoveFlags::empty(), &mut cues);
     assert_eq!(
         cues,
         [looped(10, 100), Cue::OneShot(202), released(20, 200)]
@@ -102,7 +103,7 @@ fn moving_swaps_the_idle_for_the_run_loop_and_back() {
 #[test]
 fn a_strafe_alone_counts_as_moving() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.movement(&cat, f::STRAFE_LEFT, &mut cues);
     assert!(m.has(state::MOVING) && !m.has(state::STILL));
@@ -111,7 +112,7 @@ fn a_strafe_alone_counts_as_moving() {
 #[test]
 fn the_launch_plays_on_its_animation_and_once() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.animation(&cat, [Some(107), None, None], &mut cues);
     assert_eq!(cues, [Cue::OneShot(300)]);
@@ -125,7 +126,7 @@ fn the_launch_plays_on_its_animation_and_once() {
 #[test]
 fn a_death_plays_its_one_shot_and_silences_the_engine() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.animation(&cat, [Some(1), None, None], &mut cues);
     assert_eq!(cues, [Cue::OneShot(400), released(10, 100)]);
@@ -135,7 +136,7 @@ fn a_death_plays_its_one_shot_and_silences_the_engine() {
 #[test]
 fn a_group_two_states_hold_loops_until_both_leave() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.movement(&cat, f::FLYING | f::FORWARD, &mut cues);
     assert_eq!(cues.iter().filter(|c| **c == looped(60, 600)).count(), 1);
@@ -145,7 +146,7 @@ fn a_group_two_states_hold_loops_until_both_leave() {
     assert!(!m.has(state::FLY_FORWARD) && m.has(state::FLYING));
     assert!(!cues.contains(&released(60, 600)));
     cues.clear();
-    m.movement(&cat, 0, &mut cues);
+    m.movement(&cat, MoveFlags::empty(), &mut cues);
     assert!(cues.contains(&released(60, 600)));
 }
 
@@ -199,7 +200,7 @@ fn the_demolisher_starts_its_engine_idle() {
     let package = package_of(&cat, Some(25092));
     assert_eq!(package, 122);
     let mut cues = Vec::new();
-    let mut m = UnitEffects::start(&cat, package, 0, &mut cues);
+    let mut m = UnitEffects::start(&cat, package, MoveFlags::empty(), &mut cues);
     assert_eq!(cues, [looped(443, 12748), looped(291, 13883)]);
     cues.clear();
     m.movement(&cat, f::FORWARD, &mut cues);
@@ -339,7 +340,7 @@ fn a_gone_unit_s_loops_fade_past_the_despawn_reaper() {
     pump(&mut world, 3.0);
     let cat = catalog();
     let mut managers = EntityHashMap::default();
-    managers.insert(unit, started(&cat, 0).0);
+    managers.insert(unit, started(&cat, MoveFlags::empty()).0);
     shut_down_gone(
         &mut managers,
         &EntityHashSet::default(),

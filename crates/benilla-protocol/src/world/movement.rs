@@ -1,8 +1,6 @@
 use crate::messages::MovementInfo;
 use crate::wire::Vector3d;
 
-pub(super) const MOVEMENT_FLAG_FORWARD: u32 = 0x1;
-
 /// Ms since start for the `MovementInfo` time, as the 1.12 client's `GetTickCount()`, never 0:
 /// vmangos pauses extrapolation on 0 and otherwise uses only deltas, so a full `u32` wrap is safe.
 pub fn client_uptime_ms() -> u32 {
@@ -13,7 +11,11 @@ pub fn client_uptime_ms() -> u32 {
 }
 
 /// Build a `MovementInfo` stamped with [`client_uptime_ms`].
-pub(super) fn movement_info(pos: [f32; 3], orientation: f32, flags: u32) -> MovementInfo {
+pub(super) fn movement_info(
+    pos: [f32; 3],
+    orientation: f32,
+    flags: crate::messages::MoveFlags,
+) -> MovementInfo {
     MovementInfo {
         flags,
         timestamp: client_uptime_ms(),
@@ -36,6 +38,7 @@ pub(super) fn movement_info(pos: [f32; 3], orientation: f32, flags: u32) -> Move
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::messages::move_flags as mf;
 
     /// Never 0, and a stamp taken right after is not smaller; it wraps at `u32::MAX` ms.
     #[test]
@@ -48,7 +51,7 @@ mod tests {
 
     #[test]
     fn movement_info_is_stamped_nonzero() {
-        let info = movement_info([1.0, 2.0, 3.0], 0.5, MOVEMENT_FLAG_FORWARD);
+        let info = movement_info([1.0, 2.0, 3.0], 0.5, mf::FORWARD);
         assert_ne!(
             info.timestamp, 0,
             "a movement packet must carry a non-zero time"

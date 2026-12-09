@@ -83,7 +83,7 @@ pub(super) fn surface_over_feet(world: &WorldPoint, feet: Vec3) -> Option<f32> {
 /// re-latches still rising and its residual velocity is dropped. `now` is `Time::elapsed_secs`.
 /// Never touches [`Player::settling`], the terrain streamer's.
 pub(super) fn update_swimming(player: &mut Player, surface_y: Option<f32>, now: f32) -> bool {
-    // LEVITATING skips the whole decision (4): it is GM flight, whose SWIMMING the dry ground would
+    // DISABLE_GRAVITY skips the whole decision (4): it is GM flight, whose SWIMMING the dry ground would
     // otherwise clear the next frame.
     if player.modes.levitating {
         return player.swimming;
@@ -212,7 +212,7 @@ fn settle_to_rest(feet_y: f32, surface_y: f32, h: f32) -> f32 {
     (feet_y - (surface_y - rest_cap(h))).max(0.0)
 }
 
-/// The surface [`swim_step`] caps the swimmer under, or `None` in GM flight: `LEVITATING` lifts the
+/// The surface [`swim_step`] caps the swimmer under, or `None` in GM flight: `DISABLE_GRAVITY` lifts the
 /// water's authority (as in [`update_swimming`]), so an ascent is free. A momentary sample miss in
 /// real water is `Some(own feet Y)`, a hold for the frame. Both arms of the constraint, the rise
 /// cap and the settle, must read this one source.
@@ -266,7 +266,7 @@ pub(super) fn swim_step(
     // falling to meet them, and a river falling a tenth of a yard per yard sheds the 1/36-yd band
     // within a few frames, flapping the latch between swim and fall. The drop is swept, so a bank
     // still holds the feet up. Only under a stroke, as the resolver's outer gate skips an idle
-    // mover (the reference's `test [esi+0x40],0x200f`), and only under the rest line the cap reads,
+    // mover (the reference's `[esi+0x44] & 0x100f` test), and only under the rest line the cap reads,
     // or GM flight over a lake would drop onto the waterline.
     if surface_y.is_some() && input_vel != Vec3::ZERO {
         if let Some(surface_now) = surface_at(c - half_h) {
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn levitating_bails_the_water_decision_in_both_directions() {
-        // `.cheat fly on` sets SWIMMING and LEVITATING (`Player.cpp:4595`); on dry ground.
+        // `.cheat fly on` sets SWIMMING and DISABLE_GRAVITY (`Player.cpp:4595`); on dry ground.
         let mut flying = player_at(0.0);
         flying.swimming = true;
         flying.modes.levitating = true;

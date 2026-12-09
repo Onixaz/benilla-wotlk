@@ -5,6 +5,7 @@
 //! speed acks and the bare self-addressed move ([`apply_self_move`]): a `MSG_MOVE_*` naming our
 //! own guid, which owes no ack and which the reference applies.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::MoveMode;
 use bevy::prelude::*;
 
@@ -58,7 +59,7 @@ fn yield_own_body(net_cmds: &NetCommands, player: &mut Player, self_guid: Option
     super::move_trace::mover_claim("NOT_ACTIVE_MOVER", me);
     let _ = net_cmds.0.send(ClientCommand::NotActiveMover {
         guid: me,
-        flags: 0,
+        flags: MoveFlags::empty(),
         pos: bevy_to_wow(player.pos),
         orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
         fall_time: 0,
@@ -110,7 +111,7 @@ pub(super) fn apply_server_moves(
         (With<Transport>, Without<Embodied>, Without<FlyCam>),
     >,
     self_pose: Option<(Vec3, f32)>,
-    driven: Option<(u64, u32)>,
+    driven: Option<(u64, MoveFlags)>,
 ) -> Vec<movement_net::OwedAck> {
     // World entry hands control back before this frame's control packets, so a later revoke wins;
     // AzerothCore never lifts a battleground's end freeze by packet.
@@ -203,7 +204,7 @@ pub(super) fn apply_server_moves(
             // The physics world is still the old map's until the streamer swaps it.
             player.world_stale = true;
         }
-        player.move_flags = 0;
+        player.move_flags = MoveFlags::empty();
         player.airborne_since = None; // a snap ends any jump arc (no phantom FALL_LAND)
         commands.insert_resource(CurrentMap(w.map_id));
         if w.needs_ack {
@@ -302,7 +303,7 @@ pub(super) fn apply_server_moves(
             if !first {
                 player.vel_y = 0.0;
                 player.horiz_vel = Vec3::ZERO;
-                player.move_flags = 0;
+                player.move_flags = MoveFlags::empty();
                 player.autorun = false;
                 player.airborne_since = None;
                 player.fall_far = false;
@@ -310,7 +311,8 @@ pub(super) fn apply_server_moves(
                 player.ride = None;
                 // The modes are the unit's own: a possessed unit keeps the root it took while we
                 // only watched it (the Eye of Acherus is rooted before it is handed over).
-                player.modes = super::state::MoveModes::of_unit(driven.map_or(0, |(_, w)| w));
+                player.modes =
+                    super::state::MoveModes::of_unit(driven.map_or(MoveFlags::empty(), |(_, w)| w));
                 // Flight is the body's own movement state: the reference keeps one per unit and the
                 // mover setter (`0x6ee870`) leaves it, so our body lands back in its own, not in the
                 // possessed unit's, and a taken unit starts from none.
@@ -382,7 +384,7 @@ pub(super) fn apply_server_moves(
 
     // The acked modes: apply to our state now, ack with the live status the frame ends on, as the
     // reference's drain applies an event and acks from the status it left (`0x6ed17d`). vmangos kicks a root apply-ack without `MOVEFLAG_ROOT`, or defers the root to
-    // landing when the ack carries `JUMPING` or `FALLINGFAR` (`MovementHandler.cpp:715-729`).
+    // landing when the ack carries `FALLING` or `FALLING_FAR` (`MovementHandler.cpp:715-729`).
     //
     // A root applied at once also parks the walk stream and ends the arc, as the reference's root
     // clears the direction bits and stops the fall (`0x98c517`); moving bits beside ROOT freeze
@@ -481,7 +483,7 @@ fn reseat_on_deck(
     player.face_yaw += dyaw;
     player.model_yaw = wrap_pi(player.model_yaw + dyaw);
     *cam_yaw += dyaw;
-    player.move_flags = 0;
+    player.move_flags = MoveFlags::empty();
     player.airborne_since = None; // a snap ends any jump arc (no phantom FALL_LAND)
 }
 
@@ -494,7 +496,7 @@ fn snap_near_teleport(player: &mut Player, cam_yaw: &mut f32, t: &TeleportMessag
     player.pos = wow_to_bevy(t.position);
     player.face_yaw = t.orientation;
     *cam_yaw = t.orientation;
-    player.move_flags = 0;
+    player.move_flags = MoveFlags::empty();
     player.airborne_since = None; // a snap ends any jump arc (no phantom FALL_LAND)
     player.settling = true; // hold (gravity off) until the destination loads
     player.settle_since = now;
@@ -510,16 +512,16 @@ fn snap_near_teleport(player: &mut Player, cam_yaw: &mut f32, t: &TeleportMessag
 /// gait and the pitch, so a login mid-flight is flying from its first frame.
 fn apply_self_create(player: &mut Player, c: &SelfCreateMover) {
     player.modes.merge_from_wire(c.flags);
-    player.modes.rooted = c.flags & move_flags::ROOT != 0;
-    player.swimming = c.flags & move_flags::SWIMMING != 0;
-    player.flying = c.flags & move_flags::FLYING != 0;
-    player.walking = c.flags & move_flags::WALK_MODE != 0;
+    player.modes.rooted = c.flags.intersects(move_flags::ROOT);
+    player.swimming = c.flags.intersects(move_flags::SWIMMING);
+    player.flying = c.flags.intersects(move_flags::FLYING);
+    player.walking = c.flags.intersects(move_flags::WALKING);
     player.mover_pitch = c.pitch;
 }
 
 /// The reference's masked merge of a server-authored `MOVEMENTFLAGS` (`old ^ ((old ^ wire) &
-/// 0x75a07dff)`). `ON_TRANSPORT` is outside the mask, so a server pose never boards or deboards us.
-pub(super) fn merge_server_flags(local: u32, wire: u32) -> u32 {
+/// 0x77e03dff)`). `ON_TRANSPORT` is outside the mask, so a server pose never boards or deboards us.
+pub(super) fn merge_server_flags(local: MoveFlags, wire: MoveFlags) -> MoveFlags {
     move_flags::merge_server_authored(local, wire)
 }
 
@@ -544,18 +546,18 @@ fn apply_self_move(
         (With<Transport>, Without<Embodied>, Without<FlyCam>),
     >,
 ) {
-    let was_falling = player.move_flags & move_flags::FALLING != 0;
+    let was_falling = player.move_flags.intersects(move_flags::FALLING);
     player.move_flags = merge_server_flags(player.move_flags, m.flags);
-    let now_falling = player.move_flags & move_flags::FALLING != 0;
+    let now_falling = player.move_flags.intersects(move_flags::FALLING);
 
     // Lift the merged modes into typed state, as `move_flags` is rebuilt every frame; the
-    // reference's merge applies swimming too. `.cheat fly` sends SWIMMING with LEVITATING.
-    player.swimming = player.move_flags & move_flags::SWIMMING != 0;
+    // reference's merge applies swimming too. `.cheat fly` sends SWIMMING with DISABLE_GRAVITY.
+    player.swimming = player.move_flags.intersects(move_flags::SWIMMING);
     // 3.3.5a's own-mover mask holds FLYING too (`0x6eb730`, `0x77e00dff`).
-    player.flying = player.move_flags & move_flags::FLYING != 0;
+    player.flying = player.move_flags.intersects(move_flags::FLYING);
     // The walk bit is lifted too, normally our own echoed back; else a server move would clear it
     // under a set latch, and the next frame would re-announce the gait.
-    player.walking = player.move_flags & move_flags::WALK_MODE != 0;
+    player.walking = player.move_flags.intersects(move_flags::WALKING);
     player.modes.merge_from_wire(player.move_flags);
     // Neither mode touches `settling`: the terrain streamer releases it in every mode alike.
 
@@ -601,11 +603,11 @@ fn apply_self_move(
             // Where this arc launched, recovered from the pose it is at now: `z = z₀ + v₀t − ½gt²`.
             player.fall_start_y =
                 player.pos.y - (player.jump_zspeed * t - 0.5 * crate::player::GRAVITY * t * t);
-            player.fall_far = player.move_flags & move_flags::FALLING_FAR != 0;
+            player.fall_far = player.move_flags.intersects(move_flags::FALLING_FAR);
             player.airborne_dirs = player.move_flags & move_flags::ANY_MOVE;
         }
         (true, false) => {
-            // Ended by the server (`Unit.cpp:10073` strips `JUMPING|FALLINGFAR`), silently: the
+            // Ended by the server (`Unit.cpp:10073` strips `FALLING|FALLING_FAR`), silently: the
             // packet moved us, so there is no fall height to report.
             player.airborne_since = None;
             player.fall_far = false;
@@ -740,8 +742,9 @@ mod session_end_tests {
 mod self_move_tests {
     use super::merge_server_flags;
     use crate::creature_anim::move_flags as f;
+    use crate::creature_anim::move_flags::MoveFlags;
 
-    /// `ON_TRANSPORT` is outside the reference's `0x75a07dff` mask; `FALLING` is inside, which is
+    /// `ON_TRANSPORT` is outside the merge mask `0x77e03dff`; `FALLING` is inside, which is
     /// how `.go forward` ends an arc.
     #[test]
     fn a_server_move_owns_the_wire_bits_and_leaves_the_transport_bit_alone() {
@@ -755,41 +758,47 @@ mod self_move_tests {
             "the packet must not deboard a rider — bit 25 is the client's"
         );
         assert_eq!(merged & f::FALLING, f::FALLING, "the wire owns FALLING");
-        assert_eq!(merged & f::FORWARD, 0, "and it owns the direction bits too");
+        assert!(
+            !merged.intersects(f::FORWARD),
+            "and it owns the direction bits too"
+        );
 
-        assert_eq!(merge_server_flags(0, f::ON_TRANSPORT), 0);
+        assert!(merge_server_flags(MoveFlags::empty(), f::ON_TRANSPORT).is_empty());
     }
 
-    /// `Player::SetFly` sends `LEVITATING | SWIMMING | MOVED | FLYING` (`Player.cpp:4595`).
+    /// A GM fly toggle sends `DISABLE_GRAVITY | SWIMMING | DESCENDING | FLYING`.
     #[test]
     fn the_fly_toggle_arrives_whole() {
-        const SET_FLY: u32 = f::LEVITATING | f::SWIMMING | 0x0080_0000 | 0x0100_0000;
+        const SET_FLY: MoveFlags = f::DISABLE_GRAVITY
+            .union(f::SWIMMING)
+            .union(f::DESCENDING)
+            .union(f::FLYING);
         let merged = merge_server_flags(f::FORWARD, SET_FLY);
-        assert_eq!(merged & f::LEVITATING, f::LEVITATING);
+        assert_eq!(merged & f::DISABLE_GRAVITY, f::DISABLE_GRAVITY);
         assert_eq!(merged & f::SWIMMING, f::SWIMMING);
         // `.cheat fly off` sends flags 0.
         assert_eq!(
-            merge_server_flags(merged, 0) & (f::LEVITATING | f::SWIMMING),
-            0
+            merge_server_flags(merged, MoveFlags::empty()) & (f::DISABLE_GRAVITY | f::SWIMMING),
+            MoveFlags::empty()
         );
     }
 
     #[test]
     fn every_modelled_flag_but_the_transport_bit_is_server_authored() {
         for (name, bit) in [
-            ("LEVITATING", f::LEVITATING),
+            ("DISABLE_GRAVITY", f::DISABLE_GRAVITY),
             ("FORWARD", f::FORWARD),
             ("BACKWARD", f::BACKWARD),
             ("STRAFE_LEFT", f::STRAFE_LEFT),
             ("STRAFE_RIGHT", f::STRAFE_RIGHT),
-            ("TURN_LEFT", f::TURN_LEFT),
-            ("TURN_RIGHT", f::TURN_RIGHT),
-            ("WALK_MODE", f::WALK_MODE),
+            ("LEFT", f::LEFT),
+            ("RIGHT", f::RIGHT),
+            ("WALKING", f::WALKING),
             ("ROOT", f::ROOT),
             ("FALLING", f::FALLING),
             ("FALLING_FAR", f::FALLING_FAR),
             ("SWIMMING", f::SWIMMING),
-            ("WATER_WALKING", f::WATER_WALKING),
+            ("WATERWALKING", f::WATERWALKING),
             ("ASCENDING", f::ASCENDING),
             ("DESCENDING", f::DESCENDING),
             ("CAN_FLY", f::CAN_FLY),
@@ -801,7 +810,7 @@ mod self_move_tests {
                 "{name} must be inside the mask"
             );
         }
-        assert_eq!(f::ON_TRANSPORT & f::SERVER_AUTHORED, 0);
+        assert!(!f::ON_TRANSPORT.intersects(f::SERVER_AUTHORED));
     }
 
     /// A login mid-flight: the create forces CAN_FLY, FLYING and the pitch in (`0x6f1520`), and a
@@ -822,7 +831,7 @@ mod self_move_tests {
         super::apply_self_create(
             &mut p,
             &crate::net::SelfCreateMover {
-                flags: 0,
+                flags: MoveFlags::empty(),
                 pitch: 0.0,
             },
         );
@@ -1060,7 +1069,7 @@ mod handover_tests {
             Some(ME),
             &transports,
             driven.map(|(t, ..)| (t.translation, t.rotation.to_euler(EulerRot::YXZ).0)),
-            driven.map(|(_, g, m)| (g.0, m.map_or(0, |m| m.0))),
+            driven.map(|(_, g, m)| (g.0, m.map_or(MoveFlags::empty(), |m| m.0))),
         );
         // The mode acks as the stream sends them, from this frame's status: here the parked one.
         let modes: Vec<_> = acks
@@ -1134,7 +1143,7 @@ mod handover_tests {
         }
     }
 
-    fn mode_acks(rx: &Receiver<ClientCommand>) -> Vec<(u64, MoveMode, bool, u32, [f32; 3])> {
+    fn mode_acks(rx: &Receiver<ClientCommand>) -> Vec<(u64, MoveMode, bool, MoveFlags, [f32; 3])> {
         rx.try_iter()
             .filter_map(|c| match c {
                 ClientCommand::MoveModeAck {
@@ -1185,7 +1194,10 @@ mod handover_tests {
         let (guid, mode, apply, flags, pos) = acks[0];
         assert_eq!((guid, mode, apply), (EYE, MoveMode::Root, false));
         assert_eq!(pos, eye_pos, "the eye's own pose");
-        assert_eq!(flags & move_flags::ROOT, 0, "the unroot rebuilds the word");
+        assert!(
+            !flags.intersects(move_flags::ROOT),
+            "the unroot rebuilds the word"
+        );
         let speeds: Vec<_> = app
             .world()
             .resource::<Returned>()
@@ -1303,7 +1315,7 @@ mod handover_tests {
         let flags = acks[0].3;
         assert_eq!(
             (flags & move_flags::PENDING_ROOT, flags & move_flags::ROOT),
-            (move_flags::PENDING_ROOT, 0),
+            (move_flags::PENDING_ROOT, MoveFlags::empty()),
             "the ack carries the pending bit, not ROOT: {flags:#x}"
         );
 
@@ -1356,7 +1368,7 @@ mod handover_tests {
                 movement_net::OwedAck::Mode {
                     msg: can_fly(true, 2),
                     flipped: move_flags::CAN_FLY,
-                    before: 0,
+                    before: MoveFlags::empty(),
                 },
             ]
         );

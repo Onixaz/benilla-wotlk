@@ -1,6 +1,7 @@
 //! The loot window's packet handlers: the [`LootState`] window and the [`LootLatch`], each moved and
 //! signalled at its step, the fishing verdicts, and the item push behind "You receive …".
 
+use crate::creature_anim::move_flags::MoveFlags;
 use crate::ui_chat::ChatSink as _;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
@@ -34,10 +35,10 @@ pub(super) fn register(app: &mut App) {
 /// The rows 12340 reads off a response: the count clamps to 18 (`0x6d55e7`).
 const MAX_LOOT_ROWS: usize = 18;
 
-/// 12340's moving test after the loot open (`0x6d57a6`, `0xc000ff`), in benilla's flag layout.
-const MOVING_CLOSES_LOOT: u32 = {
+/// 12340's moving test after the loot open (`0x6d57a6`, `0xc000ff`).
+const MOVING_CLOSES_LOOT: MoveFlags = {
     use crate::creature_anim::move_flags as f;
-    f::STEERING | f::ASCENDING | f::DESCENDING
+    f::STEERING.union(f::ASCENDING).union(f::DESCENDING)
 };
 
 /// The loot response handler's item shape (`0x6d53b0`): an object we do not hold is released
@@ -98,8 +99,9 @@ fn response_step(
     );
     select.select_unit(guid, &mut *ui);
     select.seam.loot.let_go(&mut *ui);
-    let moving = player
-        .is_some_and(|p| p.foreign_mover.is_none() && p.move_flags() & MOVING_CLOSES_LOOT != 0);
+    let moving = player.is_some_and(|p| {
+        p.foreign_mover.is_none() && p.move_flags().intersects(MOVING_CLOSES_LOOT)
+    });
     ui.world(move |world| super::set_window(world, guid, loot_type, gold, items, moving));
 }
 
@@ -1406,7 +1408,9 @@ mod tests {
     #[test]
     fn a_window_that_opens_while_moving_closes_as_a_movement_start_does() {
         for bit in (0..8).map(|b| 1u32 << b) {
-            let (mut world, rx) = open_while(crate::player::Player::with_move_flags(bit));
+            let (mut world, rx) = open_while(crate::player::Player::with_move_flags(
+                crate::creature_anim::move_flags::MoveFlags::from_bits(bit),
+            ));
             assert_eq!(world.resource::<LootState>().source(), None, "{bit:#x}");
             assert_eq!(world.resource::<LootLatch>().0, None, "{bit:#x}");
             let sent: Vec<_> = rx.try_iter().collect();
@@ -1437,8 +1441,8 @@ mod tests {
         let mut possessing = Player::with_move_flags(f::FORWARD);
         possessing.foreign_mover = Some(KOBOLD);
         for (what, player) in [
-            ("still", Player::with_move_flags(0)),
-            ("walk mode", Player::with_move_flags(f::WALK_MODE)),
+            ("still", Player::with_move_flags(f::MoveFlags::empty())),
+            ("walk mode", Player::with_move_flags(f::WALKING)),
             ("falling", Player::with_move_flags(f::FALLING)),
             ("swimming", Player::with_move_flags(f::SWIMMING)),
             ("possessing", possessing),
@@ -1531,7 +1535,7 @@ mod tests {
         use crate::creature_anim::move_flags as f;
         use benilla_ui::script::UiScript;
         benilla_formats::wow_data_or_skip!();
-        for (flags, stays) in [(f::FORWARD, false), (0, true)] {
+        for (flags, stays) in [(f::FORWARD, false), (MoveFlags::empty(), true)] {
             let mut app = stock_app();
             let (tx, rx) = crossbeam_channel::unbounded();
             app.insert_resource(crate::net::NetCommands(tx));

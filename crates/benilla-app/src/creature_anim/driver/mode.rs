@@ -110,7 +110,7 @@ pub(super) fn run(
             // not reproduce that. A ground landing, a water exit or a new Special still cuts.
             let swim_relatch_hold = sp == select::Special::Jump
                 && special.is_none()
-                && mv.flags & move_flags::SWIMMING != 0
+                && mv.flags.intersects(move_flags::SWIMMING)
                 && !oneshot_finished(player, anims, sp.enter(), catalog);
             if swim_relatch_hold {
                 // Hold: the kick keeps playing; the gait recompute waits at its end.
@@ -315,7 +315,7 @@ pub(super) fn run(
                 drv.gait = None;
             } else if airborne_frozen && drv.gait.is_some_and(|g| g != DEATH) {
                 // The step-off arc's airborne freeze, right after the death legs:
-                // `FALLING && (FALLINGFAR || vz ≠ 0)` holds the takeoff gait against every pin
+                // `FALLING && (FALLING_FAR || vz ≠ 0)` holds the takeoff gait against every pin
                 // until touchdown. Death is excluded: a mid-air revive must re-select.
             } else {
                 // The ordinary pick, which a step-off landing also takes: the land dispatcher plays
@@ -366,7 +366,8 @@ pub(super) fn run(
                 let hold_cands;
                 let cands: &[u16] = match cast_hold {
                     Some(h)
-                        if mv.flags & move_flags::CAST_PIN_MOVE == 0 || casting_over_movement =>
+                        if !mv.flags.intersects(move_flags::CAST_PIN_MOVE)
+                            || casting_over_movement =>
                     {
                         // The hold id takes the play's Special remap unless the kit skips it.
                         let hold = h.play.special(h.anim_id, wielded);

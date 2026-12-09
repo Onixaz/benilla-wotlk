@@ -82,6 +82,7 @@ fn xyz(b: &[u8]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::messages::move_flags as mf;
 
     #[test]
     fn vehicle_data_and_projectile_position_read_their_layouts() {
@@ -107,7 +108,7 @@ mod tests {
         assert_eq!(request_vehicle_switch_seat(0x2a, 3), vec![0x01, 0x2a, 3]);
         assert_eq!(vehicle_guid(0x2a), 0x2au64.to_le_bytes().to_vec());
         let info = MovementInfo {
-            flags: 0,
+            flags: mf::NONE,
             timestamp: 1,
             position: Vector3d {
                 x: 0.0,

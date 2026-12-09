@@ -4,6 +4,7 @@
 //! ladder in its order. Only the cast attempt reaches, never the greying walk.
 
 use super::SpellModifiers;
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_formats::{RangeUnit, SpellDisplay, SpellRange};
 
 /// The range refusals the unit-target check emits: "Out of range." and "Target too close".
@@ -210,13 +211,14 @@ pub(crate) fn cast_mounted_refusal(mounted: bool, spell: Option<&SpellDisplay>) 
 /// `autoDismountFlying` on too.
 pub(crate) fn can_auto_dismount(
     unit_flags: u32,
-    move_flags: u32,
+    move_flags: MoveFlags,
     auto_dismount: bool,
     auto_dismount_flying: bool,
 ) -> bool {
     unit_flags & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0
         && auto_dismount
-        && (move_flags & crate::creature_anim::move_flags::FLYING == 0 || auto_dismount_flying)
+        && (!move_flags.intersects(crate::creature_anim::move_flags::FLYING)
+            || auto_dismount_flying)
 }
 
 /// The auto-unshift check (`0x71b130`) for the active player: never on a taxi, only with
@@ -224,14 +226,15 @@ pub(crate) fn can_auto_dismount(
 /// `0x100`.
 pub(crate) fn can_auto_unshift(
     unit_flags: u32,
-    move_flags: u32,
+    move_flags: MoveFlags,
     auto_unshift: bool,
     auto_dismount_flying: bool,
     form_flags: u32,
 ) -> bool {
     unit_flags & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0
         && auto_unshift
-        && (move_flags & crate::creature_anim::move_flags::FLYING == 0 || auto_dismount_flying)
+        && (!move_flags.intersects(crate::creature_anim::move_flags::FLYING)
+            || auto_dismount_flying)
         && form_flags & 0x100 == 0
 }
 
@@ -252,7 +255,7 @@ pub(crate) fn form_blocks_interact(form: u8, form_flags: u32) -> bool {
 pub(crate) enum MountedGate {
     /// The active player: the auto-dismount check (`0x71b0c0`) decides.
     Player {
-        move_flags: u32,
+        move_flags: MoveFlags,
         auto_dismount: super::cast_target::AutoDismount,
     },
     /// Any other unit never auto-dismounts; a creature with type flag `0x800` fights mounted.
@@ -261,7 +264,7 @@ pub(crate) enum MountedGate {
 
 impl MountedGate {
     pub(crate) fn player(
-        move_flags: u32,
+        move_flags: MoveFlags,
         auto_dismount: Option<&super::cast_target::AutoDismount>,
     ) -> Self {
         Self::Player {
@@ -329,14 +332,17 @@ pub(super) const ERR_ONLY_UNDERWATER: u8 = 0x58;
 /// | [`ERR_ONLY_UNDERWATER`] `0x58` | `0x100` |
 /// | [`ERR_ONLY_ABOVEWATER`] `0x50` | `0x80` |
 ///
-/// Swimming is `[[caster+0x118]+0x40] & 0x200000`, the movement word the moving gate reads. Arm B
+/// Swimming is `[[caster+0xd8]+0x44] & 0x200000`, the movement word the moving gate reads. Arm B
 /// matters: Fishing ranks 2-4 (7731/7732/18248) carry the bit only in `ChannelInterruptFlags
 /// 0x3cac`. No exemption skips this block. It must be local: vmangos gates water only for
 /// `SPELL_AURA_MOUNTED` (`Spell.cpp:6379`) and grants Aquatic Form on dry land. An uncataloged
 /// spell passes.
-pub(super) fn cast_water_refusal(move_flags_word: u32, spell: Option<&SpellDisplay>) -> Option<u8> {
+pub(super) fn cast_water_refusal(
+    move_flags_word: MoveFlags,
+    spell: Option<&SpellDisplay>,
+) -> Option<u8> {
     let d = spell?;
-    let swimming = move_flags_word & crate::creature_anim::move_flags::SWIMMING != 0;
+    let swimming = move_flags_word.intersects(crate::creature_anim::move_flags::SWIMMING);
     // Arm A always; arm B only for a channeled spell.
     let requires = |bit: u32| {
         d.aura_interrupt_flags & bit != 0
@@ -361,24 +367,24 @@ const AURA_INTERRUPT_MOVING_TURNING: u32 = 0x18;
 /// refuses when all hold:
 ///
 /// - `InterruptFlags & 0x1`;
-/// - the wire `MovementFlags` (`[unit+0x9a8]+0x40`) carry any of `0x200f`, forward, backward,
-///   strafe or JUMPING; turning, pitch and FALLINGFAR are outside it, with no falling exemption;
+/// - the wire `MovementFlags` (`[unit+0xd8]+0x44`) carry any of `0x100f`, forward, backward,
+///   strafe or FALLING; turning, pitch and FALLING_FAR are outside it, with no falling exemption;
 /// - the spell is not auto-repeat (`AttributesEx2 & 0x20`);
 /// - a nonzero resolved cast time, or the [`AURA_INTERRUPT_MOVING_TURNING`] bits in either
 ///   interrupt column, which refuses a zero-cast-time channel.
 ///
 /// An uncataloged spell passes. It sits after the mounted block and before the shapeshift-form leg.
 pub(super) fn cast_moving_refusal(
-    move_flags_word: u32,
+    move_flags_word: MoveFlags,
     cast_time_ms: u32,
     spell: Option<&SpellDisplay>,
 ) -> bool {
     use crate::creature_anim::move_flags;
     // `0x200f`: ANY_MOVE (0xf) | FALLING (0x2000), the wire layout.
-    const MOVING_MASK: u32 = move_flags::ANY_MOVE | move_flags::FALLING;
+    const MOVING_MASK: MoveFlags = move_flags::ANY_MOVE.union(move_flags::FALLING);
     let Some(d) = spell else { return false };
     d.interrupt_flags & crate::spell::SPELL_INTERRUPT_MOVEMENT != 0
-        && move_flags_word & MOVING_MASK != 0
+        && move_flags_word.intersects(MOVING_MASK)
         && !d.auto_repeat()
         && (cast_time_ms != 0
             || d.aura_interrupt_flags & AURA_INTERRUPT_MOVING_TURNING != 0
@@ -445,12 +451,21 @@ mod tests {
     fn auto_unshift_follows_its_cvar_the_taxi_flight_and_the_form() {
         use crate::creature_anim::move_flags::FLYING;
         let taxi = crate::player::UNIT_FLAG_TAXI_FLIGHT;
-        assert!(can_auto_unshift(0, 0, true, false, 0));
-        assert!(!can_auto_unshift(0, 0, false, false, 0), "the CVar");
-        assert!(!can_auto_unshift(taxi, 0, true, true, 0), "on a taxi");
+        assert!(can_auto_unshift(0, MoveFlags::empty(), true, false, 0));
+        assert!(
+            !can_auto_unshift(0, MoveFlags::empty(), false, false, 0),
+            "the CVar"
+        );
+        assert!(
+            !can_auto_unshift(taxi, MoveFlags::empty(), true, true, 0),
+            "on a taxi"
+        );
         assert!(!can_auto_unshift(0, FLYING, true, false, 0), "airborne");
         assert!(can_auto_unshift(0, FLYING, true, true, 0));
-        assert!(!can_auto_unshift(0, 0, true, false, 0x100), "form flag");
+        assert!(
+            !can_auto_unshift(0, MoveFlags::empty(), true, false, 0x100),
+            "form flag"
+        );
     }
 
     #[test]
@@ -473,7 +488,10 @@ mod tests {
         )]));
         assert!(MountedGate::Creature { type_flags: 0 }.refuses(&own));
         assert!(!MountedGate::Creature { type_flags: 0x800 }.refuses(&own));
-        assert!(!MountedGate::player(0, None).refuses(&own), "grounded");
+        assert!(
+            !MountedGate::player(MoveFlags::empty(), None).refuses(&own),
+            "grounded"
+        );
         let airborne = crate::creature_anim::move_flags::FLYING;
         assert!(MountedGate::player(airborne, None).refuses(&own));
     }
@@ -610,15 +628,23 @@ mod tests {
     fn auto_dismount_needs_the_flying_cvar_only_in_flight() {
         use crate::creature_anim::move_flags::FLYING;
         use crate::player::UNIT_FLAG_TAXI_FLIGHT;
-        assert!(can_auto_dismount(0, 0, true, false), "the ground default");
+        assert!(
+            can_auto_dismount(0, MoveFlags::empty(), true, false),
+            "the ground default"
+        );
         assert!(
             !can_auto_dismount(0, FLYING, true, false),
             "the flying default"
         );
         assert!(can_auto_dismount(0, FLYING, true, true));
-        assert!(!can_auto_dismount(0, 0, false, true));
+        assert!(!can_auto_dismount(0, MoveFlags::empty(), false, true));
         assert!(!can_auto_dismount(0, FLYING, false, true));
-        assert!(!can_auto_dismount(UNIT_FLAG_TAXI_FLIGHT, 0, true, true));
+        assert!(!can_auto_dismount(
+            UNIT_FLAG_TAXI_FLIGHT,
+            MoveFlags::empty(),
+            true,
+            true
+        ));
     }
 
     /// The mounted block and its bit-24 exemption.
@@ -646,7 +672,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(0, Some(&aquatic)),
+            cast_water_refusal(MoveFlags::empty(), Some(&aquatic)),
             Some(ERR_ONLY_UNDERWATER)
         );
         assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&aquatic)), None);
@@ -659,7 +685,7 @@ mod tests {
             cast_water_refusal(mf::SWIMMING, Some(&travel)),
             Some(ERR_ONLY_ABOVEWATER)
         );
-        assert_eq!(cast_water_refusal(0, Some(&travel)), None);
+        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&travel)), None);
         // Food 433: 0x40080, STANDING_CANCELS | UNDER_WATER_CANCELS.
         let food = SpellDisplay {
             aura_interrupt_flags: 0x4_0080,
@@ -669,7 +695,7 @@ mod tests {
             cast_water_refusal(mf::SWIMMING, Some(&food)),
             Some(ERR_ONLY_ABOVEWATER)
         );
-        assert_eq!(cast_water_refusal(0, Some(&food)), None);
+        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&food)), None);
         // Arm B: Fishing ranks 2-4, AuraInterruptFlags 0, ChannelInterruptFlags 0x3cac (with
         // 0x80), AttributesEx 0x21004004 (IS_CHANNELED).
         let fishing_r2 = SpellDisplay {
@@ -683,21 +709,27 @@ mod tests {
             Some(ERR_ONLY_ABOVEWATER),
             "arm A is empty here — only the channel column refuses it"
         );
-        assert_eq!(cast_water_refusal(0, Some(&fishing_r2)), None);
+        assert_eq!(
+            cast_water_refusal(MoveFlags::empty(), Some(&fishing_r2)),
+            None
+        );
         // Summon Baby Shark 25849 carries the channel bit but does not channel.
         let not_channeled = SpellDisplay {
             channel_interrupt_flags: 0x100,
             attributes_ex: 0,
             ..Default::default()
         };
-        assert_eq!(cast_water_refusal(0, Some(&not_channeled)), None);
+        assert_eq!(
+            cast_water_refusal(MoveFlags::empty(), Some(&not_channeled)),
+            None
+        );
         assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&not_channeled)), None);
         // Cat Form 768 and Bear Form 5487 carry neither bit.
         let cat = SpellDisplay::default();
-        assert_eq!(cast_water_refusal(0, Some(&cat)), None);
+        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&cat)), None);
         assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&cat)), None);
         // No record passes.
-        assert_eq!(cast_water_refusal(0, None), None);
+        assert_eq!(cast_water_refusal(MoveFlags::empty(), None), None);
         assert_eq!(cast_water_refusal(mf::SWIMMING, None), None);
     }
 
@@ -751,21 +783,29 @@ mod tests {
                 Some(ERR_ONLY_ABOVEWATER),
                 "Fishing {rank} still refuses mid-swim, through the channel column"
             );
-            assert_eq!(cast_water_refusal(0, Some(d)), None, "and fishes on shore");
+            assert_eq!(
+                cast_water_refusal(MoveFlags::empty(), Some(d)),
+                None,
+                "and fishes on shore"
+            );
         }
 
         // Forms carrying neither bit.
         for (id, name) in [(768, "Cat Form"), (5487, "Bear Form"), (2645, "Ghost Wolf")] {
             let d = catalog.get(id).unwrap_or_else(|| panic!("{name} missing"));
             assert_eq!(d.aura_interrupt_flags & 0x180, 0, "{name} is side-agnostic");
-            assert_eq!(cast_water_refusal(0, Some(d)), None, "{name} on land");
+            assert_eq!(
+                cast_water_refusal(MoveFlags::empty(), Some(d)),
+                None,
+                "{name} on land"
+            );
             assert_eq!(cast_water_refusal(swim, Some(d)), None, "{name} swimming");
         }
 
         // Aquatic Form on land.
         let aquatic = catalog.get(1066).expect("Aquatic Form");
         assert_eq!(
-            cast_water_refusal(0, Some(aquatic)),
+            cast_water_refusal(MoveFlags::empty(), Some(aquatic)),
             Some(ERR_ONLY_UNDERWATER),
             "on land, Aquatic Form refuses: it is underwater-only"
         );
@@ -786,11 +826,11 @@ mod tests {
             ..Default::default()
         };
         assert!(cast_moving_refusal(mf::FORWARD, 1500, Some(&timed)));
-        assert!(!cast_moving_refusal(0, 1500, Some(&timed)));
-        // Strafe and JUMPING are in `0x200f`; turn and FALLING_FAR are not.
+        assert!(!cast_moving_refusal(MoveFlags::empty(), 1500, Some(&timed)));
+        // Strafe and FALLING are in `0x100f`; turn and FALLING_FAR are not.
         assert!(cast_moving_refusal(mf::STRAFE_LEFT, 1500, Some(&timed)));
         assert!(cast_moving_refusal(mf::FALLING, 1500, Some(&timed)));
-        assert!(!cast_moving_refusal(mf::TURN_LEFT, 1500, Some(&timed)));
+        assert!(!cast_moving_refusal(mf::LEFT, 1500, Some(&timed)));
         assert!(!cast_moving_refusal(mf::FALLING_FAR, 1500, Some(&timed)));
         // An instant without the movement interrupt bit passes (Fire Blast's shape).
         let instant = SpellDisplay {

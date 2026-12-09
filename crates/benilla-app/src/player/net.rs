@@ -3,6 +3,7 @@
 //! body query and sheath queue;
 //! `SMSG_TIME_SYNC_REQ` is answered here.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
@@ -77,7 +78,11 @@ fn on_set_collision_height(
     if let Ok(mut h) = body.single_mut() {
         h.0 = height;
     }
-    let flying = if player.flying { move_flags::FLYING } else { 0 };
+    let flying = if player.flying {
+        move_flags::FLYING
+    } else {
+        MoveFlags::empty()
+    };
     let _ = commands.0.send(ClientCommand::CollisionHeightAck {
         guid,
         counter,

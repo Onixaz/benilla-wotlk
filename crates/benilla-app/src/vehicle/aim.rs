@@ -5,6 +5,7 @@
 //! or `_DOWN` and `MSG_MOVE_STOP_PITCH`, and an aiming record (`0x400`) tells the interface each
 //! new angle (`VEHICLE_ANGLE_UPDATE`, `0x5fa910`).
 
+use crate::creature_anim::move_flags::{MoveFlags, FLYING, PITCH_DOWN, PITCH_UP, SWIMMING};
 use bevy::prelude::*;
 
 use benilla_formats::VehicleRec;
@@ -12,17 +13,11 @@ use benilla_protocol::messages::opcode;
 
 use crate::net::{ClientCommand, VehicleCommand};
 
-/// `MOVEFLAG_PITCH_UP` and `_DOWN`, the same bits in both words.
-const PITCH_UP: u32 = 0x40;
-const PITCH_DOWN: u32 = 0x80;
 /// `MOVEMENTFLAG2_FULL_SPEED_PITCHING`: a pitch request turns rather than snaps.
 const FLAG2_FULL_SPEED_PITCHING: u16 = 0x10;
 /// `MOVEMENTFLAG2_ALWAYS_ALLOW_PITCHING`, the extra flag `0x5fa790` tests before the row's camera
 /// bit.
 const FLAG2_CAN_PITCH: u16 = 0x20;
-/// `MOVEMENTFLAG_SWIMMING` and `MOVEMENTFLAG_FLYING`, the `0x2200000` pair.
-const SWIMMING: u32 = 0x20_0000;
-const FLYING: u32 = 0x200_0000;
 
 /// A unit's 3.3.5a extra movement flags, from its create block.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,14 +57,14 @@ pub(super) fn limits(rec: &VehicleRec) -> (f32, f32) {
 /// The mover's pose for its reports.
 pub(super) struct MoverPose {
     pub(super) guid: u64,
-    pub(super) flags: u32,
+    pub(super) flags: MoveFlags,
     pub(super) flags2: u16,
     pub(super) pos: [f32; 3],
     pub(super) orientation: f32,
 }
 
 impl MoverPose {
-    fn send(&self, net: &crate::net::NetCommands, opcode: u16, flags: u32, pitch: f32) {
+    fn send(&self, net: &crate::net::NetCommands, opcode: u16, flags: MoveFlags, pitch: f32) {
         let _ = net.0.send(ClientCommand::Vehicle(VehicleCommand::Pitch {
             opcode,
             mover: self.guid,
@@ -198,22 +193,22 @@ pub(super) fn mouse_aim(
 
 /// The row aims with the mouse's motion and holds the camera's pitch: `flags & 0x40040000` is
 /// `0x40000`, off water and out of flight (`0x756f00`).
-pub(super) fn holds_camera_pitch(rec: &VehicleRec, move_flags: u32) -> bool {
-    move_flags & (SWIMMING | FLYING) == 0 && rec.flags & 0x4004_0000 == 0x4_0000
+pub(super) fn holds_camera_pitch(rec: &VehicleRec, move_flags: MoveFlags) -> bool {
+    !move_flags.intersects(SWIMMING | FLYING) && rec.flags & 0x4004_0000 == 0x4_0000
 }
 
 /// `0x5fa790`'s mover terms: alive, not stunned, standing, and, for a mover whose extra flags
 /// pitch it (`0x20`) on land, a row that lets the camera pitch it (`0x40000`).
 pub(super) fn camera_may_pitch(
     rec: Option<&VehicleRec>,
-    move_flags: u32,
+    move_flags: MoveFlags,
     flags2: u16,
     alive_and_standing: bool,
 ) -> bool {
     if !alive_and_standing {
         return false;
     }
-    if flags2 & FLAG2_CAN_PITCH != 0 && move_flags & (SWIMMING | FLYING) == 0 {
+    if flags2 & FLAG2_CAN_PITCH != 0 && !move_flags.intersects(SWIMMING | FLYING) {
         return rec.is_some_and(|r| r.flags & 0x4_0000 != 0);
     }
     true
@@ -291,7 +286,7 @@ mod tests {
     fn pose(flags2: u16) -> MoverPose {
         MoverPose {
             guid: 0xF150_0000_0000_0001,
-            flags: 0,
+            flags: MoveFlags::empty(),
             flags2,
             pos: [0.0; 3],
             orientation: 0.0,
@@ -491,14 +486,24 @@ mod tests {
             flags,
             ..Default::default()
         };
-        assert!(holds_camera_pitch(&with(0x4_0000), 0));
-        assert!(!holds_camera_pitch(&with(0x4004_0000), 0));
+        assert!(holds_camera_pitch(&with(0x4_0000), MoveFlags::empty()));
+        assert!(!holds_camera_pitch(&with(0x4004_0000), MoveFlags::empty()));
         assert!(!holds_camera_pitch(&with(0x4_0000), SWIMMING));
-        assert!(camera_may_pitch(Some(&with(0)), 0, 0, true));
-        assert!(!camera_may_pitch(Some(&with(0)), 0, FLAG2_CAN_PITCH, true));
+        assert!(camera_may_pitch(
+            Some(&with(0)),
+            MoveFlags::empty(),
+            0,
+            true
+        ));
+        assert!(!camera_may_pitch(
+            Some(&with(0)),
+            MoveFlags::empty(),
+            FLAG2_CAN_PITCH,
+            true
+        ));
         assert!(camera_may_pitch(
             Some(&with(0x4_0000)),
-            0,
+            MoveFlags::empty(),
             FLAG2_CAN_PITCH,
             true
         ));
@@ -508,6 +513,11 @@ mod tests {
             FLAG2_CAN_PITCH,
             true
         ));
-        assert!(!camera_may_pitch(Some(&with(0x4_0000)), 0, 0, false));
+        assert!(!camera_may_pitch(
+            Some(&with(0x4_0000)),
+            MoveFlags::empty(),
+            0,
+            false
+        ));
     }
 }

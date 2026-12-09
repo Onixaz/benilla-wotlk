@@ -3,6 +3,7 @@
 //! The update types and the field mask are 1.12.1's; the block count has no has-transport byte
 //! after it, the movement block is its own, and the fields are stored at their 3.3.5a indices.
 
+use crate::messages::move_flags as mf;
 use std::io::{self, Read};
 
 use crate::messages::movement::read_movement_info_wotlk;
@@ -180,7 +181,7 @@ fn read_mover_update(r: &mut impl Read) -> io::Result<MovementBlock> {
     for slot in &mut speeds {
         *slot = read_f32_le(r)?;
     }
-    let spline = if info.flags & crate::messages::movement::MOVEMENT_FLAG_SPLINE_ENABLED != 0 {
+    let spline = if info.flags.contains(mf::SPLINE_ENABLED) {
         read_create_spline(r)?
     } else {
         None

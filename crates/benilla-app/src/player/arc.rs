@@ -20,7 +20,7 @@ impl Player {
     /// and clears the far latch. The height is `launch_y`, not the post-step `pos.y` a tick higher,
     /// which would read a flat jump's descent as a far fall.
     ///
-    /// FALLINGFAR splits on the launch speed: a jump latches [`FALL_FAR_DROP`] below its launch, a
+    /// FALLING_FAR splits on the launch speed: a jump latches [`FALL_FAR_DROP`] below its launch, a
     /// step-off after [`FALL_FAR_TIME`] airborne; only a landing clears it. Slow fall never latches
     /// it (`0x75cf80`), though it keeps one already latched.
     pub(super) fn advance_airborne_arc(
@@ -45,12 +45,12 @@ impl Player {
             self.arc_dirs_set = false;
             self.knock_arc = false;
         }
-        // A hover revoke latches FALLINGFAR at once on a body it leaves falling (`0x6e9920`).
+        // A hover revoke latches FALLING_FAR at once on a body it leaves falling (`0x6e9920`).
         if self.hover_drop && airborne {
             self.fall_far = true;
         }
         self.hover_drop = false;
-        // The far latch (`0x75cf80`): `SAFE_FALL` or a latched far skips it (`0x75cf83`).
+        // The far latch (`0x75cf80`): `FALLING_SLOW` or a latched far skips it (`0x75cf83`).
         if airborne && !self.modes.feather_fall {
             let far = if self.jump_zspeed != 0.0 {
                 self.pos.y <= self.fall_start_y - FALL_FAR_DROP
@@ -82,7 +82,7 @@ mod tests {
     /// The rise within a 60 fps takeoff step: the takeoff frame's post-step `pos.y` sits this high.
     const TAKEOFF_RISE: f32 = JUMP_SPEED / 60.0;
 
-    /// A launch height from the risen `pos.y` would latch FALLINGFAR on a flat jump's descent.
+    /// A launch height from the risen `pos.y` would latch FALLING_FAR on a flat jump's descent.
     const _: () = assert!(TAKEOFF_RISE > FALL_FAR_DROP);
 
     /// A step-off's first-frame descent at 60 fps, `g·dt²` from vz 0: about 5 mm.
@@ -159,7 +159,7 @@ mod tests {
         p.advance_airborne_arc(true, false, 0.0, 100.0);
         assert!(
             p.fall_far,
-            "the revoke's fall start latches FALLINGFAR on its first frame"
+            "the revoke's fall start latches FALLING_FAR on its first frame"
         );
         assert!(!p.hover_drop, "the revoke is spent");
         // A revoke that leaves the body standing latches nothing on a later step-off.
@@ -174,7 +174,7 @@ mod tests {
         p.advance_airborne_arc(true, false, 0.0, 100.0);
         p.hover_drop = true;
         p.advance_airborne_arc(true, false, 0.1, 100.0);
-        assert!(p.fall_far, "a revoke on a falling body latches FALLINGFAR");
+        assert!(p.fall_far, "a revoke on a falling body latches FALLING_FAR");
     }
 
     #[test]
@@ -185,7 +185,7 @@ mod tests {
         p.advance_airborne_arc(true, false, 0.0, 100.0);
         p.pos.y = 90.0;
         p.advance_airborne_arc(true, false, 2.0, 100.0);
-        assert!(!p.fall_far, "SAFE_FALL skips the far latch");
+        assert!(!p.fall_far, "FALLING_SLOW skips the far latch");
         // A jump under slow fall, far below its launch.
         let mut p = take_off(100.0);
         p.modes.feather_fall = true;

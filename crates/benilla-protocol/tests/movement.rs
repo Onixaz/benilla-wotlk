@@ -4,6 +4,7 @@
 mod common;
 
 use benilla_protocol::events::{decode, SessionEvent};
+use benilla_protocol::messages::move_flags as mf;
 use benilla_protocol::messages::{self, MovementInfo};
 use benilla_protocol::wire::Vector3d;
 use benilla_protocol::ServerPacket;
@@ -65,7 +66,7 @@ fn force_speed_change_parses_and_ack_body_golden() {
     }
 
     let info = MovementInfo {
-        flags: 0,
+        flags: mf::NONE,
         timestamp: 12345,
         position: Vector3d {
             x: 1.0,
@@ -125,11 +126,11 @@ fn knock_back_parses_and_ack_body_golden() {
         other => panic!("expected one KnockBack event, got {other:?}"),
     }
 
-    // The ack: the packed guid, the counter, and a MovementInfo with the shared JUMPING bit
-    // (0x2000), written as 3.3.5a's FALLING (0x1000), without which no jump tail is written. The
-    // tail is zspeed, cos, sin, xy speed (`0x4f4e82`-`0x4f4eab`).
+    // The ack: the packed guid, the counter, and a MovementInfo with FALLING (0x1000), without
+    // which no jump tail is written. The tail is zspeed, cos, sin, xy speed
+    // (`0x4f4e82`-`0x4f4eab`).
     let info = MovementInfo {
-        flags: 0x2000,
+        flags: mf::FALLING,
         timestamp: 12345,
         position: Vector3d {
             x: 1.0,

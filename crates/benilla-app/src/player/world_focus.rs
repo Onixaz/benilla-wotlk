@@ -32,7 +32,7 @@ pub(super) fn publish_viewer(
     let body = match player.as_deref() {
         Some(p) if p.active && !p.detached => Viewer {
             at: Some(p.pos),
-            move_flags: p.move_flags(),
+            move_flags: p.move_flags().bits(),
             planar_speed: p.planar_speed(),
             height: p.collision_height.0,
             ..Viewer::default()

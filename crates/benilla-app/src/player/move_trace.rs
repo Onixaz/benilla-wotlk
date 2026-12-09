@@ -19,6 +19,7 @@
 //! The anim driver writes `anim` lines into the same file on the same clock, and
 //! [`super::ride`] writes the transport carry's `ride`.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use benilla_assets::trace;
@@ -47,7 +48,7 @@ pub(super) struct Frame {
 }
 
 /// One `snd` line per outbound movement packet: the opcode, the move flags, facing and position.
-pub(super) fn sent(kind: crate::net::MoveKind, flags: u32, facing: f32, pos: [f32; 3]) {
+pub(super) fn sent(kind: crate::net::MoveKind, flags: MoveFlags, facing: f32, pos: [f32; 3]) {
     if !trace::enabled() {
         return;
     }
@@ -63,8 +64,8 @@ pub(super) fn sent(kind: crate::net::MoveKind, flags: u32, facing: f32, pos: [f3
 /// One `sit` line per stand-state decision. `what` is `commit` or `REFUSED`, `state` the
 /// `UnitStandStateType` asked for (0 STAND, 1 SIT, 2 SIT_CHAIR, 3 SLEEP, 8 KNEEL), `from` the
 /// current one, and `flags` the movement-block word the reference's gate reads
-/// (`[[this+0x118]+0x40]`), its swim and move bits spelled out. The reference refuses silently.
-pub(super) fn posture(what: &str, state: u8, from: u8, flags: u32) {
+/// (`[[this+0xd8]+0x44]`), its swim and move bits spelled out. The reference refuses silently.
+pub(super) fn posture(what: &str, state: u8, from: u8, flags: MoveFlags) {
     if !trace::enabled() {
         return;
     }
@@ -73,8 +74,8 @@ pub(super) fn posture(what: &str, state: u8, from: u8, flags: u32) {
         "sit",
         &format!(
             "{what} state={state} from={from} flags={flags:#x} swim={} moving={}",
-            u8::from(flags & f::SWIMMING != 0),
-            u8::from(flags & f::ANY_MOVE != 0),
+            u8::from(flags.intersects(f::SWIMMING)),
+            u8::from(flags.intersects(f::ANY_MOVE)),
         ),
     );
 }

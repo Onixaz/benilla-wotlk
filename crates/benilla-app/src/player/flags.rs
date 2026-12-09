@@ -1,18 +1,19 @@
-//! This frame's move-flag word, the reference's movement-block `+0x40`, rebuilt from state every
+//! This frame's move-flag word, the reference's movement-block `+0x44`, rebuilt from state every
 //! frame so the animation selector, the outbound `MSG_MOVE_*` stream and the local gates (the sit
 //! refusal, the cast self-cancel) read one answer. The wire word keeps the direction bits live in
 //! mid-air, as a 1.12.1 capture shows the reference's do; the pose word freezes them at takeoff.
 
 use crate::creature_anim::move_flags;
+use crate::creature_anim::move_flags::MoveFlags;
 
 use super::{input, state, Player};
 
 /// The two flag words this frame, plus the two facts the wire lifecycle needs from the arc.
 pub(super) struct FrameFlags {
     /// What goes on the wire (and into the local gates): direction bits stay live mid-air.
-    pub wire: u32,
+    pub wire: MoveFlags,
     /// What the animation sees: direction bits frozen at take-off.
-    pub pose: u32,
+    pub pose: MoveFlags,
     /// The arc landed this frame: the `MSG_MOVE_FALL_LAND` edge.
     pub landed: bool,
     /// Milliseconds since the arc began, taken before the landing clears it; vmangos gates fall
@@ -95,10 +96,10 @@ pub(super) fn this_frame(
         }
         if !axes.mouselook {
             if axes.turn_left {
-                move_flags_now |= move_flags::TURN_LEFT;
+                move_flags_now |= move_flags::LEFT;
             }
             if axes.turn_right {
-                move_flags_now |= move_flags::TURN_RIGHT;
+                move_flags_now |= move_flags::RIGHT;
             }
         }
         // The arc's edges; FALLING rides the wire too, so observers replay the arc.
@@ -124,7 +125,7 @@ pub(super) fn this_frame(
             if arc.new_arc || air_nudged {
                 player.airborne_dirs = move_flags_now & move_flags::ANY_MOVE;
             }
-            // FALLINGFAR rides the live flags: the Fall(40) pose, the landing-anim gate, the wire.
+            // FALLING_FAR rides the live flags: the Fall(40) pose, the landing-anim gate, the wire.
             if player.fall_far {
                 move_flags_now |= move_flags::FALLING_FAR;
             }
@@ -132,14 +133,14 @@ pub(super) fn this_frame(
         // The settle hold freezes the body with gravity off, so it reports no locomotion, on the
         // wire or in the pose.
         if held {
-            move_flags_now = 0;
+            move_flags_now = MoveFlags::empty();
         }
     }
-    // `MOVEFLAG_WALK_MODE` (`0x100`) is a mode, not a motion, so it goes on after the settle's wipe
+    // `MOVEFLAG_WALKING` (`0x100`) is a mode, not a motion, so it goes on after the settle's wipe
     // and survives the root and stun suppressions: the reference's input allow-list blocks
     // translation under a root and permits run/walk. The run-mode setter writes it (`0x98b0e0`).
     if player.walking {
-        move_flags_now |= move_flags::WALK_MODE;
+        move_flags_now |= move_flags::WALKING;
     }
     // A knockback streams FORWARD all arc: the reference's apply clears bit 1 and sets bit 0 at
     // launch, and the send mask keeps it; the same bit makes the arc unsteerable.
@@ -156,7 +157,7 @@ pub(super) fn this_frame(
     }
 
     // In the air the pose keeps the takeoff directions: the reference's anim layer plays the
-    // takeoff flags until FALLINGFAR latches or the unit lands.
+    // takeoff flags until FALLING_FAR latches or the unit lands.
     let pose_flags = if airborne {
         (move_flags_now & !move_flags::ANY_MOVE) | player.airborne_dirs
     } else {
@@ -224,14 +225,14 @@ mod tests {
         ] {
             let f = case(held, rooted, stunned);
             assert_eq!(
-                f.wire & move_flags::WALK_MODE,
-                move_flags::WALK_MODE,
+                f.wire & move_flags::WALKING,
+                move_flags::WALKING,
                 "{name}: the gait rides the wire ({:#x})",
                 f.wire
             );
             assert_eq!(
-                f.pose & move_flags::WALK_MODE,
-                move_flags::WALK_MODE,
+                f.pose & move_flags::WALKING,
+                move_flags::WALKING,
                 "{name}: …and the animation sees it too ({:#x})",
                 f.pose
             );
@@ -239,7 +240,7 @@ mod tests {
         // Control: the settle does wipe the direction bits.
         assert_eq!(
             case(true, false, false).wire & move_flags::ANY_MOVE,
-            0,
+            MoveFlags::empty(),
             "the settle still clears the direction bits"
         );
         // A runner never carries the bit.
@@ -260,7 +261,7 @@ mod tests {
             1.0,
             0.0,
         );
-        assert_eq!(f.wire & move_flags::WALK_MODE, 0);
+        assert!(!f.wire.intersects(move_flags::WALKING));
     }
 
     #[test]
@@ -284,16 +285,19 @@ mod tests {
             0.0,
         );
         assert!(
-            f.wire & move_flags::FORWARD != 0,
+            f.wire.intersects(move_flags::FORWARD),
             "the launch's planted FORWARD rides the wire: {:#x}",
             f.wire
         );
         assert!(
-            f.wire & move_flags::BACKWARD == 0,
+            !f.wire.intersects(move_flags::BACKWARD),
             "and it clears BACKWARD, as the apply does: {:#x}",
             f.wire
         );
-        assert!(f.wire & move_flags::FALLING != 0, "still an airborne arc");
+        assert!(
+            f.wire.intersects(move_flags::FALLING),
+            "still an airborne arc"
+        );
 
         // Without the knockback, the same frame streams no direction.
         let mut plain = Player::default();
@@ -311,7 +315,7 @@ mod tests {
             0.0,
         );
         assert!(
-            f.wire & move_flags::ANY_MOVE == 0,
+            !f.wire.intersects(move_flags::ANY_MOVE),
             "an ordinary fall with no keys held streams no direction: {:#x}",
             f.wire
         );
@@ -347,7 +351,7 @@ mod tests {
         assert_eq!(f.wire & move_flags::ROOT, move_flags::ROOT);
         assert_eq!(
             f.wire & (move_flags::PENDING_ROOT | move_flags::ANY_MOVE),
-            0,
+            MoveFlags::empty(),
             "{:#x}",
             f.wire
         );

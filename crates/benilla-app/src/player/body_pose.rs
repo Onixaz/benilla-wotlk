@@ -1,6 +1,7 @@
 //! Writes the frame onto the driven body after the mover and [`super::gait`]: the transform and
 //! `MovementState` any streamed unit carries, the landing report and the camera-pivot target.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use super::{model_pivot_height, wrap_pi, BodyQuery, CameraPivot, Player};
@@ -12,8 +13,8 @@ pub(super) fn drive(
     body: &mut BodyQuery,
     hard_landing: &mut MessageWriter<crate::creature_anim::HardLanding>,
     swimming: bool,
-    move_flags_now: u32,
-    anim_flags: u32,
+    move_flags_now: MoveFlags,
+    anim_flags: MoveFlags,
     landed: bool,
     stand_now: u8,
 ) -> Option<f32> {
@@ -44,7 +45,7 @@ pub(super) fn drive(
             pivot,
             net_entity,
             height,
-            move_flags_now & crate::creature_anim::move_flags::SWIMMING != 0,
+            move_flags_now.intersects(crate::creature_anim::move_flags::SWIMMING),
         );
         if let Some(mut motion) = motion {
             // A swimmer strokes at the flag-scalar speed whatever its pitch; ground gaits take the

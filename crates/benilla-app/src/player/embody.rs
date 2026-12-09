@@ -108,6 +108,7 @@ pub(super) fn maintain_embodiment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::creature_anim::move_flags::MoveFlags;
     use crate::net::RemoteMotion;
 
     fn harness() -> (App, Entity) {
@@ -144,7 +145,7 @@ mod tests {
         RemoteMotion {
             wow_pos: [0.0; 3],
             orientation: 0.0,
-            flags: 0,
+            flags: MoveFlags::empty(),
             pitch: 0.0,
             speed: 0.0,
             vertical_velocity: 0.0,

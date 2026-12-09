@@ -6,6 +6,7 @@
 //! heading when it also translates (`0x987b50`); an ascent near the surface jumps out
 //! (`0x730d10`).
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::math::Vec3;
 
 use crate::creature_anim::move_flags;
@@ -93,8 +94,8 @@ impl Vertical {
     }
 
     /// The two flags in the flag word's bits.
-    pub(super) fn flags(&self) -> u32 {
-        let mut f = 0;
+    pub(super) fn flags(&self) -> MoveFlags {
+        let mut f = MoveFlags::empty();
         if self.ascending {
             f |= move_flags::ASCENDING;
         }
@@ -247,12 +248,12 @@ mod tests {
         assert_eq!(v.direction(), 1.0);
         assert_eq!(resynced(&mut v, true, false), None, "the latch holds");
         assert_eq!(resynced(&mut v, false, false), Some(MoveKind::StopAscend));
-        assert_eq!(v.flags(), 0);
+        assert!(v.flags().is_empty());
         assert_eq!(resynced(&mut v, false, false), None, "nothing to stop");
         assert_eq!(resynced(&mut v, false, true), Some(MoveKind::StartDescend));
         assert_eq!(v.direction(), -1.0);
         assert_eq!(resynced(&mut v, false, false), Some(MoveKind::StopAscend));
-        assert_eq!(v.flags(), 0, "STOP_ASCEND clears descending too");
+        assert!(v.flags().is_empty(), "STOP_ASCEND clears descending too");
     }
 
     /// Both held net to zero, which stops; releasing one then starts the other.
@@ -271,7 +272,7 @@ mod tests {
         let mut v = Vertical::default();
         v.resync(true, false, false, true);
         assert_eq!(v.take_sent(), None);
-        assert_eq!(v.flags(), 0);
+        assert!(v.flags().is_empty());
         // Into the water with Space still down: no resync, no ascent, until a held bit changes.
         assert_eq!(v, Vertical::default());
     }
@@ -283,7 +284,7 @@ mod tests {
         let mut v = Vertical::default();
         resynced(&mut v, true, false);
         v.end();
-        assert_eq!(v.flags(), 0);
+        assert!(v.flags().is_empty());
         assert_eq!(
             resynced(&mut v, true, false),
             None,
@@ -300,7 +301,7 @@ mod tests {
         resynced(&mut v, true, false);
         v.resync(true, false, true, false);
         assert_eq!(v.take_sent(), Some(MoveKind::StopAscend));
-        assert_eq!(v.flags(), 0);
+        assert!(v.flags().is_empty());
     }
 
     /// The hop band: at most 1/3 yd under the swim depth, and only ascending.

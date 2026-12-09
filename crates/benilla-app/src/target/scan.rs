@@ -9,6 +9,7 @@
 //! Kept from 1.12: the validity filters ([`can_attack`], critters), the [`commit`] through
 //! `SetSelection`, the attack acquire, the ATTACKERSTATEUPDATE acquire and the 41 yd range.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_formats::CreatureTypeFlags;
 use benilla_protocol::{guid, EntityKind};
 use bevy::ecs::system::SystemParam;
@@ -906,7 +907,9 @@ pub(super) fn remember_last_enemy(
     // Conjuncts 2 and 3: not dead or a ghost (a ghost's wire health is 1), and not refused for
     // being mounted (`0x729a70`).
     let mounted = crate::spell::validator::MountedGate::player(
-        player.as_deref().map_or(0, |p| p.move_flags()),
+        player
+            .as_deref()
+            .map_or(MoveFlags::empty(), |p| p.move_flags()),
         auto_dismount.as_deref(),
     );
     if me.0.is_dead_or_ghost() || mounted.refuses(me) {

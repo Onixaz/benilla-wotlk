@@ -833,12 +833,12 @@ fn drive_unit(
         }
         drv.seat_end = match (seat, drv.seat) {
             (None, Some(last)) if !dead => {
-                let afloat = mv.flags
-                    & (move_flags::FALLING | move_flags::SWIMMING | move_flags::FLYING)
-                    != 0;
+                let afloat = mv
+                    .flags
+                    .intersects(move_flags::FALLING | move_flags::SWIMMING | move_flags::FLYING);
                 last.end.filter(|_| last.end_forced || !afloat).map(|e| {
                     // JumpEnd 39 and JumpLandRun 187.
-                    if e == 39 && mv.flags & move_flags::ANY_MOVE != 0 {
+                    if e == 39 && mv.flags.intersects(move_flags::ANY_MOVE) {
                         187
                     } else {
                         e
@@ -896,10 +896,10 @@ fn drive_unit(
     // The creep vis flag off the unit's own descriptor (`[[unit+0x110]+0x213] & 2`), never
     // predicted: the crouch lands with the server's aura.
     mv.stealthed = store.is_some_and(|s| s.0.unit_is_stealthed());
-    let moving = mv.flags & move_flags::ANY_MOVE != 0;
+    let moving = mv.flags.intersects(move_flags::ANY_MOVE);
     // An arc's launch vertical speed splits a jump (the JumpStart/Jump bracket) from a step-off
     // fall, which has no bracket and keeps the gait frozen while `airborne_frozen` holds.
-    let falling = mv.flags & move_flags::FALLING != 0;
+    let falling = mv.flags.intersects(move_flags::FALLING);
     let was_falling = std::mem::replace(&mut drv.was_falling, falling);
     // The arc starts at the launch, not only at FALLING's rising edge: on broken ground a jump
     // can land and relaunch within one frame with FALLING set throughout.
@@ -932,19 +932,19 @@ fn drive_unit(
     if falling && (!was_falling || launched) {
         drv.jump_arc = mv.vertical_speed > JUMP_ARC_MIN_UP;
     }
-    // The airborne freeze: keep the current clip iff `FALLING && (FALLINGFAR || vz ≠ 0)`; a
+    // The airborne freeze: keep the current clip iff `FALLING && (FALLING_FAR || vz ≠ 0)`; a
     // walk-off's first vz == 0 substep may re-pick. It also gates the deferred-cache consumer: a
     // parked clip never plays mid-air.
     let airborne_frozen =
-        falling && (mv.flags & move_flags::FALLING_FAR != 0 || mv.vertical_speed != 0.0);
+        falling && (mv.flags.intersects(move_flags::FALLING_FAR) || mv.vertical_speed != 0.0);
     // A stationary unit easing its yaw reads as turning, so it shuffles, and each return to Stand
     // re-rolls the fidget. Gated like the reference's shuffle: no combat or cast. A positive step
     // is counterclockwise, turning left.
     if let Some(step) = facing_step.filter(|_| !moving && !engaged && cast_hold.is_none()) {
         mv.flags |= if step.0 > 0.0 {
-            move_flags::TURN_LEFT
+            move_flags::LEFT
         } else {
-            move_flags::TURN_RIGHT
+            move_flags::RIGHT
         };
     }
     // Whether a looping base arm may roll its variation (`variationIdx = −1`) or takes the
@@ -1110,7 +1110,7 @@ fn drive_unit(
     // `0x10000000` clear. Never mounted (`[+0xdc]==0`); any direction bit (`[9e8]&0xf`) outranks
     // it, so a stationary swimmer kneels mid-tread.
     let looting = !mounted
-        && mv.flags & move_flags::ANY_MOVE == 0
+        && !mv.flags.intersects(move_flags::ANY_MOVE)
         && if is_self {
             loot_kneel.as_ref().is_some_and(|k| k.0)
         } else {
@@ -1201,7 +1201,7 @@ fn drive_unit(
         flags: mv.flags,
         stand_state: mv.stand_state,
         turn_latch: facing_step.is_some()
-            && mv.flags & move_flags::TURN_LATCH_VOID == 0
+            && !mv.flags.intersects(move_flags::TURN_LATCH_VOID)
             && mv.stand_state == 0,
         falling: airborne_frozen,
         cast_anim: cast_hold.is_some(),
@@ -1814,7 +1814,7 @@ fn drive_unit(
     // to bone 0 while the key bone is armed.
     let mut hold_played: Option<u16> = None;
     let masked_hold = kit_hold
-        .filter(|_| mv.flags & move_flags::CAST_PIN_MOVE != 0 && !casting_over_movement)
+        .filter(|_| mv.flags.intersects(move_flags::CAST_PIN_MOVE) && !casting_over_movement)
         .and_then(|h| {
             let id = h.play.special(h.anim_id, wielded);
             let dir = resolved(anims, id, catalog);
@@ -2037,7 +2037,11 @@ fn drive_unit(
     // move-start arm 0 runs on MSG_MOVE_START_{FORWARD, BACKWARD, STRAFE_LEFT, STRAFE_RIGHT, SWIM}
     // (181/182/184/185/202); turning and stopping do not. A level test matches the start edge,
     // since only the Load clips' `$BWP` re-latches.
-    if mv.flags & (move_flags::ANY_MOVE | move_flags::SWIMMING) != 0 && nock_latched {
+    if mv
+        .flags
+        .intersects(move_flags::ANY_MOVE | move_flags::SWIMMING)
+        && nock_latched
+    {
         commands.entity(entity).remove::<super::NockLatch>();
     }
 }

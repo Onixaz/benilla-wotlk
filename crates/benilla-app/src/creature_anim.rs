@@ -1075,7 +1075,7 @@ pub(crate) struct AnimDriver {
     gait: Option<u16>,
     /// The movement flags the base was last armed for: the reference has no per-one-shot latch,
     /// so a root landing with a cast one-shot (Ice Block) still lets the base overwrite bone 0.
-    gait_flags: u32,
+    gait_flags: move_flags::MoveFlags,
     /// The clear's re-pick runs while the reference's interact-NPC global still names the NPC, so
     /// it picks Stand; the global is zeroed after. The state returns at the next re-pick: the Stand
     /// window's end, a movement-flag edge, or leaving Gait.
@@ -1257,7 +1257,7 @@ impl Default for AnimDriver {
         Self {
             mode: Mode::Gait,
             gait: None,
-            gait_flags: 0,
+            gait_flags: move_flags::MoveFlags::empty(),
             interact_hold: false,
             base_lock: driver::play::BaseAnimLock::default(),
             sheath_cur: None,

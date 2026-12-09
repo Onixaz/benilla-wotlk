@@ -2,6 +2,7 @@
 //! run; a queued `PickupAction`/`PlaceAction` becomes one `CMSG_SET_ACTION_BUTTON`, which gets no
 //! reply, so a drag-swap is two independent sends.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use benilla_protocol::messages::{ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL};
@@ -143,7 +144,9 @@ impl AttackPress<'_, '_> {
 
     fn mounted_gate(&self) -> crate::spell::validator::MountedGate {
         crate::spell::validator::MountedGate::player(
-            self.player.as_deref().map_or(0, |p| p.move_flags()),
+            self.player
+                .as_deref()
+                .map_or(MoveFlags::empty(), |p| p.move_flags()),
             self.auto_dismount.as_deref(),
         )
     }

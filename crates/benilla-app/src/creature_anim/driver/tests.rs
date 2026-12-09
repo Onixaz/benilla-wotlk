@@ -1,5 +1,6 @@
 //! Headless tests of [`super::drive_animations`] on synthetic units, across frames.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
@@ -1051,9 +1052,9 @@ fn turning_in_place_never_unpins_the_stationary_cast_hold() {
 
     for frame in 0..6u32 {
         let flags = if frame % 2 == 0 {
-            move_flags::TURN_LEFT
+            move_flags::LEFT
         } else {
-            0
+            MoveFlags::empty()
         };
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags,
@@ -1150,13 +1151,16 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
 
     // Landing on a bank instead.
     app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: 0,
+        flags: MoveFlags::empty(),
         ..Default::default()
     });
     app.update();
     assert_eq!(
         drv(&app),
-        super::super::select::Mode::Land { id: 39, flags: 0 },
+        super::super::select::Mode::Land {
+            id: 39,
+            flags: MoveFlags::empty()
+        },
         "a stopped ground landing picks JumpEnd"
     );
     let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
@@ -1588,12 +1592,15 @@ fn landing_mid_cast_plays_the_land_pick() {
     let mode = app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
     assert_eq!(
         mode,
-        super::super::select::Mode::Land { id: 39, flags: 0 },
+        super::super::select::Mode::Land {
+            id: 39,
+            flags: MoveFlags::empty()
+        },
         "the land pick cuts the held cast at touchdown"
     );
 }
 
-/// Fall(40) plays once, on the substep FALLINGFAR latches, and a cast armed in the fall splits: the
+/// Fall(40) plays once, on the substep FALLING_FAR latches, and a cast armed in the fall splits: the
 /// key bone plays it and bone 0 keeps the loop until the landing pick.
 #[test]
 fn a_cast_over_the_fall_loop_takes_the_key_bone() {
@@ -1655,7 +1662,10 @@ fn a_cast_over_the_fall_loop_takes_the_key_bone() {
     app.update();
     assert_eq!(
         mode(&app),
-        super::super::select::Mode::Land { id: 39, flags: 0 },
+        super::super::select::Mode::Land {
+            id: 39,
+            flags: MoveFlags::empty()
+        },
         "the landing pick ends the fall"
     );
 }
@@ -6026,7 +6036,11 @@ fn a_swap_mid_fall_keeps_the_torso_anim() {
                 torso: Some(6),
             },
             MovementState {
-                flags: if falling { move_flags::FALLING } else { 0 },
+                flags: if falling {
+                    move_flags::FALLING
+                } else {
+                    MoveFlags::empty()
+                },
                 vertical_speed: -3.0,
                 ..Default::default()
             },
