@@ -157,7 +157,7 @@ fn one_based(n: i32) -> Option<u32> {
     u32::try_from(n).ok().filter(|&n| n >= 1)
 }
 
-/// Run `verb` inside this call where the host's state is lent (else it waits, in call order).
+/// Run `verb` inside this call over the host's lent state; with nothing lent it is a lost verb.
 fn run_loot(lua: &Lua, verb: super::LootVerb) {
     super::calls::make(lua, super::ScriptCall::Loot(verb));
 }

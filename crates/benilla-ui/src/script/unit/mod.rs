@@ -512,7 +512,7 @@ impl super::UiScript {
         })
     }
 
-    /// The `DropItemOnUnit` tokens made where no host was lent, waiting in call order.
+    /// The `DropItemOnUnit` tokens made where no host was lent, as a fixture recorded them in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_drop_item_on_unit(&mut self) -> Vec<String> {
         self.take_calls_where(|c| match c {

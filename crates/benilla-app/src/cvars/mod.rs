@@ -2117,8 +2117,8 @@ mod tests {
             .init_resource::<crate::text_filter::TextFilterSwitches>()
             .init_resource::<crate::game_tip::GameTipSetting>()
             .add_plugins(CvarPlugin)
-            // The calls a test's chunk made where no `World` was lent, applied as the input pass
-            // applies them; its lend seeds the VM.
+            // The calls a test's chunk made where no `World` was lent, which the fixture recorded,
+            // each through the in-call applier with the `World` lent; its lend seeds the VM.
             .add_systems(
                 Update,
                 crate::script_calls::apply_recorded_calls.before(CvarSync),

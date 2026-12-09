@@ -117,7 +117,7 @@ pub enum ChannelCommand {
 }
 
 impl super::UiScript {
-    /// The channel verbs left waiting where no host was lent, in call order.
+    /// The channel verbs a fixture recorded where no host was lent, in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_channel_commands(&mut self) -> Vec<ChannelCommand> {
         self.take_calls_where(|c| match c {

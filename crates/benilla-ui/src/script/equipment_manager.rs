@@ -155,8 +155,8 @@ impl super::UiScript {
         self.model_ref().equipment_manager.sets.clone()
     }
 
-    /// Take the saves, deletes and swaps left waiting where no host state was lent, in call order,
-    /// leaving the rest queued.
+    /// Take the saves, deletes and swaps a fixture recorded where no host state was lent, in call order,
+    /// leaving the rest on the record.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_equipment_set_requests(&mut self) -> Vec<EquipmentSetRequest> {
         self.take_calls_where(|c| match c {

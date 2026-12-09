@@ -46,8 +46,8 @@ pub enum MusicRequest {
     Stop,
 }
 
-/// Play `sound` at this step: inside the call where the host is lent, waiting in call order
-/// where nothing is lent. The caller holds no model borrow.
+/// Play `sound` at this step, inside the call over the host's lent state; with nothing lent it is
+/// a lost verb. The caller holds no model borrow.
 pub(crate) fn play(lua: &Lua, sound: SoundRequest) {
     calls::make(lua, ScriptCall::Sound(sound));
 }
@@ -65,7 +65,7 @@ impl super::UiScript {
         play(self.lua(), SoundRequest::KitName(name.to_string()));
     }
 
-    /// The sounds made where no host was lent, waiting in call order.
+    /// The sounds made where no host was lent, as a fixture recorded them in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_sounds(&mut self) -> Vec<SoundRequest> {
         self.take_calls_where(|c| match c {
@@ -81,7 +81,7 @@ impl super::UiScript {
             .len()
     }
 
-    /// The music verbs made where no host was lent, waiting in call order.
+    /// The music verbs made where no host was lent, as a fixture recorded them in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_music_calls(&mut self) -> Vec<MusicRequest> {
         self.take_calls_where(|c| match c {

@@ -38,7 +38,7 @@ fn arg_text(v: &Value) -> Option<String> {
 }
 
 impl super::UiScript {
-    /// The `DoEmote` calls left waiting where no host state was lent, in call order.
+    /// The `DoEmote` calls a fixture recorded where no host state was lent, in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_emote_requests(&mut self) -> Vec<EmoteRequest> {
         self.take_calls_where(|c| match c {
@@ -70,7 +70,7 @@ impl super::UiScript {
         }
     }
 
-    /// The `RandomRoll` sends left waiting where no view took them, in call order.
+    /// The `RandomRoll` sends a fixture recorded where no view took them, in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_roll_requests(&mut self) -> Vec<(u32, u32)> {
         self.take_calls_where(|c| match c {
@@ -79,7 +79,7 @@ impl super::UiScript {
         })
     }
 
-    /// The `ConsoleExec` lines that write no CVar, left waiting where no host state was lent.
+    /// The `ConsoleExec` lines that write no CVar, a fixture recorded where no host state was lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_console_lines(&mut self) -> Vec<String> {
         self.take_calls_where(|c| match c {

@@ -1650,7 +1650,7 @@ impl UiScript {
         true
     }
 
-    /// The submitted lines left waiting where no host state was lent, in order.
+    /// The submitted lines a fixture recorded where no host state was lent, in order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_chat_input(&mut self) -> Vec<String> {
         self.take_calls_where(|c| match c {
@@ -1660,7 +1660,7 @@ impl UiScript {
     }
 
     /// Submit a line as if typed into the chat EditBox, for probes (`WOW_PROBE_CHAT`): the host
-    /// runs it now where its state is lent, else at the next apply of the waiting calls.
+    /// runs it inside this call over its lent state; with nothing lent it is a lost verb.
     pub fn push_chat_input(&mut self, line: String) {
         calls::make(&self.lua, calls::ScriptCall::ChatLine(line));
     }

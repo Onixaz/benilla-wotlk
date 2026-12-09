@@ -44,7 +44,7 @@ fn make_view(lua: &Lua, request: CameraViewRequest) {
 }
 
 impl super::UiScript {
-    /// The camera-view verbs made where no host was lent, waiting in call order.
+    /// The camera-view verbs made where no host was lent, as a fixture recorded them in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_camera_view_calls(&mut self) -> Vec<CameraViewRequest> {
         self.take_calls_where(|c| match c {

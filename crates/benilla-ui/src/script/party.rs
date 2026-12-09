@@ -566,7 +566,7 @@ impl super::UiScript {
         }
     }
 
-    /// Take the party verbs' requests left waiting where no host state was lent, in call order.
+    /// Take the party verbs' requests a fixture recorded where no host state was lent, in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_party_requests(&mut self) -> Vec<PartyRequest> {
         self.take_calls_where(|c| match c {
@@ -654,7 +654,7 @@ fn raid_target_byte(n: f64) -> u8 {
     }
 }
 
-/// A party verb's request, applied inside its call with the lent `World` (`0x51ab20`, `0x51a6e0`, `0x573e10`), or left waiting with none lent.
+/// A party verb's request, applied inside its call with the lent `World` (`0x51ab20`, `0x51a6e0`, `0x573e10`); with none lent it is a lost verb.
 fn party_request(lua: &Lua, request: PartyRequest) {
     super::calls::make(lua, super::ScriptCall::Party(request));
 }

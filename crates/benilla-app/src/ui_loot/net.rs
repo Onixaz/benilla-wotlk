@@ -109,7 +109,7 @@ fn on_error(In(ev): In<SessionEvent>, mut latch: ResMut<LootLatch>, mut ui: ResM
         if let Some(key) = refused.line {
             ui.line(UiError::key(key));
         }
-        // The release tail's unlock is a step after the line, whose listeners read the item still locked.
+        // The line shows at 0x6d558d, the unlock follows at 0x6d55b5: the line's listeners read the item still locked.
         if refused.unlock {
             ui.world(move |world| {
                 world.resource_scope(|world, mut pending: Mut<PendingItemOps>| {
@@ -1655,7 +1655,7 @@ mod tests {
                 },
             )
             .expect("the handler runs as a one-shot system");
-        // Each error's line, then the unlock as its own step: the line's listeners read the item still locked.
+        // Each error's line (0x6d558d), then the unlock as its own step (0x6d55b5): the line's listeners read the item still locked.
         assert!(world.resource::<PendingItemOps>().is_locked(LOCKBOX));
         assert_eq!(
             world.resource::<UiEvents>().names(),

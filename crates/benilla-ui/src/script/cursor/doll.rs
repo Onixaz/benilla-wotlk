@@ -958,7 +958,7 @@ mod tests {
         assert!(s.run("EquipCursorItem('x')").is_err());
     }
 
-    /// The targeting cursor's item picks left waiting with no host lent, as `(bag, slot)`.
+    /// The targeting cursor's item picks a fixture recorded with no host lent, as `(bag, slot)`.
     fn slot_picks(s: &mut UiScript) -> Vec<(i64, u32)> {
         s.take_item_pick_calls()
             .into_iter()

@@ -769,8 +769,8 @@ impl DerefMut for Lent {
     }
 }
 
-/// The loot verbs a test's calls left waiting where no `World` was lent, by kind; the other calls
-/// stay queued.
+/// The loot verbs a fixture recorded from a test's calls where no `World` was lent, by kind; the other calls
+/// stay on the record.
 pub(crate) trait LootVerbsExt {
     /// `LootSlot`'s rows, in call order.
     fn take_loot_picks(&mut self) -> Vec<u32>;

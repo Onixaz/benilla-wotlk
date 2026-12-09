@@ -642,7 +642,7 @@ impl UiScript {
         })
     }
 
-    /// The swaps and splits waiting.
+    /// The swaps and splits recorded.
     pub fn waiting_moves(&mut self) -> Vec<super::ContainerMove> {
         self.waiting_bag(|r| match r {
             BagRequest::Move(mv) => Some(*mv),
@@ -658,7 +658,7 @@ impl UiScript {
         })
     }
 
-    /// The destroys waiting, as `(bag, slot, count)`.
+    /// The destroys recorded, as `(bag, slot, count)`.
     pub fn waiting_destroys(&mut self) -> Vec<(i64, u32, u32)> {
         self.waiting_bag(|r| match *r {
             BagRequest::Destroy { bag, slot, count } => Some((bag, slot, count)),
@@ -666,7 +666,7 @@ impl UiScript {
         })
     }
 
-    /// The auto-equips waiting that ask the bind question, as `(bag, slot)`.
+    /// The auto-equips recorded that ask the bind question, as `(bag, slot)`.
     pub fn waiting_autoequips(&mut self) -> Vec<(i64, u32)> {
         self.waiting_bag(|r| match *r {
             BagRequest::AutoEquip {
@@ -678,7 +678,7 @@ impl UiScript {
         })
     }
 
-    /// The auto-equips waiting with the bind question off, as `(bag, slot)`.
+    /// The auto-equips recorded with the bind question off, as `(bag, slot)`.
     pub fn waiting_autoequips_unasked(&mut self) -> Vec<(i64, u32)> {
         self.waiting_bag(|r| match *r {
             BagRequest::AutoEquip {
@@ -690,7 +690,7 @@ impl UiScript {
         })
     }
 
-    /// The stores waiting.
+    /// The stores recorded.
     pub fn waiting_autostores(&mut self) -> Vec<super::BagAutoStore> {
         self.waiting_bag(|r| match r {
             BagRequest::AutoStore(store) => Some(*store),
@@ -698,7 +698,7 @@ impl UiScript {
         })
     }
 
-    /// The bag-slot repairs waiting, as `(bag, slot)`.
+    /// The bag-slot repairs recorded, as `(bag, slot)`.
     pub fn waiting_repairs(&mut self) -> Vec<(i64, u32)> {
         self.waiting_bag(|r| match *r {
             BagRequest::Repair { bag, slot } => Some((bag, slot)),
@@ -706,7 +706,7 @@ impl UiScript {
         })
     }
 
-    /// The worn-item repairs waiting, as 1-based slot ids.
+    /// The worn-item repairs recorded, as 1-based slot ids.
     pub fn waiting_worn_repairs(&mut self) -> Vec<u32> {
         self.waiting_bag(|r| match *r {
             BagRequest::RepairWorn(id) => Some(id),
@@ -714,7 +714,7 @@ impl UiScript {
         })
     }
 
-    /// The pending-equip answers waiting.
+    /// The pending-equip answers recorded.
     pub fn waiting_equip_answers(&mut self) -> Vec<super::PendingEquipAnswer> {
         self.waiting_bag(|r| match r {
             BagRequest::EquipAnswer(answer) => Some(*answer),
@@ -722,7 +722,7 @@ impl UiScript {
         })
     }
 
-    /// The wraps waiting, as `(giftBag, giftSlot, itemBag, itemSlot)`.
+    /// The wraps recorded, as `(giftBag, giftSlot, itemBag, itemSlot)`.
     pub fn waiting_wraps(&mut self) -> Vec<(i64, u32, i64, u32)> {
         self.waiting_bag(|r| match *r {
             BagRequest::Wrap { gift, item } => Some((gift.0, gift.1, item.0, item.1)),

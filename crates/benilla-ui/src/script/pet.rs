@@ -208,8 +208,8 @@ impl super::UiScript {
         })
     }
 
-    /// Take the `PetAbandon()` and `PetDismiss()` calls left waiting where no host state was lent,
-    /// counted as `(abandons, dismisses)`, leaving the rest queued.
+    /// Take the `PetAbandon()` and `PetDismiss()` calls a fixture recorded where no host state was lent,
+    /// counted as `(abandons, dismisses)`, leaving the rest on the record.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pet_gives_up(&mut self) -> (u32, u32) {
         let taken = self.take_calls_where(|c| match c {
@@ -221,8 +221,8 @@ impl super::UiScript {
         (abandons, taken.len() as u32 - abandons)
     }
 
-    /// Take the names of the `PetRename(name)` calls left waiting where no host state was lent, in
-    /// call order, leaving the rest queued.
+    /// Take the names of the `PetRename(name)` calls a fixture recorded where no host state was lent, in
+    /// call order, leaving the rest on the record.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pet_renames(&mut self) -> Vec<String> {
         self.take_calls_where(|c| match c {
