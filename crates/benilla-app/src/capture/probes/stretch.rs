@@ -253,35 +253,11 @@ fn press_keys(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut events: MessageWriter<bevy::input::keyboard::KeyboardInput>,
 ) {
-    for (name, down) in shared(|s| std::mem::take(&mut s.keys)) {
-        let Some(key) = super::act::probe_key_by_name(&name) else {
-            warn!("stretch: no key named {name:?}");
-            continue;
-        };
-        let state = if down {
-            if keys.pressed(key) {
-                continue;
-            }
-            keys.press(key);
-            bevy::input::ButtonState::Pressed
-        } else {
-            if !keys.pressed(key) {
-                continue;
-            }
-            keys.release(key);
-            bevy::input::ButtonState::Released
-        };
-        events.write(bevy::input::keyboard::KeyboardInput {
-            key_code: key,
-            logical_key: bevy::input::keyboard::Key::Unidentified(
-                bevy::input::keyboard::NativeKey::Unidentified,
-            ),
-            state,
-            text: None,
-            repeat: false,
-            window: Entity::PLACEHOLDER,
-        });
-    }
+    crate::train::press(
+        shared(|s| std::mem::take(&mut s.keys)),
+        &mut keys,
+        &mut events,
+    );
 }
 
 /// Whether an object counts as alive for the `alive` verbs: a unit with health left, or any

@@ -162,6 +162,8 @@ out of scope is closed with the reason.
   `cargo play` adds profile-guided optimization when `scripts/pgo-train.sh` has recorded a profile,
   a few minutes of play on the instrumented player build (`rustup component add llvm-tools`
   first); the profile is not in the repository, and is recorded again after a toolchain bump.
+  `scripts/pgo-train.sh auto` plays those minutes itself on a GM account, a lap of Dalaran and a
+  battle (`scripts/pgo-train.lua`).
   `BENILLA_PGO_LTO=fat` on both builds `release` instead, with a profile of its own: 3–7% less
   frame time for a build three times as long.
   `scripts/check.sh` verifies a round on the whole workspace,
