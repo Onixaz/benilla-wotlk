@@ -329,7 +329,7 @@ fn the_movement_idle_runs_ahead_of_the_client_and_ui_idles() {
         )
         .add_systems(IdleWork(IdleHandler::Client), client_turn)
         .add_systems(IdleWork(IdleHandler::Ui), ui_turn);
-    let mut frame = |rig: &mut Rig| {
+    let frame = |rig: &mut Rig| {
         rig.app.world_mut().resource_mut::<IdleTurns>().0.clear();
         rig.run(1);
         rig.app.world().resource::<IdleTurns>().0.clone()
