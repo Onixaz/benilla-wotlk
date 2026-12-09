@@ -1054,15 +1054,14 @@ const OUTBOX_KEEP: usize = 256;
 
 /// Fold the dying VM's last writes into the registry. Called from
 /// [`crate::ui_script::end_ui_session`] after the shutdown events (a `PLAYER_LOGOUT` handler may
-/// `SetCVar`, and the reference keeps that write) and before the VM is replaced: a write made where
-/// no `World` was lent waits among its calls, applied here with the `World` lent, so it is not lost
-/// to the next VM's seed. The observers fire here.
+/// `SetCVar`, and the reference keeps that write, made in its call) and before the VM is replaced:
+/// a row a host setter wrote with no `World` lent reaches the table here. The observers fire here.
 pub(crate) fn fold_dying_vm_cvars(world: &mut World) {
     // No registry: a test or stripped world without the plugin.
     if !world.contains_resource::<Cvars>() {
         return;
     }
-    crate::script_calls::apply_script_calls(world);
+    crate::ui_script::safe_world::lend(world, |script| script.settle_cvar_writes());
     let events = {
         let mut cvars = world.resource_mut::<Cvars>();
         if cvars.has_outbox() {
@@ -2123,7 +2122,7 @@ mod tests {
             // applies them; its lend seeds the VM.
             .add_systems(
                 Update,
-                crate::script_calls::apply_script_calls.before(CvarSync),
+                crate::script_calls::apply_recorded_calls.before(CvarSync),
             );
         for observer in ALL_OBSERVERS {
             observer(&mut app);

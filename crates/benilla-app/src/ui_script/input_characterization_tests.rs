@@ -82,10 +82,8 @@ fn the_world_entry_and_a_reload_signal_update_bindings_to_the_loaded_files() {
     };
     let order = ["VARIABLES_LOADED", "UPDATE_BINDINGS", "PLAYER_LOGIN"];
     assert_eq!(pin(&rig.take(), &order, &[]), order);
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     assert_eq!(pin(&rig.take(), &order, &[]), order);

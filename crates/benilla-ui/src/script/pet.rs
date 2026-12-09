@@ -276,11 +276,8 @@ pub struct PetLatch {
     pub send: Option<(u32, u64)>,
 }
 
-/// A press run inside the verb (`0x5d4210`) when no earlier script call waits, so it reads the selection those calls would move: the latch's `PET_BAR_UPDATE` (`0x5d300c`, `0x5d3041`), then the send (`0x5d4556`), so a listener's own press goes out first. False leaves it to the script call: a spell or Attack, or a press behind a queued call.
+/// A press run inside the verb (`0x5d4210`): the latch's `PET_BAR_UPDATE` (`0x5d300c`, `0x5d3041`), then the send (`0x5d4556`), so a listener's own press goes out first. False leaves it to the script call: a spell or Attack.
 fn press_in_call(lua: &Lua, slot: u32, order: Option<u32>) -> bool {
-    if !crate::script::calls::none_waiting(lua) {
-        return false;
-    }
     match super::live::write_live(|l| l.pet_press(slot, order)).flatten() {
         Some(latch) => {
             if latch.signalled {

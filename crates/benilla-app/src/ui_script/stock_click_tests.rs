@@ -187,7 +187,7 @@ fn the_stock_camera_release_asks_the_sticky_camera_click() {
         );
     }
 
-    // Nothing is lent, so the binding calls wait in the call queue.
+    // Nothing is lent, so the binding calls are recorded.
     let release = |s: &mut UiScript| {
         let _ = s.take_script_calls();
         assert!(s.execute_binding("CAMERAORSELECTORMOVE", true).unwrap());

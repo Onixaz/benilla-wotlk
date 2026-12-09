@@ -367,10 +367,8 @@ fn a_reload_in_a_vehicle_hides_the_sliders_and_gains_it_again() {
         }],
         2,
     );
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();

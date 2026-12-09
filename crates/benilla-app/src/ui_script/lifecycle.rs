@@ -599,7 +599,8 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
         .get_resource::<crate::char_select::Roster>()
         .and_then(|r| r.realm.as_ref().map(|r| r.name.clone()))
         .unwrap_or_default();
-    script.set_realm_name(&realm);
+    // Lent, as the `realmName` row's write reaches the engine table in the set (`0x7668c0`).
+    super::live::lend_world(world, &mut script, |script| script.set_realm_name(&realm));
     // The expansion before the load too: `ReputationFrame_OnLoad` sets `MAX_PLAYER_LEVEL` from it.
     if let Some(expansion) = world.get_resource::<crate::net::AccountExpansion>() {
         script.set_account_expansion(expansion.0);

@@ -3,13 +3,13 @@
 //! one pass, `TargetUnit`, `TargetByName` and `ClearTarget` commit through the selection set before
 //! returning, and `CastSpellByName` casts at the selection as it stands then. So a call goes
 //! through [`make`], which applies it inside the Lua call through the host's applier
-//! ([`set_apply`]) wherever the host's state is lent ([`super::world_loan`]); with none lent it
-//! waits in one queue, in call order.
+//! ([`set_apply`]) over the host's lent state ([`super::world_loan`]). Nothing holds a call past
+//! the verb that made it: with no state lent no one takes it, and a fixture records it.
 
 use super::{world_loan, ActionUse, SelectionRequest, UiScript};
 
 /// The host's applier: one call applied with the lent state, inside the Lua call that made it;
-/// `false` when the host cannot apply it now, and it waits.
+/// `false` when the host has none of the state the call acts on.
 pub type ApplyCall = fn(&mlua::Lua, ScriptCall) -> bool;
 
 /// The host's applier, kept in the VM's app data.
@@ -20,47 +20,23 @@ pub fn set_apply(lua: &mlua::Lua, apply: ApplyCall) {
     lua.set_app_data(HostApply(apply));
 }
 
-/// Make `call`: applied before this returns where the host's state is lent, after the calls still
-/// queued; with none lent it waits in the queue. The caller holds no model borrow.
+/// Make `call`: the host applies it before this returns, over its lent state. The caller holds no
+/// model borrow.
 pub(crate) fn make(lua: &mlua::Lua, call: ScriptCall) {
-    super::model_mut_of(lua).script_calls.push(call);
-    apply_queued(lua);
-}
-
-/// Queue `call` behind the calls that wait, from a verb that holds the model: it runs at the next
-/// apply, in call order.
-pub(crate) fn queue_held(model: &mut super::Model, call: ScriptCall) {
-    model.script_calls.push(call);
-}
-
-/// Whether no call waits, so a verb holding the model may act inside its call and keep the wire in
-/// call order.
-pub(crate) fn nothing_waits(model: &super::Model) -> bool {
-    model.script_calls.is_empty()
-}
-
-/// Apply the queued calls front to back through the host's applier; with nothing lent, they wait.
-/// A call a listener makes while one applies is applied inside that listener, nested, as 12340
-/// re-enters its cast entry from a `UNIT_SPELLCAST_SENT` listener (`0x80b556`).
-pub fn apply_queued(lua: &mlua::Lua) {
-    let Some(apply) = lua.app_data_ref::<HostApply>().map(|a| a.0) else {
-        return;
-    };
-    if !world_loan::lent() {
-        return;
+    let apply = lua.app_data_ref::<HostApply>().map(|a| a.0);
+    #[cfg(not(any(test, feature = "fixtures")))]
+    if let (Some(apply), true) = (apply, world_loan::lent()) {
+        apply(lua, call);
     }
-    loop {
-        let call = {
-            let mut model = super::model_mut_of(lua);
-            if model.script_calls.is_empty() {
-                break;
+    // A fixture records a call no host took: none lent, or one without the state it acts on.
+    #[cfg(any(test, feature = "fixtures"))]
+    match apply {
+        Some(apply) if world_loan::lent() => {
+            if !apply(lua, call.clone()) {
+                unlent!(super::model_mut_of(lua), call);
             }
-            model.script_calls.remove(0)
-        };
-        if !apply(lua, call.clone()) {
-            super::model_mut_of(lua).script_calls.insert(0, call);
-            break;
         }
+        _ => unlent!(super::model_mut_of(lua), call),
     }
 }
 
@@ -150,20 +126,13 @@ pub fn set_answer(lua: &mlua::Lua, answer: AnswerHost) {
     lua.set_app_data(HostAnswerer(answer));
 }
 
-/// Ask the host inside the call, where its state is lent; `None` with none lent, and the verb's request waits for the host's drain. The caller holds no model borrow.
+/// Ask the host inside the call, where its state is lent; `None` with none lent. The caller holds no model borrow.
 pub(crate) fn ask_host(lua: &mlua::Lua, ask: &HostAsk) -> Option<HostAnswer> {
     let answer = lua.app_data_ref::<HostAnswerer>().map(|a| a.0)?;
     if !world_loan::lent() {
         return None;
     }
     answer(lua, ask)
-}
-
-/// Whether no earlier call waits once the queued ones applied through the lent hook: a verb that
-/// runs inside its call does so only then, so it keeps its turn behind a waiting call.
-pub(crate) fn none_waiting(lua: &mlua::Lua) -> bool {
-    apply_queued(lua);
-    super::model_mut_of(lua).script_calls.is_empty()
 }
 
 impl UiScript {
@@ -190,7 +159,7 @@ impl UiScript {
     }
 }
 
-/// One queued call, in the reference's terms.
+/// One call a verb hands the host's applier, in the reference's terms.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptCall {
     /// `TargetUnit`, `AssistUnit`, `AssistByName` and `TargetLastEnemy`.
@@ -277,8 +246,6 @@ pub enum ScriptCall {
     /// `0x5e4ed0`, `ConfirmAcceptQuest` `0x58c910`, `QueryQuestsCompleted` `0x5b1bb0`), or the
     /// tracking load's marker refresh (`0x57e070`).
     Quest(super::QuestRequest),
-    /// `DestroyTotem(slot)` behind a queued call, the 0-based slot (`0x5197d0`).
-    DestroyTotem(u8),
     /// `UseContainerItem(bag, slot)` outside repair mode.
     UseContainerItem { bag: i64, slot: u32 },
     /// A questgiver GameObject's use from `DeclineQuest`, its right-click (`0x58ceb2` -> `0x711140`).
@@ -307,9 +274,11 @@ pub enum ScriptCall {
     Death(super::DeathAction),
     /// `DropItemOnUnit(unit)` (`0x51bdd0`) with its unit token: the pet's feed inside the call (`0x51bf26` -> `0x80dcf0`).
     DropItemOnUnit(String),
-    /// A cursor verb's write of the mode cell made where no view was lent (`0x616800`, `0x616920`).
+    /// A fixture's record of a cursor verb's write of the mode cell made where no view was lent (`0x616800`, `0x616920`).
+    #[cfg(any(test, feature = "fixtures"))]
     Cursor(super::CursorWrite),
-    /// A model file a pane named where no view was lent: the host starts its load (`0x95f9c2` -> `0x81f8f0`).
+    /// A fixture's record of a model file a pane named where no view was lent (`0x95f9c2` -> `0x81f8f0`).
+    #[cfg(any(test, feature = "fixtures"))]
     ModelFile(String),
     /// A step of the item seam, its pick or a confirm's answer, run by the host inside the call.
     ItemPick(ItemPick),
@@ -351,16 +320,21 @@ pub enum ScriptCall {
     ChatSend(super::ChatSend),
     /// `SendAddonMessage`'s send, made where no host was lent (`0x500560`).
     AddonSend(super::AddonSend),
-    /// A player verb's packet no view sent in its call (`TogglePVP` sends at `0x516877`).
+    /// A fixture's record of a player verb's packet no view sent in its call (`TogglePVP` sends at `0x516877`).
+    #[cfg(any(test, feature = "fixtures"))]
     Send(super::VerbSend),
-    /// A merchant verb's act no view ran in its call (`BuyMerchantItem` `0x5854c0`).
+    /// A fixture's record of a merchant verb's act no view ran in its call (`BuyMerchantItem` `0x5854c0`).
+    #[cfg(any(test, feature = "fixtures"))]
     Merchant(super::MerchantAct),
-    /// A mail verb's packet no mailbox sent in its call (`SendMail` sends at `0x570b85`).
+    /// A fixture's record of a mail verb's packet no mailbox sent in its call (`SendMail` sends at `0x570b85`).
+    #[cfg(any(test, feature = "fixtures"))]
     Mail(super::MailPacket),
-    /// An auction verb's packet no house sent in its call (`StartAuction` sends at `0x59fc66`).
+    /// A fixture's record of an auction verb's packet no house sent in its call (`StartAuction` sends at `0x59fc66`).
+    #[cfg(any(test, feature = "fixtures"))]
     Auction(super::AuctionPacket),
-    /// A bar verb's slot write no bar stored in its call (`0x5aae80`): the 0-based slot and its
-    /// packed word, 0 a clear.
+    /// A fixture's record of a bar verb's slot write no bar stored in its call (`0x5aae80`): the
+    /// 0-based slot and its packed word, 0 a clear.
+    #[cfg(any(test, feature = "fixtures"))]
     ActionWord { slot: u32, word: u32 },
     /// Our own aura's cancel by spell, inside the call (`0x802f80`): `CancelUnitBuff`'s (`0x804306`), `SetTracking`'s (`0x57f444`, `0x57f4b8`) and `DismissCompanion`'s (`0x53e7a9`).
     CancelAura(u32),
@@ -463,7 +437,7 @@ pub enum ItemPick {
     TradeSlot { accepted: bool },
 }
 
-/// Press `verb` inside this call where the host's state is lent (else it waits, in call order). The caller holds no model borrow.
+/// Press `verb` inside this call, over the host's lent state. The caller holds no model borrow.
 pub(crate) fn press(lua: &mlua::Lua, verb: VerbPress) {
     make(lua, ScriptCall::Press(verb));
 }
@@ -531,22 +505,22 @@ pub enum NearestMode {
 }
 
 impl UiScript {
-    /// Take every queued call, in call order.
+    /// Take the fixture's record: every call made where no host took it, in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_script_calls(&mut self) -> Vec<ScriptCall> {
-        drain_field!(self, script_calls)
+        drain_field!(self, unlent_calls)
     }
 
-    /// Put calls back at the front of the queue, ahead of any queued since.
+    /// Put calls back at the front of the fixture's record, ahead of any made since.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn requeue_script_calls(&mut self, calls: Vec<ScriptCall>) {
         let mut model = self.model_mut();
-        let later = std::mem::replace(&mut model.script_calls, calls);
-        model.script_calls.extend(later);
+        let later = std::mem::replace(&mut model.unlent_calls, calls);
+        model.unlent_calls.extend(later);
     }
 
-    /// Take the loot verbs left waiting where no host state was lent, in call order, leaving the
-    /// rest queued.
+    /// Take the loot verbs the fixture recorded where no host state was lent, in call order,
+    /// leaving the rest.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_loot_verbs(&mut self) -> Vec<LootVerb> {
         self.take_calls_where(|c| match c {
@@ -555,8 +529,8 @@ impl UiScript {
         })
     }
 
-    /// Take the bag requests left waiting where no host state was lent, in call order, leaving the
-    /// rest queued.
+    /// Take the bag requests the fixture recorded where no host state was lent, in call order,
+    /// leaving the rest.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_bag_requests(&mut self) -> Vec<BagRequest> {
         self.take_calls_where(|c| match c {
@@ -565,7 +539,7 @@ impl UiScript {
         })
     }
 
-    /// Take the queued calls `pick` answers for, in call order, leaving the rest queued.
+    /// Take the recorded calls `pick` answers for, in call order, leaving the rest.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn take_calls_where<T>(
         &mut self,
@@ -573,7 +547,7 @@ impl UiScript {
     ) -> Vec<T> {
         let mut model = self.model_mut();
         let mut taken = Vec::new();
-        model.script_calls.retain(|call| match pick(call) {
+        model.unlent_calls.retain(|call| match pick(call) {
             Some(t) => {
                 taken.push(t);
                 false
@@ -595,15 +569,21 @@ fn record(_lua: &mlua::Lua, call: ScriptCall) -> bool {
     world_loan::with_lent::<CallRecorder, _>(|r| r.0.push(call)).is_some()
 }
 
+/// A fixture's record of a call no host took: a lent [`CallRecorder`]'s, else the model's.
+#[cfg(any(test, feature = "fixtures"))]
+pub(crate) fn record_unlent(model: &mut super::Model, call: ScriptCall) {
+    let mut call = Some(call);
+    world_loan::with_lent::<CallRecorder, _>(|r| r.0.extend(call.take()));
+    model.unlent_calls.extend(call);
+}
+
 #[cfg(any(test, feature = "fixtures"))]
 impl UiScript {
     /// Run `f` with a [`CallRecorder`] lent as the host: `f`'s result and the script calls its Lua
-    /// made, each applied inside its call. Calls that waited before stay waiting, behind none of
-    /// these.
+    /// made, each taken inside its call.
     pub fn record_calls<R>(&mut self, f: impl FnOnce(&mut UiScript) -> R) -> (R, Vec<ScriptCall>) {
         let lua = self.lua().clone();
         let host = lua.app_data_ref::<HostApply>().map(|a| a.0);
-        let waiting = std::mem::take(&mut self.model_mut().script_calls);
         set_apply(&lua, record);
         let mut recorder = CallRecorder::default();
         let out = world_loan::lend(&lua, &mut recorder, || f(self));
@@ -613,9 +593,6 @@ impl UiScript {
                 lua.remove_app_data::<HostApply>();
             }
         }
-        let mut model = self.model_mut();
-        let left = std::mem::replace(&mut model.script_calls, waiting);
-        model.script_calls.extend(left);
         (out, recorder.0)
     }
 
@@ -625,8 +602,8 @@ impl UiScript {
     }
 }
 
-/// A fixture's reads of the bag requests that wait in the call queue where no host is lent, one
-/// kind at a time, in call order, leaving the rest queued.
+/// A fixture's reads of the bag requests it recorded where no host is lent, one kind at a time, in
+/// call order, leaving the rest.
 #[cfg(any(test, feature = "fixtures"))]
 impl UiScript {
     fn waiting_bag<T>(&mut self, mut pick: impl FnMut(&BagRequest) -> Option<T>) -> Vec<T> {

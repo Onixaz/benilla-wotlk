@@ -240,7 +240,7 @@ fn auto_equip_held(model: &mut crate::script::ModelGuard<'_>, suppress: bool) ->
                             "AUTOEQUIP_BIND_CONFIRM",
                             vec![crate::script::ScriptValue::Int(i64::from(index))],
                         ),
-                        // No host answers in the call: the equip waits in the call queue, whose gate files and asks.
+                        // No host answers in the call: a fixture records the equip.
                         _ => send(model),
                     }
                     false
@@ -264,9 +264,7 @@ fn auto_equip_held(model: &mut crate::script::ModelGuard<'_>, suppress: bool) ->
 pub(super) fn use_inventory_item(model: &mut crate::script::ModelGuard<'_>, id: u32) {
     super::clear_cursor(model);
     if !crate::script::merchant::repair_mode(model) {
-        model
-            .script_calls
-            .push(crate::script::ScriptCall::UseInventoryItem(id));
+        model.call(crate::script::ScriptCall::UseInventoryItem(id));
         return;
     }
     if (1..=19).contains(&id)
@@ -347,7 +345,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             };
             use_inventory_item(&mut crate::script::model_mut_of(lua), id);
-            crate::script::calls::apply_queued(lua);
             Ok(())
         })?,
     )?;

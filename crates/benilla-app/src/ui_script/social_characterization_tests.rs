@@ -400,10 +400,8 @@ fn a_reload_reads_the_lists_without_a_list_event() {
         2,
     );
     rig.take();
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();

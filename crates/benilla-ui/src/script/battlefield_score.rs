@@ -275,19 +275,6 @@ impl super::UiScript {
             team.name.clear();
         }
     }
-
-    /// The `RequestBattlefieldScoreData()` calls made with no host lent to apply them.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_battlefield_score_requests(&mut self) -> u32 {
-        self.take_calls_where(|c| {
-            matches!(
-                c,
-                super::ScriptCall::Battlefield(super::BattlefieldRequest::Score)
-            )
-            .then_some(())
-        })
-        .len() as u32
-    }
 }
 
 fn opt(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {

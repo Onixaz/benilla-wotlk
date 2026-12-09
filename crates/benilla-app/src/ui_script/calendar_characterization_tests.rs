@@ -179,10 +179,8 @@ fn a_reload_keeps_the_calendar() {
         eval(&mut rig, "return tostring(CalendarGetNumPendingInvites())"),
         "1"
     );
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     assert_eq!(

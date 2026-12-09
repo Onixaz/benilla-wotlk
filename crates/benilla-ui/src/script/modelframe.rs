@@ -116,7 +116,8 @@ impl Model {
     /// inside the call (`0x95f9c2` -> `0x81f8f0`): a resident file answers at once, as its loaded
     /// callback runs in the registration (`0x960178` -> `0x8251b0`), and any other is loading
     /// from then on, its facts handed over when it lands ([`UiScript::set_model_facts`]). With no
-    /// view lent the ask waits in the call queue; a view that lends no loader leaves it loading.
+    /// view lent nothing starts the load, and a fixture records the ask; a view that lends no
+    /// loader leaves it loading.
     pub(crate) fn model_facts_for(&mut self, path: &str) -> Option<Arc<ModelFileFacts>> {
         let key = model_key(path);
         if let Some(facts) = self.model_facts.get(&key) {
@@ -132,7 +133,7 @@ impl Model {
                 return Some(facts);
             }
             Some(_) => {}
-            None => super::calls::queue_held(self, super::ScriptCall::ModelFile(key.clone())),
+            None => unlent!(self, super::ScriptCall::ModelFile(key.clone())),
         }
         self.model_files_loading.insert(key);
         None
@@ -694,11 +695,12 @@ impl crate::script::UiScript {
         }
     }
 
-    /// The model files named where no view was lent, as [`crate::widget::model_key`]s, waiting in
-    /// call order for the host to start their load.
+    /// The model files a fixture recorded as named where no view was lent, as
+    /// [`crate::widget::model_key`]s, in call order.
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn waiting_model_files(&self) -> Vec<String> {
         self.model_ref()
-            .script_calls
+            .unlent_calls
             .iter()
             .filter_map(|c| match c {
                 super::ScriptCall::ModelFile(key) => Some(key.clone()),

@@ -172,7 +172,7 @@ impl super::UiScript {
         })
     }
 
-    /// The slot writes waiting in the call queue as `(lua action id, packed)`, `packed == 0` a
+    /// The slot writes a fixture recorded as `(lua action id, packed)`, `packed == 0` a
     /// clear, made with no bar lent; with one, the app's bar stores and sends each inside the call.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_action_sets(&mut self) -> Vec<(u32, u32)> {

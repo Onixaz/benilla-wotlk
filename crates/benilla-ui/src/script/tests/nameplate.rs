@@ -55,8 +55,7 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
     }
 }
 
-/// The plate clicks that wait, as `(unit, right, pointer)`: with no host lent a click's call waits
-/// in the call queue.
+/// The plate clicks a fixture recorded, as `(unit, right, pointer)`: with no host lent a click's call is recorded.
 fn plate_clicks(s: &mut UiScript) -> Vec<(u64, bool, bool)> {
     s.take_script_calls()
         .into_iter()

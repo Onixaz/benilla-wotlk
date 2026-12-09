@@ -355,10 +355,8 @@ fn a_reload_keeps_the_roster_and_the_world_entry_clears_the_motd() {
     rig.packets(vec![record(), roster("Raid")], 2);
     rig.take();
     let rx = tap(&mut rig);
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();
@@ -400,10 +398,8 @@ fn the_show_offline_word_follows_the_cvar_from_the_ui_load() {
     );
     call(&mut rig, "SetGuildRosterShowOffline(false)");
     assert_eq!(rig.live_now().verbs["gmembers"], "1,2");
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     rig.take();

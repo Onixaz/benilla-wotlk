@@ -384,10 +384,8 @@ fn a_reload_keeps_the_equipment_sets() {
         .expect("the read runs")
     };
     assert_eq!(sets(&mut rig), "1 Tank");
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let at_login: Vec<String> = rig
@@ -427,28 +425,6 @@ fn the_pet_menu_verbs_send_inside_their_call() {
         Vec::<String>::new(),
         "and never again from a frame"
     );
-}
-
-/// The pet menu's verbs made with no `World` lent wait in the call stream and go out in call
-/// order when it is next lent, never regrouped by verb: 12340 sends each inside its own call
-/// (`0x5d5670` the rename, `0x5d4900` the abandon).
-#[test]
-fn pet_menu_verbs_made_with_no_world_keep_their_call_order() {
-    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
-        return;
-    };
-    let mut packets = hunter_pet().to_vec();
-    packets.push(pet_spells());
-    rig.packets(packets, 3);
-    sent(&rx);
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run(r#"PetRename("Rex") PetAbandon()"#)
-        .expect("the chunk runs");
-    assert_eq!(sent(&rx), Vec::<String>::new(), "no World to send through");
-    rig.run(2);
-    assert_eq!(sent(&rx), ["rename Rex", "abandon"], "in call order");
 }
 
 /// The companion page's booth: the display and facing it holds.

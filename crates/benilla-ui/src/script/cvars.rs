@@ -298,14 +298,16 @@ impl super::UiScript {
             .collect()
     }
 
-    /// The `(name, new_value)` writes made where no host was lent, under the registered spelling,
-    /// waiting in call order; taken.
+    /// The `(name, new_value)` writes no host took, under the registered spelling, in call
+    /// order: the fixture's record, then the rows still to reach the engine table; taken.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_cvar_changes(&mut self) -> Vec<(String, String)> {
-        self.take_calls_where(|c| match c {
+        let mut changes = self.take_calls_where(|c| match c {
             super::ScriptCall::CvarSet { name, value } => Some((name.clone(), value.clone())),
             _ => None,
-        })
+        });
+        changes.extend(drain_field!(self, cvar_writes));
+        changes
     }
 
     /// The `(name, default)` rows an addon's `RegisterCVar` created where no host was lent, waiting
@@ -318,6 +320,14 @@ impl super::UiScript {
             }
             _ => None,
         })
+    }
+
+    /// Hand the engine table the rows a host setter wrote with no `World` lent: called with it
+    /// lent, the borrow's end takes them there (`0x7668c0`).
+    pub fn settle_cvar_writes(&mut self) {
+        if !self.model_ref().cvar_writes.is_empty() {
+            drop(self.model_mut());
+        }
     }
 
     /// Flag a CVar read-only to Lua, or clear it, as the reference's read-only flag does. A flagged
@@ -399,8 +409,7 @@ pub(super) fn set_from_engine(model: &mut Model, name: &str, value: String) {
 }
 
 /// The one store every write goes through; returns the registered spelling when the value moved.
-/// The move goes to the host's table behind the calls that wait ([`super::ScriptCall::CvarSet`]),
-/// applied when the caller's borrow ends. A latched slot stages the write, as the reference's `Set`
+/// The move goes to the host's table ([`super::ScriptCall::CvarSet`]) when the caller's borrow ends. A latched slot stages the write, as the reference's `Set`
 /// stores `latchedValue` and skips the internal set; writing back the applied value unstages it.
 fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
     let slot = model.cvars.get_mut(key)?;
@@ -420,14 +429,7 @@ fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
         slot.value = value.clone();
     }
     let registered = slot.name.clone();
-    model.cvar_sets += 1;
-    super::calls::queue_held(
-        model,
-        super::ScriptCall::CvarSet {
-            name: registered.clone(),
-            value,
-        },
-    );
+    model.cvar_writes.push((registered.clone(), value));
     Some(registered)
 }
 

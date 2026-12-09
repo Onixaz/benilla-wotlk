@@ -3526,8 +3526,9 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn player_money(&self) -> Option<u64> {
-        let me = self.active_player().and_then(|g| self.unit(g));
-        Some(u64::from(me.and_then(|m| m.player_money()).unwrap_or(0)))
+        // No player held answers nothing: the caller's zero purse in the client, a fixture's pushed one in a test.
+        let me = self.active_player().and_then(|g| self.unit(g))?;
+        Some(u64::from(me.player_money().unwrap_or(0)))
     }
 
     fn merchant_open(&self) -> Option<bool> {

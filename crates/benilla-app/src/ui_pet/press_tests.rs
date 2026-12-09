@@ -242,7 +242,7 @@ impl Rig {
                     let f = f.take().expect("one run");
                     crate::script_calls::pet_press(
                         &mut press,
-                        &mut crate::script_calls::InTurn(&mut ui),
+                        &mut crate::script_calls::StepSink(&mut ui),
                         f,
                     )
                 },

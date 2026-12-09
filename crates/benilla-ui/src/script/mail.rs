@@ -230,17 +230,17 @@ pub enum MailComplaint {
     Filed(usize),
 }
 
-/// Send `packet` to the open mailbox inside the call; behind a waiting call, or where no view lends
-/// the mailbox, it waits in the call queue, in call order.
+/// Send `packet` to the open mailbox inside the call; where no view lends the mailbox nothing
+/// sends it, and a fixture records it.
+#[cfg_attr(not(any(test, feature = "fixtures")), allow(unused_variables))]
 fn send(model: &mut Model, packet: MailPacket) {
-    if super::calls::nothing_waits(model)
-        && super::write_live(|l| l.mail_send(packet.clone()))
-            .flatten()
-            .is_some()
+    if super::write_live(|l| l.mail_send(packet.clone()))
+        .flatten()
+        .is_some()
     {
         return;
     }
-    super::calls::queue_held(model, super::ScriptCall::Mail(packet));
+    unlent!(model, super::ScriptCall::Mail(packet));
 }
 
 /// `ClearSendMail` (`0x56d4d0`): each attachment unlocks, firing `ITEM_LOCK_CHANGED`, then money,
@@ -1561,7 +1561,7 @@ fn send_slot_arg(lua: &Lua, v: Value) -> mlua::Result<Option<usize>> {
 /// which sends the packet, and its signals fire: `UPDATE_PENDING_MAIL` when a sender dropped out
 /// (`0x56de00`) and when the waiting icon went out (`0x56ff23`), then `MAIL_INBOX_UPDATE`
 /// (`0x56ff31`). With no view lent, a fixture's unread row turns read, sending nothing; the player
-/// build has no row to read there until every Lua entry lends the `World` (#1392).
+/// build has no row to read there, every Lua entry lending the `World`.
 fn mark_as_read(model: &mut crate::script::ModelGuard<'_>, index: usize) {
     let Some(i) = index.checked_sub(1) else {
         return;

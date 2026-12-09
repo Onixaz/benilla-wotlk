@@ -776,11 +776,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             |lua, (id, book_type, on_self): (Value, Value, Option<Value>)| {
                 let (id, book_type) = spell_slot_args(id, book_type, "CastSpell")?;
                 let on_self = bool_or_default(on_self.as_ref(), false);
-                let mut model = crate::script::model_mut_of(lua);
+                let model = crate::script::model_mut_of(lua);
+                let mut call = None;
                 if let Some(slot) = book_slot(&model, id, &book_type) {
                     if !slot.passive {
                         let spell_id = slot.spell_id;
-                        model.script_calls.push(if is_pet_book(&book_type) {
+                        call = Some(if is_pet_book(&book_type) {
                             ScriptCall::CastPetSpell { spell_id, on_self }
                         } else {
                             let at = if on_self {
@@ -797,7 +798,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     }
                 }
                 drop(model);
-                super::calls::apply_queued(lua);
+                if let Some(call) = call {
+                    super::calls::make(lua, call);
+                }
                 Ok(())
             },
         )?,

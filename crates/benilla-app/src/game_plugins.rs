@@ -954,12 +954,6 @@ pub(crate) mod schedule_tests {
     ///   unit seen a frame early or late is decided again next frame;
     /// - the cursor classifier against `world_focus`'s focus publish and settle release over
     ///   `Player`: it reads `control_lost`, and they write only `settling` and `world_stale`;
-    /// - `script_calls::apply_script_calls`, in the press pass ahead of the feeds, against the
-    ///   transport chain's `Transform` and `RemoteMotion` writers (`tick_transports`,
-    ///   `reseek_ridden_transport_at_worldport`, `compose_riders`, `compose_deck_passengers`,
-    ///   `ground_deck_riders`), the booth billboards and the world camera's gate: a press's range,
-    ///   facing and nearest-unit reads see a rider's pose or the camera a frame late at worst, as
-    ///   the range compare's readers do;
     /// - the range compare's readers (the targeting cursor and the object-click commit) against the writers of `Player` and
     ///   `RemoteMotion` (`world_focus`'s focus publish and settle release,
     ///   `transport::compose_riders` and `ground_deck_riders`): the readers take the
@@ -996,8 +990,8 @@ pub(crate) mod schedule_tests {
     ///   `drive_game_tip` and `drain_view_requests`: it reads only the two plate rows, which none of
     ///   them writes, and only when the registry moved.
     /// - the sound-system restart (`sound::engine::restart_sound_system`) against the `Cvars`
-    ///   writers and readers `persist_last_character`, `blood_spurts`, `drain_view_requests`,
-    ///   `apply_script_calls` and `read_plate_cvars`: it writes only the two `Sound_OutputDriver*` rows, which none of them
+    ///   writers and readers `persist_last_character`, `blood_spurts`, `drain_view_requests`
+    ///   and `read_plate_cvars`: it writes only the two `Sound_OutputDriver*` rows, which none of them
     ///   touches; and the restart's `.after(UiInput)` drains and the stream owners' stops against
     ///   `finish_colliders`, as the other such drains pair.
     /// - The relation colours (#83) add 14: the nameplate, ring, flash, cursor and last-enemy

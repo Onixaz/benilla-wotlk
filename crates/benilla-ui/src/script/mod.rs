@@ -29,6 +29,15 @@ macro_rules! drain_field {
     }};
 }
 
+/// A call a verb made where no host state is lent: nothing takes it, and the player build has no
+/// such call. A fixture records it on `$model`, so a test reads what its chunk asked of the host.
+macro_rules! unlent {
+    ($model:expr, $call:expr $(,)?) => {{
+        #[cfg(any(test, feature = "fixtures"))]
+        $crate::script::calls::record_unlent(&mut *$model, $call);
+    }};
+}
+
 /// `drain_field!`'s read: the field at its default, nothing to take.
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -323,9 +332,8 @@ pub use battlefield_score::{
 pub use bind_confirm::PendingEquipAnswer;
 pub use calendar::scrub as scrub_text;
 pub use calls::{
-    apply_queued, set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt,
-    GuildBankVerdict, HostAnswer, HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode,
-    ScriptCall, VerbPress,
+    set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt, GuildBankVerdict, HostAnswer,
+    HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode, ScriptCall, VerbPress,
 };
 pub use camera_view::{
     CameraViewRequest, CAMERA_USER_VIEW_MAX, CAMERA_USER_VIEW_MIN, CAMERA_VIEW_COUNT,
@@ -881,21 +889,17 @@ pub(crate) struct ModelGuard<'a> {
     inner: Option<mlua::AppDataRefMut<'a, ModelCell>>,
     at: u64,
     who: (&'static str, u32),
-    /// The CVar writes count ([`Model::cvar_sets`]) when the borrow was taken: past it, a write is this borrow's.
-    cvars_at: u64,
 }
 
 impl<'a> ModelGuard<'a> {
     fn borrow(lua: &'a mlua::Lua, who: &std::panic::Location<'static>) -> Self {
         let inner = lua.app_data_mut::<ModelCell>().expect("model app_data set");
         let at = inner.epoch();
-        let cvars_at = inner.cvar_sets;
         ModelGuard {
             lua,
             inner: Some(inner),
             at,
             who: (who.file(), who.line()),
-            cvars_at,
         }
     }
 
@@ -976,15 +980,19 @@ impl Drop for ModelGuard<'_> {
     fn drop(&mut self) {
         self.charge();
         // A CVar write made under this borrow reaches the engine table as it ends, inside the
-        // call that made it, as 12340's one table takes it in the set (`0x7668c0`); a call that
-        // only moved the queue (a failed apply put back) is no write and applies nothing.
-        let cvar_written = self
-            .inner
-            .as_ref()
-            .is_some_and(|m| m.cvar_sets > self.cvars_at);
-        if cvar_written && world_loan::lent() && !std::thread::panicking() {
-            self.inner = None;
-            calls::apply_queued(self.lua);
+        // call that made it, as 12340's one table takes it in the set (`0x7668c0`). A host
+        // setter's write made with no `World` lent stays on the VM's row until the next lent
+        // borrow ends.
+        let Some(model) = self.inner.as_mut() else {
+            return;
+        };
+        if model.cvar_writes.is_empty() || !world_loan::lent() || std::thread::panicking() {
+            return;
+        }
+        let writes = std::mem::take(&mut model.cvar_writes);
+        self.inner = None;
+        for (name, value) in writes {
+            calls::make(self.lua, ScriptCall::CvarSet { name, value });
         }
     }
 }

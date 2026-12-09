@@ -4,8 +4,8 @@
 //! `0x524bf0`; `CastSpellByName` casts at the selection as it stands then), so `/target Bob` then
 //! `/cast Flash Heal` heals Bob, and `/cast` then `/target` casts at the old target. A system that
 //! runs Lua with the `World` lent ([`crate::ui_script::safe_world`]) has each call applied inside
-//! the Lua call that made it ([`apply_in_call`]), each through its owner's applier;
-//! [`apply_script_calls`] applies what waited where no `World` was lent.
+//! the Lua call that made it ([`apply_in_call`]), each through its owner's applier. Nothing holds
+//! a call past the verb that made it.
 
 use bevy::prelude::*;
 
@@ -21,7 +21,7 @@ enum Applied {
 }
 
 /// Apply `call` inside the Lua call that made it, with the lent `World`; `false` in a world
-/// without the appliers' state, where the call waits. The applier raises nothing while it holds
+/// without the appliers' state, where nothing applies it. The applier raises nothing while it holds
 /// the `World`: its signals, lines and the press's edges queue, and fire as the call returns with
 /// the `World` lent again, so a listener's own call applies nested inside the raise.
 pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
@@ -48,20 +48,6 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     }
     if let ScriptCall::RestartGx = call {
         return with_world(|world| in_call_step(world, crate::video::restart_gx_now)).is_some();
-    }
-    // The destroy in its turn, through the lent view (`0x5197d0`), then its signal.
-    if let ScriptCall::DestroyTotem(slot) = call {
-        if with_world(|_| ()).is_none() {
-            return false;
-        }
-        let slot = usize::from(slot);
-        if benilla_ui::script::write_live(|l| l.destroy_totem(slot)) == Some(true) {
-            UiScript::in_call(lua).fire_event(
-                "PLAYER_TOTEM_UPDATE",
-                vec![benilla_ui::script::ScriptValue::Int(slot as i64 + 1)],
-            );
-        }
-        return true;
     }
     // A bag verb's send, its lock and its raises inside the call (`0x6df890`, `0x6dfc40`, `0x5e8d30`, `0x5223cb`).
     if let ScriptCall::Bag(request) = call {
@@ -169,48 +155,6 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // `GameMovieFinished`'s stop inside the call (`0x51d590` -> `0x518870`).
     if let ScriptCall::GameMovieFinished = call {
         return with_world(|world| in_call_step(world, crate::ui_movie::stop_movie)).is_some();
-    }
-    // A chat or addon send made where no `World` was lent: its body as the call runs it
-    // (`0x50d2a5`-`0x50d695`, `0x500560`); a refusal's Lua error has no caller left to reach.
-    if let ScriptCall::ChatSend(send) = call {
-        return sent_late(answer_in_call(
-            lua,
-            &benilla_ui::script::HostAsk::ChatSend(send),
-        ));
-    }
-    if let ScriptCall::AddonSend(send) = call {
-        return sent_late(answer_in_call(
-            lua,
-            &benilla_ui::script::HostAsk::AddonSend(send),
-        ));
-    }
-    // A packet, merchant act or bar write made where no view took it: its body as the call runs it
-    // (`0x516877`, `0x5854c0`, `0x570b85`, `0x59fc66`, `0x5aae80`); a view that declines it drops it.
-    if matches!(
-        call,
-        ScriptCall::Send(_)
-            | ScriptCall::Merchant(_)
-            | ScriptCall::Mail(_)
-            | ScriptCall::Auction(_)
-            | ScriptCall::ActionWord { .. }
-            | ScriptCall::Cursor(_)
-    ) {
-        if with_world(|_| ()).is_none() {
-            return false;
-        }
-        let done = benilla_ui::script::write_live(|l| match call {
-            ScriptCall::Send(send) => l.verb_send(send),
-            ScriptCall::Merchant(act) => l.merchant_act(act).is_some(),
-            ScriptCall::Mail(packet) => l.mail_send(packet).is_some(),
-            ScriptCall::Auction(packet) => l.auction_send(packet).is_some(),
-            ScriptCall::ActionWord { slot, word } => l.set_action_word(slot, word).is_some(),
-            ScriptCall::Cursor(write) => l.cursor_write(write),
-            _ => unreachable!("matched above"),
-        });
-        if done != Some(true) {
-            warn!("a call made with no view lent found none to take it");
-        }
-        return true;
     }
     // `Screenshot`'s request stored inside the call (`0x5150e0` -> `0x4a8550`).
     if let ScriptCall::Screenshot = call {
@@ -331,10 +275,6 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
-    // A channel verb made where no `World` was lent: its send as the call runs it (`0x507a80`, `0x5096d0`).
-    if let ScriptCall::Channel(cmd) = call {
-        return answer_in_call(lua, &benilla_ui::script::HostAsk::Channel(cmd)).is_some();
-    }
     // A trade verb's gates and send inside the call (`0x522638`, `0x703cf0`, `0x703f50`, `0x7043c0`, `0x7040b0`, `0x704040`).
     if let ScriptCall::Trade(request) = call {
         return with_world(|world| {
@@ -386,10 +326,6 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::Death(action) = call {
         return with_world(|world| crate::death::run_verb(world, action)).is_some();
     }
-    // A pane's model file, named where no view was lent: its load starts (`0x95f9c2` -> `0x81f8f0`).
-    if let ScriptCall::ModelFile(key) = call {
-        return with_world(|world| crate::ui_models::ask_queued(world, lua, &key)).is_some();
-    }
     // `DropItemOnUnit`'s feed inside the call (`0x51bf26` -> `0x80dcf0`).
     if let ScriptCall::DropItemOnUnit(token) = call {
         return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))
@@ -426,18 +362,6 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             }
             true
         }
-    }
-}
-
-/// Whether a send that waited ran: `None` waits again; a refusal is logged, its caller gone.
-fn sent_late(answer: Option<benilla_ui::script::HostAnswer>) -> bool {
-    match answer {
-        None => false,
-        Some(benilla_ui::script::HostAnswer::LuaError(msg)) => {
-            warn!("a send made with no host lent was refused: {msg}");
-            true
-        }
-        Some(_) => true,
     }
 }
 
@@ -505,6 +429,15 @@ where
     crate::ui_script::live::fire_handler_events(world);
     world.resource_mut::<UiEvents>().put_back(earlier);
     out
+}
+
+/// A scheduled step that raises: `system` runs holding the `World`, and what it queued on the handler queue fires with the `World` lent as it returns, before any other system runs, as the event raise runs its listeners inside the raising code (`0x81b530`).
+pub(crate) fn raising_step<M, S>(world: &mut World, system: S)
+where
+    S: IntoSystem<(), (), M> + 'static,
+{
+    step_ran(world.run_system_cached(system));
+    crate::ui_script::live::fire_handler_events(world);
 }
 
 /// Answer a verb's ask inside the Lua call that made it, over the lent `World`; `None` in a world without the state it reads, where the verb's request waits for its drain. A gate or a filing raises nothing here, and the verb signals what the answer leaves; the bind dialogs' answers run step by step, each raise fired at its own (`0x6e0273`, `0x6e02cd`).
@@ -665,14 +598,6 @@ pub(crate) fn step_ran<O, E: std::fmt::Display>(ran: Result<O, E>) -> Option<O> 
     }
 }
 
-/// Apply the calls that waited where no `World` was lent, in call order, in the press pass after
-/// the clicks and keys and before the frame's feed, which publishes the cooldowns they arm.
-pub(crate) fn apply_script_calls(world: &mut World) {
-    crate::ui_script::safe_world::lend(world, |script| {
-        benilla_ui::script::apply_queued(script.lua());
-    });
-}
-
 /// Apply one call in its owner's applier; its raises and edges queue on `ui` for the caller to fire once its borrows end.
 #[allow(clippy::type_complexity)] // the appliers, one per owner of the state a call touches
 fn apply_one(
@@ -695,7 +620,7 @@ fn apply_one(
     )>,
 ) -> Applied {
     let script = &mut *script;
-    let ui = &mut InTurn(&mut ui);
+    let ui = &mut StepSink(&mut ui);
     let mut applied = Applied::Done;
     {
         match call {
@@ -794,12 +719,9 @@ fn apply_one(
                 }
             }
             // Applied by the caller, which holds no borrow for its view write.
-            ScriptCall::DestroyTotem(_)
-            | ScriptCall::Press(_)
+            ScriptCall::Press(_)
             | ScriptCall::Death(_)
             | ScriptCall::DropItemOnUnit(_)
-            | ScriptCall::Cursor(_)
-            | ScriptCall::ModelFile(_)
             | ScriptCall::ItemPick(_)
             | ScriptCall::Binding(_)
             | ScriptCall::Mouselook(_)
@@ -819,13 +741,6 @@ fn apply_one(
             | ScriptCall::GameMovieFinished
             | ScriptCall::Screenshot
             | ScriptCall::Calendar(_)
-            | ScriptCall::ChatSend(_)
-            | ScriptCall::AddonSend(_)
-            | ScriptCall::Send(_)
-            | ScriptCall::Merchant(_)
-            | ScriptCall::Mail(_)
-            | ScriptCall::Auction(_)
-            | ScriptCall::ActionWord { .. }
             | ScriptCall::Sound(_)
             | ScriptCall::Music(_)
             | ScriptCall::RestartSound
@@ -840,7 +755,6 @@ fn apply_one(
             | ScriptCall::Emote(_)
             | ScriptCall::Console(_)
             | ScriptCall::ChatLine(_)
-            | ScriptCall::Channel(_)
             | ScriptCall::Glue(_)
             | ScriptCall::Trade(_)
             | ScriptCall::GuildBank(_)
@@ -880,6 +794,9 @@ fn apply_one(
                 let out = pet_press(&mut appliers.p6(), ui, |p, s| p.order(packed, s));
                 cast_as_pet(&mut appliers.p3(), out);
             }
+            // A fixture's record of a verb run with no host lent, which no applier takes.
+            #[allow(unreachable_patterns)] // the player build has none of them
+            _ => {}
         }
         // A harness without the press's step queue holds the attack pick here; with it, the pick and the rungs below it are steps of their own ([`crate::spell::attack_pick_step`]).
         if let Some(held) = appliers.p3().ladder.take_held() {
@@ -898,11 +815,11 @@ fn apply_one(
     applied
 }
 
-/// An applier's sink: its signals and lines queue in turn, a line for the VM's own message display
+/// An applier's sink over the handler queue: its signals and lines queue, a line for the VM's own message display
 /// (`0x5216f0`), to fire once the applier's borrows end.
-pub(crate) struct InTurn<'a>(pub(crate) &'a mut crate::ui_script::live::UiEvents);
+pub(crate) struct StepSink<'a>(pub(crate) &'a mut crate::ui_script::live::UiEvents);
 
-impl crate::ui_action::signals::SignalSink for InTurn<'_> {
+impl crate::ui_action::signals::SignalSink for StepSink<'_> {
     fn signal(&mut self, event: &'static str) {
         self.0.fire(event, Vec::new());
     }
@@ -924,7 +841,7 @@ impl crate::ui_action::signals::SignalSink for InTurn<'_> {
 /// A pet press, then the `PET_BAR_UPDATE`s its latch raised (`0x5d4530`) and what its cooldown start made (`0x805d70`): an on-hold start's usable update (`0x805ed1`), then the pet's cooldown flush (`0x805eda`), in turn on `ui` as the press returns; its `CMSG_PET_ACTION` after their listeners (`0x5d4556`).
 pub(crate) fn pet_press(
     press: &mut crate::ui_pet::PetPress,
-    ui: &mut InTurn,
+    ui: &mut StepSink,
     f: impl FnOnce(
         &mut crate::ui_pet::PetPress,
         &mut dyn crate::ui_action::signals::SignalSink,
@@ -979,7 +896,44 @@ fn cast_as_pet(cast: &mut crate::spell::ScriptCast, out: crate::ui_pet::PetCast)
     }
 }
 
-/// Apply every queued call front to back through `apply`, the calls one queues ahead of the
+/// A test rig's seam: the calls its chunk made with no `World` lent, which the fixture recorded
+/// ([`UiScript::take_script_calls`]), each through the in-call applier with the `World` lent, in
+/// call order; one this world has no state for stays on the record with those behind it, and one
+/// that acts only inside its own lent call (a send, a cursor write, a model file) is dropped. The
+/// app has no such step: every call into Lua lends the `World`.
+#[cfg(test)]
+pub(crate) fn apply_recorded_calls(world: &mut World) {
+    crate::ui_script::safe_world::lend(world, |script| {
+        script.settle_cvar_writes();
+        let lua = script.lua().clone();
+        let mut calls = script.take_script_calls().into_iter();
+        while let Some(call) = calls.next() {
+            if matches!(
+                call,
+                ScriptCall::ChatSend(..)
+                    | ScriptCall::AddonSend(..)
+                    | ScriptCall::Send(..)
+                    | ScriptCall::Merchant(..)
+                    | ScriptCall::Mail(..)
+                    | ScriptCall::Auction(..)
+                    | ScriptCall::ActionWord { .. }
+                    | ScriptCall::Cursor(..)
+                    | ScriptCall::ModelFile(..)
+                    | ScriptCall::Channel(..)
+            ) {
+                continue;
+            }
+            if !apply_in_call(&lua, call.clone()) {
+                let mut left = vec![call];
+                left.extend(calls);
+                script.requeue_script_calls(left);
+                break;
+            }
+        }
+    });
+}
+
+/// Apply every recorded call front to back through `apply`, the calls one records ahead of the
 /// next, as a call applies inside the call that made it.
 #[cfg(test)]
 pub(crate) fn in_call_order(
@@ -1009,7 +963,6 @@ mod tests {
         ActionButton, GroupMemberEntry, ACTION_KIND_MACRO, ACTION_KIND_SPELL,
     };
     use benilla_ui::script::{SpellBookState, SpellSlotView, SpellTabView};
-    use bevy::ecs::system::RunSystemOnce;
     use crossbeam_channel::Receiver;
 
     const ME: u64 = 0x10;
@@ -1132,16 +1085,12 @@ mod tests {
         Frame { app, rx }
     }
 
-    /// Run `lua` in the VM, then this frame's one application of what it queued.
+    /// Run `lua` in the VM with the `World` lent: each call applies inside it.
     fn run(f: &mut Frame, lua: &str) {
         crate::ui_script::live::with_live_world(f.app.world_mut(), |s| {
             s.run(lua).expect("the script runs")
         })
         .expect("the frame's VM");
-        f.app
-            .world_mut()
-            .run_system_once(apply_script_calls)
-            .expect("the calls apply as a one-shot system");
     }
 
     /// The `CMSG_CAST_SPELL`s sent, as `(spell, target)`.

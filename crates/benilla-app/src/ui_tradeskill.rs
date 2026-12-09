@@ -287,7 +287,7 @@ impl Plugin for UiTradeSkillPlugin {
                 // In the press pass after the clicks, so a recast's GCD reaches the frame's tick (`0x480410` before `0x495320`).
                 drain_trade_skill
                     .in_set(crate::ui_script::UiPress)
-                    .after(crate::script_calls::apply_script_calls),
+                    .after(crate::bindings::BindingSet),
             );
     }
 }

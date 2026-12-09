@@ -782,7 +782,7 @@ pub(crate) trait LootVerbsExt {
     fn take_loot_master_gives(&mut self) -> Vec<(u32, u32)>;
 }
 
-/// Take the waiting loot verbs `pick` answers for, leaving every other call queued in its order.
+/// Take the waiting loot verbs `pick` answers for, leaving every other recorded call in its order.
 fn take_loot_where<T>(
     s: &mut UiScript,
     pick: impl Fn(benilla_ui::script::LootVerb) -> Option<T>,

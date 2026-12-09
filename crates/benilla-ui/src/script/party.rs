@@ -378,7 +378,10 @@ impl super::UiScript {
         if let Some(line) = closed {
             self.add_chat_text(0, line);
             // The close's send after its line (`0x573638`).
-            super::calls::apply_queued(lua);
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::ReadyCheckFinish),
+            );
         }
     }
 
@@ -509,7 +512,10 @@ impl super::UiScript {
         if let Some(line) = closed {
             self.add_chat_text(0, line);
             // The close's send after its line (`0x573638`).
-            super::calls::apply_queued(lua);
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::ReadyCheckFinish),
+            );
         }
     }
 
@@ -546,7 +552,10 @@ impl super::UiScript {
         if let Some(line) = closed {
             self.add_chat_text(0, line);
             // The close's send after its line (`0x573638`).
-            super::calls::apply_queued(lua);
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::ReadyCheckFinish),
+            );
         }
     }
 
@@ -899,11 +908,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if super::read_live(|l| l.group_cells()).flatten().is_none() {
                     model.fixture_party.opt_out_of_loot = on;
                 }
-                model
-                    .script_calls
-                    .push(super::ScriptCall::Party(PartyRequest::OptOutOfLoot(on)));
                 drop(model);
-                super::calls::apply_queued(lua);
+                super::calls::make(
+                    lua,
+                    super::ScriptCall::Party(PartyRequest::OptOutOfLoot(on)),
+                );
             }
             // The system line through the chat add inside the call (`0x52cf54`).
             super::ui_errors::add_chat_text(lua, 0, &line);
@@ -922,36 +931,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     roles |= bit;
                 }
             }
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::Accept { roles }));
-            drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::Accept { roles }),
+            );
             Ok(())
         })?,
     )?;
     g.set(
         "DeclineGroup",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::Decline));
-            drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(lua, super::ScriptCall::Party(PartyRequest::Decline));
             Ok(())
         })?,
     )?;
     g.set(
         "LeaveParty",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::Leave));
-            drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(lua, super::ScriptCall::Party(PartyRequest::Leave));
             Ok(())
         })?,
     )?;
@@ -972,15 +969,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     flags |= bit;
                 }
             }
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::InviteUnit {
-                    name,
-                    flags,
-                }));
-            drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::InviteUnit { name, flags }),
+            );
             Ok(())
         })?,
     )?;
@@ -994,15 +986,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .chars()
                 .take(64)
                 .collect();
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::UninviteUnit {
-                    unit,
-                    reason,
-                }));
-            drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::UninviteUnit { unit, reason }),
+            );
             Ok(())
         })?,
     )?;
@@ -1013,14 +1000,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(unit) = optional_string(lua, &unit) else {
                 return Err(mlua::Error::runtime("Usage: PromoteToLeader(name)"));
             };
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::PromoteToLeader(
-                    unit,
-                )));
-            drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::PromoteToLeader(unit)),
+            );
             Ok(())
         })?,
     )?;
@@ -1106,21 +1089,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime(USAGE));
             };
             let index = raid_target_byte(index);
-            let mut model = crate::script::model_mut_of(lua);
+            let model = crate::script::model_mut_of(lua);
             // The general token resolve with no target default (`0x574aee` -> `0x60c1c0`).
             let guid = model.token_guid(&unit).unwrap_or(0);
             // A token naming no unit returns before anything else (`0x574afe`).
             if guid == 0 {
                 return Ok(());
             }
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::SetRaidTarget {
-                    guid,
-                    index,
-                }));
             drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::SetRaidTarget { guid, index }),
+            );
             Ok(())
         })?,
     )?;
@@ -1148,12 +1128,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ConvertToRaid",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::ConvertToRaid));
-            drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(lua, super::ScriptCall::Party(PartyRequest::ConvertToRaid));
             Ok(())
         })?,
     )?;
@@ -1164,15 +1139,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (index, group): (Value, Value)| {
             let index = number_arg(lua, index, "Usage: SetRaidSubgroup(index, group)")?;
             let group = number_arg(lua, group, "Usage: SetRaidSubgroup(index, group)")?;
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::SetSubgroup {
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::SetSubgroup {
                     index: index.max(0) as u32,
                     group: group.max(0) as u32,
-                }));
-            drop(model);
-            super::calls::apply_queued(lua);
+                }),
+            );
             Ok(())
         })?,
     )?;
@@ -1181,15 +1154,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (index, other): (Value, Value)| {
             let index = number_arg(lua, index, "Usage: SwapRaidSubgroup(index1, index2)")?;
             let other = number_arg(lua, other, "Usage: SwapRaidSubgroup(index1, index2)")?;
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::SwapSubgroup {
+            super::calls::make(
+                lua,
+                super::ScriptCall::Party(PartyRequest::SwapSubgroup {
                     index: index.max(0) as u32,
                     other: other.max(0) as u32,
-                }));
-            drop(model);
-            super::calls::apply_queued(lua);
+                }),
+            );
             Ok(())
         })?,
     )?;
@@ -1197,15 +1168,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             binding,
             lua.create_function(move |lua, name: String| {
-                let mut model = crate::script::model_mut_of(lua);
-                model
-                    .script_calls
-                    .push(super::ScriptCall::Party(PartyRequest::AssistantLeader {
-                        name,
-                        grant,
-                    }));
-                drop(model);
-                super::calls::apply_queued(lua);
+                super::calls::make(
+                    lua,
+                    super::ScriptCall::Party(PartyRequest::AssistantLeader { name, grant }),
+                );
                 Ok(())
             })?,
         )?;
@@ -1216,7 +1182,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "DoReadyCheck",
         lua.create_function(|lua, ()| {
             let now = clock(lua);
-            let mut model = crate::script::model_mut_of(lua);
+            let model = crate::script::model_mut_of(lua);
             let cells = model.group_cells();
             let may = if cells.raid_count == 0 {
                 cells.party_count != 0 && leads(&cells)
@@ -1231,11 +1197,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 crate::script::ui_errors::show_now(lua, "ERR_READY_CHECK_IN_PROGRESS");
                 return Ok(());
             }
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::ReadyCheckStart));
             drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(lua, super::ScriptCall::Party(PartyRequest::ReadyCheckStart));
             Ok(())
         })?,
     )?;
@@ -1293,16 +1256,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ready: Value| {
             let now = clock(lua);
             let ready = bool_or_default(Some(&ready), false);
-            let mut model = crate::script::model_mut_of(lua);
+            let model = crate::script::model_mut_of(lua);
             let grouped = !roster(&model).is_empty();
             if grouped && model.ready_check.deadline.is_some_and(|d| now < d) {
-                model
-                    .script_calls
-                    .push(super::ScriptCall::Party(PartyRequest::ReadyCheckAnswer(
-                        ready,
-                    )));
                 drop(model);
-                super::calls::apply_queued(lua);
+                super::calls::make(
+                    lua,
+                    super::ScriptCall::Party(PartyRequest::ReadyCheckAnswer(ready)),
+                );
             }
             Ok(())
         })?,
@@ -1310,12 +1271,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RequestRaidInfo",
         lua.create_function(|lua, ()| {
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .script_calls
-                .push(super::ScriptCall::Party(PartyRequest::RequestRaidInfo));
-            drop(model);
-            super::calls::apply_queued(lua);
+            super::calls::make(lua, super::ScriptCall::Party(PartyRequest::RequestRaidInfo));
             Ok(())
         })?,
     )?;
@@ -1578,10 +1534,7 @@ fn ready_check_time(lua: &Lua, model: &mut Model, now: f64) -> Option<String> {
     } else {
         global_text(lua, "READY_CHECK_FINISHED")
     };
-    // The send after the line (`0x573638`): the caller adds the line, then applies the call.
-    model
-        .script_calls
-        .push(super::ScriptCall::Party(PartyRequest::ReadyCheckFinish));
+    // The send goes after the line (`0x573638`): the caller adds the line, then makes the call.
     Some(text)
 }
 

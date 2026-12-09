@@ -2,7 +2,6 @@
 //! its exits alone must grey `GetPetActionsUsable`, and must stop a press, an order, both autocast
 //! toggles and the drag's writes, while a pet that trips none of them takes all of it as before.
 
-use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 
 use benilla_protocol::messages::{
@@ -594,7 +593,7 @@ fn icon_is_grey(rig: &mut Rig, icon: &str) -> bool {
     })
 }
 
-/// A left click on `PetActionButton1`, at its own centre, and the frame's script calls applied.
+/// A left click on `PetActionButton1`, at its own centre, its calls applied inside it.
 fn click_first_button(rig: &mut Rig) {
     let (x, y): (f32, f32) = ui(rig, |s| {
         s.eval("return PetActionButton1:GetCenter()").unwrap()
@@ -603,10 +602,6 @@ fn click_first_button(rig: &mut Rig) {
         s.mouse_button(x, y, "LeftButton", true);
         s.mouse_button(x, y, "LeftButton", false);
     });
-    rig.app
-        .world_mut()
-        .run_system_once(crate::script_calls::apply_script_calls)
-        .expect("the frame's script calls apply");
 }
 
 /// With the default UI loaded, the stock bar reads `GetPetActionsUsable` for its icons and clicks
@@ -1053,32 +1048,4 @@ fn the_menu_verbs_act_inside_the_call() {
         "{sent:?}"
     );
     assert!(ui(&mut rig, |s| s.take_pet_renames()).is_empty());
-}
-
-/// A menu verb made after a call that waited, one made where no hook was lent, applies that call
-/// first and then runs inside its own, so the two keep call order.
-#[test]
-fn a_menu_verb_after_a_waiting_call_applies_it_first() {
-    let mut rig = scene();
-    let _ = rig.sent();
-    rig.app
-        .world_mut()
-        .non_send_resource_mut::<benilla_ui::script::UiScript>()
-        .run("TargetUnit('player')")
-        .unwrap();
-    let (queued, gives_up) = ui(&mut rig, |s| {
-        s.run("PetDismiss()").unwrap();
-        (s.take_script_calls(), s.take_pet_gives_up())
-    });
-    assert!(queued.is_empty(), "{queued:?}");
-    assert_eq!(gives_up, (0, 0), "nothing is left to the drain");
-    let dismiss = 3 | ((PET_ACT_COMMAND as u32) << 24);
-    let sent = rig.sent();
-    assert!(
-        matches!(
-            sent.last(),
-            Some(ClientCommand::PetAction { pet_guid: PET, packed, .. }) if *packed == dismiss
-        ),
-        "the dismiss goes out after the select: {sent:?}"
-    );
 }
