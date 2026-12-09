@@ -19,6 +19,7 @@ pub mod math;
 pub mod push;
 pub mod query;
 pub mod resolve;
+pub mod step;
 pub mod sweep;
 pub mod walkable;
 pub mod world;
