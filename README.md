@@ -98,9 +98,10 @@ with the AzerothCore command set, named in `.probe-identity` (see "A server to t
 screen unlocked.
 
 For the last few percent, set `BENILLA_PGO_LTO=fat` for both commands. They then use fat link-time
-optimization (LTO), with a profile of its own, which measures 3–7% more FPS than the
-default thin LTO at Acherus. Each build takes about three times as long, about an hour of building
-for the first run. In PowerShell, set `$env:BENILLA_PGO_LTO = "fat"` first.
+optimization (LTO), with a profile of its own, which measures about 3% more frames per second
+than the default thin LTO with its profile, at Dalaran. Each build takes two to three times as
+long, about an hour of building for the first run. In PowerShell, set
+`$env:BENILLA_PGO_LTO = "fat"` first.
 
 ```sh
 BENILLA_PGO_LTO=fat scripts/pgo-train.sh
