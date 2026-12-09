@@ -604,7 +604,7 @@ fn answer_step(
 }
 
 /// A verb or host step the client's VM ran with nothing lent, which 12340 runs inside its call on
-/// its one Lua state (`0x81b530`): lost, a hard failure in a debug build.
+/// its one Lua state (loaded at `0x81acc9`): lost, a hard failure in a debug build.
 pub(crate) fn lost_verb(what: &str) {
     step_ran::<(), _>(Err(format!("a verb ran with no World lent: {what}")));
 }

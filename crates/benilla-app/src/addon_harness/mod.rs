@@ -3,7 +3,7 @@
 //!
 //! Each addon is surveyed in a fresh [`UiScript`] seated with the whole in-game interface (the
 //! stock FrameXML off the player's chain plus the files still ours), so one addon's failure cannot
-//! be charged to another. The 1.12 client loads every addon into one Lua state, so a library
+//! be charged to another. 12340 loads every addon into its one Lua state (`0x81acc9`), so a library
 //! embedded in any addon is global to those after it; here it is not, and an addon relying on a
 //! sibling's copy fails. Every count is therefore a floor
 //! ([`dependency_tests::a_sibling_addons_embedded_library_is_invisible`]).
@@ -3125,7 +3125,7 @@ mod dependency_tests {
 
     /// A library another addon embeds is invisible here, the price of one VM per addon: an addon
     /// leaning on a sibling's copy (`FuBar_CustomMenuFu` calls `AceLibrary("Tablet-2.0")`) fails
-    /// here and works on the 1.12 client, which shares one Lua state.
+    /// here and works on 12340, which shares one Lua state (`0x81acc9`).
     #[test]
     fn a_sibling_addons_embedded_library_is_invisible() {
         let tmp =

@@ -41,7 +41,7 @@ pub(crate) fn make(lua: &mlua::Lua, call: ScriptCall) {
 }
 
 /// A call no host took. The client lends into every call into Lua, as 12340 runs each verb inside
-/// its call on its one Lua state (`0x81b530`), so there a call made with nothing lent is a lost
+/// its call on its one Lua state (loaded at `0x81acc9`), so there a call made with nothing lent is a lost
 /// verb ([`lost`]). A fixture records it, so a test reads what its chunk asked of the host.
 #[cfg(any(test, feature = "fixtures"))]
 pub(crate) fn unlent(model: &mut super::Model, call: ScriptCall) {
@@ -151,7 +151,7 @@ pub fn set_answer(lua: &mlua::Lua, answer: AnswerHost) {
 /// Ask the host inside the call, where its state is lent; `None` with none lent. The caller holds no model borrow.
 pub(crate) fn ask_host(lua: &mlua::Lua, ask: &HostAsk) -> Option<HostAnswer> {
     if !world_loan::lent() {
-        // The client lends into every call: a step asked with nothing lent is lost (`0x81b530`).
+        // The client lends into every call on its one Lua state (`0x81acc9`): a step asked with nothing lent is lost.
         let lost = lua
             .app_data_ref::<super::ModelCell>()
             .and_then(|m| m.lost_verb);
@@ -786,7 +786,7 @@ mod lost_tests {
         LOST.with_borrow_mut(|l| l.push(what.to_owned()));
     }
 
-    /// The client's VM lends into every call (`0x81b530`): a verb run with nothing lent is reported
+    /// The client's VM lends into every call on its one Lua state (`0x81acc9`): a verb run with nothing lent is reported
     /// as lost and kept in no record; run with its host lent it applies and reports nothing.
     #[test]
     fn a_clients_verb_run_with_nothing_lent_is_reported_and_not_recorded() {
