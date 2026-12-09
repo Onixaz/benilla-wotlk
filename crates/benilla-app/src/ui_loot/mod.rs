@@ -1004,6 +1004,7 @@ impl Plugin for UiLootPlugin {
                         .before(crate::target::TargetUpdate),
                     // After the net drain and the selection writers, which arm and drop the
                     // latch; the anim driver orders after this.
+                    // The objects' display (`0x4d4b30` at `0x4faa74`): the looter's kneel.
                     resolve_loot_kneel.in_set(crate::game_loop::PaintStep::WorldUpdate),
                 ),
             );

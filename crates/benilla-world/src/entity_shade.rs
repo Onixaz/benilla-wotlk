@@ -231,6 +231,7 @@ impl Plugin for EntityShadePlugin {
             )
                 .chain()
                 .after(classify_entity_interior)
+                // The objects' display (`0x4d4b30` at `0x4faa74`).
                 .in_set(crate::schedule::WorldWork::Update),
         );
     }

@@ -98,7 +98,8 @@ impl Plugin for ProbePitchPlugin {
             return;
         };
         app.insert_resource(pitch).add_systems(
-            Update,
+            // In the movement idle, ahead of our control.
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
             drive_probe_pitch
                 .in_set(WorldStage::Input)
                 .before(crate::player::PlayerControlSet)

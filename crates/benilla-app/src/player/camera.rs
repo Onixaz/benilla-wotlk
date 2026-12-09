@@ -979,8 +979,8 @@ impl WorldMouse {
 
 /// Decide once per frame which mouse buttons the world owns: a press in the viewport off the UI,
 /// or any press while a look session owns the cursor (a chord's second button). Its own system,
-/// ahead of `/follow`'s both-button cancel ([`super::follow::steer_follow`]), which runs before
-/// the controller and would otherwise read it a frame late. Exclusive: the channel goes to the VM
+/// in the input pass, ahead of the idle's readers: the controller and `/follow`'s both-button cancel
+/// ([`super::follow::steer_follow`]). Exclusive: the channel goes to the VM
 /// with the `World` lent.
 pub(super) fn latch_world_mouse(world: &mut World) {
     let Ok(Some(turn)) = world.run_system_cached(latch_world_buttons) else {
@@ -1062,8 +1062,8 @@ pub(crate) fn mouselook_in_call(world: &mut World, on: bool) {
     }
 }
 
-/// End the frame's scripted rise and disarm once the movement idle's readers (the look session,
-/// the both-button run and its follow cancel) have read them; a call after them keeps its edge
+/// End the frame's scripted rise and disarm once the idle's readers (the look session and the
+/// both-button run in the movement, its follow cancel in the world frame's) have read them; a call after them keeps its edge
 /// for the next frame's. #1694 moves those readers' work into the call and this clear goes.
 pub(crate) fn end_world_mouse_edges(mut rig: ResMut<CameraControl>) {
     rig.world_mouse.scripted_rise = false;

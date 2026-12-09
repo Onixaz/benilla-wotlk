@@ -7,15 +7,14 @@ use bevy::ecs::schedule::{InternedSystemSet, NodeId, ScheduleLabel, SystemKey};
 
 use super::*;
 
-/// Every slot a system can sit in, in run order; `Idle` and `Paint` only through their steps.
+/// Every slot a system can sit in, in run order; `Paint` only through its steps.
 fn slots() -> Vec<(&'static str, InternedSystemSet)> {
     vec![
         ("Timers", GameLoop::Timers.intern()),
         ("Input", GameLoop::Input.intern()),
         ("Net", GameLoop::Net.intern()),
         ("Posted", GameLoop::Posted.intern()),
-        ("Idle/Movement", IdleStep::Movement.intern()),
-        ("Idle/Handlers", IdleStep::Handlers.intern()),
+        ("Idle", GameLoop::Idle.intern()),
         ("Paint/LayerUpdate", PaintStep::LayerUpdate.intern()),
         ("Paint/WorldUpdate", PaintStep::WorldUpdate.intern()),
         ("Paint/Render", PaintStep::Render.intern()),
@@ -23,9 +22,9 @@ fn slots() -> Vec<(&'static str, InternedSystemSet)> {
     ]
 }
 
-/// The two slots that only hold steps.
-fn parents() -> [InternedSystemSet; 2] {
-    [GameLoop::Idle.intern(), GameLoop::Paint.intern()]
+/// The slot that only holds steps.
+fn parents() -> [InternedSystemSet; 1] {
+    [GameLoop::Paint.intern()]
 }
 
 /// One schedule's graph, read for the rule: each node's slot, each declared order, and the names.
@@ -183,6 +182,7 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::game_loop::", "Timers"),
     // The input pass (`0x480410`): every key and click, in arrival order.
     ("benilla_app::bindings::", "Input"),
+    ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
     ("benilla_app::player::camera::", "Input"),
     ("benilla_app::spell::", "Input"),
@@ -211,6 +211,21 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::screenshot::", "Net"),
     ("benilla_app::sound::engine::", "Net"),
     ("benilla_app::sound::money::", "Net"),
+    // The sound engine's heartbeat on the poll (`0x87c9be` registers `0x87c4b0`): the device, the
+    // glue music, the voice budget, the kit cache and the instruments that play through it.
+    ("benilla_app::sound::apply_focus_gate", "Net"),
+    ("benilla_app::sound::apply_master_volume", "Net"),
+    ("benilla_app::sound::poll_mix_health", "Net"),
+    ("benilla_app::sound::glue::", "Net"),
+    ("benilla_app::sound::kit::apply_kit_debug", "Net"),
+    ("benilla_app::sound::kit::evict_kit_cache", "Net"),
+    ("benilla_app::sound::probe::", "Net"),
+    ("benilla_app::sound::zone::report_stream_voices", "Net"),
+    // The game's destroy drops the movement's state (`0x4065e6`), here off the session's end.
+    (
+        "benilla_app::player::wire_in::release_on_session_end",
+        "Net",
+    ),
     ("benilla_app::spell::group_relation::", "Net"),
     ("benilla_app::spell::mods::", "Net"),
     ("benilla_app::swing_refusal::", "Net"),
@@ -233,26 +248,11 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::view::", "Net"),
     ("benilla_world::wdl::", "Net"),
     ("benilla_world::world_map::", "Net"),
-    // The movement idle (`0x6f1490`): the control, the transports, the collision it moves through.
-    (
-        "benilla_app::bindings::clear_binding_edges",
-        "Idle/Movement",
-    ),
-    ("benilla_app::cinematic::start_pending", "Idle/Movement"),
-    (
-        "benilla_app::go_anim::publish_ghost_door_exclusions",
-        "Idle/Movement",
-    ),
-    ("benilla_app::player::", "Idle/Movement"),
-    (
-        "benilla_app::player::camera::end_world_mouse_edges",
-        "Idle/Movement",
-    ),
-    ("benilla_app::transport::", "Idle/Movement"),
-    ("benilla_app::vehicle::camera::", "Idle/Movement"),
-    ("benilla_world::collision::", "Idle/Movement"),
-    // The idle's handler list (`0x47dbc0` -> `0x480ad0`).
-    ("benilla_app::game_loop::run_idle", "Idle/Handlers"),
+    // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
+    // end, once every handler that reads them ran.
+    ("benilla_app::game_loop::run_idle", "Idle"),
+    ("benilla_app::bindings::clear_binding_edges", "Idle"),
+    ("benilla_app::player::camera::end_world_mouse_edges", "Idle"),
     // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
     ("benilla_app::cvars::", "Paint/LayerUpdate"),
@@ -266,6 +266,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_action::drain::", "Paint/LayerUpdate"),
     ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
     ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
+    // The cinematic's start at its fade's end (`0x527fe0`), ahead of the frame's `OnUpdate`.
+    ("benilla_app::cinematic::start_pending", "Paint/LayerUpdate"),
     ("benilla_app::ui_movie::", "Paint/LayerUpdate"),
     ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
     ("benilla_app::ui_stable::", "Paint/LayerUpdate"),
@@ -357,7 +359,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::go_anim::", "Paint/Render"),
     ("benilla_app::go_difficulty::", "Paint/Render"),
     ("benilla_app::loading_screen::", "Paint/Render"),
-    ("benilla_app::login::", "Paint/Render"),
     ("benilla_app::minimap::", "Paint/Render"),
     ("benilla_app::nameplates::drive_nameplates", "Paint/Render"),
     ("benilla_app::perf::", "Paint/Render"),
@@ -411,8 +412,103 @@ const CENSUS: &[(&str, &str)] = &[
     ("bevy_window::", "Engine"),
 ];
 
+/// The `PostUpdate` census, read as [`CENSUS`] is: the paint's half that runs after Bevy's
+/// transform propagation and around its visibility passes.
+const POST_CENSUS: &[(&str, &str)] = &[
+    // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation, pose, fade and tilt,
+    // the cards and effects on its joints; the world at the camera (`0x7831a0`): the doodads, the
+    // cull, the camera-anchored sky.
+    ("benilla_app::aura_visual::", "Paint/WorldUpdate"),
+    ("benilla_app::bowstring::", "Paint/WorldUpdate"),
+    ("benilla_app::creature_anim::", "Paint/WorldUpdate"),
+    ("benilla_app::entities::", "Paint/WorldUpdate"),
+    ("benilla_app::fishing_line::", "Paint/WorldUpdate"),
+    ("benilla_app::quest_markers::", "Paint/WorldUpdate"),
+    ("benilla_app::target::highlight::", "Paint/WorldUpdate"),
+    ("benilla_app::weapon_trail::", "Paint/WorldUpdate"),
+    ("benilla_world::billboard::", "Paint/WorldUpdate"),
+    ("benilla_world::clouds::", "Paint/WorldUpdate"),
+    ("benilla_world::doodad_anim::", "Paint/WorldUpdate"),
+    ("benilla_world::exterior_cull::", "Paint/WorldUpdate"),
+    ("benilla_world::ground_fx::", "Paint/WorldUpdate"),
+    ("benilla_world::liquid::", "Paint/WorldUpdate"),
+    ("benilla_world::model_fade::", "Paint/WorldUpdate"),
+    ("benilla_world::model_render::", "Paint/WorldUpdate"),
+    ("benilla_world::particles::", "Paint/WorldUpdate"),
+    ("benilla_world::ribbons::", "Paint/WorldUpdate"),
+    ("benilla_world::rig_anim::", "Paint/WorldUpdate"),
+    ("benilla_world::sky::", "Paint/WorldUpdate"),
+    ("benilla_world::skybox::", "Paint/WorldUpdate"),
+    ("benilla_world::sun::", "Paint/WorldUpdate"),
+    // The world and UI render (`0x4f8ea0`, `0x495410`): the effect streams, the plates and marks,
+    // the shadow, the lights, the static pass, the fading screen, and the instruments that read it.
+    ("benilla_app::blob_shadow::", "Paint/Render"),
+    ("benilla_app::debug_panel::", "Paint/Render"),
+    ("benilla_app::footprints::", "Paint/Render"),
+    ("benilla_app::nameplates::", "Paint/Render"),
+    ("benilla_app::perf::", "Paint/Render"),
+    ("benilla_app::pipe_warm::", "Paint/Render"),
+    ("benilla_app::raid_marks::", "Paint/Render"),
+    ("benilla_app::screen_fade::", "Paint/Render"),
+    ("benilla_app::target::", "Paint/Render"),
+    ("benilla_app::text_reshape::", "Paint/Render"),
+    ("benilla_app::vehicle::", "Paint/Render"),
+    ("benilla_assets::", "Paint/Render"),
+    ("benilla_world::ext_shadow::", "Paint/Render"),
+    ("benilla_world::far_wall::", "Paint/Render"),
+    ("benilla_world::lighting::", "Paint/Render"),
+    ("benilla_world::liquid::drift::", "Paint/Render"),
+    ("benilla_world::rig_palette::", "Paint/Render"),
+    ("benilla_world::rig_rider::", "Paint/Render"),
+    ("benilla_world::static_gx::", "Paint/Render"),
+    ("benilla_world::straddle::", "Paint/Render"),
+    ("benilla_world::water_fx::", "Paint/Render"),
+    ("benilla_world::weather::", "Paint/Render"),
+    ("benilla_world::zfill::", "Paint/Render"),
+    // Engine systems: transform propagation, visibility, animation, UI layout and the render's
+    // extraction prep, all of it Bevy's or another crate's.
+    ("bevy_animation::", "Engine"),
+    ("bevy_app::", "Engine"),
+    ("bevy_asset::", "Engine"),
+    ("bevy_camera::", "Engine"),
+    ("bevy_core_pipeline::", "Engine"),
+    ("bevy_egui::", "Engine"),
+    ("bevy_gizmos::", "Engine"),
+    ("bevy_light::", "Engine"),
+    ("bevy_mesh::", "Engine"),
+    ("bevy_pbr::", "Engine"),
+    ("bevy_render::", "Engine"),
+    ("bevy_sprite::", "Engine"),
+    ("bevy_sprite_render::", "Engine"),
+    ("bevy_text::", "Engine"),
+    ("bevy_transform::", "Engine"),
+    ("bevy_ui::", "Engine"),
+];
+
 /// The idle handlers' work, by a suffix of each system's name.
 const IDLE_WORK: &[(&str, IdleHandler)] = &[
+    ("::transport::tick_transports", IdleHandler::Movement),
+    ("::transport::stamp_ride_frames", IdleHandler::Movement),
+    (
+        "::player::embody::maintain_embodiment",
+        IdleHandler::Movement,
+    ),
+    (
+        "::player::view_subject::publish_view_subject",
+        IdleHandler::Movement,
+    ),
+    ("::player::controller::control", IdleHandler::Movement),
+    (
+        "::go_anim::publish_ghost_door_exclusions",
+        IdleHandler::Movement,
+    ),
+    ("::login::answer_glue", IdleHandler::Glue),
+    ("::login::to_select_on_auth", IdleHandler::Glue),
+    ("::player::follow::steer_follow", IdleHandler::WorldFrame),
+    (
+        "::player::approach::steer_approach",
+        IdleHandler::WorldFrame,
+    ),
     ("::ui_script::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
     ("::ui_script::lifecycle::send_owed_login", IdleHandler::Glue),
     (
@@ -542,17 +638,16 @@ fn every_system_is_in_its_slot() {
         bad.len(),
         bad.join("\n  ")
     );
-    // `PostUpdate` is the render's engine half, after every slot (the world render `0x4f8ea0`
-    // culls what the update left): no system there takes a slot.
+    // `PostUpdate`, the paint's engine half: every benilla system in its step, the engine's in none.
     let post = frame(&mut app, PostUpdate);
-    let slotted: Vec<&String> = post
-        .order
-        .iter()
-        .map(|k| NodeId::System(*k))
-        .filter(|n| post.slot.contains_key(n))
-        .map(|n| &post.names[&n])
-        .collect();
-    assert!(slotted.is_empty(), "slotted in PostUpdate: {slotted:?}");
+    let bad = census(&post, POST_CENSUS);
+    assert!(
+        bad.is_empty(),
+        "the PostUpdate census, {} wrong; give each system the step whose work it does, and its \
+         row:\n  {}",
+        bad.len(),
+        bad.join("\n  ")
+    );
     let world_frame = frame(&mut app, WorldFrameWork);
     for suffix in WORLD_FRAME_WORK {
         assert!(
@@ -749,7 +844,7 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
     let mut app = fixture_app(|app| {
         app.configure_sets(
             Update,
-            (Early.in_set(GameLoop::Net), Late.in_set(IdleStep::Movement)),
+            (Early.in_set(GameLoop::Net), Late.in_set(GameLoop::Idle)),
         )
         .configure_sets(Update, Early.before(Late))
         .add_systems(Update, (fixture_a.in_set(Early), fixture_b.in_set(Late)));
@@ -850,7 +945,7 @@ fn configures_a_slot(text: &str) -> bool {
                 depth > 0
             })
             .collect();
-        ["GameLoop::", "IdleStep::", "PaintStep::"]
+        ["GameLoop::", "PaintStep::"]
             .iter()
             .any(|s| call.contains(s))
     })
@@ -858,25 +953,39 @@ fn configures_a_slot(text: &str) -> bool {
 
 #[test]
 fn a_new_entry_runs_ahead_of_equal_priorities() {
-    use IdleHandler::{AutoCombat, Client, Glue, Ui};
+    use IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
     let mut list = IdleList::default();
     // The glue init at process start (`0x4dbb27`).
     list.register(Glue);
-    // A fresh login: the UI init registers the UI idle, then the world entry the client idle
-    // (`0x4055f6` before `0x40566e`), both in front of the glue idle.
+    // A fresh login: FrameXML makes the world frame (-1000.0, `0x4fae91`) and the UI init registers
+    // the UI idle, then the movement init (2.0, `0x4015d3`) and the world entry the client idle
+    // (`0x4055f6` before `0x40566e`); each 0.0 in front of the glue idle, the movement ahead of
+    // them all and the world frame's behind.
+    list.register(WorldFrame);
     list.register(Ui);
+    list.register(Movement);
     list.register(Client);
-    assert_eq!(list.order(), [Client, Ui, Glue]);
-    // A `/reload`: the UI shutdown and init inside the UI idle (`0x52b03e`, `0x52b043`).
+    assert_eq!(list.order(), [Movement, Client, Ui, Glue, WorldFrame]);
+    // A `/reload`: the UI shutdown and init inside the UI idle (`0x52b03e`, `0x52b043`), the world
+    // frame going and made again with it.
     list.unregister(Ui);
+    list.unregister(WorldFrame);
+    list.register(WorldFrame);
     list.register(Ui);
-    assert_eq!(list.order(), [Ui, Client, Glue]);
-    // The auto-ranged combat-mode enter: auto-combat runs first while it exists (`0x6e4b3a`,
-    // `0x6e16e5`).
+    assert_eq!(list.order(), [Movement, Ui, Client, Glue, WorldFrame]);
+    // The auto-ranged combat-mode enter: auto-combat runs first among the 0.0 group while it
+    // exists (`0x6e4b3a`, `0x6e16e5`), never ahead of the movement.
     list.register(AutoCombat);
-    assert_eq!(list.order(), [AutoCombat, Ui, Client, Glue]);
+    assert_eq!(
+        list.order(),
+        [Movement, AutoCombat, Ui, Client, Glue, WorldFrame]
+    );
     list.unregister(AutoCombat);
-    assert_eq!(list.order(), [Ui, Client, Glue]);
+    assert_eq!(list.order(), [Movement, Ui, Client, Glue, WorldFrame]);
+    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`).
+    list.unregister(Client);
+    list.unregister(Movement);
+    assert_eq!(list.order(), [Ui, Glue, WorldFrame]);
 }
 
 #[derive(Resource, Default)]
@@ -1015,7 +1124,7 @@ fn frame_map() {
         if !any {
             out.push_str("- (no system)\n");
         }
-        if slot == "Idle/Handlers" {
+        if slot == "Idle" {
             for handler in IdleHandler::ALL {
                 let w = frame(&mut app, IdleWork(handler));
                 let work: Vec<String> = w
@@ -1035,10 +1144,14 @@ fn frame_map() {
             let mut list = IdleList::default();
             list.register(IdleHandler::Glue);
             out.push_str(&format!("  - at process start: {:?}\n", list.order()));
+            list.register(IdleHandler::WorldFrame);
             list.register(IdleHandler::Ui);
+            list.register(IdleHandler::Movement);
             list.register(IdleHandler::Client);
             out.push_str(&format!("  - after a fresh login: {:?}\n", list.order()));
             list.unregister(IdleHandler::Ui);
+            list.unregister(IdleHandler::WorldFrame);
+            list.register(IdleHandler::WorldFrame);
             list.register(IdleHandler::Ui);
             out.push_str(&format!("  - after a `/reload`: {:?}\n", list.order()));
             list.register(IdleHandler::AutoCombat);

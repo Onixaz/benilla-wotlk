@@ -678,10 +678,13 @@ impl Plugin for DoodadAnimPlugin {
                 gate_doodad_anim,
             )
                 .chain()
+                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`).
+                .in_set(crate::schedule::WorldWork::Update)
                 .before(AnimationSystems),
         );
         app.add_systems(
             Update,
+            // A pool's upkeep, no 12340 counterpart.
             lazy::reap_parked_rigs.in_set(crate::schedule::WorldWork::Update),
         );
         // `sample_mat_anim` runs before the visibility authority, which composes its value the
@@ -694,6 +697,7 @@ impl Plugin for DoodadAnimPlugin {
                 // After the tick, so the probe's `row` column is this frame's write.
                 mat_anim::matanim_probe.after(tick_anim_materials),
             )
+                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         );
     }

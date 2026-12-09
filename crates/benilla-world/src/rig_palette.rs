@@ -1182,6 +1182,7 @@ pub fn plugin(app: &mut App) {
         .add_plugins(ExtractResourcePlugin::<RigPaletteMirrors>::default())
         .add_systems(
             Update,
+            // An instrument with no 12340 counterpart: it reads the frame's palettes.
             census_rig_palettes.in_set(crate::schedule::WorldWork::Render),
         )
         .add_systems(
@@ -1192,6 +1193,8 @@ pub fn plugin(app: &mut App) {
                 publish_rig_palettes,
             )
                 .chain()
+                // The render's skinning palettes (`0x4f8ea0`).
+                .in_set(crate::schedule::WorldWork::Render)
                 // After the last joint-world writer: propagation, then the billboard joint pass,
                 // which rewrites joint `GlobalTransform`s in place. After this frame's inherited
                 // visibility too, so a rig revealed this frame is written before it draws.

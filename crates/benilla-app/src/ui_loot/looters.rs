@@ -21,7 +21,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::Disconnected, on_session_end)
         .add_systems(
             Update,
-            // Before the unit snapshots that read it.
+            // In the poll, after its packets and before the unit snapshots that read it.
             tend_loot_lists
                 .in_set(crate::game_loop::GameLoop::Net)
                 .after(benilla_world::schedule::WorldStage::Net)

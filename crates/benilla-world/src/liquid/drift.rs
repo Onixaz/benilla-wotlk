@@ -485,9 +485,16 @@ pub(super) fn register(app: &mut App) {
                     .after(crate::view::CameraPoseSet)
                     .after(setup_drift),
             )
+                // The world at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         )
-        .add_systems(PostUpdate, push_drift.after(begin_effect_frame));
+        // The render's effect stream (`0x4f8ea0`).
+        .add_systems(
+            PostUpdate,
+            push_drift
+                .in_set(crate::schedule::WorldWork::Render)
+                .after(begin_effect_frame),
+        );
 }
 
 #[cfg(test)]

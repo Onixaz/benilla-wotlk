@@ -161,6 +161,7 @@ impl Plugin for PoiMarkerPlugin {
         }
         app.init_resource::<PoiMarker>().add_systems(
             Update,
+            // The world entry the poll's packet brings clears the slot.
             clear_on_world_entry.in_set(crate::game_loop::GameLoop::Net),
         );
     }

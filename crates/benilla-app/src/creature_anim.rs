@@ -1372,6 +1372,7 @@ impl Plugin for CreatureAnimPlugin {
         // The breath classifier runs at its own 10 s cadence, outside the chain.
         app.add_systems(
             Update,
+            // The objects' display (`0x4d4b30` at `0x4faa74`): the unit's breath, off its area.
             classify_breath
                 .in_set(crate::game_loop::PaintStep::WorldUpdate)
                 .after(benilla_world::terrain_stream::AreaAuthoritySet),
@@ -1510,6 +1511,8 @@ impl Plugin for CreatureAnimPlugin {
                     crate::aura_visual::release_frozen_clocks
                         .after(bevy::animation::transition::expire_completed_transitions),
                 )
+                    // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation.
+                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
                     .in_set(bevy::app::AnimationSystems),
             );
     }

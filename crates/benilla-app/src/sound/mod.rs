@@ -491,14 +491,12 @@ impl Plugin for SoundPlugin {
             (
                 // After Input writes the pose and camera, before Present's consumers read it.
                 update_audio_listener.in_set(WorldStage::Stream),
-                // The device's state, on the heartbeat after the present (`0x4a8b2b` -> `0x87c4b0`).
-                (
-                    toggle_mute,
-                    apply_master_volume.after(toggle_mute),
-                    apply_focus_gate,
-                    poll_mix_health,
-                )
-                    .in_set(crate::game_loop::PaintStep::Render),
+                // A dev chord with no 12340 counterpart, read with the frame's keys.
+                toggle_mute.in_set(crate::game_loop::GameLoop::Input),
+                // The device's state, on the sound engine's heartbeat, which the poll runs
+                // (`0x87c9be` registers `0x87c4b0` on it).
+                (apply_master_volume, apply_focus_gate, poll_mix_health)
+                    .in_set(crate::game_loop::GameLoop::Net),
             ),
         );
         probe::plugin(app);

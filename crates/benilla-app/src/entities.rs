@@ -711,10 +711,13 @@ impl Plugin for EntitiesPlugin {
             Update,
             (
                 evict_display_caches.in_set(DisplayEvictSet),
+                // Art streaming, no 12340 counterpart: the skins the objects' display (`0x4d4b30`)
+                // reads, kept by distance.
                 scope_entity_art.in_set(crate::game_loop::PaintStep::WorldUpdate),
             ),
         )
-        // An arrival is stamped the frame it streams in, before its visual is asked for.
+        // An arrival is stamped the frame it streams in, before its visual is asked for: the
+        // object's create, in the poll's packet.
         .add_systems(
             Update,
             stamp_arrivals
@@ -730,8 +733,8 @@ impl Plugin for EntitiesPlugin {
                 .after(evict_display_caches)
                 .before(EntityVisualsSet),
         )
-        // After the net stage, whose Commands create the entity; until then its readers take the
-        // constructor default.
+        // After the net stage, whose Commands create the entity (the poll's create packet); until
+        // then its readers take the constructor default.
         // Before attach scales a new visual by it; the collision stamp reads its native leg.
         .add_systems(
             Update,
@@ -740,7 +743,8 @@ impl Plugin for EntitiesPlugin {
                 .in_set(crate::game_loop::GameLoop::Net)
                 .after(WorldStage::Net),
         )
-        // Reads the `Equipment` this frame's resolve wrote.
+        // Reads the `Equipment` this frame's resolve wrote: an instrument with no 12340
+        // counterpart, beside the objects' display (`0x4d4b30`) it reports on.
         .add_systems(
             Update,
             warn_unsettled_equipment
@@ -855,7 +859,10 @@ impl Plugin for EntitiesPlugin {
         // Terrain conform, before propagation so the globals carry this frame's tilt.
         .add_systems(
             PostUpdate,
-            conform::conform_units.before(bevy::transform::TransformSystems::Propagate),
+            // The objects' display (`0x4d4b30` at `0x4faa74`): each unit's tilt.
+            conform::conform_units
+                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .before(bevy::transform::TransformSystems::Propagate),
         )
         // After every steady-state writer of the render-alpha field, before the self-avatar
         // feather that overrides it.

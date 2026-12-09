@@ -715,6 +715,8 @@ impl Plugin for StaticGxPlugin {
                 render::publish_gx_world,
             )
                 .chain_ignore_deferred()
+                // The render's static world pass (`0x4f8ea0`).
+                .in_set(crate::schedule::WorldWork::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
                 .after(bevy::light::SimulationLightSystems::CheckLightVisibility),

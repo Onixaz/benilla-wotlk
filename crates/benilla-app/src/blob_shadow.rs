@@ -98,7 +98,11 @@ impl Plugin for BlobShadowPlugin {
             // After the frame's stream clear.
             .add_systems(
                 PostUpdate,
-                push_shadows.run_if(blob_mode).after(begin_effect_frame),
+                // The render's effect stream (`0x4f8ea0`).
+                push_shadows
+                    .run_if(blob_mode)
+                    .in_set(crate::game_loop::PaintStep::Render)
+                    .after(begin_effect_frame),
             );
     }
 }

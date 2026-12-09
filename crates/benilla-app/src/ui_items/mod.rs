@@ -1334,6 +1334,7 @@ impl Plugin for UiItemsPlugin {
             .add_systems(
                 Update,
                 // The bag verbs send inside their calls (`crate::script_calls`).
+                // The level the poll's values update writes, ahead of the unit feed.
                 track_link_level
                     .in_set(crate::game_loop::GameLoop::Net)
                     .before(UnitFeed),

@@ -121,7 +121,11 @@ fn trace(what: &str, part: Entity, tag: u32) {
 /// The depth-prime lane's registration.
 pub fn plugin(app: &mut App) {
     // PostUpdate, after every Update-side tag writer, so a twin arms on its episode's first frame.
-    app.add_systems(PostUpdate, sync_zfill_twins);
+    // The render's depth prime (`0x4f8ea0`).
+    app.add_systems(
+        PostUpdate,
+        sync_zfill_twins.in_set(crate::schedule::WorldWork::Render),
+    );
 }
 
 #[cfg(test)]

@@ -29,14 +29,12 @@ use std::time::Duration;
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_formats::{CinematicCatalog, CinematicPath};
-use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
 
 use crate::char_select::ClientState;
 use crate::loading_screen::LoadingScreen;
 use crate::net::{ClientCommand, NetCommands};
-use crate::player::PlayerControlSet;
 
 /// Both cinematic DBCs, read once at startup.
 #[derive(Resource, Default)]
@@ -176,12 +174,13 @@ impl Plugin for CinematicPlugin {
             )
             .add_systems(
                 Update,
-                // The start after the net drain and `control`; the pose in the camera update after
-                // the seat and the shake (`0x607b00`), so no follow-camera frame shows and this pose
-                // is the last word on it.
+                // The start at its fade's end (`0x5283be` hands `0x527fe0` to the fading screen
+                // `0x5ed480`), in the paint after the idle's movement and ahead of the frame's
+                // `OnUpdate`; the pose in the camera update after the seat and the shake
+                // (`0x607b00`), so no follow-camera frame shows and this pose is the last word on it.
                 start_pending
-                    .in_set(WorldStage::Input)
-                    .after(PlayerControlSet),
+                    .in_set(crate::game_loop::PaintStep::LayerUpdate)
+                    .before(crate::ui_script::UiInput),
             )
             .add_systems(
                 Update,

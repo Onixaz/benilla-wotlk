@@ -251,6 +251,7 @@ impl Plugin for RaidMarksPlugin {
         app.init_resource::<RaidMarks>()
             .add_systems(
                 Update,
+                // The render's overhead marks (`0x4f8ea0`), off the plates' verdicts.
                 drive_raid_marks
                     .in_set(crate::game_loop::PaintStep::Render)
                     .after(crate::nameplates::drive_nameplates)
@@ -258,7 +259,9 @@ impl Plugin for RaidMarksPlugin {
             )
             .add_systems(
                 PostUpdate,
+                // The render's overhead marks (`0x4f8ea0`).
                 place_raid_marks
+                    .in_set(crate::game_loop::PaintStep::Render)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             );

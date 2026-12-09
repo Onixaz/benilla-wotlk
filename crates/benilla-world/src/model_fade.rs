@@ -956,12 +956,16 @@ pub fn plugin(app: &mut App) {
             retire_unit_appear_fade,
         )
             .chain()
+            // The objects' display (`0x4d4b30` at `0x4faa74`).
             .in_set(crate::schedule::WorldWork::Update),
     )
     // After every `Update` fade writer and the self feather, before the effect sims that read it.
     .add_systems(
         PostUpdate,
-        publish_model_alpha.before(crate::billboard::BillboardPlace),
+        // The objects' display (`0x4d4b30` at `0x4faa74`): each model's fade.
+        publish_model_alpha
+            .in_set(crate::schedule::WorldWork::Update)
+            .before(crate::billboard::BillboardPlace),
     );
 }
 

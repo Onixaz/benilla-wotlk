@@ -544,7 +544,13 @@ impl Plugin for WaterFxPlugin {
                     .in_set(WorldStage::Present),
             )
             // The push runs after the frame's clear; emission ran in Update.
-            .add_systems(PostUpdate, push_water_foam.after(begin_effect_frame));
+            // The render's effect stream (`0x4f8ea0`).
+            .add_systems(
+                PostUpdate,
+                push_water_foam
+                    .in_set(crate::schedule::WorldWork::Render)
+                    .after(begin_effect_frame),
+            );
     }
 }
 

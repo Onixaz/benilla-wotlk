@@ -173,7 +173,7 @@ impl Plugin for VehiclePlugin {
                         .in_set(crate::game_loop::PaintStep::WorldUpdate)
                         .before(crate::player::CameraSeatSet),
                     // Where the mover's pitch turns each frame (`0x5fab70`, the world frame's step,
-                    // here in the unit feed: #1685), ahead of the passengers' walk.
+                    // here in the unit feed: #1685).
                     drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),
                     // After the aim's power is read, and the frame's move, pose and casts.
                     // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's,
@@ -188,10 +188,13 @@ impl Plugin for VehiclePlugin {
                         .in_set(crate::game_loop::PaintStep::WorldUpdate)
                         .after(shot::send_trajectory_casts)
                         .run_if(targeting::preview_may_run),
-                    // Before the camera reads its subject and zoom.
+                    // The vehicle camera's state, in the camera update (`0x606fe0` -> `0x600984` ->
+                    // `0x75af40`), behind this frame's walk and ahead of the seat; the next movement
+                    // idle's subject and zoom read it.
                     camera::feed_vehicle_camera
-                        .in_set(benilla_world::schedule::WorldStage::Input)
-                        .before(crate::player::ViewSubjectPublish),
+                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                        .after(passenger::advance_transits)
+                        .before(crate::player::CameraSeatSet),
                     // With the entity visuals, after the rigs are built and any mount re-seat.
                     (
                         transit::ride_transits,
@@ -208,7 +211,9 @@ impl Plugin for VehiclePlugin {
             // The aim preview's strip and decal, after the frame's stream clear.
             .add_systems(
                 PostUpdate,
+                // The render's effect stream (`0x4f8ea0`).
                 targeting::push_trajectory_targeting
+                    .in_set(crate::game_loop::PaintStep::Render)
                     .after(benilla_world::particles::buffer::begin_effect_frame)
                     .run_if(targeting::preview_shown),
             );

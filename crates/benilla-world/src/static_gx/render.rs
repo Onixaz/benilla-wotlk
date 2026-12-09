@@ -1326,6 +1326,7 @@ pub(super) fn build(app: &mut App) {
     app.init_resource::<GxWorld>();
     app.add_systems(
         Update,
+        // The render's camera (`0x4f8ea0`).
         mark_world_camera.in_set(crate::schedule::WorldWork::Render),
     );
     let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) else {

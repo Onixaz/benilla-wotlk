@@ -72,7 +72,8 @@ pub(crate) fn plugin(app: &mut App) {
             census_view_classes,
         ),
     );
-    // Before Present, so the loading screen reads this frame's gate.
+    // Pipeline warming, no 12340 counterpart, in the render; before Present, so the loading
+    // screen reads this frame's gate.
     app.add_systems(
         Update,
         run_warm_pass
@@ -80,7 +81,13 @@ pub(crate) fn plugin(app: &mut App) {
             .before(benilla_world::schedule::WorldStage::Present),
     );
     // Both warm writers push into streams cleared at the top of their sets, so they run after.
-    app.add_systems(PostUpdate, warm_effect_lane.after(begin_effect_frame));
+    // Pipeline warming, no 12340 counterpart: the render's effect stream.
+    app.add_systems(
+        PostUpdate,
+        warm_effect_lane
+            .in_set(crate::game_loop::PaintStep::Render)
+            .after(begin_effect_frame),
+    );
     app.add_systems(
         Update,
         warm_ui_quad_lane.in_set(crate::ui_pass::UiQuadAppend),

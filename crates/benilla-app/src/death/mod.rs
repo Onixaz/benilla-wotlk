@@ -1234,6 +1234,8 @@ impl Plugin for DeathPlugin {
             .init_resource::<CorpsePoi>()
             .add_systems(
                 Update,
+                // The ghost's screen effect, a parameter of the render's screen pass (`0x4f8f3d` ->
+                // `0x4f8770`).
                 drive_death_look.in_set(crate::game_loop::PaintStep::Render),
             )
             // The world frame's update, after the interact target (`0x4fa34a`): the corpse

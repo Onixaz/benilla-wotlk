@@ -178,7 +178,9 @@ impl Plugin for DebugPanelPlugin {
             // skipped and the output consumer that still runs.
             .add_systems(
                 PostUpdate,
+                // An instrument with no 12340 counterpart, drawn with the render.
                 feed_gated_egui_output
+                    .in_set(crate::game_loop::PaintStep::Render)
                     .after(EguiPostUpdateSet::EndPass)
                     .before(EguiPostUpdateSet::ProcessOutput),
             );

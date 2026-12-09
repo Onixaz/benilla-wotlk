@@ -822,11 +822,13 @@ pub(crate) fn plugin(app: &mut App) {
                 .chain()
                 .in_set(WorldStage::Present),
         );
-    // In `Input`, ahead of the mover: `WorldCollision::cast_mover` reads the set inside the
-    // player controller, and `Present` would hand it the previous frame's doors.
+    // In the movement idle (`0x6f1490`), ahead of the mover: `WorldCollision::cast_mover` reads the
+    // set inside the player controller, and `Present` would hand it the previous frame's doors.
     app.add_systems(
-        Update,
-        publish_ghost_door_exclusions.in_set(WorldStage::Input),
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        publish_ghost_door_exclusions
+            .in_set(WorldStage::Input)
+            .before(crate::player::PlayerControlSet),
     );
 }
 

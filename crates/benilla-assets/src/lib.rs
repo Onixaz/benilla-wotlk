@@ -51,7 +51,8 @@ pub use gpu_blp::{bc_supported, for_upload, publish_bc_support, BlpGpuSupportPlu
 mod tex_filter;
 pub use tex_filter::{
     policy_sampler, publish_tex_filter, tex_filter, tex_filter_generation, TexFilterSetting,
-    TexPolicyPlugin, MAX_ANISOTROPY_CAP, POLICY_SAMPLER_LABEL, TEXTURE_FILTERING_RANGE,
+    TexPolicyPlugin, TexPolicySet, MAX_ANISOTROPY_CAP, POLICY_SAMPLER_LABEL,
+    TEXTURE_FILTERING_RANGE,
 };
 mod m2;
 pub use m2::{

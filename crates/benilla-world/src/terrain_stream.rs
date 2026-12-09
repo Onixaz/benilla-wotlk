@@ -445,6 +445,7 @@ impl Plugin for TerrainPlugin {
             .add_systems(
                 Update,
                 merge::log_blob_vis
+                    // An instrument with no 12340 counterpart.
                     .in_set(crate::schedule::WorldWork::Update)
                     .run_if(merge::blob_vis_enabled)
                     .run_if(crate::schedule::world_is_live),
@@ -469,11 +470,14 @@ impl Plugin for TerrainPlugin {
             // Ungated, so the last world's art drains at character select too.
             .add_systems(
                 Update,
+                // Art streaming, no 12340 counterpart: the art the world's update (`0x7831a0`)
+                // reads.
                 scope_placement_art.in_set(crate::schedule::WorldWork::Update),
             )
             // Ungated, so the density tracker never misses a boot-time config apply.
             .add_systems(
                 Update,
+                // The world at the camera (`0x7831a0` at `0x4faadf`).
                 rescatter_clutter.in_set(crate::schedule::WorldWork::Update),
             )
             .add_systems(

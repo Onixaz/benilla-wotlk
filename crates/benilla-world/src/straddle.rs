@@ -438,11 +438,15 @@ pub fn plugin(app: &mut App) {
             band_instances
                 .after(crate::liquid::SubmersionVerdict)
                 .before(crate::model_render::classify_water_side)
+                // The world at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         )
         .add_systems(
             PostUpdate,
-            sync_straddle_twins.after(crate::zfill::sync_zfill_twins),
+            // The render's draw set (`0x4f8ea0`).
+            sync_straddle_twins
+                .in_set(crate::schedule::WorldWork::Render)
+                .after(crate::zfill::sync_zfill_twins),
         );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(

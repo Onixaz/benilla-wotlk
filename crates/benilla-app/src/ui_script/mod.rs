@@ -469,6 +469,7 @@ impl Plugin for UiScriptPlugin {
             .add_message::<WorldLeaveSweepMessage>()
             .add_systems(
                 Update,
+                // Our player's create, in the poll's packet.
                 lifecycle::arm_leaving_world_on_self_create.in_set(crate::game_loop::GameLoop::Net),
             )
             // A queued `ReloadUI()` runs in the UI idle (`0x52b03e`): the frame's, when the call came

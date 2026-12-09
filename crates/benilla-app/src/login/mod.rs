@@ -31,21 +31,23 @@ impl Plugin for LoginPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LoginIntent>()
             .add_message::<GlueLogin>()
+            // The glue pane's scene, read off the VM after the layer update's Lua (`0x495823`)
+            // where the render draws it (`0x495410`).
             .add_systems(
                 Update,
-                (
-                    // The glue pane's scene, read off the VM after the layer update's Lua
-                    // (`0x495823`) where the render draws it (`0x495410`). Every state: the
-                    // reconnect resubmit fires while `InWorld`, and the authentication edge lands
-                    // wherever it lands; the policy takes the asks the idle and the verbs made.
-                    crate::ui_script::glue_scene::feed_stock_glue_preview
-                        .in_set(crate::portrait::GluePreviewFeed)
-                        .in_set(crate::ui_script::UiPaint),
-                    (answer_glue, drive_policy, to_select_on_auth, drive_quit)
-                        .chain()
-                        .in_set(crate::game_loop::PaintStep::Render),
-                )
-                    .chain(),
+                crate::ui_script::glue_scene::feed_stock_glue_preview
+                    .in_set(crate::portrait::GluePreviewFeed)
+                    .in_set(crate::ui_script::UiPaint),
+            )
+            // The connection's status moves, in the glue idle (`0x4dab40`) ahead of its screens'
+            // polls: the status poll (`0x4dacd1` -> `0x6b1100`) and the screen it sets (`0x4db410`
+            // -> `0x4d82a0`). Every state: the reconnect resubmit fires while `InWorld`, and the
+            // authentication edge lands wherever it lands; the policy takes the asks the verbs made.
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
+                (answer_glue, drive_policy, to_select_on_auth, drive_quit)
+                    .chain()
+                    .before(crate::ui_script::glue_mgr::drive_glue_mgr),
             );
     }
 }

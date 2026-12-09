@@ -48,7 +48,7 @@ impl Plugin for TransportPlugin {
                 setup_taxi_nodes.after(benilla_assets::AssetSet::Open),
             )
             .add_systems(
-                Update,
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
                 // In the movement idle ahead of our control, so the deck is posed before the mover
                 // reads the world. avian refreshes collider AABBs in `FixedPostUpdate`, before
                 // `Update`, so without this second refit the mover's casts see the deck's
@@ -69,16 +69,13 @@ impl Plugin for TransportPlugin {
                 )
                     .chain()
                     // The movement idle moves the transports (`0x6f14ae`), ahead of our control.
-                    .in_set(crate::game_loop::IdleStep::Movement)
                     .before(benilla_world::schedule::WorldStage::Input),
             )
             // The ride frame last, after `PlayerControlSet` decides what we stand on; its
             // consumers, the particle and ribbon sims, run in `PostUpdate`.
             .add_systems(
-                Update,
-                stamp_ride_frames
-                    .in_set(crate::game_loop::IdleStep::Movement)
-                    .after(crate::player::PlayerControlSet),
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+                stamp_ride_frames.after(crate::player::PlayerControlSet),
             );
     }
 }

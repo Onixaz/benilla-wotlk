@@ -38,12 +38,14 @@ impl Plugin for WdlPlugin {
                 Update,
                 stream_wdl
                     .run_if(crate::schedule::world_is_live)
+                    // The world at the camera (`0x7831a0` at `0x4faadf`).
                     .in_set(crate::schedule::WorldWork::Update),
             )
             .add_systems(
                 Update,
                 release_wdl_ring
                     .run_if(crate::schedule::world_left)
+                    // A world left, released in the poll's turn (the game's destroy at `0x406510`).
                     .in_set(crate::schedule::WorldWork::Net),
             );
     }

@@ -348,8 +348,8 @@ pub(crate) struct Player {
     /// server move can flip it ([`super::wire_in`]); it owes no ack.
     pub(super) walking: bool,
     /// The auto-move holding forward (`0x72ecf0`), a [`forward_axis`] term. Rewritten each frame by
-    /// [`super::follow::steer_follow`] and [`super::approach::steer_approach`] just before the
-    /// controller reads it.
+    /// [`super::follow::steer_follow`] and [`super::approach::steer_approach`] in the world frame's
+    /// idle, which the next frame's controller reads.
     pub(super) auto_forward: bool,
     /// The auto-move turning or pitching: input bits `0x1000000` and `0x400000`, Track but no bob.
     pub(super) auto_turning: bool,

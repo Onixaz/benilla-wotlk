@@ -54,6 +54,8 @@ const RAN: Duration = Duration::from_secs(10);
 struct Graph {
     names: Vec<String>,
     succ: Vec<Vec<usize>>,
+    /// The movement idle's systems (`0x6f1490`), which the idle step runs from `run_idle`.
+    movement: Vec<String>,
 }
 
 impl Graph {
@@ -83,6 +85,11 @@ impl Graph {
         false
     }
 
+    /// Whether the one system named `suffix` runs in the movement idle's schedule.
+    fn in_movement_idle(&self, suffix: &str) -> bool {
+        self.movement.iter().filter(|n| n.ends_with(suffix)).count() == 1
+    }
+
     /// Whether the system named `a` runs before the one named `b`.
     fn before(&self, a: &str, b: &str) -> bool {
         self.reaches(self.one(a), self.one(b))
@@ -108,9 +115,15 @@ fn graph() -> Option<&'static Graph> {
                     succ[a].push(b);
                 }
             }
+            let movement = census(
+                &mut app,
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+                SyncPoints::Declared,
+            );
             Some(Graph {
                 names: keys.iter().map(|k| c.systems[k].name.clone()).collect(),
                 succ,
+                movement: movement.systems.values().map(|s| s.name.clone()).collect(),
             })
         })
         .as_ref()
@@ -761,7 +774,10 @@ fn the_pointer_arbiter_sits_between_the_ui_input_and_player_control() {
     let g = graph_or_skip!();
     let arbiter = "::arbitrate_pointer_over_ui";
     assert!(g.before(Step::UiInput.suffix(), arbiter));
-    assert!(g.before(arbiter, "::controller::control"));
+    // Player control runs in the movement idle (`0x6f1490`), which the idle walk runs after the
+    // input pass (`0x47eff0`: `0x480410` before `0x47dbc0`).
+    assert!(g.before(arbiter, "::run_idle"));
+    assert!(g.in_movement_idle("::controller::control"));
 }
 
 /// The raw input stamp, which keeps the AFK clock, precedes the dispatch, so a key a box eats
@@ -803,7 +819,8 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
     assert!(g.before(Step::WorldSelect.suffix(), Step::Tick.suffix()));
     assert!(g.before(Step::BindingDispatch.suffix(), Step::WorldSelect.suffix()));
     // The hover pick runs in the tick's walk, the world frame's slot (`0x4fa13a`).
-    assert!(g.before("::controller::control", Step::Tick.suffix()));
+    assert!(g.in_movement_idle("::controller::control"));
+    assert!(g.before("::run_idle", Step::Tick.suffix()));
     for pick in [latch, Step::Tick.suffix()] {
         for leg in ["::act_on_arrival", "::act_on_interact"] {
             assert!(g.before(pick, leg), "{leg} follows {pick}");

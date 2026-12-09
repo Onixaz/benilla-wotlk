@@ -1212,6 +1212,16 @@ pub(crate) mod schedule_tests {
             UPDATE_ACTIONABLE_SLACK,
             UPDATE_RATCHET_ENFORCED,
         );
+        // The movement idle's work runs multi-threaded off the idle list: its pairs, printed.
+        let movement = census(
+            &mut app,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+            SyncPoints::Declared,
+        );
+        eprintln!(
+            "IdleWork(Movement): {} ambiguous pairs",
+            movement.conflicts.len()
+        );
         ratchet(
             "PostUpdate",
             post.conflicts.len(),

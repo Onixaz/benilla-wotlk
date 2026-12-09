@@ -2,7 +2,7 @@
 //!
 //! - Between the main schedules the stamps are marker schedules spliced into
 //!   [`bevy::app::MainScheduleOrder`], so each stamp is a schedule boundary, a hard sync point.
-//! - Inside `Update` the stamps are exclusive systems around the four [`WorldStage`] sets. That
+//! - Inside `Update` the stamps are exclusive systems around the world stages and the loop's idle. That
 //!   perturbs `Update`'s parallelism, which is why the instrument is opt-in.
 //!
 //! The total runs frame start to frame start, and the remainder after `Last` prints as
@@ -105,9 +105,10 @@ pub(super) fn plugin(app: &mut App) {
             stamp("Update/pre-Net").before(WorldStage::Net),
             stamp("Update/Net")
                 .after(WorldStage::Net)
-                .before(WorldStage::Input),
-            stamp("Update/Input")
-                .after(WorldStage::Input)
+                .before(crate::game_loop::GameLoop::Idle),
+            // The idle's handlers, our movement among them.
+            stamp("Update/Idle")
+                .after(crate::game_loop::GameLoop::Idle)
                 .before(WorldStage::Stream),
             stamp("Update/Stream")
                 .after(WorldStage::Stream)

@@ -458,6 +458,8 @@ pub fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
         evaluate_rig_poses
+            // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation.
+            .in_set(crate::schedule::WorldWork::Update)
             .in_set(AnimationSystems)
             .after(bevy::animation::advance_animations)
             .before(TransformSystems::Propagate),

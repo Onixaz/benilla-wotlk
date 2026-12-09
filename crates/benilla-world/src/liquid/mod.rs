@@ -104,6 +104,8 @@ impl Plugin for LiquidPlugin {
             .add_systems(
                 PostUpdate,
                 surface::hide_liquid_surfaces
+                    // A dev override of the world's liquid at the camera (`0x7831a0`).
+                    .in_set(crate::schedule::WorldWork::Update)
                     .after(crate::exterior_cull::ExteriorCullSet)
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
                     .run_if(|| std::env::var_os("WOW_NO_LIQUID").is_some()),

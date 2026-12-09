@@ -1162,7 +1162,10 @@ impl Plugin for FfxGlowPlugin {
                     sync_gain.in_set(crate::lighting::LightingConsumeSet),
                     (sync_haze, sync_wave)
                         .after(crate::liquid::SubmersionVerdict)
+                        // Set in the world update, ahead of the render's screen pass that reads it
+                        // (`0x4f8f3d` -> `0x4f8770`).
                         .in_set(crate::schedule::WorldWork::Update),
+                    // The same pass's target, ahead of the render.
                     ensure_ffx_glow.in_set(crate::schedule::WorldWork::Update),
                 ),
             );

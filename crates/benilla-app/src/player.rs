@@ -235,7 +235,8 @@ impl Plugin for PlayerPlugin {
         approach::plugin(app);
         camera_view::plugin(app);
         // The stream focus is published after `control`'s teleport snap and before the stream
-        // stage, and the post-snap hold released after it. Both edges are needed: without
+        // stage, and the post-snap hold released after it: the world's update at the camera
+        // (`0x7831a0` at `0x4faadf`). Both edges are needed: without
         // `.after(Input)` the focus can precede the snap, the world streams around the departure,
         // and the hold releases at once.
         app.add_systems(
@@ -266,7 +267,7 @@ impl Plugin for PlayerPlugin {
             .init_resource::<view_subject::VehicleFocus>()
             .init_resource::<scoped_view::ScopedView>()
             .add_systems(
-                Update,
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
                 (
                     view_subject::publish_view_subject.in_set(ViewSubjectPublish),
                     // The spyglass zoom (aura 76), before `control`, which reads it to hold the
@@ -285,7 +286,8 @@ impl Plugin for PlayerPlugin {
                 .after(crate::cvars::CvarLoad),
         )
         // The world camera renders only in world or under the loading screen, whose covered
-        // render compiles the world's pipelines before the first visible frame.
+        // render compiles the world's pipelines before the first visible frame: the render's camera
+        // (`0x4f8ea0`).
         .add_systems(
             Update,
             setup::gate_world_camera.in_set(crate::game_loop::PaintStep::Render),
@@ -293,7 +295,7 @@ impl Plugin for PlayerPlugin {
         // Off in capture mode, where the harness pins the camera, and in world only, so the glue
         // screens keep the cursor and send no movement.
         .add_systems(
-            Update,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
             control
                 .in_set(PlayerControlSet)
                 .in_set(WorldStage::Input)
@@ -315,7 +317,7 @@ impl Plugin for PlayerPlugin {
         // Land-here, before `control`, so the frame that applies the teleport takes control back.
         .add_message::<land::LandHere>()
         .add_systems(
-            Update,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
             land::land_here
                 .in_set(WorldStage::Input)
                 .before(control)
@@ -324,7 +326,7 @@ impl Plugin for PlayerPlugin {
         // A server spline driving us (Charge, knockback, taxi) is mirrored into `Player` before
         // `control` reads `pos`; gated as `control` is.
         .add_systems(
-            Update,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
             server_ride::drive_self_ride
                 .in_set(WorldStage::Input)
                 .before(control)
@@ -332,14 +334,18 @@ impl Plugin for PlayerPlugin {
                 .in_set(crate::char_select::InWorldGated),
         )
         // A session end (a `/logout` or a lost session) drops `active`, re-arming the take-control
-        // latch for the next login; ungated, as the message lands while the state flips.
+        // latch for the next login: the game's destroy drops the movement's state (`0x4065e6`),
+        // here off the session's end in the poll; ungated, as the message lands while the state
+        // flips.
         .add_systems(
             Update,
-            wire_in::release_on_session_end.in_set(WorldStage::Input),
+            wire_in::release_on_session_end
+                .in_set(crate::game_loop::GameLoop::Net)
+                .after(WorldStage::Net),
         )
         // Embodiment, before every reader of the marker.
         .add_systems(
-            Update,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
             embody::maintain_embodiment
                 .in_set(WorldStage::Input)
                 .before(control)
@@ -347,7 +353,7 @@ impl Plugin for PlayerPlugin {
         )
         // Before `control`, which evaluates the swim depth lines.
         .add_systems(
-            Update,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
             mirror_mover_collision_height
                 .in_set(WorldStage::Input)
                 .before(control),
@@ -376,13 +382,13 @@ impl Plugin for PlayerPlugin {
                 .after(crate::bindings::BindingSet)
                 .in_set(crate::char_select::InWorldGated),
         )
-        // The world mouse's script edges end after the movement idle that reads them; ungated, so
-        // none outlives the session.
+        // The world mouse's script edges end after the idle handlers that read them (the movement,
+        // the world frame's follow cancel); ungated, so none outlives the session.
         .add_systems(
             Update,
             camera::end_world_mouse_edges
-                .in_set(crate::game_loop::IdleStep::Movement)
-                .after(WorldStage::Input),
+                .in_set(crate::game_loop::GameLoop::Idle)
+                .after(crate::game_loop::run_idle),
         )
         // The world's right mouse-down, off that latch in the input pass, as the world frame's
         // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
@@ -395,14 +401,12 @@ impl Plugin for PlayerPlugin {
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
                 .in_set(crate::char_select::InWorldGated),
         )
-        // `/follow` and Click to Move steer before `control`, so the player's own turn input
-        // lands after them and wins over their steering.
+        // `/follow` and Click to Move walk in the world frame's idle (`0x6deb71` -> `0x7317a0`),
+        // behind every 0.0 handler; the next frame's `control` reads their steering.
         .add_systems(
-            Update,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::WorldFrame),
             (follow::steer_follow, approach::steer_approach)
                 .chain()
-                .in_set(WorldStage::Input)
-                .before(control)
                 .in_set(crate::char_select::InWorldGated),
         )
         // The self-avatar fade shares the `MeshTag` and material channel with the interior

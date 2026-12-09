@@ -209,10 +209,12 @@ impl Plugin for BindingsPlugin {
                         .in_set(crate::ui_script::UiPress)
                         .in_set(BindingSet)
                         .in_set(InWorldGated),
-                    // Ungated, so no edge outlives the session into the next one's first frame.
+                    // After the idle handlers that read the edges (the movement, the world frame's
+                    // follow cancel); ungated, so no edge outlives the session into the next one's
+                    // first frame.
                     clear_binding_edges
-                        .in_set(crate::game_loop::IdleStep::Movement)
-                        .after(benilla_world::schedule::WorldStage::Input),
+                        .in_set(crate::game_loop::GameLoop::Idle)
+                        .after(crate::game_loop::run_idle),
                 ),
             );
     }
@@ -657,8 +659,8 @@ pub(crate) fn latch_and_dispatch(
     }
 }
 
-/// End the frame's binding edges once the movement idle's readers (`control`, posture, the follow
-/// cancel) have read them. Temporary: a binding function moves its bit inside its call (`0x5fa170`,
+/// End the frame's binding edges once the idle's readers (`control` and posture in the movement, the
+/// follow cancel in the world frame's) have read them. Temporary: a binding function moves its bit inside its call (`0x5fa170`,
 /// `0x5fa450`), but the mover's resync it owes runs in `control` (#1694), and the sheath, zoom, jump
 /// and run toggles act off their edge there (#1710); this clear goes with both.
 pub(crate) fn clear_binding_edges(mut state: ResMut<BindingsState>) {

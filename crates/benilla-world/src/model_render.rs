@@ -1004,6 +1004,7 @@ pub fn plugin(app: &mut App) {
             .after(crate::liquid::SubmersionVerdict)
             .after(crate::model_fade::apply_render_fade)
             .before(crate::model_render::ModelVisSet)
+            // The world at the camera (`0x7831a0` at `0x4faadf`).
             .in_set(crate::schedule::WorldWork::Update),
     );
     // The model-`Visibility` authority, the one writer, after the portal PVS it reads.
@@ -1021,11 +1022,13 @@ pub fn plugin(app: &mut App) {
         Update,
         visibility::trace_model_visibility
             .after(ModelVisSet)
+            // An instrument with no 12340 counterpart, beside the cull it reads.
             .in_set(crate::schedule::WorldWork::Update),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.
     app.init_resource::<ModelMaterials>().add_systems(
         Update,
+        // A cache's upkeep, no 12340 counterpart.
         (scope_model_materials, evict_model_materials).in_set(crate::schedule::WorldWork::Update),
     );
     // A material becomes an asset the frame something visible binds it: before the store
@@ -1033,6 +1036,9 @@ pub fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
         lazy::realize_bound
+            // Model streaming, no 12340 counterpart: where the objects' display (`0x4d4b30`) and
+            // the world's update (`0x7831a0`) read their models.
+            .in_set(crate::schedule::WorldWork::Update)
             .before(bevy::asset::AssetEventSystems)
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
@@ -1042,6 +1048,7 @@ pub fn plugin(app: &mut App) {
             Update,
             park::park_hidden_parts
                 .after(ModelVisSet)
+                // The world at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         );
     }

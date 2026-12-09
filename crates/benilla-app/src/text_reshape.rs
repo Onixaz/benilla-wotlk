@@ -17,8 +17,10 @@ impl Plugin for TextReshapePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            // The mark must land before the detector reads it.
-            reshape_emptied_text_roots.before(detect_text_needs_rerender::<Text>),
+            // The mark must land before the detector reads it, in the UI render (`0x495410`).
+            reshape_emptied_text_roots
+                .in_set(crate::game_loop::PaintStep::Render)
+                .before(detect_text_needs_rerender::<Text>),
         );
     }
 }

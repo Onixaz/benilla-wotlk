@@ -38,6 +38,7 @@ impl Plugin for ClutterPlugin {
                     scope_clutter_geometry,
                 )
                     .chain()
+                    // The world at the camera (`0x7831a0` at `0x4faadf`).
                     .in_set(crate::schedule::WorldWork::Update),
             );
     }

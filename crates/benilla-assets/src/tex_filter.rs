@@ -150,9 +150,13 @@ pub fn policy_sampler(u: ImageAddressMode, v: ImageAddressMode) -> ImageSamplerD
 /// groups take the new samplers.
 pub struct TexPolicyPlugin;
 
+/// The policy's carry to the materials, a render input: a game puts it in its frame's render.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TexPolicySet;
+
 impl Plugin for TexPolicyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, refresh_policy_materials);
+        app.add_systems(PostUpdate, refresh_policy_materials.in_set(TexPolicySet));
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(ExtractSchedule, swap_policy_samplers);
         }

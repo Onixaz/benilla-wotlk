@@ -74,6 +74,7 @@ impl Plugin for CharSelectPlugin {
             )
             .add_systems(
                 Update,
+                // A dev smoke with no 12340 counterpart, with the session's edges in the poll.
                 debug_logout_smoke
                     .in_set(crate::game_loop::GameLoop::Net)
                     .after(RealmEntrySet),

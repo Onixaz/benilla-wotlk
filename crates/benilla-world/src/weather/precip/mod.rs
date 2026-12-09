@@ -479,8 +479,14 @@ pub(super) fn register(app: &mut App) {
                     .after(WeatherTick)
                     .after(gate_weather_indoors),
             )
+                // The world at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         )
         // The stream push: PostUpdate after the frame's clear (the sim ran in Update).
-        .add_systems(PostUpdate, push_precip.after(begin_effect_frame));
+        .add_systems(
+            PostUpdate,
+            push_precip
+                .in_set(crate::schedule::WorldWork::Render)
+                .after(begin_effect_frame),
+        );
 }

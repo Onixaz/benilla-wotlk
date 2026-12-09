@@ -431,6 +431,7 @@ impl Plugin for PlayerUiPlugin {
             .add_systems(Startup, (spawn_ui_camera, init_white_texture))
             .add_systems(
                 Update,
+                // The UI render's quads (`0x495410`).
                 (
                     clear_ui_overlays.before(UiQuadAppend),
                     rebuild_ui_mesh.after(UiQuadAppend),

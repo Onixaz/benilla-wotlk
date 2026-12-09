@@ -1188,15 +1188,14 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             lua_music
                 .before(server_sounds)
-                // After the dev mute chord, so the gain feed hears it the same frame.
-                .after(super::toggle_mute)
                 .in_set(WorldStage::Present)
                 .in_set(crate::ui_script::UiPaint),
         )
         // Unconditional, so the count falls to zero when the soundscape stops.
         .add_systems(
             Update,
-            report_stream_voices.in_set(crate::game_loop::PaintStep::Render),
+            // The voice budget's count, on the sound engine's heartbeat (`0x87c9be` -> `0x87c4b0`).
+            report_stream_voices.in_set(crate::game_loop::GameLoop::Net),
         )
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),
