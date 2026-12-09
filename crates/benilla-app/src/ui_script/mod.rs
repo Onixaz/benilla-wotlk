@@ -22,13 +22,9 @@ pub(crate) mod glue_mgr;
 pub(crate) mod glue_scene;
 mod input;
 pub(crate) mod live;
-pub(crate) mod raises;
-pub(crate) mod safe_world;
-// Used by tests alone until the #1392 teardown deletes both.
-#[cfg_attr(not(test), allow(unused_imports))]
-pub(crate) use raises::{InTurn, VmTurn};
 #[cfg(test)]
 pub(crate) mod live_tests;
+pub(crate) mod safe_world;
 // The press-frame tests run the input pass as a system of their own.
 #[cfg(test)]
 pub(crate) use input::feed_ui_input;
@@ -40,8 +36,6 @@ mod feed_census_tests;
 mod layer_tests;
 mod load_log;
 mod manifest;
-#[cfg(test)]
-mod raise_census_tests;
 #[cfg(test)]
 mod raise_step_census_tests;
 #[cfg(test)]
@@ -491,13 +485,16 @@ impl Plugin for UiScriptPlugin {
                 )
                     .chain(),
             )
-            // The feeds read what the poll's packets wrote; the drains follow the tick.
+            // The feeds read what the poll's packets wrote; the drains follow the tick and end
+            // before the target update, in the layer update ahead of the world's (`0x495823`, `0x49582c`).
             .configure_sets(
                 Update,
-                (UiFeed.after(WorldStage::Net), UiDrain.after(UiInput)),
+                (
+                    UiFeed.after(WorldStage::Net),
+                    UiDrain.after(UiInput).before(crate::target::TargetUpdate),
+                ),
             )
-            // The raise steps after the phases.
-            .add_plugins(raises::schedule)
+            .init_resource::<live::UiEvents>()
             // 12340 runs the layer update's Lua (`0x495823`) and stores the frame time in the world
             // update its render reaches (`0x49582c` -> `0x4fb031` -> `0x4faadf` -> `0x7831bc`), so
             // the frame's Lua reads the ring without it.

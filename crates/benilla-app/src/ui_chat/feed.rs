@@ -448,16 +448,6 @@ impl ChatSink for crate::ui_script::live::UiEvents {
     }
 }
 
-/// A system that raises in turn adds its lines behind the raises it made so far.
-impl ChatSink for crate::ui_script::VmTurn<'_> {
-    fn push_line(&mut self, line: ChatLine) {
-        match self.queue() {
-            Some(queue) => queue.chat(line),
-            None => debug!("chat: no handler queue — line dropped"),
-        }
-    }
-}
-
 /// An inbound addon line on `chat_type` (the shared numbering) from `guid`, as the decoder hands
 /// it over.
 #[cfg(test)]

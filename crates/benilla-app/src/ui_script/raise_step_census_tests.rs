@@ -439,7 +439,7 @@ fn sources() -> BTreeMap<String, String> {
             let text = std::fs::read_to_string(&file)
                 .expect("readable source")
                 .replace("\r\n", "\n");
-            Some((rel, super::raise_census_tests::production(&blank(&text))))
+            Some((rel, crate::test_support::production(&blank(&text))))
         })
         .collect()
 }

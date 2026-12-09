@@ -2546,7 +2546,7 @@ mod tests {
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
             .init_resource::<crate::ui_chat::ChatLog>()
-            // `show_messages`' sink is the chat log and the message-sound queue.
+            // The error line's sink is the chat log and the message-sound queue.
             .init_resource::<crate::ui_guild::GuildCache>()
             .init_resource::<InteractTarget>()
             .init_resource::<crate::net::GuidIndex>();

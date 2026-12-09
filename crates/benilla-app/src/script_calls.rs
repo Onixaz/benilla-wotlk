@@ -442,8 +442,9 @@ fn sent_late(answer: Option<benilla_ui::script::HostAnswer>) -> bool {
 }
 
 /// Run `step`, a host step that holds the lent `World`, inside the Lua call that reached it: it
-/// raises nothing while it holds the `World`; its signals, lines and a press's edges queue, and
-/// fire as it returns with the `World` lent again, so a listener's own call applies nested.
+/// raises nothing on the VM while it holds the `World` (a debug build fails one that does); its
+/// signals, lines and a press's edges queue on the handler queue, and fire as it returns with the
+/// `World` lent again, so a listener's own call applies nested.
 pub(crate) fn in_call_step<R>(world: &mut World, step: impl FnOnce(&mut World) -> R) -> R {
     step_then_fire(world, step, |_, _| ())
 }
@@ -466,26 +467,16 @@ fn step_then_fire<R>(
     tail: impl FnOnce(&mut World, &R),
 ) -> R {
     use crate::ui_script::live::UiEvents;
-    let Some(lua) = world
-        .get_non_send_resource::<UiScript>()
-        .map(|s| s.lua().clone())
-    else {
+    if world.get_non_send_resource::<UiScript>().is_none() {
         let out = step(world);
         tail(world, &out);
         return out;
-    };
+    }
     // What an enclosing turn queued stays its own, fired by it.
     let earlier = world.get_resource_or_init::<UiEvents>().set_aside();
-    let (out, raised) = benilla_ui::script::world_loan::raises_in_turn(&lua, || step(world));
+    let out = benilla_ui::script::world_loan::hold(|| step(world));
     tail(world, &out);
     // The step's raises with the `World` lent again, each last on its path or followed by its rest as a step (`0x5d8ad3`, `0x706feb`, `0x5216f0`, `0x80b556`, `0x806200`).
-    if !raised.is_empty() {
-        crate::ui_script::safe_world::lend(world, |script| {
-            for raise in raised {
-                raise.run(script);
-            }
-        });
-    }
     crate::ui_script::live::fire_handler_events(world);
     world.resource_mut::<UiEvents>().put_back(earlier);
     out
@@ -507,27 +498,10 @@ where
     S: IntoSystem<I, O, M> + 'static,
 {
     use crate::ui_script::live::UiEvents;
-    let lua = world
-        .get_non_send_resource::<UiScript>()
-        .map(|s| s.lua().clone());
     let earlier = world.get_resource_or_init::<UiEvents>().set_aside();
-    let (out, raised) = match &lua {
-        Some(lua) => benilla_ui::script::world_loan::raises_in_turn(lua, || {
-            step_ran(world.run_system_cached_with(system, input))
-        }),
-        None => (
-            step_ran(world.run_system_cached_with(system, input)),
-            Vec::new(),
-        ),
-    };
-    assert_one_raise_list(world, !raised.is_empty());
-    if !raised.is_empty() {
-        crate::ui_script::safe_world::lend(world, |script| {
-            for raise in raised {
-                raise.run(script);
-            }
-        });
-    }
+    let out = benilla_ui::script::world_loan::hold(|| {
+        step_ran(world.run_system_cached_with(system, input))
+    });
     crate::ui_script::live::fire_handler_events(world);
     world.resource_mut::<UiEvents>().put_back(earlier);
     out
@@ -691,17 +665,6 @@ pub(crate) fn step_ran<O, E: std::fmt::Display>(ran: Result<O, E>) -> Option<O> 
     }
 }
 
-/// A step's raises fire in two lists, the VM's in turn and the handler queue's, so one step never raises on both: a hard failure in a debug build.
-pub(crate) fn assert_one_raise_list(world: &World, raised: bool) {
-    let queued = world
-        .get_resource::<crate::ui_script::live::UiEvents>()
-        .is_some_and(|ui| !ui.is_empty());
-    debug_assert!(
-        !(raised && queued),
-        "a step raised both in turn and on the handler queue: their order is lost"
-    );
-}
-
 /// Apply the calls that waited where no `World` was lent, in call order, in the press pass after
 /// the clicks and keys and before the frame's feed, which publishes the cooldowns they arm.
 pub(crate) fn apply_script_calls(world: &mut World) {
@@ -710,7 +673,7 @@ pub(crate) fn apply_script_calls(world: &mut World) {
     });
 }
 
-/// Apply one call in its owner's applier; its edges queue on `ui` and its VM raises queue in turn ([`benilla_ui::script::world_loan::raises_in_turn`]) for the caller to fire once its borrows end.
+/// Apply one call in its owner's applier; its raises and edges queue on `ui` for the caller to fire once its borrows end.
 #[allow(clippy::type_complexity)] // the appliers, one per owner of the state a call touches
 fn apply_one(
     In(call): In<ScriptCall>,
@@ -736,14 +699,14 @@ fn apply_one(
     let mut applied = Applied::Done;
     {
         match call {
-            ScriptCall::Select(request) => appliers.p0().select(request, script),
+            ScriptCall::Select(request) => appliers.p0().select(request, script, ui.0),
             ScriptCall::TargetByName { name, exact } => {
-                appliers.p0().target_by_name(&name, exact, script);
+                appliers.p0().target_by_name(&name, exact, ui.0);
             }
             ScriptCall::TargetNearest { mode, reverse } => {
-                appliers.p0().target_nearest(mode, reverse, script);
+                appliers.p0().target_nearest(mode, reverse, ui.0);
             }
-            ScriptCall::TargetLastTarget => appliers.p0().target_last_target(script),
+            ScriptCall::TargetLastTarget => appliers.p0().target_last_target(ui.0),
             ScriptCall::ClearTarget => appliers.p0().clear_target(),
             ScriptCall::AttackTarget => appliers.p7().attack_target(ui),
             ScriptCall::StartAttack { unit: None, .. } => appliers.p7().start_attack(ui),
@@ -755,7 +718,7 @@ fn apply_one(
                 if appliers.p7().may_start(ui) {
                     match named {
                         Some((entity, guid)) => {
-                            appliers.p0().select_for_attack(entity, guid, script);
+                            appliers.p0().select_for_attack(entity, guid, ui.0);
                             appliers.p7().swing_at_selection(ui);
                         }
                         None => crate::ui_action::AttackPress::no_attack_target(ui),
@@ -803,7 +766,7 @@ fn apply_one(
                 crate::ui_shapeshift::cast_form(&mut appliers.p3(), spell_id);
             }
             ScriptCall::UseAction(press) => {
-                match crate::ui_action::use_action(&mut appliers.p4(), script, press) {
+                match crate::ui_action::use_action(&mut appliers.p4(), script, ui.0, press) {
                     crate::ui_action::UseOutcome::Done => {}
                     crate::ui_action::UseOutcome::Macro(index) => applied = Applied::Macro(index),
                     crate::ui_action::UseOutcome::Attack => appliers.p7().attack_target(ui),
@@ -885,23 +848,23 @@ fn apply_one(
             | ScriptCall::ItemRefund(_)
             | ScriptCall::SummonAnswer(_)
             | ScriptCall::PlateClick { .. } => {}
-            ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(script, bag, slot),
+            ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(ui.0, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {
                 // The vendor the bag click sells to (`0xbfa3e8`).
                 let vendor = merchant.as_ref().and_then(|m| m.vendor);
-                appliers.p5().use_container_item(script, bag, slot, vendor);
+                appliers.p5().use_container_item(ui.0, bag, slot, vendor);
             }
-            ScriptCall::UseInventoryItem(id) => appliers.p5().use_inventory_item(script, id),
+            ScriptCall::UseInventoryItem(id) => appliers.p5().use_inventory_item(ui.0, id),
             ScriptCall::UseItemAt { bag, slot, at } => {
                 let cast = appliers.p3();
                 let aim =
                     cast.targeting
                         .aim(&cast.tokens, &at, crate::ui_unit::VmUnits::of(script));
-                appliers.p5().use_item_at(script, bag, slot, aim);
+                appliers.p5().use_item_at(ui.0, bag, slot, aim);
             }
             ScriptCall::EquipItem { bag, slot, dst } => {
-                appliers.p5().equip_item(script, bag, slot, dst);
+                appliers.p5().equip_item(ui.0, bag, slot, dst);
             }
             ScriptCall::CastPetSpell { spell_id, on_self } => {
                 let out = pet_press(&mut appliers.p6(), ui, |p, s| {

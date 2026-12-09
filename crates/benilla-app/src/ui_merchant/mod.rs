@@ -555,7 +555,7 @@ impl RepairPurse<'_, '_> {
     /// `ERR_NOT_ENOUGH_MONEY` and answer `true`, and the caller sends nothing.
     pub(crate) fn refuses(
         &mut self,
-        script: &mut UiScript,
+        ui: &mut crate::ui_script::live::UiEvents,
         vendor: Option<u64>,
         player: &ObjectStore,
         guids: impl IntoIterator<Item = u64>,
@@ -572,9 +572,11 @@ impl RepairPurse<'_, '_> {
             return false;
         }
         debug!("ui_merchant: repair of {cost} copper refused with {money} in the purse");
-        if let Some(line) = crate::ui_action::keyed_line(script, "ERR_NOT_ENOUGH_MONEY") {
-            crate::ui_action::show_messages(script, "ui_merchant", [line]);
-        }
+        crate::ui_action::show_in_turn(
+            ui,
+            "ui_merchant",
+            crate::ui_action::UiError::key("ERR_NOT_ENOUGH_MONEY"),
+        );
         true
     }
 }

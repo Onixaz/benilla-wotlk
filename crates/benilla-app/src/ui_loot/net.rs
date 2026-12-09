@@ -1298,7 +1298,7 @@ mod tests {
             .insert_non_send_resource(s);
         app.init_resource::<crate::ui_script::live::UiEvents>()
             .add_message::<crate::net::FieldChanged>()
-            .add_systems(Update, crate::ui_script::raises::fire_raises);
+            .add_systems(Update, crate::ui_script::live::fire_handler_events);
         app
     }
 

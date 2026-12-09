@@ -192,7 +192,7 @@ fn production_files(root: &Path) -> Vec<(PathBuf, String)> {
         })
         .map(|f| {
             let text = std::fs::read_to_string(&f).expect("readable source");
-            let text = super::raise_census_tests::production(&text);
+            let text = crate::test_support::production(&text);
             (f, text)
         })
         .collect()

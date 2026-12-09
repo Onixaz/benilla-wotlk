@@ -46,13 +46,10 @@ pub enum MusicRequest {
     Stop,
 }
 
-/// Play `sound` at this step: inside the call where the host is lent, behind a host step's raises
-/// while one holds the lent state, waiting in call order where nothing is lent. The caller holds
-/// no model borrow.
+/// Play `sound` at this step: inside the call where the host is lent, waiting in call order
+/// where nothing is lent. The caller holds no model borrow.
 pub(crate) fn play(lua: &Lua, sound: SoundRequest) {
-    super::world_loan::lua_in_turn_or_now(lua, move |lua| {
-        calls::make(lua, ScriptCall::Sound(sound));
-    });
+    calls::make(lua, ScriptCall::Sound(sound));
 }
 
 impl super::UiScript {

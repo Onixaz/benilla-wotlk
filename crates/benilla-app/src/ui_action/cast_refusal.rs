@@ -67,7 +67,7 @@ impl WaitRecord for crate::items::RecordWaits {
     }
 }
 
-/// A harness with no raise queue and no record store links nothing.
+/// A harness with no record store links nothing.
 impl WaitRecord for () {
     fn wait_record(&mut self, _: u32, _: crate::items::RecordWait) {}
 }

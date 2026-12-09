@@ -243,7 +243,7 @@ impl PressEdges {
     }
 }
 
-/// The edges a press makes (`SENT` `0x80b556`, the cancel's end `0x806200`, a refusal's line `0x808200`), fired in order at its raise step with the `World` lent ([`apply_edge`]); a handler defers them ([`Self::defer`]).
+/// The edges a press makes (`SENT` `0x80b556`, the cancel's end `0x806200`, a refusal's line `0x808200`), fired in order as the press returns with the `World` lent ([`apply_edge`]); a handler defers them ([`Self::defer`]).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct PressSignals<'w> {
     // `Option`: a ladder runs in harnesses without the cast plugin, which signal nothing.

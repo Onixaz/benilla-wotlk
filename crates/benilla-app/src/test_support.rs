@@ -155,6 +155,33 @@ pub(crate) fn runs_before<MA, MB>(
         })
 }
 
+/// `source` with every inline test module cut out, to its closing brace.
+pub(crate) fn production(source: &str) -> String {
+    let test_module =
+        regex::Regex::new(r"\r?\n#\[cfg\(test\)\]\r?\n(?:#\[[^\n]*\]\r?\n)*mod \w+ \{")
+            .expect("a valid pattern");
+    let mut text = String::new();
+    let mut from = 0;
+    while let Some(m) = test_module.find_at(source, from) {
+        text.push_str(&source[from..m.start()]);
+        let mut depth = 0usize;
+        from = source.len();
+        for (i, c) in source[m.end() - 1..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => continue,
+            }
+            if depth == 0 {
+                from = m.end() + i;
+                break;
+            }
+        }
+    }
+    text.push_str(&source[from..]);
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

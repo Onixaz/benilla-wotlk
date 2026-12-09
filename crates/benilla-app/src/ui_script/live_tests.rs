@@ -251,65 +251,19 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the name build's flag tags and medal lines raw off the VM's globals at the build (`0x819d40`)",
     ),
     (
-        "death/mod.rs",
-        "soulstone_press",
-        "`UseSoulstone` as a press, the item use reading the VM's cursor and confirms, its raises queued in turn; `press_step` fires them with the          `World` lent",
-    ),
-    (
-        "spell/targeting/item.rs",
-        "item_leg",
-        "one item-pick leg as a press, its raises queued in turn; `press_step` fires them with the          `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "direct_use_step",
-        "the glyph arm's direct use as a press, its raises queued in turn; `press_step` fires them          with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "move_step",
-        "one swap or split, or a swap's bind filing, inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "auto_equip_step",
-        "one held item's auto-equip inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "repair_step",
-        "one repair-mode click's purse test and send inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "equip_answer_step",
-        "one step of a pending equip's answer, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "bind_on_use_step",
-        "the bind-on-use accept's re-issued use inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/mod.rs",
-        "run_item_use_rest",
-        "the item use's rest past its form leave, a cast edge's step: the bind deferral queues its event on the VM, no call into Lua; its edges fire with the `World` lent",
-    ),
-    (
         "ui_action/drain.rs",
         "go_opener",
-        "one GameObject opener as a press, its raises queued in turn; `press_step` fires them with          the `World` lent",
+        "one GameObject opener as a press: it reads whether the VM is up and raises on the handler queue, which `press_step` fires with the `World` lent",
     ),
     (
         "ui_action/drop_item.rs",
         "feed_leg",
-        "reads the cursor payload off the model; `press_step` fires the press's raises with the          `World` lent",
+        "reads the cursor payload off the model and raises on the handler queue, which `press_step` fires with the `World` lent",
     ),
     (
         "script_calls.rs",
         "apply_one",
-        "applies one script call with its raises queued in turn; its caller fires them with the \
-         `World` lent",
+        "applies one script call, reading the model's tokens; it raises on the handler queue, which its caller fires with the `World` lent",
     ),
     (
         "spell/net.rs",
@@ -467,8 +421,7 @@ fn argued(rel: &str, item: &str) -> bool {
 }
 
 /// A system that calls into Lua is exclusive and lends the `World` ([`super::safe_world`]), so no
-/// parameter list or `SystemParam` struct holds the VM but one argued in [`CALLS_NO_LUA`] or the
-/// raise queue's own. Read off the source, as no schedule lists handlers.
+/// parameter list or `SystemParam` struct holds the VM but one argued in [`CALLS_NO_LUA`]. Read off the source, as no schedule lists handlers.
 #[test]
 fn every_holder_of_the_vm_lends_the_world() {
     use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
@@ -479,11 +432,7 @@ fn every_holder_of_the_vm_lends_the_world() {
     let mut offenders = Vec::new();
     for file in rust_files(&src_dir()) {
         let rel = rel_path(&file);
-        // The raise queue's own param holds the VM to queue the raises it opens.
-        if rel.ends_with("tests.rs")
-            || rel.starts_with("ui_script/live")
-            || rel == "ui_script/raises.rs"
-        {
+        if rel.ends_with("tests.rs") || rel.starts_with("ui_script/live") {
             continue;
         }
         let source = std::fs::read_to_string(&file).expect("readable source");
@@ -577,8 +526,7 @@ fn no_borrowed_view_is_left_in_the_tree() {
 }
 
 /// The same off the built schedules, which also sees a VM held inside a tuple alias: every
-/// non-exclusive system whose access holds the VM raises in turn ([`super::raises::RaisesInTurn`])
-/// or is argued in [`CALLS_NO_LUA`].
+/// non-exclusive system whose access holds the VM is argued in [`CALLS_NO_LUA`].
 #[test]
 fn every_scheduled_holder_of_the_vm_lends_the_world() {
     use std::any::TypeId;
@@ -598,7 +546,6 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
             let Some(vm) = components.get_resource_id(TypeId::of::<UiScript>()) else {
                 return;
             };
-            let in_turn = components.get_resource_id(TypeId::of::<super::raises::RaisesInTurn>());
             let graph = schedule.graph();
             for (key, system, _) in graph.systems.iter() {
                 if system.is_exclusive() {
@@ -610,8 +557,7 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
                 let access = with_access.access.combined_access();
                 if access.has_resource_read(vm) || access.has_resource_write(vm) {
                     holders += 1;
-                    let raises_in_turn = in_turn.is_some_and(|t| access.has_resource_read(t));
-                    if !raises_in_turn && !argued_system(&system.name()) {
+                    if !argued_system(&system.name()) {
                         offenders.push(format!("{label:?}: {}", system.name()));
                     }
                 }
@@ -626,110 +572,6 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
     assert!(
         offenders.is_empty(),
         "these scheduled systems hold the VM and lend nothing:\n{}",
-        offenders.join("\n")
-    );
-}
-
-/// Every scheduled [`super::raises::InTurn`] holder has a raise step right after it: it sits in a
-/// UI phase a step follows ([`super::raises::phases`]), or is ordered directly before a step of
-/// its own schedule. Otherwise its raises wait for whichever step or handler fires next.
-#[test]
-fn every_scheduled_holder_in_turn_has_its_raise_step() {
-    use bevy::ecs::schedule::NodeId;
-    use std::any::TypeId;
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
-    let world = app.world_mut();
-    let labels: Vec<_> = world
-        .resource::<bevy::ecs::schedule::Schedules>()
-        .iter()
-        .map(|(_, schedule)| schedule.label())
-        .collect();
-    let mut holders = 0;
-    let mut offenders = Vec::new();
-    for label in labels {
-        world.schedule_scope(label, |world, schedule| {
-            schedule.graph_mut().systems.initialize(world);
-            let Some(mark) = world
-                .components()
-                .get_resource_id(TypeId::of::<super::raises::RaisesInTurn>())
-            else {
-                return;
-            };
-            let graph = schedule.graph();
-            let phases: Vec<NodeId> = super::raises::phases()
-                .into_iter()
-                .filter_map(|set| graph.system_sets.get_key(set).map(NodeId::Set))
-                .collect();
-            let steps: Vec<NodeId> = graph
-                .systems
-                .iter()
-                .filter(|(_, system, _)| system.name().to_string().contains("raises::fire_raises"))
-                .map(|(key, _, _)| NodeId::System(key))
-                .collect();
-            let hierarchy = graph.hierarchy().graph();
-            // The sets a node sits in, directly or through a parent set.
-            let in_phase = |node: NodeId| {
-                let mut stack = vec![node];
-                let mut seen = std::collections::HashSet::new();
-                while let Some(n) = stack.pop() {
-                    if phases.contains(&n) {
-                        return true;
-                    }
-                    if seen.insert(n) {
-                        stack.extend(hierarchy.neighbors_directed(
-                            n,
-                            bevy::ecs::schedule::graph::Direction::Incoming,
-                        ));
-                    }
-                }
-                false
-            };
-            let dependency = graph.dependency().graph();
-            let in_turn: Vec<(NodeId, String)> = graph
-                .systems
-                .iter()
-                .filter(|(key, _, _)| {
-                    graph
-                        .systems
-                        .get(*key)
-                        .is_some_and(|s| s.access.combined_access().has_resource_read(mark))
-                })
-                .map(|(key, system, _)| (NodeId::System(key), system.name().to_string()))
-                .collect();
-            holders += in_turn.len();
-            // Covered: in a phase, or ordered directly before a step or a covered holder in turn,
-            // which runs no Lua between.
-            let mut covered: Vec<NodeId> = Vec::new();
-            loop {
-                let before = covered.len();
-                for (node, _) in &in_turn {
-                    if covered.contains(node) {
-                        continue;
-                    }
-                    let next = dependency
-                        .neighbors_directed(*node, bevy::ecs::schedule::graph::Direction::Outgoing)
-                        .any(|n| steps.contains(&n) || covered.contains(&n));
-                    if in_phase(*node) || next {
-                        covered.push(*node);
-                    }
-                }
-                if covered.len() == before {
-                    break;
-                }
-            }
-            offenders.extend(
-                in_turn
-                    .iter()
-                    .filter(|(node, _)| !covered.contains(node))
-                    .map(|(_, name)| format!("{label:?}: {name}")),
-            );
-        });
-    }
-    // No system raises in turn any more; the #1392 teardown deletes this test with the raise queue.
-    assert_eq!(holders, 0, "a system raises in turn again");
-    assert!(
-        offenders.is_empty(),
-        "these hold the VM in turn with no raise step after them; put them in a UI phase:\n{}",
         offenders.join("\n")
     );
 }

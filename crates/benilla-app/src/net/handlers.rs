@@ -82,23 +82,8 @@ where
     S: IntoSystem<I, O, M> + 'static,
 {
     crate::ui_script::live::fire_handler_events(world);
-    let lua = world
-        .get_non_send_resource::<benilla_ui::script::UiScript>()
-        .map(|s| s.lua().clone());
-    let (ran, raised) = match &lua {
-        Some(lua) => benilla_ui::script::world_loan::raises_in_turn(lua, || {
-            world.run_system_cached_with(system, input)
-        }),
-        None => (world.run_system_cached_with(system, input), Vec::new()),
-    };
-    crate::script_calls::assert_one_raise_list(world, !raised.is_empty());
-    if !raised.is_empty() {
-        crate::ui_script::safe_world::lend(world, |script| {
-            for raise in raised {
-                raise.run(script);
-            }
-        });
-    }
+    // The step holds the `World`: it raises on the handler queue alone, fired as it returns.
+    let ran = benilla_ui::script::world_loan::hold(|| world.run_system_cached_with(system, input));
     crate::ui_script::live::fire_handler_events(world);
     crate::script_calls::step_ran(ran)
 }

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The owners of #1245's censuses: every row of `ON_THE_QUEUE` (raise_census_tests.rs), `FEEDS`
-# (feed_census_tests.rs) and `REQUESTS` (request_census_tests.rs) names the issue that takes it
-# off its list. A `cargo test` cannot see an issue's state, so this reads it through `gh`: it
+# The owners of #1245's censuses: every row of `FEEDS` (feed_census_tests.rs) and `REQUESTS`
+# (request_census_tests.rs) names the issue that takes it off its list. A `cargo test` cannot see an issue's state, so this reads it through `gh`: it
 # fails while an owner is closed, so a part cannot close with its rows still listed, and with
 # `--pr`, when the pull request closes an issue that still owns rows in this tree.
 #
@@ -11,7 +10,6 @@ set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 censuses=(
-    crates/benilla-app/src/ui_script/raise_census_tests.rs
     crates/benilla-app/src/ui_script/feed_census_tests.rs
     crates/benilla-app/src/ui_script/request_census_tests.rs
 )

@@ -674,12 +674,10 @@ fn world_hover_drive_and_health_watcher() {
     assert!(s.take_errors().is_empty());
 }
 
-/// The values handler moves a hovered unit's HEALTH inside a step that holds the VM in turn: the
-/// bar takes the value at once and its `OnValueChanged` waits for the step's raises, never running Lua
-/// inside the step.
+/// The values handler moves a hovered unit's HEALTH: the bar takes the value and its
+/// `OnValueChanged` runs inside the set, before the handler goes on (`0x961890`).
 #[test]
-fn a_health_watch_in_turn_fires_the_bars_handler_at_the_raise() {
-    use crate::script::world_loan::{Quiet, Turn};
+fn a_health_watch_fires_the_bars_handler_inside_the_set() {
     let mut s = script();
     s.set_screen_size(800.0, 600.0);
     s.set_unit("mouseover", Some(wolf()));
@@ -699,24 +697,12 @@ fn a_health_watch_in_turn_fires_the_bars_handler_at_the_raise() {
     .unwrap();
     assert!(s.world_tooltip_unit("mouseover"), "the hover shows");
     s.run("changed = {}").unwrap();
-    let raised = {
-        let mut turn = Turn::begin(s.lua());
-        let quiet = Quiet::begin(s.lua());
-        s.unit_health(wolf().guid, 12, 50);
-        drop(quiet);
-        turn.take()
-    };
-    assert_eq!(raised.len(), 1, "the handler waits in turn");
+    s.unit_health(wolf().guid, 12, 50);
     s.run(
-        r#"assert(#changed == 0 and GameTooltipStatusBar:GetValue() == 12,
-                  "the value lands at once, the handler waits")"#,
+        r#"assert(#changed == 1 and changed[1] == 12 and GameTooltipStatusBar:GetValue() == 12,
+                  "the value lands and the handler ran inside the set")"#,
     )
     .unwrap();
-    for r in raised {
-        r.run(&mut s);
-    }
-    s.run(r#"assert(#changed == 1 and changed[1] == 12, "the handler fires at the raise")"#)
-        .unwrap();
     assert!(s.take_errors().is_empty());
 }
 

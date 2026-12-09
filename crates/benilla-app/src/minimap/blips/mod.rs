@@ -1229,8 +1229,7 @@ mod tests {
     }
 
     /// The track update shows the tooltip and hides it on hover loss inside the mouse walk's call
-    /// (`0x4946d5` -> `0x57c720`), its handlers running before it returns, with nothing left on a
-    /// raise queue.
+    /// (`0x4946d5` -> `0x57c720`), its handlers running before it returns.
     #[test]
     fn the_blip_tooltip_runs_its_handlers_inside_the_track_update() {
         let mut rig = TrackRig::new(
@@ -1602,13 +1601,8 @@ mod tests {
             "the track update queues nothing"
         );
         assert_eq!(rig.plate(), "1:1:Stormwind");
-        // Frame N, `UnitFeed` and its raise step: the world hover's loss fades the tooltip.
-        let lose = rig.w.register_system(|mut vm: crate::ui_script::InTurn| {
-            let mut t = vm.turn().expect("a VM");
-            benilla_ui::script::world_loan::in_turn_or_now(&mut t, |s| s.world_tooltip_fade());
-        });
-        rig.w.run_system(lose).unwrap();
-        crate::ui_script::raises::fire_raises(&mut rig.w);
+        // Frame N: the world hover's loss fades the tooltip.
+        crate::ui_script::safe_world::lend(&mut rig.w, |s| s.world_tooltip_fade());
         assert_eq!(
             rig.plate(),
             "1:nil:nil",

@@ -174,7 +174,7 @@ impl UiScript {
     /// (`0x4fa211` -> `0x60abf0`). `Some` is an object hit (`0x4fa21d`), its guid `None` where the
     /// token names nobody.
     pub fn mouse_focus_unit(&self) -> Option<Option<u64>> {
-        super::world_loan::assert_not_quiet(&self.lua);
+        super::world_loan::assert_not_held();
         let (id, button) = {
             let mut model = super::model_mut_of(&self.lua);
             let focus = model

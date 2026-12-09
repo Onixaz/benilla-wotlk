@@ -180,15 +180,17 @@ fn a_nested_steps_lines_follow_the_handlers_earlier_lines() {
     );
 }
 
-/// A step that raised both in turn on the VM and on the handler queue loses their order: a hard failure in a debug build.
+/// A step holds the `World`, so a raise it makes on the VM would run its listeners with nothing lent: a hard failure in a debug build; it raises on the handler queue.
 #[test]
-#[cfg_attr(debug_assertions, should_panic(expected = "their order is lost"))]
-fn a_step_never_raises_on_both_lists() {
-    fn both(mut script: NonSendMut<UiScript>, mut ui: ResMut<UiEvents>) {
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "inside a host step that holds the lent state")
+)]
+fn a_step_never_raises_on_the_vm() {
+    let on_the_vm = |mut script: NonSendMut<UiScript>| {
         script.fire_event("PLAYER_CONTROL_LOST", Vec::new());
-        ui.fire("PLAYER_CONTROL_GAINED", Vec::new());
-    }
+    };
     let mut app = client(LISTENER);
     app.init_resource::<UiEvents>();
-    step(app.world_mut(), both, ());
+    step(app.world_mut(), on_the_vm, ());
 }

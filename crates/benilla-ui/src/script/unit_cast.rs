@@ -35,18 +35,15 @@ impl super::UiScript {
     /// Fire `event` once for each token naming `guid`, the token first, then `args`
     /// (`0x60bf60`: `%s%s%s%d`, unit, name, rank, castCount).
     pub fn fire_unit_event(&mut self, guid: u64, event: &str, args: Vec<ScriptValue>) {
-        // The tokens are read as the event fires, in a host step's turn too: `"npc"` is the
-        // interact target's (`0x60bece`), read through the lent `World`.
-        let event = event.to_string();
-        super::world_loan::in_turn_or_now(self, move |script| {
-            let tokens = script.model_ref().tokens().tokens_naming(guid);
-            for token in tokens {
-                let mut all = Vec::with_capacity(args.len() + 1);
-                all.push(ScriptValue::Str(token));
-                all.extend(args.iter().cloned());
-                script.fire_event(&event, all);
-            }
-        });
+        // The tokens are read as the event fires: `"npc"` is the interact target's (`0x60bece`),
+        // read through the lent `World`.
+        let tokens = self.model_ref().tokens().tokens_naming(guid);
+        for token in tokens {
+            let mut all = Vec::with_capacity(args.len() + 1);
+            all.push(ScriptValue::Str(token));
+            all.extend(args.iter().cloned());
+            self.fire_event(event, all);
+        }
     }
 
     /// A unit field's script watch (`0x60c240`, `0x60c280`): it exists only while the unit is
@@ -54,16 +51,13 @@ impl super::UiScript {
     /// the target, the focus or an arena opponent. Then `event` goes to every token naming it, as
     /// [`Self::fire_unit_event`]; a unit only `"npc"`, `"bossN"` or `"mouseover"` names fires nothing.
     pub fn fire_watch_event(&mut self, guid: u64, event: &str) {
-        let event = event.to_string();
-        super::world_loan::in_turn_or_now(self, move |script| {
-            let tokens = script.model_ref().tokens().tokens_naming(guid);
-            if !tokens.iter().any(|t| registers_its_unit(t)) {
-                return;
-            }
-            for token in tokens {
-                script.fire_event(&event, vec![ScriptValue::Str(token)]);
-            }
-        });
+        let tokens = self.model_ref().tokens().tokens_naming(guid);
+        if !tokens.iter().any(|t| registers_its_unit(t)) {
+            return;
+        }
+        for token in tokens {
+            self.fire_event(event, vec![ScriptValue::Str(token)]);
+        }
     }
 }
 

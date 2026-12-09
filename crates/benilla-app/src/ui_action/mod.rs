@@ -49,10 +49,10 @@ pub(crate) use cast_refusal::{take_refusals, RefusalsSeen};
 #[cfg(test)]
 pub(crate) use errors::take_lines_in_turn;
 pub(crate) use errors::{
-    attack_actor_blocked, attack_actor_refusal, keyed_line, reagent_totem_refusal, show_at_step,
+    attack_actor_blocked, attack_actor_refusal, reagent_totem_refusal, show_at_step,
     show_custom_fail_in_world, show_in_turn, show_in_turn_then, show_line_in_world,
-    show_line_with_vm, show_messages, ui_error_text, CastFail, Caster, FillArg, Shown, TextSink,
-    ToolCheck, UiError,
+    show_line_with_vm, ui_error_text, CastFail, Caster, FillArg, Shown, TextSink, ToolCheck,
+    UiError,
 };
 pub(crate) use weapon_icon::{auto_attack_icon, melee_auto_attack_icon, ranged_weapon_icon};
 
