@@ -731,7 +731,7 @@ impl super::UiScript {
 // The targeting cursor's item pick and the enchant confirms
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 impl super::UiScript {
-    /// Take the item seam's steps left waiting where no host was lent, in call order.
+    /// Take the item seam's steps a fixture recorded where no host was lent, in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_item_pick_calls(&mut self) -> Vec<super::ItemPick> {
         self.take_calls_where(|c| match c {

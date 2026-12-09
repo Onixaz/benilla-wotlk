@@ -67,12 +67,8 @@ impl super::UiScript {
         }
     }
 
-    /// The display's chat arm for a resolved line (`0x521814` -> `0x509dd0`): added through the chat add on `chat_type` in the caller's turn, inside a host step's turn at that step's raise.
+    /// The display's chat arm for a resolved line (`0x521814` -> `0x509dd0`): added through the chat add on `chat_type`, inside the caller's call.
     pub fn add_chat_text(&mut self, chat_type: u8, text: String) {
-        if super::world_loan::in_turn(self.lua()) {
-            super::world_loan::in_turn_or_now(self, move |s| s.add_chat_text(chat_type, text));
-            return;
-        }
         add_chat_text(self.lua(), chat_type, &text);
     }
 

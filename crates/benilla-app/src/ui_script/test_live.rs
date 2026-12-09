@@ -769,8 +769,8 @@ impl DerefMut for Lent {
     }
 }
 
-/// The loot verbs a test's calls left waiting where no `World` was lent, by kind; the other calls
-/// stay queued.
+/// The loot verbs a fixture recorded from a test's calls where no `World` was lent, by kind; the other calls
+/// stay on the record.
 pub(crate) trait LootVerbsExt {
     /// `LootSlot`'s rows, in call order.
     fn take_loot_picks(&mut self) -> Vec<u32>;
@@ -782,7 +782,7 @@ pub(crate) trait LootVerbsExt {
     fn take_loot_master_gives(&mut self) -> Vec<(u32, u32)>;
 }
 
-/// Take the waiting loot verbs `pick` answers for, leaving every other call queued in its order.
+/// Take the waiting loot verbs `pick` answers for, leaving every other recorded call in its order.
 fn take_loot_where<T>(
     s: &mut UiScript,
     pick: impl Fn(benilla_ui::script::LootVerb) -> Option<T>,

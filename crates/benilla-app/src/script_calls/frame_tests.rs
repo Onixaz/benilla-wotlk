@@ -136,8 +136,6 @@ enum Step {
     UiInput,
     /// The key dispatch, deriving the binding table as it probes: a binding's body.
     BindingDispatch,
-    /// The script calls in call order: where a press's cast goes out and its GCD is armed.
-    ScriptCalls,
     /// The world click's select.
     WorldSelect,
     /// The spellbook's feed: `GetSpellCooldown`.
@@ -151,7 +149,6 @@ impl Step {
         match self {
             Step::UiInput => "::input::feed_ui_input",
             Step::BindingDispatch => "::bindings::latch_and_dispatch",
-            Step::ScriptCalls => "::script_calls::apply_script_calls",
             Step::WorldSelect => "::click::select_on_click",
             Step::Tick => "::extract::tick_script",
         }
@@ -163,7 +160,6 @@ impl Step {
             Step::BindingDispatch => {
                 schedule.add_systems(crate::bindings::latch_and_dispatch.in_set(self))
             }
-            Step::ScriptCalls => schedule.add_systems(super::apply_script_calls.in_set(self)),
             Step::WorldSelect => {
                 schedule.add_systems(crate::target::click::select_on_click.in_set(self))
             }
@@ -437,7 +433,15 @@ impl Rig {
         self.app.world_mut().non_send_resource_mut::<UiScript>()
     }
 
+    /// Run `chunk` with the `World` lent, as every call into Lua runs: its calls apply inside it.
     fn lua(&mut self, chunk: &str) {
+        crate::ui_script::safe_world::lend(self.app.world_mut(), |s| s.run(chunk))
+            .expect("the rig's VM")
+            .expect("the chunk runs");
+    }
+
+    /// Run a fixture's `chunk` on the VM alone: a pickup takes the fixture's container slot, with no item store behind it.
+    fn fixture_lua(&mut self, chunk: &str) {
         self.vm().run(chunk).expect("the chunk runs");
     }
 
@@ -636,21 +640,10 @@ fn a_key_a_focused_box_ate_never_reaches_its_binding() {
     assert!(g.before(Step::UiInput.suffix(), Step::BindingDispatch.suffix()));
 }
 
-/// A click's and a key's script calls are applied in the frame the press is made.
+/// What reads a press's work follows the presses, which apply their calls inside them: the two
+/// item legs and the target chain.
 #[test]
-fn a_press_is_applied_in_the_frame_it_is_made() {
-    let g = graph_or_skip!();
-    for press in [Step::UiInput, Step::BindingDispatch] {
-        assert!(
-            g.before(press.suffix(), Step::ScriptCalls.suffix()),
-            "{press:?} runs before the script calls apply"
-        );
-    }
-}
-
-/// What reads the script calls' work still follows them: the two item legs and the target chain.
-#[test]
-fn what_follows_the_script_calls_still_follows_them() {
+fn what_follows_the_presses_still_follows_them() {
     let g = graph_or_skip!();
     for after in [
         "::drop_item_on_unit",
@@ -660,10 +653,12 @@ fn what_follows_the_script_calls_still_follows_them() {
         "::drive_flash",
         "::update_ring",
     ] {
-        assert!(
-            g.before(Step::ScriptCalls.suffix(), after),
-            "{after} runs after the script calls"
-        );
+        for press in [Step::UiInput, Step::BindingDispatch] {
+            assert!(
+                g.before(press.suffix(), after),
+                "{after} runs after {press:?}"
+            );
+        }
     }
 }
 
@@ -724,23 +719,23 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
             )]),
         }),
     );
-    rig.lua(
+    rig.fixture_lua(
         r#"CONFIRMS = 0
            local f = CreateFrame("Frame")
            f:RegisterEvent("DELETE_ITEM_CONFIRM")
            f:SetScript("OnEvent", function() CONFIRMS = CONFIRMS + 1 end)
-           PickupContainerItem(0, 1)
-           DropItemOnUnit("pet")"#,
+           PickupContainerItem(0, 1)"#,
     );
     assert!(
         rig.vm().eval::<bool>("return CursorHasItem()").unwrap(),
         "fixture: the food is held"
     );
     // The same press's click, claimed for a payload drop, on open ground.
+    rig.app
+        .world_mut()
+        .write_message(crate::target::WorldDropClick);
+    rig.lua(r#"DropItemOnUnit("pet")"#);
     let world = rig.app.world_mut();
-    world.write_message(crate::target::WorldDropClick);
-    // The verb's call, made with no host lent, applies with the script calls.
-    crate::script_calls::apply_script_calls(world);
     world
         .run_system_once(crate::ui_action::drop_item::drop_item_on_unit)
         .unwrap();
@@ -806,7 +801,7 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
     }
     assert!(g.before(latch, Step::Tick.suffix()));
     assert!(g.before(Step::WorldSelect.suffix(), Step::Tick.suffix()));
-    assert!(g.before(Step::ScriptCalls.suffix(), Step::WorldSelect.suffix()));
+    assert!(g.before(Step::BindingDispatch.suffix(), Step::WorldSelect.suffix()));
     // The hover pick runs in the tick's walk, the world frame's slot (`0x4fa13a`).
     assert!(g.before("::controller::control", Step::Tick.suffix()));
     for pick in [latch, Step::Tick.suffix()] {
@@ -842,7 +837,7 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
 /// second press after the first one settled sends again.
 #[test]
 fn a_bound_key_sends_one_cast_per_press() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.press();
@@ -858,7 +853,7 @@ fn a_bound_key_sends_one_cast_per_press() {
 /// pointer feed.
 #[test]
 fn a_button_click_sends_one_cast_per_press() {
-    let mut rig = rig_or_skip!(&[Step::UiInput, Step::ScriptCalls, Step::Tick]);
+    let mut rig = rig_or_skip!(&[Step::UiInput, Step::Tick]);
     rig.lua(
         r#"local b = CreateFrame("Button", "ProbeButton")
         b:SetWidth(40) b:SetHeight(40)
@@ -984,7 +979,7 @@ fn a_binding_reads_the_world_on_its_press_and_its_release() {
 /// paint runs the `OnUpdate` scripts (`0x480410`, `0x495320`).
 #[test]
 fn a_world_click_selects_before_a_cast_a_script_makes_after_it() {
-    let mut rig = rig_or_skip!(&[Step::WorldSelect, Step::ScriptCalls, Step::Tick]);
+    let mut rig = rig_or_skip!(&[Step::WorldSelect, Step::Tick]);
     rig.frame();
     rig.world_click();
     rig.lua(r#"TICK_CAST = "Bolt""#);
@@ -997,7 +992,7 @@ fn a_world_click_selects_before_a_cast_a_script_makes_after_it() {
 /// A bound key pressed the frame after a world click casts at the unit the click selected.
 #[test]
 fn a_key_pressed_after_a_world_click_casts_at_the_clicked_unit() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::WorldSelect, Step::ScriptCalls,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::WorldSelect,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.world_click();
@@ -1012,7 +1007,7 @@ fn a_key_pressed_after_a_world_click_casts_at_the_clicked_unit() {
 /// target, once.
 #[test]
 fn a_macros_target_then_cast_casts_at_the_new_target() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch]);
     // `ChatFrame1`'s `EXECUTE_CHAT_LINE` handler (`ChatFrame.lua:1343`) sends each line through the
     // edit box; this one runs it as Lua, which is all the order needs.
     rig.lua(
@@ -1046,7 +1041,7 @@ fn a_macros_target_then_cast_casts_at_the_new_target() {
 /// sweeping it by the frame after the press's at the latest.
 #[test]
 fn a_pet_bar_press_reaches_the_pet_and_its_bar() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
     rig.lua("function PROBE_PRESS() CastPetAction(1) end");
     rig.frame();
     rig.key(true);
@@ -1079,7 +1074,7 @@ fn a_pet_bar_press_reaches_the_pet_and_its_bar() {
 /// reaches the action bar by the frame after the press at the latest.
 #[test]
 fn a_bag_item_use_is_sent_once_and_its_gcd_reaches_the_bar() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
     rig.water_in_the_backpack();
     rig.lua("function PROBE_PRESS() UseContainerItem(0, 1) end");
     rig.frame();
@@ -1117,9 +1112,9 @@ fn the_rune_regen_runs_before_the_tick() {
     assert!(g.before("::game_loop::run_idle", Step::Tick.suffix()));
 }
 
-/// The presses outside the script calls run in the press pass before the feed and tick (`0x480410` before `0x495320`), their GCD signals at their step (`0x805d70` -> `0x805ec3`): each shows its sweep in its press's frame.
+/// The presses outside the key and pointer feeds run in the press pass before the feed and tick (`0x480410` before `0x495320`), their GCD signals at their step (`0x805d70` -> `0x805ec3`): each shows its sweep in its press's frame.
 #[test]
-fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
+fn the_presses_outside_the_feeds_cast_before_the_feed_and_tick() {
     let g = graph_or_skip!();
     for press in [
         "::ui_tradeskill::drain_trade_skill",
@@ -1131,8 +1126,8 @@ fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
             "{press} follows the clicks"
         );
         assert!(
-            g.before(Step::ScriptCalls.suffix(), press),
-            "{press} follows the script calls"
+            g.before(Step::BindingDispatch.suffix(), press),
+            "{press} follows the key dispatch"
         );
         assert!(
             g.before(press, Step::Tick.suffix()),
@@ -1146,7 +1141,7 @@ fn the_presses_outside_the_script_calls_cast_before_the_feed_and_tick() {
 /// `GetActionCooldown`.
 #[test]
 fn a_pressed_cast_shows_its_gcd_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1169,7 +1164,7 @@ fn a_pressed_cast_shows_its_gcd_in_the_frame_of_the_press() {
 /// from the history at the call in the frame's `OnUpdate` (`0x809000`).
 #[test]
 fn a_pressed_cast_shows_its_gcd_on_the_spellbook_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1191,7 +1186,7 @@ fn a_pressed_cast_shows_its_gcd_on_the_spellbook_in_the_frame_of_the_press() {
 /// `OnUpdate`, which reads the sweep from `GetPetActionCooldown`.
 #[test]
 fn a_pet_bar_press_shows_the_pets_gcd_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
     rig.lua("function PROBE_PRESS() CastPetAction(1) end");
     rig.frame();
     rig.log();
@@ -1215,7 +1210,7 @@ fn a_pet_bar_press_shows_the_pets_gcd_in_the_frame_of_the_press() {
 /// elapsed time and never fully dark.
 #[test]
 fn a_running_cooldown_set_again_in_the_press_frame_draws_at_its_elapsed_time() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1270,7 +1265,7 @@ fn a_running_cooldown_set_again_in_the_press_frame_draws_at_its_elapsed_time() {
 /// after it. 12340 takes the two in the order the OS queued them (`0x480410`).
 #[test]
 fn a_key_and_a_world_click_in_one_frame_cast_before_the_click_selects() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::ScriptCalls, Step::WorldSelect,]);
+    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::WorldSelect,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.key(true);
@@ -1566,7 +1561,7 @@ fn a_drop_on_the_pet_feeds_inside_its_call() {
         last: None,
     };
     rig.lua(TICK_DO);
-    rig.lua(
+    rig.fixture_lua(
         r#"PickupContainerItem(0, 1)
            TICK_DO = function() DropItemOnUnit("target") HELD = CursorHasItem() end"#,
     );
@@ -2615,7 +2610,6 @@ fn an_accepted_slotted_equips_lock_listener_sends_before_the_equip() {
         f:SetScript("OnEvent", function() UseAction(1) end)
         EquipPendingItem({index})"#
     ));
-    crate::script_calls::apply_script_calls(rig.app.world_mut());
     let sends: Vec<&str> = rig
         .sent()
         .into_iter()
@@ -2626,117 +2620,6 @@ fn an_accepted_slotted_equips_lock_listener_sends_before_the_equip() {
         })
         .collect();
     assert_eq!(sends, ["cast", "equip"]);
-}
-
-/// A call made where no hook is lent waits; the next call made under one applies it first, so the
-/// two keep call order: the cast goes to the target the earlier call selected.
-#[test]
-fn a_queued_call_applies_before_the_in_call_one() {
-    let mut rig = rig_or_skip!(&[Step::Tick]);
-    rig.lua(TICK_DO);
-    rig.lua(r#"TargetUnit("party1")"#);
-    assert_eq!(rig.selected(), Some(OLD), "no hook lent: the call waits");
-    rig.lua(r#"TICK_DO = function() CastSpellByName("Bolt") end"#);
-    rig.frame();
-    assert_eq!(rig.casts(), [(BOLT, Some(NEW))]);
-}
-
-/// A chat or addon send made where no `World` is lent waits in the call queue and goes out once,
-/// at the next apply, as 12340 sends it in its call (`0x50d2a5`-`0x50d695`, `0x500560`): never lost.
-#[test]
-fn an_unlent_chat_and_addon_send_wait_and_go_out_once() {
-    let mut rig = rig_or_skip!(&[Step::Tick]);
-    rig.lua(
-        r#"SendChatMessage("hi", "WHISPER", nil, "Bob")
-        SendAddonMessage("oRA", "sync", "WHISPER", "Bob")"#,
-    );
-    let sends = |rig: &Rig| -> Vec<&'static str> {
-        rig.sent()
-            .into_iter()
-            .filter_map(|c| match c {
-                ClientCommand::Chat { .. } => Some("chat"),
-                ClientCommand::AddonMessage { .. } => Some("addon"),
-                _ => None,
-            })
-            .collect()
-    };
-    assert!(sends(&rig).is_empty(), "no hook lent: the sends wait");
-    crate::script_calls::apply_script_calls(rig.app.world_mut());
-    assert_eq!(sends(&rig), ["chat", "addon"], "in call order");
-    crate::script_calls::apply_script_calls(rig.app.world_mut());
-    assert!(sends(&rig).is_empty(), "each goes out once");
-}
-
-/// A send made where a `World` is lent while an unlent one still waits goes out behind it, as
-/// 12340 sends each inside its own call (`0x50d170`, `0x500560`), so the wire keeps call order.
-#[test]
-fn a_lent_send_waits_behind_an_unlent_one() {
-    let mut rig = rig_or_skip!(&[Step::Tick]);
-    rig.lua(TICK_DO);
-    rig.lua(
-        r#"SendChatMessage("a", "WHISPER", nil, "Bob")
-        SendAddonMessage("oRA", "a", "WHISPER", "Bob")"#,
-    );
-    rig.lua(
-        r#"TICK_DO = function()
-            SendAddonMessage("oRA", "b", "WHISPER", "Bob")
-            SendChatMessage("b", "WHISPER", nil, "Bob")
-        end"#,
-    );
-    rig.frame();
-    let sends: Vec<String> = rig
-        .sent()
-        .into_iter()
-        .filter_map(|c| match c {
-            ClientCommand::Chat { text, .. } => {
-                Some(format!("chat {}", String::from_utf8_lossy(&text)))
-            }
-            ClientCommand::AddonMessage { text, .. } => {
-                Some(format!("addon {}", String::from_utf8_lossy(&text)))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        sends,
-        ["chat a", "addon oRA	a", "addon oRA	b", "chat b"],
-        "in call order"
-    );
-}
-
-/// A player verb's packet made where no `World` is lent waits in the call queue beside the other
-/// calls and goes out once at the next apply, in call order, as 12340 sends each in its call
-/// (`TogglePVP` at `0x516877`, `SetActionBarToggles` at `0x5a82cf`); before, the player build lost it.
-#[test]
-fn an_unlent_verb_packet_waits_in_call_order_and_goes_out_once() {
-    let mut rig = rig_or_skip!(&[Step::Tick]);
-    rig.lua(
-        r#"TogglePVP()
-        SendChatMessage("a", "WHISPER", nil, "Bob")
-        SetPVP(1)
-        SetActionBarToggles(1, nil, 1, nil)"#,
-    );
-    let sends = |rig: &Rig| -> Vec<String> {
-        rig.sent()
-            .into_iter()
-            .filter_map(|c| match c {
-                ClientCommand::TogglePvp => Some("toggle".to_string()),
-                ClientCommand::SetPvp { state } => Some(format!("pvp {state}")),
-                ClientCommand::SetActionBarToggles { toggles } => Some(format!("bars {toggles}")),
-                ClientCommand::Chat { .. } => Some("chat".to_string()),
-                _ => None,
-            })
-            .collect()
-    };
-    assert!(sends(&rig).is_empty(), "no World lent: the packets wait");
-    crate::script_calls::apply_script_calls(rig.app.world_mut());
-    assert_eq!(
-        sends(&rig),
-        ["toggle", "chat", "pvp 1", "bars 5"],
-        "in call order"
-    );
-    crate::script_calls::apply_script_calls(rig.app.world_mut());
-    assert!(sends(&rig).is_empty(), "each goes out once");
 }
 
 /// A macro's lines each apply their call as the line runs (`0x564e5d`), so a line after `/target`

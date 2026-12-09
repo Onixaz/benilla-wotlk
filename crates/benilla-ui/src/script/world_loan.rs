@@ -34,204 +34,53 @@ thread_local! {
     static REPUTATION_ACCESS: RefCell<Option<ReputationAccess>> = const { RefCell::new(None) };
 }
 
-/// A VM's turn, kept in its app data: the raises the open host step queued, and the quiet steps
-/// open on it, innermost last.
-#[derive(Default)]
-struct TurnState {
-    queue: Option<Vec<Raised>>,
-    quiet: Vec<&'static std::panic::Location<'static>>,
-    /// Whether the open step's queue was taken with raises in it.
-    taken: bool,
+/// A host step that holds the lent state for its whole run (a one-shot system, an applier): the
+/// loan depth it holds at and where it began. It calls no Lua: what it raises goes on the host's
+/// own handler queue and fires as the step returns, with the state lent again.
+struct Hold(usize, &'static std::panic::Location<'static>);
+
+thread_local! {
+    /// The host steps open on this thread, innermost last.
+    static HOLDS: RefCell<Vec<Hold>> = const { RefCell::new(Vec::new()) };
 }
 
-/// `f` over `lua`'s turn state, made on first use.
-fn with_turn<R>(lua: &Lua, f: impl FnOnce(&mut TurnState) -> R) -> R {
-    if lua.app_data_ref::<TurnState>().is_none() {
-        lua.set_app_data(TurnState::default());
-    }
-    let mut state = lua
-        .app_data_mut::<TurnState>()
-        .expect("the turn state is set");
-    f(&mut state)
-}
+/// Ends the hold on return and on unwind.
+struct Release;
 
-/// A host step that reaches the VM's model but must run no Lua (its raises queue in turn): while
-/// one is open on the VM, running a chunk or a script handler on it fails a debug build.
-pub struct Quiet(Lua);
-
-impl Quiet {
-    /// Open a quiet step on `lua`, named by its caller's place.
-    #[track_caller]
-    pub fn begin(lua: &Lua) -> Self {
-        let at = std::panic::Location::caller();
-        with_turn(lua, |t| t.quiet.push(at));
-        Quiet(lua.clone())
-    }
-}
-
-impl Drop for Quiet {
+impl Drop for Release {
     fn drop(&mut self) {
-        with_turn(&self.0, |t| {
-            t.quiet.pop();
+        HOLDS.with_borrow_mut(|h| {
+            h.pop();
         });
     }
 }
 
-/// Fail a debug build when Lua is about to run on `lua` inside a [`Quiet`] step.
-pub(crate) fn assert_not_quiet(lua: &Lua) {
+/// Run `f`, a host step that holds the lent state: a raise or a call into Lua made inside it at
+/// the same loan depth fails a debug build ([`assert_not_held`]); a loan the step makes itself
+/// (its own reborrow lent at a raise) lifts the hold for that loan. The shipped build keeps no hold.
+#[track_caller]
+pub fn hold<R>(f: impl FnOnce() -> R) -> R {
+    if !cfg!(debug_assertions) {
+        return f();
+    }
+    let at = std::panic::Location::caller();
+    HOLDS.with_borrow_mut(|h| h.push(Hold(depth(), at)));
+    let _release = Release;
+    f()
+}
+
+/// Fail a debug build when the VM is about to raise or run Lua inside a host step that holds the
+/// lent state ([`hold`]): a listener's verb would find the state borrowed, or nothing lent.
+pub(crate) fn assert_not_held() {
     if cfg!(debug_assertions) {
-        let at = lua
-            .app_data_ref::<TurnState>()
-            .and_then(|t| t.quiet.last().copied());
+        let depth = depth();
+        let at = HOLDS.with_borrow(|h| h.last().filter(|hold| hold.0 == depth).map(|hold| hold.1));
         if let Some(at) = at {
             panic!(
-                "Lua ran inside a system that holds the VM in turn ({at}): a system that runs Lua \
-                 is exclusive and lends the `World`"
+                "the VM raised inside a host step that holds the lent state ({at}): raise on the handler queue, or lend the `World` at the raise"
             );
         }
     }
-}
-
-/// One raise a step made in turn: an event, or a write into the VM that must keep its place
-/// among the events (the combat edge's flag `0x524600`).
-pub enum Raised {
-    /// An event and its arguments.
-    Event(String, Vec<super::ScriptValue>),
-    /// A write into the VM, run in its turn.
-    Op(Box<dyn FnOnce(&mut super::UiScript) + Send + Sync>),
-}
-
-impl Raised {
-    /// Fire the event, or run the write, on `script`.
-    pub fn run(self, script: &mut super::UiScript) {
-        match self {
-            Raised::Event(event, args) => script.fire_event(&event, args),
-            Raised::Op(op) => op(script),
-        }
-    }
-
-    /// The event's name; `None` for a write.
-    pub fn event(&self) -> Option<&str> {
-        match self {
-            Raised::Event(event, _) => Some(event),
-            Raised::Op(_) => None,
-        }
-    }
-}
-
-/// Whether a host step raises on `lua` in turn: an event raised now queues behind the step's.
-pub fn in_turn(lua: &Lua) -> bool {
-    with_turn(lua, |t| t.queue.is_some())
-}
-
-/// Whether the open step on `lua` has raised in turn: a raise or a write waits in its queue, or
-/// one was taken from it.
-pub fn raised_in_turn(lua: &Lua) -> bool {
-    with_turn(lua, |t| {
-        t.taken || t.queue.as_ref().is_some_and(|q| !q.is_empty())
-    })
-}
-
-/// Run `op` on `script` in its turn: queued behind the step's raises while a step raises in turn
-/// ([`raises_in_turn`]), at once otherwise.
-pub fn in_turn_or_now(
-    script: &mut super::UiScript,
-    op: impl FnOnce(&mut super::UiScript) + Send + Sync + 'static,
-) {
-    let mut op = Some(op);
-    with_turn(script.lua(), |t| {
-        if let Some(q) = t.queue.as_mut() {
-            q.extend(op.take().map(|op| Raised::Op(Box::new(op))));
-        }
-    });
-    if let Some(op) = op {
-        op(script);
-    }
-}
-
-/// [`in_turn_or_now`] for a caller holding `&Lua`, such as a model write that fires a widget
-/// handler: queued in turn while a host step raises, run at once otherwise.
-pub(crate) fn lua_in_turn_or_now(lua: &Lua, op: impl FnOnce(&Lua) + Send + Sync + 'static) {
-    let mut op = Some(op);
-    with_turn(lua, |t| {
-        if let Some(q) = t.queue.as_mut() {
-            q.extend(
-                op.take()
-                    .map(|op| Raised::Op(Box::new(move |s: &mut super::UiScript| op(s.lua())))),
-            );
-        }
-    });
-    if let Some(op) = op {
-        op(lua);
-    }
-}
-
-/// A host step's turn on one VM: from [`Turn::begin`] every event raised on it queues in turn
-/// instead of firing, until the turn drops and the enclosing step's queue is put back (also on
-/// unwind). What is still queued at the drop is dropped: take it first ([`Turn::take`]).
-pub struct Turn {
-    lua: Lua,
-    outer: Option<Vec<Raised>>,
-    outer_taken: bool,
-}
-
-impl Turn {
-    /// Begin queueing `lua`'s raises in turn.
-    pub fn begin(lua: &Lua) -> Self {
-        let (outer, outer_taken) = with_turn(lua, |t| {
-            (t.queue.replace(Vec::new()), std::mem::take(&mut t.taken))
-        });
-        Turn {
-            lua: lua.clone(),
-            outer,
-            outer_taken,
-        }
-    }
-
-    /// The raises queued so far, in order; the turn keeps queueing.
-    pub fn take(&mut self) -> Vec<Raised> {
-        with_turn(&self.lua, |t| {
-            let taken = t.queue.as_mut().map(std::mem::take).unwrap_or_default();
-            t.taken |= !taken.is_empty();
-            taken
-        })
-    }
-}
-
-impl Drop for Turn {
-    fn drop(&mut self) {
-        let outer = self.outer.take();
-        let outer_taken = self.outer_taken;
-        with_turn(&self.lua, |t| {
-            t.queue = outer;
-            t.taken = outer_taken;
-        });
-    }
-}
-
-/// Run `f`, a host step that holds the lent state, with every event it raises on `lua` queued in
-/// turn instead of fired; the events, in order, for the caller to fire once its borrows end.
-pub fn raises_in_turn<R>(lua: &Lua, f: impl FnOnce() -> R) -> (R, Vec<Raised>) {
-    let mut turn = Turn::begin(lua);
-    let out = f();
-    let raised = turn.take();
-    (out, raised)
-}
-
-/// Queue `event` when a step raises on `lua` in turn ([`raises_in_turn`]); the arguments back
-/// otherwise.
-pub(crate) fn queue_in_turn(
-    lua: &Lua,
-    event: &str,
-    args: Vec<super::ScriptValue>,
-) -> Option<Vec<super::ScriptValue>> {
-    with_turn(lua, |t| match t.queue.as_mut() {
-        Some(q) => {
-            q.push(Raised::Event(event.to_string(), args));
-            None
-        }
-        None => Some(args),
-    })
 }
 
 /// Builds the live view over the innermost loan and runs the closure on it; `false` when nothing
@@ -426,28 +275,21 @@ mod tests {
         lend(&lua, &mut n, || lua.load("assert(Bump())").exec().unwrap());
     }
 
-    /// A step's raises queue in turn, in order, nested steps each keeping their own, and nothing
-    /// queues once the step returns; a turn is one VM's.
+    /// A host step that holds the lent state fails a debug build when the VM raises inside it,
+    /// and a loan the step makes itself lifts the hold for its length.
     #[test]
-    fn a_steps_raises_queue_in_turn_and_nest() {
+    #[cfg(debug_assertions)]
+    fn a_raise_inside_a_host_step_fails_and_its_own_loan_lifts_the_hold() {
         let lua = Lua::new();
-        let ((inner, ()), outer) = raises_in_turn(&lua, || {
-            assert!(queue_in_turn(&lua, "A", Vec::new()).is_none());
-            let inner = raises_in_turn(&lua, || {
-                assert!(queue_in_turn(&lua, "B", Vec::new()).is_none());
-            });
-            assert!(queue_in_turn(&lua, "C", Vec::new()).is_none());
-            (inner.1, ())
+        let mut n = 0u32;
+        assert_not_held();
+        let held = std::panic::catch_unwind(|| hold(assert_not_held));
+        assert!(held.is_err(), "a raise inside the step fails");
+        assert_not_held();
+        hold(|| lend(&lua, &mut n, assert_not_held));
+        lend(&lua, &mut n, || {
+            let held = std::panic::catch_unwind(|| hold(assert_not_held));
+            assert!(held.is_err(), "a step inside a loan holds at its depth");
         });
-        let names = |q: &[Raised]| {
-            q.iter()
-                .filter_map(|r| r.event().map(str::to_string))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(&inner), ["B"]);
-        assert_eq!(names(&outer), ["A", "C"]);
-        assert!(queue_in_turn(&lua, "D", Vec::new()).is_some());
-        let _turn = Turn::begin(&lua);
-        assert!(queue_in_turn(&Lua::new(), "E", Vec::new()).is_some());
     }
 }

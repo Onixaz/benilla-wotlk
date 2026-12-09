@@ -358,8 +358,6 @@ pub(crate) mod schedule_tests {
         /// The systems whose declared access includes the Lua VM, read off each system's own
         /// access set: a holder whose every VM pair is declared shows in no conflict.
         pub holds_vm: HashSet<SystemKey>,
-        /// The systems that raise in turn ([`crate::ui_script::InTurn`]), read off the same access.
-        pub raises_in_turn: HashSet<SystemKey>,
         /// The exclusive systems (`&mut World`), which run Lua with the `World` lent.
         pub exclusive: HashSet<SystemKey>,
     }
@@ -421,12 +419,8 @@ pub(crate) mod schedule_tests {
                     )
                 })
                 .collect();
-            let in_turn = world
-                .components()
-                .get_resource_id(TypeId::of::<crate::ui_script::raises::RaisesInTurn>());
             let mut systems = HashMap::new();
             let mut holds_vm = HashSet::new();
-            let mut raises_in_turn = HashSet::new();
             let mut exclusive = HashSet::new();
             for (key, system, conds) in graph.systems.iter() {
                 if system.is_exclusive() {
@@ -436,11 +430,6 @@ pub(crate) mod schedule_tests {
                     let access = with_access.access.combined_access();
                     if access.has_resource_read(vm) || access.has_resource_write(vm) {
                         holds_vm.insert(key);
-                    }
-                    if in_turn
-                        .is_some_and(|t| access.has_resource_read(t) && !system.is_exclusive())
-                    {
-                        raises_in_turn.insert(key);
                     }
                 }
                 let mut sets = Vec::new();
@@ -572,7 +561,6 @@ pub(crate) mod schedule_tests {
                 dependencies,
                 non_send,
                 holds_vm,
-                raises_in_turn,
                 exclusive,
             }
         })
@@ -966,12 +954,6 @@ pub(crate) mod schedule_tests {
     ///   unit seen a frame early or late is decided again next frame;
     /// - the cursor classifier against `world_focus`'s focus publish and settle release over
     ///   `Player`: it reads `control_lost`, and they write only `settling` and `world_stale`;
-    /// - `script_calls::apply_script_calls`, in the press pass ahead of the feeds, against the
-    ///   transport chain's `Transform` and `RemoteMotion` writers (`tick_transports`,
-    ///   `reseek_ridden_transport_at_worldport`, `compose_riders`, `compose_deck_passengers`,
-    ///   `ground_deck_riders`), the booth billboards and the world camera's gate: a press's range,
-    ///   facing and nearest-unit reads see a rider's pose or the camera a frame late at worst, as
-    ///   the range compare's readers do;
     /// - the range compare's readers (the targeting cursor and the object-click commit) against the writers of `Player` and
     ///   `RemoteMotion` (`world_focus`'s focus publish and settle release,
     ///   `transport::compose_riders` and `ground_deck_riders`): the readers take the
@@ -1008,8 +990,8 @@ pub(crate) mod schedule_tests {
     ///   `drive_game_tip` and `drain_view_requests`: it reads only the two plate rows, which none of
     ///   them writes, and only when the registry moved.
     /// - the sound-system restart (`sound::engine::restart_sound_system`) against the `Cvars`
-    ///   writers and readers `persist_last_character`, `blood_spurts`, `drain_view_requests`,
-    ///   `apply_script_calls` and `read_plate_cvars`: it writes only the two `Sound_OutputDriver*` rows, which none of them
+    ///   writers and readers `persist_last_character`, `blood_spurts`, `drain_view_requests`
+    ///   and `read_plate_cvars`: it writes only the two `Sound_OutputDriver*` rows, which none of them
     ///   touches; and the restart's `.after(UiInput)` drains and the stream owners' stops against
     ///   `finish_colliders`, as the other such drains pair.
     /// - The relation colours (#83) add 14: the nameplate, ring, flash, cursor and last-enemy
@@ -1190,33 +1172,6 @@ pub(crate) mod schedule_tests {
                 .join(", "),
             actionable.len(),
         );
-        // The raise steps' share: a step against a system outside the UI chain's sets (#1368).
-        let outside_ui = |k: &SystemKey| {
-            !update.systems[k]
-                .sets
-                .iter()
-                .any(|set| UI_SETS.contains(&set.as_str()))
-        };
-        let in_no_set = |k: &SystemKey| {
-            update.systems[k]
-                .sets
-                .iter()
-                .all(|set| set.starts_with("SystemTypeSet"))
-        };
-        let step = |k: &SystemKey| update.name(*k).contains("raises::fire_raises");
-        let (mut steps_outside, mut steps_unset) = (0, 0);
-        for (a, b, _) in &actionable {
-            for (x, y) in [(a, b), (b, a)] {
-                if step(x) && !step(y) {
-                    steps_outside += usize::from(outside_ui(y));
-                    steps_unset += usize::from(in_no_set(y));
-                }
-            }
-        }
-        eprintln!(
-            "Update: {steps_outside} actionable pairs are a raise step against a system outside the \
-             UI chain's sets, {steps_unset} of them against a system in no set"
-        );
         if std::env::var_os("WOW_AMBIGUITY_DUMP").is_some() {
             let mut rows: Vec<String> = actionable
                 .iter()
@@ -1313,9 +1268,6 @@ pub(crate) mod schedule_tests {
     // every frame to enforce the reference client's sleep-based cap.
     const FRAME_FLOOR: &[(&str, usize, usize)] = &[
         // Counts `gate_doodad_anim`, every frame: a doodad's animation stops while it is not drawn.
-        // Counts the five raise steps between the UI phases and the nine chained after holders in
-        // turn outside them (the zone feed's and the by-name asks' among them), each run only while
-        // raises wait.
         // Counts the four destructible-building systems, each gated on its component.
         // Counts `run_object_effects`, every frame: a live loop is re-armed per frame, as the
         // reference updates each unit's playing effects (`0x6f39b0`).
@@ -1326,7 +1278,6 @@ pub(crate) mod schedule_tests {
         ("PreUpdate", 60, 60),
         ("First", 11, 8),
         ("RunFixedMainLoop", 7, 7),
-        // Counts the raise step after the `RestartGx` drain, run only while raises wait.
         ("Last", 33, 27),
     ];
     /// How far a count may sit under its ceiling before the ceiling must come down with it.
@@ -1714,118 +1665,6 @@ pub(crate) mod schedule_tests {
     /// The UI chain's sets, in the frame order [`crate::ui_script`] declares.
     const UI_SETS: &[&str] = &["UiPress", "UiFeed", "UiInput", "UiDrain", "UiPaint"];
 
-    /// Holders in turn outside the feed phases whose raises wait for their phase's raise step
-    /// rather than a step of their own (the one after `UiDrain`, before the world update), keyed
-    /// by a suffix of the system's name, with the reason.
-    #[rustfmt::skip]
-    const PHASE_BATCHED: &[(&str, &str)] = &[
-    ];
-
-    /// A press or a drain raises at its step in 12340 (`0x81b530` runs the listeners in the
-    /// caller), so a holder in turn outside the feed phases has a raise step of its own chained
-    /// right after it, and every system declared after the holder runs after that step: no
-    /// listener reads a later system's write. Feeds (`UiFeed`) and the rows of
-    /// [`PHASE_BATCHED`] fire at their phase's step.
-    #[test]
-    fn every_press_and_drain_holder_in_turn_fires_at_its_own_step() {
-        let mut app = headless_client();
-        let c = census(&mut app, Update, SyncPoints::Declared);
-        if !type_names_available(&c) {
-            eprintln!(
-                "skipped: this build carries no type names (bevy/debug rides with the dev feature)"
-            );
-            return;
-        }
-        let mut succ: HashMap<SystemKey, Vec<SystemKey>> = HashMap::new();
-        for (a, b) in &c.dependencies {
-            succ.entry(*a).or_default().push(*b);
-        }
-        let reach = |start: SystemKey| {
-            let mut seen = HashSet::new();
-            let mut stack = vec![start];
-            while let Some(n) = stack.pop() {
-                for m in succ.get(&n).into_iter().flatten() {
-                    if seen.insert(*m) {
-                        stack.push(*m);
-                    }
-                }
-            }
-            seen
-        };
-        let steps: HashSet<SystemKey> = c
-            .systems
-            .iter()
-            .filter(|(_, s)| s.name.contains("raises::fire_raises"))
-            .map(|(k, _)| *k)
-            .collect();
-        let mut holders: Vec<SystemKey> = c.raises_in_turn.iter().copied().collect();
-        holders.sort_by(|a, b| c.name(*a).cmp(c.name(*b)));
-        let (mut own, mut feeds, mut batched) = (0, 0, 0);
-        let mut offenders = Vec::new();
-        for h in holders {
-            let s = &c.systems[&h];
-            if s.sets.iter().any(|set| set == "UiFeed") {
-                feeds += 1;
-                continue;
-            }
-            if PHASE_BATCHED
-                .iter()
-                .any(|(suffix, _)| s.name.ends_with(suffix))
-            {
-                batched += 1;
-                continue;
-            }
-            let after = reach(h);
-            let direct: Vec<SystemKey> = succ
-                .get(&h)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|k| steps.contains(k))
-                .collect();
-            let fires_first = |step: SystemKey| {
-                let from_step = reach(step);
-                after
-                    .iter()
-                    .filter(|x| **x != step && !from_step.contains(*x))
-                    .map(|x| c.name(*x).to_string())
-                    .collect::<Vec<_>>()
-            };
-            if direct.iter().any(|step| fires_first(*step).is_empty()) {
-                own += 1;
-                continue;
-            }
-            offenders.push(match direct.first() {
-                None => format!("{}: no raise step of its own; put it in a UI phase", s.name),
-                Some(step) => format!(
-                    "{}: its step does not precede {:?}",
-                    s.name,
-                    fires_first(*step)
-                ),
-            });
-        }
-        for (suffix, _) in PHASE_BATCHED {
-            if !c
-                .raises_in_turn
-                .iter()
-                .any(|k| c.name(*k).ends_with(suffix))
-            {
-                offenders.push(format!(
-                    "`…{suffix}` no longer raises in turn: drop its row"
-                ));
-            }
-        }
-        eprintln!(
-            "holders in turn: {own} with their own step, {feeds} feeds, {batched} phase-batched"
-        );
-        assert!(
-            offenders.is_empty(),
-            "{} holders in turn fire after a later system ran:\n{}",
-            offenders.len(),
-            offenders.join("\n")
-        );
-    }
-
     /// 12340 stores the frame time in the world update its render reaches (`0x7831bc`), after the
     /// layer update's Lua (`0x495823`): the store follows the tick and every drain.
     #[test]
@@ -1880,12 +1719,12 @@ pub(crate) mod schedule_tests {
         );
     }
 
-    /// Every raise step and every exclusive system of ours (a Lua runner) sits in a UI phase or
-    /// between two, ordered against every system of the other phases and every other runner:
-    /// what one fires or runs never interleaves with a UI system in an undeclared order. Each
-    /// phase's own members stay unordered among themselves.
+    /// Every exclusive system of ours (a Lua runner) sits in a UI phase or between two, ordered
+    /// against every system of the other phases and every other runner: what one runs never
+    /// interleaves with a UI system in an undeclared order. Each phase's own members stay
+    /// unordered among themselves.
     #[test]
-    fn every_raise_step_and_lua_runner_is_ordered_against_the_ui_chain() {
+    fn every_lua_runner_is_ordered_against_the_ui_chain() {
         let mut app = headless_client();
         let c = census(&mut app, Update, SyncPoints::Declared);
         if !type_names_available(&c) {
@@ -1910,14 +1749,11 @@ pub(crate) mod schedule_tests {
             }
             seen
         };
-        // A raise step, or an exclusive system of ours: it lends the `World` to Lua.
+        // An exclusive system of ours: it lends the `World` to Lua.
         let runners: Vec<SystemKey> = c
             .systems
             .iter()
-            .filter(|(k, s)| {
-                s.name.contains("raises::fire_raises")
-                    || (c.exclusive.contains(*k) && s.name.starts_with("benilla_app::"))
-            })
+            .filter(|(k, s)| c.exclusive.contains(*k) && s.name.starts_with("benilla_app::"))
             .map(|(k, _)| *k)
             .collect();
         let ui: Vec<SystemKey> = c
@@ -1971,7 +1807,7 @@ pub(crate) mod schedule_tests {
         }
         offenders.sort();
         eprintln!(
-            "{} raise steps and Lua runners against {} UI-chain systems",
+            "{} Lua runners against {} UI-chain systems",
             runners.len(),
             ui.len()
         );
@@ -2016,8 +1852,6 @@ pub(crate) mod schedule_tests {
          "runs in the challenge packet's handler turn, as 12340's handler fires `DUEL_REQUESTED` (`0x5cfd8b`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_unit.rs", "target_set_tail", Because::Deliberate,
          "the selection setter's tail (`0x524f54`), run at the step of every writer that moved the selection"),
-        ("net/handler_step_tests.rs", "both", Because::Deliberate,
-         "a test's step that raises on both lists, run by `net::handlers::step` alone and never scheduled"),
         ("ui_chat.rs", "end_session_chat", Because::Deliberate,
          "the session end in `OnExit(InWorld)`: it empties the chat log and clears the game VM's windows, publishing nothing a VM waits for"),
         ("ui_chat/recruitment.rs", "signal_chat_windows", Because::Deliberate,
@@ -2064,7 +1898,7 @@ pub(crate) mod schedule_tests {
         let mut consumers = Vec::new();
         for file in rust_files(&src_dir()) {
             let text = std::fs::read_to_string(&file).expect("readable source");
-            if !text.contains("UiScript") && !text.contains("InTurn") {
+            if !text.contains("UiScript") {
                 continue;
             }
             let rel = rel_path(&file);
@@ -2074,7 +1908,6 @@ pub(crate) mod schedule_tests {
                     && (f.body.contains("UiScript::share") || f.body.contains("safe_world::"));
                 let holds_vm = f.params.contains("NonSendMut<UiScript>")
                     || f.params.contains("NonSend<UiScript>")
-                    || f.params.contains("ui_script::InTurn")
                     || lends;
                 if !holds_vm || !CONSUMES.iter().any(|m| f.body.contains(m)) {
                     continue;

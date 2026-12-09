@@ -742,7 +742,6 @@ mod tests {
             "test",
             crate::ui_action::UiError::key("ERR_BAG_FULL"),
         );
-        crate::ui_script::raises::fire_raises(&mut w);
         assert_eq!(seen(&w), "58:nil:nil");
     }
 

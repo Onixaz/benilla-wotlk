@@ -2964,7 +2964,7 @@ fn the_npc_token_reads_the_interact_target_at_the_call() {
     );
 }
 
-/// The `TargetNearest*` calls left waiting with no host lent, in call order.
+/// The `TargetNearest*` calls a fixture recorded with no host lent, in call order.
 fn nearest_calls(s: &mut UiScript) -> Vec<(crate::script::NearestMode, bool)> {
     s.take_script_calls()
         .into_iter()
@@ -2975,7 +2975,7 @@ fn nearest_calls(s: &mut UiScript) -> Vec<(crate::script::NearestMode, bool)> {
         .collect()
 }
 
-/// The `TargetByName` calls left waiting with no host lent, in call order.
+/// The `TargetByName` calls a fixture recorded with no host lent, in call order.
 fn by_name_calls(s: &mut UiScript) -> Vec<(String, bool)> {
     s.take_script_calls()
         .into_iter()

@@ -222,18 +222,16 @@ fn quest_call(
         if let Some(send) = out.send {
             super::write_live(|l| l.quest_send(send));
         }
-        let mut model = crate::script::model_mut_of(lua);
-        if let Some(guid) = out.use_object {
-            model
-                .script_calls
-                .push(super::ScriptCall::InteractObject(guid));
-        }
         if out.finished {
             // The giver zeroed, `"questnpc"` names nobody (`0x6081b0`).
-            model.units_by_lower.remove("questnpc");
+            crate::script::model_mut_of(lua)
+                .units_by_lower
+                .remove("questnpc");
         }
     }
-    super::calls::apply_queued(lua);
+    if let Some(guid) = out.use_object {
+        super::calls::make(lua, super::ScriptCall::InteractObject(guid));
+    }
     if out.finished {
         super::tick::fire_event_into(lua, "QUEST_FINISHED", Vec::new());
     }

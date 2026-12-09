@@ -167,12 +167,16 @@ fn on_rune_packet(
 /// (`0x728a2f`-`0x728a33`) with `UNIT_FIELD_FLAGS_2 & 0x800` (`0x728a45`-`0x728a4b`), while its
 /// display power is runic power (`0x728aa1`). A rune coming ready fires from the tick, as the
 /// reference's update signals it.
-pub(crate) fn tick_runes(
+pub(crate) fn tick_runes(world: &mut World) {
+    crate::script_calls::raising_step(world, tick_runes_body);
+}
+
+/// [`tick_runes`]'s body: what it raises fires as the step returns.
+fn tick_runes_body(
     mut runes: ResMut<Runes>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     clock: Res<crate::ui_script::UiClock>,
     mut ui: ResMut<UiEvents>,
-    mut commands: Commands,
 ) {
     let Some(me) = self_q.iter().next().filter(|me| {
         !me.0.is_dead_or_ghost()
@@ -193,7 +197,6 @@ pub(crate) fn tick_runes(
     runes.set_changed();
     runes.epoch = runes.epoch.wrapping_add(1);
     fire(&mut ui, events);
-    commands.queue(crate::ui_script::live::fire_handler_events);
 }
 
 /// Queue a rune change's events in the reference's order.

@@ -258,7 +258,7 @@ pub(super) fn drain_go_openers(world: &mut World) {
 /// One GameObject opener.
 fn go_opener(
     In(opener): In<super::GoOpener>,
-    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    script: Option<NonSend<benilla_ui::script::UiScript>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     targeting: cast_target::CastTargeting,
     mut ladder: CastLadder,
@@ -272,14 +272,14 @@ fn go_opener(
         }
         // The key goes through the shared item-use fork, as a bag click does.
         super::GoOpener::Key(it) => {
-            let Some(mut script) = script else {
+            if script.is_none() {
                 return;
-            };
+            }
             debug!(
                 "ui_action: gameobject opener uses the key at wire {}/{} on {:?}",
                 it.bag_index, it.slot, it.on_object
             );
-            crate::ui_items::send_item_use(it, &ctx, &mut ladder, &mut script, &mut gate, false);
+            crate::ui_items::send_item_use(it, &ctx, &mut ladder, &mut ui, &mut gate, false);
         }
     }
     // The press's cast-bar edges, fired at its step (`0x80b556`).
@@ -317,6 +317,7 @@ pub(crate) enum UseOutcome {
 pub(crate) fn use_action(
     p: &mut ActionPress,
     script: &mut UiScript,
+    ui: &mut crate::ui_script::live::UiEvents,
     press: benilla_ui::script::ActionUse,
 ) -> UseOutcome {
     let ActionPress {
@@ -421,7 +422,7 @@ pub(crate) fn use_action(
                 debug!("ui_action: item action {action} auto-equip (wire {bag_index}/{slot0})");
                 // The bag's auto-equip (`0x6dfee0`), so a BoE asks before binding, as from a bag.
                 crate::ui_items::auto_equip_item(
-                    script,
+                    ui,
                     gate,
                     &ladder.objects,
                     &ladder.items,
@@ -449,7 +450,7 @@ pub(crate) fn use_action(
                     },
                     &targeting.context(),
                     ladder,
-                    script,
+                    ui,
                     gate,
                     false,
                 );

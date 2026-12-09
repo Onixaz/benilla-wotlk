@@ -297,18 +297,6 @@ fn equip_slot(lua: &Lua, model: &Model, slot: &Value) -> mlua::Result<u32> {
     Ok(dst)
 }
 
-impl super::UiScript {
-    /// Take the temporary-enchant cancels left waiting where no host state was lent, as inventory
-    /// slots in call order, leaving the rest queued.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_temp_enchant_cancels(&mut self) -> Vec<u32> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::CancelTempEnchant(slot) => Some(*slot),
-            _ => None,
-        })
-    }
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 

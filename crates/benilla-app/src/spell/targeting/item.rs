@@ -200,7 +200,6 @@ fn pick_guid(
 #[allow(clippy::too_many_arguments)]
 fn item_leg(
     In(leg): In<PickLeg>,
-    mut script: NonSendMut<benilla_ui::script::UiScript>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     refunds: Option<NonSend<crate::ui_socket::RefundRecords>>,
     self_q: Query<&crate::net::ObjectStore, With<SelfPlayer>>,
@@ -240,7 +239,7 @@ fn item_leg(
                     })
                     .flatten();
                 match replaced {
-                    Some((existing, new)) => script.fire_event(
+                    Some((existing, new)) => ui.fire(
                         "TRADE_REPLACE_ENCHANT",
                         vec![
                             benilla_ui::script::ScriptValue::Str(existing),
@@ -345,24 +344,21 @@ fn item_leg(
                             "ui_action: item bind confirm for {spell_id} on item {item_guid:#x}"
                         );
                         parked.0 = Some(item_guid);
-                        script.fire_event("BIND_ENCHANT", vec![]);
+                        ui.fire("BIND_ENCHANT", vec![]);
                     }
                     ItemBind::ConfirmEndRefund => {
                         debug!(
                             "ui_action: end-refund confirm for {spell_id} on item {item_guid:#x}"
                         );
                         parked.0 = Some(item_guid);
-                        script.fire_event(
-                            "END_REFUND",
-                            vec![benilla_ui::script::ScriptValue::Int(1)],
-                        );
+                        ui.fire("END_REFUND", vec![benilla_ui::script::ScriptValue::Int(1)]);
                     }
                     ItemBind::ConfirmEndBoundTradeable => {
                         debug!(
                             "ui_action: end-bound-tradeable confirm for {spell_id} on {item_guid:#x}"
                         );
                         parked.0 = Some(item_guid);
-                        script.fire_event(
+                        ui.fire(
                             "END_BOUND_TRADEABLE",
                             vec![benilla_ui::script::ScriptValue::Str("itemenchant".into())],
                         );
@@ -378,7 +374,7 @@ fn item_leg(
                             "ui_action: replace-enchant confirm {existing} -> {new} on {item_guid:#x}"
                         );
                         parked.0 = Some(item_guid);
-                        script.fire_event(
+                        ui.fire(
                             "REPLACE_ENCHANT",
                             vec![
                                 benilla_ui::script::ScriptValue::Str(name(existing)),

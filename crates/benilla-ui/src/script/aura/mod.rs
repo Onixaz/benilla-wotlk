@@ -509,8 +509,8 @@ impl super::UiScript {
         ids
     }
 
-    /// Take the aura cancels left waiting where no host state was lent, as spell ids in call
-    /// order, leaving the rest queued.
+    /// Take the aura cancels a fixture recorded where no host state was lent, as spell ids in call
+    /// order, leaving the rest on the record.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_cancel_aura_requests(&mut self) -> Vec<u32> {
         self.take_calls_where(|c| match c {

@@ -29,7 +29,22 @@ pub(crate) fn lend_to<R>(
     benilla_ui::script::set_answer(&lua, crate::script_calls::answer_in_call);
     // The host's CVar writes since Lua last ran are what `GetCVar` answers (one table, `0x7668c0`).
     crate::cvars::reach_vm(world, script);
-    world_loan::lend(&lua, world, || f(script))
+    // A VM held out of the `World` (the world-entry addon walk, `/reload`) sits in it for the loan,
+    // so every verb, step and raise the call reaches finds the VM that called: 12340 has one Lua
+    // state (loaded at `0x81acc9`), and a raise runs its listeners inside the call (`0x81b530`).
+    let parked = !world.contains_non_send::<UiScript>();
+    if parked {
+        world.insert_non_send_resource(script.share());
+    }
+    let out = world_loan::lend(&lua, world, || f(script));
+    if parked
+        && world
+            .get_non_send_resource::<UiScript>()
+            .is_some_and(|s| s.session() == script.session())
+    {
+        world.remove_non_send_resource::<UiScript>();
+    }
+    out
 }
 
 /// One call into Lua from an exclusive system that holds the parameters `$p` of its
@@ -100,6 +115,37 @@ mod tests {
         assert_eq!(
             eval::<Option<bool>>(&world, "return LentHasControl()"),
             None
+        );
+    }
+
+    /// A VM held out of the `World` (a load) sits in it for the loan: a host step the call reaches
+    /// raises to its listeners inside the call (`0x81b530`), and the loan ends with the VM out again.
+    #[test]
+    fn a_step_inside_a_load_raises_to_the_vm_that_called() {
+        let mut world = World::new();
+        let mut script = UiScript::new().expect("a VM");
+        script
+            .run(
+                r#"local f = CreateFrame("Frame")
+                   f:RegisterEvent("PLAYER_ENTERING_WORLD")
+                   f:SetScript("OnEvent", function() Heard = (Heard or 0) + 1 end)"#,
+            )
+            .expect("the chunk runs");
+        let lua = script.lua().clone();
+        let step = lua
+            .create_function(|_, ()| {
+                Ok(with_world(|w| raise(w, "PLAYER_ENTERING_WORLD", Vec::new())).is_some())
+            })
+            .unwrap();
+        lua.globals().set("RaiseFromStep", step).unwrap();
+        let stepped = lend_to(&mut world, &mut script, |s| {
+            s.eval::<bool>("return RaiseFromStep()").unwrap()
+        });
+        assert!(stepped, "the step ran with the World lent");
+        assert_eq!(script.eval::<Option<i64>>("return Heard").unwrap(), Some(1));
+        assert!(
+            !world.contains_non_send::<UiScript>(),
+            "the loan ends with the VM out of the World"
         );
     }
 

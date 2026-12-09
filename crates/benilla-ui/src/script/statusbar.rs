@@ -350,13 +350,12 @@ fn set_value(lua: &Lua, this: &Table, v: f32) -> mlua::Result<()> {
     fire_value_changed(lua, this, changed)
 }
 
-/// An engine caller's `SetMinMaxValues` on `bar` (`0x961800`): the range lands at once and its
-/// scripts ([`range_scripts`]) run right after, or at the raise while a host step holds the VM in
-/// turn.
+/// An engine caller's `SetMinMaxValues` on `bar` (`0x961800`): the range lands and its scripts
+/// ([`range_scripts`]) run right after, in the call.
 pub(crate) fn engine_set_min_max(lua: &Lua, bar: crate::widget::FrameHandle, min: f32, max: f32) {
     let min = min.min(max);
     if engine_bar(lua, bar, |sb| store_range(sb, min, max)) == Some(true) {
-        super::world_loan::lua_in_turn_or_now(lua, move |lua| range_scripts(lua, bar, min, max));
+        range_scripts(lua, bar, min, max);
     }
 }
 
@@ -378,12 +377,10 @@ fn range_scripts(lua: &Lua, bar: crate::widget::FrameHandle, min: f32, max: f32)
     }
 }
 
-/// An engine caller's `SetValue` on `bar` (`0x961890`): [`store_value`] at once, its `OnValueChanged` right after or at the raise.
+/// An engine caller's `SetValue` on `bar` (`0x961890`): [`store_value`], then its `OnValueChanged`, in the call.
 pub(crate) fn engine_set_value(lua: &Lua, bar: crate::widget::FrameHandle, v: f32) {
     if let Some(value) = engine_bar(lua, bar, |sb| store_value(sb, v)).flatten() {
-        super::world_loan::lua_in_turn_or_now(lua, move |lua| {
-            fire_engine_value_changed(lua, bar, value);
-        });
+        fire_engine_value_changed(lua, bar, value);
     }
 }
 

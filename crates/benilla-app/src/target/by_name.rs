@@ -867,9 +867,9 @@ impl SelectCommit<'_, '_> {
     }
 
     /// Deselect, a no-op with nothing selected; see [`super::click::clear`].
-    pub(super) fn clear(&mut self) {
+    pub(super) fn clear(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) {
         let engaged = self.engaged();
-        super::click::deselect(self.selection.as_mut(), &mut self.seam, engaged);
+        super::click::deselect(self.selection.as_mut(), &mut self.seam, engaged, sink);
     }
 
     /// The reference's select on a looted object, which tests `TYPEMASK_UNIT` first.

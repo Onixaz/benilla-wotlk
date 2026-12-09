@@ -251,65 +251,19 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the name build's flag tags and medal lines raw off the VM's globals at the build (`0x819d40`)",
     ),
     (
-        "death/mod.rs",
-        "soulstone_press",
-        "`UseSoulstone` as a press, the item use reading the VM's cursor and confirms, its raises queued in turn; `press_step` fires them with the          `World` lent",
-    ),
-    (
-        "spell/targeting/item.rs",
-        "item_leg",
-        "one item-pick leg as a press, its raises queued in turn; `press_step` fires them with the          `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "direct_use_step",
-        "the glyph arm's direct use as a press, its raises queued in turn; `press_step` fires them          with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "move_step",
-        "one swap or split, or a swap's bind filing, inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "auto_equip_step",
-        "one held item's auto-equip inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "repair_step",
-        "one repair-mode click's purse test and send inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "equip_answer_step",
-        "one step of a pending equip's answer, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/drain.rs",
-        "bind_on_use_step",
-        "the bind-on-use accept's re-issued use inside its call, its raises queued in turn; `in_call_step` fires them with the `World` lent",
-    ),
-    (
-        "ui_items/mod.rs",
-        "run_item_use_rest",
-        "the item use's rest past its form leave, a cast edge's step: the bind deferral queues its event on the VM, no call into Lua; its edges fire with the `World` lent",
-    ),
-    (
         "ui_action/drain.rs",
         "go_opener",
-        "one GameObject opener as a press, its raises queued in turn; `press_step` fires them with          the `World` lent",
+        "one GameObject opener as a press: it reads whether the VM is up and raises on the handler queue, which `press_step` fires with the `World` lent",
     ),
     (
         "ui_action/drop_item.rs",
         "feed_leg",
-        "reads the cursor payload off the model; `press_step` fires the press's raises with the          `World` lent",
+        "reads the cursor payload off the model and raises on the handler queue, which `press_step` fires with the `World` lent",
     ),
     (
         "script_calls.rs",
         "apply_one",
-        "applies one script call with its raises queued in turn; its caller fires them with the \
-         `World` lent",
+        "applies one script call, reading the model's tokens; it raises on the handler queue, which its caller fires with the `World` lent",
     ),
     (
         "spell/net.rs",
@@ -467,8 +421,7 @@ fn argued(rel: &str, item: &str) -> bool {
 }
 
 /// A system that calls into Lua is exclusive and lends the `World` ([`super::safe_world`]), so no
-/// parameter list or `SystemParam` struct holds the VM but one argued in [`CALLS_NO_LUA`] or the
-/// raise queue's own. Read off the source, as no schedule lists handlers.
+/// parameter list or `SystemParam` struct holds the VM but one argued in [`CALLS_NO_LUA`]. Read off the source, as no schedule lists handlers.
 #[test]
 fn every_holder_of_the_vm_lends_the_world() {
     use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
@@ -479,11 +432,7 @@ fn every_holder_of_the_vm_lends_the_world() {
     let mut offenders = Vec::new();
     for file in rust_files(&src_dir()) {
         let rel = rel_path(&file);
-        // The raise queue's own param holds the VM to queue the raises it opens.
-        if rel.ends_with("tests.rs")
-            || rel.starts_with("ui_script/live")
-            || rel == "ui_script/raises.rs"
-        {
+        if rel.ends_with("tests.rs") || rel.starts_with("ui_script/live") {
             continue;
         }
         let source = std::fs::read_to_string(&file).expect("readable source");
@@ -577,8 +526,7 @@ fn no_borrowed_view_is_left_in_the_tree() {
 }
 
 /// The same off the built schedules, which also sees a VM held inside a tuple alias: every
-/// non-exclusive system whose access holds the VM raises in turn ([`super::raises::RaisesInTurn`])
-/// or is argued in [`CALLS_NO_LUA`].
+/// non-exclusive system whose access holds the VM is argued in [`CALLS_NO_LUA`].
 #[test]
 fn every_scheduled_holder_of_the_vm_lends_the_world() {
     use std::any::TypeId;
@@ -598,7 +546,6 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
             let Some(vm) = components.get_resource_id(TypeId::of::<UiScript>()) else {
                 return;
             };
-            let in_turn = components.get_resource_id(TypeId::of::<super::raises::RaisesInTurn>());
             let graph = schedule.graph();
             for (key, system, _) in graph.systems.iter() {
                 if system.is_exclusive() {
@@ -610,8 +557,7 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
                 let access = with_access.access.combined_access();
                 if access.has_resource_read(vm) || access.has_resource_write(vm) {
                     holders += 1;
-                    let raises_in_turn = in_turn.is_some_and(|t| access.has_resource_read(t));
-                    if !raises_in_turn && !argued_system(&system.name()) {
+                    if !argued_system(&system.name()) {
                         offenders.push(format!("{label:?}: {}", system.name()));
                     }
                 }
@@ -626,110 +572,6 @@ fn every_scheduled_holder_of_the_vm_lends_the_world() {
     assert!(
         offenders.is_empty(),
         "these scheduled systems hold the VM and lend nothing:\n{}",
-        offenders.join("\n")
-    );
-}
-
-/// Every scheduled [`super::raises::InTurn`] holder has a raise step right after it: it sits in a
-/// UI phase a step follows ([`super::raises::phases`]), or is ordered directly before a step of
-/// its own schedule. Otherwise its raises wait for whichever step or handler fires next.
-#[test]
-fn every_scheduled_holder_in_turn_has_its_raise_step() {
-    use bevy::ecs::schedule::NodeId;
-    use std::any::TypeId;
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
-    let world = app.world_mut();
-    let labels: Vec<_> = world
-        .resource::<bevy::ecs::schedule::Schedules>()
-        .iter()
-        .map(|(_, schedule)| schedule.label())
-        .collect();
-    let mut holders = 0;
-    let mut offenders = Vec::new();
-    for label in labels {
-        world.schedule_scope(label, |world, schedule| {
-            schedule.graph_mut().systems.initialize(world);
-            let Some(mark) = world
-                .components()
-                .get_resource_id(TypeId::of::<super::raises::RaisesInTurn>())
-            else {
-                return;
-            };
-            let graph = schedule.graph();
-            let phases: Vec<NodeId> = super::raises::phases()
-                .into_iter()
-                .filter_map(|set| graph.system_sets.get_key(set).map(NodeId::Set))
-                .collect();
-            let steps: Vec<NodeId> = graph
-                .systems
-                .iter()
-                .filter(|(_, system, _)| system.name().to_string().contains("raises::fire_raises"))
-                .map(|(key, _, _)| NodeId::System(key))
-                .collect();
-            let hierarchy = graph.hierarchy().graph();
-            // The sets a node sits in, directly or through a parent set.
-            let in_phase = |node: NodeId| {
-                let mut stack = vec![node];
-                let mut seen = std::collections::HashSet::new();
-                while let Some(n) = stack.pop() {
-                    if phases.contains(&n) {
-                        return true;
-                    }
-                    if seen.insert(n) {
-                        stack.extend(hierarchy.neighbors_directed(
-                            n,
-                            bevy::ecs::schedule::graph::Direction::Incoming,
-                        ));
-                    }
-                }
-                false
-            };
-            let dependency = graph.dependency().graph();
-            let in_turn: Vec<(NodeId, String)> = graph
-                .systems
-                .iter()
-                .filter(|(key, _, _)| {
-                    graph
-                        .systems
-                        .get(*key)
-                        .is_some_and(|s| s.access.combined_access().has_resource_read(mark))
-                })
-                .map(|(key, system, _)| (NodeId::System(key), system.name().to_string()))
-                .collect();
-            holders += in_turn.len();
-            // Covered: in a phase, or ordered directly before a step or a covered holder in turn,
-            // which runs no Lua between.
-            let mut covered: Vec<NodeId> = Vec::new();
-            loop {
-                let before = covered.len();
-                for (node, _) in &in_turn {
-                    if covered.contains(node) {
-                        continue;
-                    }
-                    let next = dependency
-                        .neighbors_directed(*node, bevy::ecs::schedule::graph::Direction::Outgoing)
-                        .any(|n| steps.contains(&n) || covered.contains(&n));
-                    if in_phase(*node) || next {
-                        covered.push(*node);
-                    }
-                }
-                if covered.len() == before {
-                    break;
-                }
-            }
-            offenders.extend(
-                in_turn
-                    .iter()
-                    .filter(|(node, _)| !covered.contains(node))
-                    .map(|(_, name)| format!("{label:?}: {name}")),
-            );
-        });
-    }
-    // No system raises in turn any more; the #1392 teardown deletes this test with the raise queue.
-    assert_eq!(holders, 0, "a system raises in turn again");
-    assert!(
-        offenders.is_empty(),
-        "these hold the VM in turn with no raise step after them; put them in a UI phase:\n{}",
         offenders.join("\n")
     );
 }
@@ -887,4 +729,262 @@ fn a_verbs_write_through_the_world_loan_lands_and_shows_as_a_change() {
         ["VERB"]
     );
     assert_eq!(app.world().resource::<Changed>().0, [true]);
+}
+
+/// Production source per file, cut at its test module; test files left out.
+fn production_sources() -> Vec<(std::path::PathBuf, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).expect("the source tree") {
+            let path = entry.expect("a source entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name.ends_with(".rs") || name.ends_with("tests.rs") || name.starts_with("test_") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a source file");
+            let cut = text
+                .match_indices("#[cfg(test)]")
+                .find(|(at, _)| {
+                    // The item the attribute gates, past any further attributes, is a module.
+                    text[at + 12..]
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty() && !line.starts_with("#["))
+                        .is_some_and(|item| item.contains("mod ") && item.ends_with('{'))
+                })
+                .map_or(text.len(), |(at, _)| at);
+            out.push((path, text[..cut].to_string()));
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut out,
+    );
+    out
+}
+
+/// The text between the `open` at `from` and its matching `close`.
+fn balanced(text: &str, from: usize, open: char, close: char) -> &str {
+    let mut depth = 0usize;
+    for (i, c) in text[from..].char_indices() {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return &text[from + 1..from + i];
+            }
+        }
+    }
+    &text[from + 1..]
+}
+
+/// Every production `fn` by name, with its body.
+fn production_fns() -> Vec<(String, String)> {
+    let mut fns = Vec::new();
+    for (_, text) in production_sources() {
+        for (at, _) in text.match_indices("fn ") {
+            if at > 0 && text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let name: String = text[at + 3..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let Some(open) = text[at..].find(['{', ';']).map(|o| at + o) else {
+                continue;
+            };
+            if name.is_empty() || text[open..].starts_with(';') {
+                continue;
+            }
+            fns.push((name, code_only(balanced(&text, open, '{', '}'))));
+        }
+    }
+    fns
+}
+
+/// `body` with its string literals and line comments emptied, so a word in a message or a comment
+/// reads as no call.
+fn code_only(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push('"');
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+                out.push('"');
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `body` hands the handler queue's fire, or a queue of its own, to a command.
+fn queues_a_raise(body: &str) -> bool {
+    body.match_indices(".queue(").any(|(at, _)| {
+        let arg = balanced(body, at + ".queue".len(), '(', ')');
+        arg.contains("fire_handler_events") || arg.contains("UiEvents")
+    })
+}
+
+/// Whether `body` calls the free function `name` (a path or a bare call, never a method).
+fn calls(body: &str, name: &str) -> bool {
+    let call = format!("{name}(");
+    body.match_indices(&call).any(|(at, _)| {
+        let before = body[..at].chars().next_back();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    })
+}
+
+/// No scheduled system raises through a command: one that queues the handler queue's fire, or a
+/// queue of its own, on its `Commands` (directly or through a function that does) fires its raises
+/// when the schedule next applies commands, after whatever ran in between, where 12340 runs the
+/// listeners inside the raising code (`0x81b530`). A step that raises is exclusive and fires as it
+/// returns; a one-shot it runs applies its commands as it returns, inside the step. Production code
+/// builds no handler queue of its own either: the only handler queue is the `World`'s.
+#[test]
+fn no_scheduled_system_raises_through_a_command() {
+    let fns = production_fns();
+    let mut defined = std::collections::HashMap::<&str, usize>::new();
+    for (name, _) in &fns {
+        *defined.entry(name.as_str()).or_default() += 1;
+    }
+    let mut raising: std::collections::BTreeSet<&str> = fns
+        .iter()
+        .filter(|(_, body)| queues_a_raise(body))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    // A call resolves by name alone where one function bears it; a shared name (`new`, `step`)
+    // carries no raise to its callers.
+    loop {
+        let more: Vec<&str> = fns
+            .iter()
+            .filter(|(name, body)| {
+                !raising.contains(name.as_str())
+                    && raising
+                        .iter()
+                        .any(|r| defined.get(r) == Some(&1) && calls(body, r))
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        raising.extend(more);
+    }
+    let detached: Vec<String> = production_sources()
+        .into_iter()
+        .filter(|(_, text)| text.contains("UiEvents::default()"))
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(
+        detached.is_empty(),
+        "these files build a handler queue of their own, which only a command can fire: raise on the `World`'s, in an exclusive step:
+{detached:#?}"
+    );
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let world = app.world_mut();
+    let labels: Vec<_> = world
+        .resource::<bevy::ecs::schedule::Schedules>()
+        .iter()
+        .map(|(_, schedule)| schedule.label())
+        .collect();
+    let mut offenders = std::collections::BTreeSet::new();
+    for label in labels {
+        world.schedule_scope(label, |world, schedule| {
+            schedule.graph_mut().systems.initialize(world);
+            for (_, system, _) in schedule.graph().systems.iter() {
+                if system.is_exclusive() {
+                    continue;
+                }
+                let name = system.name().to_string();
+                let short = name
+                    .split('<')
+                    .next()
+                    .unwrap_or(&name)
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(&name)
+                    .to_string();
+                if raising.contains(short.as_str()) {
+                    offenders.insert(name);
+                }
+            }
+        });
+    }
+    assert!(
+        offenders.is_empty(),
+        "these scheduled systems raise through a command: make each an exclusive step that fires as it returns (`script_calls::raising_step`):
+{offenders:#?}
+(the functions that raise through a command: {raising:?})"
+    );
+}
+
+/// No scheduled system writes the handler queue without holding the `World`: one that did would
+/// fire its raises when its commands apply, after whatever ran in between, where 12340 runs the
+/// listeners inside the raising code (`0x81b530`). A scheduled step that raises is exclusive and
+/// fires the queue as it returns ([`crate::script_calls::raising_step`]). Read off the built
+/// schedules, so it sees the scheduled systems alone, not the one-shots a step runs.
+#[test]
+fn no_scheduled_system_writes_the_handler_queue_without_the_world() {
+    use std::any::TypeId;
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let world = app.world_mut();
+    let labels: Vec<_> = world
+        .resource::<bevy::ecs::schedule::Schedules>()
+        .iter()
+        .map(|(_, schedule)| schedule.label())
+        .collect();
+    let mut writers = std::collections::BTreeSet::new();
+    for label in labels {
+        world.schedule_scope(label, |world, schedule| {
+            schedule.graph_mut().systems.initialize(world);
+            let Some(queue) = world.components().get_resource_id(TypeId::of::<UiEvents>()) else {
+                return;
+            };
+            let graph = schedule.graph();
+            for (key, system, _) in graph.systems.iter() {
+                if system.is_exclusive() {
+                    continue;
+                }
+                let Some(with_access) = graph.systems.get(key) else {
+                    continue;
+                };
+                if with_access
+                    .access
+                    .combined_access()
+                    .has_resource_write(queue)
+                {
+                    writers.insert(system.name().to_string());
+                }
+            }
+        });
+    }
+    assert!(
+        writers.is_empty(),
+        "these scheduled systems raise on the handler queue and fire it when their commands apply: make each an exclusive step that fires as it returns (`script_calls::raising_step`):
+{writers:#?}"
+    );
 }

@@ -316,7 +316,7 @@ mod tests {
             .unwrap());
     }
 
-    /// The votes the calls left waiting for a host, as `(rollID, rollType)`.
+    /// The votes a fixture recorded with no host lent, as `(rollID, rollType)`.
     fn votes(s: &mut UiScript) -> Vec<(u32, u8)> {
         s.take_loot_verbs()
             .into_iter()

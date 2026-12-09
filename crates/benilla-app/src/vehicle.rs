@@ -25,6 +25,7 @@ mod passenger;
 mod ride;
 mod seats;
 mod shot;
+pub(crate) use shot::send_trajectory_casts;
 mod targeting;
 mod transit;
 
@@ -171,9 +172,12 @@ impl Plugin for VehiclePlugin {
                         .in_set(crate::ui_unit::UnitFeed)
                         .after(passenger::advance_transits),
                     // After the aim's power is read, and the frame's move, pose and casts.
+                    // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's,
+                    // after the objects' display (`0x4faa74`) whose release keys it reads, and
+                    // ahead of the UI render (`0x495410`).
                     shot::send_trajectory_casts
-                        .after(drive_vehicle_aim)
-                        .after(benilla_world::schedule::WorldStage::Present)
+                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                        .after(crate::creature_anim::route_swing_impacts)
                         .after(crate::entities::EntityVisualsSet),
                     // After the frame's sends, which name the spell it draws, and its pose.
                     targeting::update_trajectory_targeting

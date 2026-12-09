@@ -95,7 +95,7 @@ mod tests {
     use crate::script::{BagRequest, PendingEquipAnswer, UiScript};
 
     /// Order matters: a supersede is a cancel of one record arriving between two others. With no
-    /// host lent each answer waits in the call queue, in call order.
+    /// host lent a fixture records each answer, in call order.
     #[test]
     fn the_equip_answers_wait_in_call_order_with_their_verdicts() {
         let mut s = UiScript::new().unwrap();

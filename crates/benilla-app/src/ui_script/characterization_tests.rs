@@ -887,10 +887,8 @@ fn reload_fires_the_load_events_again() {
         return;
     };
     rig.take();
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();
@@ -1030,10 +1028,8 @@ fn reloading_dead_fires_no_player_dead() {
         pin(&died, &["PLAYER_DEAD"], &["release"]),
         vec!["PLAYER_DEAD | release=-1"]
     );
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();
@@ -1091,10 +1087,8 @@ fn a_reload_zeroes_the_countdowns() {
         .unwrap()
     };
     assert_eq!(clocks(&mut rig), "59,89", "the boot and lock clocks run");
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();
@@ -1558,10 +1552,8 @@ fn the_world_entry_triggers_its_tutorials_between_the_corpse_step_and_the_releas
             .collect::<Vec<_>>()
     };
     let reload = |rig: &mut Rig| {
-        rig.app
-            .world()
-            .non_send_resource::<benilla_ui::script::UiScript>()
-            .run("ReloadUI()")
+        super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+            .unwrap()
             .unwrap();
         rig.run(4);
         rig.take()
@@ -1581,12 +1573,13 @@ fn the_world_entry_triggers_its_tutorials_between_the_corpse_step_and_the_releas
     // The stock frame shows Welcome from its `TUTORIAL_TRIGGER` and flags it there, ahead of the release.
     assert_eq!(wire(&rx), ["flag 41", "release true"]);
 
-    // Tutorials off: the same entry flags each one instead, ahead of the release request.
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("SetCVar('showTutorials', '0')")
-        .unwrap();
+    // Tutorials off: the same entry flags each one instead, ahead of the release request. The
+    // write reaches the engine table inside the call, with the `World` lent (`0x7668c0`).
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("SetCVar('showTutorials', '0')")
+    })
+    .unwrap()
+    .unwrap();
     rig.packets(vec![SessionEvent::TutorialFlags(vec![0; 32])], 2);
     wire(&rx);
     let seen = reload(&mut rig);
@@ -1601,11 +1594,11 @@ fn the_world_entry_triggers_its_tutorials_between_the_corpse_step_and_the_releas
     );
 
     // A ghost beside its corpse holds the range latch into the next entry.
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("SetCVar('showTutorials', '1')")
-        .unwrap();
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("SetCVar('showTutorials', '1')")
+    })
+    .unwrap()
+    .unwrap();
     rig.packets(
         vec![self_values(&[
             (FIELD_UNIT_HEALTH, 1),
@@ -3306,10 +3299,8 @@ fn arena_opponents_signal_from_the_handler_and_clear_at_world_entry() {
             "ARENA_OPPONENT_UPDATE arena1 unseen | opps=1",
         ]
     );
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();
@@ -3695,10 +3686,8 @@ fn player_entering_world_reads_the_held_status_on_a_reload() {
         return;
     };
     rig.packets(vec![slot0(Some(1))], 2);
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();
@@ -5360,10 +5349,8 @@ fn the_world_entry_looks_the_possess_spell_up_after_entering_the_world() {
         return;
     };
     rig.take();
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let seen = rig.take();
@@ -9647,10 +9634,8 @@ fn a_reload_reads_the_faction_filter_with_the_player_held() {
         })],
         2,
     );
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let reload = rig.take();
@@ -9801,10 +9786,8 @@ fn achievement_packets_fire_from_their_handlers_with_the_lists_read_at_the_call(
     .unwrap();
     rig.run(1);
     rig.take();
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let reload = rig.take();
@@ -12241,10 +12224,8 @@ fn a_reload_reads_the_skill_list_until_the_world_entrys_rebuild() {
         "NOW | skills=1 skill2=100",
         "the fold hides Swords"
     );
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let reload = rig.take();
@@ -13472,10 +13453,8 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
     })
     .expect("a VM")
     .unwrap();
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let order = rig
@@ -16694,11 +16673,11 @@ fn the_world_entry_reloads_the_zoom_and_fires_its_event() {
         .unwrap();
     rig.run(2);
     rig.take();
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run(r#"SetCVar("minimapZoom", "5") ReloadUI()"#)
-        .unwrap();
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"SetCVar("minimapZoom", "5") ReloadUI()"#)
+    })
+    .unwrap()
+    .unwrap();
     rig.run(4);
     assert_eq!(
         entry(&rig.take()),
@@ -17304,10 +17283,8 @@ fn the_world_entry_zeroes_the_ticket_ids() {
         "a held ticket deletes in the call"
     );
     rig.packets(vec![ticket_answer()], 2);
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     rig.take();
@@ -17838,11 +17815,13 @@ fn a_reload_stops_the_mirror_timers_and_the_lock_clock_ahead_of_leaving_the_worl
                     local args = {}
                     for i = 1, select("#", ...) do args[#args + 1] = tostring((select(i, ...))) end
                     CHARZ_SINK(e .. "\t" .. table.concat(args, " ") .. "\t" .. CHARZ_ANSWERS())
-                end)
-                ReloadUI()"##,
+                end)"##,
             )
             .unwrap();
     }
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
+        .unwrap();
     rig.run(4);
     let mut seen: Vec<Seen> = sink
         .lock()
@@ -18521,10 +18500,8 @@ fn the_world_leave_closes_the_barber_on_a_reload_and_a_logout() {
     ];
     rig.packets(vec![SessionEvent::EnableBarberShop], 3);
     record_into_cvar(&mut rig, "charzBarber", events, "''");
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     let order = "BARBER_SHOP_CLOSE@,INSTANCE_LOCK_STOP@,PLAYER_LEAVING_WORLD@,";
@@ -18616,10 +18593,8 @@ fn the_world_leave_drops_the_boss_slots_outside_a_reload() {
     );
     let probe = "UnitExists('boss1')";
     record_into_cvar(&mut rig, "charzBoss", &["PLAYER_LEAVING_WORLD"], probe);
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     assert_eq!(

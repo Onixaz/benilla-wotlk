@@ -14,7 +14,8 @@
 //!   acked, once, with its guid and counter, within [`ACK_DEADLINE`], while that unit is ours to
 //!   move; an ack the server never asked for is a rule broken too.
 //!
-//! The state is per world session: a new writer starts it over.
+//! The state is per world session: the read thread starts it over before the session's first
+//! packet.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -92,7 +93,8 @@ fn with<R>(f: impl FnOnce(&mut Audit) -> R) -> R {
     f(guard.get_or_insert_with(Audit::default))
 }
 
-/// A new world writer: the counted changes, claims and sent poses of the last session are void.
+/// A new world session, before its first inbound packet: the counted changes, claims and sent
+/// poses of the last session are void.
 /// The modes stay, as a create re-states them, and a stale one can only hide a break.
 pub(crate) fn reset(mover: u64) {
     with(|a| {

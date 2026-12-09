@@ -20,7 +20,7 @@ fn setup() -> UiScript {
     s
 }
 
-/// The confirms' answers left waiting with no host lent, in call order.
+/// The confirms' answers a fixture recorded with no host lent, in call order.
 fn confirms(s: &mut UiScript) -> Vec<EnchantConfirm> {
     s.take_item_pick_calls()
         .into_iter()

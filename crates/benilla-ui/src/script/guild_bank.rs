@@ -190,7 +190,7 @@ impl super::UiScript {
     }
 }
 
-/// A swap at its step, inside the call (`0x5a56e3`, `0x5a63a1`, `0x5a63c5`, `0x5d8472`): the host runs its gates and its send over the lent state and the verb does what they left; with no host answering, the request waits in the call queue.
+/// A swap at its step, inside the call (`0x5a56e3`, `0x5a63a1`, `0x5a63c5`, `0x5d8472`): the host runs its gates and its send over the lent state and the verb does what they left; with no host answering, nothing runs it.
 pub(super) fn swap(model: &mut crate::script::ModelGuard<'_>, request: GuildBankRequest) {
     match model.ask(&HostAsk::GuildBank(request.clone())) {
         Some(HostAnswer::GuildBank(verdict)) => settle(model, verdict),
@@ -1550,11 +1550,10 @@ mod tests {
                 "ERR_GUILD_BANK_BOUND_ITEM",
             )));
             in_call::run(&mut s, refused, "PickupGuildBankItem(1, 10)");
-            // The pickup's kit, which waited for a host, then the line's sound ahead of its event (`0x52172d`, `0x52188a`).
+            // The line's sound ahead of its event (`0x52172d`, `0x52188a`).
             assert_eq!(
                 crate::script::tick::fired::names(),
                 [
-                    "APPLIED Sound(ItemPickup(2589))",
                     "APPLIED Sound(Message(\"ERR_GUILD_BANK_BOUND_ITEM\"))",
                     "UI_ERROR_MESSAGE"
                 ]

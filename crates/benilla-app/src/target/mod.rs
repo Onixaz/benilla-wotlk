@@ -453,13 +453,13 @@ impl Plugin for TargetPlugin {
             .add_message::<click::ArrivalAttack>()
             .add_message::<Interact>()
             .add_message::<stone::MeetingStoneUse>()
-            // After the target chain, which writes the stone's use, so it leaves on the click's
-            // own frame.
+            // At the end of the target chain, which writes the stone's use, so it leaves on the
+            // click's own frame.
             .add_systems(
                 Update,
                 stone::drain_meeting_stone_uses
-                    .after(crate::ui_script::UiInput)
-                    .after(TargetUpdate),
+                    .in_set(TargetUpdate)
+                    .after(ring::update_ring),
             )
             .add_systems(
                 Startup,
@@ -555,24 +555,18 @@ impl Plugin for TargetPlugin {
                     .after(crate::player::WorldClickSet)
                     .after(crate::ui_action::drop_item::DropSet),
             )
-            // The script calls that touch the selection, the cast or the targeting cursor
-            // (`TargetUnit`, `/target`, `ClearTarget`, `/cast`, `UseAction`, …), applied in the
-            // order the script made them, then the two item legs: in the press pass after the
-            // clicks and keys that made them, so the frame's feed publishes what they arm.
+            // The two item legs, in the press pass after the clicks and keys, so the frame's feed
+            // publishes what they arm.
             .add_systems(
                 Update,
                 (
-                    crate::script_calls::apply_script_calls,
-                    (
-                        crate::ui_action::drop_item::drop_item_on_unit,
-                        crate::ui_action::drop_item::drop_on_world_click,
-                    )
-                        .chain()
-                        .in_set(crate::ui_action::drop_item::DropSet)
-                        // On the pick the click's settle leaves (`0x4f7880`).
-                        .after(crate::player::WorldClickSet),
+                    crate::ui_action::drop_item::drop_item_on_unit,
+                    crate::ui_action::drop_item::drop_on_world_click,
                 )
                     .chain()
+                    .in_set(crate::ui_action::drop_item::DropSet)
+                    // On the pick the click's settle leaves (`0x4f7880`).
+                    .after(crate::player::WorldClickSet)
                     .in_set(crate::ui_script::UiPress)
                     .after(crate::bindings::BindingSet),
             )

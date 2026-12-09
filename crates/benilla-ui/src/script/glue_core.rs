@@ -264,7 +264,7 @@ pub(crate) struct GlueCore {
 const SCREEN_NAME_MAX: usize = 0x3f;
 
 impl super::UiScript {
-    /// The glue verbs' acts made where no host was lent, waiting in call order; taken.
+    /// The glue verbs' acts made where no host was lent, as a fixture recorded them in call order; taken.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_glue_asks(&mut self) -> Vec<GlueRequest> {
         self.take_calls_where(|c| match c {

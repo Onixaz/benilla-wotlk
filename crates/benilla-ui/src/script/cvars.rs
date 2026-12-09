@@ -298,8 +298,8 @@ impl super::UiScript {
             .collect()
     }
 
-    /// The `(name, new_value)` writes made where no host was lent, under the registered spelling,
-    /// waiting in call order; taken.
+    /// The `(name, new_value)` writes no host took, under the registered spelling, in call
+    /// order: the fixture's record; taken.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_cvar_changes(&mut self) -> Vec<(String, String)> {
         self.take_calls_where(|c| match c {
@@ -399,8 +399,7 @@ pub(super) fn set_from_engine(model: &mut Model, name: &str, value: String) {
 }
 
 /// The one store every write goes through; returns the registered spelling when the value moved.
-/// The move goes to the host's table behind the calls that wait ([`super::ScriptCall::CvarSet`]),
-/// applied when the caller's borrow ends. A latched slot stages the write, as the reference's `Set`
+/// The move goes to the host's table ([`super::ScriptCall::CvarSet`]) when the caller's borrow ends. A latched slot stages the write, as the reference's `Set`
 /// stores `latchedValue` and skips the internal set; writing back the applied value unstages it.
 fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
     let slot = model.cvars.get_mut(key)?;
@@ -420,14 +419,7 @@ fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
         slot.value = value.clone();
     }
     let registered = slot.name.clone();
-    model.cvar_sets += 1;
-    super::calls::queue_held(
-        model,
-        super::ScriptCall::CvarSet {
-            name: registered.clone(),
-            value,
-        },
-    );
+    model.cvar_writes.push((registered.clone(), value));
     Some(registered)
 }
 

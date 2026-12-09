@@ -512,15 +512,6 @@ impl super::UiScript {
         self.set_quest_log_rows(rows);
     }
 
-    /// The quest calls made with no host lent to apply them.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_quest_requests(&mut self) -> Vec<QuestRequest> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::Quest(request) => Some(*request),
-            _ => None,
-        })
-    }
-
     /// The `QueryQuestsCompleted()` calls made with no host lent, as a count.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_quests_completed_queries(&mut self) -> u32 {

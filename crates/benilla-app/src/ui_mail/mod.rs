@@ -350,16 +350,19 @@ fn rebuild_stationery_on_callback(mut mail: ResMut<MailOpen>, look: MailLookups)
 
 /// The pending mail's per-frame step (`0x56ded0`, from the world frame's update at `0x4fa360`):
 /// each countdown that lands signals `UPDATE_PENDING_MAIL` there.
-fn update_pending_mail(
+fn update_pending_mail(world: &mut World) {
+    crate::script_calls::raising_step(world, update_pending_mail_body);
+}
+
+/// [`update_pending_mail`]'s body: what it raises fires as the step returns.
+fn update_pending_mail_body(
     time: Res<Time>,
     mut pending: ResMut<MailPending>,
     mut signals: QueuedSignals,
-    mut ecs: Commands,
 ) {
     for _ in 0..pending.step(time.delta_secs()) {
         signals.signal("UPDATE_PENDING_MAIL");
     }
-    signals.flush(&mut ecs);
 }
 
 /// `QueryNextMailTime` (`0x56ff70`).

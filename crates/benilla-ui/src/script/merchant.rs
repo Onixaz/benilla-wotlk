@@ -257,7 +257,7 @@ impl super::UiScript {
         .pop()
     }
 
-    /// The merchant acts `pick` answers for, waiting in the call queue, taken in call order.
+    /// The merchant acts `pick` answers for, a fixture recorded, taken in call order.
     #[cfg(any(test, feature = "fixtures"))]
     fn take_merchant_acts<T>(&mut self, mut pick: impl FnMut(MerchantAct) -> Option<T>) -> Vec<T> {
         self.take_calls_where(|c| match c {
@@ -412,15 +412,14 @@ pub(crate) fn repair_cost(model: &super::Model, at: RepairAt) -> u32 {
     }
 }
 
-/// Run `act` inside the call through the lent view; behind a waiting call, or where no view lends
-/// the merchant, it waits in the call queue, in call order.
+/// Run `act` inside the call through the lent view; where no view lends the merchant nothing
+/// runs it, and a fixture records it.
+#[cfg_attr(not(any(test, feature = "fixtures")), allow(unused_variables))]
 pub(crate) fn merchant_act(model: &mut super::Model, act: MerchantAct) -> MerchantOutcome {
-    if super::calls::nothing_waits(model) {
-        if let Some(Some(outcome)) = super::live::write_live(|l| l.merchant_act(act)) {
-            return outcome;
-        }
+    if let Some(Some(outcome)) = super::live::write_live(|l| l.merchant_act(act)) {
+        return outcome;
     }
-    super::calls::queue_held(model, super::ScriptCall::Merchant(act));
+    unlent!(model, super::ScriptCall::Merchant(act));
     MerchantOutcome::default()
 }
 

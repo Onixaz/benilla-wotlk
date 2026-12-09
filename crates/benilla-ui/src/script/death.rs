@@ -25,7 +25,7 @@ pub enum DeathAction {
 }
 
 impl super::UiScript {
-    /// The death verbs made where no host was lent, waiting in call order.
+    /// The death verbs made where no host was lent, as a fixture recorded them in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_death_actions(&mut self) -> Vec<DeathAction> {
         self.take_calls_where(|c| match c {

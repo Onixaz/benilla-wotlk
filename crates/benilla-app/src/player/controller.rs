@@ -7,8 +7,13 @@ use super::*;
 
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
 /// mover; the dev chord with `F` toggles free fly.
+pub(super) fn control(world: &mut World) {
+    crate::script_calls::raising_step(world, control_body);
+}
+
+/// [`control`]'s body: what it raises fires as the step returns.
 #[allow(clippy::type_complexity)]
-pub(super) fn control(
+fn control_body(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,

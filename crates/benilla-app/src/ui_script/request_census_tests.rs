@@ -1,29 +1,14 @@
 //! The request queues' census (#1392): every `UiScript` accessor the engine drains, a `take_*` or
-//! `drain_*` the player build keeps. A REQUEST is a Lua verb's request the engine applies a frame
-//! later, where 12340 applies it inside the call; it leaves with its owner's batch, and only a row
-//! citing a 12340 queue may stay (the unique signals, `0x615020`/`0x614760`). The rest are not a
-//! verb's request, each with why. The lists only fall; `scripts/census-owners.sh` fails while a
-//! request's owner is closed.
+//! `drain_*` the player build keeps. 12340 applies a Lua verb's request inside the call, so no
+//! accessor here holds one: each is listed in [`NOT_REQUESTS`] with why it is no queue between Lua
+//! and the engine, and a new one fails [`the_request_queues_only_shrink`] until it is argued the
+//! same way or cites the 12340 queue it matches (the unique signals, `0x615020`/`0x614760`); a
+//! model field a borrow's end empties is held to [`DROP_HANDS_ON`] the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::test_support::{rel_path, rust_files, src_dir};
-
-/// The verbs' requests: (accessor, the reader's file, the reader, the owner issue), the reader
-/// being the system or the helper it calls that empties the queue. Sorted. #1392's rows go with
-/// its batches (#1368, step 4): targeting and input (2), sound, camera, video and CVars (3), PvP
-/// (4), pets, companions, equipment sets and auras (5), quests (6), trade, guild bank, sockets,
-/// summons and death (7), chat, glue, cinematics and model files (8); `apply_queued`, the calls
-/// made where no `World` was lent, goes with the teardown, once every Lua entry lends it, and
-/// with it every `ScriptCall` variant, the sends that wait there among them: `ChatSend`,
-/// `AddonSend`, `Send`, `Merchant`, `Mail`, `Auction` and `ActionWord`.
-const REQUESTS: &[(&str, &str, &str, u32)] = &[(
-    "apply_queued",
-    "script_calls.rs",
-    "apply_script_calls",
-    1392,
-)];
 
 /// Accessors the engine drains that hold no verb's request: (accessor, the reader's file, the
 /// reader, why it is no queue between Lua and the engine). Sorted.
@@ -192,7 +177,7 @@ fn production_files(root: &Path) -> Vec<(PathBuf, String)> {
         })
         .map(|f| {
             let text = std::fs::read_to_string(&f).expect("readable source");
-            let text = super::raise_census_tests::production(&text);
+            let text = crate::test_support::production(&text);
             (f, text)
         })
         .collect()
@@ -209,12 +194,10 @@ fn accessors() -> BTreeSet<String> {
 
 /// The accessors in `text` the player build keeps that empty a queue: on `UiScript`, a `pub fn
 /// take_*` or `drain_*`, or one whose body drains a model field (a drain macro, or a
-/// `mem::take`/`mem::replace` beside `model_mut()`); free, a `pub fn take_*` or
-/// `drain_*`, and `apply_queued`, which applies the script calls left waiting.
+/// `mem::take`/`mem::replace` beside `model_mut()`); free, a `pub fn take_*` or `drain_*`.
 fn drains_in(text: &str) -> BTreeSet<String> {
     let item = regex::Regex::new(r"(?m)^( *)pub(?:\([a-z]+\))? fn (\w+)").expect("a valid pattern");
-    let free = regex::Regex::new(r"(?m)^pub fn (take_\w+|drain_\w+|apply_queued)\b")
-        .expect("a valid pattern");
+    let free = regex::Regex::new(r"(?m)^pub fn (take_\w+|drain_\w+)\b").expect("a valid pattern");
     let mut out = BTreeSet::new();
     for c in item.captures_iter(text) {
         let at = c.get(0).expect("the match").start();
@@ -371,7 +354,7 @@ impl Other {
     }
 }
 
-pub fn apply_queued(lua: &Lua) {}
+pub fn drain_free(lua: &Lua) {}
 
 #[cfg(not(any(test, feature = \"fixtures\")))]
 pub fn take_player_build(lua: &Lua) {}
@@ -380,7 +363,7 @@ pub fn take_player_build(lua: &Lua) {}
     assert_eq!(
         found,
         [
-            "apply_queued",
+            "drain_free",
             "needing",
             "pending",
             "run_tick",
@@ -423,12 +406,6 @@ fn the_request_queues_only_shrink() {
     let found = accessors();
     let read = readers(&found);
     let mut listed = BTreeMap::new();
-    for &(name, file, reader, _) in REQUESTS {
-        assert!(
-            listed.insert(name, (file, reader)).is_none(),
-            "{name} listed twice"
-        );
-    }
     for &(name, file, reader, _) in NOT_REQUESTS {
         assert!(
             listed.insert(name, (file, reader)).is_none(),
@@ -443,7 +420,7 @@ fn the_request_queues_only_shrink() {
                 .and_then(|r| r.iter().next())
                 .map_or(("<no reader>".to_string(), String::new()), |r| r.clone());
             format!(
-                "    (\"{name}\", \"{}\", \"{}\", <owner or why>),\n",
+                "    (\"{name}\", \"{}\", \"{}\", <why it is no queue>),\n",
                 at.0, at.1
             )
         })
@@ -476,13 +453,88 @@ fn the_request_queues_only_shrink() {
             "{name}'s row names {file}::{reader}, which does not read it; its readers: {reads:?}"
         );
     }
-    let sorted = |names: Vec<&str>| names.windows(2).all(|w| w[0] < w[1]);
     assert!(
-        sorted(REQUESTS.iter().map(|r| r.0).collect()),
-        "REQUESTS is sorted"
+        NOT_REQUESTS.windows(2).all(|w| w[0].0 < w[1].0),
+        "NOT_REQUESTS is sorted"
+    );
+}
+
+/// Model fields a borrow's end hands on (an `impl Drop` that empties one): (the field, why it is no
+/// queue between Lua and the engine). Sorted.
+const DROP_HANDS_ON: &[(&str, &str)] = &[(
+    "cvar_writes",
+    "the CVar rows written under the borrow now ending, handed to the host inside the same call as 12340's one table takes a set (0x7668c0); with no World lent no host takes them, and the field is empty between borrows (an_unlent_host_cvar_write_waits_for_no_later_borrow)",
+)];
+
+/// The model fields `text`'s production `impl Drop` blocks empty with `mem::take`/`mem::replace`.
+fn drop_drains_in(text: &str) -> BTreeSet<String> {
+    let head = regex::Regex::new(r"(?m)^impl(?:<[^>]*>)? Drop for ").expect("a valid pattern");
+    let take =
+        regex::Regex::new(r"mem::(?:take|replace)\(&mut [\w.()]*model[\w.()]*?\.(\w+)\s*[,)]")
+            .expect("a valid pattern");
+    let mut out = BTreeSet::new();
+    for m in head.find_iter(text) {
+        if gated(&attrs_above(text, m.start())) {
+            continue;
+        }
+        let Some((open, close)) = block(text, m.start()) else {
+            continue;
+        };
+        out.extend(
+            take.captures_iter(&text[open..close])
+                .map(|c| c[1].to_string()),
+        );
+    }
+    out
+}
+
+/// The scanner takes a model field a `Drop` empties and passes over a fixture's `Drop` and a lent
+/// value put back.
+#[test]
+fn the_drop_scanner_finds_a_field_a_borrow_end_hands_on() {
+    let text = "\
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        let writes = std::mem::take(&mut model.waiting);
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        let pane = std::mem::take(&mut self.pane);
+        model_mut_of(lua).pane = pane;
+    }
+}
+
+#[cfg(any(test, feature = \"fixtures\"))]
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let calls = std::mem::take(&mut model.recorded);
+    }
+}
+";
+    assert_eq!(
+        drop_drains_in(text),
+        BTreeSet::from(["waiting".to_string()])
+    );
+}
+
+/// A borrow's end hands no new model field on: a request queue built as a drain at a borrow's end
+/// fails here as a `take_*` fails [`the_request_queues_only_shrink`] (#1392).
+#[test]
+fn no_borrow_end_hands_on_a_new_field() {
+    let root = src_dir().join("../../benilla-ui/src");
+    let found: BTreeSet<String> = production_files(&root)
+        .iter()
+        .flat_map(|(_, text)| drop_drains_in(text))
+        .collect();
+    let listed: BTreeSet<String> = DROP_HANDS_ON.iter().map(|r| r.0.to_string()).collect();
+    assert_eq!(
+        found, listed,
+        "a field a borrow's end hands on: a verb applies its request inside its call (#1392)"
     );
     assert!(
-        sorted(NOT_REQUESTS.iter().map(|r| r.0).collect()),
-        "NOT_REQUESTS is sorted"
+        DROP_HANDS_ON.windows(2).all(|w| w[0].0 < w[1].0),
+        "DROP_HANDS_ON is sorted"
     );
 }

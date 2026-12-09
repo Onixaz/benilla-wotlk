@@ -94,7 +94,12 @@ impl Plugin for NoticesPlugin {
             .add_systems(
                 Update,
                 // Raised from the world update, after the frame's `OnUpdate` pass (`0x5488f0`).
-                world_state_ui_timers.in_set(crate::game_loop::PaintStep::WorldUpdate),
+                // After the objects' display (`0x4faa74`), whose impact keys raise `UNIT_COMBAT`.
+                world_state_ui_timers
+                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                    .after(crate::creature_anim::route_swing_impacts)
+                    // and the trajectory update (`0x4fabb2`).
+                    .after(crate::vehicle::send_trajectory_casts),
             );
     }
 }
@@ -558,15 +563,21 @@ fn on_session_end(
 
 /// The world-state UI's two timers in world (`0x5488f0`): `CMSG_WORLD_STATE_UI_TIMER_UPDATE` every
 /// 20 s, the first at once; then at most once a second `WORLD_STATE_UI_TIMER_UPDATE`, while any
-/// admitted row is a timer (type 3). The second-long wait restarts whether or not one fired.
-fn world_state_ui_timers(
+/// admitted row is a timer (type 3). The second-long wait restarts whether or not one fired. The
+/// event fires inside the step, as the update raises it (`0x548958`).
+fn world_state_ui_timers(world: &mut World) {
+    crate::script_calls::raising_step(world, world_state_ui_timers_body);
+}
+
+/// [`world_state_ui_timers`]'s body: what it raises fires as the step returns.
+fn world_state_ui_timers_body(
     mut clock: ResMut<UiClock>,
     status: Res<NetStatus>,
     self_guid: Res<SelfGuid>,
     net: Res<NetCommands>,
     catalog: Option<Res<crate::world_state_ui::WorldStateUiRes>>,
     states: Option<Res<crate::world_state::WorldStates>>,
-    mut ecs: Commands,
+    ui: Option<ResMut<UiEvents>>,
 ) {
     if !status.connected || self_guid.0.is_none() {
         return;
@@ -583,10 +594,8 @@ fn world_state_ui_timers(
     let timer_row = catalog
         .zip(states)
         .is_some_and(|(catalog, states)| crate::world_state_ui::has_timer_row(&catalog, &states));
-    if timer_row {
-        let mut ui = UiEvents::default();
+    if let Some(mut ui) = ui.filter(|_| timer_row) {
         ui.fire("WORLD_STATE_UI_TIMER_UPDATE", Vec::new());
-        crate::ui_script::live::fire_after(&mut ecs, ui);
     }
 }
 
@@ -962,7 +971,6 @@ mod tests {
     #[test]
     fn the_timer_event_fires_once_a_second_only_for_a_timer_row() {
         use benilla_formats::{WorldStateUiCatalog, WorldStateUiRow};
-        use bevy::ecs::system::RunSystemOnce;
         let row = |area_id, ui_type| WorldStateUiRow {
             map_id: 571,
             area_id,
@@ -995,8 +1003,8 @@ mod tests {
         w.insert_resource(crate::world_state_ui::WorldStateUiRes(
             WorldStateUiCatalog::from_rows(vec![(212, row(4197, 3)), (210, row(4197, 0))]),
         ));
-        w.run_system_once(world_state_ui_timers).unwrap();
-        w.run_system_once(world_state_ui_timers).unwrap();
+        world_state_ui_timers(w);
+        world_state_ui_timers(w);
         assert_eq!(
             seen(&app),
             "WORLD_STATE_UI_TIMER_UPDATE nil",
@@ -1008,7 +1016,7 @@ mod tests {
         w.insert_resource(crate::world_state_ui::WorldStateUiRes(
             WorldStateUiCatalog::from_rows(vec![(210, row(4197, 0))]),
         ));
-        w.run_system_once(world_state_ui_timers).unwrap();
+        world_state_ui_timers(w);
         assert_eq!(
             seen(&app),
             "WORLD_STATE_UI_TIMER_UPDATE nil",

@@ -135,13 +135,11 @@ pub(crate) fn write(
     texture: Option<String>,
 ) -> bool {
     let packed = to.map_or(0, Word::packed);
-    if super::calls::nothing_waits(model) {
-        if let Some(written) = write_live(|l| l.set_action_word(slot(action), packed)).flatten() {
-            return written;
-        }
+    if let Some(written) = write_live(|l| l.set_action_word(slot(action), packed)).flatten() {
+        return written;
     }
-    // Behind a waiting call, or with no bar lent, the write waits in the call queue, in call order.
-    super::calls::queue_held(
+    // With no bar lent the stand-in takes the write, and a fixture records it.
+    unlent!(
         model,
         super::ScriptCall::ActionWord {
             slot: slot(action),

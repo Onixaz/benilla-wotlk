@@ -118,12 +118,16 @@ fn apply_swing_refusals(
 /// The reference's per-player tick, gated in its order: an attack target set ([`Engaged`] is
 /// `[+0xc48]`), the cooldown, then the code; it re-arms only when a line shows. It runs once per
 /// rendered frame, as an `Update` system does.
-fn show_swing_refusal(
+fn show_swing_refusal(world: &mut World) {
+    crate::script_calls::raising_step(world, show_swing_refusal_body);
+}
+
+/// [`show_swing_refusal`]'s body: what it raises fires as the step returns.
+fn show_swing_refusal_body(
     time: Res<Time>,
     mut refusal: ResMut<SwingRefusal>,
     engaged: Query<(), (With<SelfPlayer>, With<Engaged>)>,
     mut lines: QueuedSignals,
-    mut ecs: Commands,
 ) {
     let Some((code, due)) = refusal.0 else {
         return;
@@ -138,7 +142,6 @@ fn show_swing_refusal(
     refusal.0 = Some((code, now + REPEAT));
     // The tick's line shows in the tick, as its message display runs there.
     lines.line(UiError::key(code.key()));
-    lines.flush(&mut ecs);
 }
 
 /// Entering the world drops the latch: the reference clears it from the game's initialization,
@@ -155,13 +158,14 @@ impl Plugin for SwingRefusalPlugin {
             .add_message::<SwingRefusalEdge>()
             .add_systems(
                 Update,
-                // In the poll after the drain that writes the edges, before the unit feeds; chained
-                // so a refusal latches before the tick.
+                // In the poll after the drain that writes the edges and the rank pass, before the
+                // feeds; chained so a refusal latches before the tick.
                 (apply_swing_refusals, show_swing_refusal)
                     .chain()
                     .in_set(crate::game_loop::GameLoop::Net)
                     .after(benilla_world::schedule::WorldStage::Net)
-                    .before(crate::ui_unit::UnitFeed),
+                    .after(crate::ui_action::ActionRanks)
+                    .before(crate::ui_script::UiFeed),
             )
             .add_systems(
                 OnEnter(crate::char_select::ClientState::InWorld),

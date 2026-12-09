@@ -22,7 +22,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::{m2_url, quantize, M2Model, WorldAssets};
 use benilla_formats::{SeqLoops, UvAnim};
-use benilla_ui::script::{ModelPaneFrame, UiScript};
+use benilla_ui::script::ModelPaneFrame;
 use benilla_ui::widget::{FrameHandle, ModelFileFacts, ModelFog, ModelLight, SequenceFacts};
 use benilla_world::doodad_anim::spawn_anim_host;
 use benilla_world::lighting::LightBlob;
@@ -444,15 +444,6 @@ impl ModelFilesLive<'_> {
             files.loading.insert(key.to_string(), handle);
         }
         Some(None)
-    }
-}
-
-/// A model file named where no view was lent, applied from the call queue: its load starts, and a
-/// resident one's facts go to every pane holding it.
-pub(crate) fn ask_queued(world: &mut World, lua: &mlua::Lua, key: &str) {
-    let facts = crate::ui_script::live::with_world_view(world, |view| view.model_files.ask(key));
-    if let Some(Some(facts)) = facts {
-        UiScript::in_call(lua).set_model_facts(key, facts);
     }
 }
 
@@ -1832,6 +1823,7 @@ fn build_tile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_ui::script::UiScript;
 
     #[test]
     fn the_packer_keeps_cells_apart_and_in_order() {
@@ -2069,30 +2061,6 @@ mod tests {
             1,
             "the second session's cooldown pane must paint exactly like the first's"
         );
-    }
-
-    /// A file named where no view was lent starts its load, or takes its resident facts, when the
-    /// call queue applies.
-    #[test]
-    fn a_file_named_with_no_view_lent_is_answered_from_the_call_queue() {
-        let key = benilla_ui::widget::model_key(COOLDOWN_FILE);
-        let mut world = World::new();
-        world.init_resource::<ModelFiles>();
-        world
-            .resource_mut::<ModelFiles>()
-            .loaded
-            .insert(key.clone(), (Handle::default(), cooldown_facts()));
-        let mut s = UiScript::new().expect("VM");
-        s.set_screen_size(1024.0, 768.0);
-        s.run(&format!(
-            r#"cd = CreateFrame("Model", "CD", UIParent) cd:SetModel("{}")"#,
-            COOLDOWN_FILE.replace('\\', "\\\\")
-        ))
-        .expect("build the pane");
-        assert_eq!(s.waiting_model_files(), vec![key.clone()]);
-        let lua = s.lua().clone();
-        ask_queued(&mut world, &lua, &key);
-        assert!(s.has_model_facts(COOLDOWN_FILE));
     }
 
     #[test]

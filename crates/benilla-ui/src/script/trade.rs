@@ -84,15 +84,6 @@ impl super::UiScript {
         self.model_mut().trade_cells = cells;
     }
 
-    /// The trade calls made with no host lent to apply them, in call order.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_trade_requests(&mut self) -> Vec<TradeRequest> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::Trade(request) => Some(*request),
-            _ => None,
-        })
-    }
-
     /// The guids `InitiateTrade` named with no host lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_trade_initiates(&mut self) -> Vec<u64> {

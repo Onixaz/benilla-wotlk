@@ -456,12 +456,16 @@ impl SpellTargeting {
 /// nothing and consumes nothing: the press still turns the camera. A held cursor payload pre-empts
 /// it, and a press over a UI frame never reaches it. Whether a UI-frame right-click also cancels in
 /// the reference is untraced. The rotate-placement skip on flag (effect `0x51`) is not built.
-pub(crate) fn cancel_targeting_on_right_press(
+pub(crate) fn cancel_targeting_on_right_press(world: &mut World) {
+    crate::script_calls::raising_step(world, cancel_targeting_on_right_press_body);
+}
+
+/// [`cancel_targeting_on_right_press`]'s body: what it raises fires as the step returns.
+fn cancel_targeting_on_right_press_body(
     mut presses: MessageReader<WorldRightPress>,
     payload_held: Res<crate::ui_script::CursorPayloadHeld>,
     mut targeting: ResMut<SpellTargeting>,
     ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
-    mut ecs: Commands,
 ) {
     if !targeting.active() {
         // A press buffered while idle must not replay as a cancel once the mode turns on.
@@ -477,7 +481,6 @@ pub(crate) fn cancel_targeting_on_right_press(
         for edge in edges {
             ui.cast_edge(edge);
         }
-        ecs.queue(crate::ui_script::live::fire_handler_events);
     }
 }
 

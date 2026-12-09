@@ -10,7 +10,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use benilla_ui::script::{ScriptValue, UiScript};
+use benilla_ui::script::ScriptValue;
 
 use crate::items::{Enchants, Items};
 use crate::net::Objects;
@@ -165,7 +165,11 @@ impl BindGate<'_, '_> {
 
     /// Files a deferred equip and raises its dialog. The two equip arms differ only in the event
     /// (`UIParent.lua:324-339`, where each hides the other's dialog first).
-    pub(crate) fn defer_equip(&mut self, script: &mut UiScript, rec: PendingEquip) {
+    pub(crate) fn defer_equip(
+        &mut self,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+        rec: PendingEquip,
+    ) {
         let index = self.equips.add(rec);
         let event = match rec {
             PendingEquip::Swap { .. } | PendingEquip::Slot { .. } => "EQUIP_BIND_CONFIRM",
@@ -173,19 +177,23 @@ impl BindGate<'_, '_> {
         };
         debug!("ui_bind_confirm: {event} index {index} for {rec:?}");
         // Signalled where it is filed (`0x6dfb3d`, `0x6dfe31`).
-        script.fire_event(event, vec![ScriptValue::Int(i64::from(index))]);
+        sink.fire(event, vec![ScriptValue::Int(i64::from(index))]);
     }
 
     /// Files the deferred use and raises `USE_BIND`, with no argument: a second deferred use
     /// replaces the first.
-    pub(crate) fn defer_use(&mut self, script: &mut UiScript, pending: PendingUse) {
+    pub(crate) fn defer_use(
+        &mut self,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+        pending: PendingUse,
+    ) {
         debug!(
             "ui_bind_confirm: USE_BIND_CONFIRM for wire {}/{}",
             pending.bag_index, pending.slot
         );
         self.on_use.0 = Some(pending);
         // Signalled where it is filed (`0x709387`).
-        script.fire_event("USE_BIND_CONFIRM", vec![]);
+        sink.fire("USE_BIND_CONFIRM", vec![]);
     }
 }
 

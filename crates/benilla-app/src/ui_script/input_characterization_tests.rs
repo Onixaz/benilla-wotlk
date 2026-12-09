@@ -82,10 +82,8 @@ fn the_world_entry_and_a_reload_signal_update_bindings_to_the_loaded_files() {
     };
     let order = ["VARIABLES_LOADED", "UPDATE_BINDINGS", "PLAYER_LOGIN"];
     assert_eq!(pin(&rig.take(), &order, &[]), order);
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     assert_eq!(pin(&rig.take(), &order, &[]), order);
@@ -299,7 +297,7 @@ fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
 /// A lent call's binding functions move their bits inside the call: the ungated one-shots fire
 /// from a script's chunk, and a key's body (the binding execute, with the `World` lent as the
 /// binding pass lends it) sets its bit and edge with its Start (`0x5fa170`) and clears it with its
-/// Stop (`0x5fa450`), each before the call returns, with no call left waiting.
+/// Stop (`0x5fa450`), each before the call returns, with no call recorded unlent.
 #[test]
 fn a_lent_binding_call_against_the_binding_pass() {
     use crate::bindings::{BindingsState, Input};
@@ -340,7 +338,7 @@ fn a_lent_binding_call_against_the_binding_pass() {
             .non_send_resource_mut::<benilla_ui::script::UiScript>()
             .take_script_calls()
             .is_empty(),
-        "no call left waiting"
+        "no call recorded unlent"
     );
     assert_eq!((in_call, start_in_call, stop_in_call), (true, true, true));
 }

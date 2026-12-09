@@ -356,7 +356,7 @@ impl super::UiScript {
         self.model_ref().world_ui_visible
     }
 
-    /// The `OpeningCinematic()` sends left waiting where no view took them.
+    /// The `OpeningCinematic()` sends a fixture recorded where no view took them.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_opening_cinematic_asks(&mut self) -> u32 {
         self.take_calls_where(|c| {

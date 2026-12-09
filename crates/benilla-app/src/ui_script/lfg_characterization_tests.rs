@@ -88,10 +88,8 @@ fn a_reload_keeps_the_engine() {
         2,
     );
     let before = eval(&mut rig, "return tostring(GetNumRandomDungeons())");
-    rig.app
-        .world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .run("ReloadUI()")
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
         .unwrap();
     rig.run(4);
     assert_eq!(

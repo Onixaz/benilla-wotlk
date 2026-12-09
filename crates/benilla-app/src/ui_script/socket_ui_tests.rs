@@ -203,12 +203,11 @@ fn the_accept_sends_its_gems_where_the_call_applies() {
     s.run("SocketContainerItem(0, 1) PickupContainerItem(0, 2) ClickSocketButton(1)")
         .unwrap();
     s.tick(0.0);
-    s.run("AcceptSockets()").unwrap();
     let (tx, rx) = crossbeam_channel::unbounded();
     let mut world = bevy::prelude::World::new();
     world.insert_resource(crate::net::NetCommands(tx));
-    world.insert_non_send_resource(s);
-    crate::script_calls::apply_script_calls(&mut world);
+    // The send inside the call, with the `World` lent (`0x5c50ab`).
+    crate::ui_script::live::lend_world(&mut world, &mut s, |s| s.run("AcceptSockets()")).unwrap();
     let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
     assert_eq!(
         sent,

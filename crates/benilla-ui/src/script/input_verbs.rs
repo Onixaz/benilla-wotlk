@@ -2,7 +2,7 @@
 //! the movement table, the camera table and the targeting and posture verbs of the main table. A
 //! key and its Lua function share one path: a held command's Start and Stop are the key's press and
 //! release ([`HeldInput`]), a one-shot command fires as its key does ([`FiredInput`]), and the
-//! targeting and attack calls go through the call queue ([`ScriptCall`]), so a macro's
+//! targeting and attack calls act inside their call ([`ScriptCall`]), so a macro's
 //! `TargetNearestEnemy()` then `/cast` casts at the new target.
 //!
 //! Every movement function but the mouselook three opens on the hardware-event gate with tag 0.
@@ -580,7 +580,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 mod tests {
     use super::*;
 
-    /// The binding calls waiting in the call queue, nothing being lent to apply them.
+    /// The binding calls a fixture recorded, nothing being lent to apply them.
     fn binding_input(s: &mut UiScript) -> Vec<BindingInput> {
         s.take_calls_where(|c| match c {
             ScriptCall::Binding(b) => Some(*b),
@@ -732,8 +732,8 @@ mod tests {
         );
     }
 
-    /// The gate: a movement call queues only from inside a binding body, while the camera and
-    /// posture verbs, which have no gate, queue from anywhere.
+    /// The gate: a movement call is made only from inside a binding body, while the camera and
+    /// posture verbs, which have no gate, are made from anywhere.
     #[test]
     fn the_movement_calls_act_only_inside_a_binding_body() {
         let mut s = UiScript::new().unwrap();
@@ -893,7 +893,7 @@ mod tests {
         assert_eq!(looking(&s), None);
     }
 
-    /// `TargetLastTarget` and `AttackTarget` join the call queue, in call order with the rest.
+    /// `TargetLastTarget` and `AttackTarget` are recorded in call order with the rest.
     #[test]
     fn the_targeting_calls_join_the_call_queue_in_order() {
         let mut s = UiScript::new().unwrap();

@@ -959,7 +959,7 @@ mod tests {
         app.add_systems(
             Update,
             (
-                crate::script_calls::apply_script_calls,
+                crate::script_calls::apply_recorded_calls,
                 crate::cvars::fire_cvar_changes,
                 read_plate_cvars,
             )

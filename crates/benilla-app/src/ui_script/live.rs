@@ -3526,8 +3526,9 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn player_money(&self) -> Option<u64> {
-        let me = self.active_player().and_then(|g| self.unit(g));
-        Some(u64::from(me.and_then(|m| m.player_money()).unwrap_or(0)))
+        // No player held answers nothing: the caller's zero purse in the client, a fixture's pushed one in a test.
+        let me = self.active_player().and_then(|g| self.unit(g))?;
+        Some(u64::from(me.player_money().unwrap_or(0)))
     }
 
     fn merchant_open(&self) -> Option<bool> {
@@ -4200,21 +4201,6 @@ pub(crate) fn in_turn(world: &mut World, step: impl FnOnce(&mut World) + Send + 
         Some(mut ui) => ui.world(step),
         None => step(world),
     }
-}
-
-/// Fire `events`, raised where no event queue is held, once the system's commands apply, with the
-/// `World` lent.
-pub(crate) fn fire_after(ecs: &mut Commands, events: UiEvents) {
-    if events.is_empty() {
-        return;
-    }
-    ecs.queue(move |world: &mut World| {
-        let Some(mut ui) = world.get_resource_mut::<UiEvents>() else {
-            return;
-        };
-        ui.0.extend(events.0);
-        fire_handler_events(world);
-    });
 }
 
 /// Fires what the handler that just ran queued, in its order, with the `World` lent; it runs after

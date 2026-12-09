@@ -1016,7 +1016,7 @@ pub(super) fn stock_app() -> (
             Update,
             (
                 // A verb a test ran with no `World` lent acts here, ahead of the idle.
-                crate::script_calls::apply_script_calls,
+                crate::script_calls::apply_recorded_calls,
                 drive_glue_mgr,
                 super::super::glue_scene::feed_stock_glue_preview,
                 crate::login::answer_glue,
@@ -1367,7 +1367,7 @@ fn live_app_with(
             Update,
             (
                 pump,
-                crate::script_calls::apply_script_calls,
+                crate::script_calls::apply_recorded_calls,
                 drive_glue_mgr,
                 super::super::glue_scene::feed_stock_glue_preview,
                 crate::login::answer_glue,

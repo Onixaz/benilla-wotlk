@@ -890,7 +890,7 @@ pub(crate) fn send_item_use(
     it: ItemUse,
     ctx: &crate::spell::cast_target::CastContext,
     ladder: &mut crate::spell::CastLadder,
-    script: &mut benilla_ui::script::UiScript,
+    ui: &mut crate::ui_script::live::UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
     suppress: bool,
 ) -> bool {
@@ -965,7 +965,7 @@ pub(crate) fn send_item_use(
         }
         // The bind-on-use deferral covers `Nothing` too: four of the five paths into it are on-use spell lookup failures.
         ItemUseRoute::Nothing if !suppress && binds_on_use(&it, ladder, gate) => {
-            gate.defer_use(script, it);
+            gate.defer_use(ui, it);
             false
         }
         ItemUseRoute::Nothing => {
@@ -975,9 +975,7 @@ pub(crate) fn send_item_use(
             );
             false
         }
-        ItemUseRoute::Cast(spell) => {
-            use_past_the_form(it, spell, ctx, ladder, script, gate, suppress)
-        }
+        ItemUseRoute::Cast(spell) => use_past_the_form(it, spell, ctx, ladder, ui, gate, suppress),
     }
 }
 
@@ -997,12 +995,12 @@ fn use_past_the_form(
     spell: u32,
     ctx: &crate::spell::cast_target::CastContext,
     ladder: &mut crate::spell::CastLadder,
-    script: &mut benilla_ui::script::UiScript,
+    ui: &mut crate::ui_script::live::UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
     suppress: bool,
 ) -> bool {
     if !suppress && binds_on_use(&it, ladder, gate) {
-        gate.defer_use(script, it);
+        gate.defer_use(ui, it);
         return false;
     }
     ladder.send(
@@ -1031,7 +1029,6 @@ pub(crate) struct ItemUseRest {
 /// [`ItemUseRest`] at its step, with the `World` lent: its edges queue behind it on `ui`.
 pub(crate) fn run_item_use_rest(
     In(rest): In<ItemUseRest>,
-    mut script: NonSendMut<benilla_ui::script::UiScript>,
     targeting: crate::spell::cast_target::CastTargeting,
     mut ladder: crate::spell::CastLadder,
     mut gate: crate::ui_bind_confirm::BindGate,
@@ -1043,7 +1040,7 @@ pub(crate) fn run_item_use_rest(
         rest.spell,
         &ctx,
         &mut ladder,
-        &mut script,
+        &mut ui,
         &mut gate,
         rest.suppress,
     );

@@ -148,17 +148,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // A live slot is sent, cleared and announced inside the call (`0x51d562` -> `0x5197d0`); an
-    // empty one does nothing. Behind a queued script call it keeps its turn, so its send follows
-    // that call's.
+    // empty one does nothing.
     g.set(
         "DestroyTotem",
         lua.create_function(|lua, v: Value| {
             let slot = slot_arg(lua, v, "Usage: DestroyTotem(slot)")?;
-            if !crate::script::calls::none_waiting(lua) {
-                crate::script::model_mut_of(lua)
-                    .script_calls
-                    .push(super::ScriptCall::DestroyTotem(slot as u8));
-            } else if super::live::write_live(|l| l.destroy_totem(slot)) == Some(true) {
+            if super::live::write_live(|l| l.destroy_totem(slot)) == Some(true) {
                 totem_update(lua, slot);
             }
             Ok(())
@@ -318,28 +313,6 @@ mod tests {
                 1
             );
             assert_eq!(s.eval::<i64>("return #SEEN").unwrap(), 1);
-        });
-    }
-
-    /// Behind a queued script call the destroy keeps its turn: it is queued, and nothing is sent
-    /// or fired in the call.
-    #[test]
-    fn a_destroy_behind_a_queued_call_keeps_its_turn() {
-        let (mut s, mut view_v) = script_with(one(0, searing()), [false; 4]);
-        crate::script::live::lending(&mut view_v, || {
-            s.run("TargetUnit('player') DestroyTotem(1)").unwrap();
-            assert!(crate::script::live::test_view(|v| v
-                .totem_destroys
-                .borrow()
-                .is_empty()));
-            let calls = s.take_script_calls();
-            assert!(
-                matches!(
-                    calls.last(),
-                    Some(crate::script::ScriptCall::DestroyTotem(0))
-                ),
-                "{calls:?}"
-            );
         });
     }
 }

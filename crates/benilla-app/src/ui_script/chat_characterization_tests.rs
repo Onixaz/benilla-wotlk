@@ -126,8 +126,7 @@ fn a_join_between_a_roll_and_an_emote() {
     assert_eq!(sent(&rx), Vec::<String>::new());
 }
 
-/// A line submitted with the `World` lent runs where it is submitted, in submit order; a probe's,
-/// submitted with none lent, runs at the next apply of the waiting calls.
+/// A line submitted with the `World` lent runs where it is submitted, in submit order.
 #[test]
 fn a_submitted_line_runs_where_it_is_submitted() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -142,13 +141,12 @@ fn a_submitted_line_runs_where_it_is_submitted() {
     })
     .expect("a VM");
     assert_eq!(sent(&rx), ["played true", "say .gm on", "list charzpin"]);
-    rig.app
-        .world_mut()
-        .non_send_resource_mut::<benilla_ui::script::UiScript>()
-        .push_chat_input("/played".into());
-    assert_eq!(sent(&rx), Vec::<String>::new());
     rig.run(1);
-    assert_eq!(sent(&rx), ["played true"]);
+    assert_eq!(
+        sent(&rx),
+        Vec::<String>::new(),
+        "and never again from a frame"
+    );
 }
 
 /// A dev instrument's `SlashCmdList` row (`/chattest`) prints its lines inside the row's call.

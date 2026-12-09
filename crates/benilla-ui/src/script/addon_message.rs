@@ -130,13 +130,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     target,
                 };
                 // The group gates and the packet run on the host inside the call (`0x500678`,
-                // `0x50071f`); with no host lent, or behind a waiting call, the send waits in the
-                // call queue, in call order.
-                if !super::calls::none_waiting(lua)
-                    || super::calls::ask_host(lua, &super::HostAsk::AddonSend(send.clone()))
-                        .is_none()
-                {
-                    super::calls::make(lua, super::ScriptCall::AddonSend(send));
+                // `0x50071f`); with no host lent nothing sends it, and a fixture records it.
+                if super::calls::ask_host(lua, &super::HostAsk::AddonSend(send.clone())).is_none() {
+                    unlent!(super::model_mut_of(lua), super::ScriptCall::AddonSend(send),);
                 }
                 Ok(())
             },
@@ -146,7 +142,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 }
 
 impl super::UiScript {
-    /// Take the `SendAddonMessage` sends waiting in the call queue, made with no host lent.
+    /// Take the `SendAddonMessage` sends a fixture recorded, made with no host lent.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_addon_sends(&mut self) -> Vec<AddonSend> {
         self.take_calls_where(|c| match c {

@@ -55,8 +55,7 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
     }
 }
 
-/// The plate clicks that wait, as `(unit, right, pointer)`: with no host lent a click's call waits
-/// in the call queue.
+/// The plate clicks a fixture recorded, as `(unit, right, pointer)`: with no host lent a click's call is recorded.
 fn plate_clicks(s: &mut UiScript) -> Vec<(u64, bool, bool)> {
     s.take_script_calls()
         .into_iter()
@@ -547,12 +546,11 @@ fn an_engine_health_write_fires_onvaluechanged_with_the_plate_as_parent() {
     assert_eq!(s.eval::<i64>("return Fired").unwrap(), 1);
 }
 
-/// A sync and a retire run the plates' handlers inside the call, at each write: nothing waits for
-/// a raise step, as the plate's show and hide run their scripts in the call (`0x7256f9`,
-/// `0x725870`) and a bar's set value fires its script as any other does.
+/// A sync and a retire run the plates' handlers inside the call, at each write, as the plate's
+/// show and hide run their scripts in the call (`0x7256f9`, `0x725870`) and a bar's set value
+/// fires its script as any other does.
 #[test]
 fn a_sync_runs_the_plates_handlers_inside_the_sync() {
-    use crate::script::world_loan::Turn;
     let mut s = vm();
     drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
     s.run(
@@ -565,8 +563,6 @@ fn a_sync_runs_the_plates_handlers_inside_the_sync() {
     "#,
     )
     .unwrap();
-    // A turn open around the call would take a raise made in turn: none is made.
-    let mut turn = Turn::begin(s.lua());
     let wolf = [plate("Wolf", 12.0, 40.0)];
     s.sync_nameplates(geometry(), &walk_of(&wolf), &wolf);
     assert_eq!(
@@ -580,8 +576,6 @@ fn a_sync_runs_the_plates_handlers_inside_the_sync() {
         "value 12,hide",
         "the handler ran inside the retire"
     );
-    assert!(turn.take().is_empty(), "nothing waits in turn");
-    drop(turn);
     assert!(s.take_errors().is_empty());
 }
 

@@ -32,6 +32,7 @@ pub struct HiddenSince(pub u32);
 /// Parks the long-hidden and unparks the shown, by last `PostUpdate`'s propagated
 /// `InheritedVisibility`. Only flips are read (a city holds ~25k parts): a hide stamps its run
 /// and queues the deadline, which parks the part if it is still hidden under that stamp.
+/// A part despawned before these commands apply has nothing to park, so they skip it.
 #[allow(clippy::type_complexity)]
 pub(super) fn park_hidden_parts(
     mut commands: Commands,
@@ -67,12 +68,12 @@ pub(super) fn park_hidden_parts(
             if let Some(parked) = parked {
                 commands
                     .entity(entity)
-                    .insert(Mesh3d(parked.0.clone()))
-                    .remove::<ParkedMesh>()
+                    .try_insert(Mesh3d(parked.0.clone()))
+                    .try_remove::<ParkedMesh>()
                     // Bevy's `Mesh3d` add hook pushes a `VisibilityClass` entry on every re-add
                     // and `check_visibility` queues an entity once per entry, so each cycle would
                     // draw the part once more; dedup after the hook has run.
-                    .queue(dedup_visibility_class);
+                    .queue_silenced(dedup_visibility_class);
             }
             continue;
         }
@@ -80,7 +81,7 @@ pub(super) fn park_hidden_parts(
         match since {
             Some(mut s) => s.0 = now,
             None => {
-                commands.entity(entity).insert(HiddenSince(now));
+                commands.entity(entity).try_insert(HiddenSince(now));
             }
         }
         due.push_back((entity, now + u32::from(PARK_AFTER_FRAMES) - 1));
@@ -100,8 +101,8 @@ pub(super) fn park_hidden_parts(
         if let Some(mesh) = mesh {
             commands
                 .entity(entity)
-                .insert(ParkedMesh(mesh.0.clone()))
-                .remove::<Mesh3d>();
+                .try_insert(ParkedMesh(mesh.0.clone()))
+                .try_remove::<Mesh3d>();
         }
     }
 }
@@ -162,6 +163,33 @@ mod tests {
                 self.0.apply_deferred(w);
             }
         }
+
+        /// One run whose commands apply after `e` is despawned, as when a step between this
+        /// system and the next sync point removes the model.
+        fn run_then_despawn(&mut self, w: &mut World, e: Entity) {
+            self.0.run_without_applying_deferred((), w).unwrap();
+            w.despawn(e);
+            self.0.apply_deferred(w);
+        }
+    }
+
+    /// The stamp, the park and the unpark each skip a part despawned before they apply.
+    #[test]
+    fn a_part_despawned_before_its_commands_apply_is_skipped() {
+        let (mut w, e) = world();
+        Parker::new(&mut w).run_then_despawn(&mut w, e);
+
+        let (mut w, e) = world();
+        let mut p = Parker::new(&mut w);
+        p.run(&mut w, PARK_AFTER_FRAMES as usize - 1);
+        p.run_then_despawn(&mut w, e);
+
+        let (mut w, e) = world();
+        let mut p = Parker::new(&mut w);
+        p.run(&mut w, PARK_AFTER_FRAMES as usize);
+        assert!(w.entity(e).contains::<ParkedMesh>(), "parked");
+        w.entity_mut(e).insert(InheritedVisibility::VISIBLE);
+        p.run_then_despawn(&mut w, e);
     }
 
     #[test]

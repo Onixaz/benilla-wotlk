@@ -511,12 +511,8 @@ impl super::UiScript {
         let slots = live_slots();
         let mut pane = PaneAt::take(self.lua());
         rebuild_list(&self.model_mut(), &mut pane, &slots);
+        rebuild_roster(&self.model_mut(), &mut pane);
         drop(pane);
-        // A host step's relist reads our guid in its turn, with the `World` lent.
-        super::world_loan::in_turn_or_now(self, |s| {
-            let mut pane = PaneAt::take(s.lua());
-            rebuild_roster(&s.model_mut(), &mut pane);
-        });
         self.fire_event("CHANNEL_UI_UPDATE", Vec::new());
     }
 

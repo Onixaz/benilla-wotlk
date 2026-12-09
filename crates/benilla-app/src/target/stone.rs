@@ -58,7 +58,12 @@ pub(crate) fn meeting_stone_refusal(
 
 /// The stone's use, run with the click's guid: a refusal line, or `CMSG_GAMEOBJ_USE`. The shared
 /// use's lock arms never apply, as the type has no lock slot.
-pub(crate) fn drain_meeting_stone_uses(
+pub(crate) fn drain_meeting_stone_uses(world: &mut World) {
+    crate::script_calls::raising_step(world, drain_meeting_stone_uses_body);
+}
+
+/// [`drain_meeting_stone_uses`]'s body: what it raises fires as the step returns.
+fn drain_meeting_stone_uses_body(
     mut uses: MessageReader<MeetingStoneUse>,
     group: Option<Res<GroupState>>,
     selection: Res<super::Selection>,

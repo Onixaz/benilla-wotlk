@@ -391,8 +391,7 @@ pub struct CursorWrite {
 }
 
 /// Write the cursor's mode cell inside the call through the lent view (`0x616800`, `0x616920`);
-/// with no view lent the write waits in the call queue, and a view that lends no cell drops it. The
-/// cell keeps its last write, so a write still waiting there is dropped for this one.
+/// with no view lent nothing takes the write, and a fixture records the last one.
 pub(crate) fn write_cursor(model: &mut super::Model, mode: Option<UiCursorMode>) {
     model.ui_cursor = mode;
     let write = CursorWrite {
@@ -400,11 +399,12 @@ pub(crate) fn write_cursor(model: &mut super::Model, mode: Option<UiCursorMode>)
         repair: super::merchant::repair_mode(model),
         wrap: model.pending_wrap.is_some(),
     };
-    model
-        .script_calls
-        .retain(|c| !matches!(c, super::ScriptCall::Cursor(_)));
     if super::live::write_live(|l| l.cursor_write(write)).is_none() {
-        super::calls::queue_held(model, super::ScriptCall::Cursor(write));
+        #[cfg(any(test, feature = "fixtures"))]
+        model
+            .unlent_calls
+            .retain(|c| !matches!(c, super::ScriptCall::Cursor(_)));
+        unlent!(model, super::ScriptCall::Cursor(write));
     }
 }
 
@@ -619,7 +619,7 @@ pub(crate) fn swap_held(
     }
 }
 
-/// The swap's bind question (`0x6dface`-`0x6dfb3d`): the pending equip is filed and `EQUIP_BIND_CONFIRM` signals with its index inside the call; with no host answering, the filing waits in the call queue.
+/// The swap's bind question (`0x6dface`-`0x6dfb3d`): the pending equip is filed and `EQUIP_BIND_CONFIRM` signals with its index inside the call; with no host answering, a fixture records the filing.
 fn ask_bind(model: &mut crate::script::ModelGuard<'_>, mv: ContainerMove) {
     match model.ask(&super::HostAsk::BindSwap(mv)) {
         Some(super::HostAnswer::BindIndex(index)) => model.raise(

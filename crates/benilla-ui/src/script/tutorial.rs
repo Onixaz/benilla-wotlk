@@ -17,16 +17,13 @@ const POPUP_CUE: &str = "TutorialPopup";
 /// The trigger (`0x530840`) inside its caller's call: the head through the view, the popup's cue
 /// (`0x5308a5`), then `TUTORIAL_TRIGGER(id + 1)` (`0x5308b8`), then bank A's bit (`0x5308c5`).
 pub(crate) fn trigger(lua: &Lua, id: u32) {
-    // Whole at its place among a host step's raises, so the bit follows the event there too.
-    super::world_loan::lua_in_turn_or_now(lua, move |lua| {
-        if super::live::write_live(|l| l.tutorial_trigger(id)) != Some(true) {
-            return;
-        }
-        super::sound::play(lua, super::SoundRequest::KitName(POPUP_CUE.to_string()));
-        let args = vec![super::ScriptValue::Int(i64::from(id) + 1)];
-        super::tick::fire_event_into(lua, "TUTORIAL_TRIGGER", args);
-        super::live::write_live(|l| l.tutorial_shown(id));
-    });
+    if super::live::write_live(|l| l.tutorial_trigger(id)) != Some(true) {
+        return;
+    }
+    super::sound::play(lua, super::SoundRequest::KitName(POPUP_CUE.to_string()));
+    let args = vec![super::ScriptValue::Int(i64::from(id) + 1)];
+    super::tick::fire_event_into(lua, "TUTORIAL_TRIGGER", args);
+    super::live::write_live(|l| l.tutorial_shown(id));
 }
 
 impl super::UiScript {

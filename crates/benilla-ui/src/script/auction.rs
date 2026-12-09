@@ -573,17 +573,17 @@ fn apply_sort(model: &mut crate::script::ModelGuard<'_>, list: usize) {
     model.raise(list_event(list), Vec::new());
 }
 
-/// Send `packet` inside the call; behind a waiting call, or where no view lends the house, it
-/// waits in the call queue, in call order.
+/// Send `packet` inside the call; where no view lends the house nothing sends it, and a fixture
+/// records it.
+#[cfg_attr(not(any(test, feature = "fixtures")), allow(unused_variables))]
 fn send(model: &mut Model, packet: AuctionPacket) {
-    if super::calls::nothing_waits(model)
-        && super::write_live(|l| l.auction_send(packet.clone()))
-            .flatten()
-            .is_some()
+    if super::write_live(|l| l.auction_send(packet.clone()))
+        .flatten()
+        .is_some()
     {
         return;
     }
-    super::calls::queue_held(model, super::ScriptCall::Auction(packet));
+    unlent!(model, super::ScriptCall::Auction(packet));
 }
 
 /// The sell-item clear (`0x59a560`): a held item unlocks and leaves the slot, and

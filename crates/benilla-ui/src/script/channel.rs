@@ -117,7 +117,7 @@ pub enum ChannelCommand {
 }
 
 impl super::UiScript {
-    /// The channel verbs left waiting where no host was lent, in call order.
+    /// The channel verbs a fixture recorded where no host was lent, in call order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_channel_commands(&mut self) -> Vec<ChannelCommand> {
         self.take_calls_where(|c| match c {
@@ -168,14 +168,15 @@ pub(super) fn send_queued(lua: &Lua) {
     }
 }
 
-/// A channel verb's send, made on the host inside the call; with no host lent it waits in the
-/// call queue. The caller holds no model borrow. `false` when the verb returned before its work.
+/// A channel verb's send, made on the host inside the call; with no host lent nothing sends it,
+/// and a fixture records it. The caller holds no model borrow. `false` when the verb returned
+/// before its work.
 fn push(lua: &Lua, cmd: ChannelCommand) -> bool {
     match super::calls::ask_host(lua, &super::HostAsk::Channel(cmd.clone())) {
         Some(super::HostAnswer::Declined) => false,
         Some(_) => true,
         None => {
-            super::calls::make(lua, super::ScriptCall::Channel(cmd));
+            unlent!(super::model_mut_of(lua), super::ScriptCall::Channel(cmd));
             true
         }
     }

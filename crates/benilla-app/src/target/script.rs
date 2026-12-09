@@ -5,6 +5,8 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{SelectionRequest, UiScript};
 
+use crate::ui_script::live::UiEvents;
+
 use super::by_name::{self, ByNameScan, SelectCommit};
 use super::scan;
 
@@ -53,8 +55,13 @@ impl ScriptSelect<'_, '_> {
     /// `TargetUnit`, `TargetLastEnemy` and `TargetLastFriend` share the reference's helper
     /// (`0x5259e0`): a held unit, else a group member or pet by its guid alone, is committed;
     /// anything else is a no-op, never a deselect. An unheld pick plays its select sound
-    /// (`0x524eef`) through `script`.
-    pub(crate) fn select(&mut self, request: SelectionRequest, script: &mut UiScript) {
+    /// (`0x524eef`), in turn on `ui` with the setter's raises.
+    pub(crate) fn select(
+        &mut self,
+        request: SelectionRequest,
+        script: &UiScript,
+        ui: &mut UiEvents,
+    ) {
         match request {
             SelectionRequest::Unit(token) => {
                 let guid = self.tokens.guid_of(
@@ -63,7 +70,7 @@ impl ScriptSelect<'_, '_> {
                     crate::ui_unit::VmUnits::of(script),
                 );
                 if let Some(guid) = guid {
-                    self.target_if_valid(guid, script);
+                    self.target_if_valid(guid, ui);
                 }
             }
             // The token resolve, then the shared tail. A basis the object manager does not hold
@@ -77,17 +84,15 @@ impl ScriptSelect<'_, '_> {
                 );
                 match basis {
                     Some((basis, _)) => {
-                        if self.commit.assist(basis, "AssistUnit", script) {
-                            script.play_sound_kit("igCharacterSelect");
+                        if self.commit.assist(basis, "AssistUnit", ui) {
+                            ui.write(|s| s.play_sound_kit("igCharacterSelect"));
                         }
                     }
                     None => {
                         info!("assist (AssistUnit): \"{token}\" names no held unit");
                         // The miss line shows inside the call (`0x525f87`, `0x525f9c`).
-                        crate::ui_action::signals::SignalSink::line(
-                            script,
-                            crate::ui_action::UiError::key(unit_miss_key(&token)),
-                        );
+                        let line = crate::ui_action::UiError::key(unit_miss_key(&token));
+                        ui.write(move |s| crate::ui_action::signals::SignalSink::line(s, line));
                     }
                 }
             }
@@ -98,37 +103,37 @@ impl ScriptSelect<'_, '_> {
                     &mut self.commit,
                     Some(&name),
                     "AssistByName",
-                    script,
+                    ui,
                 ) {
-                    script.play_sound_kit("igCharacterSelect");
+                    ui.write(|s| s.play_sound_kit("igCharacterSelect"));
                 }
             }
             // Through the shared helper. Empty memory is a no-op, unlike `TargetLastTarget`, which
             // deselects.
             SelectionRequest::LastFriend => {
                 if let Some(guid) = self.last_friend.0 {
-                    self.target_if_valid(guid, script);
+                    self.target_if_valid(guid, ui);
                 }
             }
             // A stale memory is a no-op, and the memory stays, as the reference never clears it.
             SelectionRequest::LastEnemy => match self.last_enemy.0 {
-                Some(guid) => self.target_if_valid(guid, script),
+                Some(guid) => self.target_if_valid(guid, ui),
                 None => info!("TargetLastEnemy: nothing hostile has been targeted yet; no-op"),
             },
         }
     }
 
     /// The shared helper's commit, with the unheld branch's `igCharacterSelect`.
-    fn target_if_valid(&mut self, guid: u64, script: &mut UiScript) {
-        if self.commit.target_if_valid(guid, script) {
-            script.play_sound_kit("igCharacterSelect");
+    fn target_if_valid(&mut self, guid: u64, ui: &mut UiEvents) {
+        if self.commit.target_if_valid(guid, ui) {
+            ui.write(|s| s.play_sound_kit("igCharacterSelect"));
         }
     }
 
     /// `TargetUnit(name, exact)`, the stock `/target`, with the unheld branch's sound.
-    pub(crate) fn target_by_name(&mut self, name: &str, exact: bool, script: &mut UiScript) {
-        if by_name::target_named(&self.by_name, &mut self.commit, name, exact, script) {
-            script.play_sound_kit("igCharacterSelect");
+    pub(crate) fn target_by_name(&mut self, name: &str, exact: bool, ui: &mut UiEvents) {
+        if by_name::target_named(&self.by_name, &mut self.commit, name, exact, ui) {
+            ui.write(|s| s.play_sound_kit("igCharacterSelect"));
         }
     }
 
@@ -149,8 +154,8 @@ impl ScriptSelect<'_, '_> {
     }
 
     /// Commit the unit [`Self::attack_unit`] named.
-    pub(crate) fn select_for_attack(&mut self, entity: Entity, guid: u64, script: &mut UiScript) {
-        self.commit.commit(entity, guid, script);
+    pub(crate) fn select_for_attack(&mut self, entity: Entity, guid: u64, ui: &mut UiEvents) {
+        self.commit.commit(entity, guid, ui);
     }
 
     /// `TargetNearest*([reverse])`, one cycle of the cycler the TAB key runs, called with
@@ -159,7 +164,7 @@ impl ScriptSelect<'_, '_> {
         &mut self,
         mode: benilla_ui::script::NearestMode,
         reverse: bool,
-        script: &mut UiScript,
+        ui: &mut UiEvents,
     ) {
         let engaged = self.commit.engaged();
         scan::cycle(
@@ -171,24 +176,24 @@ impl ScriptSelect<'_, '_> {
             self.commit.selection.as_mut(),
             &mut self.commit.seam,
             engaged,
-            script,
+            ui,
         );
     }
 
     /// `TargetLastTarget()` (`0x525d70`): a last-target pair goes to the shared helper, so a held
     /// unit or a group member is committed (which stamps the outgoing target, swapping the two)
     /// and anything else is a no-op; an empty pair deselects.
-    pub(crate) fn target_last_target(&mut self, script: &mut UiScript) {
+    pub(crate) fn target_last_target(&mut self, ui: &mut UiEvents) {
         let last = self.commit.selection.last;
         match last {
-            Some(guid) => self.target_if_valid(guid, script),
-            None => self.commit.clear(),
+            Some(guid) => self.target_if_valid(guid, ui),
+            None => self.commit.clear(ui),
         }
     }
 
     /// `ClearTarget()`: deselect whatever the calls before it left selected.
-    pub(crate) fn clear_target(&mut self) {
-        self.commit.clear();
+    pub(crate) fn clear_target(&mut self, ui: &mut UiEvents) {
+        self.commit.clear(ui);
     }
 }
 
@@ -290,8 +295,17 @@ mod tests {
         world.init_resource::<crate::names::NameCache>();
         world.init_resource::<scan::TabHistory>();
         world.init_resource::<Time>();
+        world.init_resource::<UiEvents>();
         world.insert_non_send_resource(UiScript::new().expect("a bare VM"));
         world
+    }
+
+    /// The UI sounds since the last take: those the host played inside a call, then those waiting on the VM.
+    fn heard(world: &mut World) -> Vec<String> {
+        let mut heard = crate::sound::ui::played::take();
+        let waiting = world.non_send_resource_mut::<UiScript>().take_sounds();
+        heard.extend(waiting.iter().map(|s| format!("{s:?}")));
+        heard
     }
 
     /// The selection calls from Lua, through the binding bodies of ASSISTTARGET (`AssistUnit`) and
@@ -352,13 +366,16 @@ mod tests {
                 .expect("the binding runs");
             world
                 .run_system_once(
-                    |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
                         for request in script.take_selection_requests() {
-                            select.select(request, &mut script);
+                            select.select(request, &script, &mut ui);
                         }
                     },
                 )
                 .expect("the applier runs as a one-shot system");
+            crate::ui_script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let set = |world: &mut World, target: Option<(Entity, u64)>| {
@@ -464,13 +481,16 @@ mod tests {
                 .expect("the binding runs");
             world
                 .run_system_once(
-                    |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
                         for request in script.take_selection_requests() {
-                            select.select(request, &mut script);
+                            select.select(request, &script, &mut ui);
                         }
                     },
                 )
                 .expect("the applier runs as a one-shot system");
+            crate::ui_script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
 
@@ -557,15 +577,18 @@ mod tests {
         }
         world
             .run_system_once(
-                |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                |mut script: NonSendMut<UiScript>,
+                 mut select: ScriptSelect,
+                 mut ui: ResMut<UiEvents>| {
                     for call in script.take_script_calls() {
                         if let benilla_ui::script::ScriptCall::Select(request) = call {
-                            select.select(request, &mut script);
+                            select.select(request, &script, &mut ui);
                         }
                     }
                 },
             )
             .expect("the applier runs as a one-shot system");
+        crate::ui_script::live::fire_handler_events(&mut world);
         let sel = world.resource::<super::super::Selection>();
         assert_eq!((sel.target, sel.guid), (None, Some(MEMBER)));
     }
@@ -578,7 +601,7 @@ mod tests {
     fn target_unit_selects_an_unstreamed_party_member_by_guid() {
         use crate::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
-        use benilla_ui::script::{SoundRequest, UiScript};
+        use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
         const ME: u64 = 1;
@@ -634,14 +657,16 @@ mod tests {
                 .expect("the binding runs");
             world
                 .run_system_once(
-                    |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
                         for call in script.take_script_calls() {
                             match call {
                                 benilla_ui::script::ScriptCall::Select(request) => {
-                                    select.select(request, &mut script);
+                                    select.select(request, &script, &mut ui);
                                 }
                                 benilla_ui::script::ScriptCall::TargetLastTarget => {
-                                    select.target_last_target(&mut script);
+                                    select.target_last_target(&mut ui);
                                 }
                                 _ => {}
                             }
@@ -649,11 +674,12 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
+            crate::ui_script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
-        let sounds = |world: &mut World| world.non_send_resource_mut::<UiScript>().take_sounds();
-        let select_sound = vec![SoundRequest::KitName("igCharacterSelect".into())];
+        let sounds = heard;
+        let select_sound = vec![r#"KitName("igCharacterSelect")"#.to_string()];
 
         assert_eq!(
             run(&mut world, r#"TargetUnit("party1")"#),
@@ -698,7 +724,7 @@ mod tests {
     fn assist_unit_selects_an_unheld_member_and_names_a_missing_basis() {
         use crate::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
-        use benilla_ui::script::{SoundRequest, UiScript};
+        use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
         const ME: u64 = 1;
@@ -759,17 +785,20 @@ mod tests {
                 .expect("the binding runs");
             world
                 .run_system_once(
-                    |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
                         for request in script.take_selection_requests() {
-                            select.select(request, &mut script);
+                            select.select(request, &script, &mut ui);
                         }
                     },
                 )
                 .expect("the applier runs as a one-shot system");
+            crate::ui_script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
-        let sounds = |world: &mut World| world.non_send_resource_mut::<UiScript>().take_sounds();
+        let sounds = heard;
         // The lines shown in the call.
         let errors = |world: &mut World| -> Vec<crate::ui_action::UiError> {
             world
@@ -787,7 +816,7 @@ mod tests {
         );
         assert_eq!(
             sounds(&mut world),
-            vec![SoundRequest::KitName("igCharacterSelect".into())]
+            vec![r#"KitName("igCharacterSelect")"#.to_string()]
         );
         assert!(errors(&mut world).is_empty());
 
@@ -813,7 +842,7 @@ mod tests {
             errors(&mut world),
             vec![crate::ui_action::UiError::key("ERR_GENERIC_NO_TARGET")]
         );
-        // Each line's sound, played in its display (`0x52172d`); no host is lent, so they wait.
+        // Each line's sound, played in its display (`0x52172d`), by the host inside it.
         assert_eq!(
             sounds(&mut world),
             [
@@ -822,7 +851,7 @@ mod tests {
                 "ERR_UNIT_NOT_FOUND",
                 "ERR_GENERIC_NO_TARGET"
             ]
-            .map(SoundRequest::Message)
+            .map(|key| format!("Message({key})"))
         );
 
         // A stranger out of view: a no-op, silent.
@@ -930,13 +959,16 @@ mod tests {
                 .expect("the binding runs");
             world
                 .run_system_once(
-                    |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
                         for request in script.take_selection_requests() {
-                            select.select(request, &mut script);
+                            select.select(request, &script, &mut ui);
                         }
                     },
                 )
                 .expect("the applier runs as a one-shot system");
+            crate::ui_script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let reset = |world: &mut World| {
@@ -1040,13 +1072,16 @@ mod tests {
                 .expect("the binding runs");
             world
                 .run_system_once(
-                    |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
                         for request in script.take_selection_requests() {
-                            select.select(request, &mut script);
+                            select.select(request, &script, &mut ui);
                         }
                     },
                 )
                 .expect("the applier runs as a one-shot system");
+            crate::ui_script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let reset = |world: &mut World| {
@@ -1114,13 +1149,16 @@ mod tests {
         assert!(script.key_input("ENTER"), "the box consumes ENTER");
         world
             .run_system_once(
-                |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                |mut script: NonSendMut<UiScript>,
+                 mut select: ScriptSelect,
+                 mut ui: ResMut<UiEvents>| {
                     for request in script.take_selection_requests() {
-                        select.select(request, &mut script);
+                        select.select(request, &script, &mut ui);
                     }
                 },
             )
             .expect("the applier runs as a one-shot system");
+        crate::ui_script::live::fire_handler_events(&mut world);
         assert_eq!(
             world.resource::<super::super::Selection>().guid,
             Some(VENDOR)
@@ -1135,7 +1173,7 @@ mod tests {
     fn target_by_name_selects_a_party_member_out_of_view() {
         use crate::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
-        use benilla_ui::script::{SoundRequest, UiScript};
+        use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
         const ME: u64 = 1;
@@ -1202,14 +1240,16 @@ mod tests {
                 .expect("the binding runs");
             world
                 .run_system_once(
-                    |mut script: NonSendMut<UiScript>, mut select: ScriptSelect| {
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
                         for call in script.take_script_calls() {
                             match call {
                                 benilla_ui::script::ScriptCall::TargetByName { name, exact } => {
-                                    select.target_by_name(&name, exact, &mut script);
+                                    select.target_by_name(&name, exact, &mut ui);
                                 }
                                 benilla_ui::script::ScriptCall::ClearTarget => {
-                                    select.clear_target();
+                                    select.clear_target(&mut ui);
                                 }
                                 _ => {}
                             }
@@ -1217,11 +1257,12 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
+            crate::ui_script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
-        let sounds = |world: &mut World| world.non_send_resource_mut::<UiScript>().take_sounds();
-        let select_sound = vec![SoundRequest::KitName("igCharacterSelect".into())];
+        let sounds = heard;
+        let select_sound = vec![r#"KitName("igCharacterSelect")"#.to_string()];
 
         assert_eq!(
             run(&mut world, r#"TargetUnit("Brisca")"#),

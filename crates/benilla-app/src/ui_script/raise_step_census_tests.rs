@@ -1,4 +1,4 @@
-//! The handlers' raise census (#1364): every packet handler that raises into the VM before a later write of its own. 12340 fires each event (`0x703e50`) and line (`0x5216f0`) at its step inside the handler, so a listener reads the state as of that step; a handler here raises at its step once it runs the write after the raise as a later step ([`super::live::UiEvents::world`], or an exclusive handler's [`crate::net::handlers::step`]). The list only falls: each #1245 part converts its own rows and strikes them.
+//! The handlers' raise census (#1364): every packet handler that raises into the VM before a later write of its own. 12340 fires each event (`0x81b530`) and line (`0x5216f0`) at its step inside the handler, so a listener reads the state as of that step; a handler here raises at its step once it runs the write after the raise as a later step ([`super::live::UiEvents::world`], or an exclusive handler's [`crate::net::handlers::step`]). The list only falls: each #1245 part converts its own rows and strikes them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,8 +12,6 @@ const RAISES_BEFORE_A_WRITE: &[(&str, &str, u16)] = &[
     ("spell/net.rs", "on_spell_learned", 1414),
     ("spell/net.rs", "on_spell_removed", 1414),
     ("spell/net.rs", "on_spell_superceded", 1414),
-    ("ui_loot/net.rs", "on_error", 1280),
-    ("ui_trade/net.rs", "on_trade_status_extended", 1280),
 ];
 
 /// The walker's rows read by hand against 12340: every write it sees after the first raise is at the reference's place. (file, handler, why).
@@ -292,7 +290,7 @@ fn queue_bundles(files: &BTreeMap<String, String>) -> BTreeSet<String> {
     loop {
         let before = holders.len();
         for (name, body) in &bodies {
-            let holds = ["UiEvents", "InTurn"]
+            let holds = ["UiEvents"]
                 .into_iter()
                 .chain(holders.iter().map(String::as_str))
                 .any(|t| names(body, t));
@@ -310,7 +308,6 @@ fn queue_bundles(files: &BTreeMap<String, String>) -> BTreeSet<String> {
 fn raises_before_a_write(params: &str, body: &str, bundles: &BTreeSet<String>) -> bool {
     let body = without_later_steps(body);
     let mut queues = Vec::new();
-    let mut turns = Vec::new();
     let mut state = Vec::new();
     for (name, ty) in params_of(params) {
         if name.starts_with("In(") || name == "_" {
@@ -319,8 +316,6 @@ fn raises_before_a_write(params: &str, body: &str, bundles: &BTreeSet<String>) -
         let head = ty.trim_start_matches("Option<");
         if names(&ty, "UiEvents") {
             queues.push(name);
-        } else if names(&ty, "InTurn") && !ty.contains("script_calls") {
-            turns.push(name);
         } else if LINE_QUEUES.iter().any(|q| ty.contains(q))
             || head.starts_with("Res<")
             || head.starts_with("NonSend<")
@@ -345,10 +340,6 @@ fn raises_before_a_write(params: &str, body: &str, bundles: &BTreeSet<String>) -
         );
         let handed = Regex::new(&format!(r"&mut \*?{q}\b[^.]|[(,]\s*{q}\s*[,)]")).unwrap();
         raises.extend(handed.find_iter(&body).map(|m| m.start()));
-    }
-    for t in &turns {
-        let turn = Regex::new(&format!(r"\b{}\s*\.turn\(\)", regex::escape(t))).unwrap();
-        raises.extend(turn.find_iter(&body).map(|m| m.start()));
     }
     let mut both = Vec::new();
     for (name, bundle) in &state {
@@ -439,7 +430,7 @@ fn sources() -> BTreeMap<String, String> {
             let text = std::fs::read_to_string(&file)
                 .expect("readable source")
                 .replace("\r\n", "\n");
-            Some((rel, super::raise_census_tests::production(&blank(&text))))
+            Some((rel, crate::test_support::production(&blank(&text))))
         })
         .collect()
 }
@@ -452,9 +443,7 @@ fn every_handler_that_raises_before_a_write_is_listed_by_its_part() {
     let mut holding = 0;
     let mut found = BTreeSet::new();
     for (rel, name, params, body) in handlers(&files) {
-        let holds = names(&params, "UiEvents")
-            || names(&params, "InTurn")
-            || bundles.iter().any(|b| names(&params, b));
+        let holds = names(&params, "UiEvents") || bundles.iter().any(|b| names(&params, b));
         if !holds {
             continue;
         }

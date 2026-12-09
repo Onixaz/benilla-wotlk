@@ -373,34 +373,37 @@ fn the_realm_cvars_are_read_only_to_lua_only_in_the_world() {
     let (tmp, _c, _h) = hermetic_probe("readonly");
     let mut world = booted_world();
     world.init_resource::<super::LeavingWorldArmed>();
-    let set = |world: &World, chunk: &str| {
-        let s = world.non_send_resource::<benilla_ui::script::UiScript>();
-        // A bare test world has no registry to seed the VM from.
-        s.register_cvars(crate::cvars::registered_pairs());
-        s.run(chunk).map_err(|e| e.to_string())
+    // The client lends the `World` into every call, so the write reaches the host inside it.
+    let set = |world: &mut World, chunk: &str| {
+        super::safe_world::lend(world, |s| {
+            // A bare test world has no registry to seed the VM from.
+            s.register_cvars(crate::cvars::registered_pairs());
+            s.run(chunk).map_err(|e| e.to_string())
+        })
+        .expect("the VM")
     };
 
     assert_eq!(
-        set(&world, "SetCVar(\"realmList\", \"glue.example.org\")"),
+        set(&mut world, "SetCVar(\"realmList\", \"glue.example.org\")"),
         Ok(()),
         "the character screen's VM may write it"
     );
 
     log_in_as(&mut world, "Onehunter", 1);
     for name in ["realmList", "realmName"] {
-        let err = set(&world, &format!("SetCVar({name:?}, \"x\")")).expect_err(name);
+        let err = set(&mut world, &format!("SetCVar({name:?}, \"x\")")).expect_err(name);
         assert!(err.contains(&format!("\"{name}\" is read-only")), "{err}");
     }
-    assert_eq!(set(&world, "SetCVar(\"MusicVolume\", 0.5)"), Ok(()));
+    assert_eq!(set(&mut world, "SetCVar(\"MusicVolume\", 0.5)"), Ok(()));
 
     reload(&mut world, crate::char_select::ClientState::InWorld);
     assert!(
-        set(&world, "SetCVar(\"realmList\", \"x\")").is_err(),
+        set(&mut world, "SetCVar(\"realmList\", \"x\")").is_err(),
         "a reload keeps the flag, as the reference's rows keep theirs"
     );
 
     super::end_ui_session(&mut world);
-    assert_eq!(set(&world, "SetCVar(\"realmList\", \"x\")"), Ok(()));
+    assert_eq!(set(&mut world, "SetCVar(\"realmList\", \"x\")"), Ok(()));
 
     drop(world);
     let _ = std::fs::remove_dir_all(&tmp);

@@ -103,23 +103,24 @@ fn response_step(
     ui.world(move |world| super::set_window(world, guid, loot_type, gold, items, moving));
 }
 
-fn on_error(
-    In(ev): In<SessionEvent>,
-    mut latch: ResMut<LootLatch>,
-    mut pending: ResMut<PendingItemOps>,
-    mut ui: ResMut<UiEvents>,
-) {
+fn on_error(In(ev): In<SessionEvent>, mut latch: ResMut<LootLatch>, mut ui: ResMut<UiEvents>) {
     if let SessionEvent::LootError { guid, error } = ev {
         let refused = loot_error(guid, error, &mut latch);
         if let Some(key) = refused.line {
             ui.line(UiError::key(key));
         }
+        // The line shows at 0x6d558d, the unlock follows at 0x6d55b5: the line's listeners read the item still locked.
         if refused.unlock {
-            ItemUnlock {
-                pending: &mut pending,
-                ui: &mut ui,
-            }
-            .unlock(guid);
+            ui.world(move |world| {
+                world.resource_scope(|world, mut pending: Mut<PendingItemOps>| {
+                    let mut ui = world.resource_mut::<UiEvents>();
+                    ItemUnlock {
+                        pending: &mut pending,
+                        ui: &mut ui,
+                    }
+                    .unlock(guid);
+                });
+            });
         }
     }
 }
@@ -1298,7 +1299,7 @@ mod tests {
             .insert_non_send_resource(s);
         app.init_resource::<crate::ui_script::live::UiEvents>()
             .add_message::<crate::net::FieldChanged>()
-            .add_systems(Update, crate::ui_script::raises::fire_raises);
+            .add_systems(Update, crate::ui_script::live::fire_handler_events);
         app
     }
 
@@ -1654,13 +1655,14 @@ mod tests {
                 },
             )
             .expect("the handler runs as a one-shot system");
-        assert!(!world.resource::<PendingItemOps>().is_locked(LOCKBOX));
-        // Each error's line in the handler's turn, then the unlock's signals and the bar's usable
-        // update (`0x51379b`).
+        // Each error's line (0x6d558d), then the unlock as its own step (0x6d55b5): the line's listeners read the item still locked.
+        assert!(world.resource::<PendingItemOps>().is_locked(LOCKBOX));
         assert_eq!(
             world.resource::<UiEvents>().names(),
-            ["<world>", "<world>", "<world>", "<world>"]
+            ["<world>", "<world>", "<world>"]
         );
+        crate::ui_script::live::fire_handler_events(&mut world);
+        assert!(!world.resource::<PendingItemOps>().is_locked(LOCKBOX));
     }
 
     /// `GetMasterLootCandidate` on a name not cached asks it and leaves the list's callback, one

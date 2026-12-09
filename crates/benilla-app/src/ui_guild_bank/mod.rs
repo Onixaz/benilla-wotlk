@@ -971,7 +971,7 @@ mod swap_tests {
                 },
             }))
         ));
-        // Nothing waits in the call queue.
+        // No call was recorded unlent.
         assert!(app
             .world_mut()
             .non_send_resource_mut::<UiScript>()

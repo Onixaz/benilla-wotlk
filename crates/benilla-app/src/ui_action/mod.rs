@@ -49,10 +49,10 @@ pub(crate) use cast_refusal::{take_refusals, RefusalsSeen};
 #[cfg(test)]
 pub(crate) use errors::take_lines_in_turn;
 pub(crate) use errors::{
-    attack_actor_blocked, attack_actor_refusal, keyed_line, reagent_totem_refusal, show_at_step,
+    attack_actor_blocked, attack_actor_refusal, reagent_totem_refusal, show_at_step,
     show_custom_fail_in_world, show_in_turn, show_in_turn_then, show_line_in_world,
-    show_line_with_vm, show_messages, ui_error_text, CastFail, Caster, FillArg, Shown, TextSink,
-    ToolCheck, UiError,
+    show_line_with_vm, ui_error_text, CastFail, Caster, FillArg, Shown, TextSink, ToolCheck,
+    UiError,
 };
 pub(crate) use weapon_icon::{auto_attack_icon, melee_auto_attack_icon, ranged_weapon_icon};
 
@@ -481,7 +481,8 @@ impl Plugin for UiActionPlugin {
                     // fills only one of their queues.
                     ranks::normalize_action_ranks
                         .in_set(ActionRanks)
-                        .after(benilla_world::schedule::WorldStage::Net),
+                        .after(benilla_world::schedule::WorldStage::Net)
+                        .before(crate::ui_script::UiFeed),
                     // The target chain queues the openers earlier in the frame.
                     drain::drain_go_openers.in_set(UiDrain),
                     // The latches must be current before the target chain's cursor reads them.

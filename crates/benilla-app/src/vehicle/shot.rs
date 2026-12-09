@@ -329,9 +329,21 @@ fn press_in_progress(held: bool, latched: Option<u16>, kit_anim: Option<u16>) ->
 /// A release keyframe on the mover: the spell's cast-hand and target markers, and the bow's.
 const RELEASE_IDENTS: [[u8; 4]; 4] = [*b"$CSL", *b"$CSR", *b"$CST", *b"$BWR"];
 
-/// Aim and send the frame's trajectory casts, and the held ones their release frees.
+/// Aim and send the frame's trajectory casts, and the held ones their release frees, as one
+/// exclusive step: a refusal's line and the pet's cooldown signals fire before it returns, as the
+/// local failure (`0x808200`) raises inside the send.
+pub(crate) fn send_trajectory_casts(world: &mut World) {
+    if let Err(e) = world.run_system_cached(send_trajectory_casts_body) {
+        if !matches!(e, bevy::ecs::system::RegisteredSystemError::Skipped(_)) {
+            crate::script_calls::step_ran::<(), _>(Err(e));
+        }
+    }
+}
+
+/// [`send_trajectory_casts`]'s body; its commands, the refusals' raises among them, apply as it
+/// returns.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system's full input set
-pub(super) fn send_trajectory_casts(
+fn send_trajectory_casts_body(
     mut casts: ResMut<TrajectoryCasts>,
     net: Option<Res<crate::net::NetCommands>>,
     mover: Query<
@@ -740,8 +752,8 @@ const IN_PROGRESS: u8 = 0x61;
 const ERROR: u8 = 0x1c;
 
 /// The local failure of each refused trajectory cast (`0x808200`): its reason shown, `None` for an
-/// unreported one, its pending record released as the frame's commands apply, and the held cast it
-/// names ended at once.
+/// unreported one, its pending record released as the send's commands apply inside its step, and
+/// the held cast it names ended at once.
 fn refuse_casts(
     ecs: &mut Commands,
     targeting: &mut super::targeting::TrajectoryTargeting,

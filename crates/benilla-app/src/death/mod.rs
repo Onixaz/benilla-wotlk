@@ -1143,7 +1143,6 @@ fn soulstone_is_item(
 /// `UseSoulstone` (`0x51add0`), resolved at the call; nothing is cleared here, the server zeroes `PLAYER_SELF_RES_SPELL`. Answers the self-res check's refusal, its custom line's id (`0x51ae07` -> `0x727860`).
 #[allow(clippy::too_many_arguments)]
 fn soulstone_press(
-    mut script: NonSendMut<benilla_ui::script::UiScript>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     net: Res<NetCommands>,
     targeting: crate::spell::cast_target::CastTargeting,
@@ -1205,7 +1204,7 @@ fn soulstone_press(
                 it,
                 &targeting.context(),
                 &mut ladder,
-                &mut script,
+                &mut ui,
                 &mut gate,
                 false,
             );
@@ -1218,7 +1217,7 @@ fn soulstone_press(
     refused
 }
 
-/// The corpse distance (`0x51f5c0`) and its raise step, in the world frame's layer update.
+/// The corpse distance (`0x51f5c0`) and its raise, in the world frame's layer update.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CorpseDistanceSet;
 

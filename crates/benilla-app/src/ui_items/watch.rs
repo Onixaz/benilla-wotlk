@@ -126,26 +126,14 @@ pub(crate) fn lock_now(world: &mut World, lock: LockStep) {
     crate::ui_script::safe_world::lend(world, |s| lock_moved_now(s, locked, moved));
 }
 
-/// Run `step` on the lent `World` in the caller's turn: for a step that holds the `World` while it
-/// raises in turn (an applier inside its call), behind the raises made so far; at once otherwise.
-pub(crate) fn world_in_turn(
-    script: &mut benilla_ui::script::UiScript,
-    step: impl FnOnce(&mut World) + Send + Sync + 'static,
-) {
-    benilla_ui::script::world_loan::in_turn_or_now(script, move |_| {
-        crate::ui_script::safe_world::with_world(step)
-            .expect("a step in turn runs where the `World` is lent");
-    });
-}
-
-/// The lock and its edge, then the send it guards, both in the caller's turn (`0x6e0136` before
-/// `0x6e016e`).
+/// The lock and its edge, then the send it guards, both in the caller's turn on `ui` (`0x6e0136`
+/// before `0x6e016e`).
 pub(crate) fn lock_then_send_in_turn(
-    script: &mut benilla_ui::script::UiScript,
+    ui: &mut UiEvents,
     lock: LockStep,
     send: crate::net::ClientCommand,
 ) {
-    world_in_turn(script, move |w| {
+    ui.world(move |w| {
         lock_now(w, lock);
         send_now(w, send);
     });

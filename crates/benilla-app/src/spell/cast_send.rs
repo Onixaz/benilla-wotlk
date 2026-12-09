@@ -1710,7 +1710,7 @@ fn run_attack_pick(
     mut attack: crate::ui_action::AttackPress,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) -> Option<u64> {
-    attack.pick_for_cast(held, &mut crate::script_calls::InTurn(&mut ui))
+    attack.pick_for_cast(held, &mut crate::script_calls::StepSink(&mut ui))
 }
 
 /// The send's tail: the start visuals and the GCD arm with its signals (`0x80b573`, `0x805d70`, `0x805ec3`), then [`attempt_tail`] after those listeners when the press raises at its step.

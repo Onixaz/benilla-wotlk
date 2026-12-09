@@ -76,15 +76,13 @@ impl SignalSink for UiScript {
         self.fire_event(event, args);
     }
 
-    /// The unlock in the VM's turn, its edge and usable update raised into the VM there.
+    /// The unlock, its edge and usable update raised into the VM here.
     fn unlock_item(&mut self, guid: u64) {
-        benilla_ui::script::world_loan::in_turn_or_now(self, move |script| {
-            let moved = crate::ui_script::safe_world::with_world(|world| {
-                crate::ui_loot::unlock_item_args(world, guid)
-            })
-            .flatten();
-            crate::ui_items::watch::lock_moved_now(script, false, moved);
-        });
+        let moved = crate::ui_script::safe_world::with_world(|world| {
+            crate::ui_loot::unlock_item_args(world, guid)
+        })
+        .flatten();
+        crate::ui_items::watch::lock_moved_now(self, false, moved);
     }
 
     fn line(&mut self, line: UiError) {

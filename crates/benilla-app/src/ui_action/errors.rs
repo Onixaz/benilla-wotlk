@@ -1,4 +1,4 @@
-//! The UI error line's resolvers and display ([`show_messages`], [`show_in_turn`]). Cast failures
+//! The UI error line's resolvers and display ([`show_one`], [`show_in_turn`]). Cast failures
 //! resolve in [`super::cast_fail`] and show through `super::cast_refusal`.
 
 use benilla_ui::messages::MessageRecord;
@@ -241,25 +241,7 @@ impl Shown {
     }
 }
 
-/// Resolve a message key against the VM's `GlobalStrings.lua` into a [`Shown`]; an absent or empty
-/// string is `None`, [`ui_error_text`]'s deviation.
-pub(crate) fn keyed_line(script: &UiScript, key: &'static str) -> Option<Shown> {
-    let text = script.lua().globals().get::<String>(key).ok()?;
-    (!text.is_empty()).then(|| Shown::keyed(key, text))
-}
-
-/// The one sink for a resolved line: its row's sound played, then shown on its [`MsgKind`]'s surface, a [`MsgKind::Chat`] line on its row's chat type (26 `CHAT_MSG_SKILL`, else `CHAT_MSG_SYSTEM`); `who` tags the debug line.
-pub(crate) fn show_messages(
-    script: &mut UiScript,
-    who: &str,
-    lines: impl IntoIterator<Item = Shown>,
-) {
-    for line in lines {
-        show_one(script, who, line);
-    }
-}
-
-/// [`show_messages`] for one line (`0x5216f0`).
+/// The one sink for a resolved line (`0x5216f0`): its row's sound played, then shown on its [`MsgKind`]'s surface, a [`MsgKind::Chat`] line on its row's chat type (26 `CHAT_MSG_SKILL`, else `CHAT_MSG_SYSTEM`); `who` tags the debug line.
 pub(super) fn show_one(script: &mut UiScript, who: &str, Shown { record, kind, text }: Shown) {
     debug!("{who}: message ({kind:?}) {text:?}");
     // The bag-full row (message 11) triggers its tutorial first (`0x52170c`).
@@ -610,7 +592,7 @@ mod shown_tests {
         }
     }
 
-    /// Through [`super::show_messages`]: a keyed line plays its catalog row; an unkeyed line and
+    /// Through [`super::show_one`]: a keyed line plays its catalog row; an unkeyed line and
     /// an unknown key play nothing.
     #[test]
     fn a_keyed_line_plays_its_row_and_an_unkeyed_one_plays_nothing() {
@@ -623,19 +605,17 @@ mod shown_tests {
         let lua = script.lua().clone();
         {
             benilla_ui::script::world_loan::lend_live(&lua, &mut log, || {
-                super::show_messages(
-                    &mut script,
-                    "test",
-                    [
-                        // A voiced refusal, a named cue, a chat row and a silent row.
-                        Shown::keyed("ERR_OUT_OF_MANA", "Not enough mana".into()),
-                        Shown::keyed("ERR_NEWTAXIPATH", "New flight path discovered!".into()),
-                        Shown::keyed("ERR_ALREADY_IN_GROUP_S", "Bob is already in a group".into()),
-                        Shown::keyed("ERR_CANT_STACK", "That item cannot stack".into()),
-                        Shown::unkeyed(MsgKind::Error, "the server said so".into()),
-                        Shown::keyed("ERR_NOT_A_REAL_MESSAGE", "invented".into()),
-                    ],
-                );
+                for line in [
+                    // A voiced refusal, a named cue, a chat row and a silent row.
+                    Shown::keyed("ERR_OUT_OF_MANA", "Not enough mana".into()),
+                    Shown::keyed("ERR_NEWTAXIPATH", "New flight path discovered!".into()),
+                    Shown::keyed("ERR_ALREADY_IN_GROUP_S", "Bob is already in a group".into()),
+                    Shown::keyed("ERR_CANT_STACK", "That item cannot stack".into()),
+                    Shown::unkeyed(MsgKind::Error, "the server said so".into()),
+                    Shown::keyed("ERR_NOT_A_REAL_MESSAGE", "invented".into()),
+                ] {
+                    super::show_one(&mut script, "test", line);
+                }
             });
         }
         assert_eq!(log.0, [(0, "Bob is already in a group".to_string())]);

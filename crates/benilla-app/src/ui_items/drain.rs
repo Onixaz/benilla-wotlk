@@ -12,6 +12,7 @@ use crate::items::Items;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
 #[cfg(test)]
 use crate::pending_item_ops::PendingItemOps;
+use crate::ui_script::live::UiEvents;
 
 use super::watch::LockStep;
 use super::{slot_guid, slot_guid_count, wire_pos, INVTYPE_AMMO};
@@ -19,9 +20,9 @@ use super::{slot_guid, slot_guid_count, wire_pos, INVTYPE_AMMO};
 /// A carried item's auto-equip (`0x6dfee0`): the item goes up on the cursor (`0x520770`), then
 /// [`send_auto_equip`] runs as the held item's auto-equip, whose send clears the cursor with the
 /// item left locked (`0x6dfebd`) and whose bind question leaves it held (`0x6dfe31`). The cursor
-/// writes go through the lent view, so they run in the caller's turn. Answers whether it sent.
+/// writes go through the lent view, so they run on `ui` in the caller's turn. Answers whether it sent.
 pub(crate) fn auto_equip_item(
-    script: &mut UiScript,
+    ui: &mut UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
     objects: &Objects,
     items: &Items,
@@ -31,16 +32,15 @@ pub(crate) fn auto_equip_item(
     guid: Option<u64>,
     suppress: bool,
 ) -> bool {
-    use benilla_ui::script::world_loan::in_turn_or_now;
     let held = guid.and(super::carried_lua_pos(bag_index, slot));
     if let Some((bag, lua_slot)) = held {
-        in_turn_or_now(script, move |s| s.hold_bag_item(bag, lua_slot));
+        ui.write(move |s| s.hold_bag_item(bag, lua_slot));
     }
     let sent = send_auto_equip(
-        script, gate, objects, items, commands, bag_index, slot, guid, suppress,
+        ui, gate, objects, items, commands, bag_index, slot, guid, suppress,
     );
     if sent && held.is_some() {
-        in_turn_or_now(script, UiScript::clear_cursor_after_equip);
+        ui.write(UiScript::clear_cursor_after_equip);
     }
     sent
 }
@@ -50,7 +50,7 @@ pub(crate) fn auto_equip_item(
 /// `bonding == 2` item raises `AUTOEQUIP_BIND_CONFIRM` and sends nothing unless `suppress`, the
 /// reference's flag, which the accept's re-issue sets.
 pub(crate) fn send_auto_equip(
-    script: &mut UiScript,
+    ui: &mut UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
     objects: &Objects,
     items: &Items,
@@ -64,7 +64,7 @@ pub(crate) fn send_auto_equip(
         if let Some(guid) = guid {
             if gate.equip_binds(objects, items, commands, guid) {
                 gate.defer_equip(
-                    script,
+                    ui,
                     crate::ui_bind_confirm::PendingEquip::AutoEquip {
                         bag_index,
                         slot,
@@ -87,7 +87,7 @@ pub(crate) fn send_auto_equip(
         // The item locks before the send (`0x6dfc40` calls `0x513740`); the ammo arm does not.
         debug!("ui_items: autoequip wire {bag_index}/{slot}");
         super::watch::lock_then_send_in_turn(
-            script,
+            ui,
             LockStep {
                 guid,
                 locked: true,
@@ -136,7 +136,7 @@ pub(crate) fn run_bag_request(world: &mut World, request: BagRequest) {
 /// the send (`0x6dfe81`, `0x6dfe89`); `EquipCursorItem`'s asks no bind question (`0x51a51a`).
 fn auto_equip_step(
     In((bag, slot, ask)): In<(i64, u32, bool)>,
-    mut script: NonSendMut<UiScript>,
+    mut ui: ResMut<UiEvents>,
     items: Res<Items>,
     objects: Objects,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
@@ -153,15 +153,7 @@ fn auto_equip_step(
         .next()
         .and_then(|store| slot_guid(&store.0, bag, slot0, &objects));
     send_auto_equip(
-        &mut script,
-        &mut gate,
-        &objects,
-        &items,
-        &commands,
-        bag_index,
-        wire_slot,
-        guid,
-        !ask,
+        &mut ui, &mut gate, &objects, &items, &commands, bag_index, wire_slot, guid, !ask,
     );
 }
 
@@ -240,7 +232,7 @@ fn aimed<'a>(
 /// `EquipItemByName`'s slotted send (`0x6dff90`): the soulbind deferral, then the lock and its
 /// edge (`0x6e0136` -> `0x513740`) and `CMSG_AUTOEQUIP_ITEM_SLOT` (`0x6e016e`), in the caller's turn.
 pub(crate) fn send_equip_to_slot(
-    script: &mut UiScript,
+    ui: &mut UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
     objects: &Objects,
     items: &Items,
@@ -254,13 +246,13 @@ pub(crate) fn send_equip_to_slot(
     }
     if gate.equip_binds(objects, items, commands, guid) {
         gate.defer_equip(
-            script,
+            ui,
             crate::ui_bind_confirm::PendingEquip::Slot { bag, slot, dst },
         );
         return;
     }
     super::watch::lock_then_send_in_turn(
-        script,
+        ui,
         LockStep {
             guid,
             locked: true,
@@ -277,28 +269,22 @@ impl ScriptItemUse<'_, '_> {
     /// `UseItemByName`'s use (`0x51cd00`): the item's own use, at `aim`.
     pub(crate) fn use_item_at(
         &mut self,
-        script: &mut UiScript,
+        ui: &mut UiEvents,
         bag: i64,
         slot: u32,
         aim: crate::spell::cast_target::Aim,
     ) {
         *self.aim = Some(aim);
         if bag == benilla_ui::script::EQUIPMENT_BAG {
-            self.use_inventory_item(script, slot);
+            self.use_inventory_item(ui, slot);
         } else {
-            self.use_item(script, bag, slot);
+            self.use_item(ui, bag, slot);
         }
         *self.aim = None;
     }
 
     /// `EquipItemByName`'s send (`0x51cdb0`), an item in our trade offer refused (`0x6dffb8`).
-    pub(crate) fn equip_item(
-        &mut self,
-        script: &mut UiScript,
-        bag: i64,
-        slot: u32,
-        dst: Option<u8>,
-    ) {
+    pub(crate) fn equip_item(&mut self, ui: &mut UiEvents, bag: i64, slot: u32, dst: Option<u8>) {
         let store = self.self_q.iter().next();
         let Some(dst) = dst else {
             let Some((bag_index, wire_slot)) = wire_pos(bag, slot) else {
@@ -307,7 +293,7 @@ impl ScriptItemUse<'_, '_> {
             let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
             let guid = store.and_then(|s| slot_guid(&s.0, bag, slot0, &self.ladder.objects));
             auto_equip_item(
-                script,
+                ui,
                 &mut self.gate,
                 &self.ladder.objects,
                 &self.ladder.items,
@@ -328,7 +314,7 @@ impl ScriptItemUse<'_, '_> {
             return;
         }
         send_equip_to_slot(
-            script,
+            ui,
             &mut self.gate,
             &self.ladder.objects,
             &self.ladder.items,
@@ -341,7 +327,7 @@ impl ScriptItemUse<'_, '_> {
     /// `UseInventoryItem(id)`, a doll right-click, sent through [`super::send_item_use`], as the
     /// reference's doll click reaches the same item use a bag click does: a worn quest-starter
     /// offers its quest. Ids outside 1..=19 are refused.
-    pub(crate) fn use_inventory_item(&mut self, script: &mut UiScript, id: u32) {
+    pub(crate) fn use_inventory_item(&mut self, ui: &mut UiEvents, id: u32) {
         let Self {
             aim,
             self_q,
@@ -385,7 +371,7 @@ impl ScriptItemUse<'_, '_> {
             },
             &aimed(targeting, **aim),
             ladder,
-            script,
+            ui,
             gate,
             false,
         );
@@ -395,23 +381,23 @@ impl ScriptItemUse<'_, '_> {
     /// move with the bank open, else the reference's equip-vs-use fork and use dispatcher.
     pub(crate) fn use_container_item(
         &mut self,
-        script: &mut UiScript,
+        ui: &mut UiEvents,
         bag: i64,
         slot: u32,
         vendor: Option<u64>,
     ) {
-        self.use_at(script, bag, slot, vendor, false);
+        self.use_at(ui, bag, slot, vendor, false);
     }
 
     /// The direct item use (`0x708c20`) on a bag item, `UseQuestLogSpecialItem`'s path: the use
     /// dispatcher alone, with no sale, bank move or equip.
-    pub(crate) fn use_item(&mut self, script: &mut UiScript, bag: i64, slot: u32) {
-        self.use_at(script, bag, slot, None, true);
+    pub(crate) fn use_item(&mut self, ui: &mut UiEvents, bag: i64, slot: u32) {
+        self.use_at(ui, bag, slot, None, true);
     }
 
     fn use_at(
         &mut self,
-        script: &mut UiScript,
+        ui: &mut UiEvents,
         bag: i64,
         slot: u32,
         vendor: Option<u64>,
@@ -510,7 +496,7 @@ impl ScriptItemUse<'_, '_> {
         {
             // The held item's silent set and the clear after the send play its put-down alone (`0x6dff63`, `0x6dfebd`).
             auto_equip_item(
-                script,
+                ui,
                 gate,
                 &ladder.objects,
                 &ladder.items,
@@ -524,9 +510,9 @@ impl ScriptItemUse<'_, '_> {
         }
         // A Glyph-class template (16) fires `USE_GLYPH` (`0x5d8ad3`), then the direct use runs after its listeners at its own step (`0x5d8ae3` -> `0x708c20`).
         if !direct && clicked.is_some_and(|c| c.class == ITEM_CLASS_GLYPH) {
-            script.fire_event("USE_GLYPH", Vec::new());
+            ui.fire("USE_GLYPH", Vec::new());
             let aim = **aim;
-            super::watch::world_in_turn(script, move |w| {
+            ui.world(move |w| {
                 crate::script_calls::press_step(w, direct_use_step, (bag, slot, aim));
             });
             return;
@@ -553,9 +539,7 @@ impl ScriptItemUse<'_, '_> {
             );
             // The arm locks the paper's slot through the lent view, so it runs in the caller's turn,
             // once this applier's hold on the `World` ends.
-            benilla_ui::script::world_loan::in_turn_or_now(script, move |s| {
-                s.arm_gift_wrap(bag, slot)
-            });
+            ui.write(move |s| s.arm_gift_wrap(bag, slot));
             return;
         }
         // A quest-starter offers its quest, ahead of the readable and open arms.
@@ -577,7 +561,7 @@ impl ScriptItemUse<'_, '_> {
                 },
                 &aimed(targeting, **aim),
                 ladder,
-                script,
+                ui,
                 gate,
                 false,
             );
@@ -615,7 +599,7 @@ impl ScriptItemUse<'_, '_> {
                 loot_latch,
                 &ladder.commands,
                 true,
-                &mut *script,
+                &mut *ui,
             );
             if let Some(g) =
                 closed.filter(|&g| crate::ui_loot::dead_unit_source(&ladder.objects, g))
@@ -635,7 +619,7 @@ impl ScriptItemUse<'_, '_> {
             let item = c.guid;
             // After the close's unlock in turn: the auto-loot flag and latch, the grey lock
             // (`0x6dcded`) and the send (`0x6dce3b`), in order in the applier's turn.
-            super::watch::world_in_turn(script, move |w| {
+            ui.world(move |w| {
                 arm_item_loot(w, item);
                 super::watch::lock_now(w, lock);
                 super::watch::send_now(
@@ -663,7 +647,7 @@ impl ScriptItemUse<'_, '_> {
             },
             &aimed(targeting, **aim),
             ladder,
-            script,
+            ui,
             gate,
             false,
         );
@@ -673,12 +657,11 @@ impl ScriptItemUse<'_, '_> {
 /// The direct item use (`0x708c20`) on a bag item, at `aim` or the selection: the glyph arm's use after `USE_GLYPH`'s listeners.
 fn direct_use_step(
     In((bag, slot, aim)): In<(i64, u32, Option<crate::spell::cast_target::Aim>)>,
-    mut script: NonSendMut<UiScript>,
     mut items: ScriptItemUse,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
     *items.aim = aim;
-    items.use_item(&mut script, bag, slot);
+    items.use_item(&mut ui, bag, slot);
     *items.aim = None;
     items.ladder.press.defer(&mut ui);
 }
@@ -717,7 +700,7 @@ fn arm_item_loot(world: &mut World, item: u64) {
 /// `0x5e8b4a`).
 fn repair_step(
     In((bag, slot)): In<(i64, u32)>,
-    mut script: NonSendMut<UiScript>,
+    mut ui: ResMut<UiEvents>,
     merchant: Option<Res<crate::ui_merchant::MerchantOpen>>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     objects: Objects,
@@ -742,11 +725,11 @@ fn repair_step(
         debug!("ui_items: repair on empty slot (bag {bag} slot {slot}) — ignored");
         return;
     };
-    if purse.refuses(&mut script, Some(vendor), me, [guid]) {
+    if purse.refuses(&mut ui, Some(vendor), me, [guid]) {
         return;
     }
     debug!("ui_items: repair lua bag {bag} slot {slot} (item {guid:#x})");
-    script.play_sound_kit("ITEM_REPAIR");
+    ui.write(|s| s.play_sound_kit("ITEM_REPAIR"));
     let _ = commands.0.send(ClientCommand::RepairItem {
         vendor,
         item_guid: guid,
@@ -810,7 +793,7 @@ fn wrap_step(
 /// [`send_container_move`].
 fn move_step(
     In((mv, asked)): In<(benilla_ui::script::ContainerMove, bool)>,
-    mut script: NonSendMut<UiScript>,
+    mut ui: ResMut<UiEvents>,
     commands: Res<NetCommands>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     objects: Objects,
@@ -819,7 +802,7 @@ fn move_step(
 ) {
     if asked {
         gate.defer_equip(
-            &mut script,
+            &mut *ui,
             crate::ui_bind_confirm::PendingEquip::Swap {
                 src_bag: mv.src_bag,
                 src_slot: mv.src_slot,
@@ -830,7 +813,7 @@ fn move_step(
         return;
     }
     send_container_move(
-        &mut script,
+        &mut ui,
         &mut gate,
         &objects,
         &items,
@@ -931,7 +914,7 @@ pub(crate) fn auto_equip_gate(
 /// (destination first, `Server/Packets/Item.cpp:30-36`); a split is `CMSG_SPLIT_ITEM`. The
 /// accept's re-issue runs it with `suppress`. False when deferred behind `EQUIP_BIND_CONFIRM`.
 pub(crate) fn send_container_move(
-    script: &mut UiScript,
+    ui: &mut UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
     objects: &Objects,
     items: &Items,
@@ -963,14 +946,12 @@ pub(crate) fn send_container_move(
                 SwapGate::Wait(entry) => {
                     items.template(entry, 0, commands);
                     // The wait is left on the record's store, read with the `World` lent, in the caller's turn.
-                    benilla_ui::script::world_loan::in_turn_or_now(script, move |s| {
-                        s.keep_swap_for_record(entry, mv)
-                    });
+                    ui.write(move |s| s.keep_swap_for_record(entry, mv));
                     return false;
                 }
                 SwapGate::Ask(entry) if gate.usable(entry) => {
                     gate.defer_equip(
-                        script,
+                        ui,
                         crate::ui_bind_confirm::PendingEquip::Swap {
                             src_bag: mv.src_bag,
                             src_slot: mv.src_slot,
@@ -1066,9 +1047,9 @@ fn run_container_clicks(world: &mut World) {
                         world
                             .run_system_once_with(
                                 |In((bag, slot)): In<(i64, u32)>,
-                                 mut script: NonSendMut<UiScript>,
+                                 mut ui: ResMut<UiEvents>,
                                  mut items: ScriptItemUse| {
-                                    items.use_container_item(&mut script, bag, slot, None);
+                                    items.use_container_item(&mut ui, bag, slot, None);
                                 },
                                 (bag, slot),
                             )
@@ -1510,8 +1491,7 @@ pub(super) enum AnswerStep {
 #[allow(clippy::too_many_arguments)] // the senders' state, one parameter each
 pub(super) fn equip_answer_step(
     In(step): In<AnswerStep>,
-    mut script: NonSendMut<UiScript>,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ui: ResMut<UiEvents>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     objects: Objects,
     items: Res<Items>,
@@ -1541,7 +1521,7 @@ pub(super) fn equip_answer_step(
                 dst_slot,
             }) => {
                 if send_container_move(
-                    &mut script,
+                    &mut ui,
                     &mut gate,
                     &objects,
                     &items,
@@ -1558,10 +1538,7 @@ pub(super) fn equip_answer_step(
                 ) {
                     // The swap clears the cursor after its send (`0x6e021d` -> `0x6dfc0d`),
                     // leaving the item locked until the server answers.
-                    benilla_ui::script::world_loan::in_turn_or_now(
-                        &mut script,
-                        UiScript::clear_cursor_after_equip,
-                    );
+                    ui.write(UiScript::clear_cursor_after_equip);
                 }
             }
             Some(PendingEquip::Slot { bag, slot, dst }) => {
@@ -1580,7 +1557,7 @@ pub(super) fn equip_answer_step(
                 }
                 // The lock, its edge and the usable update (`0x6e0136` -> `0x513740`), each at its place ahead of the send (`0x6e016e`).
                 super::watch::lock_then_send_in_turn(
-                    &mut script,
+                    &mut ui,
                     LockStep {
                         guid,
                         locked: true,
@@ -1598,7 +1575,7 @@ pub(super) fn equip_answer_step(
                 guid,
             }) => {
                 auto_equip_item(
-                    &mut script,
+                    &mut ui,
                     &mut gate,
                     &objects,
                     &items,
@@ -1647,7 +1624,6 @@ fn run_equip_answer(world: &mut World, answer: benilla_ui::script::PendingEquipA
 /// `suppress` set (`0x708c20`). The pending state is one cell, taken on the first accept, so a
 /// doubled accept does nothing.
 fn bind_on_use_step(
-    mut script: NonSendMut<UiScript>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     targeting: crate::spell::cast_target::CastTargeting,
     mut ladder: crate::spell::CastLadder,
@@ -1664,7 +1640,7 @@ fn bind_on_use_step(
         it,
         &targeting.context(),
         &mut ladder,
-        &mut script,
+        &mut ui,
         &mut gate,
         true,
     );

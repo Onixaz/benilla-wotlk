@@ -127,8 +127,14 @@ pub(crate) fn flush_swing(pending: &mut PendingImpacts, attacker: Entity) -> Opt
 
 /// Fire the cached swings on their impact keys, the victim's `UNIT_COMBAT` at the key
 /// (`0x755e40` -> `0x755a60`). Runs after [`super::events::fire_anim_events`] so a key fires the
-/// frame it is crossed.
-pub(super) fn route_swing_impacts(
+/// frame it is crossed. The keys' `UNIT_COMBAT` fire inside the step, in key order, as the victim
+/// round raises them (`0x755a60`).
+pub(crate) fn route_swing_impacts(world: &mut World) {
+    crate::script_calls::raising_step(world, route_swing_impacts_body);
+}
+
+/// [`route_swing_impacts`]'s body: what it raises fires as the step returns.
+fn route_swing_impacts_body(
     mut events: MessageReader<AnimSoundEvent>,
     mut pending: ResMut<PendingImpacts>,
     entities: Query<(), With<crate::net::NetEntity>>,
@@ -137,9 +143,8 @@ pub(super) fn route_swing_impacts(
     mut out: MessageWriter<SwingImpact>,
     mut defenses: MessageWriter<DefenseAnim>,
     mut slows: MessageWriter<SwingSlowdown>,
-    mut ecs: Commands,
+    mut ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
 ) {
-    let mut ui = crate::ui_script::live::UiEvents::default();
     for ev in events.read() {
         if let Some(natural) = impact_tag(&ev.ident) {
             // The key consumes the record.
@@ -164,8 +169,11 @@ pub(super) fn route_swing_impacts(
                 if lootable_victim(&stores, p.swing.victim) {
                     continue;
                 }
-                if let Some(victim) = p.swing.victim.and_then(|v| guids.get(v).ok()) {
-                    crate::ui_unit::melee_unit_combat(&mut ui, victim.0, &p.swing);
+                if let (Some(ui), Some(victim)) = (
+                    ui.as_deref_mut(),
+                    p.swing.victim.and_then(|v| guids.get(v).ok()),
+                ) {
+                    crate::ui_unit::melee_unit_combat(ui, victim.0, &p.swing);
                 }
                 out.write(SwingImpact {
                     swing: p.swing,
@@ -206,8 +214,6 @@ pub(super) fn route_swing_impacts(
     if !pending.0.is_empty() {
         pending.0.retain(|e, _| entities.contains(*e));
     }
-    // The keys' signals, in key order, as the system's commands apply.
-    crate::ui_script::live::fire_after(&mut ecs, ui);
 }
 
 #[cfg(test)]

@@ -29,6 +29,17 @@ macro_rules! drain_field {
     }};
 }
 
+/// A call a verb made where no host took it ([`calls::unlent`]): the client reports one made with
+/// nothing lent, and a fixture records it on `$model`.
+macro_rules! unlent {
+    ($model:expr, $call:expr $(,)?) => {{
+        #[cfg(any(test, feature = "fixtures"))]
+        $crate::script::calls::unlent(&mut *$model, $call);
+        #[cfg(not(any(test, feature = "fixtures")))]
+        $crate::script::calls::lost(&*$model, stringify!($call));
+    }};
+}
+
 /// `drain_field!`'s read: the field at its default, nothing to take.
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -323,9 +334,8 @@ pub use battlefield_score::{
 pub use bind_confirm::PendingEquipAnswer;
 pub use calendar::scrub as scrub_text;
 pub use calls::{
-    apply_queued, set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt,
-    GuildBankVerdict, HostAnswer, HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode,
-    ScriptCall, VerbPress,
+    set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt, GuildBankVerdict, HostAnswer,
+    HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode, ScriptCall, VerbPress,
 };
 pub use camera_view::{
     CameraViewRequest, CAMERA_USER_VIEW_MAX, CAMERA_USER_VIEW_MIN, CAMERA_VIEW_COUNT,
@@ -881,21 +891,17 @@ pub(crate) struct ModelGuard<'a> {
     inner: Option<mlua::AppDataRefMut<'a, ModelCell>>,
     at: u64,
     who: (&'static str, u32),
-    /// The CVar writes count ([`Model::cvar_sets`]) when the borrow was taken: past it, a write is this borrow's.
-    cvars_at: u64,
 }
 
 impl<'a> ModelGuard<'a> {
     fn borrow(lua: &'a mlua::Lua, who: &std::panic::Location<'static>) -> Self {
         let inner = lua.app_data_mut::<ModelCell>().expect("model app_data set");
         let at = inner.epoch();
-        let cvars_at = inner.cvar_sets;
         ModelGuard {
             lua,
             inner: Some(inner),
             at,
             who: (who.file(), who.line()),
-            cvars_at,
         }
     }
 
@@ -976,15 +982,18 @@ impl Drop for ModelGuard<'_> {
     fn drop(&mut self) {
         self.charge();
         // A CVar write made under this borrow reaches the engine table as it ends, inside the
-        // call that made it, as 12340's one table takes it in the set (`0x7668c0`); a call that
-        // only moved the queue (a failed apply put back) is no write and applies nothing.
-        let cvar_written = self
-            .inner
-            .as_ref()
-            .is_some_and(|m| m.cvar_sets > self.cvars_at);
-        if cvar_written && world_loan::lent() && !std::thread::panicking() {
-            self.inner = None;
-            calls::apply_queued(self.lua);
+        // call that made it, as 12340's one table takes it in the set (`0x7668c0`); with no
+        // `World` lent no host takes it, as any verb's call, and nothing waits for a later borrow.
+        let Some(model) = self.inner.as_mut() else {
+            return;
+        };
+        if model.cvar_writes.is_empty() || std::thread::panicking() {
+            return;
+        }
+        let writes = std::mem::take(&mut model.cvar_writes);
+        self.inner = None;
+        for (name, value) in writes {
+            calls::make(self.lua, ScriptCall::CvarSet { name, value });
         }
     }
 }
@@ -1521,6 +1530,13 @@ impl UiScript {
         self.model_ref().clock_live.set(live);
     }
 
+    /// Make this VM the client's: it lends its state into every call into Lua, so a verb or host
+    /// step that runs with nothing lent is lost, and `report` hears it in place of a fixture's
+    /// record ([`calls::unlent`]).
+    pub fn report_lost_verbs(&mut self, report: fn(&str)) {
+        self.model_mut().lost_verb = Some(report);
+    }
+
     /// Seat a ping at the world point `point` for the pinger `guid`, as `MSG_MINIMAP_PING`'s
     /// handler does (`0x6e36d6` runs the seat, `0x57eb80`): the point is stored and `MINIMAP_PING`
     /// fires at once with the pinger's token, nothing without the player object.
@@ -1542,7 +1558,7 @@ impl UiScript {
 
     /// Run a chunk under the name the 1.12 client gives it ([`addon_chunk_name`] for addon files).
     pub fn run_chunk_named(&self, chunk: &[u8], name: &str) -> mlua::Result<()> {
-        world_loan::assert_not_quiet(&self.lua);
+        world_loan::assert_not_held();
         self.lua
             .load(crate::source::chunk(chunk))
             .set_name(name)
@@ -1554,7 +1570,7 @@ impl UiScript {
     /// the chunk compiles as `?` and runs as secure code; a compile or run error goes to the error
     /// handler, never to the caller.
     pub fn execute_secure(&self, chunk: &str) {
-        world_loan::assert_not_quiet(&self.lua);
+        world_loan::assert_not_held();
         let lua = &self.lua;
         let compiled = taint::run_as(0, || {
             lua.load(chunk)
@@ -1579,7 +1595,7 @@ impl UiScript {
 
     /// Load and evaluate a Lua chunk, returning its result: for tests and one-shot queries.
     pub fn eval<T: mlua::FromLuaMulti>(&self, chunk: &str) -> mlua::Result<T> {
-        world_loan::assert_not_quiet(&self.lua);
+        world_loan::assert_not_held();
         self.lua.load(chunk).set_mode(mlua::ChunkMode::Text).eval()
     }
 
@@ -1634,7 +1650,7 @@ impl UiScript {
         true
     }
 
-    /// The submitted lines left waiting where no host state was lent, in order.
+    /// The submitted lines a fixture recorded where no host state was lent, in order.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_chat_input(&mut self) -> Vec<String> {
         self.take_calls_where(|c| match c {
@@ -1644,7 +1660,7 @@ impl UiScript {
     }
 
     /// Submit a line as if typed into the chat EditBox, for probes (`WOW_PROBE_CHAT`): the host
-    /// runs it now where its state is lent, else at the next apply of the waiting calls.
+    /// runs it inside this call over its lent state; with nothing lent it is a lost verb.
     pub fn push_chat_input(&mut self, line: String) {
         calls::make(&self.lua, calls::ScriptCall::ChatLine(line));
     }
