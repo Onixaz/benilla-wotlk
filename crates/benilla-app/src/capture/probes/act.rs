@@ -143,59 +143,8 @@ fn probe_input_by_name(name: &str) -> Option<ProbeInput> {
     match name {
         "MouseLeft" => Some(ProbeInput::Button(MouseButton::Left)),
         "MouseRight" => Some(ProbeInput::Button(MouseButton::Right)),
-        _ => probe_key_by_name(name).map(ProbeInput::Key),
+        _ => crate::train::key_by_name(name).map(ProbeInput::Key),
     }
-}
-
-/// The key names [`ProbeKeyPlugin`] accepts.
-pub(super) fn probe_key_by_name(name: &str) -> Option<KeyCode> {
-    Some(match name {
-        "Space" => KeyCode::Space,
-        // A movie frame's skip key, beside SPACE and ENTER.
-        "Escape" => KeyCode::Escape,
-        "W" => KeyCode::KeyW,
-        "A" => KeyCode::KeyA,
-        "S" => KeyCode::KeyS,
-        "D" => KeyCode::KeyD,
-        "Q" => KeyCode::KeyQ,
-        "E" => KeyCode::KeyE,
-        "X" => KeyCode::KeyX,
-        "Z" => KeyCode::KeyZ,
-        "Tab" => KeyCode::Tab,
-        // TOGGLEAUTORUN's 1.12 default; with `WOW_PROBE_LOOK` it scripts a drive.
-        "NumLock" => KeyCode::NumLock,
-        // The nameplate toggles: `V`, `Shift`+`V`, `Ctrl`+`V`.
-        "V" => KeyCode::KeyV,
-        // A window toggle (TOGGLEBACKPACK) and an action button (ACTIONBUTTON1), by their 1.12
-        // defaults.
-        "B" => KeyCode::KeyB,
-        "1" => KeyCode::Digit1,
-        // Free-fly is the dev chord (`Ctrl`+`Shift`) + `F` (`player.rs`); a held `Ctrl` is its ×5
-        // speed boost (`camera.rs`).
-        "F" => KeyCode::KeyF,
-        "Ctrl" => KeyCode::ControlLeft,
-        "Shift" => KeyCode::ShiftLeft,
-        // The cost pill's toggle, dev chord + `P` (`perf::hud::toggle_hud`); it starts hidden.
-        "P" => KeyCode::KeyP,
-        // Text editing: `EditBox` has no Lua deletion API, so caret and deletion need real keys,
-        // alone or under a held `Ctrl`.
-        "K" => KeyCode::KeyK,
-        "N" => KeyCode::KeyN,
-        "U" => KeyCode::KeyU,
-        "Backspace" => KeyCode::Backspace,
-        "Delete" => KeyCode::Delete,
-        "Left" => KeyCode::ArrowLeft,
-        "Right" => KeyCode::ArrowRight,
-        "Home" => KeyCode::Home,
-        "End" => KeyCode::End,
-        // Enter at character select enters the world (`char_select::input`): `/logout` then
-        // `Enter` is a relog in one process, since `WOW_CHAR` applies once (`run_mode`).
-        "Enter" => KeyCode::Enter,
-        // The SCREENSHOT binding's key; a Lua `TakeScreenshot()` skips the binding. On macOS it
-        // arrives as F13 (`bindings::chord`'s fold) under the same token.
-        "PrintScreen" => KeyCode::PrintScreen,
-        _ => return None,
-    })
 }
 
 #[derive(Resource)]
