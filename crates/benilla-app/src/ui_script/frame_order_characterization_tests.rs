@@ -293,6 +293,61 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     assert_eq!(order(&rig), [Ui, Client, Glue], "the attack stopped");
 }
 
+/// The idles that ran, in run order.
+#[derive(Resource, Default)]
+struct IdleTurns(Vec<&'static str>);
+
+fn movement_turn(mut turns: ResMut<IdleTurns>) {
+    turns.0.push("movement");
+}
+
+fn client_turn(mut turns: ResMut<IdleTurns>) {
+    turns.0.push("client");
+}
+
+fn ui_turn(mut turns: ResMut<IdleTurns>) {
+    turns.0.push("ui");
+}
+
+/// The movement idle (`0x6f1490`) runs ahead of the client and UI idles in every frame: it
+/// registers at 2.0 (`0x4015d3`, from `0x405662`), above their 0.0 (`0x40566e`, `0x52ae4f`), and
+/// the list runs by priority first (`0x4804f0`), so a `/reload`'s re-registration of the UI idle
+/// never passes it.
+#[test]
+fn the_movement_idle_runs_ahead_of_the_client_and_ui_idles() {
+    use crate::game_loop::{IdleHandler, IdleWork};
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.app
+        .init_resource::<IdleTurns>()
+        .add_systems(
+            Update,
+            movement_turn
+                .in_set(crate::game_loop::IdleStep::Movement)
+                .before(crate::player::PlayerControlSet),
+        )
+        .add_systems(IdleWork(IdleHandler::Client), client_turn)
+        .add_systems(IdleWork(IdleHandler::Ui), ui_turn);
+    let mut frame = |rig: &mut Rig| {
+        rig.app.world_mut().resource_mut::<IdleTurns>().0.clear();
+        rig.run(1);
+        rig.app.world().resource::<IdleTurns>().0.clone()
+    };
+    assert_eq!(
+        frame(&mut rig),
+        ["movement", "client", "ui"],
+        "a fresh login"
+    );
+    lua(&mut rig, "ReloadUI()");
+    rig.run(3);
+    assert_eq!(
+        frame(&mut rig),
+        ["movement", "ui", "client"],
+        "after a /reload"
+    );
+}
+
 /// Auto Shot, the hunter's auto-ranged spell (`AttributesEx4 & 0x1000000`).
 const AUTO_SHOT: u32 = 75;
 /// The monster the hunter scenarios attack.
