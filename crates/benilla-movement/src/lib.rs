@@ -11,4 +11,5 @@ pub mod facet;
 pub mod fall;
 pub mod flags;
 pub mod math;
+pub mod sweep;
 pub mod x87;
