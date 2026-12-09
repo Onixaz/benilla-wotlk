@@ -336,19 +336,42 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| press_verb(world, verb)).is_some();
     }
     let applied = with_world(|world| {
+        // A load that holds its VM out of the `World` (the world-entry addon walk, `/reload`)
+        // lends it for the call, so the applier, the setter's tail and the raises reach the VM
+        // that called, as every verb does in 12340's one Lua state.
+        let parked = !world.contains_non_send::<UiScript>();
+        if parked {
+            world.insert_non_send_resource(UiScript::in_call(lua));
+        }
         // The setter's tail at the selection write (`0x524f38`-`0x524f54`), then its rest
         // (`0x524f59`-`0x524f98`), ahead of what the call raises after it: the cast's attack pick
         // selects before the send (`0x80d661`, `0x80b556`).
-        step_then_fire(
+        let applied = step_then_fire(
             world,
             |world| {
                 crate::target::hold_setter_rest(world, |world| {
-                    world.run_system_cached_with(apply_one, call).ok()
+                    match world.run_system_cached_with(apply_one, call) {
+                        Ok(applied) => Some(applied),
+                        // The client's world (its loop and the selection) holds every applier's
+                        // state: a call that cannot apply there fails a debug build rather than
+                        // vanish; a test rig lending part of a world leaves it to the fixture's record.
+                        Err(e)
+                            if world.contains_resource::<crate::game_loop::IdleList>()
+                                && world.contains_resource::<crate::target::Selection>() =>
+                        {
+                            step_ran::<Applied, _>(Err(e))
+                        }
+                        Err(_) => None,
+                    }
                 })
             },
             |world, &(_, rest)| crate::target::setter_tail(world, rest),
         )
-        .0
+        .0;
+        if parked {
+            world.remove_non_send_resource::<UiScript>();
+        }
+        applied
     })
     .flatten();
     match applied {
@@ -1443,6 +1466,34 @@ mod tests {
                     .collect();
             assert_eq!(sends, vec![ME, 0], "selected before: {selected_before}");
         }
+    }
+
+    /// A load that holds its VM out of the `World` (the world-entry addon walk and `/reload` lend
+    /// the `World` around a VM they own) still selects inside the call, as 12340's one Lua state
+    /// does: `TargetUnit` from an `ADDON_LOADED` handler commits and sends before it returns.
+    #[test]
+    fn a_selection_verb_acts_inside_a_load_that_holds_its_vm() {
+        let mut f = frame(false);
+        let world = f.app.world_mut();
+        let mut vm = world
+            .remove_non_send_resource::<UiScript>()
+            .expect("the frame's VM");
+        crate::ui_script::live::lend_world(world, &mut vm, |s| {
+            s.run(r#"TargetUnit("player")"#).expect("the script runs")
+        });
+        assert!(
+            !world.contains_non_send::<UiScript>(),
+            "the loan ends with the call"
+        );
+        assert_eq!(world.resource::<Selection>().guid, Some(ME));
+        let sends: Vec<u64> =
+            f.rx.try_iter()
+                .filter_map(|c| match c {
+                    ClientCommand::SetSelection { guid } => Some(guid),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(sends, vec![ME]);
     }
 
     /// `TargetNearestEnemy` commits through the selection setter before it returns, so the cast
