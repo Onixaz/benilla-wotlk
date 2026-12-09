@@ -75,8 +75,8 @@ WOW_INSTALL=/path/to/WoW cargo play
 ### Faster with a profile
 
 `cargo play` reads a profile of how the game runs on your machine when you have recorded one, and
-builds with profile-guided optimization (PGO): about 5-10% more frames per second. The repository
-does not ship a profile for `cargo play`; record one once:
+builds with profile-guided optimization (PGO): about 5-10% more frames per second where the CPU
+sets the frame rate. The repository does not ship a profile for `cargo play`; record one once:
 
 ```sh
 rustup component add llvm-tools
@@ -90,6 +90,12 @@ writes the profile to `benilla-config/pgo/`, replacing the last one, and the nex
 rebuilds with it, about 25 minutes of building for the two. `cargo play` says whether it built
 with a profile. Record a new one after a Rust toolchain update. See
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md).
+
+`scripts/pgo-train.sh auto` plays those minutes for you: the client logs in, runs a lap of Dalaran,
+watches a battle at Havenshire and quits, about five minutes. It needs a GM account on a server
+with the AzerothCore command set, named in `.probe-identity` (see "A server to test against" in
+[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md)). Its window stays on top until it ends; leave the
+screen unlocked.
 
 For the last few percent, set `BENILLA_PGO_LTO=fat` for both commands. They then use fat link-time
 optimization (LTO), with a profile of its own, which measures 3–7% more FPS than the
