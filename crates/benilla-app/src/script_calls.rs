@@ -431,12 +431,17 @@ where
     out
 }
 
-/// A scheduled step that raises: `system` runs holding the `World`, and what it queued on the handler queue fires with the `World` lent as it returns, before any other system runs, as the event raise runs its listeners inside the raising code (`0x81b530`).
+/// A scheduled step that raises: `system` runs holding the `World`, and what it queued on the handler queue fires with the `World` lent as it returns, before any other system runs, as the event raise runs its listeners inside the raising code (`0x81b530`). A step whose parameters are absent (no window after a quit) is skipped silently, as the scheduler skips it.
 pub(crate) fn raising_step<M, S>(world: &mut World, system: S)
 where
     S: IntoSystem<(), (), M> + 'static,
 {
-    step_ran(world.run_system_cached(system));
+    match world.run_system_cached(system) {
+        Err(bevy::ecs::system::RegisteredSystemError::Skipped(_)) => return,
+        ran => {
+            step_ran(ran);
+        }
+    }
     crate::ui_script::live::fire_handler_events(world);
 }
 
@@ -904,7 +909,6 @@ fn cast_as_pet(cast: &mut crate::spell::ScriptCast, out: crate::ui_pet::PetCast)
 #[cfg(test)]
 pub(crate) fn apply_recorded_calls(world: &mut World) {
     crate::ui_script::safe_world::lend(world, |script| {
-        script.settle_cvar_writes();
         let lua = script.lua().clone();
         let mut calls = script.take_script_calls().into_iter();
         while let Some(call) = calls.next() {
@@ -992,6 +996,26 @@ mod tests {
         struct Absent;
         let mut world = World::new();
         press_step(&mut world, |_: In<()>, _: Res<Absent>| {}, ());
+    }
+
+    /// A scheduled step whose `Single` matches nothing (the window gone after a quit) is skipped silently, as the scheduler skips it.
+    #[test]
+    fn a_raising_step_with_no_window_is_skipped_silently() {
+        #[derive(Component)]
+        struct Window;
+        #[derive(Resource, Default)]
+        struct Ran(bool);
+        let mut world = World::new();
+        world.init_resource::<Ran>();
+        raising_step(&mut world, |_: Single<&Window>, mut ran: ResMut<Ran>| {
+            ran.0 = true
+        });
+        assert!(!world.resource::<Ran>().0);
+        world.spawn(Window);
+        raising_step(&mut world, |_: Single<&Window>, mut ran: ResMut<Ran>| {
+            ran.0 = true
+        });
+        assert!(world.resource::<Ran>().0);
     }
 
     struct Frame {
