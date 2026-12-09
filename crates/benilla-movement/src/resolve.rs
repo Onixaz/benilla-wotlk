@@ -1,0 +1,77 @@
+//! What one move resolves against: the block, the facet lists and the world that fills them, and
+//! the unit the block belongs to, which the layer calls out to for what is not movement.
+
+use crate::block::MoveBlock;
+use crate::contact::{sweep_body, Contact};
+use crate::gather::Gather;
+use crate::lists::{FacetLists, List};
+use crate::math::{Facet, Vec3};
+
+/// The unit's side of a move: the calls the layer makes out of itself. Each is a client function
+/// that reaches past movement (the object manager, the network, the unit's state machine).
+pub trait Unit {
+    /// Attaches the body to the object a facet came from, or detaches it for zero (`0x6ec7b0`).
+    /// The client does it only for the unit it moves itself, never while a spline runs, and keeps
+    /// a body inside its transport's bounds attached; it changes [`MoveBlock::transport`] when it
+    /// attaches. Whether it did.
+    fn set_transport(&mut self, b: &mut MoveBlock, id: u64) -> bool;
+
+    /// Gives up `ms` the move could not use (`0x6e9b20`): for the unit the client moves, it tells
+    /// the server the time was skipped.
+    fn skip_time(&mut self, b: &MoveBlock, ms: u32);
+
+    /// A fall ended on the ground at `time` (`0x6e9270`), which resets the unit's fall state.
+    fn fall_reset(&mut self, b: &MoveBlock, time: u32);
+
+    /// Applies the moves that waited for the fall to end (`0x6eb3b0`): a pending stop, strafe
+    /// stop, forward or backward and strafe, each through the unit's state machine, then clears
+    /// the pending bits (`0x1fc000`). Whether the four move bits changed.
+    fn pending_actions(&mut self, b: &mut MoveBlock) -> bool;
+}
+
+/// One move in progress: the block it moves, the lists it sweeps, the gather that refills them,
+/// and the unit's side.
+pub struct Resolve<'a, 'w> {
+    pub block: &'a mut MoveBlock,
+    pub lists: &'a mut FacetLists,
+    pub gather: Gather<'w>,
+    pub unit: &'a mut dyn Unit,
+}
+
+impl Resolve<'_, '_> {
+    /// Whether the client controls the unit (`0x716710`).
+    pub fn locally_controlled(&self) -> bool {
+        self.gather.mover.locally_controlled
+    }
+
+    /// How far the body moves from where it stands along `dir` before it touches a movement
+    /// facet, up to `distance` ([`sweep_body`] from the block's own position, the lists brought
+    /// up to date for the move first). `None` when that gather fails.
+    pub fn sweep(&mut self, dir: Vec3, distance: f32) -> Option<Contact> {
+        let Self {
+            block,
+            lists,
+            gather,
+            ..
+        } = self;
+        let b: &MoveBlock = block;
+        sweep_body(b, lists, List::Movement, dir, distance, None, |l, mv| {
+            gather.for_move(b, l, mv)
+        })
+    }
+
+    /// The movement list's length: the index a sweep that meets nothing reports.
+    pub fn facet_count(&self) -> usize {
+        self.lists.movement.len()
+    }
+
+    /// The movement facet at `i`.
+    pub fn facet(&self, i: usize) -> Facet {
+        self.lists.movement[i]
+    }
+
+    /// The id the world gave the movement facet at `i`.
+    pub fn facet_id(&self, i: usize) -> u64 {
+        self.lists.movement_ids.get(i).copied().unwrap_or(0)
+    }
+}
