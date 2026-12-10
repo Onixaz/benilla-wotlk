@@ -108,6 +108,17 @@ pub(crate) enum WorldStep {
     StateTimers,
 }
 
+/// The dev instruments, which have no 12340 counterpart, by what they do: [`Probe::Act`] drives the
+/// client as a player does, so it runs in the input pass (`0x480410`), where a player's keys,
+/// clicks and typed lines run; [`Probe::Read`] reads the frame, so it runs with the render.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Probe {
+    /// Keys, clicks, chat lines, Lua chunks and the window, as a player's input.
+    Act,
+    /// Counters, censuses and readbacks of the frame's state.
+    Read,
+}
+
 /// The paint's engine half, `PostUpdate`, which Bevy runs after every `Update` step and before the
 /// render sub-app draws: the world update's work on what Bevy propagates there, then the render's
 /// inputs that read it. Its own chain keeps 12340's order inside it, the objects' display
@@ -471,7 +482,8 @@ fn map_post_sets(app: &mut App) {
         (
             (PostPaint::WorldUpdate, PostPaint::Render).chain(),
             WorldWork::Update.in_set(PostPaint::WorldUpdate),
-            (WorldWork::Render, benilla_assets::TexPolicySet).in_set(PostPaint::Render),
+            (WorldWork::Render, benilla_assets::TexPolicySet, Probe::Read)
+                .in_set(PostPaint::Render),
         ),
     );
 }
@@ -492,6 +504,7 @@ fn map_sets(app: &mut App) {
                 crate::player::WorldClickSet,
                 crate::ui_script::PointerArbiter,
                 crate::ui_action::drop_item::DropSet,
+                Probe::Act,
             )
                 .in_set(GameLoop::Input),
             // The poll: the packet stream, then the session's edges and the handler stand-ins that
@@ -576,6 +589,7 @@ fn map_sets(app: &mut App) {
                 // What reads the frame's drawn set: the sprites nothing showed, the static pass's
                 // camera.
                 WorldWork::Render,
+                Probe::Read,
             )
                 .in_set(PaintStep::Render),
         ),

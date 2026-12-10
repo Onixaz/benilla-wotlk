@@ -52,7 +52,7 @@ impl Plugin for LiveFpsPlugin {
             occluded_now: false,
             occluded_frames: 0,
         })
-        .add_systems(Update, drive_live_fps);
+        .add_systems(Update, drive_live_fps.in_set(crate::game_loop::Probe::Read));
         WorldCensus::churn_counters(app);
         // The UI pass's material joins the engine's churn tally.
         WorldCensus::count_churn::<crate::ui_pass::UiQuadMaterial>(app, "uiquad");

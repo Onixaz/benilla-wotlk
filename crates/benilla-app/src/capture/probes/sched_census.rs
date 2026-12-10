@@ -19,8 +19,14 @@ pub(crate) struct SchedCensusPlugin;
 impl Plugin for SchedCensusPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DumpedSchedules>()
-            .add_systems(Update, census_vantage("main", "Update"))
-            .add_systems(PostUpdate, census_vantage("main", "PostUpdate"))
+            .add_systems(
+                Update,
+                census_vantage("main", "Update").in_set(crate::game_loop::Probe::Read),
+            )
+            .add_systems(
+                PostUpdate,
+                census_vantage("main", "PostUpdate").in_set(crate::game_loop::Probe::Read),
+            )
             .add_systems(Last, census_exit);
         // The render app is still a sub-app here; pipelining detaches it at cleanup.
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {

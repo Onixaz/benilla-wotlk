@@ -15,7 +15,10 @@ impl Plugin for NodeProbePlugin {
             .and_then(|v| v.parse().ok())
             .unwrap_or(10.0);
         app.insert_resource(NodeProbe { at, fired: false })
-            .add_systems(Update, fire_node_probe);
+            .add_systems(
+                Update,
+                fire_node_probe.in_set(crate::game_loop::Probe::Read),
+            );
     }
 }
 
@@ -101,7 +104,10 @@ impl Plugin for EntityCensusPlugin {
             .and_then(|v| v.parse().ok())
             .unwrap_or(10.0);
         app.insert_resource(EntityCensus { at, fired: false })
-            .add_systems(Update, fire_entity_census);
+            .add_systems(
+                Update,
+                fire_entity_census.in_set(crate::game_loop::Probe::Read),
+            );
     }
 }
 

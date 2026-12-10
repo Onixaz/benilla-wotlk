@@ -178,7 +178,8 @@ fn cross_slot_orders(f: &Frame) -> Vec<String> {
 
 /// The slot census: every `Update` system by its path, and the slot it must be in. A row ending
 /// in `::` covers a module, any other names one system; the longest row that matches a name, its
-/// generics cut, wins. `Engine` rows name the foreign systems that run in no slot.
+/// generics cut, wins. `Engine` rows name the foreign systems that run in no slot, `Between` the
+/// instruments that sit at a slot boundary, each with its reason.
 const CENSUS: &[(&str, &str)] = &[
     // The event timers (`0x481100`).
     ("benilla_app::game_loop::", "Timers"),
@@ -203,6 +204,9 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_pet::", "Input"),
     ("benilla_app::ui_script::", "Input"),
     ("benilla_app::ui_tradeskill::", "Input"),
+    // The dev instruments that drive the client as a player does ([`Probe::Act`]).
+    ("benilla_app::capture::", "Input"),
+    ("benilla_app::train::", "Input"),
     // The network poll (`0x47dc20`): each packet's handler, and what the world drops on a leave.
     ("benilla_app::account_data::", "Net"),
     ("benilla_app::char_select::", "Net"),
@@ -355,10 +359,16 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::cinematic::start_pending", "Paint/Render"),
     ("benilla_app::combat_log::", "Paint/Render"),
     ("benilla_app::combat_text::", "Paint/Render"),
+    #[cfg(not(target_os = "macos"))]
     (
         "benilla_app::cursor::other::place_software_cursor",
         "Paint/Render",
     ),
+    // The macOS cursor's park and set, the frame's last word on the pointer.
+    #[cfg(target_os = "macos")]
+    ("benilla_app::cursor::park_displayed_cursor", "Paint/Render"),
+    #[cfg(target_os = "macos")]
+    ("benilla_app::cursor::macos::", "Paint/Render"),
     ("benilla_app::death::", "Paint/Render"),
     ("benilla_app::debug_panel::journal::", "Paint/Render"),
     ("benilla_app::doodad_events::", "Paint/Render"),
@@ -370,6 +380,57 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::minimap::", "Paint/Render"),
     ("benilla_app::nameplates::drive_nameplates", "Paint/Render"),
     ("benilla_app::perf::", "Paint/Render"),
+    // The phase stamps close a span at each slot boundary, between slots, not in one.
+    ("benilla_app::perf::phases::", "Between"),
+    // The dev instruments that read the frame ([`Probe::Read`]) and the capture's scene parts.
+    ("benilla_app::capture::depth_probe::", "Paint/Render"),
+    ("benilla_app::capture::live_shot::", "Paint/Render"),
+    ("benilla_app::capture::phase_probe::", "Paint/Render"),
+    ("benilla_app::capture::pick_probe::", "Paint/Render"),
+    ("benilla_app::capture::pin_scene", "Paint/Render"),
+    ("benilla_app::capture::waterfx::", "Paint/Render"),
+    (
+        "benilla_app::capture::probes::dress_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::ground_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::lift_census::",
+        "Paint/Render",
+    ),
+    ("benilla_app::capture::probes::live_fps::", "Paint/Render"),
+    (
+        "benilla_app::capture::probes::particle_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::sched_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::trail_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::visual_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::world_census::",
+        "Paint/Render",
+    ),
+    ("benilla_app::capture::fxview::", "Paint/WorldUpdate"),
+    (
+        "benilla_app::capture::probes::act::fire_probe_glue_lua",
+        "Paint/LayerUpdate",
+    ),
+    // The capture's stand-ins for the server, in the poll.
+    ("benilla_app::capture::glue_create::", "Net"),
+    ("benilla_app::capture::realm_list::", "Net"),
+    ("benilla_app::capture::subject::", "Net"),
     ("benilla_app::pipe_warm::", "Paint/Render"),
     ("benilla_app::player::setup::", "Paint/Render"),
     ("benilla_app::portrait::", "Paint/Render"),
@@ -477,6 +538,19 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::footprints::", "Post/Render"),
     ("benilla_app::nameplates::", "Post/Render"),
     ("benilla_app::perf::", "Post/Render"),
+    (
+        "benilla_app::perf::census::transform_census",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_app::perf::census::transform_census_by_archetype",
+        "Post/WorldUpdate",
+    ),
+    ("benilla_app::capture::depth_probe::", "Post/Render"),
+    (
+        "benilla_app::capture::probes::sched_census::",
+        "Post/Render",
+    ),
     ("benilla_app::pipe_warm::", "Post/Render"),
     ("benilla_app::raid_marks::", "Post/Render"),
     ("benilla_app::screen_fade::", "Post/Render"),
@@ -604,7 +678,11 @@ fn census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
         };
         taken[i] = true;
         let want = rows[i].1;
-        if name.starts_with("benilla") && got.is_none() {
+        if want == "Between" {
+            if let Some(got) = got {
+                bad.push(format!("{name}: in {got}, the census says between slots"));
+            }
+        } else if name.starts_with("benilla") && got.is_none() {
             bad.push(format!("{name}: a benilla system in no slot"));
         } else if got.unwrap_or("Engine") != want {
             bad.push(format!("{name}: in {got:?}, the census says {want}"));
@@ -619,11 +697,14 @@ fn census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
     bad
 }
 
-/// The client the census reads: the game with the instruments `main` adds to every dev build.
+/// The client the census reads: the game with the instruments `main` adds to every dev build, and
+/// every probe and counter their variables switch on.
 fn census_client() -> App {
     crate::game_plugins::schedule_tests::headless_client_with(|app| {
         app.add_plugins(crate::dev::DevToolsPlugin)
-            .add_plugins(crate::perf::FpsJournalPlugin);
+            .add_plugins(crate::perf::FpsJournalPlugin)
+            .add_plugins(crate::perf::EveryCounterPlugin)
+            .add_plugins(crate::dev::EveryProbePlugin);
     })
 }
 
@@ -634,7 +715,7 @@ fn named(f: &Frame) -> bool {
 
 #[test]
 fn no_order_crosses_a_slot_outside_the_loop_page() {
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let mut app = census_client();
     let f = frame(&mut app, Update);
     if !named(&f) {
         eprintln!("skipped: this build carries no system names");
@@ -996,6 +1077,9 @@ fn the_census_fails_a_system_out_of_its_slot_or_in_none() {
     assert_eq!(ours(&[module, ("benilla_app::gone::", "Net")]).len(), 2);
     // A system no row takes fails.
     assert_eq!(ours(&[(a, "Net")]).len(), 1);
+    // A row that puts a system between slots takes one in no slot and fails one in a slot.
+    assert_eq!(ours(&[module, (b, "Between")]).len(), 0);
+    assert_eq!(ours(&[(a, "Between"), (b, "Between")]).len(), 1);
 }
 
 /// Only this file puts a set into a slot or orders the slots: no other source names them in a

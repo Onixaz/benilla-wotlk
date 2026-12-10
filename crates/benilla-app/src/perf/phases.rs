@@ -98,6 +98,12 @@ pub(super) fn plugin(app: &mut App) {
         });
     }
 
+    stamps(app);
+}
+
+/// The `Update` stamps, each an exclusive system closing its span at a slot boundary: an
+/// instrument with no 12340 counterpart that sits between slots, not in one.
+pub(super) fn stamps(app: &mut App) {
     // Exclusive systems, so each stamp is a sync point and each span is its stage's own.
     app.add_systems(
         Update,

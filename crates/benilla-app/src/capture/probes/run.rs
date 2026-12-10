@@ -14,7 +14,10 @@ pub(crate) struct ProbeFocusPlugin;
 
 impl Plugin for ProbeFocusPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, keep_probe_window_on_top);
+        app.add_systems(
+            Update,
+            keep_probe_window_on_top.in_set(crate::game_loop::Probe::Act),
+        );
     }
 }
 
@@ -108,7 +111,7 @@ impl Plugin for ProbeExitPlugin {
                 .and_then(|v| v.parse().ok()),
             fired: false,
         })
-        .add_systems(Update, fire_probe_exit);
+        .add_systems(Update, fire_probe_exit.in_set(crate::game_loop::Probe::Act));
     }
 }
 
@@ -173,7 +176,10 @@ impl Plugin for ProbeResizePlugin {
                     size: Vec2::new(w, h),
                     fired: false,
                 })
-                .add_systems(Update, fire_probe_resize);
+                .add_systems(
+                    Update,
+                    fire_probe_resize.in_set(crate::game_loop::Probe::Act),
+                );
             }
             None => warn!("WOW_PROBE_RESIZE: expected \"<secs>:<W>x<H>\", got {spec:?}"),
         }

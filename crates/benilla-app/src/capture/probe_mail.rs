@@ -72,7 +72,7 @@ pub(crate) struct ProbeMailPlugin;
 impl Plugin for ProbeMailPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MailProbe>()
-            .add_systems(Update, mail_probe);
+            .add_systems(Update, mail_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

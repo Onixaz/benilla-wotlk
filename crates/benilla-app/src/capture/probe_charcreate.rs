@@ -29,7 +29,10 @@ impl Plugin for ProbeCharCreatePlugin {
             state: ProbeState::AwaitingSelect,
             cleanup_since: None,
         })
-        .add_systems(Update, drive_charcreate_probe);
+        .add_systems(
+            Update,
+            drive_charcreate_probe.in_set(crate::game_loop::Probe::Act),
+        );
     }
 }
 

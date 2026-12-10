@@ -36,7 +36,7 @@ impl Plugin for ProbeInteractPlugin {
             mask,
             phase: Phase::Wait { since: None },
         })
-        .add_systems(Update, interact_probe);
+        .add_systems(Update, interact_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

@@ -78,7 +78,7 @@ impl Plugin for ProbeRigPlugin {
             sent: 0,
             next_at: 0.0,
         })
-        .add_systems(Update, drive_rig);
+        .add_systems(Update, drive_rig.in_set(crate::game_loop::Probe::Act));
     }
 }
 

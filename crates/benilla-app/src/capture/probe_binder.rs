@@ -65,7 +65,7 @@ pub(crate) struct ProbeBinderPlugin;
 impl Plugin for ProbeBinderPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BinderProbe>()
-            .add_systems(Update, binder_probe);
+            .add_systems(Update, binder_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

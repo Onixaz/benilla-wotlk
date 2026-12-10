@@ -39,7 +39,7 @@ impl Plugin for ProbeTaxiPlugin {
                 Startup,
                 load_expectations.after(benilla_assets::AssetSet::Open),
             )
-            .add_systems(Update, taxi_probe)
+            .add_systems(Update, taxi_probe.in_set(crate::game_loop::Probe::Act))
             .add_systems(
                 PreUpdate,
                 // After winit's input pass and the loading cover's input swallow.

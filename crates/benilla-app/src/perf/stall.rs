@@ -94,7 +94,7 @@ fn arm_injectors(app: &mut App) {
             ms,
             fired: false,
         })
-        .add_systems(Update, stall_inject);
+        .add_systems(Update, stall_inject.in_set(crate::game_loop::Probe::Read));
     }
     if let Ok(ms) = std::env::var("WOW_TEARDOWN_INJECT") {
         if let Ok(ms) = ms.parse::<u64>() {

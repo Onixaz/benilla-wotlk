@@ -34,6 +34,16 @@ use super::probes::ProbeClock;
 use benilla_world::particles::ParticleEmitter;
 use benilla_world::view::WorldCamera;
 
+/// The probe's main-world systems, in their slots; the slot census reads them through this.
+pub(crate) fn systems(app: &mut App) {
+    app.add_systems(Update, arm.in_set(crate::game_loop::Probe::Read))
+        .add_systems(
+            PostUpdate,
+            // After the billboard placement, which the loop page's world update runs ahead.
+            collect_quads.in_set(crate::game_loop::Probe::Read),
+        );
+}
+
 pub(crate) struct DepthProbePlugin;
 
 impl Plugin for DepthProbePlugin {
@@ -68,16 +78,12 @@ impl Plugin for DepthProbePlugin {
         })
         .insert_resource(QuadWatch(quad_bones))
         .init_resource::<QuadProbes>()
-        .add_systems(Update, arm)
-        .add_systems(
-            PostUpdate,
-            collect_quads.after(benilla_world::billboard::BillboardPlace),
-        )
         .add_plugins((
             ExtractResourcePlugin::<DepthWatch>::default(),
             ExtractResourcePlugin::<QuadProbes>::default(),
             ExtractComponentPlugin::<DepthProbeView>::default(),
         ));
+        systems(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             warn!("depth: no render app — inert");
             return;
