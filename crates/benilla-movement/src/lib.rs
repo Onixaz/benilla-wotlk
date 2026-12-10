@@ -12,6 +12,7 @@ pub mod facet;
 pub mod fall;
 pub mod falling;
 pub mod flags;
+pub mod frame;
 pub mod gather;
 pub mod ground;
 pub mod lists;
