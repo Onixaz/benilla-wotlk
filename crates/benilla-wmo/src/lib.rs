@@ -26,6 +26,8 @@ pub struct WmoRoot {
     pub n_groups: u32,
     /// The model's box, min then max (`MOHD+0x24`), which the client keeps at `mapObj+0x1a8`.
     pub bounds: [Vec3; 2],
+    /// MOHD's flags (`+0x3c`); under `0x4` a group's liquid id is a LiquidType id (`0x7d8396`).
+    pub flags: u16,
 }
 
 /// One MOMT material (the fields the renderer reads).
@@ -210,12 +212,15 @@ fn parse_root(b: &[u8]) -> Result<WmoRoot> {
         materials: Vec::new(),
         n_groups: 0,
         bounds: [Vec3::default(); 2],
+        flags: 0,
     };
     for (magic, p) in chunks(b) {
         match &magic {
-            // MOHD: nTextures@0, nGroups@4, the box@0x24 (zero in a payload too short for it)
+            // MOHD: nTextures@0, nGroups@4, the box@0x24, flags@0x3c (zero in a payload too short
+            // for them)
             b"DHOM" => {
                 root.n_groups = p.u32_at(4).ok_or(Error::Truncated("MOHD"))?;
+                root.flags = p.u16_at(0x3c).unwrap_or(0);
                 for (i, v) in root.bounds.iter_mut().enumerate() {
                     let o = 0x24 + 12 * i;
                     let f = |k: usize| p.f32_at(o + k).unwrap_or(0.0);
@@ -459,6 +464,7 @@ mod tests {
         mohd[4..8].copy_from_slice(&7u32.to_le_bytes()); // nGroups
         mohd[0x24..0x28].copy_from_slice(&(-2.5f32).to_le_bytes()); // box min x
         mohd[0x38..0x3c].copy_from_slice(&9.0f32.to_le_bytes()); // box max z
+        mohd[0x3c..0x3e].copy_from_slice(&0x4u16.to_le_bytes()); // flags
         let motx = b"a.blp\0\0b.blp\0";
         let mut momt = vec![0u8; 64];
         momt[8..12].copy_from_slice(&1u32.to_le_bytes()); // blend_mode
@@ -472,6 +478,7 @@ mod tests {
         assert_eq!(root.n_groups, 7);
         assert_eq!(root.bounds[0].x, -2.5);
         assert_eq!(root.bounds[1].z, 9.0);
+        assert_eq!(root.flags, 0x4);
         assert_eq!(
             root.textures,
             vec!["a.blp".to_string(), "b.blp".to_string()]
