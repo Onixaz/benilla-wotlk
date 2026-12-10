@@ -780,6 +780,30 @@ fn named(f: &Frame) -> bool {
     f.names.values().any(|n| n.contains("::"))
 }
 
+/// A system or set placed in a slot and again in one of that slot's own children is a redundant
+/// edge: the slot is declared once, by the innermost set.
+#[test]
+fn no_system_is_put_in_a_slot_it_already_sits_in() {
+    use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, ScheduleBuildWarning};
+    let mut app = census_client();
+    for label in [Update.intern(), PostUpdate.intern()] {
+        let redundant = app.world_mut().schedule_scope(label, |world, schedule| {
+            schedule.set_build_settings(ScheduleBuildSettings {
+                hierarchy_detection: LogLevel::Warn,
+                ..default()
+            });
+            schedule.initialize(world).expect("the schedule builds");
+            schedule
+                .warnings()
+                .iter()
+                .filter(|w| matches!(w, ScheduleBuildWarning::HierarchyRedundancy(_)))
+                .map(|w| format!("{w:?}"))
+                .collect::<Vec<_>>()
+        });
+        assert!(redundant.is_empty(), "{label:?}: {redundant:?}");
+    }
+}
+
 #[test]
 fn no_order_crosses_a_slot_outside_the_loop_page() {
     let mut app = census_client();
