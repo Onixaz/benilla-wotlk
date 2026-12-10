@@ -114,6 +114,13 @@ fn fire_scene_anim_keys(
         }
     }
     walk_order(list);
+    trace!(
+        "scene keys: {} models walked, {} objects, first {:?}, last {:?}",
+        list.len(),
+        list.iter().filter(|m| m.2 == Model::Object).count(),
+        list.first().map(|m| m.0),
+        list.last().map(|m| m.0),
+    );
     for &(_, entity, model) in list.iter() {
         match model {
             Model::Doodad => {
