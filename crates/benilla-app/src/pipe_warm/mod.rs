@@ -23,8 +23,7 @@ use crate::loading_screen::LoadingScreen;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::model_render::MaterialCache;
 use benilla_world::particles::buffer::{
-    begin_effect_frame, EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex,
-    GpuParticle, GpuPool,
+    EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex, GpuParticle, GpuPool,
 };
 
 mod menagerie;
@@ -84,9 +83,7 @@ pub(crate) fn plugin(app: &mut App) {
     // Pipeline warming, no 12340 counterpart: the render's effect stream.
     app.add_systems(
         PostUpdate,
-        warm_effect_lane
-            .in_set(crate::game_loop::PaintStep::Render)
-            .after(begin_effect_frame),
+        warm_effect_lane.in_set(crate::game_loop::PostPaint::Render),
     );
     app.add_systems(
         Update,

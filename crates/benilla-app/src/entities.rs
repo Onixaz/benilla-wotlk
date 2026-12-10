@@ -861,7 +861,7 @@ impl Plugin for EntitiesPlugin {
             PostUpdate,
             // The objects' display (`0x4d4b30` at `0x4faa74`): each unit's tilt.
             conform::conform_units
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .in_set(crate::game_loop::PostPaint::WorldUpdate)
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         // After every steady-state writer of the render-alpha field, before the self-avatar

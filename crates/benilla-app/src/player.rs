@@ -383,7 +383,7 @@ impl Plugin for PlayerPlugin {
                 .in_set(crate::char_select::InWorldGated),
         )
         // The world mouse's script edges end after the idle handlers that read them (the movement,
-        // the world frame's follow cancel); ungated, so none outlives the session.
+        // the world frame's walk); ungated, so none outlives the session.
         .add_systems(
             Update,
             camera::end_world_mouse_edges
@@ -399,6 +399,15 @@ impl Plugin for PlayerPlugin {
                 .in_set(crate::ui_script::UiPress)
                 .after(WorldClickSet)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
+                .in_set(crate::char_select::InWorldGated),
+        )
+        // The player's own movement start ends `/follow` and Click to Move in the input pass, inside
+        // the binding's call (`0x5fae70` -> `0x72e5d0`, the clear at `0x72e606`), before `control`.
+        .add_systems(
+            Update,
+            follow::end_auto_move_on_start
+                .in_set(crate::ui_script::UiPress)
+                .after(camera::latch_world_mouse)
                 .in_set(crate::char_select::InWorldGated),
         )
         // `/follow` and Click to Move walk in the world frame's idle (`0x6deb71` -> `0x7317a0`),

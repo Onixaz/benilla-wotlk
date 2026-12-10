@@ -25,9 +25,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 
 use crate::liquid::{FoamPatch, WaterChunkInfo, WaterIndex};
-use crate::particles::buffer::{
-    begin_effect_frame, EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex,
-};
+use crate::particles::buffer::{EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex};
 use crate::schedule::WorldStage;
 use crate::view::WorldCamera;
 use crate::world_unit::{ViewerUnit, WorldUnit};
@@ -547,9 +545,7 @@ impl Plugin for WaterFxPlugin {
             // The render's effect stream (`0x4f8ea0`).
             .add_systems(
                 PostUpdate,
-                push_water_foam
-                    .in_set(crate::schedule::WorldWork::Render)
-                    .after(begin_effect_frame),
+                push_water_foam.in_set(crate::schedule::WorldWork::Render),
             );
     }
 }

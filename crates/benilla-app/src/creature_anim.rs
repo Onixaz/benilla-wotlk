@@ -1512,7 +1512,7 @@ impl Plugin for CreatureAnimPlugin {
                         .after(bevy::animation::transition::expire_completed_transitions),
                 )
                     // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation.
-                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                    .in_set(crate::game_loop::PostPaint::WorldUpdate)
                     .in_set(bevy::app::AnimationSystems),
             );
     }

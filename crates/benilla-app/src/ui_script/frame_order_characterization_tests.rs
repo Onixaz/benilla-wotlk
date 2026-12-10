@@ -61,7 +61,7 @@ fn key(rig: &mut Rig, down: bool) {
 }
 
 /// `code`, down or up, in the next frame, after the keys already queued for it.
-fn key_code(rig: &mut Rig, code: KeyCode, down: bool) {
+pub(super) fn key_code(rig: &mut Rig, code: KeyCode, down: bool) {
     if !rig.app.world().contains_resource::<RigKeys>() {
         rig.app.init_resource::<RigKeys>().add_systems(
             PreUpdate,

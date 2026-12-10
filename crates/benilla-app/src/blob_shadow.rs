@@ -39,7 +39,7 @@ use bevy::prelude::*;
 use crate::creature_anim::AnimData;
 use crate::net::{Embodied, NetEntity};
 use benilla_world::decal::{DecalFrame, WorldDecal};
-use benilla_world::particles::buffer::{begin_effect_frame, EffectVertex};
+use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::view::WorldCamera;
 
 /// The reference's shadow disc.
@@ -95,14 +95,13 @@ impl Plugin for BlobShadowPlugin {
                     // In the objects' display, after this frame's movement.
                     .in_set(crate::game_loop::PaintStep::WorldUpdate),
             )
-            // After the frame's stream clear.
+            // After the frame's stream clear, which the world update runs.
             .add_systems(
                 PostUpdate,
                 // The render's effect stream (`0x4f8ea0`).
                 push_shadows
                     .run_if(blob_mode)
-                    .in_set(crate::game_loop::PaintStep::Render)
-                    .after(begin_effect_frame),
+                    .in_set(crate::game_loop::PostPaint::Render),
             );
     }
 }

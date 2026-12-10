@@ -121,7 +121,6 @@ pub(super) fn steer(face: f32, bearing: f32, rate: f32, dt: f32) -> f32 {
 /// Everything the cancel set reads.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct FollowInput<'w, 's> {
-    buttons: Res<'w, ButtonInput<MouseButton>>,
     /// The movement commands' press edges, wherever bound; typing in chat does not reach them.
     binds: Res<'w, crate::bindings::BindingsState>,
     /// The world's mouse buttons and the turn channel, current
@@ -152,17 +151,31 @@ impl FollowInput<'_, '_> {
                     || self.binds.just_pressed(Input::Descend)))
     }
 
-    /// The cancel set, the start emitters' and the input tick's teardown, which end any auto-move.
+    /// The cancel set, the start emitters' and the input tick's teardown, which end any auto-move:
+    /// read in the input pass, where the binding's call ends the walk, before `control` toggles
+    /// `autorun`.
     pub(super) fn cancels(&self, player: &Player) -> bool {
         // The world's buttons, not the device's: the both-button run is two bindings held, and a
         // press a UI frame captured dispatches neither.
         let both_engaged = self.rig.world_mouse.both() && self.rig.world_mouse.rose();
         follow_cancelled(
             self.move_start(player.swimming || player.flying),
-            // The on edge: `control` toggles `autorun` after this, so the flag is the pre-toggle
-            // value.
-            self.buttons.just_pressed(MouseButton::Forward) && !player.autorun,
+            // Autorun's on edge, wherever bound (`0x5fc190`): the flag is still the pre-toggle
+            // value, as `control` toggles it in the movement idle after this pass.
+            self.binds.fired(crate::bindings::Input::ToggleAutoRun) && !player.autorun,
             both_engaged,
+            false,
+            false,
+        ) || self.level_cancels(player)
+    }
+
+    /// The cancel terms that are levels, which re-enter the guard every frame and so hold when the
+    /// walk reads them after `control`.
+    pub(super) fn level_cancels(&self, player: &Player) -> bool {
+        follow_cancelled(
+            false,
+            false,
+            false,
             // The turn channel's bit, current: a right click's release clears it (`0x5fa524`)
             // before its default action walks (`0x5fa68d`), so the walk it arms stands.
             self.rig.world_mouse.turn(),
@@ -190,8 +203,40 @@ impl FollowInput<'_, '_> {
     }
 }
 
-/// Cancel, re-resolve the followee, steer, and set [`Player::auto_forward`] for `control`. The
-/// cancel comes first, as the reference's start emitters run ahead of the axis math.
+/// The player's own movement start ends a follow or a walk inside its binding's call, in the input
+/// pass: the move start's sync (`0x5fc200` -> `0x5fbe10` -> `0x5fbbc0`) starts the move
+/// (`0x5fbd7f` -> `0x5fae70` -> `0x72e5d0` at `0x5faf70`), which clears the tracking (`0x72e606`),
+/// ahead of the movement idle (`0x6f1490`) and the world frame's (`0x4f8730`) that walks it. So the
+/// frame's `control` reads no steering, and the key alone moves the body.
+pub(super) fn end_auto_move_on_start(
+    mut commands: Commands,
+    mut follow: ResMut<FollowState>,
+    mut approach: ResMut<Approach>,
+    mut player: ResMut<Player>,
+    input: FollowInput,
+) {
+    if follow.guid.is_none() && !approach.active() {
+        return;
+    }
+    if !input.cancels(&player) {
+        return;
+    }
+    if follow.stop() {
+        info!("follow: cancelled by the player's own movement input");
+        crate::ui_follow::announce_end(&mut commands);
+    }
+    if approach.active() {
+        info!("approach: cancelled by the player's own movement input");
+        approach.stop();
+    }
+    player.auto_forward = false;
+    player.auto_turning = false;
+    player.auto_as_move = false;
+    player.auto_take_off = false;
+}
+
+/// Re-resolve the followee, steer, and set [`Player::auto_forward`] for the next frame's
+/// `control`, in the world frame's idle (`0x6deb71` -> `0x7317a0`).
 pub(super) fn steer_follow(
     mut commands: Commands,
     time: Res<Time>,
@@ -212,7 +257,8 @@ pub(super) fn steer_follow(
     if follow.guid.is_none() {
         return;
     }
-    if input.cancels(&player) {
+    // The start edges ended it in the input pass ([`end_auto_move_on_start`]).
+    if input.level_cancels(&player) {
         info!("follow: cancelled by the player's own movement input");
         follow.stop();
         crate::ui_follow::announce_end(&mut commands);

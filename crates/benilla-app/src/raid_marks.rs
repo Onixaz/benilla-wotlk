@@ -261,7 +261,7 @@ impl Plugin for RaidMarksPlugin {
                 PostUpdate,
                 // The render's overhead marks (`0x4f8ea0`).
                 place_raid_marks
-                    .in_set(crate::game_loop::PaintStep::Render)
+                    .in_set(crate::game_loop::PostPaint::Render)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             );

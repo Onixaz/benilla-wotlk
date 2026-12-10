@@ -162,6 +162,13 @@ impl BindingsState {
     pub(crate) fn fired(&self, i: Input) -> bool {
         self.fired.contains(&i)
     }
+
+    /// A one-shot fired this frame, as its key's press dispatches it.
+    #[cfg(test)]
+    pub(crate) fn fire_for_test(&mut self, i: Input) {
+        self.just.push(i);
+        self.fired.push(i);
+    }
     /// Did a held bit change this frame, the edge on which the reference resyncs (`0x5fbbc0`)?
     pub(crate) fn control_changed(&self) -> bool {
         self.control_changed

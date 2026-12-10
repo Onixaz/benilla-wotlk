@@ -248,7 +248,7 @@ pub(crate) fn plugin(app: &mut App) {
                 report_blend_mismatches,
             )
                 // An instrument with no 12340 counterpart: it reads what the render draws.
-                .in_set(crate::game_loop::PaintStep::Render),
+                .in_set(crate::game_loop::PostPaint::Render),
         );
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;

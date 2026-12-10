@@ -181,3 +181,97 @@ fn a_port_idles_an_armed_follow_with_no_end() {
         ["PLAYER_LEAVING_WORLD", "PLAYER_ENTERING_WORLD"]
     );
 }
+
+/// Whether each frame's movement idle saw a follow armed, read just ahead of our control.
+#[derive(bevy::prelude::Resource, Default)]
+struct ControlSeesFollow(Vec<bool>);
+
+fn capture_follow(
+    follow: bevy::prelude::Res<crate::player::FollowState>,
+    mut seen: bevy::prelude::ResMut<ControlSeesFollow>,
+) {
+    seen.0.push(follow.guid.is_some());
+}
+
+/// [`followable`] following `NEAR`, with `F6` bound to `MOVEBACKWARD` and `F9` to `TOGGLEAUTORUN`.
+fn following() -> Option<Rig> {
+    use bevy::prelude::IntoScheduleConfigs;
+    let mut rig = followable()?;
+    rig.app.init_resource::<ControlSeesFollow>().add_systems(
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        capture_follow.before(crate::player::PlayerControlSet),
+    );
+    call(
+        &mut rig,
+        r#"SetBinding("F6", "MOVEBACKWARD") SetBinding("F9", "TOGGLEAUTORUN")"#,
+    );
+    call(&mut rig, "FollowUnit('Galas')");
+    rig.run(2);
+    rig.take();
+    Some(rig)
+}
+
+fn control_saw_follow(rig: &Rig) -> bool {
+    *rig.app
+        .world()
+        .resource::<ControlSeesFollow>()
+        .0
+        .last()
+        .expect("the movement idle ran")
+}
+
+/// A move key ends a follow inside its binding's call, in the input pass: the start's sync
+/// (`0x5fbe10` -> `0x5fbbc0` -> `0x5fae70`) starts the move (`0x72e5d0` at `0x5faf70`), which clears
+/// the tracking (`0x72e606`). `AUTOFOLLOW_END` fires in the press's frame, and that frame's movement
+/// idle (`0x6f1490`) already sees no follow, so its control reads the key alone.
+#[test]
+fn a_move_key_ends_the_follow_ahead_of_the_movement_idle() {
+    let Some(mut rig) = following() else {
+        return;
+    };
+    assert!(control_saw_follow(&rig), "the follow is armed");
+    super::frame_order_characterization_tests::key_code(&mut rig, bevy::prelude::KeyCode::F6, true);
+    let seen = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        pin(&seen, &["AUTOFOLLOW_END", "AUTOFOLLOW_BEGIN"], &[]),
+        ["AUTOFOLLOW_END"]
+    );
+    assert!(
+        !control_saw_follow(&rig),
+        "the press's movement idle runs with the follow already ended"
+    );
+}
+
+/// Autorun's on edge ends a follow in its call (`0x5fc190` sets the bit, whose sync starts the
+/// move), ahead of the movement idle; its off edge stops the move and ends nothing.
+#[test]
+fn autoruns_on_edge_ends_the_follow_and_its_off_edge_does_not() {
+    let Some(mut rig) = following() else {
+        return;
+    };
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .autorun = true;
+    super::frame_order_characterization_tests::key_code(&mut rig, bevy::prelude::KeyCode::F9, true);
+    let seen = rig.packets(Vec::new(), 1);
+    assert!(
+        pin(&seen, &["AUTOFOLLOW_END"], &[]).is_empty(),
+        "the off edge ends nothing"
+    );
+    assert!(control_saw_follow(&rig));
+    super::frame_order_characterization_tests::key_code(
+        &mut rig,
+        bevy::prelude::KeyCode::F9,
+        false,
+    );
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .autorun = false;
+    super::frame_order_characterization_tests::key_code(&mut rig, bevy::prelude::KeyCode::F9, true);
+    let seen = rig.packets(Vec::new(), 1);
+    assert_eq!(pin(&seen, &["AUTOFOLLOW_END"], &[]), ["AUTOFOLLOW_END"]);
+    assert!(!control_saw_follow(&rig));
+}

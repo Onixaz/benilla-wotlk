@@ -19,6 +19,8 @@ fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("Paint/WorldUpdate", PaintStep::WorldUpdate.intern()),
         ("Paint/Render", PaintStep::Render.intern()),
         ("Paint/Present", PaintStep::Present.intern()),
+        ("Post/WorldUpdate", PostPaint::WorldUpdate.intern()),
+        ("Post/Render", PostPaint::Render.intern()),
     ]
 }
 
@@ -185,6 +187,11 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
     ("benilla_app::player::camera::", "Input"),
+    // A move start ends a follow or a walk inside its binding's call (`0x72e606`).
+    (
+        "benilla_app::player::follow::end_auto_move_on_start",
+        "Input",
+    ),
     ("benilla_app::spell::", "Input"),
     ("benilla_app::target::click::act_on_right_click", "Input"),
     ("benilla_app::target::click::select_on_click", "Input"),
@@ -266,8 +273,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_action::drain::", "Paint/LayerUpdate"),
     ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
     ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
-    // The cinematic's start at its fade's end (`0x527fe0`), ahead of the frame's `OnUpdate`.
-    ("benilla_app::cinematic::start_pending", "Paint/LayerUpdate"),
     ("benilla_app::ui_movie::", "Paint/LayerUpdate"),
     ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
     ("benilla_app::ui_stable::", "Paint/LayerUpdate"),
@@ -344,7 +349,9 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::area::feed_zone_events", "Paint/Render"),
     ("benilla_app::camera_shake::", "Paint/Render"),
     ("benilla_app::chat_bubble::", "Paint/Render"),
+    // The cinematic's begin and its edges, in the fade layer's paint after the UI's (`0x5ed429`).
     ("benilla_app::cinematic::feed_ui", "Paint/Render"),
+    ("benilla_app::cinematic::start_pending", "Paint/Render"),
     ("benilla_app::combat_log::", "Paint/Render"),
     ("benilla_app::combat_text::", "Paint/Render"),
     (
@@ -381,6 +388,9 @@ const CENSUS: &[(&str, &str)] = &[
         "Paint/Render",
     ),
     ("benilla_app::ui_script::glue_scene::", "Paint/Render"),
+    // The connection's status moves, after the glue scene's read; 12340's is the glue idle's poll
+    // (`0x4dacd1`), whose move is #1787.
+    ("benilla_app::login::", "Paint/Render"),
     ("benilla_app::ui_session::", "Paint/Render"),
     ("benilla_app::ui_tabard::", "Paint/Render"),
     ("benilla_app::ui_text::", "Paint/Render"),
@@ -412,59 +422,77 @@ const CENSUS: &[(&str, &str)] = &[
     ("bevy_window::", "Engine"),
 ];
 
-/// The `PostUpdate` census, read as [`CENSUS`] is: the paint's half that runs after Bevy's
-/// transform propagation and around its visibility passes.
+/// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
+/// every `Update` step, its world update and render around Bevy's transform and visibility passes.
 const POST_CENSUS: &[(&str, &str)] = &[
     // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation, pose, fade and tilt,
     // the cards and effects on its joints; the world at the camera (`0x7831a0`): the doodads, the
     // cull, the camera-anchored sky.
-    ("benilla_app::aura_visual::", "Paint/WorldUpdate"),
-    ("benilla_app::bowstring::", "Paint/WorldUpdate"),
-    ("benilla_app::creature_anim::", "Paint/WorldUpdate"),
-    ("benilla_app::entities::", "Paint/WorldUpdate"),
-    ("benilla_app::fishing_line::", "Paint/WorldUpdate"),
-    ("benilla_app::quest_markers::", "Paint/WorldUpdate"),
-    ("benilla_app::target::highlight::", "Paint/WorldUpdate"),
-    ("benilla_app::weapon_trail::", "Paint/WorldUpdate"),
-    ("benilla_world::billboard::", "Paint/WorldUpdate"),
-    ("benilla_world::clouds::", "Paint/WorldUpdate"),
-    ("benilla_world::doodad_anim::", "Paint/WorldUpdate"),
-    ("benilla_world::exterior_cull::", "Paint/WorldUpdate"),
-    ("benilla_world::ground_fx::", "Paint/WorldUpdate"),
-    ("benilla_world::liquid::", "Paint/WorldUpdate"),
-    ("benilla_world::model_fade::", "Paint/WorldUpdate"),
-    ("benilla_world::model_render::", "Paint/WorldUpdate"),
-    ("benilla_world::particles::", "Paint/WorldUpdate"),
-    ("benilla_world::ribbons::", "Paint/WorldUpdate"),
-    ("benilla_world::rig_anim::", "Paint/WorldUpdate"),
-    ("benilla_world::sky::", "Paint/WorldUpdate"),
-    ("benilla_world::skybox::", "Paint/WorldUpdate"),
-    ("benilla_world::sun::", "Paint/WorldUpdate"),
+    ("benilla_app::aura_visual::", "Post/WorldUpdate"),
+    ("benilla_app::bowstring::", "Post/WorldUpdate"),
+    ("benilla_app::creature_anim::", "Post/WorldUpdate"),
+    ("benilla_app::entities::", "Post/WorldUpdate"),
+    ("benilla_app::fishing_line::", "Post/WorldUpdate"),
+    ("benilla_app::quest_markers::", "Post/WorldUpdate"),
+    ("benilla_app::target::highlight::", "Post/WorldUpdate"),
+    ("benilla_app::weapon_trail::", "Post/WorldUpdate"),
+    ("benilla_world::billboard::", "Post/WorldUpdate"),
+    ("benilla_world::clouds::", "Post/WorldUpdate"),
+    ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
+    ("benilla_world::exterior_cull::", "Post/WorldUpdate"),
+    ("benilla_world::ground_fx::", "Post/WorldUpdate"),
+    ("benilla_world::liquid::", "Post/WorldUpdate"),
+    ("benilla_world::model_fade::", "Post/WorldUpdate"),
+    ("benilla_world::model_render::", "Post/WorldUpdate"),
+    ("benilla_world::particles::", "Post/WorldUpdate"),
+    ("benilla_world::ribbons::", "Post/WorldUpdate"),
+    ("benilla_world::rig_anim::", "Post/WorldUpdate"),
+    ("benilla_world::sky::", "Post/WorldUpdate"),
+    ("benilla_world::skybox::", "Post/WorldUpdate"),
+    ("benilla_world::sun::", "Post/WorldUpdate"),
+    // The shadow's light aimed along the sun (`0x4f8410`), and Bevy's text marks, both ahead of
+    // the transform pass.
+    (
+        "benilla_world::ext_shadow::sync_shadow_light",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::mute_blended_parts",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::mute_world_casters",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::aim_shadow_light",
+        "Post/WorldUpdate",
+    ),
+    ("benilla_app::text_reshape::", "Post/WorldUpdate"),
     // The world and UI render (`0x4f8ea0`, `0x495410`): the effect streams, the plates and marks,
     // the shadow, the lights, the static pass, the fading screen, and the instruments that read it.
-    ("benilla_app::blob_shadow::", "Paint/Render"),
-    ("benilla_app::debug_panel::", "Paint/Render"),
-    ("benilla_app::footprints::", "Paint/Render"),
-    ("benilla_app::nameplates::", "Paint/Render"),
-    ("benilla_app::perf::", "Paint/Render"),
-    ("benilla_app::pipe_warm::", "Paint/Render"),
-    ("benilla_app::raid_marks::", "Paint/Render"),
-    ("benilla_app::screen_fade::", "Paint/Render"),
-    ("benilla_app::target::", "Paint/Render"),
-    ("benilla_app::text_reshape::", "Paint/Render"),
-    ("benilla_app::vehicle::", "Paint/Render"),
-    ("benilla_assets::", "Paint/Render"),
-    ("benilla_world::ext_shadow::", "Paint/Render"),
-    ("benilla_world::far_wall::", "Paint/Render"),
-    ("benilla_world::lighting::", "Paint/Render"),
-    ("benilla_world::liquid::drift::", "Paint/Render"),
-    ("benilla_world::rig_palette::", "Paint/Render"),
-    ("benilla_world::rig_rider::", "Paint/Render"),
-    ("benilla_world::static_gx::", "Paint/Render"),
-    ("benilla_world::straddle::", "Paint/Render"),
-    ("benilla_world::water_fx::", "Paint/Render"),
-    ("benilla_world::weather::", "Paint/Render"),
-    ("benilla_world::zfill::", "Paint/Render"),
+    ("benilla_app::blob_shadow::", "Post/Render"),
+    ("benilla_app::debug_panel::", "Post/Render"),
+    ("benilla_app::footprints::", "Post/Render"),
+    ("benilla_app::nameplates::", "Post/Render"),
+    ("benilla_app::perf::", "Post/Render"),
+    ("benilla_app::pipe_warm::", "Post/Render"),
+    ("benilla_app::raid_marks::", "Post/Render"),
+    ("benilla_app::screen_fade::", "Post/Render"),
+    ("benilla_app::target::", "Post/Render"),
+    ("benilla_app::vehicle::", "Post/Render"),
+    ("benilla_assets::", "Post/Render"),
+    ("benilla_world::ext_shadow::", "Post/Render"),
+    ("benilla_world::far_wall::", "Post/Render"),
+    ("benilla_world::lighting::", "Post/Render"),
+    ("benilla_world::liquid::drift::", "Post/Render"),
+    ("benilla_world::rig_palette::", "Post/Render"),
+    ("benilla_world::rig_rider::", "Post/Render"),
+    ("benilla_world::static_gx::", "Post/Render"),
+    ("benilla_world::straddle::", "Post/Render"),
+    ("benilla_world::water_fx::", "Post/Render"),
+    ("benilla_world::weather::", "Post/Render"),
+    ("benilla_world::zfill::", "Post/Render"),
     // Engine systems: transform propagation, visibility, animation, UI layout and the render's
     // extraction prep, all of it Bevy's or another crate's.
     ("bevy_animation::", "Engine"),
@@ -502,8 +530,6 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         "::go_anim::publish_ghost_door_exclusions",
         IdleHandler::Movement,
     ),
-    ("::login::answer_glue", IdleHandler::Glue),
-    ("::login::to_select_on_auth", IdleHandler::Glue),
     ("::player::follow::steer_follow", IdleHandler::WorldFrame),
     (
         "::player::approach::steer_approach",
@@ -613,7 +639,8 @@ fn no_order_crosses_a_slot_outside_the_loop_page() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let bad = cross_slot_orders(&f);
+    let mut bad = cross_slot_orders(&f);
+    bad.extend(cross_slot_orders(&frame(&mut app, PostUpdate)));
     assert!(
         bad.is_empty(),
         "{} orders cross a slot outside `game_loop.rs`; order inside the slot, or move the system \
@@ -692,6 +719,31 @@ fn the_passengers_walk_runs_ahead_of_the_camera_in_the_world_update() {
     let walk = at("benilla_app::vehicle::passenger::advance_transits");
     assert!(walk > at("benilla_app::ui_script::extract::tick_script"));
     assert!(walk < at("benilla_app::player::controller::seat"));
+}
+
+/// A cinematic begins at its fade's end (`0x527fe0`), called from the fading layer's paint
+/// (`0x5ed120` at `0x5ed429`), whose layer (z 10.0, `0x5ed53e`) the paint (`0x4a8720`) draws after the
+/// UI's (z 1.0, `0x495f97`): after the frame's `OnUpdate`, the camera and the UI render, and its
+/// `CINEMATIC_START` (`0x527fec`) behind the begin, in the same frame.
+#[test]
+fn a_cinematic_begins_in_the_fade_layers_paint_after_the_ui_render() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let begin = at("benilla_app::cinematic::start_pending");
+    assert!(begin > at("benilla_app::ui_script::extract::tick_script"));
+    assert!(begin > at("benilla_app::cinematic::drive"));
+    assert!(begin > at("benilla_app::ui_script::extract::paint_script"));
+    assert!(begin < at("benilla_app::cinematic::feed_ui"));
 }
 
 /// The world frame's own update runs in its order inside [`WorldFrameWork`], and only there: no
@@ -1109,6 +1161,9 @@ fn frame_map() {
     };
     let mut out = String::new();
     for (slot, _) in slots() {
+        if slot.starts_with("Post/") {
+            continue;
+        }
         out.push_str(&format!("### {slot}\n\n"));
         let mut any = false;
         for key in &f.order {
@@ -1184,21 +1239,18 @@ fn frame_map() {
             .join(", ")
     ));
     let post = frame(&mut app, PostUpdate);
-    let ours: Vec<String> = post
-        .order
-        .iter()
-        .map(|k| &post.names[&NodeId::System(*k)])
-        .filter(|n| n.starts_with("benilla"))
-        .map(|n| format!("`{}`", short(n)))
-        .collect();
-    out.push_str(&format!(
-        "### PostUpdate, the render's engine half ({} systems, {} of them benilla's)
-
-{}
-",
-        post.order.len(),
-        ours.len(),
-        ours.join(", ")
-    ));
+    for (slot, _) in slots().into_iter().filter(|(s, _)| s.starts_with("Post/")) {
+        let ours: Vec<String> = post
+            .order
+            .iter()
+            .filter(|k| post.slot.get(&NodeId::System(**k)) == Some(&slot))
+            .map(|k| format!("`{}`", short(&post.names[&NodeId::System(*k)])))
+            .collect();
+        out.push_str(&format!(
+            "### PostUpdate, {slot}, after every `Update` step ({} systems)\n\n{}\n\n",
+            ours.len(),
+            ours.join(", ")
+        ));
+    }
     std::fs::write(path, out).expect("the frame map is written");
 }

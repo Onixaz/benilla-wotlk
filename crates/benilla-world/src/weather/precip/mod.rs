@@ -9,9 +9,7 @@ use bevy::prelude::*;
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 
 use crate::lighting::WowLighting;
-use crate::particles::buffer::{
-    begin_effect_frame, EffectBlend, EffectDrawSpec, EffectFog, EffectQuads,
-};
+use crate::particles::buffer::{EffectBlend, EffectDrawSpec, EffectFog, EffectQuads};
 use crate::view::WorldCamera;
 use crate::wmo_portal::{CameraInteriorClaim, WmoPvsSet};
 
@@ -485,8 +483,6 @@ pub(super) fn register(app: &mut App) {
         // The stream push: PostUpdate after the frame's clear (the sim ran in Update).
         .add_systems(
             PostUpdate,
-            push_precip
-                .in_set(crate::schedule::WorldWork::Render)
-                .after(begin_effect_frame),
+            push_precip.in_set(crate::schedule::WorldWork::Render),
         );
 }

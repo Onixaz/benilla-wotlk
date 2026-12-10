@@ -175,29 +175,26 @@ impl Plugin for CinematicPlugin {
             .add_systems(
                 Update,
                 // The start at its fade's end (`0x5283be` hands `0x527fe0` to the fading screen
-                // `0x5ed480`), in the paint after the idle's movement and ahead of the frame's
-                // `OnUpdate`; the pose in the camera update after the seat and the shake
-                // (`0x607b00`), so no follow-camera frame shows and this pose is the last word on it.
-                start_pending
-                    .in_set(crate::game_loop::PaintStep::LayerUpdate)
-                    .before(crate::ui_script::UiInput),
+                // `0x5ed480`), whose layer (z 10.0, `0x5ed53e`) paints after the UI's (z 1.0,
+                // `0x495f97`), so after the frame's `OnUpdate`, world update and UI render
+                // (`0x5ed120` calls it at `0x5ed429`); its edges fire there, behind it.
+                (
+                    start_pending,
+                    feed_ui
+                        .run_if(crate::ui_script::ingame_ui_up)
+                        .in_set(crate::ui_script::UiPaint),
+                )
+                    .chain()
+                    .in_set(crate::game_loop::PaintStep::Render)
+                    .after(crate::ui_script::extract::paint_script),
             )
+            // The pose in the camera update after the seat and the shake (`0x607b00`), so no
+            // follow-camera frame shows and this pose is the last word on it.
             .add_systems(
                 Update,
                 drive
                     .in_set(crate::player::CameraSeatSet)
                     .after(crate::camera_shake::apply_camera_shake),
-            )
-            // Only once the in-game UI is up: `CINEMATIC_START` into a VM with no `CinematicFrame`
-            // would leave nothing listening for ESC. In the render: 12340 fires both edges from
-            // the fade layer's paint (`0x5ed120`), as the fade's completion (`0x527fe0` fires
-            // `CINEMATIC_START` at `0x527fec`; `0x523530` -> `0x51d7c0` fires `CINEMATIC_STOP` at
-            // `0x51d7d8`).
-            .add_systems(
-                Update,
-                feed_ui
-                    .run_if(crate::ui_script::ingame_ui_up)
-                    .in_set(crate::ui_script::UiPaint),
             )
             // The cursor and the bars, after the driver settled this frame's state.
             .add_systems(
@@ -714,7 +711,9 @@ fn abandon_on_leaving_world(
 }
 
 /// Fire the `CINEMATIC_START`/`CINEMATIC_STOP` edges with the `World` lent (`0x527fec`,
-/// `0x51d7d8`); `InCinematic()` reads the flag at its call. The memo is per VM, so a `/reload` mid-cinematic re-fires
+/// `0x51d7d8`), from the fade layer's paint as 12340 does (`0x523530` -> `0x51d7c0` the stop), once
+/// the in-game UI is up: into a VM with no `CinematicFrame` nothing would listen for ESC.
+/// `InCinematic()` reads the flag at its call. The memo is per VM, so a `/reload` mid-cinematic re-fires
 /// `CINEMATIC_START` into the rebuilt tree.
 fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Option<Option<u64>>>>) {
     let Some(cine) = world.get_resource::<Cinematic>() else {

@@ -15,8 +15,7 @@ use bevy::prelude::*;
 use benilla_formats::Submersion;
 
 use crate::particles::buffer::{
-    begin_effect_frame, EffectBlend, EffectDrawSpec, EffectFog, EffectLighting, EffectQuads,
-    EffectVertex,
+    EffectBlend, EffectDrawSpec, EffectFog, EffectLighting, EffectQuads, EffectVertex,
 };
 use crate::particles::emit::rand01;
 use crate::sky_order::Rung;
@@ -491,9 +490,7 @@ pub(super) fn register(app: &mut App) {
         // The render's effect stream (`0x4f8ea0`).
         .add_systems(
             PostUpdate,
-            push_drift
-                .in_set(crate::schedule::WorldWork::Render)
-                .after(begin_effect_frame),
+            push_drift.in_set(crate::schedule::WorldWork::Render),
         );
 }
 

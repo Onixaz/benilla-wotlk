@@ -141,7 +141,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
         gate_rig_animation
-            .in_set(crate::game_loop::PaintStep::WorldUpdate)
+            .in_set(crate::game_loop::PostPaint::WorldUpdate)
             .before(AnimationSystems),
     );
 }

@@ -542,7 +542,7 @@ impl Plugin for QuestMarkersPlugin {
             PostUpdate,
             // The objects' display (`0x4d4b30` at `0x4faa74`): the marker on its seat.
             re_seat_cards
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .in_set(crate::game_loop::PostPaint::WorldUpdate)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(benilla_world::billboard::BillboardPlace),
         );

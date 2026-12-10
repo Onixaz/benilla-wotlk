@@ -251,8 +251,9 @@ pub(crate) fn plugin(app: &mut App) {
                 aim_shadow_light.run_if(light_exists),
             )
                 .chain()
-                // The render's shadow (`0x4f8ea0`), here every step of its map.
-                .in_set(crate::schedule::WorldWork::Render)
+                // The shadow's light aimed along day and night's sun (`0x4f8410` at `0x4fa820`), in
+                // the world update ahead of the transform pass the render's cascades read.
+                .in_set(crate::schedule::WorldWork::Update)
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(

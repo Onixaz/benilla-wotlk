@@ -1037,7 +1037,7 @@ impl Plugin for NameplatesPlugin {
             PostUpdate,
             // The render's nameplates (`0x4f8ea0`).
             place_nameplates
-                .in_set(crate::game_loop::PaintStep::Render)
+                .in_set(crate::game_loop::PostPaint::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );

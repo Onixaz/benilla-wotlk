@@ -160,7 +160,7 @@ impl Plugin for ScreenFadePlugin {
             // The fading screen's draw, a layer of the paint (`0x5ed480` arms it).
             .add_systems(
                 PostUpdate,
-                drive_cover.in_set(crate::game_loop::PaintStep::Render),
+                drive_cover.in_set(crate::game_loop::PostPaint::Render),
             );
     }
 }

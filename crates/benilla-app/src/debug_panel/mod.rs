@@ -180,7 +180,7 @@ impl Plugin for DebugPanelPlugin {
                 PostUpdate,
                 // An instrument with no 12340 counterpart, drawn with the render.
                 feed_gated_egui_output
-                    .in_set(crate::game_loop::PaintStep::Render)
+                    .in_set(crate::game_loop::PostPaint::Render)
                     .after(EguiPostUpdateSet::EndPass)
                     .before(EguiPostUpdateSet::ProcessOutput),
             );

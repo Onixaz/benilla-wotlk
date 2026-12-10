@@ -98,6 +98,9 @@ pub fn order_stages(app: &mut App) {
             WorldWork::Render.after(WorldStage::Present),
         ),
     );
+    // `PostUpdate`'s world update ahead of its render: the joint and effect-stream writers before
+    // their readers.
+    app.configure_sets(PostUpdate, WorldWork::Update.before(WorldWork::Render));
 }
 
 /// Run the initial state's `OnEnter` after startup. `bevy_state` seeds the startup

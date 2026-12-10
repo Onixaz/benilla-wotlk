@@ -575,15 +575,14 @@ impl Plugin for TargetPlugin {
             // The objects' display (`0x4d4b30` at `0x4faa74`): the selection's highlight.
             .add_systems(
                 PostUpdate,
-                highlight::apply_highlight.in_set(crate::game_loop::PaintStep::WorldUpdate),
+                highlight::apply_highlight.in_set(crate::game_loop::PostPaint::WorldUpdate),
             )
             // The ring's stream push, after the frame's stream clear.
             .add_systems(
                 PostUpdate,
                 (ring::push_ring, reticle::push_reticle)
                     // The render's effect stream (`0x4f8ea0`).
-                    .in_set(crate::game_loop::PaintStep::Render)
-                    .after(benilla_world::particles::buffer::begin_effect_frame),
+                    .in_set(crate::game_loop::PostPaint::Render),
             );
     }
 }
