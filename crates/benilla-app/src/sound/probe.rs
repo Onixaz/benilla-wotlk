@@ -384,7 +384,12 @@ pub(super) fn marker(mut out: NonSendMut<SoundOutput>, keys: Res<ButtonInput<Key
 
 /// Registered always; every system returns at once when `$WOW_SOUND_PROBE` is unset.
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Update, (tick, marker));
+    app.add_systems(
+        Update,
+        // An instrument with no 12340 counterpart, on the sound engine's heartbeat (`0x87c9be` ->
+        // `0x87c4b0`).
+        (tick, marker).in_set(crate::game_loop::GameLoop::Net),
+    );
 }
 
 #[cfg(test)]

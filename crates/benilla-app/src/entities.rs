@@ -685,8 +685,8 @@ impl Plugin for EntitiesPlugin {
         app.add_systems(
             Update,
             publish_world_units
-                .after(benilla_world::schedule::WorldStage::Net)
-                .before(benilla_world::schedule::WorldStage::Input),
+                .in_set(crate::game_loop::GameLoop::Net)
+                .after(benilla_world::schedule::WorldStage::Net),
         )
         .init_resource::<SkinComposites>()
         .init_resource::<LocalWornDisplay>()
@@ -711,37 +711,47 @@ impl Plugin for EntitiesPlugin {
             Update,
             (
                 evict_display_caches.in_set(DisplayEvictSet),
-                scope_entity_art,
+                // Art streaming, no 12340 counterpart: the skins the objects' display (`0x4d4b30`)
+                // reads, kept by distance with the stream around the camera.
+                scope_entity_art.in_set(crate::game_loop::WorldStep::Stream),
             ),
         )
-        // An arrival is stamped the frame it streams in, before its visual is asked for.
+        // An arrival is stamped the frame it streams in, before its visual is asked for: the
+        // object's create, in the poll's packet.
         .add_systems(
             Update,
             stamp_arrivals
-                .after(WorldStage::Net)
-                .before(EntityVisualsSet),
+                .in_set(crate::game_loop::GameLoop::Net)
+                .after(WorldStage::Net),
         )
         // Finished body composites land before the frame's bodies ask for their atlas.
         .add_systems(
             Update,
             (follow_component_level, land_skin_composites)
                 .chain()
+                // The objects' display (`0x4d4b30` at `0x4faa74`): each body's skin.
+                .in_set(crate::game_loop::WorldStep::Objects)
                 .after(evict_display_caches)
-                .before(EntityVisualsSet)
-                .after(WorldStage::Net),
+                .before(EntityVisualsSet),
         )
-        // After the net stage, whose Commands create the entity; until then its readers take the
-        // constructor default.
+        // After the net stage, whose Commands create the entity (the poll's create packet); until
+        // then its readers take the constructor default.
         // Before attach scales a new visual by it; the collision stamp reads its native leg.
         .add_systems(
             Update,
             (stamp_model_scales, stamp_collision_heights)
                 .chain()
-                .after(WorldStage::Net)
-                .before(EntityVisualsSet),
+                .in_set(crate::game_loop::GameLoop::Net)
+                .after(WorldStage::Net),
         )
-        // Reads the `Equipment` this frame's resolve wrote.
-        .add_systems(Update, warn_unsettled_equipment.after(resolve_equipment))
+        // Reads the `Equipment` this frame's resolve wrote: an instrument with no 12340
+        // counterpart, beside the objects' display (`0x4d4b30`) it reports on.
+        .add_systems(
+            Update,
+            warn_unsettled_equipment
+                .in_set(crate::game_loop::WorldStep::Objects)
+                .after(resolve_equipment),
+        )
         // Display models resolve and build before attach, all after `WorldStage::Net` spawns the
         // entities, or attach would meet an unresolved display and lock in a cube.
         .add_systems(
@@ -850,13 +860,18 @@ impl Plugin for EntitiesPlugin {
         // Terrain conform, before propagation so the globals carry this frame's tilt.
         .add_systems(
             PostUpdate,
-            conform::conform_units.before(bevy::transform::TransformSystems::Propagate),
+            // The objects' display (`0x4d4b30` at `0x4faa74`): each unit's tilt.
+            conform::conform_units
+                .in_set(crate::game_loop::PostPaint::WorldUpdate)
+                .before(bevy::transform::TransformSystems::Propagate),
         )
         // After every steady-state writer of the render-alpha field, before the self-avatar
-        // feather that overrides it.
+        // feather that overrides it. The model visibility it follows is the world's step, so the
+        // unit's alpha and the aura layer after it run there, not in the objects' display.
         .add_systems(
             Update,
             apply_unit_mat_alpha
+                .in_set(crate::game_loop::WorldStep::World)
                 .after(benilla_world::interior::classify_entity_interior)
                 .after(benilla_world::model_render::ModelVisSet)
                 .after(apply_render_fade)
@@ -881,6 +896,7 @@ impl Plugin for EntitiesPlugin {
                 ),
             )
                 .chain()
+                .in_set(crate::game_loop::WorldStep::World)
                 .after(apply_unit_mat_alpha)
                 // A missile's targeting kit plays and clears its procs in the visuals set.
                 .after(EntityVisualsSet)

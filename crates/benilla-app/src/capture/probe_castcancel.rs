@@ -18,8 +18,10 @@ pub(crate) struct ProbeCastCancelPlugin;
 
 impl Plugin for ProbeCastCancelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ProbeCastCancel>()
-            .add_systems(Update, (cast_cancel_probe, bar_timeline));
+        app.init_resource::<ProbeCastCancel>().add_systems(
+            Update,
+            (cast_cancel_probe, bar_timeline).in_set(crate::game_loop::Probe::Act),
+        );
     }
 }
 

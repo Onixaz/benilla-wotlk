@@ -85,7 +85,7 @@ pub(crate) struct ProbeCharterPlugin;
 impl Plugin for ProbeCharterPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CharterProbe>()
-            .add_systems(Update, charter_probe);
+            .add_systems(Update, charter_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

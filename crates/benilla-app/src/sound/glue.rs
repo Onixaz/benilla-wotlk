@@ -426,7 +426,10 @@ pub(super) fn plugin(app: &mut App) {
                 hand_off_glue_music,
                 watch_glue_music.after(hand_off_glue_music),
                 report_stream_voices,
-            ),
+            )
+                // The music's upkeep, on the sound engine's heartbeat, which the poll runs
+                // (`0x87c9be` registers `0x87c4b0` on it).
+                .in_set(crate::game_loop::GameLoop::Net),
         );
 }
 

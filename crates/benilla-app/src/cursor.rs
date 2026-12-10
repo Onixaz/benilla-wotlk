@@ -316,7 +316,7 @@ impl Plugin for CursorPlugin {
                 (park_displayed_cursor, macos::drive)
                     .chain()
                     // After the tick, whose calls and world frame wrote the cell this frame.
-                    .after(crate::ui_script::UiInput)
+                    .in_set(crate::game_loop::PaintStep::Render)
                     // After the controller's look grab and the loading cover, as the other
                     // platforms' software cursor: the frame's last word on the pointer.
                     .after(benilla_world::schedule::WorldStage::Present),
@@ -337,8 +337,8 @@ impl Plugin for CursorPlugin {
                     // After the controller's look grab and the loading cover: the frame's last
                     // word on where the pointer is and whether it shows.
                     other::place_software_cursor
+                        .in_set(crate::game_loop::PaintStep::Render)
                         .run_if(resource_exists::<crate::video::VideoConfig>)
-                        .after(other::drive)
                         .after(benilla_world::schedule::WorldStage::Present),
                 ),
             );

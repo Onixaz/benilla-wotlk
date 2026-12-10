@@ -1565,8 +1565,11 @@ impl Plugin for MinimapPlugin {
                     draw_minimap
                         .in_set(crate::ui_script::UiPaint)
                         .in_set(UiQuadAppend),
-                    // After the emit that fills it, so the blit never samples a frame-old target.
-                    composite::drive_composite.after(UiQuadAppend),
+                    // After the emit that fills it, so the blit never samples a frame-old target: the
+                    // minimap's draw in the UI render (`0x495410`).
+                    composite::drive_composite
+                        .in_set(crate::game_loop::PaintStep::Render)
+                        .after(UiQuadAppend),
                 ),
             )
             // The client idle ticks the game time (`0x40334a` -> `0x7e27f0`).

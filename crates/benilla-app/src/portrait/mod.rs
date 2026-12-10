@@ -791,7 +791,13 @@ impl Plugin for PortraitPlugin {
             .init_resource::<BoothLight>()
             .add_systems(Startup, setup_booths)
             // The variant-cache reaper: booth twins die with their world source material.
-            .add_systems(Update, (light::reap_dead_variants, feed_gx_aspect))
+            .add_systems(
+                Update,
+                // A cache drop and the window's aspect, no 12340 counterpart: the portraits' render
+                // inputs (`0x495410`).
+                (light::reap_dead_variants, feed_gx_aspect)
+                    .in_set(crate::game_loop::PaintStep::Render),
+            )
             // The test bake owns the booths when its env is set; the chain orders the shared
             // camera, booth and image access.
             .add_systems(
@@ -833,25 +839,39 @@ impl Plugin for PortraitPlugin {
                 )
                     .chain()
                     .after(GluePreviewFeed)
-                    // After the UI's calls land: model frames draw in the paint (`0x47f163`).
-                    .after(crate::ui_script::UiDrain),
+                    // A model frame draws in the UI render (`0x495410` -> `0x960240`).
+                    .in_set(crate::game_loop::PaintStep::Render),
             )
             // Re-face each booth's eye-glow cards to its own camera, after the UI as the booths.
             .add_systems(
                 Update,
-                booth::face_booth_billboards.after(crate::ui_script::UiDrain),
+                // The booths' own cards and fades, drawn with the model frames (`0x495410`).
+                booth::face_booth_billboards.in_set(crate::game_loop::PaintStep::Render),
             )
             // Push each booth part's sampled `MatAnim` alpha, after the sampler.
             .add_systems(
                 Update,
-                booth::push_booth_mat_alpha.after(benilla_world::doodad_anim::sample_mat_anim),
+                // The booths' material fades, drawn with the model frames (`0x495410`).
+                booth::push_booth_mat_alpha.in_set(crate::game_loop::PaintStep::Render),
             )
             // `WOW_CREATE_TEST`: the create-screen preview instrument.
-            .add_systems(Update, glue_booth::drive_create_test)
+            .add_systems(
+                Update,
+                // An instrument with no 12340 counterpart, drawn with the model frames.
+                glue_booth::drive_create_test.in_set(crate::game_loop::PaintStep::Render),
+            )
             // `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: write a booth's target to disk.
-            .add_systems(Update, test_bake::dump_booth_target)
+            .add_systems(
+                Update,
+                // An instrument with no 12340 counterpart: it reads the booths' draw.
+                test_bake::dump_booth_target.in_set(crate::game_loop::PaintStep::Render),
+            )
             // `WOW_BOOTH_LOG=1`: the model half of the framing instrument.
-            .add_systems(Update, log_booth_pose);
+            .add_systems(
+                Update,
+                // An instrument with no 12340 counterpart: it reads the booths' pose.
+                log_booth_pose.in_set(crate::game_loop::PaintStep::Render),
+            );
     }
 }
 

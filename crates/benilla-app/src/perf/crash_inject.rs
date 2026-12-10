@@ -15,8 +15,13 @@ pub(super) fn arm(app: &mut App) {
         .and_then(|v| v.parse::<f32>().ok())
     {
         app.insert_resource(CrashInject { at });
-        app.add_systems(Update, crash_inject);
+        systems(app);
     }
+}
+
+/// The injector's system, in its slot.
+pub(super) fn systems(app: &mut App) {
+    app.add_systems(Update, crash_inject.in_set(crate::game_loop::Probe::Read));
 }
 
 #[derive(Resource)]

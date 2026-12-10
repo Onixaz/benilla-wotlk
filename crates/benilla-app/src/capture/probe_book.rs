@@ -35,8 +35,12 @@ pub(crate) struct ProbeBookPlugin;
 
 impl Plugin for ProbeBookPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BookProbe>()
-            .add_systems(Update, (book_probe, book_reader).chain());
+        app.init_resource::<BookProbe>().add_systems(
+            Update,
+            (book_probe, book_reader)
+                .chain()
+                .in_set(crate::game_loop::Probe::Act),
+        );
     }
 }
 

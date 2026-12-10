@@ -225,10 +225,13 @@ impl Plugin for GameTipPlugin {
                 Startup,
                 load_game_tips.after(benilla_assets::AssetSet::Open),
             )
-            // After the loading screen's drive, which sets the edge this reads.
+            // After the loading screen's drive, which sets the edge this reads: the loading
+            // screen's draw, in the render.
             .add_systems(
                 Update,
-                drive_game_tip.after(benilla_world::schedule::WorldStage::Present),
+                drive_game_tip
+                    .in_set(crate::game_loop::PaintStep::Render)
+                    .after(benilla_world::schedule::WorldStage::Present),
             );
     }
 }

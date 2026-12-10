@@ -108,7 +108,8 @@ impl Plugin for ProbeCamPlugin {
             return;
         };
         app.insert_resource(cam).add_systems(
-            Update,
+            // In the movement idle, ahead of our control.
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
             drive_probe_cam
                 .in_set(WorldStage::Input)
                 .before(crate::player::PlayerControlSet)

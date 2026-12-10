@@ -29,7 +29,10 @@ impl Plugin for TrailCensusPlugin {
         let at = parts.next().filter(|v| *v > 0.0).unwrap_or(30.0);
         let every = parts.next().unwrap_or(0.0);
         app.insert_resource(TrailCensus { next: at, every })
-            .add_systems(Update, fire_trail_census);
+            .add_systems(
+                Update,
+                fire_trail_census.in_set(crate::game_loop::Probe::Read),
+            );
     }
 }
 

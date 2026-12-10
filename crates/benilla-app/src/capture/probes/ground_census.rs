@@ -50,7 +50,10 @@ impl Plugin for GroundCensusPlugin {
             every,
             radius,
         })
-        .add_systems(Update, fire_ground_census);
+        .add_systems(
+            Update,
+            fire_ground_census.in_set(crate::game_loop::Probe::Read),
+        );
     }
 }
 

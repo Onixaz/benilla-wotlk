@@ -27,7 +27,7 @@ impl Plugin for ProbeChatPlugin {
             every,
             sent: 0,
         })
-        .add_systems(Update, fire_probe_chat);
+        .add_systems(Update, fire_probe_chat.in_set(crate::game_loop::Probe::Act));
     }
 }
 
@@ -259,7 +259,10 @@ impl Plugin for ProbeLuaPlugin {
             ..default()
         })
         .add_systems(First, stamp_probe_frame)
-        .add_systems(Update, (fire_probe_lua, fire_probe_interacts));
+        .add_systems(
+            Update,
+            (fire_probe_lua, fire_probe_interacts).in_set(crate::game_loop::Probe::Act),
+        );
     }
 }
 
@@ -728,7 +731,10 @@ impl Plugin for ProbeHoverPlugin {
             announced: false,
             parked: false,
         })
-        .add_systems(Update, fire_probe_hover);
+        .add_systems(
+            Update,
+            fire_probe_hover.in_set(crate::game_loop::Probe::Act),
+        );
     }
 }
 
@@ -857,7 +863,7 @@ impl Plugin for ProbeDragPlugin {
             from: (0.0, 0.0),
             to: (0.0, 0.0),
         })
-        .add_systems(Update, fire_probe_drag);
+        .add_systems(Update, fire_probe_drag.in_set(crate::game_loop::Probe::Act));
     }
 }
 

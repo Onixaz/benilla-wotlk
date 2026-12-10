@@ -57,7 +57,9 @@ impl Plugin for ProbeModelCameraPlugin {
             .init_resource::<super::probes::ProbeChunks>()
             .add_systems(
                 Update,
-                (model_camera_probe, super::probes::run_probe_chunks).chain(),
+                (model_camera_probe, super::probes::run_probe_chunks)
+                    .chain()
+                    .in_set(crate::game_loop::Probe::Act),
             );
     }
 }

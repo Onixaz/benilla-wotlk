@@ -88,10 +88,10 @@ impl Plugin for PreflightPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Preflight>()
             .add_systems(Startup, offline_notice)
-            .add_systems(Update, camera_2d_msaa_agrees)
+            // Instruments with no 12340 counterpart, read after the frame's packets, with the render.
             .add_systems(
                 Update,
-                report_session.after(benilla_world::schedule::WorldStage::Net),
+                (camera_2d_msaa_agrees, report_session).in_set(crate::game_loop::PaintStep::Render),
             );
     }
 }

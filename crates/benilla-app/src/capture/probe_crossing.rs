@@ -17,7 +17,7 @@ pub(crate) struct ProbeCrossingPlugin;
 impl Plugin for ProbeCrossingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CrossingProbe>()
-            .add_systems(Update, crossing_probe);
+            .add_systems(Update, crossing_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

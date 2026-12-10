@@ -59,7 +59,8 @@ impl Plugin for ProbeClamPlugin {
                     clam_probe,
                     super::probes::run_probe_chunks,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(crate::game_loop::Probe::Act),
             );
     }
 }

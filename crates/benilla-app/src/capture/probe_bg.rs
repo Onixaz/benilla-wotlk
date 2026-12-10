@@ -192,8 +192,12 @@ pub(crate) struct ProbeBgPlugin;
 
 impl Plugin for ProbeBgPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BgProbe>()
-            .add_systems(Update, (bg_probe, bg_probe_exit).chain());
+        app.init_resource::<BgProbe>().add_systems(
+            Update,
+            (bg_probe, bg_probe_exit)
+                .chain()
+                .in_set(crate::game_loop::Probe::Act),
+        );
     }
 }
 

@@ -17,8 +17,11 @@ impl Plugin for TextReshapePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            // The mark must land before the detector reads it.
-            reshape_emptied_text_roots.before(detect_text_needs_rerender::<Text>),
+            // The mark must land before the detector reads it. No 12340 counterpart (Bevy's text
+            // layout): with that layout, ahead of the transform pass in the world update's half.
+            reshape_emptied_text_roots
+                .in_set(crate::game_loop::PostPaint::WorldUpdate)
+                .before(detect_text_needs_rerender::<Text>),
         );
     }
 }

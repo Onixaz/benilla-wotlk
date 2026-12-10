@@ -44,7 +44,7 @@ pub(crate) struct ProbeAuctionPlugin;
 impl Plugin for ProbeAuctionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AuctionProbe>()
-            .add_systems(Update, auction_probe);
+            .add_systems(Update, auction_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

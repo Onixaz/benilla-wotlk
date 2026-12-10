@@ -75,5 +75,6 @@ fn fire_doodad_anim_events(
 }
 
 pub(crate) fn plugin(app: &mut App) {
+    // The scene render's animate (`0x821a20` at `0x79ac13`, inside `0x79a870`) fires a doodad's keys.
     app.add_systems(Update, fire_doodad_anim_events.in_set(WorldStage::Present));
 }

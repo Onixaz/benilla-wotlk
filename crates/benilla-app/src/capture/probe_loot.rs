@@ -25,7 +25,7 @@ pub(crate) struct ProbeLootPlugin;
 impl Plugin for ProbeLootPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LootProbe>()
-            .add_systems(Update, loot_probe);
+            .add_systems(Update, loot_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

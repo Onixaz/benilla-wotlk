@@ -149,7 +149,7 @@ pub(crate) struct ProbeServicePlugin;
 impl Plugin for ProbeServicePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ServiceProbe>()
-            .add_systems(Update, service_probe);
+            .add_systems(Update, service_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

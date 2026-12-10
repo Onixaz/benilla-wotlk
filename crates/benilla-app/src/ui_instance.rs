@@ -851,7 +851,10 @@ impl Plugin for UiInstancePlugin {
             .add_systems(
                 Update,
                 // After the drain that writes the logout message.
-                clear_witness_on_logout.after(crate::net::apply_net_updates),
+                // The logout the poll's packet brings.
+                clear_witness_on_logout
+                    .in_set(crate::game_loop::GameLoop::Net)
+                    .after(crate::net::apply_net_updates),
             );
     }
 }

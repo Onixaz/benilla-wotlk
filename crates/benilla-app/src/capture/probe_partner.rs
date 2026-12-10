@@ -12,7 +12,7 @@ pub(crate) struct ProbePartnerPlugin;
 
 impl Plugin for ProbePartnerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, partner_probe);
+        app.add_systems(Update, partner_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

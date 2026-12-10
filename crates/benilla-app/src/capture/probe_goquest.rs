@@ -67,7 +67,7 @@ pub(crate) struct ProbeGoQuestPlugin;
 impl Plugin for ProbeGoQuestPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GoQuestProbe>()
-            .add_systems(Update, goquest_probe);
+            .add_systems(Update, goquest_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

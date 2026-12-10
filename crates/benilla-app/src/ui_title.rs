@@ -18,8 +18,12 @@ pub(crate) struct UiTitlePlugin;
 
 impl Plugin for UiTitlePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, feed_overhead_rows)
-            .net_handler(SessionEventKind::TitleEarned, on_title_earned);
+        // The world text's rows, for the render's overhead names.
+        app.add_systems(
+            Update,
+            feed_overhead_rows.in_set(crate::game_loop::PaintStep::Render),
+        )
+        .net_handler(SessionEventKind::TitleEarned, on_title_earned);
     }
 }
 

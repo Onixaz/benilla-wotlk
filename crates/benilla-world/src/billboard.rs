@@ -534,6 +534,9 @@ impl Plugin for BillboardPlugin {
         app.configure_sets(
             PostUpdate,
             BillboardPlace
+                // The objects' display at the camera (`0x4d4b30` at `0x4faa74`): the faced cards,
+                // the effects on the joints, the camera-anchored sky.
+                .in_set(crate::schedule::WorldWork::Update)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         )

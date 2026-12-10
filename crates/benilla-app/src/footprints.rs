@@ -35,7 +35,7 @@ use crate::net::{Embodied, NetEntity, ObjectStore};
 use crate::sound::footsteps::Footsteps;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::decal::{DecalFrame, WorldDecal};
-use benilla_world::particles::buffer::{begin_effect_frame, EffectVertex};
+use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
 
@@ -81,7 +81,11 @@ impl Plugin for FootprintsPlugin {
             .add_systems(Startup, load_ink.after(AssetSet::Open))
             // Present: after animation and transforms settle the foot bones.
             .add_systems(Update, spawn_footprints.in_set(WorldStage::Present))
-            .add_systems(PostUpdate, push_footprints.after(begin_effect_frame));
+            // The render's effect stream (`0x4f8ea0`).
+            .add_systems(
+                PostUpdate,
+                push_footprints.in_set(crate::game_loop::PostPaint::Render),
+            );
     }
 }
 

@@ -37,7 +37,10 @@ impl Plugin for LiftCensusPlugin {
         let at = parts.next().filter(|v| *v > 0.0).unwrap_or(30.0);
         let every = parts.next().unwrap_or(0.0);
         app.insert_resource(LiftCensus { next: at, every })
-            .add_systems(Update, fire_lift_census);
+            .add_systems(
+                Update,
+                fire_lift_census.in_set(crate::game_loop::Probe::Read),
+            );
     }
 }
 

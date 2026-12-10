@@ -149,11 +149,17 @@ pub(super) fn register(app: &mut App) {
         .add_systems(
             PostUpdate,
             build_light_data
+                // The render's lights (`0x4f8ea0`).
+                .in_set(crate::schedule::WorldWork::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .after(super::update_time_lighting),
         )
         // After the spawners (PostUpdate): publish the probe table for extraction on change.
-        .add_systems(PostUpdate, super::prop_probes::publish_prop_probes);
+        .add_systems(
+            PostUpdate,
+            // The render's light probes (`0x4f8ea0`).
+            super::prop_probes::publish_prop_probes.in_set(crate::schedule::WorldWork::Render),
+        );
     // A headless build (no GPU, `backends: None`), as the schedule tests use, has no render app.
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(

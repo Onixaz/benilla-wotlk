@@ -251,11 +251,15 @@ pub(crate) fn plugin(app: &mut App) {
                 aim_shadow_light.run_if(light_exists),
             )
                 .chain()
+                // The shadow's light aimed along day and night's sun (`0x7816f0` at `0x783394`), in
+                // the world update ahead of the transform pass the render's cascades read.
+                .in_set(crate::schedule::WorldWork::Update)
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(
             PostUpdate,
             place_cascades
+                .in_set(crate::schedule::WorldWork::Render)
                 .run_if(light_exists)
                 .in_set(SimulationLightSystems::UpdateDirectionalLightCascades)
                 .after(build_directional_light_cascades),
@@ -263,6 +267,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             PostUpdate,
             narrow_cascade_frusta
+                .in_set(crate::schedule::WorldWork::Render)
                 .run_if(light_exists)
                 .after(SimulationLightSystems::UpdateLightFrusta)
                 .before(SimulationLightSystems::CheckLightVisibility),
@@ -270,6 +275,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             PostUpdate,
             trim_band_casters
+                .in_set(crate::schedule::WorldWork::Render)
                 .run_if(light_exists)
                 .after(SimulationLightSystems::CheckLightVisibility),
         );

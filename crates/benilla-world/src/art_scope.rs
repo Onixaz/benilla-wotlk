@@ -220,7 +220,12 @@ impl Plugin for ArtScopePlugin {
         app.init_resource::<ArtCensus>()
             .init_resource::<ArtScopeState>()
             .add_systems(Startup, configure_art_scope)
-            .add_systems(Update, track_art_scope);
+            .add_systems(
+                Update,
+                // Art streaming, no 12340 counterpart: the art the world's update (`0x7831a0`)
+                // reads.
+                track_art_scope.in_set(crate::schedule::WorldWork::Update),
+            );
     }
 }
 

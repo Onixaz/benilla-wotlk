@@ -230,7 +230,9 @@ impl Plugin for EntityShadePlugin {
                 census_shade_marks,
             )
                 .chain()
-                .after(classify_entity_interior),
+                .after(classify_entity_interior)
+                // The objects' display (`0x4d4b30` at `0x4faa74`).
+                .in_set(crate::schedule::WorldWork::Update),
         );
     }
 }
@@ -243,7 +245,7 @@ pub(crate) fn update_ground_shade(
     adt_tiles: Res<Assets<AdtTile>>,
     mut roots: Query<(
         Entity,
-        &GlobalTransform,
+        Ref<GlobalTransform>,
         &mut GroundShade,
         Option<&crate::world_unit::ViewerUnit>,
         // The election's verdict; `Option`, since a fixed doodad's shade root has no `Visibility`.
@@ -283,6 +285,8 @@ pub(crate) fn update_ground_shade(
     dirty_roots: Res<ShadeDirtyRoots>,
     shadow_quality: Option<Res<crate::ext_shadow::ExtShadowQuality>>,
     mut self_log: Local<f32>,
+    // A root spawned this frame, sampled where it stands ([`crate::interior::placed_now`]).
+    placer: bevy::transform::helper::TransformHelper,
 ) {
     let Some(streamer) = streamer else {
         return;
@@ -293,6 +297,7 @@ pub(crate) fn update_ground_shade(
     // A root's byte moved (or first landed) this frame: every card re-resolves.
     let mut bytes_moved = false;
     for (root, gt, mut shade, is_self, root_vis, unit) in &mut roots {
+        let gt = crate::interior::placed_now(root, &gt, &placer);
         let is_unit = unit.is_some_and(|u| u.character_light);
         if shade.maps_lit != maps_lit {
             shade.maps_lit = maps_lit;

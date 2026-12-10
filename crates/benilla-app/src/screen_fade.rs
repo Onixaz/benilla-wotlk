@@ -157,7 +157,11 @@ impl Plugin for ScreenFadePlugin {
         app.init_resource::<ScreenFade>()
             .add_systems(Startup, spawn_cover)
             // `PostUpdate`: after this frame's boundary steps, so the cover matches their state.
-            .add_systems(PostUpdate, drive_cover);
+            // The fading screen's draw, a layer of the paint (`0x5ed480` arms it).
+            .add_systems(
+                PostUpdate,
+                drive_cover.in_set(crate::game_loop::PostPaint::Render),
+            );
     }
 }
 

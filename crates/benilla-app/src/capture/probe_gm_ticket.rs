@@ -71,7 +71,7 @@ pub(crate) struct ProbeGmTicketPlugin;
 impl Plugin for ProbeGmTicketPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GmTicketProbe>()
-            .add_systems(Update, gm_ticket_probe);
+            .add_systems(Update, gm_ticket_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

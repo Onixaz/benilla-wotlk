@@ -111,7 +111,11 @@ impl Plugin for BgWinPlugin {
         );
         #[cfg(target_os = "macos")]
         app.add_systems(PreStartup, macos::hand_back_activation)
-            .add_systems(Update, macos::hold_background);
+            // The window's state, no 12340 counterpart: with the render's work on the frame.
+            .add_systems(
+                Update,
+                macos::hold_background.in_set(crate::schedule::WorldWork::Render),
+            );
         #[cfg(not(target_os = "macos"))]
         let _ = app;
     }
